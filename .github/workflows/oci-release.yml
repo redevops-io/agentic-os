@@ -1,13 +1,13 @@
 # Publishes the release images redevops-runtime and redevops-projects to ghcr.io/redevops-io, built from a release TAG of this repository.
 # Manual dispatch only, ON THE TAG (`gh workflow run oci-release.yml --ref vX.Y.Z -f ref=vX.Y.Z -f "confirm=PUBLISH vX.Y.Z"`): the build is of an
-# immutable commit, so main may move on while it runs. The tagged commit must be contained in the protected branch main.
+# immutable commit, so main may move on while it runs. The tagged commit must be contained in main or in release/0.6.0 (the release line; a patch to a release-line tag is in the latter).
 # See docs/release/OCI_RELEASE_RUNBOOK.md (sections 3 to 6, option A: keyless signing).
 # Consumers verify BOTH the signature and that the tagged commit is contained in main (the workflow that ran is the tag's own, so its
 # checks alone prove nothing about review; releases before 0.4.28 were signed @refs/heads/main):
 #   cosign verify ghcr.io/redevops-io/<name>@sha256:<index digest> \
 #     --certificate-identity 'https://github.com/redevops-io/agentic-os/.github/workflows/oci-release.yml@refs/tags/vX.Y.Z' \
 #     --certificate-oidc-issuer https://token.actions.githubusercontent.com
-#   gh api repos/redevops-io/agentic-os/compare/<tagged commit>...main -q .status      # "ahead" or "identical"
+#   gh api repos/redevops-io/agentic-os/compare/<tagged commit>...main -q .status      # "ahead" or "identical"   (or ...release/0.6.0 for a release-line tag)
 name: oci-release
 on:
   workflow_dispatch:
@@ -61,8 +61,11 @@ jobs:
           # The signed provenance names GITHUB_SHA, the commit this workflow RAN FROM, not the tag it checked out. If the
           # two differ the image cannot be verified against its release, so nothing is built.
           [ "$COMMIT" = "$GITHUB_SHA" ] || { echo "::error::this run is at $GITHUB_SHA but $REF is $COMMIT: dispatch on the tag"; exit 1; }
-          git fetch --quiet origin main
-          git merge-base --is-ancestor "$COMMIT" origin/main || { echo "::error::$REF ($COMMIT) is not contained in main: only reviewed, merged commits are released"; exit 1; }
+          # The release line (release/0.6.0, where v0.6.0 and v0.6.1 live) has diverged from main, so a patch to a release-line tag is contained in
+          # release/0.6.0 and not in main. Either is accepted; nothing else is. (Neither branch has branch protection: the review is the merged PR.)
+          git fetch --quiet origin main release/0.6.0
+          git merge-base --is-ancestor "$COMMIT" origin/main || git merge-base --is-ancestor "$COMMIT" origin/release/0.6.0 \
+            || { echo "::error::$REF ($COMMIT) is contained in neither main nor release/0.6.0: only reviewed, merged commits are released"; exit 1; }
           echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
           echo "short=${COMMIT:0:12}" >> "$GITHUB_OUTPUT"
           echo "version=${REF#v}" >> "$GITHUB_OUTPUT"
