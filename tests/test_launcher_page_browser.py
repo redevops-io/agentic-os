@@ -8,7 +8,7 @@ webview's initialization script, which is not subject to the page CSP), loads th
   * the About / Legal view works from the keyboard against the fixture build record;
   * inline script, eval, inline handlers, inline style, form posts, base-tag injection, framing and requests to
     any other origin are blocked, and the "other origin" server sees zero requests;
-  * axe-core: 0 violations at 560x640 and at a narrow width, light and dark, main, About and AI agents views.
+  * axe-core: 0 violations at 560x640 and at a narrow width, light and dark, main, About, AI agents and Apps views.
 
 WHAT THIS PROXY CANNOT SHOW (UNVERIFIED until the native GUI acceptance run): the real WKWebView (macOS) and
 WebView2 (Windows); the `tauri://localhost` / `http://tauri.localhost` origins; the `ipc:` custom-protocol fetch
@@ -16,7 +16,11 @@ and the postMessage fallback; Tauri's own header additions (it appends a 'sha256
 script-src, which is simulated by the second header variant below); Tauri's injected scripts; the ACL.
 
 Runs only with RDO_BROWSER_TESTS=1 and when Playwright and a Chromium are available (otherwise skipped).
-axe-core is read from the path in RDO_AXE_JS (axe.min.js, 4.10.x); the axe test is skipped without it.
+axe-core is read from the path in RDO_AXE_JS (axe.min.js); the axe test is skipped without it. Passing versions: 4.10.3 (the version the
+acceptance workflows install) and 4.11.3, 106 passed with each (2026-11-29). The test reads whichever axe.min.js it is given and does not
+enforce a version.
+CI DOES NOT RUN THIS MODULE: no workflow sets RDO_BROWSER_TESTS or RDO_AXE_JS, so every test here is skipped in CI. The acceptance
+workflows run a separate Node/Playwright runner (packaging/acceptance/ui_workflow.mjs). Run this module locally before a launcher change.
 Run it with an `env -i` allowlist (PLAYWRIGHT_BROWSERS_PATH, a throwaway HOME/TMPDIR).
 """
 from __future__ import annotations
@@ -792,13 +796,13 @@ AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa", "best-practi
 def _axe_source() -> str:
     p = os.environ.get("RDO_AXE_JS")
     if not p or not Path(p).is_file():
-        pytest.skip("set RDO_AXE_JS to axe.min.js (axe-core 4.10.x) to run the accessibility checks")
+        pytest.skip("set RDO_AXE_JS to axe.min.js (axe-core 4.10.3 or 4.11.3 pass) to run the accessibility checks")
     return Path(p).read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("viewport", [(560, 640), (320, 640)], ids=["560x640", "narrow-320"])
 @pytest.mark.parametrize("scheme", ["light", "dark"])
-@pytest.mark.parametrize("state", ["main", "main-armed-waiting", "main-armed", "about", "about-viewer", "about-error", "about-states", "agents", "agents-connected"])
+@pytest.mark.parametrize("state", ["main", "main-armed-waiting", "main-armed", "about", "about-viewer", "about-error", "about-states", "agents", "agents-connected", "apps"])
 def test_axe_has_no_violation_in_the_launcher_page(browser, viewport, scheme, state):
     axe_src = _axe_source()
     a = _Server(UI, {"Content-Security-Policy": CSP, "X-Content-Type-Options": NOSNIFF})
@@ -811,6 +815,9 @@ def test_axe_has_no_violation_in_the_launcher_page(browser, viewport, scheme, st
             assert page.locator("#docker-purge").inner_text() == WAIT_LABEL
             if state == "main-armed":
                 _purge_ready(page)
+        elif state == "apps":
+            page.click("#open-apps")
+            page.wait_for_selector("#apps-list .app-row")
         elif state in ("agents", "agents-connected"):
             page.click("#open-agents")
             page.wait_for_selector("#agents-list .note")
