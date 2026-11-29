@@ -16,7 +16,11 @@ and the postMessage fallback; Tauri's own header additions (it appends a 'sha256
 script-src, which is simulated by the second header variant below); Tauri's injected scripts; the ACL.
 
 Runs only with RDO_BROWSER_TESTS=1 and when Playwright and a Chromium are available (otherwise skipped).
-axe-core is read from the path in RDO_AXE_JS (axe.min.js, 4.10.x); the axe test is skipped without it.
+axe-core is read from the path in RDO_AXE_JS (axe.min.js); the axe test is skipped without it. Passing versions: 4.10.3 (the version the
+acceptance workflows install) and 4.11.3, 106 passed with each (2026-11-29). The test reads whichever axe.min.js it is given and does not
+enforce a version.
+CI DOES NOT RUN THIS MODULE: no workflow sets RDO_BROWSER_TESTS or RDO_AXE_JS, so every test here is skipped in CI. The acceptance
+workflows run a separate Node/Playwright runner (packaging/acceptance/ui_workflow.mjs). Run this module locally before a launcher change.
 Run it with an `env -i` allowlist (PLAYWRIGHT_BROWSERS_PATH, a throwaway HOME/TMPDIR).
 """
 from __future__ import annotations
@@ -792,7 +796,7 @@ AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa", "best-practi
 def _axe_source() -> str:
     p = os.environ.get("RDO_AXE_JS")
     if not p or not Path(p).is_file():
-        pytest.skip("set RDO_AXE_JS to axe.min.js (axe-core 4.10.x) to run the accessibility checks")
+        pytest.skip("set RDO_AXE_JS to axe.min.js (axe-core 4.10.3 or 4.11.3 pass) to run the accessibility checks")
     return Path(p).read_text(encoding="utf-8")
 
 

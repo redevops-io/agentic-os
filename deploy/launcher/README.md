@@ -126,7 +126,7 @@ owns `127.0.0.1:8787`. The launcher therefore treats it as one unit:
   view states that nothing in it is a legal statement or clearance, and `about.rs` refuses a record whose slots do not follow `redevops.about/1` (old `placeholder`/`filled` states included).
 - Tests: `cargo test` (context CSP/page/ACL checks, `about.rs`, `guard.rs`), `tests/test_launcher_tauri_config.py`,
   `tests/test_launcher_about_contract.py`, and `tests/test_launcher_page_browser.py` (headless Chromium with the same
-  CSP header and a stub `__TAURI__`; `RDO_BROWSER_TESTS=1`, `RDO_AXE_JS=<axe.min.js>`). The real WKWebView/WebView2,
+  CSP header and a stub `__TAURI__`; `RDO_BROWSER_TESTS=1`, `RDO_AXE_JS=<axe.min.js>`; axe-core 4.10.3 and 4.11.3 both pass, 106 tests each, including the Apps and AI agents views). **CI does not run `tests/test_launcher_page_browser.py`** (no workflow sets those two variables, so it is skipped there); run it locally with an `env -i` allowlist before a launcher change. The real WKWebView/WebView2,
   Tauri's injected scripts and the ACL at run time are covered only by the GUI acceptance checklist (rows D-05 to D-11).
 
 ## Status — precise
