@@ -66,6 +66,22 @@ Record it here (digest, date) first. Rebuilding is a separate decision: it needs
 
 R-1 is therefore closed for the base image. The published `0.6.1` images are unchanged (published digests and tags are never changed) and still carry the two zlib1g findings until a new tag is built. Whether to build one, under which tag and from which ref, is open; the base's remaining `libzstd1` fix is a reason to look again at the base just before that build.
 
+### R-1 outcome: the 0.6.2 maintenance release (2026-11-29)
+
+| Item | Value |
+|---|---|
+| Images | `ghcr.io/redevops-io/redevops-runtime:0.6.2` = index `sha256:7c3172de311aae30427aed60f95a35f29db66a9b429acff65faf707322066a2c`; `ghcr.io/redevops-io/redevops-projects:0.6.2` = index `sha256:19fbe5915b66c7500ff072c1883b10ec6ec64d761424ab08dd10741af85ba672` (amd64 and arm64) |
+| Source | tag `v0.6.2`, commit `439df37e5e6afe6c27319f72fbe1dd7029a13e29`: the `v0.6.1` commit plus the base re-pin, the 0.6.1 PyPI dependency constraints and the rehearsal-script fix. Nothing else (the release workflow refuses any other change) |
+| Published by | `oci-maintenance-release.yml` from `main`, approved through the `maintenance-release` environment by the owner; signed keyless by digest (index and each architecture manifest) under that workflow's identity; build-provenance attestation attached |
+| Base | `python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016` (pushed 2026-11-28); `zlib1g 1:1.3.dfsg+really1.3.1-1+deb13u1` |
+| Equivalence with 0.6.1 | the installed Python packages are identical (25 and 26 lines); every file of the installed `agentic_os` package is byte-identical (checked by the workflow before anything was pushed) |
+| 0.6.1 | `0.6.1` tags and digests unchanged; those images still carry the zlib1g findings |
+| Scan (Trivy 0.76.2, same database, 2026-11-29) | 0.6.1: 55 HIGH, 0 CRITICAL; 0.6.2: 54 HIGH, 0 CRITICAL, in both images. Resolved: `zlib1g` CVE-2026-85091. New findings: none |
+
+**Remaining, and why.** `libzstd1 1.5.7+dfsg-1`, `CVE-2026-124851` (HIGH): Debian trixie-security has `1.5.7+dfsg-1+deb13u1`, but `python:3.12-slim` (checked 2026-11-29 22:57 UTC, digest unchanged since 2026-11-28) does not carry it yet, so the 0.6.2 images do not either. It was the only fixable finding left; the build was not delayed for it. The other 53 HIGH findings in each image have no Debian fix (R-2). Next action: when the base ships the fixed `libzstd1`, decide on a further maintenance release the same way; until then the weekly base check (`base-image-zlib-check.yml` on `main`) is the reminder.
+
+Evidence: the release run's summary, `~/qualification/oci-0.6.2-release-evidence/` (signatures, attestation, anonymous pull, smoke runs on both architectures, package comparison, scan comparison) and the local rehearsal of the unmodified script (`oci-0.6.2-rehearsal-tracked`); mirrored to `/Volumes/backup/oci-0.6.2-release-evidence-20261129/`.
+
 ## R-2: HIGH findings without an upstream fix
 
 47 of the 49 HIGH findings per image have no fixed version in Debian 13 (`bsdutils`, `login`, `mount`, `util-linux`,
@@ -79,3 +95,4 @@ and are carried by the base. Nothing can be applied until Debian ships fixes; th
 |---|---|
 | 2026-11-13 | Record created; v0.6.1 release notes updated to the evaluate-and-publish wording; base checked, still unpatched |
 | 2026-11-29 | Base re-checked: `python:3.12-slim` `sha256:5b5fe805...` carries the fixed zlib1g; no rebuild done |
+| 2026-11-29 | 0.6.2 maintenance release published and verified: zlib1g resolved, libzstd1 remains (base not yet patched); see "R-1 outcome" |
