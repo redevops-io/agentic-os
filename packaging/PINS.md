@@ -18,7 +18,7 @@ what a check in this repository shows. Evidence levels: OBSERVED / STATIC / INFE
 | uv | 0.12.16 (the frozen run used 0.12.16) | `toolchain.env`, CI `setup-uv` | CI; recorded in the build manifest |
 | Node | none: no Node step exists (UI is vendored, launcher page is static) | `toolchain.env` | - |
 | GitHub Actions | commit SHAs | `.github/workflows/native-packaging.yml` | `tests/test_packaging_pins.py` |
-| Runner images | `macos-14`, `windows-2022`, `ubuntu-24.04` (by NAME) | workflow | the image VERSION still floats: recorded in `build-manifest.json` (`runner.env.ImageVersion`) |
+| Runner images | `macos-15` (`macos-14` was retired on 2026-11-02), `windows-2022`, `ubuntu-24.04`, `ubuntu-24.04-arm` (by NAME) | workflow | the image VERSION still floats: recorded in `build-manifest.json` (`runner.env.ImageVersion`) |
 
 `verify-pins.py` checks pyproject <-> git-pins <-> requirements.in <-> locks <-> toolchain.env <-> the frozen CI wheel list <-> Cargo.lock.
 `tests/test_packaging_pins.py` (offline) asserts the same and that the scripts and workflow use the pins.
@@ -209,6 +209,14 @@ artifact (same sha256 each); only the image member is gone. `agentic_os/projects
 ## 2026-11-19: Projects UI re-pinned to a published public commit (pins-04, pins-10)
 The local redevops-projects clone that held the `ea9e53e5` source chain (and every ancestor back through `9a1788b1`/`5751e9e5`/`312a811a`/`2f24719e`/`ee958a01`/`2fdef7f5`) was lost in the 2026-11-07 scratchpad wipe; an exhaustive search of this
 machine (every `.git` directory, `git fsck --unreachable --dangling`, every reflog) found no surviving copy, so that work cannot be republished or rebuilt from source. Per the owner's 2026-11-19 decision, the pin now builds instead from
+**Re-pinned 2026-11-27 (desktop 0.1.7)** to `616f50697504a6fa948accd607b6c7ca3a851a2c` (redevops-projects release v0.4.0; artifact `projects-ui-root-616f5069.tgz`, sha256 `829e6e4b1b6535c7b3b07473d28943ec19bbbba32ec254b3a72cd47b2c0dde92`): the installed app's screens for approvals, connected agents and applications. Reproduced three times (identical archives); byte-identical, file by file, to the release asset `projects-ui-root.tgz` of v0.4.0 (sha256 `c3bb133ecaa27960d233c78ff7033e8a0161ff2424094e3ddf6a289aad3c432a`), which additionally carries `hero.jpg`. The npm lock differs from the previous pin only in the package's own version.
+
+**Re-pinned 2026-11-25 (desktop 0.1.5)** to `5ad1ebbca673fa25f5fcec5a56a125ff20d517be` (redevops-projects release v0.3.9; artifact `projects-ui-root-5ad1ebbc.tgz`, sha256 `9e0fd6bd630401228f8278008d37f8a27adaef57e488a157af1d7c35b21ae437`): unavailable dashboards explain themselves. The build output is byte-identical, file by file, to the release asset `projects-ui-root.tgz` of v0.3.9 (sha256 `71328177a5340edea0dc4a48421221024e9306407b877c522451a3a216e7083c`), which additionally carries `hero.jpg`. The UI's npm lock is no longer byte-identical to the v0.2.0 base: one dev-only package was added for the portable dashboards page (pyodide 0.27.7, MPL-2.0); the five production packages are unchanged and no pyodide code is in this artifact (`tests/test_projects_ui_pin.py` checks the artifact for it).
+
+**Re-pinned 2026-11-25** to `33c1a3e096cb7c5e36a204f1f18fb39b95f3ffdd` (redevops-projects release v0.3.2; artifact `projects-ui-root-33c1a3e0.tgz`, sha256 `9ead221b939bb51f4e2fe69162cf450f658b78b7107de95bf6734c347bee0c80`): the Dashboards section. The build output is byte-identical, file by file, to the release asset `projects-ui-root.tgz` (sha256 `13f9be92…cb9a74`), which additionally carries `hero.jpg`. The bundle now has a code-split chunk (`assets/mockDashboards-*.js`), loaded by the entry script.
+
+**Re-pinned 2026-11-24** to `e6032e8ea31ce9f0024c4b77de61722da670be29` (artifact `projects-ui-root-e6032e8e.tgz`, sha256 `af481612d94a5879d6a87abba29c1a9dda61911a47695110723dcef4bd93a7d1`): PRs #28 and #29 on top of the pin described next, built once with the same recipe. The text below describes the 2026-11-19 pin.
+
 `redevops-io/redevops-projects`'s own public `main` tip, commit `2bbb98113cf44f0bb97cb3fc61930ae4ff6b555c` (two commits past the v0.2.0 base this repository had built on): `projects-ui-root-2bbb9811.tgz` (sha256
 `55711fbd9c68dd97988d2fe1f6e557ae2d1abbab917dbc3c7380dbb2f27f86ab`), reproduced byte-identical across three clean builds. `packaging/projects_ui.lock.json`'s `source_commit_published` is now **true**: the pinned source is a real, public
 commit, executing pins-04's already-DECIDED option (a) ("publish the commit") for this component. This resolves the UI-source portion of pins-04 and pins-10 by fact, not by a new decision; D-LIC-12 (which AGPL section 6 option to use for the

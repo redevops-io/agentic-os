@@ -5,7 +5,7 @@
 #
 # R0-prime pins (packaging/PINS.md): every build input is an exact version, hash-locked or SHA-pinned:
 #   * actions pinned by commit SHA (the tag they were resolved from is in the comment)
-#   * runner images by NAME (macos-14 / windows-2022 / ubuntu-24.04); the image VERSION still floats and
+#   * runner images by NAME (macos-15 / windows-2022 / ubuntu-24.04 and ubuntu-24.04-arm); the image VERSION still floats and
 #     is recorded in packaging/dist/build-manifest.json (ImageVersion)
 #   * CPython 3.12.10, Rust 1.98.1, tauri-cli 2.11.4, uv 0.12.16 (packaging/toolchain.env)
 #   * Python wheels `--require-hashes` (packaging/locks), Rust crates `--locked` (Cargo.lock)
@@ -27,9 +27,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-24.04     # → .deb + AppImage   (release target now)
+          - os: ubuntu-24.04     # → .deb + AppImage, x86_64 (amd64)
+          - os: ubuntu-24.04-arm # → .deb + AppImage, aarch64 (arm64): the architecture v0.6.1 shipped; both are built from this one recipe
           - os: windows-2022     # → .msi / .nsis      (unsigned until P2; the frozen v0.3.2 run used windows-latest = windows-2025)
-          - os: macos-14         # → .dmg (arm64)       (unsigned/un-notarized until P2)
+          - os: macos-15         # → .dmg (arm64), unsigned here (macos-14 was retired on 2026-11-02, runner-images#13518)
           # macos-13 (Intel/x86_64) dropped — GitHub is retiring the Intel runners and jobs queue
           # indefinitely. Ship arm64 macOS for now; add Intel via a universal2 build later.
     runs-on: ${{ matrix.os }}
@@ -50,6 +51,16 @@ jobs:
         uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5
         with:
           version: "0.12.16"   # packaging/toolchain.env UV_VERSION
+
+      # Linux: freeze with uv's own CPython 3.12.10 (python-build-standalone), the interpreter the published Linux installers were built with
+      # (scripts/release/native/vm_build.sh, UV_PYTHON_PREFERENCE=managed). The runner's setup-python build links libz, libbz2, liblzma,
+      # libreadline, libtinfo and libuuid from the runner image; PyInstaller then ships those and the SBOM gate refuses them as unattributed.
+      - name: Linux - use uv's managed CPython 3.12.10 for the frozen sidecar
+        if: runner.os == 'Linux'
+        run: |
+          echo "UV_PYTHON_PREFERENCE=only-managed" >> "$GITHUB_ENV"
+          echo "UV_PYTHON_DOWNLOADS=manual" >> "$GITHUB_ENV"
+          UV_PYTHON_PREFERENCE=only-managed UV_PYTHON_DOWNLOADS=manual uv python install 3.12.10
 
       - name: Rust toolchain 1.98.1 (Tauri; packaging/toolchain.env RUST_VERSION)
         uses: dtolnay/rust-toolchain@18f0487477426dce244608110aa2660c2893deb7  # branch 1.98.1
@@ -122,10 +133,35 @@ jobs:
           mkdir -p ../../../packaging/dist
           { cargo test --locked && cargo test --locked -- --ignored --test-threads=1 real_sidecar_start_handshake real_sidecar_survives; } 2>&1 | tee ../../../packaging/dist/launcher-tests-windows.log
 
+      # The agent commands of the launcher (connect, list, disconnect) against the FROZEN sidecar just built, on every system: the credential is a
+      # private file, its value is never returned to the launcher, the grants are read-only, and disconnecting removes the file. This is the sidecar
+      # that ships; launcher-native.yml runs the same test against the source sidecar on every change.
+      - name: Agent commands through the frozen sidecar (all systems)
+        shell: bash
+        timeout-minutes: 15
+        working-directory: deploy/launcher/src-tauri
+        env:
+          RDO_SIDECAR: ${{ github.workspace }}/packaging/dist/redevops-sidecar${{ runner.os == 'Windows' && '.exe' || '' }}
+        run: cargo test --locked agents_commands -- --ignored --test-threads=1 --nocapture
+
       # --- Signing / notarization: staged (decision 4). Enabled per-OS in P2 when secrets exist. ---
       # - name: Sign & notarize (macOS)   if: runner.os == 'macOS' && secrets.APPLE_ID ...
       # - name: Sign (Windows)            if: runner.os == 'Windows' && secrets.WIN_CERT ...
 
+      # The SBOM under the name it is published with (sbom-<os>-<arch>.cdx.json), as a small artifact of its own: the release
+      # manifest (scripts/release/verify_signed.py release-manifest) refuses a platform without it, and the published-release
+      # check on main (packaging/acceptance/release_assets_check.py) fails a release that does not carry it.
+      - name: Name the SBOM for publication
+        id: sbomname
+        shell: bash
+        run: |
+          case "${{ matrix.os }}" in
+            ubuntu-24.04) n=sbom-linux-amd64 ;; ubuntu-24.04-arm) n=sbom-linux-arm64 ;;
+            windows-2022) n=sbom-windows-x64 ;; macos-15) n=sbom-macos-arm64 ;;
+            *) echo "no SBOM name for ${{ matrix.os }}"; exit 1 ;;
+          esac
+          mkdir -p packaging/dist/sbom-release && cp packaging/dist/sbom/sbom.cdx.json "packaging/dist/sbom-release/$n.cdx.json"
+          echo "name=$n" >> "$GITHUB_OUTPUT"
       - name: Upload installers
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
@@ -141,6 +177,13 @@ jobs:
             deploy/launcher/src-tauri/target/release/bundle/**/*.exe
             deploy/launcher/src-tauri/target/release/bundle/**/*.dmg
           if-no-files-found: warn
+
+      - name: Upload the SBOM for publication
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: ${{ steps.sbomname.outputs.name }}
+          path: packaging/dist/sbom-release/*.cdx.json
+          if-no-files-found: error
 
   acceptance-ubuntu:
     needs: bundle

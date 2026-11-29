@@ -523,7 +523,9 @@ def test_sr02_a_hostile_local_server_on_another_port_receives_nothing_it_can_rep
     try:
         # the victim navigates to the hostile page: the browser attaches every cookie it holds for 127.0.0.1
         # (the jar is shared with the sidecar's origin because cookies ignore the port)
-        with httpx.Client(cookies=victim.cookies) as browser:
+        # dict(...), not the Cookies object itself: starlette's TestClient now backs .cookies with httpx2's Cookies
+        # class, which plain httpx's own Cookies.__init__ does not recognise via isinstance (cross-library mismatch).
+        with httpx.Client(cookies=dict(victim.cookies)) as browser:
             browser.get(f"http://127.0.0.1:{srv.server_address[1]}/")
     finally:
         srv.shutdown()
@@ -1353,3 +1355,12 @@ def test_sr06_many_stalled_connections_do_not_exhaust_a_256_fd_sidecar():
             p.wait()
         p.stdout.close()
         p.stderr.close()
+
+
+def test_the_sign_in_panel_controls_meet_the_24px_target_size():
+    """WCAG 2.2 AA 2.5.8. Measured in Chromium before this rule: the About link was 126x17 CSS px, the summary 276x24;
+    with it both are 36 px tall. The static check keeps the padding from being dropped again."""
+    from pathlib import Path
+    js = (Path(__file__).resolve().parents[1] / "agentic_os" / "local_capability_shim.js").read_text()
+    assert '.ao-card summary{cursor:pointer;font-weight:600;color:#0a6d62;padding:6px 0}' in js
+    assert '.ao-card .ao-foot a{display:inline-block;min-height:24px;padding:6px 0;box-sizing:content-box}' in js

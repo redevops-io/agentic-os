@@ -25,7 +25,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 from . import approvals, qa as qamod, sentinel as sn
 from .client import ProductError
 from .hub import ProductHub
-from .principal import current_principal
+from .principal import SEPARATED, current_principal, may_decide
 from .registry import ProductSpec
 
 _TENANT = "demo"          # agentic_os.today.TodaySessions is built with this tenant in SampleProjectionProvider._today
@@ -348,6 +348,11 @@ class ProductProjectionsMixin:
 
     # -- the four existing views ---------------------------------------------------------------
     def _keep(self) -> bool:
+        """Whether the provider's own rows stay next to the product rows. The rule exists to keep demo rows away from real
+        approvals, so it applies to a provider that serves fixtures; a provider whose rows are real (a production deployment
+        reading its Mission Plane) always keeps them: dropping those would hide real missions."""
+        if not getattr(self, "serves_fixtures", True):
+            return True
         return bool(self.products_hub.registry.keep_sample_rows)
 
     def missions(self, project_id: str) -> List[dict]:
@@ -456,6 +461,8 @@ class ProductProjectionsMixin:
         principal = current_principal(hub.registry.single_owner)
         if not principal:
             raise TodayError(401, "principal_required", "Sign in to Projects so the product can attribute your decision.")
+        if not may_decide(principal):
+            raise TodayError(403, "separation_of_duties", SEPARATED)
         expected = str(kw.get("expected_digest") or "")
         try:
             a = hub.with_mode(spec.id, hub.sentinel(spec.id).action(rid, actor=f"projects:{principal}"))

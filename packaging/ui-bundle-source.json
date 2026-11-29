@@ -1,19 +1,19 @@
 {
- "_comment": "Where the Projects UI bundle (agentic_os/projects_ui) comes from. On the converged trunk it is NOT tracked in git: scripts/fetch_projects_ui.py (run by the wheel build hook, so by `pip install -e .` too) unpacks the pinned artifact packaging/ui-artifacts/projects-ui-root-2bbb9811.tgz (packaging/projects_ui.lock.json) into agentic_os/projects_ui, offline. Read by packaging/sbom/generate_source_offer.py and packaging/sbom/analyze.py and checked against the files by tests/test_ui_bundle_source_record.py. RE-PINNED 2026-11-19: the source commit is now a PUBLISHED commit of the public redevops-projects repository (source_commit_published: true) -- see packaging/projects_ui.lock.json's own _comment for why (the previous local, unpublished commit this bundle was built from was lost in the 2026-11-07 scratchpad wipe and could not be recovered; this build drops the features that only existed there). index.html, the JavaScript and the CSS are build output; hero.jpg is not (D-LIC-8 option c: it is dropped, never packed).",
+ "_comment": "Where the Projects UI bundle (agentic_os/projects_ui) comes from. On the converged trunk it is NOT tracked in git: scripts/fetch_projects_ui.py (run by the wheel build hook, so by `pip install -e .` too) unpacks the pinned artifact packaging/ui-artifacts/projects-ui-root-e6032e8e.tgz (packaging/projects_ui.lock.json) into agentic_os/projects_ui, offline. Read by packaging/sbom/generate_source_offer.py and packaging/sbom/analyze.py and checked against the files by tests/test_ui_bundle_source_record.py. RE-PINNED 2026-11-19: the source commit is now a PUBLISHED commit of the public redevops-projects repository (source_commit_published: true) -- see packaging/projects_ui.lock.json's own _comment for why (the previous local, unpublished commit this bundle was built from was lost in the 2026-11-07 scratchpad wipe and could not be recovered; this build drops the features that only existed there). index.html, the JavaScript and the CSS are build output; hero.jpg is not (D-LIC-8 option c: it is dropped, never packed). RE-PINNED 2026-11-24 to e6032e8e (redevops-projects PRs #28 and #29 on top of 2bbb9811). RE-PINNED 2026-11-27 to 616f5069 (release v0.4.0: the installed app's screens).",
  "repository": "https://github.com/redevops-io/redevops-projects",
  "base_commit": "84f17fceddb84d1af909a5919b5efbb2956b2b22",
  "base_commit_public": true,
- "source_commit": "2bbb98113cf44f0bb97cb3fc61930ae4ff6b555c",
- "source_tree": "5667b187be1d5221d63f50942cbf4b9d5addf330",
+ "source_commit": "616f50697504a6fa948accd607b6c7ca3a851a2c",
+ "source_tree": "847b54a73e3b686b5389f5019060a3d0146abe5c",
  "source_commit_published": true,
- "source_status": "public commit on the redevops-projects repository's own main branch, reachable today at https://github.com/redevops-io/redevops-projects/commit/2bbb98113cf44f0bb97cb3fc61930ae4ff6b555c (\"today: don't offer Snooze on live signals (the server can only refuse it)\", #26); descends from the public v0.2.0 release (base_commit) via PR #24 (shared routing, restore-last-place and connection states), PR #25 (agent audit findings) and #26.",
- "previous_source_commit": "ea9e53e56b4cbaa1afb22404a6468695e49c24fa",
+ "source_status": "public commit on the redevops-projects repository's own main branch, reachable today at https://github.com/redevops-io/redevops-projects/commit/616f50697504a6fa948accd607b6c7ca3a851a2c (\"Desktop screens: approvals, agents, applications (0.4.0)\", #42; release tag v0.4.0); descends from the public v0.2.0 release (base_commit).",
+ "previous_source_commit": "5ad1ebbca673fa25f5fcec5a56a125ff20d517be",
  "previous_bundle": "the entire previous local-source lineage (assets/index-76LJRJ18.js sha256 828bb55cbbdbc60df8ecad9fffc76ec3c0d2ba918c9b072d0d1d92b3a728649c, built from the now-unrecoverable local commit ea9e53e5, and its own ancestor chain back through 9a1788b1/5751e9e5/312a811a/2f24719e/ee958a01/2fdef7f5) is superseded; see packaging/projects_ui.lock.json's previous_pin for the full chain, kept as history.",
- "package_json_git_blob": "1fae6a7db7899b5ef1a45d4a5c5a2a7a960204f8",
- "package_json_sha256": "7f5d60f109331d32b1e9c684203a815e1b641c09d41d3c75f74d9667d75c8c98",
- "package_lock_git_blob": "af8ed38d2074179e60e0d974987be1092ee8c770",
- "package_lock_sha256": "376e2cd283f3c5fd8c240c85450805e52c4cb952326d09f64622f79dc0b58554",
- "lock_unchanged_since_base": true,
+ "package_json_git_blob": "580fbdc2a5a671bf1fafbbec197f4f5314ded3ae",
+ "package_json_sha256": "fe699cd1a1f2589499b05c2339bc930f49b63944428ee1539ad825d12efbaa77",
+ "package_lock_git_blob": "4f4b09f4d6100e5bb896cd2fdb1f053ad5ad9454",
+ "package_lock_sha256": "be9131dcbb9eb5237f084ac9365b2b6ffd884772e9421090d305c3bb694fbec0",
+ "lock_unchanged_since_base": false,
  "build": {
   "node": "v24.22.3",
   "npm": "11.19.1",
@@ -22,16 +22,17 @@
    "npm ci",
    "VITE_PROJECTS_API=/ npm run build -- --base=/"
   ],
-  "reproduced": "built three times from a clean git archive of the source commit, each in its own throwaway HOME, TMPDIR and npm cache (env -i, node v24.22.3, npm 11.19.1): index.html, the JavaScript and the CSS are byte-identical"
+  "reproduced": "built three times on 2026-11-27 from a clean `git archive` of the source commit, each in its own throwaway HOME, TMPDIR and npm cache (env -i, node v24.22.3, npm 11.19.1): identical archives; index.html, the JavaScript and the CSS are byte-identical to the files of the published v0.4.0 release asset."
  },
  "files": {
-  "index.html": "1bfab1341b116f0dad6768cca4f0f6fcafacab7e4fdbd9327331d796ba1f004c",
-  "assets/index-BLDZ6xHu.js": "135ce86d96051caecc3569b939b5095a0b46099d0c5e9a9dae3a70597bea3afc",
-  "assets/index-CQkwzXZc.css": "16f2605d92a4b1716a4a8a89a78be8a4a3b0299a017bd824e9391e478a8e268d"
+  "index.html": "c41aeba50a1426bf545a96913da35ad2f66420a8c1f082847b72d539ce409e1f",
+  "assets/index-BHfw9Wkv.css": "7c31ca8ae1f7e60c6a9e0840649c2080d7f7f2bb8a765cebd177f6307db15b35",
+  "assets/index-CtpXm1g8.js": "22d81e3a929c061385c71b8d86dc824f9f3c855b712ad9b70b1f8f8e872f2ca2",
+  "assets/mockDashboards-Lw4QGbeP.js": "6959df5eb1bdc38bbd3eb77e354093ab5c9e11ae514ad1298d96f21215245e08"
  },
  "artifact": {
-  "path": "packaging/ui-artifacts/projects-ui-root-2bbb9811.tgz",
-  "sha256": "55711fbd9c68dd97988d2fe1f6e557ae2d1abbab917dbc3c7380dbb2f27f86ab",
+  "path": "packaging/ui-artifacts/projects-ui-root-616f5069.tgz",
+  "sha256": "829e6e4b1b6535c7b3b07473d28943ec19bbbba32ec254b3a72cd47b2c0dde92",
   "lock": "packaging/projects_ui.lock.json",
   "pack_recipe": "scripts/make_projects_ui_artifact.py",
   "url": "",
@@ -41,6 +42,16 @@
   "tag": "v0.2.0",
   "commit": "84f17fceddb84d1af909a5919b5efbb2956b2b22"
  },
- "lock_change_since_base": "none: package.json and package-lock.json are byte-identical (same git blob ids) to the v0.2.0 base",
- "environment_flags_note": "the only build variable is VITE_PROJECTS_API=/; VITE_PROJECTS_SAMPLE_DATA no longer exists in this source line either"
+ "lock_change_since_base": "compared package by package with the v0.2.0 base: the five production packages (react, react-dom and what they need) are byte-identical entries (same version and integrity); the root entry changed (version 0.4.0, one script, one devDependency) and one dev-only package was added, pyodide 0.27.7 (MPL-2.0), which the build of this artifact does not use",
+ "environment_flags_note": "the only build variable is VITE_PROJECTS_API=/; VITE_PROJECTS_SAMPLE_DATA no longer exists in this source line either",
+ "lock_production_unchanged_since_base": true,
+ "lock_dev_additions_since_base": [
+  {
+   "name": "pyodide",
+   "version": "0.27.7",
+   "license": "MPL-2.0",
+   "dev": true,
+   "used_by": "npm run build:portable only (the portable dashboards page, a separate release asset); no pyodide code is in this artifact (index.html and the three files under assets/ contain no occurrence of 'pyodide')"
+  }
+ ]
 }
