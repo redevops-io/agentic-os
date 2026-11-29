@@ -55,7 +55,7 @@ class AppRegistry:
         * the app's name is its operator's name and is not the name of a bundled app.
 
         This adds NO authorization system: approval is enforced where it already is (the operator's ``/invoke``, the mission runtime's gate, the agent gateway), and scope
-        by the permissions the mission holds (``AGENTIC_OS_TENANT_LIMITS`` for a tenant caller). It refuses the app whose capabilities those checks could not classify."""
+        by the permissions the mission holds (the tenant limits, for a tenant caller: docs/SECURITY_MODEL.md). It refuses the app whose capabilities those checks could not classify."""
         return self.register(manifest, operator, external=True)
 
     def ensure(self, manifest: AppManifest, operator) -> RegisteredApp:
