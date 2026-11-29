@@ -19,9 +19,9 @@ an updated image gets a new tag.
 | Pinned base | `python:3.12-slim@sha256:4840d514c583a4d3d8cad3940e68dee6f0f6f3635c12fcd0a3d74c21a5b93a54` |
 | Current base index (checked 2026-11-13) | `python:3.12-slim` = `sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b` (image created 2026-11-05, Python 3.12.16, on `debian:trixie-slim` `sha256:7378260c...`); still `1:1.3.dfsg+really1.3.1-1+b1`, so re-pinning does not help |
 | Debian base | `debian:trixie-slim` newest dated tag `trixie-20261104-slim` (before the DSA); still `+b1` |
-| Status | open, waiting for a patched base image |
+| Status | patched base available since 2026-11-28 (checked 2026-11-29); no image has been rebuilt; see "Re-check 2026-11-29" below |
 | Owner | Alex |
-| Next action | run the re-check below; when `python:3.12-slim` ships `1:1.3.dfsg+really1.3.1-1+deb13u1` or later, decide whether to build a new tag (`0.6.2` or the next release); not before |
+| Next action | the patched base is available: decide whether to build a new tag (`0.6.2` or the next release) and from which ref; the build and verification steps are under "When a patched base is available" |
 | Public statement | the v0.6.1 release notes: "We will evaluate and publish updated images when a suitable patched base becomes available." No date is promised |
 
 Evidence of the 2026-11-13 re-check: Debian security tracker pages for `zlib`, CVE-2026-76844, CVE-2026-85091 and DSA-6613-1;
@@ -55,6 +55,17 @@ Record it here (digest, date) first. Rebuilding is a separate decision: it needs
 `oci-release.yml` dispatch from a ref that carries the new base digest, and the same verification as `0.6.1` (cosign by digest,
 `gh attestation verify`, a smoke run, a Trivy comparison). Pin the base by digest in `Dockerfile` and `Dockerfile.projects`.
 
+### Re-check 2026-11-29
+
+| Check | Result |
+|---|---|
+| Debian tracker, `zlib` | trixie `1:1.3.dfsg+really1.3.1-1+deb13u1` (fixed); CVE-2026-85091 listed under resolved issues |
+| `python:3.12-slim` index | `sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016` (last pushed 2026-11-28; amd64 `sha256:4a68d3169325...`, arm64 `sha256:d85015f061f0...`), Python 3.12.16, Debian 13.8 |
+| `zlib1g` installed in that base | `1:1.3.dfsg+really1.3.1-1+deb13u1` (the fixed version) |
+| Trivy 0.76.2 on that index digest, HIGH and CRITICAL | 0 CRITICAL, 54 HIGH; no `zlib1g` finding; one finding has a Debian fix: `libzstd1`, CVE-2026-124851, fixed in `1.5.7+dfsg-1+deb13u1` |
+
+R-1 is therefore closed for the base image. The published `0.6.1` images are unchanged (published digests and tags are never changed) and still carry the two zlib1g findings until a new tag is built. Whether to build one, under which tag and from which ref, is open; the base's remaining `libzstd1` fix is a reason to look again at the base just before that build.
+
 ## R-2: HIGH findings without an upstream fix
 
 47 of the 49 HIGH findings per image have no fixed version in Debian 13 (`bsdutils`, `login`, `mount`, `util-linux`,
@@ -67,3 +78,4 @@ and are carried by the base. Nothing can be applied until Debian ships fixes; th
 | Date | Change |
 |---|---|
 | 2026-11-13 | Record created; v0.6.1 release notes updated to the evaluate-and-publish wording; base checked, still unpatched |
+| 2026-11-29 | Base re-checked: `python:3.12-slim` `sha256:5b5fe805...` carries the fixed zlib1g; no rebuild done |
