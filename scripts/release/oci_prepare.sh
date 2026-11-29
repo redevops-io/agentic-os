@@ -53,6 +53,10 @@ if [ -z "${OCI_CLEAN_ENV:-}" ]; then
 fi
 
 # ---------------------------------------------------------------- configuration
+# Ephemeral permissions key. The runtime refuses to start without one (a key is provisioned once, on purpose: docs/PERMISSIONS_MIGRATION.md). This rehearsal makes a
+# fresh one per run and holds it ONLY in this process's environment: never in a file, never in the consumer compose file, never on a command line (`docker run -e NAME`
+# and the compose `environment: [NAME]` form take the value from the environment). It is never printed, and the "run" stage checks that it appears in no file under $OUT.
+PERMISSIONS_KEY=$(openssl rand -base64 16); export PERMISSIONS_KEY
 PORT=${OCI_REGISTRY_PORT:-55100}
 REG=localhost:$PORT
 REGISTRY_NAME=aos-oci-registry
@@ -310,7 +314,7 @@ services:
   runtime:
     image: $REG/redevops-runtime@$ridx
     ports: ["127.0.0.1:55303:8080"]
-    environment: ["AGENTIC_OS_HOME=/data"]
+    environment: ["AGENTIC_OS_HOME=/data", "PERMISSIONS_KEY"]   # PERMISSIONS_KEY: pass it from the environment (provision one once with 'agentic-os permissions key --env-file'); the value is never written here
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -377,7 +381,7 @@ stage_run() {
     [ "$a" = arm64 ] && hp=$lp || hp=$((lp + 100))
     docker rm -f "$cn" > /dev/null 2>&1 || true
     extra=(--read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp)
-    if [ "$n" = redevops-runtime ]; then extra+=(-e AGENTIC_OS_HOME=/data --tmpfs /data:uid=10001,gid=10001 --tmpfs /app/.agentic-os:uid=10001,gid=10001); else extra+=(-e "PROJECTS_ALLOWED_HOSTS=127.0.0.1:$hp" --tmpfs /home/app:uid=10001,gid=10001); fi
+    if [ "$n" = redevops-runtime ]; then extra+=(-e AGENTIC_OS_HOME=/data -e PERMISSIONS_KEY --tmpfs /data:uid=10001,gid=10001 --tmpfs /app/.agentic-os:uid=10001,gid=10001); else extra+=(-e "PROJECTS_ALLOWED_HOSTS=127.0.0.1:$hp" --tmpfs /home/app:uid=10001,gid=10001); fi
     t0
     docker run -d --name "$cn" --platform "linux/$a" -p "127.0.0.1:$hp:$cp" --label aos-rel=1 "${extra[@]}" "$REG/$n@$ad" > /dev/null
     st=starting
@@ -395,6 +399,15 @@ print(json.dumps({'image':'$n','arch':'$a','mode':'$mode','digest':'$ad','health
     docker rm -f "$cn" > /dev/null
   done; done; done
   cat "$R/run-summary.jsonl"
+  check_key_not_persisted
+}
+
+check_key_not_persisted() {
+  # the ephemeral key must be in no file we wrote (results, logs, compose file, scans); a hit fails the rehearsal
+  if grep -rlF -- "$PERMISSIONS_KEY" "$OUT/results" "$OUT/logs" "$OUT/consumer" "$OUT/scans" 2>/dev/null | grep -q .; then
+    echo "KEY-PERSISTED: the ephemeral PERMISSIONS_KEY appears in a file under $OUT" | tee -a "$R/verify.txt"; return 1
+  fi
+  echo "ok: the ephemeral PERMISSIONS_KEY appears in no file under results/, logs/, consumer/ or scans/" | tee -a "$R/verify.txt"
 }
 
 stage_export() {
