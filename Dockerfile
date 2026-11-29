@@ -10,6 +10,8 @@ ARG SOURCE_DATE_EPOCH
 COPY pyproject.toml README.md modules.yaml hatch_build.py LICENSE LICENSE-COMMONS-CLAUSE LICENSE.md LICENSING.md ./
 COPY agentic_os ./agentic_os
 COPY deploy/assets ./deploy/assets
+# The PyPI dependency set of the 0.6.1 image (packaging/oci-constraints): the 0.6.2 patch re-pins the base, it does not move dependencies.
+COPY packaging/oci-constraints/0.6.1-runtime.txt ./constraints.txt
 # The hook fetches the Projects UI bundle from a release, which the control plane does not serve; skip it so
 # the build needs no download besides the pinned git dependencies (set for this RUN only). (Dockerfile.projects keeps the fetch.)
 # git is needed to resolve the git-pinned runtime-contracts dependency; install it for the build and
@@ -18,7 +20,7 @@ COPY deploy/assets ./deploy/assets
 # PIP_NO_CACHE_DIR also reaches the
 # isolated build-environment pip that --no-cache-dir does not (it left /root/.cache/pip in the image).
 RUN apt-get update && apt-get install -y --no-install-recommends git \
- && AGENTIC_OS_SKIP_UI_FETCH=1 PIP_NO_CACHE_DIR=1 pip install --no-cache-dir . \
+ && AGENTIC_OS_SKIP_UI_FETCH=1 PIP_NO_CACHE_DIR=1 pip install --no-cache-dir -c constraints.txt . \
  && apt-get purge -y git && apt-get autoremove -y \
  && rm -rf /var/lib/apt/lists/* /var/log/apt /var/log/dpkg.log /var/log/alternatives.log /var/cache/ldconfig/aux-cache
 # Run unprivileged. The control plane writes only under /data (permissions plane) and

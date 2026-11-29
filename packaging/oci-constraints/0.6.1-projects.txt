@@ -1,0 +1,23 @@
+# PyPI dependency versions installed in ghcr.io/redevops-io/redevops-projects:0.6.1 (index sha256:616633b471afb3fe222f2766f9f7cdebed9b9c4c5174bd0b9b8e1a68d356f971), captured with 'pip freeze' on linux/amd64 (the arm64 set is identical).
+# Used as 'pip install -c' by the 0.6.2 patch so that a rebuild changes the base layer and nothing else. Git-sourced dependencies are pinned by commit in pyproject.toml.
+PyYAML==6.0.3
+annotated-doc==0.0.6
+annotated-types==0.8.0
+anyio==4.16.0
+certifi==2026.10.23
+cffi==2.1.1
+click==8.5.1
+cryptography==50.0.2
+fastapi==0.162.6
+h11==0.16.0
+httpcore==1.0.9
+httpx==0.28.1
+idna==3.20
+opentelemetry-api==1.45.2
+pycparser==3.12
+pydantic==2.14.3
+pydantic_core==2.50.4
+starlette==1.10.0
+typing-inspection==0.4.5
+typing_extensions==4.16.0
+uvicorn==0.54.0
