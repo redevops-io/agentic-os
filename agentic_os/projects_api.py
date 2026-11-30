@@ -1791,8 +1791,8 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
     from agentic_os.agent_gateway.auth import GatewayAuthError
 
     default_pid = (prov.projects() or [{"id": "customer-ops"}])[0].get("id", "customer-ops")
-    _GRANTS = {"projects.read", "missions.read", "sources.read"} | ({"dashboards.read", "knowledge.read"} if local_agents is not None else set())
-    _SHARED_GRANTS = _GRANTS - {"dashboards.read", "knowledge.read"}          # the shared bearer never reads the dashboards or a person's documents
+    _GRANTS = {"projects.read", "missions.read", "sources.read"} | ({"dashboards.read", "knowledge.read", "memory.read"} if local_agents is not None else set())
+    _SHARED_GRANTS = _GRANTS - {"dashboards.read", "knowledge.read", "memory.read"}          # the shared bearer never reads the dashboards or a person's documents
     _LOCAL_GRANTS = set(_GRANTS)             # an installed app's own agents: also what its screen may give, once known (below)
     # the installed app: its own screen, behind the local session, is where a person connects agents and decides
     desktop_ui = bool(getattr(app.state, "desktop_ui", False))
@@ -1846,6 +1846,19 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
         def note(self, agent=""):
             desktop = getattr(app.state, "desktop_sources", None)
             return self.NONE_AUTHORIZED if desktop is not None and not desktop.agent_projections(default_pid, agent) else ""
+
+    class _Memory:
+        """Relationship memory the person chose to keep, for a connected agent that holds ``memory.read`` AND was given categories by the person
+        (agentic_os/user_context/relationships/agents.py). The installed app's memory object is looked up at each call; without one, nothing."""
+        def read(self, agent, scopes, query="", limit=5):
+            mem = getattr(app.state, "relationship_memory", None)
+            if mem is None:
+                return {"items": [], "note": "relationship memory is not available in this installation"}
+            try:
+                from agentic_os.local_agents import GRANTABLE as _grantable
+                return mem.agent_read(agent, tuple(s for s in scopes if s in _grantable), query=query, limit=limit)
+            except Exception:                                    # noqa: BLE001
+                return {"items": [], "note": "relationship memory could not be read"}
 
     class _StaticVerifier:
         """Maps the configured bearer to a read-only principal, or a connected local agent's token to that agent; anything else →
@@ -1936,6 +1949,7 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
     registry = build_read_registry(projections=_Projections(), missions=_Missions(), sources=_Sources(),
                                    dashboards=_Dashboards() if (agents is not None or oauth is not None or local_agents is not None) else None,
                                    knowledge=_Knowledge() if local_agents is not None else None,
+                                   memory=_Memory() if local_agents is not None else None,
                                    scope=tenant_project_scope)
     hub = getattr(prov, "products_hub", None)
     if hub is not None and (agents is not None or oauth is not None):
@@ -2530,6 +2544,11 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
     desktop = DesktopSourceAuthority(capability) if capability is not None else None
     app.state.desktop_sources = desktop
     if desktop is not None:
+        try:
+            from .knowledge.session_graphs import SessionGraphs
+            desktop.session_graphs = SessionGraphs()            # graphs derived from registered documents: private, temporary, dropped with the registration
+        except ImportError:                                     # the optional graph feature is not part of this build: registrations are unaffected
+            pass
         from .desktop_sources import SessionContextMiddleware, close_on_shutdown
         app.add_middleware(SessionContextMiddleware)            # the request's gate-validated session, for code that has no Request
         close_on_shutdown(app, desktop)                         # the end of the process revokes every registration

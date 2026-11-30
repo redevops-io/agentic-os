@@ -31,7 +31,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 ENV_DIR = "AGENTIC_OS_LOCAL_AGENTS_DIR"
 #: what ANY way of connecting an agent can grant: reading. The command line grants nothing else, so an agent that can run
 #: commands cannot give itself more.
-GRANTABLE = ("projects.read", "missions.read", "sources.read", "dashboards.read", "knowledge.read")
+GRANTABLE = ("projects.read", "missions.read", "sources.read", "dashboards.read", "knowledge.read", "memory.read")
 #: permissions of the tools that work with applications and media. Only the person at the app gives these, on its screen
 #: (projects/desktop_api.py), and only for tools this installation serves.
 ACTING = ("apps.use", "apps.records.read", "apps.records.write", "apps.install", "media.read", "media.edit", "media.generate")
@@ -40,6 +40,7 @@ WRITING = frozenset({"apps.records.write", "apps.install", "media.edit", "media.
 #: knowledge.read (passages from the person's registered documents) is NOT a default either: it is the only grant that lets what a person wrote reach the
 #: program that connected the agent, and that program may send it to the model it uses. sources.read finds the NAMES of sources and never their content.
 #: dashboards.read is NOT a default: the dashboards hold test results and business figures, so it is granted by naming it.
+#: memory.read (recorded relationship memory of the person) is NOT a default either, and holding it reads nothing until the person also chooses the categories for that agent.
 DEFAULT_GRANTS = ("projects.read", "missions.read", "sources.read")
 TOKEN_PREFIX = "rla_"                                   # rAIls local agent
 SCHEMA = "agentic-os.local-agents/1"
@@ -267,7 +268,7 @@ def discover_gateway(directory: "str | Path") -> Dict[str, Any]:
 # ── authority: what a connected agent may do, for how long ───────────────────────────────────────────────
 
 #: which capabilities each grant covers in the agent's authority envelope. max_tier 0: nothing side-effecting can run under it.
-GRANT_PATTERNS = {"projects.read": "projects.*", "missions.read": "missions.*", "sources.read": "sources.*", "dashboards.read": "dashboards.*", "knowledge.read": "knowledge.*"}
+GRANT_PATTERNS = {"projects.read": "projects.*", "missions.read": "missions.*", "sources.read": "sources.*", "dashboards.read": "dashboards.*", "knowledge.read": "knowledge.*", "memory.read": "memory.*"}
 DEFAULT_DAYS = 30.0
 MAX_DAYS = 90.0
 TENANT = "local"

@@ -369,8 +369,11 @@ def _summary(values: Mapping[str, Any]) -> str:
 
 # ── apply ────────────────────────────────────────────────────────────────────────────────────────────────────
 def apply_steps(entries: Sequence[Entry], app_store: Any, tenant: str, *, proposal_id: str, digest: str, approve: Sequence[str], acknowledge: Sequence[str] = (),
-                by: str, today: Optional[_dt.date] = None) -> Dict[str, Any]:
-    """Apply the steps the person named, and only those. Recomputes the proposal first: if it is no longer what they were shown, nothing is written."""
+                by: str, today: Optional[_dt.date] = None, on_applied: Optional[Callable[[List[Dict[str, Any]]], Any]] = None) -> Dict[str, Any]:
+    """Apply the steps the person named, and only those. Recomputes the proposal first: if it is no longer what they were shown, nothing is written.
+
+    ``on_applied`` (relationship memory's recorder) is called once with the steps that were NEWLY applied (ids only, no field of a record); it can never change
+    what was applied, and whatever it raises is ignored: recording a memory is not a condition of applying a step."""
     cur = propose(entries, app_store, tenant, today=today)
     prop = next((p for p in cur["proposals"] if p["proposal_id"] == proposal_id), None)
     if prop is None or prop["digest"] != digest:
@@ -378,6 +381,7 @@ def apply_steps(entries: Sequence[Entry], app_store: Any, tenant: str, *, propos
     if prop["skipped"] is not None:
         return {"status": "refused", "message": prop["skipped"]["why"], "results": []}
     results = []
+    applied_now: List[Dict[str, Any]] = []
     for step in prop["steps"]:
         sid = step["step_id"]
         if sid not in approve:
@@ -398,6 +402,16 @@ def apply_steps(entries: Sequence[Entry], app_store: Any, tenant: str, *, propos
             results.append({"step_id": sid, "result": "refused", "problems": [str(e)[:160]]})
             continue
         results.append({"step_id": sid, "result": "applied", "record_id": rec["id"], "replayed": bool(rec.get("replayed"))})
+        if not rec.get("replayed"):
+            src = prop["source"]
+            applied_now.append({"step_id": sid, "rule_id": prop["rule_id"], "rule_title": prop["rule_title"], "app": step["app"], "collection": step["collection"], "record_id": rec["id"],
+                                "trigger": {"app": src["app"], "collection": src["collection"], "record_id": src["record_id"]}, "proposal_id": proposal_id,
+                                "values_digest": hashlib.sha256(canonical(step["values"])).hexdigest()})
+    if on_applied is not None and applied_now:
+        try:
+            on_applied(applied_now)
+        except Exception:                                    # noqa: BLE001
+            pass
     return {"status": "ok", "proposal_id": proposal_id, "results": results}
 
 

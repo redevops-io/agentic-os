@@ -334,6 +334,8 @@ class DesktopSourceAuthority:
             from .knowledge.local_indexer import LocalKnowledgeIndexer
             indexer = LocalKnowledgeIndexer()
         self.indexer = indexer
+        #: graphs derived from registered documents (``knowledge.session_graphs``): one store per registration, dropped with it, never the person's relationship memory
+        self.session_graphs: Any = None
         capability.add_session_end_listener(self._sessions_ended)     # sign-out, expiry and eviction revoke before they return
 
     # the index the scans fill: whatever it holds for a source is dropped with the registration; a retrieval path of it asks this object first
@@ -540,6 +542,12 @@ class DesktopSourceAuthority:
                     r.agents[agent_id] = tuple(grants)
         return self.agent_sources(request, agent_id)
 
+    def is_live_source(self, source_id: str) -> bool:
+        """Is a registration with this source id live right now (confirmed, not revoked, not pending)? For code that may keep something derived from a document only while the
+        person's authorization for it stands (relationship memory's evidence-backed relationships)."""
+        with self._lock:
+            return any(r.source_id == source_id and not r.revoked and not r.pending for r in self._registrations)
+
     def sync_agent(self, agent_id: str, grants: tuple) -> int:
         """Called with the agent's grants as they are at each of its calls: an authorization made under other grants (``knowledge.read`` taken away, and
         perhaps given back) no longer stands, and the person chooses again."""
@@ -595,8 +603,21 @@ class DesktopSourceAuthority:
             r.revoked = True
 
     def _drop_derived(self, reg: _Registration) -> str:
-        """Drop what the scan left for this source (the indexer's content), unless another registration of the same source id still holds it.
-        ``dropped``, ``drop_failed``, ``shared`` or ``none``; a failure never undoes the revocation (access is already gone)."""
+        """Drop what the scan left for this source (the indexer's content and any graph derived from it), unless another registration of the same source id still
+        holds it. ``dropped``, ``drop_failed``, ``shared`` or ``none``; a failure never undoes the revocation (access is already gone). The person's own
+        relationship memory is not derived from a registration and is never touched here."""
+        index = self._drop_index(reg)
+        if index == "shared":
+            return index
+        graphs = getattr(self, "session_graphs", None)
+        if graphs is None or not reg.audited:
+            return index
+        graph = graphs.drop(reg.project, reg.source_id)
+        if "drop_failed" in (index, graph):
+            return "drop_failed"
+        return "dropped" if "dropped" in (index, graph) else index
+
+    def _drop_index(self, reg: _Registration) -> str:
         with self._lock:
             if any(r.project == reg.project and r.source_id == reg.source_id and not r.revoked for r in self._registrations):
                 return "shared"
@@ -652,6 +673,12 @@ class DesktopSourceAuthority:
             self._detach(gone)
             self._proposals = []
         self._finish_revoked(gone, "shutdown")
+        graphs = getattr(self, "session_graphs", None)
+        if graphs is not None:                                 # every graph derived from a document goes with the process, like the index
+            try:
+                graphs.close()
+            except Exception as e:                             # noqa: BLE001
+                log.warning("source registration: the session graphs could not be removed (%s)", type(e).__name__)
         close_indexer = getattr(self._indexer, "close", None) if self._owns_indexer else None
         if callable(close_indexer):                            # the default indexer's private directory goes with the process
             try:

@@ -14,7 +14,8 @@ from agentic_os.user_context.model import Entry
 
 ROOT = Path(__file__).resolve().parent.parent
 DOC = (ROOT / "docs" / "EDITION_BOUNDARY.md").read_text()
-NEW_COMMUNITY = ("agentic_os/user_context", "agentic_os/knowledge", "agentic_os/model_egress.py", "agentic_os/sidekick/followup.py", "agentic_os/projects/context_api.py")
+NEW_COMMUNITY = ("agentic_os/user_context", "agentic_os/knowledge", "agentic_os/model_egress.py", "agentic_os/sidekick/followup.py", "agentic_os/projects/context_api.py",
+                 "agentic_os/user_context/relationships", "agentic_os/knowledge/session_graphs.py", "agentic_os/projects/memory_api.py")
 
 
 def python_files(rel: str):

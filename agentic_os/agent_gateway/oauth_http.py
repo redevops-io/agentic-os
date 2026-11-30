@@ -69,6 +69,7 @@ GRANT_TEXT = {"projects.read": "See the project list and a project's status",
               "missions.read": "See missions, how they were planned, and what waits for approval",
               "sources.read": "Search the names of connected knowledge sources",
               "knowledge.read": "Read passages from the documents you registered. The program you connect can send what it reads to the model it uses",
+              "memory.read": "Read relationship memory you chose to keep (your recorded choices and workflow history), only the categories you choose for this agent. The program you connect can send what it reads to the model it uses",
               "dashboards.read": "Read dashboard figures from your business applications. Names of people and companies in tables are not masked",
               **PRODUCT_GRANTS, **APP_RECORD_GRANTS, **ECONOMICS_GRANTS, **MEDIA_GRANTS, **MARKET_GRANTS, **APP_DEFINITION_GRANTS}
 

@@ -68,7 +68,7 @@ def test_there_is_no_grant_for_everything_and_an_unknown_grant_is_refused(tmp_pa
             store.connect("x", grants=bad)
     with pytest.raises(LocalAgentError):
         store.connect("   ")
-    assert store.list() == [] and set(GRANTABLE) == {"projects.read", "missions.read", "sources.read", "dashboards.read", "knowledge.read"}      # knowledge.read: passages of registered documents, never a default
+    assert store.list() == [] and set(GRANTABLE) == {"projects.read", "missions.read", "sources.read", "dashboards.read", "knowledge.read", "memory.read"}      # knowledge.read: passages of registered documents, never a default; memory.read: recorded relationship memory, never a default and nothing until the person chooses categories
 
 
 def test_a_revoked_agent_is_nobody_and_an_unreadable_store_admits_nobody(tmp_path):

@@ -19,6 +19,11 @@ from agentic_os.user_context import ContextError, UserContextStore, resolve
 from agentic_os.user_context.model import MAX_ENTRIES, validate_entry
 from agentic_os.user_context.portability import apply_import, export_pack, preview_import
 
+try:                                                           # relationship memory is optional: Your context works identically without it (tests/test_user_context_independence.py)
+    from agentic_os.user_context.relationships import RelationshipMemory, from_context_dir
+except ImportError:                                            # the package removed from a build
+    RelationshipMemory = from_context_dir = None               # type: ignore[assignment,misc]
+
 from . import context_policies
 from .desktop_api import TENANT, require_local_person
 
@@ -29,13 +34,20 @@ CONFIRM_REMOVE_ALL = "remove all my context"
 class ContextService:
     """What the routes and Sidekick share: the store, the application store and the capability registry."""
 
-    def __init__(self, store: UserContextStore, app_store: Any, registry: CapabilityRegistry, egress: Optional[ModelEgress] = None):
+    def __init__(self, store: UserContextStore, app_store: Any, registry: CapabilityRegistry, egress: Optional[ModelEgress] = None,
+                 memory: Any = None):
         self.store, self.app_store, self.registry = store, app_store, registry
+        # relationship memory: off until the person turns a category on; None when the package is not part of this build. Nothing below depends on it.
+        self.memory = memory if memory is not None else (from_context_dir(store.dir, evidence_authorized=self._evidence_authorized) if from_context_dir is not None else None)
         self.egress = egress if egress is not None else ModelEgress(store.dir)
         self.app: Any = None                                     # set by mount(): where the desktop source authority lives
 
     def authority(self):
         return getattr(getattr(self.app, "state", None), "desktop_sources", None)
+
+    def _evidence_authorized(self, source_id: str) -> bool:
+        auth = self.authority()
+        return bool(auth is not None and hasattr(auth, "is_live_source") and auth.is_live_source(source_id))
 
     def context_lines(self, limit: int = 8) -> List[str]:
         """The person's own words that help read a question (their terms, objectives and notes), for a model that was authorized to receive them."""
@@ -89,7 +101,29 @@ class ContextService:
     def followups(self, only: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
         if self.app_store is None:
             raise ContextError("apps_off", "Applications are not turned on in this installation.")
-        return followup.propose(self.store.list(), self.app_store, TENANT, only=only)
+        out = followup.propose(self.store.list(), self.app_store, TENANT, only=only)
+        if self.memory is not None and self.memory.any_enabled():
+            # past choices that shaped THIS proposal, each cited with provenance and completeness; outside the proposals, so a proposal's digest never depends on memory
+            try:
+                out["memory"] = self.memory.cited_factors(entry_ids=[a["entry_id"] for a in out["context"]["applied"]], rule_ids=[p["rule_id"] for p in out["proposals"]])
+            except (ContextError, Exception):                                    # noqa: BLE001
+                out["memory"] = {"enabled": True, "factors": [], "unavailable": True, "statement": "Relationship memory could not be read, so nothing is cited from it."}
+        return out
+
+    def memory_lines(self) -> List[str]:
+        """Relationship memory as lines for a model: only if the person authorized an endpoint for the ``memory`` category; each line carries its provenance."""
+        try:
+            return self.memory.model_lines(self.egress) if self.memory is not None else []
+        except Exception:                                                        # noqa: BLE001
+            return []
+
+    def remember_entry(self, entry: Any) -> None:
+        """Record a context entry in relationship memory if its category is on. Never raises: a memory is not a condition of saving context."""
+        try:
+            if self.memory is not None:
+                self.memory.record_entry(entry)
+        except Exception:                                                        # noqa: BLE001
+            pass
 
 
 def _err(e: ContextError) -> HTTPException:
@@ -98,9 +132,9 @@ def _err(e: ContextError) -> HTTPException:
 
 
 def mount(app: Any, *, store: UserContextStore, app_store: Any, registry: CapabilityRegistry, egress: Optional[ModelEgress] = None,
-          clock: Optional[Callable[[], Any]] = None) -> Dict[str, RoutePolicy]:
+          clock: Optional[Callable[[], Any]] = None, memory: Optional[RelationshipMemory] = None) -> Dict[str, RoutePolicy]:
     policies: Dict[str, RoutePolicy] = {}
-    svc = ContextService(store, app_store, registry, egress)
+    svc = ContextService(store, app_store, registry, egress, memory)
     svc.app = app
     egress = svc.egress
     app.state.user_context = svc
@@ -156,6 +190,7 @@ def mount(app: Any, *, store: UserContextStore, app_store: Any, registry: Capabi
             e = store.add(body, actor=who, source="user")
         except ContextError as e:
             raise _err(e) from None
+        svc.remember_entry(e)
         return {"entry": e.to_dict(), "declared_by": declared, "conflicts": [c for c in store.conflicts() if e.id in c["entry_ids"]],
                 **({} if declared or e.kind in ("term", "note", "objective") else {"warning": "No workflow uses this key yet, so it will not change anything."})}
     changing("POST /api/context/entries", "context.add_entry")
@@ -173,6 +208,7 @@ def mount(app: Any, *, store: UserContextStore, app_store: Any, registry: Capabi
             e = store.update(entry_id, body, actor=who, expected_version=expected if isinstance(expected, int) else None)
         except ContextError as e:
             raise _err(e) from None
+        svc.remember_entry(e)
         return {"entry": e.to_dict(), "declared_by": declared, "conflicts": [c for c in store.conflicts() if e.id in c["entry_ids"]]}
     changing("PUT /api/context/entries/{entry_id}", "context.update_entry")
 
@@ -185,6 +221,7 @@ def mount(app: Any, *, store: UserContextStore, app_store: Any, registry: Capabi
             e = store.set_enabled(entry_id, body["enabled"], actor=who)
         except ContextError as err:
             raise _err(err) from None
+        svc.remember_entry(e)
         return {"entry": e.to_dict(), "conflicts": [c for c in store.conflicts() if e.id in c["entry_ids"]]}
     changing("POST /api/context/entries/{entry_id}/enabled", "context.enable_entry")
 
@@ -262,9 +299,17 @@ def mount(app: Any, *, store: UserContextStore, app_store: Any, registry: Capabi
         if body.get("confirm") != CONFIRM_REMOVE_ALL:
             raise HTTPException(422, {"error": "confirmation_required", "detail": f'Type "{CONFIRM_REMOVE_ALL}" to confirm.'})
         try:
-            return {"removed": store.clear(actor=who)}
+            removed = store.clear(actor=who)
         except ContextError as e:
             raise _err(e) from None
+        # "Remove everything" removes the relationship memory too, and says whether a check of its files found anything left
+        mem = None
+        try:
+            if svc.memory is not None and (svc.memory.any_enabled() or svc.memory.graphs_dir.exists()):
+                mem = svc.memory.erase_all(actor=who)
+        except Exception:                                                        # noqa: BLE001
+            mem = {"verified": False, "remnants": [], "note": "Relationship memory could not be removed or checked. Your context was removed."}
+        return {"removed": removed, **({"memory": mem} if mem is not None else {})}
     changing("POST /api/context/remove-all", "context.remove_all")
 
     @app.post("/api/context/recover")
@@ -294,7 +339,7 @@ def mount(app: Any, *, store: UserContextStore, app_store: Any, registry: Capabi
                 and all(isinstance(x, str) for x in approve + ack)):
             raise HTTPException(422, {"error": "bad_request", "detail": "proposal_id, digest and the steps to approve are required."})
         out = followup.apply_steps(store.list(), app_store, TENANT, proposal_id=body["proposal_id"], digest=body["digest"], approve=approve, acknowledge=ack,
-                                   by=f"{who} (Sidekick follow-up)")
+                                   by=f"{who} (Sidekick follow-up)", on_applied=svc.memory.record_applied if svc.memory is not None else None)
         if out["status"] == "stale":
             raise HTTPException(409, {"error": "stale", "detail": out["message"]})
         if out["status"] == "refused":
@@ -332,6 +377,10 @@ def mount(app: Any, *, store: UserContextStore, app_store: Any, registry: Capabi
         who = require_local_person(request).principal
         return {"revoked": egress.revoke(auth_id, actor=who), **_egress_view()}
     changing("DELETE /api/model-egress/{auth_id}", "model_egress.revoke")
+    if svc.memory is not None:
+        from . import memory_api
+        from agentic_os.local_agents import LocalAgentStore
+        policies.update(memory_api.mount(app, memory=svc.memory, agents=LocalAgentStore.from_env, store=store, on_entry=svc.remember_entry))
     return policies
 
 

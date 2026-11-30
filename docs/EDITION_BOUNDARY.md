@@ -28,6 +28,7 @@ fails closed on a missing or different one. Nothing here decides which tenant a 
 | User context for Sidekick and applications: one person's own preferences, rules, terms, objectives and workflow conventions in a private local file. Capabilities DECLARE the keys they honour; context changes what is proposed, never an approval, grant, policy or egress decision. Export and import are a local file operation | `user_context/*`, `sidekick/followup.py`, `projects/context_api.py` |
 | Local knowledge retrieval over folders the person registers: one session-scoped lease per source (no per-document permissions), full-text search, extractive answers with citations | `knowledge/*`, `sources_rag.py`, `desktop_sources.py` |
 | Model egress authorization: the person authorizes each model endpoint for named kinds of their own content; a configured endpoint authorizes nothing | `model_egress.py` |
+| Relationship memory: one person's own recorded preferences, decisions, workflow history and runtime learning in local graphs (one scope per category, explicit retention, provenance on every edge, deletion with a remnants check, export/import with imports switched off); session-document graphs that end with their registration. Scope-only: no principal parameter, no per-node or per-edge permission, no sharing | `user_context/relationships/*`, `knowledge/session_graphs.py`, `projects/memory_api.py` |
 
 ### Enterprise only (must not be in this artifact)
 

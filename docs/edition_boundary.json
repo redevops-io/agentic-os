@@ -64,6 +64,10 @@
     {
       "capability": "tenant-scoped grants and revocation epochs on the permissions plane, enforced fail-closed",
       "test": "tests/test_permissions_agpl_regression.py::test_a_tenant_scoped_grant_never_matches_a_missing_tenant_context"
+    },
+    {
+      "capability": "relationship memory: local graphs of one person's recorded preferences, decisions, workflow history and learning; scope-only port, retention, provenance, deletion, export/import",
+      "test": "tests/test_relationship_memory_edition.py"
     }
   ],
   "enterprise_only": [

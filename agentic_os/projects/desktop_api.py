@@ -137,6 +137,9 @@ def mount(app: Any, *, center: Optional[ApprovalCenter], agents: Optional[Any], 
             authority = getattr(app.state, "desktop_sources", None)
             if authority is not None:                          # what the person let this agent read goes with the agent, at once
                 authority.forget_agent(agent_id, "agent_revoked")
+            memory = getattr(app.state, "relationship_memory", None)
+            if memory is not None:                             # and what the person let it read of their relationship memory
+                memory.forget_agent(agent_id)
             return {"revoked": True, "id": agent_id}
         changing("POST /api/local-agents/{agent_id}/revoke", "desktop.revoke_agent")
 

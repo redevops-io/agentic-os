@@ -7,6 +7,7 @@ person authorizes THAT endpoint for named categories of their own content:
     context     entries from "Your context" (their terms, notes, objectives and preferences)
     knowledge   passages from documents they registered
     app_state   records and figures from their applications
+    memory      relationship memory they chose to keep (agentic_os.user_context.relationships), each item with its provenance
 
 The decision (``decide``) is the governed router's (``agentic_os.governance.routing``): fail-closed, no public fallback, in-boundary endpoints first, an
 endpoint's classification ceiling (here: the most sensitive category it was authorized for) enforced. Whether an endpoint is INSIDE the person's trust
@@ -37,10 +38,11 @@ from agentic_os.user_context.model import ContextError
 SCHEMA = "aos.model-egress/v1"
 FILE = "model-egress.json"
 AUDIT = "model-egress-audit.jsonl"
-CATEGORIES = ("question", "context", "knowledge", "app_state")
-CLASSIFICATION = {"question": DC.INTERNAL, "context": DC.CUSTOMER_CONFIDENTIAL, "knowledge": DC.CUSTOMER_CONFIDENTIAL, "app_state": DC.CUSTOMER_CONFIDENTIAL}
+CATEGORIES = ("question", "context", "knowledge", "app_state", "memory")
+CLASSIFICATION = {"question": DC.INTERNAL, "context": DC.CUSTOMER_CONFIDENTIAL, "knowledge": DC.CUSTOMER_CONFIDENTIAL, "app_state": DC.CUSTOMER_CONFIDENTIAL,
+                  "memory": DC.CUSTOMER_CONFIDENTIAL}
 CATEGORY_WORDS = {"question": "the words you type to Sidekick", "context": "entries from Your context", "knowledge": "passages from documents you registered",
-                  "app_state": "records and figures from your applications"}
+                  "app_state": "records and figures from your applications", "memory": "relationship memory you chose to keep (your recorded choices and workflow history)"}
 MAX_ENDPOINTS = 10
 _KEY_ENV = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 ENV_ENDPOINTS = ("SIDEKICK_MODEL_BASE_URL", "REDEVOPS_LLM_BASE_URL")

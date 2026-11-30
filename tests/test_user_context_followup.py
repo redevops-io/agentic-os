@@ -265,7 +265,7 @@ def test_only_the_persons_own_session_reaches_these_routes(w):
 
 def test_every_changing_context_route_has_a_human_only_policy(w):
     routes = {f"{m} {r.path}" for r in w.app.routes for m in getattr(r, "methods", set())
-              if m in ("POST", "PUT", "DELETE") and r.path.startswith(("/api/context", "/api/workflows", "/api/model-egress"))}
+              if m in ("POST", "PUT", "DELETE") and (r.path.startswith(("/api/context", "/api/workflows", "/api/model-egress", "/api/memory")) or r.path == "/api/local-agents/{agent_id}/memory")}
     assert len(routes) >= 14, routes
     from agentic_os.projects import context_api
     from agentic_os.sidekick.capability import default_registry
