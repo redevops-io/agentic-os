@@ -125,17 +125,22 @@ class _Recording:
         if not self.availability()[0]:
             return self._skip("unavailable", cat)
         nodes, edges, cov = [], [], []
-        skipped = 0
+        skipped, why = 0, ""
         for a in applied:
             rule, rid, app, coll = a["rule_id"], a["record_id"], a["app"], a["collection"]
             prov, binding = self._app_provider(app)
             if self.retention_for_recording(cat, prov):
-                skipped += 1                                  # the provider's terms say this may not be kept: nothing about it is recorded
+                skipped, why = skipped + 1, "provider_forbids_retention"      # the provider's terms say this may not be kept: nothing about it is recorded
                 continue
             trig = a["trigger"]
             created = f"record/{app}/{coll}/{rid}"
             trigger = f"record/{trig['app']}/{trig['collection']}/{trig['record_id']}"
-            src_id, version = f"followup:{_tag(prov, binding)}/{rid}", "1"
+            try:
+                suffix = self.interaction_suffix(a.get("interaction"))
+            except ContextError as e:
+                skipped, why = skipped + 1, e.code                # consent does not stand for this interaction: nothing derived from it is kept
+                continue
+            src_id, version = f"followup:{_tag(prov, binding)}/{rid}{suffix}", "1"
             common = dict(source_id=src_id, source_version=version, content=[a.get("proposal_id"), a.get("step_id"), a.get("values_digest")],
                           locator=f"proposal:{a.get('proposal_id', '')}#{a.get('step_id', '')}", quote=f"{rule}|{a.get('step_id')}|{app}|{coll}|{rid}",
                           extractor=("rule", "aos.followup-recorder", "1"))
@@ -151,12 +156,12 @@ class _Recording:
                 rels = [FOLLOWED_UP, APPLIED_AFTER, CONCERNS]
             cov += self._cov(src_id, version, rels, True)
         if not edges:
-            return self._skip("provider_forbids_retention" if skipped else "nothing_applied", cat)
+            return self._skip(why if skipped else "nothing_applied", cat)
         return {**self._commit(cat, nodes, edges, cov), "skipped_by_provider_terms": skipped}
 
     # ── 3. runtime learning: a reason and evidence, or nothing ───────────────────────────────────────────
     def record_learning(self, *, learned: str, reason: str, evidence_ref: str, extractor_kind: str = "rule", extractor_id: str, extractor_version: str,
-                        confidence: str = "0.5", provider: str = "local", binding: str = "", subject: str = "", extraction: str = "partial") -> Dict[str, Any]:
+                        confidence: str = "0.5", provider: str = "local", binding: str = "", subject: str = "", interaction: Optional[Mapping[str, Any]] = None, extraction: str = "partial") -> Dict[str, Any]:
         """Note something the runtime inferred. ``reason`` and ``evidence_ref`` are mandatory: the reason is kept with the note and shown wherever the note is, and the
         evidence reference is what a person follows to check it (when it names a source of this memory, the note is removed with that source). ``subject`` (a node such as
         ``rule/<id>``) is what the note is about. A note by a model is always recorded as partially extracted. A note is a low-authority hint: nothing here, or anywhere,
@@ -181,7 +186,7 @@ class _Recording:
             raise ContextError("provider_forbids_retention", "That provider's terms do not allow keeping what it sourced, so nothing was recorded.")
         learn_ref = f"learning/{_digest([learned, reason, evidence_ref])[:16]}"
         ev_ref = f"evidence/{_digest(evidence_ref)[:16]}"
-        src_id, version = f"learning:{_tag(provider, binding)}/{_digest(evidence_ref)[:16]}", "1"
+        src_id, version = f"learning:{_tag(provider, binding)}/{_digest(evidence_ref)[:16]}{self.interaction_suffix(interaction)}", "1"
         label, _ = _short(f"{learned.strip()} (because: {reason.strip()})")
         nodes = [self._mk_node(cat, learn_ref, "learning", label), self._mk_node(cat, ev_ref, "evidence", _short(evidence_ref, 200)[0])]
         common = dict(source_id=src_id, source_version=version, content=[learned, reason], locator=evidence_ref, quote=reason.strip(),
@@ -200,7 +205,7 @@ class _Recording:
     # ── 4. evidence-backed relationships: only from a document or record that is authorized right now ──────
     def record_evidence_relationship(self, *, relation_type: str, src: str, dst: str, source_id: str, source_version: str, content_hash: str, locator: str, quote: str,
                                      extractor_kind: str = "rule", extractor_id: str, extractor_version: str, confidence: str = "0.7", provider: str = "local", binding: str = "",
-                                     src_label: str = "", dst_label: str = "", extraction: str = "partial") -> Dict[str, Any]:
+                                     src_label: str = "", dst_label: str = "", interaction: Optional[Mapping[str, Any]] = None, extraction: str = "partial") -> Dict[str, Any]:
         """Record a relationship read from a document or record the person authorized, citing the exact place (``locator`` and the digest of the verbatim ``quote``).
         Refused when the source is not authorized for this session (``evidence_authorized``), when the provider's terms forbid keeping it, or when the relation type is not
         a document or record relation. Kept apart from what the person said: it is only as good as the cited evidence."""
@@ -229,7 +234,7 @@ class _Recording:
             raise ContextError("provider_forbids_retention", "That provider's terms do not allow keeping what it sourced, so nothing was recorded.")
         if find_secret([src, dst, src_label, dst_label, quote]):
             raise ContextError("secret_detected", "That looks like a credential, so it was not recorded.")
-        stored = f"evidence:{_tag(provider, binding)}/{source_id}"
+        stored = f"evidence:{_tag(provider, binding)}/{source_id}{self.interaction_suffix(interaction)}"
         g = self._graph()
         try:
             prov = g.Provenance(stored, source_version, content_hash, g.EvidenceSpan(locator[:1000], g.quote_hash(quote)), g.Extractor(extractor_kind, extractor_id, extractor_version),

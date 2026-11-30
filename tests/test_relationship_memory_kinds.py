@@ -400,3 +400,102 @@ def test_a_business_workflow_never_depends_on_memory_even_when_every_part_of_it_
     assert applied_.status_code == 200 and applied_.json()["results"][0]["result"] == "applied"        # the business step was applied
     out = w.post("/api/context/remove-all", {"confirm": "remove all my context"})
     assert out.status_code == 200 and out.json()["removed"] >= 2 and out.json()["memory"]["verified"] is False
+
+
+# ── consent and provider terms propagate; success confers no authority ─────────────────────────────────────
+def _consent(granted):
+    return lambda tenant, subject, channel, purpose: (subject, channel, purpose) in granted
+
+
+def test_revoking_consent_removes_what_was_derived_from_that_interaction_in_every_category(tmp_path, clock):
+    granted = {("ada@example.test", "email", "followup"), ("ada@example.test", "whatsapp", "followup"), ("bob@example.test", "email", "followup")}
+    mem = make(tmp_path, clock, consent_check=_consent(granted), evidence_authorized=lambda s: True)
+    for c in ("workflow_history", "runtime_learning", "evidence_relationships", "preferences"):
+        mem.enable(c)
+    ada_mail = {"subject": "ada@example.test", "channel": "email", "purpose": "followup"}
+    ada_chat = {"subject": "ada@example.test", "channel": "whatsapp", "purpose": "followup"}
+    bob = {"subject": "bob@example.test", "channel": "email", "purpose": "followup"}
+    mem.record_applied([{**applied(rid="rec_ada_mail", step="s1"), "interaction": ada_mail}, {**applied(rid="rec_ada_chat", step="s2", proposal="fp_2"), "interaction": ada_chat},
+                        {**applied(rid="rec_bob", step="s3", proposal="fp_3"), "interaction": bob}, applied(rid="rec_none", step="s4", proposal="fp_4")])
+    mem.record_learning(learned="ada answers on mondays", reason="seen on two applied steps", evidence_ref="followup:crm/rec_ada_mail", extractor_id="r", extractor_version="1", interaction=ada_mail)
+    mem.record_evidence_relationship(**{**EV, "interaction": ada_mail})
+    mem.record_entry(entry(value="Sam"))
+    row = next(i for i in items(mem, "workflow_history") if "rec_ada_mail" in i["src"])
+    assert row["interaction"]["channel"] == "email" and "ada@example.test" not in json.dumps(row) and b"ada@example.test" not in all_bytes(mem)    # the subject is held as a digest only
+    out = mem.consent_revoked("local", "ada@example.test", "email", "followup", source="consent record rcv1:abc")
+    assert out["verified"] and out["remnants"] == [] and out["edges_removed"].keys() >= {"workflow_history", "runtime_learning", "evidence_relationships"}
+    left = {i["src"] for i in items(mem, "workflow_history") if i["relation_type"] == "x-agentic-os.followed_up" or True}
+    text = json.dumps(items(mem, "workflow_history"))
+    assert "rec_ada_mail" not in text and "rec_ada_chat" in text and "rec_bob" in text and "rec_none" in text           # other channels, other subjects and non-interaction items stay
+    assert items(mem, "runtime_learning") == [] and items(mem, "evidence_relationships") == [] and len(items(mem, "preferences")) == 2
+    assert b"rec_ada_mail" not in all_bytes(mem) and b"ada answers on mondays" not in all_bytes(mem)
+    mem.consent_revoked("local", "ada@example.test")                                                                      # every channel and purpose (a suppression)
+    assert "rec_ada_chat" not in json.dumps(items(mem, "workflow_history")) and "rec_bob" in json.dumps(items(mem, "workflow_history"))
+    audit = mem.audit_path.read_text()
+    assert "consent_revoked" in audit and "ada@example.test" not in audit and "rcv1:abc" in audit
+
+
+def test_nothing_is_derived_from_an_interaction_whose_consent_does_not_stand(tmp_path, clock):
+    mem = make(tmp_path, clock, consent_check=_consent({("ada@example.test", "email", "followup")}))
+    mem.enable("workflow_history")
+    mem.enable("runtime_learning")
+    ok = {"subject": "ada@example.test", "channel": "email", "purpose": "followup"}
+    no = {"subject": "ada@example.test", "channel": "email", "purpose": "marketing"}
+    assert mem.record_applied([{**applied(), "interaction": no}]) == {"recorded": False, "reason": "consent_not_granted", "category": "workflow_history"}
+    with pytest.raises(ContextError) as e:
+        mem.record_learning(learned="a note", reason="derived from an interaction", evidence_ref="x:1", extractor_id="r", extractor_version="1", interaction=no)
+    assert e.value.code == "consent_not_granted"
+    with pytest.raises(ContextError) as e:
+        mem.record_learning(learned="a note", reason="derived from an interaction", evidence_ref="x:1", extractor_id="r", extractor_version="1", interaction={"subject": "", "channel": "email", "purpose": "x"})
+    assert e.value.code == "bad_interaction"
+    assert items(mem, "workflow_history") == [] and items(mem, "runtime_learning") == []
+    assert mem.record_applied([{**applied(), "interaction": ok}])["recorded"]
+
+
+def test_a_provider_whose_terms_restrict_use_is_kept_out_of_learning_and_embeddings_after_a_consent_revocation_too(tmp_path, clock):
+    mem = make(tmp_path, clock, policies=_policies(), app_provider=lambda app: {"chat": ("whatsapp", "bind-1")}.get(app, (app, "")))
+    mem.enable("workflow_history")
+    mem.record_applied([{**applied(app="chat", rid="rec_chat_1"), "interaction": {"subject": "ada@example.test", "channel": "whatsapp", "purpose": "followup"}}])
+    mem.set_data_use("workflow_history", learning="allowed", restricted_sources="allowed")
+    assert mem.learning_view("workflow_history") == [] and mem.embedding_candidates("workflow_history") == []
+    mem.consent_revoked("local", "ada@example.test", "whatsapp", "followup")
+    assert items(mem, "workflow_history") == []
+
+
+def test_what_worked_before_confers_no_authority_and_no_enforcement_or_approval_module_reads_memory():
+    """Historical success (an applied or answered follow-up) is a labelled hint at most. It is never read by the standing authorizer, consent checks, provider-policy enforcement, any
+    approval path or the permissions plane; nothing outside the mounting modules imports the memory package."""
+    importers = []
+    for p in sorted((ROOT / "agentic_os").rglob("*.py")):
+        rel = p.relative_to(ROOT).as_posix()
+        if rel.startswith("agentic_os/user_context/relationships/"):
+            continue
+        tree = ast.parse(p.read_text(encoding="utf-8"))
+        for n in ast.walk(tree):
+            mods = [n.module or ""] if isinstance(n, ast.ImportFrom) else [a.name for a in n.names] if isinstance(n, ast.Import) else []
+            if any(m.startswith("agentic_os.user_context.relationships") or m == "relationships" or (isinstance(n, ast.ImportFrom) and n.level and (n.module or "").startswith("relationships")) for m in mods):
+                importers.append(rel)
+            if isinstance(n, ast.ImportFrom) and n.level and "relationships" in (n.module or "") + " ".join(a.name for a in n.names):
+                importers.append(rel)
+    assert sorted(set(importers)) == ["agentic_os/knowledge/session_graphs.py", "agentic_os/projects/context_api.py", "agentic_os/projects/memory_api.py"], sorted(set(importers))
+    for d in ("integration", "governance", "mission", "agent_gateway"):
+        for p in sorted((ROOT / "agentic_os" / d).rglob("*.py")):
+            assert "user_context.relationships" not in p.read_text(encoding="utf-8"), p
+    for name in ("permissions.py", "app_gate.py", "approvals.py", "local_capability.py"):
+        f = ROOT / "agentic_os" / name
+        assert not f.exists() or "relationships" not in f.read_text(encoding="utf-8"), name
+    # and the memory package imports none of the enforcement modules (consent, standing authorization, provider policy): it is told, never consulted
+    for p in sorted((ROOT / "agentic_os" / "user_context" / "relationships").glob("*.py")):
+        src = p.read_text(encoding="utf-8")
+        assert not any(w in src for w in ("agentic_os.integration", "standing_authorization", "consent_store", "from agentic_os.governance", "agentic_os.mission")), p.name
+
+
+def test_every_view_says_it_confers_no_authority(tmp_path, clock):
+    mem = make(tmp_path, clock)
+    for c in ("workflow_history", "runtime_learning"):
+        mem.enable(c)
+    mem.record_applied([applied()])
+    mem.record_learning(learned="this follow-up worked", reason="the customer answered", evidence_ref="followup:crm/rec_fu_1", extractor_id="r", extractor_version="1", subject="rule/won-deal")
+    assert all(i["confers_authority"] is False for c in ("workflow_history", "runtime_learning") for i in items(mem, c))
+    out = mem.cited_factors(entry_ids=[], rule_ids=["won-deal"])
+    assert out["confers_authority"] is False and out["hints"] and out["hints"][0]["authority"] == "hint"

@@ -75,11 +75,12 @@ class _Base:
     """Configuration, lifecycle, deletion, retention and portability. Recording and reading are mixed in from ``recorders`` and ``reading``."""
 
     def __init__(self, directory: "str | Path", *, clock: Optional[Callable[[], datetime]] = None, owner: str = "person", policies: Any = None,
-                 app_provider: Optional[Callable[[str], Tuple[str, str]]] = None, evidence_authorized: Optional[Callable[[str], bool]] = None):
+                 app_provider: Optional[Callable[[str], Tuple[str, str]]] = None, evidence_authorized: Optional[Callable[[str], bool]] = None, consent_check: Optional[Callable[[str, str, str, str], bool]] = None):
         """``policies``: how a provider's data-use terms are found: a callable ``provider -> ProviderPolicy or None`` or an iterable of ProviderPolicy objects
         (``runtime_contracts.integration``; only ``.restricted`` and ``.data_use`` are read, so nothing here imports that package). ``app_provider``: ``app id ->
         (provider, binding)`` for the applications a follow-up step wrote to. ``evidence_authorized``: ``source id -> bool``, whether a document or record is
-        authorized for this session; without it evidence-backed relationships are refused."""
+        authorized for this session; without it evidence-backed relationships are refused. ``consent_check``: ``(tenant, subject, channel, purpose) -> bool``, whether consent
+        stands for an interaction; when given, nothing derived from an interaction is recorded without it. Memory never imports the consent store: it is told (``consent_revoked``)."""
         self.dir = Path(str(directory))
         self.config_path = self.dir / CONFIG
         self.audit_path = self.dir / AUDIT
@@ -92,6 +93,7 @@ class _Base:
         self._policy_lookup = self._lookup(policies)
         self._app_provider = app_provider or (lambda app: (app, ""))
         self.evidence_authorized = evidence_authorized
+        self.consent_check = consent_check
 
     @staticmethod
     def _lookup(policies: Any) -> Optional[Callable[[str], Any]]:
@@ -434,6 +436,43 @@ class _Base:
         self.audit("delete", actor, category=cat, selector="item" if edge_id else ("source" if source_id else "range"), edges_removed=len(res["edge_ids"]), verified=not found)
         return {"category": cat, "selector": "item" if edge_id else ("source" if source_id else "range"), "edges_removed": len(res["edge_ids"]),
                 "nodes_removed": len(res["node_refs"]), "coverage_removed": res["coverage"], "remnants": found, "verified": not found, "note": ""}
+
+    # ── consent: revoking it removes what was derived from that interaction ──────────────────────────────
+    @staticmethod
+    def subject_digest(tenant: str, subject: str) -> str:
+        """How an interaction's subject is held: a digest of the tenant and the subject exactly as the consent store spells it (normalized), never the subject itself."""
+        import hashlib
+        return hashlib.sha256(f"{tenant}\x1f{subject}".encode("utf-8")).hexdigest()[:16]
+
+    def interaction_suffix(self, interaction: Optional[Mapping[str, Any]]) -> str:
+        """The part of a source id that ties an item to an interaction (``~<subject digest>.<channel>.<purpose>``), or "" for none. Refuses an interaction whose consent does not stand."""
+        if not interaction:
+            return ""
+        import re as _re
+        tenant, subject, channel, purpose = (str(interaction.get(k) or d) for k, d in (("tenant", "local"), ("subject", ""), ("channel", ""), ("purpose", "")))
+        if not subject or not all(_re.fullmatch(r"[a-z][a-z0-9_-]{0,40}", x) for x in (channel, purpose)):
+            raise ContextError("bad_interaction", "An interaction names its subject, a channel and a purpose (lower-case words).")
+        if self.consent_check is not None and not self.consent_check(tenant, subject, channel, purpose):
+            raise ContextError("consent_not_granted", "Consent does not stand for that interaction, so nothing derived from it was recorded.")
+        return f"~{self.subject_digest(tenant, subject)}.{channel}.{purpose}"
+
+    def consent_revoked(self, tenant: str, subject: str, channel: str = "*", purpose: str = "*", *, actor: str = "consent", source: str = "") -> Dict[str, Any]:
+        """Consent (or, with ``*``, every channel or purpose) was revoked for a subject: remove every item derived from those interactions, in every category, with the learned notes that
+        cited them, and check the files. Called by whoever holds the consent store; this module never imports it and never reads it back. Deletion, not disabling: the retention rules
+        for a revoked interaction are 'do not keep'."""
+        digest = self.subject_digest(tenant, subject)
+        removed: Dict[str, int] = {}
+        needles: List[str] = []
+        if self.availability()[0] and self.graphs_dir.exists():
+            for cat in self.enabled_categories():
+                p, scope = self._ready(cat)
+                res = self._cascading(cat, lambda: p.delete_edges(scope, interaction=(digest, channel, purpose)))
+                if res["edge_ids"]:
+                    removed[cat] = len(res["edge_ids"])
+                    needles += list(res["edge_ids"]) + list(res["node_labels"])
+        found = self.scan_directory(needles)
+        self.audit("consent_revoked", actor, subject=digest, channel=channel, purpose=purpose, edges_removed=sum(removed.values()), source=str(source)[:80], verified=not found)
+        return {"edges_removed": removed, "remnants": found, "verified": not found}
 
     def scan_directory(self, needles: Iterable[str]) -> List[str]:
         """Names of files ANYWHERE under this memory's folder (graphs, their write-ahead logs, the settings, the audit, anything an export or backup step might have left) that

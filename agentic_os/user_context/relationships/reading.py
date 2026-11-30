@@ -12,7 +12,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from agentic_os.user_context.model import ContextError
 
-from .provider import provider_of_source
+from .provider import interaction_of_source, provider_of_source
 from .service import LEARNING, RESTRICTED, MemoryOff
 from .vocabulary import ABOUT, CATEGORIES, CATEGORY_TYPES, DECISION_FOR, FOLLOWED_UP, LEARNED_FROM, PREFERRED_FOR, kind_view
 
@@ -55,7 +55,9 @@ class _Reading:
         lim = self.provider_limit_days(cat, provider_of_source(p.source_id)[0])
         days = min(days, lim) if lim is not None else days                      # a provider's own limit, when shorter, is the expiry shown
         expires = g.format_ts(g.parse_ts(p.recorded_at) + timedelta(days=days))
-        return {**kind_view(cat), "category": cat, "id": e.id, "relation_type": e.relation_type, "src": e.src, "dst": e.dst, "src_label": src_label, "dst_label": dst_label, "status": e.status.value,
+        it = interaction_of_source(p.source_id)
+        return {**kind_view(cat), "category": cat, "confers_authority": False,
+                "interaction": {"subject_digest": it[0], "channel": it[1], "purpose": it[2]} if it else None, "id": e.id, "relation_type": e.relation_type, "src": e.src, "dst": e.dst, "src_label": src_label, "dst_label": dst_label, "status": e.status.value,
                 "imported_from": e.imported_from, "recorded_at": p.recorded_at, "expires_at": expires, "confidence": p.confidence,
                 "valid_from": p.valid_from, "valid_to": p.valid_to,
                 "provenance": {"source_id": p.source_id, "source_version": p.source_version, "content_hash": p.content_hash, "locator": p.evidence_span.locator,
@@ -195,7 +197,7 @@ class _Reading:
         hints = self._learned_hints(rule_ids) if self.enabled("runtime_learning") else []
         every_complete = bool(factors) and all(f["complete"] for f in factors)
         gaps = sorted({x for f in factors for x in f["gaps"]})
-        return {"enabled": True, "factors": factors, "hints": hints, "hints_note": HINTS_NOTE if hints else "", "complete": every_complete, "semantic_verification": "not_claimed",
+        return {"enabled": True, "confers_authority": False, "factors": factors, "hints": hints, "hints_note": HINTS_NOTE if hints else "", "complete": every_complete, "semantic_verification": "not_claimed",
                 "statement": statement(exact=all(f["exact"] for f in factors) if factors else True, complete=every_complete, gaps=gaps) if factors else NOT_A_HISTORY}
 
     def _learned_hints(self, rule_ids: Sequence[str], limit: int = 3) -> List[Dict[str, Any]]:

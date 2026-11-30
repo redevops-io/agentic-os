@@ -165,6 +165,19 @@ Errors are `{"detail": {"error": code, "detail": words}}`: 422 refused input, 40
 | `POST /api/memory/relations/{category}/activate` | `{ids, reason}`: the only way an imported item becomes visible |
 | `GET`/`PUT /api/local-agents/{agent_id}/memory` | which categories this agent may read (`PUT {categories: [...]}`; 422 if it lacks `memory.read`) |
 
+## Consent, provider terms and authority
+
+* **What worked before confers no authority.** An applied or answered follow-up, a learned note, a past choice: none of it is ever read by a standing authorizer, a consent check, provider-policy
+  enforcement, an approval path or the permissions plane. Every item carries `confers_authority: false`; it may be shown only as a labelled hint or a cited past choice. A test lists every module
+  that imports the memory package (the mounting modules only, none under `integration/`, `governance/`, `mission/` or `agent_gateway/`) and checks the package imports none of those.
+* **Consent revocation propagates.** An item derived from an interaction with a person carries the interaction in its source id: a digest of the tenant and the subject (as the consent store spells it)
+  plus the channel and purpose, never the subject. `RelationshipMemory.consent_revoked(tenant, subject, channel="*", purpose="*", source=...)` deletes every item derived from those interactions in
+  every category (a `*` covers all channels or purposes, as a suppression does), with the learned notes that cited them, scans the files, and audits who and what (digest, channel, purpose, counts).
+  Whoever holds the consent store calls it when a `ConsentRecord` is revoked; memory never imports or reads the consent store back. It deletes rather than disables: the retention rule for a
+  revoked interaction is "do not keep". With a `consent_check` callable, nothing is recorded from an interaction whose consent does not stand (`consent_not_granted`).
+* **Not wired yet:** the consent store (I-3) does not call `consent_revoked`, and no follow-up step supplies `interaction`. The seams and the behaviour are tested here; the call belongs to the integration work.
+* **Provider data-use restrictions** (the `ProviderPolicy` classes of I-1) are described above: restricted-provider data is out of learning and embeddings by default and carries the provider's retention limit.
+
 ## Independence from Your context, and from business workflows
 
 Relationship memory is optional and Your context never depends on it. Off, unavailable (the graph package absent) or removed (the package not in the build): saving, editing, exporting and

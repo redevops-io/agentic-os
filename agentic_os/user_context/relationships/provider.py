@@ -11,6 +11,7 @@ code expects, ``load()`` raises :class:`MemoryUnavailable` with a sentence a per
 from __future__ import annotations
 
 import os
+import re
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -66,6 +67,15 @@ def provider_of_source(source_id: str) -> Tuple[str, str]:
     return prov or "local", binding
 
 
+_INTERACTION = re.compile(r"~([0-9a-f]{16})\.([a-z][a-z0-9_-]{0,40})\.([a-z][a-z0-9_-]{0,40})$")
+
+
+def interaction_of_source(source_id: str) -> Optional[Tuple[str, str, str]]:
+    """(subject digest, channel, purpose) when the source came from an interaction with a person, else None. The subject is stored only as a digest."""
+    m = _INTERACTION.search(source_id)
+    return (m.group(1), m.group(2), m.group(3)) if m else None
+
+
 def _like(text: str) -> str:
     return "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
 
@@ -117,12 +127,13 @@ def _build_extended(g: SimpleNamespace):
 
         # ── writing: selective deletion, with nothing left behind ───────────────────────────────────────
         def delete_edges(self, scope, *, edge_ids: Sequence[str] = (), source_id: str = "", recorded_from_us: Optional[int] = None,
-                         recorded_to_us: Optional[int] = None, locator: str = "", provider: str = "", provider_older_than_us: Optional[int] = None) -> Dict[str, Any]:
+                         recorded_to_us: Optional[int] = None, locator: str = "", provider: str = "", provider_older_than_us: Optional[int] = None,
+                         interaction: Optional[Tuple[str, str, str]] = None) -> Dict[str, Any]:
             """Delete the edges matching ONE selector (edge ids, a source, a time range, an evidence locator, or a provider's items older than an instant), then every node
             nothing refers to any more and every coverage record of a source with no edge left. Runs with ``secure_delete`` on and truncates the write-ahead log, like
             retention expiry. Expired-but-not-yet-purged items match too."""
             import json as _json
-            selectors = [bool(edge_ids), bool(source_id), recorded_from_us is not None or recorded_to_us is not None, bool(locator), bool(provider)]
+            selectors = [bool(edge_ids), bool(source_id), recorded_from_us is not None or recorded_to_us is not None, bool(locator), bool(provider), interaction is not None]
             if sum(selectors) != 1:
                 raise ValueError("give exactly one selector: edge ids, a source, a time range, a locator or a provider")
             with self._writing(scope) as (h, conn):
@@ -134,6 +145,13 @@ def _build_extended(g: SimpleNamespace):
                         ids = [r[0] for r in conn.execute("SELECT id FROM edges WHERE source_id = ?", (source_id,))]
                     elif locator:
                         ids = [r[0] for r in conn.execute("SELECT id FROM edges WHERE locator = ?", (locator,))]
+                    elif interaction is not None:
+                        want = tuple(interaction)                                   # (subject digest, channel or "*", purpose or "*")
+                        ids = []
+                        for rid, sid in conn.execute("SELECT id, source_id FROM edges"):
+                            got = interaction_of_source(sid)
+                            if got and got[0] == want[0] and want[1] in ("*", got[1]) and want[2] in ("*", got[2]):
+                                ids.append(rid)
                     elif provider:
                         cut = provider_older_than_us if provider_older_than_us is not None else (1 << 62)
                         ids = [r[0] for r in conn.execute("SELECT id, source_id FROM edges WHERE recorded_us <= ?", (cut,)) if provider_of_source(r[1])[0] == provider]
