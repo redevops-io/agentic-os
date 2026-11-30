@@ -112,6 +112,10 @@ const review = async (titleRe, tag, o = {}) => {
 const approve = async () => { await p.getByRole('button', { name: 'Approve', exact: true }).click(); await sleep(2500); };
 const approveFirst = async (re) => { await review(re); await approve(); };
 const approveAll = async (re = /./, max = 10) => { const titles = []; for (let i = 0; i < max; i++) { const w = (await waiting()).filter((t) => re.test(t)); if (!w.length) break; titles.push(w[0]); await approveFirst(new RegExp('^Review: ' + w[0].replace(/[.*+?^${}()|[\]\\]/g, '\\$&').slice(0, 40))); } return titles; };
+const openTimeline = async (name) => {                                                                                 // the APPOINTMENT timeline of someone (the screen's own "What to look at" choice), not the lead's
+  await nav('Activity'); await tab('Sent and done'); await p.getByRole('tab', { name: 'What happened to each one' }).click(); await sleep(600);
+  await p.getByLabel('What to look at').selectOption({ label: 'Appointments' }); await sleep(700);
+  await p.getByRole('button', { name: new RegExp('Open what happened to ' + name) }).first().click(); await sleep(800); };
 const goto = async (hash) => { await p.evaluate((h) => { window.location.hash = h; }, hash); await sleep(700); };
 
 const step = async (name, fn) => { const t = Date.now(); try { const observed = await fn(); steps.push({ name, status: 'PASS', observed, ms: Date.now() - t }); console.log('PASS  ' + name); }
@@ -210,8 +214,7 @@ try {
     const row = p.locator('.row').filter({ hasText: 'Appointments' }).first(); await row.getByRole('button', { name: /^Open/ }).click(); await sleep(900);
     const app = await text(); assert(/On your calendar and confirmed/.test(app) && /confirmation: sent/.test(app), app.slice(0, 500));
     const s1 = await shot('applications-appointments');
-    await nav('Activity'); await tab('Sent and done'); await p.getByRole('tab', { name: 'What happened to each one' }).click(); await sleep(700);
-    await p.getByRole('button', { name: /Open what happened to Pat Example/ }).first().click().catch(async () => { await p.getByRole('button', { name: /Open what happened to Pat Example.*/ }).first().click(); }); await sleep(800);
+    await openTimeline('Pat Example');
     const t = await text(); assert(/Free times were found and proposed/.test(t) && /The time is held on your calendar/.test(t) && /They were told the time/.test(t), t.slice(0, 900));
     const s2 = await shot('timeline-appointment'); await axe('The appointment timeline');
     await tab('Sent and done'); await p.getByRole('tab', { name: 'Sent and done' }).click().catch(() => { }); await sleep(700);
@@ -238,8 +241,7 @@ try {
     const list = await text(); const shotList = await shot('receipts-conflict');
     await p.getByRole('button', { name: /^Open: .*(Did not go|Not allowed)/ }).first().click().catch(() => { }); await sleep(600);
     const rec = await text(); const shotRec = await shot('receipts-conflict-record');
-    await p.getByRole('tab', { name: 'What happened to each one' }).click().catch(async () => { await tab('Sent and done'); await p.getByRole('tab', { name: 'What happened to each one' }).click(); }); await sleep(700);
-    await p.getByRole('button', { name: /Open what happened to Ben Example/ }).first().click(); await sleep(700);
+    await openTimeline('Ben Example');
     const t = await text(); assert(/That time had been taken: nothing was booked/.test(t), t.slice(0, 700));
     const shotTl = await shot('timeline-conflict');
     return { chosen: slot, owner_booked_over_it: true, state_after: after.state, new_proposal_no: after.proposal_no, events_before_after: [events0, (await cal.live()).length], receipt_text: rec.slice(0, 300), shots: [shotList, shotRec, shotTl] };
@@ -272,7 +274,7 @@ try {
 
   await step('(reschedule, cancel) a move and a cancellation wait for the person like a booking, are idempotent, check the new time, and the reminders and the calendar follow', async () => {
     const a = await aptOf(1); assert(a.state === 'confirmed', a.state);
-    const target = '2027-01-18T14:30:00Z';                                                                               // 15:30 in Berlin the same afternoon
+    const target = '2027-01-21T11:00:00Z';                                                                               // Thursday 12:00 in Berlin, 11:00 in London: inside the hours and free
     const live0 = (await cal.live()).length, writes = async () => (await req('GET', CAL, '/_sim/attempts')).json.attempts.filter((x) => x.target === 'write' && x.outcome === 'accepted').length;
     const r1 = await api('POST', `${W4}/appointments/${a.appointment_id}/reschedule`, { slot: target }); assert(r1.status === 200 && r1.json.state === 'rescheduling', JSON.stringify(r1.json));
     assert((await aptOf(1)).starts_at === a.starts_at, 'moved before approval');
@@ -339,11 +341,11 @@ try {
     assert((await sendLead(3, { name: 'Cy Example', tz: 'Europe/London' })).status === 200, 'lead 3'); await work();
     await approveAll(/Write to your CRM|Send a follow-up|Offer times/, 4); await work();
     a3 = await aptOf(3); assert(a3 && a3.state === 'proposed', JSON.stringify(a3 && a3.state));
-    const msgs0 = await messages(), live0 = (await cal.live()).length;
+    const msgs0 = await messages(), live0 = (await cal.live()).length, cards0 = await waiting();                  // cards left waiting by earlier steps are not this lead's
     assert(a3.slots[0].startsWith('2027-01-21'), 'the first free time is not Thursday: ' + a3.slots.join());
     await choose(3, a3.slots[1]); await work();
     const a = await aptOf(3); assert(a.state === 'confirmed' && a.converted === 1, JSON.stringify([a.state, a.converted, (await waiting())]));
-    assert((await waiting()).length === 0 && (await cal.live()).length === live0 + 1 && (await messages()) === msgs0 + 1, 'cards waited or the counts are off');
+    const cards1 = await waiting(); assert(cards1.length === cards0.length && (await cal.live()).length === live0 + 1 && (await messages()) === msgs0 + 1, 'a card waited for this lead or the counts are off: ' + JSON.stringify([cards0, cards1, live0, (await cal.live()).length, msgs0, await messages()]));
     await nav('Activity'); await tab('Sent and done'); await sleep(900); const list = await shot('receipts-unattended');
     await p.getByRole('button', { name: /^Open: Message to/ }).first().click(); await p.getByText('What happened, step by step').waitFor(); await sleep(500);
     const rec = await text(); assert(/Standing (permission|allowance) pol_/.test(rec) || /Standing permission/.test(rec), rec.slice(0, 500));
@@ -369,8 +371,7 @@ try {
     const sent = await messages(); const states = (await aptOf(3)).messages.filter((m) => m.kind === 'reminder');
     assert(sent === before + 1, 'a reminder was sent after STOP'); assert(states.some((m) => m.state === 'stopped'), JSON.stringify(states));
     const tl = (await w4state()).appointments.find((x) => x.appointment_id === a.appointment_id).timeline.map((e) => e.kind);
-    await nav('Activity'); await tab('Sent and done'); await p.getByRole('tab', { name: 'What happened to each one' }).click(); await sleep(700);
-    await p.getByRole('button', { name: /Open what happened to Cy Example/ }).first().click(); await sleep(800); const s1 = await shot('timeline-reminders');
+    await openTimeline('Cy Example'); const s1 = await shot('timeline-reminders');
     return { planned_for: times, reminder_states_after_the_first: mid, messages_before_after_stop: [before + 1, sent], states_after_stop: states.map((m) => m.state), timeline_kinds: tl.filter((k) => k.startsWith('reminder')), shots: [s1] };
   });
 
@@ -386,8 +387,7 @@ try {
     const after = (await apts()).find((x) => x.appointment_id === a.appointment_id);
     assert(after.state === 'needs_attention' && after.code === 'moved_on_the_calendar', JSON.stringify([after.state, after.code]));
     assert((await messages()) === before, 'a notification caused a message');
-    await nav('Activity'); await tab('Sent and done'); await p.getByRole('tab', { name: 'What happened to each one' }).click(); await sleep(700);
-    await p.getByRole('button', { name: /Open what happened to Cy Example/ }).first().click(); await sleep(700);
+    await openTimeline('Cy Example');
     assert(/It was moved in your calendar/.test(await text()), (await text()).slice(0, 600));
     const s1 = await shot('timeline-moved-on-the-calendar');
     return { state: after.state, code: after.code, new_time: after.starts_at, messages_sent_by_the_notification: 0, shots: [s1] };

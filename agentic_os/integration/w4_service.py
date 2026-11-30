@@ -107,6 +107,16 @@ class W4Service(W1Service):
         return {**super().timelines, "appointment": AppointmentTimeline(self)}
 
     # ── which standing authority the workflow runs under ─────────────────────────────────────────────
+    def _alive(self, policy_id: str) -> bool:
+        """A permission the person gave and has not taken back, paused or let end. While the tenant's stop-everything switch is on the permission reads ``halted``: it is
+        still the permission the workflow runs under (the guard then refuses with ``halted``, which says what happened), not a reason to fall back to asking, because a
+        card approved during a halt could not run either."""
+        from .ui_contract import UiError   # noqa: PLC0415
+        try:
+            return bool(policy_id) and self.hub.get_policy(policy_id)["policy"]["state"] in ("active", "halted")
+        except UiError:
+            return False
+
     def sync_authorizations(self) -> None:
         super().sync_authorizations()
         t = self.tenant

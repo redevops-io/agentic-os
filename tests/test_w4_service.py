@@ -178,3 +178,72 @@ def test_the_kill_switch_of_the_installed_app_stops_the_calendar_too(env):
     for card in c:
         env.center.decide(PERSON, "outbound", card.id, decision="approve", digest=card.digest)
     assert env.cal.events() == [] and s.w4.appointment(apt["appointment_id"])["state"] in ("booking_refused", "booking")
+
+
+FAR = "2099-01-01T00:00:00+00:00"
+
+
+def _allow(env):
+    """What the Allowed on its own forms send (the generic hub): a terms grant for the calendar, one for the CRM and a standing policy for routine appointment messages."""
+    hub = env.svc.hub
+    who = "person:local-owner"
+    g = hub.create_policy({"authority": "terms_grant", "binding_id": "b-cal", "operations": ["calendar.event.create", "calendar.event.reschedule", "calendar.event.cancel"],
+                           "max_calls": 20, "spend_limit_minor": 0, "currency": "USD", "expires_at": FAR}, who)
+    c = hub.create_policy({"authority": "terms_grant", "binding_id": "b-crm", "operations": ["crm.person.upsert", "crm.opportunity.create", "crm.opportunity.update_stage"],
+                           "max_calls": 30, "spend_limit_minor": 0, "currency": "USD", "expires_at": FAR}, who)
+    p = hub.create_policy({"binding_id": "b-mail", "channel": "email", "recipient_selector": "appointment_participants", "message_classes": ["appointment_confirmation", "appointment_reminder"],
+                           "operations": ["email.message.send"], "max_calls": 20, "spend_limit_minor": 0, "currency": "USD", "expires_at": FAR}, who)
+    return g[1]["policy"]["policy_id"], c[1]["policy"]["policy_id"], p[1]["policy"]["policy_id"]
+
+
+def test_the_allowances_a_person_gives_on_the_screens_are_the_ones_the_workflow_runs_under(env):
+    s = env.svc
+    grant, crm, policy = _allow(env)
+    assert s.cfg4.calendar_grant_id == "" and s.cfg4.appointment_policy_id == ""
+    s.sync_authorizations()
+    assert s.cfg4.calendar_grant_id == grant and s.cfg4.appointment_policy_id == policy and s.config.crm_grant_id == crm
+    # the lead goes through; only the offer (no policy names it) waits, the booking and the confirmation and the opportunity move run unattended
+    post(env, 1)
+    s.work()
+    for _ in range(3):                                                                              # W1's follow-up is not a routine class: a person approves it; the offer is held back for the check
+        for c in [c for c in env.center.listing(PERSON)["waiting"] if not c.title.startswith("Offer times")]:
+            env.center.decide(PERSON, "outbound", c.id, decision="approve", digest=c.digest)
+    s.work()
+    waiting = env.center.listing(PERSON)["waiting"]
+    assert [c.title.split(" to ")[0] for c in waiting] == ["Offer times"], [c.title for c in waiting]
+    for c in waiting:
+        env.center.decide(PERSON, "outbound", c.id, decision="approve", digest=c.digest)
+    [apt] = s.w4.appointments("local")
+    body = json.dumps({"type": "appointment.slot_chosen", "id": "choice-1", "contact": {"email": "lead1@example.invalid"}, "slot": apt["proposal"]["slots"][0]["start_iso"]}).encode()
+    assert handle_webhook(s.inbox, "generic", "POST", {}, sign(SECRET, body), body).status == 200
+    s.work()
+    assert env.center.listing(PERSON)["waiting"] == [], [c.title for c in env.center.listing(PERSON)["waiting"]]
+    [apt] = s.w4.appointments("local")
+    assert apt["state"] == "confirmed" and len(env.cal.events()) == 1 and apt["converted"] == 1
+    rc = s.boundary.receipt("local", apt["create_effect"])
+    assert rc["authority"] == {"kind": "terms_grant", "id": grant}
+
+
+def test_while_everything_is_stopped_a_booking_is_refused_not_parked_and_lifting_the_switch_does_not_resume_it(env):
+    s = env.svc
+    grant, crm, policy = _allow(env)
+    post(env, 1)
+    s.work()
+    for _ in range(3):
+        for c in [c for c in env.center.listing(PERSON)["waiting"] if not c.title.startswith("Offer times")]:
+            env.center.decide(PERSON, "outbound", c.id, decision="approve", digest=c.digest)
+    s.work()
+    for c in env.center.listing(PERSON)["waiting"]:
+        env.center.decide(PERSON, "outbound", c.id, decision="approve", digest=c.digest)
+    [apt] = s.w4.appointments("local")
+    s.boundary.kill("local", actor="person:local-owner", reason="stop everything")
+    assert s.hub.get_policy(grant)["policy"]["state"] == "halted"
+    s.scheduler.choose(apt["appointment_id"], apt["proposal"]["slots"][0]["start"], by="person:local-owner", protocol="sidekick")
+    after = s.w4.appointment(apt["appointment_id"])
+    assert after["state"] == "booking_refused" and after["code"] == "halted" and env.cal.events() == [] and env.center.listing(PERSON)["waiting"] == []
+    s.boundary.lift_halt("local", actor="person:local-owner")
+    s.work()
+    s.tick()
+    assert s.w4.appointment(apt["appointment_id"])["state"] == "booking_refused" and env.cal.events() == []                # nothing resumed by itself
+    s.scheduler.retry(apt["appointment_id"], by="person:local-owner")
+    assert s.w4.appointment(apt["appointment_id"])["state"] in ("scheduled", "confirmed") and len(env.cal.events()) == 1
