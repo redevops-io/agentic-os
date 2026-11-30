@@ -121,7 +121,7 @@ def request_with(headers=None, scope_extra=None, method="POST", path="/api/sourc
 # the flow the Sidekick drives: propose -> "Looks right - connect" -> listed this session only -> removed
 # ----------------------------------------------------------------------------------------------------------------------------------
 def test_a_proposed_folder_can_be_confirmed_by_the_launch_session_alone_and_is_listed_this_session_only(w):
-    d = w.folder()
+    d = w.folder(files=("a.md",))          # a real note: the default indexer now reads the files, and "a.pdf" holding "x" is (rightly) not a PDF
     r = w.pick(d)
     assert r.status_code == 200, r.text
     assert r.json()[0]["stats"]["indexed"] == 1
@@ -617,7 +617,11 @@ def test_nothing_but_the_audit_log_is_written_to_disk(w, monkeypatch):
     before = {p for p in w.tmp.rglob("*") if p.is_file()}
     w.pick(d)
     after = {p for p in w.tmp.rglob("*") if p.is_file()}
-    assert {p.name for p in after - before} <= {"source-registrations.jsonl", "source-registrations.jsonl.anchor"}
+    written = {p.name for p in after - before}
+    assert {"source-registrations.jsonl", "source-registrations.jsonl.anchor"} <= written
+    # The registration (the AUTHORITY) writes only its audit log. The person's own context store additionally remembers the PLACE of the folder, a hint with no
+    # authority in it, so "register again" can be offered after a restart (agentic_os/user_context): those are the only other files, and nothing is written to the cwd.
+    assert written - {"source-registrations.jsonl", "source-registrations.jsonl.anchor"} <= {"user-context.json", "user-context.json.lock", "user-context-audit.jsonl"}
     assert list(work.iterdir()) == []
 
 

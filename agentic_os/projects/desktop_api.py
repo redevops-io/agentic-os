@@ -63,7 +63,8 @@ def mount(app: Any, *, center: Optional[ApprovalCenter], agents: Optional[Any], 
     @app.get("/api/desktop")
     def _features(request: Request) -> Dict[str, Any]:
         require_local_person(request)
-        return {"approvals": center is not None, "agents": agents is not None, "applications": app_store is not None}
+        return {"approvals": center is not None, "agents": agents is not None, "applications": app_store is not None,
+                "context": bool(getattr(app.state, "user_context", None) is not None)}
 
     # ── approvals: the shared center, as the signed-in pages use it ─────────────────────────────────────────────
     def _approval_routes() -> None:

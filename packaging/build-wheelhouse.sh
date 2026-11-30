@@ -29,7 +29,7 @@ set -euo pipefail
 . "$(dirname "$0")/common.sh"
 T0="$(now)"
 WH="$PK/wheelhouse"
-EXTRAS="projects,duckdb"   # the suite the native installer ships (rag/postgres/mcp excluded)
+EXTRAS="projects,duckdb,documents"   # the suite the native installer ships (rag/postgres/mcp excluded)
 
 rm -rf "$WH"; mkdir -p "$WH" "$PK/dist"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT

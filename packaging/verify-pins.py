@@ -6,9 +6,10 @@
      and no built git dependency tracks a branch
   3. pyproject.toml third-party specifiers of core + built extras == packaging/requirements.in
   4. every lock: each pin has at least one --hash, no unpinned line
-  5. the three requirements-<os>.lock cover the same 21 distributions and equal the wheels of the frozen
+  5. the three requirements-<os>.lock cover the same 22 distributions and equal the wheels of the frozen
      CI run (packaging/evidence/frozen-ci-wheels.json) for the same OS, EXCEPT the documented deviation set {certifi}
-     (pins-16; each deviation is pinned to its recorded version and must be >= its fixing release)
+     (pins-16; each deviation is pinned to its recorded version and must be >= its fixing release) and the documented
+     ADDITIONS {pypdf} (shipped after that build; absent from it, present only at the recorded version)
   6. the build tool locks pin pyinstaller==toolchain.env and setuptools/pip as toolchain.env says
   7. the launcher Cargo.lock exists (when present: the launcher crate and tauri 2.11.5 are in it)
 
@@ -25,7 +26,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PK = ROOT / "packaging"
-BUILT_EXTRAS = ["projects", "duckdb"]
+BUILT_EXTRAS = ["projects", "duckdb", "documents"]
 OSES = ["macos", "windows", "linux"]
 # Documented, intentional differences from the frozen CI wheel set. EXACTLY these names may differ, and only to the recorded
 # version (anything else drifting, or a deviation drifting to another version, fails). Recorded in packaging/PINS.md and
@@ -37,6 +38,14 @@ DEVIATIONS: dict[str, dict[str, str]] = {
         "min_version": "2026.10.18",
         "reason": "GHSA-6q48-6c7w-9gw2 / PYSEC-2026-4320: certifi < 2026.10.18 trusts the emSign ECC Root CA - G3 root",
     },
+}
+
+
+# Dependencies the desktop ships that the frozen v0.3.2 build did not have. EXACTLY these names may be present in a lock and absent from the frozen set, and only at
+# the recorded version. pypdf: text of the PDFs a person registers as documents (agentic_os/knowledge); pure Python, BSD-3-Clause, no dependencies on 3.12;
+# the version is what the locks' dated bound resolves (packaging/toolchain.env), run in a child process with a time and size limit (docs/USER_CONTEXT_DEPENDENCIES.md).
+ADDITIONS: dict[str, dict[str, str]] = {
+    "pypdf": {"pinned": "6.19.0", "license": "BSD-3-Clause", "reason": "PDF text extraction for registered documents (user context release)"},
 }
 
 
@@ -56,6 +65,12 @@ def compare_to_frozen(os_: str, got: dict[str, str], want: dict[str, str]) -> li
                 problems.append(f"requirements-{os_}.lock: {n} {got.get(n)} != the documented deviation {d['pinned']}")
             elif vkey(got[n]) < vkey(d["min_version"]):
                 problems.append(f"requirements-{os_}.lock: {n} {got[n]} is below the fixing release {d['min_version']}")
+            continue
+        if n in ADDITIONS:
+            if want.get(n) is not None:
+                problems.append(f"requirements-{os_}.lock: {n} is in the frozen CI set ({want[n]}); remove it from ADDITIONS")
+            if got.get(n) != ADDITIONS[n]["pinned"]:
+                problems.append(f"requirements-{os_}.lock: {n} {got.get(n)} != the documented addition {ADDITIONS[n]['pinned']}")
             continue
         if want.get(n) != got.get(n):
             problems.append(f"requirements-{os_}.lock: {n} {got.get(n)} != frozen CI {want.get(n)}")
@@ -207,7 +222,7 @@ def main() -> int:
         got = locks[os_]
         probs = compare_to_frozen(os_, got, want)
         problems += probs
-        info.append(f"requirements-{os_}.lock: {len(got)} pins == frozen CI third-party wheels EXCEPT the documented deviation set {sorted(DEVIATIONS)}"
+        info.append(f"requirements-{os_}.lock: {len(got)} pins == frozen CI third-party wheels EXCEPT the documented deviation set {sorted(DEVIATIONS)} and additions {sorted(ADDITIONS)}"
                     if not probs else f"requirements-{os_}.lock DIFFERS")
     if len({tuple(sorted(v)) for v in locks.values()}) > 1:
         problems.append("requirements-<os>.lock cover different distributions")
@@ -216,7 +231,7 @@ def main() -> int:
     if cl.exists():
         c = tomllib.loads(cl.read_text(encoding="utf-8"))
         names = {(x["name"], x["version"]) for x in c["package"]}
-        for need in [("tauri", "2.11.5"), ("tauri-build", "2.6.3"), ("serde", "1.0.229"), ("serde_json", "1.0.151"), ("redevops-launcher", "0.1.7")]:
+        for need in [("tauri", "2.11.5"), ("tauri-build", "2.6.3"), ("serde", "1.0.229"), ("serde_json", "1.0.151"), ("redevops-launcher", "0.1.8")]:
             if need not in names:
                 problems.append(f"Cargo.lock: {need[0]} {need[1]} not locked")
     else:

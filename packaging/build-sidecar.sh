@@ -16,7 +16,7 @@ set -euo pipefail
 . "$(dirname "$0")/common.sh"
 T0="$(now)"
 WH="$PK/wheelhouse"
-EXTRAS="projects,duckdb"
+EXTRAS="projects,duckdb,documents"
 [ -d "$WH" ] || { echo "wheelhouse missing — run packaging/build-wheelhouse.sh first"; exit 1; }
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 echo "== freeze venv: CPython $PYTHON_VERSION, pip $PIP_VERSION (hash-locked) =="
