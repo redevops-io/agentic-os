@@ -470,7 +470,7 @@ def policy_form(*, binding: Mapping[str, Any], channels: List[str], operations: 
                         messages={"minItems": "Choose at least one."}),
         "max_calls": S("integer", "Most messages in total", "A permission always has a total. When it is used up, it stops.", minimum=1, maximum=1_000_000, unit="messages",
                        messages={"min": "At least 1.", "required": "Give a total."}),
-        "spend_limit_minor": S("integer", "Most it may spend in total", "0 means free sends only. Money is in the smallest unit (cents).", minimum=0, unit={"currency_from": "currency"},
+        "spend_limit_minor": S("integer", "Most it may spend in total", "0 means free sends only.", minimum=0, unit={"currency_from": "currency"},
                                default=0, messages={"min": "Zero or more."}),
         "per_action_cap_minor": S("integer", "Most one message may cost", "Leave empty to use the total.", minimum=0, unit={"currency_from": "currency"}),
         "currency": S("string", "Currency", "", format="currency", default=currency, pattern="[A-Z]{3}", messages={"pattern": "A three-letter code such as USD."}),

@@ -61,7 +61,7 @@ const sendLead = (n, o = {}) => { const obj = { type: 'lead.created', id: `form-
   const body = JSON.stringify(obj); return req('POST', RECV, '/api/webhooks/generic', body, { 'x-webhook-signature': hmac(cfg.webhook_secrets.generic, body) }); };
 const sim = { state: async () => (await req('GET', SIM, '/_sim/state')).json };
 const arm = (mode) => { const r = spawnSync(PY, ['-c', `from agentic_os.integration import sim; sim.SimBackend(${JSON.stringify(simDb)}).arm_fault("messages", ${JSON.stringify(mode)})`], { env: pyEnv, encoding: 'utf8' }); assert(r.status === 0, r.stderr); };
-const messages = async () => ((await sim.state()).messages || []).length;
+const messages = async () => (await sim.state()).messages;
 
 // ── the browser ──────────────────────────────────────────────────────────────────────────────────────────
 let url; for (let i = 0; i < 120 && !url && side.exitCode === null; i++) { await sleep(500); const m = logs.sidecar.match(/https?:\/\/127\.0\.0\.1:\d+\/#lc=[A-Za-z0-9_-]+/); if (m) url = m[0]; }
@@ -120,14 +120,14 @@ try {
     assert(/A weight is from 1 to 100/.test(summary) && /lowercase/i.test(summary), summary);
     const refused = await shot('context-criterion-validation');
     const a1 = await axe('Your context: a criterion with errors');
-    const save = async (id, label, weight, field, value, required) => {
+    const save = async (id, label, weight, field, value, required, op) => {
       await form.getByLabel(/^Short name/).fill(id); await form.getByLabel(/What to call it/).fill(label); await form.getByLabel(/Which answer to look at/).fill(field);
-      await form.getByLabel(/Compared how/).selectOption(required ? '>=' : '!='); await form.getByLabel(/Compared with/).fill(value); await form.getByLabel(/How much it counts/).fill(weight);
+      await form.getByLabel(/Compared how/).selectOption(op); await form.getByLabel(/Compared with/).fill(value); await form.getByLabel(/How much it counts/).fill(weight);
       if (required) await form.getByLabel(/Must be met/).check(); else await form.getByLabel(/Must be met/).uncheck();
       await form.getByRole('button', { name: 'Save', exact: true }).click(); await sleep(700); };
-    await save('budget', 'Budget of at least 5000', '3', 'budget', '5000', true);
+    await save('budget', 'Budget of at least 5000', '3', 'budget', '5000', true, '>=');
     await shot('context-criterion-saved');
-    await save('postcode', 'Gave a delivery postcode', '1', 'postcode', '""', false);
+    await save('postcode', 'Gave a delivery postcode', '1', 'postcode', '""', true, '!=');
     const entries = (await api('GET', '/api/context/entries')).json.entries.filter((e) => e.key === 'qualify.criteria');
     assert(entries.length === 2 && entries.some((e) => e.value.when.value === 5000 && e.value.required === true), JSON.stringify(entries.map((e) => e.value)));
     await p.getByRole('tab', { name: 'What Sidekick knows', exact: true }).click(); await sleep(500);
@@ -152,6 +152,7 @@ try {
     const saved = (await api('GET', '/api/context/entries')).json.entries.find((e) => e.key === 'business.hours');
     assert(saved && saved.value.days.mon[0][0] === '09:00', JSON.stringify(saved));
     await shot('context-hours-saved');
+    await api('DELETE', '/api/context/entries/' + saved.id);                     // the run's leads must not wait for business hours: the saved entry has done its job here
     return { summary, saved: saved.value };
   });
 
@@ -195,7 +196,7 @@ try {
     await p.getByRole('button', { name: 'Allow something new' }).click();
     const form = p.getByRole('form', { name: 'Allow something new' }); await form.waitFor(); await sleep(500);
     await form.getByRole('radio', { name: /Make changes to my records/ }).check(); await sleep(700);
-    await form.getByLabel(/Through which connection/).selectOption({ label: /Twenty/ }).catch(async () => { await form.getByLabel(/Through which connection/).selectOption({ index: 0 }); });
+    await form.getByLabel(/Through which connection/).selectOption({ index: 0 });
     await sleep(500);
     await form.getByRole('button', { name: 'Allow this' }).click(); await sleep(400);
     await shot('permissions-allowance-errors');
@@ -210,7 +211,7 @@ try {
     await p.getByRole('button', { name: 'Allow something new' }).click(); await sleep(600);
     const f2 = p.getByRole('form', { name: 'Allow something new' }); await f2.waitFor();
     await f2.getByRole('radio', { name: /Send routine messages/ }).check(); await sleep(500);
-    await f2.getByLabel(/Through which connection/).selectOption({ label: /Gmail API: direct/ }); await sleep(700);
+    await f2.getByLabel(/Through which connection/).selectOption({ label: 'Gmail API: direct (test account)' }); await sleep(700);
     await f2.getByLabel(/^Channel/).selectOption('email'); await f2.getByLabel(/Who it may write to/).selectOption('inbound_leads');
     await f2.getByLabel(/Asking for a missing detail/).check(); await f2.getByLabel(/Send an email/).check(); await f2.getByLabel(/Most messages in total/).fill('10');
     await shot('permissions-messages-form');
@@ -295,7 +296,7 @@ try {
     await p.getByRole('button', { name: /^Open: Send, by email/ }).first().click(); await p.getByRole('button', { name: 'Pause' }).click(); await sleep(700);
     assert(/Paused/.test(await text()), 'not paused');
     await shot('permissions-paused');
-    await sendLead(4, { name: 'Dee Example' }); await work();
+    await sendLead(4, { name: 'Dee Example', postcode: 'AB1 2CD' }); await work();
     await nav('Approvals'); await tab('Approvals'); await sleep(800);
     await p.getByRole('button', { name: /Review: Send a follow-up/ }).first().click(); await p.getByText('What it says').waitFor(); await sleep(500);
     const card = await p.locator('[data-typed="external-communication"]').innerText();
