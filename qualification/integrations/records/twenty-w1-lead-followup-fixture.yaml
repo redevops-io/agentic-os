@@ -1,0 +1,50 @@
+schema: redevops.integration-qualification/v1
+id: twenty-w1-lead-followup-fixture
+connector: twenty
+component:
+  name: Workflow W1, lead to follow-up, against simulators
+  kind: workflow
+  paths:
+  - agentic_os/integration/w1.py
+  - agentic_os/integration/w1_service.py
+  - agentic_os/integration/w1_receiver.py
+  - agentic_os/integration/adapters.py
+operations:
+- name: lead to conversion
+  access: write
+  result: A signed lead became a person and an opportunity in a CRM simulator, a follow-up waited for approval or a standing policy, and a conversion was
+    recorded; forged, replayed, ambiguous, suppressed and unconsented leads were refused.
+- name: lead intake
+  access: webhook
+  result: Signed lead deliveries were produced by the tests and accepted or refused.
+implementation:
+  commit: 8756f58a0aa041226f8c9d2037d2ae3353a33873
+  ref: feat/int-i4-w1-lead-followup
+  product: integration-layer
+service: null
+class: fixture-tested
+run: null
+data: synthetic
+evidence:
+- kind: test-code
+  path: tests/test_w1_workflow.py
+  commit: 8756f58a0aa041226f8c9d2037d2ae3353a33873
+- kind: test-code
+  path: tests/test_w1_service.py
+  commit: 8756f58a0aa041226f8c9d2037d2ae3353a33873
+- kind: test-code
+  path: tests/test_w1_connectivity.py
+  commit: 8756f58a0aa041226f8c9d2037d2ae3353a33873
+simulated:
+- the CRM (a Twenty simulator)
+- the message provider (a simulator)
+- the lead source (webhooks signed by the tests)
+limitations:
+- Fixture-tested only. The Twenty adapter and the workflow had a separate real-service run (see the real-service records); this record is the simulator
+  tier.
+- No message provider or lead source was contacted.
+end_to_end: false
+public_text:
+  title: 'Lead follow-up workflow: tested with simulators'
+  verified: Workflow W1 passes its tests against simulators of the CRM and the message provider, including refusal of forged, replayed and unconsented leads.
+    No real service was contacted in these tests.

@@ -1,0 +1,74 @@
+schema: redevops.integration-qualification/v1
+id: chatwoot-support-ci-20261124
+connector: chatwoot
+component:
+  name: Support app against Chatwoot
+  kind: app
+  paths: &id001
+  - apps/support/app.py
+  - apps/support/core.py
+  - apps/support/operator.py
+operations:
+- name: list conversations
+  access: read
+  result: The app listed the conversation from the real Chatwoot, with no sample data.
+- name: draft reply
+  access: write
+  result: Chatwoot held exactly one new message and it was a private note; nothing customer-visible was created.
+- name: resolve, escalate and welcome message
+  access: write
+  result: Each was staged without approval and changed nothing in Chatwoot; with approval the conversation read back as resolved and the welcome message
+    read back as outgoing and not private.
+implementation:
+  commit: 32cd76ab7c9016aa10f099e699ddb19d6155352d
+  ref: test/integration-checks-real-cores
+  product: agentic-os-apps
+service:
+  product: chatwoot
+  version: 4.18.0
+  edition: Community, self-hosted
+  deployment: self-hosted-throwaway
+  images:
+  - ref: chatwoot/chatwoot:v4.18.0
+    digest: null
+  - ref: pgvector/pgvector:pg16
+    digest: sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
+  - ref: redis:7-alpine
+    digest: sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+class: real-service-tested
+run:
+  id: '45501792422'
+  date: '2026-11-24'
+  where: public-ci
+  url: https://github.com/redevops-io/agentic-os/actions/runs/45501792422/job/138826692462
+  passed: 20
+  failed: 0
+  skipped: null
+  conclusion: success
+  scope: 'the integration-checks job for support; passed counts the checks that reported ok: true'
+data: synthetic
+evidence:
+- kind: ci-run
+  url: https://github.com/redevops-io/agentic-os/actions/runs/45501792422/job/138826692462
+- kind: test-code
+  path: scripts/integration-checks/check_support_chatwoot.py
+  commit: 32cd76ab7c9016aa10f099e699ddb19d6155352d
+- kind: test-code
+  path: scripts/integration-checks/run_with_throwaway_core.sh
+  commit: 32cd76ab7c9016aa10f099e699ddb19d6155352d
+- kind: test-code
+  path: .github/workflows/integration-checks.yml
+  commit: 32cd76ab7c9016aa10f099e699ddb19d6155352d
+exercised_paths: *id001
+simulated:
+- the operator's approval, which the check script supplies
+limitations:
+- The app was checked against the Chatwoot Application API only; webhooks and other channels were not part of this check.
+- The Chatwoot image digest was not recorded in the run log; the image is named by its published tag.
+- The workflow ran on the pull request's merge with main at the time, not on the commit alone.
+- One instance of one core version, synthetic data, one account.
+public_text:
+  title: 'Chatwoot: the Support app checked against a real Chatwoot'
+  verified: 'On 2026-11-24 a public CI run started a throwaway Chatwoot 4.18.0 Community and ran the Support app against it: 20 of 20 checks passed. A drafted
+    reply stayed a private note, resolving, escalating and sending a welcome message waited for approval and changed nothing without it, and approved actions
+    read back correctly from Chatwoot.'

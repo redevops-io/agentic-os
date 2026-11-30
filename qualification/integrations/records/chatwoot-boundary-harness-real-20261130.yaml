@@ -1,0 +1,88 @@
+schema: redevops.integration-qualification/v1
+id: chatwoot-boundary-harness-real-20261130
+connector: chatwoot
+component:
+  name: Chatwoot adapter and event mapper local to the real-service harness
+  kind: test-harness-adapter
+  paths:
+  - packaging/acceptance/real_services/chatwoot_boundary.py
+  - packaging/acceptance/real_services/real_chatwoot.py
+operations:
+- name: message_created and conversation events
+  access: webhook
+  result: Account and inbox webhooks delivered signed events matching the scheme the product verifier assumes; tampered, wrong-secret, stale, forged and
+    unsigned deliveries were refused and a re-posted delivery recognised as a duplicate.
+- name: inbound pipeline
+  access: webhook
+  result: Real events went through the durable inbox; a customer's message was told from the team's own writes and a STOP became a suppression.
+- name: private note and public reply
+  access: write
+  result: Written through the harness-local adapter after approval and read back; a reply after STOP was refused with nothing sent.
+- name: conversation status
+  access: write
+  result: Resolved and reopened under a terms grant and read back; an invalid status was refused before any request.
+implementation:
+  commit: a23f5b2889fa40319b31309ae2048a4ac0725d0a
+  ref: qual/int-real-services
+  product: integration-layer
+service:
+  product: chatwoot
+  version: 4.19.1
+  edition: Community, self-hosted, API channel inbox
+  deployment: self-hosted-throwaway
+  images:
+  - ref: chatwoot/chatwoot:v4.19.1@sha256:a0d571a3a2f78f4fa4b1d7c21a53309c0184068d6021b3664ab37788faef04c1
+    digest: sha256:a0d571a3a2f78f4fa4b1d7c21a53309c0184068d6021b3664ab37788faef04c1
+  - ref: pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
+    digest: sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
+  - ref: redis:7-alpine@sha256:8da19c7399dca900c6822a1cf30f9d2285585e2c4b457ff4095b0f4500054d3f
+    digest: sha256:8da19c7399dca900c6822a1cf30f9d2285585e2c4b457ff4095b0f4500054d3f
+class: real-service-tested
+run:
+  id: '20261130'
+  date: '2026-11-30'
+  where: developer-machine
+  url: null
+  skipped: null
+  scope: one Mac with Docker Desktop, throwaway containers removed at the end, evidence kept by the operator and not published
+  passed: 33
+  failed: 0
+data: synthetic
+evidence:
+- kind: test-code
+  path: packaging/acceptance/real_services/real_chatwoot.py
+  commit: a23f5b2889fa40319b31309ae2048a4ac0725d0a
+- kind: test-code
+  path: packaging/acceptance/real_services/chatwoot_boundary.py
+  commit: a23f5b2889fa40319b31309ae2048a4ac0725d0a
+- kind: test-code
+  path: packaging/acceptance/real_services/chatwoot_setup.py
+  commit: a23f5b2889fa40319b31309ae2048a4ac0725d0a
+- kind: test-code
+  path: packaging/acceptance/real_services/compose.chatwoot.yml
+  commit: a23f5b2889fa40319b31309ae2048a4ac0725d0a
+- kind: test-code
+  path: packaging/acceptance/real_services/run.sh
+  commit: a23f5b2889fa40319b31309ae2048a4ac0725d0a
+- kind: public-report
+  path: docs/integrations/REAL_SERVICE_TIER.md
+  commit: a23f5b2889fa40319b31309ae2048a4ac0725d0a
+exercised_paths:
+- agentic_os/integration/webhook_verifiers.py
+- agentic_os/integration/durable_inbox.py
+- agentic_os/integration/webhook_route.py
+qualifies_product_adapter: false
+simulated:
+- the customer (an incoming message on an API-channel inbox; no WhatsApp, e-mail or web widget)
+- the Chatwoot adapter and event mapper, which are written for the harness and are not the product's own adapter
+limitations:
+- This run drove an adapter that lives in the harness. It does not qualify the product's Chatwoot adapter (workflow W2), which has not had its own real-service
+  run.
+- What it does show about the product is the webhook verifier, the durable inbox and the boundary's behaviour against a real Chatwoot.
+- One Chatwoot instance at one version and one account; other channels, SSO and permission-limited roles were not tried.
+- Chatwoot did not retry a failed webhook delivery; that was observed once.
+public_text:
+  title: 'Chatwoot: webhooks and boundary writes tested against a real Chatwoot, through a test-harness adapter'
+  verified: 'On 2026-11-30 the product''s webhook verifier and durable inbox were run on one developer machine against a real self-hosted Chatwoot 4.19.1
+    Community with synthetic data: 33 of 33 checks passed. Writes went through an adapter that exists only in the test harness, so this does not qualify
+    the product''s own Chatwoot adapter.'

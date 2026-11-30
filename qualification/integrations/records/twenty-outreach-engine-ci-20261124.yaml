@@ -1,0 +1,73 @@
+schema: redevops.integration-qualification/v1
+id: twenty-outreach-engine-ci-20261124
+connector: twenty
+component:
+  name: Outreach engine app against Twenty
+  kind: app
+  paths: &id001
+  - apps/outreach-engine/app.py
+  - apps/outreach-engine/core.py
+  - apps/outreach-engine/operator.py
+operations:
+- name: outreach status
+  access: read
+  result: The app reported Twenty as connected and listed the new opportunity with a link to it.
+- name: approve a lead (company, person, opportunity)
+  access: write
+  result: Nothing reached Twenty without the approval marker; with it Twenty held exactly one company, one person and one opportunity, correctly linked,
+    and a second approval created nothing more.
+- name: key Twenty refuses
+  access: write
+  result: With a refused key the app reported the lead as not synced.
+implementation:
+  commit: 32cd76ab7c9016aa10f099e699ddb19d6155352d
+  ref: test/integration-checks-real-cores
+  product: agentic-os-apps
+service:
+  product: twenty
+  version: v2.27.0
+  edition: self-hosted
+  deployment: self-hosted-throwaway
+  images:
+  - ref: twentycrm/twenty:v2.27.0
+    digest: sha256:61a190e9dda07afc4d3d1b9b53fd1cd8cf23da8dfe4dd1f1176b1cbb0932106e
+  - ref: pgvector/pgvector:pg16
+    digest: sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
+  - ref: redis:7-alpine
+    digest: sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+class: real-service-tested
+run:
+  id: '45501792422'
+  date: '2026-11-24'
+  where: public-ci
+  url: https://github.com/redevops-io/agentic-os/actions/runs/45501792422/job/138826691957
+  passed: 12
+  failed: 0
+  skipped: null
+  conclusion: success
+  scope: 'the integration-checks job for outreach-engine; passed counts the checks that reported ok: true'
+data: synthetic
+evidence:
+- kind: ci-run
+  url: https://github.com/redevops-io/agentic-os/actions/runs/45501792422/job/138826691957
+- kind: test-code
+  path: scripts/integration-checks/check_outreach_twenty.py
+  commit: 32cd76ab7c9016aa10f099e699ddb19d6155352d
+- kind: test-code
+  path: scripts/integration-checks/run_with_throwaway_core.sh
+  commit: 32cd76ab7c9016aa10f099e699ddb19d6155352d
+- kind: test-code
+  path: .github/workflows/integration-checks.yml
+  commit: 32cd76ab7c9016aa10f099e699ddb19d6155352d
+exercised_paths: *id001
+simulated:
+- the operator's approval, which the check script supplies
+limitations:
+- 'Only the outreach path was run: lead approval into Twenty. The integration boundary and Twenty webhooks were not part of this check.'
+- The workflow ran on the pull request's merge with main at the time, not on the commit alone.
+- One instance of one core version, synthetic data, one account.
+public_text:
+  title: 'Twenty CRM: the Outreach app checked against a real Twenty'
+  verified: 'On 2026-11-24 a public CI run started a throwaway Twenty v2.27.0 and ran the Outreach app against it: 12 of 12 checks passed. Approving a lead
+    created exactly one company, one person and one opportunity in Twenty, linked correctly; without approval, or with a key Twenty refuses, nothing was
+    created and the app said so.'

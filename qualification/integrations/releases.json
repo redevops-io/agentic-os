@@ -1,0 +1,268 @@
+{
+  "excluded_drafts_and_prereleases": 3,
+  "releases": [
+    {
+      "commit": "4796e4c2e9c3a3b877bac1706f356bd53e5e29fe",
+      "published_at": "2026-08-05T00:39:17Z",
+      "tag": "v0.1.0"
+    },
+    {
+      "commit": "feeca065cbd8923267c9d4f28bdfd4f8da905ee4",
+      "published_at": "2026-09-18T14:14:58Z",
+      "tag": "v0.3.2"
+    },
+    {
+      "commit": "4603678129377a2961e1abae7f40e5c91bde2beb",
+      "published_at": "2026-09-28T20:09:28Z",
+      "tag": "v0.3.6"
+    },
+    {
+      "commit": "e10d5286b01a2078cf95eea0edd8e4aa02133eaf",
+      "published_at": "2026-09-29T00:58:22Z",
+      "tag": "v0.3.7"
+    },
+    {
+      "commit": "68d3a851ebaa416049d0d6333c20f9bee51809ab",
+      "published_at": "2026-10-13T23:38:31Z",
+      "tag": "v0.3.28"
+    },
+    {
+      "commit": "5f202ebe0343ae522ef68135173107ff4e627327",
+      "published_at": "2026-10-14T12:10:07Z",
+      "tag": "v0.3.29"
+    },
+    {
+      "commit": "d26e6cd62a777534705bba1dfe66e2efd453b642",
+      "published_at": "2026-10-14T13:57:33Z",
+      "tag": "v0.3.30"
+    },
+    {
+      "commit": "8639af77ace9c3cc8583275ecc6a1d4c1b312650",
+      "published_at": "2026-10-16T22:50:39Z",
+      "tag": "v0.3.38"
+    },
+    {
+      "commit": "b26f57edaaf989c16ffbf3f9c957f1ddebe349bc",
+      "published_at": "2026-10-17T14:14:22Z",
+      "tag": "v0.3.39"
+    },
+    {
+      "commit": "7e1f407003f7bf233685e7c1d3006fa3960fb974",
+      "published_at": "2026-10-21T19:04:36Z",
+      "tag": "v0.3.40"
+    },
+    {
+      "commit": "144e9f173a510650c09d7208d29822bd201edb66",
+      "published_at": "2026-10-21T19:23:18Z",
+      "tag": "v0.3.41"
+    },
+    {
+      "commit": "56565f1790e11a2a8df545afd7b1455f1432588d",
+      "published_at": "2026-10-22T12:35:47Z",
+      "tag": "v0.3.42"
+    },
+    {
+      "commit": "fcd35cf86aa52781979ceacfcafbb4fd1c6649e4",
+      "published_at": "2026-10-23T19:15:34Z",
+      "tag": "v0.3.43"
+    },
+    {
+      "commit": "b12961cc94b0d72467393d9a6e56561450a16cf0",
+      "published_at": "2026-10-29T17:11:25Z",
+      "tag": "v0.4.0"
+    },
+    {
+      "commit": "5342fc6562be07bbb4fa3955a718bbddf323148f",
+      "published_at": "2026-10-29T21:19:28Z",
+      "tag": "v0.4.1"
+    },
+    {
+      "commit": "efb9a642471b7ff1dd54fff66bda907ccad2538b",
+      "published_at": "2026-11-13T16:34:41Z",
+      "tag": "v0.6.1"
+    },
+    {
+      "commit": "1a9efa2a0b31bf8eed849d52a3c48788678d2382",
+      "published_at": "2026-11-24T03:39:54Z",
+      "tag": "v0.4.3"
+    },
+    {
+      "commit": "1272f06060c33f50da6c408c7200e482e2dc6c56",
+      "published_at": "2026-11-24T15:15:03Z",
+      "tag": "v0.4.4"
+    },
+    {
+      "commit": "df74a72130f4d5ed1da26198b56445a99e9d5353",
+      "published_at": "2026-11-24T22:37:19Z",
+      "tag": "v0.4.5"
+    },
+    {
+      "commit": "18e0ae2a7266d804b937367b01078f60800ce724",
+      "published_at": "2026-11-24T23:06:28Z",
+      "tag": "v0.4.6"
+    },
+    {
+      "commit": "fad45dd6011d173e3dd9581f069dee3f206afb0d",
+      "published_at": "2026-11-25T00:24:38Z",
+      "tag": "v0.4.7"
+    },
+    {
+      "commit": "346538ccae07bceeb0a55c15773918028e8e62b6",
+      "published_at": "2026-11-25T01:14:43Z",
+      "tag": "v0.4.8"
+    },
+    {
+      "commit": "559d2e7148414b09c0c17e79586d8f8bfd9f5f49",
+      "published_at": "2026-11-25T02:02:13Z",
+      "tag": "v0.4.9"
+    },
+    {
+      "commit": "90916c157c3dd5e0b9400bac5cd5ea068053fd42",
+      "published_at": "2026-11-25T03:06:32Z",
+      "tag": "v0.4.10"
+    },
+    {
+      "commit": "c1b919f87a310dbc7782dd4a49a54e914cc00b23",
+      "published_at": "2026-11-25T03:39:57Z",
+      "tag": "v0.4.11"
+    },
+    {
+      "commit": "d458e1fc8a2d8dbe4ec7f71c998b23c9af2e734a",
+      "published_at": "2026-11-25T04:16:05Z",
+      "tag": "v0.4.12"
+    },
+    {
+      "commit": "660abb705ffbb7f4a98711b50fa8423c11dbd32c",
+      "published_at": "2026-11-25T04:48:19Z",
+      "tag": "v0.4.13"
+    },
+    {
+      "commit": "0dd49f1b2b73e1ec15718724d517a38439511276",
+      "published_at": "2026-11-25T08:07:31Z",
+      "tag": "v0.4.14"
+    },
+    {
+      "commit": "24e1fd240ebf97427c22b62914905f9916898df9",
+      "published_at": "2026-11-25T13:51:14Z",
+      "tag": "r0prime-v0.1.5"
+    },
+    {
+      "commit": "0f208422c37fdb812c7bb55bf90b0be6921e8530",
+      "published_at": "2026-11-25T14:38:47Z",
+      "tag": "v0.4.15"
+    },
+    {
+      "commit": "e28a56bf56f9edb40d9c9429ce2bc35796d7b478",
+      "published_at": "2026-11-25T17:18:07Z",
+      "tag": "v0.4.16"
+    },
+    {
+      "commit": "b9727ee112aac43c684f4ab84eecba6ae97b0d36",
+      "published_at": "2026-11-25T19:03:08Z",
+      "tag": "r0prime-v0.1.6"
+    },
+    {
+      "commit": "0cf6fa2656ed911db662b5020df74bb69d645b1e",
+      "published_at": "2026-11-25T20:48:30Z",
+      "tag": "v0.4.17"
+    },
+    {
+      "commit": "a35936b6a06be8cfb54d7cfb39d38211e9e52f33",
+      "published_at": "2026-11-26T01:16:46Z",
+      "tag": "v0.4.18"
+    },
+    {
+      "commit": "088faaa2bed22e71770477f96da769fbb0266488",
+      "published_at": "2026-11-26T02:13:21Z",
+      "tag": "v0.4.19"
+    },
+    {
+      "commit": "e8836dc330905575528384cc66365632993d1108",
+      "published_at": "2026-11-26T03:03:46Z",
+      "tag": "v0.4.20"
+    },
+    {
+      "commit": "c0229c64430f7f7f06fad363bb1e76fd5a194508",
+      "published_at": "2026-11-26T04:25:55Z",
+      "tag": "v0.4.21"
+    },
+    {
+      "commit": "e9a3c23f1e75c5fe8b4c23f4d2c8b0fc8f1f5da0",
+      "published_at": "2026-11-26T13:26:24Z",
+      "tag": "r0prime-v0.1.7"
+    },
+    {
+      "commit": "bf1195adfc94cd668fe2305a68f2e611b70e1535",
+      "published_at": "2026-11-26T16:21:49Z",
+      "tag": "v0.4.22"
+    },
+    {
+      "commit": "08774ed3568c6ce5d9dbfdfc007c842f27074991",
+      "published_at": "2026-11-26T18:24:13Z",
+      "tag": "v0.4.23"
+    },
+    {
+      "commit": "ee21b64b79fba100ca5b30f2750217981b603698",
+      "published_at": "2026-11-26T20:27:35Z",
+      "tag": "v0.4.24"
+    },
+    {
+      "commit": "1dfc52d966e31f9790b67f1453295f469d23b182",
+      "published_at": "2026-11-26T21:16:43Z",
+      "tag": "v0.4.25"
+    },
+    {
+      "commit": "0048a3ec946b86de9504484e12140d431335b251",
+      "published_at": "2026-11-26T22:19:08Z",
+      "tag": "v0.4.26"
+    },
+    {
+      "commit": "753509c42daee824811ea8bde7d8b7bd1d680c2d",
+      "published_at": "2026-11-27T01:56:58Z",
+      "tag": "v0.4.27"
+    },
+    {
+      "commit": "cdbd1185ec16d2737952f0538f80d7684356c437",
+      "published_at": "2026-11-27T04:22:17Z",
+      "tag": "v0.4.28"
+    },
+    {
+      "commit": "7bf8918bd6e66178a365f98a2636cff382fe403b",
+      "published_at": "2026-11-27T07:26:20Z",
+      "tag": "v0.4.29"
+    },
+    {
+      "commit": "72184f9be586e9d1a3152c985a7f425a38a1e95a",
+      "published_at": "2026-11-27T13:11:01Z",
+      "tag": "v0.4.30"
+    },
+    {
+      "commit": "70f12ba97b096d59f2513818930445c55fa6ba84",
+      "published_at": "2026-11-27T15:34:13Z",
+      "tag": "v0.4.31"
+    },
+    {
+      "commit": "b1b1f19da8a17a9e01797d35321e0161e1dabd38",
+      "published_at": "2026-11-27T18:24:47Z",
+      "tag": "v0.4.32"
+    },
+    {
+      "commit": "4c84bad58905e6cf5b2a701cfce821af044f2dde",
+      "published_at": "2026-11-27T20:03:54Z",
+      "tag": "v0.4.33"
+    },
+    {
+      "commit": "4a757864413b954f9b1b663880d0d0c0647ac3b3",
+      "published_at": "2026-11-28T00:56:47Z",
+      "tag": "v0.4.34"
+    },
+    {
+      "commit": "46314fb5ed20da25dd2a78a93e91b466c9ff9a37",
+      "published_at": "2026-11-29T22:55:02Z",
+      "tag": "r0prime-v0.1.8"
+    }
+  ],
+  "repository": "redevops-io/agentic-os",
+  "schema": "redevops.integration-releases/v1",
+  "source": "GitHub releases (gh api); drafts and prereleases are not listed; each tag is resolved to its commit"
+}

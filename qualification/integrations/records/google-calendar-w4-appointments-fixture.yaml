@@ -1,0 +1,51 @@
+schema: redevops.integration-qualification/v1
+id: google-calendar-w4-appointments-fixture
+connector: google-calendar
+component:
+  name: Workflow W4, a qualified lead to an appointment, Google Calendar adapter
+  kind: workflow
+  paths:
+  - agentic_os/integration/calendar_adapters.py
+  - agentic_os/integration/calendar_ops.py
+  - agentic_os/integration/w4.py
+  - agentic_os/integration/w4_service.py
+operations:
+- name: calendar.availability.read
+  access: read
+  result: Free and busy times were read from the calendar simulator.
+- name: calendar.event.create, reschedule and cancel
+  access: write
+  result: A taken time was refused with nothing created, six workers on one slot made one booking, and a reschedule or cancel touched only events the product
+    made.
+implementation:
+  commit: b7dddb1c23e67b850203940841dad401b4c4132c
+  ref: feat/int-w4-appointments
+  product: integration-layer
+service: null
+class: fixture-tested
+run: null
+data: synthetic
+evidence:
+- kind: test-code
+  path: tests/test_w4_calendar_boundary.py
+  commit: b7dddb1c23e67b850203940841dad401b4c4132c
+- kind: test-code
+  path: tests/test_w4_scheduling.py
+  commit: b7dddb1c23e67b850203940841dad401b4c4132c
+- kind: test-code
+  path: tests/test_w4_workflow.py
+  commit: b7dddb1c23e67b850203940841dad401b4c4132c
+- kind: test-code
+  path: tests/test_w4_service.py
+  commit: b7dddb1c23e67b850203940841dad401b4c4132c
+simulated:
+- Google Calendar (a simulator that speaks the REST shapes as the provider's public documentation was remembered)
+- the CRM and the message provider (workflow W1's simulators)
+limitations:
+- No Google service was contacted, and the simulator's shapes come from memory of the public documentation, so they may differ from the real API.
+- Fixture-tested only.
+end_to_end: false
+public_text:
+  title: 'Appointment workflow W4 with Google Calendar: tested with a simulator'
+  verified: 'Workflow W4 passes its tests against a simulator of the Google Calendar API: it books a free time without double booking and moves or cancels
+    only its own events. The real Google service was not contacted.'

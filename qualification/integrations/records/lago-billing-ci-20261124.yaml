@@ -1,0 +1,75 @@
+schema: redevops.integration-qualification/v1
+id: lago-billing-ci-20261124
+connector: lago
+component:
+  name: Billing app against Lago
+  kind: app
+  paths: &id001
+  - apps/billing/app.py
+  - apps/billing/core.py
+operations:
+- name: list overdue invoices
+  access: read
+  result: The app showed both real invoices and Lago reported them as overdue and unpaid.
+- name: retry a payment
+  access: write
+  result: Staged without approval; with approval exactly one account's overdue invoice was sent to Lago, the other account's was not touched, and a result
+    was called verified only if Lago read the invoice back as paid.
+- name: refund
+  access: write
+  result: Refused or staged for every incomplete request; an approved refund was refused by open-source Lago (403, feature not available) and the app reported
+    it as not executed.
+implementation:
+  commit: 32cd76ab7c9016aa10f099e699ddb19d6155352d
+  ref: test/integration-checks-real-cores
+  product: agentic-os-apps
+service:
+  product: lago
+  version: v1.53.0
+  edition: open source, self-hosted
+  deployment: self-hosted-throwaway
+  images:
+  - ref: getlago/api:v1.53.0
+    digest: null
+  - ref: getlago/postgres-partman:15.0-alpine
+    digest: sha256:27a1e3a1138a69b5a0911ce125dfa613b9ced07604a2d781b9d31141f7f96036
+  - ref: redis:7-alpine
+    digest: sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+class: real-service-tested
+run:
+  id: '45501792422'
+  date: '2026-11-24'
+  where: public-ci
+  url: https://github.com/redevops-io/agentic-os/actions/runs/45501792422/job/138826692511
+  passed: 18
+  failed: 0
+  skipped: null
+  conclusion: success
+  scope: 'the integration-checks job for billing; passed counts the checks that reported ok: true'
+data: synthetic
+evidence:
+- kind: ci-run
+  url: https://github.com/redevops-io/agentic-os/actions/runs/45501792422/job/138826692511
+- kind: test-code
+  path: scripts/integration-checks/check_billing_lago.py
+  commit: 32cd76ab7c9016aa10f099e699ddb19d6155352d
+- kind: test-code
+  path: scripts/integration-checks/run_with_throwaway_core.sh
+  commit: 32cd76ab7c9016aa10f099e699ddb19d6155352d
+- kind: test-code
+  path: .github/workflows/integration-checks.yml
+  commit: 32cd76ab7c9016aa10f099e699ddb19d6155352d
+exercised_paths: *id001
+simulated:
+- the operator's approval, which the check script supplies
+limitations:
+- A refund (credit note) is not available in open-source Lago, so a successful refund was not exercised.
+- The Lago image digest was not recorded in the run log; the image is named by its published tag.
+- 'Time cannot be advanced through the Lago API: the two invoices were marked overdue directly in the throwaway database.'
+- The workflow ran on the pull request's merge with main at the time, not on the commit alone.
+- One instance of one core version, synthetic data, one account.
+public_text:
+  title: 'Lago: the Billing app checked against a real Lago'
+  verified: 'On 2026-11-24 a public CI run started a throwaway open-source Lago v1.53.0 and ran the Billing app against it: 18 of 18 checks passed. The
+    app showed real overdue invoices, retried only the approved account''s invoice and reported a result as verified only when Lago read it back as paid;
+    Lago refused the refund and the app said it was not executed.'

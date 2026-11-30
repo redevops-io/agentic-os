@@ -1,0 +1,79 @@
+schema: redevops.integration-qualification/v1
+id: crowdsec-edge-block-bundle-0-1-8-ci-20261124
+connector: crowdsec
+component:
+  name: QA finding, approved edge block and re-test through Projects, Edge Sentinel and CrowdSec
+  kind: workflow
+  paths:
+  - deploy/combined/bundle-remediation.sh
+  - deploy/combined/compose.bundle.yml
+operations:
+- name: CrowdSec decision list before and after
+  access: read
+  result: CrowdSec's own decision list (asked with cscli) held no ban for 203.0.113.7 before, and a ban for it after.
+- name: edge block of 203.0.113.7
+  access: write
+  result: Proposed, approved and executed through Projects; Edge Sentinel wrote a real CrowdSec decision and read it back, and the same QA plan then passed
+    against the same instance.
+implementation:
+  commit: 5956a577a9659d9237c3b26df8be60c3bf7843bf
+  ref: main
+  product: edge-sentinel
+service:
+  product: crowdsec
+  version: v1.7.8
+  edition: open source, self-hosted, online API off
+  deployment: self-hosted-throwaway
+  images:
+  - ref: crowdsecurity/crowdsec:v1.7.8@sha256:2f527c9bb8b367120eb08b82890aa912ce96bfa1ada93dda0721700e4b4e0dde
+    digest: sha256:2f527c9bb8b367120eb08b82890aa912ce96bfa1ada93dda0721700e4b4e0dde
+  - ref: ghcr.io/redevops-io/edge-sentinel:0.6.6@sha256:d9f4a9e2b34af5c0ee61feb5a325faf1f387432f0210378467beabdd214190e6
+    digest: sha256:d9f4a9e2b34af5c0ee61feb5a325faf1f387432f0210378467beabdd214190e6
+  - ref: ghcr.io/redevops-io/redevops-qa:0.6.5@sha256:db1e171f1e24ec948d73c7c80172b7c0abf9940659617c21d663f14a0e128f9c
+    digest: sha256:db1e171f1e24ec948d73c7c80172b7c0abf9940659617c21d663f14a0e128f9c
+  - ref: ghcr.io/redevops-io/redevops-projects:bundle-0.1.8-d4c27ec25017@sha256:3eafa41f32e5fa970a6dd49b01866dfa62fbb02b68d2ab83ea336d91f6060874
+    digest: sha256:3eafa41f32e5fa970a6dd49b01866dfa62fbb02b68d2ab83ea336d91f6060874
+class: real-service-tested
+run:
+  id: '45501834990'
+  date: '2026-11-24'
+  where: public-ci
+  url: https://github.com/redevops-io/agentic-os/actions/runs/45501834990/job/138831144667
+  passed: 12
+  failed: 0
+  skipped: null
+  conclusion: failure
+  scope: 'the linux-amd64 job: the remediation step, 12 checks; the run as a whole is recorded as failed'
+data: synthetic
+evidence:
+- kind: ci-run
+  url: https://github.com/redevops-io/agentic-os/actions/runs/45501834990/job/138831144667
+- kind: test-code
+  path: deploy/combined/bundle-remediation.sh
+  commit: 5956a577a9659d9237c3b26df8be60c3bf7843bf
+- kind: test-code
+  path: .github/workflows/bundle-install-e2e.yml
+  commit: 5956a577a9659d9237c3b26df8be60c3bf7843bf
+- kind: test-code
+  path: deploy/combined/compose.bundle.yml
+  commit: 5956a577a9659d9237c3b26df8be60c3bf7843bf
+exercised_paths:
+- deploy/combined/bundle-remediation.sh
+- deploy/combined/compose.bundle.yml
+simulated:
+- 'attacker traffic: the banned address is a documentation address (RFC 5737) and CrowdSec did not detect an attack in this run; the finding came from the
+  QA plan'
+limitations:
+- The check shows CrowdSec's decision list holding the ban and Edge Sentinel's enforcement page reporting it; it does not show a firewall or bouncer dropping
+  traffic.
+- implementation.commit is the repository commit whose scripts ran; the products under test are the published images listed under service.images.
+- 'The run as a whole ended in failure: a separate job (an arm64 host emulating amd64) failed, and the native arm64 job did not run the remediation step.
+  This record rests on the linux-amd64 job only.'
+- 'Published bundle 0.1.8 on linux-amd64: Edge Sentinel 0.6.6 with redevops-qa 0.6.5.'
+end_to_end: false
+public_text:
+  title: 'CrowdSec: an approved edge block, tested with the published Edge Sentinel and QA images'
+  verified: 'On 2026-11-24 a public CI run installed the published combined bundle 0.1.8 (Edge Sentinel 0.6.6, redevops-qa 0.6.5, CrowdSec v1.7.8) on a
+    clean amd64 Linux runner. A QA plan failed against the live Edge Sentinel, an edge block for a documentation address was approved and executed through
+    Projects, CrowdSec''s own decision list then held the ban, and the same plan passed: 12 of 12 checks. The run as a whole is recorded as failed because
+    a separate arm64-emulation job failed.'
