@@ -429,6 +429,48 @@ def _check_providers(body: dict[str, Any], e) -> None:
             e(f"end_to_end true: provider {prov} is also listed as simulated")
 
 
+def _run_key(rec: dict[str, Any]) -> tuple[Any, ...] | None:
+    run, svc = rec.get("run"), rec.get("service")
+    if not isinstance(run, dict) or not isinstance(svc, dict):
+        return None
+    digests = tuple(sorted(str(im.get("digest")) for im in svc.get("images") or [] if isinstance(im, dict)))
+    return (run.get("date"), (rec.get("implementation") or {}).get("commit"), digests)
+
+
+def _shared_run_errors(records: list[dict[str, Any]]) -> list[str]:
+    """What a shared run simulated cannot be re-described by a copy of it.
+
+    1. end_to_end true is refused when another record at the same connector and commit, or with the same run id, carries simulated entries: the shared
+       run is what was simulated, whatever the copy says. A fresh run (its own id, commit and service) is how a workflow becomes end to end.
+    2. Two records of the same connector and component that share run date, commit and service digests must agree on what was simulated.
+    """
+    errs: list[str] = []
+    for rec in records:
+        if rec.get("end_to_end") is not True:
+            continue
+        conn, commit = rec.get("connector"), (rec.get("implementation") or {}).get("commit")
+        rid = (rec.get("run") or {}).get("id") if isinstance(rec.get("run"), dict) else None
+        for other in records:
+            if other is rec or not other.get("simulated"):
+                continue
+            same_pair = other.get("connector") == conn and (other.get("implementation") or {}).get("commit") == commit
+            same_run = rid is not None and isinstance(other.get("run"), dict) and other["run"].get("id") == rid
+            if same_pair or same_run:
+                errs.append(
+                    f"{rec.get('id')}: end_to_end true, but {other.get('id')} shares its "
+                    f"{'run id ' + str(rid) if same_run else 'connector and commit'} and says {len(other['simulated'])} thing(s) were simulated "
+                    f"({str(other['simulated'][0])[:60]}...): the shared run is what was simulated; a workflow becomes end to end only through a new run of its own"
+                )
+    for i, a in enumerate(records):
+        ka = _run_key(a)
+        for b in records[i + 1:]:
+            if ka is None or ka != _run_key(b) or a.get("connector") != b.get("connector"):
+                continue
+            if (a.get("component") or {}).get("name") == (b.get("component") or {}).get("name") and sorted(map(str, a.get("simulated") or [])) != sorted(map(str, b.get("simulated") or [])):
+                errs.append(f"{a.get('id')} and {b.get('id')}: same connector, component, run date, commit and service digests, but they disagree on what was simulated")
+    return errs
+
+
 def validate_set(records: list[dict[str, Any]]) -> list[str]:
     """Every record, plus the rules that look across records."""
     errs: list[str] = []
@@ -440,6 +482,7 @@ def validate_set(records: list[dict[str, Any]]) -> list[str]:
             if rid in seen:
                 errs.append(f"{rid}: id used twice ({seen[rid]} and {rec.get('__file__')})")
             seen[rid] = rec.get("__file__", "?")
+    errs.extend(_shared_run_errors(records))
     by_connector: dict[str, list[dict[str, Any]]] = {}
     for rec in records:
         by_connector.setdefault(str(rec.get("connector")), []).append(rec)

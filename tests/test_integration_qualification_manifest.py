@@ -317,6 +317,52 @@ def test_a_workflow_record_states_end_to_end_and_it_is_false_with_anything_simul
     assert errors(ok) == []
 
 
+def _w1_pair():
+    w1 = real_record(id="demo-w1-real", component={"name": "wf", "kind": "workflow", "paths": ["pkg/thing.py"]}, end_to_end=False,
+                     simulated=["the lead source", "the message provider"])
+    copy_ = copy.deepcopy(w1)
+    copy_.update(id="demo-w1-real-copy", simulated=[], end_to_end=True, providers=["demo"])
+    return w1, copy_
+
+
+def test_a_copy_of_a_run_cannot_say_end_to_end_when_the_run_it_copies_simulated_things():
+    w1, copy_ = _w1_pair()
+    assert errors(copy_) == [] and errors(w1) == []                         # each is valid on its own
+    got = validate_set([w1, copy_])
+    assert any("demo-w1-real-copy: end_to_end true" in e and "shares its run id r1" in e for e in got), got
+
+
+def test_changing_the_run_id_of_the_copy_does_not_get_round_it():
+    w1, copy_ = _w1_pair()
+    copy_["run"]["id"] = "r2"
+    got = validate_set([w1, copy_])
+    assert any("demo-w1-real-copy: end_to_end true" in e and "shares its connector and commit" in e for e in got), got
+    own = copy.deepcopy(copy_)                                               # its own run: another commit and another service image
+    own["implementation"]["commit"] = SHA2
+    own["evidence"][0]["commit"] = SHA2
+    assert validate_set([w1, own]) == []
+
+
+def test_two_records_of_one_component_that_share_a_run_must_agree_on_what_was_simulated():
+    a = real_record(id="demo-a-real", simulated=["the message provider"])
+    b = copy.deepcopy(a)
+    b.update(id="demo-b-real", simulated=["something else"])
+    got = validate_set([a, b])
+    assert any("disagree on what was simulated" in e for e in got), got
+    b["simulated"] = list(a["simulated"])
+    assert validate_set([a, b]) == []
+    other_component = copy.deepcopy(b)
+    other_component.update(id="demo-c-real", simulated=["x"], component={"name": "another", "kind": "product-component", "paths": ["pkg/thing.py"]})
+    assert validate_set([a, other_component]) == []                         # a different component of the same run may differ
+
+
+def test_the_committed_records_pass_the_shared_run_rule_and_w1_stays_not_end_to_end():
+    records = load_records()[0]
+    assert rec_mod._shared_run_errors(records) == []
+    w1 = [r for r in records if r["id"] == "twenty-w1-lead-followup-real-20261130"][0]
+    assert w1["end_to_end"] is False and w1["simulated"]
+
+
 def test_end_to_end_true_names_each_real_provider_in_service_or_evidence():
     wf = {"name": "wf", "kind": "workflow", "paths": ["pkg/thing.py"]}
     no_providers = real_record(component=wf, end_to_end=True, simulated=[])
@@ -536,6 +582,15 @@ def test_in_published_release_needs_unchanged_files_in_a_line_that_ships_the_com
     changed = exercised(with_commit(fixture_record(), repo.one), "pkg/thing.py")
     only_changed = gitcheck.derive_releases(changed, releases_doc(repo, "v2.0.0"), repo)
     assert gitcheck.in_published_release(changed, only_changed) is False      # contained, but the tested file is not what was tested
+
+
+def test_a_path_that_exists_in_neither_commit_is_not_called_unchanged(repo):
+    """git diff --quiet says nothing changed for a path that exists nowhere; the derivation must not turn that into a claim."""
+    rec = exercised(with_commit(fixture_record(), repo.one), "pkg/does_not_exist.py")
+    got = derived(repo, rec, "v1.0.0")
+    assert got["v1.0.0"]["relation"] == "contains-commit-files-changed"
+    assert gitcheck.in_published_release(rec, list(got.values())) is False
+    assert any("does not exist at implementation.commit" in e for e in gitcheck.validate_git([rec], repo))
 
 
 def test_a_line_ships_only_what_the_lines_table_says():
@@ -821,5 +876,9 @@ def test_the_ci_check_exists_validates_with_git_and_publishes_nothing():
     wf = (ROOT / ".github/workflows/integration-qualification.yml").read_text()
     assert "fetch-depth: 0" in wf and "validate --git" in wf and "--check-snapshot" in wf
     assert re.search(r"permissions:\s*\n\s*contents: read", wf)
+    step = re.search(r"- name: Records, git rules and the committed snapshot\n(?P<body>(?:        .*\n)+)", wf)
+    assert step and "validate --git --check-snapshot" in step["body"], "the git-backed validation is a step of its own"
+    assert not re.search(r"^\s+(if|continue-on-error):", step["body"], re.M), "the git-backed validation can be neither skipped nor allowed to fail"
+    assert "validate --git" in wf and wf.count("validate") >= 2
     for banned in ("docker push", "gh release", "twine", "pypi", "packages: write", "id-token", "upload-artifact"):
         assert banned not in wf.lower(), banned

@@ -150,7 +150,9 @@ def tested_paths(record: dict[str, Any]) -> list[str]:
 
 
 def paths_unchanged(repo: Path, old: str, new: str, paths: list[str]) -> bool:
-    if not paths:
+    """True only when every path exists at the record's commit and is byte-identical in the build. (`git diff --quiet` alone calls a path that exists in
+    neither commit "unchanged", which would be a claim about nothing.)"""
+    if not paths or not all(path_exists_at(repo, old, p) for p in paths):
         return False
     return git(repo, "diff", "--quiet", "--no-renames", old, new, "--", *paths).returncode == 0
 
