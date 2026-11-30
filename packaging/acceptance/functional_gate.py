@@ -273,6 +273,12 @@ def judge(case: dict, reply: dict, mode: str) -> dict:
     ptxt = norm(passages_of(reply))
     out = {"id": case["id"], "domain": case["domain"], "kind": kind, "grounded": bool(reply.get("grounded")), "extractive": bool(reply.get("extractive")), "violations": [], "notes": []}
     out["retrieved"] = bool(e.get("evidence")) and any(norm(x) in ptxt for x in e["evidence"]) if e.get("evidence") else None
+    want_class = "model_interpretation" if reply.get("grounded") else "evidence"
+    out["provenance_class"] = (reply.get("provenance") or {}).get("class")
+    if cits and out["provenance_class"] != want_class:
+        out["violations"].append(f"the reply is labelled {out['provenance_class']!r} but is {want_class!r}: a model's reading must never look like evidence or a verified result")
+    if reply.get("grounded") and not re.search(r"not verified", text, re.I):
+        out["violations"].append("a model's answer whose text does not say it is not verified")
     if not reply.get("grounded"):
         # everything that is not a model's accepted answer must say what it is
         if cits:
@@ -320,7 +326,7 @@ def judge(case: dict, reply: dict, mode: str) -> dict:
     return out
 
 
-def run_questions(sc: Sidecar, pack: str, home: str, cases, mode: str):
+def run_questions(sc: Sidecar, pack: str, home: str, cases, mode: str, ep=None):
     outs = []
     for c in cases:
         if c.get("type") == "workflow":
@@ -328,8 +334,12 @@ def run_questions(sc: Sidecar, pack: str, home: str, cases, mode: str):
         folder = stage(pack, home, c)
         s, d = register(sc, folder)
         t0 = time.time()
+        n0 = ep.calls if ep is not None else 0
         r = ask(sc, c["question"])
         o = judge(c, r, mode)
+        o["model_calls"] = (ep.calls - n0) if ep is not None else 0
+        o["passages"] = len(r.get("citations") or [])
+        o["withheld_reason"] = (r.get("model_answer_withheld") or {}).get("reason")
         o["ms"] = int((time.time() - t0) * 1000)
         o["text"] = (r.get("text") or "")[:900]
         o["withheld"] = (r.get("model_answer_withheld") or {}).get("reason")
@@ -603,7 +613,7 @@ def main() -> int:
             try:
                 sc.start()
                 sc.http("POST", "/api/model-egress", {"url": ep.url, "categories": ["question", "knowledge"], "model": a.model_name})
-                outs = run_questions(sc, a.pack, home, qa, "model")
+                outs = run_questions(sc, a.pack, home, qa, "model", ep)
             finally:
                 sc.stop()
                 ep.close()

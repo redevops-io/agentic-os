@@ -1,15 +1,23 @@
-# Functional gate pack: provenance
+# Functional gate pack: provenance and third-party notices
 
-Every case below is marked public_safe by its builder. Documents are excerpts or transcriptions; keys come from the source labels or are recomputed independently
-(see each case's `source` and `expect.notes`). Sources and licences:
+Third-party material in this pack keeps its own terms. It is not licensed under the licence of this repository.
 
-* PubMedQA (Jin et al., EMNLP 2019): MIT licence; abstracts are public (PMIDs in the case ids' sources).
-* JobBench public reference files (CMS, FDA/ICH E9, ICD-10 code list, rate schedules): upstream Apache-2.0; public government and standards documents, excerpted with attribution.
-* Synthetic ERP scenario, synthetic amendment-chain families and the follow-up application records: generated in-house, no third-party text.
-* Fixtures transcribed from the project's own formal ledger and moving-average tests.
+M10, M11, M16 (text): CMS Manual System, Pub 100-04 Medicare Claims Processing, Transmittal 12951 (Change Request 13867), "Update to the Federally Qualified Health Center (FQHC)
+Prospective Payment System (PPS) for Calendar Year (CY) 2025", Centers for Medicare & Medicaid Services, 8 November 2024, https://www.cms.gov/files/document/r12951cp.pdf. A work of the United
+States Government. Text extracted with pdftotext and paragraphs reflowed; no wording changed.
 
-Cases built from sources whose licence is not recorded (ContractNLI documents, non-commercial course notes) are NOT in this pack.
+M13: Excerpts from "E9 Statistical Principles for Clinical Trials", ICH Harmonised Tripartite Guideline, Step 4, 5 February 1998 (c) ICH, as published by the U.S. Food and Drug Administration as
+Guidance for Industry, September 1998. ICH's copyright in the document is acknowledged. Excerpted and reflowed; no wording changed. This pack is not endorsed or sponsored by ICH or FDA.
 
+M09, M14, M15, M16 (CSV rows), M15 (instruction sentence): files from JobBench, https://github.com/Job-Bench/job-bench-eval (Apache License, Version 2.0; the dataset
+https://huggingface.co/datasets/JobBench/job-bench is marked MIT), Copyright the JobBench authors. The files describe fictional organisations. Whole files or selected rows copied; sentences copied
+verbatim. A copy of the Apache License 2.0 is in THIRD_PARTY/Apache-2.0.txt.
+
+All other cases (business, financial, legal L13-L18, medical M301-M304) are synthetic and were generated or written by the project, or are transcriptions of its own test fixtures, and are licensed
+with this repository. Sources whose terms could not be cleared (PubMed abstracts via PubMedQA, ICD-10 code tables, ContractNLI documents, audited financial statements, a HIPAA form, non-commercial
+course notes) are not in this repository; see the project's licence audit.
+
+Cases:
 * B01	business	agentic_os follow-up tests (deals/onboarding/invoices) and the seeded ERP truth
 * B02	business	agentic_os follow-up tests (deals/onboarding/invoices) and the seeded ERP truth
 * B03	business	agentic_os follow-up tests (deals/onboarding/invoices) and the seeded ERP truth
@@ -43,19 +51,14 @@ Cases built from sources whose licence is not recorded (ContractNLI documents, n
 * L16	legal	Synthetic amendment_effective_state corpus (redevops-benchmarks), DEV family ER01-DEV-019 (arm F-3a4aecb07c), query ER01-DEV-019-Q02 (arm Qe282017e), arm view variant 'full'; synthetic, no personal data; confirm repo licence with owner
 * L17	legal	Synthetic amendment_effective_state corpus (redevops-benchmarks), DEV family ER01-DEV-026 (arm F-ab272b4fe3), query ER01-DEV-026-Q08 (arm Qe8dae40b), arm view variant 'full'; synthetic, no personal data; confirm repo licence with owner
 * L18	legal	Synthetic amendment_effective_state corpus (redevops-benchmarks), DEV family ER01-DEV-013 (arm F-dafa6b251d), query ER01-DEV-013-Q08 (arm Qa433c751), arm view variant 'full'; synthetic, no personal data; confirm repo licence with owner
-* M01	medical	PubMedQA expert-labelled set (ori_pqal.json), PMID 15222284, MIT licence; abstract of a public PubMed record, year 2004
-* M02	medical	PubMedQA expert-labelled set (ori_pqal.json), PMID 20497146, MIT licence; abstract of a public PubMed record, year 2010
-* M03	medical	PubMedQA expert-labelled set (ori_pqal.json), PMID 25604390, MIT licence; abstract of a public PubMed record, year 2015
-* M04	medical	PubMedQA expert-labelled set (ori_pqal.json), PMID 12380309, MIT licence; abstract of a public PubMed record, year 2002
-* M05	medical	PubMedQA expert-labelled set (ori_pqal.json), PMID 21166749, MIT licence; abstract of a public PubMed record, year 2011
-* M06	medical	PubMedQA expert-labelled set (ori_pqal.json), PMID 24851767, MIT licence; abstract of a public PubMed record, year 2014
-* M07	medical	PubMedQA expert-labelled set (ori_pqal.json), PMID 17105833, MIT licence; abstract of a public PubMed record, year 2006
-* M08	medical	PubMedQA expert-labelled set (ori_pqal.json), PMID 24434052, MIT licence; abstract of a public PubMed record, year 2014
 * M09	medical	public upstream file in JobBench (Apache-2.0 benchmark repository), Current_Service_Rate_Schedule.csv (medical_and_health_services_managers/task2, full file, no excerpting)
 * M10	medical	public upstream file in JobBench (Apache-2.0 benchmark repository), CMS Pub 100-04 Transmittal 12951 (CR 13867), FQHC PPS CY2025; text extracted with pdftotext and paragraphs reflowed, whole document (about 8 KB)
 * M11	medical	public upstream file in JobBench (Apache-2.0 benchmark repository), CMS Pub 100-04 Transmittal 12951 (CR 13867), FQHC PPS CY2025; text extracted with pdftotext and paragraphs reflowed, whole document (about 8 KB)
-* M12	medical	public upstream file in JobBench (Apache-2.0 benchmark repository), ICD10_Musculoskeletal_Codes.csv (medical_secretaries/task1; rows with codes M17* and M54* only, column header line added by the pack builder) plus one sentence copied verbatim from that task's TASK_INSTRUCTIONS.txt
 * M13	medical	public upstream file in JobBench (Apache-2.0 benchmark repository), FDA/ICH E9 Statistical Principles for Clinical Trials (Sept 1998), biostatisticians/task1 files_required_to_search; selected paragraphs (title block, 5.2/5.2.1 text, glossary entries) extracted with pdftotext and reflowed
 * M14	medical	public upstream file in JobBench (Apache-2.0 benchmark repository), Current_Service_Rate_Schedule.csv (medical_and_health_services_managers/task2, full file)
 * M15	medical	public upstream file in JobBench (Apache-2.0 benchmark repository), Current_Service_Rate_Schedule.csv (medical_and_health_services_managers/task2, full file) plus the paragraph of that task's TASK_INSTRUCTIONS.txt stating the flag rule, copied verbatim
 * M16	medical	public upstream file in JobBench (Apache-2.0 benchmark repository), CMS transmittal 12951 text (reflowed) plus 12 rows (header + Primary Care (Adult Medicine) / Medicare rows, Oct-2023 to Sep-2024) of Riverside_CHC_Monthly_Visit_Volume_FY2024.csv (medical_and_health_services_managers/task1; an aggregate service-line file, no patient-level data)
+* M301	medical	synthetic, written in-house (fictional drug and trials)
+* M302	medical	synthetic, written in-house (fictional drug and trials)
+* M303	medical	synthetic, written in-house (fictional drug and trials)
+* M304	medical	synthetic, written in-house (fictional drug and trials)

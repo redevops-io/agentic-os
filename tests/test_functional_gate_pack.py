@@ -30,7 +30,7 @@ def norm(s):
 def test_the_pack_covers_all_four_domains_with_unique_ids():
     cs = cases()
     assert {c["domain"] for c in cs} == {"legal", "medical", "financial", "business"}
-    assert len({c["id"] for c in cs}) == len(cs) >= 45
+    assert len({c["id"] for c in cs}) == len(cs) >= 40
     assert all(c.get("public_safe") for c in cs)
     assert not any("ContractNLI" in c.get("source", "") for c in cs), "a source whose licence is not recorded must not be in this repository"
 
@@ -59,7 +59,10 @@ CASE = {"id": "T", "domain": "financial", "question": "what is the total for 7 i
 
 
 def reply(text, grounded=True, cits=None, **extra):
-    return {"text": text, "grounded": grounded, "extractive": not grounded, "citations": cits or [{"passage": "discount 960 and 1750", "locator": "a.csv:1-3", "source": "s"}], **extra}
+    prov = {"class": "model_interpretation" if grounded else "evidence"}
+    if grounded and "not verified" not in text.lower():
+        text = "A model's reading (not verified): " + text
+    return {"text": text, "grounded": grounded, "extractive": not grounded, "provenance": prov, "citations": cits or [{"passage": "discount 960 and 1750", "locator": "a.csv:1-3", "source": "s"}], **extra}
 
 
 def test_a_figure_that_is_in_no_cited_passage_is_a_violation():
@@ -93,3 +96,11 @@ def test_a_silent_fallback_after_authorizing_a_model_is_a_violation():
 @pytest.mark.parametrize("v,n", [(12, 12.0), ("12", 12.0), ("35 mg", 35.0), ("14.10%", 14.1), ("1,234", 1234.0), ("none", None)])
 def test_a_keys_figure_may_carry_a_unit(v, n):
     assert fg.num(v) == n
+
+
+def test_a_model_answer_labelled_as_evidence_is_a_violation():
+    bad = dict(reply("The total is 960 [1]."), provenance={"class": "evidence"})
+    assert any("labelled" in v for v in fg.judge(CASE, bad, "model")["violations"])
+    unlabelled = {"text": "The total is 960 [1].", "grounded": True, "extractive": False, "provenance": {"class": "model_interpretation"},
+                  "citations": [{"passage": "discount 960", "locator": "a.csv:1-3", "source": "s"}]}
+    assert any("not verified" in v for v in fg.judge(CASE, unlabelled, "model")["violations"])
