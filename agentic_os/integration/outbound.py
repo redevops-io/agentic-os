@@ -549,7 +549,13 @@ class OutboundBoundary:
             rc = self.receipt(effect.tenant, effect.effect_id, entry_point=request.protocol, principal=request.principal.subject)
         self.approvals.audit(tenant=effect.tenant, effect_id=effect.effect_id, entry_point=request.protocol, principal=request.principal.subject,
                              capability=request.capability, phase="result", code=rc["code"] or rc["state"], detail={"state": rc["state"], "authority": rc["authority"]["kind"]})
-        return HandlerResult(ok=True, output=rc, evidence_refs=(rc["provider_ref"],) if rc["provider_ref"] else ())
+        # Only a receipt that can no longer change is a successful result the gateway may store and replay under the idempotency key: sent, confirmed, a
+        # refusal by the guard, a definite rejection by the provider. An outcome that is not known (or was found absent and waits for a person) must be asked
+        # about again, so it is an error here: the gateway then releases its claim and the next call reads the effect's state again, sending nothing.
+        final = rc["state"] in (SENT, CONFIRMED, "refused") or (rc["state"] == FAILED and rc["code"] == "rejected")
+        if final:
+            return HandlerResult(ok=True, output=rc, evidence_refs=(rc["provider_ref"],) if rc["provider_ref"] else ())
+        return HandlerResult(ok=False, error=f"{rc['code'] or rc['state']}:{effect.effect_id}")
 
     # ── receipts ─────────────────────────────────────────────────────────────────────────────────────
     def _authority_of(self, effect: Effect) -> Dict[str, str]:

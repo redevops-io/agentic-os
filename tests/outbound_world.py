@@ -92,6 +92,7 @@ class World:
                 self.backend.add_credential(key, key)
             self.bindings.put(binding("b-mail", "gmail"), actor="owner")
             self.bindings.put(binding("b-crm", "twenty", ConnectivityMode.SELF_HOSTED, holder_kind=HolderKind.OPERATOR), actor="owner")
+            self.bindings.put(binding("b-chat", "whatsapp_business"), actor="owner")
         self.dedup = dedup
         self.adapters = {pr: self._factory(pr) for pr in ("gmail", "twenty", "whatsapp_business")}
         self.boundary = OutboundBoundary(guard=self.guard, outbox=self.outbox, approvals=self.approvals, mint=self.mint, adapters=self.adapters,
@@ -150,6 +151,12 @@ class World:
     def receipt(self, args: Mapping[str, Any]) -> dict:
         return self.boundary.receipt(T, self.eid(args))
 
+    def state(self, result: Any, args: Mapping[str, Any]) -> str:
+        """The effect's state as a caller learns it: from the result when it carries the receipt, else from the receipt the boundary keeps."""
+        if getattr(result, "output", None):
+            return result.output["state"]
+        return self.receipt(args)["state"]
+
     def row(self, args: Mapping[str, Any]) -> Optional[dict]:
         return self.outbox.get(self.eid(args))
 
@@ -172,3 +179,18 @@ def crm_grant(w: "World", grant_id: str = "g-crm", binding_id: str = "b-crm", **
     base.update(kw)
     w.bindings.grant(StandingGrantTerms(**base), actor="owner")
     return grant_id
+
+
+def chat_args(w: "World", key: str, *, cost: int = 25, subject: Optional[str] = None, **kw: Any) -> Dict[str, Any]:
+    """A WhatsApp-shaped message inside the 24 h window, with a declared price (the policy table carries none on purpose)."""
+    who = subject or w.lead("service", "whatsapp", "b-chat")
+    a = dict(binding_id="b-chat", subject=who, channel="whatsapp", purpose="service", message_class="missing_info_request", body="Which postcode should we use?",
+             idempotency_key=key, cost_minor=cost, last_inbound_at=w.clock.t - 120)
+    a.update(kw)
+    return a
+
+
+def chat_policy(w: "World", pid: str = "pc", **kw: Any) -> StandingPolicy:
+    base = dict(channel="whatsapp", operations=("chat.message.send",), binding_id="b-chat", max_calls=50, spend_limit_minor=100, currency="USD")
+    base.update(kw)
+    return w.standing_policy(pid, **base)

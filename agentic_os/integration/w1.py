@@ -287,7 +287,11 @@ def _result(r: Any) -> Tuple[str, Dict[str, Any]]:
         return "pending", {}
     if r.status is GatewayStatus.OK and isinstance(r.output, dict):
         return "done", dict(r.output)
-    return "error", {"code": r.decision.reason or r.error or r.status.value}
+    if r.status is GatewayStatus.ERROR and ":" in (r.error or ""):
+        code, _, eid = r.error.partition(":")
+        if code in ("outcome_unknown", "absent_at_reconcile"):                # an effect whose outcome is not (or no longer) in doubt-free: the receipt is on the boundary
+            return "done", {"state": "unknown_outcome" if code == "outcome_unknown" else "failed", "code": code, "effect_id": eid, "executed": False}
+    return "error", {"code": r.error or r.decision.reason or r.status.value}
 
 
 class LeadWorker:
