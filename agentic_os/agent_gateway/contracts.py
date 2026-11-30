@@ -219,6 +219,7 @@ class GatewayResult:
     data_classes: Tuple[DataClass, ...] = ()
     audit_ref: str = ""
     error: str = ""
+    note: str = ""                      # why an empty result is empty (a fixed sentence, never data); shown to the client
 
     @property
     def ok(self) -> bool:
@@ -240,6 +241,8 @@ class GatewayResult:
         out = {"status": "ok", "request_id": self.request_id, "output": self.output}
         if self.mission_id:
             out["mission_id"] = self.mission_id
+        if self.note:
+            out["note"] = self.note
         return out
 
 

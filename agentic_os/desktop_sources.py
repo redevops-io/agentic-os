@@ -51,7 +51,7 @@ import sys
 import threading
 import time
 import weakref
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Mapping, Optional
 
 from fastapi import HTTPException
@@ -190,6 +190,7 @@ class _Registration:
     audited: bool = True      # a folder registration is recorded; a source that touches no folder (a cloud placeholder) is not
     pending: bool = False     # made, not yet recorded: invisible to every reader and to Remove
     revoked: bool = False
+    agents: dict = field(default_factory=dict)  # agent id -> the grants it held when the PERSON authorized it to read this source, in the session that made it; ends with the registration
 
 
 @dataclass(frozen=True)
@@ -470,24 +471,90 @@ class DesktopSourceAuthority:
         """For the provider's listing: the request's own session (:data:`current_session`), or nothing."""
         return self.live_projections_for(current_session.get(), project_id)
 
-    def agent_registrations(self, project_id: str) -> List[tuple]:
-        """``[(session, projection)]`` for every live registration of ``project_id``, for an agent reading CONTENT through ``knowledge.search``. The caller
-        reads each one as that session (``acting_as``), so every read still asks the registration itself (lease, revocation epoch) and is discarded if
-        it ended meanwhile; this method only says which registrations exist now."""
+    def agent_registrations(self, project_id: str, agent_id: str) -> List[tuple]:
+        """``[(session, projection)]`` for the live registrations of ``project_id`` that the person authorized ``agent_id`` to read, for that agent's
+        ``knowledge.search``. No agent id, or an agent no one authorized, gets nothing: holding ``knowledge.read`` alone reads nothing. The caller reads
+        each one as the session that made it (``acting_as``), so every read still asks the registration itself (lease, revocation epoch) and is discarded
+        if it ended meanwhile; this method only says which registrations exist now and are authorized for this agent."""
+        if not agent_id:
+            return []
         with self._lock:
             return [(r.session, dict(r.projection)) for r in self._registrations
-                    if r.project == project_id and not r.pending and not r.revoked and self._alive(r.session)]
+                    if r.project == project_id and agent_id in r.agents and not r.pending and not r.revoked and self._alive(r.session)]
 
-    def agent_projections(self, project_id: str) -> List[Dict[str, Any]]:
-        """For a connected AGENT, which calls with its own bearer token and so has no session: the sources of every session that is live NOW.
+    def agent_projections(self, project_id: str, agent_id: str) -> List[Dict[str, Any]]:
+        """For a connected AGENT, which calls with its own bearer token and so has no session: the sources the person authorized for THIS agent, among
+        those of the sessions that are live NOW.
 
-        This is the person's own registrations, seen by an agent they connected and gave ``sources.read``; it is not a second authority. It is
-        judged by the same liveness check as every other read, so sign-out, expiry, Remove and shutdown end an agent's view at the instant they end
-        the person's (the registration is gone from the table before their response returns). Nothing is cached here. The shape is the listing's:
-        names and locations, never file content."""
+        Authorization is explicit, per source and per agent (:meth:`set_agent_sources`) and lives on the registration, so it is judged by the same
+        liveness check as every other read: sign-out, expiry, Remove and shutdown end an agent's view at the instant they end the person's (the
+        registration is gone from the table before their response returns). Nothing is cached or stored. The shape is the listing's: names and
+        locations, never file content."""
+        if not agent_id:
+            return []
         with self._lock:
             return [dict(r.projection) for r in self._registrations
-                    if r.project == project_id and not r.pending and not r.revoked and self._alive(r.session)]
+                    if r.project == project_id and agent_id in r.agents and not r.pending and not r.revoked and self._alive(r.session)]
+
+    # ------------------------------------------------------------------ the person's choice of which agent may read which source
+    def agent_sources(self, request: Request, agent_id: str) -> List[Dict[str, Any]]:
+        """The registrations of the request's own session (every project) with whether ``agent_id`` may read each now. The person's session only."""
+        sess = self._session_of(request)
+        if sess is None:
+            raise _session_required()
+        with self._lock:
+            if not self._alive(sess):
+                raise _session_required()
+            return [{"source_id": r.source_id, "name": str(r.projection.get("name", "")), "kind": str(r.projection.get("kind", "")), "allowed": agent_id in r.agents}
+                    for r in self._registrations if r.session is sess and not r.pending and not r.revoked]
+
+    def set_agent_sources(self, request: Request, agent_id: str, source_ids: List[str], grants: tuple = ()) -> List[Dict[str, Any]]:
+        """Replace the set of this session's sources that ``agent_id`` may read. An id that is not a live registration of THIS session (unknown, another
+        session's, removed) refuses the whole request (422) and changes nothing. A grant is recorded before it takes effect (no record, no grant);
+        withdrawing one never waits for the record. ``grants`` are the agent's grants as they are now; an authorization lasts only while they stay the
+        same (:meth:`sync_agent`). Returns the new listing."""
+        sess = self._session_of(request)
+        if sess is None:
+            raise _session_required()
+        wanted = list(dict.fromkeys(source_ids))
+        with self._lock:
+            if not self._alive(sess):
+                raise _session_required()
+            mine = [r for r in self._registrations if r.session is sess and not r.pending and not r.revoked]
+            known = {r.source_id for r in mine}
+            if any(i not in known for i in wanted):
+                raise HTTPException(status_code=422, detail={"code": "unknown_source", "message": "A source is not registered in this session.", "path": ""})
+            gains = [r for r in mine if r.source_id in wanted and agent_id not in r.agents]
+            losses = [r for r in mine if r.source_id not in wanted and agent_id in r.agents]
+            for r in losses:                                       # withdrawing takes effect at once, under the lock that Remove and sign-out take
+                r.agents.pop(agent_id, None)
+        for r in losses:
+            self._audit_best_effort(self._receipt("agent_withdraw", "ok", "user_request", r.project, r.path, r.real, r.source_id, agent_id=agent_id))
+        for r in gains:                                            # a grant is recorded first, outside the lock; if it cannot be recorded it is not given
+            try:
+                self.audit.append(self._receipt("agent_authorize", "ok", "user_request", r.project, r.path, r.real, r.source_id, agent_id=agent_id))
+            except AuditUnavailable:
+                raise HTTPException(status_code=503, detail={"code": "audit_unavailable", "message": "The authorization could not be recorded, so it was not given.", "path": ""}) from None
+            with self._lock:
+                if self._alive(sess) and not r.revoked and any(x is r for x in self._registrations):
+                    r.agents[agent_id] = tuple(grants)
+        return self.agent_sources(request, agent_id)
+
+    def sync_agent(self, agent_id: str, grants: tuple) -> int:
+        """Called with the agent's grants as they are at each of its calls: an authorization made under other grants (``knowledge.read`` taken away, and
+        perhaps given back) no longer stands, and the person chooses again."""
+        return self.forget_agent(agent_id, "grants_changed", unless_grants=grants)
+
+    def forget_agent(self, agent_id: str, reason: str = "agent_revoked", *, unless_grants: Optional[tuple] = None) -> int:
+        """Take ``agent_id`` out of every source's authorized set (the agent was revoked, or its grants changed). With ``unless_grants``, only the
+        authorizations made under different grants go. Returns how many sources it was on."""
+        with self._lock:
+            held = [r for r in self._registrations if agent_id in r.agents and (unless_grants is None or r.agents[agent_id] != tuple(unless_grants))]
+            for r in held:
+                r.agents.pop(agent_id, None)
+        for r in held:
+            self._audit_best_effort(self._receipt("agent_withdraw", "ok", reason, r.project, r.path, r.real, r.source_id, agent_id=agent_id))
+        return len(held)
 
     def lease(self, session: Any, project_id: str, source_id: str) -> Lease:
         """A handle on the registration, or :class:`SourceRevoked` (unknown, another session's, another project's, ended)."""

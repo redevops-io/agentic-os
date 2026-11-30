@@ -1818,28 +1818,34 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
 
     class _Sources:
         """``sources.search`` finds REFERENCES (a source's name and place), never content: content passages are ``knowledge.search``, behind its own
-        grant. The query narrows by the words of a source's name, kind and location (it used to be ignored and every source was returned). A
-        connected agent calls with its bearer token and has NO session, so only then is it shown the sources of the sessions that are live now
-        (``agent_projections``): the person's own registrations, ended by the same events that end theirs. A call that carries a session sees that
-        session's registrations and no one else's (tests/test_desktop_sources_revocation.py pins it)."""
-        def search(self, query, limit=10):
+        grant. The query narrows by the words of a source's name, kind and location. A connected agent calls with its bearer token and has NO session,
+        so it is shown, besides what the deployment itself lists, only the sources the PERSON authorized for THIS agent (``agent_projections``): none
+        by default, and each authorization ends with the registration it was made for. A call that carries a session sees that session's
+        registrations and no one else's (tests/test_desktop_sources_revocation.py, tests/test_agent_source_authorization.py pin it)."""
+        def search(self, query, limit=10, agent=""):
             rows = list(prov.sources(default_pid))
             desktop = getattr(app.state, "desktop_sources", None)
             if desktop is not None:
                 from agentic_os.desktop_sources import current_session
                 if current_session.get() is None:
                     seen = {r.get("source_id") for r in rows}
-                    rows += [r for r in desktop.agent_projections(default_pid) if r.get("source_id") not in seen]
+                    rows += [r for r in desktop.agent_projections(default_pid, agent) if r.get("source_id") not in seen]
             return filter_source_references(rows, query)[: max(0, min(int(limit), 50))]
 
     class _Knowledge:
-        """Passages of the person's registered documents for a connected agent that holds knowledge.read (agentic_os/knowledge/search.py)."""
-        def search(self, query, limit=4):
+        """Passages of the documents the person authorized for THIS agent, for a connected agent that holds knowledge.read (agentic_os/knowledge/search.py)."""
+        NONE_AUTHORIZED = "no source is authorized for this agent; the person chooses which of their sources an agent may read, in the app"
+
+        def search(self, query, limit=4, agent=""):
             desktop = getattr(app.state, "desktop_sources", None)
             if desktop is None:
                 return []
             from agentic_os.knowledge import search as _ks
-            return [p.public() for p in _ks.search_as_agent(desktop, default_pid, query, k=int(limit))]
+            return [p.public() for p in _ks.search_as_agent(desktop, default_pid, query, agent, k=int(limit))]
+
+        def note(self, agent=""):
+            desktop = getattr(app.state, "desktop_sources", None)
+            return self.NONE_AUTHORIZED if desktop is not None and not desktop.agent_projections(default_pid, agent) else ""
 
     class _StaticVerifier:
         """Maps the configured bearer to a read-only principal, or a connected local agent's token to that agent; anything else →
@@ -1861,6 +1867,9 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
                 rec = local_agents.verify(t)
                 if rec is not None:
                     held = tuple(g for g in rec.grants if g in _LOCAL_GRANTS)
+                    gone = getattr(app.state, "desktop_sources", None)
+                    if gone is not None:                  # what the person let this agent read stands only under the grants it had then
+                        gone.sync_agent(rec.id, tuple(rec.grants))
                     # the person's explicit knowledge.read IS the egress decision for their own documents: without it the engine would redact them
                     return GatewayPrincipal(Principal(rec.id, "service", (), "local"), client_id=rec.id, workspace="local",
                                             scopes=held + (("egress:customer",) if "knowledge.read" in held else ()))

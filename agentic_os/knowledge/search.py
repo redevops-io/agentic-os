@@ -2,8 +2,9 @@
 
 The index is the session-scoped one built when the folder was registered (``LocalKnowledgeIndexer``). Both entry points go through the indexer's own
 ``retrieve``, which asks the registration (lease and revocation) before the search and again before returning, so a source removed, signed out or expired
-a moment ago yields nothing and no stale hit. The person reads as their own session. An agent has no session, so it reads each live registration AS that
-session (``acting_as``): the same checks, no second authority, and the same events that end the person's access end the agent's.
+a moment ago yields nothing and no stale hit. The person reads as their own session. An agent has no session, so it reads each registration the person authorized
+for it (``DesktopSourceAuthority.set_agent_sources``; none by default) AS the session that made it (``acting_as``): the same checks, no second authority, and the
+same events that end the person's access end the agent's.
 
 A hit must match at least two of the query's distinctive words (one, when the query has only one), so an ordinary question is not answered with whatever
 file happened to contain "the".
@@ -96,13 +97,14 @@ def search_as_person(authority: Any, project_id: str, query: str, *, k: int = MA
     return _merge(per, min(k, MAX_PASSAGES))
 
 
-def search_as_agent(authority: Any, project_id: str, query: str, *, k: int = MAX_PASSAGES) -> List[Passage]:
-    """Passages from every live registration, read as the session that made it (see the module docstring)."""
+def search_as_agent(authority: Any, project_id: str, query: str, agent_id: str, *, k: int = MAX_PASSAGES) -> List[Passage]:
+    """Passages from the live registrations the person authorized THIS agent to read, each read as the session that made it (see the module docstring).
+    An agent no source was authorized for (the default) reads nothing, whatever it holds."""
     q = str(query or "")[:MAX_QUERY_CHARS]
     terms = query_terms(q)
     if not terms:
         return []
-    per = [_read(authority.indexer, sess, project_id, proj, q, terms) for sess, proj in authority.agent_registrations(project_id)]
+    per = [_read(authority.indexer, sess, project_id, proj, q, terms) for sess, proj in authority.agent_registrations(project_id, agent_id)]
     return _merge(per, min(k, MAX_PASSAGES))
 
 

@@ -402,7 +402,7 @@ class AgentGateway:
 
         result = GatewayResult(
             request.request_id, GatewayStatus.OK, decision, output=output, mission_id=mission_id,
-            evidence_refs=hres.evidence_refs, source_refs=hres.source_refs, data_classes=classes)
+            evidence_refs=hres.evidence_refs, source_refs=hres.source_refs, data_classes=classes, note=hres.note)
         result = self._finalize(request, start, result, exposed_reason="permitted")
         # 7. idempotency: complete the claim made before execution with this successful, idempotent result (see _idempotency_gate).
         if track["claim"] and result.ok:

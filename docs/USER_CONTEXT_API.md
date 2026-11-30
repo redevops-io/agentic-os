@@ -49,6 +49,21 @@ Placeholders: any field of the source record, and `{owner} {due} {terms} {prefix
 `followups` (the propose response) and `context` for a follow-up question; `citations: [{n, source, source_id, locator, passage}]`, `grounded`, `extractive` for an
 answer from the person's documents (`topic: "Your documents"`).
 
+## Which sources a connected agent may read
+
+Human-only (the person's own local session and the CSRF header; an agent's token is refused). A registered source is readable by an agent only if the person
+authorized it for THAT agent, in the session that registered it: none by default, even for an agent that holds `knowledge.read`. The authorization lives on the
+registration and ends with it (removal, sign-out, expiry, restart), and with the agent (disconnect, or any change of its grants). Nothing is persisted; source ids
+are session-scoped.
+
+| Route | Purpose |
+|---|---|
+| `GET /api/local-agents/{agent_id}/sources` | `{sources: [{source_id, name, kind, allowed}]}`: this session's registrations, with whether the agent may read each now; 404 for an unknown or disconnected agent |
+| `PUT /api/local-agents/{agent_id}/sources` | body `{source_ids: [...]}` replaces the set (an empty list withdraws all) and returns the same listing; 422 if any id is not a live registration of THIS session (nothing changes); 503 `audit_unavailable` if a grant could not be recorded; each change appends `agent_authorize` or `agent_withdraw` (agent id, source id and folder, never document text) to the hash-chained source log |
+
+For the agent: `knowledge.search` returns `output: []` with `note: "no source is authorized for this agent; ..."` when nothing is authorized, and `sources.search`
+lists only the authorized sources.
+
 ## Model endpoints
 
 Nothing is sent to any model unless the person authorizes that endpoint for named kinds of their own content.
