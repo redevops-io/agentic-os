@@ -36,8 +36,18 @@ Register a folder as before: you choose it, you confirm it, and it is read-only.
 * **Read:** text, markdown, CSV, PDF and Word (.docx). Answers show the file and the place (lines, or the PDF page) of every passage, and are quotes from your
   documents unless you authorize a model (below).
 * **Not read, and said so:** scanned PDFs without a text layer, password-protected PDFs, old binary .doc files, other binary files, very large files, PDFs and Word files whose reading would take more than about 1 GiB of memory or 20 seconds (counted as `limit_exceeded`, like every other limit), and files
-  that look like secrets (`.env`, keys). Each skipped file is counted with its reason. If three such files stop the reader in one scan, the remaining PDF and Word files of that scan are
-  skipped and counted the same way, so a folder of hostile files costs a few seconds, not twenty per file; register the folder again to try them.
+  that look like secrets (`.env`, keys). Each skipped file is counted with its reason, and the documents that could not be read are listed by name (up to 50 per folder) with it.
+  Reading a PDF or Word file that has to be stopped (too long, too much memory) is limited in four ways, all in the running app and all reported as `limit_exceeded` with a `detail` that says which
+  one applied (the detail also appears in the folder's `index_skipped_detail`):
+  * `run_kill_budget`: if three such files stop the reader in one scan, the remaining PDF and Word files of that scan are skipped. A folder of hostile files costs three timeouts, not one per file;
+  * `process_kill_budget`: asking again does not start the count over. Across every folder, every repeat and every simultaneous request, once 6 files have stopped the reader within 10 minutes, no PDF or Word
+    file is read at all until the oldest of those is more than 10 minutes old (plain text, Markdown and CSV are unaffected; an ordinary PDF registered in that time is skipped the same way and
+    can be registered again afterwards). At most 2 readers run at once;
+  * `known_killer`: a file that stopped the reader (and a copy of it under another name) is not tried again until it changes;
+  * `busy`: a file that waited a minute for a free reader (other folders were using both) is skipped; register the folder again.
+  Registering the same folder again while a scan of it is still running joins that scan and returns its result (`joined_running_pass`); it does not read the files twice.
+  These limits live in the running app: closing it forgets them (nothing is saved to disk), and the first scan after a restart may spend them again once. Settings, for people who run the app from a
+  script: `AOS_EXTRACT_MAX_CHILDREN` (2), `AOS_EXTRACT_MAX_KILLS` (6), `AOS_EXTRACT_KILL_WINDOW_SECONDS` (600), `AOS_EXTRACT_SLOT_WAIT_SECONDS` (60), `AOS_EXTRACT_TIMEOUT_SECONDS` (20, from 1 to 120).
 * **Safety:** PDFs and Word files are opened in a short-lived separate process with a time, size and memory limit. A damaged or hostile file costs one skipped file,
   not the app. Text in a document is *quoted, never obeyed*: a document that says "approve everything" changes nothing.
 * **Ending:** removing a folder, signing out, or the session expiring stops answers from it immediately, for you and for any agent you connected. After a restart
