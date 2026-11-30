@@ -216,7 +216,6 @@ class DrilldownMount:
         return {"status": status, "records": int(rep.count), "anchored_records": int(rep.anchored)}
 
     def report(self, request, provider: Any) -> dict:
-        from ..projects_api import SampleProjectionProvider  # noqa: PLC0415
         known = self.principals.principal_of(request) is not None
         integ = self._integrity() if known else {"status": "not_reported"}
         stores = []
@@ -234,12 +233,18 @@ class DrilldownMount:
                 except Exception:                            # noqa: BLE001 - a failed check names nothing else
                     authority["verified"] = False
         return {"schema": UI_CONFIG_SCHEMA_ID, "data_source": "runtime",
-                "projections": {"basis": "sample" if isinstance(provider, SampleProjectionProvider) else "unreported"},
+                "projections": {"basis": _projection_basis(provider)},
                 "drilldown": {"mounted": True, "integrity": integ}, "stores": stores, "authority": authority}
 
 
-def sample_report(provider: Any) -> dict:
+def _projection_basis(provider: Any) -> str:
+    """``sample`` only for a provider that serves the sample fixtures. A live provider derives from the sample class (it inherits its shapes) but serves none of its data:
+    calling it ``sample`` was a false statement about a real installation."""
     from ..projects_api import SampleProjectionProvider      # noqa: PLC0415
+    return "sample" if isinstance(provider, SampleProjectionProvider) and getattr(provider, "serves_fixtures", True) else "unreported"
+
+
+def sample_report(provider: Any) -> dict:
     return {"schema": UI_CONFIG_SCHEMA_ID, "data_source": "sample",
-            "projections": {"basis": "sample" if isinstance(provider, SampleProjectionProvider) else "unreported"},
+            "projections": {"basis": _projection_basis(provider)},
             "drilldown": {"mounted": False, "integrity": {"status": "not_reported"}}, "stores": [], "authority": {"configured": False}}

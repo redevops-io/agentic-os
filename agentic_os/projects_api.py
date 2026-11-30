@@ -1070,10 +1070,13 @@ def _outreach_evidence() -> Dict[str, Any]:
                                  "capability result — Apollo is provider-UI-only, so the Mission pauses for a human."}
 
 
-def propose_sources(project_id: str, text: str):
+def propose_sources(project_id: str, text: str, *, demo_defaults: bool = True):
     """Deterministic 'use X as context' interpreter → an editable SourceConnectionProposal.
     Mirrors the integration wizard: infers reversible choices (read-only, content types),
-    asks only what can't be safely guessed (which tables). The real Sidekick uses an LLM read."""
+    asks only what can't be safely guessed (which tables). The real Sidekick uses an LLM read.
+
+    ``demo_defaults``: a database the text does not locate is the hosted demo's sample CRM (``localhost/customer_ops``). A deployment that serves real
+    data (the route passes ``serves_fixtures``) never proposes that place: it asks where the database is."""
     from .sources import AccessMode, IndexingPolicy, ProposedSource, SourceConnectionProposal, SourceKind
     import re
 
@@ -1102,14 +1105,17 @@ def propose_sources(project_id: str, text: str):
                                        access_mode=AccessMode.READ_ONLY, indexing_policy=IndexingPolicy.AUTOMATIC))
         assumptions.append(f"{loc} — read-only, automatic indexing, common document types")
     if "postgres" in tl or "database" in tl or "db " in tl:
-        loc = "localhost/customer_ops"
+        loc = "localhost/customer_ops" if demo_defaults else ""
         mm = re.search(r"database on ([\w.:/\-]+)", tl)
         if mm:
             loc = mm.group(1)
-        proposed.append(ProposedSource(kind=SourceKind.DATABASE, location=loc, provider="postgres",
-                                       access_mode=AccessMode.READ_ONLY))
-        assumptions.append(f"{loc} — read-only connection")
-        questions.append("Which schemas/tables may be used as context?")
+        if loc:
+            proposed.append(ProposedSource(kind=SourceKind.DATABASE, location=loc, provider="postgres",
+                                           access_mode=AccessMode.READ_ONLY))
+            assumptions.append(f"{loc} — read-only connection")
+            questions.append("Which schemas/tables may be used as context?")
+        else:
+            questions.append("Where is the database? Say its address, for example \"the database on db.example.com/mydb\". Nothing was assumed.")
     if "google drive" in tl or "gdrive" in tl:
         proposed.append(ProposedSource(kind=SourceKind.CLOUD_FILES, location="Google Drive",
                                        provider="google_drive", access_mode=AccessMode.READ_ONLY))
@@ -1489,13 +1495,20 @@ def sidekick_reply(ctx: Dict[str, Any], text: str,
     if assistant is not None:
         ga = assistant.answer(text, ctx)
         if ga is not None:
-            reply: Dict[str, Any] = {"text": ga.text, "topic": "Sidekick", "grounded": True}
+            # A model's words are labelled as such, in data and in words, and never as a statement of this installation's state: the model was given the app's built-in
+            # help only (agentic_os/sidekick_assistant.py), so what it says about connections, missions or records is its own invention.
+            from agentic_os.knowledge import answer as _answer
+            reply: Dict[str, Any] = {"text": _answer.MODEL_HELP_LINE + "\n" + ga.text, "topic": "Sidekick", "grounded": True, "provenance": _answer.provenance("model_help_reading")}
             if ga.sources:
                 reply["actions"] = [{"label": "Where this is enforced", "kind": "explain",
                                      "ref": ga.sources[0]}]
             return reply
     if context is not None:
         return _desktop_fallback(context, text, ctx, provider)
+    if provider is not None and not getattr(provider, "serves_fixtures", True) and runtime is None:
+        # A deployment that serves real data and binds no Mission Runtime cannot turn anything into a Mission, and has no "connected apps" of the demo's: it offers nothing it cannot do.
+        return {"text": "I do not have an answer to that here, and no Mission Runtime is bound to this deployment to turn it into a Mission. I can answer how this deployment handles "
+                        "credentials and your data. Nothing was guessed.", "topic": "Sidekick"}
     return {"text": "I can turn that into a governed Mission across your connected apps. Want me to propose the steps? "
                     "You can also ask me how your credentials are handled or whether your data stays local."}
 
@@ -3012,7 +3025,7 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
 
     @app.post("/api/sources/propose")
     def _propose(req: _ProposeSourcesReq, request: Request) -> dict:
-        out = propose_sources(req.project_id, req.text).to_dict()
+        out = propose_sources(req.project_id, req.text, demo_defaults=bool(getattr(prov, "serves_fixtures", True))).to_dict()
         if desktop is not None:         # remember which folders THIS session was offered: the user's pick that a later confirm must match
             desktop.note_proposal(request, req.project_id, out.get("sources", []))
         return out

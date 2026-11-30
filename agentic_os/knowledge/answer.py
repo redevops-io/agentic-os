@@ -162,9 +162,16 @@ PROVENANCE = {
                  "checked": ["the file and place of every passage"], "not_checked": ["that the passages answer your question"]},
     "model_interpretation": {"class": "model_interpretation", "label": "A model's reading of your documents. Not verified",
                              "checked": ["every cited passage exists", "every figure is written in the passages"], "not_checked": ["whether the reading is right"]},
+    # A model that was given only the app's built-in help (no document, no record) and said something anyway: its words are a reading of that help, never a statement
+    # of what is connected, running or recorded here. Same class as the reading of documents, so a screen shows it the same way.
+    "model_help_reading": {"class": "model_interpretation", "label": "A model's reading of this app's built-in help. Not verified",
+                           "checked": ["the model was given only the app's built-in help, none of your documents or records"],
+                           "not_checked": ["whether the reading is right", "anything it says about your connections, missions, records or policies: it was given none of them"]},
     "deterministic": {"class": "deterministic", "label": "Worked out by the app from your records and your rules",
                       "checked": ["amounts, limits and thresholds come from the records and your entries"], "not_checked": []},
 }
+MODEL_HELP_LINE = ("A model's reading of this app's built-in help (not verified). It was given none of your records, so nothing below is a statement of what is connected, "
+                   "running or recorded in your installation.")
 MODEL_READING_LINE = "A model's reading of your documents (not verified: its citations and figures were checked, the reading was not)."
 
 

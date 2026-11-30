@@ -152,6 +152,10 @@ jobs:
         shell: bash
         timeout-minutes: 6
         run: python packaging/acceptance/hostile_extraction.py --sidecar "$SIDECAR" --out hx-evidence
+      - name: Demo and sample isolation on the installed candidate (no sample data on a real installation, no invented state or answers; four install states, every GET route, 88 questions; about 1 minute, any OS)
+        shell: bash
+        timeout-minutes: 8
+        run: python packaging/acceptance/demo_isolation.py --sidecar "$SIDECAR" --out demoiso-evidence
       - name: Browser for the UI workflows
         shell: bash
         run: |
@@ -230,6 +234,7 @@ jobs:
             uc-evidence/user-context-acceptance.json
             fg-evidence/functional-gate.json
             hx-evidence/hostile-extraction.json
+            demoiso-evidence/demo-isolation.json
             dashboards_check.json
             ui_result.json
             context_ui_result.json
