@@ -25,7 +25,9 @@ SEMVER = re.compile(r"^\d+\.\d+\.\d+$")
 SHA = re.compile(r"^[0-9a-f]{64}$")
 COMMIT = re.compile(r"^[0-9a-f]{40}$")
 DESKTOP_TAG = re.compile(r"^(r0prime-)?v\d+\.\d+\.\d+$")
-STATUS = {"current", "superseded", "withdrawn"}
+# "prerelease": published as a GitHub prerelease and not yet promoted. It is never "current": exactly one entry is current, and the
+# current-entry requirements below do not apply to it. Promotion changes the status to "current" and the previous one to "superseded".
+STATUS = {"current", "prerelease", "superseded", "withdrawn"}
 
 
 def offline(doc: dict, root: Path = ROOT) -> list[str]:

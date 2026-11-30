@@ -51,3 +51,14 @@ def test_the_published_release_must_match_its_entry(tmp_path):
 def test_the_published_release_check_runs_the_compatibility_check():
     wf = (ROOT / ".github/workflows/published-artifacts-acceptance.yml").read_text()
     assert 'packaging/acceptance/compat_check.py --tag "$TAG" --release-dir rel' in wf
+
+
+def test_a_published_prerelease_is_listed_but_is_never_the_current_entry():
+    pre = [r for r in DOC["desktop"] if r["status"] == "prerelease"]
+    assert pre and all(r["release_tag"] != next(c for c in DOC["desktop"] if c["status"] == "current")["release_tag"] for r in pre)
+    d = copy.deepcopy(DOC)
+    next(r for r in d["desktop"] if r["status"] == "prerelease")["status"] = "current"
+    assert any("exactly one entry must be current" in b for b in cc.offline(d))      # promoting without demoting the other is refused
+    d = copy.deepcopy(DOC)
+    d["desktop"][1]["status"] = "beta"
+    assert any("status must be one of" in b for b in cc.offline(d))
