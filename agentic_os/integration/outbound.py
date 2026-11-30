@@ -181,7 +181,7 @@ class OutboundApprovals:
         with self._db.tx() as c:
             c.execute("INSERT OR REPLACE INTO halts(tenant,halted,actor,reason,at) VALUES(?,?,?,?,?)", (tenant, 1, actor, reason[:200], self.clock()))
 
-    def resume(self, tenant: str, *, actor: str, reason: str = "") -> None:
+    def lift(self, tenant: str, *, actor: str, reason: str = "") -> None:
         with self._db.tx() as c:
             c.execute("INSERT OR REPLACE INTO halts(tenant,halted,actor,reason,at) VALUES(?,?,?,?,?)", (tenant, 0, actor, reason[:200], self.clock()))
 
@@ -617,10 +617,11 @@ class OutboundBoundary:
             self.guard.standing.kill(tenant, actor=actor, reason=reason)
         self.approvals.audit(tenant=tenant, principal=actor, phase="halt", code="killed", detail={"reason": reason[:80]})
 
-    def resume(self, tenant: str, *, actor: str, reason: str = "") -> None:
-        self.approvals.resume(tenant, actor=actor, reason=reason)
+    def lift_halt(self, tenant: str, *, actor: str, reason: str = "") -> None:
+        """Switch the tenant's kill switch off again (named so it is not mistaken for a mission or approval ``resume``)."""
+        self.approvals.lift(tenant, actor=actor, reason=reason)
         if self.guard.standing is not None:
-            self.guard.standing.resume(tenant, actor=actor, reason=reason)
+            self.guard.standing.store.append(tenant, "*", "resumed", actor=actor, reason=reason)      # the same event StandingAuthorizer.resume writes
         self.approvals.audit(tenant=tenant, principal=actor, phase="halt", code="resumed")
 
     # ── uncertain outcomes ───────────────────────────────────────────────────────────────────────────
