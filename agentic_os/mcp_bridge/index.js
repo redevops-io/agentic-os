@@ -119,7 +119,7 @@ async function callTool(cfg, params) {
   const name = params && params.name;
   if (!byTool.size) { try { await listTools(cfg); } catch (e) { return { isError: true, content: [{ type: 'text', text: String(e.message) }] }; } }
   const cap = byTool.get(name);
-  if (!cap) return { isError: true, content: [{ type: 'text', text: 'unknown tool ' + JSON.stringify(name) + ': this token is not offered that capability' }] };
+  if (!cap) return { isError: true, content: [{ type: 'text', text: 'unknown tool ' + JSON.stringify(String(name === undefined ? '' : name).slice(0, 80)) + ': this token is not offered that capability' }] };
   const args = params.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments) ? params.arguments : {};
   const r = await call(cfg, 'POST', '/capabilities/' + encodeURIComponent(cap) + '/invoke', args);
   if (!r.json) return { isError: true, content: [{ type: 'text', text: 'the deployment answered HTTP ' + r.status + (r.text ? ': ' + r.text : '') }] };
@@ -162,6 +162,10 @@ function main() {
     if (!line.trim()) return;
     let msg;
     try { msg = JSON.parse(line); } catch (e) { process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'parse error' } }) + '\n'); return; }
+    if (msg === null || typeof msg !== 'object' || Array.isArray(msg) || typeof msg.method !== 'string') {      // valid JSON that is not a request: JSON-RPC 2.0 -32600
+      const id = msg && typeof msg === 'object' && !Array.isArray(msg) && (typeof msg.id === 'string' || typeof msg.id === 'number') ? msg.id : null;
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32600, message: 'invalid request' } }) + '\n'); return;
+    }
     chain = chain.then(() => { if (dynamic) cfg = config(); return handle(msg, cfg); }).then((out) => { if (out) process.stdout.write(JSON.stringify(out) + '\n'); })
       .catch((e) => log('internal error:', String(e && e.message || e)));
   });
