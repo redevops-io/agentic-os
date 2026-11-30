@@ -10,6 +10,7 @@ auto-send is off unless explicitly enabled.
 """
 from __future__ import annotations
 
+import logging
 import os
 import re
 from dataclasses import dataclass, field
@@ -94,7 +95,10 @@ class SuppressionLedger:
             _append_line(self.path, v, fsync=fsync_enabled())       # one locked, durable write; memory is updated only once it succeeded
         (self._tokens if len(v) == 24 and "@" not in v else self._addrs).add(v)
         if self._consent is not None:
-            self._consent.suppress(self._tenant, v, "email", reason=reason, source="suppression_ledger")
+            try:
+                self._consent.suppress(self._tenant, v, "email", reason=reason, source="suppression_ledger")
+            except Exception:  # noqa: BLE001 - the ledger already holds it; a mirror failure must not make a recorded opt-out look refused
+                logging.getLogger(__name__).exception("suppression recorded in the ledger but not mirrored to the consent store")
 
 
 def handle_unsubscribe(token_or_email: str, ledger: SuppressionLedger) -> Dict[str, str]:
