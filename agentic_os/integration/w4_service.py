@@ -65,7 +65,8 @@ class W4Service(W1Service):
                              days_ahead=int(c4.get("days_ahead", 14)), offer_count=int(c4.get("offer_count", 4)), send_offer=bool(c4.get("send_offer", True)))
         self.auto_propose = bool(c4.get("auto_propose", True))
         self.scheduler = SchedulingWorker(config=self.cfg4, store=self.w4, leads=self.w1, call=self.caller, consent=self.consent, context=self.worker.context,
-                                          convert=self.worker.convert, reconcile=lambda eid: self.boundary.reconcile(self.tenant, eid, actor="system:w4"), clock=self.clock)
+                                          convert=self.worker.convert, reconcile=lambda eid: self.boundary.reconcile(self.tenant, eid, actor="system:w4"),
+                                          receipt=lambda eid: self.boundary.receipt(self.tenant, eid), clock=self.clock)
         self.scheduler.provider_of = lambda bid: (self.bindings.get(self.tenant, bid).provider if self.bindings.get(self.tenant, bid) else "")
         self.scheduling_queue = SchedulingQueue(self.scheduler)
         self.sidekick4 = SchedulingSidekick(self.scheduler, self.boundary)

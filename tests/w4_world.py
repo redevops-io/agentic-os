@@ -48,7 +48,8 @@ class W4World(W1World):
         for k, v in cfg.items():
             setattr(self.cfg4, k, v)
         self.sched = SchedulingWorker(config=self.cfg4, store=self.w4, leads=self.w1, call=self.caller, consent=self.consent, context=self.context, convert=self.worker.convert,
-                                      reconcile=lambda eid: self.boundary.reconcile(T, eid, actor="system:w4"), clock=self.clock)
+                                      reconcile=lambda eid: self.boundary.reconcile(T, eid, actor="system:w4"),
+                                      receipt=lambda eid: self.boundary.receipt(T, eid), clock=self.clock)
         self.sched.provider_of = lambda bid: self.bindings.get(T, bid).provider
         self.queue4 = SchedulingQueue(self.sched)
         self.sk4 = SchedulingSidekick(self.sched, self.boundary)

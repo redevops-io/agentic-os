@@ -223,9 +223,10 @@ class W4Config:
 
 class SchedulingWorker:
     def __init__(self, *, config: W4Config, store: W4Store, leads: W1Store, call: GatewayCaller, consent: Any, context: Callable[..., Any],
-                 convert: Optional[Callable[..., Any]] = None, reconcile: Optional[Callable[[str], Mapping[str, Any]]] = None, clock: Callable[[], float] = time.time) -> None:
+                 convert: Optional[Callable[..., Any]] = None, reconcile: Optional[Callable[[str], Mapping[str, Any]]] = None,
+                 receipt: Optional[Callable[[str], Mapping[str, Any]]] = None, clock: Callable[[], float] = time.time) -> None:
         self.cfg, self.store, self.leads, self.call, self.consent, self.context, self.clock = config, store, leads, call, consent, context, clock
-        self.convert, self.reconcile = convert, reconcile
+        self.convert, self.reconcile, self.receipt = convert, reconcile, receipt      # reconcile and receipt are read-only questions the service hands in: what the calendar says, and what the boundary recorded
 
     # ── plumbing ─────────────────────────────────────────────────────────────────────────────────────
     def _route(self, role: str) -> str:
@@ -794,9 +795,17 @@ class SchedulingWorker:
         return out
 
     def _settle_unknown(self, a: dict, protocol: str) -> None:
-        """After a reconcile: found -> the appointment is held; absent -> it waits for a person to release it; still unknown -> nothing changes."""
-        t = self.cfg.tenant
-        kind, rc = self._gw(protocol, "calendar.event.create", self._book_args(a))        # a gateway call for the SAME key: it sends nothing, it reads the effect's state
+        """After a reconcile (the scheduler's or the person's): found -> the appointment is held; absent -> it waits for a person to release it; still unknown -> nothing
+        changes. The boundary's receipt is read (a durable gateway keeps answering "in progress" for an unknown write until it is seeded, so asking it again would not learn
+        the answer); without one, a gateway call for the SAME key is made, which sends nothing."""
+        if self.receipt is not None:
+            try:
+                rc = dict(self.receipt(a["create_effect"]))
+            except KeyError:
+                return
+            kind = "done"
+        else:
+            kind, rc = self._gw(protocol, "calendar.event.create", self._book_args(a))
         if kind == "done" and rc.get("state") in ("sent", "confirmed"):
             self._booked(a, rc, protocol)
             self.advance(a["appointment_id"], protocol=protocol)

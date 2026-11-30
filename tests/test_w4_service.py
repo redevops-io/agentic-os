@@ -249,3 +249,28 @@ def test_while_everything_is_stopped_a_booking_is_refused_not_parked_and_lifting
     assert s.w4.appointment(apt["appointment_id"])["state"] == "booking_refused" and env.cal.events() == []                # nothing resumed by itself
     s.scheduler.retry(apt["appointment_id"], by="person:local-owner")
     assert s.w4.appointment(apt["appointment_id"])["state"] in ("scheduled", "confirmed") and len(env.cal.events()) == 1
+
+
+def test_a_booking_whose_outcome_was_unknown_is_settled_after_the_persons_own_check_on_a_durable_gateway(env):
+    """The installed app's gateway keeps its idempotency record in a file and answers 'in progress' for an unknown write until it is seeded, so the workflow learns what a
+    reconcile found from the boundary's receipt, not by asking the gateway again."""
+    s = env.svc
+    _allow(env)
+    post(env, 1)
+    s.work()
+    for _ in range(3):
+        for c in [c for c in env.center.listing(PERSON)["waiting"] if not c.title.startswith("Offer times")]:
+            env.center.decide(PERSON, "outbound", c.id, decision="approve", digest=c.digest)
+    s.work()
+    for c in env.center.listing(PERSON)["waiting"]:
+        env.center.decide(PERSON, "outbound", c.id, decision="approve", digest=c.digest)
+    [apt] = s.w4.appointments("local")
+    env.cal.arm_fault("write", "timeout_after_accept")
+    s.scheduler.choose(apt["appointment_id"], apt["proposal"]["slots"][0]["start"], by="person:local-owner", protocol="sidekick")
+    assert s.w4.appointment(apt["appointment_id"])["state"] == "booking_unknown" and len(env.cal.events()) == 1
+    s.work()
+    assert s.w4.appointment(apt["appointment_id"])["state"] == "booking_unknown"
+    s.boundary.reconcile("local", s.w4.appointment(apt["appointment_id"])["create_effect"], actor="person:local-owner")
+    s.work()
+    out = s.w4.appointment(apt["appointment_id"])
+    assert out["state"] in ("scheduled", "confirmed") and out["event_ref"] == env.cal.events()[0]["id"] and len(env.cal.events()) == 1
