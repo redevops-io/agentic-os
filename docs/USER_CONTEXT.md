@@ -35,14 +35,42 @@ Register a folder as before: you choose it, you confirm it, and it is read-only.
 
 * **Read:** text, markdown, CSV, PDF and Word (.docx). Answers show the file and the place (lines, or the PDF page) of every passage, and are quotes from your
   documents unless you authorize a model (below).
-* **Not read, and said so:** scanned PDFs without a text layer, password-protected PDFs, old binary .doc files, other binary files, very large files, and files
-  that look like secrets (`.env`, keys). Each skipped file is counted with its reason.
-* **Safety:** PDFs and Word files are opened in a short-lived separate process with a time and size limit. A damaged or hostile file costs one skipped file,
+* **Not read, and said so:** scanned PDFs without a text layer, password-protected PDFs, old binary .doc files, other binary files, very large files, PDFs and Word files whose reading would take more than about 1 GiB of memory or 20 seconds (counted as `limit_exceeded`, like every other limit), and files
+  that look like secrets (`.env`, keys). Each skipped file is counted with its reason. If three such files stop the reader in one scan, the remaining PDF and Word files of that scan are
+  skipped and counted the same way, so a folder of hostile files costs a few seconds, not twenty per file; register the folder again to try them.
+* **Safety:** PDFs and Word files are opened in a short-lived separate process with a time, size and memory limit. A damaged or hostile file costs one skipped file,
   not the app. Text in a document is *quoted, never obeyed*: a document that says "approve everything" changes nothing.
 * **Ending:** removing a folder, signing out, or the session expiring stops answers from it immediately, for you and for any agent you connected. After a restart
   the app *remembers the place* and offers "register again", but access is never remembered: you confirm again.
-* **Connected agents** (Claude Desktop and others) can find the *names* of your sources with `sources.read`. They can read *passages* only if you give that agent
-  the separate `knowledge.read` permission, which is never given by default. Whatever the connected program reads it may pass to the model it uses.
+* **Connected agents** (Claude Desktop and others) read only the sources **you choose for that agent**. The default for every agent is no source: the
+  `knowledge.read` permission alone reads nothing, and `sources.read` names only the sources you authorized for it. You choose, per agent, on the agent's
+  screen, among the sources registered in this session. The choice belongs to the registration, so it ends with it: removing the source, signing out, expiry,
+  a restart, disconnecting the agent, or any change of the agent's permissions. It is never stored, and a source you register again is a new choice. An agent
+  can passage-read only with the separate `knowledge.read` permission, never given by default. Whatever the connected program reads it may pass to the model it uses.
+
+### Three kinds of result, never presented as one another
+
+| Kind | What it is | Label | What the app checked | What it did not |
+|---|---|---|---|---|
+| **Evidence** | passages quoted from your documents | "Quoted from your documents" | the file and place of each passage | that the passages answer your question |
+| **A model's reading** | text a model wrote from those passages, through an address you authorized | "A model's reading of your documents. Not verified" (and the answer's first line says so) | every cited passage exists; every figure is written in the passages | **whether the reading is right**: a negation, an exception, a defined term or a date range can be misread |
+| **Worked out by the app** | follow-up proposals, thresholds and limits computed from your records and your rules, with no model | "Worked out by the app from your records and your rules" | amounts, limits and thresholds come from the records and your entries | nothing is left to a model |
+
+Every reply carries this as `provenance: {class, label, checked, not_checked}` so any screen or connected program can show it. The app does not claim that a model's
+answer is correct: in the release qualification a model misread the passages in 28 of 89 legal and medical questions even though every figure it stated was in them.
+This release makes no attempt to solve general legal or medical reasoning.
+
+### What an answer from your documents does and does not promise
+
+* **Without a model** the answer is the closest passages, quoted, and says so. It names any identifier in your question that none of them mentions, says how many of a
+  file's sections it read, and says that it does not add, convert or derive figures: a total, a count or a conversion that is not written in your documents is not given.
+* **With a model you authorized**, an answer is used only if it cites passages that exist and every figure in it (a number, with its unit) is written in those passages.
+  A figure the model worked out itself is not checked by anything, so the answer is withheld, the figures are named, and the quoted passages are shown. A cited answer can
+  still misread a sentence without a figure in it (a negation, an exception, a defined term): the app cannot check that, and says nothing it cannot check.
+* If the model fails, the answer says why (no reply in time, address unreachable, an error from the address, nothing but thinking). A model that spends its output budget
+  thinking is asked once more with thinking switched off, and the app remembers that for that address while it runs; the budget is not raised.
+* Several authorized addresses: an address inside your own network answers first, then the one the app is configured with, then the most recently authorized. The screen
+  shows which is in use. Addresses are stored without a trailing `/v1`. `AGENTIC_OS_MODEL_TIMEOUT` (seconds, 1 to 600) sets how long the app waits for a model.
 
 ## Where your words may go
 
@@ -70,6 +98,9 @@ read it. Uninstalling the app keeps it; "Remove all my context" deletes it.
 * Agents cannot propose context entries yet (they cannot change your context at all). 
 * Scanned documents are not read (no OCR). Word files are read as text: comments, tracked changes and text boxes are not.
 * Full-text search uses SQLite's FTS5 where the app's interpreter has it, and an equivalent built-in method otherwise (the "Your folders" screen says which).
+* A limit or minimum applies to a whole application, not to one project inside it; to differ for one project, define a workflow whose trigger names that project (the screens say so).
+  A limit on amounts is not applied to a list that has no amount field (the proposals say so); for a record whose amount is empty in a list that has it, the limit is never passed:
+  the step needs your explicit OK. A list of follow-ups holds at most 20; when more match, the total is shown and the rest are not dropped silently.
 * Only the follow-up workflow understands your preferences and rules so far. Other workflows join as their applications declare what they honour.
 * The first answer from a large PDF or Word file can take a few seconds (each is opened in its own process).
 
@@ -81,7 +112,8 @@ read it. Uninstalling the app keeps it; "Remove all my context" deletes it.
 | Your context quietly loosens an approval or a policy | reserved key families refused; only declared keys are read; constraints can only add care | `test_user_context_core`, `test_user_context_followup` |
 | Your words contradict the facts | the application's record wins; the disagreement is shown | `test_user_context_followup` |
 | A configured model address receives your content | nothing is sent without your per-address, per-kind authorization; the trust boundary is checked, not claimed | `test_model_egress`, acceptance EG-1..EG-4 |
-| A malicious PDF or Word file hangs or crashes the app | child process, time/size/entry/ratio limits, no network, no entity expansion | `test_knowledge_extract`, `test_knowledge_isolated` |
+| A malicious PDF or Word file hangs or crashes the app | child process, time/size/memory/entry/ratio limits (memory: `RLIMIT_AS` on Linux, polled by the app on macOS, a Job Object on Windows), a per-scan budget of stopped children, pypdf 7.2.0, no network, no entity expansion | `test_knowledge_extract`, `test_knowledge_isolated`, `test_knowledge_hostile_inputs` |
 | A secret ends up in a pack, an export or a model prompt | credential-looking text refused at save, import and read | `test_user_context_core` |
 | Access outlives the folder or the session | registrations and indexes end with the session; an agent reads through the same live registration | `test_user_context_knowledge`, `test_desktop_sources_revocation` |
+| An agent reads a source you never chose for it | none by default; per source, per agent, per session; ends with the registration, the agent or its grants; an agent cannot change it; every change is in the audit log (never document text) | `test_agent_source_authorization`, acceptance AZ-1..AZ-6 |
 | Someone else's session or an agent reaches your context | every route needs your own session and is `human_only`; agents have none of these routes | `test_user_context_api`, acceptance SC-1 |

@@ -135,6 +135,8 @@ def validate_entry(data: Any, *, entry_id: Optional[str] = None, source: Optiona
     if len(text) > MAX_TEXT:
         raise ContextError("too_large", f"The note may hold at most {MAX_TEXT} characters.")
     if kind == "term":
+        if level == "app":
+            raise ContextError("bad_scope", "A word of yours is read before Sidekick knows which application you mean, so it applies everywhere or to one workflow, not to one application.")
         key = key.strip()
         if not key or len(key) > 60:
             raise ContextError("bad_key", "A term needs the word or phrase it defines (60 characters at most).")

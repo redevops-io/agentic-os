@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import json
 import os
+import socket
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
@@ -143,8 +145,13 @@ class OpenAICompatModel:
 
     def __init__(self, base_url: str, model: str = "", *, api_key: str = "",
                  timeout: float = 60.0, max_tokens: int = 1024, temperature: float = 0.1) -> None:
-        self.base_url = base_url.rstrip("/")
+        u = base_url.strip().rstrip("/")
+        for tail in ("/chat/completions", "/v1"):          # the client adds its own path; an address given with it would double it
+            if u.endswith(tail):
+                u = u[: -len(tail)].rstrip("/")
+        self.base_url = u
         self.model = model
+        self.last_call: Dict[str, Any] = {}
         self.api_key = api_key
         self.timeout = timeout
         self.max_tokens = max_tokens
@@ -164,6 +171,36 @@ class OpenAICompatModel:
             self.model = "default"
         return self.model
 
+    def _post(self, payload: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
+        body = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(f"{self.base_url}/v1/chat/completions", data=body, headers={"Content-Type": "application/json"})
+        if self.api_key:
+            req.add_header("Authorization", f"Bearer {self.api_key}")
+        t0 = time.monotonic()
+        info: Dict[str, Any] = {"reason": "empty", "finish": "", "prompt_tokens": 0, "completion_tokens": 0}
+        out = ""
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+                data = json.loads(r.read().decode("utf-8"))
+            choice = (data.get("choices") or [{}])[0]
+            msg = choice.get("message") or {}
+            out = (msg.get("content") or "").strip()      # final answer only, not reasoning_content
+            usage = data.get("usage") or {}
+            info.update(finish=str(choice.get("finish_reason") or ""), prompt_tokens=int(usage.get("prompt_tokens") or 0), completion_tokens=int(usage.get("completion_tokens") or 0))
+            info["reason"] = "ok" if out else ("length" if info["finish"] == "length" else "empty")
+        except urllib.error.HTTPError as e:
+            info["reason"] = f"http_{e.code}"
+        except (TimeoutError, socket.timeout):
+            info["reason"] = "timeout"
+        except urllib.error.URLError as e:
+            info["reason"] = "timeout" if isinstance(e.reason, (TimeoutError, socket.timeout)) else "unreachable"
+        except (ValueError, KeyError, TypeError, AttributeError):
+            info["reason"] = "malformed"
+        except OSError:
+            info["reason"] = "unreachable"
+        info["ms"] = int((time.monotonic() - t0) * 1000)
+        return out, info
+
     def complete(self, system: str, user: str) -> str:
         payload = {
             "model": self._resolve_model(),
@@ -172,18 +209,29 @@ class OpenAICompatModel:
             "max_tokens": self.max_tokens,
             "temperature": self.temperature,
         }
-        body = json.dumps(payload).encode("utf-8")
-        req = urllib.request.Request(f"{self.base_url}/v1/chat/completions", data=body,
-                                     headers={"Content-Type": "application/json"})
-        if self.api_key:
-            req.add_header("Authorization", f"Bearer {self.api_key}")
-        try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:
-                data = json.loads(r.read().decode("utf-8"))
-            msg = (data.get("choices") or [{}])[0].get("message") or {}
-            return (msg.get("content") or "").strip()     # final answer only, not reasoning_content
-        except (urllib.error.URLError, TimeoutError, ValueError, KeyError, OSError):
-            return ""
+        if self.base_url in _NO_THINKING:
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
+        out, info = self._post(payload)
+        info["calls"] = 1
+        if info["reason"] == "length" and self.base_url not in _NO_THINKING:
+            # A model that thinks before it answers spent its whole output budget on the thinking (measured: 13 of 17 document questions at 1,024 tokens, 10 at 2,048, 3 at
+            # 4,096, and 17 of 17 in about 120 tokens with thinking off). More budget is not the remedy; the answer here is read from passages and needs no thinking. Ask once
+            # with thinking off, and remember that this address needed it. A server that does not know the field answers with an error, and the first result stands.
+            retry = dict(payload, chat_template_kwargs={"enable_thinking": False})
+            out2, info2 = self._post(retry)
+            info["calls"] = 2
+            info["prompt_tokens"] += info2["prompt_tokens"]
+            info["completion_tokens"] += info2["completion_tokens"]
+            info["ms"] += info2["ms"]
+            if out2:
+                _NO_THINKING.add(self.base_url)
+                out, info["reason"], info["finish"], info["retried_without_thinking"] = out2, "ok", info2["finish"], True
+        self.last_call = info
+        return out
+
+
+# addresses whose model spent its output budget thinking and answered once thinking was switched off (kept for this run of the app only)
+_NO_THINKING: set = set()
 
 
 def sidekick_model_from_env(env: Optional[Dict[str, str]] = None) -> Optional[ChatModel]:

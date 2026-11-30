@@ -6,7 +6,9 @@ Implements the ``RagStore`` protocol of ``agentic_os/sources_rag.py`` (``index(p
 * The files are untrusted. Nothing here touches the network or loads an extension (no DuckDB FTS, which downloads one); PDF and DOCX
   go through ``extract_isolated`` (a child process), plain text through the in-process extractor, symlinks are never followed.
 * Default-deny exclusions (secrets, keys, VCS and dependency folders, databases) are reported as skipped ``excluded``, never read.
-* Per-source limits: files, total extracted characters and a wall-clock budget; whatever is left over is reported ``limit_exceeded``.
+* Per-source limits: files, total extracted characters and a wall-clock budget; whatever is left over is reported ``limit_exceeded``. So is
+  every PDF or DOCX after ``max_child_kills`` (3) extraction children have been killed for time or memory in one run: a folder of hostile files
+  costs a few timeouts, not one per file.
 * The user's query is data: it is reduced to quoted word tokens, so FTS operators, quotes, ``*``, ``NEAR`` and parentheses cannot change
   what is asked or raise an error.
 * The database holds extracted text, so it lives where the owner puts it (the desktop uses a private temporary directory) and ``drop()``
@@ -28,7 +30,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 
 from .chunk import chunk_spans, line_range
 from .extract import ExtractResult, Limits, TEXT_EXTS, extract_text, skipped
-from .isolated import extract_isolated
+from .isolated import DEFAULT_MAX_KILLS, DEFAULT_TIMEOUT, KillBudget, extract_isolated
 
 ISOLATED_EXTS = frozenset({".pdf", ".docx"})
 SUPPORTED_EXTS = TEXT_EXTS | ISOLATED_EXTS | {".doc"}          # .doc is listed so it is reported as legacy_doc_unsupported
@@ -45,6 +47,8 @@ class StoreLimits:
     max_files: int = 5000
     max_total_chars: int = 20_000_000
     budget_seconds: float = 120.0
+    child_timeout_seconds: float = DEFAULT_TIMEOUT              # the wall clock of ONE extraction child (a PDF or DOCX)
+    max_child_kills: int = DEFAULT_MAX_KILLS    # children killed (time or memory) in one indexing run before the remaining PDF and DOCX files are skipped; 0 = no budget
 
 
 def fts5_available() -> bool:
@@ -174,6 +178,7 @@ class FtsStore:
         root = os.path.abspath(root)
         skips = skipped_before or _Skips()
         start, files, chunks, chars = self._clock(), 0, 0, 0
+        budget = KillBudget(self.limits.max_child_kills)
         with self._lock:
             self._live()
             self._reset()
@@ -194,7 +199,7 @@ class FtsStore:
                     if ext not in SUPPORTED_EXTS:
                         skips.add(rel, "unsupported_type")
                         continue
-                    res = self._extract(full, ext)
+                    res = self._extract(full, ext, budget)
                     if not res.ok:
                         skips.add(rel, res.reason)
                         continue
@@ -208,11 +213,11 @@ class FtsStore:
                 self._reset()
                 raise
             self._inv = None
-        return self._report(files, chunks, skips)
+        return self._report(files, chunks, skips, budget)
 
-    def _extract(self, full: str, ext: str) -> ExtractResult:
+    def _extract(self, full: str, ext: str, budget: Optional[KillBudget] = None) -> ExtractResult:
         if ext in ISOLATED_EXTS:
-            return extract_isolated(full, self.extract_limits)
+            return extract_isolated(full, self.extract_limits, self.limits.child_timeout_seconds, budget=budget)
         return extract_text(full, self.extract_limits)
 
     def _add(self, rel: str, ext: str, res: ExtractResult) -> int:
@@ -237,9 +242,13 @@ class FtsStore:
         return n
 
     @staticmethod
-    def _report(files: int, chunks: int, skips: "_Skips") -> Dict[str, Any]:
-        return {"files": files, "chunks": chunks, "skipped": list(skips.items), "skipped_total": sum(skips.counts.values()),
-                "skipped_by_reason": dict(skips.counts)}
+    def _report(files: int, chunks: int, skips: "_Skips", budget: Optional[KillBudget] = None) -> Dict[str, Any]:
+        out: Dict[str, Any] = {"files": files, "chunks": chunks, "skipped": list(skips.items), "skipped_total": sum(skips.counts.values()),
+                               "skipped_by_reason": dict(skips.counts)}
+        if budget is not None and budget.kills:                  # only when a child was killed: the report of an ordinary run is unchanged
+            out["extraction_children_killed"] = budget.kills
+            out["skipped_after_kill_budget"] = budget.refused
+        return out
 
     # ── search ─────────────────────────────────────────────────────────────────────────────────────────────
     def search(self, query: str, k: int = 8) -> List[Dict[str, Any]]:
@@ -254,11 +263,12 @@ class FtsStore:
 
     _COLS = "c.filename, c.path, c.idx, c.page, c.line_start, c.line_end, c.text"
 
-    @staticmethod
-    def _hit(row: Sequence[Any], score: float) -> Dict[str, Any]:
+    def _hit(self, row: Sequence[Any], score: float) -> Dict[str, Any]:
         filename, path, idx, page, ls, le, text = row
+        # how many sections the whole file was cut into: an answer built from some of them can say how much of the file it saw
+        n = self._db.execute("SELECT COUNT(*) FROM chunks WHERE path = ?", (path,)).fetchone()[0]
         return {"filename": filename, "path": path, "text": text, "score": float(score), "page": page, "line_start": ls, "line_end": le,
-                "chunk_index": idx}
+                "chunk_index": idx, "file_chunks": int(n)}
 
     def _search_fts(self, terms: List[str], k: int) -> List[Dict[str, Any]]:
         match = " OR ".join('"' + t + '"' for t in terms)          # tokens are [alphanumeric]+ only: no quote can occur inside

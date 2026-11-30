@@ -173,3 +173,17 @@ def test_a_local_agent_gets_its_tools_from_the_bridge_and_cannot_call_one_it_was
     tool_msgs = [m for m in seen[1][0] if m["role"] == "tool"]
     assert json.loads(tool_msgs[0]["content"])["status"] == "ok" and json.loads(tool_msgs[1]["content"])["status"] == "denied"
     assert all(t["function"]["parameters"]["type"] == "object" for t in seen[0][1])
+
+
+def test_valid_json_that_is_not_a_request_gets_an_invalid_request_error_and_the_next_request_is_still_answered():
+    import subprocess as sp
+    msgs = '{}\n[1,2,3]\n{"jsonrpc":"2.0","id":7,"method":"ping"}\n'
+    out = sp.run([NODE, str(BRIDGE)], input=msgs, capture_output=True, text=True, timeout=60, env={"PATH": os.environ.get("PATH", ""), "HOME": "/tmp", "RAILS_AGENTS_DIR": "/nonexistent"})
+    lines = [json.loads(l) for l in out.stdout.splitlines() if l.strip()]
+    assert [l.get("error", {}).get("code") for l in lines[:2]] == [-32600, -32600] and lines[2]["id"] == 7
+
+
+def test_an_unknown_tool_name_is_not_echoed_back_at_any_length(deployment):
+    out, _ = bridge([INIT, READY, {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "x" * 100_000, "arguments": {}}}], deployment)
+    reply = next(o for o in out if o.get("id") == 2)
+    assert len(json.dumps(reply)) < 2000 and "unknown tool" in json.dumps(reply)

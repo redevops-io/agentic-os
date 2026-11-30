@@ -1280,6 +1280,7 @@ def _is_priorities_query(t: str) -> bool:
 
 
 def _followup_reply(context: Any, text: str) -> Optional[Dict[str, Any]]:
+    from agentic_os.knowledge import answer as answer_mod
     """The person's own follow-up workflow, when they ask for it (their words are read as THEY defined them). None: not about that, or not set up here.
     Read-only: it proposes; the person applies each step themselves."""
     if context is None or getattr(context, "app_store", None) is None or not context.store.usable:
@@ -1292,6 +1293,14 @@ def _followup_reply(context: Any, text: str) -> Optional[Dict[str, Any]]:
         terms = {}
     if not followup.is_followup_intent(text, terms):
         return None
+    if not followup.is_explicit_followup_intent(text, terms):
+        # only loosely worded: it means the workflow only for a person who has defined one (otherwise it may be a question about a clause in their own documents)
+        try:
+            has_rules = bool(followup._entries_in_force(context.store.list()))
+        except Exception:  # noqa: BLE001
+            has_rules = False
+        if not has_rules:
+            return None
     out = context.followups()
     props = out["proposals"]
     live = [p for p in props if p["skipped"] is None]
@@ -1307,9 +1316,24 @@ def _followup_reply(context: Any, text: str) -> Optional[Dict[str, Any]]:
                                                                                      for s in p["steps"]))
     used = out["context"]["applied"]
     if used:
-        lines.append("Shaped by your: " + "; ".join(f"{a['key']} = {a['value'] if not isinstance(a['value'], dict) else a['value'].get('id', 'rule')} ({'everywhere' if a['level'] == 'global' else a['level'] + ' ' + a['ref']})" for a in used[:6]) + ".")
+        from agentic_os.sidekick.followup import money
+
+        def val(v: Any) -> str:
+            if isinstance(v, dict):
+                return str(v.get("title") or v.get("id") or "your workflow")
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                return money(float(v))
+            return str(v)
+        seen = []
+        for a in used:
+            line = f"{a.get('label') or a['key']}: {val(a['value'])}" if a["key"] != "followup.rules" else str(a.get("label") or val(a["value"]))
+            if line not in seen:
+                seen.append(line)
+        lines.append("Shaped by your: " + "; ".join(seen[:8]) + ".")
+    for n in out["notes"]:
+        lines.append(n)
     lines.append("Nothing has been written. Review each step and apply the ones you want.")
-    return {"text": "\n".join(lines), "topic": "Follow-ups", "followups": out, "context": out["context"],
+    return {"text": "\n".join(lines), "topic": "Follow-ups", "followups": out, "context": out["context"], "provenance": answer_mod.provenance("deterministic"),
             "actions": [{"label": "Review follow-ups", "kind": "navigate", "ref": "followups"}]}
 
 
@@ -1333,13 +1357,21 @@ def _knowledge_reply(context: Any, text: str, ctx: Dict[str, Any], provider: Any
             return {"text": "I looked in the documents you registered and found nothing about that. Nothing was guessed.", "topic": "Your documents", "citations": []}
         return None
     model, lines = context.knowledge_model()
-    body, grounded = answer.extractive_text(passages), False
+    notes = answer.notes_for(text, passages)
+    body, grounded, withheld = answer.extractive_text(passages, text), False, None
     if model is not None:
         g = answer.grounded_answer(model, text, passages, lines)
-        if g:
-            body, grounded = g + "\n\n" + "Sources: " + "; ".join(f"[{p.n}] {p.locator or p.source_name}" for p in passages), True
-    return {"text": body, "topic": "Your documents", "grounded": grounded, "extractive": not grounded, "citations": [p.public() for p in passages],
-            "actions": [{"label": "Where this came from", "kind": "explain", "ref": passages[0].locator or passages[0].source_name}]}
+        if g.text:
+            body, grounded = answer.MODEL_READING_LINE + "\n" + g.text + "\n\n" + "Sources: " + "; ".join(f"[{p.n}] {p.locator or p.source_name}" for p in passages) + ("\n" + "\n".join(notes) if notes else ""), True
+        else:
+            withheld = {"reason": g.reason, "note": g.note, "figures": g.unverified}
+            body = answer.extractive_text(passages, text, extra=[g.note])
+    reply = {"text": body, "topic": "Your documents", "grounded": grounded, "extractive": not grounded, "citations": [p.public() for p in passages], "notes": notes,
+             "provenance": answer.provenance("model_interpretation" if grounded else "evidence"),
+             "actions": [{"label": "Where this came from", "kind": "explain", "ref": passages[0].locator or passages[0].source_name}]}
+    if withheld:
+        reply["model_answer_withheld"] = withheld
+    return reply
 
 
 def resolve_terms(entries: Any) -> Dict[str, str]:
@@ -1356,9 +1388,25 @@ def sidekick_reply(ctx: Dict[str, Any], text: str,
     (the installed app only): when they ask about their follow-up workflow it is answered from their rules."""
     t = (text or "").lower()
     obj = ctx.get("objectRef") or "this"
+    # The person's own documents come before the app's built-in explainers: a question about their contract that happens to contain a word the explainers key on
+    # ("licence", "token") is answered from the contract, with its source. The explainers still answer when no passage of theirs matches. The same holds for the
+    # follow-up workflow unless the person named it (a specific phrase, or their own word for it): "follow up on the record within 5 days" is a contract clause.
+    kn_first = _knowledge_reply(context, text, ctx, provider) if context is not None else None
+    docs_hit = kn_first is not None and bool(kn_first.get("citations"))
+    named = False
+    if context is not None and docs_hit:
+        from agentic_os.sidekick import followup as _fu
+        try:
+            named = _fu.is_explicit_followup_intent(text, resolve_terms(context.store.list()))
+        except Exception:  # noqa: BLE001
+            named = False
+    if docs_hit and not named:
+        return kn_first
     fu = _followup_reply(context, text)
     if fu is not None:
         return fu
+    if docs_hit:
+        return kn_first
     # Cross-app attention surface (plan §2): an actionable 'what needs me?' returns the live Priority
     # Engine surface. Checked before the KB so the real list wins over the roadmap explainer.
     if provider is not None and _is_priorities_query(t):
@@ -1381,17 +1429,20 @@ def sidekick_reply(ctx: Dict[str, Any], text: str,
         reply = _product_hook(provider, ctx, text)
         if reply is not None:
             return reply
-    if "two approver" in t or "$500" in t:
-        return {"text": f"Proposed on {obj}: refunds above $500 require two approvers. Governed policy change — confirm to commit.",
-                "actions": [{"label": "Confirm", "kind": "commit"}]}
-    if "why" in t and "approv" in t and not any(w in t for w in ("stay", "staged", "pending", "executing")):
-        return {"text": "This is billing.refund.execute — a tier-4 action that moves money, so policy requires your approval. It runs under a GovernedEnvelope and is verified by re-reading the refund."}
-    if "affected" in t or "which active mission" in t:
-        return {"text": "The Stripe refund-API finding affects 1 workflow, 1 active Mission (#4821), and 4 scheduled Missions.",
-                "actions": [{"label": "Pause scheduled", "kind": "pause"}]}
-    if ("refund" in t and "whatsapp" in t) or "connect whatever" in t or "handle refund" in t:
-        return {"text": "I'd wire WhatsApp → HubSpot → Stripe → Slack approval → refund → verify → reply. Slack/HubSpot/Stripe are connected; still needed: WhatsApp. Refund needs approval; Stripe test mode first.",
-                "actions": [{"label": "Set this up", "kind": "setup"}, {"label": "Change something", "kind": "edit"}]}
+    # The scripted stand-in replies below are for the hosted demo. The installed desktop app answers from the person's own records, documents and context only:
+    # a scripted reply about a refund or a Mission that does not exist in this installation is an invented answer.
+    if context is None:
+        if "two approver" in t or "$500" in t:
+            return {"text": f"Proposed on {obj}: refunds above $500 require two approvers. Governed policy change — confirm to commit.",
+                    "actions": [{"label": "Confirm", "kind": "commit"}]}
+        if "why" in t and "approv" in t and not any(w in t for w in ("stay", "staged", "pending", "executing")):
+            return {"text": "This is billing.refund.execute — a tier-4 action that moves money, so policy requires your approval. It runs under a GovernedEnvelope and is verified by re-reading the refund."}
+        if "affected" in t or "which active mission" in t:
+            return {"text": "The Stripe refund-API finding affects 1 workflow, 1 active Mission (#4821), and 4 scheduled Missions.",
+                    "actions": [{"label": "Pause scheduled", "kind": "pause"}]}
+        if ("refund" in t and "whatsapp" in t) or "connect whatever" in t or "handle refund" in t:
+            return {"text": "I'd wire WhatsApp → HubSpot → Stripe → Slack approval → refund → verify → reply. Slack/HubSpot/Stripe are connected; still needed: WhatsApp. Refund needs approval; Stripe test mode first.",
+                    "actions": [{"label": "Set this up", "kind": "setup"}, {"label": "Change something", "kind": "edit"}]}
     # Sidekick → a REAL Mission: an actionable goal (not a question) becomes durable Mission state instead
     # of a scripted reply, WHEN the deployment binds a Mission Runtime (provider.mission_runtime). Creating
     # the mission is planning — its consequential steps stay approval-gated; prose never authorizes
@@ -1427,7 +1478,7 @@ def sidekick_reply(ctx: Dict[str, Any], text: str,
     # No confident curated match. If a model is wired, answer STRICTLY GROUNDED on the KB corpus
     # (it may cover paraphrases and the long tail, but only from verified facts, and it declines to
     # the team when the facts don't cover the question). No model configured → generic fallback.
-    kn = _knowledge_reply(context, text, ctx, provider)
+    kn = kn_first if context is not None else _knowledge_reply(context, text, ctx, provider)
     if kn is not None:
         return kn
     # The installed app sends a question to a model only through an endpoint the person authorized for it (agentic_os/model_egress.py); a configured
@@ -1441,8 +1492,33 @@ def sidekick_reply(ctx: Dict[str, Any], text: str,
                 reply["actions"] = [{"label": "Where this is enforced", "kind": "explain",
                                      "ref": ga.sources[0]}]
             return reply
+    if context is not None:
+        return _desktop_fallback(context, text, ctx, provider)
     return {"text": "I can turn that into a governed Mission across your connected apps. Want me to propose the steps? "
                     "You can also ask me how your credentials are handled or whether your data stays local."}
+
+
+def _desktop_fallback(context: Any, text: str, ctx: Dict[str, Any], provider: Any) -> Dict[str, Any]:
+    """What the installed app says when nothing it can read answers the question: what it looked in and what it did not, never an invented answer."""
+    authority = context.authority()
+    pid = str(ctx.get("project") or "main")
+    registered = False
+    if authority is not None:
+        from agentic_os.knowledge import search
+        registered = search.has_sources(authority, pid)
+    if registered:
+        return {"text": "I searched the documents you registered and found no passage about that, and I have no other source for it here. Nothing was guessed.", "topic": "Sidekick"}
+    places = []
+    try:
+        places = [p for p in (context.store.locations() or [])]
+    except Exception:  # noqa: BLE001
+        places = []
+    if places:
+        return {"text": "No folder is registered in this session, so I cannot read your documents. Register one again in Your context, under Your folders "
+                        "(access to a folder is never remembered; the place is).", "topic": "Your documents",
+                "actions": [{"label": "Your folders", "kind": "navigate", "ref": "context"}]}
+    return {"text": "I do not have an answer to that here. I can answer from the folders you register, follow your own workflows, and explain how this app handles "
+                    "credentials and your data. Nothing was guessed.", "topic": "Sidekick"}
 
 
 class _TodayApproveReq(BaseModel):
@@ -1742,28 +1818,34 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
 
     class _Sources:
         """``sources.search`` finds REFERENCES (a source's name and place), never content: content passages are ``knowledge.search``, behind its own
-        grant. The query narrows by the words of a source's name, kind and location (it used to be ignored and every source was returned). A
-        connected agent calls with its bearer token and has NO session, so only then is it shown the sources of the sessions that are live now
-        (``agent_projections``): the person's own registrations, ended by the same events that end theirs. A call that carries a session sees that
-        session's registrations and no one else's (tests/test_desktop_sources_revocation.py pins it)."""
-        def search(self, query, limit=10):
+        grant. The query narrows by the words of a source's name, kind and location. A connected agent calls with its bearer token and has NO session,
+        so it is shown, besides what the deployment itself lists, only the sources the PERSON authorized for THIS agent (``agent_projections``): none
+        by default, and each authorization ends with the registration it was made for. A call that carries a session sees that session's
+        registrations and no one else's (tests/test_desktop_sources_revocation.py, tests/test_agent_source_authorization.py pin it)."""
+        def search(self, query, limit=10, agent=""):
             rows = list(prov.sources(default_pid))
             desktop = getattr(app.state, "desktop_sources", None)
             if desktop is not None:
                 from agentic_os.desktop_sources import current_session
                 if current_session.get() is None:
                     seen = {r.get("source_id") for r in rows}
-                    rows += [r for r in desktop.agent_projections(default_pid) if r.get("source_id") not in seen]
+                    rows += [r for r in desktop.agent_projections(default_pid, agent) if r.get("source_id") not in seen]
             return filter_source_references(rows, query)[: max(0, min(int(limit), 50))]
 
     class _Knowledge:
-        """Passages of the person's registered documents for a connected agent that holds knowledge.read (agentic_os/knowledge/search.py)."""
-        def search(self, query, limit=4):
+        """Passages of the documents the person authorized for THIS agent, for a connected agent that holds knowledge.read (agentic_os/knowledge/search.py)."""
+        NONE_AUTHORIZED = "no source is authorized for this agent; the person chooses which of their sources an agent may read, in the app"
+
+        def search(self, query, limit=4, agent=""):
             desktop = getattr(app.state, "desktop_sources", None)
             if desktop is None:
                 return []
             from agentic_os.knowledge import search as _ks
-            return [p.public() for p in _ks.search_as_agent(desktop, default_pid, query, k=int(limit))]
+            return [p.public() for p in _ks.search_as_agent(desktop, default_pid, query, agent, k=int(limit))]
+
+        def note(self, agent=""):
+            desktop = getattr(app.state, "desktop_sources", None)
+            return self.NONE_AUTHORIZED if desktop is not None and not desktop.agent_projections(default_pid, agent) else ""
 
     class _StaticVerifier:
         """Maps the configured bearer to a read-only principal, or a connected local agent's token to that agent; anything else →
@@ -1785,6 +1867,9 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
                 rec = local_agents.verify(t)
                 if rec is not None:
                     held = tuple(g for g in rec.grants if g in _LOCAL_GRANTS)
+                    gone = getattr(app.state, "desktop_sources", None)
+                    if gone is not None:                  # what the person let this agent read stands only under the grants it had then
+                        gone.sync_agent(rec.id, tuple(rec.grants))
                     # the person's explicit knowledge.read IS the egress decision for their own documents: without it the engine would redact them
                     return GatewayPrincipal(Principal(rec.id, "service", (), "local"), client_id=rec.id, workspace="local",
                                             scopes=held + (("egress:customer",) if "knowledge.read" in held else ()))

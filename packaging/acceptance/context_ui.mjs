@@ -19,6 +19,7 @@ const results = []; const t00 = Date.now();
 const check = async (name, fn) => { const t = Date.now(); try { const d = await fn(); results.push({ name, status: 'PASS', detail: String(d ?? '').slice(0, 300), ms: Date.now() - t }); console.log('PASS  ' + name); }
   catch (e) { results.push({ name, status: 'FAIL', detail: String(e && e.message || e).slice(0, 500), ms: Date.now() - t }); console.log('FAIL  ' + name + '  | ' + String(e && e.message || e).slice(0, 300)); } };
 const assert = (c, m) => { if (!c) throw new Error(m); };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'aa-ctxui-'));
 const docs = path.join(home, 'my notes');                       // inside the profile (the folder policy), with a space in the name
@@ -122,6 +123,24 @@ try {
     await p.getByLabel('Ask Sidekick').fill('what is our enterprise discount ceiling?'); await p.getByLabel('Ask Sidekick').press('Enter');
     await p.getByText(/pricing-rules\.md/).first().waitFor({ timeout: 20000 }); const t = await p.locator('aside[aria-label="Sidekick"]').innerText(); assert(/17 percent/.test(t), t.slice(0, 300)); return 'cited';
   });
+  await check('an answer from the documents says what kind of result it is: quoted evidence, never a verified result', async () => {
+    const t = await p.locator('aside[aria-label="Sidekick"]').innerText(); assert(/Quoted from your documents/.test(t), 'no evidence label: ' + t.slice(0, 300));
+    assert(!/\bverified\b/i.test(t.replace(/not verified/gi, '')), 'the word verified appears outside "not verified"'); return 'labelled';
+  });
+  await check('a connected agent reads nothing until the person chooses which documents it may read; the screen offers that choice', async () => {
+    const ag = await api('POST', '/api/local-agents', { name: 'width test agent', grants: ['projects.read', 'sources.read', 'knowledge.read'], days: 1, client: 'generic' }); assert(ag.status === 200, JSON.stringify(ag.json).slice(0, 200));
+    const list = (await api('GET', `/api/local-agents/${ag.json.agent_id || ag.json.id || ag.json.agent?.id}/sources`)); assert(list.status === 200 && list.json.sources.every((x) => x.allowed === false), 'sources not all unauthorized by default: ' + JSON.stringify(list.json).slice(0, 200));
+    await p.locator('a,button').filter({ hasText: /Connections/ }).first().click(); await p.getByRole('button', { name: 'Agents', exact: true }).click(); await sleep(800);
+    const body = await p.locator('main, .content').first().innerText(); assert(/Documents this agent may read/.test(body), 'no per-agent source choice on the Agents screen: ' + body.slice(0, 300)); return 'offered, none by default';
+  });
+  // ── a 400 px window: no horizontal scroll and nothing wider than the window, on every screen of this release ──
+  const overflow0 = async (label) => { const r = await p.evaluate(() => { const vw = document.documentElement.clientWidth; const bad = []; for (const e of document.querySelectorAll('body *')) { const b = e.getBoundingClientRect(); if (b.width > 0 && (b.right > vw + 1)) { const cs = getComputedStyle(e); let a = e.parentElement, clipped = false; while (a && a !== document.body) { const ac = getComputedStyle(a); if (['hidden', 'auto', 'scroll', 'clip'].includes(ac.overflowX) && a.getBoundingClientRect().right <= vw + 1) { clipped = true; break; } a = a.parentElement; } if (!clipped && cs.position !== 'fixed') bad.push(e.tagName + '.' + String(e.className).slice(0, 30)); } } return { sw: document.documentElement.scrollWidth, vw, bad: bad.slice(0, 5) }; });
+    assert(r.sw <= r.vw + 1, `${label}: page scrolls horizontally (${r.sw} > ${r.vw})`); assert(r.bad.length === 0, `${label}: wider than the window: ${r.bad.join(', ')}`); return `${r.sw} <= ${r.vw}`; };
+  // navigate at a normal width (the navigation is not reachable by click when narrow), then shrink and measure, then restore
+  const narrow = async (label, nav) => { await p.setViewportSize({ width: 1280, height: 900 }); await nav(); await p.setViewportSize({ width: 400, height: 800 }); await sleep(400); try { return await overflow0(label); } finally { await p.setViewportSize({ width: 1280, height: 900 }); await sleep(200); } };
+  for (const t of tabs) await check(`at 400 px wide, "${t}" does not scroll sideways`, async () => narrow(t, async () => { await open(t); await sleep(300); }));
+  await check('at 400 px wide, the Agents screen does not scroll sideways', async () => narrow('Agents', async () => { await p.locator('a,button').filter({ hasText: /Connections/ }).first().click(); await p.getByRole('button', { name: 'Agents', exact: true }).click(); await sleep(600); }));
+  await check('at 400 px wide, the Sidekick panel with an answer does not scroll sideways', async () => narrow('Sidekick', async () => { await open('What Sidekick knows'); await p.getByLabel('Ask Sidekick').fill('what is our enterprise discount ceiling?'); await p.getByLabel('Ask Sidekick').press('Enter'); await p.getByText(/pricing-rules\.md/).first().waitFor({ timeout: 20000 }); await sleep(500); }));
   await check('the model-address screen says nothing leaves this computer, and no key is ever asked for', async () => {
     await open('Where your words may go'); const t = await p.locator('.ctx-panel').innerText(); assert(/Nothing leaves this computer/i.test(t), t.slice(0, 200)); assert(!/password/i.test(t) || /name, not the key|variable/i.test(t), 'a key field without the name-only wording'); return 'local only';
   });

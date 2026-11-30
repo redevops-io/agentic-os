@@ -156,7 +156,8 @@ class RagIndexer:
                 self.authorize(project_id, source_id)
         refs = tuple(
             EvidenceRef(source_id=source_id, ref=f"rag:{source_id}:{h.get('path') or h.get('filename', '?')}#{i}",
-                        kind="chunk", summary=_snippet(h.get("text", "")), locator=_locator(h), passage=(h.get("text") or "")[:PASSAGE_MAX])
+                        kind="chunk", summary=_snippet(h.get("text", "")), locator=_locator(h), passage=(h.get("text") or "")[:PASSAGE_MAX],
+                        file_chunks=int(h.get("file_chunks") or 0))
             for i, h in enumerate(hits)
         )
         return RetrievedEvidence(source_id=source_id, table=source_id, query=query,

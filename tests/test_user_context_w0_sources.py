@@ -58,6 +58,8 @@ def test_a_connected_agent_finds_the_persons_live_source_by_name_and_only_with_t
     f = w.folder("pricing-notes")
     w.register(f)
     agent = w.connect_agent(["projects.read", "sources.read"])
+    assert agent.invoke("sources.search", query="pricing")["output"] == []                 # the person has not authorized any source for this agent
+    assert w.allow(agent).status_code == 200
     hit = agent.invoke("sources.search", query="pricing")
     assert hit["status"] == "ok" and [s["name"] for s in hit["output"]] == ["pricing-notes (this session only)"], hit
     miss = agent.invoke("sources.search", query="zzzz-nothing")
@@ -72,11 +74,14 @@ def test_an_agents_view_ends_with_the_persons_removal_and_sign_out(w):
     f = w.folder("pricing-notes")
     w.register(f)
     agent = w.connect_agent()
+    w.allow(agent)
     assert agent.invoke("sources.search", query="pricing")["output"]
     sid = mine(w, f)[0]["source_id"]
     w.remove(sid)
     assert agent.invoke("sources.search", query="pricing")["output"] == []
     w.register(f)
+    assert agent.invoke("sources.search", query="pricing")["output"] == []                 # a new registration needs a new authorization
+    w.allow(agent)
     assert agent.invoke("sources.search", query="pricing")["output"]
     w.signout()
     assert agent.invoke("sources.search", query="pricing")["output"] == []

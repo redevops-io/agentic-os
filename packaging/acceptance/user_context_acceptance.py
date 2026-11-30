@@ -251,21 +251,40 @@ def run(binary: str, out: str) -> int:
         check("EG-1 a configured model endpoint received nothing (not even a model lookup)", cap.completions == [] and cap.other == [], f"{len(cap.completions)} {len(cap.other)}")
 
         # ── a connected agent ────────────────────────────────────────────────────────────────────────────────
+        invoke_kn = lambda token: sc.http("POST", "/api/agent-gateway/capabilities/knowledge.search/invoke", {"query": "enterprise discount ceiling"}, bearer=token)
         s, agent = sc.http("POST", "/api/local-agents", {"name": "acceptance agent", "grants": ["projects.read", "sources.read", "knowledge.read"], "days": 1, "client": "generic"})
         tok = open(agent["mcp_server"]["env"]["RAILS_TOKEN_FILE"]).read().strip()
-        s, out1 = sc.http("POST", "/api/agent-gateway/capabilities/knowledge.search/invoke", {"query": "enterprise discount ceiling"}, bearer=tok)
-        check("KN-1 a connected agent with knowledge.read gets passages with their place", s == 200 and "17 percent" in json.dumps(out1) and "pricing-rules.md" in json.dumps(out1), f"{s}")
+        s, other = sc.http("POST", "/api/local-agents", {"name": "second agent", "grants": ["projects.read", "sources.read", "knowledge.read"], "days": 1, "client": "generic"})
+        tok_other = open(other["mcp_server"]["env"]["RAILS_TOKEN_FILE"]).read().strip()
+        sid = [x for x in listing if x.get("location", "").endswith("my notes")][0]["source_id"]
+        s, before = invoke_kn(tok)
+        check("AZ-1 the knowledge.read grant alone reads nothing: no source is authorized for the agent until the person chooses one",
+              s == 200 and before.get("output") == [] and "17 percent" not in json.dumps(before) and "no source is authorized" in before.get("note", ""), f"{s} {json.dumps(before)[:160]}")
+        s, offered = sc.http("GET", f"/api/local-agents/{agent['agent']['id']}/sources")
+        check("AZ-2 the person sees the sources of this session and that none is allowed yet", s == 200 and [(x["source_id"], x["allowed"]) for x in offered["sources"]] == [(sid, False)], json.dumps(offered)[:160])
+        s, _ = sc.http("PUT", f"/api/local-agents/{agent['agent']['id']}/sources", {"source_ids": [sid]})
+        s_bad, _ = sc.http("PUT", f"/api/local-agents/{agent['agent']['id']}/sources", {"source_ids": ["src-not-registered"]})
+        s_agent, _ = sc.http("PUT", f"/api/local-agents/{agent['agent']['id']}/sources", {"source_ids": [sid]}, bearer=tok)
+        check("AZ-3 the person authorizes a source for ONE agent; an unknown id is refused; an agent cannot authorize itself", s == 200 and s_bad == 422 and s_agent in (401, 403), f"{s} {s_bad} {s_agent}")
+        s, out1 = invoke_kn(tok)
+        check("KN-1 a connected agent with knowledge.read gets passages with their place from the source the person authorized for it", s == 200 and "17 percent" in json.dumps(out1) and "pricing-rules.md" in json.dumps(out1), f"{s}")
+        check("AZ-4 a second agent with the same grant, for which nothing was authorized, reads nothing", "17 percent" not in json.dumps(invoke_kn(tok_other)[1]), "")
         s, none = sc.http("POST", "/api/local-agents", {"name": "names only", "grants": ["projects.read", "sources.read"], "days": 1, "client": "generic"})
         tok2 = open(none["mcp_server"]["env"]["RAILS_TOKEN_FILE"]).read().strip()
-        s, denied = sc.http("POST", "/api/agent-gateway/capabilities/knowledge.search/invoke", {"query": "enterprise discount ceiling"}, bearer=tok2)
+        s, denied = invoke_kn(tok2)
         check("KN-1 without knowledge.read an agent reads no passage", "17 percent" not in json.dumps(denied), f"{s}")
-        s, aid = sc.http("GET", "/api/local-agents")
-        sid = [x for x in listing if x.get("location", "").endswith("my notes")][0]["source_id"]
+        names = lambda token: json.dumps(sc.http("POST", "/api/agent-gateway/capabilities/sources.search/invoke", {"query": "notes"}, bearer=token)[1])
+        check("AZ-5 sources.read names only what the person authorized for that agent", "my notes" in names(tok) and "my notes" not in names(tok_other), "")
+        s, _ = sc.http("PUT", f"/api/local-agents/{agent['agent']['id']}/sources", {"source_ids": []})
+        check("AZ-6 withdrawing the authorization ends the agent's reading at once", s == 200 and "17 percent" not in json.dumps(invoke_kn(tok)[1]), "")
+        sc.http("PUT", f"/api/local-agents/{agent['agent']['id']}/sources", {"source_ids": [sid]})
+        sc.http("PUT", f"/api/local-agents/{other['agent']['id']}/sources", {"source_ids": [sid]})
+        check("AZ-6 authorized again, it reads", "17 percent" in json.dumps(invoke_kn(tok)[1]), "")
 
         # ── revocation ───────────────────────────────────────────────────────────────────────────────────────
         sc.http("POST", "/api/sources/remove", {"project_id": "main", "source_id": sid})
         check("RV-1 removing the folder ends the answer for the person and the agent at once",
-              "17 percent" not in json.dumps(ask("what is our enterprise discount ceiling")) and "17 percent" not in json.dumps(sc.http("POST", "/api/agent-gateway/capabilities/knowledge.search/invoke", {"query": "enterprise discount ceiling"}, bearer=tok)[1]), "")
+              "17 percent" not in json.dumps(ask("what is our enterprise discount ceiling")) and "17 percent" not in json.dumps(invoke_kn(tok)[1]) and "17 percent" not in json.dumps(invoke_kn(tok_other)[1]), "")
         check("RV-2 the place is remembered after removal, and grants nothing", any(l["path"].endswith("my notes") for l in sc.http("GET", "/api/context/locations")[1]["locations"]), "")
 
         # ── applications, context and the cross-application workflow ─────────────────────────────────────────
@@ -319,7 +338,7 @@ def run(binary: str, out: str) -> int:
               not [x for x in sc.http("GET", "/api/projects/main/sources")[1] if x.get("location", "").endswith("my notes")]
               and any(l["path"].endswith("my notes") for l in sc.http("GET", "/api/context/locations")[1]["locations"]), "")
         check("RV-3 a connected agent's token still works only for what it was granted (nothing is registered now)",
-              sc.http("POST", "/api/agent-gateway/capabilities/knowledge.search/invoke", {"query": "enterprise discount ceiling"}, bearer=tok)[1].get("output", []) == [], "")
+              invoke_kn(tok)[1].get("output", []) == [] and invoke_kn(tok_other)[1].get("output", []) == [], "")
         st2 = sc.http("GET", "/api/context/state")[1]
         loc = st2["location"]
         if os.name != "nt":

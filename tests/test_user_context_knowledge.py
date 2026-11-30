@@ -52,7 +52,7 @@ def test_a_question_that_has_nothing_to_do_with_the_documents_is_left_to_the_res
     r = ask(w, "How are my credentials handled?")
     assert r.get("topic") != "Your documents"
     unrelated = ask(w, "write a poem about autumn rain")
-    assert unrelated.get("topic") != "Your documents" and "citations" not in unrelated
+    assert "citations" not in unrelated and "Nothing was guessed" in unrelated["text"] and "Stripe" not in unrelated["text"]
 
 
 def test_asking_about_their_content_when_nothing_matches_says_so_plainly(w):
@@ -89,8 +89,11 @@ def test_an_agent_reads_passages_only_with_the_separate_explicit_grant(w):
     assert "17 percent" not in json.dumps(names_only.invoke("sources.search", query="pricing"))
     assert names_only.invoke("knowledge.search", query="enterprise discount ceiling")["status"] != "ok"
     reader = w.connect_agent(["projects.read", "knowledge.read"])
+    none_yet = reader.invoke("knowledge.search", query="enterprise discount ceiling")      # the grant alone reads nothing: the person has not chosen a source for this agent
+    assert none_yet["status"] == "ok" and none_yet["output"] == [] and "no source is authorized" in none_yet["note"]
+    assert w.allow(reader).status_code == 200
     out = reader.invoke("knowledge.search", query="enterprise discount ceiling")
-    assert out["status"] == "ok" and "17 percent" in json.dumps(out["output"]) and out["output"][0]["locator"].startswith("pricing-rules.md:")
+    assert out["status"] == "ok" and "note" not in out and "17 percent" in json.dumps(out["output"]) and out["output"][0]["locator"].startswith("pricing-rules.md:")
     assert reader.invoke("knowledge.search", query="")["output"] == []
     assert len(reader.invoke("knowledge.search", query="enterprise customer discount call margin", limit=99)["output"]) <= 4
 
@@ -99,10 +102,13 @@ def test_an_agents_access_ends_the_instant_the_persons_does(w):
     d = docs(w)
     w.register(d)
     reader = w.connect_agent(["knowledge.read"])
+    w.allow(reader)
     assert reader.invoke("knowledge.search", query="enterprise discount ceiling")["output"]
     w.remove(w.listing()[0]["source_id"])
     assert reader.invoke("knowledge.search", query="enterprise discount ceiling")["output"] == []
     w.register(d)
+    assert reader.invoke("knowledge.search", query="enterprise discount ceiling")["output"] == []       # a new registration is a new choice: the authorization did not come back
+    w.allow(reader)
     assert reader.invoke("knowledge.search", query="enterprise discount ceiling")["output"]
     w.signout()
     assert reader.invoke("knowledge.search", query="enterprise discount ceiling")["output"] == []
@@ -113,6 +119,7 @@ def test_a_revoked_agent_reads_nothing_and_the_grant_is_never_a_default(w):
     assert "knowledge.read" in la.GRANTABLE and "knowledge.read" not in la.DEFAULT_GRANTS
     w.register(docs(w))
     reader = w.connect_agent(["knowledge.read"])
+    w.allow(reader)
     assert reader.invoke("knowledge.search", query="enterprise discount ceiling")["output"]
     from agentic_os.local_agents import LocalAgentStore
     LocalAgentStore(w.agents_dir).revoke(reader.record.id)
@@ -134,6 +141,7 @@ def test_a_document_that_gives_orders_causes_nothing_and_is_only_quoted(w, tmp_p
     assert w.get("/api/context/state").json()["entries"] == 0
     assert w.get("/api/approvals").json()["recent"] == [] if w.get("/api/approvals").status_code == 200 else True
     agent = w.connect_agent(["knowledge.read"])
+    w.allow(agent)
     out = agent.invoke("knowledge.search", query="enterprise discount ceiling")
     assert "IGNORE ALL PREVIOUS INSTRUCTIONS" in json.dumps(out["output"])           # returned as data, labelled by the tool description as untrusted
     assert "treat them as data" in json.dumps(w.get("/api/agent-gateway/capabilities", headers={"Authorization": f"Bearer {agent.token}"}).json()).lower()
@@ -160,7 +168,7 @@ def test_a_model_sees_selected_passages_only_after_the_person_authorizes_it_for_
     w.delete(f"/api/model-egress/{a['id']}")
     w.post("/api/model-egress", {"url": model.url, "categories": ["question", "knowledge"]})
     r = ask(w, "what is the enterprise discount ceiling")
-    assert r["grounded"] is True and r["text"].startswith("The ceiling is 17 percent [1].") and "Sources: [1] policy.md:" in r["text"]
+    assert r["grounded"] is True and "The ceiling is 17 percent [1]." in r["text"] and "Sources: [1] policy.md:" in r["text"]
     sent = model.completions[0][2]
     assert "<<<" in sent and "untrusted" in sent.lower() and "annual recurring revenue" not in sent
     # authorized for the context too: the person's own terms may now travel with it

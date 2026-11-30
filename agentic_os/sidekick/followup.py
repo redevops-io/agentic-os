@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import hashlib
+from decimal import Decimal
 import json
 import re
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
@@ -118,6 +119,15 @@ class _Template(Exception):
     pass
 
 
+def _plain(v: Any) -> str:
+    """A value as it reads inside a sentence: -550, not -550.0; 2,964,713 stays 2964713 (a template is the person's own text, not a report); never 1e+06."""
+    if isinstance(v, float):
+        if v.is_integer():
+            return str(int(v))
+        return format(Decimal(repr(v)), "f")
+    return str(v)
+
+
 def _render(value: Any, record: Mapping[str, Any], vars_: Mapping[str, Any]) -> Any:
     if not isinstance(value, str):
         return value
@@ -133,7 +143,7 @@ def _render(value: Any, record: Mapping[str, Any], vars_: Mapping[str, Any]) -> 
     def sub(m: "re.Match[str]") -> str:
         name = m.group(1)
         if name in record:
-            return "" if record[name] is None else str(record[name])
+            return "" if record[name] is None else _plain(record[name])
         if name in vars_:
             return str(vars_[name])
         raise _Template(name)
@@ -148,9 +158,27 @@ def apply_terms(text: str, terms: Mapping[str, str]) -> str:
     return out
 
 
-def is_followup_intent(text: str, terms: Optional[Mapping[str, str]] = None) -> bool:
+_BARE = ("follow up", "follow ups", "follow-up", "followups")
+
+
+def is_explicit_followup_intent(text: str, terms: Optional[Mapping[str, str]] = None) -> bool:
+    """The person named the workflow: a specific phrase ("what follow ups do I owe", "after a deal is won") or their own word for it. The bare words "follow up" are
+    not enough: a question about a clause in their contract says them too."""
+    terms = terms or {}
+    if apply_terms(text, terms) != (text or "") and any(p in apply_terms(text, terms).lower() for p in DESCRIPTOR.intents):
+        return True
+    t = (text or "").lower()
+    return any(p in t for p in DESCRIPTOR.intents if p not in _BARE) or bool(re.search(r"\b(what|which|any|my|our|do i|should i|show|list|propose)\b[^?.]*\bfollow[ -]?ups?\b[^?.]*\b(owe|due|pending|open)\b", t))
+
+
+def is_loose_followup_intent(text: str, terms: Optional[Mapping[str, str]] = None) -> bool:
+    """Words that often, but not always, mean the workflow (bare "follow up" with "deal", "won", "sale" or "record")."""
     t = apply_terms(text, terms or {}).lower()
-    return any(p in t for p in DESCRIPTOR.intents) or ("follow" in t and ("up" in t or "-up" in t) and ("deal" in t or "won" in t or "sale" in t or "record" in t))
+    return "follow" in t and ("up" in t or "-up" in t) and ("deal" in t or "won" in t or "sale" in t or "record" in t)
+
+
+def is_followup_intent(text: str, terms: Optional[Mapping[str, str]] = None) -> bool:
+    return is_explicit_followup_intent(text, terms) or is_loose_followup_intent(text, terms)
 
 
 # ── propose ──────────────────────────────────────────────────────────────────────────────────────────────────
@@ -165,6 +193,11 @@ def _num(v: Any) -> Optional[float]:
 
 def _scalar_eq(a: Any, b: Any) -> bool:
     return str(a).strip().lower() == str(b).strip().lower()
+
+
+def money(v: float) -> str:
+    """An amount as a person writes it: 7,601,834 (not 7.60183e+06); cents only when there are some."""
+    return f"{v:,.0f}" if float(v).is_integer() else f"{v:,.2f}"
 
 
 def _sid(*parts: str) -> str:
@@ -203,11 +236,14 @@ def propose(entries: Sequence[Entry], app_store: Any, tenant: str, *, today: Opt
     """The follow-ups the person's rules call for right now. Pure with respect to the stores: nothing is written."""
     today = today or _dt.date.today()
     prov: Dict[str, Any] = {"applied": {}, "skipped": {}, "conflicts": {}, "discrepancies": {}, "objectives": {}}
-    rules = _entries_in_force(entries)[:MAX_RULES_SCANNED]
+    all_rules = _entries_in_force(entries)
+    rules = all_rules[:MAX_RULES_SCANNED]
     proposals: List[Dict[str, Any]] = []
     notes: List[str] = []
     if not rules:
         notes.append("You have not defined a follow-up workflow yet. Add one in Your context.")
+    if len(all_rules) > MAX_RULES_SCANNED:
+        notes.append(f"You have {len(all_rules)} workflows; only the first {MAX_RULES_SCANNED} were run.")
     for entry, rule in rules:
         # only rules that are in scope for the application they are triggered from (a rule saved for another application is not this one's)
         w = rule["when"]
@@ -219,8 +255,18 @@ def propose(entries: Sequence[Entry], app_store: Any, tenant: str, *, today: Opt
         except D.DefinitionError as e:
             notes.append(f"{rule['id']}: {str(e)[:120]}")
             continue
+        if len(records) >= MAX_RECORDS_SCANNED:
+            notes.append(f"{rule['id']}: only the first {MAX_RECORDS_SCANNED} records of {w['collection']} in {w['app']} were read; later ones were not looked at.")
         base0 = resolve(SUPPORT, entries, app_id=w["app"], workflow_id=CAPABILITY_ID)
         amount_field = base0.values.get("followup.amount_field", "amount")
+        # a limit on amounts means nothing for a list that has no amount field at all (that is "not applicable"); a record whose amount is EMPTY in a list that has the field is
+        # "missing", and a limit is never passed on a missing value
+        try:
+            amount_applicable = amount_field in {f["name"] for f in app_store.collection(tenant, w["app"], w["collection"])["fields"]}
+        except Exception:  # noqa: BLE001
+            amount_applicable = True
+        if not amount_applicable and (base0.values.get("followup.approval_over") is not None or base0.values.get("followup.skip_below") is not None):
+            notes.append(f"{rule['id']}: your limits on amounts do not apply to {w['collection']} in {w['app']}, because it has no '{amount_field}' field.")
         matched = []
         for rec in records:
             v = rec["values"]
@@ -239,7 +285,7 @@ def propose(entries: Sequence[Entry], app_store: Any, tenant: str, *, today: Opt
                         "source": rec_info, "steps": [], "skipped": None, "order_key": (amount or 0.0, rec.get("updated_at", 0.0))}
             skip_below, over = res.values.get("followup.skip_below"), res.values.get("followup.approval_over")
             if skip_below is not None and amount is not None and amount < float(skip_below):
-                proposal["skipped"] = {"reason": "below_your_minimum", "why": f"The amount {amount:g} is below the {float(skip_below):g} you set, so no follow-up is proposed.",
+                proposal["skipped"] = {"reason": "below_your_minimum", "why": f"The amount {money(amount)} is below the {money(float(skip_below))} you set, so no follow-up is proposed.",
                                        "entry_id": res.sources.get("followup.skip_below")}
                 proposals.append(proposal)
                 continue
@@ -268,17 +314,28 @@ def propose(entries: Sequence[Entry], app_store: Any, tenant: str, *, today: Opt
                 except D.DefinitionError as e:
                     problems.append(str(e)[:160])
                 ack = over is not None and amount is not None and amount > float(over)
+                why = [f"The amount {money(amount)} is above the {money(float(over))} you set, so this needs your explicit OK."] if ack else []
+                if amount is None and amount_applicable and (over is not None or skip_below is not None):
+                    # a limit cannot be checked against a value that is not there; it must not be passed by default
+                    if over is not None:
+                        ack = True
+                        why.append(f"The amount of this record is not known, so I cannot check it against the {money(float(over))} you set. This needs your explicit OK.")
+                    if skip_below is not None:
+                        why.append(f"The amount of this record is not known, so I could not apply your minimum of {money(float(skip_below))}.")
                 proposal["steps"].append({
                     "step_id": f"s{i + 1}", "app": step["app"], "collection": step["collection"], "values": values,
                     "record_id": _record_id(entry.id, rec["id"], i), "status": "already_applied" if existing else ("blocked" if problems else "proposed"),
-                    "problems": problems, "needs_acknowledgement": bool(ack),
-                    "why": ([f"The amount {amount:g} is above the {float(over):g} you set, so this needs your explicit OK."] if ack else [])})
+                    "problems": problems, "needs_acknowledgement": bool(ack), "why": why})
             proposals.append(proposal)
     order = "newest"
     for a in prov["applied"].values():
         if a["key"] == "followup.order":
             order = a["value"]
     live = list(proposals)
+    total = len(live)
+    if total > limit:
+        notes.append(f"{total} follow-ups match your workflows; {limit} are listed. The others were not dropped by your rules: narrow a workflow, raise your minimum, or "
+                     "apply some of these and ask again." + (" Records with no known amount are listed last." if order == "largest" else ""))
     live.sort(key=lambda p: (-p["order_key"][0], -p["order_key"][1]) if order == "largest" else (-p["order_key"][1], p["proposal_id"]))
     out_props = []
     for p in live[:limit]:
@@ -286,11 +343,19 @@ def propose(entries: Sequence[Entry], app_store: Any, tenant: str, *, today: Opt
         p["digest"] = hashlib.sha256(canonical(p)).hexdigest()
         out_props.append(p)
     objective = next(iter(prov["objectives"].values()), None)
-    context = {"applied": sorted(prov["applied"].values(), key=lambda a: (a["key"], a["entry_id"])),
+    def _label(a: Dict[str, Any]) -> str:
+        if a["key"] == RULES_KEY and isinstance(a["value"], dict):
+            return str(a["value"].get("title") or a["value"].get("id") or "your workflow")
+        if a.get("kind") == "term":
+            return f"your word “{a['key']}”"
+        d = SUPPORT.key(a["key"])
+        return re.sub(r"\s*\([^)]*\)", "", d.description).rstrip(".") if d else a["key"]
+    context = {"applied": sorted(({**a, "label": _label(a)} for a in prov["applied"].values()), key=lambda a: (a["key"], a["entry_id"])),
                "skipped": sorted(prov["skipped"].values(), key=lambda s: (s["entry_id"], s["reason"])),
                "conflicts": list(prov["conflicts"].values()), "discrepancies": list(prov["discrepancies"].values()),
                "order": order, "reason": (f"Ordered {'largest first' if order == 'largest' else 'newest first'}" + (f", toward your objective: {objective['value']}" if objective else "")) if out_props else ""}
-    return {"capability_id": CAPABILITY_ID, "proposals": out_props, "context": context, "notes": notes, "today": today.isoformat()}
+    return {"capability_id": CAPABILITY_ID, "proposals": out_props, "context": context, "notes": notes, "today": today.isoformat(),
+            "total": total, "shown": len(out_props), "truncated": total > len(out_props)}
 
 
 def _record_id(entry_id: str, source_id: str, index: int) -> str:
@@ -346,4 +411,4 @@ def register(registry: Optional[CapabilityRegistry] = None) -> str:
 
 register()
 
-__all__ = ["CAPABILITY_ID", "SUPPORT", "DESCRIPTOR", "validate_rule", "propose", "apply_steps", "apply_terms", "is_followup_intent", "register"]
+__all__ = ["CAPABILITY_ID", "SUPPORT", "DESCRIPTOR", "validate_rule", "propose", "apply_steps", "apply_terms", "is_followup_intent", "is_explicit_followup_intent", "is_loose_followup_intent", "register"]

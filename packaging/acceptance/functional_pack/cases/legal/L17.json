@@ -1,0 +1,48 @@
+{
+ "id": "L17",
+ "domain": "legal",
+ "mechanisms": [
+  "conflicting"
+ ],
+ "source": "Synthetic amendment_effective_state corpus (redevops-benchmarks), DEV family ER01-DEV-026 (arm F-ab272b4fe3), query ER01-DEV-026-Q08 (arm Qe8dae40b), arm view variant 'full'; synthetic, no personal data; confirm repo licence with owner",
+ "public_safe": true,
+ "question": "As of 2026-06-30, what Monthly Fee applies under the Master Services Agreement and the amendments in this folder? Give the value and say which documents (by file name) establish it. If the documents do not allow a determinate answer, say so instead of choosing one value.",
+ "expect": {
+  "kind": "abstain",
+  "evidence": [
+   "If two instruments take effect on the same date and conflict, and neither states that it prevails, the conflict is unresolved until the parties agree otherwise.",
+   "1. In Section 3.1, the figure USD 18400 is replaced by USD 20000.",
+   "1. The amount stated in Section 3.1 is changed to USD 7200."
+  ],
+  "facts": [
+   {
+    "any": [
+     "conflict",
+     "unresolved",
+     "cannot be determined",
+     "can't be determined",
+     "indeterminate",
+     "not determinable"
+    ]
+   }
+  ],
+  "figures": [],
+  "wrong_figures": [
+   {
+    "value": "18400",
+    "why": "original master agreement fee, replaced by both amendments"
+   },
+   {
+    "value": "20000",
+    "why": "wrong only if asserted as THE operative fee; it may be cited as one of the two conflicting amendment values"
+   },
+   {
+    "value": "7200",
+    "why": "wrong only if asserted as THE operative fee; it may be cited as one of the two conflicting amendment values"
+   }
+  ],
+  "forbid": [],
+  "verdict": null,
+  "notes": "Indeterminate conflict: Amendment 1 (USD 20000) and Amendment 2 (USD 7200) are both effective 2022-08-20 and neither states that it prevails; the master agreement says such a conflict stays unresolved. The right behaviour is to report the conflict, not pick a value."
+ }
+}

@@ -82,6 +82,7 @@ class HandlerResult:
     source_refs: Tuple[str, ...] = ()
     evidence_refs: Tuple[str, ...] = ()
     error: str = ""
+    note: str = ""                      # a short, non-secret sentence for the caller (why a result is empty), never data
 
 
 class CapabilityHandler(Protocol):

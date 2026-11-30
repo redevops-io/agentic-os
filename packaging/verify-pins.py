@@ -9,7 +9,8 @@
   5. the three requirements-<os>.lock cover the same 22 distributions and equal the wheels of the frozen
      CI run (packaging/evidence/frozen-ci-wheels.json) for the same OS, EXCEPT the documented deviation set {certifi}
      (pins-16; each deviation is pinned to its recorded version and must be >= its fixing release) and the documented
-     ADDITIONS {pypdf} (shipped after that build; absent from it, present only at the recorded version)
+     ADDITIONS {pypdf} (shipped after that build; absent from it, present only at the recorded version, which must be >= its
+     min_version: pypdf 7.2.0, the first release no published advisory affects, pins-17)
   6. the build tool locks pin pyinstaller==toolchain.env and setuptools/pip as toolchain.env says
   7. the launcher Cargo.lock exists (when present: the launcher crate and tauri 2.11.5 are in it)
 
@@ -43,9 +44,10 @@ DEVIATIONS: dict[str, dict[str, str]] = {
 
 # Dependencies the desktop ships that the frozen v0.3.2 build did not have. EXACTLY these names may be present in a lock and absent from the frozen set, and only at
 # the recorded version. pypdf: text of the PDFs a person registers as documents (agentic_os/knowledge); pure Python, BSD-3-Clause, no dependencies on 3.12;
-# the version is what the locks' dated bound resolves (packaging/toolchain.env), run in a child process with a time and size limit (docs/USER_CONTEXT_DEPENDENCIES.md).
+# the version is resolved with its own, later cut-off (LOCK_EXCLUDE_NEWER_PYPDF in packaging/toolchain.env, constraint in packaging/lock-constraints.in, decision pins-17),
+# run in a child process with a time, size and memory limit (docs/USER_CONTEXT_DEPENDENCIES.md). 7.2.0: no published advisory affects it; 32 affected 6.19.0, 14 affect 6.21.4.
 ADDITIONS: dict[str, dict[str, str]] = {
-    "pypdf": {"pinned": "6.19.0", "license": "BSD-3-Clause", "reason": "PDF text extraction for registered documents (user context release)"},
+    "pypdf": {"pinned": "7.2.0", "min_version": "7.2.0", "license": "BSD-3-Clause", "reason": "PDF text extraction for registered documents (user context release)"},
 }
 
 
@@ -71,6 +73,8 @@ def compare_to_frozen(os_: str, got: dict[str, str], want: dict[str, str]) -> li
                 problems.append(f"requirements-{os_}.lock: {n} is in the frozen CI set ({want[n]}); remove it from ADDITIONS")
             if got.get(n) != ADDITIONS[n]["pinned"]:
                 problems.append(f"requirements-{os_}.lock: {n} {got.get(n)} != the documented addition {ADDITIONS[n]['pinned']}")
+            elif vkey(got[n]) < vkey(ADDITIONS[n]["min_version"]):
+                problems.append(f"requirements-{os_}.lock: {n} {got[n]} is below the release no published advisory affects ({ADDITIONS[n]['min_version']}, pins-17)")
             continue
         if want.get(n) != got.get(n):
             problems.append(f"requirements-{os_}.lock: {n} {got.get(n)} != frozen CI {want.get(n)}")

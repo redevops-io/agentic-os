@@ -35,6 +35,7 @@ class Limits:
     docx_max_entries: int = 2000
     docx_max_ratio: int = 200               # compressed : uncompressed, per entry (entries under 256 KiB are covered by the total instead)
     docx_max_part_bytes: int = 20 * MIB
+    max_child_memory_bytes: int = 1024 * MIB    # the extraction child is killed above this (isolated.py, child_memory.py); skipped as limit_exceeded
 
     def to_dict(self) -> Dict[str, int]:
         return asdict(self)

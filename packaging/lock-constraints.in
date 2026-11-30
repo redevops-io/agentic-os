@@ -2,3 +2,7 @@
 # pins-16 (deliberate deviation from the frozen v0.3.2 wheel set): certifi must be the fixing release or later.
 # GHSA-6q48-6c7w-9gw2 / PYSEC-2026-4320: certifi < 2026.10.18 still trusts the emSign ECC Root CA - G3 root.
 certifi>=2026.10.18
+# pins-17 (deliberate deviation from the frozen v0.3.2 wheel set): pypdf must be 7.2.0 or later.
+# 32 published GHSA advisories affect 6.19.0 and 14 of them also affect 6.21.4, the last 6.x (resource exhaustion and loops while parsing
+# hostile PDFs, e.g. GHSA-59jv-x5x2-gg4c xref streams, GHSA-5chg-c4f3-fw2p, GHSA-cqpq-3wwr-f5p2, GHSA-vxwm-8m4v-3m2w); none affects 7.2.0.
+pypdf>=7.2.0
