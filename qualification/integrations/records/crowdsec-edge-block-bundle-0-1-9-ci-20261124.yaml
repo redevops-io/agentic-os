@@ -1,0 +1,78 @@
+schema: redevops.integration-qualification/v1
+id: crowdsec-edge-block-bundle-0-1-9-ci-20261124
+connector: crowdsec
+component:
+  name: QA finding, approved edge block and re-test through Projects, Edge Sentinel and CrowdSec
+  kind: workflow
+  paths:
+  - deploy/combined/bundle-remediation.sh
+  - deploy/combined/compose.bundle.yml
+operations:
+- name: CrowdSec decision list before and after
+  access: read
+  result: CrowdSec's own decision list (asked with cscli) held no ban for 203.0.113.7 before, and a ban for it after.
+- name: edge block of 203.0.113.7
+  access: write
+  result: Proposed, approved and executed through Projects; Edge Sentinel wrote a real CrowdSec decision and read it back, and the same QA plan then passed
+    against the same instance.
+implementation:
+  commit: df6a4933e57c7664fa5355b4f9a5965608954c6f
+  ref: main
+  product: edge-sentinel
+service:
+  product: crowdsec
+  version: v1.7.8
+  edition: open source, self-hosted, online API off
+  deployment: self-hosted-throwaway
+  images:
+  - ref: crowdsecurity/crowdsec:v1.7.8@sha256:2f527c9bb8b367120eb08b82890aa912ce96bfa1ada93dda0721700e4b4e0dde
+    digest: sha256:2f527c9bb8b367120eb08b82890aa912ce96bfa1ada93dda0721700e4b4e0dde
+  - ref: ghcr.io/redevops-io/edge-sentinel:0.6.6@sha256:d9f4a9e2b34af5c0ee61feb5a325faf1f387432f0210378467beabdd214190e6
+    digest: sha256:d9f4a9e2b34af5c0ee61feb5a325faf1f387432f0210378467beabdd214190e6
+  - ref: ghcr.io/redevops-io/redevops-qa:0.6.6@sha256:4c29f03891efd82b0f7afedcc694a8a7320f80d023e1340c53976435cf383f0e
+    digest: sha256:4c29f03891efd82b0f7afedcc694a8a7320f80d023e1340c53976435cf383f0e
+  - ref: ghcr.io/redevops-io/redevops-projects:bundle-0.1.9-df6a4933e57c@sha256:03e23173f9505ae4215c2e66e48a3ece9308605780e6e08dddcdfddc705635ec
+    digest: sha256:03e23173f9505ae4215c2e66e48a3ece9308605780e6e08dddcdfddc705635ec
+subject: published-images
+class: real-service-tested
+run:
+  id: '45512576978'
+  date: '2026-11-24'
+  where: public-ci
+  url: https://github.com/redevops-io/agentic-os/actions/runs/45512576978
+  passed: 12
+  failed: 0
+  skipped: null
+  conclusion: success
+  scope: the remediation step, 12 checks, on each of linux-amd64 and linux-arm64 (both passed); passed counts one architecture
+data: synthetic
+evidence:
+- kind: ci-run
+  url: https://github.com/redevops-io/agentic-os/actions/runs/45512576978
+- kind: test-code
+  path: deploy/combined/bundle-remediation.sh
+  commit: df6a4933e57c7664fa5355b4f9a5965608954c6f
+- kind: test-code
+  path: .github/workflows/bundle-install-e2e.yml
+  commit: df6a4933e57c7664fa5355b4f9a5965608954c6f
+- kind: test-code
+  path: deploy/combined/compose.bundle.yml
+  commit: df6a4933e57c7664fa5355b4f9a5965608954c6f
+exercised_paths:
+- deploy/combined/bundle-remediation.sh
+- deploy/combined/compose.bundle.yml
+simulated:
+- 'attacker traffic: the banned address is a documentation address (RFC 5737) and CrowdSec did not detect an attack in this run; the finding came from the
+  QA plan'
+limitations:
+- The check shows CrowdSec's decision list holding the ban and Edge Sentinel's enforcement page reporting it; it does not show a firewall or bouncer dropping
+  traffic.
+- The subject is the published images listed under service.images, identified by their digests; implementation.commit only names the repository commit whose
+  scripts ran, so no release is derived from it.
+- 'Published bundle 0.1.9: Edge Sentinel 0.6.6 with redevops-qa 0.6.6.'
+end_to_end: false
+public_text:
+  title: 'CrowdSec: an approved edge block, tested with the published bundle 0.1.9 on both architectures'
+  verified: 'On 2026-11-24 a public CI run installed the published combined bundle 0.1.9 (Edge Sentinel 0.6.6, redevops-qa 0.6.6, CrowdSec v1.7.8) on clean
+    amd64 and arm64 Linux runners. A QA plan failed against the live Edge Sentinel, an edge block for a documentation address was approved and executed
+    through Projects, CrowdSec''s own decision list then held the ban, and the same plan passed: 12 of 12 checks on each architecture.'

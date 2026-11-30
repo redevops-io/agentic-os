@@ -1,0 +1,40 @@
+schema: redevops.integration-qualification/v1
+id: metabase-control-tower-fixture
+connector: metabase
+component:
+  name: Control Tower app (business intelligence over Metabase)
+  kind: app
+  paths:
+  - apps/control-tower/core.py
+  - apps/control-tower/operator.py
+operations:
+- name: summary, ask and refresh
+  access: read
+  result: KPIs were read, a question was routed to a query template and answered, a refresh re-ran the dashboard, and an unmatched question asked for clarification
+    instead of giving a different answer.
+- name: Metabase unavailable
+  access: read
+  result: A refresh with Metabase down was reported as an error, not as done.
+implementation:
+  commit: 78c54dc24e2019002dc32e8789b02bc093f575fe
+  ref: main
+  product: agentic-os-apps
+service: null
+subject: repository-code
+class: fixture-tested
+run: null
+data: synthetic
+evidence:
+- kind: test-code
+  path: apps/control-tower/test_operator.py
+  commit: 78c54dc24e2019002dc32e8789b02bc093f575fe
+simulated:
+- Metabase (a fake core inside the test that answers the dataset queries)
+- the Mission Runtime's operator client, driving the operator over a test HTTP client
+limitations:
+- 'Fixture-tested only: no Metabase was contacted by this test file.'
+- The app's README describes runs against a real Metabase, but no recorded run is part of this record.
+public_text:
+  title: 'Metabase: the Control Tower app, tested with a fake Metabase'
+  verified: 'The Control Tower app''s own tests pass against a fake Metabase: it reads KPIs, answers questions through query templates, refreshes, and reports
+    an unavailable Metabase as an error. No real Metabase was contacted in these tests.'

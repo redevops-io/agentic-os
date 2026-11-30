@@ -1,0 +1,46 @@
+schema: redevops.integration-qualification/v1
+id: platform-webhook-inbox-fixture
+connector: platform
+component:
+  name: Webhook signature verification and the durable inbox
+  kind: product-component
+  paths:
+  - agentic_os/integration/webhook_verifiers.py
+  - agentic_os/integration/durable_inbox.py
+  - agentic_os/integration/webhook_route.py
+operations:
+- name: webhook signature schemes
+  access: webhook
+  result: Meta, Telegram, Stripe, a generic HMAC and Frappe deliveries signed by the tests with each provider's documented scheme were verified or refused
+    by the repository's code.
+- name: durable inbox
+  access: webhook
+  result: Crash recovery, lease fencing, concurrent workers, the dead-letter queue and the replay window passed against the repository's own store.
+implementation:
+  commit: ae21a8ba0dcc940f84d5dc5ef35819bdafbfcb11
+  ref: feat/int-i1-webhook-consent-outbox
+  product: integration-layer
+service: null
+subject: repository-code
+class: fixture-tested
+run: null
+data: synthetic
+evidence:
+- kind: test-code
+  path: tests/test_integration_webhooks.py
+  commit: ae21a8ba0dcc940f84d5dc5ef35819bdafbfcb11
+- kind: test-code
+  path: tests/test_integration_durable_inbox.py
+  commit: ae21a8ba0dcc940f84d5dc5ef35819bdafbfcb11
+- kind: test-code
+  path: tests/test_integration_foundation.py
+  commit: ae21a8ba0dcc940f84d5dc5ef35819bdafbfcb11
+simulated:
+- 'every provider: the signatures are produced by the tests, no provider was contacted'
+limitations:
+- 'Fixture-tested only: no real service, provider sandbox or production use.'
+- The Chatwoot and Twenty schemes were checked against the real services in a separate run (see the real-service records); the other providers were not.
+public_text:
+  title: 'Webhook verification and durable inbox: tested with fixtures'
+  verified: The repository's webhook verifiers for several providers and its durable inbox pass their tests with signatures produced by the tests. No provider
+    was contacted.
