@@ -193,6 +193,20 @@ class OutboundApprovals:
             r = c.execute("SELECT halted FROM halts WHERE tenant=?", (tenant,)).fetchone()
         return bool(r and r["halted"])
 
+    def halt_info(self, tenant: str) -> dict:
+        """``{halted, by, reason, at}`` as the tenant's halt row stands (never halted: ``halted`` False, the rest empty)."""
+        with self._db.tx() as c:
+            r = c.execute("SELECT halted, actor, reason, at FROM halts WHERE tenant=?", (tenant,)).fetchone()
+        return {"halted": bool(r and r["halted"]), "by": r["actor"] if r else "", "reason": r["reason"] if r else "", "at": r["at"] if r else None}
+
+    def with_status(self, tenant: str, *statuses: str) -> List[dict]:
+        """The approval rows of the tenant in any of these statuses, newest first (``effect`` is the stored JSON). Read-only."""
+        if not statuses:
+            return []
+        with self._db.tx() as c:
+            rows = c.execute(f"SELECT * FROM approvals WHERE tenant=? AND status IN ({','.join('?' * len(statuses))}) ORDER BY created DESC", (tenant, *statuses)).fetchall()
+        return [dict(r) for r in rows]
+
     # ── proposals and decisions ──────────────────────────────────────────────────────────────────────
     def park(self, effect: Effect, card: Mapping[str, Any], *, proposer: str, entry_point: str) -> dict:
         """Insert-if-absent. The same effect is one proposal however many times and from however many entry points it is asked for."""

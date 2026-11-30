@@ -146,6 +146,30 @@ class BindingStore:
                             (tenant, grant_id, self.clock(), actor, reason[:200]))
             return cur.rowcount == 1
 
+    def grants(self, tenant: str, binding_id: str = "") -> List[StandingGrantTerms]:
+        """Every terms grant of the tenant (oldest first), optionally for one connection. Read-only; a person's screen lists them."""
+        with self._db.tx() as c:
+            ids = [r["grant_id"] for r in c.execute("SELECT grant_id FROM grants WHERE tenant=? ORDER BY recorded_at, grant_id", (tenant,)).fetchall()]
+            out = [self._terms(c, tenant, i) for i in ids]
+        return [t for t in out if t is not None and (not binding_id or t.binding_id == binding_id)]
+
+    def grant_revocation(self, tenant: str, grant_id: str) -> Optional[dict]:
+        """``{at, actor, reason}`` when the grant was revoked, else None."""
+        with self._db.tx() as c:
+            r = c.execute("SELECT recorded_at, actor, reason FROM grant_revocations WHERE tenant=? AND grant_id=?", (tenant, grant_id)).fetchone()
+        return {"at": r["recorded_at"], "actor": r["actor"], "reason": r["reason"]} if r else None
+
+    def grant_recorded(self, tenant: str, grant_id: str) -> Optional[dict]:
+        with self._db.tx() as c:
+            r = c.execute("SELECT recorded_at, actor FROM grants WHERE tenant=? AND grant_id=?", (tenant, grant_id)).fetchone()
+        return {"at": r["recorded_at"], "actor": r["actor"]} if r else None
+
+    def grant_uses(self, tenant: str, grant_id: str) -> List[dict]:
+        """What ran under the grant, oldest first: ``{effect_id, operation, cost_minor, at}``."""
+        with self._db.tx() as c:
+            return [{"effect_id": r["effect_id"], "operation": r["operation"], "cost_minor": int(r["cost_minor"]), "at": r["recorded_at"]}
+                    for r in c.execute("SELECT effect_id, operation, cost_minor, recorded_at FROM grant_usage WHERE tenant=? AND grant_id=? ORDER BY seq", (tenant, grant_id))]
+
     def usage(self, tenant: str, grant_id: str) -> tuple:
         with self._db.tx() as c:
             return self._usage(c, tenant, grant_id)

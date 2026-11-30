@@ -94,6 +94,7 @@ class Card:
     native_note: str = ""
     technical: str = ""                              # the exact thing being approved, shown folded under the explanation
     running: bool = False                            # approved and being performed as a job: the view refreshes until it ends
+    typed: Optional[Dict[str, Any]] = None           # a typed form of the card (``aos.approval-card/external-communication/v1``) a UI may render; ``changes`` always says the same
 
     @property
     def ref(self) -> str:
