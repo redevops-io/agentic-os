@@ -326,7 +326,13 @@ def run(binary: str, out: str) -> int:
             mode = stat.S_IMODE(os.stat(os.path.join(loc, "user-context.json")).st_mode)
             check("UC-4 the context file is private to the user", mode == 0o600 and stat.S_IMODE(os.stat(loc).st_mode) == 0o700, oct(mode))
         else:
-            check("UC-4 the context file is private to the user", os.path.isfile(os.path.join(loc, "user-context.json")), "Windows: user profile ACL (checked by the Windows runner's icacls step)")
+            # Windows: the file and its folder must not be readable by broad groups. icacls lists the access control list; none of these principals may appear.
+            broad = ("everyone", "builtin\\users", "nt authority\\authenticated users", "\\users:")
+            bad = []
+            for target in (os.path.join(loc, "user-context.json"), loc):
+                acl = subprocess.run(["icacls", target], capture_output=True, text=True).stdout.lower()
+                bad += [f"{os.path.basename(target) or target}: {b}" for b in broad if b in acl]
+            check("UC-4 the context file and folder are private to the user (no Everyone, Users or Authenticated Users in the ACL)", os.path.isfile(os.path.join(loc, "user-context.json")) and not bad, "; ".join(bad) or "icacls shows no broad principal")
 
         # ── export / import ──────────────────────────────────────────────────────────────────────────────────
         pack = sc.http("GET", "/api/context/export")[1]
