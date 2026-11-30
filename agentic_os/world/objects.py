@@ -6,6 +6,10 @@ invoice, ticket …). Before an adapter writes one into an app core it is normal
 kind, a label, a bag of normalized attributes, and its provenance + realism. The same CanonicalObject maps
 into Twenty as a company, into Lago as a customer, into Chatwoot as a contact — one identity, many app
 schemas — which is exactly the "one world → many apps, one identity" property the projection layer exists for.
+
+Status: ``CanonicalObject`` is DEPRECATED in favour of ``runtime_contracts.business.BusinessEntity`` (its attributes
+become ``x-world`` extensions); ``integrations.business.promote`` maps both ways. Nothing is removed here; see
+``docs/integrations/CONTRACTS.md`` for what must pass first.
 """
 from __future__ import annotations
 

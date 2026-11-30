@@ -11,8 +11,12 @@ object (Customer, Company, Contact, Party, Opportunity, …) and adds the plan's
     UNRESOLVED  no usable match                     → never auto-acts
 
 Matching ladder (strongest first, mirroring supplier_resolution): a shared external id (LEI/tax_id/duns/
-CRM/ERP/domain key) > exact email > exact domain (incl. the domain of an email) > exact name > fuzzy name
+CRM/ERP/domain key) > exact email > exact domain (incl. the domain of an email) > exact phone (E.164, below the
+domain rung: a number is shared by a household or a switchboard) > exact name > fuzzy name
 (token Jaccard). Pure + deterministic; no I/O — feed it the candidate records the caller already has.
+
+The persisted, tenant-scoped identity graph (``agentic_os.integration.identity_graph``) feeds this ladder with the
+candidate entities that share a contact-point key with an observation, and decides what to do with the answer.
 """
 from __future__ import annotations
 
@@ -36,6 +40,7 @@ class EntityQuery:
     email: str = ""
     domain: str = ""
     external_ids: Mapping[str, str] = field(default_factory=dict)
+    phone: str = ""              # E.164 (an exact-match rung; "" = not given)
 
 
 @dataclass(frozen=True)
@@ -80,7 +85,8 @@ def _identity(obj: object) -> EntityQuery:
         p for p in (getattr(obj, "first_name", ""), getattr(obj, "last_name", "")) if p).strip()
     ext = {str(k).lower(): str(v) for k, v in (getattr(obj, "external_ids", {}) or {}).items()}
     return EntityQuery(name=name, email=getattr(obj, "email", "") or "",
-                       domain=getattr(obj, "domain", "") or "", external_ids=ext)
+                       domain=getattr(obj, "domain", "") or "", external_ids=ext,
+                       phone=getattr(obj, "phone", "") or "")
 
 
 def _ref(obj: object) -> str:
@@ -91,6 +97,11 @@ def _ref(obj: object) -> str:
         return str(ref)
     digest = getattr(obj, "digest", None)
     return digest() if callable(digest) else ""
+
+
+#: An exact E.164 match is plausible but not certain on its own (numbers are shared and reassigned), so it sits
+#: below ``Thresholds.resolved``: a phone-only match is PROBABLE, and needs a person or a policy opt-in to act.
+PHONE_CONFIDENCE = 0.88
 
 
 def _score(q: EntityQuery, c: EntityQuery) -> Tuple[str, float]:
@@ -105,6 +116,8 @@ def _score(q: EntityQuery, c: EntityQuery) -> Tuple[str, float]:
     ced = _email_domain(c.email)
     if qd and (qd == cd or qd == ced):
         return "domain", 0.9
+    if q.phone and c.phone and q.phone == c.phone:
+        return "phone", PHONE_CONFIDENCE
     qed = _email_domain(q.email)
     if qed and (qed == cd or (ced and qed == ced)):
         return "email_domain", 0.82

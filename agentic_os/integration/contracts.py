@@ -8,6 +8,11 @@ downstream business state MUST become true after an upstream event — satisfied
 These contracts are open (community): correctness is not proprietary. The SaaS connector fleet, the Control
 Tower, and multi-tenant governance live in the enterprise overlay. See
 ~/Documents/REDEVOPS_THIRD_PARTY_INTEGRATION_FAILURES_AUDIT_IMPLEMENTATION_PLAN_2026-10-04.md (§3).
+
+Status: ``CanonicalEntity`` and ``EntityType``/``ResolutionStatus`` are DEPRECATED in favour of
+``runtime_contracts.business.IdentityRecord`` and the persisted ``integration.identity_graph``; the obligation, observation
+and reconciliation contracts here are not affected. Nothing is removed: ``integrations.business.promote`` maps the entity
+both ways (see ``docs/integrations/CONTRACTS.md``).
 """
 from __future__ import annotations
 
