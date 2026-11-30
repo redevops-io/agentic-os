@@ -112,6 +112,10 @@ The public repository had no `CONNECTIONS_ALLOW_ENV_SECRET_FALLBACK` (that varia
 
 `SqliteIdempotencyStore` implements the gateway's `begin/complete/abandon/seed` protocol. Select it with `AGENTIC_OS_IDEMPOTENCY_DB`; the production profile always uses it (default path beside `AGENTIC_OS_AUTHORITY_DB`, else the state directory); tests and development without the variable keep the in-memory store. Completed entries survive restarts. An in-flight claim left by a dead process is released after its lease only if it was a read; a write claim keeps answering `IN_PROGRESS` until `seed` (a reconciled result) or the TTL, so time alone never lets a write run twice. The desktop profile starts the sidecar without this variable today; setting it there is a launcher change and was not made.
 
+## What I-4 adds
+
+The outbound boundary and workflow W1 (lead to conversion): see [W1.md](W1.md). It makes the guard below the only way a registered capability can send or write at a provider, and runs one workflow on it.
+
 ## What I-3 adds
 
 Standing authorization compiled into `AuthorityEnvelope` grants, approval cards, a provider status API and the business context keys: see [AUTHORIZATION.md](AUTHORIZATION.md). The `OutboundGuard` described below takes an optional `standing=` authorizer; without one the terms-only grant in `BindingStore` is used as before.
