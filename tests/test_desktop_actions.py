@@ -246,7 +246,10 @@ def test_a_restart_keeps_applications_records_and_waiting_requests_and_runs_noth
     assert final["state"] == "executed_verified" and not final["waiting"]
     assert desktop.decide(waiting["request_id"], digest=shown["digest"])[0] == 409
     replay = propose(desktop, token, "restart-000001", version=2, name="Field notes two")   # after a restart too: the same one
-    assert replay["request_id"] == waiting["request_id"] and replay["state"] == "executed_verified"
+    # The idempotency store is durable in the production profile (integration foundation I-1), so a retry after a restart is a REPLAY of the first
+    # answer: the same request, with the state it had when it was first answered ("pending"). The card (above) is where the live state is read.
+    assert replay["request_id"] == waiting["request_id"] and replay["state"] == "pending"
+    assert desktop.card(waiting["request_id"])["state"] == "executed_verified"
     assert not [c for c in desktop.person("/api/approvals")[1]["waiting"] if "Field notes two" in c["title"]]
 
 
