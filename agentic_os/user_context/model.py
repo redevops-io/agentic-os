@@ -41,7 +41,11 @@ _REF_RE = re.compile(r"^[a-z][a-z0-9._-]{0,63}$")
 #: first segment of a key that context may never carry: these are the platform's own decisions, not a person's workflow preferences
 RESERVED_ROOTS = frozenset({"approval", "approvals", "governance", "policy", "policies", "authority", "grant", "grants", "permission", "permissions",
                             "egress", "security", "credential", "credentials", "secret", "secrets", "token", "tokens", "password", "passwords",
-                            "auth", "revocation", "audit"})
+                            "auth", "revocation", "audit",
+                            # consent, suppression, provider rules, connections and standing authorizations are records and rules enforced at approval and at send
+                            # (integration I-3): a person's context can shape a proposal, it can never be the place those are stated
+                            "consent", "consents", "suppression", "optout", "opt_out", "standing", "quota", "quotas", "provider", "providers",
+                            "binding", "bindings", "connectivity"})
 
 
 class ContextError(ValueError):

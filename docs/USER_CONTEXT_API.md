@@ -31,7 +31,7 @@ id (level `workflow`), or "" (global). `source` is `user | imported | agent`. A 
 
 Reasons in `skipped`: `unknown_key`, `contradicted_by_evidence`, `fact_not_settable`, `wrong_kind`, `scope_not_supported`, `invalid_value`, `overridden`.
 Codes of a refused entry: `bad_kind`, `bad_scope`, `bad_key`, `bad_value`, `too_large`, `too_deep`, `too_many`, `reserved_key`, `secret_detected`, `bad_rule`, `stale`,
-`store_unavailable`, `not_found`. `reserved_key` means context cannot change approvals, permissions, policy, egress or credentials.
+`store_unavailable`, `not_found`. `reserved_key` means context cannot change approvals, permissions, policy, egress or credentials, and cannot state consent, suppression, provider rules, connections (`binding`, `connectivity`) or standing authorizations: those are records and rules enforced at approval and at send, not preferences.
 
 ## Follow-up workflow (the first workflow that honours context)
 
