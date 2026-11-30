@@ -1,18 +1,18 @@
 {
- "_comment": "Where the Projects UI bundle (agentic_os/projects_ui) comes from. On the converged trunk it is NOT tracked in git: scripts/fetch_projects_ui.py (run by the wheel build hook, so by `pip install -e .` too) unpacks the pinned artifact packaging/ui-artifacts/projects-ui-root-e6032e8e.tgz (packaging/projects_ui.lock.json) into agentic_os/projects_ui, offline. Read by packaging/sbom/generate_source_offer.py and packaging/sbom/analyze.py and checked against the files by tests/test_ui_bundle_source_record.py. RE-PINNED 2026-11-19: the source commit is now a PUBLISHED commit of the public redevops-projects repository (source_commit_published: true) -- see packaging/projects_ui.lock.json's own _comment for why (the previous local, unpublished commit this bundle was built from was lost in the 2026-11-07 scratchpad wipe and could not be recovered; this build drops the features that only existed there). index.html, the JavaScript and the CSS are build output; hero.jpg is not (D-LIC-8 option c: it is dropped, never packed). RE-PINNED 2026-11-24 to e6032e8e (redevops-projects PRs #28 and #29 on top of 2bbb9811). RE-PINNED 2026-11-27 to 616f5069 (release v0.4.0: the installed app's screens). RE-PINNED 2026-11-30 to a9314fab (release v0.5.1).",
+ "_comment": "Where the Projects UI bundle (agentic_os/projects_ui) comes from. On the converged trunk it is NOT tracked in git: scripts/fetch_projects_ui.py (run by the wheel build hook, so by `pip install -e .` too) unpacks the pinned artifact packaging/ui-artifacts/projects-ui-root-e6032e8e.tgz (packaging/projects_ui.lock.json) into agentic_os/projects_ui, offline. Read by packaging/sbom/generate_source_offer.py and packaging/sbom/analyze.py and checked against the files by tests/test_ui_bundle_source_record.py. RE-PINNED 2026-11-19: the source commit is now a PUBLISHED commit of the public redevops-projects repository (source_commit_published: true) -- see packaging/projects_ui.lock.json's own _comment for why (the previous local, unpublished commit this bundle was built from was lost in the 2026-11-07 scratchpad wipe and could not be recovered; this build drops the features that only existed there). index.html, the JavaScript and the CSS are build output; hero.jpg is not (D-LIC-8 option c: it is dropped, never packed). RE-PINNED 2026-11-24 to e6032e8e (redevops-projects PRs #28 and #29 on top of 2bbb9811). RE-PINNED 2026-11-27 to 616f5069 (release v0.4.0: the installed app's screens). RE-PINNED 2026-11-30 to a9314fab (release v0.5.1). RE-PINNED 2026-11-30 to aa8fe878 (release v0.5.2).",
  "repository": "https://github.com/redevops-io/redevops-projects",
  "base_commit": "84f17fceddb84d1af909a5919b5efbb2956b2b22",
  "base_commit_public": true,
- "source_commit": "a9314fab84611648f8f81066a935a814e2f6189c",
- "source_tree": "cb849663c4a24dbf2f462540c94671d628a7e9fe",
+ "source_commit": "aa8fe878239b592a5ee44784d31c369db48d6732",
+ "source_tree": "3ff2875d51e69b519db22262664be8dd1da33f1b",
  "source_commit_published": true,
- "source_status": "public commit on the redevops-projects repository's own main branch, reachable today at https://github.com/redevops-io/redevops-projects/commit/a9314fab84611648f8f81066a935a814e2f6189c (release tag v0.5.1: fixes found by a real-data qualification of v0.5.0, PRs #44 and #45); descends from the public v0.2.0 release (base_commit).",
- "previous_source_commit": "b76ce26088bea698f1596085dbaf40a1e246f5b9",
+ "source_status": "public commit on the redevops-projects repository's own main branch, reachable today at https://github.com/redevops-io/redevops-projects/commit/aa8fe878239b592a5ee44784d31c369db48d6732 (release tag v0.5.2: result labels, per-agent document choice, 400 px layout); descends from the public v0.2.0 release (base_commit).",
+ "previous_source_commit": "a9314fab84611648f8f81066a935a814e2f6189c",
  "previous_bundle": "the entire previous local-source lineage (assets/index-76LJRJ18.js sha256 828bb55cbbdbc60df8ecad9fffc76ec3c0d2ba918c9b072d0d1d92b3a728649c, built from the now-unrecoverable local commit ea9e53e5, and its own ancestor chain back through 9a1788b1/5751e9e5/312a811a/2f24719e/ee958a01/2fdef7f5) is superseded; see packaging/projects_ui.lock.json's previous_pin for the full chain, kept as history.",
- "package_json_git_blob": "f658e76ec192129d1ece8cae3f9a334ffb526981",
- "package_json_sha256": "b03f5ebdc36a0f36900d3ca085b66b3b17fd2cb7680a4d80f9068429b2bf600c",
- "package_lock_git_blob": "d040772ceaab8f0acc8ac2d0fd011fecffebf3b4",
- "package_lock_sha256": "aeea6b6c19f9ac103a55f8fe1946c9da3333749d8de50be6f647d6d6bebaef12",
+ "package_json_git_blob": "60da5d9018073d7dfcb23ef384bb0b48996dea79",
+ "package_json_sha256": "4a6c7db2b504f79a433af665e7bd9d0be50f0f5da8390f456aba421876a549ef",
+ "package_lock_git_blob": "9a518a54c979b76fa363bcb22efc422ee2724b2d",
+ "package_lock_sha256": "83708f10ca2b75dc01d22dd73d22cf06ea3002a72ad869e16167f8ff566590a7",
  "lock_unchanged_since_base": false,
  "build": {
   "node": "v24.22.3",
@@ -22,21 +22,21 @@
    "npm ci",
    "VITE_PROJECTS_API=/ npm run build -- --base=/"
   ],
-  "reproduced": "built three times on 2026-11-30 from a clean `git archive` of the source commit, each in its own throwaway HOME, TMPDIR and npm cache (env -i, node v24.22.3, npm 11.19.1): identical archives (sha256 68731a9b1bf2580d174f6b166e29db2e752d52e5caa6715ea8f6e2afd9c4642d), which is the published v0.5.1 release asset."
+  "reproduced": "built three times on 2026-11-30 from a clean `git archive` of the source commit, each in its own throwaway HOME, TMPDIR and npm cache (env -i, node v24.22.3, npm 11.19.1): identical archives (sha256 57ae6be25407e67c4c2b0bc8adb872ea333b75a9dd53b8c4e57f7de1f89d22c8), which is the published v0.5.2 release asset."
  },
  "files": {
-  "index.html": "8550881d37b3e20426f5903829bdd02a3123c5a18b6ae3e2a2da690073365fdb",
-  "assets/index-CNBttHmW.css": "de575d9c8f904b77d6a1c5215e07e3b909a1b973cf978c33ea5f35bca6f4668e",
-  "assets/index-FU0jWjcM.js": "0fcaf3fe9851b16def62d64605970a4c733674566cb1209d1f0fa1e83a51328e",
+  "index.html": "e94c1f74083e95181e72170b75cd24a592bc812b55ebb170a5cbae5c44203475",
+  "assets/index-Tr41oHW5.css": "d5ee308fcba97dcf6ddbb4cdc8b3c201a2e4435789cac840792f34f327714b78",
+  "assets/index-LHhOLznb.js": "a18d473b16b9dbf28cb3dd9387f8f0acca3ba5ba9cc0c9ab5043c8b52b63b93f",
   "assets/mockDashboards-Lw4QGbeP.js": "6959df5eb1bdc38bbd3eb77e354093ab5c9e11ae514ad1298d96f21215245e08"
  },
  "artifact": {
-  "path": "packaging/ui-artifacts/projects-ui-root-a9314fab.tgz",
-  "sha256": "68731a9b1bf2580d174f6b166e29db2e752d52e5caa6715ea8f6e2afd9c4642d",
+  "path": "packaging/ui-artifacts/projects-ui-root-aa8fe878.tgz",
+  "sha256": "57ae6be25407e67c4c2b0bc8adb872ea333b75a9dd53b8c4e57f7de1f89d22c8",
   "lock": "packaging/projects_ui.lock.json",
   "pack_recipe": "scripts/make_projects_ui_artifact.py",
   "url": "",
-  "url_note": "the artifact is the published release asset projects-ui-root.tgz of redevops-projects v0.5.1; the lock's url stays empty because the build fetches the vendored copy offline"
+  "url_note": "the artifact is the published release asset projects-ui-root.tgz of redevops-projects v0.5.2; the lock's url stays empty because the build fetches the vendored copy offline"
  },
  "merged_public_release": {
   "tag": "v0.2.0",
