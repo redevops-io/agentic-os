@@ -10,8 +10,7 @@ Opt-in: ``AGENTIC_OS_W1_DIR`` names a directory that holds ``w1.json`` (see ``W1
 * The provider endpoints are those the configuration names; the demonstration points them at the simulators (``integration.sim``), and an item that
   only ran against them is fixture-tested.
 """
-from __future__ import annotations
-
+# No ``from __future__ import annotations``: FastAPI resolves the route handlers' annotations (Request, Body) from the enclosing scope.
 import json
 import os
 import time
@@ -143,7 +142,7 @@ class W1Service:
         """Drain the webhook inbox, advance every lead that can move (an approval may have landed), then project the result."""
         stats = self.worker.run_once(self.inbox)
         for lead in self.w1.leads(self.tenant):
-            if lead["state"] != "identity_parked":
+            if lead["state"] not in ("identity_parked", "rejected"):
                 self.worker.advance(lead["lead_id"], protocol="webhook")      # idempotent: a lead that waited for an approval moves on, a finished one does not change
         self.project()
         return stats
@@ -226,7 +225,9 @@ class OutboundApprovalSource:
         waiting = row["status"] == "pending"
         rec = s.boundary.receipt(t, effect_id) if s.outbox.get(effect_id) else None
         state = "pending" if waiting else {"approved": "approved", "rejected": "rejected", "revoked": "rejected", "consumed": "executed_verified"}.get(row["status"], row["status"])
-        if rec and rec["state"] in ("sent", "confirmed"):
+        if row["status"] in ("rejected", "revoked"):
+            pass                                                                  # a person said no: that is the state, whatever a later refusal receipt says
+        elif rec and rec["state"] in ("sent", "confirmed"):
             state = "executed_verified"
         elif rec and rec["state"] in ("unknown_outcome",):
             state = "outcome_unknown"

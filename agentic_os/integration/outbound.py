@@ -579,6 +579,9 @@ class OutboundBoundary:
         state = row["state"]
         code = row["failure_code"] if state == FAILED else ("outcome_unknown" if state == UNKNOWN else "")
         out_state = "refused" if state == FAILED and row["failure_code"] not in ("rejected", "absent_at_reconcile") else state
+        if not entry_point:                                               # a receipt read later says which entry point first asked, from the audit chain
+            first = next((r for r in self.approvals.audit_rows(tenant, effect_id) if r["phase"] in ("proposed", "call")), None)
+            entry_point, principal = (first["entry_point"], first["principal"]) if first else ("", principal)
         rc = self._receipt_doc(effect, state=out_state, code=code, provider_ref=row["provider_ref"] or "", entry_point=entry_point, principal=principal)
         rc["attempts"] = row["attempts"]
         rc["log"] = [e["event"] for e in self.outbox.log(effect_id)]

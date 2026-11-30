@@ -323,7 +323,7 @@ class LeadWorker:
         if lead["state"] in ("received",):
             self._identify(lead)
             lead = self.store.lead(lead_id)
-        if lead["state"] == "identity_parked":
+        if lead["state"] in ("identity_parked", "rejected"):
             return lead
         self._record_consent(lead)
         if not lead["person_ref"] and not self._crm(lead, "person", protocol):
@@ -395,6 +395,10 @@ class LeadWorker:
             self.store.update_lead(lead["lead_id"], **{col: rc["provider_ref"]})
             self.store.note(t, lead["lead_id"], f"crm_{what}", ref=rc["provider_ref"], receipt=_brief(rc))
             return True
+        if rc.get("code") in ("approval_rejected", "approval_revoked"):
+            self.store.update_lead(lead["lead_id"], state="rejected")            # a person said no to writing this lead: the workflow stops there, once
+            self.store.note(t, lead["lead_id"], f"crm_{what}_declined", code=rc.get("code"))
+            return False
         self.store.note(t, lead["lead_id"], f"crm_{what}_not_done", code=rc.get("code"), state=rc.get("state"))
         return False
 

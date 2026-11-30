@@ -100,6 +100,8 @@ def earliest_send_time(now: float, *, hours: Optional[Mapping[str, Any]], quiet:
     """The first instant at or after ``now`` that is inside business hours (when set) and outside quiet hours (when set). ``(None, reason)`` when none."""
     if quiet and quiet["timezone"] == "recipient" and not recipient_zone:
         return None, "recipient_timezone_unknown"
+    if (hours is None or in_business_hours(now, hours)) and (quiet is None or in_quiet_hours(now, quiet, recipient_zone=recipient_zone) is False):
+        return now, ""                                             # now is already allowed: nothing is held back to the next five-minute mark
     t = now - (now % (_STEP_MIN * 60)) + (0 if now % (_STEP_MIN * 60) == 0 else _STEP_MIN * 60)
     for _ in range(horizon_days * 24 * 60 // _STEP_MIN):
         if (hours is None or in_business_hours(t, hours)) and (quiet is None or in_quiet_hours(t, quiet, recipient_zone=recipient_zone) is False):
