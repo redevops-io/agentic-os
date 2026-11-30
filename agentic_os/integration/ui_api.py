@@ -343,7 +343,7 @@ class IntegrationHub:
         ops = [o for o in (prov["operations"] if prov else [])]
         currency = self._currency(b.provider)
         if authority == "terms_grant":
-            return _doc("form", form=C.grant_form(binding=self._summary(binding_id), operations=[o for o in ops if not o.endswith((".send", ".read", ".find"))] or ops, currency=currency))
+            return _doc("form", form=C.grant_form(binding=self._summary(binding_id), operations=[o for o in ops if not o.endswith((".send", ".read", ".find"))] or ops, currency=currency, op_labels=OPERATION_TITLES))
         if authority != "standing_policy":
             raise UiError(422, "invalid", "authority is standing_policy or terms_grant.", fields=[field_error("/authority", "enum", "Choose standing_policy or terms_grant.")])
         from .standing_authorization import MAX_STANDING_TIER, registry_operation   # noqa: PLC0415
@@ -352,7 +352,7 @@ class IntegrationHub:
             info = registry_operation(b.provider, o)
             if info and info.verified and info.write and not info.human_required and info.gateway_tier <= MAX_STANDING_TIER:
                 eligible.append(o)
-        return _doc("form", form=C.policy_form(binding=self._summary(binding_id), channels=(prov or {}).get("channels") or [], operations=eligible, currency=currency),
+        return _doc("form", form=C.policy_form(binding=self._summary(binding_id), channels=(prov or {}).get("channels") or [], operations=eligible, currency=currency, op_labels=OPERATION_TITLES),
                     notes=[] if eligible else ["Nothing this connection can do may run on its own: every message needs your approval."])
 
     _POLICY_FIELDS = {"binding_id", "authority", "policy_id", "channel", "recipient_selector", "message_classes", "operations", "max_calls", "spend_limit_minor",

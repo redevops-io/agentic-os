@@ -454,7 +454,7 @@ def context_schemas(declared: Mapping[str, Any], capabilities_of: Mapping[str, L
 
 
 # ═══ forms the hub builds for the data it knows ══════════════════════════════════════════════════════════════
-def policy_form(*, binding: Mapping[str, Any], channels: List[str], operations: List[str], currency: str, default_days: int = 30) -> Dict[str, Any]:
+def policy_form(*, binding: Mapping[str, Any], channels: List[str], operations: List[str], currency: str, default_days: int = 30, op_labels: Optional[Mapping[str, str]] = None) -> Dict[str, Any]:
     """The form for a standing policy on one connection. Choices come from what the connection's provider can do and what the product allows to run unattended."""
     from .standing_authorization import NEVER_AUTOMATIC, RECIPIENT_SELECTORS, ROUTINE_CLASSES   # noqa: PLC0415
     return obj({
@@ -466,7 +466,7 @@ def policy_form(*, binding: Mapping[str, Any], channels: List[str], operations: 
                              minItems=1, uniqueBy=None, items=S("string", "", enum=[{"value": c, "label": MESSAGE_CLASS_LABELS.get(c, c), "help": ROUTINE_CLASSES[c].description}
                                                                                     for c in sorted(ROUTINE_CLASSES)]),
                              messages={"minItems": "Choose at least one kind of message."}, alwaysNeedsYou=[{"id": c, "label": NEVER_AUTOMATIC_LABELS.get(c, c)} for c in NEVER_AUTOMATIC]),
-        "operations": S("array", "What it may do", "", minItems=1, items=S("string", "", enum=[{"value": o, "label": o} for o in operations]),
+        "operations": S("array", "What it may do", "", minItems=1, items=S("string", "", enum=[{"value": o, "label": (op_labels or {}).get(o, o)} for o in operations]),
                         messages={"minItems": "Choose at least one."}),
         "max_calls": S("integer", "Most messages in total", "A permission always has a total. When it is used up, it stops.", minimum=1, maximum=1_000_000, unit="messages",
                        messages={"min": "At least 1.", "required": "Give a total."}),
@@ -485,10 +485,10 @@ def policy_form(*, binding: Mapping[str, Any], channels: List[str], operations: 
     }, ("binding_id", "channel", "recipient_selector", "message_classes", "operations", "max_calls", "currency", "expires_at"), title="Let Sidekick send these on its own")
 
 
-def grant_form(*, binding: Mapping[str, Any], operations: List[str], currency: str) -> Dict[str, Any]:
+def grant_form(*, binding: Mapping[str, Any], operations: List[str], currency: str, op_labels: Optional[Mapping[str, str]] = None) -> Dict[str, Any]:
     return obj({
         "binding_id": S("string", "Connection", "", readOnly=True, default=binding.get("binding_id")),
-        "operations": S("array", "What it may change", "", minItems=1, items=S("string", "", enum=[{"value": o, "label": o} for o in operations]), messages={"minItems": "Choose at least one."}),
+        "operations": S("array", "What it may change", "", minItems=1, items=S("string", "", enum=[{"value": o, "label": (op_labels or {}).get(o, o)} for o in operations]), messages={"minItems": "Choose at least one."}),
         "max_calls": S("integer", "Most changes in total", "", minimum=1, maximum=1_000_000, unit="changes", messages={"min": "At least 1.", "required": "Give a total."}),
         "spend_limit_minor": S("integer", "Most it may spend in total", "", minimum=0, default=0, unit={"currency_from": "currency"}),
         "currency": S("string", "Currency", "", format="currency", default=currency, pattern="[A-Z]{3}"),

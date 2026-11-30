@@ -78,7 +78,7 @@ const api = async (method, route, body) => { const r = await p.evaluate(async ([
 const V1 = '/api/integrations/v1';
 const shot = async (name, width = 1280) => { shotN++; const f = `${String(shotN).padStart(2, '0')}-${name}${width === 1280 ? '' : '-' + width + 'px'}.png`; if (width !== 1280) { await p.setViewportSize({ width, height: 900 }); await sleep(250); }
   await p.screenshot({ path: path.join(outDir, f), fullPage: true });
-  if (width !== 1280) { const o = await p.evaluate(() => ({ scroll: document.documentElement.scrollWidth, inner: window.innerWidth })); overflow.push({ screen: name, width, ...o, ok: o.scroll <= o.inner + 1 }); await p.setViewportSize({ width: 1280, height: 900 }); }
+  if (width !== 1280) { const o = await p.evaluate(() => ({ scroll: document.documentElement.scrollWidth, inner: window.innerWidth, wide: [...document.querySelectorAll('main *')].filter((e) => e.getBoundingClientRect().right > window.innerWidth + 1).slice(0, 5).map((e) => e.tagName.toLowerCase() + '.' + String(e.className).slice(0, 40)) })); overflow.push({ screen: name, width, ...o, ok: o.scroll <= o.inner + 1 }); await p.setViewportSize({ width: 1280, height: 900 }); }
   return f; };
 const axe = async (label) => { await p.evaluate(axeSrc); const r = await p.evaluate(async () => await window.axe.run(document, { runOnly: ['wcag2a', 'wcag2aa'] }));
   const row = { screen: label, violations: r.violations.map((v) => ({ id: v.id, impact: v.impact, nodes: v.nodes.length, first: v.nodes[0]?.target?.join(' ') })), serious_or_critical: r.violations.filter((v) => ['serious', 'critical'].includes(v.impact)).length }; axeRuns.push(row); return row; };
@@ -212,7 +212,7 @@ try {
     await f2.getByRole('radio', { name: /Send routine messages/ }).check(); await sleep(500);
     await f2.getByLabel(/Through which connection/).selectOption({ label: /Gmail API: direct/ }); await sleep(700);
     await f2.getByLabel(/^Channel/).selectOption('email'); await f2.getByLabel(/Who it may write to/).selectOption('inbound_leads');
-    await f2.getByLabel(/Asking for a missing detail/).check(); await f2.getByLabel(/email\.message\.send/).check(); await f2.getByLabel(/Most messages in total/).fill('10');
+    await f2.getByLabel(/Asking for a missing detail/).check(); await f2.getByLabel(/Send an email/).check(); await f2.getByLabel(/Most messages in total/).fill('10');
     await shot('permissions-messages-form');
     const neverListed = /Always needs you, so it cannot be chosen here/.test(await f2.innerText());
     await axe('Allow something new');
