@@ -9,6 +9,10 @@ Implements the ``RagStore`` protocol of ``agentic_os/sources_rag.py`` (``index(p
 * Per-source limits: files, total extracted characters and a wall-clock budget; whatever is left over is reported ``limit_exceeded``. So is
   every PDF or DOCX after ``max_child_kills`` (3) extraction children have been killed for time or memory in one run: a folder of hostile files
   costs a few timeouts, not one per file.
+* Process-wide, on top of that per-run budget (extraction_guard.py, which every registration shares): at most 2 extraction children at a
+  time, a rolling ledger of kills across all registrations (6 in 10 minutes) after which no PDF or DOCX is extracted, and a file that
+  killed a child is not run again until it changes. A second request for the same index with the same files, while one is running or
+  queued, joins that run and gets its report (``joined_running_pass``); it never does the work twice.
 * The user's query is data: it is reduced to quoted word tokens, so FTS operators, quotes, ``*``, ``NEAR`` and parentheses cannot change
   what is asked or raise an error.
 * The database holds extracted text, so it lives where the owner puts it (the desktop uses a private temporary directory) and ``drop()``
@@ -16,7 +20,9 @@ Implements the ``RagStore`` protocol of ``agentic_os/sources_rag.py`` (``index(p
 """
 from __future__ import annotations
 
+import copy
 import fnmatch
+import hashlib
 import math
 import os
 import re
@@ -25,12 +31,13 @@ import threading
 import time
 import unicodedata
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .chunk import chunk_spans, line_range
 from .extract import ExtractResult, Limits, TEXT_EXTS, extract_text, skipped
-from .isolated import DEFAULT_MAX_KILLS, DEFAULT_TIMEOUT, KillBudget, extract_isolated
+from .extraction_guard import default_child_timeout
+from .isolated import DEFAULT_MAX_KILLS, KillBudget, extract_isolated
 
 ISOLATED_EXTS = frozenset({".pdf", ".docx"})
 SUPPORTED_EXTS = TEXT_EXTS | ISOLATED_EXTS | {".doc"}          # .doc is listed so it is reported as legacy_doc_unsupported
@@ -47,7 +54,7 @@ class StoreLimits:
     max_files: int = 5000
     max_total_chars: int = 20_000_000
     budget_seconds: float = 120.0
-    child_timeout_seconds: float = DEFAULT_TIMEOUT              # the wall clock of ONE extraction child (a PDF or DOCX)
+    child_timeout_seconds: float = field(default_factory=default_child_timeout)   # the wall clock of ONE extraction child (a PDF or DOCX): 20 s, or AOS_EXTRACT_TIMEOUT_SECONDS
     max_child_kills: int = DEFAULT_MAX_KILLS    # children killed (time or memory) in one indexing run before the remaining PDF and DOCX files are skipped; 0 = no budget
 
 
@@ -89,10 +96,13 @@ class _Skips:
         self.items: List[Dict[str, str]] = []
         self.counts: Counter = Counter()
 
-    def add(self, file: str, reason: str, n: int = 1) -> None:
+    def add(self, file: str, reason: str, n: int = 1, detail: str = "") -> None:
         self.counts[reason] += n
         if len(self.items) < MAX_SKIPPED_LISTED:
-            self.items.append({"file": file, "reason": reason})
+            item = {"file": file, "reason": reason}
+            if detail:                                          # why a limit_exceeded was not an ordinary limit: see extraction_guard.DETAILS
+                item["detail"] = detail
+            self.items.append(item)
 
 
 def _excluded(rel: str) -> bool:
@@ -103,16 +113,26 @@ def _excluded(rel: str) -> bool:
     return any(fnmatch.fnmatchcase(name.lower(), pat.lower()) for pat in EXCLUDED_NAMES)
 
 
+class _Flight:
+    """One indexing pass that is running or waiting for its turn; identical requests join it."""
+
+    def __init__(self) -> None:
+        self.done = threading.Event()
+        self.report: Optional[Dict[str, Any]] = None
+
+
 class FtsStore:
     """See the module docstring. ``engine`` is ``"fts5"`` or ``"python-bm25"``; pass ``engine="python-bm25"`` to force the fallback."""
 
-    def __init__(self, db_path: str, *, limits: StoreLimits = StoreLimits(), extract_limits: Limits = Limits(),
+    def __init__(self, db_path: str, *, limits: Optional[StoreLimits] = None, extract_limits: Limits = Limits(),
                  engine: Optional[str] = None, clock: Callable[[], float] = time.monotonic):
-        self.db_path, self.limits, self.extract_limits, self._clock = db_path, limits, extract_limits, clock
+        self.db_path, self.limits, self.extract_limits, self._clock = db_path, limits or StoreLimits(), extract_limits, clock
         self.engine = engine or ("fts5" if fts5_available() else "python-bm25")
         if self.engine not in ("fts5", "python-bm25"):
             raise ValueError("unknown engine")
         self._lock = threading.RLock()
+        self._flights: Dict[str, _Flight] = {}
+        self._flights_lock = threading.Lock()
         self._dropped = False
         self._inv: Optional[Dict[str, Dict[int, int]]] = None      # python-bm25: term -> {chunk id: term frequency}
         self._len: Dict[int, int] = {}
@@ -174,8 +194,44 @@ class FtsStore:
 
     def index_files(self, root: str, paths: Sequence[str], skipped_before: Optional[_Skips] = None) -> Dict[str, Any]:
         """Index exactly these files (relative names are taken against ``root``). Used by ``RagIndexer`` so the source's grant, not the
-        folder's whole content, decides what is indexed."""
+        folder's whole content, decides what is indexed.
+
+        One pass per index at a time: a request identical to one that is running or queued (same root, same files, nothing skipped
+        before) joins it and receives a copy of its report with ``joined_running_pass: true``; the files are not read twice. A request
+        for different files waits its turn."""
         root = os.path.abspath(root)
+        paths = list(paths)
+        sig = ""
+        if skipped_before is None:
+            h = hashlib.sha256(root.encode("utf-8", "replace"))
+            for p in paths:
+                h.update(b"\0" + os.path.abspath(p).encode("utf-8", "replace"))
+            sig = h.hexdigest()
+        while True:
+            flight, leader = _Flight(), True
+            if sig:
+                with self._flights_lock:
+                    running = self._flights.get(sig)
+                    if running is not None:
+                        flight, leader = running, False
+                    else:
+                        self._flights[sig] = flight
+            if leader:
+                try:
+                    flight.report = self._index_files(root, paths, skipped_before)
+                    return flight.report
+                finally:
+                    if sig:
+                        with self._flights_lock:
+                            self._flights.pop(sig, None)
+                    flight.done.set()
+            flight.done.wait()
+            if flight.report is not None:                       # the leader failed otherwise (dropped, an error): this request tries for itself
+                out = copy.deepcopy(flight.report)
+                out["joined_running_pass"] = True
+                return out
+
+    def _index_files(self, root: str, paths: Sequence[str], skipped_before: Optional[_Skips] = None) -> Dict[str, Any]:
         skips = skipped_before or _Skips()
         start, files, chunks, chars = self._clock(), 0, 0, 0
         budget = KillBudget(self.limits.max_child_kills)
@@ -199,9 +255,10 @@ class FtsStore:
                     if ext not in SUPPORTED_EXTS:
                         skips.add(rel, "unsupported_type")
                         continue
+                    refused_before = budget.refused
                     res = self._extract(full, ext, budget)
                     if not res.ok:
-                        skips.add(rel, res.reason)
+                        skips.add(rel, res.reason, detail=budget.last_detail if budget.refused > refused_before else "")
                         continue
                     if chars + len(res.text) > self.limits.max_total_chars:
                         skips.add(rel, "limit_exceeded")
@@ -245,9 +302,10 @@ class FtsStore:
     def _report(files: int, chunks: int, skips: "_Skips", budget: Optional[KillBudget] = None) -> Dict[str, Any]:
         out: Dict[str, Any] = {"files": files, "chunks": chunks, "skipped": list(skips.items), "skipped_total": sum(skips.counts.values()),
                                "skipped_by_reason": dict(skips.counts)}
-        if budget is not None and budget.kills:                  # only when a child was killed: the report of an ordinary run is unchanged
-            out["extraction_children_killed"] = budget.kills
-            out["skipped_after_kill_budget"] = budget.refused
+        if budget is not None and (budget.kills or budget.refused):   # only when a child was killed or refused: the report of an ordinary run is unchanged
+            out["extraction_children_killed"] = budget.kills                # killed in THIS run
+            out["skipped_after_kill_budget"] = budget.refused               # PDF/DOCX files not run because of a kill budget (any of the four below)
+            out["skipped_by_detail"] = dict(budget.details)                 # run_kill_budget | process_kill_budget | known_killer | busy
         return out
 
     # ── search ─────────────────────────────────────────────────────────────────────────────────────────────

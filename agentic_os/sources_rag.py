@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import re
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Sequence
@@ -70,6 +71,8 @@ class RagIndexer:
     authorize: Optional[Callable[[str, str], Any]] = None
     _stores: Dict[tuple, RagStore] = field(default_factory=dict)
     _dropped: set = field(default_factory=set)
+    #: two requests for the same source must get the SAME store (two stores would be two connections to one file, each running its own pass)
+    _store_lock: Any = field(default_factory=threading.RLock, repr=False, compare=False)
 
     def _dir(self) -> str:
         """The directory the index files live in (a subclass may create it lazily)."""
@@ -94,12 +97,13 @@ class RagIndexer:
 
     def _store(self, project_id: str, source_id: str) -> RagStore:
         key = (project_id, source_id)                                  # the pair itself: "a:b"+"c" and "a"+"b:c" are different stores
-        if key in self._dropped:
-            raise PermissionError("the index of this source was dropped")
-        if key not in self._stores:
-            os.makedirs(self._dir(), exist_ok=True)
-            self._stores[key] = self.rag_factory(self._path(project_id, source_id))
-        return self._stores[key]
+        with self._store_lock:
+            if key in self._dropped:
+                raise PermissionError("the index of this source was dropped")
+            if key not in self._stores:
+                os.makedirs(self._dir(), exist_ok=True)
+                self._stores[key] = self.rag_factory(self._path(project_id, source_id))
+            return self._stores[key]
 
     # ── Indexer seam ────────────────────────────────────────────────────────────
     def index(self, project_id: str, source_id: str, paths: Sequence[str]) -> int:
@@ -109,7 +113,8 @@ class RagIndexer:
     def index_report(self, project_id: str, source_id: str, paths: Sequence[str]) -> IndexReport:
         """Index the source's content. A store that offers ``index_files`` indexes exactly ``paths`` (so the source's grant decides); any
         other (``redevops_rag`` indexes a folder) gets the common root of the eligible files."""
-        self._dropped.discard((project_id, source_id))                 # indexing (again) is a new registration's own content
+        with self._store_lock:
+            self._dropped.discard((project_id, source_id))             # indexing (again) is a new registration's own content
         paths = [p for p in paths if p]
         if not paths:
             return IndexReport()
@@ -124,15 +129,20 @@ class RagIndexer:
             for item in stats.get("skipped") or []:
                 reasons[item.get("reason", "unknown")] = reasons.get(item.get("reason", "unknown"), 0) + 1
         skipped = int(stats.get("skipped_total") or sum(reasons.values()))
+        quiet = {"unsupported_type", "excluded", "symlink"}           # the person did not ask for these to be read: not listed one by one
+        docs = [{k: str(v) for k, v in item.items() if k in ("file", "reason", "detail")} for item in (stats.get("skipped") or [])
+                if isinstance(item, dict) and item.get("reason") not in quiet][:MAX_SKIPPED_DOCUMENTS]
         return IndexReport(files=int(stats.get("files", 0) or 0), chunks=int(stats.get("chunks", 0) or 0), skipped=skipped,
-                           skipped_reasons=reasons)
+                           skipped_reasons=reasons, skipped_detail=dict(stats.get("skipped_by_detail") or {}), skipped_documents=tuple(docs),
+                           children_killed=int(stats.get("extraction_children_killed") or 0), joined_running_pass=bool(stats.get("joined_running_pass")))
 
     def drop(self, project_id: str, source_id: str) -> None:
         """Forget the source's index: close the store, delete its database file (and its journal / write-ahead files), and refuse any later use
         of the key until it is indexed again."""
         key = (project_id, source_id)
-        self._dropped.add(key)
-        store = self._stores.pop(key, None)
+        with self._store_lock:
+            self._dropped.add(key)
+            store = self._stores.pop(key, None)
         closer = getattr(store, "drop", None) or getattr(store, "close", None)
         if callable(closer):
             closer()
@@ -170,6 +180,7 @@ def _snippet(text: str, n: int = 90) -> str:
 
 
 PASSAGE_MAX = 1200
+MAX_SKIPPED_DOCUMENTS = 50
 
 
 def _locator(hit: Dict[str, Any]) -> str:

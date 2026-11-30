@@ -16,10 +16,12 @@ import subprocess
 import sys
 import tempfile
 import threading
+from collections import Counter
 from typing import Any, Dict, List, Optional
 
 from . import child_memory
 from .extract import ExtractResult, Limits, skipped
+from .extraction_guard import ExtractionGuard, process_guard
 
 DEFAULT_TIMEOUT = 20.0
 DEFAULT_MAX_KILLS = 3
@@ -32,10 +34,16 @@ class KillBudget:
     A hostile folder of files that each burn the whole timeout must not cost the timeout per file. Once ``max_kills`` children have been
     killed, ``extract_isolated`` refuses further files without starting a process (skip ``limit_exceeded``) and counts them in ``refused``.
     ``max_kills <= 0`` means no budget. One instance belongs to one run (``FtsStore.index_files`` makes one); it is safe to share threads.
+
+    This is the PER-RUN budget. It cannot stop a caller from asking again, so every child is also admitted by the process-wide
+    ``extraction_guard.ExtractionGuard`` (a cap on concurrent children, a rolling ledger of kills across all runs, a memory of files that
+    killed a child); ``refused`` counts every file refused here for either reason and ``details`` says which.
     """
 
     def __init__(self, max_kills: int = DEFAULT_MAX_KILLS):
         self.max_kills, self.kills, self.refused = max_kills, 0, 0
+        self.details: Counter = Counter()                       # refusals by reason: run_kill_budget, process_kill_budget, known_killer, busy
+        self.last_detail = ""
         self._lock = threading.Lock()
 
     @property
@@ -46,9 +54,11 @@ class KillBudget:
         with self._lock:
             self.kills += 1
 
-    def refuse(self) -> None:
+    def refuse(self, detail: str = "run_kill_budget") -> None:
         with self._lock:
             self.refused += 1
+            self.details[detail] += 1
+            self.last_detail = detail
 
 
 def child_address_space_bytes(limits: Limits) -> int:
@@ -108,16 +118,50 @@ def _parse(raw: bytes, limits: Limits) -> ExtractResult:
     return ExtractResult(status, reason, text, loc)
 
 
+def _note_child(raw: bytes, job_active: bool, limits: Limits) -> None:
+    """Keep, for the diagnostics, what the last child that answered said about the limits it is under (never raises)."""
+    try:
+        applied = json.loads(raw.decode("utf-8")).get("applied")
+        process_guard().note_child({"applied": applied if isinstance(applied, dict) else None, "job_active": bool(job_active),
+                                    "memory_cap_bytes": limits.max_child_memory_bytes,
+                                    "address_space_limit_bytes": child_address_space_bytes(limits)})
+    except Exception:                                          # noqa: BLE001
+        pass
+
+
 def extract_isolated(path: str, limits: Limits = Limits(), timeout: float = DEFAULT_TIMEOUT,
-                     budget: Optional[KillBudget] = None) -> ExtractResult:
+                     budget: Optional[KillBudget] = None, guard: Optional[ExtractionGuard] = None) -> ExtractResult:
     """``extract_text(path, limits)`` in a child process; the same result, or a skip with reason ``limit_exceeded`` / ``malformed``.
 
     ``budget`` (one per indexing run): a child killed for time or memory is counted in it, and once it is used up no further child is
-    started: the file is skipped as ``limit_exceeded``.
+    started: the file is skipped as ``limit_exceeded``. ``guard`` (default: the process-wide one, extraction_guard.py) is asked first, by
+    every caller: it allows at most ``max_children`` children at a time across all runs, refuses every file while too many children were
+    killed within its window, and refuses a file that already killed a child until it changes. Each refusal is the same stable reason and is
+    counted in ``budget.details`` under its own name.
     """
     if budget is not None and budget.exhausted:
-        budget.refuse()
+        budget.refuse("run_kill_budget")
         return skipped("limit_exceeded")
+    path = os.path.abspath(path)                                # the child runs in its own empty directory
+    guard = guard if guard is not None else process_guard()
+    slot = guard.admit(path)
+    if not slot:
+        if budget is not None:
+            budget.refuse(slot.refused)
+        return skipped("limit_exceeded")
+    try:
+        result, killed = _run_child(path, limits, timeout)
+        if killed:                                              # killed by the parent for time or memory: spend the run's budget and the process's
+            guard.record_kill(path, slot)                       # (before the slot is freed, so a queued request for the same file already sees it)
+            if budget is not None:
+                budget.record_kill()
+    finally:
+        slot.release()                                          # the child tree is gone (or was never made) before the slot is free
+    return result
+
+
+def _run_child(path: str, limits: Limits, timeout: float):
+    """Start the child, bound it, collect and validate its answer. Returns (result, killed for time or memory)."""
     path = os.path.abspath(path)                                # the child runs in its own empty directory
     cap = limits.max_text_chars * 4 + (1 << 20)                 # UTF-8 text plus the JSON envelope
     try:
@@ -130,6 +174,7 @@ def extract_isolated(path: str, limits: Limits = Limits(), timeout: float = DEFA
             proc = subprocess.Popen(build_command(path, limits, timeout), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                     stderr=subprocess.DEVNULL, env=child_env(), cwd=cwd, close_fds=True, shell=False, **kwargs)
             buf = bytearray()
+            job_active = False
             over = threading.Event()
             mem_over = threading.Event()
             stop_watch = threading.Event()
@@ -154,6 +199,7 @@ def extract_isolated(path: str, limits: Limits = Limits(), timeout: float = DEFA
             watcher: Optional[threading.Thread] = None
             if guard.enabled:                                   # macOS, Windows: the parent bounds the child's memory (Linux: RLIMIT_AS)
                 guard.attach(proc.pid)
+                job_active = guard.job_active                   # (close() clears it: remember it for the diagnostics)
 
                 def exceeded(_used: int) -> None:
                     mem_over.set()
@@ -185,14 +231,13 @@ def extract_isolated(path: str, limits: Limits = Limits(), timeout: float = DEFA
                 except OSError:
                     pass
     except Exception:                                          # noqa: BLE001 - cannot spawn, cannot make a directory: unreadable, not a crash
-        return skipped("unreadable")
-    if timed_out or mem_over.is_set():                          # killed by the parent for time or memory: spend the run's kill budget
-        if budget is not None:
-            budget.record_kill()
-        return skipped("limit_exceeded")
+        return skipped("unreadable"), False
+    if timed_out or mem_over.is_set():                          # killed by the parent for time or memory
+        return skipped("limit_exceeded"), True
     if over.is_set():                                           # output above its cap: killed, but it ended quickly
-        return skipped("limit_exceeded")
+        return skipped("limit_exceeded"), False
     code = proc.returncode
     if code is not None and code < 0 and not buf:               # killed by a signal (CPU or memory limit)
-        return skipped("limit_exceeded")
-    return _parse(bytes(buf), limits)
+        return skipped("limit_exceeded"), False
+    _note_child(bytes(buf), job_active, limits)
+    return _parse(bytes(buf), limits), False
