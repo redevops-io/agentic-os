@@ -939,6 +939,9 @@ class IntegrationHub:
             raise UiError(422, "refused", str(e)[:300], extra={"code": "refused"}) from None
         return aid
 
+    def paid_form(self) -> Dict[str, Any]:
+        return _doc("form", form=C.paid_authorization_form("USD"))
+
     def create_paid(self, body: Any, actor: str) -> Tuple[int, Dict[str, Any]]:
         body = dict(_need_body(body, {"from_binding_id", "to_binding_id", "cost_cap_minor", "currency", "expires_at"}, {"from_binding_id", "to_binding_id"}))
         frm, to = body.pop("from_binding_id"), body.pop("to_binding_id")
@@ -1144,6 +1147,10 @@ def mount(app: Any, hub: IntegrationHub, require_person: Callable[[Any], Any]) -
     @app.get(f"{P}/paid-authorizations")
     def _paid(request: Request) -> Dict[str, Any]:
         return read(request, hub.list_paid)
+
+    @app.get(f"{P}/paid-authorization-schema")
+    def _paid_schema(request: Request) -> Dict[str, Any]:
+        return read(request, hub.paid_form)
 
     @app.post(f"{P}/paid-authorizations")
     def _paid_create(request: Request, body: Dict[str, Any] = Body(default={})) -> Any:

@@ -210,9 +210,39 @@ class W1Service:
     def timelines(self) -> Dict[str, Any]:
         return {"lead": LeadTimeline(self)}
 
+    # ── which standing authority the workflow runs under ─────────────────────────────────────────────
+    @property
+    def hub(self) -> Any:
+        from .ui_api import IntegrationHub   # noqa: PLC0415
+        if getattr(self, "_hub", None) is None:
+            self._hub = IntegrationHub(self)
+        return self._hub
+
+    def _alive(self, policy_id: str) -> bool:
+        from .ui_contract import UiError   # noqa: PLC0415
+        try:
+            return bool(policy_id) and self.hub.get_policy(policy_id)["policy"]["state"] == "active"
+        except UiError:
+            return False
+
+    def sync_authorizations(self) -> None:
+        """The workflow plans its next follow-up under the newest permission the person has given that is on now and covers it (the person gives and takes
+        back permissions on the generic screens, not here). One that was set explicitly and is still on is kept; one that was taken back, paused or has ended
+        is replaced by another that is on, or by none, and then each message waits for the person's approval. What is already planned keeps what it was
+        planned under, and the guard decides it again when it is due."""
+        t = self.tenant
+        mail, crm = self.w1.route(t, "messaging.email"), self.w1.route(t, "crm")
+        if not self._alive(self.config.standing_policy_id):
+            found = [p.policy_id for p in self.store.policies(t, mail) if mail and p.channel == "email" and "missing_info_request" in p.message_classes and self._alive(p.policy_id)]
+            self.config.standing_policy_id = found[-1] if found else ""
+        if not self._alive(self.config.crm_grant_id):
+            found = [g.grant_id for g in self.bindings.grants(t, crm) if crm and self._alive(g.grant_id)]
+            self.config.crm_grant_id = found[-1] if found else ""
+
     # ── the work ─────────────────────────────────────────────────────────────────────────────────────
     def work(self) -> Dict[str, Any]:
         """Drain the webhook inbox, advance every lead that can move (an approval may have landed), then project the result."""
+        self.sync_authorizations()
         stats = self.worker.run_once(self.inbox)
         for lead in self.w1.leads(self.tenant):
             if lead["state"] not in ("identity_parked", "rejected"):
@@ -221,6 +251,7 @@ class W1Service:
         return stats
 
     def tick(self) -> List[dict]:
+        self.sync_authorizations()
         out = self.queue.tick()
         self.project()
         return out

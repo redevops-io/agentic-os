@@ -374,6 +374,32 @@ def test_receipts_list_filter_and_a_follow_up_under_a_standing_policy_shows_what
     assert w.get(V1 + "/receipts/nope").status_code == 404
 
 
+def test_a_permission_given_on_the_screen_is_the_one_the_workflow_runs_under_and_taking_it_back_returns_to_asking(world):
+    w = world
+    ctx_add(w, kind="convention", key="qualify.criteria", value={"id": "postcode", "label": "Postcode", "when": {"field": "postcode", "op": "!=", "value": ""}, "weight": 1, "required": False})
+    assert post(w, "/policies", {"authority": "terms_grant", "policy_id": "g-crm", "binding_id": "b-crm", "operations": ["crm.person.upsert", "crm.opportunity.create"],
+                                 "max_calls": 10, "currency": "USD", "expires_at": FUTURE}).status_code == 201
+    assert post(w, "/policies", standing_body(policy_id="pol-screen")).status_code == 201          # nothing is set in the service's own configuration
+    assert w.svc.config.standing_policy_id == "" and w.svc.config.crm_grant_id == ""
+    lead(w, 11, fields={"postcode": None})
+    w.svc.work()
+    assert (w.svc.config.standing_policy_id, w.svc.config.crm_grant_id) == ("pol-screen", "g-crm")
+    sent = [r for r in w.get(V1 + "/receipts").json()["items"] if r["capability"] == "comms.send"]
+    assert [r["authority"]["id"] for r in sent] == ["pol-screen"] and w.get("/api/approvals").json()["waiting"] == []            # no card: the person allowed it
+    # taking it back: the next follow-up is no longer sent on its own, it waits for the person
+    post(w, "/policies/pol-screen/revoke", {"reason": "not any more"})
+    lead(w, 12, fields={"postcode": None})
+    w.svc.work()
+    assert w.svc.config.standing_policy_id == ""
+    assert len([r for r in w.get(V1 + "/receipts").json()["items"] if r["capability"] == "comms.send"]) == 1
+    assert [c["title"] for c in w.get("/api/approvals").json()["waiting"]] == ["Send a follow-up to l***@example.invalid"]
+    # and a pause does the same, while the stop-everything switch stops the lot
+    post(w, "/policies", standing_body(policy_id="pol-two"))
+    post(w, "/policies/pol-two/pause")
+    w.svc.work()
+    assert w.svc.config.standing_policy_id == ""
+
+
 def test_an_unknown_outcome_is_seen_reconciled_and_never_retried(world):
     w = world
     crm_and_standing(w)
@@ -569,6 +595,7 @@ def test_switching_to_a_metered_connection_needs_an_explicit_paid_authorization_
     assert wrong.status_code == 422 and w.svc.route("messaging.email") == "b-mail"
     ok = post(w, "/roles/messaging.email/switch", {**body, "paid_authorization": {"cost_cap_minor": 2000, "currency": "USD", "expires_at": FUTURE}})
     assert ok.status_code == 200 and ok.json()["paid_authorization_id"].startswith("pa_") and w.svc.route("messaging.email") == "b-mail-managed"
+    assert w.get(V1 + "/paid-authorization-schema").json()["form"]["required"] == ["cost_cap_minor", "currency", "expires_at"]
     [pa] = w.get(V1 + "/paid-authorizations").json()["items"]
     assert (pa["from_binding_id"], pa["to_binding_id"], pa["cost_cap_minor"], pa["state"]) == ("b-mail", "b-mail-managed", 2000, "active")
     assert post(w, f"/paid-authorizations/{pa['authorization_id']}/revoke").json()["authorization"]["state"] == "revoked"

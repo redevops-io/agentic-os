@@ -360,6 +360,7 @@ Rules:
 
 | Route | |
 |---|---|
+| `GET /paid-authorization-schema` | the form (`aos.ui-schema/v1`): `cost_cap_minor`, `currency`, `expires_at` |
 | `GET /paid-authorizations` | list with usage |
 | `POST /paid-authorizations` | `{from_binding_id, to_binding_id, cost_cap_minor, currency, expires_at}`; the cap is spent atomically per use |
 | `POST /paid-authorizations/{id}/revoke` | permanent |
@@ -381,6 +382,8 @@ The per-provider onboarding view is `GET /providers` (what an account needs: sco
 | `timelines` | `{kind: provider}` with `label`, `subject_label`, `subjects(q) -> [{id, label, state, state_label, updated_at}]` and `events(id) -> {subject, events} | None` |
 | `queued_for(role, binding_id)`, `on_switched(role, from, to)` | optional: what is queued for the old connection (shown in the preview), and a hook after a switch |
 | `capability_descriptors()` | optional: the descriptors' `capabilities` (default: the outbound registry) |
+
+A workflow chooses the standing authority it runs under from the permissions a person has given that are on now (`W1Service.sync_authorizations` before each pass): a permission taken back, paused or ended returns that kind of step to asking, and nothing is set by hand in the service's configuration.
 
 Adding W2, W3 or W4 means: register their capabilities and roles, give their approval source a `typed` card where the effect is an external communication, register context-key schemas (`ui_contract.CONTEXT_SCHEMAS`), register a timeline provider, and return their `roles()`. No route and no screen changes.
 
