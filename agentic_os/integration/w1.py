@@ -89,6 +89,10 @@ class W1Store:
             r = c.execute("SELECT binding_id FROM routes WHERE tenant=? AND role=?", (tenant, role)).fetchone()
         return r["binding_id"] if r else ""
 
+    def route_rows(self, tenant: str, role: str) -> List[dict]:
+        with self._db.tx() as c:
+            return [{"binding_id": r["binding_id"], "actor": r["actor"], "at": r["at"]} for r in c.execute("SELECT binding_id, actor, at FROM route_log WHERE tenant=? AND role=? ORDER BY seq", (tenant, role))]
+
     def route_history(self, tenant: str, role: str) -> List[str]:
         with self._db.tx() as c:
             return [r["binding_id"] for r in c.execute("SELECT binding_id FROM route_log WHERE tenant=? AND role=? ORDER BY seq", (tenant, role))]

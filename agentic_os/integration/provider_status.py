@@ -379,6 +379,19 @@ class ProviderStatusService:
                             (auth.tenant, auth.authorization_id, json.dumps(auth.__dict__, sort_keys=True), self.clock()))
             return cur.rowcount == 1
 
+    def paid_authorizations(self, tenant: str) -> List[dict]:
+        """Every paid-connectivity authorization of the tenant with what was used, its state and who revoked it. Read-only."""
+        out = []
+        with self._db.tx() as c:
+            for r in c.execute("SELECT authorization_id, body, recorded_at FROM paid_authorizations WHERE tenant=? ORDER BY recorded_at, authorization_id", (tenant,)).fetchall():
+                a = json.loads(r["body"])
+                rev = c.execute("SELECT actor, at FROM paid_revocations WHERE tenant=? AND authorization_id=?", (tenant, a["authorization_id"])).fetchone()
+                spent = int(c.execute("SELECT COALESCE(SUM(cost_minor),0) FROM paid_uses WHERE tenant=? AND authorization_id=?", (tenant, a["authorization_id"])).fetchone()[0])
+                expired = instant(a["expires_at"], what="expires_at").timestamp() <= self.clock()
+                out.append({**a, "spent_minor": spent, "recorded_at": r["recorded_at"], "revoked_by": rev["actor"] if rev else None,
+                            "state": "revoked" if rev else "expired" if expired else "active"})
+        return out
+
     def revoke_paid_fallback(self, tenant: str, authorization_id: str, *, actor: str) -> None:
         require_text(actor, what="actor")
         with self._db.tx() as c:

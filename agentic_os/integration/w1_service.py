@@ -57,6 +57,20 @@ class FileSecrets:
         except (OSError, ValueError):
             return None
 
+    def put(self, ref: str, value: str) -> None:
+        """Store a credential (write-only from the person's screen). Atomic: written beside the file, mode 0600, then renamed over it."""
+        try:
+            cur = json.load(open(self.path))
+        except (OSError, ValueError):
+            cur = {}
+        cur[ref] = value
+        tmp = f"{self.path}.{os.getpid()}.tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(cur, f)
+        os.replace(tmp, self.path)
+        os.chmod(self.path, 0o600)
+
 
 def _binding(d: Mapping[str, Any], tenant: str) -> ConnectivityBinding:
     return ConnectivityBinding(binding_id=d["id"], tenant=tenant, provider=d["provider"], mode=ConnectivityMode(d["mode"]), credential_ref=d["credential_ref"],
@@ -100,6 +114,9 @@ class W1Service:
             if not self.w1.route(self.tenant, role):
                 self.w1.set_route(self.tenant, role, bid, actor="setup")
         self.secrets = FileSecrets(p("secrets.json"))
+        from .provider_status import ProviderStatusService   # noqa: PLC0415
+        self.status = ProviderStatusService(p("integration_status.db"), self.bindings, self.secrets, standing=self.standing, clock=clock)
+        self.idempotency_path = p("ui_idempotency.db")
         base = {b["provider"]: b.get("base_url", "") for b in cfg.get("bindings", [])}
         self.adapters = {prov: self._adapter(prov) for prov in {b["provider"] for b in cfg.get("bindings", [])}}
         self.boundary = OutboundBoundary(guard=self.guard, outbox=self.outbox, approvals=self.approvals, mint=self.mint, adapters=self.adapters, secrets=self.secrets, clock=clock)
@@ -165,6 +182,34 @@ class W1Service:
         except Exception:  # noqa: BLE001 - the projection is a convenience; the workflow does not depend on it
             self.app_store = None
 
+    # ── what the generic integration UI reads (ui_api.IntegrationHub; docs/integrations/UI_CONTRACTS.md section 9) ──────────
+    ROLES = (("crm", "Your customer records (CRM)", ("crm.person.upsert", "crm.opportunity.create", "crm.opportunity.update_stage"), ("twenty",)),
+             ("messaging.email", "Email to your customers", ("comms.send",), ("gmail",)))
+
+    def roles(self) -> List[Dict[str, Any]]:
+        extra = self.cfg.get("role_providers") or {}
+        return [{"id": rid, "label": label, "capabilities": list(caps), "providers": list(extra.get(rid) or provs)} for rid, label, caps, provs in self.ROLES]
+
+    def route(self, role: str) -> str:
+        return self.w1.route(self.tenant, role)
+
+    def set_route(self, role: str, binding_id: str, actor: str) -> None:
+        self.w1.set_route(self.tenant, role, binding_id, actor=actor)
+
+    def route_history(self, role: str) -> List[Dict[str, Any]]:
+        return self.w1.route_rows(self.tenant, role)
+
+    def queued_for(self, role: str, binding_id: str) -> List[Dict[str, Any]]:
+        out = []
+        for f in self.w1.followups(self.tenant):
+            if f["state"] in ("planned", "awaiting_approval") and f["args"].get("binding_id") == binding_id and f"messaging.{f['args'].get('channel')}" == role:
+                out.append({"kind": "followup", "id": f["id"], "consequence": "It is not sent through either connection. The workflow plans it again for the new one."})
+        return out
+
+    @property
+    def timelines(self) -> Dict[str, Any]:
+        return {"lead": LeadTimeline(self)}
+
     # ── the work ─────────────────────────────────────────────────────────────────────────────────────
     def work(self) -> Dict[str, Any]:
         """Drain the webhook inbox, advance every lead that can move (an approval may have landed), then project the result."""
@@ -227,9 +272,120 @@ class _EmptyResolution:
         self.terms: Dict[str, str] = {}
 
 
+# ═══ the lead timeline: the generic timeline screen's provider for W1 ═════════════════════════════════════
+_LEAD_STATES = {"received": "Arrived", "identified": "Matched to a person", "qualified": "Scored", "needs_info": "Waiting for more detail", "identity_parked": "Held for you to decide",
+                "rejected": "Rejected", "contacted": "Followed up", "converted": "Became a customer", "unqualified": "Not a fit"}
+
+
+def _human(kind: str) -> str:
+    return kind.replace("_", " ").capitalize()
+
+
+def _event_words(kind: str, d: Mapping[str, Any]) -> Tuple[str, str, List[Tuple[str, str]]]:
+    """``(title, tone, detail rows)`` for one timeline entry. A kind with no wording here is shown by its humanised name."""
+    rows: List[Tuple[str, str]] = []
+    rc = d.get("receipt") or {}
+    if rc.get("state"):
+        rows.append(("Result", str(rc["state"]).replace("_", " ")))
+    if d.get("code") or rc.get("code"):
+        rows.append(("Reason", str(d.get("code") or rc.get("code"))))
+    if kind == "received":
+        return "The lead arrived", "neutral", [("Came from", str(d.get("source", "")))]
+    if kind == "identity_parked":
+        return "Held: it may be someone you already know", "attention", [("Why", str(d.get("state", "")))]
+    if kind == "identity_resolved":
+        return "Matched to a person", "neutral", []
+    if kind == "qualified":
+        return f"Scored {d.get('score')} of {d.get('max_score')} against your criteria", "neutral", [("Criteria used", ", ".join(d.get("cites") or []))]
+    if kind.startswith("crm_"):
+        what = kind[4:].replace("_awaiting_approval", "").replace("_declined", "").replace("_not_done", "").replace("_", " ")
+        if kind.endswith("_awaiting_approval"):
+            return f"Waiting for your approval: write {what} to your CRM", "attention", []
+        if kind.endswith("_declined"):
+            return f"You said no to writing {what} to your CRM", "bad", rows
+        if kind.endswith("_not_done"):
+            return f"Writing {what} to your CRM did not happen", "bad", rows
+        if kind == "crm_not_routed":
+            return "No CRM connection is chosen, so nothing was written", "attention", []
+        return f"Wrote {what} to your CRM", "good", rows + ([("In your CRM", str(d["ref"]))] if d.get("ref") else [])
+    if kind == "followup_planned":
+        return "A follow-up was planned", "neutral", [("Kind", str(d.get("klass", ""))), ("Not before", str(d.get("not_before") or "now")),
+                                                     ("Covered by a standing permission", "yes" if d.get("standing") else "no: it needs your approval")]
+    if kind == "followup_awaiting_approval":
+        return "The follow-up is waiting for your approval", "attention", []
+    if kind in ("followup_sent", "followup_confirmed"):
+        return "The follow-up was sent", "good", rows
+    if kind == "followup_rejected":
+        return "You rejected the follow-up", "neutral", []
+    if kind == "followup_superseded":
+        return "The follow-up was dropped because the connection changed", "attention", []
+    if kind == "followup_not_proposed":
+        return "No follow-up was proposed", "neutral", [("Why", str(d.get("blocked", "")))]
+    if kind.startswith("followup_"):
+        return f"Follow-up: {kind[9:].replace('_', ' ')}", "neutral" if kind[9:] not in ("failed", "refused") else "bad", rows
+    if kind == "converted":
+        return f"The lead moved on to {d.get('stage')}", "good", rows
+    if kind == "conversion_not_done":
+        return f"The move to {d.get('stage')} did not happen", "bad", rows
+    return _human(kind), "neutral", rows
+
+
+class LeadTimeline:
+    """What happened to each lead, in words (the generic timeline screen shows it; it knows nothing about leads)."""
+    label, subject_label = "Leads", "Lead"
+
+    def __init__(self, svc: "W1Service") -> None:
+        self.svc = svc
+
+    def _label(self, lead: Mapping[str, Any]) -> str:
+        return lead["name"] or mask_subject(lead["email"]) or lead["lead_id"]
+
+    def subjects(self, q: str = "") -> List[Dict[str, Any]]:
+        t = self.svc.tenant
+        out = [{"id": l["lead_id"], "label": self._label(l), "state": l["state"], "state_label": _LEAD_STATES.get(l["state"], _human(l["state"])), "updated_at": l["received_at"]}
+               for l in self.svc.w1.leads(t)]
+        if q:
+            out = [x for x in out if q.lower() in x["label"].lower()]
+        return sorted(out, key=lambda x: x["updated_at"] or 0, reverse=True)
+
+    def events(self, lead_id: str) -> Optional[Dict[str, Any]]:
+        t = self.svc.tenant
+        lead = self.svc.w1.lead(lead_id)
+        if lead is None:
+            return None
+        q = lead["qualification"]
+        summary = [("Stage", lead["stage"] or lead["state"]), ("Came from", lead["source"])]
+        if q:
+            summary.append(("Score", f"{q['score']} of {q['max_score']}"))
+        if lead["utm"]:
+            summary.append(("Campaign", ", ".join(f"{k}: {v}" for k, v in sorted(lead["utm"].items()))))
+        events = []
+        for e in self.svc.w1.timeline(t, lead_id):
+            title, tone, rows = _event_words(e["kind"], e["detail"])
+            d = e["detail"]
+            ref = ({"kind": "receipt", "id": d["receipt"]["effect_id"]} if (d.get("receipt") or {}).get("effect_id")
+                   else {"kind": "approval", "id": d["effect"]} if d.get("effect") else None)
+            events.append({"seq": e["seq"], "at": e["at"], "kind": e["kind"], "title": title, "tone": tone, "detail": [{"label": a, "value": b} for a, b in rows if b], "ref": ref})
+        return {"subject": {"id": lead_id, "label": self._label(lead), "state": lead["state"], "state_label": _LEAD_STATES.get(lead["state"], _human(lead["state"])),
+                            "summary": [{"label": a, "value": b} for a, b in summary if b]}, "events": events}
+
+
 # ═══ the approval source: the app's own Approvals screen shows these cards ═══════════════════════════════
 def _row(label: str, value: Any) -> Tuple[str, str]:
     return (label, "" if value is None else str(value))
+
+
+def typed_card(card: Mapping[str, Any], e: Any, fu: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
+    """``aos.approval-card/external-communication/v1`` for the UI: the card the guard built, plus the message, when it goes and the applicable authorization."""
+    not_before = ((fu or {}).get("proposal") or {}).get("send_not_before_iso")
+    standing = card.get("standing_authorization")
+    return {**card,
+            "message": {"text": e.payload.get("text"), "subject_line": e.payload.get("subject_line") or None, "message_class": e.message_class or None, "template": card.get("template")},
+            "delivery": {"not_before_iso": not_before, "send": "scheduled" if not_before else "now", "quiet_hours": None, "within_quiet_hours": False},
+            "authorization": {"kind": "per_action", "approving": "this message only",
+                              "standing": {"policy_id": (standing or {}).get("policy_id"), "covered": bool((standing or {}).get("covered")), "code": (standing or {}).get("code"),
+                                           "reason": (standing or {}).get("reason") or (None if standing else "No standing permission names this kind of message, so it needs you each time.")},
+                              "shadow_policy_id": (standing or {}).get("policy_id") if (standing or {}).get("shadow") else None}}
 
 
 class OutboundApprovalSource:
@@ -292,6 +448,8 @@ class OutboundApprovalSource:
         if card.get("blocking"):
             ch.append(_row("Cannot be sent as it stands", ", ".join(card["blocking"])))
         c.changes = [x for x in ch if x[1]]
+        if is_msg and card:
+            c.typed = typed_card(card, e, fu)
         c.technical = json.dumps({"effect_id": effect_id, "content_digest": row["digest"], "operation": e.operation, "binding_id": e.binding_id}, indent=2)
         c.decisions = (["reject"] if (card.get("blocking") and is_msg) else ["approve", "reject"]) if waiting else []
         if waiting and card.get("blocking") and is_msg:
@@ -362,55 +520,50 @@ def mount(app: Any, svc: W1Service, require_person: Callable[[Any], Any]) -> Dic
         return {"dispatched": [{"id": f["id"], "state": f["state"], "code": f["code"]} for f in svc.tick()]}
     changing("POST /api/integrations/w1/tick", "w1.tick")
 
+    # The W1 routes below are thin wrappers over the generic hub (ui_api.IntegrationHub): the same code answers /api/integrations/v1/..., so a person's
+    # screen and these routes can never disagree. W1's only own part is naming the policy it runs under (``svc.config``).
+    from . import ui_api   # noqa: PLC0415
+    from .ui_contract import UiError   # noqa: PLC0415
+    hub = ui_api.IntegrationHub(svc)
+
+    def via_hub(fn: Callable[[], Any]) -> Any:
+        try:
+            return fn()
+        except UiError as e:
+            raise HTTPException(e.status, e.body()) from None
+
     @app.post("/api/integrations/w1/standing")
     def _standing(request: Request, body: Dict[str, Any] = Body(default={})) -> Dict[str, Any]:
         person = require_person(request)
-        try:
-            b = svc.bindings.get(svc.tenant, str(body.get("binding_id", "")))
-            if b is None:
-                raise HTTPException(422, {"error": "invalid", "detail": "no such connection"})
-            p = StandingPolicy.for_binding(b, **{k: v for k, v in body.items() if k != "binding_id"}, granted_by=f"person:{person.principal}")
-            svc.standing.register(p, actor=f"person:{person.principal}")
-        except HTTPException:
-            raise
-        except Exception as e:  # noqa: BLE001 - a refused policy says why
-            raise HTTPException(422, {"error": "refused", "detail": str(e)[:300]}) from None
-        svc.config.standing_policy_id = p.policy_id
-        return {"policy": svc.standing.status(svc.tenant, p.policy_id)}
+        _, out = via_hub(lambda: hub.create_policy({**body, "authority": "standing_policy"}, f"person:{person.principal}"))
+        svc.config.standing_policy_id = out["policy"]["policy_id"]
+        return {"policy": svc.standing.status(svc.tenant, out["policy"]["policy_id"])}
     changing("POST /api/integrations/w1/standing", "w1.standing_write")
 
     @app.post("/api/integrations/w1/standing/{policy_id}/revoke")
     def _revoke(policy_id: str, request: Request) -> Dict[str, Any]:
         person = require_person(request)
-        svc.standing.revoke(svc.tenant, policy_id, actor=f"person:{person.principal}", reason="revoked on the screen")
+        via_hub(lambda: hub.revoke_policy(policy_id, {"reason": "revoked on the screen"}, f"person:{person.principal}"))
         return {"policy": svc.standing.status(svc.tenant, policy_id)}
     changing("POST /api/integrations/w1/standing/{policy_id}/revoke", "w1.standing_revoke")
 
     @app.post("/api/integrations/w1/crm-grant")
     def _crm_grant(request: Request, body: Dict[str, Any] = Body(default={})) -> Dict[str, Any]:
         """The person lets CRM writes of one connection run without a card each (the terms grant of the binding store: operations, uses, expiry)."""
-        from runtime_contracts.integration import StandingGrantTerms   # noqa: PLC0415
         person = require_person(request)
-        b = svc.bindings.get(svc.tenant, str(body.get("binding_id", "")))
-        if b is None:
-            raise HTTPException(422, {"error": "invalid", "detail": "no such connection"})
         gid = str(body.get("grant_id", "g-crm"))
-        try:
-            svc.bindings.grant(StandingGrantTerms(
-                grant_id=gid, tenant=svc.tenant, binding_id=b.binding_id, binding_fingerprint=b.authority_fingerprint(),
-                operations=("crm.person.upsert", "crm.opportunity.create", "crm.opportunity.update_stage"), spend_limit_minor=0, currency="USD",
-                expires_at=str(body.get("expires_at", "2099-01-01T00:00:00Z")), granted_by=f"person:{person.principal}", max_calls=int(body.get("max_calls", 50))),
-                actor=f"person:{person.principal}")
-        except Exception as e:  # noqa: BLE001
-            raise HTTPException(422, {"error": "refused", "detail": str(e)[:300]}) from None
+        _, out = via_hub(lambda: hub.create_policy(
+            {"authority": "terms_grant", "policy_id": gid, "binding_id": str(body.get("binding_id", "")),
+             "operations": ["crm.person.upsert", "crm.opportunity.create", "crm.opportunity.update_stage"], "max_calls": int(body.get("max_calls", 50)), "spend_limit_minor": 0,
+             "currency": "USD", "expires_at": str(body.get("expires_at", "2099-01-01T00:00:00Z"))}, f"person:{person.principal}"))
         svc.config.crm_grant_id = gid
-        return {"grant_id": gid, "binding_id": b.binding_id}
+        return {"grant_id": gid, "binding_id": out["policy"]["binding"]["binding_id"]}
     changing("POST /api/integrations/w1/crm-grant", "w1.crm_grant")
 
     @app.post("/api/integrations/w1/kill")
     def _kill(request: Request) -> Dict[str, Any]:
         person = require_person(request)
-        svc.boundary.kill(svc.tenant, actor=f"person:{person.principal}", reason="kill switch on the screen")
+        via_hub(lambda: hub.set_kill_switch({"on": True, "reason": "kill switch on the screen"}, f"person:{person.principal}"))
         return {"halted": True}
     changing("POST /api/integrations/w1/kill", "w1.kill")
 
@@ -427,8 +580,9 @@ def mount(app: Any, svc: W1Service, require_person: Callable[[Any], Any]) -> Dic
     @app.post("/api/integrations/w1/reconcile")
     def _reconcile(request: Request) -> Dict[str, Any]:
         person = require_person(request)
-        return {"reconciled": svc.boundary.reconcile_pending(svc.tenant, actor=f"person:{person.principal}")}
+        return {"reconciled": via_hub(lambda: hub.reconcile_all({}, f"person:{person.principal}"))[1]["reconciled"]}
     changing("POST /api/integrations/w1/reconcile", "w1.reconcile")
+    policies.update(ui_api.mount(app, hub, require_person))          # the generic routes, alongside (docs/integrations/UI_CONTRACTS.md)
     return policies
 
 

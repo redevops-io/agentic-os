@@ -10,7 +10,7 @@ Code: `agentic_os/integration/ui_contract.py` (descriptors, schemas, vocabularie
 
 ## 0. How a UI uses it
 
-1. `GET /api/desktop` says which families the installation has (`"integrations": true`). The Integrations screens are offered only then, the same rule as `context: true`.
+1. `GET /api/desktop` says which families the installation has (`"integrations": true`, set when the generic routes are mounted). The Integrations screens are offered only then, the same rule as `context: true`.
 2. `GET /api/integrations/v1/descriptors` says which **features** are on (`policies`, `grants`, `kill_switch`, `receipts`, `reconcile`, `bindings`, `credential_write`, `routes`, `paid_authorizations`, `provider_status`, `timelines`, `context_schemas`) and lists the capabilities, providers, channels, roles, message classes and vocabularies. A screen whose feature is off is not shown, or is shown as "not available in this installation" with the reason; it is never filled with sample data.
 3. Forms (a context entry, a standing policy, a binding, a switch) are built from `aos.ui-schema/v1` schemas the server sends (section 3), and validated twice: by the UI from the schema (fast, friendly) and by the server (authoritative, same messages).
 4. Every change is a human action in the person's own session. The UI never sends a request on its own initiative that changes anything.
@@ -58,9 +58,10 @@ HTTP status plus the body the app's routes already use (`HTTPException(status, {
 |---|---|---|
 | 401 | `session_required` | no session of the person |
 | 404 | `not_found` | no such policy, effect, binding, role, schema key; also a route whose family is off |
-| 409 | `conflict`, `stale`, `idempotency_conflict`, `policy_exists`, `binding_exists`, `stale_preview`, `not_releasable`, `nothing_to_reconcile`, `outcome_unknown` | the state is not what the request assumed; `detail` says what it is now |
+| 409 | `conflict`, `stale`, `idempotency_conflict`, `policy_exists`, `binding_exists`, `stale_preview`, `confirmation_required`, `not_releasable`, `nothing_to_reconcile` | the state is not what the request assumed; `detail` says what it is now |
 | 422 | `invalid` (with `fields`), `unknown_field`, `refused` (the domain refused it, `code` carries the stable refusal such as `never_automatic`), `setup_needed`, `paid_connectivity_not_authorized` | the request is well formed but cannot be done |
 | 429 | `rate_limited` | reserved |
+| 502 | `reconcile_failed` | the provider could not be asked; nothing was sent again; `retryable: true` |
 
 `fields[].path` is a JSON Pointer into the request body; `code` is a stable id from the schema's `messages` table; `message` is plain language and is what the UI shows beside the field. A refusal that came from an enforcement module (`standing_*`, `consent_*`, `quota_exceeded:*`) keeps its stable `code` and its reason in `detail`. `retryable` is true only where trying the same request later can succeed.
 
@@ -87,7 +88,7 @@ There is no push channel. A screen refreshes on focus, after its own action, and
                "credential_write": true, "routes": true, "paid_authorizations": true, "provider_status": true,
                "timelines": true, "context_schemas": true},
   "capabilities": [{"id": "comms.send", "label": "Send a message", "summary": "...", "effect": "external_communication",
-                    "approval": "mandatory", "card": "external_communication", "standing_eligible": true, "roles": ["messaging.email"]}],
+                    "approval": "mandatory", "card": "external_communication", "standing_authority": "standing_policy", "roles": ["messaging.email"]}],
   "providers":    [{"id": "gmail", "label": "Gmail", "channels": ["email"], "operations": ["email.message.send"],
                     "modes": ["direct", "self_hosted", "managed"], "environments": ["sandbox", "production"],
                     "onboarding": {"required_scopes": [], "approvals": [], "scopes_note": ""}}],
@@ -105,7 +106,7 @@ There is no push channel. A screen refreshes on focus, after its own action, and
 }
 ```
 
-* **capability**: `effect` is one of `external_communication`, `record_write`, `publication`, `booking` (closed; an unknown one renders as `record_write`). `card` names the typed approval card (section 5) or `generic`. `standing_eligible` is whether a standing policy could ever cover it (from the connector registry; never true at the MANDATORY tier).
+* **capability**: `effect` is one of `external_communication`, `record_write`, `publication`, `booking` (closed; an unknown one renders as `record_write`). `card` names the typed approval card (section 5) or `generic`. `standing_authority` is which kind of standing authority could ever cover it: `standing_policy` (routine communication), `terms_grant` (record writes) or `null` (nothing; a person decides each time). `roles` lists the roles whose work it is.
 * **providers/channels/roles** are data, not code. A role is a place in a workflow that a connection fills (`crm`, `messaging.email`, `chat.inbox`, `social.publish`, `calendar`); a role lists the providers that may fill it. The UI offers a choice only among a role's providers.
 * **connectivity_modes** lists all three in enum order with equal weight. There is no `recommended`, `default` or `preferred` field, and the UI does not order or style one mode above another. `managed` is a value like the others.
 * **vocabularies** give each state id a plain-language `label`, a `tone` (`neutral`, `good`, `attention`, `bad`) and a one-line `help`. The UI uses them for chips and filters, so a new state needs no UI change.
@@ -140,6 +141,9 @@ A JSON-Schema-like subset, a closed set of keywords so a UI can implement all of
 | `enum` | string, integer | `[{"value": "mon", "label": "Monday", "help": ""}]`: rendered as a select, radio group or chips |
 | `properties` (ordered), `additionalProperties` (always false), `layout` | object | fields in order; `layout: {"group": "When", "inline": ["start", "end"]}` groups and puts short fields on one row |
 | `items`, `minItems`, `maxItems`, `itemLabel`, `uniqueBy` | array | a repeatable group, with an Add and a Remove control; `itemLabel` is a template for the collapsed header |
+| `tuple` | array | a fixed-length array whose `items` is an ordered list of schemas (an opening and a closing time), with `labels`; `ordered: true` means the first must sort before the second (message code `order`) |
+| `keys`, `values` | object | a map keyed by an enum (`{"mon": [...]}`) instead of named `properties`: `keys: {enum: [...]}`, `values: <schema>`; rendered as one row per key with Add and Remove |
+| `readOnly`, `optional`, `suggestions`, `allow`, `alwaysNeedsYou`, `credentialWrite` | any | `readOnly`: shown, not editable; `optional`: the whole group may be left out; `suggestions`: values to offer in a free-text list; `allow`: extra literal values a `format` also accepts (`recipient` for a time zone); `alwaysNeedsYou`: what a selection can never include, listed beside it; `credentialWrite`: this installation accepts a credential value (section 8.1) |
 | `visibleWhen` | any property | `{"path": "../op", "in": ["in", "contains"]}`: shown only when a sibling has one of these values |
 | `messages` | any | `{"max": "A weight is from 1 to 100.", "required": "Say what this is called."}` keyed by the failing rule (`required`, `type`, `min`, `max`, `minLength`, `maxLength`, `pattern`, `format`, `enum`, `minItems`, `maxItems`, `unique`, or a key's own code such as `bad_hours`) |
 | `x-parse` | `scalar_or_list` | `"typed_text"`: the UI shows one text box and sends a number for text that is a plain number, a boolean for `true`/`false`, and, when the sibling `op` is `in`, a list from comma-separated text; otherwise a string |
@@ -181,7 +185,7 @@ Both are immutable once written. **Modification is a revision**: a new one, with
 | Route | Body | Answer |
 |---|---|---|
 | `GET /policies?binding_id=&state=&authority=&limit=&cursor=` | | list of policies (newest first) |
-| `GET /policy-schema?authority=standing_policy&binding_id=` | | the form (`aos.ui-schema/v1`) for creating one, with enums filled from that connection's provider: its channel, the operations a standing policy may cover (`standing_eligible` only), the routine message classes, the recipient selectors, the currency |
+| `GET /policy-schema?authority=standing_policy&binding_id=` | | the form (`aos.ui-schema/v1`) for creating one, with enums filled from that connection's provider: its channel, the operations a standing policy may cover (verified, writes, below the mandatory tier), the routine message classes, the recipient selectors, the currency |
 | `POST /policies` | the form's value: `binding_id`, `authority`, `policy_id?`, `channel`, `recipient_selector`, `message_classes[]`, `operations[]`, `max_calls`, `spend_limit_minor`, `per_action_cap_minor?`, `currency`, `rate_calls?`, `rate_window_s?`, `quiet_hours?`, `expires_at`, `mode?`, `note?` | `201` the policy (`created: true`), `200` when the same id holds identical content |
 | `GET /policies/{id}` | | the policy plus `events` (the log: who did what, when, why) |
 | `POST /policies/{id}/revise` | the fields to change (all others carry over) and `reason?` | `201 {policy: <new>, replaced: <old, revoked>}`; if the new one is refused, nothing is revoked |
@@ -200,7 +204,7 @@ Rules the UI must keep: an **expiry is required** (the form defaults to 30 days 
 | Route | Body | Answer |
 |---|---|---|
 | `GET /kill-switch` | | `{halted, since, by, reason, affects: {active_policies, grants, waiting_approvals}}` |
-| `POST /kill-switch` | `{on: true|false, reason?}` | the same object; **on** halts the tenant at the next check (per-action approvals, every standing policy and every terms grant, and the governed writes); **off** lifts the halt and resumes the policies the halt paused. Setting the state it is already in is a no-op |
+| `POST /kill-switch` | `{on: true|false, reason?}` | the same object; **on** halts the tenant at the next check (per-action approvals, every standing policy and every terms grant, and the governed writes); **off** lifts the halt (a policy a person paused on its own stays paused). Setting the state it is already in is a no-op |
 | `GET /usage` | | `{groups: [{currency, spent_minor, spend_limit_minor, calls_used, max_calls, policies}], halted, expiring_soon: [{policy_id, expires_at}], needs_reauthorization: [policy_id]}`: totals of the active standing authority, per currency |
 
 The kill switch is reachable from every integrations screen (a persistent control in the screen header, keyboard reachable, confirmed with one extra step because it stops work, not because it is dangerous to switch off).
@@ -316,7 +320,7 @@ A workflow registers a **timeline provider** for a kind of subject (`lead`; W2 `
 | `GET /bindings/{id}` | | the binding |
 | `GET /binding-schema?provider=` | | the form for creating or editing a binding (`aos.ui-schema/v1`): `provider` (enum from descriptors), `mode` (enum of the three, equal weight, no default), `environment`, `holder_kind`, `holder_id`, `base_url`, `credential_ref`, `cost_model_ref`; for an existing binding the fields that cannot change under one id (`provider`, `mode`, `environment`) are `readOnly: true` |
 | `POST /bindings` | the form value (`binding_id?`) | `201` the binding; `409 binding_exists` when the id exists with another provider, mode or environment ("create a new connection instead") |
-| `PUT /bindings/{id}` | the changeable fields | the binding plus `voids: [{kind, id, label}]`: a change to a field in the authority fingerprint (holder, credential reference, endpoint, cost model) makes every policy and grant written for it `needs_reauthorization`; the UI lists them and requires confirmation first (`confirm_voids: true` in the body, or `409 stale_preview` with the list) |
+| `PUT /bindings/{id}` | the changeable fields | the binding plus `voids: [{kind, id, label}]`: a change to a field in the authority fingerprint (holder, credential reference, endpoint, cost model) makes every policy and grant written for it `needs_reauthorization`; the UI lists them and requires confirmation first (`confirm_voids: true` in the body, without it `409 confirmation_required` with `voids`) |
 | `PUT /bindings/{id}/credential` | `{value}` | `{credential: {present: true}}`; write-only; the value is stored where the installation keeps its secrets and is never read back |
 | `POST /bindings/{id}/check` | `{}` | runs the provider's connectivity check once (if one exists) and returns the binding |
 | `POST /bindings/{id}/attestations` | `{item, state, evidence_ref?}` | the owner states where one of the provider's approvals stands; recorded with who |
@@ -347,7 +351,7 @@ Rules:
 
 * **Mode-neutral.** Any role-eligible binding may be chosen; no mode is preselected, ordered first or described as better. `managed` is not special-cased anywhere except the cost rule below.
 * **A switch voids and asks again.** On confirm, the old connection's standing policies and terms grants are revoked (reason "connection switched"), its unspent per-action approvals are revoked, queued work for the old connection is superseded, and the response lists `reauthorization_required` with a prefilled create body for the new connection. **Nothing follows the person to the new connection**: no policy, no approval, no consent (until a person records `carry-over`, which still does not carry a policy).
-* **No automatic fallback to paid connectivity.** A switch is always a person's explicit action, never a consequence of an outage. If the target connection is **metered** (managed mode, a managed holder or a cost model), `needs_paid_authorization` is true and the switch needs a `paid_authorization` (`{cost_cap_minor, currency, expires_at}`, or an existing `{authorization_id}` naming exactly this pair), otherwise `422 paid_connectivity_not_authorized`. A target that is not ready is allowed (with the warning `setup_needed`, and sends will be refused until it is) because a person may switch before finishing setup; the switch never chooses another connection on its own and never falls back to the old one.
+* **No automatic fallback to paid connectivity.** A switch is always a person's explicit action, never a consequence of an outage. If the target connection is **metered** (managed mode, a managed holder or a cost model), `needs_paid_authorization` is true and the switch needs a `paid_authorization` (`{cost_cap_minor, currency, expires_at}`, or an existing `{authorization_id}` naming exactly this pair), otherwise `422 paid_connectivity_not_authorized`. This applies when a connection is being replaced; choosing the first connection for an empty role is not a fallback from anything, and the preview still shows `metered` and the terms. A target that is not ready is allowed (with the warning `setup_needed`, and sends will be refused until it is) because a person may switch before finishing setup; the switch never chooses another connection on its own and never falls back to the old one.
 * `preview_digest` binds the confirmation to what was shown; if the state changed meanwhile the switch is `409 stale_preview` with the new preview.
 
 ### 8.3 Paid connectivity authorizations (`aos.paid-connectivity-authorization/v1`)
@@ -372,9 +376,11 @@ The per-provider onboarding view is `GET /providers` (what an account needs: sco
 |---|---|
 | `tenant` | the tenant of every call |
 | `bindings`, `standing`, `store` (the `StandingStore`), `approvals`, `boundary`, `outbox`, `consent`, `status` (a `ProviderStatusService`), `secrets` (optional, with `put`) | the stores the contract reads and acts on |
-| `roles()` | the descriptors' `roles`; `route(role)`, `set_route(role, binding_id, actor)`, `route_history(role)` |
-| `timelines` | `{kind: TimelineProvider}` (`subjects(q, limit, offset)`, `events(id)`) |
-| `capability_descriptors()` | the descriptors' `capabilities` (default: the outbound registry) |
+| `roles()` | the descriptors' `roles` (`id`, `label`, `capabilities`, `providers`); `route(role)`, `set_route(role, binding_id, actor)`, `route_history(role) -> [{binding_id, actor, at}]` |
+| `idempotency_path` | optional: a file for the 24-hour idempotency record (in memory without it) |
+| `timelines` | `{kind: provider}` with `label`, `subject_label`, `subjects(q) -> [{id, label, state, state_label, updated_at}]` and `events(id) -> {subject, events} | None` |
+| `queued_for(role, binding_id)`, `on_switched(role, from, to)` | optional: what is queued for the old connection (shown in the preview), and a hook after a switch |
+| `capability_descriptors()` | optional: the descriptors' `capabilities` (default: the outbound registry) |
 
 Adding W2, W3 or W4 means: register their capabilities and roles, give their approval source a `typed` card where the effect is an external communication, register context-key schemas (`ui_contract.CONTEXT_SCHEMAS`), register a timeline provider, and return their `roles()`. No route and no screen changes.
 
