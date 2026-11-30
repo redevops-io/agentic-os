@@ -160,6 +160,9 @@ class ApprovalCenter:
     def __init__(self, *, writes: Any = None, hub: Any = None, proposals: Optional[Proposals] = None,
                  agent_label: Callable[[str], str] = lambda principal: "") -> None:
         self.writes, self.hub, self.agent_label = writes, hub, agent_label
+        #: further sources of approval cards, by source id (``integration.w1_service.OutboundApprovalSource``): each has ``cards(person)`` ->
+        #: (waiting, recent), ``card(person, id)`` -> Card or None, and ``decide(person, id, decision=, digest=)``. Empty unless a deployment adds one.
+        self.sources: Dict[str, Any] = {}
         self.proposals = proposals or Proposals()
 
     # ── governed writes ──────────────────────────────────────────────────────────
@@ -353,6 +356,14 @@ class ApprovalCenter:
         product_cards, problems = self._product_cards(person)
         for c in product_cards:
             (waiting if c.waiting else done).append(c)
+        for name, src in self.sources.items():
+            try:
+                w, d = src.cards(person)
+            except Exception:  # noqa: BLE001 - one source failing must not hide the others
+                problems.append(f"{name}: its cards could not be read")
+                continue
+            waiting += w
+            done += d
         return {"waiting": waiting, "recent": done[:recent], "problems": problems}
 
     def card(self, person: Person, source: str, record_id: str) -> Card:
@@ -370,6 +381,11 @@ class ApprovalCenter:
                 return self._write_card(person, self.writes.get(record_id, tenant=person.tenant, for_approver=person.role != "requester"))
             except WriteError:
                 raise missing from None
+        if source in self.sources:
+            found = self.sources[source].card(person, record_id)
+            if found is None:
+                raise missing
+            return found
         spec = next((s for s in (self.hub.specs() if self.hub is not None else []) if s.id == source), None)
         if spec is None or not self._product_allowed(person, spec.id):
             raise missing
@@ -390,7 +406,9 @@ class ApprovalCenter:
                                   card.blocked or (f"this cannot be decided that way now: it is {card.state_words.lower()}"))
         if not digest or digest != card.digest:
             raise DecisionRefused(409, "it changed since you reviewed it; review it again")
-        if source == WRITES:
+        if source in self.sources:
+            self.sources[source].decide(person, record_id, decision=decision, digest=digest)
+        elif source == WRITES:
             from agentic_os.governed_writes.service import WriteError  # noqa: PLC0415
             try:
                 from agentic_os.mission.principal import principal_of_signed_in  # noqa: PLC0415
