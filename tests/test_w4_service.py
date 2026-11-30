@@ -238,6 +238,8 @@ def test_while_everything_is_stopped_a_booking_is_refused_not_parked_and_lifting
     [apt] = s.w4.appointments("local")
     s.boundary.kill("local", actor="person:local-owner", reason="stop everything")
     assert s.hub.get_policy(grant)["policy"]["state"] == "halted"
+    s.work()                                                                                        # the service looks at what the person has allowed on every pass
+    assert s.cfg4.calendar_grant_id == grant                                                       # a halted permission is still the one it runs under
     s.scheduler.choose(apt["appointment_id"], apt["proposal"]["slots"][0]["start"], by="person:local-owner", protocol="sidekick")
     after = s.w4.appointment(apt["appointment_id"])
     assert after["state"] == "booking_refused" and after["code"] == "halted" and env.cal.events() == [] and env.center.listing(PERSON)["waiting"] == []
