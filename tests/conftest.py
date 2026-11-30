@@ -258,3 +258,15 @@ def _isolate_source_registration_audit(monkeypatch, tmp_path_factory):
     d = tmp_path_factory.mktemp("srcaudit")
     monkeypatch.setenv("AGENTIC_OS_SOURCES_AUDIT_PATH", str(d / "audit" / "source-registrations.jsonl"))
     yield
+
+
+@pytest.fixture(autouse=True)
+def _extraction_guard_is_per_test(monkeypatch):
+    """The extraction guard (agentic_os/knowledge/extraction_guard.py) is process-wide by design: its ledger of killed children and its memory of
+    files that killed one outlive a request. A test that kills a child must not make the next test's files look like repeat offenders."""
+    from agentic_os.knowledge import extraction_guard
+    for name in ("AOS_EXTRACT_MAX_CHILDREN", "AOS_EXTRACT_MAX_KILLS", "AOS_EXTRACT_KILL_WINDOW_SECONDS", "AOS_EXTRACT_SLOT_WAIT_SECONDS"):
+        monkeypatch.delenv(name, raising=False)
+    extraction_guard.reset()
+    yield
+    extraction_guard.reset()

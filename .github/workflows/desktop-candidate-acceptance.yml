@@ -148,6 +148,10 @@ jobs:
       - name: Compact multi-domain functional gate (legal, medical, financial, business workflows; no model, then a misbehaving model), on the installed candidate
         shell: bash
         run: python packaging/acceptance/functional_gate.py --sidecar "$SIDECAR" --pack packaging/acceptance/functional_pack --modes det,robust --public-only --out fg-evidence
+      - name: Hostile documents against the installed extraction path (memory and time limits, kill budgets, orphans, concurrency; about 2 minutes, any OS)
+        shell: bash
+        timeout-minutes: 6
+        run: python packaging/acceptance/hostile_extraction.py --sidecar "$SIDECAR" --out hx-evidence
       - name: Browser for the UI workflows
         shell: bash
         run: |
@@ -225,6 +229,7 @@ jobs:
             native_result.json
             uc-evidence/user-context-acceptance.json
             fg-evidence/functional-gate.json
+            hx-evidence/hostile-extraction.json
             dashboards_check.json
             ui_result.json
             context_ui_result.json
