@@ -260,7 +260,7 @@ try {
     await nav('Activity'); await tab('Sent and done'); await sleep(1300);
     await p.getByRole('region', { name: 'Not confirmed' }).waitFor();
     const banner = await p.getByRole('region', { name: 'Not confirmed' }).innerText(); const s1 = await shot('receipts-unknown-outcome-banner');
-    await work(); await tick(); await sleep(1500);
+    await work(); await sleep(7000);                                                                          // time passes: a later pass and the screen's own polling (the scheduler's tick would reconcile it by reading; this step shows the person's own check)
     assert((await cal.live()).length === live0 + 1, 'something was booked again');
     await p.getByRole('button', { name: /Open: .*Sent, but not confirmed/ }).first().click(); await p.getByRole('button', { name: 'Ask the provider what happened' }).waitFor(); const s2 = await shot('receipts-unknown-outcome-record');
     await p.getByRole('button', { name: 'Ask the provider what happened' }).click(); await sleep(1500);
