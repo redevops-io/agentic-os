@@ -122,7 +122,7 @@ def test_descriptors_are_generic_and_mode_neutral(world):
     d = world.get(V1 + "/descriptors").json()
     assert d["schema"] == "aos.integration-ui/v1" and d["kind"] == "descriptors" and d["tenant"] == "local"
     assert all(d["features"][k] for k in ("policies", "kill_switch", "receipts", "bindings", "routes", "context_schemas", "credential_write", "timelines"))
-    assert {c["id"] for c in d["capabilities"]} == {"comms.send", "crm.person.upsert", "crm.opportunity.create", "crm.opportunity.update_stage"}
+    assert {c["id"] for c in d["capabilities"]} == {"comms.send", "crm.person.upsert", "crm.opportunity.create", "crm.opportunity.update_stage", "crm.company.upsert", "social.post.publish", "billing.refund.execute"}
     send = next(c for c in d["capabilities"] if c["id"] == "comms.send")
     assert send["effect"] == "external_communication" and send["card"] == "external_communication" and send["roles"] == ["messaging.email"]
     assert [r["id"] for r in d["roles"]] == ["crm", "messaging.email"]
@@ -184,7 +184,7 @@ def test_the_policy_form_comes_from_the_connections_provider(world):
     assert "discount" not in [o["value"] for o in f["properties"]["message_classes"]["items"]["enum"]]
     assert world.get(V1 + "/policy-schema?binding_id=nope").status_code == 404
     g = world.get(V1 + "/policy-schema?binding_id=b-crm&authority=terms_grant").json()["form"]
-    assert {o["value"] for o in g["properties"]["operations"]["items"]["enum"]} == {"crm.person.upsert", "crm.opportunity.create", "crm.opportunity.update_stage"}
+    assert {o["value"] for o in g["properties"]["operations"]["items"]["enum"]} == {"crm.person.upsert", "crm.company.upsert", "crm.opportunity.create", "crm.opportunity.update_stage"}
 
 
 def test_create_inspect_pause_resume_mode_revoke_a_standing_policy(world):
