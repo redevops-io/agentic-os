@@ -152,6 +152,10 @@ jobs:
         shell: bash
         timeout-minutes: 6
         run: python packaging/acceptance/hostile_extraction.py --sidecar "$SIDECAR" --out hx-evidence
+      - name: Demo and sample isolation on the installed candidate (no sample data on a real installation, no invented state or answers; four install states, every GET route, 88 questions; about 1 minute, any OS)
+        shell: bash
+        timeout-minutes: 8
+        run: python packaging/acceptance/demo_isolation.py --sidecar "$SIDECAR" --out demoiso-evidence
       - name: Browser for the UI workflows
         shell: bash
         run: |
@@ -167,6 +171,12 @@ jobs:
         env:
           PW_ROOT: ${{ github.workspace }}/uiroot
         run: node packaging/acceptance/context_ui.mjs "$SIDECAR" context_ui_result.json
+      - name: Demo and sample isolation in the UI, in a real browser against the installed candidate (every screen and tab, the Sidekick panel, four install states, the hosted demo as the negative control; about 5 minutes)
+        shell: bash
+        timeout-minutes: 15
+        env:
+          PW_ROOT: ${{ github.workspace }}/uiroot
+        run: python packaging/acceptance/demo_isolation.py --ui --sidecar "$SIDECAR" --out demoiso-ui-evidence
 
       # ── the launcher window itself (WebDriver through tauri-driver; macOS has no driver for its web view) ─────────────
       - name: Linux - the launcher window (Start, Stop, About, close) under a virtual display
@@ -230,6 +240,9 @@ jobs:
             uc-evidence/user-context-acceptance.json
             fg-evidence/functional-gate.json
             hx-evidence/hostile-extraction.json
+            demoiso-evidence/demo-isolation.json
+            demoiso-ui-evidence/demo-isolation-ui.json
+            demoiso-ui-evidence/ui-sweep/empty/*.png
             dashboards_check.json
             ui_result.json
             context_ui_result.json
