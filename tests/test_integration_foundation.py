@@ -388,7 +388,10 @@ def test_the_policy_table_loads_through_the_shared_contract_and_restricted_provi
     for p in pols.values():
         assert all(not d.learning_allowed and not d.training_allowed for d in p.data_use)       # excluded by default everywhere
         assert {d.data_class for d in p.data_use} == set(DataClass)
-    assert pols["whatsapp_business"].restricted and pols["messenger"].restricted and pols["gmail"].restricted
+    assert pols["whatsapp_business"].restricted and pols["messenger"].restricted and pols["gmail"].restricted and pols["instagram"].restricted
+    raw = yaml.safe_load((ROOT / "agentic_os/integrations/business/connector_capabilities.yaml").read_text())["provider_policies"]
+    for name in ("whatsapp_business", "messenger", "instagram", "gmail"):
+        assert set(raw[name]["data_use"]) == {c.value for c in DataClass}, name                  # stated in the table, not only defaulted
     assert not pols["telegram"].restricted and not pols["stripe"].restricted
 
 

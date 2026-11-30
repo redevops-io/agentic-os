@@ -148,6 +148,15 @@ provider_policies:
   whatsapp_business:
     policy_version: "2026-11-30"
     restricted: true                        # Business terms s4.7: platform data may not be used to train or improve AI systems
+    # What may be done with the provider's data, per class: stored under the tenant's own retention policy (retention_days unset), never
+    # used for learning or training. Stated here for the restricted providers so a reviewer sees it; an unstated class gets the same default.
+    data_use: &restricted_data_use
+      raw_messages:          {learning_allowed: false, training_allowed: false}
+      derived_relationships: {learning_allowed: false, training_allowed: false}
+      embeddings:            {learning_allowed: false, training_allowed: false}
+      caches:                {learning_allowed: false, training_allowed: false}
+      execution_traces:      {learning_allowed: false, training_allowed: false}
+      runtime_learning:      {learning_allowed: false, training_allowed: false}
     terms_ref: "WhatsApp Business Platform terms, last modified 2026-09-23; pricing and messaging-limits pages read 2026-11-30"
     environments: [sandbox, production]
     supported_operations: [chat.message.send]
@@ -168,6 +177,7 @@ provider_policies:
   messenger:
     policy_version: "2026-11-30"
     restricted: true                        # Meta Platform Terms: platform data and what is derived from it are covered
+    data_use: *restricted_data_use
     terms_ref: "Meta Messenger Platform policy and Platform Terms (updated 2026-02-03), read 2026-11-30"
     environments: [sandbox, production]
     supported_operations: [chat.message.send]
@@ -182,6 +192,7 @@ provider_policies:
   instagram:
     policy_version: "2026-11-30"
     restricted: true
+    data_use: *restricted_data_use
     terms_ref: "Meta Instagram messaging policy and Platform Terms (updated 2026-02-03), read 2026-11-30"
     environments: [sandbox, production]
     supported_operations: [chat.message.send]
@@ -205,6 +216,7 @@ provider_policies:
   gmail:
     policy_version: "2026-11-30"
     restricted: true                        # treated as restricted until the Google API Services user-data policy is read and says otherwise
+    data_use: *restricted_data_use
     terms_ref: "Gmail API usage limits read 2026-11-30; the user-data policy and the restricted-scope assessment were NOT read from an official page (secondary source only)"
     environments: [sandbox, production]     # a dedicated test account
     supported_operations: [email.message.send, email.message.read]
