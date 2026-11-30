@@ -8,15 +8,17 @@ zlib/ASCII85 that expand to tens of MB) and sent through ``extract_isolated``, t
 * a child that is KILLED (time or memory) is counted against a per-run budget, after which the remaining PDF/DOCX files are skipped
   as ``limit_exceeded`` without starting a process.
 
-Version sensitivity (measured 2026-11-30 on macOS arm64, Python 3.12): ``test_pypdf_7_2_0_bounds_*`` need the pinned pypdf. On 6.19.0 the
-Flate ``q`` flood grew the child to 5.7 GB (20 s, stopped by the wall clock) and the xref-stream flood took 20 s at 1.1 GB: there the
-CHILD IS KILLED (by the memory cap or the clock) instead of pypdf refusing the file in under 2 s, so these two tests fail on 6.19.0 and
-pass on 7.2.0 (and on 6.21.4). They are marked ``xfail`` when an older pypdf is installed (a stale developer venv); CI installs the pin.
+Version (decided 2026-11-30): these tests run against the pypdf the lock files pin, 7.2.0, and are deterministic there: no xfail, no xpass.
+``test_installed_pypdf_is_the_locked_one`` fails when anything else is installed, so CI can never run this file on another version silently.
+What was measured on the older ones is documentation only (pypdf security review, 2026-11-30, macOS arm64, Python 3.12): on 6.19.0 the Flate ``q``
+flood grew the child to 5.7 GB (20 s, stopped by the wall clock) and the xref-stream flood took 20 s at 1.1 GB, so there the CHILD IS KILLED
+instead of pypdf refusing the file in under 2 s; 6.21.4 and 7.2.0 refuse both in seconds with no kill.
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import textwrap
@@ -44,13 +46,14 @@ WALL_BOUND = 25.0
 PEAK_BOUND = 2048 * MIB
 
 
-def _pypdf_version() -> tuple:
-    return tuple(int(p) for p in pypdf.__version__.split(".")[:3] if p.isdigit())
-
-
-needs_pinned_pypdf = pytest.mark.xfail(
-    _pypdf_version() < (7, 2, 0), strict=False,
-    reason="this input is bounded by pypdf itself only from 6.21.3/7.x; the killed-child path (cap, clock) is what older versions rely on")
+def locked_pypdf_versions() -> Dict[str, str]:
+    """{lock file: the pypdf version it pins}, read from packaging/locks (a line ``pypdf==X \\``)."""
+    out: Dict[str, str] = {}
+    for lock in sorted((Path(REPO) / "packaging" / "locks").glob("requirements-*.lock")):
+        m = re.search(r"^pypdf==([0-9][0-9A-Za-z.]*)", lock.read_text(encoding="utf-8"), re.M)
+        assert m, f"{lock.name} does not pin pypdf"
+        out[lock.name] = m.group(1)
+    return out
 
 
 # ── building hostile files ───────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -211,11 +214,18 @@ def test_each_hostile_pdf_ends_as_a_skip_within_bounds(corpus, name):
         assert (res["status"], res["reason"], res["kills"]) == ("skipped", "limit_exceeded", 1), res
 
 
-@needs_pinned_pypdf
+def test_installed_pypdf_is_the_locked_one():
+    """The tests below describe pypdf 7.2.0. Every lock pins the same version, and it is the one installed (CI installs the lock with hashes)."""
+    locks = locked_pypdf_versions()
+    assert set(locks) == {"requirements-linux.lock", "requirements-macos.lock", "requirements-windows.lock"}, locks
+    assert set(locks.values()) == {pypdf.__version__}, f"installed pypdf {pypdf.__version__}, locks pin {locks}: install the lock before running this file"
+    assert pypdf.__version__ == "7.2.0"       # the version the expectations below were measured on; change both together
+
+
 @pytest.mark.parametrize("name", ["flate_q_flood", "xref_stream_flood"])
 def test_pypdf_7_2_0_bounds_the_input_itself_without_a_kill(corpus, name):
-    """The two inputs that were stopped only by the clock on 6.19.0 (5.7 GB, and 20 s at 1.1 GB): the pinned pypdf refuses them in
-    seconds, with no child killed. FAILS on 6.19.0 (the child is killed by the memory cap or the clock); passes on 7.2.0 and 6.21.4."""
+    """The two inputs that were stopped only by the clock on 6.19.0 (5.7 GB, and 20 s at 1.1 GB): the locked pypdf refuses them in
+    seconds, with no child killed."""
     res = run_case(corpus[name])
     assert_bounded(res)
     assert res["kills"] == 0, res
@@ -244,7 +254,7 @@ def test_a_run_stops_starting_children_after_the_kill_budget(tmp_path, monkeypat
     root = tmp_path / "docs"
     root.mkdir()
     for i in range(8):
-        (root / f"h{i}.pdf").write_bytes(b"%PDF-1.4\n")
+        (root / f"h{i}.pdf").write_bytes(b"%PDF-1.4\n%" + b"%d" % i)       # distinct content: a repeated file is a different mechanism (a known killer)
     (root / "note.md").write_text("an ordinary note about pelicans\n", encoding="utf-8")
     store = FtsStore(str(tmp_path / "idx" / "s.sqlite"), limits=StoreLimits(max_child_kills=2, child_timeout_seconds=0.7))
     t = time.monotonic()
@@ -267,8 +277,10 @@ def test_the_budget_object_counts_only_kills_and_zero_means_unlimited(tmp_path, 
     assert extract_isolated(str(f), timeout=30, budget=b).reason == "limit_exceeded" and time.monotonic() - t < 1 and b.refused == 1
     assert not KillBudget(0).exhausted
     monkeypatch.setattr(isolated, "build_command", lambda path, limits, timeout: [sys.executable, "-c", "import sys; sys.exit(3)"])
+    other = tmp_path / "g.pdf"                                     # (f is remembered as a file that killed a child: extraction_guard.py)
+    other.write_bytes(b"%PDF-1.4\n%other")
     fresh = KillBudget(1)
-    assert extract_isolated(str(f), timeout=30, budget=fresh).reason == "malformed" and fresh.kills == 0     # a crash is not a kill
+    assert extract_isolated(str(other), timeout=30, budget=fresh).reason == "malformed" and fresh.kills == 0     # a crash is not a kill
 
 
 def test_an_ordinary_run_reports_nothing_extra(tmp_path):

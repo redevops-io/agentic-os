@@ -43,20 +43,32 @@ def parse_argv(argv: Sequence[str]) -> Optional[Tuple[str, Limits, int, int]]:
     return (path, limits, cpu, mem) if path else None
 
 
-def apply_rlimits(cpu: int, mem: int) -> None:
-    """Best effort (POSIX only, and macOS ignores RLIMIT_AS): a failure to lower a limit is not a reason to refuse to run."""
+def apply_rlimits(cpu: int, mem: int) -> Dict[str, int]:
+    """Best effort (POSIX only, and macOS ignores RLIMIT_AS): a failure to lower a limit is not a reason to refuse to run.
+
+    Returns what is in force afterwards, read back from the OS (soft limits; -1 = unlimited, key absent = not available here), so the
+    parent can report it: ``{"rlimit_as": bytes, "rlimit_cpu": seconds}``.
+    """
+    applied: Dict[str, int] = {}
     try:
         import resource
     except ImportError:                                        # Windows: the parent's wall-clock kill is the limit
-        return
-    for which, value in ((getattr(resource, "RLIMIT_CPU", None), cpu), (getattr(resource, "RLIMIT_AS", None), mem)):
-        if which is None or value <= 0:
+        return applied
+    for name, which, value in (("rlimit_cpu", getattr(resource, "RLIMIT_CPU", None), cpu), ("rlimit_as", getattr(resource, "RLIMIT_AS", None), mem)):
+        if which is None:
             continue
+        if value > 0:
+            try:
+                _soft, hard = resource.getrlimit(which)
+                resource.setrlimit(which, (value if hard == resource.RLIM_INFINITY else min(value, hard), hard))
+            except (ValueError, OSError):
+                pass
         try:
-            _soft, hard = resource.getrlimit(which)
-            resource.setrlimit(which, (value if hard == resource.RLIM_INFINITY else min(value, hard), hard))
+            soft = resource.getrlimit(which)[0]
+            applied[name] = -1 if soft == resource.RLIM_INFINITY else int(soft)
         except (ValueError, OSError):
             pass
+    return applied
 
 
 def run(argv: Sequence[str], out: Any = None) -> int:
@@ -65,12 +77,14 @@ def run(argv: Sequence[str], out: Any = None) -> int:
         sys.stderr.write(USAGE)
         return 2
     path, limits, cpu, mem = parsed
-    apply_rlimits(cpu, mem)
+    applied = apply_rlimits(cpu, mem)
     try:
         result: ExtractResult = extract_text(path, limits)
     except BaseException:                                      # noqa: BLE001 - MemoryError and the like: still one JSON object
         result = skipped("limit_exceeded")
-    payload = json.dumps(result.to_dict(), ensure_ascii=False).encode("utf-8", "replace")
+    body = result.to_dict()
+    body["applied"] = applied                                  # the limits this process is really under (the parent reports them in /api/context/state)
+    payload = json.dumps(body, ensure_ascii=False).encode("utf-8", "replace")
     stream = out if out is not None else sys.stdout.buffer
     stream.write(payload + b"\n")
     stream.flush()

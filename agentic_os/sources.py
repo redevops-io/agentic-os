@@ -330,6 +330,13 @@ class IndexReport:
     chunks: int = 0
     skipped: int = 0
     skipped_reasons: Mapping[str, int] = field(default_factory=dict)
+    #: of the ``limit_exceeded`` skips, how many were refused without starting a child and why (``run_kill_budget``, ``process_kill_budget``,
+    #: ``known_killer``, ``busy``: agentic_os/knowledge/extraction_guard.py); empty when none
+    skipped_detail: Mapping[str, int] = field(default_factory=dict)
+    #: up to 50 of the documents that could not be read, each ``{"file", "reason"[, "detail"]}`` (not the ones left out by type, exclusion or link)
+    skipped_documents: Sequence[Mapping[str, str]] = ()
+    children_killed: int = 0                 # extraction children this pass killed (time or memory); 0 when none
+    joined_running_pass: bool = False        # this request was identical to one already running and received its result
 
 
 @dataclass
@@ -419,6 +426,14 @@ class LocalFilesConnector:
             rep = report_fn(project_id, source_id, eligible)
             indexed, skipped = rep.files, skipped + rep.skipped
             extra = {"chunks": rep.chunks, "index_skipped": dict(rep.skipped_reasons)}
+            if rep.skipped_detail:
+                extra["index_skipped_detail"] = dict(rep.skipped_detail)
+            if rep.skipped_documents:
+                extra["index_skipped_documents"] = [dict(d) for d in rep.skipped_documents]
+            if rep.children_killed:
+                extra["index_children_killed"] = rep.children_killed
+            if rep.joined_running_pass:
+                extra["joined_running_pass"] = True
         else:
             indexed = self.indexer.index(project_id, source_id, eligible)
         fingerprint = content_hash({"files": sorted(seen)})
