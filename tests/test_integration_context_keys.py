@@ -233,3 +233,27 @@ def test_the_assessments_key_list_is_declared():
             "escalate.rules", "approve.over", "scheduling.slot_minutes", "scheduling.buffer"} <= declared
     assert not any(k.split(".")[0] in ck.REQUIRED_RESERVED_ROOTS or k.split(".")[0] in ("approval", "policy", "authority", "grant", "permission", "egress", "credential")
                    for k in declared)
+
+
+# ═══ a value that cannot be used is a reason to wait, never a constraint silently dropped ═══════════════
+def test_an_unusable_constraint_blocks_the_proposal_rather_than_being_ignored():
+    for key, bad in (("business.hours", "nine to five"), ("comms.quiet_hours", {"start": "9pm"})):
+        p = pr.propose_outreach(res({key: bad}), now=NOW, facts={}, channels_available=["email"])
+        assert p["proposable"] is False and p["blocked"][0]["code"] == "invalid_constraint" and key in p["blocked"][0]["reason"] and p["send_not_before"] is None
+    s = pr.propose_slots(res({"business.hours": 42}), now=NOW, busy=[])
+    assert s["slots"] == [] and s["blocked"][0]["code"] == "invalid_constraint"
+    # the shorthand that the context screen accepts is read the same way here
+    short = {"timezone": "UTC", "days": ["fri"], "open": "09:00", "close": "17:00"}
+    assert pr.propose_outreach(res({"business.hours": short}), now=NOW, facts={}, channels_available=["email"])["send_not_before"] == NOW + 3600
+
+
+def test_an_unusable_criterion_or_rule_is_reported_not_skipped_quietly():
+    a, c = conv("qualify.criteria", [crit("ok", "budget", ">=", 5, 1), ("uc_bad", {"id": "BAD", "weight": 0})])
+    r = res()
+    r.applied, r.conventions = a, c
+    q = pr.score_lead(r, {"budget": 9})
+    assert q["status"] == "needs_attention" and q["invalid_entries"][0]["entry_id"] == "uc_bad" and q["invalid_entries"][0]["code"] == "invalid_constraint"
+    a, c = conv("escalate.rules", [("uc_r", {"id": "r", "when": {"field": "a", "op": "==", "value": 1}, "then": "alex"})])
+    r.applied, r.conventions = a, c
+    e = pr.route_escalation(r, {"a": 1})
+    assert e["needs_review"] is True and e["escalate"] is False and e["invalid_entries"][0]["entry_id"] == "uc_r"
