@@ -274,3 +274,16 @@ def test_every_changing_context_route_has_a_human_only_policy(w):
                                  store=w.app.state.user_context.store, app_store=None, registry=default_registry)
     assert set(policies) == routes
     assert {p.access for p in policies.values()} == {"human_only"}
+
+
+def test_nothing_an_agent_can_reach_changes_the_persons_context(w):
+    """Agent-proposed edits are NOT in this release. Until they exist (as an approval the person decides), no capability and no route an agent holds may write
+    context, so a hostile document or a confused agent cannot alter the person's rules."""
+    agent = w.connect_agent(["projects.read", "missions.read", "sources.read", "knowledge.read", "dashboards.read"])
+    listed = w.get("/api/agent-gateway/capabilities", headers={"Authorization": f"Bearer {agent.token}"}).json()["capabilities"]
+    names = {c["name"] for c in listed}
+    assert "knowledge.search" in names and not {n for n in names if n.startswith(("context.", "followup.", "workflows.", "model_egress."))}
+    before = w.get("/api/context/export").json()["digest"]
+    for name in ("context.add_entry", "context.request_entry", "followup.apply", "workflows.followup_apply"):
+        assert agent.invoke(name)["http"] in (400, 403, 404, 422) or agent.invoke(name).get("status") != "ok"
+    assert w.get("/api/context/export").json()["digest"] == before
