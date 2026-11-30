@@ -134,3 +134,17 @@ def test_the_route_list_is_the_apps_own_and_nothing_but_static_assets_is_left_ou
     for r in di.get_routes(ins.target):
         concrete = [p for p in swept_paths if p.count("/") == r["path"].count("/")]
         assert concrete, "no request was made for %s" % r["path"]
+
+
+@pytest.mark.parametrize("name", STATES)
+def test_the_backend_says_nothing_is_there_where_the_ui_still_paints_demo_chrome(name):
+    """The pinned Projects UI draws "Next: Draft response, Create mission, Track topic" and a "live" chip on Work > Social, and a "fixture" chip on Connections > Deployment health,
+    whatever it is sent (packaging/acceptance/demo_isolation.py KNOWN_UI_FINDINGS). What the backend can do is send the strictest honest values; they are pinned here."""
+    ins, (results, _) = swept(name)
+    social = results["/api/projects/main/social-intelligence"][1]
+    assert social["data_source"].startswith("none") and social["sources"] == [] and social["proposed_actions"] == [] and social["opportunity_cards"] == []
+    assert social["observations"] == 0 and social["opportunities"]["total"] == 0 and social["market_signals"] == 0
+    inspection = results["/api/projects/main/deployment-inspection"][1]
+    assert inspection["boundary"]["inspection"] == "unavailable" and inspection["connected"] is False and inspection["target"] == ""
+    assert inspection["kpis"] == [] and inspection["findings"] == [] and inspection["proposed_actions"] == [] and inspection["governed_action"] is None
+    assert inspection["finding_count"] == 0 and not inspection.get("sample_sources")

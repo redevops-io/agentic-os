@@ -171,6 +171,12 @@ jobs:
         env:
           PW_ROOT: ${{ github.workspace }}/uiroot
         run: node packaging/acceptance/context_ui.mjs "$SIDECAR" context_ui_result.json
+      - name: Demo and sample isolation in the UI, in a real browser against the installed candidate (every screen and tab, the Sidekick panel, four install states, the hosted demo as the negative control; about 5 minutes)
+        shell: bash
+        timeout-minutes: 15
+        env:
+          PW_ROOT: ${{ github.workspace }}/uiroot
+        run: python packaging/acceptance/demo_isolation.py --ui --sidecar "$SIDECAR" --out demoiso-ui-evidence
 
       # ── the launcher window itself (WebDriver through tauri-driver; macOS has no driver for its web view) ─────────────
       - name: Linux - the launcher window (Start, Stop, About, close) under a virtual display
@@ -235,6 +241,8 @@ jobs:
             fg-evidence/functional-gate.json
             hx-evidence/hostile-extraction.json
             demoiso-evidence/demo-isolation.json
+            demoiso-ui-evidence/demo-isolation-ui.json
+            demoiso-ui-evidence/ui-sweep/empty/*.png
             dashboards_check.json
             ui_result.json
             context_ui_result.json
