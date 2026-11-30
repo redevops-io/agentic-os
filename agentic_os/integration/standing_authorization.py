@@ -601,19 +601,23 @@ class StandingAuthorizer:
         ``execution=False`` nothing is reserved. With ``execution=True`` the call, spend and rate allowance is reserved atomically
         (keyed by the effect, so a retry never counts twice); the caller must then :meth:`begin_dispatch`, and settle or release it."""
         phase = "execution" if execution else "approval"
+        d = self._decide(effect, cost_minor, metered, currency, execution)
+        self._audit(effect, phase, d, cost_minor, shadow=d.shadow)
+        return d
+
+    def preview(self, effect: Any, *, cost_minor: int, metered: bool = False, currency: str = "") -> StandingDecision:
+        """The same answer as an approval-time :meth:`authorize`, for a screen: nothing is reserved and nothing is recorded."""
+        return self._decide(effect, cost_minor, metered, currency, False)
+
+    def _decide(self, effect: Any, cost_minor: int, metered: bool, currency: str, execution: bool) -> StandingDecision:
         policy = self.store.policy(effect.tenant, effect.grant_id)
         if policy is None:
-            d = _no("standing_no_policy", "no such standing authorization for this tenant", effect.grant_id)
-            self._audit(effect, phase, d, cost_minor)
-            return d
+            return _no("standing_no_policy", "no such standing authorization for this tenant", effect.grant_id)
         st = self.store.state(policy.tenant, policy.policy_id)
         d = self._static(effect, policy, st) or self._dynamic(effect, policy, cost_minor, metered, currency, execution and st["mode"] == MODE_ENFORCE)
-        if st["mode"] == MODE_SHADOW and not (d.code in ("standing_revoked", "standing_killed", "standing_expired")):
-            d = StandingDecision(False, "standing_shadow", "this policy is in shadow mode: it records what it would allow and authorizes nothing",
-                                 policy.policy_id, shadow=True, would_allow=d.allowed or d.code == "ok")
-            self._audit(effect, phase, d, cost_minor, shadow=True)
-            return d
-        self._audit(effect, phase, d, cost_minor)
+        if st["mode"] == MODE_SHADOW and d.code not in ("standing_revoked", "standing_killed", "standing_expired"):
+            return StandingDecision(False, "standing_shadow", "this policy is in shadow mode: it records what it would allow and authorizes nothing",
+                                    policy.policy_id, shadow=True, would_allow=d.allowed)
         return d
 
     def _dynamic(self, effect: Any, policy: StandingPolicy, cost_minor: int, metered: bool, currency: str, reserve: bool) -> StandingDecision:
