@@ -141,7 +141,7 @@ try {
     const form = p.getByRole('form', { name: 'Add a setting with several parts' });
     await form.getByLabel('What to set').selectOption({ label: 'When your business works' });
     await form.getByLabel(/^Time zone/).fill('Mars/Base');
-    await form.getByLabel(/Choose one to add to days and hours/).selectOption('mon'); await form.getByRole('button', { name: 'Add', exact: true }).click();
+    await form.getByLabel(/Add to days and hours/).selectOption('mon'); await form.getByRole('button', { name: 'Add', exact: true }).click();
     await form.getByLabel(/^Opens/).fill('17:00'); await form.getByLabel(/^Closes/).fill('09:00');
     await form.getByRole('button', { name: 'Save', exact: true }).click(); await sleep(500);
     const summary = await p.getByRole('alert', { name: 'Some answers need another look' }).innerText();
@@ -290,6 +290,8 @@ try {
     return { reason_required: true, messages_before_and_after: [before, await messages()], released_audit_rows: audit.length };
   });
 
+  const tabBack = async (pol) => { await nav('Approvals'); await tab('Allowed on its own'); await p.getByRole('button', { name: /^Open: Send, by email/ }).first().click(); await p.getByRole('button', { name: 'Resume' }).click(); await sleep(600); };
+
   await step('(4) a message nothing covers waits as a typed card: masked recipient, how, what it says, when, cost, consent, rules, and what allows it', async () => {
     await nav('Approvals'); await tab('Allowed on its own'); await sleep(500);
     const pol = (await api('GET', V1 + '/policies?authority=standing_policy')).json.items[0];
@@ -312,7 +314,6 @@ try {
     await tabBack(pol);
     return { card: card.replace(/\s+/g, ' ').slice(0, 900), rows_still_available: plain === 1, axe: a, shots: [wide, narrow] };
   });
-  const tabBack = async (pol) => { await nav('Approvals'); await tab('Allowed on its own'); await p.getByRole('button', { name: /^Open: Send, by email/ }).first().click(); await p.getByRole('button', { name: 'Resume' }).click(); await sleep(600); };
 
   await step('(6) switching a connection: what ends is shown first, nothing follows, and the new connection is the one used', async () => {
     await nav('Connections'); await tab('Other services'); await p.getByRole('tab', { name: 'Which one is used' }).click(); await sleep(700);
