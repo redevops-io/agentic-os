@@ -82,6 +82,8 @@ def extract_text(path: str, limits: Limits = Limits()) -> ExtractResult:
         return skipped(s.reason)
     except (OSError, ValueError):
         return skipped("unreadable")
+    except MemoryError:                                        # the memory limit of the child (RLIMIT_AS, or the Windows Job Object) was met: say so
+        return skipped("limit_exceeded")
     except Exception:                                          # noqa: BLE001 - a parser bug on hostile input is a skipped file, not a crash
         return skipped("malformed")
 
@@ -189,6 +191,8 @@ def _pdf(f: Any, limits: Limits) -> ExtractResult:
                 return skipped("limit_exceeded")
     except _Skip:
         raise
+    except MemoryError:                                        # the child's memory limit: a limit, not a malformed file
+        return skipped("limit_exceeded")
     except Exception:                                          # noqa: BLE001 - pypdf raises many types (and RecursionError) on hostile input
         return skipped("malformed")
     if not parts:
