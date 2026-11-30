@@ -53,6 +53,7 @@ providers:
     capabilities:
       crm.person.read:               {status: VERIFIED, tier: 1, write: false, verification: contract}
       crm.person.upsert:             {status: VERIFIED, tier: 2, write: true,  verification: contract}
+      crm.company.upsert:            {status: VERIFIED, tier: 2, write: true,  verification: contract}   # TwentyWriteClient behind the boundary (I-5): fixture-tested (tests/test_boundary_migration.py), never run against a Twenty
       crm.opportunity.create:        {status: VERIFIED, tier: 2, write: true,  verification: contract}
       crm.opportunity.update_stage:  {status: VERIFIED, tier: 2, write: true,  verification: contract}
 
@@ -247,7 +248,7 @@ provider_policies:
     restricted: false                       # the customer's own CRM (their cloud workspace or a self-hosted instance): no platform data-use terms apply to their own records
     terms_ref: "the customer's own Twenty workspace or self-hosted instance; Twenty's published API rate limit was NOT read, the quota below is a conservative local bound"
     environments: [sandbox, production]
-    supported_operations: [crm.person.upsert, crm.opportunity.create, crm.opportunity.update_stage]
+    supported_operations: [crm.person.upsert, crm.company.upsert, crm.opportunity.create, crm.opportunity.update_stage]
     quotas:
       - {name: local_api_rate, limit: 60, period_seconds: 60, scope: credential}
     cost: {currency: USD, metered_by: none, default_cost_minor: 0}
@@ -260,6 +261,89 @@ provider_policies:
     supported_operations: [crm.contact.upsert, crm.note.create]
     quotas:
       - {name: private_app_burst, limit: 100, period_seconds: 10, scope: credential}   # 100/10 s on the lowest tier
+    cost: {currency: USD, metered_by: none, default_cost_minor: 0}
+
+  # ── providers added with the boundary migration (integration phase I-5). None of their terms or limits was read for this entry: every quota below is a conservative
+  # local bound, stated as such; `terms_ref` says what was NOT read so a reviewer sees it. Nothing here was run against the provider (fixture-tested).
+  postmark:
+    policy_version: "2026-11-30"
+    restricted: false
+    terms_ref: "Postmark's sending limits and terms were NOT read for this entry; the quota is a conservative local bound"
+    environments: [sandbox, production]
+    supported_operations: [email.message.send]
+    quotas:
+      - {name: local_send_rate, limit: 60, period_seconds: 60, scope: credential, operation: email.message.send}
+    cost: {currency: USD, metered_by: none, default_cost_minor: 0}
+
+  smtp:
+    policy_version: "2026-11-30"
+    restricted: false
+    terms_ref: "the customer's own mail server or relay: its limits are not known here; the quota is a conservative local bound"
+    environments: [sandbox, production]
+    supported_operations: [email.message.send]
+    quotas:
+      - {name: local_send_rate, limit: 30, period_seconds: 60, scope: credential, operation: email.message.send}
+    cost: {currency: USD, metered_by: none, default_cost_minor: 0}
+
+  slack:
+    policy_version: "2026-11-30"
+    restricted: false
+    terms_ref: "Slack's Web API rate limits and terms were NOT read for this entry; the quota is a conservative local bound"
+    environments: [sandbox, production]
+    supported_operations: [chat.message.send]
+    quotas:
+      - {name: local_post_rate, limit: 1, period_seconds: 1, scope: credential}
+    cost: {currency: USD, metered_by: none, default_cost_minor: 0}
+
+  msteams:
+    policy_version: "2026-11-30"
+    restricted: false
+    terms_ref: "Microsoft Graph throttling for Teams messages was NOT read for this entry; the quota is a conservative local bound"
+    environments: [sandbox, production]
+    supported_operations: [chat.message.send]
+    quotas:
+      - {name: local_post_rate, limit: 1, period_seconds: 1, scope: credential}
+    cost: {currency: USD, metered_by: none, default_cost_minor: 0}
+
+  google_chat:
+    policy_version: "2026-11-30"
+    restricted: false
+    terms_ref: "Google Chat API quotas were NOT read for this entry; the quota is a conservative local bound"
+    environments: [sandbox, production]
+    supported_operations: [chat.message.send]
+    quotas:
+      - {name: local_post_rate, limit: 1, period_seconds: 1, scope: credential}
+    cost: {currency: USD, metered_by: none, default_cost_minor: 0}
+
+  postiz:
+    policy_version: "2026-11-30"
+    restricted: false
+    terms_ref: "the customer's own Postiz instance (self-hosted) or workspace; its API limits were NOT read; the quota is a conservative local bound"
+    environments: [sandbox, production]
+    supported_operations: [content.publish]
+    quotas:
+      - {name: local_publish_rate, limit: 10, period_seconds: 60, scope: credential}
+    cost: {currency: USD, metered_by: none, default_cost_minor: 0}
+
+  meta:
+    policy_version: "2026-11-30"
+    restricted: true                        # Meta Platform Terms cover platform data; treated as restricted until read
+    data_use: *restricted_data_use
+    terms_ref: "Meta Graph API publishing limits and Platform Terms were NOT read for this entry; the quota is a conservative local bound"
+    environments: [sandbox, production]
+    supported_operations: [content.publish]
+    quotas:
+      - {name: local_publish_rate, limit: 5, period_seconds: 60, scope: credential}
+    cost: {currency: USD, metered_by: none, default_cost_minor: 0}
+
+  lago:
+    policy_version: "2026-11-30"
+    restricted: false
+    terms_ref: "the customer's own Lago (self-hosted or cloud) billing account; its API limits were NOT read; the quota is a conservative local bound"
+    environments: [sandbox, production]
+    supported_operations: [billing.refund.execute]
+    quotas:
+      - {name: local_refund_rate, limit: 10, period_seconds: 60, scope: credential}
     cost: {currency: USD, metered_by: none, default_cost_minor: 0}
 
 # ── provider onboarding: what an account needs before the product can use it ──────────────────────────────────────────────────────

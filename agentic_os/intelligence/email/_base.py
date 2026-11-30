@@ -15,6 +15,7 @@ from runtime_contracts.protocol import (
 )
 
 from ..adapters._http import Fetch, http_json
+from agentic_os.dispatch_guard import provider_effect
 
 
 def _now() -> str:
@@ -66,6 +67,7 @@ class HttpDeliveryProvider:
             observed_at=_now(), raw_response_digest=digest)
 
     # ── template send ──────────────────────────────────────────────────────────────────────────────────
+    @provider_effect("email.message.send")
     def send(self, request: EmailSendRequest) -> EmailDeliveryReceipt:
         if not self._cred:
             return self._receipt(request, status=EmailDeliveryStatus.FAILED,

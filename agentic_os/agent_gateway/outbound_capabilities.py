@@ -1,7 +1,7 @@
 """The outbound capabilities of the Governed Agent Gateway: the registered way to send a message or write a record in an external provider.
 
 ``register(registry, boundary)`` adds one capability per outbound operation (``comms.send``, ``crm.person.upsert``,
-``crm.opportunity.create``, ``crm.opportunity.update_stage``). Their handlers are the ones ``OutboundBoundary.handlers()`` returns and are the
+``crm.company.upsert``, ``crm.opportunity.create``, ``crm.opportunity.update_stage``, ``social.post.publish``, ``billing.refund.execute``). Their handlers are the ones ``OutboundBoundary.handlers()`` returns and are the
 only code in this repository that makes a provider adapter act (an adapter refuses a call without a ticket the boundary issues). The
 gateway's own pipeline runs first: visibility and permission, risk tier, budget, the approval gate (``boundary`` is the gateway's
 ``ApprovalStore`` for these capabilities, so the gate parks a card for a person or lets a covered call through), idempotency; the handler then
@@ -19,7 +19,8 @@ from .registry import CapabilityRegistry
 
 #: the permission names (grants) an outbound call needs; a deployment grants them to the principals that may act
 PERMISSIONS: Dict[str, str] = {"comms.send": "comms.send", "crm.person.upsert": "crm.write", "crm.opportunity.create": "crm.write",
-                               "crm.opportunity.update_stage": "crm.write"}
+                               "crm.opportunity.update_stage": "crm.write", "crm.company.upsert": "crm.write", "social.post.publish": "social.publish",
+                               "billing.refund.execute": "billing.refund"}
 
 _COMMON = {"binding_id": {"type": "string"}, "idempotency_key": {"type": "string", "minLength": 4, "maxLength": 200}, "grant_id": {"type": "string"},
            "cost_minor": {"type": "integer", "minimum": 0}, "provider": {"type": "string"}, "lead_ref": {"type": "string"}}
@@ -60,6 +61,29 @@ MANIFESTS: Tuple[CapabilityManifest, ...] = (
         approval_policy=ApprovalPolicy.REQUIRED, idempotent=True, provider="outbound",
         input_schema=_schema(("binding_id", "opportunity_ref", "stage", "idempotency_key"), opportunity_ref={"type": "string"}, stage={"type": "string"}),
         data_classes=(DataClass.INTERNAL,)),
+    CapabilityManifest(
+        "crm.company.upsert", "Create the company in the CRM connection unless one with the same domain already exists (never a second). Needs approval or a covering grant.",
+        CapabilityKind.DIRECT, permissions=(PERMISSIONS["crm.company.upsert"],), risk_tier=RiskTier.BOUNDED_WRITE, side_effecting=True,
+        approval_policy=ApprovalPolicy.REQUIRED, idempotent=True, provider="outbound",
+        input_schema=_schema(("binding_id", "name", "domain", "idempotency_key"), name={"type": "string"}, domain={"type": "string"}),
+        data_classes=(DataClass.INTERNAL,)),
+    CapabilityManifest(
+        "social.post.publish", "Publish one post to one channel through a connection (a social network or a scheduler). Consequential and public: a person approves exactly "
+        "this text, media and channel, one post at a time; no standing grant covers it. Pass an idempotency_key; the same key never posts twice.",
+        CapabilityKind.DIRECT, permissions=(PERMISSIONS["social.post.publish"],), risk_tier=RiskTier.CONSEQUENTIAL, side_effecting=True,
+        approval_policy=ApprovalPolicy.REQUIRED, idempotent=True, provider="outbound",
+        input_schema=_schema(("binding_id", "text", "idempotency_key"), text={"type": "string", "maxLength": 10000}, channel_ref={"type": "string"},
+                             media_sha256={"type": "string"}, media_ref={"type": "string"}, scheduled_for={"type": "string"}, link={"type": "string"},
+                             kind={"type": "string"}, media={"type": "object"}),
+        data_classes=(DataClass.PUBLIC,)),
+    CapabilityManifest(
+        "billing.refund.execute", "Refund part or all of one invoice through a billing connection. Moves money: a person approves exactly this invoice, amount and currency, "
+        "one refund at a time; no grant covers it. Pass an idempotency_key; the same key never refunds twice, and an unknown outcome is reconciled before any retry.",
+        CapabilityKind.DIRECT, permissions=(PERMISSIONS["billing.refund.execute"],), risk_tier=RiskTier.CRITICAL, side_effecting=True,
+        approval_policy=ApprovalPolicy.REQUIRED, idempotent=True, provider="outbound",
+        input_schema=_schema(("binding_id", "invoice_ref", "amount_minor", "currency", "idempotency_key"), invoice_ref={"type": "string"},
+                             amount_minor={"type": "integer", "minimum": 1}, currency={"type": "string", "minLength": 3, "maxLength": 3}, reason={"type": "string", "maxLength": 300}),
+        data_classes=(DataClass.FINANCIAL,)),
 )
 
 OUTBOUND_CAPABILITIES = tuple(m.name for m in MANIFESTS)
