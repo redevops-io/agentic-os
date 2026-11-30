@@ -89,7 +89,8 @@ providers:
   postiz:
     auth: api_key
     capabilities:
-      content.publish:     {status: VERIFIED, tier: 3, write: true,  verification: contract}
+      # a public post is a person's decision each time (workflow W3): human_required keeps it out of every standing policy at compile time, besides the boundary refusing a grant for it
+      content.publish:     {status: VERIFIED, tier: 3, write: true,  verification: contract, human_required: true}
 
   ayrshare:
     auth: api_key
@@ -334,6 +335,31 @@ provider_policies:
     supported_operations: [content.publish]
     quotas:
       - {name: local_publish_rate, limit: 5, period_seconds: 60, scope: credential}
+    cost: {currency: USD, metered_by: none, default_cost_minor: 0}
+
+  # TikTok and YouTube (workflow W3): for the DIRECT publishers of the separate social-media repository and startupblunders-publish-mcp, when they are given a boundary adapter. No
+  # adapter exists in this repository yet, so a binding to either is refused (no_adapter) today. NEITHER provider's terms or quotas were read: PROVIDER_RESTRICTIONS.md of
+  # 2026-11-30 does not cover them. The quotas are conservative local bounds, not the providers' figures, and are restricted until someone reads the pages and records the date.
+  tiktok:
+    policy_version: "2026-11-30"
+    restricted: true
+    data_use: *restricted_data_use
+    terms_ref: "TikTok Content Posting API terms, quotas and audit requirements were NOT read for this entry (not in PROVIDER_RESTRICTIONS.md); the quota is a conservative local bound"
+    environments: [sandbox, production]
+    supported_operations: [content.publish]
+    quotas:
+      - {name: local_publish_rate, limit: 5, period_seconds: 3600, scope: credential}
+    cost: {currency: USD, metered_by: none, default_cost_minor: 0}
+
+  youtube:
+    policy_version: "2026-11-30"
+    restricted: true
+    data_use: *restricted_data_use
+    terms_ref: "YouTube Data API terms and the daily quota cost of an upload were NOT read for this entry (not in PROVIDER_RESTRICTIONS.md); the quota is a conservative local bound"
+    environments: [sandbox, production]
+    supported_operations: [content.publish]
+    quotas:
+      - {name: local_upload_daily, limit: 5, period_seconds: 86400, scope: credential}
     cost: {currency: USD, metered_by: none, default_cost_minor: 0}
 
   lago:
