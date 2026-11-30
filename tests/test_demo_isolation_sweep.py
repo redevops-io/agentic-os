@@ -40,7 +40,8 @@ def test_the_install_is_really_in_the_state_it_is_named_for(name):
     sources = get("/api/projects/main/sources")[1]
     if name == "empty":
         assert (entries, agents, apps, egress, sources) == ([], [], [], [], [])
-        assert approvals == {"waiting": [], "recent": [], "problems": []}
+        assert {k: v for k, v in approvals.items() if k != "status"} == {"waiting": [], "recent": [], "problems": []}
+        assert approvals["status"]["state"] == "ok" and approvals["status"]["count"] == 0
     elif name == "partial":
         assert len(sources) == 1 and sources[0]["kind"] == "files" and len(entries) == 1 and agents == [] and apps == []
     elif name == "disconnected":
@@ -59,15 +60,18 @@ def test_the_flags_are_honest_and_the_lists_stay_empty(name):
     assert projects == [{"id": "main", "name": "Operations", "health": "ok", "sample": False}]
     cfg = results["/api/ui-config"][1]
     assert cfg["projections"]["basis"] != "sample" and cfg["drilldown"]["mounted"] is False
+    mine = di.own_approvals(results["/api/approvals"][1]["waiting"])          # what really waits in this installation's own Approvals is its person's, and the only thing listed
     for suffix in ("missions", "workflows", "attention", "discovery", "templates", "activity"):
-        assert results["/api/projects/main/" + suffix][1] == [], suffix
+        assert results["/api/projects/main/" + suffix][1] == [] or (suffix == "attention" and di._only_own_approvals(results["/api/projects/main/attention"][1], mine, "id")), suffix
+    assert len(results["/api/projects/main/attention"][1]) == len(mine)
     apps = results["/api/projects/main/apps"][1]
     assert apps == [] or (di.is_catalogue(apps) and {a["state"] for a in apps} == {"NOT_CONNECTED"}), apps          # empty, or the catalogue of what could be connected: none connected
     runtime = results["/api/projects/main/runtime"][1]
     assert runtime["apps"] == [] and runtime["sources"] == [] and runtime["models"] == []
     today = results["/api/projects/main/today"][1]
-    assert today["items"] == [] and today["basis"] == "none" and today["simulated_actions"] is False
-    assert results["/api/projects/main/priorities"][1]["surfaced"] == []
+    assert len(today["items"]) == len(mine) and all(i["source_app"] == "Approvals" for i in today["items"])
+    assert today["basis"] == "none" and today["simulated_actions"] is False
+    assert len(results["/api/projects/main/priorities"][1]["surfaced"]) == len(mine) and di._only_own_approvals(results["/api/projects/main/priorities"][1]["surfaced"], mine, "candidate_id")
     assert results["/api/app-directory"][1]["apps"] == []
     assert results["/api/projects/main/deployment-inspection"][1]["connected"] is False
     assert results["/api/projects/main/social-intelligence"][1]["observations"] == 0

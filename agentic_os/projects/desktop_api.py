@@ -28,6 +28,7 @@ from agentic_os.local_capability import SESSION_SCOPE_KEY
 from agentic_os.products.principal import LOCAL_OWNER
 
 from .approval_center import ApprovalCenter, DecisionRefused, Person
+from .pending import PendingDecisions
 
 #: the tenant of everything an installation's own agents do (local_agents.TENANT)
 TENANT = "local"
@@ -51,7 +52,7 @@ def _card(card: Any) -> Dict[str, Any]:
     return out
 
 
-def mount(app: Any, *, center: Optional[ApprovalCenter], agents: Optional[Any], app_store: Optional[Any],
+def mount(app: Any, *, center: Optional[ApprovalCenter], pending: Optional[Any] = None, agents: Optional[Any], app_store: Optional[Any],
           grantable: Callable[[], Mapping[str, str]]) -> Dict[str, RoutePolicy]:
     """Add the routes and return the policies of those that change something. ``agents`` is the local agent store (None:
     this installation connects none); ``grantable`` maps each permission this installation can give to what it means."""
@@ -72,9 +73,10 @@ def mount(app: Any, *, center: Optional[ApprovalCenter], agents: Optional[Any], 
         @app.get("/api/approvals")
         def _approvals(request: Request) -> Dict[str, Any]:
             person = require_local_person(request)
-            listing = center.listing(person)
-            return {"waiting": [_card(c) for c in listing["waiting"]], "recent": [_card(c) for c in listing["recent"]],
-                    "problems": listing["problems"]}
+            # the one reader every surface that counts what waits goes through (agentic_os/projects/pending.py)
+            read = (pending or PendingDecisions(center)).read(person, recent=20)
+            return {"waiting": [_card(c) for c in read.cards], "recent": [_card(c) for c in read.recent],
+                    "problems": list(read.notes) + ([read.reason] if read.state != "ok" else []), "status": read.as_dict()}
 
         @app.get("/api/approvals/{origin}/{record_id}")
         def _approval(origin: str, record_id: str, request: Request) -> Dict[str, Any]:

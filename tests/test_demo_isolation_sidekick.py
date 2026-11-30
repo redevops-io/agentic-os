@@ -58,12 +58,17 @@ def test_asking_sidekick_changes_nothing_in_the_installation(name):
 
 
 @pytest.mark.parametrize("name", STATES)
-def test_what_needs_me_says_nothing_needs_you_and_lists_nothing(name):
+def test_what_needs_me_says_nothing_needs_you_when_nothing_does_and_lists_only_what_really_waits(name):
     ins, rows, *_ = asked(name)
     mine = [r["reply"] for r in rows if r["category"] == "needs_me" and r["kind"] == "priorities"]
     assert mine, "no 'what needs me' question reached the priorities answer"
+    waiting = ins.target.get("/api/approvals")[1]["waiting"]          # what really waits in this installation's own Approvals: the one thing that may need the person
     for r in mine:
-        assert r["items"] == [] and r["text"] == "Nothing needs you right now."
+        if not waiting:
+            assert r["items"] == [] and r["text"] == "Nothing needs you right now."
+        else:
+            assert sorted(i["candidate_id"] for i in r["items"]) == sorted("approval:" + c["ref"] for c in waiting)
+            assert r["text"].startswith("%d approval%s waiting for you" % (len(waiting), " is" if len(waiting) == 1 else "s are")) and "Nothing needs you" not in r["text"]
 
 
 @pytest.mark.parametrize("name", STATES)

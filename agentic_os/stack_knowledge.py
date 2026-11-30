@@ -12,6 +12,7 @@ yields the same authoritative answer.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Optional, Tuple
 
@@ -158,7 +159,7 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
         id="licensing",
         topic="Cost & licensing",
         keywords=("how much", "cost", "pricing", "price", "free", "open source", "open-source",
-                  "license", "licence", "licensing", "agpl", "pay", "subscription", "trial"),
+                  "license", "licence", "licensing", "agpl", "pay", "subscription", "trial", "commercially", "commercial use", "resell", "commons clause"),
         question="What does it cost, and how is it licensed?",
         answer=(
             "The core stack is source-available (family licence: AGPL-3.0-or-later with the "
@@ -996,19 +997,57 @@ def help_questions() -> Tuple[dict, ...]:
     return tuple({"id": e.id, "topic": e.topic, "question": e.question} for e in STACK_KNOWLEDGE)
 
 
+_SHORT_WORD = 5      # a single short word is matched as a word ("pay" is not "payments", "pair" is not "repair", "gate" is not "investigate")
+_INFLECTED = r"(?:s|es|d|ed|ing|ly)?"
+
+#: Words of a question about the person's OWN business (money, orders, people who decide, limits). The curated answers here are about THIS
+#: software (its licence, its handling of secrets and data, how it is governed), and several of their trigger terms are ordinary words
+#: ("pay", "cost", "free", "how much", "how long", "token", "stored", "automatically") that a business question uses all the time: "any failed
+#: payments?" and "how much did we refund?" are not about the licence. A question that uses these words is answered here only by a term that
+#: is itself specific; otherwise Sidekick abstains and says so.
+_BUSINESS = frozenset((
+    "payment", "payments", "paid", "paying", "pays", "refund", "refunds", "refunded", "invoice", "invoices", "approver", "approvers",
+    "approval", "approvals", "approve", "approves", "approved", "customer", "customers", "client", "clients", "order", "orders", "transfer",
+    "transfers", "balance", "transaction", "transactions", "shipping", "plan", "plans", "tier", "tiers", "limit", "limits", "threshold",
+    "overdue", "bill", "bills", "billing", "expense", "expenses", "purchase", "purchases", "supplier",
+    "suppliers", "vendor", "vendors", "payroll", "revenue", "sales", "deal", "deals", "spend", "spending", "budget", "budgets", "quote", "quotes",
+    "users", "late", "failed", "sign"))
+#: What is specific enough (an anchor, or a phrase of at least this many characters) to answer a business-sounding question about the software itself ("what is the licence for refunds-bot?").
+_SPECIFIC = 12
+_ANCHORS = frozenset(("licence", "license", "licensing", "licensed", "licenced", "agpl", "commons clause", "open source", "open-source",
+                      "commercially", "commercial use", "resell"))
+_WORD = r"(?<![a-z0-9])"
+
+
+def _mentions(keyword: str, t: str) -> bool:
+    """Whether the lowercased question ``t`` carries ``keyword``. A phrase, a hyphenated or a longer term is matched as before, as a substring
+    (it is specific enough). A short single word stands for itself and its plain inflections only: a licensing keyword ``pay`` read inside
+    "payments" answered a question about failed payments with the licence, and ``pair`` inside "repair" answered one about repairs with where
+    the model runs."""
+    if keyword.isalpha() and len(keyword) <= _SHORT_WORD:
+        return re.search(_WORD + re.escape(keyword) + _INFLECTED + r"(?![a-z0-9])", t) is not None
+    return keyword in t
+
+
+def _is_business_question(t: str) -> bool:
+    return any(w in _BUSINESS for w in re.findall(r"[a-z]+", t))
+
+
 def answer_stack_question(text: str) -> Optional[KnowledgeEntry]:
     """Best-matching authoritative entry for a stack/security/privacy question, or ``None``.
 
     Deterministic keyword scoring: an entry scores by how many of its trigger terms appear as
-    substrings of the lowercased question; the highest score wins (ties → first in declaration
+    substrings of the lowercased question (a short single word, as a word); the highest score wins (ties → first in declaration
     order). Terms are specific (often multi-word) so ordinary Mission requests don't match."""
     t = (text or "").lower()
+    business = _is_business_question(t)
     best: Optional[KnowledgeEntry] = None
     best_score = 0
     for entry in STACK_KNOWLEDGE:
         # weight by keyword length: a specific multi-word phrase ("does the ai", "see my token")
         # outweighs a generic single term ("token") that several topics legitimately share.
-        score = sum(len(kw) for kw in entry.keywords if kw in t)
+        score = sum(len(kw) for kw in entry.keywords
+                    if _mentions(kw, t) and (not business or kw in _ANCHORS or (len(kw) >= _SPECIFIC and re.search(r"[ -]", kw))))
         if score > best_score:
             best, best_score = entry, score
     return best if best_score > 0 else None

@@ -595,12 +595,26 @@ def is_catalogue(rows: Any) -> bool:
                                           and not r.get("capabilities") for r in rows)
 
 
-def empties_ok(path: str, status: int, body: Any, *, sources_expected: int = 0, project_ids: Sequence[str] = ("main",)) -> List[str]:
+def own_approvals(waiting: Any) -> frozenset:
+    """The refs of what really waits in this installation's own Approvals (``GET /api/approvals``): the one kind of case the person's own screens may list."""
+    return frozenset(str(c.get("ref")) for c in (waiting or []) if isinstance(c, dict))
+
+
+def _only_own_approvals(rows: Any, own: frozenset, key: str) -> bool:
+    """True when every row is one of the person's own waiting approvals (and so a thing of this installation, never a sample case)."""
+    return isinstance(rows, list) and all(isinstance(r, dict) and str(r.get(key, "")).removeprefix("approval:") in own and str(r.get(key, "")).startswith("approval:")
+                                          and r.get("source_app", "Approvals") == "Approvals" for r in rows)
+
+
+def empties_ok(path: str, status: int, body: Any, *, sources_expected: int = 0, project_ids: Sequence[str] = ("main",),
+               approvals: frozenset = frozenset()) -> List[str]:
     base = path.split("?")[0]
     m = re.fullmatch(r"/api/projects/([^/]+)(/[a-z-]+)", base)
     if not m or status != 200:
         return []
     suffix = m.group(2)
+    if suffix == "/attention" and approvals and _only_own_approvals(body, approvals, "id"):
+        return []                                  # what waits in the person's own Approvals is theirs, listed once each, and nothing else is
     if suffix in MUST_BE_EMPTY and body != []:
         return ["%s is not empty: %s" % (base, json.dumps(body)[:120])]
     if suffix == "/apps" and not is_catalogue(body):
@@ -613,7 +627,7 @@ def empties_ok(path: str, status: int, body: Any, *, sources_expected: int = 0, 
         files = [s for s in body if isinstance(s, dict) and s.get("kind") == "files"] if isinstance(body, list) else []
         if m.group(1) in project_ids and (len(files) != sources_expected or len(body) != sources_expected):
             return ["%s lists %d sources, expected %d" % (base, len(body), sources_expected)]
-    if suffix == "/priorities" and isinstance(body, dict) and (body.get("surfaced") or body.get("deferred")):
+    if suffix == "/priorities" and isinstance(body, dict) and (body.get("deferred") or (body.get("surfaced") and not _only_own_approvals(body["surfaced"], approvals, "candidate_id"))):
         return ["%s surfaces cases" % base]
     if suffix == "/runtime" and isinstance(body, dict) and (body.get("apps") or body.get("sources") or body.get("models") and not body["models"] == []):
         return ["%s reports apps, sources or models this installation does not have" % base]
@@ -623,13 +637,14 @@ def empties_ok(path: str, status: int, body: Any, *, sources_expected: int = 0, 
 def judge_sweep(results: Dict[str, Tuple[int, Any]], sent: Sentinels, *, sources_expected: int = 0, project_ids: Sequence[str] = ("main",),
                 allow: Callable[[str, str], bool] = lambda path, hit: False) -> List[str]:
     problems: List[str] = []
+    approvals = own_approvals((results.get("/api/approvals", (0, {}))[1] or {}).get("waiting") if isinstance((results.get("/api/approvals", (0, {}))[1]), dict) else [])
     for path, (status, body) in results.items():
         for h in sent.hits(body):
             if not allow(path, h):
                 problems.append("%s -> %s: sentinel %s" % (path, status, h))
         for f in flags_of(path, body):
             problems.append("%s -> %s: flag %s" % (path, status, f))
-        for e in empties_ok(path, status, body, sources_expected=sources_expected, project_ids=project_ids):
+        for e in empties_ok(path, status, body, sources_expected=sources_expected, project_ids=project_ids, approvals=approvals):
             problems.append(e)
         if status >= 500 and status != 501:          # 501 is the documented "this deployment has no such source" answer
             problems.append("%s -> %s: server error" % (path, status))
@@ -964,6 +979,7 @@ def ask_corpus(ins: Install, sent: Sentinels, vocab: str, static: str, *, questi
                contexts: Sequence[Dict[str, Any]] = ({"project": "main"},), model_text: str = "") -> Tuple[List[Dict[str, Any]], List[str]]:
     """Ask every question; return [{category, question, kind, reply}] and the problems. Every reply must be classifiable AND stand on this installation's state."""
     rows, problems = [], []
+    own = own_approvals((ins.target.get("/api/approvals")[1] or {}).get("waiting"))          # what really waits here: the only case a reply may list
     for cat, q in (questions if questions is not None else corpus()):
         for ctx in contexts:
             s, r = ins.target.ask(q, ctx)
@@ -972,7 +988,7 @@ def ask_corpus(ins: Install, sent: Sentinels, vocab: str, static: str, *, questi
             problems.extend(judge_reply(q, s, r, sent, vocab, static, model_text=model_text))
             if kind == "other":
                 problems.append("%r: a reply of no recognisable origin: %s" % (q, json.dumps(r)[:200]))
-            if kind == "priorities" and isinstance(r, dict) and r.get("items"):
+            if kind == "priorities" and isinstance(r, dict) and r.get("items") and not _only_own_approvals(r["items"], own, "candidate_id"):
                 problems.append("%r: priorities items on an installation with none: %s" % (q, json.dumps(r.get("items"))[:120]))
     return rows, problems
 
