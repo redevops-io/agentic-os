@@ -27,7 +27,9 @@ REQUIRED = {"jsonschema": "jsonschema", "duckdb": "duckdb", "yaml": "pyyaml", "h
 OPTIONAL = {"psycopg": "postgres extra; needs a server", "playwright": "browser tests; opt-in", "agent_harness": "external repository",
             "reel": "app-local package", "redevops_connectors": "projects/connectors extra", "fastmcp": "mcp extra; CI checks it separately",
             "credentials_enterprise": "private enterprise plane", "billing": "an app: needs apps/ on the path",
-            "context_runtime": "external repository (context-runtime); main's integration tests skip without it"}
+            "context_runtime": "external repository (context-runtime); main's integration tests skip without it",
+            "agentic_os": "agentic_os.user_context exists on release/0.6.0 and not yet on main: the tests that read the person's context skip on a line without it "
+                          "(the reserved-roots test does not: it runs its absent branch)"}
 
 
 @pytest.mark.parametrize("module", sorted(REQUIRED))

@@ -9,7 +9,6 @@ from types import SimpleNamespace
 import pytest
 
 pytest.importorskip("agentic_os.user_context", reason="W1 reads the person's context (agentic_os.user_context, on the 0.6.0 line)")
-pytest.importorskip("fastapi")
 
 from fastapi import FastAPI   # noqa: E402
 from fastapi.testclient import TestClient   # noqa: E402
