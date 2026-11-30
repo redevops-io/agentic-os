@@ -107,7 +107,7 @@ def test_uv_lock_agrees_with_the_first_party_pins(lock):
 def test_requirements_lock_matches_what_the_frozen_build_resolved(os_name):
     pins = lock_pins(f"requirements-{os_name}.lock")
     assert pins["idna"] == "3.20" and pins["uvicorn"] == "0.53.0"      # frozen build, not the stale 3.19 / 0.52.4
-    assert len(pins) == 22 and pins.pop("pypdf") == "6.19.0"      # the documented addition (packaging/verify-pins.py ADDITIONS); the other 21 are the frozen set
+    assert len(pins) == 22 and pins.pop("pypdf") == "7.2.0"      # the documented addition (packaging/verify-pins.py ADDITIONS); the other 21 are the frozen set
     frozen = json.loads((PK / "evidence/frozen-ci-wheels.json").read_text())["platforms"][os_name]
     first_party = {"agentic-os", "runtime-contracts", "discovery-runtime", "knowledge-frontier", "redevops-connectors"}
     want = {}
@@ -160,6 +160,36 @@ def test_certifi_is_pinned_to_the_same_version_in_every_lock_and_the_cutoff_is_s
     assert "certifi>=2026.10.18" in (PK / "lock-constraints.in").read_text()
     regen = (PK / "regen-python-locks.sh").read_text()
     assert "--exclude-newer-package" in regen and "lock-constraints.in" in regen
+
+
+PYPDF_720_HASHES = ("5edb9b033dd55cecead9303370e6854c1a3b979669bde1c46024cde0228405b1",     # pypdf-7.2.0-py3-none-any.whl
+                    "b2c637b6f0be3def1f762fd8be20118736bafdffc75badab80db003d7a9ed110")     # pypdf-7.2.0.tar.gz (PyPI, checked against a pip download)
+
+
+def test_pypdf_is_7_2_0_everywhere_with_its_own_cutoff_and_constraint():
+    """pins-17: 32 published advisories affect pypdf 6.19.0, 14 still affect 6.21.4 (the last 6.x), none affects 7.2.0 (review of 2026-11-30)."""
+    vp = _verify_pins()
+    assert vp.ADDITIONS["pypdf"]["pinned"] == "7.2.0" and vp.ADDITIONS["pypdf"]["min_version"] == "7.2.0"
+    for name in ("requirements-macos.lock", "requirements-windows.lock", "requirements-linux.lock", "../requirements.lock"):
+        assert lock_pins(name)["pypdf"] == "7.2.0", name
+        text = (PK / "locks" / name).read_text()
+        block = text[text.index("pypdf==7.2.0"):].split("\n    # via", 1)[0]
+        assert {h for h in re.findall(r"--hash=sha256:([0-9a-f]{64})", block)} == set(PYPDF_720_HASHES), name
+    assert "pypdf==7.2.0" in (PK / "requirements.in").read_text().splitlines()
+    assert (ROOT / "pyproject.toml").read_text().count('"pypdf==7.2.0"') == 2           # extras dev and documents
+    for lock in ("uv.lock", "integrations/voice-pipecat/uv.lock"):
+        text = (ROOT / lock).read_text()
+        assert text.count('{ name = "pypdf", marker = "extra == \'dev\'", specifier = "==7.2.0" }') == 1, lock
+        assert text.count('{ name = "pypdf", marker = "extra == \'documents\'", specifier = "==7.2.0" }') == 1, lock
+    env = read_env()
+    assert env["LOCK_EXCLUDE_NEWER_PYPDF"] > "2026-11-26T15:38:53Z" and env["LOCK_EXCLUDE_NEWER_PYPDF"] > env["LOCK_EXCLUDE_NEWER"]
+    assert "pypdf>=7.2.0" in (PK / "lock-constraints.in").read_text().splitlines()
+    assert 'pypdf=$LOCK_EXCLUDE_NEWER_PYPDF' in (PK / "regen-python-locks.sh").read_text()
+    uv_lock = (ROOT / "uv.lock").read_text()
+    assert 'name = "pypdf"\nversion = "7.2.0"' in uv_lock and all(h in uv_lock for h in PYPDF_720_HASHES)
+    # the guard: a lock that falls back below 7.2.0 is a problem
+    got = {"pypdf": "6.21.4"}
+    assert vp.compare_to_frozen("macos", got, {})
 
 
 @pytest.mark.parametrize("name", sorted(p.name for p in (PK / "locks").glob("*.lock")))

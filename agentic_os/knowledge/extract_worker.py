@@ -3,6 +3,7 @@
 Run as ``python -m agentic_os.knowledge.extract_worker PATH [--max-bytes N] [--limits JSON] [--cpu SECONDS] [--mem BYTES]`` or, in the
 frozen sidecar, as ``redevops-sidecar extract-text PATH ...`` (same arguments, same output). The process is disposable: on POSIX it lowers
 its own CPU-time and address-space limits first (best effort), so a hostile file that spins or balloons ends this process, not the app.
+macOS ignores the address-space limit and Windows has none: there the parent enforces the memory cap (child_memory.py).
 """
 from __future__ import annotations
 

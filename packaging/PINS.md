@@ -49,6 +49,34 @@ Compatibility check (owner decision 6, 2026-11-04): `packaging/tools/certifi_cha
 major-CA candidates): no host validates with the old bundle and fails with the new one; the only difference between the bundles is `emSign ECC Root CA - G3`, and no
 tested chain ends in it. Result, host table and limits: `packaging/evidence/certifi-chain-compat-2026-11-04.md`. certifi 2026.10.19 is retained.
 
+## pypdf 7.2.0: the ONE documented addition, and a deliberate soak-rule deviation (decision pins-17)
+
+pypdf is not in the frozen v0.3.2 wheel set (it ships the text of the PDFs a person registers; `verify-pins.py` ADDITIONS). It was first pinned at 6.19.0, the newest
+release under the global 2026-09-18 cut-off. A security review of 2026-11-30 (hostile-input corpus of about 110 files, run through the product's isolated extractor
+on 6.19.0, 6.21.4 and 7.2.0, plus the GitHub advisory list for `py-pdf/pypdf`) found:
+
+* 86 published GHSA records for pypdf; **32 affect 6.19.0**, of which 18 are fixed by 6.21.4 (the last 6.x) and **14 are fixed only in 7.x** (7.0.0: 5, 7.0.1: 1, 7.1.1: 5,
+  7.2.0: 3); **none affects 7.2.0**. All are medium except one low (GHSA-mwj3-fpmc-hjcv). By effect: memory growth 19, infinite loop 5, long runtime 4, time and memory 2,
+  input validation 1, information exposure 1. Roughly half are in code the product does not reach (text extraction only: no outlines, page labels, embedded files, forms, XFA, images).
+* Scanners lag: at query time OSV and the PyPI `vulnerabilities` field listed 18 advisories for 6.19.0 and none for 6.21.4, while 14 published advisories still applied to 6.21.4.
+* On 6.19.0 a 72 KB PDF drove the extraction child to 5.7 GB in 20 s (stopped only by the wall clock) and a 70 KB xref-stream file took 13 to 20 s at 1.1 GB; 6.21.4 and 7.2.0
+  refuse both in about 1 s below 0.45 GB. 6.21.4 and 7.2.0 behaved identically on every one of the inputs for boundedness.
+
+**Chosen: `pypdf==7.2.0`** (wheel `5edb9b03...8405b1`, sdist `b2c637b6...a9ed110`, hashes checked against the PyPI JSON and a `pip download`; released 2026-11-26 15:38Z).
+**Fallback: `pypdf==6.21.4`** (2026-10-28; wheel `33e4fb41...66255c`, sdist `c8817e3f...bc2163`): set `pypdf>=6.21.4` in `lock-constraints.in`, `LOCK_EXCLUDE_NEWER_PYPDF=2026-10-29T00:00:00Z`, pin it in
+`pyproject.toml`, `requirements.in`, `verify-pins.py`, the tests and regenerate.
+**Deviation from the soak rule** used for certifi (pins-16: "the newest release at least about two weeks old"): 7.2.0 is four days old at the date of this pin. Taken on purpose, because
+every published advisory affects an older version and 7.1.0, the newest release that satisfies the rule, still lacks 8 of the 14 fixes of the 7.x line. 7.0.0 is a breaking release (it drops Python 3.9
+and `cryptography<43`; the product runs 3.12 with cryptography 50.0.1, and the repository's 50 extraction and isolation tests passed unchanged on 6.19.0, 6.21.4 and 7.2.0).
+How: `toolchain.env` `LOCK_EXCLUDE_NEWER_PYPDF=2026-11-27T00:00:00Z` (pypdf only; every other package keeps `LOCK_EXCLUDE_NEWER` 2026-09-18T14:00Z), `lock-constraints.in` (`pypdf>=7.2.0`, so the
+resolver fails rather than falling back), `regen-python-locks.sh` passes `--exclude-newer-package "pypdf=..."`. The regeneration changed exactly the pypdf block (version, two hashes, the
+`via -c` comment) and the header comment of the three `requirements-<os>.lock` files and the universal `requirements.lock`; the six build-tools and build-backends locks changed in the
+header comment only (the Linux build-tools header also moved from uv 0.13.6 to 0.13.9, the version that ran). `uv.lock` and `integrations/voice-pipecat/uv.lock` changed in the pypdf entries only.
+Enforcement: `verify-pins.py` pins the addition to 7.2.0 and refuses a lock below its `min_version`; `tests/test_packaging_pins.py::test_pypdf_is_7_2_0_everywhere_with_its_own_cutoff_and_constraint`.
+The pin alone is not the control: the extraction child also has a memory cap on every OS and the indexer a per-scan budget of stopped children
+(`agentic_os/knowledge/child_memory.py`, `isolated.KillBudget`; `tests/test_knowledge_hostile_inputs.py`), because about 2 GB / 20 s remains possible with any version and upstream does not treat slowness as a vulnerability.
+Not done here: install proof of the three per-OS locks on Windows and Linux, and the frozen `extract-text` run on all three OSes (XP-1).
+
 ## idna 3.20 / uvicorn 0.53.0 versus the old lock (3.19 / 0.52.4)
 
 The committed `packaging/requirements.lock` was the `pip freeze` OUTPUT of `build-wheelhouse.sh`, rewritten in the CI
