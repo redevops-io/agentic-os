@@ -453,6 +453,9 @@ class SchedulingWorker:
                 a = self._get(apt_id)
             self._book(a, protocol)
             a = self._get(apt_id)
+        if a["state"] == "booking_unknown":
+            self._settle_unknown(a, protocol)                                          # a gateway call for the same key: it sends nothing, it learns what a reconcile (the person's or the scheduler's) found
+            a = self._get(apt_id)
         if a["state"] in ACTIVE + ("needs_attention",) and a["event_ref"]:
             self._after_booked(a, protocol)
         elif a["state"] in ("cancelling", "rescheduling"):

@@ -214,6 +214,22 @@ def test_an_unknown_outcome_on_the_booking_is_reconciled_by_reading_the_calendar
     assert [o["stage"] for o in w.backend.opportunities()] == ["MEETING"]
 
 
+def test_a_reconcile_the_person_asked_for_is_picked_up_by_the_next_pass_without_a_second_write(w):
+    a = offered(w)
+    w.post(w.chosen_event(EMAIL, a["proposal"]["slots"][0]["start_iso"]))
+    w.work4()
+    w.cal.arm_fault("write", "timeout_after_accept")
+    w.approve_next("booking")
+    assert w.w4.appointment(a["appointment_id"])["state"] == "booking_unknown"
+    n = len([x for x in w.cal.attempts("write") if x["outcome"] == "accepted"])
+    w.sched.advance(a["appointment_id"])                                                                                     # still unknown: nothing changes, nothing is sent
+    assert w.w4.appointment(a["appointment_id"])["state"] == "booking_unknown"
+    w.boundary.reconcile(T, w.w4.appointment(a["appointment_id"])["create_effect"], actor="person:owner")                  # the person's own check (the receipts screen button)
+    out = w.sched.advance(a["appointment_id"])
+    assert out["state"] in ("scheduled", "confirmed") and out["event_ref"] == w.live_events()[0]["id"] and len(w.live_events()) == 1
+    assert len([x for x in w.cal.attempts("write") if x["outcome"] == "accepted"]) == n and [o["stage"] for o in w.backend.opportunities()] == ["MEETING"]
+
+
 def test_a_booking_with_no_trace_at_the_calendar_waits_for_a_person_who_may_try_it_again(w):
     a = offered(w)
     w.post(w.chosen_event(EMAIL, a["proposal"]["slots"][0]["start_iso"]))
