@@ -70,6 +70,10 @@ SIGNERS = {"meta": sign_meta, "telegram": sign_telegram, "stripe": sign_stripe, 
            "chatwoot": sign_chatwoot, "twenty": sign_twenty, "frappe": sign_frappe}
 TIMESTAMPED = ("stripe", "chatwoot", "twenty")
 UNTIMED = ("meta", "telegram", "generic", "frappe")
+#: the calendar providers (workflow W4) authenticate with a secret the product chose that the provider echoes (a header token, a clientState inside the body), not with a MAC
+#: over the body, so the generic cases below that sign and tamper with bytes do not describe them; tests/test_w4_calendar_webhooks.py covers each of those properties for them
+CALENDAR = ("google_calendar", "microsoft_graph_calendar")
+GENERIC = sorted(p for p in wv.PROVIDERS if p not in CALENDAR)
 
 
 def payload(provider, n=1):
@@ -101,7 +105,7 @@ def post(inbox, provider, body, headers):
 
 
 # ── every provider: authentic, forged, replayed, reordered, duplicated, unconfigured ───────────────────
-@pytest.mark.parametrize("provider", sorted(wv.PROVIDERS))
+@pytest.mark.parametrize("provider", GENERIC)
 def test_an_authentic_delivery_is_committed_before_it_is_acknowledged(inbox, clock, provider):
     body = payload(provider)
     r = post(inbox, provider, body, SIGNERS[provider](SECRET, body, clock.t))
@@ -111,7 +115,7 @@ def test_an_authentic_delivery_is_committed_before_it_is_acknowledged(inbox, clo
     assert ev.body == body                                            # the exact bytes, stored as received
 
 
-@pytest.mark.parametrize("provider", sorted(wv.PROVIDERS))
+@pytest.mark.parametrize("provider", GENERIC)
 def test_a_forged_delivery_is_refused_and_leaves_no_state(inbox, clock, provider):
     body = payload(provider)
     forged_secret = post(inbox, provider, body, SIGNERS[provider](OTHER, body, clock.t))
@@ -123,7 +127,7 @@ def test_a_forged_delivery_is_refused_and_leaves_no_state(inbox, clock, provider
     assert inbox.count() == (1 if provider == "telegram" else 0)
 
 
-@pytest.mark.parametrize("provider", sorted(wv.PROVIDERS))
+@pytest.mark.parametrize("provider", GENERIC)
 def test_an_unconfigured_provider_accepts_nothing(tmp_path, clock, provider):
     ib = DurableEventInbox(str(tmp_path / "i.db"), secrets={}, clock=clock)
     body = payload(provider)
@@ -132,7 +136,7 @@ def test_an_unconfigured_provider_accepts_nothing(tmp_path, clock, provider):
     ib.close()
 
 
-@pytest.mark.parametrize("provider", sorted(wv.PROVIDERS))
+@pytest.mark.parametrize("provider", GENERIC)
 def test_a_replayed_delivery_is_acknowledged_once_and_stored_once(inbox, clock, provider):
     body = payload(provider)
     h = SIGNERS[provider](SECRET, body, clock.t)
@@ -143,7 +147,7 @@ def test_a_replayed_delivery_is_acknowledged_once_and_stored_once(inbox, clock, 
     assert inbox.count() == 1
 
 
-@pytest.mark.parametrize("provider", sorted(wv.PROVIDERS))
+@pytest.mark.parametrize("provider", GENERIC)
 def test_deliveries_may_arrive_reordered_and_duplicated(inbox, clock, provider):
     bodies = [payload(provider, n) for n in (3, 1, 2)]
     for b in bodies + bodies[::-1]:
@@ -169,7 +173,7 @@ def test_a_captured_signature_cannot_be_replayed_after_the_window(inbox, clock, 
     assert post(inbox, provider, body, h).status == 401
 
 
-@pytest.mark.parametrize("provider", sorted(wv.PROVIDERS))
+@pytest.mark.parametrize("provider", GENERIC)
 def test_the_signature_is_checked_over_the_raw_bytes_before_any_parsing(inbox, clock, provider, monkeypatch):
     """A body that is not JSON at all is still authentic or not by its bytes; parsing is never needed to refuse it."""
     def boom(*a, **k):
@@ -184,7 +188,7 @@ def test_the_signature_is_checked_over_the_raw_bytes_before_any_parsing(inbox, c
     assert inbox.evidence(provider, wv.digest_id(junk))["intact"] is True
 
 
-@pytest.mark.parametrize("provider", sorted(wv.PROVIDERS))
+@pytest.mark.parametrize("provider", GENERIC)
 def test_an_oversized_body_is_refused_before_any_signature_work(inbox, clock, provider, monkeypatch):
     spec = wv.PROVIDERS[provider]
     monkeypatch.setattr(inbox, "secret_for", lambda p: pytest.fail("a MAC was computed for an oversized body"))

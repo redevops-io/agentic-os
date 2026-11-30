@@ -404,3 +404,7 @@ Adding W2, W3 or W4 means: register their capabilities and roles, give their app
 * Per-user permissions and tenant resolution (Enterprise).
 * A push channel (polling only); a bulk editor for policies; editing a policy in place (revision only).
 * Credentials are held by the installation's file-backed stand-in for a credential broker (`secrets.json`, mode 0600); a broker replaces it without changing this contract.
+
+## 12. W4 (appointments) on this contract
+
+W4 added **no route and no screen** of its own to this contract: a role `calendar` (providers `google_calendar`, `microsoft_graph_calendar`), three capabilities (`calendar.event.create`, `.reschedule`, `.cancel`: `effect: booking`, `standing_authority: terms_grant`, `card: generic`), an `appointment` timeline provider, approval cards worded by its approval source (the typed external-communication card for an appointment message, with the time on both clocks as extra rows and an `appointment` object beside the typed fields; the generic rows for a booking, a move and a cancellation), and the existing receipts, permissions, connections and applications screens. Gaps recorded rather than worked around: no typed card for a booking, no appointment section in the typed message card, no screen for an appointment's own actions (the person's routes under `/api/integrations/w4/` stand in). See [W4.md](W4.md) section 9.

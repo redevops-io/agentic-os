@@ -130,7 +130,7 @@ def test_a_booking_made_by_someone_else_between_the_check_and_the_create_is_dete
     def owner_gets_there_first(sim, *, calendar, event_id, start, end):
         if not fired and not event_id.startswith("own"):
             fired.append(1)
-            sim.owner_books(calendar, start, end, "Booked at the same moment")      # created BEFORE ours: it was there when the check passed? no: after, but earlier than our row
+            sim.owner_books(calendar, start, end, "Booked at the same moment")      # made after our check passed and before our own row exists: so it is the earlier one
 
     w.cal.hooks["before_insert"] = owner_gets_there_first
     a, r = book(w, "k-race", bid=bid)

@@ -107,3 +107,7 @@ Nothing was deleted: the older clients and contracts are gated, not removed.
 * The apps' write paths are inventoried, not migrated (section 4).
 * A refund's reconcile has no lookup: an unknown outcome stays unknown until a person looks, and nothing resends it.
 * The guard is process-local: it protects code in this repository's processes; a script outside them that holds a provider credential can still call the provider.
+
+## 7. Phase I-6 additions (W4, calendars)
+
+`calendar_adapters.py` (Google Calendar and Microsoft Graph, `GovernedAdapter` subclasses: a write demands a ticket, a read demands one too) is `GUARDED`; `calendar_sim.py` is `TEST-ONLY`; the three calendar write capabilities are `GUARDED` rows of `outbound_capabilities.py` and the two reads are registered there as non-side-effecting capabilities (they are not in `OUTBOUND_CAPABILITIES`). Regenerated counts: 341 rows; GUARDED 50, READ-ONLY 145, TEST-ONLY 21, the rest as above. Details and the tests that show it: [W4.md](W4.md).

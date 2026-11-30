@@ -224,7 +224,8 @@ class CalendarSim:
                 except SimRejected as e:
                     exc = e
                 else:
-                    self._attempt(c, "write", target_detail, "accepted")
+                    if credential is not None:                          # the attempts log is what the API was asked; the owner's own calendar app is not the API
+                        self._attempt(c, "write", target_detail, "accepted")
         if exc is not None:
             raise exc
         if fault == "timeout_after_accept":
@@ -678,4 +679,25 @@ def _control(sim: CalendarSim, method: str, target: str, raw: bytes) -> Tuple[in
     if method == "POST" and path == "/_sim/owner-moves":
         sim.patch(credential=None, calendar="primary", event_id=d["id"], start=float(d["start"]), end=float(d["end"]), source="owner")
         return 200, {"ok": True}, {}
+    if method == "POST" and path in ("/_sim/watch", "/_sim/deliver"):
+        import urllib.request   # noqa: PLC0415
+
+        def deliver(provider: str, headers: Mapping[str, str], body: bytes) -> int:
+            r = urllib.request.Request(str(d["address"]), data=body, method="POST", headers=dict(headers))          # the receiver's own webhook route, on loopback only
+            try:
+                with urllib.request.urlopen(r, timeout=10) as resp:
+                    return resp.status
+            except Exception as e:  # noqa: BLE001
+                return int(getattr(e, "code", 0) or 0)
+        if not str(d.get("address", "")).startswith("http://127.0.0.1:"):
+            return 422, {"error": "the harness delivers to loopback only"}, {}
+        if path == "/_sim/watch":
+            ch = sim.google_watch(calendar="primary", address=str(d["address"]), token=str(d["token"]), deliver=deliver)
+            return 200, {"channel": ch["id"]}, {}
+        return 200, {"delivered": sim.deliver_pending(deliver)}, {}
+    if method == "POST" and path == "/_sim/fault":
+        sim.arm_fault(str(d["target"]), str(d["mode"]), int(d.get("count", 1)))
+        return 200, {"ok": True}, {}
+    if method == "GET" and path == "/_sim/attempts":
+        return 200, {"attempts": sim.attempts(str(d.get("target", "")) if d else "")}, {}
     return 404, {"error": "no such control"}, {}

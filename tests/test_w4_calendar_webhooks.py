@@ -210,3 +210,22 @@ def test_the_providers_are_in_the_table_with_their_aliases_and_the_route_answers
     r = c.post("/api/webhooks/microsoft_graph_calendar?validationToken=Tok-en_123")
     assert r.status_code == 200 and r.text == "Tok-en_123" and r.headers["content-type"].startswith("text/plain") and r.headers["x-content-type-options"] == "nosniff"
     assert c.post("/api/webhooks/microsoft_graph_calendar", content=b"{}").status_code == 401
+
+
+@pytest.mark.parametrize("provider", ["google_calendar", "microsoft_graph_calendar"])
+def test_an_oversized_calendar_delivery_is_refused_before_any_check_and_unconfigured_accepts_nothing(inbox, tmp_path, provider, monkeypatch):
+    from agentic_os.integration import webhook_verifiers as wv
+    monkeypatch.setattr(inbox, "secret_for", lambda p: pytest.fail("a secret was read for an oversized body"))
+    r = post(inbox, provider, {}, b"x" * (wv.PROVIDERS[provider].max_body + 1))
+    assert r.status == 413 and inbox.count() == 0
+    monkeypatch.undo()
+    empty = DurableEventInbox(str(tmp_path / "none.db"), secrets={}, clock=lambda: NOW)
+    assert post(empty, provider, {}, b"{}").status == 503 and empty.count() == 0
+
+
+def test_the_graph_body_is_parsed_only_after_the_size_limit_and_never_stored_unverified(inbox):
+    """Graph's proof of origin (clientState) is INSIDE the body, so the body must be read to be verified: bounded by the size limit, refused when it does not parse, and
+    nothing is stored unless every item carries our clientState."""
+    assert post(inbox, "microsoft_graph_calendar", {}, b"\xff\xfe not json").status == 401 and inbox.count() == 0
+    ok = json.dumps({"value": [{"clientState": M_STATE, "changeType": "updated", "resourceData": {"id": "e1"}}]}).encode()
+    assert post(inbox, "microsoft_graph_calendar", {}, ok).status == 200 and inbox.count() == 1

@@ -506,7 +506,7 @@ class LeadWorker:
             self.store.update_lead(lead["lead_id"], stage=stage, state="converted" if stage == "WON" else lead["state"])
             self.store.note(t, lead["lead_id"], "converted", stage=stage, receipt=_brief(rc))
         else:
-            self.store.note(t, lead["lead_id"], "conversion_not_done", stage=stage, kind=kind, code=rc.get("code"))
+            self.store.note(t, lead["lead_id"], "conversion_not_done", stage=stage, outcome=kind, code=rc.get("code"))      # (was kind=kind: a TypeError when the move waited for approval)
         return rc or None
 
 
@@ -575,7 +575,7 @@ def mission_operator(call: GatewayCaller, tenant: str, subject: str = "mission:w
     """An ``Operator`` a mission node can invoke: ``comms.send`` and the CRM writes become gateway calls labelled ``mission``. A mission that sends
     through this operator has the same decision as any other entry point; a mission-native sender that does not use it is a separate path (see the docs)."""
     from agentic_os.mission.operator_sdk import Operator, capability   # noqa: PLC0415
-    from agentic_os.agent_gateway.outbound_capabilities import OUTBOUND_CAPABILITIES   # noqa: PLC0415
+    from agentic_os.agent_gateway.outbound_capabilities import OUTBOUND_CAPABILITIES, READ_CAPABILITIES   # noqa: PLC0415
 
     def make(name: str):
         def run(inputs: dict) -> dict:
@@ -583,4 +583,4 @@ def mission_operator(call: GatewayCaller, tenant: str, subject: str = "mission:w
             kind, rc = _result(r)
             return {"status": {"pending": "pending_approval", "done": "ok", "error": "error"}[kind], **rc}
         return run
-    return Operator("w1", [capability(n, make(n), provides=[n], operator="w1") for n in OUTBOUND_CAPABILITIES])
+    return Operator("w1", [capability(n, make(n), provides=[n], operator="w1") for n in (*OUTBOUND_CAPABILITIES, *READ_CAPABILITIES)])

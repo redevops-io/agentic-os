@@ -621,6 +621,19 @@ def load_config(root: str) -> Dict[str, Any]:
     return json.load(open(os.path.join(root, "w1.json")))
 
 
+def _service_class(cfg: Mapping[str, Any]) -> Any:
+    """The service class this directory configures: W1's by default, or the one ``w1.json`` names as ``"service": "<module>:<Class>"`` (a module under
+    ``agentic_os.integration``: another workflow that extends this service, such as W4's). Nothing outside the package is imported."""
+    ref = str(cfg.get("service") or "")
+    if not ref:
+        return W1Service
+    mod, _, name = ref.partition(":")
+    if not mod.startswith("agentic_os.integration.") or not name.isidentifier():
+        raise ValueError(f"w1.json service {ref!r}: a module under agentic_os.integration and a class name are needed")
+    import importlib   # noqa: PLC0415
+    return getattr(importlib.import_module(mod), name)
+
+
 def install_from_env(app: Any, *, center: Any, app_store: Any, context_store: Any, require_person: Callable[[Any], Any],
                      env: Optional[Mapping[str, str]] = None) -> Dict[str, Any]:
     """Opt-in wiring (``AGENTIC_OS_W1_DIR``). Returns the route policies to merge, ``{}`` when the service is not configured."""
@@ -628,14 +641,15 @@ def install_from_env(app: Any, *, center: Any, app_store: Any, context_store: An
     root = (env.get(ENV_DIR) or "").strip()
     if not root or not os.path.exists(os.path.join(root, "w1.json")):
         return {}
-    svc = W1Service(root, load_config(root), app_store=app_store, context_store=context_store)
+    cfg = load_config(root)
+    svc = _service_class(cfg)(root, cfg, app_store=app_store, context_store=context_store)
     app.state.w1 = svc
     gw = getattr(app.state, "governed_writes", None)
     if gw is not None:
         gw.halted = svc.approvals.halted            # one kill switch: a halted tenant's approved governed writes are not performed either
     if center is not None:
-        center.sources[SOURCE] = OutboundApprovalSource(svc)
-    return mount(app, svc, require_person)
+        center.sources[SOURCE] = svc.approval_source() if hasattr(svc, "approval_source") else OutboundApprovalSource(svc)
+    return svc.mount_routes(app, require_person) if hasattr(svc, "mount_routes") else mount(app, svc, require_person)
 
 
 def register_context(registry: Any, env: Optional[Mapping[str, str]] = None) -> bool:
