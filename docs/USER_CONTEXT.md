@@ -44,6 +44,18 @@ Register a folder as before: you choose it, you confirm it, and it is read-only.
 * **Connected agents** (Claude Desktop and others) can find the *names* of your sources with `sources.read`. They can read *passages* only if you give that agent
   the separate `knowledge.read` permission, which is never given by default. Whatever the connected program reads it may pass to the model it uses.
 
+### What an answer from your documents does and does not promise
+
+* **Without a model** the answer is the closest passages, quoted, and says so. It names any identifier in your question that none of them mentions, says how many of a
+  file's sections it read, and says that it does not add, convert or derive figures: a total, a count or a conversion that is not written in your documents is not given.
+* **With a model you authorized**, an answer is used only if it cites passages that exist and every figure in it (a number, with its unit) is written in those passages.
+  A figure the model worked out itself is not checked by anything, so the answer is withheld, the figures are named, and the quoted passages are shown. A cited answer can
+  still misread a sentence without a figure in it (a negation, an exception, a defined term): the app cannot check that, and says nothing it cannot check.
+* If the model fails, the answer says why (no reply in time, address unreachable, an error from the address, nothing but thinking). A model that spends its output budget
+  thinking is asked once more with thinking switched off, and the app remembers that for that address while it runs; the budget is not raised.
+* Several authorized addresses: an address inside your own network answers first, then the one the app is configured with, then the most recently authorized. The screen
+  shows which is in use. Addresses are stored without a trailing `/v1`. `AGENTIC_OS_MODEL_TIMEOUT` (seconds, 1 to 600) sets how long the app waits for a model.
+
 ## Where your words may go
 
 By default **nothing leaves this computer**. A model address that is merely configured (for example in an environment variable) receives nothing.
@@ -70,6 +82,9 @@ read it. Uninstalling the app keeps it; "Remove all my context" deletes it.
 * Agents cannot propose context entries yet (they cannot change your context at all). 
 * Scanned documents are not read (no OCR). Word files are read as text: comments, tracked changes and text boxes are not.
 * Full-text search uses SQLite's FTS5 where the app's interpreter has it, and an equivalent built-in method otherwise (the "Your folders" screen says which).
+* A limit or minimum applies to a whole application, not to one project inside it; to differ for one project, define a workflow whose trigger names that project (the screens say so).
+  A limit on amounts is not applied to a list that has no amount field (the proposals say so); for a record whose amount is empty in a list that has it, the limit is never passed:
+  the step needs your explicit OK. A list of follow-ups holds at most 20; when more match, the total is shown and the rest are not dropped silently.
 * Only the follow-up workflow understands your preferences and rules so far. Other workflows join as their applications declare what they honour.
 * The first answer from a large PDF or Word file can take a few seconds (each is opened in its own process).
 
