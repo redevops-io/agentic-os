@@ -9,7 +9,8 @@
 # Everything below was added with integration phase I-1 and is fixture-tested: signatures are produced by the test with the
 # provider's documented scheme and checked by our code; no provider was contacted. This file does not re-grade older evidence
 # (for example the recorded Twenty and Chatwoot runs of their REST clients); it covers the webhook, consent, outbox and policy
-# aspects added here. tests/test_integration_foundation.py checks the vocabulary and that each item's evidence file exists.
+# aspects added here. Phase I-2 added the business-contract and identity items at the end, on the same terms (fixtures only).
+# tests/test_integration_foundation.py checks the vocabulary and that each item's evidence file exists.
 contract_version: integration-status/v1
 classes: [fixture-tested, real-service-tested, provider-sandbox-tested, production-verified]
 items:
@@ -39,3 +40,10 @@ items:
   - {provider: "*", aspect: idempotency_store, class: fixture-tested, evidence: [tests/test_integration_foundation.py], note: "survives a restart; a write claim with an unknown outcome is never released by time"}
   - {provider: "*", aspect: bindings_and_grants, class: fixture-tested, evidence: [tests/test_integration_foundation.py], note: "no mode privileged; a changed binding voids grants and consent grants; no automatic fallback"}
   - {provider: "*", aspect: tier_mapping, class: fixture-tested, evidence: [tests/test_integration_foundation.py], note: "connector tier 0..4 to gateway RiskTier 0..3, one place"}
+
+  # ── business contracts and identity (phase I-2) ──
+  - {provider: "*", aspect: business_contracts.promotion, class: fixture-tested, evidence: [tests/test_integration_business_promote.py], note: "adapters from the four legacy copies to runtime_contracts.business with round-trip and refusal tests; legacy classes untouched and marked deprecated"}
+  - {provider: "*", aspect: business_contracts.migration, class: fixture-tested, evidence: [tests/test_integration_business_promote.py], note: "persisted legacy to_dict() records converted with digest checking; each rejection reported with its reason; no producer migrated yet"}
+  - {provider: "*", aspect: message_model, class: fixture-tested, evidence: [tests/test_integration_business_promote.py], note: "legacy Message to and from InteractionEvent; channel, direction, sender, recipients and evidence preserved"}
+  - {provider: "*", aspect: identity_graph, class: fixture-tested, evidence: [tests/test_integration_identity_graph.py], note: "persisted, tenant-scoped; contact-point keys; the resolve_entity ladder decides attachment; nothing merges without a named person; lineage; works without the graph package"}
+  - {provider: "*", aspect: identity_graph.erasure, class: fixture-tested, evidence: [tests/test_integration_identity_graph.py], note: "subject erased with a remnants check over tables and files; file deletion, not a wipe of the medium"}
