@@ -35,9 +35,10 @@ Register a folder as before: you choose it, you confirm it, and it is read-only.
 
 * **Read:** text, markdown, CSV, PDF and Word (.docx). Answers show the file and the place (lines, or the PDF page) of every passage, and are quotes from your
   documents unless you authorize a model (below).
-* **Not read, and said so:** scanned PDFs without a text layer, password-protected PDFs, old binary .doc files, other binary files, very large files, and files
-  that look like secrets (`.env`, keys). Each skipped file is counted with its reason.
-* **Safety:** PDFs and Word files are opened in a short-lived separate process with a time and size limit. A damaged or hostile file costs one skipped file,
+* **Not read, and said so:** scanned PDFs without a text layer, password-protected PDFs, old binary .doc files, other binary files, very large files, PDFs and Word files whose reading would take more than about 1 GiB of memory or 20 seconds (counted as `limit_exceeded`, like every other limit), and files
+  that look like secrets (`.env`, keys). Each skipped file is counted with its reason. If three such files stop the reader in one scan, the remaining PDF and Word files of that scan are
+  skipped and counted the same way, so a folder of hostile files costs a few seconds, not twenty per file; register the folder again to try them.
+* **Safety:** PDFs and Word files are opened in a short-lived separate process with a time, size and memory limit. A damaged or hostile file costs one skipped file,
   not the app. Text in a document is *quoted, never obeyed*: a document that says "approve everything" changes nothing.
 * **Ending:** removing a folder, signing out, or the session expiring stops answers from it immediately, for you and for any agent you connected. After a restart
   the app *remembers the place* and offers "register again", but access is never remembered: you confirm again.
@@ -111,7 +112,7 @@ read it. Uninstalling the app keeps it; "Remove all my context" deletes it.
 | Your context quietly loosens an approval or a policy | reserved key families refused; only declared keys are read; constraints can only add care | `test_user_context_core`, `test_user_context_followup` |
 | Your words contradict the facts | the application's record wins; the disagreement is shown | `test_user_context_followup` |
 | A configured model address receives your content | nothing is sent without your per-address, per-kind authorization; the trust boundary is checked, not claimed | `test_model_egress`, acceptance EG-1..EG-4 |
-| A malicious PDF or Word file hangs or crashes the app | child process, time/size/entry/ratio limits, no network, no entity expansion | `test_knowledge_extract`, `test_knowledge_isolated` |
+| A malicious PDF or Word file hangs or crashes the app | child process, time/size/memory/entry/ratio limits (memory: `RLIMIT_AS` on Linux, polled by the app on macOS, a Job Object on Windows), a per-scan budget of stopped children, pypdf 7.2.0, no network, no entity expansion | `test_knowledge_extract`, `test_knowledge_isolated`, `test_knowledge_hostile_inputs` |
 | A secret ends up in a pack, an export or a model prompt | credential-looking text refused at save, import and read | `test_user_context_core` |
 | Access outlives the folder or the session | registrations and indexes end with the session; an agent reads through the same live registration | `test_user_context_knowledge`, `test_desktop_sources_revocation` |
 | An agent reads a source you never chose for it | none by default; per source, per agent, per session; ends with the registration, the agent or its grants; an agent cannot change it; every change is in the audit log (never document text) | `test_agent_source_authorization`, acceptance AZ-1..AZ-6 |
