@@ -61,10 +61,10 @@ def build_card(guard: OutboundGuard, effect: Effect, *, template_status: str = "
     else:
         binding = {"binding_id": b.binding_id, "provider": b.provider, "mode": b.mode.value, "environment": b.environment.value, "holder_kind": b.holder_kind.value,
                    "cost_model_ref": b.cost_model_ref or None, "authority_fingerprint": b.authority_fingerprint()[:20], "known": True}
-        pol = guard.policies.policy_for(b.provider, b.mode)
+        pol = guard.policies.policy_for_channel(b.provider, b.mode, effect.channel) if effect.channel else guard.policies.policy_for(b.provider, b.mode)
         pd = guard.policies.evaluate(tenant=effect.tenant, binding_id=b.binding_id, provider=b.provider, mode=b.mode, environment=b.environment,
                                      operation=effect.operation, recipient=effect.subject, template_class=effect.template_class,
-                                     last_inbound_at=effect.last_inbound_at, reserve=False, at=now)
+                                     last_inbound_at=guard.inbound_at(effect), reserve=False, at=now, channel=effect.channel)
 
     consent: Dict[str, Any]
     if effect.subject and effect.channel:
@@ -106,11 +106,16 @@ def build_card(guard: OutboundGuard, effect: Effect, *, template_status: str = "
         template.update(required=False, status="not_required")
 
     provider_policy: Dict[str, Any] = {"allowed": False, "code": "no_binding"}
+    rule = guard.rule_refusal(effect, guard.bindings.get(effect.tenant, effect.binding_id), False) if pd is not None else None
+    if rule is not None:                                  # a workflow-owned channel rule (guard.rules) refuses it: shown as the reason, never as allowed
+        blocking.append(rule.code)
     if pd is not None:
         provider_policy = {"allowed": pd.allowed, "code": pd.code, "reason": pd.reason, "retry_after_s": pd.retry_after_s, "restricted": pd.restricted,
                            "policy_version": pol.policy_version if pol else None}
         if not pd.allowed and pd.code != "template_required":
             blocking.append(pd.code)
+        if rule is not None:
+            provider_policy.update(allowed=False, code=rule.code, reason=rule.reason)
 
     standing = None
     if effect.grant_id and guard.standing is not None:

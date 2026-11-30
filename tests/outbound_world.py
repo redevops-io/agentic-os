@@ -86,24 +86,25 @@ class World:
         self.outbox = EffectOutbox(p("outbox.db"), clock=self.clock, require_guard=True, hooks=hooks)
         self.backend = SimBackend(p("sim.db"))
         self.mint = TicketMint()
-        self.secrets = DictSecrets({"ref/b-mail": "sim-key-mail", "ref/b-crm": "sim-key-crm", "ref/b-chat": "sim-key-chat", "ref/b-pub": "sim-key-pub", "ref/b-bill": "sim-key-bill"})
+        self.secrets = DictSecrets({"ref/b-mail": "sim-key-mail", "ref/b-crm": "sim-key-crm", "ref/b-chat": "sim-key-chat", "ref/b-pub": "sim-key-pub", "ref/b-bill": "sim-key-bill", "ref/b-inbox": "sim-key-inbox"})
         if fresh:
-            for key in ("sim-key-mail", "sim-key-crm", "sim-key-chat", "sim-key-pub", "sim-key-bill"):
+            for key in ("sim-key-mail", "sim-key-crm", "sim-key-chat", "sim-key-pub", "sim-key-bill", "sim-key-inbox"):
                 self.backend.add_credential(key, key)
             self.bindings.put(binding("b-mail", "gmail"), actor="owner")
             self.bindings.put(binding("b-crm", "twenty", ConnectivityMode.SELF_HOSTED, holder_kind=HolderKind.OPERATOR), actor="owner")
             self.bindings.put(binding("b-chat", "whatsapp_business"), actor="owner")
             self.bindings.put(binding("b-pub", "postiz", ConnectivityMode.SELF_HOSTED, holder_kind=HolderKind.OPERATOR), actor="owner")
             self.bindings.put(binding("b-bill", "lago", ConnectivityMode.SELF_HOSTED, holder_kind=HolderKind.OPERATOR), actor="owner")
+            self.bindings.put(binding("b-inbox", "chatwoot", ConnectivityMode.SELF_HOSTED, holder_kind=HolderKind.OPERATOR), actor="owner")
         self.dedup = dedup
-        self.adapters = {pr: self._factory(pr) for pr in ("gmail", "twenty", "whatsapp_business", "postiz", "lago")}
+        self.adapters = {pr: self._factory(pr) for pr in ("gmail", "twenty", "whatsapp_business", "postiz", "lago", "chatwoot")}
         self.boundary = OutboundBoundary(guard=self.guard, outbox=self.outbox, approvals=self.approvals, mint=self.mint, adapters=self.adapters,
                                          secrets=self.secrets, clock=self.clock)
         self.registry = CapabilityRegistry()
         outbound_capabilities.register(self.registry, self.boundary)
         self.audit = InMemoryAuditSink()
         self.gateway = AgentGateway(registry=self.registry, authorize=authorize, audit=self.audit, **outbound_capabilities.gateway_kwargs(self.boundary))
-        GRANTS["agent:a1"] = {"comms.send", "crm.write", "social.publish", "billing.refund"}
+        GRANTS["agent:a1"] = {"comms.send", "crm.write", "social.publish", "billing.refund", "support.write"}
         GRANTS["agent:ro"] = set()
         self.n = 0
 

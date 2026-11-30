@@ -115,6 +115,15 @@ providers:
       session.status:      {status: VERIFIED, tier: 1, write: false, verification: contract}
       chat.message.send:   {status: VERIFIED, tier: 3, write: true,  verification: contract}
 
+  chatwoot:
+    auth: api_key
+    capabilities:
+      support.conversation.read:       {status: VERIFIED, tier: 1, write: false, verification: contract}
+      chat.message.send:               {status: VERIFIED, tier: 3, write: true,  verification: contract}   # W2: a reply to a customer through a Chatwoot inbox; fixture-tested, never run against a Chatwoot by this phase
+      support.note.create:             {status: VERIFIED, tier: 2, write: true,  verification: contract}   # a PRIVATE note: visible to agents only, never sent to the customer
+      support.conversation.assign:     {status: VERIFIED, tier: 2, write: true,  verification: contract}
+      support.conversation.set_status: {status: VERIFIED, tier: 3, write: true,  verification: contract}   # resolving can trigger the inbox's own customer survey message: one approval each time
+
   web:
     auth: none
     capabilities:
@@ -263,6 +272,29 @@ provider_policies:
       - {name: private_app_burst, limit: 100, period_seconds: 10, scope: credential}   # 100/10 s on the lowest tier
     cost: {currency: USD, metered_by: none, default_cost_minor: 0}
 
+  # ── W2: Chatwoot, the inbox in front of the customer channels. The operations below are what the product does THROUGH the customer's own Chatwoot; the rules of the channel a
+  # message travels on (window, templates, the provider's own quotas) are those of `channels:` and are enforced in addition (provider_policy_table.PolicyEnforcer).
+  chatwoot:
+    policy_version: "2026-11-30"
+    restricted: true                        # conversations from WhatsApp, Messenger and Instagram inboxes are that platform's data (Business terms s4.7, Meta Platform Terms): never used for learning or training
+    data_use: *restricted_data_use
+    terms_ref: "Chatwoot is MIT except its enterprise/ directory (README read 2026-11-30); the customer's own account, a self-hosted instance or a managed one. Its API rate limit was NOT read: the quota is a conservative local bound. Which channel features are enterprise-gated was NOT verified"
+    environments: [sandbox, production]
+    supported_operations: [chat.message.send, support.note.create, support.conversation.assign, support.conversation.set_status, support.conversation.read]
+    quotas:
+      - {name: local_api_rate, limit: 60, period_seconds: 60, scope: credential}
+    cost: {currency: USD, metered_by: none, default_cost_minor: 0}
+    # what a message costs and when it may go is the channel's: the provider policy of the platform behind the inbox. `human_agent`: the Messenger and Instagram Human Agent tag
+    # (7 days, a person's own reply, never an automated or standing send) as read on the platforms' policy pages 2026-11-30.
+    channels:
+      whatsapp:  {policy: whatsapp_business}
+      messenger: {policy: messenger, human_agent_window_hours: 168}
+      instagram: {policy: instagram, human_agent_window_hours: 168}
+      telegram:  {policy: telegram}
+      email:     {}
+      web:       {}
+      sms:       {}
+
   # ── providers added with the boundary migration (integration phase I-5). None of their terms or limits was read for this entry: every quota below is a conservative
   # local bound, stated as such; `terms_ref` says what was NOT read so a reviewer sees it. Nothing here was run against the provider (fixture-tested).
   postmark:
@@ -407,6 +439,14 @@ provider_onboarding:
     scopes_note: "a Twenty API key carries the workspace role it was made with; the product does not read it"
     approvals: []
     sandbox: {available: true, note: "a throwaway self-hosted instance (local container) with synthetic records"}
+
+  chatwoot:
+    display_name: "Chatwoot (your inbox: the customer's own account, a server you run, or a managed one)"
+    channels: [whatsapp, messenger, instagram, telegram, email, web, sms]
+    required_scopes: []
+    scopes_note: "a Chatwoot access token carries the agent or bot role it was made for; the product does not read it. The webhook signing secret is on the webhook's edit form in Chatwoot"
+    approvals: []
+    sandbox: {available: true, note: "a throwaway self-hosted Chatwoot (local container) with synthetic contacts; the WhatsApp, Meta and Telegram inboxes behind it need their own provider accounts (see those providers)"}
 
   hubspot:
     display_name: "HubSpot"

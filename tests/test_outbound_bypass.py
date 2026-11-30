@@ -44,6 +44,12 @@ def _args_for(w, cap, key):
         return dict(binding_id="b-pub", text="hello", channel_ref="ch-1", idempotency_key=key)
     if cap == "billing.refund.execute":
         return dict(binding_id="b-bill", invoice_ref="inv-1", amount_minor=500, currency="USD", idempotency_key=key)
+    if cap == "support.note.create":
+        return dict(binding_id="b-inbox", conversation_ref="1/42", body="Draft reply (private)", idempotency_key=key)
+    if cap == "support.conversation.assign":
+        return dict(binding_id="b-inbox", conversation_ref="1/42", assignee="maria", idempotency_key=key)
+    if cap == "support.conversation.set_status":
+        return dict(binding_id="b-inbox", conversation_ref="1/42", status="resolved", idempotency_key=key)
     if cap == "crm.opportunity.create":
         return dict(binding_id="b-crm", person_ref="per_x", name="Enquiry", idempotency_key=key)
     return dict(binding_id="b-crm", opportunity_ref="opp_x", stage="WON", idempotency_key=key)
@@ -67,7 +73,9 @@ def test_no_registered_outbound_capability_reaches_the_provider_without_an_autho
     assert w.backend.attempts() == []
     # straight to the handler, skipping the gateway pipeline: the boundary still refuses (a missing approval is a guard refusal at execution)
     out = w.registry.handler(cap)(w.request(cap, a, protocol="direct-handler"), None)
-    assert out.output["state"] in ("refused", "failed") and out.output["executed"] is False and out.output["code"] == "approval_required"
+    assert out.output["state"] in ("refused", "failed") and out.output["executed"] is False
+    # a support-inbox effect is refused even earlier by a guard that does not know the conversations (W2); every other one is refused for want of an approval
+    assert out.output["code"] == ("conversation_rules_missing" if cap.startswith("support.") else "approval_required")
     assert w.backend.attempts() == []
 
 
@@ -194,7 +202,7 @@ def test_adapter_subclasses_exist_only_where_they_are_ticketed():
         for n in ast.walk(ast.parse(p.read_text())):
             if isinstance(n, ast.ClassDef) and any(getattr(b, "id", getattr(b, "attr", "")) == "GovernedAdapter" for b in n.bases):
                 where.append(p.relative_to(PKG).as_posix())
-    assert sorted(where) == ["integration/adapters.py", "integration/adapters.py", "integration/legacy_adapters.py"]
+    assert sorted(where) == ["integration/adapters.py", "integration/adapters.py", "integration/chatwoot_adapter.py", "integration/legacy_adapters.py"]
 
 
 def test_the_only_registered_senders_are_the_boundarys_handlers(w):

@@ -59,6 +59,9 @@ SEND_OPERATIONS: Dict[str, str] = {
 }
 
 
+SEND_OPERATIONS["chatwoot"] = "chat.message.send"          # W2: a reply to a customer through a Chatwoot inbox (the channel's rules are enforced in addition)
+
+
 class UngovernedDispatch(PermissionError):
     """A provider adapter was called without a ticket the boundary issued for this effect: nothing was sent."""
 
@@ -420,6 +423,11 @@ RECORD_OPS: Dict[str, OutboundOp] = {
 RECORD_OPS["crm.company.upsert"] = OutboundOp("crm.company.upsert", "record", "crm.company.upsert", ("binding_id", "name", "domain", "idempotency_key"))
 PUBLISH_OP = OutboundOp("social.post.publish", "publish", "content.publish", ("binding_id", "text", "idempotency_key"), grants=False)
 CHARGE_OP = OutboundOp("billing.refund.execute", "charge", "billing.refund.execute", ("binding_id", "invoice_ref", "amount_minor", "currency", "idempotency_key"), grants=False)
+# ── W2 (support inbox): a private note is read by agents only; assigning is routing; resolving can trigger the inbox's own customer survey, so a person approves each ──
+RECORD_OPS["support.note.create"] = OutboundOp("support.note.create", "record", "support.note.create", ("binding_id", "conversation_ref", "body", "idempotency_key"))
+RECORD_OPS["support.conversation.assign"] = OutboundOp("support.conversation.assign", "record", "support.conversation.assign", ("binding_id", "conversation_ref", "assignee", "idempotency_key"))
+RECORD_OPS["support.conversation.set_status"] = OutboundOp("support.conversation.set_status", "record", "support.conversation.set_status",
+                                                           ("binding_id", "conversation_ref", "status", "idempotency_key"), grants=False)
 OPS: Dict[str, OutboundOp] = {MESSAGE_OP.capability: MESSAGE_OP, **RECORD_OPS, PUBLISH_OP.capability: PUBLISH_OP, CHARGE_OP.capability: CHARGE_OP}
 
 
@@ -470,7 +478,10 @@ class OutboundBoundary:
             if operation is None:
                 raise Refused("unsupported_provider", f"no send operation for {b.provider}")
             payload = {"text": str(a["body"]), **({"subject": str(a["subject_line"])} if a.get("subject_line") else {}),
-                       **({"lead_ref": str(a["lead_ref"])} if a.get("lead_ref") else {})}
+                       **({"lead_ref": str(a["lead_ref"])} if a.get("lead_ref") else {}),
+                       # a reply in a support conversation: which one, which approved template, and whether a person wrote it (all bound by the approval's digest)
+                       **{k: a[k] for k in ("conversation_ref", "template_ref", "template_language", "template_params") if a.get(k) not in (None, "", {})},
+                       **({"human_authored": True} if a.get("human_authored") is True else {})}
             return Effect(tenant=tenant, binding_id=b.binding_id, provider=b.provider, operation=operation, idempotency_key=key, payload=payload,
                           subject=str(a["subject"]), channel=str(a["channel"]), purpose=str(a["purpose"]), template_class=str(a.get("template_class") or ""),
                           cost_minor=cost, last_inbound_at=li_f, grant_id=str(a.get("grant_id") or ""), message_class=str(a.get("message_class") or ""),

@@ -1,6 +1,6 @@
 """The outbound capabilities of the Governed Agent Gateway: the registered way to send a message or write a record in an external provider.
 
-``register(registry, boundary)`` adds one capability per outbound operation (``comms.send``, ``crm.person.upsert``,
+``register(registry, boundary)`` adds one capability per outbound operation (``comms.send``, ``support.note.create``, ``support.conversation.assign``, ``support.conversation.set_status``, ``crm.person.upsert``,
 ``crm.company.upsert``, ``crm.opportunity.create``, ``crm.opportunity.update_stage``, ``social.post.publish``, ``billing.refund.execute``). Their handlers are the ones ``OutboundBoundary.handlers()`` returns and are the
 only code in this repository that makes a provider adapter act (an adapter refuses a call without a ticket the boundary issues). The
 gateway's own pipeline runs first: visibility and permission, risk tier, budget, the approval gate (``boundary`` is the gateway's
@@ -20,7 +20,8 @@ from .registry import CapabilityRegistry
 #: the permission names (grants) an outbound call needs; a deployment grants them to the principals that may act
 PERMISSIONS: Dict[str, str] = {"comms.send": "comms.send", "crm.person.upsert": "crm.write", "crm.opportunity.create": "crm.write",
                                "crm.opportunity.update_stage": "crm.write", "crm.company.upsert": "crm.write", "social.post.publish": "social.publish",
-                               "billing.refund.execute": "billing.refund"}
+                               "billing.refund.execute": "billing.refund", "support.note.create": "support.write", "support.conversation.assign": "support.write",
+                               "support.conversation.set_status": "support.write"}
 
 _COMMON = {"binding_id": {"type": "string"}, "idempotency_key": {"type": "string", "minLength": 4, "maxLength": 200}, "grant_id": {"type": "string"},
            "cost_minor": {"type": "integer", "minimum": 0}, "provider": {"type": "string"}, "lead_ref": {"type": "string"}}
@@ -40,7 +41,9 @@ MANIFESTS: Tuple[CapabilityManifest, ...] = (
         input_schema=_schema(("binding_id", "subject", "channel", "purpose", "body", "idempotency_key"), subject={"type": "string"}, channel={"type": "string"},
                              purpose={"type": "string"}, body={"type": "string", "maxLength": 4000}, subject_line={"type": "string", "maxLength": 300},
                              template_class={"type": "string"}, message_class={"type": "string"}, last_inbound_at={"type": "number"},
-                             content_flags={"type": "array", "items": {"type": "string"}}),
+                             content_flags={"type": "array", "items": {"type": "string"}},
+                             conversation_ref={"type": "string", "description": "a support conversation (account/conversation) the reply belongs to"},
+                             template_ref={"type": "string"}, template_language={"type": "string"}, template_params={"type": "object"}, human_authored={"type": "boolean"}),
         data_classes=(DataClass.PII, DataClass.CUSTOMER_CONTENT)),
     CapabilityManifest(
         "crm.person.upsert", "Create the person in the CRM connection unless one with the same email already exists (never a second). Needs approval or a covering grant.",
@@ -84,6 +87,31 @@ MANIFESTS: Tuple[CapabilityManifest, ...] = (
         input_schema=_schema(("binding_id", "invoice_ref", "amount_minor", "currency", "idempotency_key"), invoice_ref={"type": "string"},
                              amount_minor={"type": "integer", "minimum": 1}, currency={"type": "string", "minLength": 3, "maxLength": 3}, reason={"type": "string", "maxLength": 300}),
         data_classes=(DataClass.FINANCIAL,)),
+    # ── W2: the support inbox. A private note is read by agents only and is never delivered to the customer; a reply to the customer is comms.send. Resolving a conversation can
+    # trigger the inbox's own customer survey message, so a person approves each status change (no grant covers it).
+    CapabilityManifest(
+        "support.note.create", "Write a PRIVATE note in a support conversation of your inbox. Only your agents can read it; the customer never receives it. Needs approval or a "
+        "covering allowance. Pass an idempotency_key; the same key never writes twice.",
+        CapabilityKind.DIRECT, permissions=(PERMISSIONS["support.note.create"],), risk_tier=RiskTier.BOUNDED_WRITE, side_effecting=True,
+        approval_policy=ApprovalPolicy.REQUIRED, idempotent=True, provider="outbound",
+        input_schema=_schema(("binding_id", "conversation_ref", "body", "idempotency_key"), conversation_ref={"type": "string", "description": "account/conversation, as the inbox names it"},
+                             body={"type": "string", "maxLength": 4000}, draft_for={"type": "string"}, provenance={"type": "string", "description": "deterministic | model_interpretation"}),
+        data_classes=(DataClass.PII, DataClass.CUSTOMER_CONTENT)),
+    CapabilityManifest(
+        "support.conversation.assign", "Hand a support conversation to a named agent of your inbox. Needs approval or a covering allowance.",
+        CapabilityKind.DIRECT, permissions=(PERMISSIONS["support.conversation.assign"],), risk_tier=RiskTier.BOUNDED_WRITE, side_effecting=True,
+        approval_policy=ApprovalPolicy.REQUIRED, idempotent=True, provider="outbound",
+        input_schema=_schema(("binding_id", "conversation_ref", "assignee", "idempotency_key"), conversation_ref={"type": "string"}, assignee={"type": "string"},
+                             reason={"type": "string", "maxLength": 300}),
+        data_classes=(DataClass.INTERNAL,)),
+    CapabilityManifest(
+        "support.conversation.set_status", "Open, resolve, snooze or mark pending a support conversation. Resolving can trigger the inbox's own customer survey message: a person "
+        "approves each change; no allowance covers it.",
+        CapabilityKind.DIRECT, permissions=(PERMISSIONS["support.conversation.set_status"],), risk_tier=RiskTier.CONSEQUENTIAL, side_effecting=True,
+        approval_policy=ApprovalPolicy.REQUIRED, idempotent=True, provider="outbound",
+        input_schema=_schema(("binding_id", "conversation_ref", "status", "idempotency_key"), conversation_ref={"type": "string"},
+                             status={"type": "string", "enum": ["open", "resolved", "pending", "snoozed"]}, reason={"type": "string", "maxLength": 300}),
+        data_classes=(DataClass.INTERNAL,)),
 )
 
 OUTBOUND_CAPABILITIES = tuple(m.name for m in MANIFESTS)

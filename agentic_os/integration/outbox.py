@@ -29,7 +29,7 @@ import hashlib
 import json
 import time
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from ._sqlite import SqliteFile
 from .bindings import BindingStore
@@ -126,11 +126,37 @@ class OutboundGuard:
     time (read-only) and at execution time (quota slot taken). Fails closed: a missing binding or policy is a refusal."""
 
     def __init__(self, *, bindings: BindingStore, policies: PolicyEnforcer, consent: Optional[ConsentStore] = None,
-                 clock: Callable[[], float] = time.time, standing: "Optional[StandingAuthorizer]" = None) -> None:
+                 clock: Callable[[], float] = time.time, standing: "Optional[StandingAuthorizer]" = None,
+                 rules: "Sequence[Callable[[Effect, Any, bool], Optional[GuardDecision]]]" = (),
+                 inbound_oracle: "Optional[Callable[[Effect], Optional[Tuple[Optional[float]]]]]" = None) -> None:
         self.bindings, self.policies, self.consent, self.clock = bindings, policies, consent, clock
         #: when set, an effect's ``grant_id`` names a compiled standing policy (an ``AuthorityEnvelope`` grant); when not, the older terms-only
         #: grant in the binding store. Consent, the binding and the provider policy are checked either way, before and independently of it.
         self.standing = standing
+        #: extra, workflow-owned refusals evaluated after the provider policy and before authority: ``rule(effect, binding, execution) -> GuardDecision | None``. A rule can only
+        #: refuse; none can allow what consent, provider policy or authority refused. (W2: channel rules such as the WhatsApp production gate and the Human Agent limits.)
+        self.rules = tuple(rules)
+        #: where the person last wrote, for an effect whose window belongs to a conversation the workflow keeps: ``oracle(effect)`` is ``None`` for an effect it does not govern, else a
+        #: one-tuple holding the epoch seconds of the person's last inbound message (``(None,)`` when none is known). It REPLACES what the sender declared, so a sender cannot extend a window.
+        self.inbound_oracle = inbound_oracle
+
+    def inbound_at(self, effect: Effect) -> Optional[float]:
+        """The last-inbound time the window is judged on: the conversation's own record when the workflow keeps one, else what the sender declared."""
+        if self.inbound_oracle is not None:
+            known = self.inbound_oracle(effect)
+            if known is not None:
+                return known[0]
+        return effect.last_inbound_at
+
+    def rule_refusal(self, effect: Effect, binding: Any, execution: bool) -> Optional[GuardDecision]:
+        if effect.payload.get("conversation_ref") and not any(getattr(r, "governs_conversations", False) for r in self.rules):
+            # an effect inside a support conversation is only ever decided by a guard that knows the conversations: without it, nothing about who the conversation belongs to is checked
+            return GuardDecision(False, "conversation_rules_missing", "this guard has no record of conversations, so it cannot say whose this one is")
+        for rule in self.rules:
+            d = rule(effect, binding, execution)
+            if d is not None and not d.allowed:
+                return d
+        return None
 
     def check(self, effect: Effect, *, execution: bool) -> GuardDecision:
         b = self.bindings.get(effect.tenant, effect.binding_id)
@@ -145,7 +171,10 @@ class OutboundGuard:
         elif effect.subject or effect.channel:
             return GuardDecision(False, "consent_incomplete", "subject and channel must be given together")
         args = dict(tenant=effect.tenant, binding_id=b.binding_id, provider=b.provider, mode=b.mode, environment=b.environment,
-                    operation=effect.operation, recipient=effect.subject, template_class=effect.template_class, last_inbound_at=effect.last_inbound_at)
+                    operation=effect.operation, recipient=effect.subject, template_class=effect.template_class, last_inbound_at=self.inbound_at(effect), channel=effect.channel)
+        refused = self.rule_refusal(effect, b, execution)               # a workflow's own channel rules: before the provider's window and quota, so the reason named is the first true one
+        if refused is not None:
+            return GuardDecision(False, refused.code, refused.reason)
         pd = self.policies.evaluate(**args, reserve=False)             # read-only pass first: nothing is consumed by a refusal
         if not pd.allowed:
             return GuardDecision(False, pd.code, pd.reason, pd)

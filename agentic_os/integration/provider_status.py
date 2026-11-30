@@ -334,7 +334,7 @@ class ProviderStatusService:
                         "operations": sorted({o for p in pols for o in p.supported_operations}),
                         "environments": sorted({e.value for p in pols for e in p.environments}), "capability_class": self._class(name),
                         "connectivity_modes": [m.value for m in ConnectivityMode],        # all three, in enum order: none is preferred
-                        "has_connectivity_check": name in self.probes})
+                        "has_connectivity_check": name in self.probes, "channels": list(onb.get("channels") or [])})
         return out
 
     def _operations(self, b: ConnectivityBinding, pol: Optional[ProviderPolicy]) -> List[dict]:

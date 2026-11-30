@@ -28,6 +28,9 @@ from runtime_contracts.integration.connectivity import ConnectivityMode
 from ._sqlite import SqliteFile
 
 
+_NO_CHANNEL: Mapping = {"__unlisted__": True}
+
+
 def _is_send(operation: str) -> bool:
     return operation.endswith(".send") or operation.endswith(".publish")
 
@@ -38,6 +41,18 @@ def load_provider_policies(path: Optional[Path] = None) -> Tuple[ProviderPolicy,
     for name, node in ((load_connector_capabilities(path) or {}).get("provider_policies") or {}).items():
         out.append(_policy_from_node(name, node or {}))
     return tuple(out)
+
+
+def load_channel_policies(path: Optional[Path] = None) -> Mapping[str, Mapping[str, Mapping]]:
+    """``provider -> channel -> {policy?, human_agent_window_hours?}`` for a provider that fronts several channels (Chatwoot): the rules of the channel a message
+    travels on are those of that channel's own provider policy, enforced in addition to the front provider's. A provider without ``channels:`` has none."""
+    from agentic_os.integrations.business.capabilities import load_connector_capabilities   # noqa: PLC0415
+    out = {}
+    for name, node in ((load_connector_capabilities(path) or {}).get("provider_policies") or {}).items():
+        chans = (node or {}).get("channels")
+        if chans:
+            out[name] = {str(c): dict(v or {}) for c, v in chans.items()}
+    return out
 
 
 def _policy_from_node(provider: str, n: Mapping) -> ProviderPolicy:
@@ -104,17 +119,75 @@ class PolicyDecision:
                 "in_window": self.in_window, "template_class": self.template_class, "restricted": self.restricted}
 
 
+HUMAN_AGENT = "human_agent"       # the template class that stands for the Messenger / Instagram Human Agent tag
+
+
 class PolicyEnforcer:
-    def __init__(self, policies: Iterable[ProviderPolicy], ledger: QuotaLedger, *, clock: Callable[[], float] = time.time) -> None:
+    def __init__(self, policies: Iterable[ProviderPolicy], ledger: QuotaLedger, *, clock: Callable[[], float] = time.time,
+                 channels: Optional[Mapping[str, Mapping[str, Mapping]]] = None) -> None:
         self.policies = tuple(policies)
         self.ledger, self.clock = ledger, clock
+        self.channels = load_channel_policies() if channels is None else channels
 
     def policy_for(self, provider: str, mode: Optional[ConnectivityMode]) -> Optional[ProviderPolicy]:
         return select_policy(self.policies, provider=provider, mode=mode)
 
+    def channel_rule(self, provider: str, channel: str) -> Optional[Mapping]:
+        """The channel entry of a fronting provider (``{}`` for a channel with no rules of its own), or ``None`` when the provider does not front channels."""
+        m = self.channels.get(provider)
+        return None if m is None else m.get(channel, _NO_CHANNEL)
+
+    def policy_for_channel(self, provider: str, mode: Optional[ConnectivityMode], channel: str) -> Optional[ProviderPolicy]:
+        """The policy whose window and template rules govern a message on ``channel`` through ``provider``: the channel's own, else the provider's."""
+        rule = self.channel_rule(provider, channel)
+        if rule and rule.get("policy"):
+            return self.policy_for(str(rule["policy"]), mode) or self.policy_for(str(rule["policy"]), None)
+        return self.policy_for(provider, mode)
+
     def evaluate(self, *, tenant: str, binding_id: str, provider: str, mode: ConnectivityMode, environment: Environment, operation: str,
                  recipient: str = "", template_class: str = "", last_inbound_at: Optional[float] = None,
-                 reserve: bool = False, at: Optional[float] = None) -> PolicyDecision:
+                 reserve: bool = False, at: Optional[float] = None, channel: str = "") -> PolicyDecision:
+        """The provider's own policy, and for a provider that fronts channels (Chatwoot) also the policy of the channel the message travels on. Both must allow;
+        the channel's window, template, cost and quotas are the ones shown. A channel the fronting provider does not list is refused, never assumed."""
+        common = dict(tenant=tenant, binding_id=binding_id, mode=mode, environment=environment, operation=operation, recipient=recipient, at=at)
+        rule = self.channel_rule(provider, channel) if channel else None
+        if rule is None:
+            return self._evaluate_one(provider=provider, template_class=template_class, last_inbound_at=last_inbound_at, reserve=reserve, **common)
+        now = self.clock() if at is None else at
+        if rule is _NO_CHANNEL:
+            return PolicyDecision(False, "unsupported_channel", f"{provider} policy does not list the channel {channel}")
+        send = _is_send(operation)
+        cname = str(rule.get("policy") or "")
+        tmpl, li = template_class, last_inbound_at
+        if send and tmpl == HUMAN_AGENT:
+            hours = rule.get("human_agent_window_hours")
+            if not hours:
+                return PolicyDecision(False, "unknown_template_class", f"{HUMAN_AGENT!r} is not a template class of {channel}")
+            if li is None or now - li > float(hours) * 3600:
+                return PolicyDecision(False, "human_agent_window_expired", f"the Human Agent tag covers {int(hours)} h after the person's last message", in_window=False)
+            tmpl, li = "", now                                 # the tag stands in for the 24 h window; it is a tag, not a template, and costs nothing
+        front = self._evaluate_one(provider=provider, template_class="", last_inbound_at=None, reserve=False, **common)
+        if not front.allowed:
+            return front
+        if not (send and cname):
+            return self._evaluate_one(provider=provider, template_class="", last_inbound_at=None, reserve=reserve, **common)
+        chan = self._evaluate_one(provider=cname, template_class=tmpl, last_inbound_at=li, reserve=False, **common)
+        if not chan.allowed:
+            return chan
+        if reserve:                                            # both slots are taken now; each is taken in the transaction that checks it
+            front = self._evaluate_one(provider=provider, template_class="", last_inbound_at=None, reserve=True, **common)
+            if not front.allowed:
+                return front
+            chan = self._evaluate_one(provider=cname, template_class=tmpl, last_inbound_at=li, reserve=True, **common)
+            if not chan.allowed:
+                return chan
+        return PolicyDecision(True, "ok", in_window=chan.in_window if template_class != HUMAN_AGENT else False, template_class=template_class,
+                              cost_minor=chan.cost_minor, currency=chan.currency, metered_by=chan.metered_by if chan.metered_by != "none" else front.metered_by,
+                              restricted=front.restricted or chan.restricted)
+
+    def _evaluate_one(self, *, tenant: str, binding_id: str, provider: str, mode: ConnectivityMode, environment: Environment, operation: str,
+                      recipient: str = "", template_class: str = "", last_inbound_at: Optional[float] = None,
+                      reserve: bool = False, at: Optional[float] = None) -> PolicyDecision:
         now = self.clock() if at is None else at
         pol = self.policy_for(provider, mode)
         if pol is None:
