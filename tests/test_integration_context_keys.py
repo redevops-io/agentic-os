@@ -8,7 +8,6 @@ FIXTURE-TESTED. Nothing is sent; times are fixed; people are synthetic.
 """
 from __future__ import annotations
 
-import inspect
 import re
 from dataclasses import dataclass, field
 from pathlib import Path

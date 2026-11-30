@@ -17,7 +17,7 @@ from agentic_os.integration.outbox import (
 )
 from agentic_os.integration.provider_policy_table import PolicyEnforcer, QuotaLedger, load_provider_policies
 from agentic_os.integration.standing_authorization import (
-    NEVER_AUTOMATIC, ROUTINE_CLASSES, MODE_ENFORCE, MODE_SHADOW, OperationInfo, PolicyRefused, QuietHours, StandingAuthorizer, StandingPolicy,
+    NEVER_AUTOMATIC, ROUTINE_CLASSES, MODE_ENFORCE, MODE_SHADOW, PolicyRefused, QuietHours, StandingAuthorizer, StandingPolicy,
     StandingStore, StaticDirectory, compile_policy, detect_never_automatic, registry_operation,
 )
 from agentic_os.mission.authority import AuthorityGuard, SqliteEnvelopeStore, SqliteLedger
@@ -415,9 +415,8 @@ def test_switching_the_binding_voids_the_grant_and_needs_a_fresh_authorization(w
 def test_the_environment_is_part_of_the_authority(w):
     w.bindings.put(binding("b-sbx", environment=Environment.SANDBOX), actor="owner")
     w.register("p-sbx", binding_id="b-sbx")
-    w.bindings.put(binding("b-sbx", environment=Environment.PRODUCTION), actor="owner") if False else None   # environment cannot change under one id
     from agentic_os.integration.bindings import BindingChangeRefused
-    with pytest.raises(BindingChangeRefused):
+    with pytest.raises(BindingChangeRefused):                         # the environment cannot change under one binding id: that would be another connection
         w.bindings.put(binding("b-sbx", environment=Environment.PRODUCTION), actor="owner")
 
 
