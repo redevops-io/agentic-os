@@ -2,7 +2,7 @@
 
 Everything on this page is **fixture-tested**: the tests build their own records, nothing talks to a provider, and no real service or sandbox was used. The machine-readable record is [`agentic_os/integrations/business/integration_status.yaml`](../../agentic_os/integrations/business/integration_status.yaml).
 
-The contracts live in `runtime-contracts` (`runtime_contracts.business`, with the interaction protocol extended; see its `docs/BUSINESS_CONTRACTS.md`). **This code needs a `runtime-contracts` release that contains that module**; the pin in `pyproject.toml` has not been moved.
+The contracts live in `runtime-contracts` (`runtime_contracts.business`, with the interaction protocol extended; see its `docs/BUSINESS_CONTRACTS.md`). **This code needs a `runtime-contracts` release that contains that module**; `pyproject.toml` pins `runtime-contracts` v0.3.18, which contains it.
 
 ## What is canonical
 
