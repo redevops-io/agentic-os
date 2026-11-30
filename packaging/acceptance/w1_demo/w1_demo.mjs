@@ -19,8 +19,8 @@ const axeSrc = fs.readFileSync(require.resolve('axe-core/axe.min.js'), 'utf8');
 const [outDir, scratch, uiDir] = process.argv.slice(2);
 const HERE = path.dirname(new URL(import.meta.url).pathname);
 const WT = path.resolve(HERE, '..', '..', '..');
-const PY = process.env.W1_PYTHON || '/Users/arybach/projects/wt/aos-user-context/.venv/bin/python';
-const RC = process.env.W1_RC || '/Users/arybach/projects/wt/rc-int-i2';
+const PY = process.env.W1_PYTHON; const RC = process.env.W1_RC;           // no defaults: the runner names the interpreter and the runtime-contracts checkout
+if (!PY || !RC) throw new Error('set W1_PYTHON (an interpreter with the project dependencies) and W1_RC (a runtime-contracts checkout with the integration contracts)');
 const steps = []; const gaps = []; const calls = []; const t00 = Date.now(); const pids = [];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const assert = (c, m) => { if (!c) throw new Error(m); };
@@ -43,7 +43,7 @@ if (setup.status !== 0) { console.error(setup.stderr); process.exit(2); }
 start('simulator', PY, ['-m', 'agentic_os.integration.sim_server', path.join(scratch, 'sim.db'), String(SIM), 'crm-key', 'mail-key'], pyEnv);
 start('receiver', PY, ['-m', 'agentic_os.integration.w1_receiver', w1dir, String(RECV)], pyEnv);
 const sideEnv = { PATH: '/usr/bin:/bin', HOME: home, USERPROFILE: home, LOCALAPPDATA: path.join(home, 'Local'), APPDATA: path.join(home, 'AppData'), XDG_STATE_HOME: path.join(home, 'state'),
-  XDG_DATA_HOME: path.join(home, 'share'), TMPDIR: process.env.TMPDIR || os.tmpdir(), LANG: 'C.UTF-8', PROJECTS_PORT: String(SIDE), PROJECTS_UI_DIR: path.resolve(uiDir), AGENTIC_OS_W1_DIR: w1dir };
+  XDG_DATA_HOME: path.join(home, 'share'), TMPDIR: process.env.TMPDIR || os.tmpdir(), LANG: 'C.UTF-8', PROJECTS_PORT: String(SIDE), PROJECTS_UI_DIR: path.resolve(uiDir), AGENTIC_OS_W1_DIR: w1dir, W1_WORKTREE: WT, W1_RC: RC, W1_PYTHON: PY };
 const side = start('sidecar', path.join(HERE, 'sidecar.sh'), ['serve', '--exit-on-stdin-eof'], sideEnv);
 
 // ── plain HTTP helpers (loopback) ─────────────────────────────────────────────────────────────────────────
