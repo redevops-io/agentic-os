@@ -14,8 +14,7 @@ A provider with no secret answers 503 and stores nothing. Answers: 200 only afte
 already-seen duplicate); 401 bad signature; 413 body too large (checked from ``Content-Length`` and while streaming, before
 any MAC work); 400 malformed identity; 404 unknown provider; 500 if the commit failed, so the provider retries.
 """
-from __future__ import annotations
-
+# No `from __future__ import annotations` here: FastAPI resolves the handlers' annotations (Request) from the enclosing scope.
 import os
 import sqlite3
 from dataclasses import dataclass

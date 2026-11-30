@@ -56,8 +56,12 @@ class SuppressionLedger:
     domain so a monitored ``unsubscribe@redevops.io`` mailbox or the /unsubscribe endpoint can suppress by
     either. File-backed (one entry per line) so suppression survives restarts and is auditable."""
 
-    def __init__(self, path: str = "") -> None:
+    def __init__(self, path: str = "", *, consent=None, tenant: str = "default") -> None:
+        """``consent`` (an ``integration.consent_store.ConsentStore``) makes this an adapter to the shared store: ``suppress`` is mirrored
+        there on the email channel under ``tenant``, and ``is_suppressed`` also answers True for a contact suppressed there. The file
+        format and behaviour are unchanged without it."""
         self.path = path or os.environ.get("REDEVOPS_SUPPRESSION_FILE", "")
+        self._consent, self._tenant = consent, tenant
         self._tokens: set = set()
         self._addrs: set = set()
         self._load()
@@ -74,7 +78,9 @@ class SuppressionLedger:
         if not e:
             return False
         domain = e.split("@")[-1]
-        return e in self._addrs or domain in self._addrs or unsubscribe_token(e) in self._tokens
+        if e in self._addrs or domain in self._addrs or unsubscribe_token(e) in self._tokens:
+            return True
+        return self._consent is not None and self._consent.is_suppressed(self._tenant, [e, domain, unsubscribe_token(e)], "email")
 
     def suppress(self, value: str, *, reason: str = "opt-out") -> None:
         """Add an email, a domain, or an unsubscribe token to the ledger (idempotent, appended to file)."""
@@ -87,6 +93,8 @@ class SuppressionLedger:
         if self.path:
             _append_line(self.path, v, fsync=fsync_enabled())       # one locked, durable write; memory is updated only once it succeeded
         (self._tokens if len(v) == 24 and "@" not in v else self._addrs).add(v)
+        if self._consent is not None:
+            self._consent.suppress(self._tenant, v, "email", reason=reason, source="suppression_ledger")
 
 
 def handle_unsubscribe(token_or_email: str, ledger: SuppressionLedger) -> Dict[str, str]:

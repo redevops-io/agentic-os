@@ -26,14 +26,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
-import sqlite3
-import threading
 import time
-import warnings
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Mapping, Optional
+from typing import Callable, Dict, List, Mapping, Optional
 
+from ._sqlite import SqliteFile
 from .events import EventInbox, EventRejected, RawEvent
 from .webhook_verifiers import ProviderSpec, canonical_provider, provider_spec
 
@@ -108,55 +105,13 @@ class DurableEventInbox(EventInbox):
         super().__init__(secrets=dict(secrets or {}))
         self.path, self.clock = path, clock
         self.replay_window_s, self.max_attempts, self.lease_s = replay_window_s, max_attempts, lease_s
-        self._tl = threading.local()
-        d = os.path.dirname(os.path.abspath(path))
-        existed = os.path.isdir(d)
-        os.makedirs(d, mode=0o700, exist_ok=True)
-        if existed and os.stat(d).st_mode & 0o077:
-            warnings.warn(f"webhook inbox directory {d} is accessible to other users (it holds raw event bodies)", RuntimeWarning)
-        old = os.umask(0o077)                           # new db/-wal/-shm files are created 0600
-        try:
-            self._conn().executescript(_SCHEMA)
-        finally:
-            os.umask(old)
-        for suffix in ("", "-wal", "-shm"):
-            try:
-                os.chmod(path + suffix, 0o600)
-            except OSError:
-                pass
+        self._db = SqliteFile(path, _SCHEMA, what="webhook inbox")
 
-    # ── connections: one per thread, explicit transactions ───────────────────────────────────────────
-    def _conn(self) -> sqlite3.Connection:
-        c = getattr(self._tl, "c", None)
-        if c is None:
-            c = sqlite3.connect(self.path, timeout=30.0, isolation_level=None)
-            c.execute("PRAGMA busy_timeout=30000")
-            c.execute("PRAGMA journal_mode=WAL")
-            c.execute("PRAGMA synchronous=FULL")        # a commit that returned survives a power cut
-            c.row_factory = sqlite3.Row
-            self._tl.c = c
-        return c
-
-    class _Tx:
-        def __init__(self, c: sqlite3.Connection) -> None:
-            self.c = c
-
-        def __enter__(self) -> sqlite3.Connection:
-            self.c.execute("BEGIN IMMEDIATE")
-            return self.c
-
-        def __exit__(self, et, ev, tb) -> bool:
-            self.c.execute("COMMIT" if et is None else "ROLLBACK")
-            return False
-
-    def _tx(self) -> "DurableEventInbox._Tx":
-        return DurableEventInbox._Tx(self._conn())
+    def _tx(self):
+        return self._db.tx()
 
     def close(self) -> None:
-        c = getattr(self._tl, "c", None)
-        if c is not None:
-            c.close()
-            self._tl.c = None
+        self._db.close()
 
     # ── accept ───────────────────────────────────────────────────────────────────────────────────────
     def secret_for(self, provider: str) -> str:
