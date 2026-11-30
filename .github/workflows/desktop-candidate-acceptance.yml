@@ -142,6 +142,9 @@ jobs:
           DASH_CHECK_PLATFORM: ${{ matrix.name }}
           DASH_CHECK_RELEASE: "candidate-${{ inputs.run_id }}"
         run: python packaging/acceptance/native_check.py "$SIDECAR" native_result.json
+      - name: User context, registered documents, the follow-up workflow and model endpoints, on the installed candidate (throwaway profile, any OS)
+        shell: bash
+        run: python packaging/acceptance/user_context_acceptance.py --sidecar "$SIDECAR" --out uc-evidence
       - name: Browser for the UI workflows
         shell: bash
         run: |
@@ -212,6 +215,7 @@ jobs:
           name: candidate-${{ strategy.job-index }}
           path: |
             native_result.json
+            uc-evidence/user-context-acceptance.json
             dashboards_check.json
             ui_result.json
             launcher_gui.json
