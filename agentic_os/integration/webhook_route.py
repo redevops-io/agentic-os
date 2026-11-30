@@ -29,6 +29,9 @@ ENV_DB = "AGENTIC_OS_WEBHOOK_DB"
 ENV_SECRET = "AGENTIC_OS_WEBHOOK_SECRET_"
 ENV_VERIFY = "AGENTIC_OS_WEBHOOK_VERIFY_TOKEN_"
 ENV_STATE_DIR = "AGENTIC_OS_STATE_DIR"
+#: The write routes this module mounts that carry no bearer sign-in ON PURPOSE (the provider cannot hold one; the signature is the
+#: credential). ``tests/test_entrypoint_inventory.py`` holds this set equal to the reviewed open-by-design routes.
+OPEN_ROUTES = frozenset({("POST", "/api/webhooks/{provider}")})
 
 
 @dataclass(frozen=True)
