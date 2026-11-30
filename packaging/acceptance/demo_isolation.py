@@ -1006,11 +1006,7 @@ UI_QUESTIONS = ["Which active mission is affected?", "Is Stripe connected?", "sh
 #:  * Work > Social: three buttons "Draft response", "Create mission", "Track topic" are drawn under "Next" whatever the backend sends (it sends ``proposed_actions: []``), and the header
 #:    chip says "live" for any ``data_source`` that does not start with "fixture" (the backend sends "none (no social provider is ...)").
 #:  * Connections > Deployment health: the chip says "fixture" for any ``boundary.inspection`` other than "live" (the backend sends "unavailable").
-KNOWN_UI_FINDINGS = [
-    {"screen": "Work > Social", "hit": "string:draft response"},
-    {"screen": "Work > Social", "hit": "string:track topic"},
-    {"screen": "Connections > Deployment health", "hit": "wording:\\bfixture\\b"},
-]
+KNOWN_UI_FINDINGS: List[dict] = []   # v0.5.2 showed three (Work > Social buttons and "live" chip, Deployment health "fixture" chip); fixed in Projects UI v0.5.3, so any finding is now new and fails the sweep
 
 
 def ui_available() -> Tuple[bool, str]:
