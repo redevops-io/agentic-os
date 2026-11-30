@@ -9,6 +9,17 @@ No curated changelog is kept. History:
 - Release procedure and known drift between `pyproject.toml`, tags and release objects: [docs/RELEASING.md](docs/RELEASING.md).
 - Downstream pins: `mission-sdk` `COMPATIBILITY.md`.
 
+## Desktop 0.1.8 (give Sidekick your own context)
+
+- **Your context** (Projects UI 0.5.0). Tell Sidekick how you work: preferences, rules, objectives, your own words, and workflows you define. They are kept in one private file in your user folder (not encrypted; permissions only), survive restarts, and can be exported, imported (everything arrives switched off) and removed. A workflow lists the settings it understands, so you cannot set one it does not use; context changes what Sidekick *proposes*, never an approval, a permission or a policy, and your applications' own records win over anything you wrote about them. Passwords, keys and tokens are refused.
+- **A follow-up workflow across your applications.** Define once "when a deal is won, propose an onboarding task and an invoice draft". Sidekick proposes each record, shaped by your per-application preferences, a minimum, and a threshold above which you must acknowledge a step, and shows which of your entries shaped it. You apply each step yourself; applying one never applies another.
+- **Answers from your own documents, with where they came from.** Registered folders are now searched (text, markdown, CSV, PDF, Word .docx); an answer names the file and the line or page. Scanned PDFs, password-protected PDFs, old .doc files and files that look like secrets are skipped and counted, with the reason. PDFs and Word files are opened in a separate short-lived process with a time and size limit. Removing a folder, signing out or expiry stops answers at once; the app remembers the *place* after a restart and offers to register it again, never the access.
+- **Where your words may go.** A model address that is merely configured receives nothing. You authorize each address for named kinds of your own content (your question, your context, document passages, application data); an address outside your network needs a separate confirmation; there is no fallback to another provider; the log holds sizes and digests, never content.
+- **Connected agents** can read passages of your documents only with the new `knowledge.read` permission, never granted by default (`sources.read` still finds only names).
+- **Fixed:** a folder you confirmed never appeared in the source list, the overview or an agent's `sources.search`, and `sources.search` ignored its query. A folder whose path has a space in it (macOS "Application Support", Windows "My Documents") can now be registered: write the path in quotes.
+- Not in this release: agents proposing context entries (an agent cannot change your context at all); reading scanned documents (no OCR); sharing context with a team or deciding which people may see which documents (Enterprise); preferences for workflows other than the follow-up workflow (others join as their applications declare what they honour).
+- See `docs/USER_CONTEXT.md`, `docs/USER_CONTEXT_API.md`, `docs/USER_CONTEXT_DEPENDENCIES.md`.
+
 ## Desktop 0.1.7 (approve what agents propose, in the app; portable applications)
 
 - **Approvals, Agents and Applications screens** (Projects UI 0.4.0). The person who opened the app approves or rejects what an agent proposes, using the app's own protected session. The server-rendered approval pages and the command line cannot approve on the desktop.

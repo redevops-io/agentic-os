@@ -3,16 +3,16 @@
  "repository": "https://github.com/redevops-io/redevops-projects",
  "base_commit": "84f17fceddb84d1af909a5919b5efbb2956b2b22",
  "base_commit_public": true,
- "source_commit": "616f50697504a6fa948accd607b6c7ca3a851a2c",
- "source_tree": "847b54a73e3b686b5389f5019060a3d0146abe5c",
+ "source_commit": "b76ce26088bea698f1596085dbaf40a1e246f5b9",
+ "source_tree": "4692288442051ec1cceb14b57f36f6ba205026b2",
  "source_commit_published": true,
- "source_status": "public commit on the redevops-projects repository's own main branch, reachable today at https://github.com/redevops-io/redevops-projects/commit/616f50697504a6fa948accd607b6c7ca3a851a2c (\"Desktop screens: approvals, agents, applications (0.4.0)\", #42; release tag v0.4.0); descends from the public v0.2.0 release (base_commit).",
- "previous_source_commit": "5ad1ebbca673fa25f5fcec5a56a125ff20d517be",
+ "source_status": "public commit on the redevops-projects repository's own main branch, reachable today at https://github.com/redevops-io/redevops-projects/commit/b76ce26088bea698f1596085dbaf40a1e246f5b9 (\"Your context: screens for what Sidekick knows, folders, model addresses; citations and follow-up cards (0.5.0)\", #43; release tag v0.5.0); descends from the public v0.2.0 release (base_commit).",
+ "previous_source_commit": "616f50697504a6fa948accd607b6c7ca3a851a2c",
  "previous_bundle": "the entire previous local-source lineage (assets/index-76LJRJ18.js sha256 828bb55cbbdbc60df8ecad9fffc76ec3c0d2ba918c9b072d0d1d92b3a728649c, built from the now-unrecoverable local commit ea9e53e5, and its own ancestor chain back through 9a1788b1/5751e9e5/312a811a/2f24719e/ee958a01/2fdef7f5) is superseded; see packaging/projects_ui.lock.json's previous_pin for the full chain, kept as history.",
- "package_json_git_blob": "580fbdc2a5a671bf1fafbbec197f4f5314ded3ae",
- "package_json_sha256": "fe699cd1a1f2589499b05c2339bc930f49b63944428ee1539ad825d12efbaa77",
- "package_lock_git_blob": "4f4b09f4d6100e5bb896cd2fdb1f053ad5ad9454",
- "package_lock_sha256": "be9131dcbb9eb5237f084ac9365b2b6ffd884772e9421090d305c3bb694fbec0",
+ "package_json_git_blob": "937bb934247c6b284d28250f3e2d7b73d12ca3e6",
+ "package_json_sha256": "e2d317d933975905b88f9509ca4d26ca0aae758dae83a281c2fc4d140421decc",
+ "package_lock_git_blob": "b7a57fe9b452b056bf7e05ebc40fc655c1c80db7",
+ "package_lock_sha256": "c7432de4ee09826ecaca14743523a291badad0b7cc09804f62cc45160d45e32b",
  "lock_unchanged_since_base": false,
  "build": {
   "node": "v24.22.3",
@@ -22,17 +22,17 @@
    "npm ci",
    "VITE_PROJECTS_API=/ npm run build -- --base=/"
   ],
-  "reproduced": "built three times on 2026-11-27 from a clean `git archive` of the source commit, each in its own throwaway HOME, TMPDIR and npm cache (env -i, node v24.22.3, npm 11.19.1): identical archives; index.html, the JavaScript and the CSS are byte-identical to the files of the published v0.4.0 release asset."
+  "reproduced": "built three times on 2026-11-30 from a clean `git archive` of the source commit, each in its own throwaway HOME, TMPDIR and npm cache (env -i, node v24.22.3, npm 11.19.1): identical archives; index.html, the JavaScript and the CSS are byte-identical to the files of the published v0.5.0 release asset."
  },
  "files": {
-  "index.html": "c41aeba50a1426bf545a96913da35ad2f66420a8c1f082847b72d539ce409e1f",
-  "assets/index-BHfw9Wkv.css": "7c31ca8ae1f7e60c6a9e0840649c2080d7f7f2bb8a765cebd177f6307db15b35",
-  "assets/index-CtpXm1g8.js": "22d81e3a929c061385c71b8d86dc824f9f3c855b712ad9b70b1f8f8e872f2ca2",
+  "index.html": "f67be3b1dc2c882b398a27cfc6a9512dcedce45432c2da6cddb9363f6a1faeb3",
+  "assets/index-CNBttHmW.css": "de575d9c8f904b77d6a1c5215e07e3b909a1b973cf978c33ea5f35bca6f4668e",
+  "assets/index-ab0dlTJm.js": "bdf33d673a910644900480e81d1b29660e7040664def589e3d1b1a9f4daac2c5",
   "assets/mockDashboards-Lw4QGbeP.js": "6959df5eb1bdc38bbd3eb77e354093ab5c9e11ae514ad1298d96f21215245e08"
  },
  "artifact": {
-  "path": "packaging/ui-artifacts/projects-ui-root-616f5069.tgz",
-  "sha256": "829e6e4b1b6535c7b3b07473d28943ec19bbbba32ec254b3a72cd47b2c0dde92",
+  "path": "packaging/ui-artifacts/projects-ui-root-b76ce260.tgz",
+  "sha256": "06808bcf620a175c3b53b2c31cbc2290469e30ba48361e3b9172f9413d19c7f4",
   "lock": "packaging/projects_ui.lock.json",
   "pack_recipe": "scripts/make_projects_ui_artifact.py",
   "url": "",
