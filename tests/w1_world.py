@@ -82,3 +82,12 @@ class W1World(World):
 
     def lead_by_n(self, n: int) -> dict:
         return self.w1.lead_by_email(T, f"lead{n}@example.invalid")
+
+
+def add_binding(w: W1World, bid: str, provider: str, mode, **kw) -> None:
+    """A further connection (another mode or another account) with its own credential reference and simulated key."""
+    from agentic_os.integration.bindings import BindingStore  # noqa: F401
+    from tests.outbound_world import binding
+    w.bindings.put(binding(bid, provider, mode, **kw), actor="owner")
+    w.secrets.d[f"ref/{bid}"] = f"sim-key-{bid}"
+    w.backend.add_credential(f"sim-key-{bid}", bid)
