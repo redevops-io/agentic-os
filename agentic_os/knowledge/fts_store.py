@@ -254,11 +254,12 @@ class FtsStore:
 
     _COLS = "c.filename, c.path, c.idx, c.page, c.line_start, c.line_end, c.text"
 
-    @staticmethod
-    def _hit(row: Sequence[Any], score: float) -> Dict[str, Any]:
+    def _hit(self, row: Sequence[Any], score: float) -> Dict[str, Any]:
         filename, path, idx, page, ls, le, text = row
+        # how many sections the whole file was cut into: an answer built from some of them can say how much of the file it saw
+        n = self._db.execute("SELECT COUNT(*) FROM chunks WHERE path = ?", (path,)).fetchone()[0]
         return {"filename": filename, "path": path, "text": text, "score": float(score), "page": page, "line_start": ls, "line_end": le,
-                "chunk_index": idx}
+                "chunk_index": idx, "file_chunks": int(n)}
 
     def _search_fts(self, terms: List[str], k: int) -> List[Dict[str, Any]]:
         match = " OR ".join('"' + t + '"' for t in terms)          # tokens are [alphanumeric]+ only: no quote can occur inside

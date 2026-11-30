@@ -168,7 +168,7 @@ def test_conflicting_instructions_are_flagged_when_saved_and_resolved_visibly(w)
     assert second["conflicts"] and set(second["conflicts"][0]["entry_ids"]) == {first["id"], second["entry"]["id"]}
     out = propose(w)
     assert out["context"]["conflicts"][0]["why"] == "the stricter value wins"
-    assert out["proposals"][0]["steps"][0]["why"][0].startswith("The amount 90000 is above the 10000 you set")
+    assert out["proposals"][0]["steps"][0]["why"][0].startswith("The amount 90,000 is above the 10,000 you set")
 
 
 def test_what_a_person_says_about_a_fact_never_overrides_the_record(w):

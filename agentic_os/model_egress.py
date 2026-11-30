@@ -76,12 +76,22 @@ def _boundary_check(url: str) -> bool:
     return _is_in_boundary_host(url)
 
 
+def normalize_base(url: str) -> str:
+    """The base address the app talks to: no trailing slash, and without a trailing ``/v1`` or ``/v1/chat/completions`` (the client adds its own path, so
+    ``http://host:8000/v1`` would otherwise become ``/v1/v1/chat/completions`` and fail without a word)."""
+    u = (url or "").strip().rstrip("/")
+    for tail in ("/chat/completions", "/v1"):
+        if u.endswith(tail):
+            u = u[: -len(tail)].rstrip("/")
+    return u
+
+
 def _clean_url(raw: Any) -> str:
     u = str(raw or "").strip()
     p = urlparse(u)
     if p.scheme not in ("http", "https") or not p.hostname or p.username or p.password or p.query or p.fragment or len(u) > 300 or "\x00" in u:
         raise ContextError("bad_url", "Give the endpoint's base address, like http://127.0.0.1:8000 (no password, query or fragment in it).")
-    return u.rstrip("/")
+    return normalize_base(u)
 
 
 class ModelEgress:
@@ -165,6 +175,11 @@ class ModelEgress:
         rows = [a for a in self.list() if set(need) <= set(a.categories)]
         if not rows:
             return Decision(False, "no endpoint is authorized to receive: " + ", ".join(CATEGORY_WORDS[c] for c in need), categories=need)
+        # Which authorized address serves the question is decided HERE, not left to the router: an address inside the person's network first (as before), then the
+        # one the app is configured with, then the most recently authorized (then by id), never an arbitrary one. The others stay authorized but are not used.
+        env = os.environ if self._environ is None else self._environ
+        configured = {normalize_base(env[n]) for n in ENV_ENDPOINTS if (env.get(n) or "").strip()}
+        rows = sorted(rows, key=lambda a: (a.boundary != "inside", a.url not in configured, -a.authorized_at, a.id))[:1]
         endpoints, by_model = [], {}
         for a in rows:
             ceiling = max((CLASSIFICATION[c] for c in a.categories), key=lambda d: d.rank)
@@ -184,7 +199,7 @@ class ModelEgress:
     def environment(self) -> List[Dict[str, str]]:
         env = os.environ if self._environ is None else self._environ
         authorized = {a.url for a in self.list()}
-        return [{"name": n, "url": env[n].rstrip("/"), "state": "authorized" if env[n].strip().rstrip("/") in authorized else "configured, not authorized: nothing is sent to it"}
+        return [{"name": n, "url": normalize_base(env[n]), "state": "authorized" if normalize_base(env[n]) in authorized else "configured, not authorized: nothing is sent to it"}
                 for n in ENV_ENDPOINTS if (env.get(n) or "").strip()]
 
     # ── the call, audited ─────────────────────────────────────────────────────────────────────────────────
@@ -194,16 +209,25 @@ class ModelEgress:
         a = decision.authorization
         assert a is not None and decision.permitted
         key = (os.environ.get(a.key_env, "") if a.key_env else "")
-        inner = OpenAICompatModel(a.url, a.model, api_key=key)
+        try:                                    # a person (or a test) may shorten or lengthen the wait; a bad value keeps the default
+            timeout = min(max(float(os.environ.get("AGENTIC_OS_MODEL_TIMEOUT", "") or 60.0), 1.0), 600.0)
+        except ValueError:
+            timeout = 60.0
+        inner = OpenAICompatModel(a.url, a.model, api_key=key, timeout=timeout)
         egress = self
 
         class _Audited:
+            last_call: Dict[str, Any] = {}
+
             def complete(self, system: str, user: str) -> str:
                 payload = (system + "\n\x00\n" + user).encode("utf-8")
                 egress.audit("send", endpoint=a.id, boundary=a.boundary, categories=",".join(decision.categories), bytes=len(payload),
                              sha256=hashlib.sha256(payload).hexdigest(), **{f"n_{k}": v for k, v in parts.items()})
                 out = inner.complete(system, user)
-                egress.audit("reply" if out else "no_reply", endpoint=a.id)
+                self.last_call = dict(getattr(inner, "last_call", {}) or {})
+                lc = self.last_call
+                egress.audit("reply" if out else "no_reply", endpoint=a.id, reason=str(lc.get("reason", "")), finish=str(lc.get("finish", "")),
+                             prompt_tokens=int(lc.get("prompt_tokens", 0) or 0), completion_tokens=int(lc.get("completion_tokens", 0) or 0), ms=int(lc.get("ms", 0) or 0), calls=int(lc.get("calls", 1) or 1))
                 return out
         return _Audited()
 

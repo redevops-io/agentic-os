@@ -137,7 +137,10 @@ def mount(app: Any, *, store: UserContextStore, app_store: Any, registry: Capabi
         return {"capabilities": [s.public() for s in registry.context_supports()], "applications": apps,
                 "kinds": {"preference": "a default you like", "rule": "a limit you set", "convention": "a workflow you define", "objective": "what you are trying to achieve",
                           "term": "a word of yours and what it means", "note": "free text for a model; never used to decide anything"},
-                "scopes": ["global", "app", "workflow"]}
+                "scopes": ["global", "app", "workflow"],
+                # what this version cannot express, stated so a screen can say it instead of offering something that would do nothing
+                "unsupported": [{"what": "project", "words": "A minimum, a limit or a preference applies to a whole application, not to one project inside it. To make a workflow "
+                                                              "behave differently for one project, define a workflow whose trigger names that project."}]}
 
     # ── entries ───────────────────────────────────────────────────────────────────────────────────────────
     @app.get("/api/context/entries")
@@ -300,7 +303,10 @@ def mount(app: Any, *, store: UserContextStore, app_store: Any, registry: Capabi
     changing("POST /api/workflows/followup/apply", "workflows.followup_apply")
     # ── model endpoints: who may receive what you wrote ───────────────────────────────────────────────────
     def _egress_view() -> Dict[str, Any]:
-        return {"state": egress.state(), "endpoints": [a.public() for a in egress.list()], "environment": egress.environment(),
+        d = egress.decide({"question"})
+        serving = d.authorization.id if d.permitted and d.authorization else None
+        eps = [{**a.public(), "serves_questions": a.id == serving, "in_use": (a.id == serving) if serving else False} for a in egress.list()]
+        return {"state": egress.state(), "endpoints": eps, "serving": serving, "environment": egress.environment(),
                 "categories": {c: CATEGORY_WORDS[c] for c in CATEGORIES},
                 "note": "Nothing is sent to any model unless you authorize that endpoint here for the kind of content named. A configured address alone sends nothing.",
                 "local_only": not egress.list()}

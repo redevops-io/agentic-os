@@ -52,7 +52,7 @@ def test_a_question_that_has_nothing_to_do_with_the_documents_is_left_to_the_res
     r = ask(w, "How are my credentials handled?")
     assert r.get("topic") != "Your documents"
     unrelated = ask(w, "write a poem about autumn rain")
-    assert unrelated.get("topic") != "Your documents" and "citations" not in unrelated
+    assert "citations" not in unrelated and "Nothing was guessed" in unrelated["text"] and "Stripe" not in unrelated["text"]
 
 
 def test_asking_about_their_content_when_nothing_matches_says_so_plainly(w):

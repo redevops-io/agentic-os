@@ -30,9 +30,18 @@ class Passage:
     source_name: str
     locator: str
     text: str
+    file_chunks: int = 0          # how many sections the whole file has (0 = unknown)
+
+    @property
+    def file(self) -> str:
+        """The file this passage is from: its locator without the line range or page."""
+        return re.sub(r"(:\d+(-\d+)?| p\.\d+)$", "", self.locator or self.source_name)
 
     def public(self) -> Dict[str, Any]:
-        return {"n": self.n, "source": self.source_name, "source_id": self.source_id, "locator": self.locator, "passage": self.text}
+        d = {"n": self.n, "source": self.source_name, "source_id": self.source_id, "locator": self.locator, "passage": self.text}
+        if self.file_chunks:
+            d["file_sections"] = self.file_chunks
+        return d
 
 
 def _matches_enough(terms: List[str], text: str) -> bool:
@@ -56,7 +65,8 @@ def _read(indexer: Any, session: Any, project_id: str, projection: Dict[str, Any
     for r in ev.refs:
         text = getattr(r, "passage", "") or getattr(r, "summary", "")
         if text and _matches_enough(terms, text):
-            out.append({"source_id": projection["source_id"], "source": str(projection.get("name", "")), "locator": getattr(r, "locator", "") or "", "text": text})
+            out.append({"source_id": projection["source_id"], "source": str(projection.get("name", "")), "locator": getattr(r, "locator", "") or "", "text": text,
+                        "file_chunks": int(getattr(r, "file_chunks", 0) or 0)})
     return out
 
 
@@ -71,7 +81,7 @@ def _merge(per_source: List[List[Dict[str, str]]], k: int) -> List[Passage]:
                 key = (r["source_id"], r["locator"], r["text"][:80])
                 if key not in seen and len(out) < k:
                     seen.add(key)
-                    out.append(Passage(len(out) + 1, r["source_id"], r["source"], r["locator"], r["text"]))
+                    out.append(Passage(len(out) + 1, r["source_id"], r["source"], r["locator"], r["text"], r.get("file_chunks", 0)))
     return out
 
 

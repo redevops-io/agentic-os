@@ -1308,6 +1308,8 @@ def _followup_reply(context: Any, text: str) -> Optional[Dict[str, Any]]:
     used = out["context"]["applied"]
     if used:
         lines.append("Shaped by your: " + "; ".join(f"{a['key']} = {a['value'] if not isinstance(a['value'], dict) else a['value'].get('id', 'rule')} ({'everywhere' if a['level'] == 'global' else a['level'] + ' ' + a['ref']})" for a in used[:6]) + ".")
+    for n in out["notes"]:
+        lines.append(n)
     lines.append("Nothing has been written. Review each step and apply the ones you want.")
     return {"text": "\n".join(lines), "topic": "Follow-ups", "followups": out, "context": out["context"],
             "actions": [{"label": "Review follow-ups", "kind": "navigate", "ref": "followups"}]}
@@ -1333,13 +1335,20 @@ def _knowledge_reply(context: Any, text: str, ctx: Dict[str, Any], provider: Any
             return {"text": "I looked in the documents you registered and found nothing about that. Nothing was guessed.", "topic": "Your documents", "citations": []}
         return None
     model, lines = context.knowledge_model()
-    body, grounded = answer.extractive_text(passages), False
+    notes = answer.notes_for(text, passages)
+    body, grounded, withheld = answer.extractive_text(passages, text), False, None
     if model is not None:
         g = answer.grounded_answer(model, text, passages, lines)
-        if g:
-            body, grounded = g + "\n\n" + "Sources: " + "; ".join(f"[{p.n}] {p.locator or p.source_name}" for p in passages), True
-    return {"text": body, "topic": "Your documents", "grounded": grounded, "extractive": not grounded, "citations": [p.public() for p in passages],
-            "actions": [{"label": "Where this came from", "kind": "explain", "ref": passages[0].locator or passages[0].source_name}]}
+        if g.text:
+            body, grounded = g.text + "\n\n" + "Sources: " + "; ".join(f"[{p.n}] {p.locator or p.source_name}" for p in passages) + ("\n" + "\n".join(notes) if notes else ""), True
+        else:
+            withheld = {"reason": g.reason, "note": g.note, "figures": g.unverified}
+            body = answer.extractive_text(passages, text, extra=[g.note])
+    reply = {"text": body, "topic": "Your documents", "grounded": grounded, "extractive": not grounded, "citations": [p.public() for p in passages], "notes": notes,
+             "actions": [{"label": "Where this came from", "kind": "explain", "ref": passages[0].locator or passages[0].source_name}]}
+    if withheld:
+        reply["model_answer_withheld"] = withheld
+    return reply
 
 
 def resolve_terms(entries: Any) -> Dict[str, str]:
@@ -1381,17 +1390,20 @@ def sidekick_reply(ctx: Dict[str, Any], text: str,
         reply = _product_hook(provider, ctx, text)
         if reply is not None:
             return reply
-    if "two approver" in t or "$500" in t:
-        return {"text": f"Proposed on {obj}: refunds above $500 require two approvers. Governed policy change — confirm to commit.",
-                "actions": [{"label": "Confirm", "kind": "commit"}]}
-    if "why" in t and "approv" in t and not any(w in t for w in ("stay", "staged", "pending", "executing")):
-        return {"text": "This is billing.refund.execute — a tier-4 action that moves money, so policy requires your approval. It runs under a GovernedEnvelope and is verified by re-reading the refund."}
-    if "affected" in t or "which active mission" in t:
-        return {"text": "The Stripe refund-API finding affects 1 workflow, 1 active Mission (#4821), and 4 scheduled Missions.",
-                "actions": [{"label": "Pause scheduled", "kind": "pause"}]}
-    if ("refund" in t and "whatsapp" in t) or "connect whatever" in t or "handle refund" in t:
-        return {"text": "I'd wire WhatsApp → HubSpot → Stripe → Slack approval → refund → verify → reply. Slack/HubSpot/Stripe are connected; still needed: WhatsApp. Refund needs approval; Stripe test mode first.",
-                "actions": [{"label": "Set this up", "kind": "setup"}, {"label": "Change something", "kind": "edit"}]}
+    # The scripted stand-in replies below are for the hosted demo. The installed desktop app answers from the person's own records, documents and context only:
+    # a scripted reply about a refund or a Mission that does not exist in this installation is an invented answer.
+    if context is None:
+        if "two approver" in t or "$500" in t:
+            return {"text": f"Proposed on {obj}: refunds above $500 require two approvers. Governed policy change — confirm to commit.",
+                    "actions": [{"label": "Confirm", "kind": "commit"}]}
+        if "why" in t and "approv" in t and not any(w in t for w in ("stay", "staged", "pending", "executing")):
+            return {"text": "This is billing.refund.execute — a tier-4 action that moves money, so policy requires your approval. It runs under a GovernedEnvelope and is verified by re-reading the refund."}
+        if "affected" in t or "which active mission" in t:
+            return {"text": "The Stripe refund-API finding affects 1 workflow, 1 active Mission (#4821), and 4 scheduled Missions.",
+                    "actions": [{"label": "Pause scheduled", "kind": "pause"}]}
+        if ("refund" in t and "whatsapp" in t) or "connect whatever" in t or "handle refund" in t:
+            return {"text": "I'd wire WhatsApp → HubSpot → Stripe → Slack approval → refund → verify → reply. Slack/HubSpot/Stripe are connected; still needed: WhatsApp. Refund needs approval; Stripe test mode first.",
+                    "actions": [{"label": "Set this up", "kind": "setup"}, {"label": "Change something", "kind": "edit"}]}
     # Sidekick → a REAL Mission: an actionable goal (not a question) becomes durable Mission state instead
     # of a scripted reply, WHEN the deployment binds a Mission Runtime (provider.mission_runtime). Creating
     # the mission is planning — its consequential steps stay approval-gated; prose never authorizes
@@ -1441,8 +1453,33 @@ def sidekick_reply(ctx: Dict[str, Any], text: str,
                 reply["actions"] = [{"label": "Where this is enforced", "kind": "explain",
                                      "ref": ga.sources[0]}]
             return reply
+    if context is not None:
+        return _desktop_fallback(context, text, ctx, provider)
     return {"text": "I can turn that into a governed Mission across your connected apps. Want me to propose the steps? "
                     "You can also ask me how your credentials are handled or whether your data stays local."}
+
+
+def _desktop_fallback(context: Any, text: str, ctx: Dict[str, Any], provider: Any) -> Dict[str, Any]:
+    """What the installed app says when nothing it can read answers the question: what it looked in and what it did not, never an invented answer."""
+    authority = context.authority()
+    pid = str(ctx.get("project") or "main")
+    registered = False
+    if authority is not None:
+        from agentic_os.knowledge import search
+        registered = search.has_sources(authority, pid)
+    if registered:
+        return {"text": "I searched the documents you registered and found no passage about that, and I have no other source for it here. Nothing was guessed.", "topic": "Sidekick"}
+    places = []
+    try:
+        places = [p for p in (context.store.locations() or [])]
+    except Exception:  # noqa: BLE001
+        places = []
+    if places:
+        return {"text": "No folder is registered in this session, so I cannot read your documents. Register one again in Your context, under Your folders "
+                        "(access to a folder is never remembered; the place is).", "topic": "Your documents",
+                "actions": [{"label": "Your folders", "kind": "navigate", "ref": "context"}]}
+    return {"text": "I do not have an answer to that here. I can answer from the folders you register, follow your own workflows, and explain how this app handles "
+                    "credentials and your data. Nothing was guessed.", "topic": "Sidekick"}
 
 
 class _TodayApproveReq(BaseModel):

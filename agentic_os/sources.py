@@ -137,9 +137,13 @@ class EvidenceRef:
     # itself (bounded). Empty for evidence that is not a passage; omitted from ``to_dict`` then, so existing consumers see no new keys.
     locator: str = ""
     passage: str = ""
+    # How many sections the whole file was cut into (0 = unknown): lets an answer say how much of a file it actually saw.
+    file_chunks: int = 0
 
     def to_dict(self) -> Dict[str, object]:
         d: Dict[str, object] = {"source_id": self.source_id, "ref": self.ref, "kind": self.kind, "summary": self.summary}
+        if self.file_chunks:
+            d["file_chunks"] = self.file_chunks
         if self.locator:
             d["locator"] = self.locator
         if self.passage:
