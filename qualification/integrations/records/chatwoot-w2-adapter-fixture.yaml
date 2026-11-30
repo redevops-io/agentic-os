@@ -23,6 +23,7 @@ implementation:
   ref: feat/int-w2-chatwoot
   product: integration-layer
 service: null
+subject: repository-code
 class: fixture-tested
 run: null
 data: synthetic

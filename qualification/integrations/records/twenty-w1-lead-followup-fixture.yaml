@@ -22,6 +22,7 @@ implementation:
   ref: feat/int-i4-w1-lead-followup
   product: integration-layer
 service: null
+subject: repository-code
 class: fixture-tested
 run: null
 data: synthetic

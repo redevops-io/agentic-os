@@ -59,6 +59,7 @@ def item_to_record(item: dict[str, Any], commit: str, ref: str, repo: Path = ROO
         "operations": [],
         "implementation": {"commit": commit, "ref": ref, "product": "integration-layer"},
         "service": None,
+        "subject": "repository-code",
         "class": "fixture-tested",
         "run": None,
         "data": "synthetic",

@@ -31,10 +31,13 @@ service:
   images:
   - ref: getlago/api:v1.53.0
     digest: null
+    digest_note: 'The run log does not show this image''s digest: the script pulled it implicitly with a docker run whose output went to a file that was
+      not kept. Only the published tag is known.'
   - ref: getlago/postgres-partman:15.0-alpine
     digest: sha256:27a1e3a1138a69b5a0911ce125dfa613b9ced07604a2d781b9d31141f7f96036
   - ref: redis:7-alpine
     digest: sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+subject: repository-code
 class: real-service-tested
 run:
   id: '45501792422'

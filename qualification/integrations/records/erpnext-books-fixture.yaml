@@ -1,0 +1,43 @@
+schema: redevops.integration-qualification/v1
+id: erpnext-books-fixture
+connector: erpnext
+component:
+  name: Books app (accounting over ERPNext)
+  kind: app
+  paths:
+  - apps/books/core.py
+  - apps/books/operator.py
+operations:
+- name: record revenue and reverse an entry
+  access: write
+  result: A journal entry was posted and reversed as a saga; a reversal was reported only when the document really changed state, and a failed submit was
+    reported as an error.
+- name: categorize
+  access: write
+  result: Without approval only a preview was staged and nothing was written; with approval a tag was written and nothing else.
+- name: reconcile and close
+  access: read
+  result: A deposit was matched to an invoice, the close checklist was computed from the data, and the close refused to stage when checks failed or ERPNext
+    was unavailable.
+implementation:
+  commit: 78c54dc24e2019002dc32e8789b02bc093f575fe
+  ref: main
+  product: agentic-os-apps
+service: null
+subject: repository-code
+class: fixture-tested
+run: null
+data: synthetic
+evidence:
+- kind: test-code
+  path: apps/books/test_operator.py
+  commit: 78c54dc24e2019002dc32e8789b02bc093f575fe
+simulated:
+- ERPNext (a fake core inside the test with one open invoice and one matching deposit)
+- the Mission Runtime's operator client, driving the operator over a test HTTP client
+limitations:
+- 'Fixture-tested only: no ERPNext was contacted by this test file.'
+public_text:
+  title: 'ERPNext: the Books app, tested with a fake ERPNext'
+  verified: 'The Books app''s own tests pass against a fake ERPNext: writes wait for approval, a posted entry can be reversed, and the close refuses to
+    proceed when its checks fail. No real ERPNext was contacted in these tests.'

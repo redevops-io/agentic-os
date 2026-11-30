@@ -1,8 +1,67 @@
 {
   "generated": "by `python -m qualification.integrations generate`; never edited by hand",
-  "generator": "qualification.integrations/1",
+  "generator": "qualification.integrations/2",
   "record_schema": "redevops.integration-qualification/v1",
   "records": [
+    {
+      "class": "fixture-tested",
+      "component": {
+        "kind": "app",
+        "name": "Market Radar app (website change watching over changedetection.io)",
+        "paths": [
+          "apps/market-radar/core.py",
+          "apps/market-radar/operator.py"
+        ]
+      },
+      "connector": "changedetection",
+      "data": "synthetic",
+      "evidence": [
+        {
+          "commit": "78c54dc24e2019002dc32e8789b02bc093f575fe",
+          "kind": "test-code",
+          "path": "apps/market-radar/test_operator.py"
+        }
+      ],
+      "id": "changedetection-market-radar-fixture",
+      "identity": {
+        "commit": "78c54dc24e2019002dc32e8789b02bc093f575fe",
+        "kind": "repository-commit"
+      },
+      "implementation": {
+        "commit": "78c54dc24e2019002dc32e8789b02bc093f575fe",
+        "in_published_release": false,
+        "product": "agentic-os-apps",
+        "ref": "main",
+        "releases": []
+      },
+      "limitations": [
+        "Fixture-tested only: no changedetection.io was contacted by this test file."
+      ],
+      "operations": [
+        {
+          "access": "write",
+          "name": "add watch",
+          "result": "A watch was posted to the changedetection API and a repeat of the same request created nothing more."
+        },
+        {
+          "access": "read",
+          "name": "brief",
+          "result": "The brief was read-only and its numbers were computed from the live watches the fake returned."
+        }
+      ],
+      "public_text": {
+        "title": "changedetection.io: the Market Radar app, tested with a fake core",
+        "verified": "The Market Radar app's own tests pass against a fake changedetection.io: it adds a watch once and reads a brief without changing anything. No real changedetection.io was contacted in these tests."
+      },
+      "run": null,
+      "schema": "redevops.integration-qualification/v1",
+      "service": null,
+      "simulated": [
+        "changedetection.io (a fake core inside the test)",
+        "the Mission Runtime's operator client, driving the operator over a test HTTP client"
+      ],
+      "subject": "repository-code"
+    },
     {
       "class": "real-service-tested",
       "component": {
@@ -53,6 +112,10 @@
         "agentic_os/integration/webhook_route.py"
       ],
       "id": "chatwoot-boundary-harness-real-20261130",
+      "identity": {
+        "commit": "a23f5b2889fa40319b31309ae2048a4ac0725d0a",
+        "kind": "repository-commit"
+      },
       "implementation": {
         "commit": "a23f5b2889fa40319b31309ae2048a4ac0725d0a",
         "in_published_release": false,
@@ -127,7 +190,8 @@
       "simulated": [
         "the customer (an incoming message on an API-channel inbox; no WhatsApp, e-mail or web widget)",
         "the Chatwoot adapter and event mapper, which are written for the harness and are not the product's own adapter"
-      ]
+      ],
+      "subject": "repository-code"
     },
     {
       "class": "real-service-tested",
@@ -169,6 +233,10 @@
         "apps/support/operator.py"
       ],
       "id": "chatwoot-support-ci-20261124",
+      "identity": {
+        "commit": "32cd76ab7c9016aa10f099e699ddb19d6155352d",
+        "kind": "repository-commit"
+      },
       "implementation": {
         "commit": "32cd76ab7c9016aa10f099e699ddb19d6155352d",
         "in_published_release": false,
@@ -222,6 +290,7 @@
         "images": [
           {
             "digest": null,
+            "digest_note": "The run log does not show this image's digest: the script pulled it implicitly with a docker run whose output went to a file that was not kept. Only the published tag is known.",
             "ref": "chatwoot/chatwoot:v4.18.0"
           },
           {
@@ -238,7 +307,8 @@
       },
       "simulated": [
         "the operator's approval, which the check script supplies"
-      ]
+      ],
+      "subject": "repository-code"
     },
     {
       "class": "fixture-tested",
@@ -277,6 +347,10 @@
         }
       ],
       "id": "chatwoot-w2-adapter-fixture",
+      "identity": {
+        "commit": "1ec7d35b159f58d6df7a178dfe18b21060990de0",
+        "kind": "repository-commit"
+      },
       "implementation": {
         "commit": "1ec7d35b159f58d6df7a178dfe18b21060990de0",
         "in_published_release": false,
@@ -311,7 +385,8 @@
       "simulated": [
         "Chatwoot (the repository's own simulator)",
         "the customer's channel (WhatsApp, Messenger, Instagram, Telegram, e-mail)"
-      ]
+      ],
+      "subject": "repository-code"
     },
     {
       "class": "real-service-tested",
@@ -352,48 +427,25 @@
         "deploy/combined/compose.bundle.yml"
       ],
       "id": "crowdsec-edge-block-bundle-0-1-8-ci-20261124",
+      "identity": {
+        "digests": [
+          "sha256:2f527c9bb8b367120eb08b82890aa912ce96bfa1ada93dda0721700e4b4e0dde",
+          "sha256:3eafa41f32e5fa970a6dd49b01866dfa62fbb02b68d2ab83ea336d91f6060874",
+          "sha256:d9f4a9e2b34af5c0ee61feb5a325faf1f387432f0210378467beabdd214190e6",
+          "sha256:db1e171f1e24ec948d73c7c80172b7c0abf9940659617c21d663f14a0e128f9c"
+        ],
+        "kind": "published-images"
+      },
       "implementation": {
         "commit": "5956a577a9659d9237c3b26df8be60c3bf7843bf",
-        "in_published_release": true,
+        "in_published_release": null,
         "product": "edge-sentinel",
         "ref": "main",
-        "releases": [
-          "v0.4.5",
-          "v0.4.6",
-          "v0.4.7",
-          "v0.4.8",
-          "v0.4.9",
-          "v0.4.10",
-          "v0.4.11",
-          "v0.4.12",
-          "v0.4.13",
-          "v0.4.14",
-          "v0.4.15",
-          "v0.4.16",
-          "v0.4.17",
-          "v0.4.18",
-          "v0.4.19",
-          "v0.4.20",
-          "v0.4.21",
-          "v0.4.22",
-          "v0.4.23",
-          "v0.4.24",
-          "v0.4.25",
-          "v0.4.26",
-          "v0.4.27",
-          "v0.4.28",
-          "v0.4.29",
-          "v0.4.30",
-          "v0.4.31",
-          "v0.4.32",
-          "v0.4.33",
-          "v0.4.34",
-          "r0prime-v0.1.8"
-        ]
+        "releases": []
       },
       "limitations": [
         "The check shows CrowdSec's decision list holding the ban and Edge Sentinel's enforcement page reporting it; it does not show a firewall or bouncer dropping traffic.",
-        "implementation.commit is the repository commit whose scripts ran; the products under test are the published images listed under service.images.",
+        "The subject is the published images listed under service.images, identified by their digests; implementation.commit only names the repository commit whose scripts ran, so no release is derived from it.",
         "The run as a whole ended in failure: a separate job (an arm64 host emulating amd64) failed, and the native arm64 job did not run the remediation step. This record rests on the linux-amd64 job only.",
         "Published bundle 0.1.8 on linux-amd64: Edge Sentinel 0.6.6 with redevops-qa 0.6.5."
       ],
@@ -451,7 +503,8 @@
       },
       "simulated": [
         "attacker traffic: the banned address is a documentation address (RFC 5737) and CrowdSec did not detect an attack in this run; the finding came from the QA plan"
-      ]
+      ],
+      "subject": "published-images"
     },
     {
       "class": "real-service-tested",
@@ -492,46 +545,25 @@
         "deploy/combined/compose.bundle.yml"
       ],
       "id": "crowdsec-edge-block-bundle-0-1-9-ci-20261124",
+      "identity": {
+        "digests": [
+          "sha256:03e23173f9505ae4215c2e66e48a3ece9308605780e6e08dddcdfddc705635ec",
+          "sha256:2f527c9bb8b367120eb08b82890aa912ce96bfa1ada93dda0721700e4b4e0dde",
+          "sha256:4c29f03891efd82b0f7afedcc694a8a7320f80d023e1340c53976435cf383f0e",
+          "sha256:d9f4a9e2b34af5c0ee61feb5a325faf1f387432f0210378467beabdd214190e6"
+        ],
+        "kind": "published-images"
+      },
       "implementation": {
         "commit": "df6a4933e57c7664fa5355b4f9a5965608954c6f",
-        "in_published_release": true,
+        "in_published_release": null,
         "product": "edge-sentinel",
         "ref": "main",
-        "releases": [
-          "v0.4.7",
-          "v0.4.8",
-          "v0.4.9",
-          "v0.4.10",
-          "v0.4.11",
-          "v0.4.12",
-          "v0.4.13",
-          "v0.4.14",
-          "v0.4.15",
-          "v0.4.16",
-          "v0.4.17",
-          "v0.4.18",
-          "v0.4.19",
-          "v0.4.20",
-          "v0.4.21",
-          "v0.4.22",
-          "v0.4.23",
-          "v0.4.24",
-          "v0.4.25",
-          "v0.4.26",
-          "v0.4.27",
-          "v0.4.28",
-          "v0.4.29",
-          "v0.4.30",
-          "v0.4.31",
-          "v0.4.32",
-          "v0.4.33",
-          "v0.4.34",
-          "r0prime-v0.1.8"
-        ]
+        "releases": []
       },
       "limitations": [
         "The check shows CrowdSec's decision list holding the ban and Edge Sentinel's enforcement page reporting it; it does not show a firewall or bouncer dropping traffic.",
-        "implementation.commit is the repository commit whose scripts ran; the products under test are the published images listed under service.images.",
+        "The subject is the published images listed under service.images, identified by their digests; implementation.commit only names the repository commit whose scripts ran, so no release is derived from it.",
         "Published bundle 0.1.9: Edge Sentinel 0.6.6 with redevops-qa 0.6.6."
       ],
       "operations": [
@@ -588,7 +620,72 @@
       },
       "simulated": [
         "attacker traffic: the banned address is a documentation address (RFC 5737) and CrowdSec did not detect an attack in this run; the finding came from the QA plan"
-      ]
+      ],
+      "subject": "published-images"
+    },
+    {
+      "class": "fixture-tested",
+      "component": {
+        "kind": "app",
+        "name": "Books app (accounting over ERPNext)",
+        "paths": [
+          "apps/books/core.py",
+          "apps/books/operator.py"
+        ]
+      },
+      "connector": "erpnext",
+      "data": "synthetic",
+      "evidence": [
+        {
+          "commit": "78c54dc24e2019002dc32e8789b02bc093f575fe",
+          "kind": "test-code",
+          "path": "apps/books/test_operator.py"
+        }
+      ],
+      "id": "erpnext-books-fixture",
+      "identity": {
+        "commit": "78c54dc24e2019002dc32e8789b02bc093f575fe",
+        "kind": "repository-commit"
+      },
+      "implementation": {
+        "commit": "78c54dc24e2019002dc32e8789b02bc093f575fe",
+        "in_published_release": false,
+        "product": "agentic-os-apps",
+        "ref": "main",
+        "releases": []
+      },
+      "limitations": [
+        "Fixture-tested only: no ERPNext was contacted by this test file."
+      ],
+      "operations": [
+        {
+          "access": "write",
+          "name": "record revenue and reverse an entry",
+          "result": "A journal entry was posted and reversed as a saga; a reversal was reported only when the document really changed state, and a failed submit was reported as an error."
+        },
+        {
+          "access": "write",
+          "name": "categorize",
+          "result": "Without approval only a preview was staged and nothing was written; with approval a tag was written and nothing else."
+        },
+        {
+          "access": "read",
+          "name": "reconcile and close",
+          "result": "A deposit was matched to an invoice, the close checklist was computed from the data, and the close refused to stage when checks failed or ERPNext was unavailable."
+        }
+      ],
+      "public_text": {
+        "title": "ERPNext: the Books app, tested with a fake ERPNext",
+        "verified": "The Books app's own tests pass against a fake ERPNext: writes wait for approval, a posted entry can be reversed, and the close refuses to proceed when its checks fail. No real ERPNext was contacted in these tests."
+      },
+      "run": null,
+      "schema": "redevops.integration-qualification/v1",
+      "service": null,
+      "simulated": [
+        "ERPNext (a fake core inside the test with one open invoice and one matching deposit)",
+        "the Mission Runtime's operator client, driving the operator over a test HTTP client"
+      ],
+      "subject": "repository-code"
     },
     {
       "class": "fixture-tested",
@@ -628,6 +725,10 @@
         }
       ],
       "id": "google-calendar-w4-appointments-fixture",
+      "identity": {
+        "commit": "b7dddb1c23e67b850203940841dad401b4c4132c",
+        "kind": "repository-commit"
+      },
       "implementation": {
         "commit": "b7dddb1c23e67b850203940841dad401b4c4132c",
         "in_published_release": false,
@@ -661,7 +762,8 @@
       "simulated": [
         "Google Calendar (a simulator that speaks the REST shapes as the provider's public documentation was remembered)",
         "the CRM and the message provider (workflow W1's simulators)"
-      ]
+      ],
+      "subject": "repository-code"
     },
     {
       "class": "real-service-tested",
@@ -701,6 +803,10 @@
         "apps/billing/core.py"
       ],
       "id": "lago-billing-ci-20261124",
+      "identity": {
+        "commit": "32cd76ab7c9016aa10f099e699ddb19d6155352d",
+        "kind": "repository-commit"
+      },
       "implementation": {
         "commit": "32cd76ab7c9016aa10f099e699ddb19d6155352d",
         "in_published_release": false,
@@ -755,6 +861,7 @@
         "images": [
           {
             "digest": null,
+            "digest_note": "The run log does not show this image's digest: the script pulled it implicitly with a docker run whose output went to a file that was not kept. Only the published tag is known.",
             "ref": "getlago/api:v1.53.0"
           },
           {
@@ -771,7 +878,128 @@
       },
       "simulated": [
         "the operator's approval, which the check script supplies"
-      ]
+      ],
+      "subject": "repository-code"
+    },
+    {
+      "class": "fixture-tested",
+      "component": {
+        "kind": "app",
+        "name": "Lifecycle app (e-mail campaigns over Listmonk)",
+        "paths": [
+          "apps/lifecycle/core.py",
+          "apps/lifecycle/operator.py"
+        ]
+      },
+      "connector": "listmonk",
+      "data": "synthetic",
+      "evidence": [
+        {
+          "commit": "78c54dc24e2019002dc32e8789b02bc093f575fe",
+          "kind": "test-code",
+          "path": "apps/lifecycle/test_operator.py"
+        }
+      ],
+      "id": "listmonk-lifecycle-fixture",
+      "identity": {
+        "commit": "78c54dc24e2019002dc32e8789b02bc093f575fe",
+        "kind": "repository-commit"
+      },
+      "implementation": {
+        "commit": "78c54dc24e2019002dc32e8789b02bc093f575fe",
+        "in_published_release": false,
+        "product": "agentic-os-apps",
+        "ref": "main",
+        "releases": []
+      },
+      "limitations": [
+        "Fixture-tested only: no Listmonk was contacted by this test file.",
+        "Only drafts are created; sending is left to a person."
+      ],
+      "operations": [
+        {
+          "access": "write",
+          "name": "compose a campaign draft",
+          "result": "A draft campaign was created and read back by id; an empty body was an error, and a status that was not draft was reported as an error, never as verified."
+        },
+        {
+          "access": "read",
+          "name": "segment and flow suggestions",
+          "result": "They were advisory and read-only with a model, and reported that no model was available without one."
+        }
+      ],
+      "public_text": {
+        "title": "Listmonk: the Lifecycle app, tested with a fake Listmonk",
+        "verified": "The Lifecycle app's own tests pass against a fake Listmonk: it creates a draft campaign and reads it back, and never reports a draft as verified when the read-back disagrees. No real Listmonk was contacted in these tests."
+      },
+      "run": null,
+      "schema": "redevops.integration-qualification/v1",
+      "service": null,
+      "simulated": [
+        "Listmonk (a fake core inside the test with one list and one draft campaign)",
+        "the Mission Runtime's operator client, driving the operator over a test HTTP client"
+      ],
+      "subject": "repository-code"
+    },
+    {
+      "class": "fixture-tested",
+      "component": {
+        "kind": "app",
+        "name": "Control Tower app (business intelligence over Metabase)",
+        "paths": [
+          "apps/control-tower/core.py",
+          "apps/control-tower/operator.py"
+        ]
+      },
+      "connector": "metabase",
+      "data": "synthetic",
+      "evidence": [
+        {
+          "commit": "78c54dc24e2019002dc32e8789b02bc093f575fe",
+          "kind": "test-code",
+          "path": "apps/control-tower/test_operator.py"
+        }
+      ],
+      "id": "metabase-control-tower-fixture",
+      "identity": {
+        "commit": "78c54dc24e2019002dc32e8789b02bc093f575fe",
+        "kind": "repository-commit"
+      },
+      "implementation": {
+        "commit": "78c54dc24e2019002dc32e8789b02bc093f575fe",
+        "in_published_release": false,
+        "product": "agentic-os-apps",
+        "ref": "main",
+        "releases": []
+      },
+      "limitations": [
+        "Fixture-tested only: no Metabase was contacted by this test file.",
+        "The app's README describes runs against a real Metabase, but no recorded run is part of this record."
+      ],
+      "operations": [
+        {
+          "access": "read",
+          "name": "summary, ask and refresh",
+          "result": "KPIs were read, a question was routed to a query template and answered, a refresh re-ran the dashboard, and an unmatched question asked for clarification instead of giving a different answer."
+        },
+        {
+          "access": "read",
+          "name": "Metabase unavailable",
+          "result": "A refresh with Metabase down was reported as an error, not as done."
+        }
+      ],
+      "public_text": {
+        "title": "Metabase: the Control Tower app, tested with a fake Metabase",
+        "verified": "The Control Tower app's own tests pass against a fake Metabase: it reads KPIs, answers questions through query templates, refreshes, and reports an unavailable Metabase as an error. No real Metabase was contacted in these tests."
+      },
+      "run": null,
+      "schema": "redevops.integration-qualification/v1",
+      "service": null,
+      "simulated": [
+        "Metabase (a fake core inside the test that answers the dataset queries)",
+        "the Mission Runtime's operator client, driving the operator over a test HTTP client"
+      ],
+      "subject": "repository-code"
     },
     {
       "class": "fixture-tested",
@@ -811,6 +1039,10 @@
         }
       ],
       "id": "microsoft-graph-w4-appointments-fixture",
+      "identity": {
+        "commit": "b7dddb1c23e67b850203940841dad401b4c4132c",
+        "kind": "repository-commit"
+      },
       "implementation": {
         "commit": "b7dddb1c23e67b850203940841dad401b4c4132c",
         "in_published_release": false,
@@ -844,7 +1076,67 @@
       "simulated": [
         "Microsoft Graph calendar (a simulator that speaks the REST shapes as the provider's public documentation was remembered)",
         "the CRM and the message provider (workflow W1's simulators)"
-      ]
+      ],
+      "subject": "repository-code"
+    },
+    {
+      "class": "fixture-tested",
+      "component": {
+        "kind": "app",
+        "name": "Compliance app (OpenSCAP results, explanations and remediation tickets)",
+        "paths": [
+          "apps/compliance/core.py",
+          "apps/compliance/operator.py"
+        ]
+      },
+      "connector": "openscap",
+      "data": "synthetic",
+      "evidence": [
+        {
+          "commit": "78c54dc24e2019002dc32e8789b02bc093f575fe",
+          "kind": "test-code",
+          "path": "apps/compliance/test_operator.py"
+        }
+      ],
+      "id": "openscap-compliance-fixture",
+      "identity": {
+        "commit": "78c54dc24e2019002dc32e8789b02bc093f575fe",
+        "kind": "repository-commit"
+      },
+      "implementation": {
+        "commit": "78c54dc24e2019002dc32e8789b02bc093f575fe",
+        "in_published_release": false,
+        "product": "agentic-os-apps",
+        "ref": "main",
+        "releases": []
+      },
+      "limitations": [
+        "Fixture-tested only: oscap was not run by this test file."
+      ],
+      "operations": [
+        {
+          "access": "read",
+          "name": "scan results and explanation",
+          "result": "An OpenSCAP XCCDF results fixture with two failing and one passing control was parsed into KPIs and each rule was explained from the SCAP content."
+        },
+        {
+          "access": "write",
+          "name": "remediate and file consent",
+          "result": "A remediation waited for approval and then opened a ticket, not a fix on a host; a consent entry was staged without approval and appended to the ledger only with it, with a hash chain that detects tampering."
+        }
+      ],
+      "public_text": {
+        "title": "OpenSCAP: the Compliance app, tested with a results fixture",
+        "verified": "The Compliance app's own tests pass against a fixture of OpenSCAP results: it parses them into figures, explains rules, and opens a remediation ticket only after approval. The OpenSCAP scanner itself was not run in these tests."
+      },
+      "run": null,
+      "schema": "redevops.integration-qualification/v1",
+      "service": null,
+      "simulated": [
+        "OpenSCAP (a fixture XCCDF results file; the scan script was pointed at a path that does not exist, so the real scanner was not run)",
+        "the Mission Runtime's operator client, driving the operator over a test HTTP client"
+      ],
+      "subject": "repository-code"
     },
     {
       "class": "fixture-tested",
@@ -877,6 +1169,10 @@
         }
       ],
       "id": "platform-webhook-inbox-fixture",
+      "identity": {
+        "commit": "ae21a8ba0dcc940f84d5dc5ef35819bdafbfcb11",
+        "kind": "repository-commit"
+      },
       "implementation": {
         "commit": "ae21a8ba0dcc940f84d5dc5ef35819bdafbfcb11",
         "in_published_release": false,
@@ -909,7 +1205,8 @@
       "service": null,
       "simulated": [
         "every provider: the signatures are produced by the tests, no provider was contacted"
-      ]
+      ],
+      "subject": "repository-code"
     },
     {
       "class": "fixture-tested",
@@ -947,6 +1244,10 @@
         }
       ],
       "id": "postiz-w3-publishing-fixture",
+      "identity": {
+        "commit": "1731a3ebf18c31675824f33907874bf53ab2b9fd",
+        "kind": "repository-commit"
+      },
       "implementation": {
         "commit": "1731a3ebf18c31675824f33907874bf53ab2b9fd",
         "in_published_release": false,
@@ -975,7 +1276,8 @@
         "Postiz (a SQLite simulator behind a mock transport)",
         "the media service (a fake)",
         "signed webhooks produced by the tests"
-      ]
+      ],
+      "subject": "repository-code"
     },
     {
       "class": "real-service-tested",
@@ -1033,6 +1335,10 @@
         "agentic_os/integration/outbox.py"
       ],
       "id": "twenty-boundary-real-20261130",
+      "identity": {
+        "commit": "a23f5b2889fa40319b31309ae2048a4ac0725d0a",
+        "kind": "repository-commit"
+      },
       "implementation": {
         "commit": "a23f5b2889fa40319b31309ae2048a4ac0725d0a",
         "in_published_release": false,
@@ -1076,7 +1382,7 @@
       ],
       "public_text": {
         "title": "Twenty CRM: person and opportunity writes tested against a real Twenty",
-        "verified": "On 2026-11-30 the integration layer's CRM boundary and Twenty adapter were run on one developer machine against a real self-hosted Twenty v2.54.0 in throwaway containers, with synthetic data: 54 of 54 checks passed. They covered reading people and opportunities, creating or updating a person, creating an opportunity and moving its stage with a person's approval, the outcome of a request whose answer was lost, and Twenty's webhook for a new person. The message provider was simulated."
+        "verified": "On 2026-11-30 the integration layer's CRM boundary and Twenty adapter were run on one developer machine against a real self-hosted Twenty v2.54.0 in throwaway containers, with synthetic data: 54 of 54 checks passed. They covered reading people and opportunities, creating or updating a person, creating an opportunity and moving its stage (each both with a person's approval and under a terms grant, a standing permission), the outcome of a request whose answer was lost, and Twenty's webhook for a new person. The message provider was simulated."
       },
       "run": {
         "date": "2026-11-30",
@@ -1111,7 +1417,8 @@
       },
       "simulated": [
         "the message provider (the repository's own simulator)"
-      ]
+      ],
+      "subject": "repository-code"
     },
     {
       "class": "real-service-tested",
@@ -1153,6 +1460,10 @@
         "apps/outreach-engine/operator.py"
       ],
       "id": "twenty-outreach-engine-ci-20261124",
+      "identity": {
+        "commit": "32cd76ab7c9016aa10f099e699ddb19d6155352d",
+        "kind": "repository-commit"
+      },
       "implementation": {
         "commit": "32cd76ab7c9016aa10f099e699ddb19d6155352d",
         "in_published_release": false,
@@ -1221,7 +1532,8 @@
       },
       "simulated": [
         "the operator's approval, which the check script supplies"
-      ]
+      ],
+      "subject": "repository-code"
     },
     {
       "class": "fixture-tested",
@@ -1256,6 +1568,10 @@
         }
       ],
       "id": "twenty-w1-lead-followup-fixture",
+      "identity": {
+        "commit": "8756f58a0aa041226f8c9d2037d2ae3353a33873",
+        "kind": "repository-commit"
+      },
       "implementation": {
         "commit": "8756f58a0aa041226f8c9d2037d2ae3353a33873",
         "in_published_release": false,
@@ -1290,7 +1606,8 @@
         "the CRM (a Twenty simulator)",
         "the message provider (a simulator)",
         "the lead source (webhooks signed by the tests)"
-      ]
+      ],
+      "subject": "repository-code"
     },
     {
       "class": "real-service-tested",
@@ -1346,6 +1663,10 @@
         "agentic_os/integration/adapters.py"
       ],
       "id": "twenty-w1-lead-followup-real-20261130",
+      "identity": {
+        "commit": "a23f5b2889fa40319b31309ae2048a4ac0725d0a",
+        "kind": "repository-commit"
+      },
       "implementation": {
         "commit": "a23f5b2889fa40319b31309ae2048a4ac0725d0a",
         "in_published_release": false,
@@ -1419,280 +1740,453 @@
         "the lead source (signed webhooks produced by the test harness; the Meta lead read is a table)",
         "the message provider (the repository's own simulator)",
         "the person's context entries (a real context store with synthetic entries)"
-      ]
+      ],
+      "subject": "repository-code"
     }
   ],
-  "schema": "redevops.integration-qualification-snapshot/v1",
+  "schema": "redevops.integration-qualification-snapshot/v2",
   "source": {
     "git_head": null,
-    "record_count": 14,
-    "records_sha256": "7523c9798ba6dc2ebda460527b31e1b6b821a7033e975a9202ed728b99bfb593",
-    "release_rule": "implementation.releases lists every published (non-draft, non-prerelease) release whose tagged commit has implementation.commit as an ancestor",
+    "record_count": 19,
+    "records_sha256": "356b84d9b27403b49e9a366a294a23dbd1b8160e3338cb6b527eaa2b5795ad81",
+    "release_rule": "implementation.releases lists each published (non-draft, non-prerelease) release whose BUILD commit has implementation.commit as an ancestor, with relation tested-files-unchanged (the record's exercised paths are byte-identical in the build) or contains-commit-files-changed, the release's line, and ships_component (whether that line ships the tested files). in_published_release is true only for tested-files-unchanged in a line that ships the component; it is null for a record whose subject is published images (identity is the image digests).",
     "releases_list": {
       "file": "qualification/integrations/releases.json",
+      "lines": {
+        "desktop": {
+          "description": "Signed desktop installers built from the signed manifest's release_commit (the tag can be later than the build). The installers hold a built sidecar, the launcher and the Projects UI bundle; which repository files they contain is not established here, so the line ships none of the paths a record tests.",
+          "ships": []
+        },
+        "kernel-source": {
+          "description": "A source release of the kernel from main: the tag's whole tree is the release. Installers and images are not what this line is.",
+          "ships": [
+            "*"
+          ]
+        },
+        "other": {
+          "description": "A release whose build commit could not be established; nothing is derived from it.",
+          "ships": []
+        }
+      },
       "published_releases": [
         {
-          "commit": "4796e4c2e9c3a3b877bac1706f356bd53e5e29fe",
+          "build_commit": "4796e4c2e9c3a3b877bac1706f356bd53e5e29fe",
+          "line": "kernel-source",
           "published_at": "2026-08-05T00:39:17Z",
-          "tag": "v0.1.0"
+          "release_tree": null,
+          "tag": "v0.1.0",
+          "tag_commit": "4796e4c2e9c3a3b877bac1706f356bd53e5e29fe"
         },
         {
-          "commit": "feeca065cbd8923267c9d4f28bdfd4f8da905ee4",
+          "build_commit": "feeca065cbd8923267c9d4f28bdfd4f8da905ee4",
+          "line": "kernel-source",
           "published_at": "2026-09-18T14:14:58Z",
-          "tag": "v0.3.2"
+          "release_tree": null,
+          "tag": "v0.3.2",
+          "tag_commit": "feeca065cbd8923267c9d4f28bdfd4f8da905ee4"
         },
         {
-          "commit": "4603678129377a2961e1abae7f40e5c91bde2beb",
+          "build_commit": "4603678129377a2961e1abae7f40e5c91bde2beb",
+          "line": "kernel-source",
           "published_at": "2026-09-28T20:09:28Z",
-          "tag": "v0.3.6"
+          "release_tree": null,
+          "tag": "v0.3.6",
+          "tag_commit": "4603678129377a2961e1abae7f40e5c91bde2beb"
         },
         {
-          "commit": "e10d5286b01a2078cf95eea0edd8e4aa02133eaf",
+          "build_commit": "e10d5286b01a2078cf95eea0edd8e4aa02133eaf",
+          "line": "kernel-source",
           "published_at": "2026-09-29T00:58:22Z",
-          "tag": "v0.3.7"
+          "release_tree": null,
+          "tag": "v0.3.7",
+          "tag_commit": "e10d5286b01a2078cf95eea0edd8e4aa02133eaf"
         },
         {
-          "commit": "68d3a851ebaa416049d0d6333c20f9bee51809ab",
+          "build_commit": "68d3a851ebaa416049d0d6333c20f9bee51809ab",
+          "line": "kernel-source",
           "published_at": "2026-10-13T23:38:31Z",
-          "tag": "v0.3.28"
+          "release_tree": null,
+          "tag": "v0.3.28",
+          "tag_commit": "68d3a851ebaa416049d0d6333c20f9bee51809ab"
         },
         {
-          "commit": "5f202ebe0343ae522ef68135173107ff4e627327",
+          "build_commit": "5f202ebe0343ae522ef68135173107ff4e627327",
+          "line": "kernel-source",
           "published_at": "2026-10-14T12:10:07Z",
-          "tag": "v0.3.29"
+          "release_tree": null,
+          "tag": "v0.3.29",
+          "tag_commit": "5f202ebe0343ae522ef68135173107ff4e627327"
         },
         {
-          "commit": "d26e6cd62a777534705bba1dfe66e2efd453b642",
+          "build_commit": "d26e6cd62a777534705bba1dfe66e2efd453b642",
+          "line": "kernel-source",
           "published_at": "2026-10-14T13:57:33Z",
-          "tag": "v0.3.30"
+          "release_tree": null,
+          "tag": "v0.3.30",
+          "tag_commit": "d26e6cd62a777534705bba1dfe66e2efd453b642"
         },
         {
-          "commit": "8639af77ace9c3cc8583275ecc6a1d4c1b312650",
+          "build_commit": "8639af77ace9c3cc8583275ecc6a1d4c1b312650",
+          "line": "kernel-source",
           "published_at": "2026-10-16T22:50:39Z",
-          "tag": "v0.3.38"
+          "release_tree": null,
+          "tag": "v0.3.38",
+          "tag_commit": "8639af77ace9c3cc8583275ecc6a1d4c1b312650"
         },
         {
-          "commit": "b26f57edaaf989c16ffbf3f9c957f1ddebe349bc",
+          "build_commit": "b26f57edaaf989c16ffbf3f9c957f1ddebe349bc",
+          "line": "kernel-source",
           "published_at": "2026-10-17T14:14:22Z",
-          "tag": "v0.3.39"
+          "release_tree": null,
+          "tag": "v0.3.39",
+          "tag_commit": "b26f57edaaf989c16ffbf3f9c957f1ddebe349bc"
         },
         {
-          "commit": "7e1f407003f7bf233685e7c1d3006fa3960fb974",
+          "build_commit": "7e1f407003f7bf233685e7c1d3006fa3960fb974",
+          "line": "kernel-source",
           "published_at": "2026-10-21T19:04:36Z",
-          "tag": "v0.3.40"
+          "release_tree": null,
+          "tag": "v0.3.40",
+          "tag_commit": "7e1f407003f7bf233685e7c1d3006fa3960fb974"
         },
         {
-          "commit": "144e9f173a510650c09d7208d29822bd201edb66",
+          "build_commit": "144e9f173a510650c09d7208d29822bd201edb66",
+          "line": "kernel-source",
           "published_at": "2026-10-21T19:23:18Z",
-          "tag": "v0.3.41"
+          "release_tree": null,
+          "tag": "v0.3.41",
+          "tag_commit": "144e9f173a510650c09d7208d29822bd201edb66"
         },
         {
-          "commit": "56565f1790e11a2a8df545afd7b1455f1432588d",
+          "build_commit": "56565f1790e11a2a8df545afd7b1455f1432588d",
+          "line": "kernel-source",
           "published_at": "2026-10-22T12:35:47Z",
-          "tag": "v0.3.42"
+          "release_tree": null,
+          "tag": "v0.3.42",
+          "tag_commit": "56565f1790e11a2a8df545afd7b1455f1432588d"
         },
         {
-          "commit": "fcd35cf86aa52781979ceacfcafbb4fd1c6649e4",
+          "build_commit": "fcd35cf86aa52781979ceacfcafbb4fd1c6649e4",
+          "line": "kernel-source",
           "published_at": "2026-10-23T19:15:34Z",
-          "tag": "v0.3.43"
+          "release_tree": null,
+          "tag": "v0.3.43",
+          "tag_commit": "fcd35cf86aa52781979ceacfcafbb4fd1c6649e4"
         },
         {
-          "commit": "b12961cc94b0d72467393d9a6e56561450a16cf0",
+          "build_commit": "b12961cc94b0d72467393d9a6e56561450a16cf0",
+          "line": "kernel-source",
           "published_at": "2026-10-29T17:11:25Z",
-          "tag": "v0.4.0"
+          "release_tree": null,
+          "tag": "v0.4.0",
+          "tag_commit": "b12961cc94b0d72467393d9a6e56561450a16cf0"
         },
         {
-          "commit": "5342fc6562be07bbb4fa3955a718bbddf323148f",
+          "build_commit": "5342fc6562be07bbb4fa3955a718bbddf323148f",
+          "line": "kernel-source",
           "published_at": "2026-10-29T21:19:28Z",
-          "tag": "v0.4.1"
+          "release_tree": null,
+          "tag": "v0.4.1",
+          "tag_commit": "5342fc6562be07bbb4fa3955a718bbddf323148f"
         },
         {
-          "commit": "efb9a642471b7ff1dd54fff66bda907ccad2538b",
+          "build_commit": "efb9a642471b7ff1dd54fff66bda907ccad2538b",
+          "line": "desktop",
           "published_at": "2026-11-13T16:34:41Z",
-          "tag": "v0.6.1"
+          "release_tree": "35bf9338711c951c4269f4759b131e8484fe5385",
+          "tag": "v0.6.1",
+          "tag_commit": "efb9a642471b7ff1dd54fff66bda907ccad2538b"
         },
         {
-          "commit": "1a9efa2a0b31bf8eed849d52a3c48788678d2382",
+          "build_commit": "1a9efa2a0b31bf8eed849d52a3c48788678d2382",
+          "line": "kernel-source",
           "published_at": "2026-11-24T03:39:54Z",
-          "tag": "v0.4.3"
+          "release_tree": null,
+          "tag": "v0.4.3",
+          "tag_commit": "1a9efa2a0b31bf8eed849d52a3c48788678d2382"
         },
         {
-          "commit": "1272f06060c33f50da6c408c7200e482e2dc6c56",
+          "build_commit": "1272f06060c33f50da6c408c7200e482e2dc6c56",
+          "line": "kernel-source",
           "published_at": "2026-11-24T15:15:03Z",
-          "tag": "v0.4.4"
+          "release_tree": null,
+          "tag": "v0.4.4",
+          "tag_commit": "1272f06060c33f50da6c408c7200e482e2dc6c56"
         },
         {
-          "commit": "df74a72130f4d5ed1da26198b56445a99e9d5353",
+          "build_commit": "df74a72130f4d5ed1da26198b56445a99e9d5353",
+          "line": "kernel-source",
           "published_at": "2026-11-24T22:37:19Z",
-          "tag": "v0.4.5"
+          "release_tree": null,
+          "tag": "v0.4.5",
+          "tag_commit": "df74a72130f4d5ed1da26198b56445a99e9d5353"
         },
         {
-          "commit": "18e0ae2a7266d804b937367b01078f60800ce724",
+          "build_commit": "18e0ae2a7266d804b937367b01078f60800ce724",
+          "line": "kernel-source",
           "published_at": "2026-11-24T23:06:28Z",
-          "tag": "v0.4.6"
+          "release_tree": null,
+          "tag": "v0.4.6",
+          "tag_commit": "18e0ae2a7266d804b937367b01078f60800ce724"
         },
         {
-          "commit": "fad45dd6011d173e3dd9581f069dee3f206afb0d",
+          "build_commit": "fad45dd6011d173e3dd9581f069dee3f206afb0d",
+          "line": "kernel-source",
           "published_at": "2026-11-25T00:24:38Z",
-          "tag": "v0.4.7"
+          "release_tree": null,
+          "tag": "v0.4.7",
+          "tag_commit": "fad45dd6011d173e3dd9581f069dee3f206afb0d"
         },
         {
-          "commit": "346538ccae07bceeb0a55c15773918028e8e62b6",
+          "build_commit": "346538ccae07bceeb0a55c15773918028e8e62b6",
+          "line": "kernel-source",
           "published_at": "2026-11-25T01:14:43Z",
-          "tag": "v0.4.8"
+          "release_tree": null,
+          "tag": "v0.4.8",
+          "tag_commit": "346538ccae07bceeb0a55c15773918028e8e62b6"
         },
         {
-          "commit": "559d2e7148414b09c0c17e79586d8f8bfd9f5f49",
+          "build_commit": "559d2e7148414b09c0c17e79586d8f8bfd9f5f49",
+          "line": "kernel-source",
           "published_at": "2026-11-25T02:02:13Z",
-          "tag": "v0.4.9"
+          "release_tree": null,
+          "tag": "v0.4.9",
+          "tag_commit": "559d2e7148414b09c0c17e79586d8f8bfd9f5f49"
         },
         {
-          "commit": "90916c157c3dd5e0b9400bac5cd5ea068053fd42",
+          "build_commit": "90916c157c3dd5e0b9400bac5cd5ea068053fd42",
+          "line": "kernel-source",
           "published_at": "2026-11-25T03:06:32Z",
-          "tag": "v0.4.10"
+          "release_tree": null,
+          "tag": "v0.4.10",
+          "tag_commit": "90916c157c3dd5e0b9400bac5cd5ea068053fd42"
         },
         {
-          "commit": "c1b919f87a310dbc7782dd4a49a54e914cc00b23",
+          "build_commit": "c1b919f87a310dbc7782dd4a49a54e914cc00b23",
+          "line": "kernel-source",
           "published_at": "2026-11-25T03:39:57Z",
-          "tag": "v0.4.11"
+          "release_tree": null,
+          "tag": "v0.4.11",
+          "tag_commit": "c1b919f87a310dbc7782dd4a49a54e914cc00b23"
         },
         {
-          "commit": "d458e1fc8a2d8dbe4ec7f71c998b23c9af2e734a",
+          "build_commit": "d458e1fc8a2d8dbe4ec7f71c998b23c9af2e734a",
+          "line": "kernel-source",
           "published_at": "2026-11-25T04:16:05Z",
-          "tag": "v0.4.12"
+          "release_tree": null,
+          "tag": "v0.4.12",
+          "tag_commit": "d458e1fc8a2d8dbe4ec7f71c998b23c9af2e734a"
         },
         {
-          "commit": "660abb705ffbb7f4a98711b50fa8423c11dbd32c",
+          "build_commit": "660abb705ffbb7f4a98711b50fa8423c11dbd32c",
+          "line": "kernel-source",
           "published_at": "2026-11-25T04:48:19Z",
-          "tag": "v0.4.13"
+          "release_tree": null,
+          "tag": "v0.4.13",
+          "tag_commit": "660abb705ffbb7f4a98711b50fa8423c11dbd32c"
         },
         {
-          "commit": "0dd49f1b2b73e1ec15718724d517a38439511276",
+          "build_commit": "0dd49f1b2b73e1ec15718724d517a38439511276",
+          "line": "kernel-source",
           "published_at": "2026-11-25T08:07:31Z",
-          "tag": "v0.4.14"
+          "release_tree": null,
+          "tag": "v0.4.14",
+          "tag_commit": "0dd49f1b2b73e1ec15718724d517a38439511276"
         },
         {
-          "commit": "24e1fd240ebf97427c22b62914905f9916898df9",
+          "build_commit": "d530a05bfd831ab2a89a3d245002f9ffeb9a8bfd",
+          "line": "desktop",
           "published_at": "2026-11-25T13:51:14Z",
-          "tag": "r0prime-v0.1.5"
+          "release_tree": "34c9cdb75931a7a8ab6a6a97c5e9dd59559ecc6a",
+          "tag": "r0prime-v0.1.5",
+          "tag_commit": "24e1fd240ebf97427c22b62914905f9916898df9"
         },
         {
-          "commit": "0f208422c37fdb812c7bb55bf90b0be6921e8530",
+          "build_commit": "0f208422c37fdb812c7bb55bf90b0be6921e8530",
+          "line": "kernel-source",
           "published_at": "2026-11-25T14:38:47Z",
-          "tag": "v0.4.15"
+          "release_tree": null,
+          "tag": "v0.4.15",
+          "tag_commit": "0f208422c37fdb812c7bb55bf90b0be6921e8530"
         },
         {
-          "commit": "e28a56bf56f9edb40d9c9429ce2bc35796d7b478",
+          "build_commit": "e28a56bf56f9edb40d9c9429ce2bc35796d7b478",
+          "line": "kernel-source",
           "published_at": "2026-11-25T17:18:07Z",
-          "tag": "v0.4.16"
+          "release_tree": null,
+          "tag": "v0.4.16",
+          "tag_commit": "e28a56bf56f9edb40d9c9429ce2bc35796d7b478"
         },
         {
-          "commit": "b9727ee112aac43c684f4ab84eecba6ae97b0d36",
+          "build_commit": "c40c5619280642c8c9f8289f0322feb6ca9572b3",
+          "line": "desktop",
           "published_at": "2026-11-25T19:03:08Z",
-          "tag": "r0prime-v0.1.6"
+          "release_tree": "0145303372f8662a134e9ab741309735e8c978f2",
+          "tag": "r0prime-v0.1.6",
+          "tag_commit": "b9727ee112aac43c684f4ab84eecba6ae97b0d36"
         },
         {
-          "commit": "0cf6fa2656ed911db662b5020df74bb69d645b1e",
+          "build_commit": "0cf6fa2656ed911db662b5020df74bb69d645b1e",
+          "line": "kernel-source",
           "published_at": "2026-11-25T20:48:30Z",
-          "tag": "v0.4.17"
+          "release_tree": null,
+          "tag": "v0.4.17",
+          "tag_commit": "0cf6fa2656ed911db662b5020df74bb69d645b1e"
         },
         {
-          "commit": "a35936b6a06be8cfb54d7cfb39d38211e9e52f33",
+          "build_commit": "a35936b6a06be8cfb54d7cfb39d38211e9e52f33",
+          "line": "kernel-source",
           "published_at": "2026-11-26T01:16:46Z",
-          "tag": "v0.4.18"
+          "release_tree": null,
+          "tag": "v0.4.18",
+          "tag_commit": "a35936b6a06be8cfb54d7cfb39d38211e9e52f33"
         },
         {
-          "commit": "088faaa2bed22e71770477f96da769fbb0266488",
+          "build_commit": "088faaa2bed22e71770477f96da769fbb0266488",
+          "line": "kernel-source",
           "published_at": "2026-11-26T02:13:21Z",
-          "tag": "v0.4.19"
+          "release_tree": null,
+          "tag": "v0.4.19",
+          "tag_commit": "088faaa2bed22e71770477f96da769fbb0266488"
         },
         {
-          "commit": "e8836dc330905575528384cc66365632993d1108",
+          "build_commit": "e8836dc330905575528384cc66365632993d1108",
+          "line": "kernel-source",
           "published_at": "2026-11-26T03:03:46Z",
-          "tag": "v0.4.20"
+          "release_tree": null,
+          "tag": "v0.4.20",
+          "tag_commit": "e8836dc330905575528384cc66365632993d1108"
         },
         {
-          "commit": "c0229c64430f7f7f06fad363bb1e76fd5a194508",
+          "build_commit": "c0229c64430f7f7f06fad363bb1e76fd5a194508",
+          "line": "kernel-source",
           "published_at": "2026-11-26T04:25:55Z",
-          "tag": "v0.4.21"
+          "release_tree": null,
+          "tag": "v0.4.21",
+          "tag_commit": "c0229c64430f7f7f06fad363bb1e76fd5a194508"
         },
         {
-          "commit": "e9a3c23f1e75c5fe8b4c23f4d2c8b0fc8f1f5da0",
+          "build_commit": "84f0c9cec7206c882454e13aa108978674849a6c",
+          "line": "desktop",
           "published_at": "2026-11-26T13:26:24Z",
-          "tag": "r0prime-v0.1.7"
+          "release_tree": "7b0896769788257ae6ae96b81f9a4474826adef9",
+          "tag": "r0prime-v0.1.7",
+          "tag_commit": "e9a3c23f1e75c5fe8b4c23f4d2c8b0fc8f1f5da0"
         },
         {
-          "commit": "bf1195adfc94cd668fe2305a68f2e611b70e1535",
+          "build_commit": "bf1195adfc94cd668fe2305a68f2e611b70e1535",
+          "line": "kernel-source",
           "published_at": "2026-11-26T16:21:49Z",
-          "tag": "v0.4.22"
+          "release_tree": null,
+          "tag": "v0.4.22",
+          "tag_commit": "bf1195adfc94cd668fe2305a68f2e611b70e1535"
         },
         {
-          "commit": "08774ed3568c6ce5d9dbfdfc007c842f27074991",
+          "build_commit": "08774ed3568c6ce5d9dbfdfc007c842f27074991",
+          "line": "kernel-source",
           "published_at": "2026-11-26T18:24:13Z",
-          "tag": "v0.4.23"
+          "release_tree": null,
+          "tag": "v0.4.23",
+          "tag_commit": "08774ed3568c6ce5d9dbfdfc007c842f27074991"
         },
         {
-          "commit": "ee21b64b79fba100ca5b30f2750217981b603698",
+          "build_commit": "ee21b64b79fba100ca5b30f2750217981b603698",
+          "line": "kernel-source",
           "published_at": "2026-11-26T20:27:35Z",
-          "tag": "v0.4.24"
+          "release_tree": null,
+          "tag": "v0.4.24",
+          "tag_commit": "ee21b64b79fba100ca5b30f2750217981b603698"
         },
         {
-          "commit": "1dfc52d966e31f9790b67f1453295f469d23b182",
+          "build_commit": "1dfc52d966e31f9790b67f1453295f469d23b182",
+          "line": "kernel-source",
           "published_at": "2026-11-26T21:16:43Z",
-          "tag": "v0.4.25"
+          "release_tree": null,
+          "tag": "v0.4.25",
+          "tag_commit": "1dfc52d966e31f9790b67f1453295f469d23b182"
         },
         {
-          "commit": "0048a3ec946b86de9504484e12140d431335b251",
+          "build_commit": "0048a3ec946b86de9504484e12140d431335b251",
+          "line": "kernel-source",
           "published_at": "2026-11-26T22:19:08Z",
-          "tag": "v0.4.26"
+          "release_tree": null,
+          "tag": "v0.4.26",
+          "tag_commit": "0048a3ec946b86de9504484e12140d431335b251"
         },
         {
-          "commit": "753509c42daee824811ea8bde7d8b7bd1d680c2d",
+          "build_commit": "753509c42daee824811ea8bde7d8b7bd1d680c2d",
+          "line": "kernel-source",
           "published_at": "2026-11-27T01:56:58Z",
-          "tag": "v0.4.27"
+          "release_tree": null,
+          "tag": "v0.4.27",
+          "tag_commit": "753509c42daee824811ea8bde7d8b7bd1d680c2d"
         },
         {
-          "commit": "cdbd1185ec16d2737952f0538f80d7684356c437",
+          "build_commit": "cdbd1185ec16d2737952f0538f80d7684356c437",
+          "line": "kernel-source",
           "published_at": "2026-11-27T04:22:17Z",
-          "tag": "v0.4.28"
+          "release_tree": null,
+          "tag": "v0.4.28",
+          "tag_commit": "cdbd1185ec16d2737952f0538f80d7684356c437"
         },
         {
-          "commit": "7bf8918bd6e66178a365f98a2636cff382fe403b",
+          "build_commit": "7bf8918bd6e66178a365f98a2636cff382fe403b",
+          "line": "kernel-source",
           "published_at": "2026-11-27T07:26:20Z",
-          "tag": "v0.4.29"
+          "release_tree": null,
+          "tag": "v0.4.29",
+          "tag_commit": "7bf8918bd6e66178a365f98a2636cff382fe403b"
         },
         {
-          "commit": "72184f9be586e9d1a3152c985a7f425a38a1e95a",
+          "build_commit": "72184f9be586e9d1a3152c985a7f425a38a1e95a",
+          "line": "kernel-source",
           "published_at": "2026-11-27T13:11:01Z",
-          "tag": "v0.4.30"
+          "release_tree": null,
+          "tag": "v0.4.30",
+          "tag_commit": "72184f9be586e9d1a3152c985a7f425a38a1e95a"
         },
         {
-          "commit": "70f12ba97b096d59f2513818930445c55fa6ba84",
+          "build_commit": "70f12ba97b096d59f2513818930445c55fa6ba84",
+          "line": "kernel-source",
           "published_at": "2026-11-27T15:34:13Z",
-          "tag": "v0.4.31"
+          "release_tree": null,
+          "tag": "v0.4.31",
+          "tag_commit": "70f12ba97b096d59f2513818930445c55fa6ba84"
         },
         {
-          "commit": "b1b1f19da8a17a9e01797d35321e0161e1dabd38",
+          "build_commit": "b1b1f19da8a17a9e01797d35321e0161e1dabd38",
+          "line": "kernel-source",
           "published_at": "2026-11-27T18:24:47Z",
-          "tag": "v0.4.32"
+          "release_tree": null,
+          "tag": "v0.4.32",
+          "tag_commit": "b1b1f19da8a17a9e01797d35321e0161e1dabd38"
         },
         {
-          "commit": "4c84bad58905e6cf5b2a701cfce821af044f2dde",
+          "build_commit": "4c84bad58905e6cf5b2a701cfce821af044f2dde",
+          "line": "kernel-source",
           "published_at": "2026-11-27T20:03:54Z",
-          "tag": "v0.4.33"
+          "release_tree": null,
+          "tag": "v0.4.33",
+          "tag_commit": "4c84bad58905e6cf5b2a701cfce821af044f2dde"
         },
         {
-          "commit": "4a757864413b954f9b1b663880d0d0c0647ac3b3",
+          "build_commit": "4a757864413b954f9b1b663880d0d0c0647ac3b3",
+          "line": "kernel-source",
           "published_at": "2026-11-28T00:56:47Z",
-          "tag": "v0.4.34"
+          "release_tree": null,
+          "tag": "v0.4.34",
+          "tag_commit": "4a757864413b954f9b1b663880d0d0c0647ac3b3"
         },
         {
-          "commit": "46314fb5ed20da25dd2a78a93e91b466c9ff9a37",
+          "build_commit": "1169e89cb0bc0f8b96fbdf1798d6cb27f919f19e",
+          "line": "desktop",
           "published_at": "2026-11-29T22:55:02Z",
-          "tag": "r0prime-v0.1.8"
+          "release_tree": "bc06a9fb4bc2a21b50184f8ad0dde7179cbb3c04",
+          "tag": "r0prime-v0.1.8",
+          "tag_commit": "46314fb5ed20da25dd2a78a93e91b466c9ff9a37"
         }
       ],
-      "sha256": "d16fe3a93e882c4745850ce835b95c43ddbde4c3724bfced094fdba09368c8ed"
+      "sha256": "76d2ab5e042baf3fafd8996d1ea77eccd5ce3cb5de75c8d4bbeefca1b595d346"
     },
     "repository": "redevops-io/agentic-os"
   }

@@ -16,6 +16,7 @@ implementation:
   ref: feat/int-w3-publishing
   product: integration-layer
 service: null
+subject: repository-code
 class: fixture-tested
 run: null
 data: synthetic

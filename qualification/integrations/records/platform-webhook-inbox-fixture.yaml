@@ -21,6 +21,7 @@ implementation:
   ref: feat/int-i1-webhook-consent-outbox
   product: integration-layer
 service: null
+subject: repository-code
 class: fixture-tested
 run: null
 data: synthetic

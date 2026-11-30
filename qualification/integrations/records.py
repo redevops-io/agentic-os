@@ -33,6 +33,7 @@ ACCESS = tuple(schema()["properties"]["operations"]["items"]["properties"]["acce
 DEPLOYMENTS = tuple(schema()["properties"]["service"]["properties"]["deployment"]["enum"])
 WHERE = tuple(schema()["properties"]["run"]["properties"]["where"]["enum"])
 DATA = _enum("data")
+SUBJECTS = _enum("subject")
 EVIDENCE_KINDS = tuple(schema()["properties"]["evidence"]["items"]["properties"]["kind"]["enum"])
 ABOVE_FIXTURE = CLASSES[1:]
 # which deployment a class may rest on
@@ -176,6 +177,9 @@ def validate_record(rec: dict[str, Any]) -> list[str]:
     if cls not in CLASSES:
         e(f"class must be one of {', '.join(CLASSES)}")
     above = cls in ABOVE_FIXTURE
+    subject = body.get("subject")
+    if subject not in SUBJECTS:
+        e(f"subject must be one of {', '.join(SUBJECTS)}")
 
     ops = body.get("operations")
     if not isinstance(ops, list):
@@ -214,6 +218,12 @@ def validate_record(rec: dict[str, Any]) -> list[str]:
             e(f"class {cls} needs the service that was run against")
     if svc is not None:
         _check_service(svc, cls, above, e)
+    if subject == "published-images":
+        if not above:
+            e("a published-images record is about a run of published images: class above fixture-tested")
+        images = svc.get("images") if isinstance(svc, dict) and isinstance(svc.get("images"), list) else []
+        if not images or any(not (isinstance(im, dict) and isinstance(im.get("digest"), str)) for im in images):
+            e("a published-images record is identified by image digests: every image needs one")
     if run is not None:
         _check_run(run, body, above, e)
 
@@ -269,10 +279,14 @@ def _check_service(svc: Any, cls: Any, above: bool, e) -> None:
     if above and not images:
         e(f"class {cls} needs the images that ran (a digest, or at least the published image name and tag)")
     for i, im in enumerate(images):
-        if not (isinstance(im, dict) and set(im) == {"ref", "digest"} and _is_str(im["ref"])):
-            e(f"service.images[{i}] needs ref and digest")
+        if not (isinstance(im, dict) and {"ref", "digest"} <= set(im) <= {"ref", "digest", "digest_note"} and _is_str(im["ref"])):
+            e(f"service.images[{i}] needs ref and digest (and digest_note when the digest is null)")
             continue
         d = im["digest"]
+        if d is None and not _is_str(im.get("digest_note")):
+            e(f"service.images[{i}]: a null digest needs a digest_note saying why it was not recorded")
+        if d is not None and "digest_note" in im:
+            e(f"service.images[{i}]: digest_note belongs to an image with no digest")
         if d is None:
             if not re.search(r":[A-Za-z0-9_.-]+$", im["ref"]) or "@" in im["ref"]:
                 e(f"service.images[{i}]: with no digest the ref must be a published image name with a tag")
@@ -388,8 +402,31 @@ def _check_kind_rules(body: dict[str, Any], kind: Any, above: bool, e) -> None:
             e("end_to_end must be false while anything in simulated[] stood in for the real thing")
         elif ee and not above:
             e("end_to_end true needs a class above fixture-tested")
+        elif ee:
+            _check_providers(body, e)
     elif "end_to_end" in body:
         e("end_to_end belongs to workflow records only")
+    if kind != "workflow" and "providers" in body:
+        e("providers belongs to workflow records only")
+
+
+def _check_providers(body: dict[str, Any], e) -> None:
+    """end_to_end true: every provider the workflow talks to is named, is real (in service or evidence) and is not among the simulated things."""
+    providers = body.get("providers")
+    if not (isinstance(providers, list) and providers and all(_is_str(x) for x in providers)):
+        e("end_to_end true needs providers[]: each real provider the workflow talks to")
+        return
+    svc = body.get("service") if isinstance(body.get("service"), dict) else {}
+    haystack = " ".join(
+        [str(svc.get("product", ""))] + [str(im.get("ref", "")) for im in svc.get("images") or [] if isinstance(im, dict)]
+        + [str(ev.get("path") or ev.get("url") or "") for ev in body.get("evidence") or [] if isinstance(ev, dict)]
+    ).lower()
+    simulated = " ".join(str(x) for x in body.get("simulated") or []).lower()
+    for prov in providers:
+        if prov.lower() not in haystack:
+            e(f"end_to_end true: provider {prov} is not named in service or evidence, so nothing shows it was real")
+        if prov.lower() in simulated:
+            e(f"end_to_end true: provider {prov} is also listed as simulated")
 
 
 def validate_set(records: list[dict[str, Any]]) -> list[str]:
@@ -410,17 +447,19 @@ def validate_set(records: list[dict[str, Any]]) -> list[str]:
         harness = [r for r in group if isinstance(r.get("component"), dict) and r["component"].get("kind") == "test-harness-adapter"]
         for prod in group:
             comp = prod.get("component") if isinstance(prod.get("component"), dict) else {}
-            if comp.get("kind") not in ("app", "product-component") or prod.get("class") not in ABOVE_FIXTURE:
+            if comp.get("kind") not in ("app", "product-component", "workflow") or prod.get("class") not in ABOVE_FIXTURE:
                 continue
+            pcommit = (prod.get("implementation") or {}).get("commit")
             for h in harness:
-                same_run = (
-                    isinstance(prod.get("run"), dict) and isinstance(h.get("run"), dict)
-                    and prod["run"].get("id") == h["run"].get("id")
-                    and prod.get("implementation", {}).get("commit") == h.get("implementation", {}).get("commit")
-                )
-                if same_run:
+                if (h.get("implementation") or {}).get("commit") != pcommit:
+                    continue
+                # keyed on connector + commit, not on the run id: the same code under another run id is still the code the harness stood in for
+                claimed = [p for p in prod.get("exercised_paths") or [] if p not in (h.get("exercised_paths") or [])]
+                adapters = [p for p in comp.get("paths") or [] if "adapter" in str(p).rsplit("/", 1)[-1]]
+                if claimed or adapters:
                     errs.append(
-                        f"{prod.get('id')}: rests on run {prod['run'].get('id')} at the commit where {h.get('id')} drove a harness-local adapter; "
-                        f"a harness adapter never qualifies a product adapter, so a product record needs its own run"
+                        f"{prod.get('id')}: at the commit where {h.get('id')} drove a harness-local adapter for {connector}, a product record may claim only "
+                        f"product code that run executed ({sorted(h.get('exercised_paths') or [])}); a harness adapter never qualifies a product adapter, so "
+                        f"{claimed or adapters} needs its own run at its own commit. Flag for review."
                     )
     return errs

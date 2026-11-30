@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import RECORDS_DIR, RELEASES_FILE, ROOT, SNAPSHOT_FILE
 from .generate import canonical, fetch_published_releases, render_snapshot, render_status_view
-from .gitcheck import load_releases, validate_git, validate_immutable
+from .gitcheck import load_releases, validate_git, validate_immutable, validate_releases_git
 from .importer import plan, write_records
 from .records import load_records, strip_meta, validate_set
 
@@ -23,6 +23,8 @@ def cmd_validate(a: argparse.Namespace) -> int:
     errs += validate_set(records)
     if a.git:
         errs += validate_git(records, ROOT)
+        doc, rerrs = load_releases(RELEASES_FILE)
+        errs += rerrs + (validate_releases_git(doc, ROOT) if not rerrs else [])
     if a.base:
         errs += validate_immutable(records, a.base, ROOT)
     if a.check_snapshot:
@@ -56,7 +58,9 @@ def cmd_refresh(a: argparse.Namespace) -> int:
         return _report([str(exc)])
     RELEASES_FILE.write_text(canonical(doc), encoding="utf-8")
     _, errs = load_releases(RELEASES_FILE)
-    print(f"wrote {RELEASES_FILE} ({len(doc['releases'])} published releases, {doc['excluded_drafts_and_prereleases']} drafts/prereleases left out)")
+    unknown = [r["tag"] for r in doc["releases"] if not r["build_commit"]]
+    print(f"wrote {RELEASES_FILE} ({len(doc['releases'])} published releases, {doc['excluded_drafts_and_prereleases']} drafts/prereleases left out"
+          + (f"; build commit unknown, nothing derived from: {', '.join(unknown)}" if unknown else "") + ")")
     return _report(errs)
 
 

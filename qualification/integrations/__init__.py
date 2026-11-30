@@ -7,9 +7,9 @@ from __future__ import annotations
 from pathlib import Path
 
 SCHEMA_ID = "redevops.integration-qualification/v1"
-SNAPSHOT_SCHEMA_ID = "redevops.integration-qualification-snapshot/v1"
-RELEASES_SCHEMA_ID = "redevops.integration-releases/v1"
-GENERATOR = "qualification.integrations/1"
+SNAPSHOT_SCHEMA_ID = "redevops.integration-qualification-snapshot/v2"
+RELEASES_SCHEMA_ID = "redevops.integration-releases/v2"
+GENERATOR = "qualification.integrations/2"
 REPOSITORY = "redevops-io/agentic-os"
 
 HERE = Path(__file__).resolve().parent

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -14,7 +15,7 @@ from typing import Any
 import yaml
 
 from . import GENERATOR, RECORDS_DIR, RELEASES_FILE, RELEASES_SCHEMA_ID, REPOSITORY, ROOT, SCHEMA_ID, SNAPSHOT_SCHEMA_ID
-from .gitcheck import derive_releases, git, load_releases
+from .gitcheck import derive_releases, git, in_published_release, load_releases
 from .records import load_records, strip_meta, validate_set
 
 
@@ -32,10 +33,14 @@ def build_snapshot(records: list[dict[str, Any]], releases_doc: dict[str, Any], 
     releases = releases_doc["releases"]
     out_records = []
     for rec in clean:
-        derived = derive_releases(rec, releases, repo)
+        derived = derive_releases(rec, releases_doc, repo)
         item = json.loads(json.dumps(rec))  # deep copy of plain data
         item["implementation"]["releases"] = derived
-        item["implementation"]["in_published_release"] = bool(derived)
+        item["implementation"]["in_published_release"] = in_published_release(rec, derived)
+        item["identity"] = (
+            {"kind": "published-images", "digests": sorted(im["digest"] for im in rec["service"]["images"])}
+            if rec["subject"] == "published-images" else {"kind": "repository-commit", "commit": rec["implementation"]["commit"]}
+        )
         out_records.append(item)
     head = None
     if stamp_head:
@@ -54,9 +59,15 @@ def build_snapshot(records: list[dict[str, Any]], releases_doc: dict[str, Any], 
             "releases_list": {
                 "file": "qualification/integrations/releases.json",
                 "sha256": sha256_text(canonical(releases_doc)),
+                "lines": releases_doc["lines"],
                 "published_releases": releases,
             },
-            "release_rule": "implementation.releases lists every published (non-draft, non-prerelease) release whose tagged commit has implementation.commit as an ancestor",
+            "release_rule": (
+                "implementation.releases lists each published (non-draft, non-prerelease) release whose BUILD commit has implementation.commit as an ancestor, "
+                "with relation tested-files-unchanged (the record's exercised paths are byte-identical in the build) or contains-commit-files-changed, the release's "
+                "line, and ships_component (whether that line ships the tested files). in_published_release is true only for tested-files-unchanged in a line that ships "
+                "the component; it is null for a record whose subject is published images (identity is the image digests)."
+            ),
         },
         "records": out_records,
     }
@@ -116,32 +127,95 @@ def render_status_view(records: list[dict[str, Any]]) -> str:
 # ---------------------------------------------------------------------------------------------------------------- releases list
 
 
-def fetch_published_releases(repo_name: str = REPOSITORY, git_repo: Path = ROOT) -> dict[str, Any]:
-    """Read the releases from GitHub (needs `gh`, and a token only if the repository were private) and resolve each tag to its commit locally.
+LINES = {
+    "kernel-source": {
+        "description": "A source release of the kernel from main: the tag's whole tree is the release. Installers and images are not what this line is.",
+        "ships": ["*"],
+    },
+    "desktop": {
+        "description": "Signed desktop installers built from the signed manifest's release_commit (the tag can be later than the build). The installers hold a built sidecar, "
+                       "the launcher and the Projects UI bundle; which repository files they contain is not established here, so the line ships none of the paths a record tests.",
+        "ships": [],
+    },
+    "other": {"description": "A release whose build commit could not be established; nothing is derived from it.", "ships": []},
+}
+SOURCE_TAG = re.compile(r"^v\d+\.\d+\.\d+$")
 
-    Drafts and prereleases are dropped. A published tag that is not present locally is an error: fetch tags first.
+
+def _manifest_commit(repo_name: str, tag: str) -> tuple[str | None, str | None]:
+    """(release_commit, release_tree) from the release's signed release-manifest.json, or (None, None) when it cannot be read."""
+    res = subprocess.run(["gh", "release", "download", tag, "-R", repo_name, "-p", "release-manifest.json", "-O", "-"], capture_output=True, text=True)
+    if res.returncode != 0:
+        return None, None
+    try:
+        doc = json.loads(res.stdout)
+    except ValueError:
+        return None, None
+    commit, tree = doc.get("release_commit"), doc.get("release_tree")
+    return (commit if isinstance(commit, str) else None), (tree if isinstance(tree, str) else None)
+
+
+def _compat_build_commits(git_repo: Path) -> dict[str, str]:
+    """build_commit per desktop release tag from deploy/compat/releases.json on release/0.6.0, when that branch is fetched (a cross-check only)."""
+    shown = git(git_repo, "show", "origin/release/0.6.0:deploy/compat/releases.json")
+    if shown.returncode != 0:
+        return {}
+    try:
+        return {d["release_tag"]: d["build_commit"] for d in json.loads(shown.stdout).get("desktop", []) if d.get("release_tag") and d.get("build_commit")}
+    except (ValueError, TypeError):
+        return {}
+
+
+def fetch_published_releases(repo_name: str = REPOSITORY, git_repo: Path = ROOT) -> dict[str, Any]:
+    """Read the releases from GitHub (needs `gh`) and resolve what each was built from.
+
+    Drafts and prereleases are dropped. A release with a signed release-manifest.json is a desktop release: it was built from the manifest's release_commit
+    (cross-checked against deploy/compat/releases.json on release/0.6.0 when fetched, and against the manifest's tree). A tag vX.Y.Z with no manifest is a
+    kernel source release built from the tag's commit. Anything else is left out of derivation (build_commit null). A published tag that is not present
+    locally is an error: fetch tags first.
     """
     res = subprocess.run(
-        ["gh", "api", f"repos/{repo_name}/releases", "--paginate", "--jq", ".[] | [.tag_name, .draft, .prerelease, .published_at] | @tsv"],
+        ["gh", "api", f"repos/{repo_name}/releases", "--paginate", "--jq",
+         '.[] | [.tag_name, .draft, .prerelease, .published_at, ([.assets[].name] | join(","))] | @tsv'],
         capture_output=True, text=True,
     )
     if res.returncode != 0:
         raise RuntimeError(f"gh api failed: {res.stderr.strip()[:300]}")
+    compat = _compat_build_commits(git_repo)
     releases, excluded = [], 0
-    for line in res.stdout.splitlines():
-        tag, draft, pre, published = line.split("\t")
+    for row in res.stdout.splitlines():
+        tag, draft, pre, published, assets = (row.split("\t") + [""] * 5)[:5]
         if draft == "true" or pre == "true":
             excluded += 1
             continue
         got = git(git_repo, "rev-parse", "--verify", "-q", f"refs/tags/{tag}^{{commit}}")
         if got.returncode != 0:
             raise RuntimeError(f"release tag {tag} is not present locally: run `git fetch --tags origin` first")
-        releases.append({"tag": tag, "commit": got.stdout.strip(), "published_at": published})
+        tag_commit = got.stdout.strip()
+        build, tree, line = None, None, "other"
+        if "release-manifest.json" in assets.split(","):
+            line = "desktop"
+            build, tree = _manifest_commit(repo_name, tag)
+            if build and compat.get(tag) and compat[tag] != build:
+                raise RuntimeError(f"{tag}: the signed manifest says it was built from {build[:12]} but deploy/compat/releases.json says {compat[tag][:12]}")
+            if build is None:
+                line = "desktop"
+        elif SOURCE_TAG.match(tag):
+            line, build = "kernel-source", tag_commit
+        if build and tree:
+            actual = git(git_repo, "rev-parse", "--verify", "-q", f"{build}^{{tree}}")
+            if actual.returncode != 0:
+                raise RuntimeError(f"{tag}: build commit {build[:12]} is not present locally: fetch the release branches first")
+            if actual.stdout.strip() != tree:
+                raise RuntimeError(f"{tag}: build commit {build[:12]} does not have the tree its signed manifest names")
+        releases.append({"tag": tag, "line": line, "tag_commit": tag_commit, "build_commit": build, "release_tree": tree, "published_at": published})
     releases.sort(key=lambda r: (r["published_at"], r["tag"]))
     return {
         "schema": RELEASES_SCHEMA_ID,
         "repository": repo_name,
-        "source": "GitHub releases (gh api); drafts and prereleases are not listed; each tag is resolved to its commit",
+        "source": "GitHub releases (gh api); drafts and prereleases are not listed. build_commit is what the release was built from: the tag's commit for a kernel "
+                  "source release, the signed manifest's release_commit for a desktop release (the tag can be later than the build)",
         "excluded_drafts_and_prereleases": excluded,
+        "lines": LINES,
         "releases": releases,
     }

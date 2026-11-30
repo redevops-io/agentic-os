@@ -31,7 +31,7 @@ def fixture_record(**over):
         "component": {"name": "demo thing", "kind": "product-component", "paths": ["pkg/thing.py"]},
         "operations": [{"name": "thing.read", "access": "read", "result": "read from a simulator"}],
         "implementation": {"commit": SHA, "ref": "feat/x", "product": "integration-layer"},
-        "service": None, "class": "fixture-tested", "run": None, "data": "synthetic",
+        "service": None, "subject": "repository-code", "class": "fixture-tested", "run": None, "data": "synthetic",
         "evidence": [{"kind": "test-code", "path": "tests/test_thing.py", "commit": SHA}],
         "simulated": ["the provider"], "limitations": ["fixtures only"],
         "public_text": {"title": "Demo thing: tested with fixtures", "verified": "It passes its tests against a simulator."},
@@ -76,7 +76,7 @@ def test_the_schema_file_and_the_validator_share_one_vocabulary():
     assert set(rec_mod.RECORD_KEYS) == set(schema["properties"])
 
 
-@pytest.mark.parametrize("key", ["id", "connector", "component", "operations", "implementation", "class", "data", "evidence", "simulated", "limitations", "public_text"])
+@pytest.mark.parametrize("key", ["id", "connector", "component", "operations", "implementation", "subject", "class", "data", "evidence", "simulated", "limitations", "public_text"])
 def test_a_missing_required_field_is_refused(key):
     rec = fixture_record()
     del rec[key]
@@ -137,14 +137,33 @@ def test_a_class_above_fixture_needs_a_run_a_service_and_images():
 
 def test_an_image_needs_a_digest_or_a_published_name_with_a_tag():
     rec = real_record()
-    rec["service"]["images"] = [{"ref": "demo/demo:1.2.3", "digest": None}]
+    rec["service"]["images"] = [{"ref": "demo/demo:1.2.3", "digest": None, "digest_note": "not in the run log"}]
     assert errors(rec) == []
-    rec["service"]["images"] = [{"ref": "demo/demo", "digest": None}]
+    rec["service"]["images"] = [{"ref": "demo/demo", "digest": None, "digest_note": "not in the run log"}]
     has(rec, "published image name with a tag")
     rec["service"]["images"] = [{"ref": "demo/demo:1", "digest": "sha256:short"}]
     has(rec, "sha256:<64 hex>")
     rec["service"]["images"] = [{"ref": f"demo/demo:1@{DIG}", "digest": "sha256:" + "d" * 64}]
     has(rec, "disagree")
+
+
+def test_a_null_digest_needs_a_note_saying_why():
+    rec = real_record()
+    rec["service"]["images"] = [{"ref": "demo/demo:1.2.3", "digest": None}]
+    has(rec, "needs a digest_note")
+    rec["service"]["images"] = [{"ref": "demo/demo:1.2.3", "digest": None, "digest_note": "the run log did not print it"}]
+    assert errors(rec) == []
+    rec["service"]["images"] = [{"ref": f"demo/demo:1@{DIG}", "digest": DIG, "digest_note": "x"}]
+    has(rec, "digest_note belongs to an image with no digest")
+
+
+def test_a_published_images_record_is_identified_by_digests_and_needs_a_run():
+    rec = real_record(subject="published-images")
+    assert errors(rec) == []
+    has(fixture_record(subject="published-images"), "class above fixture-tested")
+    rec["service"]["images"] = [{"ref": "demo/demo:1.2.3", "digest": None, "digest_note": "n"}]
+    has(rec, "every image needs one")
+    has(real_record(subject="elsewhere"), "subject must be one of")
 
 
 def test_the_deployment_must_match_the_class():
@@ -243,14 +262,27 @@ def test_a_product_record_above_fixture_must_show_what_the_run_executed():
 
 
 def test_a_product_adapter_cannot_borrow_the_run_of_a_harness_adapter():
-    """The Chatwoot case: the run drove a harness-local adapter, so a product record claiming the same run and commit is refused."""
+    """The Chatwoot case: the run drove a harness-local adapter. Keyed on connector and commit, so another run id does not get round it."""
     harness = harness_record()
-    product = real_record(id="demo-adapter-real")
-    got = validate_set([harness, product])
-    assert any("a harness adapter never qualifies a product adapter" in e for e in got), got
-    other_run = copy.deepcopy(product)
-    other_run["run"]["id"] = "r2"
-    assert validate_set([harness, other_run]) == []
+    adapter = real_record(id="demo-adapter-real", component={"name": "adapter", "kind": "product-component", "paths": ["pkg/demo_adapter.py"]},
+                          exercised_paths=["pkg/demo_adapter.py"])
+    got = validate_set([harness, adapter])
+    assert any("a harness adapter never qualifies a product adapter" in e and "Flag for review" in e for e in got), got
+    other_run = copy.deepcopy(adapter)
+    other_run["run"]["id"] = "r2"                      # a new run id at the same commit is not an own run
+    assert any("never qualifies a product adapter" in e for e in validate_set([harness, other_run]))
+    other_commit = copy.deepcopy(adapter)
+    other_commit["implementation"]["commit"] = SHA2    # its own run at its own commit is
+    other_commit["evidence"][0]["commit"] = SHA2
+    assert validate_set([harness, other_commit]) == []
+
+
+def test_a_product_record_at_the_harness_commit_may_claim_only_what_the_harness_run_executed():
+    harness = harness_record()
+    verifier = real_record(id="demo-verifier-real", exercised_paths=["pkg/verifier.py"], component={"name": "verifier", "kind": "product-component", "paths": ["pkg/verifier.py"]})
+    assert validate_set([harness, verifier]) == []
+    other = real_record(id="demo-other-real", exercised_paths=["pkg/thing.py"])
+    assert any("needs its own run" in e for e in validate_set([harness, other]))
 
 
 def test_the_w2_chatwoot_adapter_stays_fixture_tested_in_the_committed_records():
@@ -281,8 +313,26 @@ def test_a_workflow_record_states_end_to_end_and_it_is_false_with_anything_simul
     has(workflow_record(end_to_end=True), "end_to_end must be false while anything in simulated[]")
     has(workflow_record(end_to_end=True, simulated=[]), "end_to_end true needs a class above fixture-tested")
     has(fixture_record(end_to_end=False), "belongs to workflow records only")
-    ok = real_record(component={"name": "wf", "kind": "workflow", "paths": ["pkg/thing.py"]}, end_to_end=True, simulated=[])
+    ok = real_record(component={"name": "wf", "kind": "workflow", "paths": ["pkg/thing.py"]}, end_to_end=True, simulated=[], providers=["demo"])
     assert errors(ok) == []
+
+
+def test_end_to_end_true_names_each_real_provider_in_service_or_evidence():
+    wf = {"name": "wf", "kind": "workflow", "paths": ["pkg/thing.py"]}
+    no_providers = real_record(component=wf, end_to_end=True, simulated=[])
+    has(no_providers, "needs providers[]")
+    unnamed = real_record(component=wf, end_to_end=True, simulated=[], providers=["stripe"])
+    has(unnamed, "provider stripe is not named in service or evidence")
+    in_evidence = real_record(component=wf, end_to_end=True, simulated=[], providers=["stripe"])
+    in_evidence["evidence"].append({"kind": "test-code", "path": "tests/test_stripe_real.py", "commit": SHA})
+    assert errors(in_evidence) == []
+    also_simulated = real_record(component=wf, end_to_end=True, simulated=[], providers=["demo"])
+    also_simulated["simulated"] = ["the demo provider"]
+    has(also_simulated, "end_to_end must be false while anything")
+    only = real_record(component=wf, end_to_end=True, simulated=[], providers=["demo"])
+    only["providers"] = ["demo"]
+    assert errors(only) == []
+    has(fixture_record(providers=["demo"]), "providers belongs to workflow records only")
 
 
 # ---------------------------------------------------------------------------------------------------------------- private markers
@@ -365,15 +415,22 @@ def repo(tmp_path):
     _git(r, "add", "pkg")
     _git(r, "commit", "-q", "-m", "two")
     two = _git(r, "rev-parse", "HEAD")
-    _git(r, "tag", "v1.0.0", one)           # a release that contains `one` only
-    _git(r, "update-ref", "refs/remotes/origin/main", two)
+    (r / "pkg/thing.py").write_text("x = 2\n")                   # the tested file changes
+    _git(r, "add", "pkg")
+    _git(r, "commit", "-q", "-m", "three")
+    three = _git(r, "rev-parse", "HEAD")
+    (r / "pkg/after.py").write_text("w = 1\n")                   # a commit after a desktop build and before its tag
+    _git(r, "add", "pkg")
+    _git(r, "commit", "-q", "-m", "four")
+    four = _git(r, "rev-parse", "HEAD")
+    _git(r, "update-ref", "refs/remotes/origin/main", four)
     _git(r, "checkout", "-q", "-b", "dev")
     (r / "pkg/dev.py").write_text("z = 1\n")
     _git(r, "add", "pkg")
     _git(r, "commit", "-q", "-m", "dev only, never pushed")
     dev = _git(r, "rev-parse", "HEAD")
     out = _Repo(r)
-    out.one, out.two, out.dev = one, two, dev
+    out.one, out.two, out.three, out.four, out.dev = one, two, three, four, dev
     return out
 
 
@@ -412,26 +469,105 @@ def test_a_component_or_evidence_path_missing_at_its_commit_is_refused(repo):
 # ---------------------------------------------------------------------------------------------------------------- releases and the snapshot
 
 
-RELEASES_DOC = lambda repo: {  # noqa: E731
-    "schema": "redevops.integration-releases/v1", "repository": "x/y", "source": "test", "excluded_drafts_and_prereleases": 0,
-    "releases": [{"tag": "v1.0.0", "commit": repo.one, "published_at": "2026-11-01T00:00:00Z"}],
+LINES = {
+    "kernel-source": {"description": "source releases", "ships": ["*"]},
+    "desktop": {"description": "installers", "ships": []},
 }
 
 
+def releases_doc(repo, *which):
+    allr = {
+        # a kernel source release: built from the tag's commit
+        "v1.0.0": {"tag": "v1.0.0", "line": "kernel-source", "tag_commit": repo.two, "build_commit": repo.two, "release_tree": None, "published_at": "2026-11-01T00:00:00Z"},
+        # a desktop release built from `three`; its tag was put on `four`, a commit that is NOT in the installers
+        "r-1.0.0": {"tag": "r-1.0.0", "line": "desktop", "tag_commit": repo.four, "build_commit": repo.three, "release_tree": None, "published_at": "2026-11-02T00:00:00Z"},
+        "v2.0.0": {"tag": "v2.0.0", "line": "kernel-source", "tag_commit": repo.four, "build_commit": repo.four, "release_tree": None, "published_at": "2026-11-03T00:00:00Z"},
+        "unknown-1": {"tag": "unknown-1", "line": "desktop", "tag_commit": repo.four, "build_commit": None, "release_tree": None, "published_at": "2026-11-04T00:00:00Z"},
+    }
+    return {"schema": "redevops.integration-releases/v2", "repository": "x/y", "source": "test", "excluded_drafts_and_prereleases": 0, "lines": LINES,
+            "releases": [allr[w] for w in (which or ("v1.0.0", "r-1.0.0", "v2.0.0", "unknown-1"))]}
+
+
+def exercised(rec, *paths):
+    rec = copy.deepcopy(rec)
+    rec["exercised_paths"] = list(paths)
+    return rec
+
+
+def derived(repo, rec, *which):
+    return {d["tag"]: d for d in gitcheck.derive_releases(rec, releases_doc(repo, *which), repo)}
+
+
+def test_a_desktop_release_is_derived_from_its_build_commit_not_its_tag_commit(repo):
+    """The tag sits on `four` but the installers were built from `three`: a commit after the build and before the tag is in no installer."""
+    after_build = with_commit(fixture_record(id="demo-after-build-fixture"), repo.four)
+    got = derived(repo, after_build, "r-1.0.0")
+    assert got == {}, "a commit between the build and the tag must not derive the desktop release"
+    in_build = with_commit(fixture_record(id="demo-in-build-fixture"), repo.three)
+    assert list(derived(repo, in_build, "r-1.0.0")) == ["r-1.0.0"]
+
+
+def test_a_release_whose_build_commit_is_unknown_derives_nothing(repo):
+    rec = with_commit(fixture_record(), repo.one)
+    assert derived(repo, rec, "unknown-1") == {}
+
+
+def test_the_relation_says_whether_the_tested_files_are_unchanged_in_the_build(repo):
+    rec = exercised(with_commit(fixture_record(), repo.one), "pkg/thing.py")
+    got = derived(repo, rec)
+    assert got["v1.0.0"] == {"tag": "v1.0.0", "line": "kernel-source", "relation": "tested-files-unchanged", "ships_component": True}
+    assert got["r-1.0.0"]["relation"] == "contains-commit-files-changed"      # thing.py changed in `three`
+    assert got["v2.0.0"]["relation"] == "contains-commit-files-changed"
+    # a file that did not change between the commit and a build is unchanged even though the build has other changes
+    stable = exercised(with_commit(fixture_record(id="demo-stable-fixture"), repo.two), "pkg/later.py")
+    stable["component"]["paths"] = ["pkg/later.py"]
+    s_got = derived(repo, stable)
+    assert s_got["v1.0.0"]["relation"] == s_got["r-1.0.0"]["relation"] == s_got["v2.0.0"]["relation"] == "tested-files-unchanged"
+
+
+def test_in_published_release_needs_unchanged_files_in_a_line_that_ships_the_component(repo):
+    stable = exercised(with_commit(fixture_record(id="demo-stable-fixture"), repo.two), "pkg/later.py")
+    stable["component"]["paths"] = ["pkg/later.py"]
+    desktop_only = gitcheck.derive_releases(stable, releases_doc(repo, "r-1.0.0"), repo)
+    assert [d["relation"] for d in desktop_only] == ["tested-files-unchanged"] and desktop_only[0]["ships_component"] is False
+    assert gitcheck.in_published_release(stable, desktop_only) is False       # the installers do not ship it: not "in a release"
+    kernel = gitcheck.derive_releases(stable, releases_doc(repo, "v1.0.0"), repo)
+    assert gitcheck.in_published_release(stable, kernel) is True
+    changed = exercised(with_commit(fixture_record(), repo.one), "pkg/thing.py")
+    only_changed = gitcheck.derive_releases(changed, releases_doc(repo, "v2.0.0"), repo)
+    assert gitcheck.in_published_release(changed, only_changed) is False      # contained, but the tested file is not what was tested
+
+
+def test_a_line_ships_only_what_the_lines_table_says():
+    assert gitcheck.ships({"ships": ["*"]}, ["a/b.py"]) is True
+    assert gitcheck.ships({"ships": []}, ["a/b.py"]) is False
+    assert gitcheck.ships({"ships": ["agentic_os/"]}, ["agentic_os/x.py"]) is True
+    assert gitcheck.ships({"ships": ["agentic_os/"]}, ["agentic_os/x.py", "apps/y.py"]) is False
+    assert gitcheck.ships({"ships": ["*"]}, []) is False
+
+
+def test_a_published_images_record_derives_no_release_from_ancestry(repo):
+    rec = with_commit(real_record(subject="published-images", exercised_paths=["pkg/thing.py"]), repo.one)
+    assert gitcheck.derive_releases(rec, releases_doc(repo), repo) == []
+    assert gitcheck.in_published_release(rec, []) is None
+    snap = generate.build_snapshot([rec], releases_doc(repo), repo)
+    item = snap["records"][0]
+    assert item["implementation"]["releases"] == [] and item["implementation"]["in_published_release"] is None
+    assert item["identity"] == {"kind": "published-images", "digests": [DIG]}
+
+
 def test_release_inclusion_is_derived_from_ancestry_and_a_dev_commit_never_carries_a_release(repo):
-    doc = RELEASES_DOC(repo)
+    doc = releases_doc(repo)
     inside = with_commit(fixture_record(), repo.one)
-    after = with_commit(fixture_record(id="demo-after-fixture"), repo.two)   # public, but newer than the release
-    dev = with_commit(fixture_record(id="demo-dev-fixture"), repo.dev)
-    snap = generate.build_snapshot([inside, after, dev], doc, repo)
+    dev = with_commit(fixture_record(id="demo-dev-fixture"), repo.dev)   # on no public ref and in no release
+    snap = generate.build_snapshot([inside, dev], doc, repo)
     by_id = {r["id"]: r["implementation"] for r in snap["records"]}
-    assert by_id["demo-thing-fixture"]["releases"] == ["v1.0.0"] and by_id["demo-thing-fixture"]["in_published_release"] is True
-    assert by_id["demo-after-fixture"] == {**by_id["demo-after-fixture"], "releases": [], "in_published_release": False}
+    assert [d["tag"] for d in by_id["demo-thing-fixture"]["releases"]] == ["v1.0.0", "r-1.0.0", "v2.0.0"]
     assert by_id["demo-dev-fixture"]["releases"] == [] and by_id["demo-dev-fixture"]["in_published_release"] is False
 
 
 def test_the_snapshot_is_deterministic_and_states_what_it_was_generated_from(repo):
-    doc = RELEASES_DOC(repo)
+    doc = releases_doc(repo)
     recs = [with_commit(fixture_record(id="demo-b-fixture"), repo.one), with_commit(fixture_record(id="demo-a-fixture"), repo.one)]
     first = generate.canonical(generate.build_snapshot(recs, doc, repo))
     second = generate.canonical(generate.build_snapshot(list(reversed(recs)), copy.deepcopy(doc), repo))
@@ -439,6 +575,7 @@ def test_the_snapshot_is_deterministic_and_states_what_it_was_generated_from(rep
     snap = json.loads(first)
     assert [r["id"] for r in snap["records"]] == ["demo-a-fixture", "demo-b-fixture"]
     assert snap["source"]["releases_list"]["published_releases"] == doc["releases"]
+    assert snap["source"]["releases_list"]["lines"] == LINES
     assert snap["source"]["releases_list"]["sha256"] and snap["source"]["records_sha256"]
     assert "Users" not in first and "timestamp" not in first
     stamped = generate.build_snapshot(recs, doc, repo, stamp_head=True)
@@ -451,26 +588,56 @@ def test_an_invalid_set_writes_no_snapshot(tmp_path):
     assert text == "" and errs
 
 
-def test_refresh_leaves_out_drafts_and_prereleases(monkeypatch, repo):
-    listing = "v1.0.0\tfalse\tfalse\t2026-11-01T00:00:00Z\nv2.0.0-rc1\tfalse\ttrue\t2026-11-02T00:00:00Z\nv3.0.0\ttrue\tfalse\t\n"
+def test_refresh_uses_the_signed_manifest_for_desktop_releases_and_leaves_out_drafts_and_prereleases(monkeypatch, repo):
+    _git(repo, "tag", "v1.0.0", repo.two)
+    _git(repo, "tag", "r-1.0.0", repo.four)
+    _git(repo, "tag", "v0.6.1", repo.three)       # a desktop release that happens to carry a v tag: told apart by its manifest
+    listing = (
+        "v1.0.0\tfalse\tfalse\t2026-11-01T00:00:00Z\t\n"
+        "r-1.0.0\tfalse\tfalse\t2026-11-02T00:00:00Z\trelease-manifest.json,x.dmg\n"
+        "v0.6.1\tfalse\tfalse\t2026-11-03T00:00:00Z\trelease-manifest.json\n"
+        "v2.0.0-rc1\tfalse\ttrue\t2026-11-04T00:00:00Z\t\n"
+        "v3.0.0\ttrue\tfalse\t\t\n"
+    )
     real_run = subprocess.run
+    tree3 = _git(repo, "rev-parse", f"{repo.three}^{{tree}}")
 
     def fake(cmd, *a, **kw):
+        if cmd[:3] == ["gh", "release", "download"]:
+            commit = repo.three
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({"release_commit": commit, "release_tree": tree3}), "")
         if cmd[0] == "gh":
             return subprocess.CompletedProcess(cmd, 0, listing, "")
         return real_run(cmd, *a, **kw)
 
     monkeypatch.setattr(generate.subprocess, "run", fake)
     doc = generate.fetch_published_releases("x/y", repo)
-    assert [r["tag"] for r in doc["releases"]] == ["v1.0.0"] and doc["excluded_drafts_and_prereleases"] == 2
-    assert doc["releases"][0]["commit"] == repo.one
+    by_tag = {r["tag"]: r for r in doc["releases"]}
+    assert set(by_tag) == {"v1.0.0", "r-1.0.0", "v0.6.1"} and doc["excluded_drafts_and_prereleases"] == 2
+    assert by_tag["v1.0.0"]["line"] == "kernel-source" and by_tag["v1.0.0"]["build_commit"] == repo.two == by_tag["v1.0.0"]["tag_commit"]
+    assert by_tag["r-1.0.0"]["line"] == "desktop" and by_tag["r-1.0.0"]["tag_commit"] == repo.four and by_tag["r-1.0.0"]["build_commit"] == repo.three
+    assert by_tag["v0.6.1"]["line"] == "desktop"
+    assert set(doc["lines"]) >= {"kernel-source", "desktop"} and doc["lines"]["desktop"]["ships"] == []
+    assert gitcheck.validate_releases_git(doc, repo) == []
+    # a manifest naming a tree the build commit does not have is refused
+    def wrong_tree(cmd, *a, **kw):
+        if cmd[:3] == ["gh", "release", "download"]:
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({"release_commit": repo.three, "release_tree": "0" * 40}), "")
+        return fake(cmd, *a, **kw)
+    monkeypatch.setattr(generate.subprocess, "run", wrong_tree)
+    with pytest.raises(RuntimeError, match="does not have the tree"):
+        generate.fetch_published_releases("x/y", repo)
 
 
-def test_the_committed_releases_list_lists_no_draft_or_prerelease():
+def test_the_committed_releases_list_lists_no_draft_or_prerelease_and_every_desktop_release_has_its_build_commit():
     doc, errs = gitcheck.load_releases()
     assert errs == []
-    assert doc["releases"] and all(set(r) == {"tag", "commit", "published_at"} for r in doc["releases"])
+    assert doc["releases"] and all(set(r) == gitcheck.RELEASE_KEYS for r in doc["releases"])
     assert not [r["tag"] for r in doc["releases"] if re.search(r"-(rc|alpha|beta|pre)", r["tag"])]
+    desktop = [r for r in doc["releases"] if r["line"] == "desktop"]
+    assert desktop and all(r["build_commit"] for r in desktop)
+    assert any(r["build_commit"] != r["tag_commit"] for r in desktop), "the r0prime tags are later than their builds"
+    assert doc["lines"]["desktop"]["ships"] == [] and doc["lines"]["kernel-source"]["ships"] == ["*"]
 
 
 def test_the_committed_snapshot_matches_the_records_and_the_releases_list():
@@ -484,12 +651,29 @@ def test_the_committed_snapshot_matches_the_records_and_the_releases_list():
     assert snap["source"]["releases_list"]["sha256"] == generate.sha256_text(generate.canonical(doc))
     assert snap["source"]["git_head"] is None
     committed = {r["id"]: r for r in snap["records"]}
-    tags = {r["tag"] for r in doc["releases"]}
+    tags = {r["tag"]: r["line"] for r in doc["releases"]}
     for rec in records:
         got = copy.deepcopy(committed[rec["id"]])
-        derived = got["implementation"].pop("releases"), got["implementation"].pop("in_published_release")
+        entries = got["implementation"].pop("releases")
+        flag = got["implementation"].pop("in_published_release")
+        got.pop("identity")
         assert got == rec
-        assert set(derived[0]) <= tags and derived[1] == bool(derived[0])
+        assert all(tags[e["tag"]] == e["line"] and e["relation"] in gitcheck.RELATIONS for e in entries)
+        if rec["subject"] == "published-images":
+            assert entries == [] and flag is None
+        else:
+            assert flag == any(e["relation"] == "tested-files-unchanged" and e["ships_component"] for e in entries)
+
+
+def test_no_record_claims_a_release_the_installers_do_not_contain():
+    """The CrowdSec records rest on published images, so the repository's release list says nothing about them."""
+    snap = json.loads(SNAPSHOT_FILE.read_text(encoding="utf-8"))
+    crowdsec = [r for r in snap["records"] if r["connector"] == "crowdsec"]
+    assert crowdsec and all(r["subject"] == "published-images" and r["implementation"]["in_published_release"] is None and r["implementation"]["releases"] == [] for r in crowdsec)
+    for r in snap["records"]:
+        for e in r["implementation"]["releases"]:
+            if e["line"] == "desktop":
+                assert e["ships_component"] is False
 
 
 # ---------------------------------------------------------------------------------------------------------------- promotion by a new record
@@ -502,32 +686,74 @@ def _write_records(repo, recs):
         (d / f"{r['id']}.yaml").write_text(yaml.safe_dump(r, sort_keys=False))
 
 
-def test_a_merged_record_cannot_be_promoted_edited_or_deleted_only_superseded(repo):
-    old = with_commit(fixture_record(), repo.one)
-    _write_records(repo, [old])
+def _merged(repo, *recs):
+    _write_records(repo, list(recs))
     _git(repo, "add", "qualification")
     _git(repo, "commit", "-q", "-m", "records")
     _git(repo, "update-ref", "refs/remotes/origin/base", _git(repo, "rev-parse", "HEAD"))
-    base = "refs/remotes/origin/base"
-    # unchanged
+    return "refs/remotes/origin/base"
+
+
+def test_a_merged_record_cannot_be_promoted_edited_or_deleted_only_superseded(repo):
+    old = with_commit(fixture_record(), repo.one)
+    base = _merged(repo, old)
     assert gitcheck.validate_immutable([old], base, repo) == []
-    # wording may be corrected
-    reworded = copy.deepcopy(old)
-    reworded["public_text"]["verified"] = "A clearer sentence."
-    assert gitcheck.validate_immutable([reworded], base, repo) == []
-    # the class moving up on the same record is refused
     promoted = copy.deepcopy(old)
     promoted["class"] = "real-service-tested"
-    got = gitcheck.validate_immutable([promoted], base, repo)
-    assert any("class changed after the record was merged" in e for e in got), got
-    # a changed run or commit is refused
+    assert any("class changed after the record was merged" in e for e in gitcheck.validate_immutable([promoted], base, repo))
     moved = copy.deepcopy(old)
     moved["implementation"]["commit"] = repo.two
-    assert any("implementation.commit changed" in e for e in gitcheck.validate_immutable([moved], base, repo))
-    # deletion is refused; a NEW record beside it is how a class moves
+    assert any("implementation changed" in e for e in gitcheck.validate_immutable([moved], base, repo))
     assert any("was removed" in e for e in gitcheck.validate_immutable([], base, repo))
-    newer = with_commit(real_record(id="demo-thing-real-2"), repo.one)
+    newer = with_commit(real_record(id="demo-thing-real-2"), repo.one)       # a NEW record beside it is how a class moves
     assert gitcheck.validate_immutable([old, newer], base, repo) == []
+
+
+def test_emptying_simulated_or_setting_end_to_end_true_on_a_merged_workflow_record_is_refused(repo):
+    """The attempt that used to be accepted: a merged W1 record with its simulated list emptied and end_to_end turned on, with no new run."""
+    old = with_commit(workflow_record(simulated=["the CRM", "the message provider"]), repo.one)
+    base = _merged(repo, old)
+    emptied = copy.deepcopy(old)
+    emptied["simulated"] = []
+    emptied["end_to_end"] = True
+    got = gitcheck.validate_immutable([emptied], base, repo)
+    assert any("simulated lost an entry" in e for e in got), got
+    assert any("end_to_end changed after the record was merged" in e for e in got), got
+    only_flag = copy.deepcopy(old)
+    only_flag["end_to_end"] = True
+    assert any("end_to_end changed" in e for e in gitcheck.validate_immutable([only_flag], base, repo))
+    only_empty = copy.deepcopy(old)
+    only_empty["simulated"] = ["the CRM"]
+    assert any("simulated lost an entry" in e for e in gitcheck.validate_immutable([only_empty], base, repo))
+    # and the same record would not pass the structural rules either
+    assert any("end_to_end must be false" in e for e in errors({**emptied, "simulated": ["the CRM"]}))
+
+
+@pytest.mark.parametrize("field,value", [
+    ("exercised_paths", ["pkg/other.py"]), ("providers", ["demo"]), ("subject", "published-images"), ("public_text", {"title": "Bigger claim", "verified": "It does more."}),
+    ("data", "production"), ("run", {"id": "r9", "date": "2026-12-01", "where": "developer-machine", "url": None, "passed": 1, "failed": 0, "skipped": None}),
+    ("service", {"product": "demo", "version": "9", "edition": "x", "deployment": "production", "images": []}),
+    ("operations", []), ("evidence", []), ("component", {"name": "other", "kind": "app", "paths": []}), ("qualifies_product_adapter", False),
+])
+def test_every_field_that_bears_on_a_claim_is_frozen_once_merged(repo, field, value):
+    old = with_commit(real_record(), repo.one)
+    base = _merged(repo, old)
+    edited = copy.deepcopy(old)
+    edited[field] = value
+    got = gitcheck.validate_immutable([edited], base, repo)
+    assert any(f"{field} changed after the record was merged" in e for e in got), got
+
+
+def test_limitations_and_simulated_may_only_gain_entries_once_merged(repo):
+    old = with_commit(fixture_record(), repo.one)
+    base = _merged(repo, old)
+    more = copy.deepcopy(old)
+    more["limitations"].append("a further limit that was found later")
+    more["simulated"].append("another stand-in that was found later")
+    assert gitcheck.validate_immutable([more], base, repo) == []
+    fewer = copy.deepcopy(old)
+    fewer["limitations"] = ["something else"]
+    assert any("limitations lost an entry" in e for e in gitcheck.validate_immutable([fewer], base, repo))
 
 
 # ---------------------------------------------------------------------------------------------------------------- legacy view and migration

@@ -31,10 +31,13 @@ service:
   images:
   - ref: chatwoot/chatwoot:v4.18.0
     digest: null
+    digest_note: 'The run log does not show this image''s digest: the script pulled it implicitly with a docker run whose output went to a file that was
+      not kept. Only the published tag is known.'
   - ref: pgvector/pgvector:pg16
     digest: sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
   - ref: redis:7-alpine
     digest: sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+subject: repository-code
 class: real-service-tested
 run:
   id: '45501792422'

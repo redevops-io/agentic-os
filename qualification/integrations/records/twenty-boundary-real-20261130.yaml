@@ -42,6 +42,7 @@ service:
     digest: sha256:5db6dac2ef5dcff512f4f00a009c3c332b9f2f28f24277175bf3e4a3d02ef83a
   - ref: redis:7-alpine@sha256:8da19c7399dca900c6822a1cf30f9d2285585e2c4b457ff4095b0f4500054d3f
     digest: sha256:8da19c7399dca900c6822a1cf30f9d2285585e2c4b457ff4095b0f4500054d3f
+subject: repository-code
 class: real-service-tested
 run:
   id: '20261130'
@@ -91,5 +92,5 @@ public_text:
   title: 'Twenty CRM: person and opportunity writes tested against a real Twenty'
   verified: 'On 2026-11-30 the integration layer''s CRM boundary and Twenty adapter were run on one developer machine against a real self-hosted Twenty
     v2.54.0 in throwaway containers, with synthetic data: 54 of 54 checks passed. They covered reading people and opportunities, creating or updating a
-    person, creating an opportunity and moving its stage with a person''s approval, the outcome of a request whose answer was lost, and Twenty''s webhook
-    for a new person. The message provider was simulated.'
+    person, creating an opportunity and moving its stage (each both with a person''s approval and under a terms grant, a standing permission), the outcome
+    of a request whose answer was lost, and Twenty''s webhook for a new person. The message provider was simulated.'

@@ -33,6 +33,7 @@ service:
     digest: sha256:db1e171f1e24ec948d73c7c80172b7c0abf9940659617c21d663f14a0e128f9c
   - ref: ghcr.io/redevops-io/redevops-projects:bundle-0.1.8-d4c27ec25017@sha256:3eafa41f32e5fa970a6dd49b01866dfa62fbb02b68d2ab83ea336d91f6060874
     digest: sha256:3eafa41f32e5fa970a6dd49b01866dfa62fbb02b68d2ab83ea336d91f6060874
+subject: published-images
 class: real-service-tested
 run:
   id: '45501834990'
@@ -66,7 +67,8 @@ simulated:
 limitations:
 - The check shows CrowdSec's decision list holding the ban and Edge Sentinel's enforcement page reporting it; it does not show a firewall or bouncer dropping
   traffic.
-- implementation.commit is the repository commit whose scripts ran; the products under test are the published images listed under service.images.
+- The subject is the published images listed under service.images, identified by their digests; implementation.commit only names the repository commit whose
+  scripts ran, so no release is derived from it.
 - 'The run as a whole ended in failure: a separate job (an arm64 host emulating amd64) failed, and the native arm64 job did not run the remediation step.
   This record rests on the linux-amd64 job only.'
 - 'Published bundle 0.1.8 on linux-amd64: Edge Sentinel 0.6.6 with redevops-qa 0.6.5.'

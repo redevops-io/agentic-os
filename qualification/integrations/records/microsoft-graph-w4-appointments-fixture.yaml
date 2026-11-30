@@ -22,6 +22,7 @@ implementation:
   ref: feat/int-w4-appointments
   product: integration-layer
 service: null
+subject: repository-code
 class: fixture-tested
 run: null
 data: synthetic

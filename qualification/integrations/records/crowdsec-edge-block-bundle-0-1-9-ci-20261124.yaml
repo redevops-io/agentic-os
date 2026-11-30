@@ -33,6 +33,7 @@ service:
     digest: sha256:4c29f03891efd82b0f7afedcc694a8a7320f80d023e1340c53976435cf383f0e
   - ref: ghcr.io/redevops-io/redevops-projects:bundle-0.1.9-df6a4933e57c@sha256:03e23173f9505ae4215c2e66e48a3ece9308605780e6e08dddcdfddc705635ec
     digest: sha256:03e23173f9505ae4215c2e66e48a3ece9308605780e6e08dddcdfddc705635ec
+subject: published-images
 class: real-service-tested
 run:
   id: '45512576978'
@@ -66,7 +67,8 @@ simulated:
 limitations:
 - The check shows CrowdSec's decision list holding the ban and Edge Sentinel's enforcement page reporting it; it does not show a firewall or bouncer dropping
   traffic.
-- implementation.commit is the repository commit whose scripts ran; the products under test are the published images listed under service.images.
+- The subject is the published images listed under service.images, identified by their digests; implementation.commit only names the repository commit whose
+  scripts ran, so no release is derived from it.
 - 'Published bundle 0.1.9: Edge Sentinel 0.6.6 with redevops-qa 0.6.6.'
 end_to_end: false
 public_text:
