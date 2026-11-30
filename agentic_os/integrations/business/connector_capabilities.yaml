@@ -243,3 +243,65 @@ provider_policies:
     quotas:
       - {name: private_app_burst, limit: 100, period_seconds: 10, scope: credential}   # 100/10 s on the lowest tier
     cost: {currency: USD, metered_by: none, default_cost_minor: 0}
+
+# ── provider onboarding: what an account needs before the product can use it ──────────────────────────────────────────────────────
+# Read by the provider status API (agentic_os/integration/provider_status.py). It states what each provider requires of the ACCOUNT
+# (scopes, reviews, a payment method, a sandbox); what a particular connection has is observed or attested, never assumed. Every entry cites
+# the official page or says it could not be verified; an item marked unverified is shown to the person as unverified. `blocks` names the
+# environments (sandbox, production) in which a missing item stops sends.
+provider_onboarding:
+
+  whatsapp_business:
+    display_name: "WhatsApp Business Platform (Cloud API)"
+    required_scopes: []                     # the permission names were not confirmed on an official page in the 2026-11-30 reading: not invented here
+    scopes_note: "permission names not verified against the provider's page; granted scopes are shown only when a connection check reports them"
+    approvals:
+      - {id: business_verification, label: "Meta Business Verification", blocks: [production], note: "lifts the messaging tier (official page read 2026-11-30); advanced access to Meta permissions also needs it"}
+      - {id: template_approval, label: "Message template approval", blocks: [], note: "needed for any send outside the 24 h window; review takes up to 24 h and quality can pause a template. Per template, not per account: shown on the approval card"}
+      - {id: payment_method, label: "Payment method on file", blocks: [production], note: "messages are charged per delivered message; a payment method is required (pricing page read 2026-11-30)"}
+    sandbox: {available: true, note: "a test WhatsApp Business Account and test number are created on first setup, with relaxed limits and a small recipient list (list size not verified)"}
+
+  messenger:
+    display_name: "Facebook Messenger"
+    required_scopes: [pages_messaging]
+    scopes_note: "pages_messaging depends on business_management (official page read 2026-11-30)"
+    approvals:
+      - {id: app_review, label: "App Review for Advanced Access", blocks: [], note: "only for Pages you do not own or manage; not needed for your own Page"}
+    sandbox: {available: true, note: "an app in Development mode: only people with a role on the app or Page can interact"}
+
+  instagram:
+    display_name: "Instagram Messaging"
+    required_scopes: [instagram_business_basic, instagram_business_manage_messages]
+    scopes_note: "official page read 2026-11-30"
+    approvals:
+      - {id: advanced_access, label: "Advanced Access (App Review)", blocks: [], note: "only for accounts you do not own or manage; Standard Access works for your own"}
+    sandbox: {available: true, note: "testers with a role on the app; messaging only to them"}
+
+  telegram:
+    display_name: "Telegram Bot API"
+    required_scopes: []
+    scopes_note: "a bot token has no scopes"
+    approvals: []
+    sandbox: {available: true, note: "a separate test environment exists; using your own bot with your own chat is also free of cost"}
+
+  gmail:
+    display_name: "Gmail API"
+    required_scopes: ["https://www.googleapis.com/auth/gmail.send"]
+    scopes_note: "gmail.send is a sensitive scope; read, modify and compose scopes are restricted (secondary source, not verified on an official page)"
+    approvals:
+      - {id: oauth_verification, label: "Google OAuth app verification", blocks: [production], note: "unverified apps are limited to 100 users (secondary source); restricted scopes need an annual third-party security assessment if data reaches your servers"}
+    sandbox: {available: true, note: "a dedicated test Google account or Workspace test user"}
+
+  stripe:
+    display_name: "Stripe"
+    required_scopes: []
+    scopes_note: "a restricted API key's permissions are set on the key; the product does not read them"
+    approvals: []
+    sandbox: {available: true, note: "sandboxes and test keys; no funds move; the sandbox rate limit is lower than live"}
+
+  hubspot:
+    display_name: "HubSpot"
+    required_scopes: []
+    scopes_note: "private-app scopes are chosen on the app; not read by the product yet"
+    approvals: []
+    sandbox: {available: true, note: "free developer test accounts (up to 10); they expire after 90 days without API calls"}
