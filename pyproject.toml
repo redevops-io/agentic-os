@@ -38,6 +38,9 @@ dependencies = [
 dev = ["pytest>=8.0", "jsonschema>=4.18,<5", "duckdb==1.5.5", "httpx2"]
 # Durable event-store backends (the event log is also the audit log). Optional: the default
 # store is zero-dependency in-memory/JSONL. See agentic_os.mission.event_backends.
+# Text extraction from the PDFs a person registers as documents (agentic_os.knowledge). Pure Python, BSD-3-Clause, no dependencies on Python 3.12. Pinned to the
+# version the packaging locks resolve under their dated bound (packaging/toolchain.env); extraction runs in a child process with a time and size limit.
+documents = ["pypdf==6.19.0"]
 duckdb = ["duckdb==1.5.5"]        # embedded single-file ledger (standalone); pinned to the version the packaging locks and the evidence-boundary tests use
 # Google Search Console search-performance sensor (content search signals). Optional: the
 # behavior sensor (Umami) works without it. See agentic_os.integrations.gsc.

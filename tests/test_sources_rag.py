@@ -81,7 +81,8 @@ def test_drops_into_localfilesconnector_to_make_indexing_real(tmp_path):
     from agentic_os.sources import ConfirmedSourceIntent
     spec = ProposedSource(kind=SourceKind.FILES, location=str(tmp_path))
     (cs,) = reg.connect(ConfirmedSourceIntent(project_id="p", sources=(spec,)))
-    assert cs.stats["indexed"] == 7                  # real chunk count, not a file tally
+    # the store reported 2 files / 7 chunks: `indexed` counts FILES (it sits beside `skipped`, which counts files), the chunks are their own key
+    assert cs.stats["indexed"] == 2 and cs.stats["chunks"] == 7
 
 
 def test_evidence_is_json_serializable(tmp_path):

@@ -107,7 +107,7 @@ def test_uv_lock_agrees_with_the_first_party_pins(lock):
 def test_requirements_lock_matches_what_the_frozen_build_resolved(os_name):
     pins = lock_pins(f"requirements-{os_name}.lock")
     assert pins["idna"] == "3.20" and pins["uvicorn"] == "0.53.0"      # frozen build, not the stale 3.19 / 0.52.4
-    assert len(pins) == 21
+    assert len(pins) == 22 and pins.pop("pypdf") == "6.19.0"      # the documented addition (packaging/verify-pins.py ADDITIONS); the other 21 are the frozen set
     frozen = json.loads((PK / "evidence/frozen-ci-wheels.json").read_text())["platforms"][os_name]
     first_party = {"agentic-os", "runtime-contracts", "discovery-runtime", "knowledge-frontier", "redevops-connectors"}
     want = {}

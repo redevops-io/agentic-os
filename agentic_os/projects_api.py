@@ -900,6 +900,35 @@ def _source(source_id: str, name: str, kind: str, location: str, health_state: s
             **_prov("context", f"source:{source_id}")}
 
 
+def _remember_places(app: Any, registered: Any) -> None:
+    """Keep the PLACE of a folder the person just registered, so the app can offer to register it again after a restart. A place is a hint: it grants nothing,
+    and registering it again goes through the same proposal and confirmation as the first time. Best effort: it never affects the registration."""
+    svc = getattr(app.state, "user_context", None)
+    if svc is None or not isinstance(registered, list):
+        return
+    for src in registered:
+        try:
+            if isinstance(src, dict) and src.get("kind") == "files" and src.get("location"):
+                svc.store.remember_location(str(src["location"]), str(src.get("name", "")).replace(SESSION_ONLY, ""), actor="registration")
+        except Exception:  # noqa: BLE001
+            continue
+
+
+def filter_source_references(rows: List[dict], query: str) -> List[dict]:
+    """The sources whose name, kind or location contains a word of ``query`` (words of three letters or more, case-insensitive), best match first.
+    An empty query, or one with no such word, is "list them all". This finds a source; reading inside it is ``knowledge.search``."""
+    words = [w for w in re.findall(r"[a-z0-9]+", str(query or "").lower()) if len(w) >= 3]
+    if not words:
+        return list(rows)
+
+    def score(r: dict) -> int:
+        hay = " ".join(str(r.get(k, "")) for k in ("name", "kind", "location", "provider")).lower()
+        return sum(1 for w in words if w in hay)
+
+    scored = [(score(r), i, r) for i, r in enumerate(rows)]
+    return [r for s, _, r in sorted((t for t in scored if t[0] > 0), key=lambda t: (-t[0], t[1]))]
+
+
 def _sample_sources() -> List[dict]:
     return [
         _source("pdfs", "Customer policy docs", "files", "~/company-docs", "healthy",
@@ -1239,13 +1268,86 @@ def _is_priorities_query(t: str) -> bool:
         "what do i need to look at", "my priorities", "what needs approval", "what needs my sign"))
 
 
+def _followup_reply(context: Any, text: str) -> Optional[Dict[str, Any]]:
+    """The person's own follow-up workflow, when they ask for it (their words are read as THEY defined them). None: not about that, or not set up here.
+    Read-only: it proposes; the person applies each step themselves."""
+    if context is None or getattr(context, "app_store", None) is None or not context.store.usable:
+        return None
+    from agentic_os.sidekick import followup
+    terms = {}
+    try:
+        terms = resolve_terms(context.store.list())
+    except Exception:  # noqa: BLE001  (a context problem must never break the reply)
+        terms = {}
+    if not followup.is_followup_intent(text, terms):
+        return None
+    out = context.followups()
+    props = out["proposals"]
+    live = [p for p in props if p["skipped"] is None]
+    if not props:
+        msg = out["notes"][0] if out["notes"] else "No record matches a follow-up workflow of yours right now."
+        return {"text": msg, "topic": "Follow-ups", "followups": out, "context": out["context"]}
+    lines = [f"{len(live)} follow-up{'s' if len(live) != 1 else ''} to review" + (f", {len(props) - len(live)} skipped by your rules" if len(props) != len(live) else "") + ":"]
+    for p in props[:5]:
+        if p["skipped"] is not None:
+            lines.append(f"- {p['source']['summary'] or p['source']['record_id']}: skipped. {p['skipped']['why']}")
+            continue
+        lines.append(f"- {p['source']['summary'] or p['source']['record_id']}: " + "; ".join(f"{s['collection']} in {s['app']}" + (" (needs your explicit OK)" if s["needs_acknowledgement"] else "")
+                                                                                     for s in p["steps"]))
+    used = out["context"]["applied"]
+    if used:
+        lines.append("Shaped by your: " + "; ".join(f"{a['key']} = {a['value'] if not isinstance(a['value'], dict) else a['value'].get('id', 'rule')} ({'everywhere' if a['level'] == 'global' else a['level'] + ' ' + a['ref']})" for a in used[:6]) + ".")
+    lines.append("Nothing has been written. Review each step and apply the ones you want.")
+    return {"text": "\n".join(lines), "topic": "Follow-ups", "followups": out, "context": out["context"],
+            "actions": [{"label": "Review follow-ups", "kind": "navigate", "ref": "followups"}]}
+
+
+_ASKS_ABOUT_THEIR_CONTENT = re.compile(r"\b(my|our)\s+(notes?|docs?|documents?|files?|folders?|policy|policies|pricing|rules?|handbook|wiki)\b|"
+                                      r"\b(in|from|according to|check|search|look (in|through|at))\s+(my|our|the)\s+(notes?|docs?|documents?|files?|folders?|sources?)\b", re.I)
+
+
+def _knowledge_reply(context: Any, text: str, ctx: Dict[str, Any], provider: Any) -> Optional[Dict[str, Any]]:
+    """An answer from the documents the person registered, with where each passage came from. None: not about them, or nothing to read here.
+    Extractive unless the person authorized a model endpoint for their question and their passages (agentic_os/model_egress.py)."""
+    authority = context.authority() if context is not None else None
+    if authority is None:
+        return None
+    from agentic_os.knowledge import answer, search
+    pid = str(ctx.get("project") or ((provider.projects() or [{}])[0].get("id") if provider is not None else "") or "main")
+    if not search.has_sources(authority, pid):
+        return None
+    passages = search.search_as_person(authority, pid, text)
+    if not passages:
+        if _ASKS_ABOUT_THEIR_CONTENT.search(text or ""):
+            return {"text": "I looked in the documents you registered and found nothing about that. Nothing was guessed.", "topic": "Your documents", "citations": []}
+        return None
+    model, lines = context.knowledge_model()
+    body, grounded = answer.extractive_text(passages), False
+    if model is not None:
+        g = answer.grounded_answer(model, text, passages, lines)
+        if g:
+            body, grounded = g + "\n\n" + "Sources: " + "; ".join(f"[{p.n}] {p.locator or p.source_name}" for p in passages), True
+    return {"text": body, "topic": "Your documents", "grounded": grounded, "extractive": not grounded, "citations": [p.public() for p in passages],
+            "actions": [{"label": "Where this came from", "kind": "explain", "ref": passages[0].locator or passages[0].source_name}]}
+
+
+def resolve_terms(entries: Any) -> Dict[str, str]:
+    from agentic_os.sidekick import followup
+    from agentic_os.user_context import resolve as _resolve
+    return _resolve(followup.SUPPORT, entries, workflow_id=followup.CAPABILITY_ID).terms
+
+
 def sidekick_reply(ctx: Dict[str, Any], text: str,
-                   provider: Optional["ProjectionProvider"] = None) -> Dict[str, Any]:
+                   provider: Optional["ProjectionProvider"] = None, context: Any = None) -> Dict[str, Any]:
     """A governed conversational stand-in honouring the context contract — 'this' resolves to
     ``ctx.objectRef``. The real Sidekick compiles requests through the wizard + Mission Runtime;
-    this keeps the surface live meanwhile."""
+    this keeps the surface live meanwhile. ``context`` is the person's own context service
+    (the installed app only): when they ask about their follow-up workflow it is answered from their rules."""
     t = (text or "").lower()
     obj = ctx.get("objectRef") or "this"
+    fu = _followup_reply(context, text)
+    if fu is not None:
+        return fu
     # Cross-app attention surface (plan §2): an actionable 'what needs me?' returns the live Priority
     # Engine surface. Checked before the KB so the real list wins over the roadmap explainer.
     if provider is not None and _is_priorities_query(t):
@@ -1314,7 +1416,12 @@ def sidekick_reply(ctx: Dict[str, Any], text: str,
     # No confident curated match. If a model is wired, answer STRICTLY GROUNDED on the KB corpus
     # (it may cover paraphrases and the long tail, but only from verified facts, and it declines to
     # the team when the facts don't cover the question). No model configured → generic fallback.
-    assistant = _get_sidekick_assistant()
+    kn = _knowledge_reply(context, text, ctx, provider)
+    if kn is not None:
+        return kn
+    # The installed app sends a question to a model only through an endpoint the person authorized for it (agentic_os/model_egress.py); a configured
+    # address (SIDEKICK_MODEL_BASE_URL) alone sends nothing. Hosted deployments keep their operator-configured model.
+    assistant = context.model_assistant({"question"}) if context is not None else _get_sidekick_assistant()
     if assistant is not None:
         ga = assistant.answer(text, ctx)
         if ga is not None:
@@ -1597,8 +1704,8 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
     from agentic_os.agent_gateway.auth import GatewayAuthError
 
     default_pid = (prov.projects() or [{"id": "customer-ops"}])[0].get("id", "customer-ops")
-    _GRANTS = {"projects.read", "missions.read", "sources.read"} | ({"dashboards.read"} if local_agents is not None else set())
-    _SHARED_GRANTS = _GRANTS - {"dashboards.read"}          # the shared bearer never reads the dashboards
+    _GRANTS = {"projects.read", "missions.read", "sources.read"} | ({"dashboards.read", "knowledge.read"} if local_agents is not None else set())
+    _SHARED_GRANTS = _GRANTS - {"dashboards.read", "knowledge.read"}          # the shared bearer never reads the dashboards or a person's documents
     _LOCAL_GRANTS = set(_GRANTS)             # an installed app's own agents: also what its screen may give, once known (below)
     # the installed app: its own screen, behind the local session, is where a person connects agents and decides
     desktop_ui = bool(getattr(app.state, "desktop_ui", False))
@@ -1623,7 +1730,29 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
         def pending_approvals(self): return prov.attention(default_pid)
 
     class _Sources:
-        def search(self, query, limit=10): return prov.sources(default_pid)[: int(limit)]
+        """``sources.search`` finds REFERENCES (a source's name and place), never content: content passages are ``knowledge.search``, behind its own
+        grant. The query narrows by the words of a source's name, kind and location (it used to be ignored and every source was returned). A
+        connected agent calls with its bearer token and has NO session, so only then is it shown the sources of the sessions that are live now
+        (``agent_projections``): the person's own registrations, ended by the same events that end theirs. A call that carries a session sees that
+        session's registrations and no one else's (tests/test_desktop_sources_revocation.py pins it)."""
+        def search(self, query, limit=10):
+            rows = list(prov.sources(default_pid))
+            desktop = getattr(app.state, "desktop_sources", None)
+            if desktop is not None:
+                from agentic_os.desktop_sources import current_session
+                if current_session.get() is None:
+                    seen = {r.get("source_id") for r in rows}
+                    rows += [r for r in desktop.agent_projections(default_pid) if r.get("source_id") not in seen]
+            return filter_source_references(rows, query)[: max(0, min(int(limit), 50))]
+
+    class _Knowledge:
+        """Passages of the person's registered documents for a connected agent that holds knowledge.read (agentic_os/knowledge/search.py)."""
+        def search(self, query, limit=4):
+            desktop = getattr(app.state, "desktop_sources", None)
+            if desktop is None:
+                return []
+            from agentic_os.knowledge import search as _ks
+            return [p.public() for p in _ks.search_as_agent(desktop, default_pid, query, k=int(limit))]
 
     class _StaticVerifier:
         """Maps the configured bearer to a read-only principal, or a connected local agent's token to that agent; anything else →
@@ -1644,8 +1773,10 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
             if local_agents is not None and t:
                 rec = local_agents.verify(t)
                 if rec is not None:
+                    held = tuple(g for g in rec.grants if g in _LOCAL_GRANTS)
+                    # the person's explicit knowledge.read IS the egress decision for their own documents: without it the engine would redact them
                     return GatewayPrincipal(Principal(rec.id, "service", (), "local"), client_id=rec.id, workspace="local",
-                                            scopes=tuple(g for g in rec.grants if g in _LOCAL_GRANTS))
+                                            scopes=held + (("egress:customer",) if "knowledge.read" in held else ()))
             return None
 
     def _is_local_agent(pid: str) -> bool:
@@ -1708,6 +1839,7 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
     from agentic_os.agent_gateway.scope import tenant_project_scope
     registry = build_read_registry(projections=_Projections(), missions=_Missions(), sources=_Sources(),
                                    dashboards=_Dashboards() if (agents is not None or oauth is not None or local_agents is not None) else None,
+                                   knowledge=_Knowledge() if local_agents is not None else None,
                                    scope=tenant_project_scope)
     hub = getattr(prov, "products_hub", None)
     if hub is not None and (agents is not None or oauth is not None):
@@ -2165,7 +2297,12 @@ class LiveProjectionProvider(RegisteredProducersProvider):
         return []
 
     def sources(self, _pid: str) -> List[dict]:
-        return []
+        # A source a person registered in the desktop app is real data, not a fixture, so it belongs here. ``session_source_view`` is set only
+        # behind the desktop gate and answers for the REQUEST'S OWN session (agentic_os/desktop_sources.py); elsewhere it is None and the
+        # honest answer stays the empty list. (This method returned [] unconditionally, so a confirmed folder never appeared in the listing,
+        # in the overview, or to a connected agent.)
+        view = self.session_source_view
+        return list(view(_pid)) if view is not None else []
 
     def apps(self, _pid: str) -> List[dict]:
         return []
@@ -2211,7 +2348,7 @@ class LiveProjectionProvider(RegisteredProducersProvider):
 
     def overview(self, project_id: str) -> dict:
         return {"project": self.projects()[0], "attention": self.attention(project_id), "missions": self.missions(project_id),
-                "workflows": [], "discovery": [], "apps": self.apps(project_id), "sources": [], "runtime": self.runtime(project_id)}
+                "workflows": [], "discovery": [], "apps": self.apps(project_id), "sources": self.sources(project_id), "runtime": self.runtime(project_id)}
 
 
 def select_provider(*, persist_path: Optional[str] = None) -> ProjectionProvider:
@@ -2680,8 +2817,8 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
         return prov.activity(project_id)
 
     @app.post("/api/sidekick")
-    def _sidekick(req: _SidekickReq) -> dict:
-        return sidekick_reply(req.ctx, req.text, prov)
+    def _sidekick(req: _SidekickReq, request: Request) -> dict:
+        return sidekick_reply(req.ctx, req.text, prov, context=getattr(request.app.state, "user_context", None))
 
     @app.get("/api/sidekick/help")
     def _sidekick_help() -> List[dict]:
@@ -2793,6 +2930,7 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
             if desktop is not None and desktop.available():
                 out = desktop.confirm(request, project_id=req.project_id, confirmed_by=req.confirmed_by, sources=req.sources, prov=prov,
                                       connect=lambda *a, **k: confirm_and_connect_sources(*a, **k), roots=_source_roots())
+                _remember_places(app, out)
                 return out
             specs = authorize_source_locations(req.sources, authorization)
             out = confirm_and_connect_sources(req.project_id, specs, req.confirmed_by)
@@ -2844,6 +2982,14 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
         _approval_policies = {**_approval_policies, **desktop_api.mount(
             app, center=_pages.center if _pages is not None else None, agents=LocalAgentStore.from_env(),
             app_store=getattr(app.state, "app_store", None), grantable=lambda: getattr(app.state, "local_grantable", {}))}
+        # "Your context": what the person tells Sidekick and their applications about how they work (agentic_os/user_context)
+        from agentic_os.projects import context_api
+        from agentic_os.sidekick import followup as _followup
+        from agentic_os.sidekick.capability import default_registry as _caps
+        from agentic_os.user_context import store as _ucs
+        _followup.register(_caps)
+        _approval_policies = {**_approval_policies, **context_api.mount(
+            app, store=_ucs.from_env(), app_store=getattr(app.state, "app_store", None), registry=_caps)}
 
     # Serve the bundled Projects UI at the SAME origin as the API (no CORS) — mounted LAST so
     # the /api routes above always win. The UI is built with VITE_PROJECTS_API="/", so it calls
