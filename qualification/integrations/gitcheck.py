@@ -26,7 +26,7 @@ def commit_exists(repo: Path, sha: str) -> bool:
 
 
 def public_refs_containing(repo: Path, sha: str) -> list[str]:
-    """The public refs (branches pushed to origin, and tags) that contain the commit, sorted."""
+    """The public refs that contain the commit, sorted: branches pushed to origin, tags, and pull request heads (fetched as origin/pull/<n>)."""
     out = git(repo, "for-each-ref", "--contains", sha, "--format=%(refname)", "refs/remotes/origin", "refs/tags")
     if out.returncode != 0:
         return []
@@ -51,7 +51,7 @@ def validate_git(records: list[dict[str, Any]], repo: Path = ROOT) -> list[str]:
             if not commit_exists(repo, sha):
                 cache[sha] = "does not exist in this repository (fetch all branches and tags)"
             elif not public_refs_containing(repo, sha):
-                cache[sha] = "is not an ancestor of any public ref (a branch on origin, or a tag)"
+                cache[sha] = "is not an ancestor of any public ref (a branch on origin, a tag, or a pull request head)"
             else:
                 cache[sha] = None
         return cache[sha]

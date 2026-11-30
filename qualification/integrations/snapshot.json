@@ -180,6 +180,7 @@
         "The app was checked against the Chatwoot Application API only; webhooks and other channels were not part of this check.",
         "The Chatwoot image digest was not recorded in the run log; the image is named by its published tag.",
         "The workflow ran on the pull request's merge with main at the time, not on the commit alone.",
+        "The pull request (#782) was squash-merged into main as bc99586e42a12043e192a4be1412f8072ec9e171, so this commit is the pull request's head and is not part of main's history.",
         "One instance of one core version, synthetic data, one account."
       ],
       "operations": [
@@ -712,6 +713,7 @@
         "The Lago image digest was not recorded in the run log; the image is named by its published tag.",
         "Time cannot be advanced through the Lago API: the two invoices were marked overdue directly in the throwaway database.",
         "The workflow ran on the pull request's merge with main at the time, not on the commit alone.",
+        "The pull request (#782) was squash-merged into main as bc99586e42a12043e192a4be1412f8072ec9e171, so this commit is the pull request's head and is not part of main's history.",
         "One instance of one core version, synthetic data, one account."
       ],
       "operations": [
@@ -1161,6 +1163,7 @@
       "limitations": [
         "Only the outreach path was run: lead approval into Twenty. The integration boundary and Twenty webhooks were not part of this check.",
         "The workflow ran on the pull request's merge with main at the time, not on the commit alone.",
+        "The pull request (#782) was squash-merged into main as bc99586e42a12043e192a4be1412f8072ec9e171, so this commit is the pull request's head and is not part of main's history.",
         "One instance of one core version, synthetic data, one account."
       ],
       "operations": [
@@ -1423,7 +1426,7 @@
   "source": {
     "git_head": null,
     "record_count": 14,
-    "records_sha256": "eca052c9771c0ff6e7a775266c6896c48d0666b75ac0837f50f873e40dfbf934",
+    "records_sha256": "7523c9798ba6dc2ebda460527b31e1b6b821a7033e975a9202ed728b99bfb593",
     "release_rule": "implementation.releases lists every published (non-draft, non-prerelease) release whose tagged commit has implementation.commit as an ancestor",
     "releases_list": {
       "file": "qualification/integrations/releases.json",

@@ -61,7 +61,7 @@ public_text: {title, verified}
 3. A `test-harness-adapter` record that does not say `qualifies_product_adapter: false`, or whose paths are product code. A product record cannot rest on a run (same run id and commit, same connector) that drove a harness adapter: the product adapter needs its own run. For example, the 2026-11-30 Chatwoot run drove an adapter that lives in the harness, so the product's Chatwoot adapter (workflow W2) stays `fixture-tested` until it has its own real-service run.
 4. A workflow with `end_to_end: true` while anything is simulated.
 5. A private marker anywhere in a record: an absolute or home path, a private workspace or run-directory name, a URL with credentials.
-6. With `--git` (needs a full clone with all branches and tags): a commit that does not exist, or that is not an ancestor of any public ref (a branch on origin or a tag); a component, exercised or evidence path that does not exist at its commit.
+6. With `--git` (needs a full clone with all branches and tags): a commit that does not exist, or that is not an ancestor of any public ref (a branch on origin, a tag, or a pull request head; a pull request head stays public after its branch is deleted, and the check fetches it as `origin/pull/<n>`); a component, exercised or evidence path that does not exist at its commit.
 7. With `--base REF`: a record that already exists on `REF` changing its class, run, service, commit, ref, connector, component, operations, data or evidence, or being deleted.
 8. With `--check-snapshot`: `snapshot.json` not equal to what the generator produces from the records and `releases.json`.
 

@@ -65,6 +65,8 @@ simulated:
 limitations:
 - 'Only the outreach path was run: lead approval into Twenty. The integration boundary and Twenty webhooks were not part of this check.'
 - The workflow ran on the pull request's merge with main at the time, not on the commit alone.
+- The pull request (#782) was squash-merged into main as bc99586e42a12043e192a4be1412f8072ec9e171, so this commit is the pull request's head and is not
+  part of main's history.
 - One instance of one core version, synthetic data, one account.
 public_text:
   title: 'Twenty CRM: the Outreach app checked against a real Twenty'

@@ -67,6 +67,8 @@ limitations:
 - The Lago image digest was not recorded in the run log; the image is named by its published tag.
 - 'Time cannot be advanced through the Lago API: the two invoices were marked overdue directly in the throwaway database.'
 - The workflow ran on the pull request's merge with main at the time, not on the commit alone.
+- The pull request (#782) was squash-merged into main as bc99586e42a12043e192a4be1412f8072ec9e171, so this commit is the pull request's head and is not
+  part of main's history.
 - One instance of one core version, synthetic data, one account.
 public_text:
   title: 'Lago: the Billing app checked against a real Lago'

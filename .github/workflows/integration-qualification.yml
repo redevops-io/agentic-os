@@ -33,8 +33,12 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Fetch every public branch and tag
-        run: git fetch --no-tags origin '+refs/heads/*:refs/remotes/origin/*' && git fetch --tags origin
+      - name: Fetch every public branch, tag and pull request head
+        # a pull request's head commit stays public after the branch is deleted (GitHub keeps refs/pull/<n>/head)
+        run: |
+          git fetch --no-tags origin '+refs/heads/*:refs/remotes/origin/*'
+          git fetch --tags origin
+          git fetch --no-tags origin '+refs/pull/*/head:refs/remotes/origin/pull/*'
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
