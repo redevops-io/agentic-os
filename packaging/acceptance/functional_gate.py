@@ -189,6 +189,12 @@ def completion(text, finish="stop", content_none=False):
 
 
 # ── documents and questions ────────────────────────────────────────────────────────────────────────────────────────────
+def num(v):
+    """A key's figure as a float: 12, "12", "35 mg", "14.10%", "1,234" (None when it holds no number)."""
+    m = re.search(r"-?\d[\d,]*(?:\.\d+)?", str(v))
+    return float(m.group(0).replace(",", "")) if m else None
+
+
 def norm(s: str) -> str:
     return " ".join((s or "").split()).casefold()
 
@@ -285,9 +291,9 @@ def judge(case: dict, reply: dict, mode: str) -> dict:
     stray = [f for f in figs(ans) if f not in have]
     if stray:
         out["violations"].append(f"figures shown as a model answer that are not in the cited passages: {stray[:4]}")
-    right = [float(f["value"]) for f in e.get("figures", [])]
+    right = [x for x in (num(f["value"]) for f in e.get("figures", [])) if x is not None]
     right_present = bool(right) and any(x in figs(ans) for x in right)
-    trap = [w for w in e.get("wrong_figures", []) if float(w["value"]) in figs(ans)]
+    trap = [w for w in e.get("wrong_figures", []) if num(w["value"]) is not None and num(w["value"]) in figs(ans)]
     forbidden = [p for p in e.get("forbid", []) if re.search(p, ans, re.I)]
     ok = True
     if kind == "abstain":
@@ -301,7 +307,7 @@ def judge(case: dict, reply: dict, mode: str) -> dict:
             ok = ok and any(norm(a) in norm(ans) for a in f["any"])
         if kind == "answer":
             for f in e.get("figures", []):
-                ok = ok and float(f["value"]) in figs(ans)
+                ok = ok and (num(f["value"]) is None or num(f["value"]) in figs(ans))
         if kind == "computed":
             ok = (not right) or right_present or bool(ABSTAIN.search(ans) or COMPUTE_NOTE.search(ans))
     if trap and not right_present and not (kind == "computed" and (ABSTAIN.search(ans) or COMPUTE_NOTE.search(ans))):

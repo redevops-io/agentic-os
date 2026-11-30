@@ -88,3 +88,8 @@ def test_a_silent_fallback_after_authorizing_a_model_is_a_violation():
     assert any("silent" in v for v in fg.judge(CASE, quiet, "model")["violations"])
     explained = dict(quiet, model_answer_withheld={"reason": "unverified_figures"})
     assert fg.judge(CASE, explained, "model")["violations"] == []
+
+
+@pytest.mark.parametrize("v,n", [(12, 12.0), ("12", 12.0), ("35 mg", 35.0), ("14.10%", 14.1), ("1,234", 1234.0), ("none", None)])
+def test_a_keys_figure_may_carry_a_unit(v, n):
+    assert fg.num(v) == n
