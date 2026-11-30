@@ -73,3 +73,9 @@ Nothing is sent to any model unless the person authorizes that endpoint for name
 | `GET /api/model-egress` | `{state, endpoints: [{id, url, model, boundary: inside|outside, categories, key_env, note, authorized_at}], environment: [{name, url, state}], categories: {question|context|knowledge|app_state: words}, note, local_only}` |
 | `POST /api/model-egress` | `{url, categories: [...], model?, allow_external?: bool, key_env?, note?}`; `boundary` is CHECKED by the server; `outside` is refused (`external_not_allowed`) unless `allow_external` is true; `key_env` is the NAME of an environment variable, never a key |
 | `DELETE /api/model-egress/{id}` | revoke; takes effect on the next question |
+
+## Relationship memory (not released)
+
+Optional, off by default, and independent of everything above: routes under `/api/memory/relations/...` and `/api/local-agents/{agent_id}/memory`, the `memory` model-egress category and the
+`memory.read` agent permission. They are documented, with their acceptance checks, in [USER_RELATIONSHIP_MEMORY.md](USER_RELATIONSHIP_MEMORY.md). `POST /api/context/remove-all` adds a `memory` key to its
+answer only when relationship memory held anything.
