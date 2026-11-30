@@ -1431,7 +1431,9 @@ def sidekick_reply(ctx: Dict[str, Any], text: str,
             return reply
     # The scripted stand-in replies below are for the hosted demo. The installed desktop app answers from the person's own records, documents and context only:
     # a scripted reply about a refund or a Mission that does not exist in this installation is an invented answer.
-    if context is None:
+    # Defense in depth: the scripts also need a provider that serves the sample fixtures. A provider backed by a real deployment (serves_fixtures False)
+    # never answers from them, whatever else is or is not mounted.
+    if context is None and (provider is None or getattr(provider, "serves_fixtures", True)):
         if "two approver" in t or "$500" in t:
             return {"text": f"Proposed on {obj}: refunds above $500 require two approvers. Governed policy change — confirm to commit.",
                     "actions": [{"label": "Confirm", "kind": "commit"}]}
