@@ -722,6 +722,10 @@ class StandingAuthorizer:
                 "spent_minor": spent, "spend_left_minor": max(0, p.spend_limit_minor - spent), "currency": p.currency,
                 "needs_reauthorization": changed, "quiet_hours": p.quiet_hours.canonical_form() if p.quiet_hours else None}
 
+    def statuses_for_binding(self, tenant: str, binding_id: str) -> List[dict]:
+        """The status of every standing policy written for one connection (for the provider status screen)."""
+        return [x for x in (self.status(tenant, p.policy_id) for p in self.store.policies(tenant, binding_id)) if x is not None]
+
     def shadow_report(self, tenant: str, policy_id: str) -> dict:
         """What the policy would have done: counts by code and the spend and calls it would have used."""
         rows = [r for r in self.store.decisions(tenant, policy_id) if r["outcome"].startswith("shadow")]
