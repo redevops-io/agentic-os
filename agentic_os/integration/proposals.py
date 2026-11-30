@@ -22,7 +22,7 @@ from __future__ import annotations
 import datetime as _dt
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-from .context_keys import DAYS, OPS
+from .context_keys import DAYS, normalize_hours, normalize_quiet_hours, validate_criterion, validate_escalation
 
 _STEP_MIN = 5
 #: the keys each handler reads (a test holds this against ``context_keys``: a declared key nothing reads would promise an effect it does not have)
@@ -40,6 +40,17 @@ AUTHORITY_NOTE = ("context shapes what is proposed; consent, provider policy and
 def _zone(name: str):
     from zoneinfo import ZoneInfo   # noqa: PLC0415
     return ZoneInfo(name)
+
+
+def _read(fn, raw: Any, name: str) -> Tuple[Any, Optional[Dict[str, str]]]:
+    """A structured value as the handler uses it, re-checked on read (an entry from a hand-edited file or an older version may not have been normalised on save).
+    A value that cannot be used is a ``blocked`` reason, never silently dropped: ignoring a constraint would loosen it."""
+    if raw is None:
+        return None, None
+    try:
+        return fn(raw), None
+    except Exception as e:  # noqa: BLE001
+        return None, {"code": "invalid_constraint", "reason": f"{name} is not usable ({str(e)[:100]}): the proposal waits until you fix it"}
 
 
 def provenance(resolution: Any, *, facts: Mapping[str, Any], used: Iterable[str]) -> Dict[str, Any]:
@@ -122,8 +133,10 @@ def propose_outreach(resolution: Any, *, now: float, facts: Mapping[str, Any], c
             blocked.append({"code": "weekly_cap_reached", "reason": f"{sent:g} sent in the last 7 days, the limit is {cap}"})
 
     send_at, why = None, ""
-    hours, quiet = v.get("business.hours"), v.get("comms.quiet_hours")
-    if channel is not None:
+    hours, e1 = _read(normalize_hours, v.get("business.hours"), "business.hours")
+    quiet, e2 = _read(normalize_quiet_hours, v.get("comms.quiet_hours"), "comms.quiet_hours")
+    blocked += [e for e in (e1, e2) if e]
+    if channel is not None and not (e1 or e2):
         send_at, why = earliest_send_time(now, hours=hours, quiet=quiet, recipient_zone=str(facts.get("customer.timezone") or ""))
         if send_at is None:
             blocked.append({"code": why, "reason": "no send time satisfies the hours and quiet hours"})
@@ -155,13 +168,15 @@ def propose_slots(resolution: Any, *, now: float, busy: Sequence[Tuple[float, fl
                   days_ahead: int = 14) -> Dict[str, Any]:
     """Open slots inside business hours, ``scheduling.slot_minutes`` long, with ``scheduling.buffer`` minutes kept clear around every booking in ``busy``."""
     v = dict(getattr(resolution, "values", {}) or {})
-    hours = v.get("business.hours")
+    hours, bad_hours = _read(normalize_hours, v.get("business.hours"), "business.hours")
     length = int(v.get("scheduling.slot_minutes") or 30) * 60
     buf = int(v.get("scheduling.buffer") or 0) * 60
     used = list(READS["propose_slots"])
     out: Dict[str, Any] = {"kind": "slot_proposal", "slots": [], "blocked": [], "authority": {"decided_here": False, "note": AUTHORITY_NOTE},
                            "slot_minutes": length // 60, "buffer_minutes": buf // 60}
-    if hours is None:
+    if bad_hours:
+        out["blocked"].append(bad_hours)
+    elif hours is None:
         out["blocked"].append({"code": "business_hours_not_set", "reason": "no business hours are set: slots are not invented"})
     else:
         zone = _zone(hours["timezone"])
@@ -208,8 +223,12 @@ def score_lead(resolution: Any, lead: Mapping[str, Any]) -> Dict[str, Any]:
     met, unmet, unknown, cites = [], [], [], []
     total = got = 0
     required_open = []
+    invalid = []
     for c in convs:
-        crit = c["value"]
+        crit, bad = _read(validate_criterion, c["value"], f"criterion {c['entry_id']}")
+        if bad:
+            invalid.append({"entry_id": c["entry_id"], **bad})
+            continue
         row = {"entry_id": c["entry_id"], "criterion": crit["id"], "label": crit.get("label", ""), "weight": crit["weight"], "required": crit["required"]}
         res = _holds(crit["when"], lead)
         total += crit["weight"]
@@ -223,7 +242,8 @@ def score_lead(resolution: Any, lead: Mapping[str, Any]) -> Dict[str, Any]:
             unknown.append(row)
         if crit["required"] and res is not True:
             required_open.append(row)
-    return {"kind": "lead_qualification", "status": "no_criteria" if not convs else ("not_qualified" if required_open else "qualified_on_required"),
+    return {"kind": "lead_qualification", "invalid_entries": invalid,
+            "status": ("needs_attention" if invalid else "no_criteria" if not convs else ("not_qualified" if required_open else "qualified_on_required")),
             "score": got, "max_score": total, "met": met, "unmet": unmet, "unknown": unknown, "required_not_met": required_open,
             "criteria_cited": cites, "authority": {"decided_here": False, "note": AUTHORITY_NOTE},
             "provenance": provenance(resolution, facts={}, used=READS["score_lead"])}
@@ -231,10 +251,13 @@ def score_lead(resolution: Any, lead: Mapping[str, Any]) -> Dict[str, Any]:
 
 def route_escalation(resolution: Any, event: Mapping[str, Any]) -> Dict[str, Any]:
     """Which of the person's escalation rules match ``event``, in the resolver's order (most specific first); each names who and where."""
-    routes = []
+    routes, invalid = [], []
     for c in _conventions(resolution, "escalate.rules"):
-        rule = c["value"]
-        if "then" in rule and _holds(rule["when"], event) is True:
+        rule, bad = _read(validate_escalation, c["value"], f"rule {c['entry_id']}")
+        if bad:
+            invalid.append({"entry_id": c["entry_id"], **bad})
+            continue
+        if _holds(rule["when"], event) is True:
             routes.append({"entry_id": c["entry_id"], "rule": rule["id"], "owner": rule["then"]["owner"], "channel": rule["then"]["channel"]})
-    return {"kind": "escalation", "routes": routes, "escalate": bool(routes), "authority": {"decided_here": False, "note": AUTHORITY_NOTE},
+    return {"kind": "escalation", "routes": routes, "escalate": bool(routes), "invalid_entries": invalid, "needs_review": bool(invalid), "authority": {"decided_here": False, "note": AUTHORITY_NOTE},
             "provenance": provenance(resolution, facts={}, used=READS["route_escalation"])}
