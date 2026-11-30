@@ -336,6 +336,8 @@ class DesktopSourceAuthority:
         self.indexer = indexer
         #: graphs derived from registered documents (``knowledge.session_graphs``): one store per registration, dropped with it, never the person's relationship memory
         self.session_graphs: Any = None
+        #: called with a source id when its registration is revoked and nothing else holds it (relationship memory removes what was derived from its documents); never raises into revocation
+        self.on_source_revoked: Any = None
         capability.add_session_end_listener(self._sessions_ended)     # sign-out, expiry and eviction revoke before they return
 
     # the index the scans fill: whatever it holds for a source is dropped with the registration; a retrieval path of it asks this object first
@@ -609,6 +611,12 @@ class DesktopSourceAuthority:
         index = self._drop_index(reg)
         if index == "shared":
             return index
+        hook = getattr(self, "on_source_revoked", None)
+        if hook is not None and reg.audited:
+            try:
+                hook(reg.source_id)
+            except Exception:                                                   # noqa: BLE001
+                log.warning("source registration: derived memory of a revoked source could not be removed")
         graphs = getattr(self, "session_graphs", None)
         if graphs is None or not reg.audited:
             return index

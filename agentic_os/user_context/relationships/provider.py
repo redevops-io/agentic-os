@@ -67,6 +67,13 @@ def provider_of_source(source_id: str) -> Tuple[str, str]:
     return prov or "local", binding
 
 
+def evidence_source_of(source_id: str) -> str:
+    """The registered document source an ``evidence:<provider>[#<binding>]/<source id>[~interaction]`` source id was derived from ("" for any other kind)."""
+    if not source_id.startswith("evidence:") or "/" not in source_id:
+        return ""
+    return re.sub(r"~[0-9a-f]{16}\.[a-z][a-z0-9_-]{0,40}\.[a-z][a-z0-9_-]{0,40}$", "", source_id.split("/", 1)[1])
+
+
 _INTERACTION = re.compile(r"~([0-9a-f]{16})\.([a-z][a-z0-9_-]{0,40})\.([a-z][a-z0-9_-]{0,40})$")
 
 
@@ -121,6 +128,11 @@ def _build_extended(g: SimpleNamespace):
                                     {**args, "limit": limit, "offset": offset}).fetchall()
                 return [(g._edge_from_row(r[:18], h.scope), r[18], r[19]) for r in rows], int(total)
 
+        def evidence_sources(self, scope) -> List[str]:
+            """Distinct registered document sources the not-imported evidence items of this scope were derived from."""
+            with self._reading(scope) as (h, conn):
+                return sorted({evidence_source_of(r[0]) for r in conn.execute("SELECT DISTINCT source_id FROM edges WHERE imported_from = '' AND source_id LIKE 'evidence:%'")} - {""})
+
         def source_ids(self, scope) -> List[str]:
             with self._reading(scope) as (h, conn):
                 return [r[0] for r in conn.execute("SELECT DISTINCT source_id FROM edges WHERE recorded_us > ? ORDER BY 1", (self._cutoff(h, self._clock()),))]
@@ -128,12 +140,12 @@ def _build_extended(g: SimpleNamespace):
         # ── writing: selective deletion, with nothing left behind ───────────────────────────────────────
         def delete_edges(self, scope, *, edge_ids: Sequence[str] = (), source_id: str = "", recorded_from_us: Optional[int] = None,
                          recorded_to_us: Optional[int] = None, locator: str = "", provider: str = "", provider_older_than_us: Optional[int] = None,
-                         interaction: Optional[Tuple[str, str, str]] = None) -> Dict[str, Any]:
+                         interaction: Optional[Tuple[str, str, str]] = None, document_source: str = "") -> Dict[str, Any]:
             """Delete the edges matching ONE selector (edge ids, a source, a time range, an evidence locator, or a provider's items older than an instant), then every node
             nothing refers to any more and every coverage record of a source with no edge left. Runs with ``secure_delete`` on and truncates the write-ahead log, like
             retention expiry. Expired-but-not-yet-purged items match too."""
             import json as _json
-            selectors = [bool(edge_ids), bool(source_id), recorded_from_us is not None or recorded_to_us is not None, bool(locator), bool(provider), interaction is not None]
+            selectors = [bool(edge_ids), bool(source_id), recorded_from_us is not None or recorded_to_us is not None, bool(locator), bool(provider), interaction is not None, bool(document_source)]
             if sum(selectors) != 1:
                 raise ValueError("give exactly one selector: edge ids, a source, a time range, a locator or a provider")
             with self._writing(scope) as (h, conn):
@@ -145,6 +157,10 @@ def _build_extended(g: SimpleNamespace):
                         ids = [r[0] for r in conn.execute("SELECT id FROM edges WHERE source_id = ?", (source_id,))]
                     elif locator:
                         ids = [r[0] for r in conn.execute("SELECT id FROM edges WHERE locator = ?", (locator,))]
+                    elif document_source:
+                        # evidence items derived from this registered document source (not what the person imported and activated themselves)
+                        ids = [r[0] for r in conn.execute("SELECT id, source_id FROM edges WHERE imported_from = '' AND source_id LIKE 'evidence:%'")
+                               if evidence_source_of(r[1]) == document_source]
                     elif interaction is not None:
                         want = tuple(interaction)                                   # (subject digest, channel or "*", purpose or "*")
                         ids = []

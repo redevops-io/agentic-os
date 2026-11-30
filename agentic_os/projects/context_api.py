@@ -136,6 +136,9 @@ def mount(app: Any, *, store: UserContextStore, app_store: Any, registry: Capabi
     policies: Dict[str, RoutePolicy] = {}
     svc = ContextService(store, app_store, registry, egress, memory)
     svc.app = app
+    if svc.memory is not None and svc.authority() is not None:
+        svc.authority().on_source_revoked = svc.memory.source_revoked           # a registration's end removes what memory derived from its documents
+        svc.memory.purge_unauthorized_evidence()                                # and anything left from a run in which the app was not there to hear it
     egress = svc.egress
     app.state.user_context = svc
 

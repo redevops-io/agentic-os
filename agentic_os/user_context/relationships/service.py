@@ -474,6 +474,41 @@ class _Base:
         self.audit("consent_revoked", actor, subject=digest, channel=channel, purpose=purpose, edges_removed=sum(removed.values()), source=str(source)[:80], verified=not found)
         return {"edges_removed": removed, "remnants": found, "verified": not found}
 
+    # ── a registration ends: what was derived from its documents ends with it ────────────────────────────
+    def source_revoked(self, source_id: str, *, actor: str = "registration") -> Dict[str, Any]:
+        """The authorization of a registered document source ended (removed, signed out, expired, shut down): delete the evidence-backed items derived from it, the learned notes that
+        cite them, and check the files. What stays: what the person wrote (user-declared), episodic records of events (ids only, nothing from the document), and anything they
+        imported and switched on themselves. Never raises."""
+        out: Dict[str, Any] = {"edges_removed": 0, "remnants": [], "verified": True}
+        try:
+            cat = "evidence_relationships"
+            if not (self.enabled(cat) and self.availability()[0] and self.graphs_dir.exists()):
+                return out
+            p, scope = self._ready(cat)
+            res = self._cascading(cat, lambda: p.delete_edges(scope, document_source=source_id))
+            if res["edge_ids"]:
+                found = self.scan_directory(list(res["edge_ids"]) + list(res["node_labels"]))
+                out = {"edges_removed": len(res["edge_ids"]), "remnants": found, "verified": not found}
+                self.audit("source_revoked", actor, edges_removed=len(res["edge_ids"]), verified=not found)
+        except Exception:                                    # noqa: BLE001
+            return {**out, "verified": False}
+        return out
+
+    def purge_unauthorized_evidence(self) -> int:
+        """Evidence-backed items whose source is not authorized NOW (the app restarted, the session ended while it was not running) are removed. Items the person imported stay."""
+        cat, n = "evidence_relationships", 0
+        try:
+            if not (self.enabled(cat) and self.availability()[0] and self.graphs_dir.exists()):
+                return 0
+            p, scope = self._ready(cat)
+            check = self.evidence_authorized
+            for src in p.evidence_sources(scope):
+                if check is None or not check(src.split("~")[0]):
+                    n += self.source_revoked(src, actor="restart")["edges_removed"]
+        except Exception:                                    # noqa: BLE001
+            return n
+        return n
+
     def scan_directory(self, needles: Iterable[str]) -> List[str]:
         """Names of files ANYWHERE under this memory's folder (graphs, their write-ahead logs, the settings, the audit, anything an export or backup step might have left) that
         still contain any of ``needles``. The app makes no copy of a graph itself; a file you saved from an export is yours and outside this folder."""
@@ -496,6 +531,7 @@ class _Base:
         out: Dict[str, int] = {}
         if not self.any_enabled() or not self.availability()[0]:
             return out
+        self.purge_unauthorized_evidence()
         for cat in self.enabled_categories():
             try:
                 p, scope = self._ready(cat)

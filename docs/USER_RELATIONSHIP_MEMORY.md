@@ -30,14 +30,19 @@ scope (its own file), and the kind is shown on every item, in the state, in the 
 | Kind (`kind`) | Authority | Categories | Default retention (ceiling) | Deleting it |
 |---|---|---|---|---|
 | `user_declared` | **authoritative**: you stated it (an entry in Your context) | `preferences`, `decisions` | 365 days (3650) | by item, source, range, category; deleting an entry in Your context does not delete its memory and the reverse |
-| `evidence_backed` | **evidence-bound**: a relationship read from a document or record you authorized, with a citation (source, version, content hash, place, digest of the verbatim quote); only as good as that evidence | `evidence_relationships` | 90 days (3650) | by item or by the source document; also when the provider's own limit lapses |
+| `evidence_backed` | **evidence-bound**: a relationship read from a document or record you authorized, with a citation (source, version, content hash, place, digest of the verbatim quote); only as good as that evidence | `evidence_relationships` | 90 days (3650) | by item or by the source document; **when the registration it came from ends**; also when the provider's own limit lapses |
 | `episodic` | **record of events**: what happened (a step you applied), time-stamped; not a statement of what you want | `workflow_history` | 90 days (3650) | by item, source or range; also when the provider's own limit lapses |
 | `learned` | **hint**: inferred by the app; low authority | `runtime_learning` | 30 days (365) | by item or source, when retention lapses, and **with the evidence it cites**: a learned note whose evidence reference names a source of this memory is removed when that source is removed or lapses |
 
 Evidence-backed relationships are recorded only by `RelationshipMemory.record_evidence_relationship(...)`, which refuses unless the source is authorized right now (the installed app asks the
 live registrations), the relation is a document or record relation (`core.depends_on`, `core.cross_references`, `core.exception_to`, ...), and the citation is complete. Nothing in the app calls it
-yet (no extractor), so the category is empty until one does. Removing the folder does not remove what you saved from it (the earlier rule that a registration never touches user memory
-stands); it is removed by its source (`evidence:<provider>/<source id>`) or by its retention.
+yet (no extractor), so the category is empty until one does.
+
+**What was derived from a registered document ends with its registration.** When a registration is revoked (the folder is removed, the person signs out, the session expires, the app shuts
+down), `DesktopSources._drop_derived` tells memory (`RelationshipMemory.source_revoked`), which deletes the evidence-backed items derived from that source, the learned notes that cite them,
+then scans the files. At start-up, evidence-backed items whose source is not authorized now (nothing is, after a restart) are removed the same way. What stays: what you wrote (user-declared),
+episodic records of events (ids only, nothing from the document), and anything you imported and switched on yourself. A registration ending still never touches user-declared or episodic memory,
+and a session-graph drop never touches user memory (the two stores stay separate). No per-agent withdrawal applies: an agent's choice is of memory categories, not of documents.
 
 **A learned observation is never silently promoted.** It is shown only as a labelled, cited, low-authority hint (`hints` beside `factors` in the follow-up's `memory` object; lines tagged
 `[memory:learned:...; authority: hint]` for a model), and no code path turns one into
