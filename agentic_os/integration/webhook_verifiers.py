@@ -251,6 +251,8 @@ class ProviderSpec:
     identify: Callable[[bytes, Mapping[str, str]], Tuple[str, str]]
     max_body: int = MAX_BODY_DEFAULT
     handshake: bool = False                 # answers a GET subscription handshake (Meta)
+    #: a POST subscription validation (Microsoft Graph): ``validation(query) -> text | None``; the route answers 200 ``text/plain`` with the text before any delivery
+    validation: Optional[Callable[[Mapping[str, str]], Optional[str]]] = None
 
 
 PROVIDERS: Dict[str, ProviderSpec] = {
@@ -278,3 +280,8 @@ def canonical_provider(name: str) -> str:
 
 def now() -> float:
     return time.time()
+
+
+# ── calendar change notifications (workflow W4): Google push channels and Microsoft Graph subscriptions ──────────────────
+from . import calendar_webhooks as _calendar_webhooks   # noqa: E402  (after the table: it adds two providers to it)
+_calendar_webhooks.register(PROVIDERS, ALIASES)

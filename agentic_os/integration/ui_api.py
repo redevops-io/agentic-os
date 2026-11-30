@@ -24,12 +24,17 @@ TENANT_ACTOR = "person:"
 OPERATION_TITLES = {
     "crm.person.upsert": "Add or update a person in your CRM", "crm.opportunity.create": "Create an opportunity in your CRM",
     "crm.opportunity.update_stage": "Move an opportunity to a new stage", "email.message.send": "Send an email", "chat.message.send": "Send a chat message",
+    "calendar.event.create": "Hold a time on your calendar", "calendar.event.reschedule": "Move an appointment on your calendar",
+    "calendar.event.cancel": "Release an appointment on your calendar",
 }
 CAPABILITY_LABELS = {
     "comms.send": ("Send a message", "external_communication", "external_communication", "standing_policy", ["messaging"]),
     "crm.person.upsert": ("Add or update a person in your CRM", "record_write", "generic", "terms_grant", ["crm"]),
     "crm.opportunity.create": ("Create an opportunity in your CRM", "record_write", "generic", "terms_grant", ["crm"]),
     "crm.opportunity.update_stage": ("Move an opportunity to a new stage", "record_write", "generic", "terms_grant", ["crm"]),
+    "calendar.event.create": ("Hold a time on your calendar", "booking", "generic", "terms_grant", ["calendar"]),
+    "calendar.event.reschedule": ("Move an appointment on your calendar", "booking", "generic", "terms_grant", ["calendar"]),
+    "calendar.event.cancel": ("Release an appointment on your calendar", "booking", "generic", "terms_grant", ["calendar"]),
 }
 IDEMPOTENCY_TTL_S = 24 * 3600
 _KEY = re.compile(r"^[A-Za-z0-9._:-]{8,128}$")

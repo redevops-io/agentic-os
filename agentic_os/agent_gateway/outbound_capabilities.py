@@ -20,7 +20,9 @@ from .registry import CapabilityRegistry
 #: the permission names (grants) an outbound call needs; a deployment grants them to the principals that may act
 PERMISSIONS: Dict[str, str] = {"comms.send": "comms.send", "crm.person.upsert": "crm.write", "crm.opportunity.create": "crm.write",
                                "crm.opportunity.update_stage": "crm.write", "crm.company.upsert": "crm.write", "social.post.publish": "social.publish",
-                               "billing.refund.execute": "billing.refund"}
+                               "billing.refund.execute": "billing.refund",
+                               "calendar.event.create": "calendar.write", "calendar.event.reschedule": "calendar.write", "calendar.event.cancel": "calendar.write",
+                               "calendar.availability.read": "calendar.read", "calendar.event.read": "calendar.read"}
 
 _COMMON = {"binding_id": {"type": "string"}, "idempotency_key": {"type": "string", "minLength": 4, "maxLength": 200}, "grant_id": {"type": "string"},
            "cost_minor": {"type": "integer", "minimum": 0}, "provider": {"type": "string"}, "lead_ref": {"type": "string"}}
@@ -86,7 +88,57 @@ MANIFESTS: Tuple[CapabilityManifest, ...] = (
         data_classes=(DataClass.FINANCIAL,)),
 )
 
+# ── calendar (workflow W4) ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
+# Three writes on the person's calendar through a connection (Google Calendar, Microsoft Graph, ...). Provider-sent invitations are never used: the person is
+# told only through ``comms.send`` (consent, window, quiet hours, approval). A booking is refused, with a typed ``slot_conflict``, when the calendar is read
+# again inside the effect and the time is taken. Two reads (free/busy and one event) need no approval but go through the same boundary.
+_CAL = {"calendar_id": {"type": "string", "maxLength": 160}, "timezone": {"type": "string", "maxLength": 64}, "title": {"type": "string", "maxLength": 200},
+        "contact_ref": {"type": "string", "maxLength": 160}, "appointment_id": {"type": "string", "maxLength": 160}, "location": {"type": "string", "maxLength": 200},
+        "buffer_minutes": {"type": "integer", "minimum": 0, "maximum": 240}}
+CALENDAR_MANIFESTS: Tuple[CapabilityManifest, ...] = (
+    CapabilityManifest(
+        "calendar.event.create", "Hold a time on a person's calendar for one appointment (nobody is invited by the provider; the person is told through comms.send). Needs a "
+        "person's approval of exactly this booking, or a terms grant for the connection. The calendar is read again inside the booking and a time that is taken is refused "
+        "with the typed code slot_conflict; an unknown outcome is reconciled by reading the calendar for the idempotency key before any retry.",
+        CapabilityKind.DIRECT, permissions=(PERMISSIONS["calendar.event.create"],), risk_tier=RiskTier.CONSEQUENTIAL, side_effecting=True,
+        approval_policy=ApprovalPolicy.REQUIRED, idempotent=True, provider="outbound", compensation="calendar.event.cancel",
+        input_schema=_schema(("binding_id", "start", "end", "idempotency_key"), start={"type": "string"}, end={"type": "string"}, **_CAL),
+        data_classes=(DataClass.PII,)),
+    CapabilityManifest(
+        "calendar.event.reschedule", "Move an appointment this product made to another time on the same calendar. Needs approval of exactly the new time or a terms grant. "
+        "The new time is checked for a clash inside the effect and the event's etag is matched, so a booking that was changed in the meantime is refused (stale_etag).",
+        CapabilityKind.DIRECT, permissions=(PERMISSIONS["calendar.event.reschedule"],), risk_tier=RiskTier.CONSEQUENTIAL, side_effecting=True,
+        approval_policy=ApprovalPolicy.REQUIRED, idempotent=True, provider="outbound",
+        input_schema=_schema(("binding_id", "event_ref", "start", "end", "idempotency_key"), event_ref={"type": "string"}, start={"type": "string"}, end={"type": "string"},
+                             expected_etag={"type": "string"}, **_CAL),
+        data_classes=(DataClass.PII,)),
+    CapabilityManifest(
+        "calendar.event.cancel", "Release an appointment this product made. Idempotent: cancelling what is already gone succeeds. Needs approval or a terms grant.",
+        CapabilityKind.DIRECT, permissions=(PERMISSIONS["calendar.event.cancel"],), risk_tier=RiskTier.CONSEQUENTIAL, side_effecting=True,
+        approval_policy=ApprovalPolicy.REQUIRED, idempotent=True, provider="outbound",
+        input_schema=_schema(("binding_id", "event_ref", "idempotency_key"), event_ref={"type": "string"}, reason={"type": "string", "maxLength": 300},
+                             expected_etag={"type": "string"}, **_CAL),
+        data_classes=(DataClass.PII,)),
+)
+READ_MANIFESTS: Tuple[CapabilityManifest, ...] = (
+    CapabilityManifest(
+        "calendar.availability.read", "Read when a connected calendar is busy between two times (free/busy only: no titles, no attendees). Changes nothing.",
+        CapabilityKind.DIRECT, permissions=(PERMISSIONS["calendar.availability.read"],), risk_tier=RiskTier.READ, side_effecting=False, provider="outbound",
+        input_schema=_schema(("binding_id", "start", "end"), start={"type": "string"}, end={"type": "string"}, calendar_id={"type": "string", "maxLength": 160}),
+        data_classes=(DataClass.INTERNAL,)),
+    CapabilityManifest(
+        "calendar.event.read", "Read one appointment this product made: whether it still exists, its time, its etag and any other booking that now overlaps it. "
+        "Name it by event_ref or by lookup_key (the idempotency key it was created under). Changes nothing.",
+        CapabilityKind.DIRECT, permissions=(PERMISSIONS["calendar.event.read"],), risk_tier=RiskTier.READ, side_effecting=False, provider="outbound",
+        input_schema=_schema(("binding_id",), event_ref={"type": "string"}, lookup_key={"type": "string", "maxLength": 200}, calendar_id={"type": "string", "maxLength": 160},
+                             buffer_minutes={"type": "integer", "minimum": 0, "maximum": 240}),
+        data_classes=(DataClass.PII,)),
+)
+MANIFESTS = MANIFESTS + CALENDAR_MANIFESTS
+
 OUTBOUND_CAPABILITIES = tuple(m.name for m in MANIFESTS)
+#: the read capabilities of the boundary (registered too; they are not side-effecting, need no approval and are not in ``OUTBOUND_CAPABILITIES``)
+READ_CAPABILITIES = tuple(m.name for m in READ_MANIFESTS)
 #: the provider id these manifests carry: the marker the bypass-detection test uses to recognise a capability that must run behind the boundary
 PROVIDER_MARKER = "outbound"
 
@@ -99,6 +151,8 @@ def register(registry: CapabilityRegistry, boundary: Any, *, approval_policy: An
     handlers = boundary.handlers()
     for m in MANIFESTS:
         registry.register(replace(m, approval_policy=approval_policy) if approval_policy is not None else m, handlers[m.name])
+    for m in READ_MANIFESTS:                                       # reads keep their own (automatic) policy: a read needs no approval, whatever the write policy is
+        registry.register(m, handlers[m.name])
     return registry
 
 

@@ -41,6 +41,23 @@ providers:
     capabilities:
       calendar.availability.read: {status: VERIFIED, tier: 1, write: false, verification: contract}
       calendar.event.create:      {status: VERIFIED, tier: 3, write: true,  verification: contract}
+      # W4 (phase I-6): the boundary's calendar adapters (agentic_os/integration/calendar_adapters.py). `verification: contract` here means the shapes and the
+      # no-double-booking flow are proven against this repository's calendar simulator (tests/test_w4_calendar_boundary.py), NOT by the redevops-connectors
+      # gcalendar adapter, which advertises only the two operations above (and invites attendees on create; the boundary adapter never does).
+      calendar.event.read:        {status: VERIFIED, tier: 1, write: false, verification: contract}
+      calendar.event.reschedule:  {status: VERIFIED, tier: 3, write: true,  verification: contract}
+      calendar.event.cancel:      {status: VERIFIED, tier: 3, write: true,  verification: contract}
+
+  microsoft_graph_calendar:
+    auth: oauth
+    capabilities:
+      # Microsoft Graph calendar (the signed-in user's default calendar). There is no redevops-connectors adapter for it: these are proven against this
+      # repository's calendar simulator only (tests/test_w4_calendar_boundary.py). `microsoft_graph` (Outlook mail, Teams, contacts) stays UNSUPPORTED below.
+      calendar.availability.read: {status: VERIFIED, tier: 1, write: false, verification: contract}
+      calendar.event.read:        {status: VERIFIED, tier: 1, write: false, verification: contract}
+      calendar.event.create:      {status: VERIFIED, tier: 3, write: true,  verification: contract}
+      calendar.event.reschedule:  {status: VERIFIED, tier: 3, write: true,  verification: contract}
+      calendar.event.cancel:      {status: VERIFIED, tier: 3, write: true,  verification: contract}
 
   hubspot:
     auth: oauth
@@ -346,6 +363,29 @@ provider_policies:
       - {name: local_refund_rate, limit: 10, period_seconds: 60, scope: credential}
     cost: {currency: USD, metered_by: none, default_cost_minor: 0}
 
+  # ── calendars (workflow W4) ──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  google_calendar:
+    policy_version: "2026-11-30"
+    restricted: true                        # treated as restricted until the Google API Services user-data policy is read for Calendar data (PROVIDER_RESTRICTIONS 1.3: terms not read)
+    data_use: *restricted_data_use
+    terms_ref: "Google Calendar API usage limits read 2026-11-30: 10,000 requests/min/project and 600/min/user, sliding one-minute window, 403/429 usageLimits (the per-user bound is modelled; the per-project bound belongs to the OAuth app, not to a connection). NOT read from an official page: push-channel expiry, the sensitive-scope verification for Calendar scopes, the user-data policy"
+    environments: [sandbox, production]     # a secondary test calendar in a dedicated test Google account
+    supported_operations: [calendar.availability.read, calendar.event.read, calendar.event.create, calendar.event.reschedule, calendar.event.cancel]
+    quotas:
+      - {name: user_rate, limit: 600, period_seconds: 60, scope: credential}
+    cost: {currency: USD, metered_by: none, default_cost_minor: 0}
+
+  microsoft_graph_calendar:
+    policy_version: "2026-11-30"
+    restricted: true                        # treated as restricted until the Microsoft APIs terms are read (not read for this entry)
+    data_use: *restricted_data_use
+    terms_ref: "Microsoft Graph Outlook-service throttling read 2026-11-30: 10,000 requests/10 min per app+mailbox, 4 concurrent requests (the concurrency bound is met by the per-calendar lock, one request at a time per calendar, and is not modelled as a rate); calendar is an Outlook-service resource. NOT read from an official page: subscription expiry and validation details, event ETag/If-Match support, getSchedule requirements, the Microsoft API terms"
+    environments: [sandbox, production]     # a dedicated test tenant or mailbox
+    supported_operations: [calendar.availability.read, calendar.event.read, calendar.event.create, calendar.event.reschedule, calendar.event.cancel]
+    quotas:
+      - {name: mailbox_rate, limit: 10000, period_seconds: 600, scope: credential}
+    cost: {currency: USD, metered_by: none, default_cost_minor: 0}
+
 # ── provider onboarding: what an account needs before the product can use it ──────────────────────────────────────────────────────
 # Read by the provider status API (agentic_os/integration/provider_status.py). It states what each provider requires of the ACCOUNT
 # (scopes, reviews, a payment method, a sandbox); what a particular connection has is observed or attested, never assumed. Every entry cites
@@ -414,3 +454,19 @@ provider_onboarding:
     scopes_note: "private-app scopes are chosen on the app; not read by the product yet"
     approvals: []
     sandbox: {available: true, note: "free developer test accounts (up to 10); they expire after 90 days without API calls"}
+
+  google_calendar:
+    display_name: "Google Calendar API"
+    required_scopes: ["https://www.googleapis.com/auth/calendar.events", "https://www.googleapis.com/auth/calendar.readonly"]
+    scopes_note: "the scopes the repository's own connector requests (redevops-connectors gcalendar); NOT confirmed on an official page, and whether Calendar scopes are sensitive or restricted was not read (PROVIDER_RESTRICTIONS 1.3: [U])"
+    approvals:
+      - {id: oauth_verification, label: "Google OAuth app verification", blocks: [production], note: "NOT verified from an official page for Calendar scopes: an app that is not verified may be limited in users (the Gmail figure of 100 users is from a secondary source and is not assumed to apply)"}
+    sandbox: {available: true, note: "a secondary test calendar in a dedicated test Google account or Workspace test user"}
+
+  microsoft_graph_calendar:
+    display_name: "Microsoft Graph calendar (Outlook / Microsoft 365)"
+    required_scopes: []
+    scopes_note: "the Graph permission names for calendar read and write were not confirmed on an official page in the 2026-11-30 reading: not invented here; granted scopes are shown only when a connection check reports them"
+    approvals:
+      - {id: entra_app_registration, label: "An Entra app registration with calendar permissions", blocks: [production], note: "delegated or application permissions; application permissions and tenant-wide use need admin consent (official page read 2026-11-30)"}
+    sandbox: {available: true, note: "a dedicated Microsoft 365 test tenant or mailbox; the developer-program eligibility has changed over time and was not verified"}

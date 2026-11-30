@@ -46,6 +46,12 @@ def _args_for(w, cap, key):
         return dict(binding_id="b-bill", invoice_ref="inv-1", amount_minor=500, currency="USD", idempotency_key=key)
     if cap == "crm.opportunity.create":
         return dict(binding_id="b-crm", person_ref="per_x", name="Enquiry", idempotency_key=key)
+    if cap == "calendar.event.create":
+        return dict(binding_id="b-cal", start="2027-01-20T09:00:00Z", end="2027-01-20T09:30:00Z", title="Intro call", idempotency_key=key)
+    if cap == "calendar.event.reschedule":
+        return dict(binding_id="b-cal", event_ref="evt1", start="2027-01-20T10:00:00Z", end="2027-01-20T10:30:00Z", idempotency_key=key)
+    if cap == "calendar.event.cancel":
+        return dict(binding_id="b-cal", event_ref="evt1", idempotency_key=key)
     return dict(binding_id="b-crm", opportunity_ref="opp_x", stage="WON", idempotency_key=key)
 
 
@@ -157,7 +163,7 @@ def test_the_guard_and_the_boundary_must_share_one_approvals_store(w, tmp_path):
         OutboundBoundary(guard=w.guard, outbox=w.outbox, approvals=OutboundApprovals(str(tmp_path / "other.db")), mint=w.mint, adapters=w.adapters, secrets=w.secrets)
 
 
-_ALLOWED_ADAPTER_CALLERS = {"integration/outbound.py", "integration/adapters.py"}
+_ALLOWED_ADAPTER_CALLERS = {"integration/outbound.py", "integration/adapters.py"}      # calendar adapters implement _deliver; only the boundary calls it
 
 
 def _py(root: pathlib.Path):
@@ -194,13 +200,13 @@ def test_adapter_subclasses_exist_only_where_they_are_ticketed():
         for n in ast.walk(ast.parse(p.read_text())):
             if isinstance(n, ast.ClassDef) and any(getattr(b, "id", getattr(b, "attr", "")) == "GovernedAdapter" for b in n.bases):
                 where.append(p.relative_to(PKG).as_posix())
-    assert sorted(where) == ["integration/adapters.py", "integration/adapters.py", "integration/legacy_adapters.py"]
+    assert sorted(where) == ["integration/adapters.py", "integration/adapters.py", "integration/calendar_adapters.py", "integration/legacy_adapters.py"]
 
 
 def test_the_only_registered_senders_are_the_boundarys_handlers(w):
     from agentic_os.agent_gateway.protocols.mcp import McpGatewayBridge   # noqa: F401  (the MCP bridge enumerates the same registry)
     names = {m.name for m in w.registry.all()}
-    assert names == set(outbound_capabilities.OUTBOUND_CAPABILITIES)
+    assert names == set(outbound_capabilities.OUTBOUND_CAPABILITIES) | set(outbound_capabilities.READ_CAPABILITIES)       # the writes, and the boundary's two reads (W4)
     for n in names:
         assert w.registry.handler(n).__outbound_capability__ == n
 

@@ -27,6 +27,18 @@ modules:
     evidence: ["tests/test_boundary_migration.py::test_email_sent_through_a_world_connector_runs_only_behind_the_boundary",
                "tests/test_boundary_migration.py::test_a_refund_is_approved_one_at_a_time_and_an_unknown_outcome_is_never_resent"]
     note: "the adapters that wrap the older clients; each handler is itself a guarded function and the adapter is a GovernedAdapter"
+  agentic_os/integration/calendar_adapters.py:
+    provider: "Google Calendar API, Microsoft Graph calendar"
+    effect: write
+    enforcement: GUARDED
+    evidence: ["tests/test_w4_calendar_boundary.py::test_a_calendar_adapter_acts_or_reads_only_with_a_ticket_the_boundary_issued",
+               "tests/test_w4_calendar_boundary.py::test_a_taken_time_is_refused_with_a_typed_conflict_and_nothing_is_written"]
+    note: "CalendarAdapter is a GovernedAdapter: deliver() and read() demand a ticket from the boundary's own mint; create, reschedule and cancel run under a per-calendar lock after a re-read, and no provider-sent invitation is ever made"
+  agentic_os/integration/calendar_sim.py:
+    provider: "calendar provider simulator (Google and Graph shapes)"
+    effect: write
+    enforcement: TEST-ONLY
+    note: "the fast-tier simulator and its loopback harness for the W4 demonstration; the harness routes (/_sim/...) are the owner's own calendar app, not a provider API"
 
   # ═══ gateway capabilities (the permanent classification) ═══════════════════════════════════════════
   agentic_os/agent_gateway/outbound_capabilities.py:

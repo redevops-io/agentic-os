@@ -43,12 +43,14 @@ from ._sqlite import SqliteFile
 from agentic_os.dispatch_guard import boundary_dispatch
 from .approval_card import build_card, mask_subject
 from .bindings import BindingStore, CredentialUnavailable, SecretStore, resolve_credential
+from . import calendar_ops
 from .outbox import (
-    CONFIRMED, FAILED, PENDING, SENT, UNKNOWN, DefiniteFailure, Effect, EffectOutbox, GuardDecision, IdempotencyConflict, LookupResult, OutboundGuard,
-    SendOutcome,
+    CONFIRMED, FAILED, PENDING, PROVIDER_REJECTION_CODES, SENT, UNKNOWN, DefiniteFailure, Effect, EffectOutbox, GuardDecision, IdempotencyConflict,
+    LookupResult, OutboundGuard, SendOutcome,
 )
 
 RECEIPT_SCHEMA = "aos.outbound-receipt/v1"
+READ_SCHEMA = "aos.outbound-read/v1"
 AUDIT_SCHEMA = "aos.outbound-audit/v1"
 
 #: the operation a send uses, by provider; a provider that is not here is refused (never guessed)
@@ -115,6 +117,16 @@ class GovernedAdapter:
 
     def _deliver(self, effect: Effect, token: str) -> SendOutcome:           # pragma: no cover - interface
         raise NotImplementedError
+
+    def read(self, effect: Effect, ticket: object) -> Dict[str, Any]:
+        """A read that changes nothing at the provider (free/busy, one event). It demands the same ticket as ``deliver``: even a read of a person's calendar
+        is asked of the provider only by the boundary, after its checks."""
+        if not self._mint.verify(ticket, effect.effect_id):
+            raise UngovernedDispatch(f"{type(self).__name__} was asked to read without a dispatch ticket for this request: nothing was read")
+        return self._read(effect)
+
+    def _read(self, effect: Effect) -> Dict[str, Any]:                       # pragma: no cover - interface
+        raise DefiniteFailure("this adapter has no read operations")
 
     def lookup(self, effect: Effect) -> LookupResult:                         # pragma: no cover - interface
         return LookupResult(None, error="this adapter has no lookup")
@@ -368,6 +380,20 @@ class BoundaryGuard(OutboundGuard):
             self.bindings.refund_use(effect.tenant, effect.grant_id, effect.effect_id)
         return full
 
+    def check_read(self, effect: Effect) -> GuardDecision:
+        """A read of a provider (free/busy, one event): no authority is needed (nothing changes, nobody is contacted), but the tenant halt, the connection, the
+        provider's own list of operations and its quota apply, and the quota slot is taken in the transaction that checks it."""
+        if self.approvals.halted(effect.tenant):
+            return GuardDecision(False, "halted", "the tenant's kill switch is on")
+        b = self.bindings.get(effect.tenant, effect.binding_id)
+        if b is None or b.provider != effect.provider:
+            return GuardDecision(False, "unknown_binding", f"no binding {effect.binding_id} for {effect.provider}")
+        pd = self.policies.evaluate(tenant=effect.tenant, binding_id=b.binding_id, provider=b.provider, mode=b.mode, environment=b.environment, operation=effect.operation,
+                                    reserve=True)
+        if not pd.allowed:
+            return GuardDecision(False, pd.code, pd.reason, pd)
+        return GuardDecision(True, "ok", "", pd)
+
     def begin_dispatch(self, effect: Effect, verdict: GuardDecision) -> GuardDecision:
         """The last moment: halt, connection fingerprint, consent and the live approval are read again, then the single-use door is taken."""
         def refuse(code: str, reason: str) -> GuardDecision:
@@ -418,9 +444,24 @@ RECORD_OPS: Dict[str, OutboundOp] = {
     "crm.opportunity.update_stage": OutboundOp("crm.opportunity.update_stage", "record", "crm.opportunity.update_stage", ("binding_id", "opportunity_ref", "stage", "idempotency_key")),
 }
 RECORD_OPS["crm.company.upsert"] = OutboundOp("crm.company.upsert", "record", "crm.company.upsert", ("binding_id", "name", "domain", "idempotency_key"))
+# calendar (workflow W4): three writes on a person's calendar (an appointment is held, moved or released) and two reads. A write is a record write for the
+# authority rules: it contacts nobody (the provider is never asked to send an invitation: the person hears from us only through ``comms.send``), so it needs a
+# person's approval of exactly this booking or a terms grant for the connection. A read changes nothing and needs no approval, but the halt, the connection and
+# the provider's operation and quota apply to it.
+CALENDAR_OPS: Dict[str, OutboundOp] = {
+    "calendar.event.create": OutboundOp("calendar.event.create", "calendar", "calendar.event.create", ("binding_id", "start", "end", "idempotency_key")),
+    "calendar.event.reschedule": OutboundOp("calendar.event.reschedule", "calendar", "calendar.event.reschedule", ("binding_id", "event_ref", "start", "end", "idempotency_key")),
+    "calendar.event.cancel": OutboundOp("calendar.event.cancel", "calendar", "calendar.event.cancel", ("binding_id", "event_ref", "idempotency_key")),
+}
+READ_OPS: Dict[str, OutboundOp] = {
+    "calendar.availability.read": OutboundOp("calendar.availability.read", "read", "calendar.availability.read", ("binding_id", "start", "end")),
+    "calendar.event.read": OutboundOp("calendar.event.read", "read", "calendar.event.read", ("binding_id",)),
+}
+_CALENDAR_FIELDS = ("calendar_id", "timezone", "title", "contact_ref", "buffer_minutes", "appointment_id", "reason", "expected_etag", "event_ref", "location")
 PUBLISH_OP = OutboundOp("social.post.publish", "publish", "content.publish", ("binding_id", "text", "idempotency_key"), grants=False)
 CHARGE_OP = OutboundOp("billing.refund.execute", "charge", "billing.refund.execute", ("binding_id", "invoice_ref", "amount_minor", "currency", "idempotency_key"), grants=False)
-OPS: Dict[str, OutboundOp] = {MESSAGE_OP.capability: MESSAGE_OP, **RECORD_OPS, PUBLISH_OP.capability: PUBLISH_OP, CHARGE_OP.capability: CHARGE_OP}
+OPS: Dict[str, OutboundOp] = {MESSAGE_OP.capability: MESSAGE_OP, **RECORD_OPS, PUBLISH_OP.capability: PUBLISH_OP, CHARGE_OP.capability: CHARGE_OP,
+                              **CALENDAR_OPS, **READ_OPS}
 
 
 @dataclass
@@ -456,7 +497,7 @@ class OutboundBoundary:
             raise Refused("unknown_binding", f"no connection {a['binding_id']}")
         if a.get("provider") and str(a["provider"]) != b.provider:
             raise Refused("binding_provider_mismatch", "the connection is for another provider")
-        key = str(a["idempotency_key"])
+        key = str(a.get("idempotency_key") or "")
         if not op.grants and a.get("grant_id"):
             raise Refused("grant_not_allowed", f"{op.capability} is approved one at a time by a person; a standing or terms grant cannot stand in for that")
         li = a.get("last_inbound_at")
@@ -475,6 +516,8 @@ class OutboundBoundary:
                           subject=str(a["subject"]), channel=str(a["channel"]), purpose=str(a["purpose"]), template_class=str(a.get("template_class") or ""),
                           cost_minor=cost, last_inbound_at=li_f, grant_id=str(a.get("grant_id") or ""), message_class=str(a.get("message_class") or ""),
                           content_flags=tuple(a.get("content_flags") or ()), cost_declared="cost_minor" in a)
+        if op.kind in ("calendar", "read"):
+            return self._calendar_effect(request, op, b, a, key if op.kind == "calendar" else str(a.get("idempotency_key") or f"read-{request.request_id}"))
         payload = {k: a[k] for k in sorted(a) if k not in ("binding_id", "idempotency_key", "grant_id", "provider", "cost_minor", "last_inbound_at") and a[k] not in (None, "")}
         if op.kind == "publish":                          # the approval binds the exact content: the digest of what will be posted is part of the payload
             payload["content_sha256"] = hashlib.sha256(json.dumps([str(a["text"]), str(a.get("media_sha256") or ""), str(a.get("channel_ref") or ""),
@@ -490,11 +533,47 @@ class OutboundBoundary:
         return Effect(tenant=tenant, binding_id=b.binding_id, provider=b.provider, operation=op.operation, idempotency_key=key, payload=payload,
                       cost_minor=cost, grant_id=str(a.get("grant_id") or ""), cost_declared="cost_minor" in a)
 
+    def _calendar_effect(self, request: Any, op: OutboundOp, b: Any, a: Mapping[str, Any], key: str) -> Effect:
+        """An effect for a calendar write or read: the times are validated and normalized to UTC (so what a person approves is one instant however it was
+        spelled), the free-text fields are bounded, nothing else of the request reaches the payload."""
+        try:
+            payload: Dict[str, Any] = {}
+            if a.get("start") not in (None, "") or a.get("end") not in (None, ""):
+                if op.kind == "read":
+                    s0, s1 = calendar_ops.instant(a.get("start"), what="the window start"), calendar_ops.instant(a.get("end"), what="the window end")
+                    if not (0 < (s1 - s0).total_seconds() <= 62 * 86400):
+                        raise calendar_ops.CalendarInputError("the window must be positive and at most 62 days")
+                    payload["start"], payload["end"] = calendar_ops.iso(s0), calendar_ops.iso(s1)
+                else:
+                    payload["start"], payload["end"] = calendar_ops.window(a.get("start"), a.get("end"))
+            for k in _CALENDAR_FIELDS:
+                v = a.get(k)
+                if v in (None, ""):
+                    continue
+                if k == "buffer_minutes":
+                    if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= 240:
+                        raise calendar_ops.CalendarInputError("buffer_minutes is a whole number from 0 to 240")
+                elif k == "timezone":
+                    v = calendar_ops.zone_name(v)
+                elif not isinstance(v, str) or len(v) > (200 if k in ("title", "location") else 300 if k == "reason" else 160):
+                    raise calendar_ops.CalendarInputError(f"{k} is a short text")
+                payload[k] = v
+            if op.capability == "calendar.event.read" and not (payload.get("event_ref") or a.get("lookup_key")):
+                raise calendar_ops.CalendarInputError("name the event: event_ref, or lookup_key (the idempotency key it was created under)")
+            if a.get("lookup_key"):
+                payload["lookup_key"] = str(a["lookup_key"])[:200]
+        except calendar_ops.CalendarInputError as e:
+            raise Refused("invalid_request", str(e)) from None
+        return Effect(tenant=request.principal.tenant, binding_id=b.binding_id, provider=b.provider, operation=op.operation, idempotency_key=key or f"read-{request.request_id}",
+                      payload=payload, grant_id=str(a.get("grant_id") or "") if op.kind == "calendar" else "", cost_declared=False)
+
     # ── the gateway ApprovalStore seam ───────────────────────────────────────────────────────────────
     def is_satisfied(self, request: Any, manifest: Any) -> bool:
         """Is this request already authorized to RUN? True for a call covered by a standing grant (previewed, nothing reserved) or one a person
         approved; otherwise the exact effect is parked for a person, with its card, and the gateway answers ``pending_approval``. A request that
         cannot become an effect at all returns True so the handler (which re-checks everything) refuses it with a code instead of parking it."""
+        if getattr(OPS.get(request.capability), "kind", "") == "read":
+            return True                                              # a read changes nothing: no approval; the handler still applies the halt, connection and policy
         try:
             effect = self.effect_from_request(request)
         except Refused:
@@ -552,6 +631,8 @@ class OutboundBoundary:
             self.approvals.audit(tenant=tenant, entry_point=ep, principal=who, capability=request.capability, phase="refused", code=e.code, detail={"reason": e.reason})
             return HandlerResult(ok=True, output={"schema": RECEIPT_SCHEMA, "state": "refused", "executed": False, "code": e.code, "reason": e.reason})
         eid = effect.effect_id
+        if OPS[request.capability].kind == "read":
+            return self._read(request, effect, HandlerResult)
         self.approvals.audit(tenant=tenant, effect_id=eid, entry_point=ep, principal=who, capability=request.capability, phase="call", code="entered",
                              detail={"operation": effect.operation, "binding_id": effect.binding_id})
         if effect.provider not in self.adapters:
@@ -564,6 +645,38 @@ class OutboundBoundary:
         if row["state"] == PENDING:
             self.outbox.execute(eid, self._sender(effect), self.guard)
         return self._finish(request, effect, HandlerResult)
+
+    def _read(self, request: Any, effect: Effect, HandlerResult: Any) -> Any:
+        """A read through the boundary: the halt, the connection and the provider's operation and quota are checked, the adapter is asked with a ticket, and
+        nothing is claimed in the outbox (a read may simply be asked again). The answer is the data, or a refusal with its code."""
+        tenant, ep, who = effect.tenant, request.protocol, request.principal.subject
+        self.approvals.audit(tenant=tenant, effect_id=effect.effect_id, entry_point=ep, principal=who, capability=request.capability, phase="read", code="entered",
+                             detail={"operation": effect.operation, "binding_id": effect.binding_id})
+
+        def out(state: str, code: str = "", reason: str = "", **extra: Any) -> Any:
+            self.approvals.audit(tenant=tenant, effect_id=effect.effect_id, entry_point=ep, principal=who, capability=request.capability, phase="read_result",
+                                 code=code or state)
+            doc = {"schema": READ_SCHEMA, "state": state, "executed": False, "code": code, "reason": reason, "operation": effect.operation, "provider": effect.provider,
+                   "binding_id": effect.binding_id, "entry_point": ep, "principal": who, "as_of": self.clock(), **extra}
+            return HandlerResult(ok=True, output=doc)
+        if effect.provider not in self.adapters:
+            return out("refused", "no_adapter")
+        d = self.guard.check_read(effect)
+        if not d.allowed:
+            return out("refused", d.code, d.reason)
+        b = self.guard.bindings.get(effect.tenant, effect.binding_id)
+        try:
+            credential = resolve_credential(b, self.secrets)
+        except CredentialUnavailable:
+            return out("refused", "credential_unavailable")
+        try:
+            data = self.adapters[effect.provider](b, credential).read(effect, self.mint.issue(effect.effect_id, 0))
+        except DefiniteFailure as e:
+            return out("failed", e.code or "rejected", str(e))
+        except Exception as e:  # noqa: BLE001 - a read that could not be answered is an error the caller may repeat; nothing was changed
+            self.approvals.audit(tenant=tenant, effect_id=effect.effect_id, entry_point=ep, principal=who, capability=request.capability, phase="read_result", code="read_failed")
+            return HandlerResult(ok=False, error=f"read_failed:{type(e).__name__}")
+        return out("read", data=data)
 
     def _sender(self, effect: Effect) -> Callable[[Effect, str], SendOutcome]:
         def dispatch(e: Effect, token: str) -> SendOutcome:
@@ -587,7 +700,7 @@ class OutboundBoundary:
         # Only a receipt that can no longer change is a successful result the gateway may store and replay under the idempotency key: sent, confirmed, a
         # refusal by the guard, a definite rejection by the provider. An outcome that is not known (or was found absent and waits for a person) must be asked
         # about again, so it is an error here: the gateway then releases its claim and the next call reads the effect's state again, sending nothing.
-        final = rc["state"] in (SENT, CONFIRMED, "refused") or (rc["state"] == FAILED and rc["code"] == "rejected")
+        final = rc["state"] in (SENT, CONFIRMED, "refused") or (rc["state"] == FAILED and rc["code"] in PROVIDER_REJECTION_CODES)
         if final:
             return HandlerResult(ok=True, output=rc, evidence_refs=(rc["provider_ref"],) if rc["provider_ref"] else ())
         return HandlerResult(ok=False, error=f"{rc['code'] or rc['state']}:{effect.effect_id}")
@@ -613,7 +726,7 @@ class OutboundBoundary:
         effect = self.outbox.effect_of(effect_id)
         state = row["state"]
         code = row["failure_code"] if state == FAILED else ("outcome_unknown" if state == UNKNOWN else "")
-        out_state = "refused" if state == FAILED and row["failure_code"] not in ("rejected", "absent_at_reconcile") else state
+        out_state = "refused" if state == FAILED and row["failure_code"] not in (*PROVIDER_REJECTION_CODES, "absent_at_reconcile") else state
         if not entry_point:                                               # a receipt read later says which entry point first asked, from the audit chain
             first = next((r for r in self.approvals.audit_rows(tenant, effect_id) if r["phase"] in ("proposed", "call")), None)
             entry_point, principal = (first["entry_point"], first["principal"]) if first else ("", principal)

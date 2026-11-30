@@ -63,6 +63,13 @@ def handle_webhook(inbox: DurableEventInbox, provider: str, method: str, query: 
         return WebhookResponse(200, challenge, "text/plain")
     if method.upper() != "POST":
         return WebhookResponse(405, {"error": "method not allowed"})
+    if spec.validation is not None and "validationToken" in query:        # Microsoft Graph: the subscription is validated before any delivery, by echoing the token
+        if not inbox.secret_for(provider):
+            return WebhookResponse(503, {"error": "not configured"})
+        echo = spec.validation(query)
+        if echo is None:
+            return WebhookResponse(400, {"error": "bad validation token"})
+        return WebhookResponse(200, echo, "text/plain")
     try:
         res = inbox.accept(provider, body, headers, spec=spec)
     except Rejected as e:
@@ -114,7 +121,7 @@ def mount(app: Any, inbox: DurableEventInbox, *, verify_tokens: Optional[Mapping
 
     def _send(r: WebhookResponse):
         if r.content_type == "text/plain":
-            return PlainTextResponse(str(r.body), status_code=r.status)
+            return PlainTextResponse(str(r.body), status_code=r.status, headers={"X-Content-Type-Options": "nosniff"})
         return JSONResponse(r.body, status_code=r.status)
 
     @app.get("/api/webhooks/{provider}")
@@ -127,7 +134,7 @@ def mount(app: Any, inbox: DurableEventInbox, *, verify_tokens: Optional[Mapping
         if spec is None:
             return _send(WebhookResponse(404, {"error": "unknown provider"}))
         body = await _read(request, spec.max_body)
-        return _send(handle_webhook(inbox, provider, "POST", {}, dict(request.headers), body, verify_tokens=verify_tokens))
+        return _send(handle_webhook(inbox, provider, "POST", dict(request.query_params), dict(request.headers), body, verify_tokens=verify_tokens))
 
 
 def install_from_env(app: Any, env: Optional[Mapping[str, str]] = None,

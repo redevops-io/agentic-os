@@ -16,6 +16,8 @@ from agentic_os.agent_gateway.gateway import AgentGateway, InMemoryAuditSink
 from agentic_os.agent_gateway.registry import CapabilityRegistry
 from agentic_os.integration.adapters import SimAdapter
 from agentic_os.integration.bindings import BindingStore
+from agentic_os.integration import calendar_sim
+from agentic_os.integration.calendar_adapters import ADAPTER_CLASSES as CALENDAR_ADAPTERS, CalendarLocks
 from agentic_os.integration.consent_store import ConsentStore
 from agentic_os.integration.outbound import BoundaryGuard, OutboundApprovals, OutboundBoundary, TicketMint, effect_id_for
 from agentic_os.integration.outbox import EffectOutbox
@@ -86,8 +88,15 @@ class World:
         self.outbox = EffectOutbox(p("outbox.db"), clock=self.clock, require_guard=True, hooks=hooks)
         self.backend = SimBackend(p("sim.db"))
         self.mint = TicketMint()
-        self.secrets = DictSecrets({"ref/b-mail": "sim-key-mail", "ref/b-crm": "sim-key-crm", "ref/b-chat": "sim-key-chat", "ref/b-pub": "sim-key-pub", "ref/b-bill": "sim-key-bill"})
+        self.secrets = DictSecrets({"ref/b-mail": "sim-key-mail", "ref/b-crm": "sim-key-crm", "ref/b-chat": "sim-key-chat", "ref/b-pub": "sim-key-pub", "ref/b-bill": "sim-key-bill",
+                                    "ref/b-cal": "sim-key-cal", "ref/b-msal": "sim-key-msal"})
+        self.cal = calendar_sim.CalendarSim(p("cal.db"), clock=self.clock)                  # the calendar provider simulator (Google and Graph shapes over one SQLite file)
+        self.cal_locks = CalendarLocks(p("cal_locks.db"), clock=self.clock)
         if fresh:
+            for key in ("sim-key-cal", "sim-key-msal"):
+                self.cal.add_credential(key, key)
+            self.bindings.put(binding("b-cal", "google_calendar"), actor="owner")
+            self.bindings.put(binding("b-msal", "microsoft_graph_calendar", ConnectivityMode.SELF_HOSTED, holder_kind=HolderKind.OPERATOR), actor="owner")
             for key in ("sim-key-mail", "sim-key-crm", "sim-key-chat", "sim-key-pub", "sim-key-bill"):
                 self.backend.add_credential(key, key)
             self.bindings.put(binding("b-mail", "gmail"), actor="owner")
@@ -97,18 +106,23 @@ class World:
             self.bindings.put(binding("b-bill", "lago", ConnectivityMode.SELF_HOSTED, holder_kind=HolderKind.OPERATOR), actor="owner")
         self.dedup = dedup
         self.adapters = {pr: self._factory(pr) for pr in ("gmail", "twenty", "whatsapp_business", "postiz", "lago")}
+        self.adapters.update({pr: self._cal_factory(pr) for pr in CALENDAR_ADAPTERS})
         self.boundary = OutboundBoundary(guard=self.guard, outbox=self.outbox, approvals=self.approvals, mint=self.mint, adapters=self.adapters,
                                          secrets=self.secrets, clock=self.clock)
         self.registry = CapabilityRegistry()
         outbound_capabilities.register(self.registry, self.boundary)
         self.audit = InMemoryAuditSink()
         self.gateway = AgentGateway(registry=self.registry, authorize=authorize, audit=self.audit, **outbound_capabilities.gateway_kwargs(self.boundary))
-        GRANTS["agent:a1"] = {"comms.send", "crm.write", "social.publish", "billing.refund"}
+        GRANTS["agent:a1"] = {"comms.send", "crm.write", "social.publish", "billing.refund", "calendar.write", "calendar.read"}
         GRANTS["agent:ro"] = set()
         self.n = 0
 
     def _factory(self, provider: str) -> Callable[[Any, str], SimAdapter]:
         return lambda b, cred: SimAdapter(self.mint, self.backend, provider=provider, credential=cred, dedup=self.dedup)
+
+    def _cal_factory(self, provider: str) -> Callable[[Any, str], Any]:
+        return lambda b, cred: CALENDAR_ADAPTERS[provider](self.mint, provider=provider, base_url="http://calendar.invalid", credential=cred,
+                                                           transport=calendar_sim.transport(self.cal), locks=self.cal_locks)
 
     # ── data ─────────────────────────────────────────────────────────────────────────────────────────
     def lead(self, purpose: str = "service", channel: str = "email", binding_id: str = "b-mail") -> str:

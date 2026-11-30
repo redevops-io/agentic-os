@@ -41,6 +41,9 @@ if TYPE_CHECKING:        # the standing-authorization layer is optional: the out
 
 PENDING, SENT, UNKNOWN, CONFIRMED, FAILED = "pending", "sent", "unknown_outcome", "confirmed", "failed"
 STATES = (PENDING, SENT, UNKNOWN, CONFIRMED, FAILED)
+#: the failure codes of a ``failed`` effect that mean "the provider (or the re-read before the write) said no and nothing was done": a definite, replayable
+#: answer. ``rejected`` is the plain refusal; the others are typed so a workflow can act on them (a calendar slot that was taken, a stale etag).
+PROVIDER_REJECTION_CODES = frozenset({"rejected", "slot_conflict", "stale_etag", "event_gone", "lock_contended", "not_ours", "provider_throttled"})
 
 
 class IdempotencyConflict(ValueError):
@@ -96,10 +99,16 @@ class SendOutcome:
     kind: str                           # "sent" (the provider accepted it) | "rejected" (definitely not done) | "unknown"
     provider_ref: str = ""
     error: str = ""
+    code: str = ""                      # a typed reason for a "rejected" outcome (``slot_conflict``, ...); "" is the plain ``rejected``
 
 
 class DefiniteFailure(Exception):
-    """Raised by a sender when the provider certainly did not perform the effect (a 4xx that creates nothing, a refused credential)."""
+    """Raised by a sender when the provider certainly did not perform the effect (a 4xx that creates nothing, a refused credential).
+    ``code`` is an optional typed reason a workflow can act on (a calendar slot that was taken: ``slot_conflict``); the default is ``rejected``."""
+
+    def __init__(self, message: str = "", code: str = "") -> None:
+        super().__init__(message)
+        self.code = code
 
 
 @dataclass(frozen=True)
@@ -319,7 +328,7 @@ class EffectOutbox:
         try:                                                          # 3. the call
             out = sender(effect, self.provider_token(effect))
         except DefiniteFailure as e:
-            out = SendOutcome("rejected", error=str(e))
+            out = SendOutcome("rejected", error=str(e), code=e.code)
         except Exception as e:  # noqa: BLE001 - a timeout or crash after the request left means we do not know
             out = SendOutcome("unknown", error=f"{type(e).__name__}: {e}")
         self._hook("returned", effect_id)
@@ -330,7 +339,7 @@ class EffectOutbox:
             self._finish(effect_id, SENT, provider_ref=out.provider_ref, event="sent")
             return SENT
         if out.kind == "rejected":
-            self._finish(effect_id, FAILED, failure_code="rejected", error=out.error, event="rejected")
+            self._finish(effect_id, FAILED, failure_code=out.code or "rejected", error=out.error, event="rejected")
             return FAILED
         with self._db.tx() as c:                                      # unknown: stays unknown_outcome, never auto-retried
             c.execute("UPDATE effects SET last_error=? WHERE effect_id=?", (out.error[:200], effect_id))

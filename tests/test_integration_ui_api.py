@@ -122,7 +122,8 @@ def test_descriptors_are_generic_and_mode_neutral(world):
     d = world.get(V1 + "/descriptors").json()
     assert d["schema"] == "aos.integration-ui/v1" and d["kind"] == "descriptors" and d["tenant"] == "local"
     assert all(d["features"][k] for k in ("policies", "kill_switch", "receipts", "bindings", "routes", "context_schemas", "credential_write", "timelines"))
-    assert {c["id"] for c in d["capabilities"]} == {"comms.send", "crm.person.upsert", "crm.opportunity.create", "crm.opportunity.update_stage", "crm.company.upsert", "social.post.publish", "billing.refund.execute"}
+    assert {c["id"] for c in d["capabilities"]} == {"comms.send", "crm.person.upsert", "crm.opportunity.create", "crm.opportunity.update_stage", "crm.company.upsert", "social.post.publish", "billing.refund.execute",
+                                                    "calendar.event.create", "calendar.event.reschedule", "calendar.event.cancel"}
     send = next(c for c in d["capabilities"] if c["id"] == "comms.send")
     assert send["effect"] == "external_communication" and send["card"] == "external_communication" and send["roles"] == ["messaging.email"]
     assert [r["id"] for r in d["roles"]] == ["crm", "messaging.email"]
