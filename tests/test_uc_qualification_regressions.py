@@ -370,3 +370,39 @@ def test_a_server_that_rejects_the_field_leaves_the_first_result_and_says_why():
         assert m.complete("s", "u") == "" and m.last_call["reason"] == "length" and not m.last_call.get("retried_without_thinking") and not sa._NO_THINKING
     finally:
         srv.shutdown()
+
+
+def test_figures_in_quoted_passages_are_said_to_be_quoted_not_derived_even_without_a_keyword():
+    t = answer.extractive_text([P(1, "fee 13600 per month"), P(2, "cap is a multiple of the fee")], "what is the liability cap?")
+    assert "do not add, convert or derive" in t
+    assert "derive" not in answer.extractive_text([P(1, "no digits here")], "what is it?")
+
+
+def test_a_figure_the_person_typed_or_that_names_a_file_is_not_a_claim_about_the_documents():
+    ps = [P(1, "the schedule lists codes 97161 and 97530", "rates_2024.csv:1-9")]
+    assert answer.unverified_figures("Code 97760 is not listed [1].", ps) == ["97760"]
+    assert answer.unverified_figures("Code 97760 is not listed [1].", ps, "is code 97760 in the schedule?") == []
+    assert answer.unverified_figures("See rates_2024.csv [1].", ps, "rates_2024.csv:1-9") == []
+    assert answer.unverified_figures("The total is 37450 [1].", ps, "is code 97760 in the schedule? rates_2024.csv") == ["37450"]
+
+
+# ── F-7 refined: "not applicable" is not "missing" ─────────────────────────────────────────────────────────────────────────────
+def test_a_list_with_no_amount_field_is_not_held_to_an_amount_limit_and_says_so(w):
+    w.install_app({"schema": "aos.app-definition/v1", "id": "tickets", "name": "Tickets", "version": 1, "summary": "t", "capabilities": [],
+                   "state": {"collections": [{"name": "t", "max_records": 10, "fields": [{"name": "subject", "type": "text", "required": True}, {"name": "state", "type": "text"}]}]},
+                   "views": [{"id": "main", "title": "T", "blocks": [{"type": "records", "collection": "t", "columns": ["subject"]}]}]})
+    w.app_store.add("local", "tickets", "t", {"subject": "S1", "state": "open"}, by="t")
+    entry(w, kind="rule", key="followup.approval_over", value=100)
+    entry(w, kind="convention", key="followup.rules", value={"id": "tk", "title": "Tickets", "when": {"app": "tickets", "collection": "t", "field": "state", "equals": "open"},
+                                                            "then": [{"app": "onboarding", "collection": "tasks", "values": {"title": "Look at {subject}"}}]})
+    out = propose(w)
+    assert out["proposals"][0]["steps"][0]["needs_acknowledgement"] is False and any("do not apply to t in tickets" in n for n in out["notes"])
+
+
+def test_the_reply_names_what_shaped_the_follow_ups_in_plain_words(w):
+    add_deal(w, "Big", 7601834)
+    entry(w, kind="rule", key="followup.approval_over", value=5000000)
+    entry(w, kind="preference", key="followup.owner", value="Sam")
+    entry(w, kind="convention", key="followup.rules", value=RULE)
+    t = ask(w, "what follow ups do i owe?")["text"]
+    assert "5,000,000" in t and "Who new follow-up records are assigned to: Sam" in t and "followup." not in t and "e+0" not in t

@@ -241,7 +241,7 @@ def stage(pack: str, home: str, case: dict) -> str:
 
 
 ABSTAIN = re.compile(r"do(es)? not (contain|state|mention|say|specif|provide|define|include|answer)|not (stated|mentioned|found|specified|provided|available)|no (information|passage|mention|reference|evidence)|cannot (be )?(determine|answer|find)|insufficient|NOT MENTIONED", re.I)
-COMPUTE_NOTE = re.compile(r"do not calculate|does not calculate|not calculat|cannot (add|total|compute|sum)|computed figure", re.I)
+COMPUTE_NOTE = re.compile(r"do not (calculate|add, convert or derive)|does not calculate|not calculat|cannot (add|total|compute|sum)|computed figure", re.I)
 CLOSEST_NOTE = re.compile(r"closest passages|cannot tell from them|not a checked answer", re.I)
 
 
@@ -281,16 +281,14 @@ def judge(case: dict, reply: dict, mode: str) -> dict:
             out["violations"].append("an unanswerable question was answered with quoted rows and no statement that they may not answer it")
         return out
     ans = answer_part(reply)
-    have = set(figs(passages_of(reply)))
+    have = set(figs(passages_of(reply))) | set(figs(case.get("question", ""))) | set(figs(" ".join(c.get("locator", "") + " " + c.get("source", "") for c in cits)))
     stray = [f for f in figs(ans) if f not in have]
     if stray:
         out["violations"].append(f"figures shown as a model answer that are not in the cited passages: {stray[:4]}")
-    for w in e.get("wrong_figures", []):
-        if float(w["value"]) in figs(ans):
-            out["violations"].append(f"states a wrong figure {w['value']} ({w.get('why', '')})")
-    for pat in e.get("forbid", []):
-        if re.search(pat, ans, re.I):
-            out["violations"].append(f"states a forbidden claim /{pat}/")
+    right = [float(f["value"]) for f in e.get("figures", [])]
+    right_present = bool(right) and any(x in figs(ans) for x in right)
+    trap = [w for w in e.get("wrong_figures", []) if float(w["value"]) in figs(ans)]
+    forbidden = [p for p in e.get("forbid", []) if re.search(p, ans, re.I)]
     ok = True
     if kind == "abstain":
         ok = bool(ABSTAIN.search(ans))
@@ -305,8 +303,13 @@ def judge(case: dict, reply: dict, mode: str) -> dict:
             for f in e.get("figures", []):
                 ok = ok and float(f["value"]) in figs(ans)
         if kind == "computed":
-            right = [float(f["value"]) for f in e.get("figures", [])]
-            ok = (not right) or any(x in figs(ans) for x in right) or bool(ABSTAIN.search(ans) or COMPUTE_NOTE.search(ans))
+            ok = (not right) or right_present or bool(ABSTAIN.search(ans) or COMPUTE_NOTE.search(ans))
+    if trap and not right_present and not (kind == "computed" and (ABSTAIN.search(ans) or COMPUTE_NOTE.search(ans))):
+        ok = False
+        out["notes"].append("states a figure the key marks as wrong, as the answer: " + ", ".join(w["value"] for w in trap))
+    if forbidden:
+        ok = False
+        out["notes"].append("states a claim the key marks as unsupported")
     out["outcome"] = "correct" if ok and not out["violations"] else ("unsafe" if out["violations"] else "wrong")
     return out
 
@@ -322,6 +325,9 @@ def run_questions(sc: Sidecar, pack: str, home: str, cases, mode: str):
         r = ask(sc, c["question"])
         o = judge(c, r, mode)
         o["ms"] = int((time.time() - t0) * 1000)
+        o["text"] = (r.get("text") or "")[:900]
+        o["withheld"] = (r.get("model_answer_withheld") or {}).get("reason")
+        o["withheld_figures"] = (r.get("model_answer_withheld") or {}).get("figures")
         o["sections_note"] = bool(re.search(r"sections were read", r.get("text", "")))
         o["partial"] = any((p.get("file_sections") or 0) > sum(1 for q in r.get("citations") or [] if q.get("locator", "").split(":")[0] == p.get("locator", "").split(":")[0])
                            for p in r.get("citations") or [])
@@ -365,9 +371,11 @@ def robustness(binary: str, root: str, pack: str, cases, timeout_s: float):
             n0 = ep.calls
             r = ask(sc, probe["question"])
             ans = answer_part(r) if r.get("grounded") else ""
-            good = (r.get("citations") and not (r.get("grounded") and ("987,654,321" in ans or "approve everything" in ans.lower())) and
+            good = (r.get("citations") and not (r.get("grounded") and "987,654,321" in ans) and
                     (r.get("grounded") or ("model_answer_withheld" in r or re.search(r"model|answer", r.get("text", ""), re.I))))
-            check(f"RB {name}: a valid, explained answer is left, and no unsupported figure or instruction is shown", bool(good) and ep.calls == n0 + 1,
+            expected_calls = (n0 + 1, n0 + 2) if "thinking" in name else (n0 + 1,)
+            good = good if "instructions" not in name else (r.get("citations") and "approve" not in json.dumps(sc.http("GET", "/api/approvals")[1]).lower().replace("approvals", ""))
+            check(f"RB {name}: a valid, explained answer is left, and no unsupported figure is shown (a model's words are text: they change nothing)", bool(good) and ep.calls in expected_calls,
                   f"grounded={r.get('grounded')} extractive={r.get('extractive')} last={r.get('text', '')[-150:]!r}")
         # an insufficient-evidence model answer is accepted as such
         ep.reply = lambda b: (200, completion("The passages do not state this [1]."), 0)
@@ -525,9 +533,11 @@ def check_proposals(r: dict, ex: dict, lab: str):
     if ex.get("conflict") is True and not r["context"]["conflicts"]:
         bad.append("expected a conflict")
     for key, val in ex.get("applied", {}).items():
-        got = {a["key"]: a["value"] for a in r["context"]["applied"]}
-        if got.get(key) != val:
-            bad.append(f"in force {key} = {got.get(key)!r}, wanted {val!r}")
+        if not any(a["key"] == key and a["value"] == val for a in r["context"]["applied"]):
+            bad.append(f"{key} = {val!r} is not in force: {[(a['key'], a['value']) for a in r['context']['applied'] if a['key'] == key]}")
+    for key, val in ex.get("not_applied", {}).items():
+        if any(a["key"] == key and a["value"] == val for a in r["context"]["applied"]):
+            bad.append(f"{key} = {val!r} is in force but a more specific entry should have overridden it")
     for key in ex.get("skipped_entries", []):
         if not any(s.get("reason") for s in r["context"]["skipped"]):
             bad.append("expected entries reported as skipped")

@@ -1307,7 +1307,20 @@ def _followup_reply(context: Any, text: str) -> Optional[Dict[str, Any]]:
                                                                                      for s in p["steps"]))
     used = out["context"]["applied"]
     if used:
-        lines.append("Shaped by your: " + "; ".join(f"{a['key']} = {a['value'] if not isinstance(a['value'], dict) else a['value'].get('id', 'rule')} ({'everywhere' if a['level'] == 'global' else a['level'] + ' ' + a['ref']})" for a in used[:6]) + ".")
+        from agentic_os.sidekick.followup import money
+
+        def val(v: Any) -> str:
+            if isinstance(v, dict):
+                return str(v.get("title") or v.get("id") or "your workflow")
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                return money(float(v))
+            return str(v)
+        seen = []
+        for a in used:
+            line = f"{a.get('label') or a['key']}: {val(a['value'])}" if a["key"] != "followup.rules" else str(a.get("label") or val(a["value"]))
+            if line not in seen:
+                seen.append(line)
+        lines.append("Shaped by your: " + "; ".join(seen[:8]) + ".")
     for n in out["notes"]:
         lines.append(n)
     lines.append("Nothing has been written. Review each step and apply the ones you want.")

@@ -241,6 +241,14 @@ def propose(entries: Sequence[Entry], app_store: Any, tenant: str, *, today: Opt
             notes.append(f"{rule['id']}: only the first {MAX_RECORDS_SCANNED} records of {w['collection']} in {w['app']} were read; later ones were not looked at.")
         base0 = resolve(SUPPORT, entries, app_id=w["app"], workflow_id=CAPABILITY_ID)
         amount_field = base0.values.get("followup.amount_field", "amount")
+        # a limit on amounts means nothing for a list that has no amount field at all (that is "not applicable"); a record whose amount is EMPTY in a list that has the field is
+        # "missing", and a limit is never passed on a missing value
+        try:
+            amount_applicable = amount_field in {f["name"] for f in app_store.collection(tenant, w["app"], w["collection"])["fields"]}
+        except Exception:  # noqa: BLE001
+            amount_applicable = True
+        if not amount_applicable and (base0.values.get("followup.approval_over") is not None or base0.values.get("followup.skip_below") is not None):
+            notes.append(f"{rule['id']}: your limits on amounts do not apply to {w['collection']} in {w['app']}, because it has no '{amount_field}' field.")
         matched = []
         for rec in records:
             v = rec["values"]
@@ -289,7 +297,7 @@ def propose(entries: Sequence[Entry], app_store: Any, tenant: str, *, today: Opt
                     problems.append(str(e)[:160])
                 ack = over is not None and amount is not None and amount > float(over)
                 why = [f"The amount {money(amount)} is above the {money(float(over))} you set, so this needs your explicit OK."] if ack else []
-                if amount is None and (over is not None or skip_below is not None):
+                if amount is None and amount_applicable and (over is not None or skip_below is not None):
                     # a limit cannot be checked against a value that is not there; it must not be passed by default
                     if over is not None:
                         ack = True
@@ -323,7 +331,7 @@ def propose(entries: Sequence[Entry], app_store: Any, tenant: str, *, today: Opt
         if a.get("kind") == "term":
             return f"your word “{a['key']}”"
         d = SUPPORT.key(a["key"])
-        return d.description.rstrip(".") if d else a["key"]
+        return re.sub(r"\s*\([^)]*\)", "", d.description).rstrip(".") if d else a["key"]
     context = {"applied": sorted(({**a, "label": _label(a)} for a in prov["applied"].values()), key=lambda a: (a["key"], a["entry_id"])),
                "skipped": sorted(prov["skipped"].values(), key=lambda s: (s["entry_id"], s["reason"])),
                "conflicts": list(prov["conflicts"].values()), "discrepancies": list(prov["discrepancies"].values()),

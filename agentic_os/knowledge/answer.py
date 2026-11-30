@@ -76,16 +76,22 @@ def figures(text: str) -> List[Tuple[Decimal, str, str]]:
         u = _UNITS.get(unit, "")
         if sym:
             u = {"$": "usd", "€": "eur", "£": "gbp"}[sym]
-        out.append((v, u, m.group(0).strip()))
+        shown = m.group(1) + m.group(2) + ((" " + m.group(3)) if unit in _UNITS else "")
+        out.append((v, u, shown))
     return out
 
 
-def unverified_figures(answer: str, passages: Sequence[Passage]) -> List[str]:
-    """The figures of ``answer`` that are not written in the passages (same value; and where the answer gives a unit, a passage that has that unit)."""
+def unverified_figures(answer: str, passages: Sequence[Passage], also_given: str = "") -> List[str]:
+    """The figures of ``answer`` that are not written in the passages (same value; and where the answer gives a unit, a passage that has that unit).
+
+    ``also_given`` is text the person typed or that names the files (the question, the cited places): a figure repeated from it is not a claim about the documents."""
     have: Dict[Decimal, Set[str]] = {}
     for p in passages:
         for v, u, _ in figures(p.text):
             have.setdefault(v, set()).add(u)
+    for v, u, _ in figures(also_given):
+        have.setdefault(v, set()).add("")
+        have[v].update(c for c in {u} if c)
     words = {w for p in passages for w in tokenize(p.text)}
     bad: List[str] = []
     for v, u, raw in figures(answer):
@@ -132,6 +138,9 @@ def notes_for(question: str, passages: Sequence[Passage]) -> List[str]:
     if asks_for_computation(question):
         notes.append("You asked for a computed figure (a total, a count or a difference). I quote your documents and do not calculate; read totals and counts from "
                      "the application's own record.")
+    elif any(any(c.isdigit() for c in p.text) for p in passages):
+        # a question can need a derived value without any keyword saying so (a cap that is a multiple of a fee, a rate converted to another unit)
+        notes.append("Figures are quoted as written. I do not add, convert or derive figures: a value that is not written in these passages is not given.")
     notes.extend(coverage_notes(passages))
     return notes
 
@@ -196,7 +205,7 @@ def grounded_answer(model: Any, question: str, passages: Sequence[Passage], cont
         return Grounded(None, "no_citation", "The model's answer cited none of your passages, so I did not use it.")
     if not cited <= valid:
         return Grounded(None, "bad_citation", "The model's answer cited a passage that does not exist, so I did not use it.")
-    bad = unverified_figures(raw, passages)
+    bad = unverified_figures(raw, passages, question + " " + " ".join(p.locator or p.source_name for p in passages))
     if bad:
         return Grounded(None, "unverified_figures",
                         "The model's answer stated figures that are not written in your passages (" + ", ".join(bad[:5]) + "), so I did not use it. "
