@@ -2,6 +2,7 @@
 Approvals screen shows), the projection into an installed application, and the person's routes. FIXTURE-TESTED (simulator on a loopback socket)."""
 from __future__ import annotations
 
+from agentic_os.agent_gateway import outbound_capabilities
 import json
 import os
 from types import SimpleNamespace
@@ -135,7 +136,7 @@ def test_the_service_gateway_is_fail_closed_and_registers_the_capabilities_manda
     """In the installed app's production profile the gateway holds durable authority for every service subject; the envelope says who may ask and never stands
     in for the approval of an effect, so the capabilities are MANDATORY there and the boundary decides."""
     s = env.svc
-    assert {m.name: m.approval_policy.value for m in s.registry.all() if m.side_effecting} == {n: "mandatory" for n in ("comms.send", "crm.person.upsert", "crm.opportunity.create", "crm.opportunity.update_stage")}
+    assert {m.name: m.approval_policy.value for m in s.registry.all() if m.side_effecting} == {n: "mandatory" for n in outbound_capabilities.OUTBOUND_CAPABILITIES}   # all seven, phase I-5 added three
     assert s.gateway.authority is s.gw_authority
     post(env, 20)
     s.work()

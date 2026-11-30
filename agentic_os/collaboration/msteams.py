@@ -14,6 +14,7 @@ from __future__ import annotations
 from typing import Callable, Optional
 
 from .contracts import Attachment, InboundEvent, InteractionResult, OutboundMessage
+from agentic_os.dispatch_guard import provider_effect
 
 Transport = Callable[[str, str, str, Optional[dict]], dict]
 
@@ -76,6 +77,7 @@ class TeamsCollaborationProvider:
                 self._split(channel)))}}) for m in (resp.get("value") or [])]
 
     # ── outbound / actions ───────────────────────────────────────────────────────────────────────────────
+    @provider_effect("chat.message.send", "msteams")
     def post_message(self, msg: OutboundMessage) -> str:
         url = self._msg_base(msg.channel)
         if msg.thread:
@@ -83,19 +85,23 @@ class TeamsCollaborationProvider:
         body = {"body": {"contentType": "html" if msg.blocks else "text", "content": msg.text}}
         return str(self._t("POST", url, self._token, body).get("id", ""))
 
+    @provider_effect("chat.message.send", "msteams")
     def reply_thread(self, channel: str, thread: str, text: str) -> str:
         return self.post_message(OutboundMessage(channel=channel, text=text, thread=thread))
 
+    @provider_effect("chat.message.send", "msteams")
     def update_message(self, channel: str, message_id: str, text: str) -> str:
         url = f"{self._msg_base(channel)}/{message_id}"
         self._t("PATCH", url, self._token, {"body": {"contentType": "text", "content": text}})
         return message_id
 
+    @provider_effect("chat.message.send", "msteams")
     def add_reaction(self, channel: str, message_id: str, emoji: str) -> bool:
         url = f"{self._msg_base(channel)}/{message_id}/setReaction"
         self._t("POST", url, self._token, {"reactionType": emoji.strip(":")})
         return True
 
+    @provider_effect("chat.message.send", "msteams")
     def upload_file(self, channel: str, name: str, content: bytes, *, thread: str = "") -> str:
         # Teams files go through the channel's SharePoint drive; scaffold returns the hosted-content ref. TODO:
         # drive upload + attachment linkage. Kept a no-network stub for the contract.

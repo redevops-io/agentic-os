@@ -38,6 +38,12 @@ def _args_for(w, cap, key):
         return w.args(key)
     if cap == "crm.person.upsert":
         return dict(binding_id="b-crm", email=f"{key}@example.invalid", first="A", last="B", idempotency_key=key)
+    if cap == "crm.company.upsert":
+        return dict(binding_id="b-crm", name="Acme", domain="acme.example", idempotency_key=key)
+    if cap == "social.post.publish":
+        return dict(binding_id="b-pub", text="hello", channel_ref="ch-1", idempotency_key=key)
+    if cap == "billing.refund.execute":
+        return dict(binding_id="b-bill", invoice_ref="inv-1", amount_minor=500, currency="USD", idempotency_key=key)
     if cap == "crm.opportunity.create":
         return dict(binding_id="b-crm", person_ref="per_x", name="Enquiry", idempotency_key=key)
     return dict(binding_id="b-crm", opportunity_ref="opp_x", stage="WON", idempotency_key=key)
@@ -188,7 +194,7 @@ def test_adapter_subclasses_exist_only_where_they_are_ticketed():
         for n in ast.walk(ast.parse(p.read_text())):
             if isinstance(n, ast.ClassDef) and any(getattr(b, "id", getattr(b, "attr", "")) == "GovernedAdapter" for b in n.bases):
                 where.append(p.relative_to(PKG).as_posix())
-    assert sorted(where) == ["integration/adapters.py", "integration/adapters.py"]
+    assert sorted(where) == ["integration/adapters.py", "integration/adapters.py", "integration/legacy_adapters.py"]
 
 
 def test_the_only_registered_senders_are_the_boundarys_handlers(w):
@@ -200,31 +206,42 @@ def test_the_only_registered_senders_are_the_boundarys_handlers(w):
 
 
 # ═══ C. classification of every side-effecting gateway capability ══════════════════════════════════════
-#: files of the gateway that declare a side-effecting capability, and what each is. A NEW file (or an unlisted one) fails the test below: whoever adds one decides.
-CLASSIFIED = {
-    "outbound_capabilities.py": "GUARDED: behind the outbound boundary (this module)",
-    "capabilities.py": "LOCAL: missions.delegate_goal / pause / resume control the Mission Runtime; any provider effect is a mission step, gated by the runtime's own approval and authority, not by this guard",
-    "sandbox.py": "LOCAL: a contained local execution (MANDATORY approval); no provider is reached",
-    "write_capabilities.py": "LEGACY: crm.request_outreach_send over an integrator's port; not mounted by the product gateway; the production profile refuses a port that is not behind the boundary (tested below)",
-    "app_record_capabilities.py": "LEGACY: propose-only; the write is performed by GovernedWrites after a person approves, under the Mission Runtime gate and the agent's authority. It writes notes, comments, drafts and add-if-absent records (never a message to a customer); NOT behind OutboundGuard (gap, W2/W3)",
-    "media_capabilities.py": "LEGACY: propose-only through GovernedWrites (media generation, a Postiz draft); NOT behind OutboundGuard (gap, W3)",
-    "market_capabilities.py": "LEGACY: propose-only through GovernedWrites (watching a public page); no message or record in a customer provider",
-    "economics_capabilities.py": "LEGACY: propose-only through GovernedWrites (payment-correction proposals); never executes; NOT behind OutboundGuard",
-    "app_definition_capabilities.py": "LOCAL: application definitions in the local app store; no external provider",
-    "product_capabilities.py": "LOCAL: staging and test runs of the integrated products on this host",
-}
+# The classification is not kept here: it is ``agentic_os/integration/boundary_inventory.yaml``, generated from a scan of the code and the recorded decisions
+# (``boundary_scan.py``; ``tests/test_boundary_inventory.py`` fails when the file is out of date). This test reads it, so the inventory and the check cannot drift.
+def _inventory_capability_files() -> dict:
+    import yaml
+    doc = yaml.safe_load((ROOT / "agentic_os/integration/boundary_inventory.yaml").read_text())
+    out: dict = {}
+    for r in doc["rows"]:
+        if r["kind"] == "capability" and r["path"].startswith("agentic_os/agent_gateway/"):
+            out.setdefault(pathlib.PurePosixPath(r["path"]).name, set()).add(r["enforcement"])
+    return out
 
 
 def test_every_gateway_file_that_declares_a_side_effecting_capability_is_classified():
+    """A NEW file that declares a side-effecting capability (or an existing one that stops doing so) fails here until whoever changed it decides, in
+    ``boundary_decisions.yaml`` and by regenerating the inventory; and only the outbound boundary's capabilities may be GUARDED by it, the legacy ones are named."""
     found = set()
     for p in sorted((PKG / "agent_gateway").glob("*.py")):
         src = p.read_text()
         if p.name in ("contracts.py", "gateway.py", "registry.py") or "side_effecting" not in src:
             continue
         found.add(p.name)
-    assert found == set(CLASSIFIED), f"unclassified: {sorted(found - set(CLASSIFIED))}; stale: {sorted(set(CLASSIFIED) - found)}"
-    for name, why in CLASSIFIED.items():
-        assert why.split(":")[0] in ("GUARDED", "LOCAL", "LEGACY")
+    classified = _inventory_capability_files()
+    assert found == set(classified), f"unclassified: {sorted(found - set(classified))}; stale: {sorted(set(classified) - found)}"
+    allowed = {"GUARDED", "LOCAL", "LEGACY-PROPOSE-ONLY", "EQUIVALENT"}
+    for name, kinds in classified.items():
+        assert kinds <= allowed, f"{name}: {kinds}"
+    assert classified["outbound_capabilities.py"] == {"GUARDED"}
+    for legacy in ("app_record_capabilities.py", "media_capabilities.py", "market_capabilities.py", "economics_capabilities.py"):
+        assert classified[legacy] == {"LEGACY-PROPOSE-ONLY"}, legacy                 # propose-only, proved in tests/test_boundary_propose_only.py
+
+
+def test_every_capability_registered_as_outbound_is_in_the_inventory_as_guarded():
+    import yaml
+    doc = yaml.safe_load((ROOT / "agentic_os/integration/boundary_inventory.yaml").read_text())
+    listed = {r["symbol"] for r in doc["rows"] if r["path"] == "agentic_os/agent_gateway/outbound_capabilities.py"}
+    assert listed == set(outbound_capabilities.OUTBOUND_CAPABILITIES)
 
 
 def test_the_legacy_send_seam_is_refused_in_the_production_profile_unless_its_port_is_governed(monkeypatch):

@@ -19,6 +19,7 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from typing import Any, Dict, Optional
+from agentic_os.dispatch_guard import provider_effect
 
 _SF_API = "v60.0"
 
@@ -62,10 +63,11 @@ class HubSpotConnector:
     def lookup_company(self, domain: str) -> Optional[Dict[str, Any]]:
         body = json.dumps({"filterGroups": [{"filters": [{"propertyName": "domain", "operator": "EQ",
                           "value": domain}]}], "limit": 1}).encode()
-        r = _http("POST", "https://api.hubapi.com/crm/v3/objects/companies/search", headers=self._h(), data=body)
+        r = _http("POST", "https://api.hubapi.com/crm/v3/objects/companies/search", headers=self._h(), data=body)  # boundary: read (a search query)
         res = r.get("results") or []
         return res[0] if res else None
 
+    @provider_effect("crm.company.upsert", "hubspot")
     def upsert_company(self, *, name: str, domain: str, props: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         existing = self.lookup_company(domain)
         payload = {"properties": {"name": name, "domain": domain, **(props or {})}}
@@ -77,16 +79,18 @@ class HubSpotConnector:
                   data=json.dumps(payload).encode())
         return {"id": r.get("id"), "created": True}
 
+    @provider_effect("crm.record.delete", "hubspot")
     def delete_company(self, company_id: str) -> None:   # for cleaning up a test record
         _http("DELETE", f"https://api.hubapi.com/crm/v3/objects/companies/{company_id}", headers=self._h())
 
     def lookup_contact(self, email: str) -> Optional[Dict[str, Any]]:
         body = json.dumps({"filterGroups": [{"filters": [{"propertyName": "email", "operator": "EQ",
                           "value": email}]}], "limit": 1}).encode()
-        r = _http("POST", "https://api.hubapi.com/crm/v3/objects/contacts/search", headers=self._h(), data=body)
+        r = _http("POST", "https://api.hubapi.com/crm/v3/objects/contacts/search", headers=self._h(), data=body)  # boundary: read (a search query)
         res = r.get("results") or []
         return res[0] if res else None
 
+    @provider_effect("crm.contact.upsert", "hubspot")
     def upsert_contact(self, *, email: str, first_name: str = "", company: str = "",
                        props: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         existing = self.lookup_contact(email)
@@ -99,6 +103,7 @@ class HubSpotConnector:
                   data=json.dumps(payload).encode())
         return {"id": r.get("id"), "created": True}
 
+    @provider_effect("crm.record.delete", "hubspot")
     def delete_contact(self, contact_id: str) -> None:
         _http("DELETE", f"https://api.hubapi.com/crm/v3/objects/contacts/{contact_id}", headers=self._h())
 
@@ -132,6 +137,7 @@ class HubSpotSequenceSender:
             return {"available": False, "reason": "set HUBSPOT_SEQUENCE_ID + HUBSPOT_SENDER_ID"}
         return {"available": True}
 
+    @provider_effect("email.message.send", "hubspot")
     def send(self, *, to: str, subject: str, body: str, tag: str = "gtm") -> Dict[str, Any]:
         """Upsert the contact (works today) + enroll in the sequence (needs the scope/tier). Returns a
         Postmark-shaped result ({error_code, message_id}) so it's interchangeable in send_outreach."""
@@ -165,7 +171,7 @@ class SalesforceConnector:
             raise ConnectorError("missing SALESFORCE_CONSUMER_KEY/_SECRET/_INSTANCE_URL")
         data = urllib.parse.urlencode({"grant_type": "client_credentials", "client_id": self._key,
                                        "client_secret": self._secret}).encode()
-        r = _http("POST", f"{self._instance}/services/oauth2/token",
+        r = _http("POST", f"{self._instance}/services/oauth2/token",  # boundary: read (an OAuth token request)
                   headers={"Content-Type": "application/x-www-form-urlencoded"}, data=data)
         self._token = r.get("access_token")
         if not self._token:
@@ -182,11 +188,13 @@ class SalesforceConnector:
         except ConnectorError as e:
             return {"connected": False, "reason": str(e)}
 
+    @provider_effect("crm.account.upsert", "salesforce")
     def upsert_account(self, *, name: str, website: str) -> Dict[str, Any]:
         r = _http("POST", f"{self._instance}/services/data/{_SF_API}/sobjects/Account",
                   headers=self._h(), data=json.dumps({"Name": name, "Website": website}).encode())
         return {"id": r.get("id"), "created": bool(r.get("success"))}
 
+    @provider_effect("crm.record.delete", "salesforce")
     def delete_account(self, account_id: str) -> None:   # for cleaning up a test record
         _http("DELETE", f"{self._instance}/services/data/{_SF_API}/sobjects/Account/{account_id}", headers=self._h())
 
@@ -224,6 +232,7 @@ class ApolloSender:
                     "(needs a PAID plan + a connected sending mailbox)"}
         return {"available": True}
 
+    @provider_effect("email.message.send", "apollo")
     def send(self, *, to: str, subject: str, body: str, tag: str = "gtm") -> Dict[str, Any]:
         av = self.available()
         if not av["available"]:
@@ -261,6 +270,7 @@ class PostmarkConnector:
         except ConnectorError as e:
             return {"connected": False, "reason": str(e)}
 
+    @provider_effect("email.message.send", "postmark")
     def send(self, *, to: str, subject: str, body: str, tag: str = "gtm") -> Dict[str, Any]:
         payload = {"From": self._from, "To": to, "Subject": subject, "TextBody": body,
                    "Tag": tag, "MessageStream": "outbound"}
@@ -281,6 +291,7 @@ class GmailSMTPConnector:
         self._password = app_password
         self._from = from_addr or user
 
+    @provider_effect("email.message.send", ("gmail", "smtp"))
     def send(self, *, to: str, subject: str, body: str, tag: str = "gtm",
              html: Optional[str] = None) -> Dict[str, Any]:
         import smtplib  # noqa: PLC0415

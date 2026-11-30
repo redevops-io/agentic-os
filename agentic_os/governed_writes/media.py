@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional
 
 from agentic_os.governed_writes.apps import NotApplied, OutcomeUnknown, _Http
+from agentic_os.dispatch_guard import provider_effect
 
 VIBEXGEN_OPERATOR = "vibexgen"
 TENANT_HEADER = "X-Vibexgen-Tenant"          # whose file a download is: the media service gives one tenant's file to no other
@@ -83,7 +84,7 @@ class VibexgenOperator(_Http):
         by ``key``, so the caller decides whether asking again is safe."""
         body = {"capability": capability, "inputs": dict(inputs), "idempotency_key": key, **extra}
         try:
-            out = self._call("POST", "/invoke", body=body)
+            out = self._call("POST", "/invoke", body=body, guarded=side_effecting)
         except OutcomeUnknown as e:
             if side_effecting:
                 raise
@@ -142,6 +143,7 @@ class PostizClient(_Http):
             raise NotApplied("the calendar could not be read")
         return rows
 
+    @provider_effect("content.publish", "postiz")
     def upload(self, data: bytes, filename: str, media_type: str) -> Dict[str, str]:
         import httpx  # noqa: PLC0415
         try:
@@ -157,6 +159,7 @@ class PostizClient(_Http):
             raise NotApplied(f"the upload was not accepted (HTTP {r.status_code})")
         return {"id": str(out["id"]), "path": str(out["path"])}
 
+    @provider_effect("content.publish", "postiz")
     def create_post(self, *, kind: str, when: str, channel: str, caption: str, media: Optional[Dict[str, str]]) -> str:
         """The new post's id, or "" when this version of Postiz accepts the post without naming it (201, empty body)."""
         import httpx  # noqa: PLC0415

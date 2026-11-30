@@ -36,6 +36,10 @@ def pytest_configure(config):
             _env_guard.check_session(_ROOT)
         except AssertionError as e:
             raise pytest.UsageError(str(e)) from None
+    # The provider clients (agentic_os/dispatch_guard.py) act only behind the outbound boundary, or with an explicit opt-in outside production. The suite's many tests
+    # of those clients' own behaviour (over fakes and injected transports) opt in here, by name, so every such use is recorded in the guard's audit; the tests that
+    # prove the refusal (tests/test_boundary_*.py) clear it with monkeypatch.delenv. A production-profile test is refused whatever this says.
+    os.environ.setdefault("AGENTIC_OS_ALLOW_DIRECT_PROVIDER", "test-suite")
     config.addinivalue_line("markers", "live: calls a real external service or infrastructure; runs only with REDEVOPS_ALLOW_LIVE_TESTS=1")
     if not ALLOW_LIVE:
         for name in [n for n in os.environ if _CRED_NAME.search(n)]:

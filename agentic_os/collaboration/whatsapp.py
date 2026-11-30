@@ -13,6 +13,7 @@ from __future__ import annotations
 from typing import Callable, Optional
 
 from .contracts import Attachment, InboundEvent, InteractionResult, OutboundMessage
+from agentic_os.dispatch_guard import provider_effect
 
 Transport = Callable[[str, str, Optional[dict], Optional[dict]], dict]
 
@@ -76,23 +77,28 @@ class WhatsAppCollaborationProvider:
         return []   # the Cloud API has no server-side thread/history read; conversations are webhook-driven
 
     # ── outbound / actions ───────────────────────────────────────────────────────────────────────────────
+    @provider_effect("chat.message.send", "whatsapp_business")
     def post_message(self, msg: OutboundMessage) -> str:
         payload: dict = {"to": msg.channel, "type": "text", "text": {"body": msg.text}}
         if msg.thread:
             payload["context"] = {"message_id": msg.thread}
         return self._send(payload)
 
+    @provider_effect("chat.message.send", "whatsapp_business")
     def reply_thread(self, channel: str, thread: str, text: str) -> str:
         return self.post_message(OutboundMessage(channel=channel, text=text, thread=thread))
 
+    @provider_effect("chat.message.send", "whatsapp_business")
     def update_message(self, channel: str, message_id: str, text: str) -> str:
         return ""   # WhatsApp messages are immutable — no edit
 
+    @provider_effect("chat.message.send", "whatsapp_business")
     def add_reaction(self, channel: str, message_id: str, emoji: str) -> bool:
         self._send({"to": channel, "type": "reaction",
                     "reaction": {"message_id": message_id, "emoji": emoji.strip(":")}})
         return True
 
+    @provider_effect("chat.message.send", "whatsapp_business")
     def upload_file(self, channel: str, name: str, content: bytes, *, thread: str = "") -> str:
         return ""   # media upload is a separate /media 2-step flow; scaffold stub keeps the contract no-network
 
