@@ -1085,8 +1085,19 @@ def propose_sources(project_id: str, text: str):
 
     # any unix-ish path, a Windows drive path (C:\dir or C:/dir) or a UNC path (\\server\share\dir). One alternation, so the tail of a
     # Windows path ("/dir" of C:/dir) is never read again as a unix path; trailing sentence punctuation is not part of a Windows path.
-    for m in re.finditer(r"([A-Za-z]:[\\/][^\s\"'<>|?*]*|\\\\[^\s\\\"'<>|?*]+\\[^\s\"'<>|?*]+|~?/[\w./\-]+)", t):
-        loc = m.group(1).rstrip(".,;:)") if (m.group(1)[1:2] == ":" or m.group(1).startswith("\\\\")) else m.group(1)
+    # A path with a space in it (macOS "Application Support", Windows "My Documents", "OneDrive - Company") is written in quotes: a quoted text that STARTS like a
+    # path is that path, spaces included, and is not read again as anything else. Unquoted paths are read exactly as before.
+    _QUOTED = r"(?:\"([^\"\n]{1,1024})\"|'([^'\n]{1,1024})')"
+    for m in re.finditer(_QUOTED + r"|([A-Za-z]:[\\/][^\s\"'<>|?*]*|\\\\[^\s\\\"'<>|?*]+\\[^\s\"'<>|?*]+|~?/[\w./\-]+)", t):
+        quoted = m.group(1) or m.group(2)
+        if quoted is not None:
+            q = quoted.strip()
+            if not re.match(r"(?:~?/|[A-Za-z]:[\\/]|\\\\)", q) or "\x00" in q:
+                continue                                              # a quoted word that is not a path
+            loc = q
+        else:
+            raw = m.group(3)
+            loc = raw.rstrip(".,;:)") if (raw[1:2] == ":" or raw.startswith("\\\\")) else raw
         proposed.append(ProposedSource(kind=SourceKind.FILES, location=loc,
                                        access_mode=AccessMode.READ_ONLY, indexing_policy=IndexingPolicy.AUTOMATIC))
         assumptions.append(f"{loc} — read-only, automatic indexing, common document types")

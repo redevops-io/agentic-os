@@ -88,3 +88,26 @@ def test_the_reference_filter_ranks_by_matching_words_and_treats_short_or_empty_
     assert [r["name"] for r in filter_source_references(rows, "pricing rules")] == ["pricing rules", "Customer pricing"]
     assert filter_source_references(rows, "") == rows and filter_source_references(rows, "of a") == rows
     assert filter_source_references(rows, "nothing here") == []
+
+
+# ── a folder whose name has a space in it: written in quotes, read as one path ───────────────────────────────
+@pytest.mark.parametrize("text,expected", [
+    ('use the files in "/Users/a/Library/Application Support/notes" as context', ["/Users/a/Library/Application Support/notes"]),
+    ("use '/home/a/my docs' please", ["/home/a/my docs"]),
+    ('use "C:\\Users\\a\\My Documents\\notes" as context', ["C:\\Users\\a\\My Documents\\notes"]),
+    ('use "\\\\server\\share\\Team Notes" as context', ["\\\\server\\share\\Team Notes"]),
+    ("use the files in /Users/a/notes as context", ["/Users/a/notes"]),                         # unquoted: exactly as before
+    ('use "just a phrase" and /Users/a/notes', ["/Users/a/notes"]),                              # a quoted word that is not a path is not a folder
+    ('use /Users/a/one and "/Users/a/two words"', ["/Users/a/one", "/Users/a/two words"]),
+])
+def test_the_proposer_reads_a_quoted_path_with_spaces_and_unquoted_paths_as_before(text, expected):
+    from agentic_os.projects_api import propose_sources
+    got = propose_sources("main", text)
+    assert [s.location for s in got.sources if s.kind.value == "files"] == expected
+
+
+def test_a_folder_with_a_space_in_its_name_can_be_registered_and_read(w):
+    f = w.folder("Application Support/my notes", {"a.md": "the quokka tariff is 40 dollars\n"})
+    assert w.register(f).status_code == 200
+    assert [s["location"] for s in w.listing()] == [real_path(f)]
+    assert "40 dollars" in w.post("/api/sidekick", {"ctx": {"project": "main"}, "text": "what is the quokka tariff"}).json()["text"]

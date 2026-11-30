@@ -107,7 +107,7 @@ class DesktopWorld:
         return d
 
     def register(self, folder: Path, client=None, csrf=None, project: str = PROJECT):
-        r = self.post("/api/sources/propose", {"project_id": project, "text": f"use the files in {folder} as context"}, client, csrf)
+        r = self.post("/api/sources/propose", {"project_id": project, "text": f'use the files in "{folder}" as context'}, client, csrf)
         assert r.status_code == 200, r.text
         return self.post("/api/sources/confirm", {"project_id": project, "confirmed_by": "you", "sources": [{"kind": "files", "location": str(folder)}]}, client, csrf)
 
