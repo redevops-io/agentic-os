@@ -1280,6 +1280,7 @@ def _is_priorities_query(t: str) -> bool:
 
 
 def _followup_reply(context: Any, text: str) -> Optional[Dict[str, Any]]:
+    from agentic_os.knowledge import answer as answer_mod
     """The person's own follow-up workflow, when they ask for it (their words are read as THEY defined them). None: not about that, or not set up here.
     Read-only: it proposes; the person applies each step themselves."""
     if context is None or getattr(context, "app_store", None) is None or not context.store.usable:
@@ -1332,7 +1333,7 @@ def _followup_reply(context: Any, text: str) -> Optional[Dict[str, Any]]:
     for n in out["notes"]:
         lines.append(n)
     lines.append("Nothing has been written. Review each step and apply the ones you want.")
-    return {"text": "\n".join(lines), "topic": "Follow-ups", "followups": out, "context": out["context"],
+    return {"text": "\n".join(lines), "topic": "Follow-ups", "followups": out, "context": out["context"], "provenance": answer_mod.provenance("deterministic"),
             "actions": [{"label": "Review follow-ups", "kind": "navigate", "ref": "followups"}]}
 
 
@@ -1361,11 +1362,12 @@ def _knowledge_reply(context: Any, text: str, ctx: Dict[str, Any], provider: Any
     if model is not None:
         g = answer.grounded_answer(model, text, passages, lines)
         if g.text:
-            body, grounded = g.text + "\n\n" + "Sources: " + "; ".join(f"[{p.n}] {p.locator or p.source_name}" for p in passages) + ("\n" + "\n".join(notes) if notes else ""), True
+            body, grounded = answer.MODEL_READING_LINE + "\n" + g.text + "\n\n" + "Sources: " + "; ".join(f"[{p.n}] {p.locator or p.source_name}" for p in passages) + ("\n" + "\n".join(notes) if notes else ""), True
         else:
             withheld = {"reason": g.reason, "note": g.note, "figures": g.unverified}
             body = answer.extractive_text(passages, text, extra=[g.note])
     reply = {"text": body, "topic": "Your documents", "grounded": grounded, "extractive": not grounded, "citations": [p.public() for p in passages], "notes": notes,
+             "provenance": answer.provenance("model_interpretation" if grounded else "evidence"),
              "actions": [{"label": "Where this came from", "kind": "explain", "ref": passages[0].locator or passages[0].source_name}]}
     if withheld:
         reply["model_answer_withheld"] = withheld

@@ -44,6 +44,18 @@ Register a folder as before: you choose it, you confirm it, and it is read-only.
 * **Connected agents** (Claude Desktop and others) can find the *names* of your sources with `sources.read`. They can read *passages* only if you give that agent
   the separate `knowledge.read` permission, which is never given by default. Whatever the connected program reads it may pass to the model it uses.
 
+### Three kinds of result, never presented as one another
+
+| Kind | What it is | Label | What the app checked | What it did not |
+|---|---|---|---|---|
+| **Evidence** | passages quoted from your documents | "Quoted from your documents" | the file and place of each passage | that the passages answer your question |
+| **A model's reading** | text a model wrote from those passages, through an address you authorized | "A model's reading of your documents. Not verified" (and the answer's first line says so) | every cited passage exists; every figure is written in the passages | **whether the reading is right**: a negation, an exception, a defined term or a date range can be misread |
+| **Worked out by the app** | follow-up proposals, thresholds and limits computed from your records and your rules, with no model | "Worked out by the app from your records and your rules" | amounts, limits and thresholds come from the records and your entries | nothing is left to a model |
+
+Every reply carries this as `provenance: {class, label, checked, not_checked}` so any screen or connected program can show it. The app does not claim that a model's
+answer is correct: in the release qualification a model misread the passages in 28 of 89 legal and medical questions even though every figure it stated was in them.
+This release makes no attempt to solve general legal or medical reasoning.
+
 ### What an answer from your documents does and does not promise
 
 * **Without a model** the answer is the closest passages, quoted, and says so. It names any identifier in your question that none of them mentions, says how many of a

@@ -154,6 +154,24 @@ def extractive_text(passages: Sequence[Passage], question: str = "", extra: Sequ
     return "\n".join(lines)
 
 
+# ── what kind of result this is ────────────────────────────────────────────────────────────────────────────────────────────────
+#: Three kinds of result are never presented as one another. ``evidence`` is quoted from the person's documents; ``model_interpretation`` is a model's reading of them (its
+#: citations and figures are checked, the reading is not); ``deterministic`` is worked out by the app from the person's records and rules.
+PROVENANCE = {
+    "evidence": {"class": "evidence", "label": "Quoted from your documents",
+                 "checked": ["the file and place of every passage"], "not_checked": ["that the passages answer your question"]},
+    "model_interpretation": {"class": "model_interpretation", "label": "A model's reading of your documents. Not verified",
+                             "checked": ["every cited passage exists", "every figure is written in the passages"], "not_checked": ["whether the reading is right"]},
+    "deterministic": {"class": "deterministic", "label": "Worked out by the app from your records and your rules",
+                      "checked": ["amounts, limits and thresholds come from the records and your entries"], "not_checked": []},
+}
+MODEL_READING_LINE = "A model's reading of your documents (not verified: its citations and figures were checked, the reading was not)."
+
+
+def provenance(kind: str) -> Dict[str, Any]:
+    return dict(PROVENANCE[kind])
+
+
 # ── grounded ───────────────────────────────────────────────────────────────────────────────────────────────────
 @dataclass
 class Grounded:

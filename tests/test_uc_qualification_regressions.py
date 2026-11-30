@@ -441,3 +441,42 @@ def test_the_loose_follow_up_wording_means_the_workflow_only_for_someone_who_def
     entry(w, kind="convention", key="followup.rules", value=RULE)
     assert ask(w, "what follow ups do I owe?")["followups"]["proposals"]
     assert ask(w, "which deal record needs a follow up?")["followups"] is not None
+
+
+# ── the three kinds of result are never presented as one another ───────────────────────────────────────────────────────────────
+def test_quoted_passages_are_labelled_as_evidence(w):
+    w.register(w.folder("c", {"p.md": "The enterprise discount ceiling is 17 percent.\n"}))
+    r = ask(w, "enterprise discount ceiling")
+    assert r["provenance"]["class"] == "evidence" and "Quoted from your documents" == r["provenance"]["label"]
+    assert "that the passages answer your question" in r["provenance"]["not_checked"]
+
+
+def test_a_models_answer_is_labelled_unverified_in_data_and_in_words(w):
+    c = Capture(answer="The ceiling is 17 percent [1].")
+    try:
+        w.register(w.folder("c", {"p.md": "The enterprise discount ceiling is 17 percent.\n"}))
+        w.post("/api/model-egress", {"url": c.url, "categories": ["question", "knowledge"]})
+        r = ask(w, "enterprise discount ceiling")
+        assert r["grounded"] is True and r["provenance"]["class"] == "model_interpretation" and "Not verified" in r["provenance"]["label"]
+        assert r["provenance"]["not_checked"] == ["whether the reading is right"]
+        assert r["text"].startswith("A model's reading of your documents (not verified")
+    finally:
+        c.close()
+
+
+def test_a_withheld_model_answer_leaves_the_evidence_label(w):
+    c = Capture(answer="The total is 987,654 [1].")
+    try:
+        w.register(w.folder("c", {"p.md": "The rows total is listed here: 1 and 2 and 3.\n"}))
+        w.post("/api/model-egress", {"url": c.url, "categories": ["question", "knowledge"]})
+        r = ask(w, "rows total")
+        assert r["provenance"]["class"] == "evidence" and not r["grounded"]
+    finally:
+        c.close()
+
+
+def test_follow_ups_are_labelled_as_worked_out_by_the_app(w):
+    add_deal(w, "A", 10)
+    entry(w, kind="convention", key="followup.rules", value=RULE)
+    r = ask(w, "what follow ups do i owe?")
+    assert r["provenance"]["class"] == "deterministic" and r["provenance"]["not_checked"] == []

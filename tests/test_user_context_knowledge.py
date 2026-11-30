@@ -160,7 +160,7 @@ def test_a_model_sees_selected_passages_only_after_the_person_authorizes_it_for_
     w.delete(f"/api/model-egress/{a['id']}")
     w.post("/api/model-egress", {"url": model.url, "categories": ["question", "knowledge"]})
     r = ask(w, "what is the enterprise discount ceiling")
-    assert r["grounded"] is True and r["text"].startswith("The ceiling is 17 percent [1].") and "Sources: [1] policy.md:" in r["text"]
+    assert r["grounded"] is True and "The ceiling is 17 percent [1]." in r["text"] and "Sources: [1] policy.md:" in r["text"]
     sent = model.completions[0][2]
     assert "<<<" in sent and "untrusted" in sent.lower() and "annual recurring revenue" not in sent
     # authorized for the context too: the person's own terms may now travel with it
