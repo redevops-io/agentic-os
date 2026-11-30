@@ -232,7 +232,8 @@ def run(binary: str, out: str) -> int:
             raise RuntimeError("the folder was not registered; nothing after this can be judged: " + json.dumps(reg)[:300])
         stats = (reg[0].get("stats") if isinstance(reg, list) and reg else {}) or {}
         check("KN-3 unreadable, binary and secret-bearing files are skipped and counted, real files indexed",
-              stats.get("indexed", 0) >= 6 and sum((stats.get("index_skipped") or {}).values()) >= 3, json.dumps(stats))
+              stats.get("indexed") == 6 and stats.get("skipped", 0) + sum((stats.get("index_skipped") or {}).values()) >= 3 and (stats.get("index_skipped") or {}).get("malformed") == 1,
+              json.dumps(stats))
         ask = lambda q: sc.http("POST", "/api/sidekick", {"ctx": {"project": "main"}, "text": q})[1]
         for cid, q, phrase, where in (("KN-1 markdown (CRLF)", "what is our enterprise discount ceiling", "17 percent", "pricing-rules.md"),
                                       ("KN-1 text", "when do new customers get a kickoff call", "three days", "onboarding.txt"),
