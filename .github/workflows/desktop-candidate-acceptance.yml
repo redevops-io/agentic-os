@@ -155,6 +155,11 @@ jobs:
         env:
           PW_ROOT: ${{ github.workspace }}/uiroot
         run: node packaging/acceptance/ui_workflow.mjs "$SIDECAR" ui_result.json
+      - name: Your context screens and the Sidekick follow-up and citation cards, in a real browser against the installed candidate, with an accessibility scan of every screen
+        shell: bash
+        env:
+          PW_ROOT: ${{ github.workspace }}/uiroot
+        run: node packaging/acceptance/context_ui.mjs "$SIDECAR" context_ui_result.json
 
       # ── the launcher window itself (WebDriver through tauri-driver; macOS has no driver for its web view) ─────────────
       - name: Linux - the launcher window (Start, Stop, About, close) under a virtual display
@@ -218,6 +223,7 @@ jobs:
             uc-evidence/user-context-acceptance.json
             dashboards_check.json
             ui_result.json
+            context_ui_result.json
             launcher_gui.json
             state_before.json
             state_after.json
