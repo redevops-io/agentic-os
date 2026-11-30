@@ -15,7 +15,7 @@ Business integrations (messaging channels, CRM, billing) need the same four thin
 
 It extends existing parts rather than adding parallel ones: `EventInbox` (now with a durable subclass), the three suppression mechanisms (kept, now adapters into one store), the gateway idempotency store (now with a SQLite implementation), `connector_capabilities.yaml` (now with a provider policy table) and the pattern of the gate-notification outbox.
 
-Shared records live in `runtime-contracts` (`runtime_contracts.integration`: `ConsentRecord`, `ConnectivityBinding`, `ProviderPolicy`, `StandingGrantTerms`; see its `docs/INTEGRATION_FOUNDATION.md`). **This code needs a `runtime-contracts` release that contains that module**; until the pin in `pyproject.toml` is moved to it, only the webhook route, verifiers, durable inbox, tier mapping and idempotency store import without it.
+Shared records live in `runtime-contracts` (`runtime_contracts.integration`: `ConsentRecord`, `ConnectivityBinding`, `ProviderPolicy`, `StandingGrantTerms`; see its `docs/INTEGRATION_FOUNDATION.md`). **This code needs a `runtime-contracts` release that contains that module**; `pyproject.toml` pins v0.3.18 (with `discovery-runtime` v0.1.22, which requires the same `runtime-contracts` exactly). The webhook route, verifiers, durable inbox, tier mapping and idempotency store import without the module; the consent store, outbox, provider policy and bindings need it.
 
 ## Components
 
