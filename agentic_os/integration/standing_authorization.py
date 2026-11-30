@@ -102,7 +102,8 @@ _NEVER_AUTOMATIC_PATTERNS: Dict[str, "re.Pattern[str]"] = {k: re.compile(v, re.I
 }.items()}
 
 #: who a policy may address. The directory the integrator supplies answers whether a subject is in one of these.
-RECIPIENT_SELECTORS: Tuple[str, ...] = ("existing_customers", "quote_recipients", "appointment_participants", "support_contacts")
+#: ``inbound_leads``: people who contacted the business first (a verified form, ad lead or message): an enquiry they sent is the reason a routine reply is expected
+RECIPIENT_SELECTORS: Tuple[str, ...] = ("existing_customers", "quote_recipients", "appointment_participants", "support_contacts", "inbound_leads")
 
 #: consent purposes that are never routine: a standing policy cannot send under them.
 NON_ROUTINE_PURPOSES: Tuple[str, ...] = ("marketing", "promotion", "advertising", "reactivation", "newsletter", "campaign")
@@ -695,6 +696,14 @@ class StandingAuthorizer:
         return self.authority.unknown(lease_id)
 
     def reconciled(self, lease_id: str, executed: bool) -> bool:
+        """A reconcile says what happened. A reservation that never reached the dispatch door (a crash between the reservation and the call) is
+        still ``reserved``: if the provider has no trace of the effect it is simply returned; if the provider has it (it cannot, short of a
+        door taken by another process) it is moved through the door and settled, so the spend is counted once."""
+        state = self.authority.ledger.lease_state(lease_id)
+        if state == "reserved":
+            if not executed:
+                return self.authority.release(lease_id)
+            return self.authority.dispatch_once(lease_id) and self.authority.settle(lease_id)
         return self.authority.reconcile(lease_id, executed)
 
     def not_executed(self, lease_id: str) -> bool:

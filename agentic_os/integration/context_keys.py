@@ -40,6 +40,8 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, Tuple
 
+from .reserved import INTEGRATION_RESERVED_ROOTS, assert_all_not_reserved
+
 #: capability ids (domain.name; the domain is one of the commercial-lifecycle families)
 CAP_COMMS = "operations.customer_comms"
 CAP_SCHEDULING = "operations.scheduling"
@@ -48,8 +50,7 @@ CAP_SUPPORT = "operations.support_escalation"
 CAPABILITY_IDS = (CAP_COMMS, CAP_SCHEDULING, CAP_QUALIFY, CAP_SUPPORT)
 
 #: roots that carry consent, provider policy or authorization and so must never be savable as user context
-REQUIRED_RESERVED_ROOTS = frozenset({"consent", "consents", "suppression", "optout", "opt_out", "standing", "quota", "quotas", "provider", "providers",
-                                     "binding", "bindings", "connectivity"})
+REQUIRED_RESERVED_ROOTS = INTEGRATION_RESERVED_ROOTS      # one list, kept in reserved.py
 
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 _HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
@@ -185,6 +186,7 @@ _SUPPORT_KEYS: Dict[str, Tuple[str, ...]] = {
     CAP_QUALIFY: ("qualify.criteria", "escalate.rules"),
     CAP_SUPPORT: ("escalate.rules", "comms.tone", "comms.language"),
 }
+assert_all_not_reserved(k for names in _SUPPORT_KEYS.values() for k in names)      # at import, with or without user_context
 _TITLES = {
     CAP_COMMS: ("Messages to your customers", "When, how often and on which channel your messages are proposed, and how they read. Whether a message may be sent at all is decided "
                                                "separately, from the person's consent, the provider's rules and your approval."),
@@ -220,7 +222,10 @@ def descriptors() -> Tuple[Any, ...]:
 
 def register_all(registry: Any, *, replace: bool = False) -> Tuple[Any, ...]:
     """Register the descriptors in a ``CapabilityRegistry`` (not done at import: a deployment opts in)."""
-    return tuple(registry.register(d, replace=replace) for d in descriptors())
+    ds = descriptors()
+    for d in ds:
+        assert_all_not_reserved(k.key for k in d.context_support.keys)
+    return tuple(registry.register(d, replace=replace) for d in ds)
 
 
 def missing_reserved_roots() -> frozenset:

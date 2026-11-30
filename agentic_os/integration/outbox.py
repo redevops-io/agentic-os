@@ -47,6 +47,16 @@ class IdempotencyConflict(ValueError):
     """The same idempotency key was presented with different content."""
 
 
+class GuardRequired(RuntimeError):
+    """An outbox built with ``require_guard=True`` was asked to run an effect with no guard: nothing leaves without one."""
+
+
+#: the moments of ``execute`` a test can interrupt (a hook that kills the process stands in for a crash at that point). ``claimed``: the row left
+#: ``pending``; ``reserved``: the guard allowed it and took the allowance; ``dispatched``: the single-use door was taken, the provider has not been
+#: called; ``returned``: the provider answered (or timed out), nothing is settled yet; ``settled``: the allowance is settled, the row is not final yet.
+HOOK_POINTS = ("claimed", "reserved", "dispatched", "returned", "settled")
+
+
 @dataclass(frozen=True)
 class Effect:
     tenant: str
@@ -209,8 +219,13 @@ Lookup = Callable[[Effect], LookupResult]
 
 
 class EffectOutbox:
-    def __init__(self, path: str, *, clock: Callable[[], float] = time.time) -> None:
+    def __init__(self, path: str, *, clock: Callable[[], float] = time.time, require_guard: bool = False,
+                 hooks: Optional[Callable[[str, str], None]] = None) -> None:
         self.clock = clock
+        #: when True, :meth:`execute` and :meth:`run_pending` refuse to run without a guard (raising :class:`GuardRequired`)
+        self.require_guard = require_guard
+        #: ``hooks(point, effect_id)`` is called at each of ``HOOK_POINTS``; it is a test seam and does nothing by default
+        self.hooks = hooks
         self._db = SqliteFile(path, _SCHEMA, what="effect outbox")
 
     def close(self) -> None:
@@ -270,6 +285,8 @@ class EffectOutbox:
     # ── execute ──────────────────────────────────────────────────────────────────────────────────────
     def execute(self, effect_id: str, sender: Sender, guard: Optional[OutboundGuard] = None) -> str:
         """Run one pending effect. Returns its state afterwards. An effect that is not ``pending`` is never run again."""
+        if guard is None and self.require_guard:
+            raise GuardRequired("this outbox runs nothing without a guard (consent, provider policy, binding, authorization)")
         now = self.clock()
         with self._db.tx() as c:                                     # 1. claim: committed before the provider is ever called
             cur = c.execute("UPDATE effects SET state='unknown_outcome', attempts=attempts+1, started_at=? WHERE effect_id=? AND state='pending'",
@@ -278,14 +295,17 @@ class EffectOutbox:
                 r = c.execute("SELECT state FROM effects WHERE effect_id=?", (effect_id,)).fetchone()
                 return r["state"] if r else ""
             self._log(c, effect_id, "claimed", "")
+        self._hook("claimed", effect_id)
         effect = self.effect_of(effect_id)
         if guard is not None:                                         # 2. the last-moment checks, after the claim and before the call
             verdict = guard.check_before_send(effect)
             if verdict.allowed:
+                self._hook("reserved", effect_id)
                 verdict = guard.begin_dispatch(effect, verdict)         # revocation / kill switch read again; the single-use door
             if not verdict.allowed:
                 self._finish(effect_id, FAILED, failure_code=verdict.code, error=verdict.reason, event="blocked")
                 return FAILED
+            self._hook("dispatched", effect_id)
         else:
             verdict = None
         try:                                                          # 3. the call
@@ -294,8 +314,10 @@ class EffectOutbox:
             out = SendOutcome("rejected", error=str(e))
         except Exception as e:  # noqa: BLE001 - a timeout or crash after the request left means we do not know
             out = SendOutcome("unknown", error=f"{type(e).__name__}: {e}")
+        self._hook("returned", effect_id)
         if guard is not None and verdict is not None:
             guard.finished(effect, verdict, out.kind)
+        self._hook("settled", effect_id)
         if out.kind == "sent":
             self._finish(effect_id, SENT, provider_ref=out.provider_ref, event="sent")
             return SENT
@@ -307,6 +329,10 @@ class EffectOutbox:
             self._log(c, effect_id, "unknown", out.error)
         return UNKNOWN
 
+    def _hook(self, point: str, effect_id: str) -> None:
+        if self.hooks is not None:
+            self.hooks(point, effect_id)
+
     def _finish(self, effect_id: str, state: str, *, provider_ref: str = "", failure_code: str = "", error: str = "", event: str) -> None:
         with self._db.tx() as c:
             c.execute("UPDATE effects SET state=?, finished_at=?, provider_ref=?, failure_code=?, last_error=? WHERE effect_id=? AND state IN ('unknown_outcome','sent')",
@@ -315,6 +341,8 @@ class EffectOutbox:
 
     def run_pending(self, senders: Mapping[str, Sender], guard: Optional[OutboundGuard] = None, *, limit: int = 100) -> Dict[str, int]:
         """Execute ``pending`` effects only, oldest first. ``unknown_outcome`` rows are never touched here."""
+        if guard is None and self.require_guard:
+            raise GuardRequired("this outbox runs nothing without a guard (consent, provider policy, binding, authorization)")
         with self._db.tx() as c:
             ids = [(r["effect_id"], r["provider"]) for r in c.execute("SELECT effect_id, provider FROM effects WHERE state='pending' ORDER BY created_at, effect_id LIMIT ?", (limit,))]
         stats = {s: 0 for s in STATES}

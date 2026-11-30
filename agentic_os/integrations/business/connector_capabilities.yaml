@@ -48,6 +48,14 @@ providers:
       crm.contact.upsert:  {status: VERIFIED, tier: 2, write: true,  verification: contract}
       crm.note.create:     {status: VERIFIED, tier: 2, write: true,  verification: contract}
 
+  twenty:
+    auth: api_key
+    capabilities:
+      crm.person.read:               {status: VERIFIED, tier: 1, write: false, verification: contract}
+      crm.person.upsert:             {status: VERIFIED, tier: 2, write: true,  verification: contract}
+      crm.opportunity.create:        {status: VERIFIED, tier: 2, write: true,  verification: contract}
+      crm.opportunity.update_stage:  {status: VERIFIED, tier: 2, write: true,  verification: contract}
+
   stripe:
     auth: api_key
     capabilities:
@@ -234,6 +242,16 @@ provider_policies:
       - {name: live_global, limit: 100, period_seconds: 1, scope: credential}       # the sandbox limit is 25/s: configure the binding's environment
     cost: {currency: USD, metered_by: none, default_cost_minor: 0}
 
+  twenty:
+    policy_version: "2026-11-30"
+    restricted: false                       # the customer's own CRM (their cloud workspace or a self-hosted instance): no platform data-use terms apply to their own records
+    terms_ref: "the customer's own Twenty workspace or self-hosted instance; Twenty's published API rate limit was NOT read, the quota below is a conservative local bound"
+    environments: [sandbox, production]
+    supported_operations: [crm.person.upsert, crm.opportunity.create, crm.opportunity.update_stage]
+    quotas:
+      - {name: local_api_rate, limit: 60, period_seconds: 60, scope: credential}
+    cost: {currency: USD, metered_by: none, default_cost_minor: 0}
+
   hubspot:
     policy_version: "2026-11-30"
     restricted: false
@@ -298,6 +316,13 @@ provider_onboarding:
     scopes_note: "a restricted API key's permissions are set on the key; the product does not read them"
     approvals: []
     sandbox: {available: true, note: "sandboxes and test keys; no funds move; the sandbox rate limit is lower than live"}
+
+  twenty:
+    display_name: "Twenty CRM (the customer's own workspace or a self-hosted instance)"
+    required_scopes: []
+    scopes_note: "a Twenty API key carries the workspace role it was made with; the product does not read it"
+    approvals: []
+    sandbox: {available: true, note: "a throwaway self-hosted instance (local container) with synthetic records"}
 
   hubspot:
     display_name: "HubSpot"

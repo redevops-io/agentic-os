@@ -32,6 +32,7 @@ items:
   - {provider: gmail, aspect: provider_policy, class: fixture-tested, evidence: [tests/test_integration_foundation.py], note: "send rate; the user-data policy was not read from an official page, so the provider is treated as restricted"}
   - {provider: stripe, aspect: provider_policy, class: fixture-tested, evidence: [tests/test_integration_foundation.py], note: "global request rate; the sandbox limit differs"}
   - {provider: hubspot, aspect: provider_policy, class: fixture-tested, evidence: [tests/test_integration_foundation.py], note: "private-app burst limit"}
+  - {provider: twenty, aspect: provider_policy, class: fixture-tested, evidence: [tests/test_integration_foundation.py], note: "the customer's own CRM (cloud workspace or self-hosted): a conservative local rate bound, no data-use terms; Twenty's published limit was not read"}
 
   # ── provider-neutral foundation ──
   - {provider: "*", aspect: durable_inbox, class: fixture-tested, evidence: [tests/test_integration_durable_inbox.py, tests/test_integration_webhooks.py], note: "crash recovery, lease fencing, concurrent workers and processes, DLQ, replay window"}
