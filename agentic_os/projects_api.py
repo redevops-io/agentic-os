@@ -3095,11 +3095,18 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
         if _os.environ.get("AGENTIC_OS_W1_DIR", "").strip():       # workflow W1 (lead to conversion): opt-in; imported only then (it needs runtime-contracts' integration contracts)
             from agentic_os.integration import w1_service as _w1
             _w1.register_context(_caps)
+        _w2 = None
+        if _os.environ.get("AGENTIC_OS_W2_DIR", "").strip():       # workflow W2 (omnichannel customer communication through Chatwoot): opt-in, imported only then
+            from agentic_os.integration import w2_service as _w2
+            _w2.register_context(_caps)
         if LocalAgentStore.from_env() is not None:                  # an installed desktop (its per-user directory is set), as for the agent routes above
             if _w1 is not None:
                 _approval_policies = {**_approval_policies, **_w1.install_from_env(
                     app, center=_pages.center if _pages is not None else None, app_store=getattr(app.state, "app_store", None),
                     context_store=_ucs.from_env(), require_person=desktop_api.require_local_person)}
+            if _w2 is not None:
+                _approval_policies = {**_approval_policies, **_w2.install_from_env(
+                    app, center=_pages.center if _pages is not None else None, context_store=_ucs.from_env(), require_person=desktop_api.require_local_person)}
             _approval_policies = {**_approval_policies, **context_api.mount(
                 app, store=_ucs.from_env(), app_store=getattr(app.state, "app_store", None), registry=_caps)}
 

@@ -24,12 +24,17 @@ TENANT_ACTOR = "person:"
 OPERATION_TITLES = {
     "crm.person.upsert": "Add or update a person in your CRM", "crm.opportunity.create": "Create an opportunity in your CRM",
     "crm.opportunity.update_stage": "Move an opportunity to a new stage", "email.message.send": "Send an email", "chat.message.send": "Send a chat message",
+    "support.note.create": "Write a private note in your inbox", "support.conversation.assign": "Hand a conversation to a person",
+    "support.conversation.set_status": "Open, resolve or snooze a conversation",
 }
 CAPABILITY_LABELS = {
     "comms.send": ("Send a message", "external_communication", "external_communication", "standing_policy", ["messaging"]),
     "crm.person.upsert": ("Add or update a person in your CRM", "record_write", "generic", "terms_grant", ["crm"]),
     "crm.opportunity.create": ("Create an opportunity in your CRM", "record_write", "generic", "terms_grant", ["crm"]),
     "crm.opportunity.update_stage": ("Move an opportunity to a new stage", "record_write", "generic", "terms_grant", ["crm"]),
+    "support.note.create": ("Write a private note in your inbox", "record_write", "generic", "terms_grant", ["chat"]),
+    "support.conversation.assign": ("Hand a conversation to a person", "record_write", "generic", "terms_grant", ["chat"]),
+    "support.conversation.set_status": ("Open, resolve or snooze a conversation", "record_write", "generic", None, ["chat"]),
 }
 IDEMPOTENCY_TTL_S = 24 * 3600
 _KEY = re.compile(r"^[A-Za-z0-9._:-]{8,128}$")
@@ -207,12 +212,29 @@ class IntegrationHub:
                         "standing_authority": standing, "roles": [r["id"] for r in roles if n in (r.get("capabilities") or [])]})
         return out
 
+    @staticmethod
+    def _authorities(provider: str, ops: List[str], channels: List[str]) -> List[str]:
+        """Which kinds of standing authority this provider can ever be given: ``standing_policy`` (routine messages: it has a channel and a verified send) and ``terms_grant``
+        (record writes: a verified write that is not a send and that an allowance may cover). A screen offers a provider under each kind it lists, rather than guessing from its channels."""
+        from .outbound import OPS as _OPS   # noqa: PLC0415
+        from .standing_authorization import MAX_STANDING_TIER, registry_operation   # noqa: PLC0415
+        each_time = {o.operation for o in _OPS.values() if not o.grants}
+        out = []
+        verified = [(o, registry_operation(provider, o)) for o in ops]
+        if channels and any(o.endswith(".send") and i and i.verified and i.write and not i.human_required and i.gateway_tier <= MAX_STANDING_TIER for o, i in verified):
+            out.append("standing_policy")
+        if any(not o.endswith((".send", ".read", ".find")) and o not in each_time and i and i.verified and i.write and not i.human_required and i.gateway_tier <= MAX_STANDING_TIER
+               for o, i in verified):
+            out.append("terms_grant")
+        return out
+
     def providers(self) -> List[Dict[str, Any]]:
         out = []
         for c in self.b.status.catalog():
             ops = c["operations"]
-            channels = sorted({"email" if o.startswith("email.") else c["provider"].split("_")[0] for o in ops if o.startswith(("email.", "chat."))})
+            channels = list(c.get("channels") or ()) or sorted({"email" if o.startswith("email.") else c["provider"].split("_")[0] for o in ops if o.startswith(("email.", "chat."))})
             out.append({"id": c["provider"], "label": c["display_name"], "channels": channels, "operations": ops, "modes": c["connectivity_modes"],
+                        "authorities": self._authorities(c["provider"], ops, channels),
                         "environments": c["environments"], "has_connectivity_check": c["has_connectivity_check"],
                         "onboarding": {"required_scopes": c["required_scopes"], "approvals": c["approvals"], "scopes_note": c["scopes_note"], "sandbox": c["sandbox"]},
                         "integration_class": (c.get("capability_class") or {}).get("overall")})
@@ -343,15 +365,18 @@ class IntegrationHub:
         ops = [o for o in (prov["operations"] if prov else [])]
         currency = self._currency(b.provider)
         if authority == "terms_grant":
-            return _doc("form", form=C.grant_form(binding=self._summary(binding_id), operations=[o for o in ops if not o.endswith((".send", ".read", ".find"))] or ops, currency=currency, op_labels=OPERATION_TITLES))
+            from .outbound import OPS as _OPS   # noqa: PLC0415
+            approved_each_time = {o.operation for o in _OPS.values() if not o.grants}                  # a post, a refund, a status change: a person approves each, no allowance covers it
+            return _doc("form", form=C.grant_form(binding=self._summary(binding_id), operations=[o for o in ops if not o.endswith((".send", ".read", ".find")) and o not in approved_each_time] or ops,
+                                                  currency=currency, op_labels=OPERATION_TITLES))
         if authority != "standing_policy":
             raise UiError(422, "invalid", "authority is standing_policy or terms_grant.", fields=[field_error("/authority", "enum", "Choose standing_policy or terms_grant.")])
         from .standing_authorization import MAX_STANDING_TIER, registry_operation   # noqa: PLC0415
         eligible = []
         for o in ops:
             info = registry_operation(b.provider, o)
-            if info and info.verified and info.write and not info.human_required and info.gateway_tier <= MAX_STANDING_TIER:
-                eligible.append(o)
+            if info and info.verified and info.write and not info.human_required and info.gateway_tier <= MAX_STANDING_TIER and (o.endswith(".send") or not (prov or {}).get("channels")):
+                eligible.append(o)             # a standing policy covers messages; a provider that also holds records (an inbox) offers its record writes as an allowance, not here
         return _doc("form", form=C.policy_form(binding=self._summary(binding_id), channels=(prov or {}).get("channels") or [], operations=eligible, currency=currency, op_labels=OPERATION_TITLES),
                     notes=[] if eligible else ["Nothing this connection can do may run on its own: every message needs your approval."])
 

@@ -158,6 +158,16 @@ CODES: Dict[str, Tuple[str, str]] = {
     "credential_missing": ("No credential stored", "Add the credential this connection refers to."),
     "no_connectivity_check_available": ("Cannot be checked from here", "The product has no check for this provider. Confirm it in the provider's own console."),
     "connectivity_not_checked": ("Not checked yet", "Run the check."),
+    "conversation_unknown": ("Not one of your inbox's conversations", "Replies go only into a conversation your inbox delivered to this product."),
+    "conversation_binding_mismatch": ("The conversation belongs to another connection", "It was delivered through a different inbox connection than the one this reply is for."),
+    "conversation_subject_mismatch": ("Not this conversation's contact", "The person this reply is addressed to is not the contact of that conversation on that channel."),
+    "whatsapp_production_gated": ("A person answers WhatsApp in production", "Automated WhatsApp replies in production are not enabled yet. Answer in your inbox."),
+    "placeholder_unresolved": ("The message still has a blank to fill", "Something in the text (such as an appointment time) has not been filled in yet."),
+    "human_agent_manual_only": ("Only a person's own reply may use this", "The Human Agent tag is for a reply a person wrote and approved: no standing permission and no automated draft."),
+    "human_agent_window_expired": ("Past the Human Agent window", "The tag covers seven days after the person last wrote."),
+    "unsubscribe_missing": ("Needs an unsubscribe line", "An email that is not a direct answer must tell the person how to stop receiving them."),
+    "unsupported_channel": ("This inbox does not list that channel", "The connection's rules do not cover the channel this message would travel on."),
+    "unknown_template_class": ("Not a template this channel has", "That template class does not exist on this channel."),
     "paid_connectivity_not_authorized": ("A paid connection needs your say-so", "Switching to a metered connection needs an authorization with a spending cap."),
 }
 
@@ -174,6 +184,7 @@ CHANNELS: Dict[str, Dict[str, Any]] = {
     "instagram": {"label": "Instagram", "recipient": {"kind": "handle", "label": "Account", "masked_example": "a***"}, "quiet_hours": True, "templates": False},
     "telegram": {"label": "Telegram", "recipient": {"kind": "handle", "label": "Account", "masked_example": "a***"}, "quiet_hours": True, "templates": False},
     "slack": {"label": "Slack", "recipient": {"kind": "handle", "label": "Account", "masked_example": "a***"}, "quiet_hours": True, "templates": False},
+    "web": {"label": "Website chat", "recipient": {"kind": "handle", "label": "Visitor", "masked_example": "a***"}, "quiet_hours": True, "templates": False},
     "sms": {"label": "Text message", "recipient": {"kind": "phone", "label": "Phone number", "masked_example": "+49 *** ***12"}, "quiet_hours": True, "templates": False},
 }
 

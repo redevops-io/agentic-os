@@ -20,6 +20,12 @@ modules:
     enforcement: GUARDED
     evidence: ["tests/test_outbound_bypass.py::test_an_adapter_called_directly_sends_nothing", "tests/test_outbound_bypass.py::test_the_http_adapter_is_governed_the_same_way"]
     note: "GovernedAdapter: deliver() demands a ticket from the boundary's own mint; HttpAdapter is the W1 adapter"
+  agentic_os/integration/chatwoot_adapter.py:
+    provider: "chatwoot (the customer's own inbox: a reply, a private note, an assignment, a status change)"
+    effect: send
+    enforcement: GUARDED
+    evidence: ["tests/test_w2_boundary.py::test_the_chatwoot_adapter_sends_nothing_without_a_ticket_the_boundary_issued_for_that_effect"]
+    note: "W2: a GovernedAdapter; deliver() demands a ticket from the boundary's own mint; fixture-tested against chatwoot_sim and a MockTransport, never a Chatwoot"
   agentic_os/integration/legacy_adapters.py:
     provider: "postmark/gmail/smtp, slack/teams/google chat, postiz, meta, twenty, lago"
     effect: send
@@ -34,7 +40,7 @@ modules:
     effect: send
     enforcement: GUARDED
     evidence: ["tests/test_outbound_bypass.py::test_the_registry_has_exactly_the_declared_outbound_capabilities_and_each_handler_belongs_to_this_boundary"]
-    note: "comms.send, crm.person.upsert, crm.company.upsert, crm.opportunity.create, crm.opportunity.update_stage, social.post.publish, billing.refund.execute: all behind OutboundBoundary"
+    note: "comms.send, crm.person.upsert, crm.company.upsert, crm.opportunity.create, crm.opportunity.update_stage, social.post.publish, billing.refund.execute, support.note.create, support.conversation.assign, support.conversation.set_status: all behind OutboundBoundary"
   agentic_os/agent_gateway/capabilities.py:
     provider: "Mission Runtime (this host)"
     effect: write
