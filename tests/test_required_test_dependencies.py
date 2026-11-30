@@ -21,7 +21,8 @@ TESTS = ROOT / "tests"
 
 #: importable module -> distribution. Absent => the suite is broken, not "skipped".
 REQUIRED = {"jsonschema": "jsonschema", "duckdb": "duckdb", "yaml": "pyyaml", "httpx": "httpx", "httpx2": "httpx2", "fastapi": "fastapi",
-            "uvicorn": "uvicorn", "cryptography": "cryptography", "pydantic": "pydantic", "runtime_contracts": "runtime-contracts"}
+            "uvicorn": "uvicorn", "cryptography": "cryptography", "pydantic": "pydantic", "runtime_contracts": "runtime-contracts",
+            "pypdf": "pypdf"}      # the shipped build reads PDFs: its tests must never silently skip (agentic_os/knowledge)
 #: modules a test may legitimately skip on (optional extras / external tooling), each with the reason it is optional.
 OPTIONAL = {"psycopg": "postgres extra; needs a server", "playwright": "browser tests; opt-in", "agent_harness": "external repository",
             "reel": "app-local package", "redevops_connectors": "projects/connectors extra", "fastmcp": "mcp extra; CI checks it separately",

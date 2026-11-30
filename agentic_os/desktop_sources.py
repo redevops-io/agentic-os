@@ -63,7 +63,6 @@ from .evidence_query.audit import JsonlAuditSink, new_receipt
 from .local_capability import SESSION_SCOPE_KEY, LocalCapability, b64url
 from .mission.control_auth import any_token_configured, bearer_of, token_matches
 from .mission.integrity import AnchorFile, IntegrityError, anchor_key_from_env
-from .sources import CountingIndexer
 
 log = logging.getLogger(__name__)
 
@@ -329,7 +328,11 @@ class DesktopSourceAuthority:
         self._wake = threading.Event()
         self._exit_hook = False
         self._indexer: Any = None
-        self.indexer = indexer if indexer is not None else CountingIndexer()
+        self._owns_indexer = indexer is None
+        if indexer is None:                                    # real, local, private and session-scoped; imported here so the knowledge code loads only when used
+            from .knowledge.local_indexer import LocalKnowledgeIndexer
+            indexer = LocalKnowledgeIndexer()
+        self.indexer = indexer
         capability.add_session_end_listener(self._sessions_ended)     # sign-out, expiry and eviction revoke before they return
 
     # the index the scans fill: whatever it holds for a source is dropped with the registration; a retrieval path of it asks this object first
@@ -339,6 +342,8 @@ class DesktopSourceAuthority:
 
     @indexer.setter
     def indexer(self, value: Any) -> None:
+        if self._indexer is not None and value is not self._indexer:
+            self._owns_indexer = False                         # a replaced default is not ours to close any more (it never made a directory unless used)
         self._indexer = value
         if hasattr(value, "authorize") and getattr(value, "authorize") is None:
             value.authorize = self.authorize_current
@@ -465,6 +470,25 @@ class DesktopSourceAuthority:
         """For the provider's listing: the request's own session (:data:`current_session`), or nothing."""
         return self.live_projections_for(current_session.get(), project_id)
 
+    def agent_registrations(self, project_id: str) -> List[tuple]:
+        """``[(session, projection)]`` for every live registration of ``project_id``, for an agent reading CONTENT through ``knowledge.search``. The caller
+        reads each one as that session (``acting_as``), so every read still asks the registration itself (lease, revocation epoch) and is discarded if
+        it ended meanwhile; this method only says which registrations exist now."""
+        with self._lock:
+            return [(r.session, dict(r.projection)) for r in self._registrations
+                    if r.project == project_id and not r.pending and not r.revoked and self._alive(r.session)]
+
+    def agent_projections(self, project_id: str) -> List[Dict[str, Any]]:
+        """For a connected AGENT, which calls with its own bearer token and so has no session: the sources of every session that is live NOW.
+
+        This is the person's own registrations, seen by an agent they connected and gave ``sources.read``; it is not a second authority. It is
+        judged by the same liveness check as every other read, so sign-out, expiry, Remove and shutdown end an agent's view at the instant they end
+        the person's (the registration is gone from the table before their response returns). Nothing is cached here. The shape is the listing's:
+        names and locations, never file content."""
+        with self._lock:
+            return [dict(r.projection) for r in self._registrations
+                    if r.project == project_id and not r.pending and not r.revoked and self._alive(r.session)]
+
     def lease(self, session: Any, project_id: str, source_id: str) -> Lease:
         """A handle on the registration, or :class:`SourceRevoked` (unknown, another session's, another project's, ended)."""
         with self._lock:
@@ -561,6 +585,12 @@ class DesktopSourceAuthority:
             self._detach(gone)
             self._proposals = []
         self._finish_revoked(gone, "shutdown")
+        close_indexer = getattr(self._indexer, "close", None) if self._owns_indexer else None
+        if callable(close_indexer):                            # the default indexer's private directory goes with the process
+            try:
+                close_indexer()
+            except Exception as e:                             # noqa: BLE001
+                log.warning("source registration: the index directory could not be removed (%s)", type(e).__name__)
 
     # ------------------------------------------------------------------ expiry that does not wait for a request
     def _ensure_sweeper(self) -> None:

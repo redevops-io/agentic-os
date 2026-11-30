@@ -132,7 +132,9 @@ def test_uia07_the_sidekick_registers_a_folder_it_is_listed_this_session_only_an
         confirm = [r for r in log["responses"] if r.url.endswith("/api/sources/confirm")]
         assert len(confirm) == 1 and confirm[0].status == 200
         body = confirm[0].json()
-        assert body[0]["stats"]["indexed"] == 2 and body[0]["location"] == os.path.realpath(product.folder)
+        # b.md is indexed; a.pdf holds the word "synthetic", which is not a PDF, so the real indexer reports it ("malformed", or "pdf_unavailable" without pypdf) instead of counting it
+        assert body[0]["stats"]["indexed"] == 1 and sum(body[0]["stats"]["index_skipped"].values()) == 1
+        assert body[0]["location"] == os.path.realpath(product.folder)
         go_view(page, "Sources")
         page.get_by_text(re.compile(r"uisample.*\(this session only\)")).first.wait_for()
         shot(page, "dsrc-3-sources-listed")

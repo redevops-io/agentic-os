@@ -7,6 +7,9 @@ Commands (fail closed: anything else prints the usage on stderr and exits 2 WITH
                `--exit-on-stdin-eof`: shut down cleanly when stdin reaches EOF (the launcher
                keeps the write end of that pipe open for as long as it lives)
     bootstrap  device-readiness / one-click install brain (posture + LLM + install)
+    extract-text PATH [--max-bytes N]
+               print one JSON object (the text extracted from one file, or why not) and exit; starts no server. The knowledge
+               indexer re-executes the sidecar with this command to parse PDF and DOCX files in a disposable child process
     help, -h, --help
                print the usage on stdout and exit 0
 With no argument, or with an unknown command or option, nothing is started: no server, no port, no launch code, no file is
@@ -70,6 +73,9 @@ commands:
   agent connect|list|disconnect|status
                                 connect an external agent (Claude Desktop, Gemini CLI, a local model) to this installation with
                                 its own scoped, expiring credential; list or revoke them (agent --help for the options)
+  extract-text PATH [--max-bytes N]
+                                print the text extracted from one file as a JSON object (used internally to parse documents in a
+                                disposable child process; starts nothing)
   help, -h, --help              print this text and exit 0
 
 Any other command or option prints this text on standard error and exits 2; nothing is started.
@@ -79,7 +85,7 @@ SERVE_FLAGS = ("--exit-on-stdin-eof",)
 
 
 def parse_args(argv):
-    """Pure parser. Returns (action, flags): action is one of "serve", "bootstrap", "help" (usage on stdout, exit 0) or
+    """Pure parser. Returns (action, flags): action is one of "serve", "bootstrap", "agent", "extract-text", "help" (usage on stdout, exit 0) or
     "error" (usage on stderr, exit 2). Nothing here touches the filesystem, a socket or any stream."""
     if not argv:
         return "error", ()
@@ -94,6 +100,11 @@ def parse_args(argv):
         # connect, list or disconnect an external agent (agentic_os/local_agents.py). Its own arguments are parsed there; like the
         # other commands it starts no server and prints no launch code.
         return "agent", tuple(rest)
+    elif cmd == "extract-text":
+        # one file in, one JSON object out (agentic_os/knowledge/extract_worker.py parses and validates its own arguments).
+        if any(a in HELP_FLAGS for a in rest[:1]):
+            return "help", ()
+        return ("extract-text", tuple(rest)) if rest else ("error", ())
     else:
         return "error", ()
     if any(a not in allowed + HELP_FLAGS for a in rest):
@@ -117,6 +128,10 @@ def main(argv=None) -> int:
         sys.stderr.write(USAGE)
         sys.stderr.flush()
         return 2
+    if action == "extract-text":
+        # Before the profile and before anything of the control plane: a disposable worker needs neither, and it must not create state.
+        from agentic_os.knowledge.extract_worker import run as _extract_text
+        return _extract_text(list(flags))
     # The profile is decided HERE, explicitly, before any part of the control plane is imported: a packaged build never takes its security
     # posture from a missing setting (agentic_os/desktop_profile.py). With nothing set this selects `production` with durable authority and
     # replay stores in the per-user state directory.

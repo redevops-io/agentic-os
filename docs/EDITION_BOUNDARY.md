@@ -25,6 +25,9 @@ fails closed on a missing or different one. Nothing here decides which tenant a 
 | Local single-user identity from the local profile; no identity taken from a request header; no implicit admin bypass | `local_capability.py`, `permissions.py` |
 | Extension seams with working standalone defaults (`overlays.set_*`, `execution_context.set_*`) | `overlays.py`, `execution_context.py` |
 | A request for an enterprise capability without the enterprise package fails closed with a named missing-capability error | `app_gate.py`, `tool_actions.py`, `trusted_import.py` |
+| User context for Sidekick and applications: one person's own preferences, rules, terms, objectives and workflow conventions in a private local file. Capabilities DECLARE the keys they honour; context changes what is proposed, never an approval, grant, policy or egress decision. Export and import are a local file operation | `user_context/*`, `sidekick/followup.py`, `projects/context_api.py` |
+| Local knowledge retrieval over folders the person registers: one session-scoped lease per source (no per-document permissions), full-text search, extractive answers with citations | `knowledge/*`, `sources_rag.py`, `desktop_sources.py` |
+| Model egress authorization: the person authorizes each model endpoint for named kinds of their own content; a configured endpoint authorizes nothing | `model_egress.py` |
 
 ### Enterprise only (must not be in this artifact)
 
@@ -35,6 +38,7 @@ fails closed on a missing or different one. Nothing here decides which tenant a 
 | Multi-tenant authorization as a managed capability: tenant provisioning and onboarding, resolving which tenant an external identity belongs to, cross-tenant delegation, per-tenant secret namespaces | vocabulary check |
 | Revocation across conversations, caches and hosts; stale-cache invalidation | pinned (no cross-host field) |
 | Permission-aware retrieval; end-to-end document, row, column and graph authorization | pinned (no enforcement claim) |
+| Organizational context sharing with access control (shared packs, roles, approval of shared entries); retrieval that decides per principal which documents a query may touch (per-document ACLs, tenant- and role-scoped allow-lists) | pinned (no sharing field in an entry; no per-document permission in retrieval) |
 | Cross-host tenant authorization | pinned (no tenant argument on `authorize`: the tenant is the authenticated identity's) |
 | Any dependency of this runtime on an enterprise identity or permission service | import check |
 
@@ -45,6 +49,7 @@ fails closed on a missing or different one. Nothing here decides which tenant a 
 | B1 | Tenant-scoped tokens and tenant visibility | **Community (owner decision 2026-11-27: preserve tenant isolation and explicit permission scope).** `AGENTIC_OS_TENANT_TOKENS`, `AGENTIC_OS_TENANT_LIMITS`, a 404 for another tenant's mission, tenant-aware drill-down, tenant-scoped agent tokens, grants, governed writes and application state. The modules that read the tenant settings are catalogued, so a new one is a reviewed change. Replaces the 2026 decision that this was enterprise and not an isolation guarantee. |
 | B2 | Single-host capability revocation epochs | **Community.** |
 | B3 | Tenant and epoch fields on grants | **Enforced.** A permissions `Grant` carries `tenant` and `revocation_epoch`. A tenant-scoped grant matches only an identity of that tenant, including for privileged roles unless a role is named in `global_privileged_roles`; a missing or different tenant is refused, and an epoch bump ends older grants at the next decision. `authorize()` takes no tenant argument: it is the authenticated identity's. `tests/test_edition_boundary.py` checks the enforcement itself, so the fields can never become decoration. |
+| B4 | Retrieval authorization beyond tenant isolation: per-document and per-principal decisions | **Enterprise.** Tenant isolation (rows scoped to a tenant, fail-closed) stays Community (B1). This edition imports no such code from any retrieval library (`tests/test_user_context_edition.py`). |
 
 Distributed tenant identity, permission-aware retrieval and cross-host tenant authorization remain enterprise whatever the vocabulary in this
 tree says.

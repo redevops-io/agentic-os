@@ -50,7 +50,7 @@ def test_first_party_names_are_the_pins_plus_this_checkout():
 
 def test_lock_names_are_normalised_distribution_names():
     names = lock_names()
-    assert len(names) == 21 and "idna" in names and "agentic-os" not in names
+    assert len(names) == 22 and "idna" in names and "agentic-os" not in names
     assert not names & fp.first_party_names()
 
 
@@ -181,7 +181,7 @@ def test_cli_fails_with_one_clear_message_and_no_output_on_inconsistency(tmp_pat
 def test_cli_summary_counts(tmp_path):
     wh = make_wheelhouse(tmp_path, fp.first_party_names(), lock_names())
     r = run_tool("summary", "--wheelhouse", str(wh), "--lock", str(PK / "locks/requirements-linux.lock"))
-    assert r.returncode == 0 and r.stdout.strip() == "26 wheels = 21 third-party + 5 first-party"
+    assert r.returncode == 0 and r.stdout.strip() == "27 wheels = 22 third-party + 5 first-party"
 
 
 def test_cli_lock_with_a_missing_file_is_a_clear_error(tmp_path):
