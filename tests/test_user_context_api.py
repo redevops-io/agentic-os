@@ -23,6 +23,7 @@ def add(w, **body):
 def test_state_declarations_and_an_empty_store(w):
     st = w.get("/api/context/state").json()
     assert st["state"] == "empty" and st["entries"] == 0 and st["limit"] == 500 and "not encrypted" in st["storage_note"]
+    assert st["knowledge"]["engine"] in ("fts5", "python-bm25") and st["knowledge"]["docx"] is True and st["knowledge"]["isolated"] == "child-process"
     d = w.get("/api/context/declarations").json()
     cap = next(c for c in d["capabilities"] if c["capability_id"] == "operations.record_followup")
     assert {"followup.rules", "followup.owner", "followup.skip_below"} <= {k["key"] for k in cap["keys"]}

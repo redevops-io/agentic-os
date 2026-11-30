@@ -120,7 +120,8 @@ def mount(app: Any, *, store: UserContextStore, app_store: Any, registry: Capabi
         counts: Dict[str, int] = {}
         for e in rows:
             counts[e.kind] = counts.get(e.kind, 0) + 1
-        return {**st, "revision": store.revision(), "entries": len(rows), "by_kind": counts, "limit": MAX_ENTRIES, "location": str(store.dir),
+        from agentic_os.knowledge import capabilities as _kc
+        return {**st, "revision": store.revision(), "entries": len(rows), "by_kind": counts, "limit": MAX_ENTRIES, "location": str(store.dir), "knowledge": _kc.report(),
                 "storage_note": "Kept in your own user folder, protected by your operating system's file permissions. It is not encrypted.",
                 "conflicts": len(store.conflicts()) if store.usable else 0}
 
