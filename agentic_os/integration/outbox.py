@@ -29,12 +29,15 @@ import hashlib
 import json
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from ._sqlite import SqliteFile
 from .bindings import BindingStore
 from .consent_store import ConsentStore
 from .provider_policy_table import PolicyDecision, PolicyEnforcer
+
+if TYPE_CHECKING:        # the standing-authorization layer is optional: the outbox imports without it
+    from .standing_authorization import StandingAuthorizer
 
 PENDING, SENT, UNKNOWN, CONFIRMED, FAILED = "pending", "sent", "unknown_outcome", "confirmed", "failed"
 STATES = (PENDING, SENT, UNKNOWN, CONFIRMED, FAILED)
@@ -59,6 +62,12 @@ class Effect:
     cost_minor: int = 0
     last_inbound_at: Optional[float] = None      # for a provider window: when the person last wrote to us
     grant_id: str = ""                  # set when the send runs under a standing grant instead of a per-action approval
+    message_class: str = ""             # the routine class a standing policy covers (acknowledgement, appointment_reminder, ...)
+    content_flags: Tuple[str, ...] = () # classes the sender knows apply (a never-automatic class here always refuses a standing send)
+    cost_declared: bool = False         # True when ``cost_minor`` (even 0) is the sender's stated estimate rather than an absent value
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "content_flags", tuple(self.content_flags))
 
     @property
     def effect_id(self) -> str:
@@ -67,6 +76,8 @@ class Effect:
     def content_digest(self) -> str:
         body = {"provider": self.provider, "operation": self.operation, "payload": dict(self.payload), "subject": self.subject, "channel": self.channel,
                 "purpose": self.purpose, "template_class": self.template_class, "cost_minor": self.cost_minor, "grant_id": self.grant_id}
+        if self.message_class or self.content_flags or self.cost_declared:        # absent for every effect that does not use them: digests unchanged
+            body.update(message_class=self.message_class, content_flags=list(self.content_flags), cost_declared=self.cost_declared)
         return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
 
 
@@ -94,6 +105,7 @@ class GuardDecision:
     code: str = "ok"
     reason: str = ""
     policy: Optional[PolicyDecision] = None
+    lease_id: str = ""                  # the standing-authorization reservation backing an allowed execution-time check ("" otherwise)
 
     def canonical_form(self) -> dict:
         return {"allowed": self.allowed, "code": self.code, "reason": self.reason, "policy": self.policy.canonical_form() if self.policy else None}
@@ -104,8 +116,11 @@ class OutboundGuard:
     time (read-only) and at execution time (quota slot taken). Fails closed: a missing binding or policy is a refusal."""
 
     def __init__(self, *, bindings: BindingStore, policies: PolicyEnforcer, consent: Optional[ConsentStore] = None,
-                 clock: Callable[[], float] = time.time) -> None:
+                 clock: Callable[[], float] = time.time, standing: "Optional[StandingAuthorizer]" = None) -> None:
         self.bindings, self.policies, self.consent, self.clock = bindings, policies, consent, clock
+        #: when set, an effect's ``grant_id`` names a compiled standing policy (an ``AuthorityEnvelope`` grant); when not, the older terms-only
+        #: grant in the binding store. Consent, the binding and the provider policy are checked either way, before and independently of it.
+        self.standing = standing
 
     def check(self, effect: Effect, *, execution: bool) -> GuardDecision:
         b = self.bindings.get(effect.tenant, effect.binding_id)
@@ -125,7 +140,13 @@ class OutboundGuard:
         if not pd.allowed:
             return GuardDecision(False, pd.code, pd.reason, pd)
         cost = effect.cost_minor or pd.cost_minor
-        if effect.grant_id:
+        lease = ""
+        if effect.grant_id and self.standing is not None:
+            sd = self.standing.authorize(effect, cost_minor=cost, metered=pd.metered_by != "none", currency=pd.currency, execution=execution)
+            if not sd.allowed:
+                return GuardDecision(False, sd.code, sd.reason, pd)
+            lease = sd.lease_id
+        elif effect.grant_id:
             g = self.bindings.evaluate(effect.tenant, effect.grant_id, operation=effect.operation, cost_minor=cost,
                                        charge_effect_id=effect.effect_id if execution else "", binding_id=effect.binding_id)
             if not g.allowed:
@@ -133,16 +154,41 @@ class OutboundGuard:
         if execution:
             pd = self.policies.evaluate(**args, reserve=True)           # the slot is taken in the transaction that checked it
             if not pd.allowed:
-                if effect.grant_id:
+                if lease:
+                    self.standing.release(lease)
+                elif effect.grant_id:
                     self.bindings.refund_use(effect.tenant, effect.grant_id, effect.effect_id)
                 return GuardDecision(False, pd.code, pd.reason, pd)
-        return GuardDecision(True, "ok", "", pd)
+        return GuardDecision(True, "ok", "", pd, lease_id=lease)
 
     def check_for_approval(self, effect: Effect) -> GuardDecision:
         return self.check(effect, execution=False)
 
     def check_before_send(self, effect: Effect) -> GuardDecision:
         return self.check(effect, execution=True)
+
+    # The life of a standing reservation after the check: dispatch (re-reading revocation and the kill switch), then settle or give back.
+    def begin_dispatch(self, effect: Effect, verdict: GuardDecision) -> GuardDecision:
+        if not verdict.lease_id or self.standing is None:
+            return verdict
+        d = self.standing.begin_dispatch(effect, verdict.lease_id)
+        return verdict if d.allowed else GuardDecision(False, d.code, d.reason, verdict.policy)
+
+    def finished(self, effect: Effect, verdict: GuardDecision, kind: str) -> None:
+        """``kind``: sent | rejected | unknown. A sent effect settles the reservation, a refusal returns it, an unknown outcome keeps it spent."""
+        if not verdict.lease_id or self.standing is None:
+            return
+        if kind == "sent":
+            self.standing.settle(verdict.lease_id)
+        elif kind == "rejected":
+            self.standing.not_executed(verdict.lease_id)
+        else:
+            self.standing.unknown(verdict.lease_id)
+
+    def reconciled(self, effect: Effect, found: bool) -> None:
+        """A reconcile found the effect at the provider (settle) or found no trace of it (return the allowance)."""
+        if self.standing is not None and effect.grant_id:
+            self.standing.reconciled(effect.effect_id, found)
 
 
 _SCHEMA = """
@@ -183,7 +229,8 @@ class EffectOutbox:
         body = json.dumps({"tenant": effect.tenant, "binding_id": effect.binding_id, "provider": effect.provider, "operation": effect.operation,
                            "idempotency_key": effect.idempotency_key, "payload": dict(effect.payload), "subject": effect.subject,
                            "channel": effect.channel, "purpose": effect.purpose, "template_class": effect.template_class,
-                           "cost_minor": effect.cost_minor, "last_inbound_at": effect.last_inbound_at, "grant_id": effect.grant_id},
+                           "cost_minor": effect.cost_minor, "last_inbound_at": effect.last_inbound_at, "grant_id": effect.grant_id,
+                           "message_class": effect.message_class, "content_flags": list(effect.content_flags), "cost_declared": effect.cost_declared},
                           sort_keys=True, default=str)
         with self._db.tx() as c:
             cur = c.execute("INSERT OR IGNORE INTO effects(effect_id,tenant,binding_id,provider,operation,idempotency_key,content_digest,effect,state,created_at) "
@@ -234,15 +281,21 @@ class EffectOutbox:
         effect = self.effect_of(effect_id)
         if guard is not None:                                         # 2. the last-moment checks, after the claim and before the call
             verdict = guard.check_before_send(effect)
+            if verdict.allowed:
+                verdict = guard.begin_dispatch(effect, verdict)         # revocation / kill switch read again; the single-use door
             if not verdict.allowed:
                 self._finish(effect_id, FAILED, failure_code=verdict.code, error=verdict.reason, event="blocked")
                 return FAILED
+        else:
+            verdict = None
         try:                                                          # 3. the call
             out = sender(effect, self.provider_token(effect))
         except DefiniteFailure as e:
             out = SendOutcome("rejected", error=str(e))
         except Exception as e:  # noqa: BLE001 - a timeout or crash after the request left means we do not know
             out = SendOutcome("unknown", error=f"{type(e).__name__}: {e}")
+        if guard is not None and verdict is not None:
+            guard.finished(effect, verdict, out.kind)
         if out.kind == "sent":
             self._finish(effect_id, SENT, provider_ref=out.provider_ref, event="sent")
             return SENT
@@ -273,7 +326,7 @@ class EffectOutbox:
         return stats
 
     # ── reconcile ────────────────────────────────────────────────────────────────────────────────────
-    def reconcile(self, effect_id: str, lookup: Lookup) -> str:
+    def reconcile(self, effect_id: str, lookup: Lookup, guard: Optional[OutboundGuard] = None) -> str:
         """Ask the provider what happened to an ``unknown_outcome`` (or confirm a ``sent``) effect. One lookup per call; at most one caller wins
         a given attempt. Returns the state afterwards. A terminal state is never looked up again."""
         with self._db.tx() as c:
@@ -294,24 +347,31 @@ class EffectOutbox:
                 c.execute("UPDATE effects SET state='confirmed', finished_at=?, provider_ref=COALESCE(NULLIF(?,''),provider_ref), last_error='' "
                           "WHERE effect_id=? AND state IN ('unknown_outcome','sent')", (self.clock(), res.provider_ref, effect_id))
                 self._log(c, effect_id, "confirmed", res.provider_ref)
-                return CONFIRMED
-            if res.found is False and was == UNKNOWN:
+                outcome, state = True, CONFIRMED
+            elif res.found is False and was == UNKNOWN:
                 c.execute("UPDATE effects SET state='failed', finished_at=?, failure_code='absent_at_reconcile', last_error='' WHERE effect_id=? AND state='unknown_outcome'",
                           (self.clock(), effect_id))
                 self._log(c, effect_id, "absent_at_reconcile", "")
-                return FAILED
+                outcome, state = False, FAILED
+            else:
+                outcome, state = None, ""
+        if outcome is not None:
+            if guard is not None:
+                guard.reconciled(self.effect_of(effect_id), outcome)      # settle the standing reservation, or return the allowance
+            return state
+        with self._db.tx() as c:
             c.execute("UPDATE effects SET last_error=? WHERE effect_id=?", (res.error[:200] or "lookup inconclusive", effect_id))
             self._log(c, effect_id, "reconcile_inconclusive", res.error)
             return was
 
-    def reconcile_pending(self, lookups: Mapping[str, Lookup]) -> Dict[str, int]:
+    def reconcile_pending(self, lookups: Mapping[str, Lookup], guard: Optional[OutboundGuard] = None) -> Dict[str, int]:
         """One reconcile attempt for every ``unknown_outcome`` effect whose provider has a lookup."""
         with self._db.tx() as c:
             rows = [(r["effect_id"], r["provider"]) for r in c.execute("SELECT effect_id, provider FROM effects WHERE state='unknown_outcome' ORDER BY created_at")]
         stats = {s: 0 for s in STATES}
         for eid, provider in rows:
             if provider in lookups:
-                stats[self.reconcile(eid, lookups[provider])] += 1
+                stats[self.reconcile(eid, lookups[provider], guard)] += 1
         return stats
 
     def release_for_retry(self, effect_id: str, *, actor: str, reason: str) -> bool:
