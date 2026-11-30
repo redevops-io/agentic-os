@@ -445,6 +445,9 @@ def install_from_env(app: Any, *, center: Any, app_store: Any, context_store: An
         return {}
     svc = W1Service(root, load_config(root), app_store=app_store, context_store=context_store)
     app.state.w1 = svc
+    gw = getattr(app.state, "governed_writes", None)
+    if gw is not None:
+        gw.halted = svc.approvals.halted            # one kill switch: a halted tenant's approved governed writes are not performed either
     if center is not None:
         center.sources[SOURCE] = OutboundApprovalSource(svc)
     return mount(app, svc, require_person)
