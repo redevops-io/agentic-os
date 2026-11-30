@@ -312,3 +312,66 @@ def test_the_parent_ingest_shape_is_kept_but_never_skips_verification(tmp_path, 
 def test_a_durable_inbox_needs_a_file(tmp_path):
     with pytest.raises(ValueError):
         DurableEventInbox(":memory:")
+
+
+# ── the HTTP route, mounted on an app the way the gate-notify callback is ────────────────────────────────
+def _app(tmp_path, clock, env=None):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from agentic_os.integration import webhook_route
+    app = FastAPI()
+    e = {"AGENTIC_OS_WEBHOOKS": "1", "AGENTIC_OS_WEBHOOK_DB": str(tmp_path / "w.db"),
+         "AGENTIC_OS_WEBHOOK_SECRET_STRIPE": SECRET, "AGENTIC_OS_WEBHOOK_SECRET_WHATSAPP": SECRET,
+         "AGENTIC_OS_WEBHOOK_VERIFY_TOKEN_WHATSAPP": "verify-" + "me"}
+    e.update(env or {})
+    inbox = webhook_route.install_from_env(app, e, clock=clock)
+    return TestClient(app), inbox
+
+
+def test_the_route_is_not_mounted_unless_enabled(tmp_path, clock):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from agentic_os.integration import webhook_route
+    app = FastAPI()
+    assert webhook_route.install_from_env(app, {"AGENTIC_OS_WEBHOOK_SECRET_STRIPE": SECRET}) is None
+    assert TestClient(app).post("/api/webhooks/stripe", content=b"{}").status_code == 404
+
+
+def test_the_route_end_to_end(tmp_path, clock):
+    client, inbox = _app(tmp_path, clock)
+    body = payload("stripe")
+    r = client.post("/api/webhooks/stripe", content=body, headers=sign_stripe(SECRET, body, clock.t))
+    assert (r.status_code, r.json()) == (200, {"status": "accepted"}) and inbox.count() == 1
+    assert client.post("/api/webhooks/stripe", content=body, headers=sign_stripe(SECRET, body, clock.t)).json() == {"status": "duplicate"}
+    assert client.post("/api/webhooks/stripe", content=body, headers=sign_stripe(OTHER, body, clock.t)).status_code == 401
+    assert client.post("/api/webhooks/telegram", content=b"{}").status_code == 503             # known provider, no secret configured
+    assert client.post("/api/webhooks/nope", content=b"{}").status_code == 404
+    assert inbox.count() == 1
+    inbox.close()
+
+
+def test_the_route_answers_the_meta_handshake_and_the_signed_post(tmp_path, clock):
+    client, inbox = _app(tmp_path, clock)
+    ok = client.get("/api/webhooks/whatsapp", params={"hub.mode": "subscribe", "hub.verify_token": "verify-me", "hub.challenge": "42"})
+    assert (ok.status_code, ok.text) == (200, "42")
+    assert client.get("/api/webhooks/whatsapp", params={"hub.mode": "subscribe", "hub.verify_token": "wrong", "hub.challenge": "42"}).status_code == 403
+    body = payload("meta")
+    assert client.post("/api/webhooks/whatsapp", content=body, headers=sign_meta(SECRET, body, 0)).status_code == 200
+    assert client.post("/api/webhooks/whatsapp", content=body, headers=sign_meta(OTHER, body, 0)).status_code == 401
+    inbox.close()
+
+
+def test_the_route_refuses_an_oversized_body_from_the_declared_length(tmp_path, clock):
+    client, inbox = _app(tmp_path, clock)
+    r = client.post("/api/webhooks/stripe", content=b"x" * (wv.MAX_BODY_DEFAULT + 1), headers={"Content-Type": "application/json"})
+    assert r.status_code == 413 and inbox.count() == 0
+    inbox.close()
+
+
+def test_secrets_never_appear_in_a_response_or_the_stored_evidence(tmp_path, clock):
+    client, inbox = _app(tmp_path, clock)
+    body = payload("stripe")
+    r = client.post("/api/webhooks/stripe", content=body, headers={**sign_stripe(SECRET, body, clock.t), "Authorization": "Bearer abc"})
+    assert SECRET not in r.text
+    assert SECRET not in json.dumps(inbox.events[0].headers) and "authorization" not in inbox.events[0].headers
+    inbox.close()

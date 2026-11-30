@@ -66,6 +66,20 @@ class OptOutDetector:
                     return OptOutResult(True, tok)
         return OptOutResult(False)
 
+    def record(self, message: str, *, store, tenant: str, subject: str, channel: str, evidence_ref: str = "") -> OptOutResult:
+        """Detect, and when the message is an opt-out also suppress ``subject`` on ``channel`` in the shared consent store
+        (``integration.consent_store.ConsentStore``), so every later send is refused at execution time, whatever was approved before.
+        ``detect`` is unchanged; this is the adapter that lets the detector feed the store."""
+        res = self.detect(message)
+        if res.opted_out:
+            store.suppress(tenant, subject, channel, reason=f"opt-out: {res.term}", source="inbound_message", evidence_ref=evidence_ref)
+        return res
+
+
+def opted_out(store, tenant: str, subject: str, channel: str) -> bool:
+    """The value for ``ThreadState.opted_out`` when the shared consent store holds the opt-outs."""
+    return store.is_suppressed(tenant, [subject], channel)
+
 
 # ── Risk-Radar / follow-up policy ───────────────────────────────────────────────────
 class ThreadRisk(Enum):
