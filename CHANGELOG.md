@@ -2,6 +2,7 @@
 
 No curated changelog is kept. History:
 
+- Dependency pins (integration-foundation branches only): `runtime-contracts` v0.3.17 -> v0.3.18 (graph, integration and business modules) and `discovery-runtime` v0.1.21 -> v0.1.22 (requires the same `runtime-contracts` exactly; no source change). See `packaging/PINS.md`.
 - Edge Sentinel SOC 2 evidence (SEC-CFG-01): `RetainedHostScans` turns retained kube-bench and Trivy scans of the AKS nodes into `scanner_result` evidence, refusing a raw report whose hash no longer matches, treating a failed scan or an empty window as a gap, and carrying the worst scan of each window. The first real scan of the dev node found 21 distinct CRITICAL kernel CVEs.
 - Edge Sentinel SOC 2 evidence (SEC-ACC-02, SEC-ACC-03): `EntraAccess` collects privileged accounts (directory roles, Azure RBAC, service principals) and leaver revocation times from the Entra directory audit log, joined with append-only `ReviewLog` and `LeaverLog` records written by people; any unreadable page is a gap; read-only `az` paths only; no sign-in or MFA claims (no premium licence). Not yet exercised against a live tenant lifecycle.
 - Tags: <https://github.com/redevops-io/agentic-os/tags> (`v0.1.0`, `v0.2.0..v0.2.4`, `v0.3.0..v0.3.34`; never deleted or rewritten).

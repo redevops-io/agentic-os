@@ -106,8 +106,8 @@ FLAGS = [
 ]
 
 SIBLINGS = [
-    ("runtime-contracts", "v0.3.17", "family licence (AGPL-3.0-or-later with the Commons Clause) per its own `LICENSE.md`; its `mission-sdk` is Apache-2.0 on purpose", "D-LIC-3"),
-    ("discovery-runtime", "v0.1.21", "licence status not decided here", "D-LIC-3"),
+    ("runtime-contracts", "v0.3.18", "family licence (AGPL-3.0-or-later with the Commons Clause) per its own `LICENSE.md`; its `mission-sdk` is Apache-2.0 on purpose", "D-LIC-3"),
+    ("discovery-runtime", "v0.1.22", "licence status not decided here", "D-LIC-3"),
     ("redevops-connectors", "v0.1.1", "family licence (AGPL-3.0-or-later with the Commons Clause) per its own `LICENSE.md` at the pinned tag (v0.1.0 had no licence file and declared plain AGPL in its pyproject; v0.1.1 adds the files)", "D-LIC-2"),
     ("knowledge-frontier", "v0.2.1", "family licence (AGPL-3.0-or-later with the Commons Clause) per its own `LICENSE.md` at the pinned tag (v0.2.0 had no licence file; its master carries a plain AGPL LICENSE that the tag does not); not in the sidecar", "D-LIC-2, D-LIC-14"),
 ]
