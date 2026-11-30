@@ -31,6 +31,34 @@
    ]
   },
   {
+   "app_version": "0.1.8",
+   "release_tag": "r0prime-v0.1.9",
+   "status": "prerelease",
+   "product_name": "Agentic Apps R0-prime",
+   "product_line": "0.6.0",
+   "source_branch": "release/0.6.0",
+   "build_commit": "e547e9f30ebb418054e5a72f6bba2cbfdd932adc",
+   "release_url": "https://github.com/redevops-io/agentic-os/releases/tag/r0prime-v0.1.9",
+   "manifest_url": "https://github.com/redevops-io/agentic-os/releases/download/r0prime-v0.1.9/release-manifest.json",
+   "manifest_sha256": "8834ed86a57b55e750242491d035c0a84010b0f0f1627bc682d19edf087a2f34",
+   "kernel": {
+    "package_version": "0.4.34",
+    "line": "release/0.6.0",
+    "note": "The desktop line carries its own kernel branch (release/0.6.0); it is not kernel v0.4.x from main."
+   },
+   "projects_ui": {
+    "version": "v0.5.3+e4a672f6",
+    "commit": "e4a672f6e328b64fe1a33a643f5b66bc84bb3965",
+    "artifact_sha256": "785568fec2f69947e20a0c9781ba50b2f885a204e1d07433391d1d32c22fa368"
+   },
+   "platforms": [
+    "macos-arm64",
+    "windows-x64",
+    "linux-amd64",
+    "linux-arm64"
+   ]
+  },
+  {
    "app_version": "0.1.6",
    "release_tag": "r0prime-v0.1.7",
    "status": "superseded",
