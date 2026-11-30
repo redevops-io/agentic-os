@@ -104,9 +104,18 @@ class W1Service:
         self.adapters = {prov: self._adapter(prov) for prov in {b["provider"] for b in cfg.get("bindings", [])}}
         self.boundary = OutboundBoundary(guard=self.guard, outbox=self.outbox, approvals=self.approvals, mint=self.mint, adapters=self.adapters, secrets=self.secrets, clock=clock)
         self.registry = CapabilityRegistry()
-        outbound_capabilities.register(self.registry, self.boundary)
+        # The gateway of an installed app runs in the production profile, which refuses a gateway without durable authority: every service subject
+        # (the worker, the scheduler, a mission, Sidekick) holds a stored, expiring envelope. The envelope bounds WHO may ask; it never stands in for
+        # the approval of an effect, which is the boundary's (so the capabilities are registered MANDATORY at this gateway).
+        from agentic_os.agent_gateway.contracts import ApprovalPolicy   # noqa: PLC0415
+        from agentic_os.agent_gateway.sqlite_idempotency import SqliteIdempotencyStore   # noqa: PLC0415
+        self.gw_authority = AuthorityGuard(SqliteEnvelopeStore(p("gateway_authority.db")), SqliteLedger(p("gateway_authority.db.usage")), clock=clock)
+        self._ensure_envelopes()
+        outbound_capabilities.register(self.registry, self.boundary, approval_policy=ApprovalPolicy.MANDATORY)
         self.audit = InMemoryAuditSink()
-        self.gateway = AgentGateway(registry=self.registry, authorize=self._authorize, audit=self.audit, **outbound_capabilities.gateway_kwargs(self.boundary))
+        self.gateway = AgentGateway(registry=self.registry, authorize=self._authorize, audit=self.audit, authority=self.gw_authority,
+                                    authority_key=self._authority_key, idempotency=SqliteIdempotencyStore(p("gateway_idempotency.db")),
+                                    **outbound_capabilities.gateway_kwargs(self.boundary))
         self.caller = GatewayCaller(self.gateway, lambda subject, tenant: GatewayPrincipal(Principal(subject, "service", (), tenant), client_id="w1", workspace=tenant))
         self.identity = SqliteIdentityStore(p("identity.db"))
         secrets = {k: v for k, v in (cfg.get("webhook_secrets") or {}).items()}
@@ -115,8 +124,10 @@ class W1Service:
         self.config = W1Config(tenant=self.tenant, standing_policy_id=str(cfg.get("standing_policy_id", "")), crm_grant_id=str(cfg.get("crm_grant_id", "")),
                                consent_binding={"email": (cfg.get("routes") or {}).get("messaging.email", "")})
         ctx = context_resolver(context_store) if context_store is not None else (lambda cap, facts=None: _EmptyResolution(cap))
+        meta = dict(cfg.get("meta_leads") or {})            # the simulated Meta Lead Retrieval read: leadgen id -> the lead (no Graph API here)
+        fetch = (lambda leadgen_id: meta[leadgen_id]) if meta else None
         self.worker = LeadWorker(config=self.config, store=self.w1, call=self.caller, identity=self.identity, consent=self.consent, context=ctx, clock=clock,
-                                 fetch_lead=None)
+                                 fetch_lead=fetch)
         self.queue = FollowupQueue(self.worker)
         self.sidekick = SidekickFollowup(self.worker, self.boundary)
         if app_store is not None:
@@ -125,6 +136,23 @@ class W1Service:
     # ── plumbing ─────────────────────────────────────────────────────────────────────────────────────
     def _adapter(self, provider: str) -> Callable[[Any, str], HttpAdapter]:
         return lambda b, cred: HttpAdapter(self.mint, provider=provider, base_url=b.base_url, credential=cred, timeout=float(self.cfg.get("timeout_s", 8)))
+
+    def _authority_key(self, gp: GatewayPrincipal) -> str:
+        return "w1/sidekick" if gp.subject.startswith("sidekick:") else f"w1/{gp.subject.split(':')[0]}"
+
+    def _ensure_envelopes(self) -> None:
+        from dataclasses import replace   # noqa: PLC0415
+        from agentic_os.mission.authority import AuthorityEnvelope, AutonomyBudget, Grant   # noqa: PLC0415
+        now = self.clock()
+        for subject in ("worker:w1", "scheduler:w1", "mission:w1", "sidekick:person"):
+            key = self._authority_key(GatewayPrincipal(Principal(subject, "service", (), self.tenant), workspace=self.tenant))
+            cur = self.gw_authority.envelopes.get(key)
+            if cur is not None and cur.expires_at > now + 30 * 86400:
+                continue
+            env = AuthorityEnvelope(tenant=self.tenant, principal=subject, mission_id=key, goal="run workflow W1 through the outbound boundary",
+                                    grants=(Grant("comms.send", max_tier=2), Grant("crm.*", max_tier=1)), budget=AutonomyBudget(max_actions=1_000_000),
+                                    issued_at=now, expires_at=now + 365 * 86400, revocation_epoch=self.gw_authority.envelopes.epoch(self.tenant))
+            self.gw_authority.envelopes.put(env)
 
     @staticmethod
     def _authorize(principal: Principal, perm: str) -> bool:
@@ -357,6 +385,27 @@ def mount(app: Any, svc: W1Service, require_person: Callable[[Any], Any]) -> Dic
         svc.standing.revoke(svc.tenant, policy_id, actor=f"person:{person.principal}", reason="revoked on the screen")
         return {"policy": svc.standing.status(svc.tenant, policy_id)}
     changing("POST /api/integrations/w1/standing/{policy_id}/revoke", "w1.standing_revoke")
+
+    @app.post("/api/integrations/w1/crm-grant")
+    def _crm_grant(request: Request, body: Dict[str, Any] = Body(default={})) -> Dict[str, Any]:
+        """The person lets CRM writes of one connection run without a card each (the terms grant of the binding store: operations, uses, expiry)."""
+        from runtime_contracts.integration import StandingGrantTerms   # noqa: PLC0415
+        person = require_person(request)
+        b = svc.bindings.get(svc.tenant, str(body.get("binding_id", "")))
+        if b is None:
+            raise HTTPException(422, {"error": "invalid", "detail": "no such connection"})
+        gid = str(body.get("grant_id", "g-crm"))
+        try:
+            svc.bindings.grant(StandingGrantTerms(
+                grant_id=gid, tenant=svc.tenant, binding_id=b.binding_id, binding_fingerprint=b.authority_fingerprint(),
+                operations=("crm.person.upsert", "crm.opportunity.create", "crm.opportunity.update_stage"), spend_limit_minor=0, currency="USD",
+                expires_at=str(body.get("expires_at", "2099-01-01T00:00:00Z")), granted_by=f"person:{person.principal}", max_calls=int(body.get("max_calls", 50))),
+                actor=f"person:{person.principal}")
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(422, {"error": "refused", "detail": str(e)[:300]}) from None
+        svc.config.crm_grant_id = gid
+        return {"grant_id": gid, "binding_id": b.binding_id}
+    changing("POST /api/integrations/w1/crm-grant", "w1.crm_grant")
 
     @app.post("/api/integrations/w1/kill")
     def _kill(request: Request) -> Dict[str, Any]:

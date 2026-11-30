@@ -130,3 +130,14 @@ def test_the_standing_route_registers_a_policy_and_a_routine_follow_up_then_runs
     rc = cl.get("/api/integrations/w1/receipts").json()
     assert {r["authority"]["kind"] for r in rc["receipts"]} == {"terms_grant", "standing_policy"} and rc["receipts"][-1]["entry_point"] == "webhook"
 
+
+
+def test_the_service_gateway_is_fail_closed_and_registers_the_capabilities_mandatory(env):
+    """In the installed app's production profile the gateway holds durable authority for every service subject; the envelope says who may ask and never stands
+    in for the approval of an effect, so the capabilities are MANDATORY there and the boundary decides."""
+    s = env.svc
+    assert {m.name: m.approval_policy.value for m in s.registry.all() if m.side_effecting} == {n: "mandatory" for n in ("comms.send", "crm.person.upsert", "crm.opportunity.create", "crm.opportunity.update_stage")}
+    assert s.gateway.authority is s.gw_authority
+    post(env, 20)
+    s.work()
+    assert env.backend.people() == [] and len(s.approvals.pending("local")) == 1           # an envelope that lets the worker ask did not write anything

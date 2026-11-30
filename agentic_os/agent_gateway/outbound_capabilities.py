@@ -67,11 +67,14 @@ OUTBOUND_CAPABILITIES = tuple(m.name for m in MANIFESTS)
 PROVIDER_MARKER = "outbound"
 
 
-def register(registry: CapabilityRegistry, boundary: Any) -> CapabilityRegistry:
-    """Register every outbound capability with its boundary handler."""
+def register(registry: CapabilityRegistry, boundary: Any, *, approval_policy: Any = None) -> CapabilityRegistry:
+    """Register every outbound capability with its boundary handler. ``approval_policy`` (an ``ApprovalPolicy``) replaces the manifests' own: a gateway
+    that also holds the calling agent's authority envelope (the production profile) registers them ``MANDATORY`` so the envelope never stands in for the
+    approval, which is the boundary's to decide (a person's approval of exactly this effect, or a standing policy)."""
+    from dataclasses import replace   # noqa: PLC0415
     handlers = boundary.handlers()
     for m in MANIFESTS:
-        registry.register(m, handlers[m.name])
+        registry.register(replace(m, approval_policy=approval_policy) if approval_policy is not None else m, handlers[m.name])
     return registry
 
 
