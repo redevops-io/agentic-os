@@ -37,12 +37,16 @@ class ApprovalRequest:
     created_at: float = field(default_factory=time.time)
     expires_at: float = 0.0          # 0 = never; set from the store's ttl when the item is created
     consumed: bool = False           # an approval satisfies exactly ONE execution
+    card: dict = field(default_factory=dict)   # what the approver is shown beyond the request (cost, window, consent, connection); {} when none
 
     def view(self) -> dict:
-        return {"id": self.id, "capability": self.capability, "subject": self.subject,
-                "tenant": self.tenant, "tier": self.tier, "status": self.status,
-                "decided_by": self.decided_by, "expires_at": self.expires_at or None,
-                "consumed": self.consumed}
+        v = {"id": self.id, "capability": self.capability, "subject": self.subject,
+             "tenant": self.tenant, "tier": self.tier, "status": self.status,
+             "decided_by": self.decided_by, "expires_at": self.expires_at or None,
+             "consumed": self.consumed}
+        if self.card:
+            v["card"] = self.card
+        return v
 
 
 class ApprovalError(PermissionError):
@@ -60,6 +64,9 @@ class InboxApprovalStore:
 
     ttl: float = 900.0
     clock: Callable[[], float] = time.time
+    #: optional ``(request, manifest) -> dict``: the data a person needs to decide this kind of request (for an external communication:
+    #: cost estimate, window and template status, consent, connection). A failing provider never blocks the request: the card is just empty.
+    card_provider: Optional[Callable[[GatewayRequest, CapabilityManifest], dict]] = None
     _by_fp: Dict[str, ApprovalRequest] = field(default_factory=dict)
     _by_id: Dict[str, ApprovalRequest] = field(default_factory=dict)
     _lock: threading.RLock = field(default_factory=threading.RLock, repr=False)   # single-use must be atomic
@@ -70,6 +77,11 @@ class InboxApprovalStore:
             id="apr_" + secrets.token_urlsafe(10), fingerprint=fp, capability=request.capability,
             subject=request.principal.subject, tenant=request.principal.tenant,
             tier=int(manifest.risk_tier), created_at=now, expires_at=(now + self.ttl) if self.ttl else 0.0)
+        if self.card_provider is not None:
+            try:
+                ar.card = dict(self.card_provider(request, manifest) or {})
+            except Exception:  # noqa: BLE001 - a screen's data must never decide whether a request can be approved
+                ar.card = {}
         self._by_fp[fp] = ar
         self._by_id[ar.id] = ar
         return ar

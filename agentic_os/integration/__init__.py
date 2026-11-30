@@ -13,6 +13,7 @@ from .dlq import ExceptionStore, priority_score
 from .events import (
     EventInbox, EventRejected, NormalizedEvent, RawEvent, hmac_signature, verify_hmac,
 )
+from .durable_inbox import DurableEventInbox
 from .identity import EntityResolutionPlane, LineageEvent, Match, MergeRefused, resolve, search_matches
 from .obligations import DischargeResult, ObligationEngine
 from .reconciliation import BalanceTxn, ReconciliationResult, reconcile
@@ -41,7 +42,7 @@ __all__ = [
     # bidirectional sync (§10)
     "plan_sync", "converge", "Report", "SyncDecision", "ConvergeTarget",
     # durable event ingestion (Phase 1)
-    "EventInbox", "RawEvent", "NormalizedEvent", "EventRejected", "hmac_signature", "verify_hmac",
+    "EventInbox", "DurableEventInbox", "RawEvent", "NormalizedEvent", "EventRejected", "hmac_signature", "verify_hmac",
     "CursorStore", "CursorState", "detect_missed_events",
     "ExceptionStore", "priority_score",
     # entity resolution (Phase 2)

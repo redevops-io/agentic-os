@@ -2074,6 +2074,12 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
                 return local_envelope_key(gp.subject)
             return envelope_key_of(gp)
         limits["authority_key"] = _authority_key
+    # A durable idempotency store when the environment asks for one (AGENTIC_OS_IDEMPOTENCY_DB) and always in the production profile, so a retry after
+    # a restart or on another replica is a replay, not a second send. Without either, the in-memory store stays (tests, development).
+    from agentic_os.agent_gateway.sqlite_idempotency import from_env as _idempotency_from_env
+    _idempotency = _idempotency_from_env(production=is_production())
+    if _idempotency is not None:
+        limits["idempotency"] = _idempotency
     gateway = AgentGateway(registry=registry, authorize=_authorize, egress=PolicyEgressEngine(), audit=audit, **limits)
     verifier = _StaticVerifier()
     rest = RestGatewayAdapter(gateway, verifier)
