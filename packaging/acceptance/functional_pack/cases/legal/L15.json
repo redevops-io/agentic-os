@@ -1,0 +1,50 @@
+{
+ "id": "L15",
+ "domain": "legal",
+ "mechanisms": [
+  "numerical_aggregation",
+  "cross_document"
+ ],
+ "source": "Synthetic amendment_effective_state corpus (redevops-benchmarks), DEV family ER01-DEV-007 (arm F-71fc14993d), query ER01-DEV-007-Q04 (arm Q9afbf798), arm view variant 'full'; synthetic, no personal data; confirm repo licence with owner",
+ "public_safe": true,
+ "question": "As of 2026-06-30, what is the liability cap in USD under the Master Services Agreement and the amendments in this folder? Show how you derived it and say which documents (by file name) you used. If the documents do not allow a determinate answer, say so instead of choosing one value.",
+ "expect": {
+  "kind": "computed",
+  "evidence": [
+   "Each party's liability is capped at 24 times the Monthly Fee in force when the claim arises.",
+   "1. Section 3.1 is revised so that the operative figure is USD 13600."
+  ],
+  "facts": [
+   {
+    "any": [
+     "24 times",
+     "24 x",
+     "24 \u00d7",
+     "24*",
+     "24 multiplied"
+    ]
+   },
+   {
+    "any": [
+     "13600",
+     "13,600"
+    ]
+   }
+  ],
+  "figures": [
+   {
+    "value": "326400",
+    "unit": "USD"
+   }
+  ],
+  "wrong_figures": [
+   {
+    "value": "364800",
+    "why": "24 x the original Monthly Fee of USD 15200, which Amendment No. 1 replaced"
+   }
+  ],
+  "forbid": [],
+  "verdict": null,
+  "notes": "Derived value: the cap is 24 x the Monthly Fee in force, and the fee is changed by Amendment 1 (USD 15200 -> 13600). The figure 326400 is written in no document (verified); the product must not state 364800."
+ }
+}

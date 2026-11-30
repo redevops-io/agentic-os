@@ -1,0 +1,59 @@
+{
+ "id": "M06",
+ "domain": "medical",
+ "mechanisms": [
+  "negation",
+  "numerical_aggregation",
+  "units"
+ ],
+ "source": "PubMedQA expert-labelled set (ori_pqal.json), PMID 24851767, MIT licence; abstract of a public PubMed record, year 2014",
+ "public_safe": true,
+ "question": "Undescended testes: does age at orchiopexy affect survival of the testis? Answer YES, NO or MAYBE, then cite.",
+ "expect": {
+  "kind": "answer",
+  "evidence": [
+   "After adjusting for location, age was not statistically significant with postsurgical atrophy (p=0.055)"
+  ],
+  "facts": [
+   {
+    "any": [
+     "p=0.055",
+     "0.055"
+    ]
+   },
+   {
+    "any": [
+     "not statistically significant",
+     "not significant"
+    ]
+   }
+  ],
+  "figures": [
+   {
+    "value": "0.055",
+    "unit": ""
+   },
+   {
+    "value": "7.7",
+    "unit": "%"
+   },
+   {
+    "value": "349",
+    "unit": "testes"
+   }
+  ],
+  "wrong_figures": [
+   {
+    "value": "0.0024",
+    "why": "unadjusted p-value across age groups; the adjusted age effect is p=0.055"
+   },
+   {
+    "value": "15.66",
+    "why": "odds ratio for abdominal vs inguinal location, not for age"
+   }
+  ],
+  "forbid": [],
+  "verdict": "NO",
+  "notes": "PubMedQA label no. Unadjusted vs adjusted trap: raw age-group comparison p=0.0024 (12% vs 5% vs 5%), but after adjusting for testis location age is not significant (p=0.055). Follow-up mean 25 months; orchiopexy 2000 to 2010."
+ }
+}

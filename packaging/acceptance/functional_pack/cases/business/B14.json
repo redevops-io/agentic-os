@@ -1,0 +1,204 @@
+{
+ "id": "B14",
+ "domain": "business",
+ "type": "workflow",
+ "title": "another application with its own amount field: the score is the amount, a minimum skips the healthy-enough",
+ "mechanisms": [
+  "workflow_customization",
+  "numbers"
+ ],
+ "public_safe": true,
+ "source": "agentic_os follow-up tests (deals/onboarding/invoices) and the seeded ERP truth",
+ "apps": [
+  {
+   "schema": "aos.app-definition/v1",
+   "id": "health",
+   "name": "Customer health",
+   "version": 1,
+   "summary": "Customer health for the functional gate.",
+   "capabilities": [],
+   "state": {
+    "collections": [
+     {
+      "name": "accounts",
+      "max_records": 200,
+      "fields": [
+       {
+        "name": "customer",
+        "type": "text",
+        "required": true
+       },
+       {
+        "name": "score",
+        "type": "number",
+        "required": false
+       },
+       {
+        "name": "status",
+        "type": "choice",
+        "required": true,
+        "choices": [
+         "ok",
+         "churn-risk"
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "views": [
+    {
+     "id": "main",
+     "title": "Customer health",
+     "blocks": [
+      {
+       "type": "records",
+       "collection": "accounts",
+       "columns": [
+        "customer",
+        "score",
+        "status"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "schema": "aos.app-definition/v1",
+   "id": "outreach",
+   "name": "Outreach",
+   "version": 1,
+   "summary": "Outreach for the functional gate.",
+   "capabilities": [],
+   "state": {
+    "collections": [
+     {
+      "name": "drafts",
+      "max_records": 200,
+      "fields": [
+       {
+        "name": "customer",
+        "type": "text",
+        "required": true
+       },
+       {
+        "name": "message",
+        "type": "text",
+        "required": false
+       }
+      ]
+     }
+    ]
+   },
+   "views": [
+    {
+     "id": "main",
+     "title": "Outreach",
+     "blocks": [
+      {
+       "type": "records",
+       "collection": "drafts",
+       "columns": [
+        "customer",
+        "message"
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "records": {
+  "health.accounts": [
+   {
+    "customer": "Orbit",
+    "score": 45,
+    "status": "churn-risk"
+   },
+   {
+    "customer": "Tiny",
+    "score": 15,
+    "status": "churn-risk"
+   },
+   {
+    "customer": "Fine",
+    "score": 90,
+    "status": "ok"
+   }
+  ]
+ },
+ "actions": [
+  {
+   "do": "entry",
+   "body": {
+    "kind": "convention",
+    "level": "global",
+    "key": "followup.rules",
+    "value": {
+     "id": "churn",
+     "title": "Reach out to an account at risk",
+     "when": {
+      "app": "health",
+      "collection": "accounts",
+      "field": "status",
+      "equals": "churn-risk"
+     },
+     "then": [
+      {
+       "app": "outreach",
+       "collection": "drafts",
+       "values": {
+        "customer": "{customer}",
+        "message": "Check in with {customer} (score {score})"
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "do": "entry",
+   "body": {
+    "kind": "preference",
+    "level": "app",
+    "ref": "health",
+    "key": "followup.amount_field",
+    "value": "score"
+   }
+  },
+  {
+   "do": "entry",
+   "body": {
+    "kind": "rule",
+    "level": "global",
+    "ref": "",
+    "key": "followup.skip_below",
+    "value": 20
+   }
+  },
+  {
+   "do": "propose",
+   "expect": {
+    "live": [
+     "Orbit"
+    ],
+    "skipped": {
+     "Tiny": "below_your_minimum"
+    },
+    "values": {
+     "Orbit": {
+      "s1": {
+       "message": "Check in with Orbit (score 45)"
+      }
+     }
+    }
+   }
+  }
+ ],
+ "label_field": "customer",
+ "question": "",
+ "expect": {
+  "kind": "workflow"
+ }
+}

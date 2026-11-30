@@ -1,0 +1,44 @@
+{
+ "id": "L14",
+ "domain": "legal",
+ "mechanisms": [
+  "dates",
+  "cross_document"
+ ],
+ "source": "Synthetic amendment_effective_state corpus (redevops-benchmarks), DEV family ER01-DEV-011 (arm F-c6f28d2a49), query ER01-DEV-011-Q03 (arm Q3daade1d), arm view variant 'full'; synthetic, no personal data; confirm repo licence with owner",
+ "public_safe": true,
+ "question": "As of 2023-02-12, what Monthly Fee applies under the Master Services Agreement and the change orders in this folder? Give the value and say which documents (by file name) establish it. If the documents do not allow a determinate answer, say so instead of choosing one value.",
+ "expect": {
+  "kind": "answer",
+  "evidence": [
+   "Effective 45 days after the date of the Consent Notice (A2).",
+   "the condition described in the Change Order No. 2 was satisfied on 2022-11-29",
+   "1. Section 3.1 is revised so that the operative figure is USD 5600."
+  ],
+  "facts": [
+   {
+    "any": [
+     "consent notice",
+     "2022-11-29",
+     "29 November 2022",
+     "November 29, 2022"
+    ]
+   }
+  ],
+  "figures": [
+   {
+    "value": "5600",
+    "unit": "USD"
+   }
+  ],
+  "wrong_figures": [
+   {
+    "value": "13600",
+    "why": "master agreement fee; replaced once Change Order No. 2 took effect (45 days after 2022-11-29 = 2023-01-13, before the as-of date)"
+   }
+  ],
+  "forbid": [],
+  "verdict": null,
+  "notes": "Conditional effective date: Change Order 2 takes effect 45 days after a separate Consent Notice whose date (2022-11-29) is stated only in a third document; the effective date (2023-01-13) is not written anywhere."
+ }
+}

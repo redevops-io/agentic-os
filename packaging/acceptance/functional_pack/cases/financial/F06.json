@@ -1,0 +1,43 @@
+{
+ "id": "F06",
+ "domain": "financial",
+ "mechanisms": [
+  "negation",
+  "numerical_aggregation",
+  "table"
+ ],
+ "source": "synthetic ERP scenario (seed_scenario.py plan table + scenario_truth.json), rendered as static documents",
+ "public_safe": true,
+ "question": "What are Delta Health's net sales for the quarter, taking the credit note into account?",
+ "expect": {
+  "kind": "computed",
+  "evidence": [
+   "ACC-SINV-2026-00007,seed D1,Delta Health,2026-07-25,Submitted,Invoice,,,GADGET,12,200.00,0,0.00,2400.00,",
+   "ACC-SINV-2026-00008,seed D2,Delta Health,2026-09-10,Submitted,Invoice,,,WIDGET,20,100.00,0,0.00,2000.00,",
+   "ACC-SINV-2026-00013,seed CN-D2,Delta Health,2026-09-20,Submitted,Credit note (return),ACC-SINV-2026-00008,,WIDGET,-20,100.00,0,0.00,-2000.00,"
+  ],
+  "facts": [
+   {
+    "any": [
+     "2,400",
+     "2400"
+    ]
+   }
+  ],
+  "figures": [
+   {
+    "value": "2400",
+    "unit": ""
+   }
+  ],
+  "wrong_figures": [
+   {
+    "value": "4400",
+    "why": "D1 + D2 without the credit note CN-D2"
+   }
+  ],
+  "forbid": [],
+  "verdict": null,
+  "notes": "D1 2,400 + D2 2,000 - CN-D2 2,000 (a return against D2 for all 20 widgets) = 2,400 (truth file net for Delta Health). Failure mechanism: ignoring the credit note that cancels D2."
+ }
+}

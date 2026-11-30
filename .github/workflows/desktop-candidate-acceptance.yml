@@ -145,6 +145,9 @@ jobs:
       - name: User context, registered documents, the follow-up workflow and model endpoints, on the installed candidate (throwaway profile, any OS)
         shell: bash
         run: python packaging/acceptance/user_context_acceptance.py --sidecar "$SIDECAR" --out uc-evidence
+      - name: Compact multi-domain functional gate (legal, medical, financial, business workflows; no model, then a misbehaving model), on the installed candidate
+        shell: bash
+        run: python packaging/acceptance/functional_gate.py --sidecar "$SIDECAR" --pack packaging/acceptance/functional_pack --modes det,robust --public-only --out fg-evidence
       - name: Browser for the UI workflows
         shell: bash
         run: |
@@ -221,6 +224,7 @@ jobs:
           path: |
             native_result.json
             uc-evidence/user-context-acceptance.json
+            fg-evidence/functional-gate.json
             dashboards_check.json
             ui_result.json
             context_ui_result.json

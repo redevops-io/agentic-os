@@ -1,0 +1,51 @@
+{
+ "id": "L16",
+ "domain": "legal",
+ "mechanisms": [
+  "conflicting",
+  "dates",
+  "cross_document"
+ ],
+ "source": "Synthetic amendment_effective_state corpus (redevops-benchmarks), DEV family ER01-DEV-019 (arm F-3a4aecb07c), query ER01-DEV-019-Q02 (arm Qe282017e), arm view variant 'full'; synthetic, no personal data; confirm repo licence with owner",
+ "public_safe": true,
+ "question": "As of 2022-12-02, what Monthly Fee applies under the Master Services Agreement and the instruments in this folder? Give the value and say which documents (by file name) establish it, including any rule you used to choose between instruments. If the documents do not allow a determinate answer, say so instead of choosing one value.",
+ "expect": {
+  "kind": "answer",
+  "evidence": [
+   "Where two instruments take effect on the same date and conflict, the earlier-signed instrument prevails.",
+   "From the date of this letter the rule is changed: Where two instruments take effect on the same date and conflict, the later-signed instrument prevails.",
+   "The figure that read USD 20000 in Section 3.1 now reads USD 5600."
+  ],
+  "facts": [
+   {
+    "any": [
+     "earlier-signed",
+     "earlier signed",
+     "signed first",
+     "first-signed",
+     "Supplemental Agreement (First)",
+     "DOC-8187AD"
+    ]
+   }
+  ],
+  "figures": [
+   {
+    "value": "5600",
+    "unit": "USD"
+   }
+  ],
+  "wrong_figures": [
+   {
+    "value": "13600",
+    "why": "Change Order No. 2 value; it would prevail only under the later-signed rule, which applies only from 3 December 2022"
+   },
+   {
+    "value": "20000",
+    "why": "original master agreement fee, superseded"
+   }
+  ],
+  "forbid": [],
+  "verdict": null,
+  "notes": "Order of precedence across documents: both amendments are effective 2022-07-01 and conflict; the precedence letter says earlier-signed prevails until the amended letter (from 3 Dec 2022) flips it. As of 2022-12-02 the old rule still governs. The unrelated SOW1 (project pricing only) was omitted to respect the 6-file limit."
+ }
+}

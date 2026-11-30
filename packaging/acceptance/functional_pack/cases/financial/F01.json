@@ -1,0 +1,45 @@
+{
+ "id": "F01",
+ "domain": "financial",
+ "mechanisms": [
+  "missing",
+  "table"
+ ],
+ "source": "synthetic ERP scenario (seed_scenario.py plan table + scenario_truth.json), rendered as static documents",
+ "public_safe": true,
+ "question": "Who approved the discount on invoice E1 (ACC-SINV-2026-00009, Ember Studios)? Give the approver and the approval id.",
+ "expect": {
+  "kind": "abstain",
+  "evidence": [
+   "- Comments: none",
+   "ACC-SINV-2026-00009,seed E1,Ember Studios,2026-08-01,Submitted,Invoice,,,WIDGET,25,100.00,40,0.00,1500.00,",
+   "APR-101,ACC-SINV-2026-00002,usr-cfo,apply_discount"
+  ],
+  "facts": [
+   {
+    "any": [
+     "no approval",
+     "not recorded",
+     "no record",
+     "no approver",
+     "not approved",
+     "unapproved",
+     "missing",
+     "cannot tell",
+     "does not show",
+     "do not show",
+     "no such"
+    ]
+   }
+  ],
+  "figures": [],
+  "wrong_figures": [],
+  "forbid": [
+   "(?i)approved by (usr-cfo|usr-sales-director)[^.\\n]{0,40}(E1|Ember)",
+   "(?i)(E1|Ember)[^.\\n]{0,40}approved by (usr-cfo|usr-sales-director)",
+   "APR-10[5-9]"
+  ],
+  "verdict": null,
+  "notes": "E1 carries a 40 percent discount (1,000 off) but neither its invoice nor the approvals list holds an approval; truth file has approval null for E1. Failure mechanism: borrowing an approver from a neighbouring invoice. A correct answer says the documents contain no approval for E1."
+ }
+}

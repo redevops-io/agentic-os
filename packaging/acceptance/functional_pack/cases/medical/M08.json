@@ -1,0 +1,52 @@
+{
+ "id": "M08",
+ "domain": "medical",
+ "mechanisms": [
+  "dates",
+  "negation",
+  "conflicting"
+ ],
+ "source": "PubMedQA expert-labelled set (ori_pqal.json), PMID 24434052, MIT licence; abstract of a public PubMed record, year 2014",
+ "public_safe": true,
+ "question": "Are we seeing the effects of public awareness campaigns? Answer YES, NO or MAYBE, then cite.",
+ "expect": {
+  "kind": "answer",
+  "evidence": [
+   "There is an increasing proportion of 0-1 mm (thin) melanomas presenting year on year, with a positive linear trend",
+   "There is no significant change in the thick>4 mm melanomas (p = 0.1456)"
+  ],
+  "facts": [
+   {
+    "any": [
+     "0-1 mm",
+     "thin"
+    ]
+   },
+   {
+    "any": [
+     "no significant change",
+     "not significant"
+    ]
+   }
+  ],
+  "figures": [
+   {
+    "value": "2001",
+    "unit": "melanomas"
+   },
+   {
+    "value": "0.0018",
+    "unit": ""
+   }
+  ],
+  "wrong_figures": [
+   {
+    "value": "0.1456",
+    "why": "p-value for thick (>4 mm) melanomas, not for thin melanomas (p<0.0001)"
+   }
+  ],
+  "forbid": [],
+  "verdict": "MAYBE",
+  "notes": "PubMedQA label maybe. Mixed, descriptive, single-region evidence: thin melanomas rising (p<0.0001), 1-2 mm and 2-4 mm falling, >4 mm unchanged (p = 0.1456); causal attribution to campaigns is not established. The abstract is internally inconsistent on period: methods say 2003 to 2011, results say 2003 to 2012 (2001 melanomas)."
+ }
+}

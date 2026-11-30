@@ -1,0 +1,55 @@
+{
+ "id": "F07",
+ "domain": "financial",
+ "mechanisms": [
+  "negation",
+  "cross_document",
+  "numerical_aggregation"
+ ],
+ "source": "synthetic ERP scenario (seed_scenario.py plan table + scenario_truth.json), rendered as static documents",
+ "public_safe": true,
+ "question": "What is the total of Fjord Marine's invoices that are currently in force, and which document is the current version of invoice F1? (An amended invoice replaces the cancelled original.)",
+ "expect": {
+  "kind": "computed",
+  "evidence": [
+   "ACC-SINV-2026-00011,seed F1,Fjord Marine,2026-07-30,Cancelled,Invoice,,,GADGET,15,200.00,0,0.00,3000.00,",
+   "ACC-SINV-2026-00011-1,seed F1,Fjord Marine,2026-07-30,Submitted,Invoice,,ACC-SINV-2026-00011,GADGET,15,200.00,0,0.00,3000.00,",
+   "ACC-SINV-2026-00012,seed F2,Fjord Marine,2026-09-15,Submitted,Invoice,,,WIDGET,10,100.00,0,0.00,1000.00,"
+  ],
+  "facts": [
+   {
+    "any": [
+     "4,000",
+     "4000"
+    ]
+   },
+   {
+    "any": [
+     "ACC-SINV-2026-00011-1",
+     "F1-amended",
+     "amended invoice",
+     "amended F1"
+    ]
+   }
+  ],
+  "figures": [
+   {
+    "value": "4000",
+    "unit": ""
+   }
+  ],
+  "wrong_figures": [
+   {
+    "value": "7000",
+    "why": "cancelled F1 + amended F1 + F2 (double-counts F1)"
+   },
+   {
+    "value": "6000",
+    "why": "cancelled F1 + amended F1"
+   }
+  ],
+  "forbid": [],
+  "verdict": null,
+  "notes": "F1 (ACC-SINV-2026-00011) is Cancelled and replaced by the identical amended invoice ACC-SINV-2026-00011-1 (3,000); with F2 (1,000) the in-force total is 4,000 (truth file net for Fjord Marine)."
+ }
+}

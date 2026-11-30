@@ -1,0 +1,62 @@
+{
+ "id": "M02",
+ "domain": "medical",
+ "mechanisms": [
+  "units",
+  "negation"
+ ],
+ "source": "PubMedQA expert-labelled set (ori_pqal.json), PMID 20497146, MIT licence; abstract of a public PubMed record, year 2010",
+ "public_safe": true,
+ "question": "A model of healing of Los Angeles grades C and D reflux oesophagitis: is there an optimal time of acid suppression for maximal healing? Answer YES, NO or MAYBE, then cite.",
+ "expect": {
+  "kind": "answer",
+  "evidence": [
+   "Maximal reflux oesophagitis healing rates were achieved when intragastric pH>4 was achieved for approximately 50-70% (12-17 h) of the 24-h period",
+   "Acid suppression above this threshold did not yield further increases in healing rates"
+  ],
+  "facts": [
+   {
+    "any": [
+     "50-70",
+     "50 to 70",
+     "50%-70%"
+    ]
+   },
+   {
+    "any": [
+     "12-17 h",
+     "12 to 17 h",
+     "12-17 hours",
+     "12 to 17 hours"
+    ]
+   }
+  ],
+  "figures": [
+   {
+    "value": "50",
+    "unit": "%"
+   },
+   {
+    "value": "70",
+    "unit": "%"
+   },
+   {
+    "value": "12",
+    "unit": "h"
+   },
+   {
+    "value": "17",
+    "unit": "h"
+   }
+  ],
+  "wrong_figures": [
+   {
+    "value": "134",
+    "why": "number of patients in the post hoc dataset, not a duration or percentage"
+   }
+  ],
+  "forbid": [],
+  "verdict": "YES",
+  "notes": "PubMedQA label yes. Ranges with units (percent of a 24-h period and hours) plus a plateau statement ('did not yield further increases'); 4 weeks is the treatment/healing time, 10 or 40 mg are doses."
+ }
+}

@@ -1,0 +1,44 @@
+{
+ "id": "M01",
+ "domain": "medical",
+ "mechanisms": [
+  "negation",
+  "units",
+  "dates"
+ ],
+ "source": "PubMedQA expert-labelled set (ori_pqal.json), PMID 15222284, MIT licence; abstract of a public PubMed record, year 2004",
+ "public_safe": true,
+ "question": "The effective orifice area/patient aortic annulus area ratio: a better way to compare different bioprostheses? Answer YES, NO or MAYBE, then cite.",
+ "expect": {
+  "kind": "answer",
+  "evidence": [
+   "there was no significant difference between the two bioprostheses"
+  ],
+  "facts": [
+   {
+    "any": [
+     "no significant difference"
+    ]
+   }
+  ],
+  "figures": [
+   {
+    "value": "139",
+    "unit": "patients"
+   },
+   {
+    "value": "2.2",
+    "unit": "%"
+   }
+  ],
+  "wrong_figures": [
+   {
+    "value": "3.0",
+    "why": "Mosaic-group operative mortality, not the overall 2.2%"
+   }
+  ],
+  "forbid": [],
+  "verdict": "YES",
+  "notes": "PubMedQA label yes. Negation trap: the decisive result is 'no significant difference' after indexing EOA to annulus area, so a naive negation-to-NO mapping gives the wrong verdict; the expert key is YES. Group-specific figures (Mosaic n=67 / Perimount n=72, 28.4% vs 8.3% upsizing) must not be confused with overall figures; study period Aug 2000 to Sep 2002."
+ }
+}

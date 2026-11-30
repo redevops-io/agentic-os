@@ -1,0 +1,55 @@
+{
+ "id": "M03",
+ "domain": "medical",
+ "mechanisms": [
+  "numerical_aggregation",
+  "dates",
+  "units"
+ ],
+ "source": "PubMedQA expert-labelled set (ori_pqal.json), PMID 25604390, MIT licence; abstract of a public PubMed record, year 2015",
+ "public_safe": true,
+ "question": "Aberrant loss of dickkopf-3 in gastric cancer: can it predict lymph node metastasis preoperatively? Answer YES, NO or MAYBE, then cite.",
+ "expect": {
+  "kind": "answer",
+  "evidence": [
+   "Loss of DKK3 expression was found in 64 of 158 (40.5%) samples",
+   "increased the accuracy of CT staging for predicting lymph node involvement from 71.5 to 80.0% in AGC patients"
+  ],
+  "facts": [
+   {
+    "any": [
+     "71.5"
+    ]
+   },
+   {
+    "any": [
+     "80.0",
+     "80%"
+    ]
+   }
+  ],
+  "figures": [
+   {
+    "value": "71.5",
+    "unit": "%"
+   },
+   {
+    "value": "80.0",
+    "unit": "%"
+   },
+   {
+    "value": "40.5",
+    "unit": "%"
+   }
+  ],
+  "wrong_figures": [
+   {
+    "value": "0.029",
+    "why": "p-value for tumor location, not for lymph node metastasis (p<0.001)"
+   }
+  ],
+  "forbid": [],
+  "verdict": "YES",
+  "notes": "PubMedQA label yes. Several p-values and percentages; the point is the CT-accuracy change 71.5 to 80.0 percent and association of DKK3 loss with lymph node metastasis (p<0.001). Surgery period 2002 to 2008."
+ }
+}

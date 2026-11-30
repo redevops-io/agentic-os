@@ -1,0 +1,43 @@
+Parent_Code,Extension,Code,Description,Long_Description,Category_Description
+M17,0,M170,Bilateral primary osteoarthritis of knee,Bilateral primary osteoarthritis of knee,Osteoarthritis of knee
+M171,0,M1710,"Unilateral primary osteoarthritis, unspecified knee","Unilateral primary osteoarthritis, unspecified knee",Unilateral primary osteoarthritis of knee
+M171,1,M1711,"Unilateral primary osteoarthritis, right knee","Unilateral primary osteoarthritis, right knee",Unilateral primary osteoarthritis of knee
+M171,2,M1712,"Unilateral primary osteoarthritis, left knee","Unilateral primary osteoarthritis, left knee",Unilateral primary osteoarthritis of knee
+M172,,M172,Bilateral post-traumatic osteoarthritis of knee,Bilateral post-traumatic osteoarthritis of knee,Bilateral post-traumatic osteoarthritis of knee
+M173,0,M1730,"Unilateral post-traumatic osteoarthritis, unspecified knee","Unilateral post-traumatic osteoarthritis, unspecified knee",Unilateral post-traumatic osteoarthritis of knee
+M173,1,M1731,"Unilateral post-traumatic osteoarthritis, right knee","Unilateral post-traumatic osteoarthritis, right knee",Unilateral post-traumatic osteoarthritis of knee
+M173,2,M1732,"Unilateral post-traumatic osteoarthritis, left knee","Unilateral post-traumatic osteoarthritis, left knee",Unilateral post-traumatic osteoarthritis of knee
+M174,,M174,Other bilateral secondary osteoarthritis of knee,Other bilateral secondary osteoarthritis of knee,Other bilateral secondary osteoarthritis of knee
+M175,,M175,Other unilateral secondary osteoarthritis of knee,Other unilateral secondary osteoarthritis of knee,Other unilateral secondary osteoarthritis of knee
+M179,,M179,"Osteoarthritis of knee, unspecified","Osteoarthritis of knee, unspecified","Osteoarthritis of knee, unspecified"
+M540,0,M5400,"Panniculitis affecting regions of neck and back, site unsp","Panniculitis affecting regions of neck and back, site unspecified",Panniculitis affecting regions of neck and back
+M540,1,M5401,"Panniculitis aff regions of neck/bk, occipt-atlan-ax region","Panniculitis affecting regions of neck and back, occipito-atlanto-axial region",Panniculitis affecting regions of neck and back
+M540,2,M5402,"Panniculitis affecting regions of neck/bk, cervical region","Panniculitis affecting regions of neck and back, cervical region",Panniculitis affecting regions of neck and back
+M540,3,M5403,"Panniculitis aff regions of neck/bk, cervicothor region","Panniculitis affecting regions of neck and back, cervicothoracic region",Panniculitis affecting regions of neck and back
+M540,4,M5404,"Panniculitis affecting regions of neck/bk, thoracic region","Panniculitis affecting regions of neck and back, thoracic region",Panniculitis affecting regions of neck and back
+M540,5,M5405,"Panniculitis affecting regions of neck/bk, thoracolum region","Panniculitis affecting regions of neck and back, thoracolumbar region",Panniculitis affecting regions of neck and back
+M540,6,M5406,"Panniculitis affecting regions of neck/bk, lumbar region","Panniculitis affecting regions of neck and back, lumbar region",Panniculitis affecting regions of neck and back
+M540,7,M5407,"Panniculitis affecting regions of neck/bk, lumbosacr region","Panniculitis affecting regions of neck and back, lumbosacral region",Panniculitis affecting regions of neck and back
+M540,8,M5408,"Panniculitis aff regions of neck/bk, sacr/sacrocygl region","Panniculitis affecting regions of neck and back, sacral and sacrococcygeal region",Panniculitis affecting regions of neck and back
+M540,9,M5409,"Panniculitis aff regions, neck/bk, multiple sites in spine","Panniculitis affecting regions, neck and back, multiple sites in spine",Panniculitis affecting regions of neck and back
+M541,0,M5410,"Radiculopathy, site unspecified","Radiculopathy, site unspecified",Radiculopathy
+M541,1,M5411,"Radiculopathy, occipito-atlanto-axial region","Radiculopathy, occipito-atlanto-axial region",Radiculopathy
+M541,2,M5412,"Radiculopathy, cervical region","Radiculopathy, cervical region",Radiculopathy
+M541,3,M5413,"Radiculopathy, cervicothoracic region","Radiculopathy, cervicothoracic region",Radiculopathy
+M541,4,M5414,"Radiculopathy, thoracic region","Radiculopathy, thoracic region",Radiculopathy
+M541,5,M5415,"Radiculopathy, thoracolumbar region","Radiculopathy, thoracolumbar region",Radiculopathy
+M541,6,M5416,"Radiculopathy, lumbar region","Radiculopathy, lumbar region",Radiculopathy
+M541,7,M5417,"Radiculopathy, lumbosacral region","Radiculopathy, lumbosacral region",Radiculopathy
+M541,8,M5418,"Radiculopathy, sacral and sacrococcygeal region","Radiculopathy, sacral and sacrococcygeal region",Radiculopathy
+M542,,M542,Cervicalgia,Cervicalgia,Cervicalgia
+M543,0,M5430,"Sciatica, unspecified side","Sciatica, unspecified side",Sciatica
+M543,1,M5431,"Sciatica, right side","Sciatica, right side",Sciatica
+M543,2,M5432,"Sciatica, left side","Sciatica, left side",Sciatica
+M544,0,M5440,"Lumbago with sciatica, unspecified side","Lumbago with sciatica, unspecified side",Lumbago with sciatica
+M544,1,M5441,"Lumbago with sciatica, right side","Lumbago with sciatica, right side",Lumbago with sciatica
+M544,2,M5442,"Lumbago with sciatica, left side","Lumbago with sciatica, left side",Lumbago with sciatica
+M545,,M545,Low back pain,Low back pain,Low back pain
+M546,,M546,Pain in thoracic spine,Pain in thoracic spine,Pain in thoracic spine
+M548,1,M5481,Occipital neuralgia,Occipital neuralgia,Other dorsalgia
+M548,9,M5489,Other dorsalgia,Other dorsalgia,Other dorsalgia
+M549,,M549,"Dorsalgia, unspecified","Dorsalgia, unspecified","Dorsalgia, unspecified"

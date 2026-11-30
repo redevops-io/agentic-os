@@ -1,0 +1,1 @@
+You will need to consult the k4m1113 ICD-10-CSV repository's codes csv file and use the M00-M99 musculoskeletal range to validate diagnoses.

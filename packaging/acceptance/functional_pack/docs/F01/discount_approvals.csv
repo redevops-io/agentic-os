@@ -1,0 +1,5 @@
+approval_id,sales_invoice,approver,action
+APR-101,ACC-SINV-2026-00002,usr-cfo,apply_discount
+APR-102,ACC-SINV-2026-00004,usr-sales-director,apply_discount
+APR-103,ACC-SINV-2026-00005,usr-cfo,apply_discount
+APR-104,ACC-SINV-2026-00006,usr-sales-director,apply_discount

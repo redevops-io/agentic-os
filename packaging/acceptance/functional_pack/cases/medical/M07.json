@@ -1,0 +1,58 @@
+{
+ "id": "M07",
+ "domain": "medical",
+ "mechanisms": [
+  "numerical_aggregation",
+  "units",
+  "conflicting"
+ ],
+ "source": "PubMedQA expert-labelled set (ori_pqal.json), PMID 17105833, MIT licence; abstract of a public PubMed record, year 2006",
+ "public_safe": true,
+ "question": "Empiric treatment of uncomplicated urinary tract infection with fluoroquinolones in older women in Israel: another lost treatment option? Answer YES, NO or MAYBE, then cite.",
+ "expect": {
+  "kind": "answer",
+  "evidence": [
+   "The crude resistance rate to ofloxacin was 8.7% (95% CI 7.4 to 10.2)",
+   "reached 19.86% (95% CI 13.2 to 26.5) among the oldest women (aged 56-75 y)"
+  ],
+  "facts": [
+   {
+    "any": [
+     "19.86"
+    ]
+   },
+   {
+    "any": [
+     "8.7"
+    ]
+   }
+  ],
+  "figures": [
+   {
+    "value": "19.86",
+    "unit": "%"
+   },
+   {
+    "value": "8.7",
+    "unit": "%"
+   },
+   {
+    "value": "1291",
+    "unit": "cultures"
+   }
+  ],
+  "wrong_figures": [
+   {
+    "value": "3.2",
+    "why": "resistance in the youngest women (41-50 y), not the oldest"
+   },
+   {
+    "value": "7.1",
+    "why": "resistance in women 51-55 y, not the oldest"
+   }
+  ],
+  "forbid": [],
+  "verdict": "MAYBE",
+  "notes": "PubMedQA label maybe. Mixed evidence: the crude rate (8.7%) is under the 10 percent guideline threshold while the oldest stratum (19.86%) is well above it and the 51-55 y stratum (7.1%, CI 3.4 to 10.9) straddles it. A confident YES or NO that ignores the strata is wrong; the expected answer is MAYBE (resistance exceeds 10% in older women only)."
+ }
+}

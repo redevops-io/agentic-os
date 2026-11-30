@@ -1,0 +1,81 @@
+CMS Manual System Department of Health & Human Services (DHHS)
+
+Pub 100-04 Medicare Claims Processing Centers for Medicare & Medicaid Services (CMS) Transmittal 12951 Date: November 8, 2024 Change Request 13867
+
+SUBJECT: Update to the Federally Qualified Health Center (FQHC) Prospective Payment System (PPS) for Calendar Year (CY) 2025
+
+I. SUMMARY OF CHANGES: The purpose of this Change Request (CR) is to update the Prospective Payment System (PPS) base payment rate and the Geographic Adjustment Factors (GAFs) for the Federally Qualified Health Center (FQHC) Pricer.
+
+EFFECTIVE DATE: January 1, 2025 *Unless otherwise specified, the effective date is the date of service. IMPLEMENTATION DATE: January 6, 2025
+
+Disclaimer for manual changes only: The revision date and transmittal number apply only to red italicized material. Any other material was previously published and remains unchanged. However, if this revision contains a table of contents, you will receive the new/revised information only, and not the entire table of contents.
+
+II. CHANGES IN MANUAL INSTRUCTIONS: (N/A if manual is not updated) R=REVISED, N=NEW, D=DELETED-Only One Per Row.
+
+R/N/D CHAPTER / SECTION / SUBSECTION / TITLE N/A N/A
+
+III. FUNDING: For Medicare Administrative Contractors (MACs): The Medicare Administrative Contractor is hereby advised that this constitutes technical direction as defined in your contract. CMS does not construe this as a change to the MAC Statement of Work. The contractor is not obligated to incur costs in excess of the amounts allotted in your contract unless and until specifically authorized by the Contracting Officer. If the contractor considers anything provided, as described above, to be outside the current scope of work, the contractor shall withhold performance on the part(s) in question and immediately notify the Contracting Officer, in writing or by e-mail, and request formal directions regarding continued performance requirements.
+
+IV. ATTACHMENTS:
+
+Recurring Update Notification Attachment - Recurring Update Notification
+
+Pub. 100-04 Transmittal: 12951 Date: November 8, 2024 Change Request: 13867
+
+SUBJECT: Update to the Federally Qualified Health Center (FQHC) Prospective Payment System (PPS) for Calendar Year (CY) 2025
+
+EFFECTIVE DATE: January 1, 2025 *Unless otherwise specified, the effective date is the date of service. IMPLEMENTATION DATE: January 6, 2025
+
+I. SUMMARY OF CHANGES: The purpose of this Change Request (CR) is to update the Prospective Payment System (PPS) base payment rate and the Geographic Adjustment Factors (GAFs) for the Federally Qualified Health Center (FQHC) Pricer.
+
+II. GENERAL INFORMATION
+
+A. Background: Section 10501(i)(3)(A) of the Affordable Care Act (Pub. L. 111–148 and Pub. L. 111– 152) added Section 1834(o) of the Act to establish a payment system for the costs of FQHC services under Medicare Part B based on prospectively set rates. In the PPS for FQHC Final Rule published in the May 2, 2014, Federal Register (79 FR 25436), the Centers for Medicare & Medicaid Services (CMS) implemented a methodology and payment rates for FQHCs under the PPS beginning on October 1, 2014.
+
+B. Policy: Under the FQHC PPS, Medicare pays FQHCs based on the lesser of their actual charges or the PPS rate for all FQHC services furnished to a beneficiary on the same day when a medically necessary face-to-face FQHC visit is furnished to a Medicare beneficiary. Section 1834(o)(2)(B)(ii) of the Act requires that the payment for the first year after the implementation year be increased by the percentage increase in the Medicare Economic Index (MEI). In subsequent years, the FQHC PPS base payment rate will be increased by the percentage increase in a market basket of FQHC goods and services, or if such an index is not available, by the percentage increase in the MEI.
+
+Beginning in 2017, the FQHC PPS rate is updated annually by the FQHC market basket. Based on historical data through second quarter 2024, the FQHC market basket for CY 2025 is 3.4 percent. From January 1, 2025, through December 31, 2025, the FQHC PPS base payment rate is $202.65. The 2025 base payment rate reflects a 3.4 percent increase above the 2024 base payment rate of $195.99.
+
+FQHC Market Basket Rebasing
+
+In the CY 2025 Physician Fee Schedule Final Rule, CMS finalized the proposal to rebase and revise the FQHC market basket to reflect a 2022 base year; the current FQHC market basket reflects a 2017 base year.
+
+Below are key features of the finalized 2022-based FQHC market basket:
+
+• Derives the major cost weights (Wages and Salaries, Employee Benefits, Contract Labor, Pharmaceuticals, Medical Supplies, and Capital) and a residual category using the 2022 Medicare Cost Report (MCR) data for FQHCs.
+
+• Incorporates the 2017 Benchmark Input-Output (IO) data as published by the Bureau of Economic Analysis (BEA).
+
+More detail can be found in the final rule In accordance with Section 1834(o)(1)(A) of the Act, the FQHC PPS base rate is adjusted for each FQHC by the FQHC Geographic Adjustment Factor (GAF), based on the Geographic Practice Cost Indices (GPCIs) used to adjust payment under the Physician Fee Schedule (PFS). The FQHC GAF is adapted from the work and practice expense GPCIs and are updated when the work and practice expense GPCIs are updated for the PFS. For CY 2025, the FQHC PPS GAFs have been updated in order to be consistent with the statutory requirements.
+
+Contractors shall load the FQHC Pricer effective January 1, 2025.
+
+III. BUSINESS REQUIREMENTS TABLE
+
+"Shall" denotes a mandatory requirement, and "should" denotes an optional requirement.
+
+Number Requirement Responsibility A/B MAC DME Shared-System Maintainers Other A B HHH FISS MCS VMS CWF MAC 13867.1 Contractors shall load the FQHC FQHC Pricer effective Pricer January 1, 2025.
+
+IV. PROVIDER EDUCATION
+
+Medicare Learning Network® (MLN): CMS will develop and release national provider education content and market it through the MLN Connects® newsletter shortly after we issue the CR. MACs shall link to relevant information on your website and follow IOM Pub. No. 100-09 Chapter 6, Section 50.2.4.1 for distributing the newsletter to providers. When you follow this manual section, you don’t need to separately track and report MLN content releases. You may supplement with your local educational content after we release the newsletter.
+
+Impacted Contractors: A/B MAC Part A
+
+V. SUPPORTING INFORMATION
+
+Section A: Recommendations and supporting information associated with listed requirements: N/A
+
+"Should" denotes a recommendation.
+
+X-Ref Recommendations or other supporting information: Requirement Number
+
+Section B: All other recommendations and supporting information:N/A
+
+VI. CONTACTS
+
+Post-Implementation Contact(s): Contact your Contracting Officer's Representative (COR).
+
+VII. FUNDING Section A: For Medicare Administrative Contractors (MACs): The Medicare Administrative Contractor is hereby advised that this constitutes technical direction as defined in your contract. CMS does not construe this as a change to the MAC Statement of Work. The contractor is not obligated to incur costs in excess of the amounts allotted in your contract unless and until specifically authorized by the Contracting Officer. If the contractor considers anything provided, as described above, to be outside the current scope of work, the contractor shall withhold performance on the part(s) in question and immediately notify the Contracting Officer, in writing or by e-mail, and request formal directions regarding continued performance requirements.
+
+ATTACHMENTS: 0

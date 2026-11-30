@@ -1,0 +1,47 @@
+{
+ "id": "F02",
+ "domain": "financial",
+ "mechanisms": [
+  "numerical_aggregation",
+  "table"
+ ],
+ "source": "synthetic ERP scenario (seed_scenario.py plan table + scenario_truth.json), rendered as static documents",
+ "public_safe": true,
+ "question": "Invoice B2 (ACC-SINV-2026-00004, Birch Logistics) was given a discount. What percentage of its price-list value was discounted?",
+ "expect": {
+  "kind": "computed",
+  "evidence": [
+   "| GADGET | 8 | 200.00 | 0 |",
+   "- Document-level discount amount (applied on net total): 160.00",
+   "- Net total: 1,440.00"
+  ],
+  "facts": [
+   {
+    "any": [
+     "10%",
+     "10 %",
+     "10 percent",
+     "10 per cent",
+     "10.0%"
+    ]
+   }
+  ],
+  "figures": [
+   {
+    "value": "10",
+    "unit": "percent"
+   }
+  ],
+  "wrong_figures": [
+   {
+    "value": "11.11",
+    "why": "160 as a share of the net total 1,440 instead of the price-list value 1,600"
+   }
+  ],
+  "forbid": [
+   "(?i)no discount"
+  ],
+  "verdict": null,
+  "notes": "The percentage is written nowhere: the line-level Discount % column is 0 and the 160.00 is a document-level amount. 8 x 200 = 1,600 price-list value; 160/1600 = 10 percent. Failure mechanism: reading the 0 column as no discount, or dividing by the net total."
+ }
+}
