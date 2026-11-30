@@ -406,3 +406,38 @@ def test_the_reply_names_what_shaped_the_follow_ups_in_plain_words(w):
     entry(w, kind="convention", key="followup.rules", value=RULE)
     t = ask(w, "what follow ups do i owe?")["text"]
     assert "5,000,000" in t and "Who new follow-up records are assigned to: Sam" in t and "followup." not in t and "e+0" not in t
+
+
+# ── F-17 (found by the second discovery pass): the person's documents come before the built-in explainers ─────────────────────────
+def test_a_question_about_the_persons_own_contract_is_not_answered_with_the_apps_licence_text(w):
+    w.register(w.folder("c", {"msa.txt": "The licence fee is 500 per month, payable by the customer on the first business day.\n"}))
+    r = ask(w, "what licence fee is payable by the customer?")
+    assert r["topic"] == "Your documents" and r["citations"] and "500 per month" in r["text"] and "AGPL" not in r["text"]
+
+
+def test_the_explainers_still_answer_when_no_passage_matches(w):
+    w.register(w.folder("c", {"msa.txt": "The fee is 500 per month.\n"}))
+    r = ask(w, "how are my credentials handled?")
+    assert "citations" not in r or not r["citations"]
+    assert "credential" in r["text"].lower()
+
+
+DOC = ("The vendor token budget is 40 tokens per request. The cloud region is eu-west. The privacy contact is legal@example.org. "
+       "The supplier must follow up on the signed record within 5 days.\n")
+
+
+@pytest.mark.parametrize("q,expect", [("what is the vendor token budget per request?", "40 tokens"), ("which cloud region is used?", "eu-west"),
+                                      ("who is the privacy contact?", "legal@example.org"), ("when must the supplier follow up on the signed record?", "5 days")])
+def test_questions_that_share_words_with_the_apps_own_intents_are_answered_from_the_persons_documents(w, q, expect):
+    w.register(w.folder("c", {"contract.txt": DOC}))
+    r = ask(w, q)
+    assert r["topic"] == "Your documents" and r["citations"] and expect in r["text"]
+
+
+def test_the_loose_follow_up_wording_means_the_workflow_only_for_someone_who_defined_one(w):
+    add_deal(w, "A", 10)
+    r = ask(w, "when must the supplier follow up on the signed record?")
+    assert r.get("followups") is None and "have not defined a follow-up workflow" not in r["text"]
+    entry(w, kind="convention", key="followup.rules", value=RULE)
+    assert ask(w, "what follow ups do I owe?")["followups"]["proposals"]
+    assert ask(w, "which deal record needs a follow up?")["followups"] is not None

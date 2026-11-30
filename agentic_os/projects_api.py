@@ -1292,6 +1292,14 @@ def _followup_reply(context: Any, text: str) -> Optional[Dict[str, Any]]:
         terms = {}
     if not followup.is_followup_intent(text, terms):
         return None
+    if not followup.is_explicit_followup_intent(text, terms):
+        # only loosely worded: it means the workflow only for a person who has defined one (otherwise it may be a question about a clause in their own documents)
+        try:
+            has_rules = bool(followup._entries_in_force(context.store.list()))
+        except Exception:  # noqa: BLE001
+            has_rules = False
+        if not has_rules:
+            return None
     out = context.followups()
     props = out["proposals"]
     live = [p for p in props if p["skipped"] is None]
@@ -1378,9 +1386,25 @@ def sidekick_reply(ctx: Dict[str, Any], text: str,
     (the installed app only): when they ask about their follow-up workflow it is answered from their rules."""
     t = (text or "").lower()
     obj = ctx.get("objectRef") or "this"
+    # The person's own documents come before the app's built-in explainers: a question about their contract that happens to contain a word the explainers key on
+    # ("licence", "token") is answered from the contract, with its source. The explainers still answer when no passage of theirs matches. The same holds for the
+    # follow-up workflow unless the person named it (a specific phrase, or their own word for it): "follow up on the record within 5 days" is a contract clause.
+    kn_first = _knowledge_reply(context, text, ctx, provider) if context is not None else None
+    docs_hit = kn_first is not None and bool(kn_first.get("citations"))
+    named = False
+    if context is not None and docs_hit:
+        from agentic_os.sidekick import followup as _fu
+        try:
+            named = _fu.is_explicit_followup_intent(text, resolve_terms(context.store.list()))
+        except Exception:  # noqa: BLE001
+            named = False
+    if docs_hit and not named:
+        return kn_first
     fu = _followup_reply(context, text)
     if fu is not None:
         return fu
+    if docs_hit:
+        return kn_first
     # Cross-app attention surface (plan §2): an actionable 'what needs me?' returns the live Priority
     # Engine surface. Checked before the KB so the real list wins over the roadmap explainer.
     if provider is not None and _is_priorities_query(t):
@@ -1452,7 +1476,7 @@ def sidekick_reply(ctx: Dict[str, Any], text: str,
     # No confident curated match. If a model is wired, answer STRICTLY GROUNDED on the KB corpus
     # (it may cover paraphrases and the long tail, but only from verified facts, and it declines to
     # the team when the facts don't cover the question). No model configured → generic fallback.
-    kn = _knowledge_reply(context, text, ctx, provider)
+    kn = kn_first if context is not None else _knowledge_reply(context, text, ctx, provider)
     if kn is not None:
         return kn
     # The installed app sends a question to a model only through an endpoint the person authorized for it (agentic_os/model_egress.py); a configured

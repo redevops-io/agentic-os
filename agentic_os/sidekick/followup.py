@@ -158,9 +158,27 @@ def apply_terms(text: str, terms: Mapping[str, str]) -> str:
     return out
 
 
-def is_followup_intent(text: str, terms: Optional[Mapping[str, str]] = None) -> bool:
+_BARE = ("follow up", "follow ups", "follow-up", "followups")
+
+
+def is_explicit_followup_intent(text: str, terms: Optional[Mapping[str, str]] = None) -> bool:
+    """The person named the workflow: a specific phrase ("what follow ups do I owe", "after a deal is won") or their own word for it. The bare words "follow up" are
+    not enough: a question about a clause in their contract says them too."""
+    terms = terms or {}
+    if apply_terms(text, terms) != (text or "") and any(p in apply_terms(text, terms).lower() for p in DESCRIPTOR.intents):
+        return True
+    t = (text or "").lower()
+    return any(p in t for p in DESCRIPTOR.intents if p not in _BARE) or bool(re.search(r"\b(what|which|any|my|our|do i|should i|show|list|propose)\b[^?.]*\bfollow[ -]?ups?\b[^?.]*\b(owe|due|pending|open)\b", t))
+
+
+def is_loose_followup_intent(text: str, terms: Optional[Mapping[str, str]] = None) -> bool:
+    """Words that often, but not always, mean the workflow (bare "follow up" with "deal", "won", "sale" or "record")."""
     t = apply_terms(text, terms or {}).lower()
-    return any(p in t for p in DESCRIPTOR.intents) or ("follow" in t and ("up" in t or "-up" in t) and ("deal" in t or "won" in t or "sale" in t or "record" in t))
+    return "follow" in t and ("up" in t or "-up" in t) and ("deal" in t or "won" in t or "sale" in t or "record" in t)
+
+
+def is_followup_intent(text: str, terms: Optional[Mapping[str, str]] = None) -> bool:
+    return is_explicit_followup_intent(text, terms) or is_loose_followup_intent(text, terms)
 
 
 # ── propose ──────────────────────────────────────────────────────────────────────────────────────────────────
@@ -393,4 +411,4 @@ def register(registry: Optional[CapabilityRegistry] = None) -> str:
 
 register()
 
-__all__ = ["CAPABILITY_ID", "SUPPORT", "DESCRIPTOR", "validate_rule", "propose", "apply_steps", "apply_terms", "is_followup_intent", "register"]
+__all__ = ["CAPABILITY_ID", "SUPPORT", "DESCRIPTOR", "validate_rule", "propose", "apply_steps", "apply_terms", "is_followup_intent", "is_explicit_followup_intent", "is_loose_followup_intent", "register"]
