@@ -3,9 +3,37 @@
  "about": "Which versions belong together. Four things are versioned separately: the desktop app (its own version, published under a release tag with a different number), the kernel (the agentic-os Python package), the self-hosted bundle, and the Projects UI. Read `desktop[].app_version` for what the installed app reports and `desktop[].release_tag` for where its files are published. Checked by scripts/release/compat_check.py.",
  "desktop": [
   {
+   "app_version": "0.1.7",
+   "release_tag": "r0prime-v0.1.8",
+   "status": "current",
+   "product_name": "Agentic Apps R0-prime",
+   "product_line": "0.6.0",
+   "source_branch": "release/0.6.0",
+   "build_commit": "1169e89cb0bc0f8b96fbdf1798d6cb27f919f19e",
+   "release_url": "https://github.com/redevops-io/agentic-os/releases/tag/r0prime-v0.1.8",
+   "manifest_url": "https://github.com/redevops-io/agentic-os/releases/download/r0prime-v0.1.8/release-manifest.json",
+   "manifest_sha256": "917ce6365cb81f278bd0e61aea57ac14d0bca62c77f15948fcb1672f21388515",
+   "kernel": {
+    "package_version": "0.4.34",
+    "line": "release/0.6.0",
+    "note": "The desktop line carries its own kernel branch (release/0.6.0); it is not kernel v0.4.x from main."
+   },
+   "projects_ui": {
+    "version": "v0.4.0+616f5069",
+    "commit": "616f50697504a6fa948accd607b6c7ca3a851a2c",
+    "artifact_sha256": "829e6e4b1b6535c7b3b07473d28943ec19bbbba32ec254b3a72cd47b2c0dde92"
+   },
+   "platforms": [
+    "macos-arm64",
+    "windows-x64",
+    "linux-amd64",
+    "linux-arm64"
+   ]
+  },
+  {
    "app_version": "0.1.6",
    "release_tag": "r0prime-v0.1.7",
-   "status": "current",
+   "status": "superseded",
    "product_name": "Agentic Apps R0-prime",
    "product_line": "0.6.0",
    "source_branch": "release/0.6.0",
