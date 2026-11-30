@@ -32,6 +32,7 @@ from .approval_center import ApprovalCenter, DecisionRefused, Person
 #: the tenant of everything an installation's own agents do (local_agents.TENANT)
 TENANT = "local"
 CLIENTS = ("generic", "gemini-cli", "claude-desktop", "local-model")
+MAX_SOURCE_IDS = 200
 _WHY = "only the person who opened the installed app from its launcher: the session the local gate validated"
 
 
@@ -133,8 +134,40 @@ def mount(app: Any, *, center: Optional[ApprovalCenter], agents: Optional[Any], 
             from agentic_os import local_agents as L  # noqa: PLC0415
             if not L.disconnect_agent(agent_id):
                 raise HTTPException(404, {"error": "not_found", "detail": "no connected agent with this id"})
+            authority = getattr(app.state, "desktop_sources", None)
+            if authority is not None:                          # what the person let this agent read goes with the agent, at once
+                authority.forget_agent(agent_id, "agent_revoked")
             return {"revoked": True, "id": agent_id}
         changing("POST /api/local-agents/{agent_id}/revoke", "desktop.revoke_agent")
+
+        # Which of the person's registered sources a connected agent may read: the person's explicit, per-agent, per-session choice. None by default.
+        # The authorization lives on the registration (agentic_os/desktop_sources.py), so it ends with it; nothing here persists it.
+        def _agent_and_authority(agent_id: str) -> Any:
+            authority = getattr(app.state, "desktop_sources", None)
+            if authority is None:
+                raise HTTPException(404, {"error": "not_found", "detail": "this installation registers no sources"})
+            if not any(r.id == agent_id and r.active for r in agents.list()):
+                raise HTTPException(404, {"error": "not_found", "detail": "no connected agent with this id"})
+            return authority
+
+        @app.get("/api/local-agents/{agent_id}/sources")
+        def _agent_sources(agent_id: str, request: Request) -> Dict[str, Any]:
+            require_local_person(request)
+            authority = _agent_and_authority(agent_id)
+            authority.sync_agent(agent_id, next((r.grants for r in agents.list() if r.id == agent_id and r.active), ()))
+            return {"sources": authority.agent_sources(request, agent_id)}
+
+        @app.put("/api/local-agents/{agent_id}/sources")
+        def _set_agent_sources(agent_id: str, request: Request, body: Dict[str, Any] = Body(default={})) -> Dict[str, Any]:
+            require_local_person(request)
+            ids = body.get("source_ids")
+            if (set(body) != {"source_ids"} or not isinstance(ids, list) or len(ids) > MAX_SOURCE_IDS
+                    or not all(isinstance(i, str) and 0 < len(i) <= 200 for i in ids)):
+                raise HTTPException(422, {"error": "invalid", "detail": "body: {source_ids: [id, ...]}"})
+            authority = _agent_and_authority(agent_id)
+            grants = next((r.grants for r in agents.list() if r.id == agent_id and r.active), ())
+            return {"sources": authority.set_agent_sources(request, agent_id, ids, grants)}
+        changing("PUT /api/local-agents/{agent_id}/sources", "desktop.authorize_agent_sources")
     if agents is not None:
         _agent_routes()
 

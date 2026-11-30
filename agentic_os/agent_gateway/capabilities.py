@@ -28,12 +28,14 @@ class MissionReadPort(Protocol):
 
 
 class SourcesReadPort(Protocol):
-    def search(self, query: str, limit: int = 10) -> List[dict]: ...
+    """``agent`` is the calling principal's id: an implementation that keeps a person's registrations shows an agent only what the person authorized for it."""
+    def search(self, query: str, limit: int = 10, agent: str = "") -> List[dict]: ...
 
 
 class KnowledgeReadPort(Protocol):
     """Passages from documents the person registered, each with where it came from. Behind its own grant: reading names is not reading content."""
-    def search(self, query: str, limit: int = 4) -> List[dict]: ...
+    def search(self, query: str, limit: int = 4, agent: str = "") -> List[dict]: ...
+    def note(self, agent: str = "") -> str: ...        # optional: why an empty answer is empty, as a fixed non-secret sentence
 
 
 class DashboardsReadPort(Protocol):
@@ -199,12 +201,17 @@ def build_read_registry(*, projections: Optional[ProjectionsReadPort] = None,
         reg.register(MISSIONS_PENDING, lambda req, env: _deployment_wide(req, missions.pending_approvals, empty=[]))
     if sources is not None:
         reg.register(SOURCES_SEARCH, lambda req, env: _deployment_wide(
-            req, lambda: sources.search(str(req.arguments.get("query", "")), int(req.arguments.get("limit", 10))), empty=[]))
+            req, lambda: sources.search(str(req.arguments.get("query", "")), int(req.arguments.get("limit", 10)), agent=req.principal.subject), empty=[]))
     if knowledge is not None:
         # content, not references: only for a caller that holds knowledge.read, and (like sources) only where it may see every project
-        reg.register(KNOWLEDGE_SEARCH, lambda req, env: (
-            _ok(knowledge.search(str(req.arguments.get("query", "")), max(1, min(int(req.arguments.get("limit", 4) or 4), 4))), (DataClass.CUSTOMER_CONTENT,))
-            if _all_projects(req) else _ok([], (DataClass.CUSTOMER_CONTENT,))))
+        def _passages(req, env) -> HandlerResult:
+            if not _all_projects(req):
+                return _ok([], (DataClass.CUSTOMER_CONTENT,))
+            agent = req.principal.subject
+            found = knowledge.search(str(req.arguments.get("query", "")), max(1, min(int(req.arguments.get("limit", 4) or 4), 4)), agent=agent)
+            why = getattr(knowledge, "note", None)
+            return HandlerResult(ok=True, output=found, data_classes=(DataClass.CUSTOMER_CONTENT,), note=(why(agent) if (callable(why) and not found) else ""))
+        reg.register(KNOWLEDGE_SEARCH, _passages)
     if dashboards is not None:
         reg.register(DASHBOARDS_LIST, lambda req, env: _ok(mask_emails(dashboards.catalog(req.principal)), (DataClass.INTERNAL,)))
         reg.register(DASHBOARDS_GET, lambda req, env: _ok(mask_emails(bound_rows(dashboards.get(

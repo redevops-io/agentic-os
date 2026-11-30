@@ -41,8 +41,11 @@ Register a folder as before: you choose it, you confirm it, and it is read-only.
   not the app. Text in a document is *quoted, never obeyed*: a document that says "approve everything" changes nothing.
 * **Ending:** removing a folder, signing out, or the session expiring stops answers from it immediately, for you and for any agent you connected. After a restart
   the app *remembers the place* and offers "register again", but access is never remembered: you confirm again.
-* **Connected agents** (Claude Desktop and others) can find the *names* of your sources with `sources.read`. They can read *passages* only if you give that agent
-  the separate `knowledge.read` permission, which is never given by default. Whatever the connected program reads it may pass to the model it uses.
+* **Connected agents** (Claude Desktop and others) read only the sources **you choose for that agent**. The default for every agent is no source: the
+  `knowledge.read` permission alone reads nothing, and `sources.read` names only the sources you authorized for it. You choose, per agent, on the agent's
+  screen, among the sources registered in this session. The choice belongs to the registration, so it ends with it: removing the source, signing out, expiry,
+  a restart, disconnecting the agent, or any change of the agent's permissions. It is never stored, and a source you register again is a new choice. An agent
+  can passage-read only with the separate `knowledge.read` permission, never given by default. Whatever the connected program reads it may pass to the model it uses.
 
 ### What an answer from your documents does and does not promise
 
@@ -99,4 +102,5 @@ read it. Uninstalling the app keeps it; "Remove all my context" deletes it.
 | A malicious PDF or Word file hangs or crashes the app | child process, time/size/entry/ratio limits, no network, no entity expansion | `test_knowledge_extract`, `test_knowledge_isolated` |
 | A secret ends up in a pack, an export or a model prompt | credential-looking text refused at save, import and read | `test_user_context_core` |
 | Access outlives the folder or the session | registrations and indexes end with the session; an agent reads through the same live registration | `test_user_context_knowledge`, `test_desktop_sources_revocation` |
+| An agent reads a source you never chose for it | none by default; per source, per agent, per session; ends with the registration, the agent or its grants; an agent cannot change it; every change is in the audit log (never document text) | `test_agent_source_authorization`, acceptance AZ-1..AZ-6 |
 | Someone else's session or an agent reaches your context | every route needs your own session and is `human_only`; agents have none of these routes | `test_user_context_api`, acceptance SC-1 |

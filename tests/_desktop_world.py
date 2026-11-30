@@ -126,6 +126,11 @@ class DesktopWorld:
         rec, path = LocalAgentStore(self.agents_dir).connect("test agent", grants=list(grants), client="generic")
         return Agent(self, rec, path.read_text().strip())
 
+    def allow(self, agent: "Agent", source_ids: Optional[Iterable[str]] = None, client=None, csrf=None):
+        """The person authorizes sources for an agent (default: every source this session has registered), as the app's screen does."""
+        ids = list(source_ids) if source_ids is not None else [s["source_id"] for s in self.listing(client)]
+        return self.put(f"/api/local-agents/{agent.record.id}/sources", {"source_ids": ids}, client, csrf)
+
     @property
     def app_store(self):
         return self.app.state.app_store
