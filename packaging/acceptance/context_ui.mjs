@@ -109,8 +109,14 @@ try {
     await p.getByLabel('Ask Sidekick').fill('what follow-ups do I owe after the won deals?'); await p.getByLabel('Ask Sidekick').press('Enter');
     await p.getByRole('button', { name: 'Apply this step' }).first().waitFor({ timeout: 20000 });
     const n0 = await p.getByRole('button', { name: 'Apply this step' }).count(); assert(n0 >= 2, 'expected step buttons, found ' + n0);
-    await p.getByRole('button', { name: 'Apply this step' }).first().click(); await p.waitForTimeout(1200);
-    const apps = (await api('GET', '/api/applications')).json; return 'step buttons: ' + n0 + '; applications listed: ' + JSON.stringify(apps).slice(0, 80);
+    const recs = async (id, c) => ((await api('GET', '/api/applications/' + id)).json.records[c] || []);
+    assert((await recs('onboarding', 'tasks')).length === 0 && (await recs('invoices', 'drafts')).length === 0, 'something was written before any step was applied');
+    await p.getByRole('button', { name: 'Apply this step' }).first().click(); await p.waitForTimeout(1500);
+    const tasks = await recs('onboarding', 'tasks'), drafts = await recs('invoices', 'drafts');
+    assert(tasks.length === 1 && drafts.length === 0, `applying the first step wrote ${tasks.length} task(s) and ${drafts.length} invoice draft(s); expected 1 and 0`);
+    assert(/Onboard (Acme|Big Corp)/.test(tasks[0].values.title) && /alex/i.test(String(tasks[0].values.owner)), 'the written record is not the proposed one: ' + JSON.stringify(tasks[0].values));
+    assert(/\(\)|Sidekick follow-up/.test(tasks[0].updated_by), 'who wrote it is not recorded as the person via Sidekick: ' + tasks[0].updated_by);
+    return `step buttons: ${n0}; wrote ${JSON.stringify(tasks[0].values)} by ${tasks[0].updated_by}`;
   });
   await check('an answer from the registered documents shows its file and place', async () => {
     await p.getByLabel('Ask Sidekick').fill('what is our enterprise discount ceiling?'); await p.getByLabel('Ask Sidekick').press('Enter');
