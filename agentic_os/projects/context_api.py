@@ -19,6 +19,7 @@ from agentic_os.user_context import ContextError, UserContextStore, resolve
 from agentic_os.user_context.model import MAX_ENTRIES, validate_entry
 from agentic_os.user_context.portability import apply_import, export_pack, preview_import
 
+from . import context_policies
 from .desktop_api import TENANT, require_local_person
 
 _WHY = "only the person who opened the installed app from its launcher: the session the local gate validated"
@@ -105,16 +106,16 @@ def mount(app: Any, *, store: UserContextStore, app_store: Any, registry: Capabi
     app.state.user_context = svc
 
     def changing(route: str, name: str, max_body: Optional[int] = None) -> None:
-        extra = {} if max_body is None else {"max_body": max_body}
-        policies[route] = RoutePolicy(name, "human_only", permission="writes:decide", rationale=_WHY, **extra)
-
-    def person(request: Request) -> str:
-        return require_local_person(request).principal
+        """Register the route's policy from the shared table (agentic_os/projects/context_policies.py), refusing a route or name that is not in it."""
+        want = context_policies.ROUTES.get(route)
+        if want is None or want != (name, max_body or 0):
+            raise RuntimeError(f"{route} is not in agentic_os/projects/context_policies.py as {name!r} ({max_body or 0}): add it there")
+        policies[route] = context_policies.policy(route)
 
     # ── state, declarations ───────────────────────────────────────────────────────────────────────────────
     @app.get("/api/context/state")
     def _state(request: Request) -> Dict[str, Any]:
-        person(request)
+        require_local_person(request)
         st = store.state()
         rows = store.list() if store.usable else []
         counts: Dict[str, int] = {}
@@ -127,7 +128,7 @@ def mount(app: Any, *, store: UserContextStore, app_store: Any, registry: Capabi
 
     @app.get("/api/context/declarations")
     def _declarations(request: Request) -> Dict[str, Any]:
-        person(request)
+        require_local_person(request)
         apps = []
         if app_store is not None:
             apps = [{"id": a["id"], "name": a["definition"].get("name", a["id"]), "collections": [{"name": c["name"], "fields": [{"name": f["name"], "type": f["type"], "required": bool(f.get("required")), "choices": f.get("choices", [])}
@@ -141,12 +142,12 @@ def mount(app: Any, *, store: UserContextStore, app_store: Any, registry: Capabi
     # ── entries ───────────────────────────────────────────────────────────────────────────────────────────
     @app.get("/api/context/entries")
     def _entries(request: Request, kind: Optional[str] = None, level: Optional[str] = None, ref: Optional[str] = None) -> Dict[str, Any]:
-        person(request)
+        require_local_person(request)
         return {"state": store.state(), "entries": [e.to_dict() for e in store.list(kind=kind, level=level, ref=ref)], "conflicts": store.conflicts()}
 
     @app.post("/api/context/entries")
     def _add(request: Request, body: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
-        who = person(request)
+        who = require_local_person(request).principal
         try:
             declared = svc.validate_declared(validate_entry(body, source="user").to_dict())
             e = store.add(body, actor=who, source="user")
@@ -158,7 +159,7 @@ def mount(app: Any, *, store: UserContextStore, app_store: Any, registry: Capabi
 
     @app.put("/api/context/entries/{entry_id}")
     def _update(entry_id: str, request: Request, body: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
-        who = person(request)
+        who = require_local_person(request).principal
         try:
             cur = store.get(entry_id)
             if cur is None:
@@ -174,7 +175,7 @@ def mount(app: Any, *, store: UserContextStore, app_store: Any, registry: Capabi
 
     @app.post("/api/context/entries/{entry_id}/enabled")
     def _enabled(entry_id: str, request: Request, body: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
-        who = person(request)
+        who = require_local_person(request).principal
         if not isinstance(body.get("enabled"), bool):
             raise HTTPException(422, {"error": "bad_request", "detail": "enabled is true or false"})
         try:
@@ -186,7 +187,7 @@ def mount(app: Any, *, store: UserContextStore, app_store: Any, registry: Capabi
 
     @app.delete("/api/context/entries/{entry_id}")
     def _delete(entry_id: str, request: Request) -> Dict[str, Any]:
-        who = person(request)
+        who = require_local_person(request).principal
         try:
             return {"deleted": store.delete(entry_id, actor=who)}
         except ContextError as e:
@@ -196,7 +197,7 @@ def mount(app: Any, *, store: UserContextStore, app_store: Any, registry: Capabi
     @app.get("/api/context/applied")
     def _applied(request: Request, capability: str, app_id: str = "", workflow: str = "") -> Dict[str, Any]:
         """What WOULD apply to a workflow right now, with the reason for every entry: the screen's "what Sidekick will use" view."""
-        person(request)
+        require_local_person(request)
         sup = next((s for s in registry.context_supports() if s.capability_id == capability), None)
         if sup is None:
             raise HTTPException(404, {"error": "not_found", "detail": "That workflow does not take your context."})
@@ -205,12 +206,12 @@ def mount(app: Any, *, store: UserContextStore, app_store: Any, registry: Capabi
     # ── portability ───────────────────────────────────────────────────────────────────────────────────────
     @app.get("/api/context/export")
     def _export(request: Request) -> Dict[str, Any]:
-        person(request)
+        require_local_person(request)
         return export_pack(store)
 
     @app.post("/api/context/import/review")
     def _import_preview(request: Request, body: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
-        person(request)
+        require_local_person(request)
         try:
             return preview_import(store, body.get("pack"))
         except ContextError as e:
@@ -219,7 +220,7 @@ def mount(app: Any, *, store: UserContextStore, app_store: Any, registry: Capabi
 
     @app.post("/api/context/import/apply")
     def _import_apply(request: Request, body: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
-        who = person(request)
+        who = require_local_person(request).principal
         idx = body.get("indexes")
         try:
             return apply_import(store, body.get("pack"), idx if isinstance(idx, list) and all(isinstance(i, int) for i in idx) else None, actor=who)
@@ -230,12 +231,12 @@ def mount(app: Any, *, store: UserContextStore, app_store: Any, registry: Capabi
     # ── remembered folders (a hint to register again; never authority) ────────────────────────────────────
     @app.get("/api/context/locations")
     def _locations(request: Request) -> Dict[str, Any]:
-        person(request)
+        require_local_person(request)
         return {"locations": store.locations(), "note": "These are places you used before. Registering one again asks you to confirm it, as the first time."}
 
     @app.post("/api/context/locations")
     def _remember(request: Request, body: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
-        who = person(request)
+        who = require_local_person(request).principal
         try:
             return {"location": store.remember_location(str(body.get("path") or ""), str(body.get("label") or ""), actor=who)}
         except ContextError as e:
@@ -244,7 +245,7 @@ def mount(app: Any, *, store: UserContextStore, app_store: Any, registry: Capabi
 
     @app.post("/api/context/locations/forget")
     def _forget(request: Request, body: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
-        who = person(request)
+        who = require_local_person(request).principal
         try:
             return {"forgotten": store.forget_location(str(body.get("path") or ""), actor=who)}
         except ContextError as e:
@@ -254,7 +255,7 @@ def mount(app: Any, *, store: UserContextStore, app_store: Any, registry: Capabi
     # ── start again / remove everything ───────────────────────────────────────────────────────────────────
     @app.post("/api/context/remove-all")
     def _remove_all(request: Request, body: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
-        who = person(request)
+        who = require_local_person(request).principal
         if body.get("confirm") != CONFIRM_REMOVE_ALL:
             raise HTTPException(422, {"error": "confirmation_required", "detail": f'Type "{CONFIRM_REMOVE_ALL}" to confirm.'})
         try:
@@ -265,14 +266,14 @@ def mount(app: Any, *, store: UserContextStore, app_store: Any, registry: Capabi
 
     @app.post("/api/context/recover")
     def _recover(request: Request) -> Dict[str, Any]:
-        who = person(request)
+        who = require_local_person(request).principal
         return {"state": store.recover(actor=who)}
     changing("POST /api/context/recover", "context.recover")
 
     # ── the follow-up workflow ────────────────────────────────────────────────────────────────────────────
     @app.post("/api/workflows/followup/propose")
     def _propose(request: Request, body: Dict[str, Any] = Body(default={})) -> Dict[str, Any]:
-        person(request)
+        require_local_person(request)
         try:
             rid = body.get("record_id")
             return svc.followups({"record_id": rid} if isinstance(rid, str) else None)
@@ -282,7 +283,7 @@ def mount(app: Any, *, store: UserContextStore, app_store: Any, registry: Capabi
 
     @app.post("/api/workflows/followup/apply")
     def _apply(request: Request, body: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
-        who = person(request)
+        who = require_local_person(request).principal
         if app_store is None:
             raise HTTPException(409, {"error": "apps_off", "detail": "Applications are not turned on in this installation."})
         approve, ack = body.get("approve"), body.get("acknowledge") or []
@@ -306,12 +307,12 @@ def mount(app: Any, *, store: UserContextStore, app_store: Any, registry: Capabi
 
     @app.get("/api/model-egress")
     def _egress_get(request: Request) -> Dict[str, Any]:
-        person(request)
+        require_local_person(request)
         return _egress_view()
 
     @app.post("/api/model-egress")
     def _egress_authorize(request: Request, body: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
-        who = person(request)
+        who = require_local_person(request).principal
         try:
             a = egress.authorize(body.get("url"), categories=body.get("categories") or [], model=str(body.get("model") or ""), allow_external=body.get("allow_external") is True,
                                  key_env=str(body.get("key_env") or ""), note=str(body.get("note") or ""), actor=who)
@@ -322,7 +323,7 @@ def mount(app: Any, *, store: UserContextStore, app_store: Any, registry: Capabi
 
     @app.delete("/api/model-egress/{auth_id}")
     def _egress_revoke(auth_id: str, request: Request) -> Dict[str, Any]:
-        who = person(request)
+        who = require_local_person(request).principal
         return {"revoked": egress.revoke(auth_id, actor=who), **_egress_view()}
     changing("DELETE /api/model-egress/{auth_id}", "model_egress.revoke")
     return policies

@@ -13,9 +13,7 @@ from tests._desktop_world import DesktopWorld
 from tests._knowledge_fixtures import make_pdf, write_docx
 from tests.test_model_egress import Capture
 
-pytest.importorskip("pypdf")
-
-
+import pypdf  # noqa: F401,E402  (a REQUIRED test dependency: absent means a failure, never a skip)
 @pytest.fixture
 def w(tmp_path, monkeypatch):
     return DesktopWorld(tmp_path, monkeypatch, apps=True)

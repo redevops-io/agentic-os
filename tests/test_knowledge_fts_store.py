@@ -207,7 +207,7 @@ def test_index_files_indexes_exactly_the_given_files(tmp_path, engine):
 
 
 def test_pdf_and_docx_hits_carry_page_and_text(tmp_path, engine):
-    pytest.importorskip("pypdf")
+    __import__('pypdf')
     d = tmp_path / "docs"
     d.mkdir()
     (d / "report.pdf").write_bytes(make_pdf(["first page intro", "second page has the narwhal clause"]))
@@ -222,7 +222,7 @@ def test_pdf_and_docx_hits_carry_page_and_text(tmp_path, engine):
 
 
 def test_bad_documents_are_skipped_not_fatal(tmp_path, engine):
-    pytest.importorskip("pypdf")
+    __import__('pypdf')
     d = tmp_path / "bad"
     d.mkdir()
     (d / "broken.pdf").write_bytes(b"%PDF-1.4 garbage")

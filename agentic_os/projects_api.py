@@ -2999,8 +2999,9 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
         from agentic_os.sidekick.capability import default_registry as _caps
         from agentic_os.user_context import store as _ucs
         _followup.register(_caps)
-        _approval_policies = {**_approval_policies, **context_api.mount(
-            app, store=_ucs.from_env(), app_store=getattr(app.state, "app_store", None), registry=_caps)}
+        if LocalAgentStore.from_env() is not None:                  # an installed desktop (its per-user directory is set), as for the agent routes above
+            _approval_policies = {**_approval_policies, **context_api.mount(
+                app, store=_ucs.from_env(), app_store=getattr(app.state, "app_store", None), registry=_caps)}
 
     # Serve the bundled Projects UI at the SAME origin as the API (no CORS) — mounted LAST so
     # the /api routes above always win. The UI is built with VITE_PROJECTS_API="/", so it calls

@@ -11,8 +11,7 @@ from agentic_os.sources_rag import RagIndexer
 from tests._desktop_world import HOST, PROJECT, DesktopWorld
 from tests._knowledge_fixtures import make_pdf, write_docx
 
-pypdf = pytest.importorskip("pypdf")
-
+import pypdf as pypdf  # noqa: E402  (a REQUIRED test dependency: absent means a failure, never a skip)
 PHRASES = {"md": "quokka tariff", "txt": "narwhal harbour", "csv": "walrus invoice", "pdf": "pelican manifest", "docx": "otter covenant"}
 
 
