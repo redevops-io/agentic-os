@@ -112,6 +112,10 @@ The public repository had no `CONNECTIONS_ALLOW_ENV_SECRET_FALLBACK` (that varia
 
 `SqliteIdempotencyStore` implements the gateway's `begin/complete/abandon/seed` protocol. Select it with `AGENTIC_OS_IDEMPOTENCY_DB`; the production profile always uses it (default path beside `AGENTIC_OS_AUTHORITY_DB`, else the state directory); tests and development without the variable keep the in-memory store. Completed entries survive restarts. An in-flight claim left by a dead process is released after its lease only if it was a read; a write claim keeps answering `IN_PROGRESS` until `seed` (a reconciled result) or the TTL, so time alone never lets a write run twice. The desktop profile starts the sidecar without this variable today; setting it there is a launcher change and was not made.
 
+## What I-3 adds
+
+Standing authorization compiled into `AuthorityEnvelope` grants, approval cards, a provider status API and the business context keys: see [AUTHORIZATION.md](AUTHORIZATION.md). The `OutboundGuard` described below takes an optional `standing=` authorizer; without one the terms-only grant in `BindingStore` is used as before.
+
 ## Threat model
 
 | Threat | Defence | Test |
@@ -126,7 +130,7 @@ The public repository had no `CONNECTIONS_ALLOW_ENV_SECRET_FALLBACK` (that varia
 | Sending to someone who opted out | Consent checked at approval and at execution; suppression first | `test_opt_out_after_approval_blocks_the_send_at_execution` |
 | Duplicate send after an unknown outcome | Claim before call; unknown never retried; reconcile | `test_an_unknown_outcome_is_never_retried_automatically` |
 | Exceeding a provider window or quota | Policy table, slot taken atomically | `test_quota_refusal_...`, `test_concurrent_sends_cannot_both_take_the_last_slot` |
-| Authority following a change of provider or mode | Standing grants and consent grants are bound to the binding | `test_switching_the_binding_requires_reauthorization_...` |
+| Authority following a change of provider or mode | Standing grants and consent grants are bound to the binding | `test_switching_the_binding_requires_reauthorization_...`, `test_switching_the_binding_voids_the_grant_and_needs_a_fresh_authorization` |
 | Silent fallback to a held or metered credential | No fallback; explicit audited opt-in | `test_a_missing_credential_never_falls_back_...` |
 | Learning or training on restricted-provider data | Excluded by default; training refused for restricted providers | `test_the_policy_table_loads_..._exclude_learning` |
 
