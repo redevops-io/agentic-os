@@ -9,7 +9,13 @@ across threads, processes and kills with a provider whose state outlives any one
 * ``handle_http`` the same backend behind a Twenty-shaped REST surface (``/rest/people``, ``/rest/opportunities``) and a message
   endpoint (``/v1/messages``), as a pure function of the request; ``serve`` puts it on a loopback socket for the demo.
 * faults: ``timeout_after_accept`` (the provider did the work, the caller sees a timeout: an AMBIGUOUS outcome), ``timeout_before_accept``
-  (the request never reached it), ``reject`` (a definite 4xx), ``server_error_after_accept`` (a 5xx after the work was done).
+  (the request never reached it), ``reject`` (a definite 4xx), ``server_error_after_accept`` (a 5xx after the work was done), ``rate_limited``
+  (target ``crm_http``: the REST surface answers 429 with ``Retry-After`` before it processes the request).
+
+Real-service tier (2026-11-30): the REST surface mirrors what a real Twenty v2.54.0 was observed to do, where the first version of this simulator differed
+(``docs/integrations/REAL_SERVICE_TIER.md``): an unknown field is a 400, the opportunity stage vocabulary is Twenty's, a person's e-mail is unique ignoring case
+(400 "duplicate entry"), ``eq`` filters compare exactly and ``ilike`` ignores case, a missing record is 404 "Record not found", a collection answers
+``totalCount`` and ``pageInfo``, one record is ``data.opportunity``, an unknown key is 401 "Token invalid." and a request with none is 403.
 
 Identifiers are synthetic (``example.invalid`` and the 555-01xx telephone block).
 """
@@ -43,7 +49,12 @@ CREATE TABLE IF NOT EXISTS faults(target TEXT PRIMARY KEY, mode TEXT NOT NULL, r
 CREATE TABLE IF NOT EXISTS attempts(seq INTEGER PRIMARY KEY AUTOINCREMENT, target TEXT NOT NULL, token TEXT NOT NULL, outcome TEXT NOT NULL, at REAL NOT NULL);
 """
 
-FAULTS = ("timeout_after_accept", "timeout_before_accept", "reject", "server_error_after_accept")
+FAULTS = ("timeout_after_accept", "timeout_before_accept", "reject", "server_error_after_accept", "rate_limited")
+
+#: Twenty v2.54.0 stock objects (observed): the fields a create accepts, and the opportunity stage values
+TWENTY_PERSON_FIELDS = {"name", "emails", "phones", "jobTitle", "companyId", "city", "linkedinLink", "xLink", "avatarUrl", "position"}
+TWENTY_OPP_FIELDS = {"name", "amount", "closeDate", "stage", "pointOfContactId", "companyId", "position"}
+TWENTY_STAGE_VALUES = ("NEW", "SCREENING", "MEETING", "PROPOSAL", "CUSTOMER")
 
 
 class SimTimeout(TimeoutError):
@@ -259,11 +270,34 @@ class SimBackend:
 
 
 # ── the REST surface ─────────────────────────────────────────────────────────────────────────────────
-_EQ = re.compile(r"emails\.primaryEmail\[(?:eq|ilike)\]:%?([^%]+)%?$")
+
+
+def _twenty_error(status: int, message: str) -> Tuple[int, Dict[str, Any]]:
+    name = {400: "BadRequestException", 404: "NotFoundException"}.get(status, "Error")
+    return status, {"statusCode": status, "error": name, "messages": [message]}
+
+
+def _page(rows: List[Dict[str, Any]], key: str, q: Mapping[str, str]) -> Tuple[int, Dict[str, Any]]:
+    """A Twenty collection answer: ``data``, ``totalCount`` and a ``pageInfo`` whose cursor is the id of the last row of the page."""
+    limit = min(int(q.get("limit", "60") or 60), 60)
+    start = 0
+    if q.get("starting_after"):
+        ids = [r["id"] for r in rows]
+        start = ids.index(q["starting_after"]) + 1 if q["starting_after"] in ids else len(rows)
+    page = rows[start:start + limit]
+    end = page[-1]["id"] if page else ""
+    return 200, {"data": {key: page}, "totalCount": len(rows), "pageInfo": {"startCursor": page[0]["id"] if page else "", "endCursor": end,
+                                                                           "hasNextPage": start + limit < len(rows), "hasPreviousPage": start > 0}}
+
+
+def _filter_one(flt: str, field: str) -> Optional[Tuple[str, str]]:
+    """``field[op]:value`` -> (op, value) when the filter is exactly that."""
+    m = re.match(re.escape(field) + r"\[(eq|ilike)\]:(.*)$", flt)
+    return (m.group(1), m.group(2)) if m else None
 
 
 def handle_http(backend: SimBackend, method: str, target: str, headers: Mapping[str, str], body: bytes) -> Tuple[int, Dict[str, Any]]:
-    """A Twenty-shaped REST API and a message endpoint, as a pure function of the request."""
+    """A Twenty-shaped REST API and a message endpoint, as a pure function of the request. Twenty's behaviour is that observed against a real v2.54.0."""
     u = urlparse(target)
     path, q = u.path.rstrip("/"), {k: v[-1] for k, v in parse_qs(u.query).items()}
     h = {k.lower(): v for k, v in headers.items()}
@@ -274,24 +308,56 @@ def handle_http(backend: SimBackend, method: str, target: str, headers: Mapping[
     except ValueError:
         return 400, {"error": "bad json"}
     try:
+        if path.startswith("/rest/"):
+            if not cred:
+                return 403, {"statusCode": 403, "messages": ["Missing authentication token"], "error": "FORBIDDEN"}
+            with backend._db.tx() as c:                                         # the credential first, then the throttler: both ahead of the handler
+                try:
+                    backend._authorize(c, cred)
+                except SimRejected:
+                    return 401, {"statusCode": 401, "messages": ["Token invalid."], "error": "UNAUTHENTICATED"}
+                if backend._take_fault(c, "crm_http") == "rate_limited":
+                    backend._attempt(c, "crm", token, "rate_limited")
+                    return 429, {"statusCode": 429, "error": "RATE_LIMITED", "messages": ["Rate limit exceeded for apiKey: 100 requests per 60s."], "retry_after": 1}
         if method == "GET" and path == "/rest/people":
-            m = _EQ.match(q.get("filter", ""))
-            rows = backend.people_by_email(m.group(1)) if m else backend.people()
-            return 200, {"data": {"people": rows}}
+            flt = _filter_one(q.get("filter", ""), "emails.primaryEmail")
+            rows = backend.people_by_email(flt[1].strip("%")) if flt and flt[0] == "ilike" else backend.people()
+            if flt and flt[0] == "eq":
+                rows = [r for r in rows if r["emails"]["primaryEmail"] == flt[1]]               # eq is exact: Twenty compares case-sensitively
+            return _page(rows, "people", q)
         if method == "POST" and path == "/rest/people":
-            name = data.get("name") or {}
-            made = backend.create_person(credential=cred, token=token, first=name.get("firstName", ""), last=name.get("lastName", ""),
-                                         email=(data.get("emails") or {}).get("primaryEmail", ""), phone=(data.get("phones") or {}).get("primaryPhoneNumber", ""),
-                                         source=str(data.get("source", "")))
+            for k in data:
+                if k not in TWENTY_PERSON_FIELDS:
+                    return _twenty_error(400, f"Object person doesn't have any \"{k}\" field.")
+            name, email = data.get("name") or {}, (data.get("emails") or {}).get("primaryEmail", "")
+            if email and backend.people_by_email(email):                                        # unique ignoring case
+                return _twenty_error(400, "A duplicate entry was detected: unique constraint person.IDX_UNIQUE_sim was violated")
+            made = backend.create_person(credential=cred, token=token, first=name.get("firstName", ""), last=name.get("lastName", ""), email=email,
+                                         phone=(data.get("phones") or {}).get("primaryPhoneNumber", ""), source="")
             return 201, {"data": {"createPerson": made}}
         if method == "GET" and path == "/rest/opportunities":
-            return 200, {"data": {"opportunities": backend.opportunities()}}
+            rows = backend.opportunities()
+            flt = _filter_one(q.get("filter", ""), "pointOfContactId")
+            if flt:
+                rows = [r for r in rows if r["pointOfContactId"] == flt[1]]
+            return _page(rows, "opportunities", q)
+        if method == "GET" and path.startswith("/rest/opportunities/"):
+            one = [o for o in backend.opportunities() if o["id"] == path.rsplit("/", 1)[1]]
+            return (200, {"data": {"opportunity": one[0]}}) if one else _twenty_error(404, "Record not found")
         if method == "POST" and path == "/rest/opportunities":
-            made = backend.create_opportunity(credential=cred, token=token, person_id=str(data.get("pointOfContactId", "")), name=str(data.get("name", "")),
-                                              stage=str(data.get("stage", "NEW")))
+            for k in data:
+                if k not in TWENTY_OPP_FIELDS:
+                    return _twenty_error(400, f"Object opportunity doesn't have any \"{k}\" field.")
+            stage = str(data.get("stage", "NEW"))
+            if stage not in TWENTY_STAGE_VALUES:
+                return _twenty_error(400, f'Invalid value "{stage}" for field "stage". Valid values are: ' + ", ".join(TWENTY_STAGE_VALUES))
+            made = backend.create_opportunity(credential=cred, token=token, person_id=str(data.get("pointOfContactId", "")), name=str(data.get("name", "")), stage=stage)
             return 201, {"data": {"createOpportunity": made}}
         if method == "PATCH" and path.startswith("/rest/opportunities/"):
-            made = backend.set_stage(credential=cred, token=token, opportunity_id=path.rsplit("/", 1)[1], stage=str(data.get("stage", "")))
+            stage = str(data.get("stage", ""))
+            if stage not in TWENTY_STAGE_VALUES:
+                return _twenty_error(400, f'Invalid value "{stage}" for field "stage". Valid values are: ' + ", ".join(TWENTY_STAGE_VALUES))
+            made = backend.set_stage(credential=cred, token=token, opportunity_id=path.rsplit("/", 1)[1], stage=stage)
             return 200, {"data": {"updateOpportunity": made}}
         if method == "POST" and path == "/v1/messages":
             made = backend.accept_message(credential=cred, token=token or str(data.get("token", "")), recipient=str(data.get("to", "")), channel=str(data.get("channel", "")),
@@ -303,6 +369,8 @@ def handle_http(backend: SimBackend, method: str, target: str, headers: Mapping[
         if method == "GET" and path == "/_sim/state":
             return 200, backend.snapshot()
     except SimRejected as e:
+        if e.status == 404:
+            return _twenty_error(404, "Record not found")
         return e.status, {"error": e.reason}
     except SimTimeout:
         return 504, {"error": "gateway timeout", "sim_timeout": True}
@@ -324,6 +392,8 @@ def serve(backend: SimBackend, host: str = "127.0.0.1", port: int = 0) -> Tuple[
             self.send_response(status)
             self.send_header("content-type", "application/json")
             self.send_header("content-length", str(len(raw)))
+            if status == 429:
+                self.send_header("retry-after", str(out.get("retry_after", 1)))
             self.end_headers()
             self.wfile.write(raw)
 

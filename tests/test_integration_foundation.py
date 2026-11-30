@@ -778,13 +778,19 @@ def test_the_store_is_selected_by_the_environment(tmp_path):
 
 
 # ═══ the capability-status file ══════════════════════════════════════════════════════════════════════
-def test_the_capability_status_file_uses_the_four_classes_and_claims_nothing_beyond_fixtures():
+def test_the_capability_status_file_uses_the_four_classes_and_promotes_only_on_a_recorded_real_service_run():
     doc = yaml.safe_load((ROOT / "agentic_os/integrations/business/integration_status.yaml").read_text())
     assert doc["classes"] == ["fixture-tested", "real-service-tested", "provider-sandbox-tested", "production-verified"]
     seen = set()
     for it in doc["items"]:
         assert it["class"] in doc["classes"]
-        assert it["class"] == "fixture-tested", f"{it['provider']}/{it['aspect']}: promotion needs a recorded run, not a mock"
+        label = f"{it['provider']}/{it['aspect']}"
+        if it["class"] != "fixture-tested":
+            # a promotion needs a recorded run, never a mock: which real service and version, which operations, which run, and the harness that does it
+            assert it["class"] == "real-service-tested", f"{label}: no provider sandbox or production evidence exists"
+            assert it.get("service") and it.get("recorded_run") and it.get("recorded_run") != "RUNID", f"{label}: names no service or no recorded run"
+            assert it.get("operations") and set(it["operations"]) <= {"read", "write", "webhook"}, f"{label}: must say which operations ran"
+            assert any(e.startswith("packaging/acceptance/real_services/") for e in it["evidence"]), f"{label}: the real-service harness is not in its evidence"
         assert it["evidence"] and all((ROOT / e).exists() for e in it["evidence"])
         seen.add((it["provider"], it["aspect"]))
     from agentic_os.integration.webhook_verifiers import PROVIDERS

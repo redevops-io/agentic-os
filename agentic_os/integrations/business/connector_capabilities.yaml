@@ -53,7 +53,7 @@ providers:
     capabilities:
       crm.person.read:               {status: VERIFIED, tier: 1, write: false, verification: contract}
       crm.person.upsert:             {status: VERIFIED, tier: 2, write: true,  verification: contract}
-      crm.company.upsert:            {status: VERIFIED, tier: 2, write: true,  verification: contract}   # TwentyWriteClient behind the boundary (I-5): fixture-tested (tests/test_boundary_migration.py), never run against a Twenty
+      crm.company.upsert:            {status: VERIFIED, tier: 2, write: true,  verification: contract}   # TwentyWriteClient behind the boundary (I-5): fixture-tested (tests/test_boundary_migration.py); the client itself ran directly against a real Twenty v2.54.0 (docs/integrations/REAL_SERVICE_TIER.md), the company upsert not through the boundary
       crm.opportunity.create:        {status: VERIFIED, tier: 2, write: true,  verification: contract}
       crm.opportunity.update_stage:  {status: VERIFIED, tier: 2, write: true,  verification: contract}
 
@@ -246,11 +246,11 @@ provider_policies:
   twenty:
     policy_version: "2026-11-30"
     restricted: false                       # the customer's own CRM (their cloud workspace or a self-hosted instance): no platform data-use terms apply to their own records
-    terms_ref: "the customer's own Twenty workspace or self-hosted instance; Twenty's published API rate limit was NOT read, the quota below is a conservative local bound"
+    terms_ref: "the customer's own Twenty workspace or self-hosted instance. Twenty's published API rate limit was NOT read; a real self-hosted v2.54.0 was observed (docs/integrations/REAL_SERVICE_TIER.md) to answer 429 with Retry-After once about 100 requests a minute per API key were used, and one upsert is two or three requests, so the local bound below counts effects and is kept under a third of that"
     environments: [sandbox, production]
     supported_operations: [crm.person.upsert, crm.company.upsert, crm.opportunity.create, crm.opportunity.update_stage]
     quotas:
-      - {name: local_api_rate, limit: 60, period_seconds: 60, scope: credential}
+      - {name: local_api_rate, limit: 30, period_seconds: 60, scope: credential}
     cost: {currency: USD, metered_by: none, default_cost_minor: 0}
 
   hubspot:
