@@ -76,6 +76,9 @@ ENV_APPS = "AGENTIC_OS_APPS"
 #: only so that a damaged one is explained, and kept as it is, in place of a traceback. See :data:`PARTIAL`.
 DASHBOARDS = "dashboards.sqlite"
 ENV_DASHBOARDS_DIR = "AGENTIC_OS_DASHBOARDS_DIR"
+#: The notes and reminders a person tracks in Today (agentic_os/capture.py). Same standing as the dashboards' file.
+CAPTURE = "capture.db"
+ENV_CAPTURE_DB = "AGENTIC_OS_CAPTURE_DB"
 #: the four files that hold the approval records proper: new ones are started by moving all of them aside together
 RECORD_SET = (REQUESTS, LEDGER, ANCHOR, PROPOSALS)
 AUTHORITY_SET = (AUTHORITY, CHAIN, USAGE)
@@ -93,6 +96,7 @@ HOLDS = {
     APPS: "the installed applications and their records: approved installations are written to it, not to an approval record",
     CORRECTIONS: "the journal of payment corrections: not an approval record",
     DASHBOARDS: "the dashboards' saved views, metric history and reported test results: not an approval record",
+    CAPTURE: "the notes and reminders you track in Today: not an approval record",
 }
 
 #: the tables and columns each database must have when it has any content. Columns added by later releases are not required.
@@ -113,6 +117,7 @@ TABLES: Dict[str, Dict[str, Set[str]]] = {
                  "qa_results": {"run_id", "project", "suite", "platform", "test_id", "status", "severity", "detail", "requirements",
                                 "duration_ms"}},
 }
+TABLES[CAPTURE] = {"captures": {"tenant", "project", "id", "actor", "updated", "doc"}}
 #: databases whose tables are made one after the other, so that a crash can leave some of them: each one that is there must be as expected,
 #: and a file that has tables but none of these is not this store
 PARTIAL = (DASHBOARDS,)
@@ -178,6 +183,9 @@ def paths_from_env(env: Mapping[str, str]) -> Dict[str, str]:
     dashboards = (env.get(ENV_DASHBOARDS_DIR) or "").strip()
     if dashboards:
         out[DASHBOARDS] = os.path.join(dashboards, DASHBOARDS)
+    capture = (env.get(ENV_CAPTURE_DB) or "").strip()
+    if capture:
+        out[CAPTURE] = capture
     return out
 
 
@@ -771,6 +779,13 @@ def _advice(problems: Sequence[Problem], paths: Mapping[str, str]) -> List[str]:
                    "out of that folder (never delete them) and start the app: it makes a new, empty one, and you lose the saved views, the "
                    "history, and the test results that were reported to it, which their reporter must send again.")
         content = [p for p in content if p.store != DASHBOARDS]
+    if CAPTURE in {p.store for p in content}:
+        where = paths.get(CAPTURE, "capture.db")
+        out.append(f"- capture.db holds the notes and reminders you tracked in Today. It is not an approval record, and nothing was changed. "
+                   f"Quit the app and copy {where} somewhere safe. If you have a copy of the file from before this happened, put it back as it "
+                   "was (with its -wal and -shm files). Or MOVE capture.db and those files out of that folder (never delete them) and start the "
+                   "app: it makes a new, empty one, and the notes and reminders in it are then gone from the app.")
+        content = [p for p in content if p.store != CAPTURE]
     if not content:
         out.append("Do not delete or replace any of these files to get past this message.")
         return out
@@ -820,7 +835,7 @@ def _advice(problems: Sequence[Problem], paths: Mapping[str, str]) -> List[str]:
 
 def render(problems: Sequence[Problem], paths: Mapping[str, str]) -> str:
     """The diagnostic a person reads: what is damaged, where, what was not done, what they can do."""
-    lines = [TITLE_DATA if all(p.store in (APPS, DASHBOARDS) for p in problems) else TITLE, "", "What is wrong:"]
+    lines = [TITLE_DATA if all(p.store in (APPS, DASHBOARDS, CAPTURE) for p in problems) else TITLE, "", "What is wrong:"]
     for p in problems:
         lines.append(f"- {os.path.basename(p.path) or p.path} ({HOLDS.get(p.store, p.store)}): {p.says()}.")
         lines.append(f"  Where: {p.path}")

@@ -1396,3 +1396,200 @@ def test_a_dashboards_file_moved_aside_is_kept_and_a_new_one_is_made(profile, se
     assert waiting(profile) == ([seed.pending], "ok")
     assert (aside / target.name).read_bytes() == damaged and damaged != original
     assert target.exists() and target.stat().st_size > 0, "a new, empty file"
+
+
+# ── capture.db: the notes and reminders tracked in Today (not an approval record) ─────────────────────────────
+CAPTURE_FILE = "capture.db"
+
+
+def captures_other_columns(path: Path) -> None:
+    _drop_logs(path)
+    path.unlink()
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE captures (something TEXT)")
+    db.commit()
+    db.close()
+
+
+def make_reminder_due(path: Path) -> None:
+    """Every saved reminder, due an hour ago (the service is stopped)."""
+    import time as _time
+    db = sqlite3.connect(path)
+    db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    past = _time.time() - 3600
+    for rowid, doc in db.execute("SELECT rowid, doc FROM captures").fetchall():
+        d = json.loads(doc)
+        if (d.get("routing") or {}).get("kind") == "reminder":
+            d["routing"]["due"] = past
+            d["classification"]["due"] = past
+            d["suggested_action"]["due"] = past
+            db.execute("UPDATE captures SET doc=? WHERE rowid=?", (json.dumps(d, sort_keys=True), rowid))
+    db.commit()
+    db.close()
+
+
+@pytest.fixture(scope="module")
+def captured(seed, tmp_path_factory) -> Path:
+    """The seed profile with one saved note and one saved reminder that is already due."""
+    home = tmp_path_factory.mktemp("captured") / "home"
+    shutil.copytree(seed.home, home)
+    with running(home) as s:
+        person = s.sign_in()
+        for text in ("Call the bank about the card", "Remind me to call John in 1 minute"):
+            status, out = s.call("/api/projects/main/capture", {"content": text, "source": "manual"}, person)
+            assert status == 200, out
+    make_reminder_due(records_root(home) / CAPTURE_FILE)
+    return home
+
+
+@pytest.fixture
+def captured_profile(captured, tmp_path) -> Path:
+    home = tmp_path / "home"
+    shutil.copytree(captured, home)
+    return home
+
+
+def today_of(s: Sidecar, person: dict) -> dict:
+    status, feed = s.call("/api/projects/main/today", headers=person)
+    assert status == 200, feed
+    return feed
+
+
+CAPTURE_DAMAGE = [(garbage, "not a readable database"), (truncated, "damaged or cut short"), (directory, "not a file"),
+                  (not_ours, "not in a format"), (captures_other_columns, "not in a format")]
+
+
+@pytest.mark.parametrize("damage,says", CAPTURE_DAMAGE, ids=[d.__name__ for d, _ in CAPTURE_DAMAGE])
+def test_a_damaged_capture_file_is_explained_and_kept_as_it_is(captured_profile, seed, damage, says):
+    """Before this the service started, and Today (the whole screen) answered with an error; a file with a table of this name and other columns
+    was first changed (the log mode was set before its table was looked at)."""
+    target = records_root(captured_profile) / CAPTURE_FILE
+    folded_in(target)
+    original = target.read_bytes()
+    damage(target)
+    before = snapshot(captured_profile)
+    for _start in (1, 2):
+        report, _ = refused(captured_profile)
+        assert report.startswith("Agentic Apps did not start: a saved data file is damaged or cannot be used.")
+        wrong = report.split("What is wrong:")[1].split("What was not done:")[0]
+        named = [ln for ln in wrong.splitlines() if ln.startswith("- capture.db (")]
+        assert named and says in named[0] and "not an approval record" in named[0], wrong
+        assert [ln for ln in wrong.splitlines() if ln.startswith("- ")] == named
+        advice = report.split("What you can do:")[1]
+        for words in ("MOVE capture.db", "never delete them", "notes and reminders", "gone from the app"):
+            assert words in advice, words
+        assert "start new approval records" not in advice
+        assert snapshot(captured_profile) == before, "a file changed, appeared or disappeared"
+    if target.is_dir():
+        target.rmdir()
+    _drop_logs(target)
+    target.write_bytes(original)
+    assert waiting(captured_profile) == ([seed.pending], "ok")
+
+
+@pytest.mark.parametrize("cause,says", [(unreadable, "cannot be read"), (read_only, "cannot be written"), (locked, "holding it locked")],
+                         ids=["unreadable", "read_only", "locked"])
+def test_a_capture_file_that_cannot_be_used_is_reported_and_once_usable_the_request_waits(captured_profile, seed, cause, says):
+    target = records_root(captured_profile) / CAPTURE_FILE
+    before = None if cause is unreadable else snapshot(captured_profile)
+    with cause(target):
+        during = snapshot(captured_profile) if cause is locked else None      # the holder makes its own, empty, log file
+        report, _ = refused(captured_profile)
+        assert "capture.db (" in report and says in report and "Nothing is lost" in report
+        if during is not None:
+            assert snapshot(captured_profile) == during
+    if before is not None and cause is not locked:
+        assert snapshot(captured_profile) == before
+    assert waiting(captured_profile) == ([seed.pending], "ok")
+
+
+@pytest.mark.parametrize("damage", [empty, missing], ids=lambda d: d.__name__)
+def test_an_empty_or_missing_capture_file_starts_empty_a_documented_limit(captured_profile, seed, damage):
+    """A LIMIT, pinned so that the recovery document stays true: nothing else shows that notes were ever saved, so a new file is made. The
+    saved note and reminder are gone, and Today does not say so."""
+    damage(records_root(captured_profile) / CAPTURE_FILE)
+    with running(captured_profile) as s:
+        person = s.sign_in()
+        feed = today_of(s, person)
+        assert feed["captures"]["state"] == "ok" and not [i for i in feed["items"] if "Reminder" in i["user_title"]]
+        assert s.call("/api/projects/main/capture", headers=person)[1] == []
+
+
+def test_a_saved_reminder_that_is_due_is_in_todays_first_answer_after_a_restart(captured_profile):
+    """The undamaged profile. Before this, the first Today after a restart had no saved reminder (and said "Nothing needs you right now") until
+    the list of captures had been asked for: the intake, which holds them, was made on first use. Seen in the real UI on the published 0.1.9."""
+    with running(captured_profile) as s:
+        person = s.sign_in()
+        feed = today_of(s, person)                      # nothing else was asked for first
+        due = [i for i in feed["items"] if i["user_title"] == "Reminder: call John in 1 minute"]
+        assert due and due[0]["state"] == "needs_action", feed["items"]
+        assert feed["headline"] == "2 things need your decision.", feed["headline"]       # the waiting approval and the reminder
+        assert feed["captures"]["state"] == "ok"
+
+
+# in-process: the typed state of the intake, and the answers around it
+@pytest.fixture
+def capture_world(tmp_path, monkeypatch):
+    from tests._desktop_world import DesktopWorld
+    return DesktopWorld(tmp_path, monkeypatch, env={"AGENTIC_OS_CAPTURE_DB": str(tmp_path / "capture.db")})
+
+
+def _fresh_world(tmp_path, monkeypatch, damage):
+    from tests._desktop_world import DesktopWorld
+    target = tmp_path / "capture.db"
+    db = sqlite3.connect(target)                         # a store as the app makes it, with one note
+    db.execute("CREATE TABLE captures (tenant TEXT NOT NULL, project TEXT NOT NULL, id TEXT NOT NULL, actor TEXT NOT NULL, updated REAL NOT NULL, "
+               "doc TEXT NOT NULL, PRIMARY KEY (tenant, project, id))")
+    db.commit()
+    db.close()
+    damage(target)
+    return DesktopWorld(tmp_path, monkeypatch, env={"AGENTIC_OS_CAPTURE_DB": str(target)}), target
+
+
+@pytest.mark.parametrize("damage", [garbage, captures_other_columns], ids=lambda d: d.__name__)
+def test_an_unreadable_capture_store_is_a_typed_unavailable_state_not_a_500_and_the_file_is_untouched(tmp_path, monkeypatch, damage):
+    """Today still answers, and says in ``captures`` (the fields of the pending reader's state) that the saved notes cannot be read. The
+    capture routes answer 503 ``capture_unavailable``. The Quick Capture box is not offered. The headline is not touched by this (the PR proposes wording)."""
+    world, target = _fresh_world(tmp_path, monkeypatch, damage)
+    before = target.read_bytes()
+    feed = world.get("/api/projects/main/today")
+    assert feed.status_code == 200, feed.text
+    c = feed.json()["captures"]
+    assert c["state"] == "unavailable" and c["authoritative"] is False and c["reason"]
+    assert c["cannot_tell"].startswith("I cannot tell right now whether a reminder is due or what you saved (")
+    assert feed.json()["supports"]["capture"] is False
+    for r in (world.get("/api/projects/main/capture"), world.post("/api/projects/main/capture", {"content": "a note", "source": "manual"})):
+        assert r.status_code == 503 and r.json()["detail"]["error"] == "capture_unavailable", r.text
+    assert target.read_bytes() == before, "the file was not changed, not even its log mode"
+
+
+def test_a_capture_store_that_goes_read_only_answers_503_when_a_note_is_saved(capture_world, tmp_path):
+    if WINDOWS or ROOT_USER:
+        pytest.skip("needs a file that is open to be made read-only, as a person or another program can on this system")
+    first = capture_world.post("/api/projects/main/capture", {"content": "Call the bank about the card", "source": "manual"})
+    assert first.status_code == 200, first.text
+    capture_world.restart()                              # the file is made read-only before the new process opens it
+    target = tmp_path / "capture.db"
+    mode = stat.S_IMODE(target.stat().st_mode)
+    for suffix in ("-wal", "-shm"):
+        if Path(str(target) + suffix).exists():
+            os.chmod(str(target) + suffix, stat.S_IREAD)
+    target.chmod(stat.S_IREAD)
+    try:
+        r = capture_world.post("/api/projects/main/capture", {"content": "Write to the bank", "source": "manual"})
+        assert r.status_code == 503 and r.json()["detail"]["error"] == "capture_unavailable", r.text
+    finally:
+        target.chmod(mode)
+        for suffix in ("-wal", "-shm"):
+            if Path(str(target) + suffix).exists():
+                os.chmod(str(target) + suffix, mode)
+
+
+def test_a_due_reminder_is_in_the_first_feed_after_a_restart_without_asking_for_the_captures(capture_world, tmp_path):
+    out = capture_world.post("/api/projects/main/capture", {"content": "Remind me to call John in 1 minute", "source": "manual"})
+    assert out.status_code == 200, out.text
+    make_reminder_due(tmp_path / "capture.db")
+    capture_world.restart()
+    feed = capture_world.get("/api/projects/main/today").json()          # the first request of the new process
+    assert [i["state"] for i in feed["items"] if i["user_title"] == "Reminder: call John in 1 minute"] == ["needs_action"]
+    assert feed["headline"] == "1 thing needs your decision." and feed["captures"]["state"] == "ok"

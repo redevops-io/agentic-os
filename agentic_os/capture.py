@@ -57,6 +57,29 @@ class CaptureError(Exception):
         return {"error": self.code, "detail": self.detail}
 
 
+class CaptureStoreError(CaptureError):
+    """The durable store of captures cannot be used (damaged, other columns, read-only, locked, gone). 503, not a bare 500: the
+    app can then say that saved notes and reminders cannot be read, in place of showing none. ``reason`` is our own fixed text."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(503, "capture_unavailable", f"your saved notes and reminders cannot be read or saved: {reason}")
+        self.reason = reason
+
+
+def _why(e: BaseException) -> str:
+    """Fixed text for what went wrong with the file: never its content."""
+    text = str(e).lower()
+    if "not a database" in text or "malformed" in text or "encrypted" in text:
+        return "the file is damaged or is not a database"
+    if "locked" in text or "busy" in text:
+        return "another program is holding the file locked"
+    if "readonly" in text or "read-only" in text:
+        return "the file is read-only"
+    if "unable to open" in text or isinstance(e, OSError):
+        return "the file cannot be opened"
+    return "the file cannot be used"
+
+
 def _norm_text(s: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[^\w\s#-]", "", (s or "").lower())).strip()
 
@@ -186,23 +209,47 @@ class CaptureStore:
         # Opening is serialised across the process, and a busy file is waited for: two requests that both open the store for the first
         # time used to collide on the journal-mode change ("database is locked"), and the first page load of a fresh install answered 500.
         with _OPEN_LOCK:
-            self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None, timeout=30)
-            self._db.execute("PRAGMA busy_timeout=30000")
-            self._db.execute("PRAGMA journal_mode=WAL")
-            self._db.execute("CREATE TABLE IF NOT EXISTS captures (tenant TEXT NOT NULL, project TEXT NOT NULL, id TEXT NOT NULL, "
-                             "actor TEXT NOT NULL, updated REAL NOT NULL, doc TEXT NOT NULL, PRIMARY KEY (tenant, project, id))")
+            try:
+                self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None, timeout=30)
+            except (sqlite3.Error, OSError) as e:
+                raise CaptureStoreError(_why(e)) from None
+            try:
+                self._db.execute("PRAGMA busy_timeout=30000")
+                # Read what the file is BEFORE anything is written to it: setting the log mode changes a file, and a file with a table of
+                # this name and other columns is not ours to change.
+                columns = {r[1] for r in self._db.execute("PRAGMA table_info(captures)")}
+                if columns and not _STORE_COLUMNS <= columns:
+                    raise CaptureStoreError("the file has a table of this name with other columns")
+                self._db.execute("PRAGMA journal_mode=WAL")
+                self._db.execute("CREATE TABLE IF NOT EXISTS captures (tenant TEXT NOT NULL, project TEXT NOT NULL, id TEXT NOT NULL, "
+                                 "actor TEXT NOT NULL, updated REAL NOT NULL, doc TEXT NOT NULL, PRIMARY KEY (tenant, project, id))")
+            except CaptureStoreError:
+                self._db.close()
+                raise
+            except sqlite3.Error as e:
+                self._db.close()
+                raise CaptureStoreError(_why(e)) from None
 
     def load(self, tenant: str, project: str) -> List[dict]:
-        with self._lock:
-            rows = self._db.execute("SELECT doc FROM captures WHERE tenant=? AND project=? ORDER BY updated", (tenant, project)).fetchall()
-        return [json.loads(r[0]) for r in rows]
+        try:
+            with self._lock:
+                rows = self._db.execute("SELECT doc FROM captures WHERE tenant=? AND project=? ORDER BY updated", (tenant, project)).fetchall()
+            return [json.loads(r[0]) for r in rows]
+        except sqlite3.Error as e:
+            raise CaptureStoreError(_why(e)) from None
+        except ValueError:
+            raise CaptureStoreError("a saved note cannot be read") from None
 
     def save(self, tenant: str, project: str, doc: dict, at: float) -> None:
-        with self._lock:
-            self._db.execute("INSERT OR REPLACE INTO captures (tenant, project, id, actor, updated, doc) VALUES (?,?,?,?,?,?)",
-                             (tenant, project, doc["id"], doc["actor_id"], at, json.dumps(doc, sort_keys=True)))
+        try:
+            with self._lock:
+                self._db.execute("INSERT OR REPLACE INTO captures (tenant, project, id, actor, updated, doc) VALUES (?,?,?,?,?,?)",
+                                 (tenant, project, doc["id"], doc["actor_id"], at, json.dumps(doc, sort_keys=True)))
+        except sqlite3.Error as e:
+            raise CaptureStoreError(_why(e)) from None
 
 
+_STORE_COLUMNS = {"tenant", "project", "id", "actor", "updated", "doc"}
 _FIELDS = ("id", "tenant_id", "actor_id", "source", "content", "captured_at", "observed_at", "dedup_key", "status", "classification",
            "suggested_action", "question", "linked_entity_refs", "linked_project_id", "linked_mission_id", "evidence_refs", "routing",
            "version", "events")

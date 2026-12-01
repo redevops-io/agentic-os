@@ -418,7 +418,13 @@ class SampleProjectionProvider:
         if actor and not self.today_sample_cases:
             # An authenticated caller on a real deployment: ONE ledger per tenant and project (not a per-browser sandbox), kept for
             # the life of the process, with a durable intake when a capture store is configured.
-            store = self._capture_store()
+            from agentic_os.capture import CaptureStoreError
+            try:
+                store = self._capture_store()
+            except CaptureStoreError:
+                # The saved notes cannot be read: Today is still answered (the feed says so in ``captures``) from a ledger that is NOT kept, so
+                # that the same Today, with its notes, is made when the file can be used again.
+                return Today(tenant=tenant, project=pid, sample_cases=False)
             with _FIRST_USE:                              # ONE ledger per tenant and project, also when two requests arrive together
                 if getattr(self, "_tenant_today", None) is None:
                     self._tenant_today = {}
@@ -438,7 +444,9 @@ class SampleProjectionProvider:
         feed = self._today(pid, session).feed(self.priorities(pid), self.attention(pid))
         # What Today can do here, so the UI offers only that. Without a governed case source Today is read-only: capture and the item detail
         # both answer 501, and a UI that was not told would show a dead Quick Capture box and request both on every load.
-        feed["supports"] = {"capture": self.capture_supported(), "detail": bool(self.today_sample_cases)}
+        state = self.capture_state()
+        feed["supports"] = {"capture": state["state"] == "ok", "detail": bool(self.today_sample_cases)}
+        feed["captures"] = state
         return feed
 
     def today_item(self, pid: str, item_id: str, session: str = "", targets=None, identity_id=None) -> dict:
@@ -537,16 +545,36 @@ class SampleProjectionProvider:
     def today_simulate_outcome(self, pid: str, item_id: str, session: str = "") -> dict:
         return self._today(pid, session).observe_outcome(item_id)
 
+    def capture_state(self) -> dict:
+        """What the intake behind "Track in Today" is, as a state (the same words and fields as the pending reader's ``as_dict``):
+        ``ok`` (it answers, and ``authoritative`` is true), ``unsupported`` (this deployment or caller has none), or ``unavailable`` (it is
+        configured and cannot be read: saved notes and reminders are NOT shown, and nothing can be said about them)."""
+        from agentic_os.capture import CaptureStoreError
+        if self.today_sample_cases:
+            return {"state": "ok", "authoritative": True, "reason": "", "cannot_tell": ""}
+        if not self._caller()[0]:
+            return {"state": "unsupported", "authoritative": False, "reason": "capture is not enabled for this deployment",
+                    "cannot_tell": "I cannot tell here (capture is not enabled for this deployment)"}
+        try:
+            if self._capture_store() is None:
+                return {"state": "unsupported", "authoritative": False, "reason": "capture is not enabled for this deployment",
+                        "cannot_tell": "I cannot tell here (capture is not enabled for this deployment)"}
+        except CaptureStoreError as e:
+            return {"state": "unavailable", "authoritative": False, "reason": e.reason,
+                    "cannot_tell": f"I cannot tell right now whether a reminder is due or what you saved ({e.reason})"}
+        return {"state": "ok", "authoritative": True, "reason": "", "cannot_tell": ""}
+
     def capture_supported(self) -> bool:
         """The sample sandbox always has an intake. A real deployment has one only for a caller the server authenticated AND with a
         durable store configured: an intake that cannot name its actor and tenant, or forgets on restart, is not offered."""
-        if self.today_sample_cases:
-            return True
-        return bool(self._caller()[0]) and self._capture_store() is not None
+        return self.capture_state()["state"] == "ok"
 
     def _intake(self, pid: str, session: str):
-        from agentic_os.capture import CaptureError
-        if not self.capture_supported():                      # fail closed: durable intake needs tenant+actor binding
+        from agentic_os.capture import CaptureError, CaptureStoreError
+        state = self.capture_state()
+        if state["state"] == "unavailable":
+            raise CaptureStoreError(state["reason"])
+        if state["state"] != "ok":                            # fail closed: durable intake needs tenant+actor binding
             raise CaptureError(501, "unsupported", "capture is not enabled for this deployment")
         return self._today(pid, session).intake
 

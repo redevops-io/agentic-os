@@ -10,6 +10,9 @@ proposed, the first is approved (and installed), the second rejected, the third 
                                         is waiting, and lets a rejected proposal come back as new
     apps-missing / apps-empty           the installed applications (writes/apps.sqlite) are gone or empty: a build that starts shows no application
                                         while the approvals still say the installation is done and verified
+    capture-garbage / capture-columns   the notes and reminders tracked in Today (capture.db) are not a database, or are a table of the same name
+                                        with other columns: a build that starts answers Today with errors or shows none of them. (An empty or
+                                        missing capture.db is a documented limit, not a kind here: nothing says it was ever used.)
     control                             no damage: a correct build starts, shows the waiting request and the installed application
 
 A correct build refuses to start (code ``approval_store_unusable``, exit code 1), says which file, and leaves every file byte for byte as it was.
@@ -43,7 +46,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
 
-KINDS = ("control", "requests-missing", "requests-empty", "apps-missing", "apps-empty")
+KINDS = ("control", "requests-missing", "requests-empty", "apps-missing", "apps-empty", "capture-garbage", "capture-columns")
+FILES = {"requests": "requests.sqlite", "apps": "apps.sqlite", "capture": "capture.db"}
 CODE = "approval_store_unusable"
 START_S, EXIT_S, HTTP_S = 120.0, 60.0, 60.0
 LOG_SUFFIXES = ("", "-wal", "-shm", "-journal")
@@ -183,6 +187,9 @@ def build(home: Path, sidecar: Sequence[str]) -> Dict[str, str]:
             raise FixtureError("the first install was not carried out and verified")
         if _decide(s, ids["rejected"], "reject").get("state") != "rejected":
             raise FixtureError("the second install was not rejected")
+        status, out = s.call("/api/projects/main/capture", {"content": "Remind me to call John tomorrow", "source": "manual"})
+        if status != 200:
+            raise FixtureError(f"saving a note answered {status}: {out}")
     finally:
         s.stop()
     return ids
@@ -195,13 +202,22 @@ def damage(home: Path, kind: str) -> None:
     if kind == "control":
         return
     name, how = kind.split("-")
-    target = state_folder(home) / "writes" / ("requests.sqlite" if name == "requests" else "apps.sqlite")
+    target = state_folder(home) / ("writes" if name != "capture" else ".") / FILES[name]
     if not target.is_file():
         raise FixtureError(f"{target} is not there to damage")
     for suffix in LOG_SUFFIXES[1:]:
         Path(str(target) + suffix).unlink(missing_ok=True)
     if how == "missing":
         target.unlink()
+    elif how == "garbage":
+        target.write_bytes(hashlib.sha256(b"garbage").digest() * 256)
+    elif how == "columns":
+        import sqlite3  # noqa: PLC0415
+        target.unlink()
+        db = sqlite3.connect(target)
+        db.execute("CREATE TABLE captures (something TEXT)")
+        db.commit()
+        db.close()
     else:
         target.write_bytes(b"")
 
@@ -219,7 +235,8 @@ def _tell(s: Service) -> Dict[str, Any]:
     """What a running build says: what waits, what was decided, and which applications are installed."""
     status, a = s.call("/api/approvals")
     status_apps, apps = s.call("/api/applications")
-    return {"approvals_http": status, "state": (a.get("status") or {}).get("state") if status == 200 else None,
+    status_notes, notes = s.call("/api/projects/main/capture")
+    return {"captures": len(notes) if status_notes == 200 and isinstance(notes, list) else f"HTTP {status_notes}", "approvals_http": status, "state": (a.get("status") or {}).get("state") if status == 200 else None,
             "waiting": len(a["waiting"]) if status == 200 else None,
             "recent": [[x.get("title"), x.get("state")] for x in a.get("recent", [])] if status == 200 else None,
             "applications": sorted(x["app_id"] for x in apps["applications"]) if status_apps == 200 else None}
@@ -237,11 +254,14 @@ def check(home: Path, kind: str, sidecar: Sequence[str], extra_env: Optional[Dic
             observed = _tell(s)
             done = [r for r in (observed.get("recent") or []) if r[1] == "executed_verified"]
             if kind == "control":
-                if observed["waiting"] != 1 or observed["applications"] != ["fixture-approved"] or not done:
+                if observed["waiting"] != 1 or observed["applications"] != ["fixture-approved"] or not done or observed["captures"] != 1:
                     reasons.append(f"a healthy profile is not shown as it is: {observed}")
             else:
                 reasons.append(f"it started over the damaged profile ({kind}) and does not say so")
-                if kind.startswith("requests"):
+                if kind.startswith("capture"):
+                    if observed["captures"] != 1:
+                        reasons.append(f"the note that was saved is not shown ({observed['captures']})")
+                elif kind.startswith("requests"):
                     if observed["waiting"] != 1:
                         reasons.append(f"it shows {observed['waiting']} request(s) waiting while one is")
                     if observed["state"] == "ok":
@@ -259,7 +279,7 @@ def check(home: Path, kind: str, sidecar: Sequence[str], extra_env: Optional[Dic
             if kind == "control":
                 reasons.append(f"a healthy profile did not start: {observed}")
             else:
-                named = "requests.sqlite" if kind.startswith("requests") else "apps.sqlite"
+                named = FILES[kind.split("-")[0]]
                 if rec.get("event") != "error" or rec.get("code") != CODE:
                     reasons.append("it ended without the error record the launcher shows (a crash, or silence)")
                 elif named not in (rec.get("report") or ""):

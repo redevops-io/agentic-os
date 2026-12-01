@@ -411,6 +411,14 @@ class Today:
     # ── the feed ────────────────────────────────────────────────────────────────────
     def feed(self, priorities: Optional[dict] = None, attention: Optional[Sequence[dict]] = None) -> dict:
         with self._lock:
+            if self.capture_store is not None:
+                # The saved reminders are loaded with the intake. Without this a restart showed none of them, and the headline "nothing
+                # needs you", until something else (the list of captures) had been asked for.
+                from agentic_os.capture import CaptureError  # noqa: PLC0415
+                try:
+                    self.intake
+                except CaptureError:
+                    pass                    # the provider's feed says that the saved notes cannot be read (``captures``)
             now = self.clock()
             items = project_priorities(priorities, tenant=self.tenant, project=self.project, now=now)
             items += project_attention(attention, tenant=self.tenant, project=self.project, now=now)

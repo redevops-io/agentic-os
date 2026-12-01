@@ -24,6 +24,7 @@ All are in the per-user state folder `<app data>/io.redevops.agentic-apps/author
 | `writes/apps.sqlite` | **not an approval record**: the installed applications and their records, which approved installations are written to |
 | `writes/corrections.sqlite` | **not an approval record**: the journal of payment corrections (empty on the desktop, where none can be granted) |
 | `dashboards/dashboards.sqlite` | **not an approval record**: the dashboards' saved views, metric history and reported test results |
+| `capture.db` (in the state folder itself) | **not an approval record**: the notes and reminders a person tracks in Today |
 
 A database may have companion files (`-wal`, `-shm`, `-journal`). A database and its `-wal` or `-journal` file belong together.
 
@@ -58,7 +59,7 @@ and start the app to see the full report.
 
 `dashboards/dashboards.sqlite` is checked so that a damaged one is explained and kept, in place of a traceback: it must be a database this user can
 read and write, that is not locked, and any of its tables that are there must have the columns this version reads. See
-[dashboards.sqlite](#dashboardssqlite) for why only that.
+[dashboards.sqlite](#dashboardssqlite) for why only that. `capture.db` is checked the same way: see [capture.db](#capturedb).
 
 Before an approval is claimed, the file it writes to is checked as well: for an application install, `apps.sqlite` must still be the file the
 service opened, be there and be readable and writable; and for any action that builds the payment-correction journal, `corrections.sqlite`
@@ -139,6 +140,13 @@ format, read-only, unreadable or locked). Nothing was changed. With the app clos
 empty one. You then lose the saved views, the metric history and the test results that were reported to it; their reporter must send them again.
 The approval records are not involved, so do not start new approval records for this.
 
+### The report names `capture.db`
+
+It holds the notes and reminders you tracked in Today, and nothing in it decides anything. The report says it cannot be used (damaged, cut short, not a
+file, in another format, a table of the same name with other columns, read-only, unreadable or locked). Nothing was changed. With the app closed, put
+back a copy of the file from before (with its `-wal` and `-shm` files), or **move** `capture.db` and those files out of the state folder (never delete
+them) and start the app: it makes a new, empty one, and the notes and reminders in it are then gone from the app. The approval records are not involved.
+
 ### An approval is refused as unavailable and the request keeps waiting
 
 Quit the app and look at the file the message names. For `apps.sqlite`, make it readable and writable for your user, or restore it as above. For
@@ -217,3 +225,27 @@ start check above. This was tested on the source and on the published 0.1.6, 0.1
 
 The last three rows are limits: nothing in the file or around it says it was lost or is old, and a person who removes or restores a file under a running
 app is not stopped.
+
+## capture.db
+
+It holds the notes and reminders a person tracks in Today. Today lists a reminder from it when it is due, and counts it in the headline.
+
+**What the headline counts.** "N things need your decision" and "Nothing needs you right now" count the items of Today that are in the state
+`needs_action`: the approvals waiting for you, the attention items, and the reminders that are due. They do not count a reminder that is not due yet,
+a note waiting for a clarifying answer, or anything the app has no record of. So the headline says "nothing" when Today lists no such item, and it is not
+a statement about notes and reminders that Today cannot read or that were lost.
+
+| Damage | What happens now | Before this check |
+|---|---|---|
+| garbage, cut short, a folder, other tables, a table of the same name with other columns, unreadable, read-only, locked | the app does not start and says what is wrong; the file is kept byte for byte | the app started and Today, the whole screen, answered with an error; for other columns the file was first changed (its log mode is set before its table is looked at); read-only started, and saving a note answered with an error |
+| empty or missing | the app starts with a new, empty one. The saved notes and the due reminders are gone, and Today does not say so | the same |
+| an older copy | starts and shows the older notes, with nothing marking it old | the same |
+| the store cannot be read after the app started | Today answers, with `captures.state` `unavailable` (`authoritative` false, a `reason` and a `cannot_tell` sentence), and the Quick Capture box is not offered; the capture routes answer 503 `capture_unavailable` | Today and the capture routes answered with a bare 500 |
+
+The last case is the typed state of the pending reader (`state`, `authoritative`, `reason`, `cannot_tell`), so that a screen can say "I cannot tell right
+now whether a reminder is due" in place of showing no reminder. The headline wording is not changed by it. An empty or missing file and an older copy are
+limits that are documented, not detected: nothing in the file or around it says it was lost or is old.
+
+A saved reminder is now in the first Today of a new run. Before, the reminders were loaded only when the list of captures was first asked for, so
+a due reminder was missing from the first Today after a restart, and the headline said "Nothing needs you right now", until the page was reloaded
+(seen in a real browser on the published 0.1.9 with the pinned UI).
