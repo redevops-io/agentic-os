@@ -1,0 +1,71 @@
+# Rules for public posts made through the outbound boundary (workflow W3).
+#
+# Two kinds of rule are kept apart on purpose.
+#   local_rules   enforced by this product whatever a platform says; every one has a test.
+#   channels      what each social network asks of a post. Every platform figure carries `status`:
+#                 `verified`   read from the provider's official page on the date given,
+#                 `unverified` recorded from general knowledge and NOT read for this repository.
+#                 An unverified figure is shown to the person as a warning and never refuses a post.
+#
+# docs/integrations/W3.md says what was and was not read. PROVIDER_RESTRICTIONS.md (2026-11-30) records no publishing quota and no AI-content
+# labelling rule for Instagram, Facebook, TikTok, YouTube, LinkedIn, X or Postiz (its Postiz row is licence and reuse only), so every platform
+# entry below is `unverified` until someone reads the page and records the date here.
+schema: aos.publishing-rules/v1
+policy_version: "2026-11-30"
+
+local_rules:
+  # A file a model had any part in must carry the label burned into the picture by the exporter (VibeXGen `ai_label=burn`). A file that says it
+  # is not AI-generated but was made from a generated one is refused. The same rule holds for every channel.
+  ai_generated_requires_burned_label: true
+  # A post is a draft or is scheduled at least this many seconds ahead, so a person can still stop it in Postiz; there is no publish-now action.
+  min_lead_s: 900
+  max_ahead_s: 31622400
+  # Only a file made by media.export for the channel's platform is posted (governed_writes/media.TARGET_CHANNELS).
+  only_exported_files: true
+  # Publishing paths never address a person: no recipient, no mention-by-message, no direct message. A post is to a channel.
+  no_individual_outreach: true
+
+channels:
+  # key: the Postiz channel identifier before any "-" (instagram, instagram-standalone -> instagram)
+  instagram:
+    platform: meta
+    caption_max_chars: {value: 2200, status: unverified}
+    ai_disclosure:
+      platform_requirement: "Meta asks for disclosure of realistic AI-generated video or audio and may add an 'AI info' label"
+      status: unverified
+      set_by_this_product: false     # Postiz's per-provider settings are not set by the adapter; check the toggle on the draft in Postiz
+  facebook:
+    platform: meta
+    caption_max_chars: {value: 63206, status: unverified}
+    ai_disclosure:
+      platform_requirement: "Meta asks for disclosure of realistic AI-generated video or audio and may add an 'AI info' label"
+      status: unverified
+      set_by_this_product: false
+  tiktok:
+    platform: tiktok
+    caption_max_chars: {value: 2200, status: unverified}
+    ai_disclosure:
+      platform_requirement: "TikTok asks creators to switch on its AI-generated content disclosure for realistic AI content"
+      status: unverified
+      set_by_this_product: false
+  youtube:
+    platform: google
+    caption_max_chars: {value: 5000, status: unverified}
+    ai_disclosure:
+      platform_requirement: "YouTube asks creators to disclose realistic altered or synthetic content when uploading"
+      status: unverified
+      set_by_this_product: false
+  linkedin:
+    platform: linkedin
+    caption_max_chars: {value: 3000, status: unverified}
+    ai_disclosure:
+      platform_requirement: "not recorded"
+      status: unverified
+      set_by_this_product: false
+  x:
+    platform: x
+    caption_max_chars: {value: 280, status: unverified}
+    ai_disclosure:
+      platform_requirement: "not recorded"
+      status: unverified
+      set_by_this_product: false

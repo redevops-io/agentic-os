@@ -162,6 +162,26 @@ CODES: Dict[str, Tuple[str, str]] = {
 }
 
 
+#: workflow W3 (a public post): the codes a refusal or a card can carry (docs/integrations/W3.md)
+CODES.update({
+    "asset_changed": ("The file is not the one you approved", "Its bytes differ from what was approved, so nothing was posted. Propose the post again with the file as it is now."),
+    "ai_label_missing": ("The AI-generated label is missing", "A file a model had a part in must carry the label in the picture. Export it again with the label."),
+    "ai_provenance_mismatch": ("The file says no model touched it", "It was made from a generated file, so it must be labelled as AI-generated."),
+    "asset_not_for_channel": ("This file is not for that channel", "It was exported for another platform. Export it for this channel's platform first."),
+    "schedule_too_close": ("Too soon to schedule", "A post must be at least 15 minutes ahead so you can still stop it in the scheduler."),
+    "idempotency_key_mismatch": ("This post was already described another way", "A post's key comes from its file, channel and time; use the one the product gives."),
+    "asset_unreadable": ("The file could not be read just now", "The media service did not answer. Nothing was spent; try again."),
+    "asset_source_unavailable": ("The media service did not answer", "Nothing was decided. Try again."),
+    "channels_unreadable": ("The scheduler did not answer", "Its channels could not be read. Nothing was decided; try again."),
+    "channel_disabled": ("That channel is switched off", "Turn it on in the scheduler or choose another channel."),
+    "unknown_channel": ("No such channel", "The scheduler has no channel with that id on this connection."),
+    "publication_never_standing": ("A public post needs you each time", "No standing permission covers a public post."),
+    "asset_already_proposed_for_this_channel": ("Posted or proposed before", "This file was already proposed for this channel."),
+    "platform_ai_disclosure_not_set_by_this_product": ("Check the platform's AI-content setting", "The product does not set the platform's own AI-content toggle; check it on the draft in the scheduler."),
+    "utm_not_in_text": ("The tracked link is not in the text", "The campaign values named must be on a link in the post."),
+})
+
+
 def code_vocabulary() -> List[Dict[str, str]]:
     return [{"code": k, "label": v[0], "help": v[1]} for k, v in sorted(CODES.items())]
 

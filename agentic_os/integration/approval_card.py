@@ -118,6 +118,10 @@ def build_card(guard: OutboundGuard, effect: Effect, *, template_status: str = "
         standing = {"policy_id": effect.grant_id, "covered": sd.allowed, "code": sd.code, "shadow": sd.shadow, "would_allow": sd.would_allow,
                     "reason": sd.reason or None}
 
+    for verify in getattr(guard, "verifiers", ()):               # a workflow's content check (W3: the file's bytes): its refusal blocks the card the same way
+        bad = verify(effect, False)
+        if bad is not None:
+            blocking.append(bad.code)
     return {"schema": CARD_SCHEMA, "kind": "external_communication", "as_of": now, "operation": effect.operation, "channel": effect.channel,
             "recipient": {"display": mask_subject(effect.subject), "digest": hashlib.sha256(effect.subject.strip().lower().encode()).hexdigest()[:16]},
             "message_class": effect.message_class or None, "binding": binding, "cost": cost, "window": window, "template": template, "consent": consent,

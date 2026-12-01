@@ -66,9 +66,11 @@ class UngovernedDispatch(PermissionError):
 class Refused(Exception):
     """A request the boundary will not turn into an effect, with a stable ``code``."""
 
-    def __init__(self, code: str, reason: str = "") -> None:
+    def __init__(self, code: str, reason: str = "", *, transient: bool = False) -> None:
         super().__init__(reason or code)
         self.code, self.reason = code, reason or code
+        #: the request could not be decided now (a service it needs did not answer), not decided against: the handler answers with an error the gateway does not store, so asking again is possible
+        self.transient = transient
 
 
 # ═══ the ticket: only the boundary can make an adapter send ═════════════════════════════════════════════
@@ -334,6 +336,20 @@ class BoundaryGuard(OutboundGuard):
     def __init__(self, *, approvals: OutboundApprovals, **kw: Any) -> None:
         super().__init__(**kw)
         self.approvals = approvals
+        #: content verifiers: ``verify(effect, execution) -> Optional[GuardDecision]``. A workflow whose approval must name content the guard cannot see in the effect (W3: the
+        #: bytes of a media file) adds one; it runs before the approval is spent and before any quota slot or reservation is taken, so a refusal costs nothing.
+        self.verifiers: List[Callable[[Effect, bool], Optional[GuardDecision]]] = []
+        #: ``precheck(effect) -> Optional[GuardDecision]``, asked BEFORE an effect is claimed; a decision whose code is in ``transient_codes`` means "cannot be decided now": nothing is claimed
+        #: and the call can be made again (a guard refusal after the claim is terminal for the key, which a derived key could never recover from)
+        self.prechecks: List[Callable[[Effect], Optional[GuardDecision]]] = []
+        self.transient_codes: set = set()
+
+    def precheck(self, effect: Effect) -> Optional[GuardDecision]:
+        for check in self.prechecks:
+            d = check(effect)
+            if d is not None and d.code in self.transient_codes:
+                return d
+        return None
 
     def _fp(self, effect: Effect) -> str:
         b = self.bindings.get(effect.tenant, effect.binding_id)
@@ -345,6 +361,10 @@ class BoundaryGuard(OutboundGuard):
     def check(self, effect: Effect, *, execution: bool) -> GuardDecision:
         if self.approvals.halted(effect.tenant):
             return GuardDecision(False, "halted", "the tenant's kill switch is on")
+        for verify in self.verifiers:
+            bad = verify(effect, execution)
+            if bad is not None:
+                return bad
         inner = replace(effect, grant_id="") if self._uses_terms_grant(effect) else effect
         d = super().check(inner, execution=False)                      # binding, consent, provider policy, standing (read-only)
         if not d.allowed:
@@ -421,6 +441,10 @@ RECORD_OPS["crm.company.upsert"] = OutboundOp("crm.company.upsert", "record", "c
 PUBLISH_OP = OutboundOp("social.post.publish", "publish", "content.publish", ("binding_id", "text", "idempotency_key"), grants=False)
 CHARGE_OP = OutboundOp("billing.refund.execute", "charge", "billing.refund.execute", ("binding_id", "invoice_ref", "amount_minor", "currency", "idempotency_key"), grants=False)
 OPS: Dict[str, OutboundOp] = {MESSAGE_OP.capability: MESSAGE_OP, **RECORD_OPS, PUBLISH_OP.capability: PUBLISH_OP, CHARGE_OP.capability: CHARGE_OP}
+#: workflow W3 (``integration/publishing.py``): a draft or a scheduled post of one exported file; registered by ``agent_gateway/publishing_capabilities.py``, not by the base set
+DRAFT_OP = OutboundOp("social.post.draft", "publish", "content.publish", ("binding_id", "text", "idempotency_key", "channel_ref", "asset"), grants=False)
+SCHEDULE_OP = OutboundOp("social.post.schedule", "publish", "content.publish", ("binding_id", "text", "idempotency_key", "channel_ref", "asset", "scheduled_for"), grants=False)
+OPS.update({DRAFT_OP.capability: DRAFT_OP, SCHEDULE_OP.capability: SCHEDULE_OP})
 
 
 @dataclass
@@ -434,6 +458,8 @@ class OutboundBoundary:
     clock: Callable[[], float] = time.time
     #: a person's reconcile question per provider: ``lookup(effect) -> LookupResult``. Defaults to the adapter's own ``lookup``.
     lookups: Dict[str, Callable[[Effect], LookupResult]] = field(default_factory=dict)
+    #: ``PublishingPolicy`` (W3) when installed; without it ``social.post.draft`` and ``social.post.schedule`` refuse (``publishing_not_configured``)
+    publishing: Any = None
 
     def __post_init__(self) -> None:
         if not self.outbox.require_guard:
@@ -476,7 +502,14 @@ class OutboundBoundary:
                           cost_minor=cost, last_inbound_at=li_f, grant_id=str(a.get("grant_id") or ""), message_class=str(a.get("message_class") or ""),
                           content_flags=tuple(a.get("content_flags") or ()), cost_declared="cost_minor" in a)
         payload = {k: a[k] for k in sorted(a) if k not in ("binding_id", "idempotency_key", "grant_id", "provider", "cost_minor", "last_inbound_at") and a[k] not in (None, "")}
-        if op.kind == "publish":                          # the approval binds the exact content: the digest of what will be posted is part of the payload
+        if op.kind == "publish" and op.capability in ("social.post.draft", "social.post.schedule"):
+            if self.publishing is None:
+                raise Refused("publishing_not_configured", "no publishing policy is installed on this boundary")
+            payload = self.publishing.normalize(op.capability, a, payload, tenant=tenant, binding=b)      # the bytes, the label and the key are checked there
+        elif op.kind == "publish":                        # the approval binds the exact content: the digest of what will be posted is part of the payload
+            if a.get("media_sha256") or a.get("media"):
+                raise Refused("asset_posts_use_draft_or_schedule", "a post with a file is made with social.post.draft or social.post.schedule, which check the file's bytes and its AI label; "
+                                                                   "a SHA-256 named here would be a claim nobody verifies")
             payload["content_sha256"] = hashlib.sha256(json.dumps([str(a["text"]), str(a.get("media_sha256") or ""), str(a.get("channel_ref") or ""),
                                                                    str(a.get("scheduled_for") or "")]).encode()).hexdigest()
         if op.kind == "charge":                           # money: a positive whole number of minor units in a three-letter currency, nothing else
@@ -549,6 +582,13 @@ class OutboundBoundary:
         try:
             effect = self.effect_from_request(request)
         except Refused as e:
+            if e.transient:
+                a = request.arguments or {}
+                eid = effect_id_for(tenant, str(a.get("binding_id") or ""), str(a.get("idempotency_key") or ""))
+                if self.outbox.get(eid) is not None:                      # an effect already exists for this key: its own state is the answer (an unknown outcome stays one)
+                    return self._finish(request, self.outbox.effect_of(eid), HandlerResult)
+                self.approvals.audit(tenant=tenant, entry_point=ep, principal=who, capability=request.capability, phase="deferred", code=e.code, detail={"reason": e.reason})
+                return HandlerResult(ok=False, error=f"{e.code}: {e.reason}"[:300])
             self.approvals.audit(tenant=tenant, entry_point=ep, principal=who, capability=request.capability, phase="refused", code=e.code, detail={"reason": e.reason})
             return HandlerResult(ok=True, output={"schema": RECEIPT_SCHEMA, "state": "refused", "executed": False, "code": e.code, "reason": e.reason})
         eid = effect.effect_id
@@ -562,6 +602,11 @@ class OutboundBoundary:
             return self._finish(request, effect, HandlerResult, forced=("refused", "idempotency_conflict"))
         row = self.outbox.get(eid)
         if row["state"] == PENDING:
+            wait = self.guard.precheck(effect) if hasattr(self.guard, "precheck") else None
+            if wait is not None:                                          # cannot be decided now: nothing is claimed, so a later call can still make it happen
+                self.approvals.audit(tenant=tenant, effect_id=eid, entry_point=ep, principal=who, capability=request.capability, phase="deferred", code=wait.code,
+                                     detail={"reason": wait.reason})
+                return HandlerResult(ok=False, error=f"{wait.code}: {wait.reason}"[:300])
             self.outbox.execute(eid, self._sender(effect), self.guard)
         return self._finish(request, effect, HandlerResult)
 

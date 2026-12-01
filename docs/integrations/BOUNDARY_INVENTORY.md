@@ -43,6 +43,8 @@ A symbol with no write, send, publish or charge site needs no decision (it is de
 
 The 53 direct clients are 43 in the apps (separate deployables with their own gate) and 10 elsewhere that wait for an owner decision (section 4).
 
+**Workflow W3 adds three `GUARDED` rows** (now 339 symbols, `GUARDED` 50, nothing else changes): the capabilities `social.post.draft` and `social.post.schedule` (`agent_gateway/publishing_capabilities.py`) and the Postiz adapter's operations (`integration/publishing.py::PostizPublisher`). See [W3.md](W3.md).
+
 ## 2. The guard that closes the bypass
 
 `agentic_os/dispatch_guard.py` is the one shared mechanism; it is not an authorization system of its own. A client method that sends, posts, writes a record or refunds carries `@provider_effect(operation, provider)` (or calls `require_dispatch(...)` where the verb is chosen at run time). The call is refused unless one of these holds, and every exception is recorded in the guard's audit (`direct_audit()`, and a JSON-lines file when `AGENTIC_OS_DIRECT_PROVIDER_AUDIT` names one):
@@ -89,7 +91,7 @@ A sender that reports a bare failure (the Gmail SMTP connector, `MetaGraphPublis
 | `visualization/client.py` | dashboards and cards in the deployment's own Metabase | no customer data leaves | decide whether it needs an operation |
 | `content/clients.py` publishers (vibexgen.io, X, LinkedIn) | kept and guarded, no boundary adapter | which networks the product publishes to is the owner's | add adapters for the networks that stay |
 | `world/connectors.py` HubSpot and Salesforce record writes | guarded, no boundary adapter | the HubSpot policy lists the operations; no adapter wraps them yet | add them when a W1-style workflow needs them |
-| `governed_writes/media.py` Postiz post | an equivalent governed write | one approval bound to the media digest and channel is `social.post.publish` | move it |
+| `governed_writes/media.py` Postiz post | an equivalent governed write | the boundary path now exists (W3: `social.post.draft` and `social.post.schedule`, approval bound to the file's SHA-256 and the connection's fingerprint; [W3.md](W3.md) section 7); the older one is kept, not deleted | retire `social.request_post` after the migration tests of W3.md section 7 |
 | `agent_gateway/economics_capabilities.py` | a payment correction is a proposal | one that moves money has to be `billing.refund.execute` | when corrections are executed |
 | `integrations/voice-pipecat` | request capabilities that hand a proposal to the integrator's port | the port is the integrator's | route voice outreach through `comms.send` |
 
