@@ -1209,6 +1209,164 @@
       "subject": "repository-code"
     },
     {
+      "class": "real-service-tested",
+      "component": {
+        "kind": "workflow",
+        "name": "Workflow W3 (a generated file, a person's approval of its bytes, a Postiz post) over the VibeXGen media service, with the lead landing in Twenty",
+        "paths": [
+          "agentic_os/integration/w3_service.py",
+          "agentic_os/integration/w3.py",
+          "agentic_os/integration/publishing.py",
+          "agentic_os/governed_writes/media.py"
+        ]
+      },
+      "connector": "postiz",
+      "data": "synthetic",
+      "end_to_end": false,
+      "evidence": [
+        {
+          "commit": "488fbf08bbb1454c703bd985ba998dfd6bccd847",
+          "kind": "test-code",
+          "path": "packaging/acceptance/real_services/real_w3.py"
+        },
+        {
+          "commit": "488fbf08bbb1454c703bd985ba998dfd6bccd847",
+          "kind": "test-code",
+          "path": "packaging/acceptance/real_services/real_w3_child.py"
+        },
+        {
+          "commit": "488fbf08bbb1454c703bd985ba998dfd6bccd847",
+          "kind": "test-code",
+          "path": "packaging/acceptance/real_services/run_vx.sh"
+        },
+        {
+          "commit": "488fbf08bbb1454c703bd985ba998dfd6bccd847",
+          "kind": "test-code",
+          "path": "packaging/acceptance/real_services/compose.vx.yml"
+        },
+        {
+          "commit": "488fbf08bbb1454c703bd985ba998dfd6bccd847",
+          "kind": "test-code",
+          "path": "packaging/acceptance/real_services/vx_setup_postiz.py"
+        },
+        {
+          "commit": "488fbf08bbb1454c703bd985ba998dfd6bccd847",
+          "kind": "test-code",
+          "path": "packaging/acceptance/real_services/common.py"
+        },
+        {
+          "commit": "488fbf08bbb1454c703bd985ba998dfd6bccd847",
+          "kind": "public-report",
+          "path": "docs/integrations/VIBEXGEN_PHASE1.md"
+        }
+      ],
+      "exercised_paths": [
+        "agentic_os/integration/outbound.py",
+        "agentic_os/integration/outbox.py",
+        "agentic_os/integration/publishing.py",
+        "agentic_os/integration/w1_service.py",
+        "agentic_os/integration/w3.py",
+        "agentic_os/integration/w3_service.py",
+        "agentic_os/integration/webhook_route.py",
+        "agentic_os/governed_writes/media.py"
+      ],
+      "id": "postiz-vibexgen-w3-publishing-real-20261201",
+      "identity": {
+        "commit": "488fbf08bbb1454c703bd985ba998dfd6bccd847",
+        "kind": "repository-commit"
+      },
+      "implementation": {
+        "commit": "488fbf08bbb1454c703bd985ba998dfd6bccd847",
+        "in_published_release": false,
+        "product": "integration-layer",
+        "ref": "feat/vx-phase1-integration",
+        "releases": []
+      },
+      "limitations": [
+        "Only Instagram's Postiz settings shape was verified against the real service; other providers were not run.",
+        "The operator's side-effecting calls ran under a named test policy (no owner envelope); a production-profile operator was not run.",
+        "The Sidekick capabilities were exercised through their bound handlers, not through a Sidekick session.",
+        "A post handed to Postiz is cancelled by the person in Postiz (its API deleted one in this run); this product has no recall operation.",
+        "Postiz's own version string was not read; the image digest is the identity.",
+        "A draft proposed in the first minute after Postiz was restarted was once not offered; a run against a settled Postiz passed.",
+        "Not a provider-tested or production claim: no social network, no real model and no real click was involved."
+      ],
+      "operations": [
+        {
+          "access": "read",
+          "name": "asset contract",
+          "result": "The VibeXGen operator container described and served an export with its SHA-256, its AI label verified in the output, its model and licence, instruction hash, tool versions and lineage; another tenant, an unknown id and a changed file were refused as the contract says."
+        },
+        {
+          "access": "write",
+          "name": "scheduled post and draft",
+          "result": "After a person's approval of the exact bytes a real Postiz held one scheduled post (state QUEUE, the approved text, time, channel and tracked link) and one draft; the request to Postiz carried the approved file byte for byte; proposing the same post again made no second post."
+        },
+        {
+          "access": "write",
+          "name": "failures and restarts",
+          "result": "A changed byte, a revoked approval, a changed connection and the kill switch each left Postiz untouched; a 503 after Postiz had accepted the post was an unknown outcome that nothing re-posted and that reconciled by reading Postiz; a 429 and a cut connection before Postiz saw the request posted nothing; a post survived kill -9 of the sidecar once; a used approval stayed used after SIGKILL of the operator."
+        },
+        {
+          "access": "write",
+          "name": "cancellation",
+          "result": "Postiz's own API deleted a scheduled post before it published; this product has no recall operation."
+        },
+        {
+          "access": "write",
+          "name": "lead into Twenty",
+          "result": "A signed lead webhook (simulated click source) became a person and an opportunity in a real Twenty after the person's approvals, attributed in the product's own records to the publication its link named; read back from Twenty's REST API and Postgres. Attribution is not written into Twenty."
+        }
+      ],
+      "public_text": {
+        "title": "Postiz and Twenty: the publishing workflow tested against real services; model, network and click simulated",
+        "verified": "On 2026-12-01, on one developer machine with synthetic data, the publishing workflow (a generated file, a person's approval of its exact bytes, a Postiz scheduled post and draft, the lead in Twenty) ran against the VibeXGen media service in its container, a real self-hosted Postiz and a real self-hosted Twenty v2.54.0: 40 of 40 checks passed. The image model, the social network behind Postiz and the click are simulated, so this is not an end-to-end or a provider-tested claim."
+      },
+      "run": {
+        "date": "2026-12-01",
+        "failed": 0,
+        "id": "20261201",
+        "passed": 40,
+        "scope": "one Mac with Docker Desktop (8 GB VM), throwaway containers removed at the end, other sessions' containers compared before and after (unchanged), evidence kept by the operator and not published; Postiz and Twenty run one after the other",
+        "skipped": null,
+        "url": null,
+        "where": "developer-machine"
+      },
+      "schema": "redevops.integration-qualification/v1",
+      "service": {
+        "deployment": "self-hosted-throwaway",
+        "edition": "self-hosted, with Temporal 1.28.1 and Elasticsearch 7.17.27 (which this image needs and the content profile does not have)",
+        "images": [
+          {
+            "digest": "sha256:d2b37802e96757729fdea2d3d71287f841c2b619faa1cb4c21dac07df657fde1",
+            "ref": "ghcr.io/gitroomhq/postiz-app@sha256:d2b37802e96757729fdea2d3d71287f841c2b619faa1cb4c21dac07df657fde1"
+          },
+          {
+            "digest": "sha256:607d68caa111338d754771efb876c92dfcdae06d056e4530bb31cd0f37406e6a",
+            "ref": "temporalio/auto-setup@sha256:607d68caa111338d754771efb876c92dfcdae06d056e4530bb31cd0f37406e6a"
+          },
+          {
+            "digest": "sha256:9a6443f55243f6acbfeb4a112d15eb3b9aac74bf25e0e39fa19b3ddd3a6879d0",
+            "ref": "elasticsearch@sha256:9a6443f55243f6acbfeb4a112d15eb3b9aac74bf25e0e39fa19b3ddd3a6879d0"
+          },
+          {
+            "digest": "sha256:e64479a4daa9211864eb45ffdf15ce7a44a3664850dab06213105027538fce1e",
+            "ref": "twentycrm/twenty@sha256:e64479a4daa9211864eb45ffdf15ce7a44a3664850dab06213105027538fce1e"
+          }
+        ],
+        "product": "postiz",
+        "version": "image sha256:d2b37802e96757729fdea2d3d71287f841c2b619faa1cb4c21dac07df657fde1 (the suite's content profile; the application's own version string was not read)"
+      },
+      "simulated": [
+        "the image model (a stand-in server answering the OpenAI images API; no model ran)",
+        "the social network behind Postiz (none: one synthetic channel holding no credential; nothing can be published to a network through it)",
+        "the click source (a signed webhook produced by the harness)",
+        "the message provider for W1's follow-up (integration.sim)",
+        "the governed-writes approval card for generation (the run mints the signed token its approval would)"
+      ],
+      "subject": "repository-code"
+    },
+    {
       "class": "fixture-tested",
       "component": {
         "kind": "workflow",
@@ -1747,8 +1905,8 @@
   "schema": "redevops.integration-qualification-snapshot/v2",
   "source": {
     "git_head": null,
-    "record_count": 19,
-    "records_sha256": "356b84d9b27403b49e9a366a294a23dbd1b8160e3338cb6b527eaa2b5795ad81",
+    "record_count": 20,
+    "records_sha256": "76ee984ff142e7bbe4431cc14a30310874cce8688863effe7cc92af19db1d2fb",
     "release_rule": "implementation.releases lists each published (non-draft, non-prerelease) release whose BUILD commit has implementation.commit as an ancestor, with relation tested-files-unchanged (the record's exercised paths are byte-identical in the build) or contains-commit-files-changed, the release's line, and ships_component (whether that line ships the tested files). in_published_release is true only for tested-files-unchanged in a line that ships the component; it is null for a record whose subject is published images (identity is the image digests).",
     "releases_list": {
       "file": "qualification/integrations/releases.json",
