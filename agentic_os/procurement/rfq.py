@@ -33,6 +33,7 @@ from agentic_os.mission.operator_sdk import Operator, capability
 from .catalog import (
     INTERNAL_SOURCING, SUPPLIER_QUOTE, SYNTHETIC, VERIFIED, Catalog, CatalogError, CatalogSource, today, to_minor,
 )
+from agentic_os.dispatch_guard import provider_effect
 
 DRAFT, SENT, QUOTED, AWARDED = "draft", "sent", "quoted", "awarded"
 
@@ -72,6 +73,7 @@ class SmtpSender:
             raise CatalogError("PROCUREMENT_SMTP_URL must be smtp://host:port or smtps://user:password@host:port")
         self._u, self._timeout = u, timeout
 
+    @provider_effect("email.message.send", ("smtp", "gmail"))
     def send(self, msg: EmailMessage) -> dict:
         u = self._u
         cls = smtplib.SMTP_SSL if u.scheme == "smtps" else smtplib.SMTP

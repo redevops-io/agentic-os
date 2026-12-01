@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Callable, Optional
 
 from .contracts import Attachment, InboundEvent, InteractionResult, OutboundMessage
+from agentic_os.dispatch_guard import provider_effect
 
 Transport = Callable[[str, str, str, Optional[dict]], dict]
 
@@ -64,6 +65,7 @@ class GoogleChatCollaborationProvider:
         return out
 
     # ── outbound / actions ───────────────────────────────────────────────────────────────────────────────
+    @provider_effect("chat.message.send", "google_chat")
     def post_message(self, msg: OutboundMessage) -> str:
         url = f"{_CHAT}/{msg.channel}/messages"
         body: dict = {"text": msg.text}
@@ -74,18 +76,22 @@ class GoogleChatCollaborationProvider:
             body["cardsV2"] = list(msg.blocks)
         return str(self._t("POST", url, self._token, body).get("name", ""))
 
+    @provider_effect("chat.message.send", "google_chat")
     def reply_thread(self, channel: str, thread: str, text: str) -> str:
         return self.post_message(OutboundMessage(channel=channel, text=text, thread=thread))
 
+    @provider_effect("chat.message.send", "google_chat")
     def update_message(self, channel: str, message_id: str, text: str) -> str:
         self._t("PATCH", f"{_CHAT}/{message_id}?updateMask=text", self._token, {"text": text})
         return message_id
 
+    @provider_effect("chat.message.send", "google_chat")
     def add_reaction(self, channel: str, message_id: str, emoji: str) -> bool:
         url = f"{_CHAT}/{message_id}/reactions"
         self._t("POST", url, self._token, {"emoji": {"unicode": emoji.strip(":")}})
         return True
 
+    @provider_effect("chat.message.send", "google_chat")
     def upload_file(self, channel: str, name: str, content: bytes, *, thread: str = "") -> str:
         # Chat media upload is a separate /media endpoint; scaffold stub keeps the contract no-network. TODO.
         return ""

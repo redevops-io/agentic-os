@@ -5,10 +5,19 @@ env creds are present + reachable, and those creds may be exported in the develo
 live demo). Clear them before every test so projections always use the in-memory demo store — tests that
 exercise a real adapter opt back in with an explicit ``monkeypatch.setenv``.
 """
+import os
+
 import pytest
 
 _CORE_ENV = ("TWENTY_BASE_URL", "TWENTY_API_KEY", "LAGO_API_URL", "LAGO_API_KEY",
              "CHATWOOT_BASE_URL", "CHATWOOT_API_TOKEN", "CHATWOOT_ACCOUNT_ID")
+
+
+def pytest_configure(config):
+    # The provider clients (agentic_os/dispatch_guard.py) act only behind the outbound boundary, or with an explicit opt-in outside production. The suite's many tests
+    # of those clients' own behaviour (over fakes and injected transports) opt in here, by name, so every such use is recorded in the guard's audit; the tests that
+    # prove the refusal (tests/test_boundary_*.py) clear it with monkeypatch.delenv. A production-profile test is refused whatever this says.
+    os.environ.setdefault("AGENTIC_OS_ALLOW_DIRECT_PROVIDER", "test-suite")
 
 
 @pytest.fixture(autouse=True)

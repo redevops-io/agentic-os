@@ -15,6 +15,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Callable, Optional
+from agentic_os.dispatch_guard import provider_effect
+from agentic_os.dispatch_guard import require_dispatch
 
 Transport = Callable[[str, str, Optional[dict], Optional[dict]], dict]
 
@@ -22,6 +24,8 @@ _GRAPH = "https://graph.facebook.com/v21.0"
 
 
 def _http(method: str, url: str, token: str, payload: Optional[dict]) -> dict:
+    if str(method).upper() not in ("GET", "HEAD"):                       # a write through this shared transport needs the boundary (production) or an explicit opt-in
+        require_dispatch("*", client="social.meta_graph._http")
     import json
     import urllib.request
     data = json.dumps(payload or {}).encode("utf-8") if payload is not None else None
@@ -48,6 +52,7 @@ class MetaGraphPublisher:
     def entitled(self) -> bool:
         return bool(self._token)
 
+    @provider_effect("content.publish", "meta")
     def publish_facebook(self, page_id: str, message: str, *, link: str = "") -> PublishResult:
         """Post to a Facebook Page's feed. Returns the created post id."""
         if not self._token:
@@ -60,6 +65,7 @@ class MetaGraphPublisher:
             return PublishResult(True, "facebook", post_id=resp["id"])
         return PublishResult(False, "facebook", error=str((resp.get("error", {}) or {}).get("message", resp)))
 
+    @provider_effect("content.publish", "meta")
     def publish_instagram(self, ig_user_id: str, image_url: str, *, caption: str = "") -> PublishResult:
         """Two-step IG publish: create a media container, then publish it. Returns the published media id."""
         if not self._token:

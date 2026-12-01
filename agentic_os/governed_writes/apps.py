@@ -16,6 +16,8 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional
 from urllib.parse import quote
 
+from agentic_os.dispatch_guard import require_dispatch
+
 
 class NotApplied(Exception):
     """Nothing was changed. ``not_applied`` lets the Mission Runtime release what it reserved."""
@@ -34,9 +36,11 @@ class _Http:
     def _headers(self) -> Dict[str, str]:       # pragma: no cover - every subclass defines it
         raise NotImplementedError
 
-    def _call(self, method: str, path: str, *, params: Optional[dict] = None, body: Optional[dict] = None) -> Any:
+    def _call(self, method: str, path: str, *, params: Optional[dict] = None, body: Optional[dict] = None, guarded: Optional[bool] = None) -> Any:
         import httpx  # noqa: PLC0415
         writing = method != "GET"
+        if writing if guarded is None else guarded:   # ``guarded=False``: a POST that only reads (the media service's library and status calls); reached only inside GovernedWrites' approved performance (equivalent_enforcement) or a boundary dispatch
+            require_dispatch("*", client=f"governed_writes.{type(self).__name__}")
         try:
             with httpx.Client(timeout=self.timeout, transport=self.transport) as client:
                 r = client.request(method, f"{self.base_url}{path}", params=params, json=body, headers=self._headers())
