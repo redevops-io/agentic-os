@@ -187,6 +187,26 @@ def test_the_exemption_is_not_taken_from_the_app_under_test():
     assert "redevops_connectors" in inspect.getsource(di.shipped_guide_rows)
 
 
+def test_the_run_itself_checks_that_the_catalogue_names_the_demo_shows_are_watched():
+    """Not only this test: every run (HTTP and browser, on every system) reports a lost catalogue name as a problem."""
+    sent, _, _ = sentinels()
+    assert di.coverage_problems(sent, GUIDES) == []                                   # hubspot and klaviyo: watched (or said by the curated help)
+    lost = di.Sentinels()
+    lost.providers = {"hubspot", "klaviyo"}
+    lost.static = ""
+    lost.said_by_app = ""
+    problems = di.coverage_problems(lost, GUIDES)
+    assert problems and "hubspot" in problems[0] and "klaviyo" in problems[0], problems
+    lost.apps = {"hubspot", "klaviyo"}
+    assert di.coverage_problems(lost, GUIDES) == []
+    lost.apps = set()
+    lost.entities = {"hubspot", "klaviyo"}
+    assert di.coverage_problems(lost, GUIDES) == []                                   # watched as an entity is watched
+    lost.apps, lost.entities, lost.said_by_app = set(), set(), "the dashboards catalogue lists hubspot and klaviyo"
+    assert di.coverage_problems(lost, GUIDES) == []                                   # an authored catalogue of the app says them on every installation
+    assert "cannot be read" in di.coverage_problems(sent, {})[0]                      # no guides to check against: said, not skipped
+
+
 def test_the_catalogue_does_not_subtract_what_the_demo_says():
     """The sentinels are derived with the shipped catalogue and a page's echo removed from what a real installation says (``derive_sentinels``)."""
     sent, _, meta = sentinels()
