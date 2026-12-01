@@ -70,7 +70,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           function Machine($p) { $b = [System.IO.File]::ReadAllBytes($p); $pe = [BitConverter]::ToInt32($b, 0x3c); '0x{0:X4}' -f [BitConverter]::ToUInt16($b, $pe + 4) }
           $msi = (Get-ChildItem signed -Filter *.msi | Select-Object -First 1).FullName
-          $p = Start-Process msiexec -ArgumentList '/i', $msi, '/qn', '/norestart' -Wait -PassThru
+          $p = Start-Process msiexec -ArgumentList '/i', "`"$msi`"", '/qn', '/norestart' -PassThru
+          if (-not $p.WaitForExit(900000)) { $p.Kill(); throw 'msiexec /i did not finish in 15 minutes' }
           if ($p.ExitCode -ne 0) { throw "msiexec exit code $($p.ExitCode)" }
           $side = Get-ChildItem -Path "$env:ProgramFiles", "$env:LOCALAPPDATA" -Recurse -Filter 'redevops-sidecar.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
           if (-not $side) { throw 'redevops-sidecar.exe not found after install' }
@@ -92,7 +93,7 @@ jobs:
         shell: pwsh
         run: |
           $msi = (Get-ChildItem signed -Filter *.msi | Select-Object -First 1).FullName
-          $p = Start-Process msiexec -ArgumentList '/x', $msi, '/qn', '/norestart' -Wait -PassThru
+          $p = Start-Process msiexec -ArgumentList '/x', "`"$msi`"", '/qn', '/norestart' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "uninstall exit code $($p.ExitCode)" }
           if (Test-Path $env:SIDECAR) { throw 'the sidecar is still on disk after uninstall' }
           "uninstall ok" | Set-Content evidence-3.txt
