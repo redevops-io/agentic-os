@@ -62,8 +62,8 @@ class SafeStaticFiles(StaticFiles):
         return await super().get_response(path, scope)
 
     def lookup_path(self, path: str):
-        if "\x00" in path or any(part == ".." for part in re.split(r"[\\/]", path)) or _DRIVE.match(path):
-            return "", None
+        if "\x00" in path or ":" in path or any(part == ".." for part in re.split(r"[\\/]", path)):
+            return "", None                          # a ':' is a drive or an alternate data stream on Windows (``index.html::$DATA`` IS ``index.html`` there); no served file has one
         try:
             return super().lookup_path(path)
         except Exception as exc:  # noqa: BLE001  (re-raised unless it only says the path is not valid)
