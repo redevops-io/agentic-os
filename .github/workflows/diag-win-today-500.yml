@@ -1,0 +1,56 @@
+# DIAGNOSTIC ONLY (never merged): why GET /api/projects/main/today/approval%3Awrites%2Fmission_x answers 500 on the installed Windows candidate.
+name: diag-win-today-500
+on:
+  pull_request:
+    paths:
+      - .github/workflows/diag-win-today-500.yml
+permissions:
+  contents: read
+  actions: read
+jobs:
+  diag:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: redevops-windows-2022
+          path: cand
+          run-id: "46551718146"
+          github-token: ${{ github.token }}
+      - name: Install the candidate MSI and reproduce
+        shell: pwsh
+        run: |
+          $msi = (Get-ChildItem cand -Recurse -Filter *.msi | Select-Object -First 1).FullName
+          $p = Start-Process msiexec -ArgumentList '/i', $msi, '/qn', '/norestart' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "msiexec $($p.ExitCode)" }
+          $side = Get-ChildItem -Path "$env:ProgramFiles", "$env:LOCALAPPDATA" -Recurse -Filter 'redevops-sidecar.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+          "SIDECAR=$($side.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Reproduce
+        shell: bash
+        run: |
+          cat > repro.py <<'PY'
+          import sys, json, tempfile, urllib.parse
+          sys.path.insert(0, "packaging/acceptance")
+          import demo_isolation as di
+          sc = sys.argv[1]
+          root = tempfile.mkdtemp(prefix="repro-")
+          ins = di.build_state("previous", root, [sc], ".")
+          try:
+              s, a = ins.target.get("/api/approvals")
+              wid = (a.get("waiting") or [{}])[0].get("id") or ""
+              print("waiting id", wid, flush=True)
+              for pid in ("main",):
+                  for enc in (urllib.parse.quote("approval:writes/" + wid, safe=""), "approval:writes%2F" + wid, "approval:writes/" + wid):
+                      path = "/api/projects/%s/today/%s" % (pid, enc)
+                      s, b = ins.target.get(path); print("GET", path, "->", s, json.dumps(b)[:300], flush=True)
+              s, b = ins.target.get("/api/projects/main/today"); print("today ->", s, json.dumps(b)[:200], flush=True)
+          finally:
+              print("---- sidecar log tail ----"); print("".join(ins.target.sc.log)[-6000:], flush=True)
+              ins.stop()
+          PY
+          python repro.py "$SIDECAR"
