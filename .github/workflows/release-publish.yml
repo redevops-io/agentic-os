@@ -102,7 +102,7 @@ jobs:
           cd signed && sha256sum --check --strict SHA256SUMS
 
       - name: Gate 4 (tools) - what opens the installers
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq 7zip msitools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq 7zip msitools squashfs-tools
 
       # Nothing is published with a finding: exactly the files the publish step uploads are scanned first for account names, home paths,
       # credentials, private addresses and personal data (scripts/release/privacy_scan.py; it never prints a matched value). The two file

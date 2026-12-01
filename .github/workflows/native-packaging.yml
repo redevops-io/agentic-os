@@ -114,7 +114,7 @@ jobs:
             -o -name '*.exe' -o -name '*.dmg' \) -exec cp {} release/ \;
           ls -la release/
       - name: Privacy gate - what opens the installers
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq 7zip msitools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq 7zip msitools squashfs-tools
       # Nothing is published with a finding (scripts/release/privacy_scan.py; it never prints a matched value). The scanned directory is the
       # one the next step uploads from.
       - name: Privacy gate - no personal or secret data in any file about to be published
