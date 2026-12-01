@@ -107,31 +107,40 @@ class SimBackend:
     # ── the message provider ─────────────────────────────────────────────────────────────────────────
     def accept_message(self, *, credential: str, token: str, recipient: str, channel: str, text: str, billed_minor: int = 0,
                        dedup: bool = False) -> Dict[str, Any]:
-        """One delivery. With ``dedup`` (a provider that honours an idempotency token, as Stripe does) a repeated token returns the first message."""
-        fault = ""
+        """One delivery. With ``dedup`` (a provider that honours an idempotency token, as Stripe does) a repeated token returns the first message.
+        An armed fault is consumed and recorded even when it makes the call fail (the failure is raised after the transaction commits)."""
+        fault, exc, out = "", None, None
         with self._db.tx() as c:
-            self._authorize(c, credential)
-            fault = self._take_fault(c, "messages")
-            if fault == "timeout_before_accept":
-                self._attempt(c, "messages", token, "timeout_before_accept")
-                raise SimTimeout("read timed out before the provider took the request")
-            if fault == "reject":
-                self._attempt(c, "messages", token, "rejected")
-                raise SimRejected(422, "recipient refused")
-            if dedup:
-                r = c.execute("SELECT id FROM messages WHERE token=?", (token,)).fetchone()
+            try:
+                self._authorize(c, credential)
+            except SimRejected as e:
+                exc = e
+            if exc is None:
+                fault = self._take_fault(c, "messages")
+                if fault == "timeout_before_accept":
+                    self._attempt(c, "messages", token, "timeout_before_accept")
+                    exc = SimTimeout("read timed out before the provider took the request")
+                elif fault == "reject":
+                    self._attempt(c, "messages", token, "rejected")
+                    exc = SimRejected(422, "recipient refused")
+            if exc is None:
+                r = c.execute("SELECT id FROM messages WHERE token=?", (token,)).fetchone() if dedup else None
                 if r is not None:
                     self._attempt(c, "messages", token, "deduplicated")
-                    return {"id": r["id"], "deduplicated": True}
-            mid = "msg_" + uuid.uuid4().hex[:16]
-            c.execute("INSERT INTO messages(id,token,recipient,channel,text,credential,billed_minor,accepted_at) VALUES(?,?,?,?,?,?,?,?)",
-                      (mid, token, recipient, channel, text, credential, int(billed_minor), self.clock()))
-            self._attempt(c, "messages", token, "accepted")
+                    out = {"id": r["id"], "deduplicated": True}
+                else:
+                    mid = "msg_" + uuid.uuid4().hex[:16]
+                    c.execute("INSERT INTO messages(id,token,recipient,channel,text,credential,billed_minor,accepted_at) VALUES(?,?,?,?,?,?,?,?)",
+                              (mid, token, recipient, channel, text, credential, int(billed_minor), self.clock()))
+                    self._attempt(c, "messages", token, "accepted")
+                    out = {"id": mid, "deduplicated": False}
+        if exc is not None:
+            raise exc
         if fault == "timeout_after_accept":
             raise SimTimeout("read timed out after the provider accepted the request")
         if fault == "server_error_after_accept":
             raise SimServerError("502 after the work was done")
-        return {"id": mid, "deduplicated": False}
+        return out
 
     def find_message(self, token: str) -> Optional[Dict[str, Any]]:
         with self._db.tx() as c:
@@ -173,58 +182,66 @@ class SimBackend:
         with self._db.tx() as c:
             return [self._opp(r) for r in c.execute("SELECT * FROM opportunities ORDER BY created, id")]
 
-    def _crm_fault(self, c, token: str) -> str:
+    def _crm_fault(self, c, token: str):
+        """``(fault, exception-to-raise-after-commit)``."""
         fault = self._take_fault(c, "crm")
         if fault == "timeout_before_accept":
             self._attempt(c, "crm", token, "timeout_before_accept")
-            raise SimTimeout("read timed out before the CRM took the request")
+            return fault, SimTimeout("read timed out before the CRM took the request")
         if fault == "reject":
             self._attempt(c, "crm", token, "rejected")
-            raise SimRejected(422, "the CRM refused the record")
-        return fault
+            return fault, SimRejected(422, "the CRM refused the record")
+        return fault, None
+
+    def _write(self, credential: str, token: str, body):
+        """Run a CRM write: authorise, take a fault, do the work, all in one transaction; raise any failure after it commits."""
+        exc, out, fault = None, None, ""
+        with self._db.tx() as c:
+            try:
+                self._authorize(c, credential)
+            except SimRejected as e:
+                exc = e
+            if exc is None:
+                fault, exc = self._crm_fault(c, token)
+            if exc is None:
+                try:
+                    out = body(c)
+                except SimRejected as e:
+                    exc = e
+                else:
+                    self._attempt(c, "crm", token, "accepted")
+        if exc is not None:
+            raise exc
+        if fault == "timeout_after_accept":
+            raise SimTimeout("read timed out after the CRM accepted the request")
+        if fault == "server_error_after_accept":
+            raise SimServerError("502 after the CRM did the work")
+        return out
 
     def create_person(self, *, credential: str, token: str, first: str, last: str, email: str, phone: str = "", source: str = "") -> Dict[str, Any]:
         """A CRM does not dedup on its own: a repeated token creates a second person (the guard and the outbox are what prevent it)."""
-        with self._db.tx() as c:
-            self._authorize(c, credential)
-            fault = self._crm_fault(c, token)
+        def body(c):
             pid = "per_" + uuid.uuid4().hex[:14]
             c.execute("INSERT INTO people(id,email,first,last,phone,source,token,created) VALUES(?,?,?,?,?,?,?,?)", (pid, email, first, last, phone, source, token, self.clock()))
-            self._attempt(c, "crm", token, "accepted")
-        if fault == "timeout_after_accept":
-            raise SimTimeout("read timed out after the CRM accepted the request")
-        if fault == "server_error_after_accept":
-            raise SimServerError("502 after the CRM wrote the record")
-        return {"id": pid}
+            return {"id": pid}
+        return self._write(credential, token, body)
 
     def create_opportunity(self, *, credential: str, token: str, person_id: str, name: str, stage: str) -> Dict[str, Any]:
-        with self._db.tx() as c:
-            self._authorize(c, credential)
-            fault = self._crm_fault(c, token)
+        def body(c):
             oid = "opp_" + uuid.uuid4().hex[:14]
             now = self.clock()
             c.execute("INSERT INTO opportunities(id,person_id,name,stage,token,created,updated) VALUES(?,?,?,?,?,?,?)", (oid, person_id, name, stage, token, now, now))
-            self._attempt(c, "crm", token, "accepted")
-        if fault == "timeout_after_accept":
-            raise SimTimeout("read timed out after the CRM accepted the request")
-        if fault == "server_error_after_accept":
-            raise SimServerError("502 after the CRM wrote the record")
-        return {"id": oid}
+            return {"id": oid}
+        return self._write(credential, token, body)
 
     def set_stage(self, *, credential: str, token: str, opportunity_id: str, stage: str) -> Dict[str, Any]:
-        with self._db.tx() as c:
-            self._authorize(c, credential)
-            fault = self._crm_fault(c, token)
+        def body(c):
             if c.execute("SELECT 1 FROM opportunities WHERE id=?", (opportunity_id,)).fetchone() is None:
                 raise SimRejected(404, "no such opportunity")
             c.execute("UPDATE opportunities SET stage=?, updated=? WHERE id=?", (stage, self.clock(), opportunity_id))
             c.execute("INSERT INTO stage_changes(opportunity_id,stage,token,at) VALUES(?,?,?,?)", (opportunity_id, stage, token, self.clock()))
-            self._attempt(c, "crm", token, "accepted")
-        if fault == "timeout_after_accept":
-            raise SimTimeout("read timed out after the CRM accepted the request")
-        if fault == "server_error_after_accept":
-            raise SimServerError("502 after the CRM wrote the change")
-        return {"id": opportunity_id, "stage": stage}
+            return {"id": opportunity_id, "stage": stage}
+        return self._write(credential, token, body)
 
     def find_by_token(self, kind: str, token: str) -> Optional[Dict[str, Any]]:
         """What a reconcile asks: did a write carrying this token happen? (A provider that exposes no such lookup answers inconclusively.)"""
