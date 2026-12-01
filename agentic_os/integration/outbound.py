@@ -40,6 +40,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from ._sqlite import SqliteFile
+from agentic_os.dispatch_guard import boundary_dispatch
 from .approval_card import build_card, mask_subject
 from .bindings import BindingStore, CredentialUnavailable, SecretStore, resolve_credential
 from .outbox import (
@@ -53,7 +54,8 @@ AUDIT_SCHEMA = "aos.outbound-audit/v1"
 #: the operation a send uses, by provider; a provider that is not here is refused (never guessed)
 SEND_OPERATIONS: Dict[str, str] = {
     "gmail": "email.message.send", "whatsapp_business": "chat.message.send", "telegram": "chat.message.send", "slack": "chat.message.send",
-    "whatsapp_waha": "chat.message.send",
+    "whatsapp_waha": "chat.message.send", "msteams": "chat.message.send", "google_chat": "chat.message.send",
+    "postmark": "email.message.send", "smtp": "email.message.send",
 }
 
 
@@ -108,7 +110,8 @@ class GovernedAdapter:
     def deliver(self, effect: Effect, ticket: object, token: str) -> SendOutcome:
         if not self._mint.verify(ticket, effect.effect_id):
             raise UngovernedDispatch(f"{type(self).__name__} was called without a dispatch ticket for this effect: nothing was sent")
-        return self._deliver(effect, token)
+        with boundary_dispatch(effect.effect_id, effect.provider, effect.operation):       # the provider clients' guard (dispatch_guard) sees this ticket
+            return self._deliver(effect, token)
 
     def _deliver(self, effect: Effect, token: str) -> SendOutcome:           # pragma: no cover - interface
         raise NotImplementedError
@@ -387,9 +390,11 @@ class BoundaryGuard(OutboundGuard):
 class OutboundOp:
     """One registered outbound capability: how a gateway request becomes an effect."""
     capability: str
-    kind: str                           # "message" (contacts a person) | "record" (writes a record in a provider)
+    kind: str                           # "message" (contacts a person) | "record" (writes a record in a provider) | "publish" (content made public) | "charge" (money moves)
     operation: str = ""                 # fixed operation for a record write; a message derives it from the connection's provider
     required: Tuple[str, ...] = ()
+    #: may a ``grant_id`` (a terms grant) stand in for the per-action approval? Never for money or public content: a person approves exactly this one.
+    grants: bool = True
 
 
 MESSAGE_OP = OutboundOp("comms.send", "message", required=("binding_id", "subject", "channel", "purpose", "body", "idempotency_key"))
@@ -398,7 +403,10 @@ RECORD_OPS: Dict[str, OutboundOp] = {
     "crm.opportunity.create": OutboundOp("crm.opportunity.create", "record", "crm.opportunity.create", ("binding_id", "person_ref", "name", "idempotency_key")),
     "crm.opportunity.update_stage": OutboundOp("crm.opportunity.update_stage", "record", "crm.opportunity.update_stage", ("binding_id", "opportunity_ref", "stage", "idempotency_key")),
 }
-OPS: Dict[str, OutboundOp] = {MESSAGE_OP.capability: MESSAGE_OP, **RECORD_OPS}
+RECORD_OPS["crm.company.upsert"] = OutboundOp("crm.company.upsert", "record", "crm.company.upsert", ("binding_id", "name", "domain", "idempotency_key"))
+PUBLISH_OP = OutboundOp("social.post.publish", "publish", "content.publish", ("binding_id", "text", "idempotency_key"), grants=False)
+CHARGE_OP = OutboundOp("billing.refund.execute", "charge", "billing.refund.execute", ("binding_id", "invoice_ref", "amount_minor", "currency", "idempotency_key"), grants=False)
+OPS: Dict[str, OutboundOp] = {MESSAGE_OP.capability: MESSAGE_OP, **RECORD_OPS, PUBLISH_OP.capability: PUBLISH_OP, CHARGE_OP.capability: CHARGE_OP}
 
 
 @dataclass
@@ -435,6 +443,8 @@ class OutboundBoundary:
         if a.get("provider") and str(a["provider"]) != b.provider:
             raise Refused("binding_provider_mismatch", "the connection is for another provider")
         key = str(a["idempotency_key"])
+        if not op.grants and a.get("grant_id"):
+            raise Refused("grant_not_allowed", f"{op.capability} is approved one at a time by a person; a standing or terms grant cannot stand in for that")
         li = a.get("last_inbound_at")
         try:
             li_f = float(li) if li is not None else None
@@ -452,6 +462,17 @@ class OutboundBoundary:
                           cost_minor=cost, last_inbound_at=li_f, grant_id=str(a.get("grant_id") or ""), message_class=str(a.get("message_class") or ""),
                           content_flags=tuple(a.get("content_flags") or ()), cost_declared="cost_minor" in a)
         payload = {k: a[k] for k in sorted(a) if k not in ("binding_id", "idempotency_key", "grant_id", "provider", "cost_minor", "last_inbound_at") and a[k] not in (None, "")}
+        if op.kind == "publish":                          # the approval binds the exact content: the digest of what will be posted is part of the payload
+            payload["content_sha256"] = hashlib.sha256(json.dumps([str(a["text"]), str(a.get("media_sha256") or ""), str(a.get("channel_ref") or ""),
+                                                                   str(a.get("scheduled_for") or "")]).encode()).hexdigest()
+        if op.kind == "charge":                           # money: a positive whole number of minor units in a three-letter currency, nothing else
+            amt = a.get("amount_minor")
+            if isinstance(amt, bool) or not isinstance(amt, int) or amt <= 0:
+                raise Refused("invalid_request", "amount_minor must be a positive whole number of minor units")
+            cur = str(a.get("currency") or "")
+            if len(cur) != 3 or not cur.isalpha():
+                raise Refused("invalid_request", "currency must be a three-letter code")
+            payload["currency"] = cur.upper()
         return Effect(tenant=tenant, binding_id=b.binding_id, provider=b.provider, operation=op.operation, idempotency_key=key, payload=payload,
                       cost_minor=cost, grant_id=str(a.get("grant_id") or ""), cost_declared="cost_minor" in a)
 
@@ -531,7 +552,7 @@ class OutboundBoundary:
         return self._finish(request, effect, HandlerResult)
 
     def _sender(self, effect: Effect) -> Callable[[Effect, str], SendOutcome]:
-        def send(e: Effect, token: str) -> SendOutcome:
+        def dispatch(e: Effect, token: str) -> SendOutcome:
             b = self.guard.bindings.get(e.tenant, e.binding_id)
             try:
                 credential = resolve_credential(b, self.secrets)             # the connection's own credential; no other is ever tried
@@ -540,7 +561,7 @@ class OutboundBoundary:
             adapter = self.adapters[e.provider](b, credential)
             attempt = int((self.outbox.get(e.effect_id) or {}).get("attempts", 1))
             return adapter.deliver(e, self.mint.issue(e.effect_id, attempt), token)
-        return send
+        return dispatch
 
     def _finish(self, request: Any, effect: Effect, HandlerResult: Any, *, forced: Optional[Tuple[str, str]] = None) -> Any:
         if forced:

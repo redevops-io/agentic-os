@@ -26,6 +26,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional
 from urllib.parse import urlsplit
 
 from agentic_os.governed_writes.apps import NotApplied, OutcomeUnknown
+from agentic_os.dispatch_guard import require_dispatch
 
 OPERATOR = "market-radar"
 ENV_SITES = "AGENTIC_OS_MARKET_SITES"
@@ -70,10 +71,10 @@ class RadarClient:
     def _transport(self) -> Callable[..., Any]:
         from agentic_os.mission.util import post_json  # noqa: PLC0415
 
-        def send(url: str, body: dict, headers: dict, timeout: float) -> Any:
+        def call_operator(url: str, body: dict, headers: dict, timeout: float) -> Any:
             headers = {**headers, "Authorization": f"Bearer {self.control_token}"}
             return self.post(url, body, headers, timeout) if self.post is not None else post_json(url, body, headers, timeout, None)
-        return send
+        return call_operator
 
     def operator_client(self) -> Any:
         from agentic_os.mission.operators import HTTPOperatorClient  # noqa: PLC0415
@@ -88,6 +89,8 @@ class RadarClient:
         return registry
 
     def invoke(self, capability: str, inputs: dict, key: str) -> Dict[str, Any]:
+        if "_approval" in inputs:                       # a side-effecting capability of the peer operator (the reads, radar.brief, carry no marker)
+            require_dispatch("*", client="governed_writes.RadarClient")
         try:
             out = self.operator_client().invoke(OPERATOR, capability, dict(inputs), key)
         except Exception as e:  # noqa: BLE001

@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Callable, Optional
 
 from .contracts import Attachment, InboundEvent, InteractionResult, OutboundMessage
+from agentic_os.dispatch_guard import provider_effect
 
 # transport(method, url, token, payload) -> parsed json dict
 Transport = Callable[[str, str, str, Optional[dict]], dict]
@@ -92,6 +93,7 @@ class SlackCollaborationProvider:
         return out
 
     # ── outbound / actions ───────────────────────────────────────────────────────────────────────────────
+    @provider_effect("chat.message.send", "slack")
     def post_message(self, msg: OutboundMessage) -> str:
         payload = {"channel": msg.channel, "text": msg.text}
         if msg.thread:
@@ -100,16 +102,20 @@ class SlackCollaborationProvider:
             payload["blocks"] = list(msg.blocks)
         return self._call("chat.postMessage", payload).get("ts", "")
 
+    @provider_effect("chat.message.send", "slack")
     def reply_thread(self, channel: str, thread: str, text: str) -> str:
         return self.post_message(OutboundMessage(channel=channel, text=text, thread=thread))
 
+    @provider_effect("chat.message.send", "slack")
     def update_message(self, channel: str, message_id: str, text: str) -> str:
         return self._call("chat.update", {"channel": channel, "ts": message_id, "text": text}).get("ts", "")
 
+    @provider_effect("chat.message.send", "slack")
     def add_reaction(self, channel: str, message_id: str, emoji: str) -> bool:
         return self._call("reactions.add", {"channel": channel, "timestamp": message_id,
                                             "name": emoji.strip(":")}).get("ok", False)
 
+    @provider_effect("chat.message.send", "slack")
     def upload_file(self, channel: str, name: str, content: bytes, *, thread: str = "") -> str:
         payload = {"channels": channel, "filename": name, "content": content.decode("utf-8", "replace")}
         if thread:

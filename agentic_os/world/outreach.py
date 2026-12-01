@@ -18,6 +18,7 @@ from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
 
 from agentic_os._platform.files import append_line as _append_line, fsync_enabled
+from agentic_os.dispatch_guard import provider_effect
 
 
 class OutreachDecision(str, Enum):
@@ -235,6 +236,7 @@ def _valid_email(addr: str) -> bool:
     return bool(addr) and bool(re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", addr))
 
 
+@provider_effect("email.message.send")
 def send_outreach(ctx: OutreachContext, connector: Any, *, cap_remaining: int = 0,
                   auto_send: Optional[bool] = None, tag: str = "gtm-outreach",
                   ledger: "Optional[SuppressionLedger]" = None) -> Dict[str, Any]:

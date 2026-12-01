@@ -23,6 +23,7 @@ import urllib.request
 from typing import Optional, Protocol
 
 from .contracts import Channel, ChannelDraft, ContentBrief, ContentConcept, PublishOutcome
+from agentic_os.dispatch_guard import provider_effect
 
 
 # ──────────────────────────── protocols ────────────────────────────
@@ -137,7 +138,7 @@ class VibexgenGenerator:
         return h
 
     def _chat(self, prompt: str) -> str:
-        status, data = _http_json(f"{self.base_url}/api/chat", method="POST",
+        status, data = _http_json(f"{self.base_url}/api/chat", method="POST",  # boundary: read (a generation request: it returns a draft and publishes nothing)
                                   headers=self._headers(), body={"message": prompt})
         return (data.get("reply") or "").strip() if status == 200 else ""
 
@@ -151,7 +152,7 @@ class VibexgenGenerator:
                               key_points=(brief.angle,))
 
     def render_reel(self, brief: ContentBrief, concept: ContentConcept) -> dict:
-        status, data = _http_json(
+        status, data = _http_json(  # boundary: read (a generation request: it returns a draft and publishes nothing)
             f"{self.base_url}/api/reels", method="POST", headers=self._headers(),
             body={"brief": f"{concept.hook}. {concept.narrative}"[:2000], "provider": self.provider,
                   "aspect": self.aspect, "publish_targets": []})   # render-only for preview
@@ -175,7 +176,7 @@ class VibexgenGenerator:
     def generate_image(self, brief: ContentBrief, concept: ContentConcept) -> dict:
         """Generate a hero/thumbnail image via a paid fal.ai t2i model. Best-effort: returns {} if the
         gateway has no image endpoint yet (a follow-up gateway addition), so callers degrade gracefully."""
-        status, data = _http_json(
+        status, data = _http_json(  # boundary: read (a generation request: it returns a draft and publishes nothing)
             f"{self.base_url}/api/image", method="POST", headers=self._headers(),
             body={"prompt": f"{concept.hook} — {brief.subject}, clean modern brand visual, no text",
                   "provider": "flux", "aspect": "1:1"})
@@ -212,6 +213,7 @@ class VibexgenPublisher:
     def can_publish(self, channel: Channel) -> bool:
         return channel in self._SUPPORTED and bool(self._key)
 
+    @provider_effect("content.publish", "vibexgen")
     def publish(self, draft: ChannelDraft) -> ChannelDraft:
         if not draft.media_url:
             draft.status, draft.error = PublishOutcome.FAILED.value, "no media_url to publish"
@@ -286,6 +288,7 @@ class XPublisher:
     def can_publish(self, channel: Channel) -> bool:
         return channel is Channel.X and all((self._ck, self._cs, self._at, self._ats))
 
+    @provider_effect("content.publish", "x")
     def publish(self, draft: ChannelDraft) -> ChannelDraft:
         url = "https://api.x.com/2/tweets"
         h = {"Content-Type": "application/json",
@@ -314,6 +317,7 @@ class LinkedInPublisher:
     def can_publish(self, channel: Channel) -> bool:
         return channel is Channel.LINKEDIN and bool(self._token and self._author)
 
+    @provider_effect("content.publish", "linkedin")
     def publish(self, draft: ChannelDraft) -> ChannelDraft:
         h = {"Content-Type": "application/json", "Authorization": f"Bearer {self._token}",
              "X-Restli-Protocol-Version": "2.0.0"}

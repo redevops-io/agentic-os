@@ -19,6 +19,7 @@ from agentic_os._platform.files import append_line as _append_line, fsync_enable
 from runtime_contracts.protocol import (
     EmailDeliveryProvider, EmailDeliveryReceipt, EmailDeliveryStatus, EmailSendRequest, EmailSubmitFailure,
 )
+from agentic_os.dispatch_guard import provider_effect
 
 _log = logging.getLogger(__name__)
 
@@ -114,6 +115,7 @@ class ReceiptStore:
         return agg
 
 
+@provider_effect("email.message.send")
 def send_email(
     provider: EmailDeliveryProvider,
     request: EmailSendRequest,

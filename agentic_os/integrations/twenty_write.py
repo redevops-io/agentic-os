@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 import httpx
+from agentic_os.dispatch_guard import provider_effect
 
 
 def shadow_mode_enabled() -> bool:
@@ -48,6 +49,7 @@ class TwentyWriteClient:
         except Exception as exc:  # noqa: BLE001
             return None, f"lookup failed: {type(exc).__name__}"
 
+    @provider_effect("crm.person.upsert", "twenty")
     def upsert_person(self, *, name: str, email: str, company_id: Optional[str] = None) -> dict:
         """Create the Person if no record with `email` exists yet, else leave the existing one alone
         (a real update-in-place is left for when a real field-merge policy is designed — Stage E scope is
@@ -94,6 +96,7 @@ class TwentyWriteClient:
                 return c, None
         return None, None
 
+    @provider_effect("crm.company.upsert", "twenty")
     def upsert_company(self, *, name: str, domain: str) -> dict:
         host = normalize_domain(domain)
         if not host:

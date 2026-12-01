@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional
 
 from agentic_os import app_gate
+from agentic_os.dispatch_guard import equivalent_enforcement
 from agentic_os.agent_gateway.agent_tokens import envelope_key_for_requester
 from agentic_os.governed_writes import authorization
 from agentic_os.governed_writes.actions import ACTIONS, APP_GRANTS, Outcome, reserved_marker
@@ -229,11 +230,15 @@ class GovernedWrites:
                 writer = self.writers.get(action.app)
                 if writer is None:
                     raise NotApplied(f"{action.app} is not connected")
-                if action.prepare is None:
-                    outcome: Outcome = action.perform(writer, args, footer, mid)
-                else:
-                    outcome = action.perform(writer, args, footer, mid, self.context(
-                        row["tenant"], approver=str(marker["by"]), evidence=json.loads(row["evidence"] or "null"), requester=row["requester"]))
+                # Everything above is the equivalent of the outbound boundary's checks: the runtime's approval marker (who, the inputs digest, the
+                # expiry), the authorization read again, the idempotency key (UNIQUE per requester) and the kill switch. Only now may a provider
+                # client act: dispatch_guard.require_dispatch refuses it anywhere else in the production profile (tests/test_boundary_equivalence.py).
+                with equivalent_enforcement("governed_writes", mid, detail=name):
+                    if action.prepare is None:
+                        outcome: Outcome = action.perform(writer, args, footer, mid)
+                    else:
+                        outcome = action.perform(writer, args, footer, mid, self.context(
+                            row["tenant"], approver=str(marker["by"]), evidence=json.loads(row["evidence"] or "null"), requester=row["requester"]))
             except SchemaError:
                 self._ran[mid] = ("failed", "the inputs are not valid; nothing was changed")
                 raise

@@ -1,0 +1,429 @@
+# The recorded decision for every code path the scan (boundary_scan.py) finds that can cause an external effect. Hand-written and reviewed; the scan decides nothing.
+# boundary_inventory.yaml is generated from the scan plus this file; tests/test_boundary_inventory.py fails when they drift and when the scan finds a write, send,
+# publish or charge call site (or a side-effecting gateway capability) that this file does not name.
+#
+# Fields per entry: provider (who is reached), effect (read | write | send | charge | publish | exec), enforcement (GUARDED | EQUIVALENT | LEGACY-PROPOSE-ONLY |
+# DIRECT-CLIENT | READ-ONLY | LOCAL | TEST-ONLY), evidence (tests, "path::test_name"; each must exist), owner_decision (true when the owner must decide), plan, note.
+# A symbol with no write-like site needs no entry (derived READ-ONLY or LOCAL). `symbols:` overrides the module's entry for one top-level symbol.
+# A directory entry under `prefixes` applies to every module below it that has no entry of its own.
+#
+# Honesty: nothing here was run against a real provider. GUARDED and EQUIVALENT mean a test over fixtures shows the property; the integration status stays fixture-tested.
+
+schema: aos.boundary-decisions/v1
+
+modules:
+
+  # ═══ the boundary itself and its adapters ══════════════════════════════════════════════════════════
+  agentic_os/integration/adapters.py:
+    provider: "sim, twenty (Twenty-shaped REST), message endpoint"
+    effect: send
+    enforcement: GUARDED
+    evidence: ["tests/test_outbound_bypass.py::test_an_adapter_called_directly_sends_nothing", "tests/test_outbound_bypass.py::test_the_http_adapter_is_governed_the_same_way"]
+    note: "GovernedAdapter: deliver() demands a ticket from the boundary's own mint; HttpAdapter is the W1 adapter"
+  agentic_os/integration/legacy_adapters.py:
+    provider: "postmark/gmail/smtp, slack/teams/google chat, postiz, meta, twenty, lago"
+    effect: send
+    enforcement: GUARDED
+    evidence: ["tests/test_boundary_migration.py::test_email_sent_through_a_world_connector_runs_only_behind_the_boundary",
+               "tests/test_boundary_migration.py::test_a_refund_is_approved_one_at_a_time_and_an_unknown_outcome_is_never_resent"]
+    note: "the adapters that wrap the older clients; each handler is itself a guarded function and the adapter is a GovernedAdapter"
+
+  # ═══ gateway capabilities (the permanent classification) ═══════════════════════════════════════════
+  agentic_os/agent_gateway/outbound_capabilities.py:
+    provider: outbound
+    effect: send
+    enforcement: GUARDED
+    evidence: ["tests/test_outbound_bypass.py::test_the_registry_has_exactly_the_declared_outbound_capabilities_and_each_handler_belongs_to_this_boundary"]
+    note: "comms.send, crm.person.upsert, crm.company.upsert, crm.opportunity.create, crm.opportunity.update_stage, social.post.publish, billing.refund.execute: all behind OutboundBoundary"
+  agentic_os/agent_gateway/capabilities.py:
+    provider: "Mission Runtime (this host)"
+    effect: write
+    enforcement: LOCAL
+    note: "missions.delegate_goal / pause / resume control the Mission Runtime; any provider effect is a mission step gated by the runtime's own approval and authority"
+  agentic_os/agent_gateway/sandbox.py:
+    provider: "local sandbox"
+    effect: exec
+    enforcement: LOCAL
+    note: "a contained local execution under MANDATORY approval; no provider is reached"
+  agentic_os/agent_gateway/app_definition_capabilities.py:
+    provider: "local app store"
+    effect: write
+    enforcement: LOCAL
+    note: "application definitions in the local app store; no external provider"
+  agentic_os/agent_gateway/product_capabilities.py:
+    provider: "integrated products on this host"
+    effect: write
+    enforcement: LOCAL
+    note: "staging and test runs of the integrated products on this host"
+  agentic_os/agent_gateway/app_record_capabilities.py:
+    provider: "ERPNext, Chatwoot, Twenty (through GovernedWrites)"
+    effect: write
+    enforcement: LEGACY-PROPOSE-ONLY
+    evidence: ["tests/test_boundary_propose_only.py::test_a_propose_only_capability_performs_nothing_until_a_person_approves_and_imports_no_provider_client"]
+    note: "propose-only: the capability opens a request in GovernedWrites; the write is performed after a person approves, inside equivalent_enforcement (see governed_writes/service.py)"
+  agentic_os/agent_gateway/media_capabilities.py:
+    provider: "VibeXGen, Postiz (through GovernedWrites)"
+    effect: publish
+    enforcement: LEGACY-PROPOSE-ONLY
+    evidence: ["tests/test_boundary_propose_only.py::test_a_propose_only_capability_performs_nothing_until_a_person_approves_and_imports_no_provider_client"]
+    note: "propose-only: media generation and a Postiz post are requests; performed only after approval, inside equivalent_enforcement"
+    plan: "Move the Postiz post onto social.post.publish (the boundary operation exists and is tested); keep VibeXGen generation as a governed write."
+    owner_decision: true
+  agentic_os/agent_gateway/market_capabilities.py:
+    provider: "Market Radar (a peer operator)"
+    effect: write
+    enforcement: LEGACY-PROPOSE-ONLY
+    evidence: ["tests/test_boundary_propose_only.py::test_a_propose_only_capability_performs_nothing_until_a_person_approves_and_imports_no_provider_client"]
+    note: "propose-only: watching a public page; no message or record in a customer provider"
+  agentic_os/agent_gateway/economics_capabilities.py:
+    provider: "payment-correction proposals"
+    effect: charge
+    enforcement: LEGACY-PROPOSE-ONLY
+    evidence: ["tests/test_boundary_propose_only.py::test_a_propose_only_capability_performs_nothing_until_a_person_approves_and_imports_no_provider_client"]
+    note: "propose-only: a correction is a journal entry a person applies in the books; this code path never moves money"
+    plan: "A payment correction that moves money must be a billing.refund.execute effect; the proposal stays a proposal."
+  agentic_os/agent_gateway/write_capabilities.py:
+    provider: "an integrator's CRM port (crm.request_outreach_send), projects"
+    effect: send
+    enforcement: GUARDED
+    evidence: ["tests/test_outbound_bypass.py::test_the_legacy_send_seam_is_refused_in_the_production_profile_unless_its_port_is_governed",
+               "tests/test_outbound_bypass.py::test_no_product_gateway_registers_the_legacy_send_seam"]
+    note: "not mounted by the product gateway; the production profile refuses a port that is not behind the boundary; development keeps the old behaviour"
+    symbols:
+      projects.request_change: {provider: "Mission Runtime projects (this host)", effect: write, enforcement: LOCAL, note: "a request to change a project of this deployment; no provider is reached"}
+  integrations/voice-pipecat/src/agentic_os_voice/capabilities.py:
+    provider: "an integrator's CRM port (voice agent)"
+    effect: write
+    enforcement: LEGACY-PROPOSE-ONLY
+    evidence: ["tests/test_boundary_inventory.py::test_the_voice_integration_declares_capabilities_that_only_propose"]
+    note: "the voice integration's request_* capabilities hand a proposal to the host's port; the port is the integrator's"
+    owner_decision: true
+    plan: "Voice-initiated outreach goes through comms.send when the integration is wired to a W1 deployment."
+  integrations/voice-pipecat/src/agentic_os_voice/demo/mock_crm.py:
+    provider: "mock"
+    effect: send
+    enforcement: TEST-ONLY
+    note: "a mock CRM for the voice demonstration"
+  integrations/voice-pipecat/src/agentic_os_voice/demo/run.py:
+    provider: "local demo"
+    effect: write
+    enforcement: TEST-ONLY
+    note: "the demonstration's launcher"
+
+  # ═══ email ═════════════════════════════════════════════════════════════════════════════════════════
+  agentic_os/intelligence/email/bridge.py:
+    provider: "any EmailDeliveryProvider (SES, Postmark, SendGrid ...)"
+    effect: send
+    enforcement: GUARDED
+    evidence: ["tests/test_boundary_migration.py::test_every_guarded_client_function_refuses_a_direct_call_in_the_production_profile"]
+    note: "send_email is guarded; behind the boundary through legacy_adapters.email_delivery_op"
+  agentic_os/intelligence/email/_base.py:
+    provider: "HTTP email delivery providers"
+    effect: send
+    enforcement: GUARDED
+    evidence: ["tests/test_boundary_migration.py::test_every_guarded_client_function_refuses_a_direct_call_in_the_production_profile"]
+  agentic_os/world/connectors.py:
+    provider: "HubSpot, Salesforce, Apollo, Postmark, Gmail SMTP/IMAP"
+    effect: send
+    enforcement: GUARDED
+    evidence: ["tests/test_boundary_migration.py::test_every_guarded_client_function_refuses_a_direct_call_in_the_production_profile",
+               "tests/test_boundary_migration.py::test_email_sent_through_a_world_connector_runs_only_behind_the_boundary"]
+    note: "every sender and every CRM write method is guarded (the HTTP helper refuses a non-GET without authority); behind the boundary through connector_email_op"
+    plan: "HubSpot and Salesforce record writes have a guarded client but no boundary adapter yet: add hubspot crm.contact.upsert / crm.company.upsert adapters (the HubSpot policy lists them)."
+    owner_decision: false
+    symbols:
+      _http: {provider: "HubSpot, Salesforce, Apollo, Postmark", effect: write, enforcement: GUARDED, transport: true, evidence: ["tests/test_boundary_migration.py::test_every_guarded_client_function_refuses_a_direct_call_in_the_production_profile"],
+              note: "the shared transport: POST is also a search and a token request, so it cannot refuse on the verb; every call into it with a write verb is a site of its caller and is guarded there (a search or token call carries a '# boundary: read' note)"}
+  agentic_os/world/outreach.py:
+    provider: "an injected connector (Postmark by default)"
+    effect: send
+    enforcement: GUARDED
+    evidence: ["tests/test_boundary_migration.py::test_every_guarded_client_function_refuses_a_direct_call_in_the_production_profile"]
+    note: "send_outreach is the seam where any connector is injected: guarded at the seam, so a fake or new connector is covered too"
+  agentic_os/procurement/rfq.py:
+    provider: "SMTP relay (supplier RFQs)"
+    effect: send
+    enforcement: GUARDED
+    evidence: ["tests/test_boundary_migration.py::test_every_guarded_client_function_refuses_a_direct_call_in_the_production_profile"]
+    note: "SmtpSender.send is guarded; OutboxSender writes the message to a local outbox file for a separate mailer and sends nothing itself; RfqBook.send is the mission operator over either sender"
+    symbols:
+      OutboxSender: {provider: "local outbox directory", effect: write, enforcement: LOCAL, note: "writes a file; a separate mailer that is not in this repository sends it"}
+      RfqBook: {provider: "an injected sender", effect: send, enforcement: LOCAL, note: "an operator that hands a message to an injected sender; it makes no provider call itself: the SMTP sender it can hold is guarded, the outbox sender writes a local file"}
+  agentic_os/mission/probe_adapters/gmail.py:
+    provider: "Gmail (reconcile probe)"
+    effect: read
+    enforcement: READ-ONLY
+    evidence: ["tests/test_boundary_inventory.py::test_the_reconcile_probes_are_get_only"]
+    note: "a reconcile probe named send: it only asks whether a send happened (GET-only transport)"
+  agentic_os/mission/probe_adapters/postiz.py:
+    provider: "Postiz (reconcile probe)"
+    effect: read
+    enforcement: READ-ONLY
+    evidence: ["tests/test_boundary_inventory.py::test_the_reconcile_probes_are_get_only"]
+    note: "a reconcile probe named publish: it only asks whether a post exists (GET-only transport)"
+  agentic_os/mission/probe_adapters/lago.py:
+    provider: "Lago (reconcile probe)"
+    effect: read
+    enforcement: READ-ONLY
+    evidence: ["tests/test_boundary_inventory.py::test_the_reconcile_probes_are_get_only"]
+    note: "a reconcile probe named refund: it only asks whether a credit note exists (GET-only transport)"
+  agentic_os/economics/mail.py:
+    provider: "IMAP mailbox"
+    effect: read
+    enforcement: READ-ONLY
+    note: "reads mail (readonly select)"
+
+  # ═══ chat and collaboration ═════════════════════════════════════════════════════════════════════════
+  agentic_os/collaboration/slack.py: &collab
+    provider: "Slack, Teams, Google Chat, WhatsApp (collaboration providers)"
+    effect: send
+    enforcement: GUARDED
+    evidence: ["tests/test_boundary_migration.py::test_every_guarded_client_function_refuses_a_direct_call_in_the_production_profile",
+               "tests/test_boundary_migration.py::test_a_chat_post_through_a_collaboration_provider_runs_only_behind_the_boundary"]
+    note: "post_message, reply_thread, update_message, add_reaction and upload_file are guarded; behind the boundary through collaboration_chat_op"
+    symbols:
+      _http: {provider: "Slack, Teams, Google Chat, WhatsApp", effect: send, enforcement: GUARDED, transport: true, evidence: ["tests/test_boundary_migration.py::test_every_guarded_client_function_refuses_a_direct_call_in_the_production_profile"],
+              note: "the default live transport: Slack's Web API posts reads as POST, so it cannot refuse on the verb; the writes are the guarded methods that call it"}
+  agentic_os/collaboration/msteams.py: *collab
+  agentic_os/collaboration/google_chat.py: *collab
+  agentic_os/collaboration/whatsapp.py: *collab
+  agentic_os/channels.py:
+    provider: "Telegram, Slack, Discord, SMS (the operator's own notification channels)"
+    effect: send
+    enforcement: DIRECT-CLIENT
+    owner_decision: true
+    plan: "These alert the deployment's owner (gate notifications, status) through channels the owner configured; the recipient is configuration, not an agent's choice. Decide: leave them outside the boundary, or add an owner.notice operation covered by a standing policy so every notice is receipted and the kill switch stops it."
+    note: "not a message to a third party; no consent applies; the kill switch does not reach it today"
+  agentic_os/interaction/channels_telegram.py:
+    provider: "Telegram Bot API (the product's own bot)"
+    effect: send
+    enforcement: DIRECT-CLIENT
+    owner_decision: true
+    plan: "Replies in the conversation a person opened with the product's bot. Decide whether a reply to the principal needs the boundary (a standing policy for assistant replies, class assistant_reply) or stays a conversation channel; proactive messages to anyone else must use comms.send."
+    note: "send_text(conversation_id, text) can address any chat id the adapter is given; not guarded because the interaction layer replies to the sender of an inbound message"
+  agentic_os/interaction/channels_whatsapp.py:
+    provider: "WhatsApp Business (the product's own number)"
+    effect: send
+    enforcement: DIRECT-CLIENT
+    owner_decision: true
+    plan: "Same decision as the Telegram channel. WhatsApp's 24-hour window and template rules are enforced by the boundary's provider policy only on comms.send; this adapter does not apply them."
+    note: "a reply path; no consent record, window or template rule is applied here"
+  agentic_os/interaction/stubs.py:
+    provider: "none"
+    effect: send
+    enforcement: TEST-ONLY
+    note: "stub channel adapters for tests and offline runs"
+  agentic_os/revenue/gateway.py:
+    provider: "the operator's attention channel"
+    effect: send
+    enforcement: DIRECT-CLIENT
+    owner_decision: true
+    plan: "Owner-addressed attention notices; same decision as channels.py."
+    symbols:
+      RecordingChannel: {provider: "none", effect: send, enforcement: TEST-ONLY, note: "records instead of sending"}
+  agentic_os/support_autonomy_app.py:
+    provider: "a connector adapter's chat.message.send (WhatsApp, Telegram, Slack ...)"
+    effect: send
+    enforcement: DIRECT-CLIENT
+    owner_decision: true
+    plan: "Customer-facing support replies: route ConnectorMessagingPort.send through comms.send (consent, window, quota, receipts); until then the connector adapter's own envelope check is the only gate."
+    note: "the connector adapter lives in another repository; it checks an authority envelope, which is not a per-action approval of this content"
+  agentic_os/mission/reconcile_jobs.py:
+    provider: "the operator (a notice that a reconcile failed)"
+    effect: send
+    enforcement: DIRECT-CLIENT
+    owner_decision: true
+    plan: "Owner-addressed notice; same decision as channels.py."
+    note: "notify_failed hands a notice to the configured notifier"
+  agentic_os/control_plane.py:
+    provider: "peer modules of this deployment"
+    effect: read
+    enforcement: LOCAL
+    note: "proxies to the deployment's own modules; notify_status is a read route (the scan names it because of its name)"
+    symbols:
+      notify_status: {provider: "this deployment", effect: read, enforcement: READ-ONLY, note: "a read route that reports which channels are wired; it sends nothing"}
+
+  # ═══ publishing ════════════════════════════════════════════════════════════════════════════════════
+  agentic_os/social/meta_graph.py:
+    provider: "Meta Graph API (Facebook Pages, Instagram)"
+    effect: publish
+    enforcement: GUARDED
+    evidence: ["tests/test_boundary_migration.py::test_every_guarded_client_function_refuses_a_direct_call_in_the_production_profile",
+               "tests/test_boundary_migration.py::test_a_meta_post_goes_through_the_boundary"]
+    note: "publish_facebook and publish_instagram are guarded; behind the boundary through meta_publish_op (social.post.publish, per-action approval of exactly this content)"
+  agentic_os/content/clients.py:
+    provider: "vibexgen.io, X, LinkedIn"
+    effect: publish
+    enforcement: GUARDED
+    evidence: ["tests/test_boundary_migration.py::test_every_guarded_client_function_refuses_a_direct_call_in_the_production_profile"]
+    plan: "These direct publishers are kept (not deleted) and gated; give each a boundary adapter (social.post.publish) when the owner decides which networks the product publishes to."
+    owner_decision: true
+    symbols:
+      _http_json: {provider: "vibexgen.io, X, LinkedIn", effect: publish, enforcement: GUARDED, transport: true, evidence: ["tests/test_boundary_migration.py::test_every_guarded_client_function_refuses_a_direct_call_in_the_production_profile"],
+                   note: "the shared transport: a generation request is also a POST, so it cannot refuse on the verb; the publish calls are the guarded publish methods and the generation calls carry a '# boundary: read' note"}
+      FakePublisher: {provider: "none", effect: publish, enforcement: TEST-ONLY, note: "records publishes for tests"}
+      NoOpPublisher: {provider: "none", effect: publish, enforcement: TEST-ONLY, note: "publishes nothing"}
+      MultiPublisher: {provider: "its members", effect: publish, enforcement: LOCAL, note: "delegates to member publishers and makes no provider call itself; the real members (vibexgen, X, LinkedIn) are each guarded"}
+  agentic_os/agent_gateway/social/fake_provider.py:
+    provider: "none"
+    effect: publish
+    enforcement: TEST-ONLY
+    note: "a fake social provider for tests"
+  agentic_os/governed_writes/media.py:
+    provider: "Postiz, VibeXGen operator"
+    effect: publish
+    enforcement: EQUIVALENT
+    evidence: ["tests/test_boundary_equivalence.py::test_an_approved_governed_write_reaches_the_provider_only_inside_its_performance",
+               "tests/test_boundary_equivalence.py::test_a_governed_write_is_performed_once_and_a_halted_tenant_s_approved_change_is_not_performed"]
+    note: "performed by GovernedWrites after the Mission Runtime's approval (inputs digest, expiry), the idempotency key and the kill switch; the clients are guarded"
+    plan: "Move the Postiz post to social.post.publish (adapter postiz_publish_op exists) so a post is one approval bound to the media digest and the channel."
+    owner_decision: true
+  agentic_os/governed_writes/apps.py:
+    provider: "ERPNext, Chatwoot, Twenty"
+    effect: write
+    enforcement: EQUIVALENT
+    evidence: ["tests/test_boundary_equivalence.py::test_an_approved_governed_write_reaches_the_provider_only_inside_its_performance",
+               "tests/test_boundary_equivalence.py::test_a_governed_write_is_performed_once_and_a_halted_tenant_s_approved_change_is_not_performed"]
+    note: "notes, comments, drafts and add-if-absent records; performed by GovernedWrites under equivalent_enforcement; the HTTP funnel refuses a write anywhere else in production"
+  agentic_os/governed_writes/market.py:
+    provider: "Market Radar (a peer operator)"
+    effect: write
+    enforcement: EQUIVALENT
+    evidence: ["tests/test_boundary_equivalence.py::test_an_approved_governed_write_reaches_the_provider_only_inside_its_performance"]
+    note: "an approved plan or watch performed by GovernedWrites; the operator call refuses an approval marker outside the performance in production"
+
+  # ═══ CRM and billing ═══════════════════════════════════════════════════════════════════════════════
+  agentic_os/integrations/twenty_write.py:
+    provider: "Twenty"
+    effect: write
+    enforcement: GUARDED
+    evidence: ["tests/test_boundary_migration.py::test_a_twenty_company_and_person_write_run_behind_the_boundary_and_shadow_mode_writes_nothing"]
+    note: "upsert_person and upsert_company are guarded; behind the boundary through twenty_write_ops; shadow mode (the default) writes nothing"
+    plan: "twenty_operator (a mission operator over this client) is refused in production until it dispatches through the boundary."
+    owner_decision: false
+  agentic_os/integrations/gsc.py:
+    provider: "Google Search Console"
+    effect: read
+    enforcement: READ-ONLY
+    note: "the POST is a searchAnalytics query (a read)"
+  agentic_os/integrations/umami.py:
+    provider: "Umami"
+    effect: read
+    enforcement: READ-ONLY
+    note: "the POST is the login that returns a token; everything else is a GET"
+  agentic_os/integrations/google_app.py:
+    provider: "Google Docs and Sheets (the user's own files)"
+    effect: write
+    enforcement: DIRECT-CLIENT
+    owner_decision: true
+    plan: "Writes to the user's own documents run under the app kit's authority envelope. Decide whether a document write needs a boundary operation (doc.write with an approval bound to the content digest) or the envelope is enough."
+    note: "not a message or a record in a customer provider; guarded by the app kit's envelope, not by a per-action approval"
+  agentic_os/integrations/microsoft_app.py:
+    provider: "Microsoft Graph (the user's own files)"
+    effect: write
+    enforcement: DIRECT-CLIENT
+    owner_decision: true
+    plan: "Same decision as the Google document app."
+    note: "see google_app.py"
+  agentic_os/world/adapters.py:
+    provider: "Lago, Chatwoot, Twenty, ERPNext (demonstration projections)"
+    effect: write
+    enforcement: GUARDED
+    evidence: ["tests/test_boundary_migration.py::test_every_guarded_client_function_refuses_a_direct_call_in_the_production_profile"]
+    note: "seeded-demo projections into the user's own cores; the shared HTTP helper refuses a non-GET without authority"
+  agentic_os/visualization/client.py:
+    provider: "Metabase (this deployment's analytics)"
+    effect: write
+    enforcement: DIRECT-CLIENT
+    owner_decision: true
+    plan: "Dashboard and card creation in the deployment's own Metabase; decide whether it needs an operation or stays a local write of the deployment's own tool."
+    note: "no customer data leaves; the target is the deployment's own analytics service"
+
+  # ═══ model inference and other outbound requests that change nothing at the provider ═══════════════
+  agentic_os/app/llm_admin.py: {provider: "a model endpoint", effect: read, enforcement: READ-ONLY, note: "a connectivity test of a model provider: sends a short prompt; governed by model_egress"}
+  agentic_os/app/transports.py: {provider: "an OpenAI-compatible model endpoint", effect: read, enforcement: READ-ONLY, note: "an inference request: the prompt goes to the configured endpoint (model_egress governs what may); nothing is changed at the provider"}
+  agentic_os/router.py: {provider: "model providers", effect: read, enforcement: READ-ONLY, note: "an inference request routed to a model endpoint"}
+  agentic_os/sidekick_assistant.py: {provider: "the assistant's model endpoint", effect: read, enforcement: READ-ONLY, note: "an inference request"}
+  agentic_os/market/media.py: {provider: "a vision model endpoint", effect: read, enforcement: READ-ONLY, note: "an inference request"}
+  agentic_os/market/synthetic_research/elicitation.py: {provider: "a local OpenAI-compatible endpoint", effect: read, enforcement: READ-ONLY, note: "an inference request to a local endpoint"}
+  agentic_os/market/synthetic_research/embedder.py: {provider: "an embedding endpoint", effect: read, enforcement: READ-ONLY, note: "an embedding request"}
+  agentic_os/interaction/providers_grok.py: {provider: "xAI (speech and chat)", effect: read, enforcement: READ-ONLY, note: "an inference or speech request"}
+  agentic_os/intelligence/adapters/_http.py: {provider: "intelligence data providers", effect: read, enforcement: READ-ONLY, note: "queries to data providers; POST is used for request bodies, nothing is created at the provider"}
+  agentic_os/world/enrichment.py: {provider: "enrichment data providers", effect: read, enforcement: READ-ONLY, note: "lookups; POST carries the query, nothing is created at the provider; metered by enrichment_metering"}
+  agentic_os/integration/providers/http.py: {provider: "provider status probes", effect: read, enforcement: READ-ONLY, note: "status and credential checks (a request that changes nothing)"}
+
+  # ═══ this deployment's own services, secrets and processes ═════════════════════════════════════════
+  agentic_os/mission/bridge.py: {provider: "peer operators of this deployment", effect: write, enforcement: LOCAL, note: "the operator transport: invokes capabilities of operators in the stack; their own effects are inventoried at the operator (apps/*)"}
+  agentic_os/mission/util.py: {provider: "peer operators of this deployment", effect: write, enforcement: LOCAL, note: "the operator transport (post_json)"}
+  agentic_os/integrations/aosdd/cli.py: {provider: "the AOSDD operator (this deployment)", effect: write, enforcement: LOCAL, note: "a transport to this deployment's own AOSDD service"}
+  agentic_os/integrations/aosdd/http.py: {provider: "the AOSDD operator (this deployment)", effect: write, enforcement: LOCAL, note: "a transport to this deployment's own AOSDD service"}
+  agentic_os/dashboards/report_junit.py: {provider: "this deployment's dashboards", effect: write, enforcement: LOCAL, note: "posts a test report to the deployment's own dashboards service"}
+  agentic_os/secrets/stores.py: {provider: "the user's own secret store (keyring, encrypted file, Vault)", effect: write, enforcement: LOCAL, note: "stores the user's own credentials; not a third-party effect"}
+
+prefixes:
+  apps/:
+    provider: "the app's own backing services (Lago, ERPNext, Chatwoot, Listmonk, Twenty, Postiz, Metabase, Zitadel, mail)"
+    effect: write
+    enforcement: DIRECT-CLIENT
+    owner_decision: true
+    plan: "Each app performs its approved writes with its own client under the app's approval marker (operator Basic credentials or a resumed Mission node). That marker is not digest-bound to the content, the call is not idempotent at the provider, the tenant kill switch does not reach it and nothing is receipted in the boundary's audit chain. Route each write through an OutboundBoundary operation (billing.refund.execute exists; listmonk, erpnext, chatwoot, postiz writes need adapters) or retire the direct client; the apps are separate deployables, so each needs a boundary reachable from its process."
+    note: "inventoried, not migrated: separate deployables with their own gate"
+  apps/billing/seed.py: {provider: "local demo stack", effect: exec, enforcement: TEST-ONLY, note: "a seeding script for the demonstration stack"}
+  apps/books/seed.py: {provider: "local demo stack", effect: exec, enforcement: TEST-ONLY, note: "a seeding script for the demonstration stack"}
+  apps/compliance/seed.py: {provider: "local demo stack", effect: exec, enforcement: TEST-ONLY, note: "a seeding script for the demonstration stack"}
+  apps/growth-engine/seed.py: {provider: "local demo stack", effect: write, enforcement: TEST-ONLY, note: "a seeding script for the demonstration stack"}
+  apps/agentic-crm/seed.py: {provider: "local demo stack", effect: write, enforcement: TEST-ONLY, note: "a seeding script for the demonstration stack"}
+  apps/control-tower/seed.py: {provider: "local demo stack", effect: write, enforcement: TEST-ONLY, note: "a seeding script for the demonstration stack"}
+  apps/market-radar/seed.py: {provider: "local demo stack", effect: write, enforcement: TEST-ONLY, note: "a seeding script for the demonstration stack"}
+  apps/edge-sentinel/seed.py: {provider: "local demo stack", effect: exec, enforcement: TEST-ONLY, note: "a seeding script for the demonstration stack"}
+  apps/social-autopilot/seed.py: {provider: "local demo stack", effect: exec, enforcement: TEST-ONLY, note: "a seeding script for the demonstration stack"}
+  apps/support/seed.py: {provider: "local demo stack", effect: exec, enforcement: TEST-ONLY, note: "a seeding script for the demonstration stack"}
+  apps/deploy-scan/scanners/: {provider: "the local cluster (kubectl get) and nmap of the user's own hosts", effect: read, enforcement: READ-ONLY, note: "scanners read cluster state or probe hosts the user named; nothing is changed"}
+  apps/edge-sentinel/soc2/sources/: {provider: "Azure, Entra, GitHub (evidence collection)", effect: read, enforcement: READ-ONLY, note: "collects evidence with read commands and GETs"}
+  apps/control-tower/core.py: {provider: "Metabase (this deployment)", effect: read, enforcement: READ-ONLY, note: "the POSTs are a login and a read-only question (a query)"}
+  apps/growth-engine/core.py: {provider: "Umami (this deployment)", effect: read, enforcement: READ-ONLY, note: "the POST is the login that returns a token; the rest are GETs"}
+  apps/document-editor/integration/: {provider: "a local headless browser", effect: exec, enforcement: TEST-ONLY, note: "the editor's browser-driven integration test harness"}
+  apps/document-editor/safe_fetch.py: {provider: "web pages the user asked to fetch", effect: read, enforcement: READ-ONLY, note: "a pinned, SSRF-guarded fetch (GET)"}
+  apps/document-editor/operator.py: {provider: "the document editor's store", effect: publish, enforcement: LOCAL, note: "publishing a document inside the editor's own store; not an external provider"}
+  apps/document-editor/writepath.py: {provider: "the document editor's store", effect: publish, enforcement: LOCAL, note: "the editor's governed write path into its own store"}
+  apps/edge-sentinel/detection.py: {provider: "the app's own event stream", effect: publish, enforcement: LOCAL, note: "publishes a detection to an in-process stream"}
+  apps/edge-sentinel/core.py:
+    provider: "CrowdSec (block and unblock an IP)"
+    effect: write
+    enforcement: DIRECT-CLIENT
+    owner_decision: true
+    plan: "Blocking an IP is a write to the deployment's own CrowdSec; decide whether it needs a boundary operation (security.ip.block) or stays an app-gated action."
+    symbols:
+      _cscli: {provider: "local cscli", effect: exec, enforcement: LOCAL, note: "runs the local cscli"}
+  apps/edge-sentinel/netbird.py: {provider: "NetBird", effect: write, enforcement: DIRECT-CLIENT, owner_decision: true, plan: "A write to the deployment's own NetBird; same decision as CrowdSec.", note: "app-gated"}
+  apps/edge-sentinel/deploy_scan.py: {provider: "the deploy-scan service (this deployment)", effect: read, enforcement: READ-ONLY, note: "the POST asks the scan service to run a scan"}
+  apps/growth-assistant/app.py: {provider: "a chat model (growth assistant)", effect: read, enforcement: READ-ONLY, note: "an inference request"}
+  apps/social-autopilot/vibex.py: {provider: "vibexgen.io (generation)", effect: read, enforcement: READ-ONLY, note: "generation requests (trends, generate): they produce a draft, they do not publish; a generation call can cost money at the provider", owner_decision: false}
+  apps/social-autopilot/core.py:
+    provider: "Postiz"
+    effect: publish
+    enforcement: DIRECT-CLIENT
+    owner_decision: true
+    plan: "publish() posts through Postiz under the app's approval marker. The boundary operation social.post.publish exists and is tested (postiz_publish_op); wire the app to it, or retire the direct publish."
+    symbols:
+      _psql: {provider: "local psql", effect: exec, enforcement: LOCAL, note: "runs psql against the app's own database"}
+  apps/infra/core.py: {provider: "local docker and this deployment's services", effect: read, enforcement: LOCAL, note: "runs local commands and GETs health endpoints"}
+  apps/sky/core.py: {provider: "local commands", effect: exec, enforcement: LOCAL, note: "runs local commands"}
+  apps/compliance/core.py:
+    provider: "a ticketing service (compliance ticket)"
+    effect: write
+    enforcement: DIRECT-CLIENT
+    owner_decision: true
+    symbols:
+      scan: {provider: "local scanner", effect: exec, enforcement: LOCAL, note: "runs the scanner process"}
+  apps/outreach-engine/app.py:
+    provider: "Twenty (the outreach app's CRM)"
+    effect: write
+    enforcement: DIRECT-CLIENT
+    owner_decision: true
+  apps/outreach-engine/core.py:
+    provider: "Twenty and Gmail SMTP (customer outreach)"
+    effect: send
+    enforcement: DIRECT-CLIENT
+    owner_decision: true
+    plan: "send_all sends outreach emails with GmailSMTPConnector (which is guarded: in production it is refused unless the boundary dispatches it) and writes to Twenty. Wire send_all to comms.send (consent, per-action approval bound to the message, receipts) and the Twenty writes to crm.person.upsert / crm.opportunity.create."

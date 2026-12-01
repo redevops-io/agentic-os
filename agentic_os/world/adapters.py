@@ -19,6 +19,7 @@ from typing import Any, Dict, Optional
 from runtime_contracts.world import RealismClass
 
 from .objects import APP_CATALOG, CanonicalObject
+from agentic_os.dispatch_guard import require_dispatch
 
 
 class CoreUnavailable(RuntimeError):
@@ -27,6 +28,8 @@ class CoreUnavailable(RuntimeError):
 
 def _http_json(method: str, url: str, *, headers: Dict[str, str], payload: Optional[Dict[str, Any]] = None,
                timeout: float = 4.0) -> Dict[str, Any]:
+    if str(method).upper() not in ("GET", "HEAD"):                       # a write through this shared transport needs the boundary (production) or an explicit opt-in
+        require_dispatch("*", client="world.adapters._http_json")
     data = json.dumps(payload).encode() if payload is not None else None
     req = urllib.request.Request(url, method=method, headers=headers, data=data)
     with urllib.request.urlopen(req, timeout=timeout) as r:
