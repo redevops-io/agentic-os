@@ -83,7 +83,11 @@ jobs:
       - name: Scan them
         env:
           PRIVACY_PUBLIC_EMAILS: ${{ vars.PRIVACY_PUBLIC_EMAILS }}
-        run: python3 -I scripts/release/privacy_scan.py scan --require-open --json privacy_scan.json published
+          # The private list only on a manual dispatch, where it is then required. A pull_request run executes the pull request's own code:
+          # it gets no secret, and checks the shapes only.
+          PRIVACY_DENYLIST: ${{ github.event_name == 'workflow_dispatch' && secrets.PRIVACY_DENYLIST || '' }}
+          REQUIRE_DENYLIST: ${{ github.event_name == 'workflow_dispatch' && '--require-denylist' || '' }}
+        run: python3 -I scripts/release/privacy_scan.py scan --require-open ${REQUIRE_DENYLIST} --json privacy_scan.json published
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         if: always()
         with:
