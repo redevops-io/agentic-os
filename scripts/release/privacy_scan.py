@@ -548,14 +548,17 @@ class Scanner:
             out = Path(t) / "out"
             out.mkdir()
             src.write_bytes(data)
+            links: list[str] = []
             try:
-                opened = extract_installer(src, out, leaf, data)
+                opened = extract_installer(src, out, leaf, data, links)
             except Exception as e:  # noqa: BLE001
                 self.cannot_open(where, "installer", "extraction-" + type(e).__name__)
                 return
             if not opened:
                 self.cannot_open(where, "installer", "no tool here could open this installer")
                 return
+            for link in links:
+                self.named(link, where + " [refused link]", "installer")
             self.walk_extracted(opened, where)
 
     def walk_extracted(self, base: Path, where: str) -> None:
@@ -643,8 +646,33 @@ def _file_count(d: Path) -> int:
     return sum(len(f) for _, _, f in os.walk(d))
 
 
-def extract_installer(src: Path, out: Path, leaf: str, data: bytes) -> Path | None:
-    """Unpack an installer with whatever tool is present. None: it could not be opened (never a silent success)."""
+_REFUSED_LINK = re.compile(r"^ERROR: Dangerous (?:symbolic )?link path was ignored : (.*?) : (.*)$", re.M)
+
+
+def refused_links(returncode: int, output: str) -> list[str] | None:
+    """What a 7-Zip run left out. []: nothing. A list: only links it refused to create (a disk image's usual /Applications shortcut), as
+    "name : target", for the caller to scan. None: anything else went wrong, and the container does NOT count as opened."""
+    if returncode == 0:
+        return []
+    links = _REFUSED_LINK.findall(output)
+    errors = [ln for ln in output.splitlines() if ln.startswith("ERROR")]
+    counted = re.search(r"^Sub items Errors: (\d+)", output, re.M)
+    if returncode == 2 and links and len(errors) == len(links) and counted and int(counted.group(1)) == len(links):
+        return [f"{name} : {target}" for name, target in links]
+    return None
+
+
+def _seven(*args: str) -> list[str] | None:
+    try:
+        q = subprocess.run(args, capture_output=True, timeout=1800)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return refused_links(q.returncode, (q.stdout + b"\n" + q.stderr).decode("utf-8", "replace"))
+
+
+def extract_installer(src: Path, out: Path, leaf: str, data: bytes, links: list[str]) -> Path | None:
+    """Unpack an installer with whatever tool is present. None: it could not be opened (never a silent success). `links` receives
+    the links a tool refused to create."""
     seven = shutil.which("7zz") or shutil.which("7z")
     if leaf.endswith(".dmg") and sys.platform == "darwin" and shutil.which("hdiutil"):
         mnt = out.parent / "mnt"
@@ -668,16 +696,19 @@ def extract_installer(src: Path, out: Path, leaf: str, data: bytes) -> Path | No
                 if _run("unsquashfs", "-no-progress", "-f", "-d", str(out / "root"), str(sq)) and _file_count(out):
                     return out
             elif seven:
-                # 7-Zip reports an error for links it refuses to create; what it did extract is only accepted when it is a real tree
-                ok = _run(seven, "x", "-y", "-snl", "-o" + str(out), str(sq))
-                if _file_count(out) > (0 if ok else 20):
+                left_out = _seven(seven, "x", "-y", "-snl", "-o" + str(out), str(sq))
+                if left_out is not None and _file_count(out):
+                    links += left_out
                     return out
         return None
     if seven and leaf.endswith((".exe", ".msi", ".rpm", ".msix", ".pkg", ".dmg")):
-        ok = _run(seven, "x", "-y", "-o" + str(out), str(src))
+        left_out = _seven(seven, "x", "-y", "-o" + str(out), str(src))
         names = [f for _, _, fs in os.walk(out) for f in fs]
         # any executable "extracts" to its PE sections (.text, .rsrc ...): that is not an opened installer
-        return out if ok and any(not n.startswith((".", "[")) for n in names) else None
+        if left_out is None or not any(not n.startswith((".", "[")) for n in names):
+            return None
+        links += left_out
+        return out
     return None
 
 

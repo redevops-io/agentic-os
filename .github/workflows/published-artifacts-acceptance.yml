@@ -66,7 +66,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Tools that open the installers
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq 7zip msitools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq 7zip msitools squashfs-tools
       - name: Download every asset of the published release, with its title and notes
         run: |
           mkdir -p published/assets published/page

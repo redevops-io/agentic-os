@@ -448,6 +448,19 @@ def test_an_installer_that_cannot_be_opened_is_reported_and_refused_when_require
     assert "unscannable.installer-not-opened" in rules(s)
 
 
+REFUSED = "ERROR: Dangerous link path was ignored : Example/Applications : /Applications\n"
+
+
+def test_an_extraction_counts_only_when_nothing_but_links_was_left_out():
+    """7-Zip 23.01 (the CI runner) exits 2 on every disk image because of its /Applications shortcut; anything more is not an opened file."""
+    assert ps.refused_links(0, "Everything is Ok\n") == []
+    assert ps.refused_links(2, REFUSED + "Sub items Errors: 1\nArchives with Errors: 1\n") == ["Example/Applications : /Applications"]
+    for rc, out in ((2, REFUSED + "Sub items Errors: 2\n"), (2, REFUSED + "ERROR: CRC Failed : a/b\nSub items Errors: 2\n"),
+                    (2, REFUSED + "ERROR: Data Error : a/b\nSub items Errors: 1\n"), (2, "ERROR: Unsupported Method : x\nSub items Errors: 1\n"),
+                    (2, REFUSED), (2, ""), (1, REFUSED + "Sub items Errors: 1\n"), (7, ""), (-9, "")):
+        assert ps.refused_links(rc, out) is None, (rc, out)
+
+
 # ------------------------------------------------------------------------------------------------ the one licence allowance
 def test_the_pinned_licence_paragraph_is_the_one_in_license_md():
     passage = ps.license_passage(ROOT / "LICENSE.md")
@@ -524,6 +537,19 @@ def test_release_publish_scans_exactly_what_it_publishes_before_it_publishes():
     published = set(re.findall(r"^\s*(signed/\S+?)(?:\s*\\)?$", runs[create], re.M))
     assert published and scanned == published
     assert sum("gh release create" in r or "gh release upload" in r for r in runs) == 1
+
+
+def test_every_job_that_requires_opened_installers_installs_what_opens_them():
+    """Ubuntu's 7-Zip cannot read an AppImage's file system (it needs unsquashfs); msiextract and 7-Zip open the Windows installers
+    and the disk image. None of that may depend on what a runner image happens to carry."""
+    seen = 0
+    for wf in sorted((ROOT / ".github/workflows").glob("*.yml")):
+        for name, job in (yaml.safe_load(wf.read_text()).get("jobs") or {}).items():
+            runs = "\n".join(str(s.get("run", "")) for s in job.get("steps") or [])
+            if "privacy_scan.py scan --require-open" in runs:
+                seen += 1
+                assert re.search(r"apt-get install -y -qq 7zip msitools squashfs-tools$", runs, re.M), f"{wf.name}:{name}"
+    assert seen >= 2
 
 
 def test_the_published_release_acceptance_scans_every_live_asset_and_cannot_skip_it():
