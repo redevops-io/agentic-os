@@ -1,7 +1,8 @@
 name: approval-store-recovery
 
 # A damaged, unreadable or lost approval record, on the three desktop systems: the packaged service entry says what is wrong and starts
-# nothing, no file changes, and the pending state is never answered from a bad record (tests/test_approval_store_damage.py). File permissions,
+# nothing, no file changes, and the pending state is not answered from a record that the checks find bad (tests/test_approval_store_damage.py;
+# the limits that remain are listed in docs/APPROVAL_STORE_RECOVERY.md). File permissions,
 # file locks and replacing an open file behave differently on each system, so the Linux merge gate alone does not qualify this.
 # It builds no installer, signs nothing and publishes nothing.
 
@@ -22,6 +23,10 @@ on:
       - "packaging/sidecar_main.py"
       - "tests/test_approval_store_damage.py"
       - "tests/_crash_entry.py"
+      - "tests/_unchecked_entry.py"
+      - "tests/test_damaged_store_fixture.py"
+      - "packaging/acceptance/damaged_store_fixture.py"
+      - "agentic_os/dashboards/store.py"
       - ".github/workflows/approval-store-recovery.yml"
   workflow_dispatch:
 
@@ -62,4 +67,4 @@ jobs:
 
       - name: Every damage case
         shell: bash
-        run: uv run --no-sync python -m pytest -v -rs -p no:cacheprovider tests/test_approval_store_damage.py
+        run: uv run --no-sync python -m pytest -v -rs -p no:cacheprovider tests/test_approval_store_damage.py tests/test_damaged_store_fixture.py

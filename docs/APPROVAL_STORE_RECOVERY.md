@@ -23,6 +23,7 @@ All are in the per-user state folder `<app data>/io.redevops.agentic-apps/author
 | `authority.db.usage` | how much of each agent's authority has been used |
 | `writes/apps.sqlite` | **not an approval record**: the installed applications and their records, which approved installations are written to |
 | `writes/corrections.sqlite` | **not an approval record**: the journal of payment corrections (empty on the desktop, where none can be granted) |
+| `dashboards/dashboards.sqlite` | **not an approval record**: the dashboards' saved views, metric history and reported test results |
 
 A database may have companion files (`-wal`, `-shm`, `-journal`). A database and its `-wal` or `-journal` file belong together.
 
@@ -55,11 +56,20 @@ as unavailable (or as the last known list, marked out of date). Before every dec
 change inside it that keeps its size is found then. The decision is refused before the request is claimed, and the request stays waiting. Quit
 and start the app to see the full report.
 
+`dashboards/dashboards.sqlite` is checked so that a damaged one is explained and kept, in place of a traceback: it must be a database this user can
+read and write, that is not locked, and any of its tables that are there must have the columns this version reads. See
+[dashboards.sqlite](#dashboardssqlite) for why only that.
+
 Before an approval is claimed, the file it writes to is checked as well: for an application install, `apps.sqlite` must still be the file the
 service opened, be there and be readable and writable; and for any action that builds the payment-correction journal, `corrections.sqlite`
 must be readable and, if the service has not opened it yet, must start like a database. Otherwise the decision is refused as unavailable and the
 request stays waiting. Before this, such an approval was used up: the request ended as `outcome_unknown` with nothing installed. Rejecting
 needs neither file. A read-only or empty `corrections.sqlite` is not refused.
+
+**What this cannot promise.** The checks find damage, and records that disagree with each other. Records that were all put back from an earlier
+moment, or a list that lacks only requests that were still waiting, agree with themselves, and the app then shows what its records hold, which can
+be out of date or incomplete without any mark that says so. Those cases are listed in [Older files put back](#older-files-put-back) and
+[Limits](#limits).
 
 ## What you can do
 
@@ -121,6 +131,14 @@ gone while the approvals said "Done and verified". Nothing was changed.
   If the report said it holds no application, leave it where it is: once the list no longer shows an installation as carried out, an empty
   file is no loss. The moved files are kept, and the records in the moved `apps.sqlite` can be read with any SQLite tool.
 
+### The report names `dashboards.sqlite`
+
+It is not an approval record and nothing in it decides anything. The report says it cannot be used (damaged, cut short, not a file, in another
+format, read-only, unreadable or locked). Nothing was changed. With the app closed, put back a copy of the file from before (with its `-wal` and
+`-shm` files), or **move** `dashboards.sqlite` and those files out of the `dashboards` folder (never delete them) and start the app: it makes a new,
+empty one. You then lose the saved views, the metric history and the test results that were reported to it; their reporter must send them again.
+The approval records are not involved, so do not start new approval records for this.
+
 ### An approval is refused as unavailable and the request keeps waiting
 
 Quit the app and look at the file the message names. For `apps.sqlite`, make it readable and writable for your user, or restore it as above. For
@@ -178,6 +196,24 @@ These are known, tested where the test is named, and not changed by this check.
   the last commit; it was not tested.
 - `replay.db` is made again, empty, at run time when it is deleted while the app runs. The next start passes.
 - With the authority record unreadable while the app runs, the Today screen still answers with an error.
-- Not checked: `dashboards.sqlite` (it stops the start with a trace when damaged, and is made again, empty, when missing or empty; it is
-  not an approval or pending-write record), and the media and market stores (not tested).
+- `dashboards.sqlite`: see below. The media and market stores were not tested.
 - An older `apps.sqlite` that still holds an application passes; so does an older or missing `corrections.sqlite`.
+
+## dashboards.sqlite
+
+It holds the dashboards' saved views (layouts and filters), the metric history behind their trend lines, and test results that a person or a
+service reported to the dashboards. It is not read for any decision about who may do what: access to a dashboard or a project comes from the
+dashboards file and the signed-in person, a saved view stores only filter values, and approving, rejecting and
+running a change never read it. Because of that, and because of what each damage does (below), it stays outside the approval checks, with the
+start check above. This was tested on the source and on the published 0.1.6, 0.1.7, 0.1.8 and 0.1.9 builds, with the file damaged in each way
+(evidence: `damaged-store/dashboards`).
+
+| Damage | What happens now | Before this check |
+|---|---|---|
+| garbage, cut short, a folder, other tables, the right table names with other columns, unreadable, read-only, locked | the app does not start and says what is wrong; the file is kept byte for byte | a traceback; for other columns the file was first changed (its log mode is set before its tables are looked at); read-only started, then the dashboards answered with errors |
+| empty or missing | the app starts with a new, empty one. The QA dashboard is then not offered and says "no test results have been reported to this deployment"; saved views are an empty list; trends are empty with no change shown. Nothing shows a clean zero | the same |
+| an older copy | starts, and shows what that copy held: the QA dashboard shows the older results, including a pass that a later failing run had replaced. Nothing marks it as old | the same |
+| removed while the app runs | views saved afterwards are listed at once and are gone after a restart | the same |
+
+The last three rows are limits: nothing in the file or around it says it was lost or is old, and a person who removes or restores a file under a running
+app is not stopped.

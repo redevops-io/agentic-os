@@ -372,7 +372,8 @@ def refused(home: Path) -> "tuple[str, str]":
 
 
 def assert_diagnostic(report: str, target: Path, says: str) -> None:
-    assert report.startswith("Agentic Apps did not start: the saved approval records are damaged or cannot be used.")
+    assert report.startswith(("Agentic Apps did not start: the saved approval records are damaged or cannot be used.",
+                              "Agentic Apps did not start: a saved data file is damaged or cannot be used."))
     wrong = report.split("What is wrong:")[1].split("What was not done:")[0]
     named = [ln for ln in wrong.splitlines() if ln.startswith(f"- {target.name} (")]
     assert named, f"{target.name} is not named in:\n{wrong}"                      # what
@@ -761,7 +762,8 @@ def test_a_service_killed_at_any_step_starts_again_and_still_decides(seed, crash
 def in_process_env(home: Path) -> dict:
     root = records_root(home)
     return {"AGENTIC_OS_WRITES_DIR": str(root / "writes"), "AGENTIC_OS_REPLAY_DB": str(root / "replay.db"),
-            "AGENTIC_OS_AUTHORITY_DB": str(root / "authority.db"), "AGENTIC_OS_APPS": "1"}
+            "AGENTIC_OS_AUTHORITY_DB": str(root / "authority.db"), "AGENTIC_OS_APPS": "1",
+            "AGENTIC_OS_DASHBOARDS_DIR": str(root / "dashboards")}
 
 
 def no_space(*_a, **_k):
@@ -1275,3 +1277,122 @@ def test_a_corrections_journal_that_is_empty_or_missing_is_made_again_and_the_in
     with running(later_profile) as s:
         person = s.sign_in()
         assert decide_card(s, person, later.waiting, "approve")[1]["state"] == "executed_verified"
+
+
+# ── dashboards.sqlite: not an approval record, but a damaged one is explained and kept in place of a traceback ──────
+DASH_FILE = "dashboards/dashboards.sqlite"
+
+
+def same_names_other_columns(path: Path) -> None:
+    _drop_logs(path)
+    path.unlink()
+    db = sqlite3.connect(path)
+    for table in ("metric_points", "saved_views", "qa_runs", "qa_results"):
+        db.execute(f"CREATE TABLE {table} (something TEXT)")
+    db.commit()
+    db.close()
+
+
+def not_ours(path: Path) -> None:
+    _drop_logs(path)
+    path.unlink()
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE someone_elses (x TEXT)")
+    db.commit()
+    db.close()
+
+
+def folded_in(path: Path) -> None:
+    """The file with its log folded in, so that the content to cut is in the file itself."""
+    db = sqlite3.connect(path)
+    db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    db.close()
+
+
+DASH_DAMAGE = [(garbage, "not a readable database"), (truncated, "damaged or cut short"), (directory, "not a file"),
+               (not_ours, "not in a format"), (same_names_other_columns, "not in a format")]
+
+
+@pytest.mark.parametrize("damage,says", DASH_DAMAGE, ids=[d.__name__ for d, _ in DASH_DAMAGE])
+def test_a_damaged_dashboards_file_is_explained_and_kept_as_it_is(profile, seed, damage, says):
+    """Before this the service ended with a traceback, and for a file whose tables were other than expected it first changed the file (the log
+    mode is set before the tables are looked at)."""
+    target = records_root(profile) / DASH_FILE
+    assert target.exists()
+    folded_in(target)
+    original = target.read_bytes()
+    damage(target)
+    before = snapshot(profile)
+    for _start in (1, 2):
+        report, _ = refused(profile)
+        assert report.startswith("Agentic Apps did not start: a saved data file is damaged or cannot be used.")
+        wrong = report.split("What is wrong:")[1].split("What was not done:")[0]
+        named = [ln for ln in wrong.splitlines() if ln.startswith("- dashboards.sqlite (")]
+        assert named and says in named[0] and "not an approval record" in named[0], wrong
+        assert [ln for ln in wrong.splitlines() if ln.startswith("- ")] == named
+        advice = report.split("What you can do:")[1]
+        for words in ("MOVE dashboards.sqlite", "never delete them", "saved views", "must send again"):
+            assert words in advice, words
+        assert "start new approval records" not in advice, "the approval records are not involved"
+        assert snapshot(profile) == before, "a file changed, appeared or disappeared"
+    if target.is_dir():
+        target.rmdir()
+    _drop_logs(target)
+    target.write_bytes(original)
+    assert waiting(profile) == ([seed.pending], "ok")
+
+
+@pytest.mark.parametrize("cause,says", [(unreadable, "cannot be read"), (read_only, "cannot be written"), (locked, "holding it locked")],
+                         ids=["unreadable", "read_only", "locked"])
+def test_a_dashboards_file_that_cannot_be_used_is_reported_and_once_usable_the_request_waits(profile, seed, cause, says):
+    target = records_root(profile) / DASH_FILE
+    before = snapshot(profile)
+    with cause(target):
+        report, _ = refused(profile)
+        assert "dashboards.sqlite (" in report and says in report and "Nothing is lost" in report
+    assert snapshot(profile) == before
+    assert waiting(profile) == ([seed.pending], "ok")
+
+
+@pytest.mark.parametrize("damage", [empty, missing], ids=lambda d: d.__name__)
+def test_an_empty_or_missing_dashboards_file_starts_empty_and_says_no_results_were_reported(profile, seed, damage):
+    """A LIMIT, pinned so that the recovery document stays true: nothing else shows that the dashboards had data, so a new file is made. The QA
+    dashboard then says that no test results were reported (it is not shown with zeros), and the views list is empty."""
+    damage(records_root(profile) / DASH_FILE)
+    with running(profile) as s:
+        person = s.sign_in()
+        status, listing = s.call("/api/dashboards", headers=person)
+        assert status == 200 and "qa" not in [d["id"] for d in listing["dashboards"]]
+        qa = next(d for d in listing["not_connected"] if d["id"] == "qa")
+        assert "no test results have been reported" in json.dumps(qa)
+        assert s.call("/api/dashboards/views", headers=person)[1] == {"views": [], "durable": True}
+
+
+def test_a_dashboards_file_with_only_some_of_its_tables_starts_because_a_crash_can_leave_that(profile, seed):
+    """The tables are made one after the other, at the start."""
+    target = records_root(profile) / DASH_FILE
+    _drop_logs(target)
+    target.unlink()
+    db = sqlite3.connect(target)
+    db.execute("PRAGMA journal_mode=WAL")
+    db.execute("CREATE TABLE metric_points (dashboard TEXT NOT NULL, metric TEXT NOT NULL, project TEXT NOT NULL, day TEXT NOT NULL, "
+               "num REAL, den REAL, at REAL NOT NULL, PRIMARY KEY (dashboard, metric, project, day))")
+    db.commit()
+    db.close()
+    assert waiting(profile) == ([seed.pending], "ok")
+
+
+def test_a_dashboards_file_moved_aside_is_kept_and_a_new_one_is_made(profile, seed):
+    target = records_root(profile) / DASH_FILE
+    folded_in(target)
+    original = target.read_bytes()
+    garbage(target)
+    refused(profile)
+    aside = target.parent / "damaged-kept"
+    aside.mkdir()
+    damaged = target.read_bytes()
+    for suffix in ("", "-wal", "-shm"):
+        Path(str(target) + suffix).rename(aside / (target.name + suffix)) if Path(str(target) + suffix).exists() else None
+    assert waiting(profile) == ([seed.pending], "ok")
+    assert (aside / target.name).read_bytes() == damaged and damaged != original
+    assert target.exists() and target.stat().st_size > 0, "a new, empty file"

@@ -72,6 +72,10 @@ REPLAY, AUTHORITY, CHAIN, USAGE, FOLDER = "replay.db", "authority.db", "authorit
 APPS, CORRECTIONS = "apps.sqlite", "corrections.sqlite"
 INSTALL = "apps.request_install"                    # the action of a request to install an application (governed_writes/actions.py)
 ENV_APPS = "AGENTIC_OS_APPS"
+#: The dashboards' own file (saved views, metric history, reported test results). Not an approval or pending-write record: it is checked here
+#: only so that a damaged one is explained, and kept as it is, in place of a traceback. See :data:`PARTIAL`.
+DASHBOARDS = "dashboards.sqlite"
+ENV_DASHBOARDS_DIR = "AGENTIC_OS_DASHBOARDS_DIR"
 #: the four files that hold the approval records proper: new ones are started by moving all of them aside together
 RECORD_SET = (REQUESTS, LEDGER, ANCHOR, PROPOSALS)
 AUTHORITY_SET = (AUTHORITY, CHAIN, USAGE)
@@ -88,6 +92,7 @@ HOLDS = {
     FOLDER: "the folder that holds the approval records",
     APPS: "the installed applications and their records: approved installations are written to it, not to an approval record",
     CORRECTIONS: "the journal of payment corrections: not an approval record",
+    DASHBOARDS: "the dashboards' saved views, metric history and reported test results: not an approval record",
 }
 
 #: the tables and columns each database must have when it has any content. Columns added by later releases are not required.
@@ -101,7 +106,16 @@ TABLES: Dict[str, Dict[str, Set[str]]] = {
     USAGE: {"usage": {"k", "name", "v"}, "hits": {"k", "name", "ts"}, "leases": {"lease_id", "k", "deltas", "state", "updated"}},
     # a crash can leave a file that has one table and not yet the other (app_definitions.AppStore makes them one after the other)
     APPS: {"apps": {"tenant", "id", "version", "definition", "digest", "contracts", "installed_by", "installed"}},
+    DASHBOARDS: {"metric_points": {"dashboard", "metric", "project", "day", "num", "den", "at"},
+                 "saved_views": {"id", "owner", "name", "dashboard", "filters", "layout", "is_default", "created_at", "updated_at"},
+                 "qa_runs": {"run_id", "project", "suite", "environment", "platform", "product", "at", "origin", "ref", "url",
+                             "evidence_verified", "ingested_at", "ingested_by"},
+                 "qa_results": {"run_id", "project", "suite", "platform", "test_id", "status", "severity", "detail", "requirements",
+                                "duration_ms"}},
 }
+#: databases whose tables are made one after the other, so that a crash can leave some of them: each one that is there must be as expected,
+#: and a file that has tables but none of these is not this store
+PARTIAL = (DASHBOARDS,)
 
 # kinds: the first four are about the surroundings (nothing is lost once they are fixed); the rest about the content
 UNREADABLE, UNWRITABLE, LOCKED, DISK_FULL = "unreadable", "unwritable", "locked", "disk_full"
@@ -161,6 +175,9 @@ def paths_from_env(env: Mapping[str, str]) -> Dict[str, str]:
         out[AUTHORITY], out[CHAIN], out[USAGE] = authority, authority + ".chain", authority + ".usage"
     if (env.get(ENV_APPS) or "").strip() == "1":
         out[APPS] = os.path.join(writes, APPS)
+    dashboards = (env.get(ENV_DASHBOARDS_DIR) or "").strip()
+    if dashboards:
+        out[DASHBOARDS] = os.path.join(dashboards, DASHBOARDS)
     return out
 
 
@@ -252,8 +269,12 @@ def _sqlite_content(name: str, copy: str) -> "Tuple[str, str]":
         wanted = TABLES[name]
         if not present:
             return EMPTY, "it holds no tables"
+        if name in PARTIAL and not present & set(wanted):
+            return WRONG_FORMAT, "it holds none of the tables this version uses"
         for table, columns in wanted.items():
             if table not in present:
+                if name in PARTIAL:
+                    continue
                 return WRONG_FORMAT, f"it has no table '{table}'"
             if not columns <= {r[1] for r in db.execute(f"PRAGMA table_info({table})")}:
                 return WRONG_FORMAT, f"table '{table}' lacks expected columns"
@@ -724,6 +745,7 @@ def journal_problem(path: str, opened: "Optional[Mapping[str, Tuple[int, int]]]"
 
 # ── saying it ────────────────────────────────────────────────────────────────────────────────────────────────
 TITLE = "Agentic Apps did not start: the saved approval records are damaged or cannot be used."
+TITLE_DATA = "Agentic Apps did not start: a saved data file is damaged or cannot be used."
 NOT_DONE = ("Nothing was started. No change was approved, rejected or run. No approval record was repaired, replaced or deleted, and no new "
             "empty one was created. Whether anything is waiting for your approval is unknown: do not assume that nothing is.")
 
@@ -741,6 +763,14 @@ def _advice(problems: Sequence[Problem], paths: Mapping[str, str]) -> List[str]:
     if UNCHECKED in kinds:
         out.append("- Press Start again. If this repeats, keep the files and report the message above.")
     content = [p for p in problems if p.kind not in SURROUNDINGS]
+    if DASHBOARDS in {p.store for p in content}:
+        folder = os.path.dirname(paths.get(DASHBOARDS, "")) or "the dashboards folder"
+        out.append(f"- dashboards.sqlite holds the dashboards' saved views, metric history and reported test results. It is not an approval "
+                   f"record, and nothing was changed. Quit the app and copy the folder {folder} somewhere safe. If you have a copy of the file "
+                   "from before this happened, put it back as it was (with its -wal and -shm files). Or MOVE dashboards.sqlite and those files "
+                   "out of that folder (never delete them) and start the app: it makes a new, empty one, and you lose the saved views, the "
+                   "history, and the test results that were reported to it, which their reporter must send again.")
+        content = [p for p in content if p.store != DASHBOARDS]
     if not content:
         out.append("Do not delete or replace any of these files to get past this message.")
         return out
@@ -790,7 +820,7 @@ def _advice(problems: Sequence[Problem], paths: Mapping[str, str]) -> List[str]:
 
 def render(problems: Sequence[Problem], paths: Mapping[str, str]) -> str:
     """The diagnostic a person reads: what is damaged, where, what was not done, what they can do."""
-    lines = [TITLE, "", "What is wrong:"]
+    lines = [TITLE_DATA if all(p.store in (APPS, DASHBOARDS) for p in problems) else TITLE, "", "What is wrong:"]
     for p in problems:
         lines.append(f"- {os.path.basename(p.path) or p.path} ({HOLDS.get(p.store, p.store)}): {p.says()}.")
         lines.append(f"  Where: {p.path}")
