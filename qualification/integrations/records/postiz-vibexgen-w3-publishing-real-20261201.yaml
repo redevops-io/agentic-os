@@ -31,7 +31,7 @@ operations:
   result: A signed lead webhook (simulated click source) became a person and an opportunity in a real Twenty after the person's approvals, attributed in the product's
     own records to the publication its link named; read back from Twenty's REST API and Postgres. Attribution is not written into Twenty.
 implementation:
-  commit: 7421641f526548e94e48912ae41c8ba7cdc62bb0
+  commit: 488fbf08bbb1454c703bd985ba998dfd6bccd847
   ref: feat/vx-phase1-integration
   product: integration-layer
 service:
@@ -64,25 +64,25 @@ data: synthetic
 evidence:
 - kind: test-code
   path: packaging/acceptance/real_services/real_w3.py
-  commit: 7421641f526548e94e48912ae41c8ba7cdc62bb0
+  commit: 488fbf08bbb1454c703bd985ba998dfd6bccd847
 - kind: test-code
   path: packaging/acceptance/real_services/real_w3_child.py
-  commit: 7421641f526548e94e48912ae41c8ba7cdc62bb0
+  commit: 488fbf08bbb1454c703bd985ba998dfd6bccd847
 - kind: test-code
   path: packaging/acceptance/real_services/run_vx.sh
-  commit: 7421641f526548e94e48912ae41c8ba7cdc62bb0
+  commit: 488fbf08bbb1454c703bd985ba998dfd6bccd847
 - kind: test-code
   path: packaging/acceptance/real_services/compose.vx.yml
-  commit: 7421641f526548e94e48912ae41c8ba7cdc62bb0
+  commit: 488fbf08bbb1454c703bd985ba998dfd6bccd847
 - kind: test-code
   path: packaging/acceptance/real_services/vx_setup_postiz.py
-  commit: 7421641f526548e94e48912ae41c8ba7cdc62bb0
+  commit: 488fbf08bbb1454c703bd985ba998dfd6bccd847
 - kind: test-code
   path: packaging/acceptance/real_services/common.py
-  commit: 7421641f526548e94e48912ae41c8ba7cdc62bb0
+  commit: 488fbf08bbb1454c703bd985ba998dfd6bccd847
 - kind: public-report
   path: docs/integrations/VIBEXGEN_PHASE1.md
-  commit: 7421641f526548e94e48912ae41c8ba7cdc62bb0
+  commit: 488fbf08bbb1454c703bd985ba998dfd6bccd847
 exercised_paths:
 - agentic_os/integration/outbound.py
 - agentic_os/integration/outbox.py
