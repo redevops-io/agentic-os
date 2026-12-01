@@ -11,7 +11,13 @@
 // proves at the end that none of them was reloaded or moved. While what waits is not known, no open screen may say that nothing needs
 // the person, and no badge may disappear or keep showing a number.
 //
+// One more tab is the person who goes elsewhere before something changes and comes back afterwards, with the app's own menu and tabs and no
+// reload: Summary (and Today and Attention) must show the change on return.
+//
 // A second tab, which navigates freely, then checks that every link to an approval lands on that approval.
+//
+// Nothing here waits a fixed time and then judges: every read polls for the settled state until its deadline, because a slow machine may show
+// a loading line for many seconds before the answer.
 //
 // Finally, screens are opened WHILE requests fail (403, 404, 500, 503, a body that is not JSON, no connection; and the app's answer to
 // "what do you offer?" failing). Each must say plainly that it could not be loaded, never "Loading…" for ever, never "nothing", never the
@@ -207,7 +213,8 @@ const screens = {
     const bad = [], panel = p.locator('aside[aria-label="Sidekick"]');
     const before = await panel.locator('.msg.sk').count();
     await panel.locator('.foot input').fill('what needs me today?'); await panel.locator('.foot input').press('Enter');
-    for (let i = 0; i < 40 && (await panel.locator('.msg.sk').count()) <= before; i++) await sleep(250);
+    const working = panel.locator('[role="status"] .msg.sk');
+    for (let i = 0; i < 120 && ((await panel.locator('.msg.sk').count()) <= before || (await working.count())); i++) await sleep(250);
     const said = flat(await panel.locator('.msg.sk').last().innerText());
     if (x.answered) {
       const n = x.waiting.length, dismiss = x.waiting.filter((t) => t.dismissal).length, dec = n - dismiss;
@@ -260,6 +267,32 @@ const stage = async (label, expect, only) => {
   for (const n of names) if (left.has(n) || left.has(n + ' badges')) await shot(open[n], `${label} ${n}`);
 };
 
+// ── a person who leaves a screen, and comes back after the change ───────────────────────────────────────────────
+// in the app's own controls: the menu entry of the destination, then the tab of the screen
+const PLACES = { summary: ['Work', 'Summary'], attention: ['Work', 'Attention'], today: ['Today', null] };
+const goByClicks = async (p, name) => {
+  const [menu, tabName] = PLACES[name];
+  await nav(p, menu).click({ timeout: 20000 });
+  if (tabName) await p.getByRole('navigation', { name: `${menu} sections` }).getByRole('button', { name: tabName, exact: true }).click({ timeout: 20000 });
+};
+let away = null;
+const goAway = async () => { if (!away) away = await tab('away', '#/overview'); await nav(away, 'Activity').click({ timeout: 20000 }); await away.waitForFunction(() => window.location.hash.startsWith('#/activity'), null, { timeout: 20000 }); await away.evaluate(() => { window.__openSince = 'away'; }); };
+const comeBack = async (label, expect) => {
+  const x = { waiting: [], decided: [], known: [], answered: true, state: 'ok', simulated: false, ...expect };
+  for (const name of Object.keys(PLACES)) {
+    await check(`${label} :: ${name} shows the change after the person left and returns (no reload)`, async () => {
+      await goByClicks(away, name);
+      let bad = ['not read']; const t0 = Date.now();
+      while (bad.length && Date.now() - t0 < DEADLINE_MS) { try { bad = await screens[name](away, x); } catch (e) { bad = ['could not be read: ' + String(e.message || e).slice(0, 200)]; } if (bad.length) await sleep(1000); }
+      if (bad.length) await shot(away, `${label} return ${name}`);
+      assert(!bad.length, `after ${DEADLINE_MS / 1000} s still: ${bad.join(' · ')}`);
+      assert((await away.evaluate(() => window.__openSince)) === 'away', 'the page was reloaded');
+      return 'shows the change';
+    });
+    await nav(away, 'Activity').click({ timeout: 20000 });
+  }
+};
+
 // ── an approval's detail, left open ─────────────────────────────────────────────────────────────────────────────
 const detail = async (label, want) => {
   const p = open.detail; const t0 = Date.now(); let bad = ['not read'];
@@ -290,40 +323,49 @@ const unmoved = async (name) => {
 // ── every link to an approval lands on that approval ────────────────────────────────────────────────────────────
 const landsOn = async (p, t, how) => {
   const c = await cardOf(t); let h = '', hash = '';
-  for (let i = 0; i < 20; i++) { h = await heading(p); hash = await p.evaluate(() => decodeURIComponent(window.location.hash)); if (h === t && hash === `#/approvals/${c.source}:${c.id}`) return how + ' -> ' + hash; await sleep(500); }
+  for (let i = 0; i < 60; i++) { h = await heading(p); hash = await p.evaluate(() => decodeURIComponent(window.location.hash)); if (h === t && hash === `#/approvals/${c.source}:${c.id}`) return how + ' -> ' + hash; await sleep(500); }
   throw new Error(`${how} lands on ${hash || '(no hash)'} with heading '${h}', expected #/approvals/${c.source}:${c.id} '${t}': ${(await content(p)).slice(0, 200)}`);
 };
 const landsOnList = async (p, how) => {
   let h = '', hash = '';
-  for (let i = 0; i < 20; i++) { h = await heading(p); hash = await p.evaluate(() => window.location.hash); if (h === 'Approvals' && hash.startsWith('#/approvals')) return how + ' -> Approvals'; await sleep(500); }
+  for (let i = 0; i < 60; i++) { h = await heading(p); hash = await p.evaluate(() => window.location.hash); if (h === 'Approvals' && hash.startsWith('#/approvals')) return how + ' -> Approvals'; await sleep(500); }
   throw new Error(`${how} lands on ${hash} with heading '${h}', expected the Approvals screen: ${(await content(p)).slice(0, 200)}`);
 };
 const goTo = async (p, hash) => { await p.evaluate((h) => { window.location.hash = h; }, hash); await settle(p, 900); };
-const press = async (loc, what) => { assert(await loc.count(), 'there is no control: ' + what); await loc.first().click({ timeout: 8000 }); };
+const LINK_MS = 30000;                                 // how long a screen may take to settle before a control counts as missing
+const press = async (loc, what, say) => {
+  try { await loc.first().waitFor({ state: 'visible', timeout: LINK_MS }); } catch { throw new Error('there is no control: ' + what + (say ? ' ' + await say() : '')); }
+  await loc.first().click({ timeout: LINK_MS });
+};
+// poll until a reading settles on what is expected, else say the last thing it read
+const settlesOn = async (read, ok, what) => { let last; const t0 = Date.now(); do { last = await read(); if (ok(last)) return last; await sleep(500); } while (Date.now() - t0 < LINK_MS); throw new Error(`${what}: ${String(last).slice(0, 220)}`); };
 const OPENS_APPROVAL = /open in approvals|review in approvals|open approval/i;
 const links = async (names) => {
-  const p = await tab('links', '#/today'); await settle(p, 1200);
+  const p = await tab('links', '#/today');
   for (const t of names) {
     const short = t.replace('Install the application ', '').replace(' version 1', '');
     await check(`link :: Approvals list > Review (${short})`, async () => { await goTo(p, '#/approvals'); await press(p.getByRole('button', { name: `Review: ${t}`, exact: true }), 'Review'); return landsOn(p, t, 'Approvals > Review'); });
     await check(`link :: Today item detail opens its approval (${short})`, async () => {
-      await goTo(p, '#/today'); await press(p.locator('section.queue .trow').filter({ hasText: t }), 'the Today row'); await settle(p, 600);
+      await goTo(p, '#/today'); await press(p.locator('section.queue .trow').filter({ hasText: t }), 'the Today row');
       const aside = p.locator('aside[aria-label="Item details"]');
-      await press(aside.getByRole('button', { name: OPENS_APPROVAL }), 'a button in the Today detail that opens the approval; the panel says: ' + (await text(aside)).slice(0, 260));
+      await settlesOn(() => text(aside.locator('h2')), (h) => h.includes(t), 'the detail panel did not show the item');
+      await press(aside.getByRole('button', { name: OPENS_APPROVAL }), 'a button in the Today detail that opens the approval; the panel says:', async () => (await text(aside)).slice(0, 260));
+      assert(!/comes from a connected product|use the buttons on the item/i.test(await text(aside)), 'the panel of a local approval talks of a connected product or of buttons it does not have: ' + (await text(aside)).slice(0, 200));
       return landsOn(p, t, 'Today detail'); });
     await check(`link :: Attention row button (${short})`, async () => { await goTo(p, '#/attention'); await press(p.locator('section.content .card .row').filter({ hasText: t }).getByRole('button'), 'the Attention row button'); return landsOn(p, t, 'Attention row'); });
     await check(`link :: Summary row button (${short})`, async () => { await goTo(p, '#/overview'); await press(needsCard(p).locator('.row').filter({ hasText: t }).getByRole('button'), 'the Summary row button'); return landsOn(p, t, 'Summary row'); });
     await check(`link :: Dashboards drill-down record (${short})`, async () => {
-      await goTo(p, '#/dashboards/portfolio'); await settle(p, 1200);
-      await press(p.locator('section.content button').filter({ hasText: /Waiting for a person/i }), 'the "Waiting for a person" number'); await settle(p, 1200);
+      await goTo(p, '#/dashboards/portfolio');
+      await press(p.locator('section.content button').filter({ hasText: /Waiting for a person/i }), 'the "Waiting for a person" number');
       const drill = p.locator('aside.drill');
-      await press(drill.getByRole('button', { name: `Open in Approvals: Applications: ${t}`, exact: true }), 'a control on the record that opens the approval; the drawer says: ' + (await text(drill)).slice(0, 220));
+      await settlesOn(() => text(drill), (d) => d.includes(t), 'the drill-down did not list the item');
+      await press(drill.getByRole('button', { name: `Open in Approvals: Applications: ${t}`, exact: true }), 'a control on the record that opens the approval; the drawer says:', async () => (await text(drill)).slice(0, 220));
       return landsOn(p, t, 'Dashboards record'); });
   }
   await check('link :: Sidekick "Open Approvals"', async () => {
     await goTo(p, '#/today'); await p.keyboard.press('Control+k'); const panel = p.locator('aside[aria-label="Sidekick"]');
     await panel.locator('.foot input').fill('what needs me today?'); await panel.locator('.foot input').press('Enter');
-    await panel.getByRole('button', { name: 'Open Approvals', exact: true }).last().click({ timeout: 15000 }); return landsOnList(p, 'Sidekick'); });
+    await panel.getByRole('button', { name: 'Open Approvals', exact: true }).last().click({ timeout: LINK_MS }); return landsOnList(p, 'Sidekick'); });
   await check('link :: the Approvals menu entry (badge)', async () => { await goTo(p, '#/today'); await nav(p, 'Approvals').click(); return landsOnList(p, 'Menu'); });
   await p.close();
 };
@@ -333,15 +375,15 @@ const toastLink = async (t) => {
   await check('link :: notification toast "Open" selects the item, and Today opens that approval', async () => {
     const toasts = p.locator('.toasts'); await toasts.first().waitFor({ timeout: 40000 });
     if (await p.locator('.toasts.folded button').count()) await p.locator('.toasts.folded button').click();
-    await press(p.locator('.toasts .toast').filter({ hasText: t }).getByRole('button', { name: 'Open', exact: true }), 'the toast "Open"'); await settle(p, 1200);
+    await press(p.locator('.toasts .toast').filter({ hasText: t }).getByRole('button', { name: 'Open', exact: true }), 'the toast "Open"');
     const aside = p.locator('aside[aria-label="Item details"]');
-    assert((await text(aside.locator('h2'))).includes(t), 'Today did not select the item: ' + (await text(aside)).slice(0, 200));
-    await press(aside.getByRole('button', { name: OPENS_APPROVAL }), 'a button that opens the approval; the panel says: ' + (await text(aside)).slice(0, 260));
+    await settlesOn(() => text(aside.locator('h2')), (h) => h.includes(t), 'Today did not select the item');
+    await press(aside.getByRole('button', { name: OPENS_APPROVAL }), 'a button that opens the approval; the panel says:', async () => (await text(aside)).slice(0, 260));
     return landsOn(p, t, 'Toast > Today'); });
   await p.close();
 };
 const applicationLink = async () => {
-  const p = await tab('application-link', '#/applications/site-notes'); await settle(p, 1200);
+  const p = await tab('application-link', '#/applications/site-notes');
   await check('link :: an application\'s "See what waits for approval"', async () => { await press(p.getByRole('button', { name: 'See what waits for approval', exact: true }), 'the button'); return landsOnList(p, 'Application'); });
   await p.close();
 };
@@ -364,6 +406,7 @@ const unavailableNow = async (p) => {
   if (RAW_WORDS.test(all)) bad.push('prints the raw error: ' + all.slice(0, 160));
   if (!COULD_NOT.test(all)) bad.push('does not say it could not be loaded: ' + all.slice(0, 160));
   if (!(await p.locator('section.content').getByRole('button', { name: 'Try again', exact: true }).count())) bad.push('offers no way to retry');
+  for (const name of ['Today', 'Approvals']) if ((await nav(p, name).count()) && !(await badge(p, name))) bad.push(`the ${name} menu count is gone while an item waits`);
   return bad;
 };
 const openedWhileFailing = async (label, pattern, handler, wanted, F, pressRetry) => {
@@ -426,7 +469,7 @@ const firstLoads = async (F) => {
   faulted = false;
 };
 const cannotTellLinks = async () => {
-  const p = await tab('unknown-links', '#/attention'); await settle(p, 1500);
+  const p = await tab('unknown-links', '#/attention');
   await check('link :: Attention "cannot tell" row opens Approvals', async () => { await press(p.locator('section.content .row').filter({ hasText: /I cannot (tell|confirm)/i }).getByRole('button', { name: /open approvals/i }), 'its "Open Approvals" button'); return landsOnList(p, 'Attention cannot-tell row'); });
   await p.close();
 };
@@ -452,8 +495,10 @@ try {
 
   const agent = await connect('acceptance agent');
   const A = { title: title('Visit log') }, B = { title: title('Site notes') }, C = { title: title('Late app'), dismissal: true };
+  await goAway();                                      // this tab saw the Summary with nothing waiting, and now is elsewhere
   await propose(agent, 'visit-log', 'Visit log');
   await stage('1 one', { waiting: [A] });
+  await comeBack('1 one', { waiting: [A] });
   await propose(agent, 'site-notes', 'Site notes');
   await reopenDetail(A.title);                          // the person leaves this one's detail open while it is rejected in another tab
   await stage('2 two', { waiting: [A, B] });
@@ -461,11 +506,15 @@ try {
   await links([A.title, B.title]);
   await toastLink(A.title);
 
+  await goAway();
   await decideWithButton(A.title, 'Reject');
   await stage('3 reject one', { waiting: [B], decided: [A.title] });
+  await comeBack('3 reject one', { waiting: [B], decided: [A.title] });
   await detail('3 reject one', 'rejected');
+  await goAway();
   await decideWithButton(B.title, 'Approve');
   await stage('4 approve the other', { waiting: [], decided: [A.title, B.title] });
+  await comeBack('4 approve the other', { waiting: [], decided: [A.title, B.title] });
   const apps = (await api('GET', '/api/applications')).json.applications.map((a) => a.app_id);
   record('4 approve the other :: the approved application is installed, the rejected one is not', apps.includes('site-notes') && !apps.includes('visit-log'), apps.join(', '));
   await applicationLink();
