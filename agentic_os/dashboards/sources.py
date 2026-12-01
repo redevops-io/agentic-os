@@ -40,6 +40,7 @@ MAX_QA_RUNS = 40
 SOURCE_META: Dict[str, Tuple[str, str, str]] = {
     "missions": ("Missions", "", ""),
     "attention": ("Attention", "", ""),
+    "approvals": ("Approvals", "", ""),             # what waits for the person: read per request through the pending reader (never cached, never shared), see Build
     "runtime": ("Runtime health", "", ""),
     "context_sources": ("Context sources", "", ""),
     "deployment": ("Deployment inspection", "", ""),
@@ -229,6 +230,8 @@ def attention(ctx: Context) -> SourceResult:
         return SourceResult(_status("attention", UNAVAILABLE, detail=f"attention could not be read ({type(e).__name__})"))
     rows = []
     for a in listed:
+        if a.get("kind") in ("approval", "unavailable"):
+            continue            # what waits for the person is theirs: the "approvals" source reads it per request, so this shared read never holds it
         refs = list(a.get("source_refs") or [])
         product = str(a.get("id", "")).split(":", 1)[0] if ":" in str(a.get("id", "")) else ""
         rows.append(Record(

@@ -87,6 +87,12 @@ def _item(*, tenant: str, project: str, key: str, dedupe: str, title: str, reaso
     return base
 
 
+def _nothing_summary(priorities: Optional[dict]) -> str:
+    """The lock-screen line when no item needs the person: "nothing" only when the reader answered."""
+    state = ((priorities or {}).get("pending") or {})
+    return "Nothing needs you" if state.get("state", "ok") == "ok" else (state.get("cannot_tell") or "I cannot tell right now what needs you")
+
+
 def _headline(n: int, priorities: Optional[dict]) -> str:
     """"Nothing needs you" only when the sources answered and nothing waits; if the approvals could not be read, say so."""
     state = ((priorities or {}).get("pending") or {})
@@ -94,7 +100,7 @@ def _headline(n: int, priorities: Optional[dict]) -> str:
         return (f"{n} thing{'s' if n != 1 else ''} need{'s' if n == 1 else ''} your decision."
                 + (" This may be out of date: the approvals cannot be read right now." if state.get("state") == "stale" else ""))
     if state.get("state", "ok") != "ok":
-        return f"I cannot tell right now what needs you ({state.get('reason', 'unknown')})."
+        return (state.get("cannot_tell") or "I cannot tell right now what needs you") + "."
     return "Nothing needs you right now."
 
 
@@ -779,9 +785,7 @@ class Today:
         n = len(actionable)
         silenced = quiet or not self._prefs["enabled"]
         return {"generated_at": now, "count": n,
-                "summary": (f"{n} thing{'s' if n != 1 else ''} need{'s' if n == 1 else ''} you" if n
-                            else "I cannot tell right now what needs you" if ((priorities or {}).get("pending") or {}).get("state", "ok") != "ok"
-                            else "Nothing needs you"),
+                "summary": (f"{n} thing{'s' if n != 1 else ''} need{'s' if n == 1 else ''} you" if n else _nothing_summary(priorities)),
                 "pending": [] if silenced else pending, "suppressed": len(pending) if silenced else 0,
                 "quiet_now": quiet, "prefs": dict(self._prefs)}
 

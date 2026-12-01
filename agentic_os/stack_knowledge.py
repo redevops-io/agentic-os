@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Optional, Tuple
+from typing import Dict, Optional, Tuple
 
 
 @dataclass(frozen=True)
@@ -159,7 +159,7 @@ STACK_KNOWLEDGE: Tuple[KnowledgeEntry, ...] = (
         id="licensing",
         topic="Cost & licensing",
         keywords=("how much", "cost", "pricing", "price", "free", "open source", "open-source",
-                  "license", "licence", "licensing", "agpl", "pay", "subscription", "trial", "commercially", "commercial use", "resell", "commons clause"),
+                  "license", "licence", "licensing", "agpl", "pay", "subscription", "trial", "commercially", "commercial use", "resell", "commons clause", "free trial", "what do i pay", "do i have to pay", "do i pay"),
         question="What does it cost, and how is it licensed?",
         answer=(
             "The core stack is source-available (family licence: AGPL-3.0-or-later with the "
@@ -1019,14 +1019,89 @@ _ANCHORS = frozenset(("licence", "license", "licensing", "licensed", "licenced",
 _WORD = r"(?<![a-z0-9])"
 
 
+_PRODUCT = ("software", "product", "stack", "platform", "app", "apps", "sidekick", "redevops", "agentic", "assistant", "you", "your", "it", "this", "hosted", "version", "managed", "self-hosted", "selfhosted")
+_AGENT = ("ai", "model", "llm", "agent", "agents", "sidekick", "redevops", "stack", "platform", "app", "apps", "mission", "missions", "assistant")
+_SECRETY = ("credential", "credentials", "token", "tokens", "secret", "secrets", "password", "passwords", "key", "keys", "api", "vault", "oauth")
+#: A trigger term that is also an ordinary word ("secret" in "secret santa", "how long" in "how long is the drive", "free" in "free shipping") counts only
+#: when the question also names something this software has: one of the companion words here (as a word, with its plain inflections). A term not
+#: listed is specific enough to count alone. The curated answers each say what they are about, and a question that only shares a word with one is not
+#: a question for it: Sidekick abstains instead.
+_SEES = ("see", "sees", "secret", "secrets", "credential", "credentials", "password", "passwords", "key", "keys", "prompt", "leak", "store", "keep", "log", "read", "send", "share")
+_SAFE = ("data", "files", "credentials", "secrets", "tokens", "agent", "agents", "ai", "model", "sidekick", "stack", "platform", "app", "actions", "step", "steps",
+             "execute", "mission", "missions", "approval", "tool", "tools")
+_NEEDS: Dict[str, Tuple[str, ...]] = {
+    "does the model": _SEES, "does the ai": _SEES, "does the llm": _SEES, "model see": _SEES, "llm see": _SEES, "ai see": _SEES,
+    "password": ("stored", "store", "kept", "encrypted", "vault", "handled", "handle", "safe", "logged", "leak") + _AGENT,
+    "secret": _SECRETY + ("handled", "handle", "safe", "stored", "kept", "protected", "encrypt", "encrypted", "rotate", "leak", "logged", "prompt") + _AGENT,
+    "secrets": _SECRETY + ("handled", "handle", "safe", "stored", "kept", "protected", "encrypt", "encrypted", "rotate", "leak", "logged", "prompt") + _AGENT,
+    "token": ("credential", "credentials", "secret", "secrets", "oauth", "access", "refresh", "stored", "store", "kept", "leak", "logged", "revoke", "connect",
+              "connected", "account", "app", "apps", "password"),
+    "tokens": ("credential", "credentials", "secret", "secrets", "oauth", "access", "refresh", "stored", "store", "kept", "leak", "logged", "revoke", "connect",
+               "connected", "account", "app", "apps", "password"),
+    "stored": ("credential", "credentials", "token", "tokens", "secret", "secrets", "password", "passwords", "key", "keys", "vault", "data", "files", "documents",
+               "account", "oauth", "encrypted"),
+    "leak": _SECRETY + ("data", "prompt", "log", "logs", "sidekick", "stack", "redevops"),
+    "scope": ("connect", "connected", "permission", "permissions", "access", "oauth", "account", "app", "apps", "google", "microsoft", "files", "data", "grant",
+              "consent", "least", "read", "write"),
+    "dangerous": ("action", "actions", "agent", "agents", "sidekick", "ai", "model", "execute", "run", "stack", "step", "steps", "mission", "missions", "tool", "tools"),
+    "automatically": ("action", "actions", "agent", "agents", "sidekick", "ai", "model", "stack", "mission", "missions", "tool", "tools", "execute", "approval"),
+    "safe": _SAFE,
+    "is it safe": _SAFE,
+    "gate": ("approval", "human", "action", "actions", "agent", "agents", "step", "steps", "ai", "sidekick", "stack", "policy", "send", "real"),
+    "revoke": ("access", "app", "apps", "agent", "agents", "token", "tokens", "account", "connector", "google", "microsoft", "connection", "integration", "provider",
+               "sidekick", "credentials", "permission", "permissions", "oauth", "drive", "email"),
+    "disconnect": ("access", "app", "apps", "agent", "agents", "token", "tokens", "account", "connector", "google", "microsoft", "connection", "integration",
+                   "provider", "sidekick", "credentials", "permission", "permissions", "oauth", "drive", "email"),
+    "unlink": ("access", "app", "apps", "agent", "agents", "account", "connector", "google", "microsoft", "connection", "integration", "provider", "sidekick", "drive", "email"),
+    "vault": ("secret", "secrets", "sealed", "seal", "unseal", "credentials", "key", "keys", "token", "tokens", "openbao", "stack", "redevops", "platform", "hashicorp"),
+    "encrypt": ("data", "files", "credentials", "secrets", "tokens", "stored", "storage", "database", "vault", "disk", "password", "passwords", "rest"),
+    "encrypted": ("data", "files", "credentials", "secrets", "tokens", "stored", "storage", "database", "vault", "disk", "password", "passwords", "rest"),
+    "at rest": ("data", "files", "credentials", "secrets", "tokens", "stored", "storage", "database", "vault", "disk", "encrypted"),
+    "offline": _PRODUCT + ("work", "works", "run", "runs", "use", "internet", "models", "model", "local", "editing", "documents", "files"),
+    "cost": _PRODUCT, "price": _PRODUCT, "free": _PRODUCT, "pay": _PRODUCT, "trial": _PRODUCT, "how much": _PRODUCT,
+    "retain": ("data", "files", "logs", "history", "documents", "conversations", "conversation", "my"),
+    "retention": ("data", "files", "logs", "history", "documents", "conversations", "conversation", "policy", "period", "my"),
+    "purge": ("data", "files", "logs", "history", "documents", "conversations", "account", "delete", "my"),
+    "how long": ("keep", "kept", "store", "stored", "data", "files", "logs", "history", "retain", "delete", "deleted", "memory", "conversation", "conversations", "my"),
+    "kept for": ("data", "files", "logs", "history", "documents", "conversations", "my", "it"),
+    "sandbox": ("agent", "agents", "step", "steps", "code", "execute", "run", "isolated", "stack", "sidekick", "harness", "ai", "model", "tool", "tools"),
+    "anomaly": ("metric", "metrics", "dashboard", "number", "numbers", "data", "kpi", "chart", "analytics", "sidekick", "explain", "spike", "drop", "changed"),
+    "contradiction": ("document", "documents", "docs", "policy", "policies", "knowledge", "files", "notes", "sources"),
+    "certified": _PRODUCT + ("soc", "iso", "gdpr", "hipaa", "security", "compliance", "audit"),
+    "certification": _PRODUCT + ("soc", "iso", "gdpr", "hipaa", "security", "compliance", "audit"),
+    "regulator": _PRODUCT + ("data", "compliance", "audit", "gdpr", "hipaa"),
+    "architecture": ("stack", "system", "platform", "redevops", "sidekick", "agentic", "software", "product", "app", "overall", "overview", "design"),
+    "trajectory": ("agent", "agents", "governance", "team", "stack", "sidekick", "watch", "across", "mission", "missions"),
+    "mailbox": ("connect", "access", "read", "ingest", "see", "email", "gmail", "outlook", "account", "sidekick", "stack"),
+    "get help": ("you", "your", "team", "support", "human", "someone", "person", "redevops", "sidekick", "product", "stack", "app", "software", "contact"),
+    "do nothing": ("agent", "agents", "sidekick", "ai", "model", "intervene", "intervention", "act", "action", "stack", "proactive", "approval"),
+    "install all": ("app", "apps", "stack", "connector", "connectors", "everything", "sidekick", "redevops", "agentic"),
+    "install everything": ("app", "apps", "stack", "connector", "connectors", "sidekick", "redevops", "agentic"),
+    "still pending": ("approval", "approvals", "approved", "action", "actions", "agent", "agents", "request", "requests", "proposal", "proposals", "sidekick", "stack"),
+    "stay pending": ("approval", "approvals", "approved", "action", "actions", "agent", "agents", "request", "requests", "proposal", "proposals", "sidekick", "stack"),
+    "stays pending": ("approval", "approvals", "approved", "action", "actions", "agent", "agents", "request", "requests", "proposal", "proposals", "sidekick", "stack"),
+}
+#: Idioms that contain a trigger word and mean something else.
+_IDIOMS = ("secret santa", "secret sauce", "secret menu", "secret garden", "secret admirer", "secret recipe", "secret weapon", "top secret", "open secret",
+           "free of charge", "free time", "free shipping", "free lunch", "free speech", "free parking", "free kick")
+
+
+def _word_in(word: str, t: str) -> bool:
+    return re.search(_WORD + re.escape(word) + _INFLECTED + r"(?![a-z0-9])", t) is not None
+
+
 def _mentions(keyword: str, t: str) -> bool:
     """Whether the lowercased question ``t`` carries ``keyword``. A phrase, a hyphenated or a longer term is matched as before, as a substring
     (it is specific enough). A short single word stands for itself and its plain inflections only: a licensing keyword ``pay`` read inside
     "payments" answered a question about failed payments with the licence, and ``pair`` inside "repair" answered one about repairs with where
-    the model runs."""
+    the model runs. A term that is also an ordinary word (``_NEEDS``) counts only beside a word that names something this software has."""
     if keyword.isalpha() and len(keyword) <= _SHORT_WORD:
-        return re.search(_WORD + re.escape(keyword) + _INFLECTED + r"(?![a-z0-9])", t) is not None
-    return keyword in t
+        if not _word_in(keyword, t):
+            return False
+    elif keyword not in t:
+        return False
+    needs = _NEEDS.get(keyword)
+    return needs is None or any(_word_in(w, t) for w in needs)
 
 
 def _is_business_question(t: str) -> bool:
@@ -1040,6 +1115,8 @@ def answer_stack_question(text: str) -> Optional[KnowledgeEntry]:
     substrings of the lowercased question (a short single word, as a word); the highest score wins (ties → first in declaration
     order). Terms are specific (often multi-word) so ordinary Mission requests don't match."""
     t = (text or "").lower()
+    for idiom in _IDIOMS:
+        t = t.replace(idiom, " ")
     business = _is_business_question(t)
     best: Optional[KnowledgeEntry] = None
     best_score = 0

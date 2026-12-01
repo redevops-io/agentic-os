@@ -356,6 +356,8 @@ fn update_tray(app: &AppHandle, count: Option<&probe::Counts>) {
     let Some(tray) = app.tray_by_id("main") else { return };
     let tip = match count {
         Some(c) if c.count > 0 => format!("ReDevOps — {}", c.summary),
+        // a count of 0 is "nothing" only when the server says exactly that; "I cannot tell right now (...)" is shown as it is
+        Some(c) if c.summary != "Nothing needs you" => format!("ReDevOps — {}", c.summary),
         Some(_) => "ReDevOps — nothing needs you".to_string(),
         None => "ReDevOps".to_string(),
     };

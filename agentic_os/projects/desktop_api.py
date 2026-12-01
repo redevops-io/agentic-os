@@ -74,9 +74,13 @@ def mount(app: Any, *, center: Optional[ApprovalCenter], pending: Optional[Any] 
         def _approvals(request: Request) -> Dict[str, Any]:
             person = require_local_person(request)
             # the one reader every surface that counts what waits goes through (agentic_os/projects/pending.py)
-            read = (pending or PendingDecisions(center)).read(person, recent=20)
-            return {"waiting": [_card(c) for c in read.cards], "recent": [_card(c) for c in read.recent],
-                    "problems": list(read.notes) + ([read.reason] if read.state != "ok" else []), "status": read.as_dict()}
+            read = (pending or PendingDecisions(center)).read(person, recent=20, session=request.scope.get(SESSION_SCOPE_KEY))
+            if read.answered:
+                return {"waiting": [_card(c) for c in read.cards], "recent": [_card(c) for c in read.recent],
+                        "problems": list(read.notes), "status": read.as_dict()}
+            if read.state == "stale":                  # what was last read, said to be that, with the reason it is not current
+                return {"waiting": [_card(c) for c in read.last_known], "recent": [], "problems": [read.reason], "status": read.as_dict()}
+            return {"waiting": [], "recent": [], "problems": [read.reason], "status": read.as_dict()}
 
         @app.get("/api/approvals/{origin}/{record_id}")
         def _approval(origin: str, record_id: str, request: Request) -> Dict[str, Any]:
@@ -84,7 +88,7 @@ def mount(app: Any, *, center: Optional[ApprovalCenter], pending: Optional[Any] 
             try:
                 return _card(center.card(person, origin, record_id))
             except DecisionRefused as e:
-                raise HTTPException(e.status, {"error": "refused", "detail": e.detail}) from None
+                raise HTTPException(e.status, {"error": "refused", "detail": e.detail, **({"code": e.code} if e.code else {})}) from None
 
         @app.post("/api/approvals/{origin}/{record_id}/decision")
         def _decide(origin: str, record_id: str, request: Request, body: Dict[str, Any] = Body(default={})) -> Dict[str, Any]:
@@ -96,7 +100,7 @@ def mount(app: Any, *, center: Optional[ApprovalCenter], pending: Optional[Any] 
             try:
                 return _card(center.decide(person, origin, record_id, decision=decision, digest=digest, attested=attested))
             except DecisionRefused as e:
-                raise HTTPException(e.status, {"error": "refused", "detail": e.detail}) from None
+                raise HTTPException(e.status, {"error": "refused", "detail": e.detail, **({"code": e.code} if e.code else {})}) from None
         changing("POST /api/approvals/{origin}/{record_id}/decision", "desktop.decide")
     if center is not None:
         _approval_routes()

@@ -59,8 +59,10 @@ def test_no_projects_surface_carries_a_fixture_in_production(monkeypatch, tmp_pa
     blob = json.dumps(seen)
     leaked = [m for m in FIXTURE_MARKERS if m.lower() in blob.lower()]
     assert not leaked, leaked
-    for path in ("missions", "workflows", "attention", "discovery", "activity", "apps", "sources", "templates", "capture"):
+    for path in ("missions", "workflows", "discovery", "activity", "apps", "sources", "templates", "capture"):
         assert seen[path] == [], path
+    # no pending reader on a hosted deployment: Attention says it cannot tell (the one row), it lists no case and does not say "nothing"
+    assert [(a["kind"], a["title"]) for a in seen["attention"]] == [("unavailable", "I cannot tell here (no pending reader for this deployment)")]
     assert seen["today"]["items"] == [] and seen["priorities"]["surfaced"] == []
     assert seen["runtime"]["runtimes"] == [] and seen["runtime"]["models"] == []
     assert seen["deployment-inspection"]["connected"] is False and seen["social-intelligence"]["opportunity_cards"] == []
@@ -148,9 +150,9 @@ def test_a_failed_host_check_is_shown_as_unhealthy_and_needs_someone(monkeypatch
     assert units["broken"]["state"] == "bad"
     att = c.get(f"/api/projects/{pid}/attention", headers=H).json()
     vault = next(a for a in att if a["id"] == "host:vault-seal")
-    assert "Vault" in vault["title"] and "unseal" in vault["consequence"] and len(att) == 3
+    assert "Vault" in vault["title"] and "unseal" in vault["consequence"] and len([a for a in att if a["kind"] != "unavailable"]) == 3
     infra = c.get("/api/dashboards/infrastructure", headers=H).json()
     assert "Vault" in json.dumps(infra["panels"])
     monkeypatch.delenv("PROJECTS_STATUS_DIR")
     c2 = _client(monkeypatch, tmp_path)                                    # no status directory: nothing is invented
-    assert c2.get(f"/api/projects/{pid}/attention", headers=H).json() == []
+    assert [a["kind"] for a in c2.get(f"/api/projects/{pid}/attention", headers=H).json()] == ["unavailable"]      # only the statement that it cannot tell about approvals

@@ -17,7 +17,7 @@ from typing import Any, Dict, List
 import pytest
 
 from agentic_os.projects.approval_center import ApprovalCenter, Card, Person
-from agentic_os.projects.pending import FORBIDDEN, OK, STALE, UNAVAILABLE, PendingDecisions
+from agentic_os.projects.pending import FORBIDDEN, OK, STALE, UNAVAILABLE, NotAnswered, PendingDecisions
 from tests._desktop_world import Agent, DesktopWorld
 
 PROJECT = "main"
@@ -79,6 +79,10 @@ class Seen:
         self.attention = w.get(f"/api/projects/{PROJECT}/attention").json()
         self.notifications = w.get(f"/api/projects/{PROJECT}/today/notifications").json()
         self.ids = sorted(c["ref"] for c in approvals["waiting"])
+        dash = w.get("/api/dashboards/portfolio").json()                    # the Portfolio dashboard's "Waiting for a person"
+        self.portfolio_summary = dash["summary"]
+        self.portfolio = next(m for p in dash["panels"] if p["id"] == "summary" for m in p["metrics"] if m["id"] == "needs_you")
+        self.portfolio_rows = len(w.get("/api/dashboards/portfolio/drill", params={"key": self.portfolio["drill"]}).json()["records"]) if self.portfolio.get("drill") else 0
 
     @property
     def attention_cards(self) -> List[dict]:
@@ -91,12 +95,18 @@ class Seen:
         assert sorted(i["candidate_id"].removeprefix("approval:") for i in self.priorities["surfaced"]) == self.ids
         assert sorted(a["id"].removeprefix("approval:") for a in self.attention_cards) == self.ids
         assert self.feed_count == n and self.notifications["count"] == n
+        assert self.portfolio["value"] == n and not self.portfolio["unknown"] and f"{n} item(s) waiting for a person" in self.portfolio_summary, (self.portfolio, self.portfolio_summary)
+        assert self.portfolio_rows == n
+        dismissals = self.status["dismissals"]
         if n == 0:
             assert self.headline == f"{NOTHING}." and self.sidekick["text"].startswith(NOTHING)
             assert self.notifications["summary"] == "Nothing needs you" and self.sidekick["items"] == []
         else:
             assert self.headline == f"{n} thing{'s' if n != 1 else ''} need{'s' if n == 1 else ''} your decision."
-            assert self.sidekick["text"].startswith(f"{n} approval{' is' if n == 1 else 's are'} waiting for you"), self.sidekick["text"]
+            decidable = n - dismissals
+            assert self.sidekick["text"].startswith(
+                (f"{decidable} approval{' is' if decidable == 1 else 's are'} waiting for you." if decidable else "")
+                + (" " if decidable and dismissals else "") + (f"{dismissals} item{' needs' if dismissals == 1 else 's need'} dismissal." if dismissals else "")), self.sidekick["text"]
             assert NOTHING not in self.sidekick["text"] and len(self.sidekick["items"]) == n
             assert {"label": "Open Approvals", "kind": "navigate", "ref": "approvals"} in self.sidekick["actions"]
 
@@ -174,8 +184,9 @@ def test_a_proposal_of_a_revoked_agent_waits_until_the_person_clears_it_and_ever
     propose(w, agent)
     assert w.post(f"/api/local-agents/{agent_id}/revoke", {}).status_code == 200
     s = Seen(w)
-    s.agree(1)                                          # it cannot be approved any more, but it is still the person's to reject
-    assert waiting(w)[0]["decisions"] == ["reject"]
+    s.agree(1)                                          # it cannot be approved any more, but it is still the person's to dismiss
+    assert waiting(w)[0]["decisions"] == ["reject"] and waiting(w)[0]["requires_dismissal"] is True
+    assert "1 item needs dismissal" in s.sidekick["text"] and "approval is waiting" not in s.sidekick["text"]
     decide(w, waiting(w)[0], "reject")
     Seen(w).agree(0)
 
@@ -226,7 +237,8 @@ def test_an_unreadable_store_with_nothing_known_is_unavailable_never_nothing(w, 
     assert s.priorities["pending"]["state"] == UNAVAILABLE and s.priorities["surfaced"] == []
     assert [a["kind"] for a in s.attention] == ["unavailable"] and CANNOT in s.attention[0]["title"]
     assert s.feed_count == 0 and s.notifications["summary"].startswith(CANNOT) and "Nothing needs you" not in s.notifications["summary"]
-    assert "disk went away" not in str((s.sidekick, s.status, s.headline, s.attention))          # the reason is stated, the internals are not
+    assert s.portfolio["value"] is None and s.portfolio["unknown"] == "source_unavailable" and "cannot tell" in s.portfolio_summary and "0 item(s)" not in s.portfolio_summary
+    assert "disk went away" not in str((s.sidekick, s.status, s.headline, s.attention, s.portfolio_summary))          # the reason is stated, the internals are not
 
 
 def test_an_unreadable_store_after_a_good_read_is_stale_with_when_and_never_nothing(w, monkeypatch):
@@ -237,6 +249,9 @@ def test_an_unreadable_store_after_a_good_read_is_stale_with_when_and_never_noth
     assert s.status["state"] == STALE and s.status["count"] == 1 and s.status["as_of"] and s.badge == 1
     assert "cannot confirm" in s.sidekick["text"] and "waiting at" in s.sidekick["text"] and NOTHING not in s.sidekick["text"]
     assert "out of date" in s.headline and s.feed_count == 1
+    assert s.portfolio["value"] == 1 and s.portfolio_summary.count("item(s) waiting for a person") == 1              # the last known number, from a source that says it is stale
+    dash = w.get("/api/dashboards/portfolio").json()
+    assert [x["state"] for x in dash["sources"] if x["id"] == "approvals"] == ["stale"]
     assert any(a["kind"] == "unavailable" for a in s.attention) and len(s.attention_cards) == 1
 
 
@@ -281,7 +296,9 @@ def test_a_caller_who_is_not_the_person_is_told_it_cannot_see_them_and_none_is_c
             raise AssertionError("the center must not be asked for someone who is not the person")
 
     seen = PendingDecisions(Never()).read(None)
-    assert seen.state == FORBIDDEN and seen.count == 0 and not seen.nothing and seen.cannot_tell().startswith(CANNOT)
+    assert seen.state == FORBIDDEN and not seen.nothing and seen.cannot_tell().startswith(CANNOT)
+    with pytest.raises(NotAnswered):
+        seen.cards
 
 
 def test_an_agent_cannot_read_the_persons_pending_list_by_any_route_it_has(w):
