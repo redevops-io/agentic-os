@@ -103,7 +103,8 @@ const tab = async (who, hash) => {
 };
 const nav = (p, name) => p.locator('nav[aria-label="Primary"] button, nav[aria-label="Settings"] button').filter({ hasText: new RegExp('^\\s*[^A-Za-z]*' + name + '(?![A-Za-z])') }).first();
 const flat = (t) => String(t || '').replace(/\s+/g, ' ').trim();
-const text = async (loc) => ((await loc.count()) ? flat(await loc.first().innerText()) : '');
+// one atomic read: counting and then reading would wait (30 s) for an element that left in between, such as a badge that just cleared
+const text = async (loc) => flat(await loc.evaluateAll((els) => (els.length ? els[0].innerText : '')));
 const heading = (p) => text(p.locator('section.content h1'));
 
 const definition = (id, name) => ({ schema: 'aos.app-definition/v1', id, name, version: 1, summary: name + ' for the acceptance run.', capabilities: [],
