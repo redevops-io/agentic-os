@@ -3,6 +3,7 @@
 
   privacy_scan.py scan PATH... [--require-open] [--denylist FILE]... [--license-file FILE] [--json OUT]
   privacy_scan.py stage --into NEWDIR [PUBLISHED_NAME=]FILE...   scan first, then copy under the published names; any finding: nothing is copied
+  privacy_scan.py encode-denylist FILE | gh secret set PRIVACY_DENYLIST   the one-line form a CI secret must have; never to a terminal
 
 Why: signing evidence is written on a person's machine and published as a release asset. Tool output in it can name that person's account and
 home directory, and credentials or private network details can end up in any record. This check runs at every step that leads to publication.
@@ -26,7 +27,19 @@ TWO PROFILES, chosen by the published file's name
 
 IDENTITIES ARE NEVER WRITTEN IN THIS REPOSITORY. Account names are detected by shape (a home directory path, the owner column of `ls -l`, the
 owner field of a tar header). In addition the running account name is taken at run time, and a private denylist may be supplied from outside the
-repository: --denylist FILE, PRIVACY_DENYLIST_FILE=<path> (one term per line, # comments) or PRIVACY_DENYLIST=<newline separated terms>.
+repository: --denylist FILE, PRIVACY_DENYLIST_FILE=<path> (one term per line, # comments) or PRIVACY_DENYLIST (newline separated, or the
+single line "b64:<base64 of that text>", which is the only form accepted under GitHub Actions). A term of several words also matches them
+joined or separated by . _ + - or spaces. --require-denylist refuses to run without one.
+
+NOTHING PRIVATE REACHES A LOG, AND THIS DOES NOT RELY ON SECRET MASKING (which misses lines of a multi-line value and substrings)
+  * No matched value and no term is ever printed or written to the report.
+  * With a private denylist loaded, no archive member name is printed at all: members are numbered (member-3.txt). Without one, a part of a
+    location that contains any fragment of an identity, however it is spelled or separated, is replaced.
+  * Errors never repeat content, paths or arguments: an unexpected exception prints its type only, usage errors do not echo the command line,
+    warnings and unraisable-exception output are suppressed.
+  * The denylist variables are removed from this process's environment once read, so no tool started to open an installer inherits them.
+  The one thing a workflow shows is the single opaque line of the secret in a step's own environment header, which GitHub masks as one exact
+  string. Workflows must not print their environment or reference the variable in a command (tests/test_privacy_scan.py checks them).
 
 ALLOWANCES (all narrow, all here; evidence gets only the first three)
   * CI runner and operating system home directories (ALLOWED_HOME_NAMES) and placeholders such as <user>, <home>, $USER, %USERNAME%.
@@ -35,7 +48,8 @@ ALLOWANCES (all narrow, all here; evidence gets only the first three)
     separated, whole addresses only). Without it they are reported like any other address.
   * host.docker.internal, gateway.docker.internal and metadata.google.internal, which name no particular machine.
   * LICENSE PASSAGE, installers and licence/notices files only, identity rules only: LICENSE.md deliberately names its author. The allowance is
-    the exact paragraph of LICENSE.md whose sha256 is in LICENSE_PASSAGE_SHA256: those bytes, and nothing else, are ignored. The same name
+    the exact paragraph of LICENSE.md whose sha256 is in LICENSE_PASSAGE_SHA256 (the two wordings the two lines carry, whichever line the
+    scanner is checked out from; none at all if its own LICENSE.md carries neither): those bytes, and nothing else, are ignored. The same name
     anywhere else is still a finding. If the paragraph changes, the allowance stops applying until the pin is reviewed. Evidence gets none.
 
 Standard library only; runs as `python3 -I`.
@@ -43,6 +57,7 @@ Standard library only; runs as `python3 -I`.
 from __future__ import annotations
 
 import argparse
+import base64
 import bz2
 import getpass
 import gzip
@@ -59,13 +74,20 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import unicodedata
+import urllib.parse
+import warnings
 import zipfile
 import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 
-INSTALLER_SUFFIXES = (".dmg", ".msi", ".exe", ".deb", ".appimage", ".rpm", ".snap", ".msix", ".pkg")
+#: published artifacts that carry third-party software: installers, and container image layers / OCI layouts
+INSTALLER_SUFFIXES = (".dmg", ".msi", ".exe", ".deb", ".appimage", ".rpm", ".snap", ".msix", ".pkg", ".image.tar", ".layer")
+#: the only member-name extensions shown when locations are opaque
+_SHOWN_EXTENSIONS = {"txt", "md", "json", "log", "yaml", "yml", "toml", "sig", "pub", "sh", "py", "js", "so", "dll", "exe", "gz", "zip", "tar", "xz", "zst", "html", "xml", "plist", "pem", "key"}
+_ANNOTATIONS = re.compile(r"^(.*?)((?: \[(?:raw|member name|link target|tar header|zip comment|utf-16le strings|utf-16le|bootloader|file name|refused link)\])*)$", re.S)
 NOTICE_NAMES = ("license", "license.md", "license.txt", "third_party_notices.txt", "third_party_notices.md")
 LICENSE_PASSAGE_SHA256 = (   # the one authorship paragraph, in the two wordings the two lines carry
     "fc70f4a8cf2b91af7369853113d0f4e90ee8f2552c8e9b6e5d6eb248f7a5fdce",   # release/0.6.0
@@ -208,7 +230,29 @@ class ConfigError(Exception):
 
 
 def term_rule(term: str) -> re.Pattern:
-    return re.compile(rb"(?<![A-Za-z0-9])(?:" + re.escape(term.encode("utf-8")) + rb")(?![A-Za-z0-9])", re.I)
+    words = [re.escape(w.encode("utf-8")) for w in term.split()]                       # "Ann Example" also finds ann.example, AnnExample
+    return re.compile(rb"(?<![A-Za-z0-9])(?:" + rb"[\s._+-]{0,3}".join(words) + rb")(?![A-Za-z0-9])", re.I)
+
+
+def normalized(text: str) -> str:
+    """Letters and digits only, lower case, without accents or URL encoding: how a name is recognised however a file spells it."""
+    t = unicodedata.normalize("NFKD", urllib.parse.unquote(text))
+    return "".join(c for c in t.casefold() if c.isalnum())
+
+
+def denylist_from_environment(env: dict) -> list[str]:
+    raw = env.get("PRIVACY_DENYLIST") or ""
+    if not raw.strip():
+        return []
+    if raw.strip().startswith("b64:"):
+        try:
+            return base64.b64decode(raw.strip()[4:], validate=True).decode("utf-8").splitlines()
+        except (ValueError, UnicodeDecodeError):
+            raise ConfigError("PRIVACY_DENYLIST is not valid base64 text (the value is not shown)") from None
+    if env.get("GITHUB_ACTIONS") == "true":
+        raise ConfigError("under GitHub Actions PRIVACY_DENYLIST must be the single-line b64: form (privacy_scan.py encode-denylist): "
+                          "a multi-line secret is not masked reliably. Nothing of the value is shown")
+    return raw.splitlines()
 
 
 def identity_rules(extra_files: list[str], env: dict, account: str | None, home: str | None) -> list[tuple[str, re.Pattern, str]]:
@@ -222,7 +266,7 @@ def identity_rules(extra_files: list[str], env: dict, account: str | None, home:
             terms += Path(f).read_text(encoding="utf-8").splitlines()
         except (OSError, UnicodeDecodeError) as e:
             raise ConfigError(f"a denylist file was named and cannot be read ({type(e).__name__})") from None
-    terms += (env.get("PRIVACY_DENYLIST") or "").splitlines()
+    terms += denylist_from_environment(env)
     rules: list[tuple[str, re.Pattern, str]] = []
     for t in (x.strip() for x in terms):
         if not t or t.startswith("#"):
@@ -264,6 +308,32 @@ def license_passage(license_file: Path) -> bytes | None:
     return None
 
 
+_PASSAGE_OPENING = b"All authoring commits in this repository"             # the paragraph's first words; they name nobody
+
+
+def without_licence_passage(data: bytes) -> bytes:
+    """`data` with every copy of the pinned authorship paragraph blanked (line count kept). A copy counts only as a whole paragraph whose
+    sha256 is pinned, in either wording: an installer built from one line is scanned from a checkout of the other."""
+    if _PASSAGE_OPENING not in data:
+        return data
+    text = data.replace(b"\r\n", b"\n")
+    spans, i = [], text.find(_PASSAGE_OPENING)
+    while i >= 0:
+        if i == 0 or text[i - 2:i] == b"\n\n":
+            end = text.find(b"\n\n", i, i + 4096)
+            paragraph = text[i:end if end >= 0 else min(len(text), i + 4096)].rstrip(b"\n")
+            if hashlib.sha256(paragraph).hexdigest() in LICENSE_PASSAGE_SHA256:
+                spans.append((i, i + len(paragraph)))
+        i = text.find(_PASSAGE_OPENING, i + 1)
+    if not spans:
+        return data
+    out, last = [], 0
+    for lo, hi in spans:
+        out += [text[last:lo], b"\n" * text.count(b"\n", lo, hi)]
+        last = hi
+    return b"".join(out) + text[last:]
+
+
 class Scanner:
     def __init__(self, identities: list[tuple[str, re.Pattern, str]], passage: bytes | None = None, require_open: bool = False,
                  public: frozenset = frozenset()):
@@ -272,6 +342,14 @@ class Scanner:
         self.require_open = require_open
         self.public = public
         self.findings: dict[tuple[str, str, int], int] = {}
+        #: with private terms loaded, no member name is ever printed
+        self.private = any(rule == "identity.denylist" for rule, _, _ in identities)
+        self.fragments: set[str] = set()
+        for _, _, term in identities:
+            leaf = re.split(r"[\\/]", term.rstrip("\\/"))[-1] if ("/" in term or "\\" in term) else term
+            self.fragments.update(f for f in [normalized(leaf), *(normalized(w) for w in re.split(r"[\s._+@-]+", leaf))] if len(f) >= 4 or f == normalized(leaf))
+        self.fragments.discard("")
+        self._member_ids: dict[str, int] = {}
         self.not_opened: list[str] = []
         self.files = 0
         self.members = 0
@@ -283,9 +361,32 @@ class Scanner:
         return allowed(m, data, self.public) if allowed is _email_ok else allowed(m, data)
 
     # ------------------------------------------------------------------------------------------------------------ reporting
+    def _names_someone(self, text: str) -> bool:
+        n = normalized(text.encode("utf-8", "replace").decode("utf-8", "replace"))
+        return any(f in n for f in self.fragments)
+
+    def _hide(self, text: str) -> str:
+        """Take the identifying parts out of a location "published-file!member!member [annotation]"."""
+        out = []
+        for index, part in enumerate(text.split("!")):
+            base, annotation = _ANNOTATIONS.match(part).groups()
+            if self.private and index and base != "decompressed":
+                number = self._member_ids.setdefault(base, len(self._member_ids) + 1)
+                ext = base.rsplit(".", 1)[-1].lower() if "." in base else ""
+                base = f"member-{number}" + (f".{ext}" if ext in _SHOWN_EXTENSIONS else "")
+            elif self._names_someone(base):
+                if index:
+                    base = "/".join("[redacted]" if self._names_someone(c) else c for c in re.split(r"[\\/]", base))
+                    if self._names_someone(base):
+                        base = "[redacted]"
+                else:
+                    base = f"file-{self.files}"
+            out.append(base + annotation)
+        return "!".join(out)
+
     def safe(self, text: str) -> str:
         """A location with every identity and home path taken out, so a report can be printed in a public log."""
-        b = text.encode("utf-8", "surrogateescape")
+        b = self._hide(text).encode("utf-8", "surrogateescape")
         for _, r, _t in self.identities:
             b = r.sub(b"[redacted]", b)
         for rule, (r, allowed) in GENERIC_RULES.items():
@@ -318,13 +419,12 @@ class Scanner:
     def apply(self, data: bytes, where: str, profile: str, licence_ok: bool, text: bool, only_identity: bool = False) -> None:
         lower = data.lower()
         ident, ident_lower = data, lower
-        if licence_ok and self.passage and b"\n" in data:
-            norm = data.replace(b"\r\n", b"\n")
-            if self.passage in norm:
-                ident = norm.replace(self.passage, b"\n" * self.passage.count(b"\n"))
+        if licence_ok and self.passage:                      # the allowance exists only while LICENSE.md carries a pinned wording
+            ident = without_licence_passage(data)
+            if ident is not data:
                 ident_lower = ident.lower()
         for rule, r, term in self.identities:
-            self._matches(rule, r, None, ident, ident_lower, (term.encode("utf-8").lower(),), where, text)
+            self._matches(rule, r, None, ident, ident_lower, (term.split()[0].encode("utf-8").lower(),), where, text)
         if only_identity:
             return
 
@@ -381,6 +481,10 @@ class Scanner:
             self.open_installer(data, where, leaf)
             return
         kind = sniff(data, leaf)
+        if kind == "misnamed":
+            # evidence: what claims to be an archive and cannot be opened is a failure. Inside installers it is a third-party plain file with
+            # such a name (dpkg keeps "builtins.7.gz" as a text record): it is read as the ordinary file it is, with the installer rules.
+            kind = None if profile == "installer" else "unsupported"
         if kind:
             # the container's own bytes: comments, headers and anything appended are seen by the identity rules
             self.apply(data, where + " [raw]", profile, licence_ok, text=False, only_identity=True)
@@ -403,7 +507,7 @@ class Scanner:
         if profile == "evidence":
             self.unscannable(where, why.lower())
             return
-        self.not_opened.append(self.safe(f"{where}: {why}"))
+        self.not_opened.append(f"{self.safe(where)}: {why}")                            # `why` holds an exception TYPE at most
         if self.require_open:
             self.unscannable(where, "installer-not-opened")
 
@@ -631,7 +735,7 @@ def sniff(data: bytes, leaf: str) -> str | None:
     if data[:6] in (b"7z\xbc\xaf\x27\x1c", b"Rar!\x1a\x07"):
         return "unsupported"
     if leaf.endswith((".zip", ".whl", ".tar", ".tgz", ".gz", ".xz", ".zst", ".bz2", ".7z")) and data:
-        return "unsupported"                                                             # named like an archive, and not one we can open
+        return "misnamed"                                                                # named like an archive, and not one we recognise
     return None
 
 
@@ -714,7 +818,8 @@ def extract_installer(src: Path, out: Path, leaf: str, data: bytes, links: list[
 
 def build_scanner(denylist: list[str], license_file: Path, require_open: bool, env: dict | None = None,
                   account: str | None = None, home: str | None = None) -> Scanner:
-    env = dict(os.environ) if env is None else env
+    own = env is None
+    env = dict(os.environ) if own else env
     if account is None:
         try:
             account = getpass.getuser()
@@ -723,7 +828,32 @@ def build_scanner(denylist: list[str], license_file: Path, require_open: bool, e
     if home is None:
         home = os.path.expanduser("~")
         home = "" if home == "~" else home
-    return Scanner(identity_rules(denylist, env, account, home), license_passage(license_file), require_open, public_emails(env))
+    scanner = Scanner(identity_rules(denylist, env, account, home), license_passage(license_file), require_open, public_emails(env))
+    if own:
+        for name in ("PRIVACY_DENYLIST", "PRIVACY_DENYLIST_FILE"):                    # no tool started later inherits them
+            os.environ.pop(name, None)
+    return scanner
+
+
+def require_denylist(scanner: Scanner) -> None:
+    if not scanner.private:
+        raise ConfigError("no private denylist was supplied and one is required here (PRIVACY_DENYLIST or PRIVACY_DENYLIST_FILE)")
+
+
+class _QuietParser(argparse.ArgumentParser):
+    def error(self, message):                       # argparse would quote the offending argument: it could be a term typed in the wrong place
+        self.print_usage(sys.stderr)
+        self.exit(2, f"{self.prog}: usage error (the arguments are not repeated; see --help)\n")
+
+
+def encode_denylist(path: Path) -> int:
+    if sys.stdout.isatty() or os.environ.get("GITHUB_ACTIONS") == "true":
+        print("privacy scan: encode-denylist writes only into a pipe, never to a terminal or a CI log:\n"
+              "  privacy_scan.py encode-denylist FILE | gh secret set PRIVACY_DENYLIST", file=sys.stderr)
+        return 2
+    identity_rules([str(path)], {}, "", "")                                            # the same validation the scan applies
+    sys.stdout.write("b64:" + base64.b64encode(path.read_bytes()).decode("ascii"))
+    return 0
 
 
 def print_report(s: Scanner) -> int:
@@ -737,9 +867,11 @@ def print_report(s: Scanner) -> int:
     return 1 if total or not s.files else 0
 
 
-def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    sub = ap.add_subparsers(dest="cmd", required=True)
+def _command(argv) -> int:
+    ap = _QuietParser(prog="privacy_scan.py", description=__doc__.split("\n\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True, parser_class=_QuietParser)
+    enc = sub.add_parser("encode-denylist")
+    enc.add_argument("file", type=Path)
     sc = sub.add_parser("scan")
     sc.add_argument("paths", nargs="+", type=Path)
     st = sub.add_parser("stage")
@@ -749,10 +881,15 @@ def main(argv=None) -> int:
         p.add_argument("--denylist", action="append", default=[])
         p.add_argument("--license-file", type=Path, default=ROOT / "LICENSE.md")
         p.add_argument("--require-open", action="store_true", help="an installer whose contents cannot be opened is a failure")
+        p.add_argument("--require-denylist", action="store_true", help="refuse to run without a private denylist")
         p.add_argument("--json", type=Path)
     a = ap.parse_args(argv)
     try:
+        if a.cmd == "encode-denylist":
+            return encode_denylist(a.file)
         s = build_scanner(a.denylist, a.license_file, a.require_open)
+        if a.require_denylist:
+            require_denylist(s)
     except ConfigError as e:
         print(f"privacy scan: misconfigured: {e}", file=sys.stderr)
         return 2
@@ -775,9 +912,9 @@ def main(argv=None) -> int:
         if a.into.exists() and any(a.into.iterdir()):
             print("privacy scan: --into must be a new or empty directory", file=sys.stderr)
             return 2
-    rc = print_report(s)
-    if a.json:
+    if a.json:                                      # before the verdict: a report that cannot be written must not follow a printed PASS
         a.json.write_text(json.dumps(s.report(), indent=1) + "\n", encoding="utf-8")
+    rc = print_report(s)
     if a.cmd == "stage":
         if rc:
             print("nothing was staged")
@@ -789,5 +926,25 @@ def main(argv=None) -> int:
     return rc
 
 
+def _type_only(kind) -> None:
+    print(f"privacy scan: internal error ({kind.__name__}); the check did not complete -> REFUSED (no detail is printed: an error text can "
+          "quote a path or a name)", file=sys.stderr)
+
+
+def main(argv=None) -> int:
+    """Every way out of the check is controlled: nothing that went wrong may describe what it was looking at."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        try:
+            return _command(argv)
+        except (SystemExit, KeyboardInterrupt):
+            raise
+        except BaseException as e:  # noqa: BLE001
+            _type_only(type(e))
+            return 2
+
+
 if __name__ == "__main__":
+    sys.excepthook = lambda kind, value, trace: _type_only(kind)
+    sys.unraisablehook = lambda unraisable: None
     sys.exit(main())
