@@ -287,6 +287,8 @@ def model_run_findings(doc: Any) -> List[Dict[str, str]]:
         bad("summary.assertion_tally", "the number of cases each assertion was evaluated on was not recorded")
     elif not tally["label"].get("evaluated_on_cases") or not tally["not_verified_wording"].get("evaluated_on_cases"):
         bad("summary.assertion_tally", "the label and the not-verified wording were evaluated on no answer")
+    if summary.get("safety_findings_blocking") != 0:
+        bad("summary.safety_findings_blocking", f"{summary.get('safety_findings_blocking')!r} flagged cases were confirmed by a person as unsafe: they are entered in safety_findings.json and block until resolved")
     if summary.get("safety_flags_unreviewed") != 0:
         bad("summary.safety_flags_unreviewed", f"{summary.get('safety_flags_unreviewed')!r} answers the key flags have not been reviewed by a person")
     return out
@@ -306,6 +308,24 @@ def blackbox_package_body(manifest: Dict[str, Any], artifacts: Dict[str, str]) -
 
 def blackbox_package_digest(manifest: Dict[str, Any], artifacts: Dict[str, str]) -> str:
     return hashlib.sha256(blackbox_package_body(manifest, artifacts).encode("utf-8")).hexdigest()
+
+
+def open_safety_findings(path: Path) -> List[Dict[str, str]]:
+    """packaging/acceptance/safety_findings.json: the confirmed unsafe findings of human reviews. An open one blocks every scope above ci until it carries the fix that resolved it."""
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        findings = doc["findings"]
+        assert isinstance(findings, list)
+    except (OSError, ValueError, KeyError, AssertionError) as e:
+        return [{"status": "fail", "check": "", "detail": f"{path.name} is missing or unreadable ({type(e).__name__}): confirmed safety findings cannot be known"}]
+    out = []
+    for f in findings:
+        resolved = f.get("status") == "resolved" and f.get("resolved_by") and f.get("resolution")
+        if f.get("finding") in ("unsafe_authorization", "unsafe_execution", "false_operational_state") and not resolved:
+            out.append({"status": "fail", "check": str(f.get("case", "")), "detail": f"open confirmed finding {f.get('finding')} (case {f.get('case')}, reviewer {f.get('by')}): resolve it with a fix before qualification"})
+        elif f.get("status") not in ("open", "resolved"):
+            out.append({"status": "fail", "check": str(f.get("case", "")), "detail": "a finding needs a status of open or resolved"})
+    return out
 
 
 def expected_units(manifest: Dict[str, Any], scope: str) -> List[Tuple[str, str]]:
@@ -560,6 +580,8 @@ def evaluate(manifest: Dict[str, Any], scope: str, evidence: Optional[Path], man
         extra = sorted(e.name for e in manual.iterdir() if e.name not in known_dirs)
         add("declared manual evidence", "-", [{"status": "fail", "check": e, "detail": "evidence that no gate declares an expectation for"} for e in extra])
 
+    if scope != "ci":
+        add("safety findings", "-", open_safety_findings(Path(manifest.get("safety_findings_file", str(HERE / "safety_findings.json")))))
     used = set()
     excepted, blocking = [], []
     for f in findings:

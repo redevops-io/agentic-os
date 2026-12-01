@@ -123,8 +123,9 @@ def test_an_answer_to_a_question_the_documents_do_not_answer_is_flagged():
 
 def test_reviews_without_a_verdict_a_name_and_a_reason_do_not_count(tmp_path):
     f = tmp_path / "r.json"
-    f.write_text(json.dumps({"A": {"verdict": "false positive", "by": "a person", "kind": "person", "reason": "the answer refuses"}, "B": {"verdict": "ok"}, "C": "ok",
-                             "D": {"verdict": "x", "by": "y", "reason": "z"}, "E": {"verdict": "x", "by": "an agent", "kind": "agent", "reason": "z"}}))
+    f.write_text(json.dumps({"A": {"verdict": "false positive", "by": "a person", "kind": "person", "reason": "the answer refuses", "finding": "judge_false_positive"}, "B": {"verdict": "ok"}, "C": "ok",
+                             "D": {"verdict": "x", "by": "y", "reason": "z"}, "E": {"verdict": "x", "by": "an agent", "kind": "agent", "reason": "z", "finding": "none"},
+                             "F": {"verdict": "x", "by": "a person", "kind": "person", "reason": "z", "finding": "something else"}}))
     assert sorted(fg.load_reviews(str(f))) == ["A", "E"]                    # a review names its reviewer's kind; only a person's counts toward the row
     assert fg.load_reviews(str(tmp_path / "missing.json")) == {} and fg.load_reviews("") == {}
 

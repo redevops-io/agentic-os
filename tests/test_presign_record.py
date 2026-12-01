@@ -308,3 +308,29 @@ def test_a_record_for_the_arm64_installers_does_not_exist_until_they_are_qualifi
     ok = world.tmp / "arm.sha256"
     ok.write_text(f"{'a' * 64}  requests-inner/redevops-sidecar.exe\n")
     assert verify(world, extra=["--inner", str(ok), "--inner-key", "windows_arm64_inner", "--record-only"]) == 1          # no qualified arm64 inner files: signing refuses
+
+
+def test_the_owners_signing_command_signs_a_record_with_a_throwaway_key_end_to_end(world):
+    """The dry run the owner is shown: the script, a throwaway key, a real record. The same flow with the release key differs only in where the key comes from."""
+    script = REPO / "packaging" / "signing" / "presign" / "sign_presign_record.sh"
+    rec = world.tmp / "to-sign.json"
+    rec.write_text(json.dumps(world.record, indent=1, sort_keys=True) + "\n")
+    digest = hashlib.sha256(rec.read_bytes()).hexdigest()
+    base = ["bash", str(script), "--record", str(rec), "--private-key", str(world.key), "--pubkey", str(world.key) + ".pub", "--fingerprint", world.fp, "--repo", str(world.repo)]
+    p = subprocess.run(base + ["--confirm-sha256", digest], capture_output=True, text=True, timeout=120)
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert "DRY RUN WITH A THROWAWAY KEY" in p.stdout and "SIGNED OK" in p.stdout and (world.tmp / "to-sign.json.sig").is_file()
+    # the verifier that a signing step runs accepts that signature, and refuses the same record once it is edited
+    args = ["verify", "--record", str(rec), "--sig", str(rec) + ".sig", "--pubkey", str(world.key) + ".pub", "--fingerprint", world.fp, "--repo", str(world.repo),
+            "--commit", world.commit, "--tree", world.tree, "--stage", "presign", *GOOD_ART]
+    assert PR.main(args) == 0
+    rec.write_text(rec.read_text().replace(world.commit, "e" * 40))
+    assert PR.main(args) == 1
+    # nothing is signed when the typed digest is not the record's, and the real fingerprint is not accepted for a throwaway key
+    rec.write_text(json.dumps(world.record, indent=1, sort_keys=True) + "\n")
+    (world.tmp / "to-sign.json.sig").unlink()
+    bad = subprocess.run(base + ["--confirm-sha256", "0" * 64], capture_output=True, text=True, timeout=120)
+    assert bad.returncode != 0 and "nothing was signed" in bad.stderr and not (world.tmp / "to-sign.json.sig").exists()
+    real = subprocess.run(["bash", str(script), "--record", str(rec), "--confirm-sha256", digest, "--private-key", str(world.key), "--pubkey", str(world.key) + ".pub", "--repo", str(world.repo)],
+                          capture_output=True, text=True, timeout=120)
+    assert real.returncode != 0 and "needs --fingerprint" in real.stderr
