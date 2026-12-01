@@ -3332,7 +3332,9 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
         from agentic_os.projects import desktop_api
         _pages = getattr(app.state, "approval_pages", None)
         from agentic_os.projects.pending import PendingDecisions
-        _pending = PendingDecisions(_pages.center, epoch=_authorization_epoch) if _pages is not None else None
+        _writes = getattr(app.state, "governed_writes", None)
+        _pending = PendingDecisions(_pages.center, epoch=_authorization_epoch,
+                                    health=_writes.records_problem if _writes is not None else (lambda: "")) if _pages is not None else None
         app.state.pending_decisions = _pending
         if _pending is not None:                       # a session that ends (sign-out, expiry) takes what was kept for it
             capability.add_session_end_listener(_pending.forget)

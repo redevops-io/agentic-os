@@ -1,0 +1,684 @@
+"""A damaged or unusable approval record: the packaged service says so, starts nothing, and changes nothing (agentic_os/approval_stores.py).
+
+Found by an independent retest of the desktop 0.1.9 prerelease: with a damaged or unreadable approval store the service did not start and printed
+a crash trace. Reproducing it showed more: with ``requests.sqlite`` empty or missing the service started and said "Nothing needs you right now"
+while a request was waiting, and an empty or missing ``replay.db`` was made again, forgetting every used approval.
+
+Each case here runs the real packaged entry (``packaging/sidecar_main.py serve``) the way the launcher does, on a throwaway profile that has one
+request waiting and one rejected, all made through the app's own routes. For each damaged record: the service refuses, twice in a row, with a
+diagnostic on the launcher's channel and on stderr; every file under the profile's state folder is byte for byte what it was (nothing repaired,
+re-created or removed); and where the cause can be undone, the same request is waiting afterwards.
+
+The second half damages the records while the service runs: nothing is decided, and the pending reader does not answer from a bad record.
+Waits are on a condition (a line, an exit, a lock held), each with a timeout; nothing here sleeps.
+"""
+from __future__ import annotations
+
+import contextlib
+import errno
+import hashlib
+import json
+import os
+import queue
+import shutil
+import sqlite3
+import stat
+import subprocess
+import sys
+import threading
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import pytest
+
+from agentic_os.desktop_profile import state_dir
+
+REPO = Path(__file__).resolve().parent.parent
+ENTRY = REPO / "packaging" / "sidecar_main.py"
+START_S, EXIT_S, HTTP_S = 120.0, 60.0, 60.0
+WINDOWS = os.name == "nt"
+# what the packaged service promises, written out here: the module that keeps the promise is imported only by the tests that call it
+RECORD_SET = ("requests.sqlite", "events.jsonl", "events.jsonl.anchor", "proposals.sqlite")
+DOC = "docs/APPROVAL_STORE_RECOVERY.md"
+ROOT_USER = hasattr(os, "geteuid") and os.geteuid() == 0
+
+
+# ── the packaged service, driven as the launcher drives it ───────────────────────────────────────────────────
+def child_env(home: Path) -> dict:
+    """An allowlist: what the interpreter needs on this system, and a home that is the throwaway profile. No credential is inherited."""
+    keep = ("PATH", "SYSTEMROOT", "SystemRoot", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "TMPDIR", "LANG")
+    env = {k: os.environ[k] for k in keep if k in os.environ}
+    env.update({"HOME": str(home), "USERPROFILE": str(home), "LOCALAPPDATA": str(home / "AppData" / "Local"), "PYTHONPATH": str(REPO),
+                "PYTHONDONTWRITEBYTECODE": "1", "AGENTIC_OS_SKIP_UI_FETCH": "1", "PROJECTS_PORT": "0", "PROJECTS_HOST": "127.0.0.1",
+                "AGENTIC_OS_HANDOFF": "stdout", "AGENTIC_OS_HANDOFF_LAUNCH_CODE": "1"})
+    return env
+
+
+def records_root(home: Path) -> Path:
+    return Path(state_dir(child_env(home), str(home), sys.platform))
+
+
+class Sidecar:
+    """One start. ``record`` is the one line the service sends the launcher: ``ready``, or ``error``; None when it ended without one."""
+
+    def __init__(self, home: Path) -> None:
+        self.proc = subprocess.Popen([sys.executable, str(ENTRY), "serve", "--exit-on-stdin-eof"], env=child_env(home), cwd=str(REPO),
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self._first: "queue.Queue[bytes]" = queue.Queue()
+        self._err: list = []
+        self._threads = [threading.Thread(target=self._stdout, daemon=True), threading.Thread(target=self._stderr, daemon=True)]
+        for t in self._threads:
+            t.start()
+        try:
+            line = self._first.get(timeout=START_S)
+        except queue.Empty:
+            self.proc.kill()
+            pytest.fail(f"the service sent no hand-off line within {START_S:.0f} s:\n{self.stderr()}")
+        self.record = json.loads(line) if line.strip() else None
+
+    def _stdout(self) -> None:
+        self._first.put(self.proc.stdout.readline())             # the hand-off line, or b"" when the process ended without one
+        for _ in iter(self.proc.stdout.readline, b""):
+            pass
+
+    def _stderr(self) -> None:
+        for line in iter(self.proc.stderr.readline, b""):
+            self._err.append(line.decode("utf-8", "replace"))
+
+    def stderr(self) -> str:
+        return "".join(self._err).replace("\r\n", "\n")
+
+    @property
+    def ready(self) -> bool:
+        return bool(self.record) and self.record.get("event") == "ready"
+
+    def ended(self) -> int:
+        code = self.proc.wait(timeout=EXIT_S)
+        for t in self._threads:
+            t.join(timeout=EXIT_S)
+        return code
+
+    def stop(self) -> None:
+        with contextlib.suppress(OSError):
+            self.proc.stdin.close()                              # the launcher's way of stopping it
+        try:
+            self.ended()
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.proc.wait(timeout=EXIT_S)
+
+    # ── the person at the app, and an agent ──
+    def call(self, path: str, body=None, headers=None):
+        base = f"http://127.0.0.1:{self.record['port']}"
+        headers = dict(headers or {})
+        if "Authorization" not in headers:
+            headers["Origin"] = base                             # the app's own page sends it; an agent's bridge does not
+        req = urllib.request.Request(base + path, data=None if body is None else json.dumps(body).encode(),
+                                     method="GET" if body is None else "POST", headers={"Content-Type": "application/json", **headers})
+        try:
+            with urllib.request.urlopen(req, timeout=HTTP_S) as r:
+                return r.status, json.load(r)
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode()[:600]
+
+    def sign_in(self) -> dict:
+        status, j = self.call("/api/local/session", {"code": self.record["launch_code"]})
+        assert status == 200, j
+        return {"X-Agentic-Session": j["session_token"], "X-Agentic-CSRF": j["csrf_token"]}
+
+
+@contextlib.contextmanager
+def running(home: Path):
+    s = Sidecar(home)
+    try:
+        assert s.ready, f"the service did not start: {s.record}\n{s.stderr()}"
+        yield s
+    finally:
+        s.stop()
+
+
+def waiting(home: Path) -> "tuple[list, str]":
+    """Start, ask what waits, stop."""
+    with running(home) as s:
+        status, a = s.call("/api/approvals", headers=s.sign_in())
+        assert status == 200, a
+        return [c["id"] for c in a["waiting"]], a["status"]["state"]
+
+
+def definition(app_id: str) -> dict:
+    return {"schema": "aos.app-definition/v1", "id": app_id, "name": app_id, "version": 1, "summary": "Example data.", "capabilities": [],
+            "state": {"collections": [{"name": "notes", "max_records": 5, "fields": [{"name": "text", "type": "text", "required": True}]}]},
+            "views": [{"id": "main", "title": "Notes", "blocks": [{"type": "records", "collection": "notes", "columns": ["text"]}]}]}
+
+
+class Seed:
+    def __init__(self, home: Path, pending: str, requests_before_rejection: bytes) -> None:
+        self.home, self.pending, self.requests_before_rejection = home, pending, requests_before_rejection
+
+
+@pytest.fixture(scope="module")
+def seed(tmp_path_factory) -> Seed:
+    """A profile made by the packaged entry itself: an agent connected, one request rejected, one waiting."""
+    home = tmp_path_factory.mktemp("seed") / "home"
+    home.mkdir()
+    with running(home) as s:
+        person = s.sign_in()
+        status, made = s.call("/api/local-agents", {"name": "test agent", "grants": ["apps.use", "apps.install"], "days": 30}, person)
+        assert status == 200, made
+        token = Path(made["token_file"]).read_text().strip()
+        for app_id in ("first-notes", "second-notes"):
+            status, out = s.call("/api/agent-gateway/capabilities/apps.request_install/invoke",
+                                 {"definition": definition(app_id), "idempotency_key": "seed-" + app_id},
+                                 {"Authorization": "Bearer " + token})
+            assert status == 200 and out["status"] == "ok", out
+        before = (records_root(home) / "writes" / "requests.sqlite").read_bytes()
+        _, a = s.call("/api/approvals", headers=person)
+        assert len(a["waiting"]) == 2, a
+        card = a["waiting"][0]
+        status, out = s.call(f"/api/approvals/{card['source']}/{card['id']}/decision", {"decision": "reject", "digest": card["digest"]}, person)
+        assert status == 200, out
+        _, a = s.call("/api/approvals", headers=person)
+        assert len(a["waiting"]) == 1
+        pending = a["waiting"][0]["id"]
+    assert waiting(home) == ([pending], "ok")
+    return Seed(home, pending, before)
+
+
+@pytest.fixture
+def profile(seed, tmp_path) -> Path:
+    home = tmp_path / "home"
+    shutil.copytree(seed.home, home)
+    return home
+
+
+def snapshot(home: Path) -> dict:
+    """Every file and folder under the state folder, by content. ``-shm`` is SQLite's rebuildable index of a ``-wal``, not data."""
+    root, out = records_root(home), {}
+    for p in sorted(root.rglob("*")):
+        if p.name.endswith("-shm"):
+            continue
+        out[p.relative_to(root).as_posix()] = "folder" if p.is_dir() else hashlib.sha256(p.read_bytes()).hexdigest()
+    assert out
+    return out
+
+
+# ── the damage ───────────────────────────────────────────────────────────────────────────────────────────────
+def _drop_logs(path: Path) -> None:
+    for suffix in ("-wal", "-shm", "-journal"):
+        Path(str(path) + suffix).unlink(missing_ok=True)
+
+
+def garbage(path: Path) -> None:
+    _drop_logs(path)
+    path.write_bytes(hashlib.sha256(b"garbage").digest() * 256)
+
+
+def truncated(path: Path) -> None:
+    if path.name.endswith((".db", ".sqlite", ".usage")):
+        db = sqlite3.connect(path)                              # fold the log in first, so that real content is cut
+        db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        db.close()
+    data = path.read_bytes()
+    path.write_bytes(data[: len(data) // 2])
+
+
+def empty(path: Path) -> None:
+    _drop_logs(path)
+    path.write_bytes(b"")
+
+
+def missing(path: Path) -> None:
+    _drop_logs(path)
+    path.unlink()
+
+
+def directory(path: Path) -> None:
+    _drop_logs(path)
+    path.unlink()
+    path.mkdir()
+
+
+def other_format(path: Path) -> None:
+    _drop_logs(path)
+    if path.name.endswith((".db", ".sqlite", ".usage")):
+        path.unlink()
+        db = sqlite3.connect(path)
+        for table in ("requests", "proposals", "used_nonces", "envelopes", "epochs", "revoked", "usage", "hits", "leases"):
+            db.execute(f"CREATE TABLE {table} (something_else TEXT)")
+        db.commit()
+        db.close()
+    elif path.name == "events.jsonl":
+        path.write_text('{"kind": "another-format", "version": 9}\n')
+    else:                                                       # a checkpoint of another version
+        path.write_text('{"version": 99, "count": 1, "head": "x"}\n')
+
+
+def partial_last_record(path: Path) -> None:
+    """The last record, which the checkpoint vouches for, cut in half."""
+    data = path.read_bytes()
+    last = data.rstrip(b"\n").rfind(b"\n") + 1
+    path.write_bytes(data[: last + (len(data) - last) // 2])
+
+
+@contextlib.contextmanager
+def unreadable(path: Path):
+    """POSIX: no permission. Windows: held open by another handle that shares nothing, as a backup or antivirus program can."""
+    if WINDOWS:
+        import ctypes
+        from ctypes import wintypes
+        create = ctypes.WinDLL("kernel32", use_last_error=True).CreateFileW
+        create.restype = wintypes.HANDLE
+        create.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+        handle = create(str(path), 0x80000000, 0, None, 3, 0x80, None)         # GENERIC_READ, share nothing, OPEN_EXISTING
+        assert handle != wintypes.HANDLE(-1).value, ctypes.get_last_error()
+        try:
+            yield
+        finally:
+            ctypes.windll.kernel32.CloseHandle(wintypes.HANDLE(handle))
+    else:
+        if ROOT_USER:
+            pytest.skip("permissions do not stop root")
+        mode = stat.S_IMODE(path.stat().st_mode)
+        path.chmod(0)
+        try:
+            yield
+        finally:
+            path.chmod(mode)
+
+
+@contextlib.contextmanager
+def read_only(path: Path):
+    if ROOT_USER:
+        pytest.skip("permissions do not stop root")
+    mode = stat.S_IMODE(path.stat().st_mode)
+    path.chmod(stat.S_IREAD)
+    try:
+        yield
+    finally:
+        path.chmod(mode | stat.S_IWRITE)
+
+
+_HOLD = """
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1], isolation_level=None)
+db.execute("PRAGMA locking_mode=EXCLUSIVE")
+db.execute("BEGIN EXCLUSIVE")
+db.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
+print("held", flush=True)
+sys.stdin.read()
+"""
+
+
+@contextlib.contextmanager
+def locked(path: Path):
+    """Another program holds the database exclusively. It is another PROCESS, and it is killed, not closed, so that releasing writes nothing."""
+    holder = subprocess.Popen([sys.executable, "-c", _HOLD, str(path)], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        line: "queue.Queue[bytes]" = queue.Queue()
+        threading.Thread(target=lambda: line.put(holder.stdout.readline()), daemon=True).start()
+        assert line.get(timeout=EXIT_S).strip() == b"held"
+        yield
+    finally:
+        holder.kill()
+        holder.wait(timeout=EXIT_S)
+
+
+SQLITE = ["writes/requests.sqlite", "writes/proposals.sqlite", "replay.db", "authority.db", "authority.db.usage"]
+CHECKPOINTS = ["writes/events.jsonl.anchor", "authority.db.chain"]
+LEDGER = "writes/events.jsonl"
+
+#: (damage, what the diagnostic says about that file)
+CONTENT = {
+    **{(s, d): says for s in SQLITE for d, says in (
+        (garbage, "not a readable database"), (truncated, "damaged or cut short"), (empty, "the file is empty, although"),
+        (missing, "the file is missing, although"), (directory, "not a file"), (other_format, "not in a format"))},
+    **{(c, d): says for c in CHECKPOINTS for d, says in (
+        (garbage, "damaged or cut short"), (truncated, "damaged or cut short"), (empty, "damaged or cut short"),
+        (missing, "the file is missing, although"), (directory, "not a file"), (other_format, "damaged or cut short"))},
+    (LEDGER, garbage): "damaged or cut short", (LEDGER, truncated): "damaged or cut short", (LEDGER, empty): "damaged or cut short",
+    (LEDGER, missing): "the file is missing, although", (LEDGER, directory): "not a file", (LEDGER, other_format): "not in a format",
+    (LEDGER, partial_last_record): "damaged or cut short",
+}
+ALL = SQLITE + CHECKPOINTS + [LEDGER]
+CAUSES = {**{(s, unreadable): "cannot be read" for s in ALL}, **{(s, read_only): "cannot be written" for s in ALL},
+          **{(s, locked): "holding it locked" for s in SQLITE}}
+
+
+def ids(cases) -> list:
+    return [f"{store.split('/')[-1]}-{damage.__name__}" for store, damage in cases]
+
+
+def refused(home: Path) -> "tuple[str, str]":
+    """Start once and require a refusal. Returns (the report on the launcher's channel, stderr)."""
+    s = Sidecar(home)
+    if s.ready:
+        status, a = s.call("/api/approvals", headers=s.sign_in())
+        s.stop()
+        pytest.fail(f"the service started over a damaged record; it said: {a['status'] if status == 200 else a}")
+    code = s.ended()
+    err = s.stderr()
+    assert s.record is not None, f"no diagnostic reached the launcher (exit {code}):\n{err[-1500:]}"
+    assert code == 1
+    assert s.record["v"] == 1 and s.record["event"] == "error" and s.record["code"] == "approval_store_unusable"
+    assert set(s.record) == {"v", "event", "code", "detail", "report"}           # no port, no secret, no launch code
+    assert 0 < len(s.record["detail"]) <= 200
+    assert "Traceback" not in err and "unhandled exception" not in err, err
+    assert s.record["report"] in err, "stderr says what the launcher is told"
+    assert "#lc=" not in err
+    return s.record["report"], err
+
+
+def assert_diagnostic(report: str, target: Path, says: str) -> None:
+    assert report.startswith("Agentic Apps did not start: the saved approval records are damaged or cannot be used.")
+    wrong = report.split("What is wrong:")[1].split("What was not done:")[0]
+    named = [ln for ln in wrong.splitlines() if ln.startswith(f"- {target.name} (")]
+    assert named, f"{target.name} is not named in:\n{wrong}"                      # what
+    assert says in named[0], named[0]
+    assert [ln for ln in wrong.splitlines() if ln.startswith("- ")] == named, f"a healthy record is blamed too:\n{wrong}"
+    assert f"Where: {target}" in wrong, wrong                                    # where
+    not_done = report.split("What was not done:")[1].split("What you can do:")[0]  # what was not done
+    for words in ("Nothing was started", "No change was approved, rejected or run", "repaired, replaced or deleted", "no new empty one",
+                  "do not assume that nothing is"):
+        assert words in not_done, words
+    assert "nothing needs you" not in report.lower()
+    assert report.split("What you can do:")[1].strip(), "what the person can do"
+    assert DOC in report
+
+
+@pytest.mark.parametrize("store,damage", list(CONTENT), ids=ids(CONTENT))
+def test_a_damaged_record_is_reported_and_nothing_is_changed_across_a_restart(profile, seed, store, damage):
+    target = records_root(profile) / store
+    with_logs = [Path(str(target) + s) for s in ("", "-wal", "-journal")]       # a database is its file AND its log
+    originals = {p: p.read_bytes() for p in with_logs if p.is_file()}
+    damage(target)
+    before = snapshot(profile)
+    for _start in (1, 2):                                       # fail closed, and the same after a restart
+        report, _ = refused(profile)
+        assert_diagnostic(report, target, CONTENT[(store, damage)])
+        advice = report.split("What you can do:")[1]
+        for words in ("copy this whole folder", "restore all of it together", "never a single file", "You lose", "every change waiting",
+                      "propose a change again", "MOVE into it (never delete)"):
+            assert words in advice, words
+        assert snapshot(profile) == before, "a file changed, appeared or disappeared"
+    if damage is garbage:                                       # nothing else was touched: with that record put back, the request waits
+        _drop_logs(target)
+        for path, data in originals.items():
+            path.write_bytes(data)
+        assert waiting(profile) == ([seed.pending], "ok")
+
+
+@pytest.mark.parametrize("store,cause", list(CAUSES), ids=ids(CAUSES))
+def test_a_cause_outside_the_file_is_reported_changes_nothing_and_once_gone_the_request_still_waits(profile, seed, store, cause):
+    target = records_root(profile) / store
+    before = snapshot(profile)
+    during = None
+    if cause is locked:                                         # the holder is another process, so the files can be read while it holds
+        with cause(target):
+            during = snapshot(profile)
+            for _start in (1, 2):
+                report, _ = refused(profile)
+                assert_diagnostic(report, target, CAUSES[(store, cause)])
+                assert "Nothing is lost" in report and "start new approval records" not in report
+            assert snapshot(profile)[store] == during[store]
+            assert snapshot(profile) == during
+    else:
+        with cause(target):
+            for _start in (1, 2):
+                report, _ = refused(profile)
+                assert_diagnostic(report, target, CAUSES[(store, cause)])
+                assert "Nothing is lost" in report and "start new approval records" not in report
+        assert snapshot(profile) == before
+    assert waiting(profile) == ([seed.pending], "ok"), "with the cause gone, the same request is waiting"
+
+
+def test_a_file_where_the_records_folder_should_be(profile):
+    folder = records_root(profile) / "writes"
+    aside = folder.with_name("writes-aside")
+    folder.rename(aside)
+    folder.write_text("not a folder")
+    before = snapshot(profile)
+    for _start in (1, 2):
+        report, _ = refused(profile)
+        assert "there is a file where the folder should be" in report and f"Where: {folder}" in report
+        assert snapshot(profile) == before
+
+
+def test_a_list_older_than_the_ledger_would_offer_a_decided_request_again_and_is_refused(profile, seed):
+    """The list from before the rejection, put back alone: it shows the rejected request as waiting. A used decision must not become usable."""
+    target = records_root(profile) / "writes" / "requests.sqlite"
+    _drop_logs(target)
+    target.write_bytes(seed.requests_before_rejection)
+    before = snapshot(profile)
+    report, _ = refused(profile)
+    assert_diagnostic(report, target, "disagrees with another approval record")
+    assert "already decided" in report and snapshot(profile) == before
+
+
+def test_a_cut_ledger_without_its_checkpoint_is_still_noticed(profile):
+    ledger = records_root(profile) / "writes" / "events.jsonl"
+    first_mission = json.loads(ledger.read_bytes().split(b"\n")[0])["mission_id"]
+    kept = [ln for ln in ledger.read_bytes().split(b"\n") if ln and json.loads(ln)["mission_id"] == first_mission]
+    ledger.write_bytes(b"\n".join(kept) + b"\n")
+    Path(str(ledger) + ".anchor").unlink()
+    before = snapshot(profile)
+    report, _ = refused(profile)
+    assert "events.jsonl.anchor" in report and snapshot(profile) == before
+
+
+def test_an_unfinished_last_record_is_kept_byte_for_byte_and_the_request_still_waits(profile, seed):
+    """What a crash during an append leaves. The record was never acknowledged, so the service starts, as before; the bytes are kept first,
+    because the next append removes them."""
+    ledger = records_root(profile) / "writes" / "events.jsonl"
+    with open(ledger, "ab") as fh:
+        fh.write(b'{"seq": 999, "ts": 1.0, "type": "Torn", "mission_id": "m", "pay')
+    torn = ledger.read_bytes()
+    for _start in (1, 2):
+        assert waiting(profile) == ([seed.pending], "ok")
+        copies = list(ledger.parent.glob("events.jsonl.unfinished-*"))
+        assert [c.read_bytes() for c in copies] == [torn]
+
+
+def test_a_healthy_profile_and_a_second_instance_of_it_are_not_called_damaged(profile, seed):
+    with running(profile) as first:
+        assert first.ready
+        assert waiting(profile) == ([seed.pending], "ok")
+    assert waiting(profile) == ([seed.pending], "ok")
+
+
+def test_a_first_start_and_empty_files_before_anything_was_ever_asked_start(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    assert waiting(home) == ([], "ok")
+    assert waiting(home) == ([], "ok")
+    root = records_root(home)
+    for name in ("writes/requests.sqlite", "writes/proposals.sqlite", "replay.db"):      # as an interrupted first start can leave them
+        empty(root / name)
+    assert waiting(home) == ([], "ok")
+
+
+# ── the manual path of docs/APPROVAL_STORE_RECOVERY.md ───────────────────────────────────────────────────────
+def test_new_approval_records_take_an_explicit_move_of_the_whole_set_and_keep_the_damaged_original(profile, seed):
+    writes = records_root(profile) / "writes"
+    garbage(writes / "requests.sqlite")
+    refused(profile)
+    aside = writes / "damaged-kept"
+    aside.mkdir()
+    damaged = (writes / "requests.sqlite").read_bytes()
+    (writes / "requests.sqlite").rename(aside / "requests.sqlite")
+    report, _ = refused(profile)                                # moving only the damaged file does not make an empty one appear
+    assert "requests.sqlite" in report and "the file is missing, although" in report
+    assert not (writes / "requests.sqlite").exists()
+    originals = {"requests.sqlite": damaged}
+    for name in RECORD_SET[1:]:
+        originals[name] = (writes / name).read_bytes()
+        (writes / name).rename(aside / name)
+    guards = {n: (records_root(profile) / n).read_bytes() for n in ("authority.db", "authority.db.chain")}
+    assert waiting(profile) == ([], "ok")                       # the person's own action: new records, and the old request is gone from the app
+    assert {n: (aside / n).read_bytes() for n in originals} == originals, "the originals are kept as they were"
+    assert {n: (records_root(profile) / n).read_bytes() for n in guards} == guards, "what each agent may do is unchanged"
+    assert (records_root(profile) / "replay.db").stat().st_size > 0
+
+
+# ── a full disk ──────────────────────────────────────────────────────────────────────────────────────────────
+def in_process_env(home: Path) -> dict:
+    root = records_root(home)
+    return {"AGENTIC_OS_WRITES_DIR": str(root / "writes"), "AGENTIC_OS_REPLAY_DB": str(root / "replay.db"),
+            "AGENTIC_OS_AUTHORITY_DB": str(root / "authority.db")}
+
+
+def no_space(*_a, **_k):
+    raise OSError(errno.ENOSPC, "No space left on device")
+
+
+def test_no_space_to_check_the_records_is_said_so_and_never_called_damage(profile, monkeypatch):
+    from agentic_os import approval_stores
+    before = snapshot(profile)
+    monkeypatch.setattr(approval_stores.shutil, "copyfile", no_space)
+    found = approval_stores.inspect_startup(in_process_env(profile))
+    assert found.problems and {p.kind for p in found.problems} == {approval_stores.DISK_FULL}
+    report = approval_stores.render(found.problems, approval_stores.paths_from_env(in_process_env(profile)))
+    assert "no free disk space" in report and "free some space" in report and "start new approval records" not in report
+    assert snapshot(profile) == before
+
+
+def test_no_space_to_keep_an_unfinished_record_refuses_and_leaves_the_ledger_alone(profile, monkeypatch):
+    ledger = records_root(profile) / "writes" / "events.jsonl"
+    with open(ledger, "ab") as fh:
+        fh.write(b'{"seq": 999, "ts"')
+    before = snapshot(profile)
+    from agentic_os import approval_stores
+    monkeypatch.setattr(approval_stores.os, "fsync", no_space)
+    found = approval_stores.inspect_startup(in_process_env(profile))
+    assert [(p.store, p.kind) for p in found.problems] == [("events.jsonl", approval_stores.DISK_FULL)]
+    assert "no copy of it could be kept" in found.problems[0].detail
+    assert snapshot(profile) == before, "no half-made copy is left, and the ledger is as it was"
+
+
+def test_the_launchers_record_is_one_short_ascii_line_however_long_the_paths_are():
+    from agentic_os import approval_stores
+    assert approval_stores.DOC == DOC and approval_stores.RECORD_SET == RECORD_SET and approval_stores.EXIT == 1
+    problems = [approval_stores.Problem("requests.sqlite", "/données/" + "é" * 900 + f"/{i}/requests.sqlite", approval_stores.DAMAGED)
+                for i in range(8)]
+    record = approval_stores.handoff_record(problems, approval_stores.render(problems, {"requests.sqlite": problems[0].path}))
+    assert len(record) <= approval_stores.MAX_RECORD < 16 * 1024 and "\n" not in record and record.isascii()
+    assert "What is wrong:" in json.loads(record)["report"] and "[cut:" in json.loads(record)["report"]
+    assert (REPO / DOC).is_file()
+
+
+# ── records that go bad while the service runs ───────────────────────────────────────────────────────────────
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    from tests._desktop_world import DesktopWorld
+    return DesktopWorld(tmp_path, monkeypatch, apps=True, env={"AGENTIC_OS_AUTHORITY_DB": str(tmp_path / "authority.db"),
+                                                              "AGENTIC_OS_REPLAY_DB": str(tmp_path / "replay.db")})
+
+
+def overwritten_in_place(path: Path) -> None:
+    with open(path, "r+b") as fh:
+        fh.write(b"\xed\x00garbage" * 40)
+
+
+def deleted(path: Path) -> None:
+    path.unlink()
+
+
+def cut(path: Path) -> None:
+    os.truncate(path, path.stat().st_size // 2)
+
+
+def made_again_empty(path: Path) -> None:
+    """Deleted, and re-created by the next thing that opens it (the app does this to the replay store whenever it builds an operator)."""
+    from agentic_os.mission.approval import SqliteReplayGuard
+    for p in (path, Path(str(path) + "-wal"), Path(str(path) + "-shm")):
+        p.unlink(missing_ok=True)
+    SqliteReplayGuard(str(path)).close()
+
+
+def made_read_only(path: Path) -> None:
+    if ROOT_USER:
+        pytest.skip("permissions do not stop root")
+    path.chmod(stat.S_IREAD)
+
+
+def made_unreadable(path: Path) -> None:
+    if ROOT_USER:
+        pytest.skip("permissions do not stop root")
+    path.chmod(0)
+
+
+def bad_checkpoint(path: Path) -> None:
+    path.write_bytes(b"\xedgarbage")
+
+
+#: (file, damage, the reader can see it without reading the whole file, Windows can do this to a file the service holds open)
+LIVE = [("writes/events.jsonl", overwritten_in_place, False, True), ("writes/events.jsonl", deleted, True, True),
+        ("writes/events.jsonl", cut, True, True), ("writes/events.jsonl", made_read_only, True, True),
+        ("writes/requests.sqlite", deleted, True, False), ("replay.db", made_again_empty, True, False),
+        ("authority.db", made_unreadable, True, False), ("authority.db.chain", bad_checkpoint, True, True)]
+
+
+@pytest.mark.parametrize("name,damage,visible,on_windows", LIVE, ids=[f"{n.split('/')[-1]}-{d.__name__}" for n, d, _, _ in LIVE])
+def test_a_record_that_goes_bad_while_running_decides_nothing_and_the_request_stays_waiting(world, name, damage, visible, on_windows):
+    from tests.test_pending_decisions_matrix import NOTHING, PROJECT, ask, propose
+    if WINDOWS and not on_windows:
+        pytest.skip("Windows does not allow this on a file that is open")
+    if WINDOWS and damage is made_unreadable:
+        pytest.skip("chmod does not make a file unreadable on Windows")
+    out = propose(world)
+    card = world.get("/api/approvals").json()["waiting"][0]
+    writes = world.app.state.governed_writes
+    path = world.tmp / name                                     # DesktopWorld keeps writes/, authority.db and replay.db here
+    mode = stat.S_IMODE(path.stat().st_mode)
+    damage(path)
+    try:
+        before = path.read_bytes() if path.is_file() and os.access(path, os.R_OK) else None
+        listing = world.get("/api/approvals").json()
+        if visible:
+            assert listing["status"]["authoritative"] is False, listing["status"]
+            assert listing["status"]["state"] in ("unavailable", "stale")
+            assert path.name in listing["status"]["reason"]
+        for decision in ("approve", "reject"):
+            r = world.post(f"/api/approvals/{card['source']}/{card['id']}/decision", {"decision": decision, "digest": card["digest"]})
+            assert r.status_code in (403, 409, 503), f"{decision}: {r.status_code} {r.text[:300]}"
+        row = writes._row(out["request_id"])
+        assert (row["state"], row["approver"], row["decided"]) == ("pending", None, None), dict(row)
+        assert world.app_store.installed("local") == [], "nothing was run"
+        if before is not None:
+            assert path.read_bytes() == before, "the refused decisions wrote nothing to the damaged file"
+        assert NOTHING not in ask(world)["text"]
+        today = world.get(f"/api/projects/{PROJECT}/today")
+        if today.status_code == 200:
+            assert NOTHING not in today.json()["headline"]
+    finally:
+        if path.is_file():
+            path.chmod(mode | stat.S_IWRITE)
+
+
+def test_a_full_disk_at_the_moment_of_a_decision_leaves_the_request_waiting(world, monkeypatch):
+    from tests.test_pending_decisions_matrix import propose
+    out = propose(world)
+    card = world.get("/api/approvals").json()["waiting"][0]
+    writes = world.app.state.governed_writes
+    real = writes._db.execute
+
+    def full(sql, parameters=()):
+        if sql.startswith("UPDATE requests SET state=?, approver=?"):
+            raise sqlite3.OperationalError("database or disk is full")
+        return real(sql, parameters)
+    monkeypatch.setattr(writes._db, "execute", full)
+    r = world.post(f"/api/approvals/{card['source']}/{card['id']}/decision", {"decision": "approve", "digest": card["digest"]})
+    assert r.status_code >= 500, r.text
+    assert writes._row(out["request_id"])["state"] == "pending" and world.app_store.installed("local") == []
+
+
+def test_the_pending_reader_never_answers_over_a_failed_health_check():
+    from agentic_os.projects.pending import UNAVAILABLE, PendingDecisions
+    from agentic_os.projects.approval_center import ApprovalCenter, Person
+
+    def broken() -> str:
+        raise RuntimeError("the check itself failed")
+    for health in (lambda: "requests.sqlite is missing", broken):
+        answer = PendingDecisions(ApprovalCenter(), health=health).read(Person("local-owner"))
+        assert answer.state == UNAVAILABLE and answer.nothing is False and answer.cannot_tell()
+    assert PendingDecisions(ApprovalCenter()).read(Person("local-owner")).nothing is True

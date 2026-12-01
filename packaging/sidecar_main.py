@@ -136,7 +136,14 @@ def main(argv=None) -> int:
     # posture from a missing setting (agentic_os/desktop_profile.py). With nothing set this selects `production` with durable authority and
     # replay stores in the per-user state directory.
     from agentic_os.desktop_profile import apply as _explicit_profile
-    _explicit_profile()
+    try:
+        _explicit_profile()
+    except OSError as e:
+        if action != "serve":
+            raise
+        # The folder that holds the approval records cannot be made or used (for example a file is where it should be): say so in words.
+        from agentic_os import approval_stores
+        return approval_stores.refuse([approval_stores.folder_problem(e)], os.environ)
     if action == "agent":
         from agentic_os.local_agents import cli as _agent_cli
         return _agent_cli(list(flags))

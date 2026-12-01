@@ -26,7 +26,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional
 
-from agentic_os import app_gate
+from agentic_os import app_gate, approval_stores
 from agentic_os.agent_gateway.agent_tokens import envelope_key_for_requester
 from agentic_os.governed_writes import authorization
 from agentic_os.governed_writes.actions import ACTIONS, APP_GRANTS, Outcome, reserved_marker
@@ -145,6 +145,13 @@ class GovernedWrites:
                                       store=EventStore(str(root / "events.jsonl")), authority=authority)
         # a write runs in the authority of the agent that asked for it: its stored envelope, never one made here
         self.runtime.authority_key = lambda mission: self._authority_key_of(str(getattr(mission, "principal", "") or ""))
+        # which files these are now, so that one deleted and made again while the service runs is not taken for the same record
+        self._opened = approval_stores.identities([p for p in (str(db), *self._guard_paths()) if p])
+
+    def _guard_paths(self) -> "tuple[str, str]":
+        """The files behind replay protection and the agents' authority ("" for one that is not a file)."""
+        envelopes = getattr(self.runtime.authority, "envelopes", None)
+        return str(getattr(self.operator.replay_guard, "path", "") or ""), str(getattr(envelopes, "path", "") or "")
 
     @staticmethod
     def _fact(action: str) -> str:
@@ -191,6 +198,15 @@ class GovernedWrites:
             return verdict
         why = self.authority_refusal(action, requester=requester, tenant=tenant, inputs=inputs)
         return authorization.Authorization(authorization.Verdict.DENIED, "no_authority", why[:400]) if why else verdict
+
+    def records_problem(self, *, verify_ledger: bool = False) -> str:
+        """"" while the records this service decides from are usable, else one short line naming the file (``approval_stores.live_problem``).
+        ``verify_ledger`` also reads the whole ledger from disk and checks it."""
+        replay, authority = self._guard_paths()
+        return approval_stores.live_problem(
+            requests=str(self._journal_dir / approval_stores.REQUESTS), ledger=str(self._journal_dir / approval_stores.LEDGER),
+            ledger_bytes=int(getattr(self.runtime.store, "_offset", 0)), replay=replay, authority=authority,
+            verify_ledger=verify_ledger, opened=self._opened)
 
     @property
     def state_dir(self) -> Path:
@@ -463,6 +479,12 @@ class GovernedWrites:
             # after every other refusal (so each keeps its own reason) and before the request is claimed
             if principal is None or not self.runtime.principal_verifier().verify(principal) or getattr(principal, "id", "") != approver:
                 raise WriteError("refused", "a decision needs a verified sign-in of the person deciding")
+            # last, before the request is claimed: a decision that cannot be recorded (a ledger damaged, cut, gone or read-only since the
+            # start) would end the waiting request as "failed", or run it with no trustworthy record. It stays waiting instead.
+            wrong = self.records_problem(verify_ledger=True)
+            if wrong:
+                raise WriteError("unavailable", f"the approval records are damaged or cannot be used: {wrong}. Nothing was decided or changed; "
+                                                "the request is still waiting. Quit the app and start it again to see what to do")
             taken = self._db.execute("UPDATE requests SET state=?, approver=?, decided=?, attested=? WHERE id=? AND state=?",
                                      (DECIDING, approver, self.clock(), statement if approve else None, request_id, PENDING)).rowcount
             if taken != 1:
