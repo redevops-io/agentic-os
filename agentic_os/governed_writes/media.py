@@ -148,6 +148,16 @@ class VibexgenOperator(_Http):
         return bytes(data)
 
 
+#: Postiz validates provider-specific ``settings`` on every post (found by running a real Postiz, 2026-12-01): for an Instagram channel ``__type`` must name the provider and ``post_type``
+#: (post or story) is required, else HTTP 400 ("posts.0.settings.post_type should not be null or undefined"). A simulator accepts ``{"__type": "fallback"}`` for anything. Only
+#: Instagram's shape was verified against the real service; the other providers keep the fallback until each is run, and a real Postiz may refuse them the same way.
+POSTIZ_SETTINGS: Dict[str, Dict[str, Any]] = {"instagram": {"__type": "instagram", "post_type": "post", "is_trial_reel": False, "collaborators": []}}
+
+
+def postiz_settings(channel_kind: str) -> Dict[str, Any]:
+    return dict(POSTIZ_SETTINGS.get(str(channel_kind or "").split("-", 1)[0].lower(), {"__type": "fallback"}))
+
+
 @dataclass
 class PostizClient(_Http):
     """Postiz's public API (``.../public/v1``) with the organisation's API key."""
@@ -192,11 +202,11 @@ class PostizClient(_Http):
         return {"id": str(out["id"]), "path": str(out["path"])}
 
     @provider_effect("content.publish", "postiz")
-    def create_post(self, *, kind: str, when: str, channel: str, caption: str, media: Optional[Dict[str, str]]) -> str:
+    def create_post(self, *, kind: str, when: str, channel: str, caption: str, media: Optional[Dict[str, str]], channel_kind: str = "") -> str:
         """The new post's id, or "" when this version of Postiz accepts the post without naming it (201, empty body)."""
         import httpx  # noqa: PLC0415
         body = {"type": kind, "date": when, "shortLink": False,
-                "posts": [{"integration": {"id": channel}, "settings": {"__type": "fallback"},
+                "posts": [{"integration": {"id": channel}, "settings": postiz_settings(channel_kind),
                            "value": [{"content": caption, "image": [media] if media else []}]}]}
         try:
             with httpx.Client(timeout=self.timeout, transport=self.transport) as client:

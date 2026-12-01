@@ -533,7 +533,7 @@ class PostizPublisher:
             when = str(p.get("scheduled_for") or "") or _dt.datetime.fromtimestamp(self.clock(), _dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             when = when.replace("Z", ".000Z") if "." not in when else when
             before = self._ids(when)                        # what the calendar holds before the post, to recognise it if Postiz does not name it
-            pid = self.client.create_post(kind=str(p["mode"]), when=when, channel=str(p["channel_ref"]), caption=str(p["text"]), media=uploaded)
+            pid = self.client.create_post(kind=str(p["mode"]), when=when, channel=str(p["channel_ref"]), caption=str(p["text"]), media=uploaded, channel_kind=str(p.get("channel_kind") or ""))
         except NotApplied as e:
             raise DefiniteFailure(str(e)[:160]) from None
         if not pid:                                  # an older Postiz does not name the post: only ONE new matching calendar entry may be taken for it

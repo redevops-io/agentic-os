@@ -1,0 +1,109 @@
+# Throwaway services for the VibeXGen phase 1 real-service run: the VibeXGen operator (built from the VibeXGen repository), a real Postiz (the `content` profile's image, by digest),
+# a real Twenty (compose.twenty.yml's images), and one stand-in for the IMAGE MODEL (the only simulated service: no model weights run here).
+# Project `aosvx`, network `aosvx_net` (external, created by run_vx.sh), loopback ports only. Every secret comes from the environment file run_vx.sh writes into a throwaway directory.
+services:
+  tw-db:
+    image: postgres:16@sha256:5db6dac2ef5dcff512f4f00a009c3c332b9f2f28f24277175bf3e4a3d02ef83a
+    environment: {POSTGRES_USER: postgres, POSTGRES_PASSWORD: "${AOSVX_PG_PASSWORD}", POSTGRES_DB: default}
+    healthcheck: {test: ["CMD-SHELL", "pg_isready -U postgres -d default"], interval: 5s, timeout: 5s, retries: 30}
+    networks: [aosvx_net]
+  tw-redis:
+    image: redis:7-alpine@sha256:8da19c7399dca900c6822a1cf30f9d2285585e2c4b457ff4095b0f4500054d3f
+    healthcheck: {test: ["CMD", "redis-cli", "ping"], interval: 5s, timeout: 5s, retries: 30}
+    networks: [aosvx_net]
+  tw-server:
+    image: twentycrm/twenty:v2.54.0@sha256:e64479a4daa9211864eb45ffdf15ce7a44a3664850dab06213105027538fce1e
+    depends_on: {tw-db: {condition: service_healthy}, tw-redis: {condition: service_healthy}}
+    ports: ["127.0.0.1:${AOSVX_TWENTY_PORT}:3000"]
+    environment: &twenty_env
+      SERVER_URL: "http://127.0.0.1:${AOSVX_TWENTY_PORT}"
+      PG_DATABASE_URL: "postgres://postgres:${AOSVX_PG_PASSWORD}@tw-db:5432/default"
+      REDIS_URL: "redis://tw-redis:6379"
+      APP_SECRET: "${AOSVX_APP_SECRET}"
+      STORAGE_TYPE: local
+      IS_MULTIWORKSPACE_ENABLED: "false"
+      IS_SIGN_UP_DISABLED: "false"
+      DISABLE_DB_MIGRATIONS: "false"
+    networks: [aosvx_net]
+  tw-worker:
+    image: twentycrm/twenty:v2.54.0@sha256:e64479a4daa9211864eb45ffdf15ce7a44a3664850dab06213105027538fce1e
+    depends_on: {tw-server: {condition: service_started}}
+    command: ["node", "dist/queue-worker/queue-worker"]
+    environment:
+      <<: *twenty_env
+      DISABLE_DB_MIGRATIONS: "true"
+      DISABLE_CRON_JOBS_REGISTRATION: "true"
+    networks: [aosvx_net]
+
+  # Postiz exactly as the suite's `content` profile has it (image digests copied from deploy/apps/compose.yml). No social account is connected: no provider credentials exist in this stack.
+  pz-db:
+    image: postgres@sha256:f4610795587492cd4fb887c2dc3de301b813278bb6f616992061141b5f15ac36
+    environment: {POSTGRES_USER: postiz, POSTGRES_PASSWORD: "${AOSVX_PZ_PASSWORD}", POSTGRES_DB: postiz}
+    networks: [aosvx_net]
+  pz-redis:
+    image: redis@sha256:57e4255cc971b1c8d6f8a6ca283ac01bc3ecdd914273ef6bfaede87aaecd6541
+    networks: [aosvx_net]
+  # FOUND BY RUNNING IT: this Postiz digest needs a Temporal server (its backend and orchestrator do not start without TEMPORAL_ADDRESS answering), which the suite's `content`
+  # profile does not have. Temporal here is temporalio/auto-setup (an image already on this machine), with its own databases in the Postiz Postgres.
+  # Temporal's SQL visibility allows only 3 Text search attributes and Postiz needs more, so Temporal is run with Elasticsearch (7.17.27, also already on this machine), as Postiz's own compose does.
+  pz-es:
+    image: elasticsearch:7.17.27
+    environment: {discovery.type: single-node, xpack.security.enabled: "false", ES_JAVA_OPTS: "-Xms256m -Xmx256m"}
+    networks: [aosvx_net]
+  temporal:
+    image: temporalio/auto-setup:1.28.1
+    depends_on: [pz-db, pz-es]
+    environment: {DB: postgres12, DB_PORT: "5432", POSTGRES_USER: postiz, POSTGRES_PWD: "${AOSVX_PZ_PASSWORD}", POSTGRES_SEEDS: pz-db, ENABLE_ES: "true", ES_SEEDS: pz-es, ES_VERSION: v7, TEMPORAL_NAMESPACE: default}
+    networks: [aosvx_net]
+  postiz:
+    image: ghcr.io/gitroomhq/postiz-app@sha256:d2b37802e96757729fdea2d3d71287f841c2b619faa1cb4c21dac07df657fde1
+    depends_on: [pz-db, pz-redis, temporal]
+    ports: ["127.0.0.1:${AOSVX_POSTIZ_PORT}:5000"]
+    environment:
+      MAIN_URL: "http://127.0.0.1:${AOSVX_POSTIZ_PORT}"
+      FRONTEND_URL: "http://127.0.0.1:${AOSVX_POSTIZ_PORT}"
+      NEXT_PUBLIC_BACKEND_URL: "http://127.0.0.1:${AOSVX_POSTIZ_PORT}/api"
+      JWT_SECRET: "${AOSVX_PZ_JWT}"
+      DATABASE_URL: "postgresql://postiz:${AOSVX_PZ_PASSWORD}@pz-db:5432/postiz"
+      REDIS_URL: "redis://pz-redis:6379"
+      BACKEND_INTERNAL_URL: "http://localhost:3000"
+      IS_GENERAL: "true"
+      STORAGE_PROVIDER: local
+      DISABLE_REGISTRATION: "false"
+      TEMPORAL_ADDRESS: "temporal:7233"
+    networks: [aosvx_net]
+
+  # The image model: a stand-in that answers the OpenAI images API with a synthetic picture. SIMULATED. It is named by an in-cluster name so that the operator's own rule (a prompt goes only to private hosts) applies unchanged.
+  model:
+    image: python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+    command: ["python", "/standin/model_standin.py"]
+    volumes: ["${AOSVX_HERE}:/standin:ro"]
+    networks: {aosvx_net: {aliases: ["model.aosvx.svc.cluster.local"]}}
+
+  operator:
+    image: ${AOSVX_OPERATOR_IMAGE}
+    depends_on: [model]
+    ports: ["127.0.0.1:${AOSVX_OPERATOR_PORT}:8250"]
+    volumes:
+      - "${AOSVX_FFMPEG_DIR}:/opt/ffmpeg:ro"
+      - "${AOSVX_LIBRARY_DIR}:/library:ro"
+      - "vx_data:/data"
+      - "${AOSVX_POLICY_DIR}:/policy:ro"
+    environment:
+      VIBEXGEN_FFMPEG: /opt/ffmpeg/ffmpeg
+      VIBEXGEN_LIBRARY_DIR: /library
+      AGENTIC_OS_APPROVAL_SECRET: "${AOSVX_APPROVAL_SECRET}"
+      AGENTIC_OS_CONTROL_TOKEN: "${AOSVX_CONTROL_TOKEN}"
+      VIBEXGEN_DOWNLOAD_TOKEN: "${AOSVX_DOWNLOAD_TOKEN}"
+      AGENTIC_OS_PERMISSIONS: "off"
+      # the pinned runtime lets a side-effecting call run only with an owner's envelope; outside production the one other way is an explicit, named test policy (this run is not production)
+      AGENTIC_OS_OPERATOR_TEST_POLICY: /policy/policy.json
+      VIBEXGEN_OPENAI_IMAGE_URL: "http://model.aosvx.svc.cluster.local:8000"
+      VIBEXGEN_OPENAI_IMAGE_MODEL: standin-test-model
+      VIBEXGEN_OPENAI_IMAGE_LICENCE: "none: a synthetic stand-in for a model, not a licensed model"
+      VIBEXGEN_NONCOMMERCIAL_OK: standin-test-model
+    networks: [aosvx_net]
+volumes:
+  vx_data:
+networks:
+  aosvx_net: {external: true, name: aosvx_net}

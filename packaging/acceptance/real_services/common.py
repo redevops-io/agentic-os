@@ -18,7 +18,7 @@ import urllib.parse
 import urllib.request
 from typing import Any, Dict, List, Optional
 
-PROJECT = "aosreal"
+PROJECT = os.environ.get("AOSREAL_PROJECT", "aosreal")      # the compose project of this run (the VibeXGen run is `aosvx`)
 
 
 class Evidence:
@@ -117,6 +117,8 @@ class FaultProxy:
       drop_after_forward   relay the request to the service, WAIT FOR ITS ANSWER, then reset the caller's connection without relaying it: the service did the work
       drop_before_forward  accept, read the request, reset the caller's connection: the service never saw it
       delay:<seconds>      relay the request, hold the answer back for that long (a caller with a shorter timeout gives up; the service did the work)
+      status_after_forward:<code>   relay the request, throw the service's answer away and answer <code> (a 5xx or 429 AFTER the service accepted: the caller must not assume it did nothing)
+      status_before_forward:<code>  do not relay: answer <code> (the service never saw it)
     Every connection is logged as (method, path, mode applied, upstream status).
     """
 
@@ -203,6 +205,13 @@ class FaultProxy:
                     self.log.append(entry)
                 self._reset(c)
                 return
+            if mode.startswith("status_before_forward:"):
+                code = int(mode.split(":", 1)[1])
+                with self.lock:
+                    self.log.append({**entry, "upstream_status": None})
+                c.sendall(f"HTTP/1.1 {code} Injected\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".encode())
+                c.close()
+                return
             head, _, rest_ = req.partition(b"\r\n\r\n")
             lines = [l for l in head.split(b"\r\n") if not l.lower().startswith(b"connection:")] + [b"Connection: close"]
             req = b"\r\n".join(lines) + b"\r\n\r\n" + rest_
@@ -226,6 +235,8 @@ class FaultProxy:
                 return
             if mode.startswith("delay:"):
                 time.sleep(float(mode.split(":", 1)[1]))
+            if mode.startswith("status_after_forward:"):
+                resp = f"HTTP/1.1 {int(mode.split(':', 1)[1])} Injected\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".encode()
             try:
                 c.sendall(resp)
             except OSError:
