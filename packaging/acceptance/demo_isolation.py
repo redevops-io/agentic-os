@@ -305,6 +305,20 @@ def catalogue_problems(path: str, status: int, body: Any, guides: Dict[str, Dict
     return ["%s lists %d card(s) that are not exactly a shipped connector guide, not connected%s: %s" % (base, len(odd), why, json.dumps(odd[0])[:160])]
 
 
+def coverage_problems(sent: "Sentinels", guides: Dict[str, Dict[str, Any]]) -> List[str]:
+    """Every app name of the shipped catalogue that the demo ALSO shows is watched, wherever it is run (a name lost here is a leak nobody would see). A name that the app's own
+    authored catalogues say on every installation (the curated help; the dashboards catalogue, which lists the apps a dashboard needs) is not one the app can be held to; nothing else may be missing. With no guides to read, this says so."""
+    if not guides:
+        return ["the shipped connector guides cannot be read in this Python (redevops-connectors is not installed): the catalogue names the demo also shows cannot be checked"]
+    help_text = (sent.said_by_app or sent.static).lower()
+    lost = []
+    for g in guides.values():
+        for name in {g["provider"].lower(), g["provider"].lower().replace("_", " "), g["display_name"].lower()}:
+            if name in sent.providers and name not in sent.apps and name not in sent.entities and not says_word(name, help_text):
+                lost.append(name)
+    return ["%d app name(s) of the shipped catalogue that the demo also shows are not watched: %s" % (len(set(lost)), ", ".join(sorted(set(lost))))] if lost else []
+
+
 def says_word(word: str, low: str) -> bool:
     return re.search(r"(?<![a-z0-9])" + re.escape(word) + r"(?![a-z0-9])", low) is not None
 
@@ -340,6 +354,7 @@ class Sentinels:
         self.apps: Set[str] = set()               # the providers a real installation does not name by itself (catalogue aside): watched wherever they appear
         self.scripts: Set[str] = set()
         self.static = ""                          # the curated help as THIS build says it (the answers to its own help questions): the same on every installation
+        self.said_by_app = ""                     # the help and the app's other authored catalogues (CATALOGUE_ROUTES): words every installation says, lower-cased
         self._token_re: Optional["re.Pattern[str]"] = None
 
     def count(self) -> int:
@@ -608,6 +623,7 @@ def derive_sentinels(command: Sequence[str], root: str, source_root: str = "", l
     catalogue.text = static
     for path in CATALOGUE_ROUTES:
         catalogue.learn(res_real.get(path, (0, None))[1])
+    sent.said_by_app = catalogue.text.lower()
     for b in _provider_fixtures():
         sent.learn(b, catalogue)
     # scripted replies: whole sentences the sample says in answer to a question and the empty installation does not
@@ -1361,6 +1377,8 @@ def run_ui_installed(command: Sequence[str], out_dir: str, source_root: str = RE
     t0 = time.time()
     try:
         sent, foreign, meta = derive_sentinels(command, root, source_root)
+        report["watched_app_names"] = sorted(sent.apps)
+        report["problems"].extend("sentinels: " + p for p in coverage_problems(sent, shipped_guide_rows()))
         for name in STATES:
             ins = build_state(name, root, command, source_root)
             try:
@@ -1415,6 +1433,8 @@ def run_installed(command: Sequence[str], out_dir: str, source_root: str = REPO)
     try:
         sent, foreign, meta = derive_sentinels(command, root, source_root)
         report["sentinels"] = dict(sent.parts(), total=sent.count(), **meta)
+        report["watched_app_names"] = sorted(sent.apps)
+        report["problems"].extend("sentinels: " + p for p in coverage_problems(sent, shipped_guide_rows()))
         static = sent.static
         for name in STATES:
             ins = build_state(name, root, command, source_root)
