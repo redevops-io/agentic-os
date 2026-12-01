@@ -1,0 +1,289 @@
+#!/usr/bin/env python3
+"""Upgrade from a PUBLISHED version to the candidate with approvals in flight, then what a downgrade does. Any of the seven installer variants.
+
+  upgrade_probe.py --kind dmg|msi|nsis|deb|appimage --previous OLD_INSTALLER --candidate NEW_INSTALLER --work DIR --out result.json
+
+The previous version is installed and used as a person would: a note is saved, an agent is connected, and the agent proposes three installs
+through the gateway. The person approves one, rejects one and leaves the third WAITING. The candidate is then installed over it, and:
+the note, the agent, its permission and token are kept; the approved application is there and the rejected one is not; both decisions are
+recorded as they were; the waiting approval still waits, with the same title and the same digest, is shown by Today, Attention and Sidekick,
+can be decided in the candidate, runs once, and stays decided across a restart.
+
+Downgrade is NOT a documented feature of the desktop app, so what the previous version does with the candidate's data is recorded as an
+OBSERVATION, never as a pass. What IS checked: after going back to the previous version and forward again, nothing the candidate had was lost.
+
+Nothing here signs or publishes. The app runs in a throwaway profile under --work. Installers are installed system-wide on Windows and for
+.deb (needs msiexec rights / sudo), which is why those kinds belong on a throwaway runner."""
+from __future__ import annotations
+
+import argparse
+import glob
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import data_probe as dp  # noqa: E402
+
+RESULTS: list = []
+OBSERVATIONS: list = []
+
+
+def check(name: str, ok: bool, detail: object = "") -> bool:
+    RESULTS.append({"check": name, "status": "pass" if ok else "fail", "detail": "" if ok else str(detail)[:600]})
+    print(("PASS " if ok else "FAIL ") + name + ("" if ok else f"  [{str(detail)[:400]}]"), flush=True)
+    return bool(ok)
+
+
+def observe(name: str, value: object) -> None:
+    OBSERVATIONS.append({"observation": name, "value": value})
+    print("OBSERVED " + name + ": " + json.dumps(value)[:400], flush=True)
+
+
+# ── installing, per kind ────────────────────────────────────────────────────────────────────────────────────────────
+class Installer:
+    """Install an installer file over whatever is there; ``sidecar()`` is the installed service program."""
+
+    def __init__(self, kind: str, work: str):
+        self.kind, self.work, self.side = kind, work, ""
+
+    def run(self, *cmd: str, timeout: int = 900, ok_codes=(0,)) -> "subprocess.CompletedProcess[str]":
+        r = subprocess.run(list(cmd), capture_output=True, text=True, timeout=timeout)
+        if r.returncode not in ok_codes:
+            raise RuntimeError(f"{os.path.basename(cmd[0])} exited {r.returncode}: {(r.stdout + r.stderr)[-500:]}")
+        return r
+
+    def install(self, path: str, downgrade: bool = False) -> str:
+        path = os.path.abspath(path)
+        if self.kind == "dmg":
+            mnt, into = os.path.join(self.work, "mnt"), os.path.join(self.work, "install")
+            os.makedirs(mnt, exist_ok=True)
+            self.run("hdiutil", "attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint", mnt, path)
+            try:
+                app = glob.glob(os.path.join(mnt, "*.app"))[0]
+                target = os.path.join(into, os.path.basename(app))
+                shutil.rmtree(target, ignore_errors=True)
+                os.makedirs(into, exist_ok=True)
+                shutil.copytree(app, target, symlinks=True)
+            finally:
+                self.run("hdiutil", "detach", mnt, "-quiet")
+            self.side = os.path.join(target, "Contents", "MacOS", "redevops-sidecar")
+        elif self.kind in ("msi", "nsis"):
+            if self.kind == "msi":
+                self.run("msiexec", "/i", path, "/qn", "/norestart")
+            else:
+                self.run(path, "/S")
+            self.side = self._windows_sidecar()
+        elif self.kind == "deb":
+            self.run("sudo", "apt-get", "install", "-y", *(["--allow-downgrades"] if downgrade else []), path)
+            self.side = "/usr/bin/redevops-sidecar"
+        elif self.kind == "appimage":
+            into = os.path.join(self.work, "appimage")
+            shutil.rmtree(into, ignore_errors=True)
+            os.makedirs(into)
+            image = os.path.join(into, "app.AppImage")
+            shutil.copy(path, image)
+            os.chmod(image, 0o755)
+            subprocess.run([image, "--appimage-extract"], cwd=into, capture_output=True, timeout=300, check=True)
+            found = [p for p in glob.glob(os.path.join(into, "squashfs-root", "**", "redevops-sidecar"), recursive=True) if os.path.isfile(p)]
+            self.side = found[0] if found else ""
+        else:
+            raise SystemExit("unknown kind " + self.kind)
+        if not self.side or not os.path.isfile(self.side):
+            raise RuntimeError("no installed sidecar after installing " + os.path.basename(path))
+        return self.side
+
+    @staticmethod
+    def _windows_sidecar() -> str:
+        found = []
+        for base in (os.environ.get("ProgramFiles", ""), os.environ.get("LOCALAPPDATA", "")):
+            if base:
+                found += glob.glob(os.path.join(base, "*", "redevops-sidecar.exe")) + glob.glob(os.path.join(base, "Programs", "*", "redevops-sidecar.exe"))
+        found = sorted(set(found))
+        if len(found) != 1:
+            raise RuntimeError(f"expected one installed sidecar, found {len(found)}: {[os.path.basename(os.path.dirname(f)) for f in found]}")
+        return found[0]
+
+    def uninstall(self, path: str) -> None:
+        if self.kind == "msi":
+            self.run("msiexec", "/x", os.path.abspath(path), "/qn", "/norestart")
+        elif self.kind == "nsis":
+            self.run(os.path.join(os.path.dirname(self.side), "uninstall.exe"), "/S")
+            end = time.monotonic() + 120
+            while os.path.exists(self.side):                     # the NSIS uninstaller returns before it has finished
+                if time.monotonic() >= end:
+                    raise RuntimeError("timed out after 120 s waiting for the NSIS uninstaller to remove the sidecar")
+                time.sleep(0.5)
+        elif self.kind == "deb":
+            name = self.run("dpkg-deb", "-f", os.path.abspath(path), "Package").stdout.strip()
+            self.run("sudo", "apt-get", "remove", "-y", name)
+        else:
+            shutil.rmtree(os.path.join(self.work, "install" if self.kind == "dmg" else "appimage"), ignore_errors=True)
+
+
+# ── what the person sees ────────────────────────────────────────────────────────────────────────────────────────────
+APPS = {"approved": ("upgrade-approved", "Upgrade approved"), "rejected": ("upgrade-rejected", "Upgrade rejected"), "waiting": ("upgrade-waiting", "Upgrade waiting")}
+
+
+def definition(key: str) -> dict:
+    app_id, name = APPS[key]
+    return {**dp.definition(), "id": app_id, "name": name}
+
+
+def snapshot(app: "dp.App", ids: dict) -> dict:
+    _, approvals = app.person("/api/approvals")
+    _, apps = app.person("/api/applications")
+    cards = {}
+    for key, rid in ids.items():
+        s, card = app.person(f"/api/approvals/writes/{rid}")
+        cards[key] = {"http": s, "state": card.get("state"), "waiting": card.get("waiting"), "title": card.get("title"), "digest": card.get("digest")}
+    return {"waiting": sorted(c.get("title", "") for c in (approvals.get("waiting") or [])), "cards": cards,
+            "apps": sorted(a.get("app_id", "") for a in (apps.get("applications") or []))}
+
+
+def decide(app: "dp.App", rid: str, decision: str):
+    _, card = app.person(f"/api/approvals/writes/{rid}")
+    return app.person(f"/api/approvals/writes/{rid}/decision", "POST", {"decision": decision, "digest": card.get("digest", "")})
+
+
+def seed(app: "dp.App") -> dict:
+    _, projects = app.person("/api/projects")
+    project = projects[0]["id"]
+    note = "Call the Alvarez account about the renewal (upgrade probe)"
+    s, saved = app.person(f"/api/projects/{project}/capture", "POST", {"content": note})
+    check("previous: a note is saved", s == 200, [s, saved])
+    s, made = app.person("/api/local-agents", "POST", {"name": "upgrade probe agent", "grants": ["projects.read", "apps.use", "apps.install"], "days": 30})
+    if not check("previous: the person connects an agent that may propose installs", s == 200, [s, made]):
+        raise RuntimeError("the previous version cannot connect such an agent")
+    with open(made["token_file"], encoding="utf-8") as fh:
+        token = fh.read().strip()
+    ids = {}
+    for n, key in enumerate(APPS):
+        s, out = app.agent(token, "apps.request_install", definition=definition(key), idempotency_key=f"upgrade-probe-{n:06d}")
+        ids[key] = (out.get("output") or {}).get("request_id", "")
+        check(f"previous: the agent's proposal '{key}' waits and nothing is installed by it", s == 200 and (out.get("output") or {}).get("state") == "pending", [s, out])
+    s, a = decide(app, ids["approved"], "approve")
+    check("previous: the person approves one and it runs", s == 200 and a.get("state") == "executed_verified", [s, a])
+    s, r = decide(app, ids["rejected"], "reject")
+    check("previous: the person rejects one", s == 200 and r.get("state") == "rejected", [s, r])
+    seen = snapshot(app, ids)
+    check("previous: one approval still waits, one application is installed", seen["waiting"] and len(seen["waiting"]) == 1 and seen["apps"] == ["upgrade-approved"], seen)
+    return {"project": project, "note": note, "agent": made.get("agent", {}).get("id"), "token": token, "ids": ids, "before": seen, "files": app.files()}
+
+
+def verify_upgraded(app: "dp.App", old: dict) -> None:
+    ids, before = old["ids"], old["before"]
+    lost = [f for f in old["files"] if f not in app.files() and not f.endswith(("-wal", "-shm", ".log")) and "/launch/" not in f and not f.endswith("gateway.json")]
+    check("upgrade: no file the previous version saved is gone", not lost, lost)
+    _, kept = app.person(f"/api/projects/{old['project']}/capture")
+    check("upgrade: the note is there", isinstance(kept, list) and any(old["note"] in json.dumps(c) for c in kept), kept)
+    _, agents = app.person("/api/local-agents")
+    mine = [a for a in agents.get("agents", []) if a.get("id") == old["agent"]]
+    check("upgrade: the agent is listed, active, with the same permissions", len(mine) == 1 and mine[0].get("active") and sorted(mine[0].get("grants", [])) == ["apps.install", "apps.use", "projects.read"], mine)
+    now = snapshot(app, ids)
+    for key in ("approved", "rejected"):
+        check(f"upgrade: the '{key}' decision is recorded as it was", now["cards"][key]["http"] == 200 and now["cards"][key]["state"] == before["cards"][key]["state"]
+              and not now["cards"][key]["waiting"], [before["cards"][key], now["cards"][key]])
+    check("upgrade: the approved application is installed and the rejected one is not", now["apps"] == before["apps"] == ["upgrade-approved"], now["apps"])
+    w0, w1 = before["cards"]["waiting"], now["cards"]["waiting"]
+    check("upgrade: the waiting approval still waits, with the same title and digest, and only it waits",
+          w1["http"] == 200 and w1["waiting"] is True and w1["title"] == w0["title"] and w1["digest"] == w0["digest"] and now["waiting"] == before["waiting"], [w0, w1, now["waiting"]])
+    _, today = app.person(f"/api/projects/{old['project']}/today")
+    _, attention = app.person(f"/api/projects/{old['project']}/attention")
+    _, said = app.person("/api/sidekick", "POST", {"ctx": {"project": old["project"]}, "text": "what needs me today?"})
+    check("upgrade: Today, Attention and Sidekick report the waiting approval (the API; open screens are tested by their own browser gate)",
+          (today.get("counts") or {}).get("needs_action") == 1 and sum(1 for x in attention if x.get("kind") == "approval") == 1
+          and "waiting for you" in str(said.get("text", "")) and "Nothing needs you" not in str(said.get("text", "")),
+          [today.get("headline"), len(attention) if isinstance(attention, list) else attention, str(said.get("text", ""))[:200]])
+    status, again = app.agent(old["token"], "projects.list")
+    check("upgrade: the agent's token still works", status == 200 and again.get("status") == "ok", [status, again])
+    s, done = decide(app, ids["waiting"], "approve")
+    check("upgrade: the carried-over approval can be decided in the candidate and runs", s == 200 and done.get("state") == "executed_verified", [s, done])
+    s, twice = decide(app, ids["waiting"], "approve")
+    check("upgrade: it cannot run twice", s == 409, [s, twice])
+    s, replay = app.agent(old["token"], "apps.request_install", definition=definition("rejected"), idempotency_key="upgrade-probe-000001")
+    after = snapshot(app, ids)
+    check("upgrade: repeating the rejected proposal under its old idempotency key does not revive or install it",
+          after["apps"] == ["upgrade-approved", "upgrade-waiting"] and after["cards"]["rejected"]["state"] == "rejected" and after["waiting"] == [], [s, replay, after])
+    app.stop()
+    app.start()
+    kept_after = snapshot(app, ids)
+    check("upgrade: after a restart every decision and application is kept", kept_after == after, [after, kept_after])
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--kind", required=True, choices=("dmg", "msi", "nsis", "deb", "appimage"))
+    ap.add_argument("--previous", required=True)
+    ap.add_argument("--candidate", required=True)
+    ap.add_argument("--work", required=True)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--no-downgrade", action="store_true", help="skip the downgrade observation (it is then recorded as not run)")
+    a = ap.parse_args(argv)
+    work = os.path.abspath(a.work)
+    os.makedirs(work, exist_ok=True)
+    home = os.path.join(work, "home")
+    shutil.rmtree(home, ignore_errors=True)
+    inst = Installer(a.kind, work)
+    app = None
+    try:
+        app = dp.App(inst.install(a.previous), home)
+        app.start()
+        old = seed(app)
+        app.stop()
+        app = dp.App(inst.install(a.candidate), home)
+        app.start()
+        verify_upgraded(app, old)
+        final = snapshot(app, old["ids"])
+        app.stop()
+        if a.no_downgrade:
+            observe("downgrade", "not run (--no-downgrade)")
+        else:
+            went_back = False
+            try:
+                back = dp.App(inst.install(a.previous, downgrade=True), home)
+                went_back = True
+                observe("downgrade: the installer accepts installing the previous version over the candidate", True)
+            except Exception as e:  # noqa: BLE001
+                observe("downgrade: the installer accepts installing the previous version over the candidate", f"no: {e}"[:400])
+            if went_back:
+                try:
+                    back.start()
+                    app = back
+                    observe("downgrade: the previous version starts on the candidate's data", True)
+                    got = snapshot(back, old["ids"])
+                    observe("downgrade: the previous version shows the same approvals, decisions and applications", True if got == final else {"candidate": final, "previous": got})
+                    back.stop()
+                except (Exception, SystemExit) as e:  # noqa: BLE001 - data_probe.App.start exits when the app does not start
+                    observe("downgrade: the previous version starts on the candidate's data", f"no: {e}"[:600])
+                    if back.proc is not None:
+                        back.stop()
+            app = dp.App(inst.install(a.candidate), home)
+            app.start()
+            got = snapshot(app, old["ids"])
+            check("after going back and forward again, every decision and application the candidate had is still there", got == final, [final, got])
+            app.stop()
+        inst.uninstall(a.candidate)
+        check("uninstall: the installed service program is gone", not os.path.exists(inst.side), inst.side)
+        kept = [os.path.basename(f) for _, _, fs in os.walk(home) for f in fs]
+        check("uninstall: the person's approval and application stores are still there", all(n in kept for n in ("requests.sqlite", "apps.sqlite", "capture.db", "agents.json")), sorted(set(kept))[:30])
+    except (Exception, SystemExit) as e:  # noqa: BLE001 - a run that stops is a failed run, recorded
+        check("the run reached its end", False, f"{type(e).__name__}: {e}")
+    finally:
+        if app is not None and app.proc is not None and app.proc.poll() is None:
+            app.stop()
+        failed = sum(r["status"] == "fail" for r in RESULTS)
+        with open(a.out, "w", encoding="utf-8") as fh:
+            json.dump({"platform": platform.platform(), "machine": platform.machine(), "kind": a.kind, "previous": os.path.basename(a.previous), "candidate": os.path.basename(a.candidate),
+                       "results": RESULTS, "observations": OBSERVATIONS, "summary": {"pass": len(RESULTS) - failed, "fail": failed}}, fh, indent=1)
+        print(f"{len(RESULTS) - failed} passed, {failed} failed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

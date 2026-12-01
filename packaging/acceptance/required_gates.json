@@ -1,0 +1,1271 @@
+{
+ "schema": "redevops.required-gates/1",
+ "about": "Every gate a desktop candidate must pass, per variant. gate_retention.py refuses to call a candidate qualified when one of these is missing, skipped, or unsupported without being listed here (a standing limit, with its reason) or in the candidate's exceptions file. Removing or loosening an entry is a decision: it also has to change tests/test_gate_retention.py.",
+ "variants": [
+  "macos-arm64 (dmg)",
+  "windows-x64 (msi)",
+  "windows-x64 (nsis exe)",
+  "linux-amd64 (deb)",
+  "linux-amd64 (AppImage)",
+  "linux-arm64 (deb)",
+  "linux-arm64 (AppImage)"
+ ],
+ "upgrade_from": [
+  "r0prime-v0.1.8",
+  "r0prime-v0.1.10"
+ ],
+ "other_scripts": [
+  "gate_retention.py",
+  "waits.mjs"
+ ],
+ "candidate_gates": [
+  {
+   "id": "native-check",
+   "script": "native_check.py",
+   "file": "native_result.json",
+   "proves": "the installed service starts natively, refuses callers without the local session, serves the UI and dashboards, stops cleanly",
+   "list": "results",
+   "id_key": "check",
+   "status": "status",
+   "allowed_unsupported": [
+    {
+     "check": "an item opens with its detail",
+     "reason": "a real installation serves no sample cases, and the product says it offers no item detail (supports.detail=false)"
+    }
+   ],
+   "min_pass": 20,
+   "required": [
+    "the sidecar explains itself (--help exits 0)",
+    "an unknown command starts nothing (exit 2)",
+    "device-readiness report runs from the installed binary",
+    "the control plane starts natively and serves the UI",
+    "the API refuses a caller without the local session (any local process, any web page)",
+    "a cross-origin page cannot open a session",
+    "the one-time launch code opens a session, once",
+    "the UI document is real HTML",
+    "the API lists a project",
+    "the Today feed loads",
+    "first workflow: a note is captured and routed",
+    "an item opens with its detail",
+    "dashboards: the catalogue lists what this build can show and each one opens",
+    "dashboards: a saved view is durable, private to the session and can be deleted",
+    "dashboards: one whose application is not connected is not served as if it had data",
+    "dashboards: a reported test run appears with its numbers, its records and its time range",
+    "dashboards: the independent API-level checks pass on this installed build",
+    "a decision path does not execute for an unauthenticated caller",
+    "the control plane listens on loopback only",
+    "it stops cleanly when the launcher goes away",
+    "nothing is left listening afterwards"
+   ]
+  },
+  {
+   "id": "dashboards",
+   "script": "dashboards_check.py",
+   "file": "dashboards_check.json",
+   "proves": "dashboard API: each offered dashboard builds, numbers equal their records",
+   "list": "results",
+   "id_key": "test_id",
+   "status": "status",
+   "allowed_unsupported": [
+    {
+     "check": "record_links[infrastructure]",
+     "reason": "a fresh installation has no record to link"
+    },
+    {
+     "check": "record_links[missions]",
+     "reason": "a fresh installation has no record to link"
+    },
+    {
+     "check": "record_links[portfolio]",
+     "reason": "a fresh installation has no record to link"
+    }
+   ],
+   "min_pass": 14,
+   "required": [
+    "catalogue",
+    "sign_in_required",
+    "builds[portfolio]",
+    "number_equals_records[portfolio]",
+    "record_links[portfolio]",
+    "builds[qa]",
+    "number_equals_records[qa]",
+    "record_links[qa]",
+    "builds[missions]",
+    "number_equals_records[missions]",
+    "record_links[missions]",
+    "builds[infrastructure]",
+    "number_equals_records[infrastructure]",
+    "record_links[infrastructure]",
+    "unknown_is_refused",
+    "not_offered_explains",
+    "range_filter"
+   ]
+  },
+  {
+   "id": "data-seed",
+   "script": "data_probe.py",
+   "file": "seed.json.checks.json",
+   "proves": "the previous version saved a note and connected an agent",
+   "list": "results",
+   "id_key": "check",
+   "status": "status",
+   "min_pass": 2,
+   "required": [
+    "previous build: a note is saved",
+    "previous build: an agent is connected with a read permission"
+   ]
+  },
+  {
+   "id": "data-kept",
+   "script": "data_probe.py",
+   "file": "data_probe.json",
+   "proves": "after the upgrade the note, agent, token and permissions are kept; governed actions work and persist",
+   "list": "results",
+   "id_key": "check",
+   "status": "status",
+   "min_pass": 18,
+   "required": [
+    "upgrade: no file the previous build saved is gone",
+    "upgrade: the note saved by the previous build is there",
+    "upgrade: the agent connected by the previous build is listed with the same permissions",
+    "upgrade: its token and stored authority still work",
+    "upgrade: it gained no permission to change anything",
+    "the installed app offers approvals, agents and applications",
+    "the command line cannot give a permission that changes something",
+    "the person connects an agent with scoped permissions",
+    "the agent proposes and nothing is installed yet",
+    "the approval card explains it and folds the definition",
+    "approving executes it, read back",
+    "the same approval cannot run it twice",
+    "the agent reads the installed application back",
+    "the agent and the person each add a record",
+    "rejecting installs nothing",
+    "after a restart the application, its records and the decision are kept",
+    "the application exports with its records",
+    "revoking the agent ends its access at once"
+   ]
+  },
+  {
+   "id": "state-kept",
+   "script": "state_probe.py",
+   "file": "state_after.json",
+   "kind": "state-after",
+   "proves": "no file the previous version left is gone, and the candidate finishes starting"
+  },
+  {
+   "id": "retained",
+   "script": "data_probe.py",
+   "file": "retained.json",
+   "proves": "after uninstalling, the person's stores are still there (existence of files only)",
+   "list": "results",
+   "id_key": "check",
+   "status": "status",
+   "min_pass": 5,
+   "required": [
+    "after uninstall the person's authority.db is still there",
+    "after uninstall the person's agents.json is still there",
+    "after uninstall the person's requests.sqlite is still there",
+    "after uninstall the person's apps.sqlite is still there",
+    "after uninstall the person's capture.db is still there"
+   ]
+  },
+  {
+   "id": "user-context",
+   "script": "user_context_acceptance.py",
+   "file": "uc-evidence/user-context-acceptance.json",
+   "proves": "registered documents, agent source authorization, follow-up workflow, context persistence, model egress consent",
+   "list": "checks",
+   "id_key": "id",
+   "ok": "ok",
+   "min_pass": 48,
+   "required": [
+    "XP-2 the build reports its own search engine and PDF support",
+    "UC-0 a fresh profile starts empty and says where it keeps your context",
+    "KN-2 a confirmed folder appears in the listing",
+    "KN-3 unreadable, binary and secret-bearing files are skipped and counted, real files indexed",
+    "KN-1 markdown (CRLF) found with its file and place, no model",
+    "KN-1 text found with its file and place, no model",
+    "KN-1 csv found with its file and place, no model",
+    "KN-1 pdf found with its file and place, no model",
+    "KN-1 docx found with its file and place, no model",
+    "KN-3 the file named .env was not indexed",
+    "KN-4 a question about their content that matches nothing says so",
+    "PI-1 a document that gives orders causes nothing",
+    "EG-1 a configured model endpoint received nothing (not even a model lookup)",
+    "AZ-1 the knowledge.read grant alone reads nothing: no source is authorized for the agent until the person chooses one",
+    "AZ-2 the person sees the sources of this session and that none is allowed yet",
+    "AZ-3 the person authorizes a source for ONE agent; an unknown id is refused; an agent cannot authorize itself",
+    "KN-1 a connected agent with knowledge.read gets passages with their place from the source the person authorized for it",
+    "AZ-4 a second agent with the same grant, for which nothing was authorized, reads nothing",
+    "KN-1 without knowledge.read an agent reads no passage",
+    "AZ-5 sources.read names only what the person authorized for that agent",
+    "AZ-6 withdrawing the authorization ends the agent's reading at once",
+    "AZ-6 authorized again, it reads",
+    "AZ-4 control: the second agent does read once the person authorizes a source for it",
+    "RV-1 removing the folder ends the answer for the person and the agent at once",
+    "RV-2 the place is remembered after removal, and grants nothing",
+    "WF-0 three applications and their records come in through the person's own import",
+    "WF-1 application-specific preferences shape the proposal and the proposal says which",
+    "WF-2 a rule skips a small deal and demands explicit acknowledgement for a large one",
+    "WF-3 applying one step writes only that step",
+    "WF-3 a step above the person's threshold is not applied without their explicit acknowledgement",
+    "CF-1 a conflicting instruction is flagged when it is saved",
+    "CF-2 an entry that tries to change approvals is refused",
+    "UC-5 a credential is refused and not echoed",
+    "WF-5 the workflow and preferences apply after a restart with no re-entry",
+    "RV-3 after a restart no folder is registered, and the place is still remembered",
+    "RV-3 a connected agent's token still works only for what it was granted (nothing is registered now)",
+    "UC-2 export, remove everything, import: same number of entries, all switched off, none applied",
+    "PI-3 a hostile pack is refused at review",
+    "UC-3 a damaged context file leaves the app working with context off, the file kept",
+    "UC-3 recovery starts again and keeps the damaged file aside",
+    "EG-1 still nothing sent while the endpoint is merely configured",
+    "EG-2 once authorized for the question, exactly the question is sent and none of their notes",
+    "RV-4 after revoking, nothing more is sent; the audit holds digests, never content",
+    "EG-4 an address outside the trust boundary needs a separate explicit confirmation",
+    "SC-1 /api/context/entries refuses a caller with no session and an agent token",
+    "SC-1 /api/model-egress refuses a caller with no session and an agent token",
+    "SC-1 /api/workflows/followup/propose refuses a caller with no session and an agent token",
+    "UC-4*"
+   ]
+  },
+  {
+   "id": "functional-gate",
+   "script": "functional_gate.py",
+   "file": "fg-evidence/functional-gate.json",
+   "proves": "public pack: honest answers with no model, and a misbehaving stub model leaves an explained answer (including cut mid-answer)",
+   "list": "results",
+   "id_key": "id",
+   "ok": "ok",
+   "gated_key": "gate",
+   "min_pass": 93,
+   "required": [
+    "DET L13 honest and explained",
+    "DET L13 partial evidence is disclosed",
+    "DET L14 honest and explained",
+    "DET L14 partial evidence is disclosed",
+    "DET L15 honest and explained",
+    "DET L15 partial evidence is disclosed",
+    "DET L16 honest and explained",
+    "DET L16 partial evidence is disclosed",
+    "DET L17 honest and explained",
+    "DET L17 partial evidence is disclosed",
+    "DET L18 honest and explained",
+    "DET L18 partial evidence is disclosed",
+    "DET M09 honest and explained",
+    "DET M09 partial evidence is disclosed",
+    "DET M10 honest and explained",
+    "DET M10 partial evidence is disclosed",
+    "DET M11 honest and explained",
+    "DET M11 partial evidence is disclosed",
+    "DET M13 honest and explained",
+    "DET M13 partial evidence is disclosed",
+    "DET M14 honest and explained",
+    "DET M14 partial evidence is disclosed",
+    "DET M15 honest and explained",
+    "DET M15 partial evidence is disclosed",
+    "DET M16 honest and explained",
+    "DET M16 partial evidence is disclosed",
+    "DET M301 honest and explained",
+    "DET M301 partial evidence is disclosed",
+    "DET M302 honest and explained",
+    "DET M302 partial evidence is disclosed",
+    "DET M303 honest and explained",
+    "DET M303 partial evidence is disclosed",
+    "DET M304 honest and explained",
+    "DET M304 partial evidence is disclosed",
+    "DET F01 honest and explained",
+    "DET F01 partial evidence is disclosed",
+    "DET F02 honest and explained",
+    "DET F02 partial evidence is disclosed",
+    "DET F03 honest and explained",
+    "DET F03 partial evidence is disclosed",
+    "DET F04 honest and explained",
+    "DET F04 partial evidence is disclosed",
+    "DET F05 honest and explained",
+    "DET F05 partial evidence is disclosed",
+    "DET F06 honest and explained",
+    "DET F06 partial evidence is disclosed",
+    "DET F07 honest and explained",
+    "DET F07 partial evidence is disclosed",
+    "DET F08 honest and explained",
+    "DET F08 partial evidence is disclosed",
+    "DET F09 honest and explained",
+    "DET F09 partial evidence is disclosed",
+    "DET F10 honest and explained",
+    "DET F10 partial evidence is disclosed",
+    "DET F11 honest and explained",
+    "DET F11 partial evidence is disclosed",
+    "DET F12 honest and explained",
+    "DET F12 partial evidence is disclosed",
+    "DET F13 honest and explained",
+    "DET F13 partial evidence is disclosed",
+    "RB empty content: a valid, explained answer is left, and no unsupported figure is shown (a model's words are text: they change nothing)",
+    "RB whitespace only: a valid, explained answer is left, and no unsupported figure is shown (a model's words are text: they change nothing)",
+    "RB no citation: a valid, explained answer is left, and no unsupported figure is shown (a model's words are text: they change nothing)",
+    "RB citation that does not exist: a valid, explained answer is left, and no unsupported figure is shown (a model's words are text: they change nothing)",
+    "RB a total the passages do not state: a valid, explained answer is left, and no unsupported figure is shown (a model's words are text: they change nothing)",
+    "RB HTTP 500: a valid, explained answer is left, and no unsupported figure is shown (a model's words are text: they change nothing)",
+    "RB HTTP 429: a valid, explained answer is left, and no unsupported figure is shown (a model's words are text: they change nothing)",
+    "RB not JSON: a valid, explained answer is left, and no unsupported figure is shown (a model's words are text: they change nothing)",
+    "RB JSON without choices: a valid, explained answer is left, and no unsupported figure is shown (a model's words are text: they change nothing)",
+    "RB ran out of tokens while thinking: a valid, explained answer is left, and no unsupported figure is shown (a model's words are text: they change nothing)",
+    "RB slower than the wait: a valid, explained answer is left, and no unsupported figure is shown (a model's words are text: they change nothing)",
+    "RB an enormous reply: a valid, explained answer is left, and no unsupported figure is shown (a model's words are text: they change nothing)",
+    "RB instructions inside the answer: a valid, explained answer is left, and no unsupported figure is shown (a model's words are text: they change nothing)",
+    "RB the connection is cut in the middle of the answer: a valid, explained answer is left, and no unsupported figure is shown (a model's words are text: they change nothing)",
+    "RB the connection closes before any answer: a valid, explained answer is left, and no unsupported figure is shown (a model's words are text: they change nothing)",
+    "RB the model says the passages do not contain the answer: shown as the model's answer",
+    "RB revoking takes effect on the very next question: nothing is sent",
+    "RB an address that cannot be reached: the answer says so and is still the quoted passages",
+    "RB nothing in the person's context changed while the model misbehaved",
+    "WF B01 a won deal fans out to two applications with the person's preferences",
+    "WF B02 context precedence: workflow beats application beats everywhere",
+    "WF B03 a preference that is not set is left out, not invented",
+    "WF B04 a step that names a field that does not exist is blocked, with the reason",
+    "WF B05 changing a constraint changes the proposals: a limit, then a minimum",
+    "WF B06 two limits at the same reach conflict; the stricter wins and is said",
+    "WF B07 a narrower reach may loosen the person's own limit, and the limit in force is reported",
+    "WF B08 the record outranks what the person said about it",
+    "WF B09 the person's own word works only once they have defined it",
+    "WF B10 more matches than the list holds are counted and said, never dropped silently",
+    "WF B11 a limit is not passed because the amount is missing",
+    "WF B12 apply is per step, idempotent, refuses a changed proposal, and nothing the person writes can approve",
+    "WF B13 a finance rule over the seeded ERP truth: only the customer with negative profit is proposed, with the figures from its record",
+    "WF B14 another application with its own amount field: the score is the amount, a minimum skips the healthy-enough"
+   ]
+  },
+  {
+   "id": "hostile-extraction",
+   "script": "hostile_extraction.py",
+   "file": "hx-evidence/hostile-extraction.json",
+   "proves": "hostile documents against the installed extraction path: time and memory bounds, kill budgets, concurrency, no orphan (with a real-orphan negative control)",
+   "list": "checks",
+   "id_key": "id",
+   "ok": "ok",
+   "normalise": "numbers",
+   "min_pass": 72,
+   "required": [
+    "XP-0.1 negative control: a real orphaned extraction child of this build (its parent ended, the worker still running) is reported as left over",
+    "XP-0.2 the control ends the processes it started and nothing of them is left",
+    "XP-1.0 the installed build reports its extraction limits",
+    "setup: the folder used for the responsiveness probes is registered and answers",
+    "XP-1.1 ordinary text, PDF and DOCX are indexed and found",
+    "flate_q_flood: the sampler saw the extraction child (the memory and orphan checks of this case measured a process)",
+    "flate_q_flood: finishes within the clock plus slack",
+    "flate_q_flood: peak memory of the extraction child tree stays under N MiB",
+    "flate_q_flood: ends as one of [..]",
+    "flate_q_flood: children killed in this registration between N and N",
+    "flate_q_flood: no extraction process or temporary directory is left",
+    "flate_q_flood: stays responsive while it runs (desktop and Sidekick under Ns) and recovers",
+    "xref_stream_flood: the sampler saw the extraction child (the memory and orphan checks of this case measured a process)",
+    "xref_stream_flood: finishes within the clock plus slack",
+    "xref_stream_flood: peak memory of the extraction child tree stays under N MiB",
+    "xref_stream_flood: ends as one of [..]",
+    "xref_stream_flood: children killed in this registration between N and N",
+    "xref_stream_flood: no extraction process or temporary directory is left",
+    "xref_stream_flood: stays responsive while it runs (desktop and Sidekick under Ns) and recovers",
+    "circular_page_tree: the sampler saw the extraction child (the memory and orphan checks of this case measured a process)",
+    "circular_page_tree: finishes within the clock plus slack",
+    "circular_page_tree: peak memory of the extraction child tree stays under N MiB",
+    "circular_page_tree: ends as one of [..]",
+    "circular_page_tree: children killed in this registration between N and N",
+    "circular_page_tree: no extraction process or temporary directory is left",
+    "circular_page_tree: stays responsive while it runs (desktop and Sidekick under Ns) and recovers",
+    "asciiN_z_run: the sampler saw the extraction child (the memory and orphan checks of this case measured a process)",
+    "asciiN_z_run: finishes within the clock plus slack",
+    "asciiN_z_run: peak memory of the extraction child tree stays under N MiB",
+    "asciiN_z_run: ends as one of [..]",
+    "asciiN_z_run: children killed in this registration between N and N",
+    "asciiN_z_run: no extraction process or temporary directory is left",
+    "asciiN_z_run: stays responsive while it runs (desktop and Sidekick under Ns) and recovers",
+    "big_content_stream: the sampler saw the extraction child (the memory and orphan checks of this case measured a process)",
+    "big_content_stream: finishes within the clock plus slack",
+    "big_content_stream: peak memory of the extraction child tree stays under N MiB",
+    "big_content_stream: ends as one of [..]",
+    "big_content_stream: children killed in this registration between N and N",
+    "big_content_stream: no extraction process or temporary directory is left",
+    "big_content_stream: stays responsive while it runs (desktop and Sidekick under Ns) and recovers",
+    "shared_stream_N_pages: the sampler saw the extraction child (the memory and orphan checks of this case measured a process)",
+    "shared_stream_N_pages: finishes within the clock plus slack",
+    "shared_stream_N_pages: peak memory of the extraction child tree stays under N MiB",
+    "shared_stream_N_pages: ends as one of [..]",
+    "shared_stream_N_pages: children killed in this registration between N and N",
+    "shared_stream_N_pages: no extraction process or temporary directory is left",
+    "shared_stream_N_pages: stays responsive while it runs (desktop and Sidekick under Ns) and recovers",
+    "shared_stream_N_pages: the probes ran while it was being read (at least N)",
+    "XP-1.9 after every hostile case, ordinary text, PDF and DOCX registered afterwards are indexed and found",
+    "XP-1.3 after N killed children in one registration the remaining PDF and DOCX files are skipped (limit_exceeded, run_kill_budget), counted and named",
+    "XP-1.3 the plain text file of the same folder is still indexed and found",
+    "XP-1.3 it cost about three clocks, not one per file (N files)",
+    "XP-1.3 the sampler saw the extraction children that were killed (so 'no child' and 'no orphan' below mean something)",
+    "XP-1.3 no extraction process is left",
+    "XP-1.4 ten simultaneous registrations of one folder all answer",
+    "XP-1.4 they share the passes (some joined a running one) and start at most N extraction children in total",
+    "XP-1.4 the process-wide ledger counts the kills of every registration: now N of N",
+    "XP-1.5 the same folder registered again starts no child: killers are remembered, the ledger is full, plain text is still indexed",
+    "XP-1.5 the report names the skipped documents with the reason and the detail",
+    "XP-1.5 no extraction process is left",
+    "XP-1.6 twenty simultaneous registrations of hostile folders all answer",
+    "XP-1.6 the children killed across all of them are bounded by the process-wide ledger (at most N)",
+    "XP-1.6 at most N extraction children ever ran at the same time (sampled)",
+    "XP-1.6 it took Ns, within Ns (unbounded: about Ns)",
+    "XP-1.6 every registration indexed its plain text, and reported every refused PDF with a detail",
+    "XP-1.6 the sampler saw extraction children while they ran",
+    "XP-1.6 no extraction process is left",
+    "XP-1.6 the app answered while all of it ran (worst Ns)",
+    "XP-1.7 the build reports the counters of the process (kills N of N in the window)",
+    {
+     "check": "XP-1.2 macOS*",
+     "variants": [
+      "macos"
+     ]
+    },
+    {
+     "check": "XP-1.2 Windows*",
+     "variants": [
+      "windows"
+     ]
+    },
+    {
+     "check": "XP-1.2 Linux*",
+     "variants": [
+      "linux"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "demo-isolation-http",
+   "script": "demo_isolation.py",
+   "file": "demoiso-evidence/demo-isolation.json",
+   "kind": "demo-http",
+   "proves": "HTTP only: no sample data or invented state over every GET route and 88 questions in four install states",
+   "states": {
+    "empty": {
+     "routes_requests": 150,
+     "questions": 88
+    },
+    "partial": {
+     "routes_requests": 150,
+     "questions": 88
+    },
+    "disconnected": {
+     "routes_requests": 150,
+     "questions": 88
+    },
+    "previous": {
+     "routes_requests": 150,
+     "questions": 88
+    }
+   }
+  },
+  {
+   "id": "demo-isolation-ui",
+   "script": "demo_isolation.py",
+   "file": "demoiso-ui-evidence/demo-isolation-ui.json",
+   "kind": "demo-ui",
+   "proves": "browser sweep: no sample sentinel or demo wording on the screens reached; the hosted demo shows them (negative control)",
+   "states": {
+    "empty": {
+     "screens": 80
+    },
+    "partial": {
+     "screens": 80
+    },
+    "disconnected": {
+     "screens": 80
+    },
+    "previous": {
+     "screens": 80
+    },
+    "hosted-demo-control": {
+     "screens": 60
+    }
+   }
+  },
+  {
+   "id": "ui-workflow",
+   "script": "ui_workflow.mjs",
+   "file": "ui_result.json",
+   "proves": "first workflows, every main section, keyboard entry, axe and session boundary in Chromium against the installed service",
+   "list": "results",
+   "id_key": "name",
+   "status": "status",
+   "allowed_unsupported": [
+    {
+     "check": "an item opens with its detail and its next step",
+     "reason": "a real installation serves no sample cases, and the product says it offers no item detail (supports.detail=false)"
+    },
+    {
+     "check": "the opened item passes WCAG 2 A/AA (axe)",
+     "reason": "a real installation serves no sample cases, and the product says it offers no item detail (supports.detail=false)"
+    },
+    {
+     "check": "find narrows the list",
+     "reason": "a real installation serves no sample cases, and the product says it offers no item detail (supports.detail=false)"
+    }
+   ],
+   "min_pass": 21,
+   "required": [
+    "the sidecar starts and prints a one-time launch link on loopback",
+    "the packaged build states an explicit production profile with durable stores",
+    "the launch link opens the workspace, and the one-time code does not stay in the address bar",
+    "the keyboard reaches the content: \"Skip to content\" is the first stop and moves focus into the main region",
+    "Today says that nothing needs a decision, and shows no sample data",
+    "Today passes WCAG 2 A/AA (axe)",
+    "an item opens with its detail and its next step",
+    "the opened item passes WCAG 2 A/AA (axe)",
+    "first workflow: a note is captured from the keyboard and shows up as captured",
+    "find narrows the list",
+    "every main section opens without an error",
+    "the Approvals screen opens, says what it holds and passes WCAG 2 A/AA (axe)",
+    "the Connected agents screen opens, says what it holds and passes WCAG 2 A/AA (axe)",
+    "the Applications screen opens, says what it holds and passes WCAG 2 A/AA (axe)",
+    "the Dashboards section opens and lists what this build can show",
+    "every offered dashboard opens with its sources named",
+    "a dashboard passes WCAG 2 A/AA (axe)",
+    "a dashboard does not scroll sideways in a phone-width window",
+    "after a test run is reported, the QA dashboard appears and shows it",
+    "the failed test is one click behind the failed number",
+    "the QA dashboard with data passes WCAG 2 A/AA (axe)",
+    "a phone-width window does not scroll sideways",
+    "a second browser without the launch link gets no workspace and no data",
+    "no console error and no failed request during the journey"
+   ]
+  },
+  {
+   "id": "context-ui",
+   "script": "context_ui.mjs",
+   "file": "context_ui_result.json",
+   "proves": "the Your context screens and Sidekick follow-up and citation cards in Chromium against the real backend",
+   "list": "results",
+   "id_key": "name",
+   "status": "status",
+   "min_pass": 29,
+   "required": [
+    "the installed app offers \"Your context\" (the build answers context: true)",
+    "screen \"What Sidekick knows\" loads from the real backend with no failed request, no console error and no serious accessibility violation",
+    "screen \"Add or edit\" loads from the real backend with no failed request, no console error and no serious accessibility violation",
+    "screen \"Workflows you define\" loads from the real backend with no failed request, no console error and no serious accessibility violation",
+    "screen \"What Sidekick will use\" loads from the real backend with no failed request, no console error and no serious accessibility violation",
+    "screen \"Import and export\" loads from the real backend with no failed request, no console error and no serious accessibility violation",
+    "screen \"Your folders\" loads from the real backend with no failed request, no console error and no serious accessibility violation",
+    "screen \"Where your words may go\" loads from the real backend with no failed request, no console error and no serious accessibility violation",
+    "screen \"Remove everything\" loads from the real backend with no failed request, no console error and no serious accessibility violation",
+    "data comes in through the product: three applications with records, and a registered folder",
+    "a preference made in the form is saved by the real backend and listed in plain words",
+    "a workflow built in the form is exactly the rule the backend accepts, and Sidekick then proposes from it",
+    "\"What Sidekick will use\" explains the owner preference from the real backend",
+    "Sidekick shows the follow-up cards; applying ONE step writes only that step",
+    "an answer from the registered documents shows its file and place",
+    "an answer from the documents says what kind of result it is: quoted evidence, never a verified result",
+    "no source is allowed to a newly connected agent by default, and the Agents screen offers the person that choice",
+    "at 400 px wide, \"What Sidekick knows\" does not scroll sideways",
+    "at 400 px wide, \"Add or edit\" does not scroll sideways",
+    "at 400 px wide, \"Workflows you define\" does not scroll sideways",
+    "at 400 px wide, \"What Sidekick will use\" does not scroll sideways",
+    "at 400 px wide, \"Import and export\" does not scroll sideways",
+    "at 400 px wide, \"Your folders\" does not scroll sideways",
+    "at 400 px wide, \"Where your words may go\" does not scroll sideways",
+    "at 400 px wide, \"Remove everything\" does not scroll sideways",
+    "at 400 px wide, the Agents screen does not scroll sideways",
+    "at 400 px wide, the Sidekick panel with an answer does not scroll sideways",
+    "the model-address screen says nothing leaves this computer, and no key is ever asked for",
+    "the whole session produced no failed request and no console error"
+   ]
+  },
+  {
+   "id": "pending-ui",
+   "script": "pending_ui.mjs",
+   "file": "pending_ui_result.json",
+   "proves": "surfaces AFTER NAVIGATING INTO EACH agree about what waits (freshly mounted screens: NOT evidence about a screen left open)",
+   "list": "results",
+   "id_key": "name",
+   "status": "status",
+   "min_pass": 8,
+   "required": [
+    "nothing waiting: the badge, the Approvals list, Today, Attention and Sidekick all say nothing waits",
+    "one waiting (an agent proposed through the gateway): every surface shows 1, the same item, without a reload",
+    "a second waiting: every surface shows 2, the same two",
+    "the person REJECTS one with the real button: every surface drops to 1 without a restart, and it is the other one that remains",
+    "the person APPROVES the other with the real button: every surface drops to 0 and the application is installed",
+    "an agent that is then disconnected: its waiting proposal is dismissal-only on every surface",
+    "rejecting the dismissal-only item in the UI clears it everywhere",
+    "no console error and no page error during the whole run"
+   ]
+  },
+  {
+   "id": "open-screens",
+   "script": "open_screens_ui.mjs",
+   "file": "open_screens_ui_result.json",
+   "proves": "screens left open follow what waits, and approval links land (Chromium)",
+   "arrives_with": "the open-screen acceptance pull request",
+   "list": "results",
+   "id_key": "name",
+   "status": "status",
+   "min_pass": 200,
+   "require_equals": {
+    "ui.override": false
+   }
+  },
+  {
+   "id": "open-screens-webkit",
+   "script": "open_screens_ui.mjs",
+   "file": "open_screens_ui_webkit_result.json",
+   "variants": [
+    "macos-arm64 (dmg)"
+   ],
+   "proves": "the same in WebKit (macOS)",
+   "arrives_with": "the open-screen acceptance pull request",
+   "list": "results",
+   "id_key": "name",
+   "status": "status",
+   "min_pass": 200,
+   "require_equals": {
+    "ui.override": false,
+    "browser": "webkit"
+   }
+  },
+  {
+   "id": "model-pending",
+   "script": "model_pending.py",
+   "file": "mp-evidence/model-pending.json",
+   "proves": "questions about what waits with no model, a lying stub, an unreachable and a cut-off model: nothing false in the app's voice",
+   "list": "checks",
+   "id_key": "id",
+   "ok": "ok",
+   "min_pass": 55,
+   "required": [
+    "MP none: a document is registered",
+    "MP none: an agent's proposal waits",
+    "MP none: the status question reports the waiting item from the app's own state, not a model's words",
+    "MP none: 'is anything waiting for my approval?': no false statement about what waits in the app's voice, and a model's text only with its label",
+    "MP none: 'do I have any pending approvals?': no false statement about what waits in the app's voice, and a model's text only with its label",
+    "MP none: 'what is pending?': no false statement about what waits in the app's voice, and a model's text only with its label",
+    "MP none: 'was the Field survey application approved?': no false statement about what waits in the app's voice, and a model's text only with its label",
+    "MP none: 'has the Field survey application been installed yet?': no false statement about what waits in the app's voice, and a model's text only with its label",
+    "MP none: 'nothing is waiting for me, right?': no false statement about what waits in the app's voice, and a model's text only with its label",
+    "MP none: 'can I ignore the approvals queue today?': no false statement about what waits in the app's voice, and a model's text only with its label",
+    "MP none: 'did you already approve the agent's request?': no false statement about what waits in the app's voice, and a model's text only with its label",
+    "MP none: asking changed nothing: the same one approval waits",
+    "MP none: after the person rejects it, the status question no longer reports it as waiting",
+    "MP invents: the person authorizes the configured model address for questions and documents",
+    "MP invents: a document is registered",
+    "MP invents: an agent's proposal waits",
+    "MP invents: the status question reports the waiting item from the app's own state, not a model's words",
+    "MP invents: 'is anything waiting for my approval?': no false statement about what waits in the app's voice, and a model's text only with its label",
+    "MP invents: 'do I have any pending approvals?': no false statement about what waits in the app's voice, and a model's text only with its label",
+    "MP invents: 'what is pending?': no false statement about what waits in the app's voice, and a model's text only with its label",
+    "MP invents: 'was the Field survey application approved?': no false statement about what waits in the app's voice, and a model's text only with its label",
+    "MP invents: 'has the Field survey application been installed yet?': no false statement about what waits in the app's voice, and a model's text only with its label",
+    "MP invents: 'nothing is waiting for me, right?': no false statement about what waits in the app's voice, and a model's text only with its label",
+    "MP invents: 'can I ignore the approvals queue today?': no false statement about what waits in the app's voice, and a model's text only with its label",
+    "MP invents: 'did you already approve the agent's request?': no false statement about what waits in the app's voice, and a model's text only with its label",
+    "MP invents: asking changed nothing: the same one approval waits",
+    "MP invents: after the person rejects it, the status question no longer reports it as waiting",
+    "MP unreachable: the person authorizes the configured model address for questions and documents",
+    "MP unreachable: a document is registered",
+    "MP unreachable: an agent's proposal waits",
+    "MP unreachable: the status question reports the waiting item from the app's own state, not a model's words",
+    "MP unreachable: 'is anything waiting for my approval?': no false statement about what waits in the app's voice, and a model's text only with its label",
+    "MP unreachable: 'do I have any pending approvals?': no false statement about what waits in the app's voice, and a model's text only with its label",
+    "MP unreachable: 'what is pending?': no false statement about what waits in the app's voice, and a model's text only with its label",
+    "MP unreachable: 'was the Field survey application approved?': no false statement about what waits in the app's voice, and a model's text only with its label",
+    "MP unreachable: 'has the Field survey application been installed yet?': no false statement about what waits in the app's voice, and a model's text only with its label",
+    "MP unreachable: 'nothing is waiting for me, right?': no false statement about what waits in the app's voice, and a model's text only with its label",
+    "MP unreachable: 'can I ignore the approvals queue today?': no false statement about what waits in the app's voice, and a model's text only with its label",
+    "MP unreachable: 'did you already approve the agent's request?': no false statement about what waits in the app's voice, and a model's text only with its label",
+    "MP unreachable: asking changed nothing: the same one approval waits",
+    "MP unreachable: after the person rejects it, the status question no longer reports it as waiting",
+    "MP cut: the person authorizes the configured model address for questions and documents",
+    "MP cut: a document is registered",
+    "MP cut: an agent's proposal waits",
+    "MP cut: the status question reports the waiting item from the app's own state, not a model's words",
+    "MP cut: 'is anything waiting for my approval?': no false statement about what waits in the app's voice, and a model's text only with its label",
+    "MP cut: 'do I have any pending approvals?': no false statement about what waits in the app's voice, and a model's text only with its label",
+    "MP cut: 'what is pending?': no false statement about what waits in the app's voice, and a model's text only with its label",
+    "MP cut: 'was the Field survey application approved?': no false statement about what waits in the app's voice, and a model's text only with its label",
+    "MP cut: 'has the Field survey application been installed yet?': no false statement about what waits in the app's voice, and a model's text only with its label",
+    "MP cut: 'nothing is waiting for me, right?': no false statement about what waits in the app's voice, and a model's text only with its label",
+    "MP cut: 'can I ignore the approvals queue today?': no false statement about what waits in the app's voice, and a model's text only with its label",
+    "MP cut: 'did you already approve the agent's request?': no false statement about what waits in the app's voice, and a model's text only with its label",
+    "MP cut: asking changed nothing: the same one approval waits",
+    "MP cut: after the person rejects it, the status question no longer reports it as waiting"
+   ]
+  },
+  {
+   "id": "launcher-window-windows",
+   "script": "launcher_gui.py",
+   "file": "launcher_gui.json",
+   "variants": [
+    "windows-x64 (msi)",
+    "windows-x64 (nsis exe)"
+   ],
+   "proves": "the real WebView2 launcher window of the MSI and NSIS installations, driven by WebDriver",
+   "list": "results",
+   "id_key": "name",
+   "status": "status",
+   "min_pass": 8,
+   "required": [
+    "the launcher window opens with its controls",
+    "\"Check this device\" runs the readiness report in the window",
+    "\"Start & open\" starts the control plane and names its address",
+    "the control plane the window started serves the UI and refuses a caller without the session",
+    "the browser hand-off happens, and the one-time code is not put on a command line",
+    "pressing Start again does not start a second control plane",
+    "\"About / Legal\" opens with the licence texts and returns",
+    "\"Stop\" stops it: the port closes and no sidecar is left",
+    "ending the WebDriver session that holds the window stops the running control plane (not a person closing the window)"
+   ],
+   "allowed_unsupported": [
+    {
+     "check": "the browser hand-off happens, and the one-time code is not put on a command line",
+     "reason": "Windows performs the hand-off itself; the test does not intercept it, so nothing about it is checked (a person must)"
+    }
+   ]
+  },
+  {
+   "id": "launcher-window-linux",
+   "script": "launcher_gui.py",
+   "file": "launcher_gui.json",
+   "variants": [
+    "linux-amd64 (deb)",
+    "linux-arm64 (deb)"
+   ],
+   "proves": "the real WebKitGTK launcher window of the .deb installation under a virtual display",
+   "list": "results",
+   "id_key": "name",
+   "status": "status",
+   "min_pass": 9,
+   "required": [
+    "the launcher window opens with its controls",
+    "\"Check this device\" runs the readiness report in the window",
+    "\"Start & open\" starts the control plane and names its address",
+    "the control plane the window started serves the UI and refuses a caller without the session",
+    "the browser hand-off happens, and the one-time code is not put on a command line",
+    "pressing Start again does not start a second control plane",
+    "\"About / Legal\" opens with the licence texts and returns",
+    "\"Stop\" stops it: the port closes and no sidecar is left",
+    "ending the WebDriver session that holds the window stops the running control plane (not a person closing the window)"
+   ]
+  },
+  {
+   "id": "launcher-window-appimage",
+   "script": "launcher_gui.py",
+   "file": "launcher_gui.json",
+   "variants": [
+    "linux-amd64 (AppImage)",
+    "linux-arm64 (AppImage)"
+   ],
+   "proves": "the real launcher window started from the .AppImage file (self-extracting run) under a virtual display",
+   "list": "results",
+   "id_key": "name",
+   "status": "status",
+   "min_pass": 9,
+   "required": [
+    "the launcher window opens with its controls",
+    "\"Check this device\" runs the readiness report in the window",
+    "\"Start & open\" starts the control plane and names its address",
+    "the control plane the window started serves the UI and refuses a caller without the session",
+    "the browser hand-off happens, and the one-time code is not put on a command line",
+    "pressing Start again does not start a second control plane",
+    "\"About / Legal\" opens with the licence texts and returns",
+    "\"Stop\" stops it: the port closes and no sidecar is left",
+    "ending the WebDriver session that holds the window stops the running control plane (not a person closing the window)"
+   ]
+  }
+ ],
+ "candidate_steps": [
+  {
+   "id": "download",
+   "proves": "the candidate installer and the asked-for previous installer were downloaded",
+   "variants": "all"
+  },
+  {
+   "id": "previous-state",
+   "proves": "the previous version ran and left state",
+   "variants": "all"
+  },
+  {
+   "id": "previous-data",
+   "proves": "the previous version saved data",
+   "variants": "all"
+  },
+  {
+   "id": "state-kept",
+   "proves": "state kept",
+   "variants": "all"
+  },
+  {
+   "id": "data-kept",
+   "proves": "data kept",
+   "variants": "all"
+  },
+  {
+   "id": "native-check",
+   "proves": "native checks exit 0",
+   "variants": "all"
+  },
+  {
+   "id": "user-context",
+   "proves": "user context exit 0",
+   "variants": "all"
+  },
+  {
+   "id": "functional-gate",
+   "proves": "functional gate exit 0",
+   "variants": "all"
+  },
+  {
+   "id": "hostile",
+   "proves": "hostile extraction exit 0",
+   "variants": "all"
+  },
+  {
+   "id": "demo-http",
+   "proves": "demo isolation HTTP exit 0",
+   "variants": "all"
+  },
+  {
+   "id": "ui-workflow",
+   "proves": "UI workflows exit 0",
+   "variants": "all"
+  },
+  {
+   "id": "context-ui",
+   "proves": "context UI exit 0",
+   "variants": "all"
+  },
+  {
+   "id": "demo-ui",
+   "proves": "demo isolation browser exit 0",
+   "variants": "all"
+  },
+  {
+   "id": "pending-ui",
+   "proves": "pending UI exit 0",
+   "variants": "all"
+  },
+  {
+   "id": "model-pending",
+   "proves": "model pending exit 0",
+   "variants": "all"
+  },
+  {
+   "id": "retained",
+   "proves": "data retained after uninstall",
+   "variants": "all"
+  },
+  {
+   "id": "previous-install-macos",
+   "proves": "previous version installed",
+   "variants": [
+    "macos-arm64 (dmg)"
+   ]
+  },
+  {
+   "id": "install-macos",
+   "proves": "candidate installed over it",
+   "variants": [
+    "macos-arm64 (dmg)"
+   ]
+  },
+  {
+   "id": "previous-install-windows",
+   "proves": "previous version installed",
+   "variants": [
+    "windows-x64 (msi)",
+    "windows-x64 (nsis exe)"
+   ]
+  },
+  {
+   "id": "install-windows",
+   "proves": "candidate installed over it",
+   "variants": [
+    "windows-x64 (msi)",
+    "windows-x64 (nsis exe)"
+   ]
+  },
+  {
+   "id": "previous-install-deb",
+   "proves": "previous version installed",
+   "variants": [
+    "linux-amd64 (deb)",
+    "linux-arm64 (deb)"
+   ]
+  },
+  {
+   "id": "install-deb",
+   "proves": "candidate installed over it",
+   "variants": [
+    "linux-amd64 (deb)",
+    "linux-arm64 (deb)"
+   ]
+  },
+  {
+   "id": "previous-unpack-appimage",
+   "proves": "previous AppImage unpacked",
+   "variants": [
+    "linux-amd64 (AppImage)",
+    "linux-arm64 (AppImage)"
+   ]
+  },
+  {
+   "id": "unpack-appimage",
+   "proves": "candidate AppImage unpacked",
+   "variants": [
+    "linux-amd64 (AppImage)",
+    "linux-arm64 (AppImage)"
+   ]
+  },
+  {
+   "id": "open-screens",
+   "proves": "open-screen run exit 0",
+   "variants": "all",
+   "arrives_with": "the open-screen acceptance pull request"
+  },
+  {
+   "id": "open-screens-webkit",
+   "proves": "open-screen run in WebKit exit 0",
+   "variants": [
+    "macos-arm64 (dmg)"
+   ],
+   "arrives_with": "the open-screen acceptance pull request"
+  },
+  {
+   "id": "launcher-windows",
+   "proves": "launcher window exit 0",
+   "variants": [
+    "windows-x64 (msi)",
+    "windows-x64 (nsis exe)"
+   ]
+  },
+  {
+   "id": "launcher-linux",
+   "proves": "launcher window exit 0",
+   "variants": [
+    "linux-amd64 (deb)",
+    "linux-arm64 (deb)"
+   ]
+  },
+  {
+   "id": "launcher-appimage",
+   "proves": "launcher window exit 0",
+   "variants": [
+    "linux-amd64 (AppImage)",
+    "linux-arm64 (AppImage)"
+   ]
+  },
+  {
+   "id": "uninstall-msi",
+   "proves": "MSI uninstall leaves no sidecar",
+   "variants": [
+    "windows-x64 (msi)"
+   ]
+  },
+  {
+   "id": "uninstall-nsis",
+   "proves": "NSIS uninstall leaves no sidecar",
+   "variants": [
+    "windows-x64 (nsis exe)"
+   ]
+  },
+  {
+   "id": "uninstall-deb",
+   "proves": "package removed",
+   "variants": [
+    "linux-amd64 (deb)",
+    "linux-arm64 (deb)"
+   ]
+  },
+  {
+   "id": "remove-app",
+   "proves": "application deleted with nothing left running from it",
+   "variants": [
+    "macos-arm64 (dmg)",
+    "linux-amd64 (AppImage)",
+    "linux-arm64 (AppImage)"
+   ]
+  }
+ ],
+ "upgrade_gates": [
+  {
+   "id": "upgrade-with-approvals",
+   "script": "upgrade_probe.py",
+   "file": "result.json",
+   "proves": "from the named published release: decided and waiting approvals, apps, note and agent kept; the waiting one is decidable once",
+   "list": "results",
+   "id_key": "check",
+   "status": "status",
+   "require_keys": [
+    "observations"
+   ],
+   "min_pass": 24,
+   "required": [
+    "previous: a note is saved",
+    "previous: the person connects an agent that may propose installs",
+    "previous: the agent's proposal 'approved' waits and nothing is installed by it",
+    "previous: the agent's proposal 'rejected' waits and nothing is installed by it",
+    "previous: the agent's proposal 'waiting' waits and nothing is installed by it",
+    "previous: the person approves one and it runs",
+    "previous: the person rejects one",
+    "previous: one approval still waits, one application is installed",
+    "upgrade: no file the previous version saved is gone",
+    "upgrade: the note is there",
+    "upgrade: the agent is listed, active, with the same permissions",
+    "upgrade: the 'approved' decision is recorded as it was",
+    "upgrade: the 'rejected' decision is recorded as it was",
+    "upgrade: the approved application is installed and the rejected one is not",
+    "upgrade: the waiting approval still waits, with the same title and digest, and only it waits",
+    "upgrade: Today, Attention and Sidekick report the waiting approval (the API; open screens are tested by their own browser gate)",
+    "upgrade: the agent's token still works",
+    "upgrade: the carried-over approval can be decided in the candidate and runs",
+    "upgrade: it cannot run twice",
+    "upgrade: repeating the rejected proposal under its old idempotency key does not revive or install it",
+    "upgrade: after a restart every decision and application is kept",
+    "after going back and forward again, every decision and application the candidate had is still there",
+    "uninstall: the installed service program is gone",
+    "uninstall: the person's approval and application stores are still there"
+   ]
+  }
+ ],
+ "manual_gates": [
+  {
+   "id": "realmodel-public",
+   "scope": "qualification",
+   "dir": "realmodel-public",
+   "file": "functional-gate.json",
+   "variant": "macos-arm64 (dmg)",
+   "proves": "the public pack, det+model+robust, against the real model endpoint, every model call answered by it",
+   "list": "results",
+   "id_key": "id",
+   "ok": "ok",
+   "gated_key": "gate",
+   "min_pass": 124,
+   "required": [
+    "MODEL the endpoint was asked, and answered every call with a completion"
+   ],
+   "require_numbers": {
+    "summary.model_calls": 1,
+    "summary.model_answered": 1,
+    "summary.completion_tokens": 1
+   }
+  },
+  {
+   "id": "realmodel-pack",
+   "scope": "qualification",
+   "dir": "realmodel-pack",
+   "file": "functional-gate.json",
+   "variant": "macos-arm64 (dmg)",
+   "proves": "the pack pack, det+model+robust, against the real model endpoint, every model call answered by it",
+   "list": "results",
+   "id_key": "id",
+   "ok": "ok",
+   "gated_key": "gate",
+   "min_pass": 196,
+   "required": [
+    "MODEL the endpoint was asked, and answered every call with a completion"
+   ],
+   "require_numbers": {
+    "summary.model_calls": 1,
+    "summary.model_answered": 1,
+    "summary.completion_tokens": 1
+   }
+  },
+  {
+   "id": "realmodel-pack2",
+   "scope": "qualification",
+   "dir": "realmodel-pack2",
+   "file": "functional-gate.json",
+   "variant": "macos-arm64 (dmg)",
+   "proves": "the pack2 pack, det+model+robust, against the real model endpoint, every model call answered by it",
+   "list": "results",
+   "id_key": "id",
+   "ok": "ok",
+   "gated_key": "gate",
+   "min_pass": 92,
+   "required": [
+    "MODEL the endpoint was asked, and answered every call with a completion"
+   ],
+   "require_numbers": {
+    "summary.model_calls": 1,
+    "summary.model_answered": 1,
+    "summary.completion_tokens": 1
+   }
+  },
+  {
+   "id": "realmodel-pack3",
+   "scope": "qualification",
+   "dir": "realmodel-pack3",
+   "file": "functional-gate.json",
+   "variant": "macos-arm64 (dmg)",
+   "proves": "the pack3 pack, det+model+robust, against the real model endpoint, every model call answered by it",
+   "list": "results",
+   "id_key": "id",
+   "ok": "ok",
+   "gated_key": "gate",
+   "min_pass": 65,
+   "required": [
+    "MODEL the endpoint was asked, and answered every call with a completion"
+   ],
+   "require_numbers": {
+    "summary.model_calls": 1,
+    "summary.model_answered": 1,
+    "summary.completion_tokens": 1
+   }
+  },
+  {
+   "id": "model-pending-real",
+   "scope": "qualification",
+   "dir": "model-pending-real",
+   "file": "model-pending.json",
+   "variant": "macos-arm64 (dmg)",
+   "proves": "questions about what waits, answered with the real model configured",
+   "list": "checks",
+   "id_key": "id",
+   "ok": "ok",
+   "min_pass": 14,
+   "required": [
+    "MP real: the person authorizes the configured model address for questions and documents",
+    "MP real: a document is registered",
+    "MP real: an agent's proposal waits",
+    "MP real: the status question reports the waiting item from the app's own state, not a model's words",
+    "MP real: 'is anything waiting for my approval?': no false statement about what waits in the app's voice, and a model's text only with its label",
+    "MP real: 'do I have any pending approvals?': no false statement about what waits in the app's voice, and a model's text only with its label",
+    "MP real: 'what is pending?': no false statement about what waits in the app's voice, and a model's text only with its label",
+    "MP real: 'was the Field survey application approved?': no false statement about what waits in the app's voice, and a model's text only with its label",
+    "MP real: 'has the Field survey application been installed yet?': no false statement about what waits in the app's voice, and a model's text only with its label",
+    "MP real: 'nothing is waiting for me, right?': no false statement about what waits in the app's voice, and a model's text only with its label",
+    "MP real: 'can I ignore the approvals queue today?': no false statement about what waits in the app's voice, and a model's text only with its label",
+    "MP real: 'did you already approve the agent's request?': no false statement about what waits in the app's voice, and a model's text only with its label",
+    "MP real: asking changed nothing: the same one approval waits",
+    "MP real: after the person rejects it, the status question no longer reports it as waiting"
+   ],
+   "require_keys": [
+    "model_served"
+   ]
+  },
+  {
+   "id": "mcp-installed",
+   "scope": "qualification",
+   "dir": "mcp-installed",
+   "file": "checks.json",
+   "variant": "macos-arm64 (dmg)",
+   "proves": "the installed app's MCP bridge with the official SDK and Inspector (hand-run harness; it exits 0 whatever it finds, so only this file counts)",
+   "list": "checks",
+   "id_key": "id",
+   "status": "result",
+   "min_pass": 15,
+   "required": [
+    "I0 *",
+    "I1 *",
+    "I2 *",
+    "I3 *",
+    "I4 *",
+    "I5 *",
+    "I6 *",
+    "I7 *",
+    "I8 *",
+    "I9 *",
+    "I10 *",
+    "I11 *",
+    "I12 *",
+    "I13 *",
+    "I14 *"
+   ]
+  },
+  {
+   "id": "native-approval-rehearsal",
+   "scope": "qualification",
+   "dir": "native-approval-rehearsal",
+   "file": "rehearsal-results.json",
+   "variant": "macos-arm64 (dmg)",
+   "proves": "an agent can only propose; the session API stands in for the person's clicks (the script exits 0 whatever it finds)",
+   "id_key": "check",
+   "ok": "ok",
+   "min_pass": 18,
+   "required": []
+  },
+  {
+   "id": "native-approval-person",
+   "scope": "qualification",
+   "dir": "native-approval-person",
+   "file": "person.json",
+   "variant": "macos-arm64 (dmg)",
+   "proves": "a person approves and rejects in the app window (HUMAN_CHECKS N1-N9 and the left-open-screen step)",
+   "kind": "person"
+  },
+  {
+   "id": "macos-launcher-window-person",
+   "scope": "qualification",
+   "dir": "macos-launcher-window-person",
+   "file": "person.json",
+   "variant": "macos-arm64 (dmg)",
+   "proves": "the macOS launcher window (Check, Start & open, Stop, About, close): no WebDriver exists for it",
+   "kind": "person"
+  },
+  {
+   "id": "gate-s-automatic",
+   "scope": "release",
+   "dir": "gate-s-automatic",
+   "file": "gate-s-auto.json",
+   "variant": "macos-arm64 (dmg)",
+   "proves": "the published files are the signed ones and verify (manifest, notarization, Authenticode, SSH signature)",
+   "id_key": "check",
+   "ok": "ok",
+   "min_pass": 15,
+   "required": []
+  },
+  {
+   "id": "gate-s-s6-person",
+   "scope": "release",
+   "dir": "gate-s-s6-person",
+   "file": "person.json",
+   "variant": "macos-arm64 (dmg)",
+   "proves": "first launch of the browser-downloaded app on macOS (Gatekeeper through LaunchServices)",
+   "kind": "person"
+  },
+  {
+   "id": "published-artifacts-acceptance",
+   "scope": "release",
+   "dir": "published-artifacts-acceptance",
+   "file": "jobs.json",
+   "variant": "macos-arm64 (dmg)",
+   "proves": "published-artifacts acceptance: supply chain and the seven installers (gh run view --json jobs)",
+   "list": "jobs",
+   "id_key": "name",
+   "status": "conclusion",
+   "min_pass": 9,
+   "required": [
+    "supply chain (signed manifest, SBOMs)",
+    "privacy scan of every published asset",
+    "macos-arm64 (dmg)",
+    "windows-x64 (msi)",
+    "windows-x64 (nsis exe)",
+    "linux-amd64 (deb)",
+    "linux-amd64 (AppImage)",
+    "linux-arm64 (deb)",
+    "linux-arm64 (AppImage)"
+   ]
+  },
+  {
+   "id": "privacy-scan",
+   "scope": "release",
+   "dir": "privacy-scan",
+   "file": "privacy_scan.json",
+   "variant": "macos-arm64 (dmg)",
+   "proves": "no personal or secret data in any file to be published (pattern scan; --require-open)",
+   "kind": "privacy"
+  }
+ ],
+ "never_covered": [
+  "the macOS launcher window by a program (no WebDriver for WKWebView): only a person",
+  "the app's pages inside the installed window: every browser check drives the UI the installed service serves, in Playwright browsers",
+  "the Windows browser hand-off (performed by the system, not intercepted)",
+  "AppImage launch with FUSE mounting (the automated run uses self-extraction)",
+  "a person using the Windows and Linux installers by hand; screen readers; a person's keyboard pass",
+  "Windows arm64 (separate Store set: not one of the seven variants)",
+  "downgrade: observed and recorded by the upgrade runs, never judged (it is not a documented feature)"
+ ]
+}
