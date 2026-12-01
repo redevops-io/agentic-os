@@ -442,18 +442,52 @@ class SampleProjectionProvider:
         return feed
 
     def today_item(self, pid: str, item_id: str, session: str = "", targets=None, identity_id=None) -> dict:
+        """One item of the Today feed, in detail. Every item the feed lists has a detail here: a governed case in full (sample Today), and any
+        other item (a priority, an attention row, an approval waiting for the person) as the read-only record it is, with, for an approval, the
+        authoritative card from the pending reader. Anything else, including an approval that was decided or is not this caller's, is the same 404."""
         from agentic_os.today import TodayError
+        missing = TodayError(404, "not_found", "no such work item")
+        if pid not in {str(p.get("id")) for p in self.projects()}:
+            raise missing                                         # a project this deployment does not have has no items
+        if item_id.startswith("approval:"):
+            card = self._approval_card(item_id)
+            if card is None:
+                raise missing
+            hit = next((i for i in self.today(pid, session)["items"] if item_id in (i.get("source_refs") or [])), None)
+            return self._approval_detail(hit or {"id": item_id, "user_title": f"{card.application}: {card.title}", "state": "needs_action", "kind": "signal",
+                                                 "reason": card.state_words, "source_refs": [item_id], "source_app": "Approvals"}, card)
         t = self._today(pid, session)
         try:
             return t.item(item_id, targets=targets, identity_id=identity_id)
         except TodayError as e:
-            if e.status != 404:
+            if e.status not in (404, 501):                        # 501: this Today has no governed cases, so it is read-only: its items are still listed
                 raise
-            err = e
         hit = next((i for i in self.today(pid, session)["items"] if i["id"] == item_id), None)
         if hit is None:
-            raise err
-        return {**hit, "why": hit["reason"], "evidence": [], "action": None, "history": [], "receipt": None}
+            raise missing
+        ref = next((r for r in (hit.get("source_refs") or []) if isinstance(r, str) and r.startswith("approval:")), "")
+        return self._approval_detail(hit, self._approval_card(ref) if ref else None, approval_item=bool(ref))
+
+    def _approval_card(self, item_id: str):
+        """The card an ``approval:`` item names, among those the caller of this request may see (the pending reader); None otherwise."""
+        from agentic_os.projects.approval_center import find_by_item_id
+        read = getattr(self, "pending", None)
+        if read is None:
+            return None
+        pending = read()
+        if pending.state == "ok":
+            return find_by_item_id(pending.cards, item_id)
+        if pending.state == "stale":
+            return find_by_item_id(pending.last_known, item_id)
+        return None
+
+    @staticmethod
+    def _approval_detail(hit: dict, card: Any, approval_item: bool = True) -> dict:
+        detail = {**hit, "why": hit.get("reason", ""), "evidence": [], "action": None, "history": [], "receipt": None}
+        if approval_item:
+            from agentic_os.projects.desktop_api import _card
+            detail["approval"] = _card(card) if card is not None else None
+        return detail
 
     def _require_decider(self) -> None:
         """A requester whose tenant has an approver is identified and keeps its access, but does not decide."""
@@ -2349,8 +2383,8 @@ def _approval_items(decide: Any, dismiss: Any) -> List[dict]:
         rows.append({"source_app": "Approvals", "subject": f"{c.application}: {c.title}"[:200],
                      "proposed_action": "Open Approvals and dismiss" if dismissal else "Open Approvals and decide", "action": "request_approval",
                      "rationale": (c.dismissal_reason if dismissal else (c.state_words or "Waiting for a decision") + who),
-                     "confidence": 1.0, "priority": 1.0, "risk_tier": "", "requires_approval": True, "candidate_id": f"approval:{c.ref}",
-                     "dedupe_key": f"approval:{c.ref}", "action_kind": "approval", "requires_dismissal": dismissal})
+                     "confidence": 1.0, "priority": 1.0, "risk_tier": "", "requires_approval": True, "candidate_id": c.item_id,
+                     "dedupe_key": c.item_id, "action_kind": "approval", "requires_dismissal": dismissal})
     return rows
 
 
@@ -2406,11 +2440,11 @@ def _approval_attention(pending_decisions: Optional[Callable[[], Any]]) -> List[
     (not for ``forbidden``: that caller is told nothing about the person's approvals)."""
     pending = _read_pending(pending_decisions)
     decide, dismiss = _shown(pending)
-    rows = [{"id": f"approval:{c.ref}", "kind": "approval", "title": f"{c.application}: {c.title}"[:200],
+    rows = [{"id": c.item_id, "kind": "approval", "title": f"{c.application}: {c.title}"[:200],
              "reason": (c.dismissal_reason if c.requires_dismissal else c.state_words or "Waiting for a decision"),
              "consequence": "Nothing changes until you decide." if not c.requires_dismissal else "It will not be done: you can only dismiss it.",
              "available_actions": ["Open Approvals"], "priority": 90, "requires_dismissal": c.requires_dismissal,
-             "dedupe_key": f"approval:{c.ref}", **_prov("project", f"approvals:{c.ref}")} for c in decide + dismiss]
+             "dedupe_key": c.item_id, **_prov("project", c.item_id)} for c in decide + dismiss]
     if pending.state in ("unavailable", "stale", "unsupported"):
         rows.append({"id": "approvals:unavailable", "kind": "unavailable", "title": pending.cannot_tell()[:200], "reason": pending.reason,
                      "consequence": "What waits for you in Approvals may not be shown here.", "available_actions": ["Open Approvals"], "priority": 95,

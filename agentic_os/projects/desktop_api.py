@@ -49,6 +49,7 @@ def _card(card: Any) -> Dict[str, Any]:
     out["changes"] = [{"label": k, "value": v} for k, v in card.changes]
     out["outcome"] = [{"label": k, "value": v} for k, v in card.outcome]
     out["ref"] = card.ref
+    out["item_id"] = card.item_id                 # how Today, Attention and the dashboards name this approval: one URL-safe segment
     return out
 
 

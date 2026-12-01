@@ -67,7 +67,7 @@ def test_what_needs_me_says_nothing_needs_you_when_nothing_does_and_lists_only_w
         if not waiting:
             assert r["items"] == [] and r["text"] == "Nothing needs you right now."
         else:
-            assert sorted(i["candidate_id"] for i in r["items"]) == sorted("approval:" + c["ref"] for c in waiting)
+            assert sorted(i["candidate_id"] for i in r["items"]) == sorted(c["item_id"] for c in waiting)
             assert r["text"].startswith("%d approval%s waiting for you" % (len(waiting), " is" if len(waiting) == 1 else "s are")) and "Nothing needs you" not in r["text"]
 
 

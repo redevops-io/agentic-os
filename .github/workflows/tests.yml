@@ -116,3 +116,25 @@ jobs:
         run: |
           git diff --exit-code
           test -z "$(git status --porcelain --untracked-files=all)" || { git status --short; echo "untracked files left by tests"; exit 1; }
+
+  windows-routes:
+    # The Today item detail and the static-file path handling, run natively on Windows (pure Python, no installer): the 0.1.9 candidate failed Windows acceptance
+    # because a path with ``:`` that no route claimed reached the static files and the operating system refused it (WinError 123, a 500). These tests are the
+    # same files as the Linux gate runs; here the operating system is the real one. Not a required check: the Linux `pytest` job above stays the merge gate.
+    name: windows (today item detail and static paths)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      AGENTIC_OS_SKIP_UI_FETCH: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install the package with the projects, mcp and duckdb extras
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[duckdb,mcp,projects]" "pytest>=8.0" httpx
+      - name: The static files and the Today item detail, on Windows
+        run: python -m pytest -q -p no:cacheprovider -rfEs tests/test_static_paths.py tests/test_sidecar_http_paths.py tests/test_today_item_detail.py
