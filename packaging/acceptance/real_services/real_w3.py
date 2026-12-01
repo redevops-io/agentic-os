@@ -127,6 +127,26 @@ def build(root: str, w3dir: str, ctx, st_pz, st_tw, st_vx, pz_base: str, tw_key:
     return svc, m, center
 
 
+RETRIED = []
+
+
+def with_retry(mount) -> None:
+    """A proposal refused because a service could not be asked (code channels_unreadable or asset_source_unavailable) is made again after a pause: a real Postiz that was restarted a minute ago
+    answers late. Every such refusal is recorded in the evidence; nothing else is retried."""
+    real = mount.service.propose
+
+    def propose(*a, **kw):
+        for attempt in range(5):
+            out = real(*a, **kw)
+            if out.code in ("channels_unreadable", "asset_source_unavailable") and attempt < 4:
+                RETRIED.append({"code": out.code, "attempt": attempt + 1})
+                time.sleep(6)
+                continue
+            return out
+        return out
+    mount.service.propose = propose
+
+
 def main(out_path: str) -> int:
     ev = Evidence("w3-vibexgen-real", "operator+postiz+twenty")
     vx, pz = state("operator"), state("postiz")
@@ -163,6 +183,7 @@ def main(out_path: str) -> int:
     ctx.add({"kind": "convention", "key": "qualify.criteria", "value": {"id": "postcode", "label": "Postcode", "when": {"field": "postcode", "op": "!=", "value": ""}, "weight": 1, "required": False}}, actor="owner")
     svc, m, center = build(root, w3dir, ctx, pz, tw_st, vx, pz_base, "", mail_url)
     m.desk.bind(context_store=ctx)
+    with_retry(m)
     op = m.operator
     T = m.tenant
     ids = {}
@@ -311,6 +332,8 @@ def main(out_path: str) -> int:
         def approved_not_run(text):
             # a publication is (file, connection, channel, mode, time): the same file at another time is another publication, which is how these cases get their own
             q = m.service.propose("schedule", binding_id="b-pub", asset={"asset_id": media.public_id(exp_a), "sha256": info.sha256}, channel_ref=pz["channel_id"], text=text, scheduled_for=later(next(ctr) + 0.1))
+            if svc.approvals.get(T, q.effect_id) is None:
+                raise RuntimeError(f"the proposal made no effect: {q.state} {q.code}")
             svc.boundary.approve(T, q.effect_id, approver="person:local-owner")
             return q
         n0 = len(P.posts())
@@ -394,6 +417,7 @@ def main(out_path: str) -> int:
         check("the-sidecar-was-killed-after-postiz-accepted-the-post", bool(reached) and len(held) == 1, f"proxy saw the accepted POST: {bool(reached)}; postiz holds {len(held)}; proxy log {[(e['method'], e['path'][-12:], e['mode'], e['upstream_status']) for e in proxy.log[-6:]]}; child stderr {child.stderr.read()[-300:] if child.stderr else ''}", [REAL_PZ], ops="write")
         svc2, m2, center2 = build(root, w3dir, ctx, pz, tw_st, vx, pz_base, "", mail_url)
         m2.desk.bind(context_store=ctx)
+        with_retry(m2)
         r = m2.service.execute(q.effect_id)
         svc2.boundary.reconcile_pending(T)
         held = [x for x in P.posts() if f"killed during this one {RUN}" in (x.get("content") or "")]
@@ -456,6 +480,7 @@ def main(out_path: str) -> int:
         ev.fact("attribution_reaches_twenty_itself", "october-workshop" in o_text or utm.get("utm_content", "") in o_text)
         ev.fact("attribution_lives_in", "W1's lead record and W3's publication ledger; Twenty holds the person and the opportunity" if not ("october-workshop" in o_text) else "also in the Twenty opportunity")
         check("w3-and-w1-audit-chains-verify", bool(svc3.approvals.verify_audit()), "", [], ops="read")
+        ev.fact("transient_refusals_retried", RETRIED)
         ev.fact("postiz_calendar_when_it_was_stopped", ids["calendar_end_of_phase_a"])
     except Exception as e:  # noqa: BLE001
         import traceback
