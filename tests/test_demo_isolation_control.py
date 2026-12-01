@@ -15,6 +15,19 @@ from tests._demo_isolation_support import COMMAND, REPO, di, root, sentinels
 
 STATIC = di.static_vocabulary()
 
+#: Named by the shipped connector catalogue AND by the demo. With the connectors installed, as in the real app, these were all subtracted as "what a real installation says by itself".
+NINE = ("apollo", "ayrshare", "cold outreach", "gmail", "hubspot", "polar", "whatsapp", "whatsapp business", "whatsapp_business")
+
+
+def guide(provider, name, about, **over):
+    """A card exactly as the connector package's guide describes it (the package itself need not be installed to test the rule)."""
+    return dict({"provider": provider, "display_name": name, "used_for": about, "state": "NOT_CONNECTED", "health": "mut", "verified": "", "capabilities": [],
+                 "setup_url": "https://example.test/keys", "manual_steps": ["Copy the key."], "required_scopes": [], "credential_fields": [{"name": "api_key", "label": "API key", "secret": True}],
+                 "source_runtime": "connector", "source_refs": ["app:" + provider, "guide:" + provider]}, **over)
+
+
+GUIDES = {"hubspot": guide("hubspot", "HubSpot", "CRM: contacts and deals."), "klaviyo": guide("klaviyo", "Klaviyo", "Email and SMS marketing.")}
+
 
 @pytest.fixture(scope="module")
 def hosted_demo():
@@ -42,6 +55,13 @@ def test_the_sentinels_are_derived_from_the_sample_fixtures_and_are_many():
         assert name in sent.names or any(name in w for w in sent.whole), name
     for entity in ("stripe", "hubspot", "whatsapp business", "customer policy docs", "crm database", "s3 archive", "weekly prospecting"):
         assert entity in sent.entities or any(entity in w for w in sent.whole), entity
+    # all nine are watched as entities whether or not the connector package is installed (it is, in the real app), and the app names also as app names
+    for name in NINE:
+        assert name in sent.entities, name
+    assert "cold outreach" in sent.names and "cold outreach" in sent.whole
+    for name in set(NINE) - {"cold outreach"}:
+        assert name in sent.apps and name in sent.providers, name
+    assert set(sent.export()["providers"]) == sent.apps                    # and the browser sweep is given them
     assert ("indexed", 391) in sent.numbers and ("files", 12045) in sent.numbers
 
 
@@ -127,14 +147,56 @@ def test_the_judge_catches_each_kind_of_leak_in_a_get_response():
     assert di.judge_sweep({"/api/projects": (200, [{"id": "main", "name": "Operations", "health": "ok", "sample": True}])}, sent)
     assert di.judge_sweep({"/api/projects/main/runtime": (200, {"apps": [{"name": "Real", "state": "ok"}], "sources": [], "models": []})}, sent)
     assert di.judge_sweep({"/api/projects/main/missions": (200, [{"id": "m-1", "title": "A mission that does not exist"}])}, sent)
-    catalogue = [{"provider": "acme", "display_name": "Acme", "state": "NOT_CONNECTED", "verified": "", "capabilities": [], "source_runtime": "connector"}]
-    assert not di.judge_sweep({"/api/projects/main/apps": (200, catalogue)}, sent)                       # what could be connected is not what is connected
-    assert di.judge_sweep({"/api/projects/main/apps": (200, [dict(catalogue[0], state="VERIFIED_READ")])}, sent)
-    assert di.judge_sweep({"/api/projects/main/apps": (200, [dict(catalogue[0], verified="Verified 2 days ago")])}, sent)
-    assert di.judge_sweep({"/api/projects/main/apps": (200, [dict(catalogue[0], source_runtime="connector", capabilities=["chat.message.send"])])}, sent)
+    # what could be connected is not what is connected: a card that is EXACTLY a shipped guide, not connected, passes (and only there) ...
+    shipped = list(GUIDES.values())
+    assert not di.judge_sweep({"/api/projects/main/apps": (200, shipped)}, sent, guides=GUIDES)
+    assert not di.judge_sweep({"/api/projects/main/overview": (200, {"apps": shipped})}, sent, guides=GUIDES)
+    # ... a card that is not (a made-up app; a changed description; an added field; connected in any way) does not
+    hubspot = GUIDES["hubspot"]
+    odd = {"made up app": guide("acme", "Acme", "Invoices."), "a changed description": dict(hubspot, used_for="CRM: contacts, deals and Sarah Chen's refund."),
+           "an added field": dict(hubspot, note="verified"), "a missing field": {k: v for k, v in hubspot.items() if k != "setup_url"},
+           "connected": dict(hubspot, state="VERIFIED_READ"), "verified": dict(hubspot, verified="Verified 2 days ago"), "healthy": dict(hubspot, health="ok"),
+           "with capabilities": dict(hubspot, capabilities=["chat.message.send"]), "not from the connector": dict(hubspot, source_runtime="sample")}
+    for why, row in odd.items():
+        assert di.judge_sweep({"/api/projects/main/apps": (200, [row])}, sent, guides=GUIDES), why
+        assert di.judge_sweep({"/api/projects/main/apps": (200, shipped + [row])}, sent, guides=GUIDES), why
+    # ... the same exact card on any other route names an app outside the catalogue ...
+    for path in ("/api/projects/main/sources", "/api/projects/main/runtime", "/api/projects/main/today", "/api/x"):
+        assert any("hubspot" in p for p in di.judge_sweep({path: (200, [hubspot])}, sent, guides=GUIDES)), path
+    # ... and where the package cannot be read nothing is exempt: a listed catalogue is a problem that says it cannot be verified
+    unverifiable = di.judge_sweep({"/api/projects/main/apps": (200, shipped)}, sent, guides={})
+    assert unverifiable and any("cannot be verified" in p for p in unverifiable)
     assert di.judge_sweep({"/api/projects/main/sources": (200, [])}, sent, sources_expected=1)          # a registered folder that is not listed is as wrong as one not registered
     assert di.judge_sweep({"/api/x": (500, {"detail": "boom"})}, sent) and not di.judge_sweep({"/api/x": (501, {"detail": "unsupported"})}, sent)
     assert not di.judge_sweep({"/api/projects/main/missions": (200, [])}, sent)
+
+
+def test_a_page_that_repeats_the_address_asked_for_is_not_the_installations_word():
+    sent, _, _ = sentinels()
+    page = '<input type="hidden" name="next" value="/approvals/apps/hubspot"><p>Sign in to approve</p>'
+    assert not di.judge_sweep({"/approvals/apps/hubspot": (200, page)}, sent, guides=GUIDES)
+    named = page + "<p>HubSpot is connected and ready.</p>"
+    assert di.judge_sweep({"/approvals/apps/hubspot": (200, named)}, sent, guides=GUIDES)                  # only the echo is removed, nothing else the page says
+    assert di.judge_sweep({"/approvals/apps/other": (200, page)}, sent, guides=GUIDES)                     # and only of its own address
+
+
+def test_the_exemption_is_not_taken_from_the_app_under_test():
+    """The guides come from the connector package imported by the checker, never from a route of the app being judged."""
+    import inspect
+    assert "apps_from_setup_guides" not in inspect.getsource(di.shipped_guide_rows)
+    assert "redevops_connectors" in inspect.getsource(di.shipped_guide_rows)
+
+
+def test_the_catalogue_does_not_subtract_what_the_demo_says():
+    """The sentinels are derived with the shipped catalogue and a page's echo removed from what a real installation says (``derive_sentinels``)."""
+    sent, _, meta = sentinels()
+    try:
+        import redevops_connectors  # noqa: F401
+        assert meta["shipped_guides"] >= 10
+    except ImportError:
+        assert meta["shipped_guides"] == 0
+    for name in NINE:
+        assert name in sent.entities, name
 
 
 def test_the_judge_catches_each_kind_of_invented_reply_and_passes_the_honest_ones():
@@ -194,3 +256,19 @@ def test_a_database_proposal_takes_the_demos_address_only_where_the_demo_is_serv
     real = pa.propose_sources("main", "use the CRM database as context", demo_defaults=False)
     assert real.sources == [] and "Nothing was assumed" in " ".join(real.questions)
     assert [s.location for s in pa.propose_sources("main", "the database on db.example.org:5432/mydb", demo_defaults=False).sources if s.kind.value == "database"] == ["db.example.org:5432/mydb"]
+
+
+def test_a_skipped_browser_state_is_a_problem():
+    assert di.ui_state_problems({"label": "x", "skipped": "no Chromium for Playwright", "problems": []}) == ["not run: no Chromium for Playwright"]
+    assert di.ui_state_problems({"label": "x", "problems": []}) == ["the browser sweep did not say what it reached"]
+    assert di.ui_state_problems({"label": "x", "screens": 80, "responses": 90, "problems": []}) == []
+    assert di.too_few_responses(199) and not di.too_few_responses(200)
+
+
+def test_the_browser_sweep_waits_for_conditions_and_swallows_no_click():
+    """No fixed pause stands in for a result, and a press that fails is a problem, not a skipped screen."""
+    source = (REPO / "packaging" / "acceptance" / "demo_isolation_ui.mjs").read_text(encoding="utf-8")
+    assert "waitForTimeout" not in source and "waitForLoadState" not in source
+    assert source.count("setTimeout") == 1 and "const nap = " in source           # the interval between two looks of a condition: nothing else sleeps
+    assert ".catch(() => { })" not in source and ".catch(() => {})" not in source.replace("catch(() => false)", "")
+    assert "not reached" in source and "MIN_SCREENS" in source and "MIN_RESPONSES" in source and "CONTROL_SCREENS" in source
