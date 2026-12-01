@@ -5,6 +5,10 @@ currency. Every object carries :class:`Provenance`: which provider it came from,
 (what verification re-reads), evidence refs to the raw payload, and bitemporal timestamps —
 ``observed_at`` (when ReDevOps saw it) vs ``known_at`` (the provider's own fact time). The raw provider
 payload is NOT inlined; it stays an evidence artifact referenced by ``evidence_refs``.
+
+Status: DEPRECATED in favour of ``runtime_contracts.business`` (tenant-scoped, ``Money``, typed extensions, ``rcv1``
+identity; a message is an ``InteractionEvent``). Nothing here is removed or changed: ``promote.py`` in this package maps
+every class both ways, and removal waits for the migration steps in ``docs/integrations/CONTRACTS.md``.
 """
 from __future__ import annotations
 
