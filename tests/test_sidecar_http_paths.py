@@ -48,6 +48,14 @@ def person(d, path, **kw):
     return raw(d, path, headers={"x-agentic-session": d.session["x-agentic-session"], **kw.pop("headers", {})}, **kw)
 
 
+def logtail(d, n=2500):
+    """What the sidecar itself said (its stderr), for a failure message."""
+    try:
+        return "\n--- sidecar log ---\n" + (d.home / f"serve-{d.runs}.log").read_text(errors="replace")[-n:]
+    except OSError:
+        return ""
+
+
 def j(data):
     try:
         return json.loads(data)
@@ -78,7 +86,7 @@ BAD_PATHS = ["/%2e%2e/%2e%2e/etc/passwd", "/..%2f..%2fsecret", "/assets/..%5c..%
 @pytest.mark.parametrize("path", BAD_PATHS)
 def test_a_path_that_cannot_name_a_file_is_a_404_on_the_wire(sidecar, path):
     s, h, b = person(sidecar, path)
-    assert s == 404, (path, s, b[:200])
+    assert s == 404, (path[:80], s, b[:200], logtail(sidecar))
     assert b"root:" not in b and b"[fonts]" not in b
 
 
@@ -109,7 +117,7 @@ def test_the_detail_of_a_waiting_approval_over_the_wire_is_the_authoritative_car
             assert got["approval"][k] == card[k], (ident, k)
     # the old slash form is a plain 404 (it used to reach the static files: a 500 on Windows)
     s, h, b = person(d, "/api/projects/main/today/approval%3Awrites%2F" + asked["request_id"])
-    assert s == 404 and j(b) is not None
+    assert s == 404 and j(b) is not None, (s, b[:200], logtail(d))
     # a project this installation does not have, and an unknown item
     assert person(d, "/api/projects/customer-ops/today/" + quote(card["item_id"], safe=""))[0] == 404
     assert person(d, "/api/projects/main/today/approval%3Awrites%3Amission_ffffffffffff")[0] == 404
