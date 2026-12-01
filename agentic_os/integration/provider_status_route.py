@@ -18,7 +18,7 @@ Connectivity checks are the ones the deployment registers; with none registered 
 # No `from __future__ import annotations` here: FastAPI resolves the handlers' annotations (Request, Header) from the enclosing scope.
 import os
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Mapping, Optional
 
 from .provider_status import APPROVAL_STATES, ProviderStatusService
 
