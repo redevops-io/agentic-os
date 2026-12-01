@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import base64
 import datetime
 import hashlib
 import io
@@ -378,11 +379,12 @@ def make_layout(tmp_path, files: dict[str, bytes], n=0) -> Path:
 
 def test_the_image_gate_applies_the_pin_only_to_the_named_image(monkeypatch, capsys, tmp_path):
     monkeypatch.setattr(ps, "LICENCE_FILE_PINS", (FILE_PIN,))
-    monkeypatch.setenv("PRIVACY_DENYLIST", f"{TERM}\n{NAME}")
+    denylist = "b64:" + base64.b64encode(f"{TERM}\n{NAME}".encode()).decode()          # the only form accepted under GitHub Actions, where this test also runs
+    monkeypatch.setenv("PRIVACY_DENYLIST", denylist)
     layout = make_layout(tmp_path, {MEMBER: FILE})
 
     def gate(*extra, n):
-        monkeypatch.setenv("PRIVACY_DENYLIST", f"{TERM}\n{NAME}")                          # the scanner removes it from the environment once read
+        monkeypatch.setenv("PRIVACY_DENYLIST", denylist)                                    # the scanner removes it from the environment once read
         rc = image_gate.main(["scan-layout", str(layout), "--record", str(tmp_path / f"r{n}.json"), "--require-denylist", *extra])
         seen = capsys.readouterr()
         return rc, seen.out + seen.err
