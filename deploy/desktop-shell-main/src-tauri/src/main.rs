@@ -355,15 +355,16 @@ fn advanced_docker_purge() -> Result<String, String> {
 fn update_tray(app: &AppHandle, count: Option<&probe::Counts>) {
     let Some(tray) = app.tray_by_id("main") else { return };
     let tip = match count {
+        Some(c) if !c.known => format!("ReDevOps — what needs you is not known right now: {}", c.summary),
         Some(c) if c.count > 0 => format!("ReDevOps — {}", c.summary),
         // a count of 0 is "nothing" only when the server says exactly that; "I cannot tell right now (...)" is shown as it is
         Some(c) if c.summary != "Nothing needs you" => format!("ReDevOps — {}", c.summary),
         Some(_) => "ReDevOps — nothing needs you".to_string(),
-        None => "ReDevOps".to_string(),
+        None => "ReDevOps — what needs you is not known right now".to_string(),
     };
     let _ = tray.set_tooltip(Some(tip));
     #[cfg(target_os = "macos")]
-    let _ = tray.set_title(count.filter(|c| c.count > 0).map(|c| c.count.to_string()));
+    let _ = tray.set_title(probe::tray_title(count));
 }
 
 fn build_tray(app: &tauri::App) -> tauri::Result<()> {
