@@ -89,7 +89,7 @@ const askUi = async (q) => {
     const clone = el.cloneNode(true);
     const quotes = Array.from(clone.querySelectorAll('blockquote')).map((b) => b.textContent);
     const prov = clone.querySelector('.sk-prov'); const provText = prov ? prov.textContent : ''; const provClass = prov ? prov.className : '';
-    clone.querySelectorAll('.sk-cites, .sk-prov, .acts').forEach((n) => n.remove());
+    clone.querySelectorAll('.sk-cites, .sk-prov, .acts, .sk-asof').forEach((n) => n.remove());     // .sk-asof: the UI's own "read at" note (UI change U2), not part of the reply's text
     const cites = el.querySelector('.sk-cites');
     return { own: clone.textContent, quotes, prov: provText, provClass, citeLabel: cites ? (cites.querySelector('.sk-label') || {}).textContent || '' : '', detailsCount: cites ? cites.querySelectorAll('details').length : 0,
              citeLocators: cites ? Array.from(cites.querySelectorAll('li > span')).map((s) => s.textContent) : [], all: el.textContent };
