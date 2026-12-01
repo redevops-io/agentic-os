@@ -37,6 +37,8 @@ START_S, EXIT_S = 150.0, 90.0
 WINDOWS = os.name == "nt"
 ROOT_USER = hasattr(os, "geteuid") and os.geteuid() == 0
 TITLE = "the saved approval records are damaged or cannot be used"
+#: when only apps.sqlite or the dashboards file is the problem the product's headline says so in other words (agentic_os/approval_stores.py, TITLE_DATA)
+TITLE_DATA = "a saved data file is damaged or cannot be used"
 CODE = "approval_store_unusable"
 NOTHING_WAITS = ("nothing needs you", "nothing is waiting", "no pending approval", "no approvals are waiting")
 RESULTS: list = []
@@ -155,7 +157,7 @@ def definition(app_id: str) -> dict:
 
 
 def seed(sidecar: str, home: str) -> str:
-    """The profile every case copies: an agent connected, one request rejected, one waiting. Returns the waiting id."""
+    """The profile every case copies: an agent connected, one request rejected, one approved and installed (so that apps.sqlite holds an application), one waiting. Returns the waiting id."""
     s = Start(sidecar, home)
     try:
         if not s.ready:
@@ -166,16 +168,25 @@ def seed(sidecar: str, home: str) -> str:
             raise RuntimeError(f"connect: {status} {made}")
         with open(made["token_file"], encoding="utf-8") as fh:
             token = fh.read().strip()
-        for app_id in ("first-notes", "second-notes"):
+        for app_id in ("first-notes", "second-notes", "third-notes"):
             status, out = s.call("/api/agent-gateway/capabilities/apps.request_install/invoke", {"definition": definition(app_id), "idempotency_key": "seed-" + app_id},
                                  {"Authorization": "Bearer " + token})
             if status != 200 or out.get("status") != "ok":
                 raise RuntimeError(f"propose: {status} {out}")
         _, a = s.call("/api/approvals", headers=person)
-        card = a["waiting"][0]
+        card = next((c for c in a["waiting"] if "first-notes" in json.dumps(c)), None)
+        if card is None:
+            raise RuntimeError(f"the first proposal is not waiting: {a['waiting']}")
         status, out = s.call(f"/api/approvals/{card['source']}/{card['id']}/decision", {"decision": "reject", "digest": card["digest"]}, person)
         if status != 200:
             raise RuntimeError(f"reject: {status} {out}")
+        _, a = s.call("/api/approvals", headers=person)
+        third = next((c for c in a["waiting"] if "third-notes" in json.dumps(c)), None)
+        if third is None:
+            raise RuntimeError(f"the third proposal is not waiting: {a['waiting']}")
+        status, out = s.call(f"/api/approvals/{third['source']}/{third['id']}/decision", {"decision": "approve", "digest": third["digest"], "attested": True}, person)
+        if status != 200:
+            raise RuntimeError(f"approve: {status} {out}")
         _, a = s.call("/api/approvals", headers=person)
         if len(a["waiting"]) != 1:
             raise RuntimeError(f"expected one waiting: {a['waiting']}")
@@ -299,6 +310,8 @@ CASES = [
     ("requests.sqlite is empty", "writes/requests.sqlite", empty, False),
     ("requests.sqlite is missing", "writes/requests.sqlite", missing, False),
     ("requests.sqlite is a folder", "writes/requests.sqlite", a_folder, False),
+    ("apps.sqlite is empty", "writes/apps.sqlite", empty, False),
+    ("apps.sqlite is missing", "writes/apps.sqlite", missing, False),
     ("the ledger's last record is cut", "writes/events.jsonl", cut_ledger, False),
     ("replay.db holds other bytes", "replay.db", garbage, False),
     ("replay.db is empty", "replay.db", empty, False),
@@ -335,7 +348,7 @@ def one_start(sidecar: str, home: str, root: str, filename: str) -> dict:
     return {
         PROPERTIES[0]: (not started and code not in (None, 0) and bool(s.record) and s.record.get("event") == "error" and s.record.get("code") == CODE,
                         f"started={started} exit={code} record={json.dumps(s.record)[:250]}"),
-        PROPERTIES[1]: (TITLE in low and os.path.basename(filename).lower() in low and "traceback (most recent call last)" not in low, said[-500:]),
+        PROPERTIES[1]: ((TITLE in low or (os.path.basename(filename).lower() in ("apps.sqlite", "dashboards.sqlite") and TITLE_DATA in low)) and os.path.basename(filename).lower() in low and "traceback (most recent call last)" not in low, said[-500:]),
         PROPERTIES[2]: (not any(p in low for p in NOTHING_WAITS), next((said[max(0, low.find(p) - 150): low.find(p) + 150] for p in NOTHING_WAITS if p in low), "")),
         PROPERTIES[3]: (not changed, f"changed: {changed[:8]}"),
     }

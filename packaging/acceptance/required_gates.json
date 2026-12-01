@@ -1886,12 +1886,12 @@
    "id": "damaged-approval-store",
    "script": "damaged_store.py",
    "file": "damaged-store/damaged-store.json",
-   "proves": "on a throwaway profile of the installed candidate, a damaged, missing, unreadable or locked approval record is explained, nothing starts, no file changes, and nothing says nothing waits",
+   "proves": "on a throwaway profile of the installed candidate, a damaged, missing, unreadable or locked approval record is explained, nothing starts, no file changes, and nothing says nothing waits; an installed application, so that a lost or emptied apps.sqlite is also a damaged record",
    "list": "results",
    "id_key": "check",
    "status": "status",
    "arrives_with": "the damaged approval store fix",
-   "min_pass": 43,
+   "min_pass": 51,
    "required": [
     "control: an untouched copy of the profile starts and shows the same request waiting",
     "requests.sqlite holds other bytes: ends by itself with the launcher's error record and starts nothing",
@@ -1935,7 +1935,15 @@
     "requests.sqlite is locked by another program: explains it in words, names the file, and prints no crash trace",
     "requests.sqlite is locked by another program: says nowhere that nothing waits",
     "requests.sqlite is locked by another program: changes no file of the profile",
-    "requests.sqlite is locked by another program: the same request waits again once the cause is undone"
+    "requests.sqlite is locked by another program: the same request waits again once the cause is undone",
+    "apps.sqlite is empty: ends by itself with the launcher's error record and starts nothing",
+    "apps.sqlite is empty: explains it in words, names the file, and prints no crash trace",
+    "apps.sqlite is empty: says nowhere that nothing waits",
+    "apps.sqlite is empty: changes no file of the profile",
+    "apps.sqlite is missing: ends by itself with the launcher's error record and starts nothing",
+    "apps.sqlite is missing: explains it in words, names the file, and prints no crash trace",
+    "apps.sqlite is missing: says nowhere that nothing waits",
+    "apps.sqlite is missing: changes no file of the profile"
    ],
    "class": "installed-test"
   },
