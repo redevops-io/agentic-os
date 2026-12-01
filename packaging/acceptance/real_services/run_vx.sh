@@ -12,12 +12,12 @@
 set -u
 WHAT="${1:-all}"
 HERE="$(cd "$(dirname "$0")" && pwd)"; WT="$(cd "$HERE/../../.." && pwd)"
-PY="${REAL_PYTHON:-$HOME/projects/wt/aos-user-context/.venv/bin/python}"
-RC="${REAL_RC:-$HOME/projects/wt/rc-int-i2}"
-Q="${VX_QUAL_DIR:-$HOME/qualification/vibexgen-p1}"
+PY="${REAL_PYTHON:?set REAL_PYTHON to a python with the agentic-os test dependencies}"
+RC="${REAL_RC:?set REAL_RC to a runtime-contracts checkout that has the integration contracts}"
+Q="${VX_QUAL_DIR:-$HOME/.cache/aosvx}"      # where the throwaway state and the evidence go (the ffmpeg directory and the library are under it unless VX_FFMPEG_DIR / VX_LIBRARY_DIR say otherwise)
 IMAGE="${VX_IMAGE:-vibexgen-operator:p1-dev}"
-FFDIR="${VX_FFMPEG_DIR:-$(echo "$Q"/ffmpeg-linux-arm64/x/*/bin)}"
-LIBDIR="${VX_LIBRARY_DIR:-$Q/library}"
+FFDIR="${VX_FFMPEG_DIR:?set VX_FFMPEG_DIR to a directory holding your own Linux ffmpeg (with drawtext and an H.264 encoder); none is bundled}"
+LIBDIR="${VX_LIBRARY_DIR:?set VX_LIBRARY_DIR to a directory with library.json and the footage it names}"
 OUTROOT="${REAL_EVIDENCE_DIR:-$Q/evidence/real-services}"
 SCR="${VX_STATE_DIR:-$Q/.state}"
 export AOSREAL_PROJECT=aosvx AOSREAL_STATE="$SCR"

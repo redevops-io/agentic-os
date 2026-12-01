@@ -399,7 +399,7 @@ def main(out_path: str) -> int:
             dele = d_
         ev.fact("postiz_delete_attempts_by_id_then_group", tried)
         gone = not [x for x in P.posts() if x.get("group") == grp]
-        ev.fact("postiz_delete_scheduled_post", {"status": dele.status_code, "post_absent_from_calendar_afterwards": gone, "note": "Postiz's public API deletes a post by its group id; this product's boundary has no recall operation, so a scheduled post handed to Postiz is cancelled by the person in Postiz (or by this API called by the person), not by this product"})
+        ev.fact("postiz_delete_scheduled_post", {"status": dele.status_code, "post_absent_from_calendar_afterwards": gone, "note": "Postiz's public API deleted the scheduled post by its post id (HTTP 200; the attempt by group id is recorded beside this); this product's boundary has no recall operation, so a scheduled post handed to Postiz is cancelled by the person in Postiz (or by this API called by the person), not by this product"})
         check("postiz-api-can-delete-a-scheduled-post-before-it-publishes", dele.status_code in (200, 204) and gone, f"HTTP {dele.status_code}, gone={gone}", [REAL_PZ], ops="write")
 
         # ── the sidecar is killed in the middle of a post (kill -9 by its own pid) ────────────────────────────────

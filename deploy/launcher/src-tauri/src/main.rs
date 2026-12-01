@@ -287,7 +287,7 @@ const INSTALLABLE_APPS: &[InstallableApp] = &[
     InstallableApp {
         profile: "media",
         label: "Media — VibeXGen visual operator (make, edit and export pictures and videos; feeds publishing)",
-        tested_against: &["tests/test_w3_cross_app.py", "tests/test_w3_service.py", "vx-vibexgen-app tests/test_asset_contract.py"],
+        tested_against: &["tests/test_w3_cross_app.py", "tests/test_w3_service.py", "the VibeXGen repository: tests/test_asset_contract.py"],
     },
 ];
 
