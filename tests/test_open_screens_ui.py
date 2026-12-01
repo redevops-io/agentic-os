@@ -89,3 +89,17 @@ def test_the_damaged_record_run_damages_real_files_and_reads_the_apps_own_answer
         assert needed in source, needed
     assert source.count(".route(") == 1 and "p.route('**/api/approvals/**/decision'" in source     # the one interception only moves the damage to the moment of the press
     assert "fulfill(" not in source                                                                  # no answer is made up
+
+
+def test_every_fault_injection_control_is_listed_and_implemented():
+    """The controls that show the gates FAIL on a defect (fault_injection.py): each one in the header is run, and each says which gate it expects to fail."""
+    source = (REPO / "packaging" / "acceptance" / "fault_injection.py").read_text(encoding="utf-8")
+    start = source.index('"""')
+    header = source[start:source.index('"""', start + 3)]
+    listed = sorted(set(__import__("re").findall(r"^  (FI-\d)\b", header, __import__("re").M)))
+    assert listed == ["FI-%d" % n for n in range(1, 9)], listed
+    for cid in listed:
+        assert 'want("%s")' % cid in source, cid
+    assert "no-timers" in source and "nav-dead" in source and "dashboards-dead" in source and "/assets/fault" in source        # served as files: the page's policy refuses inline scripts
+    assert "inline" not in source.replace("not an inline element", "")
+    assert (REPO / "packaging" / "acceptance" / "fault_injection_main.py").is_file()

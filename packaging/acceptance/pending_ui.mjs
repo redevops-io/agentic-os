@@ -24,6 +24,15 @@ const { chromium } = pw;
 const [side, outFile, evDir] = process.argv.slice(2);
 const results = []; const evidence = [];
 if (evDir) fs.mkdirSync(evDir, { recursive: true });
+const whereWeWere = async (ctx_, log_) => {
+  const parts = [];
+  for (const [i, pg] of ctx_.pages().entries()) {
+    const t = await pg.evaluate(() => (document.body ? document.body.innerText : '').replace(/\s+/g, ' ').slice(0, 300)).catch(() => '(unreadable)');
+    const root = await pg.evaluate(() => { const r = document.getElementById('root'); return r ? `root ${r.children.length} child(ren)${getComputedStyle(r).display === 'none' ? ', hidden' : ''}` : 'no #root'; }).catch(() => '');
+    parts.push(`page ${i} ${String(pg.url()).replace(/#lc=\S+/g, '#lc=…')} [${root}]: ${t}`);
+  }
+  return '\n--- ' + parts.join('\n--- ') + '\n--- service log tail: ' + String(log_).replace(/#lc=\S+/g, '#lc=…').slice(-700);
+};
 const check = async (name, fn) => { const t = Date.now(); try { const d = await fn(); results.push({ name, status: 'PASS', detail: String(d ?? '').slice(0, 300), ms: Date.now() - t }); console.log('PASS  ' + name); }
   catch (e) { results.push({ name, status: 'FAIL', detail: String(e && e.message || e).slice(0, 700), ms: Date.now() - t }); console.log('FAIL  ' + name + '  | ' + String(e && e.message || e).slice(0, 400)); } };
 const assert = (c, m) => { if (!c) throw new Error(m); };
@@ -35,7 +44,9 @@ const env = { PATH: process.env.PATH, HOME: home, USERPROFILE: home, LOCALAPPDAT
   SYSTEMROOT: process.env.SYSTEMROOT || '', LANG: 'C.UTF-8', PROJECTS_PORT: String(port) };
 if (process.env.PYTHONPATH) env.PYTHONPATH = process.env.PYTHONPATH;
 if (process.env.AA_UI_DIR) env.PROJECTS_UI_DIR = path.resolve(process.env.AA_UI_DIR);
-const proc = spawn(side, ['serve', '--exit-on-stdin-eof'], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+// an installed sidecar is one file; a source checkout is a command ("python path/sidecar_main.py"), which needs no wrapper script on any system
+const launchOf = (side, args) => { const words = fs.existsSync(side) ? [side] : side.split(' '); return [words[0], [...words.slice(1), ...args]]; };
+const proc = spawn(...launchOf(side, ['serve', '--exit-on-stdin-eof']), { env, stdio: ['pipe', 'pipe', 'pipe'] });
 let log = ''; proc.stdout.on('data', (d) => log += d); proc.stderr.on('data', (d) => log += d);
 let url; for (let i = 0; i < 120 && !url && proc.exitCode === null; i++) { await sleep(1000); const m = log.match(/https?:\/\/127\.0\.0\.1:\d+\/#lc=[A-Za-z0-9_-]+/); if (m) url = m[0]; }
 const origin = url ? new URL(url).origin : '';
@@ -178,7 +189,7 @@ try {
     const got = await until(1, '5-after-disconnect'); assert(got.A.approvals[0].dismissal === true, 'not marked for dismissal'); return agree(1, got, 1); });
   await check('rejecting the dismissal-only item in the UI clears it everywhere', async () => { await decideInUi('Install the application Late app version 1', 'Reject'); return agree(0, await until(0, '6-after-dismissal')); });
   await check('no console error and no page error during the whole run', async () => { assert(consoleErrors.length === 0, consoleErrors.join('; ')); return 'none'; });
-} catch (e) { results.push({ name: 'the run stopped', status: 'FAIL', detail: String(e && e.stack || e).slice(0, 700) }); }
+} catch (e) { results.push({ name: 'the run stopped', status: 'FAIL', detail: (String(e && e.stack || e).slice(0, 500) + await whereWeWere(ctx, log).catch(() => '')).slice(0, 1800) }); await shot('stopped'); }
 await browser.close().catch(() => { });
 try { proc.stdin.end(); } catch { }
 await Promise.race([new Promise((r) => proc.once('exit', r)), sleep(5000)]); try { proc.kill(); } catch { }

@@ -71,7 +71,9 @@ const env = { PATH: process.env.PATH, HOME: home, USERPROFILE: home, LOCALAPPDAT
   SYSTEMROOT: process.env.SYSTEMROOT || '', LANG: 'C.UTF-8', PROJECTS_PORT: String(port) };
 if (process.env.PYTHONPATH) env.PYTHONPATH = process.env.PYTHONPATH;
 if (process.env.AA_UI_DIR) env.PROJECTS_UI_DIR = path.resolve(process.env.AA_UI_DIR);
-const proc = spawn(side, ['serve', '--exit-on-stdin-eof'], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+// an installed sidecar is one file; a source checkout is a command ("python path/sidecar_main.py"), which needs no wrapper script on any system
+const launchOf = (side, args) => { const words = fs.existsSync(side) ? [side] : side.split(' '); return [words[0], [...words.slice(1), ...args]]; };
+const proc = spawn(...launchOf(side, ['serve', '--exit-on-stdin-eof']), { env, stdio: ['pipe', 'pipe', 'pipe'] });
 let log = ''; proc.stdout.on('data', (d) => log += d); proc.stderr.on('data', (d) => log += d);
 let url; for (let i = 0; i < 240 && !url && proc.exitCode === null; i++) { await sleep(500); url = (log.match(/https?:\/\/127\.0\.0\.1:\d+\/#lc=[A-Za-z0-9_-]+/) || [])[0]; }
 const origin = url ? new URL(url).origin : '';
@@ -676,6 +678,15 @@ const journeys = async (agent) => {
 
 // ── the run ─────────────────────────────────────────────────────────────────────────────────────────────────────
 let ui = { override: !!process.env.AA_UI_DIR, assets: [] };
+const whereWeWere = async (ctx_, log_) => {
+  const parts = [];
+  for (const [i, pg] of ctx_.pages().entries()) {
+    const t = await pg.evaluate(() => (document.body ? document.body.innerText : '').replace(/\s+/g, ' ').slice(0, 300)).catch(() => '(unreadable)');
+    const root = await pg.evaluate(() => { const r = document.getElementById('root'); return r ? `root ${r.children.length} child(ren)${getComputedStyle(r).display === 'none' ? ', hidden' : ''}` : 'no #root'; }).catch(() => '');
+    parts.push(`page ${i} ${String(pg.url()).replace(/#lc=\S+/g, '#lc=…')} [${root}]: ${t}`);
+  }
+  return '\n--- ' + parts.join('\n--- ') + '\n--- service log tail: ' + String(log_).replace(/#lc=\S+/g, '#lc=…').slice(-700);
+};
 try {
   assert(url, 'the sidecar did not print its launch link:\n' + log.slice(-800).replace(/#lc=\S+/g, '#lc=…'));
   await actor.goto(url); await actor.waitForFunction(() => Object.keys(window.sessionStorage).length > 0, null, { timeout: 60000 }); await drawn(actor);
@@ -791,7 +802,7 @@ try {
 
   await check('no console error outside the stages with a fault', async () => { assert(consoleErrors.length === 0, [...new Set(consoleErrors)].slice(0, 8).join('; ')); return 'none'; });
   await check('no uncaught page error in any tab', async () => { assert(pageErrors.length === 0, pageErrors.join('; ')); return 'none'; });
-} catch (e) { record('the run stopped', false, String(e && e.stack || e).replace(/#lc=\S+/g, '#lc=…')); }
+} catch (e) { record('the run stopped', false, (String(e && e.stack || e).replace(/#lc=\S+/g, '#lc=…').slice(0, 600) + await whereWeWere(ctx, log).catch(() => '')).slice(0, 2400)); }
 finally {
   try { mendStore(); } catch { }
   await browser.close().catch(() => { });
