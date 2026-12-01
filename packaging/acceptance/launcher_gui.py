@@ -20,9 +20,15 @@ def record(name, status, detail=""):
     print(f"{status:<12}{name}" + (f"  | {str(detail)[:800]}" if detail else "").replace("\n", " / "), flush=True)
 
 
+class NotTested(Exception):
+    """The run could not exercise what the check names: recorded UNSUPPORTED with the reason, never as a pass."""
+
+
 def check(name, fn):
     try:
         record(name, "PASS", fn() or "")
+    except NotTested as e:
+        record(name, "UNSUPPORTED", str(e))
     except Exception as e:  # noqa: BLE001
         record(name, "FAIL", f"{type(e).__name__}: {e}")
 
@@ -209,6 +215,26 @@ def t_stop():
     return text("out").replace("\n", " ")[:100]
 
 
+def launcher_pids():
+    """PIDs of running launcher processes (by executable name, on a throwaway machine)."""
+    if sys.platform == "win32":
+        r = subprocess.run(["tasklist", "/FI", "IMAGENAME eq agentic-r0prime.exe", "/FO", "CSV", "/NH"], capture_output=True, text=True, check=True)
+        return [int(l.split('","')[1]) for l in r.stdout.splitlines() if l.lower().startswith('"agentic-r0prime.exe"')]
+    r = subprocess.run(["ps", "-eo", "pid=,args="], capture_output=True, text=True, check=True)
+    rows = [l.split(None, 1) for l in r.stdout.splitlines()]
+    return [int(row[0]) for row in rows if len(row) == 2 and os.path.basename(row[1].split()[0]) == "agentic-r0prime"]
+
+
+def stopped_within(port, seconds):
+    end = time.monotonic() + seconds
+    while True:
+        if not listening(port) and not sidecars():
+            return True
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.5)
+
+
 def related_processes():
     """For a failure message: is it the launcher that still runs (the driver did not end the app it started), or only its service?"""
     if sys.platform == "win32":
@@ -222,13 +248,29 @@ def t_quit_cleans_up():
     driver.find_element(By.ID, "start").click()
     WebDriverWait(driver, 180).until(lambda d: "Running at" in text("out") or text("out").startswith("Error"))
     port = int(re.search(r"127\.0\.0\.1:(\d+)", text("out")).group(1)); assert listening(port)
+    state["quit_port"] = port
+    assert launcher_pids(), "the running launcher is not found by name: whether the driver ended it could not be told"
     driver.quit()
-    for _ in range(60):
-        if not listening(port) and not sidecars():
-            break
-        time.sleep(0.5)
-    assert not listening(port) and not sidecars(), "the control plane outlived the launcher window | still running: " + related_processes()
-    return "closing the window stopped the control plane it started"
+    if stopped_within(port, 30):
+        return "ending the session ended the application and its control plane"
+    if launcher_pids():
+        # seen on the AppImage run from its self-extracting file: the driver ends the wrapper it started, not the application below it.
+        # An application that still runs rightly keeps its control plane, so nothing about closing it has been tested.
+        raise NotTested("the driver ended its session and the launcher itself is still running: the application was never closed | " + related_processes())
+    raise AssertionError("the control plane outlived the launcher window | still running: " + related_processes())
+
+
+def t_tether():
+    port = state["quit_port"]
+    left = launcher_pids()
+    for pid in left:                                     # the application this run started, by pid
+        if sys.platform == "win32":
+            subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
+        else:
+            os.kill(pid, 15)
+    assert stopped_within(port, 60), "the control plane outlived its launcher process | still running: " + related_processes()
+    assert not launcher_pids(), "the launcher did not end"
+    return ("ended the launcher process(es) the driver had left: " if left else "the driver had already ended the launcher process: ") + "the port closed and no sidecar is left"
 
 
 check('"Check this device" runs the readiness report in the window', t_check)
@@ -244,6 +286,8 @@ if "port" in state:
     check('"About / Legal" opens with the licence texts and returns', t_about)
     check('"Stop" stops it: the port closes and no sidecar is left', t_stop)
     check("ending the WebDriver session that holds the window stops the running control plane (not a person closing the window)", t_quit_cleans_up)
+    if "quit_port" in state:
+        check("when the launcher process ends, the control plane it started stops", t_tether)
 try:
     driver.quit()
 except Exception:  # noqa: BLE001
