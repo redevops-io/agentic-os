@@ -60,8 +60,13 @@ def asgi_get(app, raw_path: str):
                  "root_path": "", "query_string": b"", "headers": [(b"host", b"127.0.0.1")], "server": ("127.0.0.1", 80), "client": ("127.0.0.1", 1)}
         sent = []
 
+        given = []
+
         async def receive():
-            return {"type": "http.request", "body": b"", "more_body": False}
+            if not given:
+                given.append(True)
+                return {"type": "http.request", "body": b"", "more_body": False}
+            await asyncio.Event().wait()          # a client that stays connected: a response that listens for a disconnect waits, it does not spin (it did, on Windows)
 
         async def send(message):
             sent.append(message)
