@@ -114,7 +114,11 @@ jobs:
         env:
           PRIVACY_DENYLIST: ${{ secrets.PRIVACY_DENYLIST }}
           PRIVACY_PUBLIC_EMAILS: ${{ vars.PRIVACY_PUBLIC_EMAILS }}
-        run: python3 -I scripts/release/privacy_scan.py scan --require-open signed/EVIDENCE.txt signed/SHA256SUMS signed/*.msi signed/*.exe
+        run: |
+          printf 'Signed Windows installers for Agentic Apps R0-prime, build commit `%s`. Real Azure Trusted Signing (private-candidate; see EVIDENCE.txt and docs/release/ for distribution-channel status). Source signing run: %s/%s/actions/runs/%s.\n' \
+            "$BUILD_COMMIT" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$RUN_ID" > release-notes.md
+          python3 -I scripts/release/privacy_scan.py scan --require-open --require-denylist signed/EVIDENCE.txt signed/SHA256SUMS signed/*.msi signed/*.exe release-notes.md
+          sha256sum signed/EVIDENCE.txt signed/SHA256SUMS signed/*.msi signed/*.exe | awk '{print $1}' | sort > "$RUNNER_TEMP/scanned.sha256"
 
       - name: Refuse to overwrite an existing release
         env:
@@ -131,8 +135,24 @@ jobs:
             --target release/0.6.0 \
             --title "Agentic Apps R0-prime ($TAG)" \
             --prerelease \
-            --notes "Signed Windows installers for Agentic Apps R0-prime, build commit \`${BUILD_COMMIT}\`. Real Azure Trusted Signing (private-candidate; see EVIDENCE.txt and docs/release/ for distribution-channel status). Source signing run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}." \
+            --notes-file release-notes.md \
             signed/EVIDENCE.txt \
             signed/SHA256SUMS \
             signed/*.msi \
             signed/*.exe
+
+      - name: Gate 5 - what became public is exactly what was scanned
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > published.json
+          python3 -I - "$RUNNER_TEMP/scanned.sha256" <<'PY'
+          import json, sys
+          release = json.load(open("published.json"))
+          scanned = sorted(open(sys.argv[1]).read().split())
+          public = sorted((a.get("digest") or "missing").removeprefix("sha256:") for a in release["assets"])
+          notes = open("release-notes.md").read().strip() == (release.get("body") or "").replace("\r\n", "\n").strip()
+          if public != scanned or not notes:
+              raise SystemExit("THE PUBLIC RELEASE IS NOT WHAT WAS SCANNED: tell the owner now; do not announce it")
+          print(f"{len(public)} public assets and the notes are the scanned bytes")
+          PY
