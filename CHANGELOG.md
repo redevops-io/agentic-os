@@ -18,6 +18,8 @@ The release notes for the permissions and authorization work are in [RELEASE_NOT
 
 ## Unreleased (after v0.4.34; no version set)
 
+- Integration foundation (I-1), fixture-tested only: a durable webhook inbox with verifiers for Meta, Telegram, Stripe, generic HMAC, Chatwoot, Twenty and Frappe/ERPNext (`/api/webhooks/{provider}`, opt-in); one append-only consent and suppression store consulted at approval and again before the send, with the three older suppression mechanisms as adapters; an effect outbox that never resends an unknown outcome and reconciles it through a provider lookup; a SQLite idempotency store for the gateway (always in the production profile); a provider policy table (window, template class, quota, cost, data use, with learning and training excluded by default) enforced before approval and before the send; one connector-to-gateway tier mapping; connectivity bindings whose change voids grants and consent grants and never falls back on its own. Needs a `runtime-contracts` release containing `runtime_contracts.integration`. See [docs/integrations/FOUNDATION.md](docs/integrations/FOUNDATION.md).
+
 ## v0.4.34 (record permissions; long approved actions run as jobs)
 
 - **Changed, may need action:** opening an application no longer reaches its records. `apps.use` now only lists applications and shows their definitions; reading records needs `apps.records.read`, adding and changing them needs `apps.records.write`, and neither includes the other. No agent is granted them automatically: reconnect it or issue it a new token naming them (see `docs/APP_DEFINITIONS.md`). People reaching records on an application's pages are not affected.
