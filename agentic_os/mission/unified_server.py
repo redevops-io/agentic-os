@@ -179,6 +179,9 @@ def _build_app():
     # Provider webhooks: opt-in (AGENTIC_OS_WEBHOOKS=1); mounts nothing otherwise. Public by signature; appends to a durable inbox only.
     from agentic_os.integration import webhook_route as _webhook_route
     _webhook_route.install_from_env(app)
+    # Provider onboarding/status (data only): opt-in (AGENTIC_OS_INTEGRATIONS_STATUS=1), every route behind the control token.
+    from agentic_os.integration import provider_status_route as _provider_status_route
+    _provider_status_route.install_from_env(app)
 
     @app.get("/api/needs-you")
     def needs_you():
