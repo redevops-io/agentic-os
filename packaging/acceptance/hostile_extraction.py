@@ -632,9 +632,18 @@ STAND_IN = ("import json, subprocess, sys, time\n"
 
 
 def end_own(seen: Dict[int, str], born: Dict[int, float]) -> List[str]:
-    """End processes THIS run started and saw (by pid, only while the name and creation time still match; never by name). Returns what is left."""
+    """End processes THIS run started and saw, and what they have started since (by pid, only while the name and creation time still match;
+    never by name). Returns what is left."""
     procs = snapshot()
     identify(list(seen), procs)
+    for root in [int(line.split()[0]) for line in survivors(seen, procs, born)]:
+        below = linked(root, procs)
+        identify(below, procs)
+        for pid in descendants(root, procs) & below:           # a process older than its parent is not below it
+            if pid not in seen and not procs[pid].zombie:
+                seen[pid] = procs[pid].name
+                if procs[pid].created is not None:
+                    born[pid] = procs[pid].created
     for line in survivors(seen, procs, born):
         pid = int(line.split()[0])
         try:
@@ -647,7 +656,11 @@ def end_own(seen: Dict[int, str], born: Dict[int, float]) -> List[str]:
     return wait_gone(seen, grace=15, born=born, context={"control": "cleanup of the orphan the control made"})
 
 
-def orphan_control(command: Sequence[str], root: str, env: Dict[str, str], wait: float = 90.0, worker: Optional[List[str]] = None) -> Dict[str, Any]:
+TREE_STABLE_S = 5.0       # a one-file build unpacks itself before it starts its second process: the control waits until the tree stops growing
+
+
+def orphan_control(command: Sequence[str], root: str, env: Dict[str, str], wait: float = 90.0, worker: Optional[List[str]] = None,
+                   stable: float = TREE_STABLE_S) -> Dict[str, Any]:
     """Start the extraction worker of the build under test (``<sidecar> extract-text``) on a document that takes longer than this control, as
     the child of a stand-in parent; sample the parent's tree the way a case does; end ONLY the parent. The worker is then a real orphan. The
     harness must report it as left over. Afterwards it ends the processes it started."""
@@ -668,9 +681,13 @@ def orphan_control(command: Sequence[str], root: str, env: Dict[str, str], wait:
         child = int(parent.stdout.readline().split()[0])
         sampler.start()
         end = time.monotonic() + wait
-        while time.monotonic() < end and child not in sampler.seen:
+        count, since = 0, time.monotonic()
+        while time.monotonic() < end and sampler.error == "":
+            if len(sampler.seen) != count:
+                count, since = len(sampler.seen), time.monotonic()
+            if child in sampler.seen and time.monotonic() - since >= stable:
+                break
             time.sleep(0.05)
-        time.sleep(0.5)                                        # a one-file build's second process appears shortly after the first
         sampler.finish()
         parent.kill()                                          # by this handle: only the parent
         parent.wait(timeout=30)

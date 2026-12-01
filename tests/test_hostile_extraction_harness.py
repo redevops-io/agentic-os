@@ -224,7 +224,27 @@ def test_this_operating_system_tells_the_creation_time_and_executable_of_a_child
 
 def _orphan(tmp_path):
     base = getattr(sys, "_base_executable", "") or sys.executable
-    return hx.orphan_control([base], str(tmp_path), dict(os.environ), worker=[base, "-c", "import time; time.sleep(120)"])
+    return hx.orphan_control([base], str(tmp_path), dict(os.environ), worker=[base, "-c", "import time; time.sleep(120)"], stable=1.0)
+
+
+def test_the_orphan_control_ends_a_process_the_orphan_started_late(tmp_path):
+    """A one-file build's second process appears after the first has unpacked: it must be seen, or at least ended, not left running."""
+    base = getattr(sys, "_base_executable", "") or sys.executable
+    marker = tmp_path / "late.pid"
+    late = ("import subprocess, sys, time\n"
+            "time.sleep(2)\n"
+            "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
+            "open(%r, 'w').write(str(c.pid))\n"
+            "time.sleep(120)\n" % str(marker))
+    r = hx.orphan_control([base], str(tmp_path), dict(os.environ), worker=[base, "-c", late], stable=4.0)
+    assert r["child_reported"] and r["left_after_cleanup"] == [], r
+    pid = int(marker.read_text())
+    deadline = time.monotonic() + 15
+    while pid in hx.snapshot() and not hx.snapshot()[pid].zombie and time.monotonic() < deadline:
+        time.sleep(0.2)
+    now = hx.snapshot()
+    assert pid not in now or now[pid].zombie, "the process the orphan started is still running"
+    assert r["seen"] >= 2
 
 
 def test_negative_control_a_real_orphan_is_detected_on_this_operating_system(tmp_path):
