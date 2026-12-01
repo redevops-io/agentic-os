@@ -30,7 +30,7 @@ permissions:
 
 env:
   BUILD_COMMIT: e547e9f30ebb418054e5a72f6bba2cbfdd932adc
-  PRODUCT_SLUG: "Agentic Apps R0-prime_0.1.8"
+  PRODUCT_SLUG: "Agentic Apps R0-prime_0.1.9"
 
 jobs:
   guard:

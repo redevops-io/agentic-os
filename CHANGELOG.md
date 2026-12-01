@@ -9,6 +9,14 @@ No curated changelog is kept. History:
 - Release procedure and known drift between `pyproject.toml`, tags and release objects: [docs/RELEASING.md](docs/RELEASING.md).
 - Downstream pins: `mission-sdk` `COMPATIBILITY.md`.
 
+## Desktop 0.1.9 (what waits for you is said truthfully)
+
+- **Fixed:** with an agent proposal waiting in Approvals, Sidekick's "What needs me today?", the Today headline and the Attention view said "Nothing needs you right now" (found by an independent retest of the published 0.1.8 and 0.1.7). One reader of what waits for the person (`agentic_os/projects/pending.py`; states ok, unavailable, stale, forbidden) now serves `/api/approvals`, Sidekick, Today, Attention, the Portfolio and Missions dashboards and the tray tooltip. When it cannot be read, the app says "I cannot tell right now" with the reason, never "nothing"; only the local owner's items are counted; the proposals of a disconnected agent can only be dismissed.
+- **Fixed:** "Any failed payments?" and "We want two approvers on big payments" got the licensing answer. Ambiguous trigger terms now need a companion word, business questions are answered only by a specific term, and otherwise Sidekick says it cannot answer that.
+- The demo-isolation suite now allows a waiting approval only where the installation itself has one; a real-browser check (`pending_ui.mjs`) of the waiting-approval state runs in candidate acceptance.
+- Carried from 0.1.8 (unchanged): your context, answers from your own documents with where they came from, labelled kinds of result, extraction limits shared by the whole running app.
+- Not in this release: spreadsheets (`.xlsx`) and scanned documents (OCR) are not read; retrieval is lexical; limits are application-wide, not per project.
+
 ## Desktop 0.1.8 (give Sidekick your own context)
 
 - **Your context** (Projects UI 0.5.0). Tell Sidekick how you work: preferences, rules, objectives, your own words, and workflows you define. They are kept in one private file in your user folder (not encrypted; permissions only), survive restarts, and can be exported, imported (everything arrives switched off) and removed. A workflow lists the settings it understands, so you cannot set one it does not use; context changes what Sidekick *proposes*, never an approval, a permission or a policy, and your applications' own records win over anything you wrote about them. Passwords, keys and tokens are refused.
