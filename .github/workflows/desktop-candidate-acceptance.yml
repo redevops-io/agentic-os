@@ -181,11 +181,30 @@ jobs:
         shell: bash
         timeout-minutes: 6
         run: python packaging/acceptance/hostile_extraction.py --sidecar "$SIDECAR" --out hx-evidence
+      # demo_isolation.py takes part of its sentinels from the sample provider's own functions, imported by the Python that runs it. With the
+      # runner's bare Python that import failed without a word and 33 of 421 sentinels (and half of the curated-help words) were not watched.
+      - name: A Python with what the app ships, for demo isolation (the sentinels need it)
+        id: sentinel-env
+        shell: bash
+        timeout-minutes: 10
+        env:
+          AGENTIC_OS_SKIP_UI_FETCH: "1"
+        run: |
+          python -m venv "$RUNNER_TEMP/sentinel-venv"
+          SENT_PY="$RUNNER_TEMP/sentinel-venv/bin/python"; [ -x "$SENT_PY" ] || SENT_PY="$RUNNER_TEMP/sentinel-venv/Scripts/python.exe"
+          "$SENT_PY" -m pip install --quiet ".[projects,duckdb,documents]"
+          echo "SENT_PY=$SENT_PY" >> "$GITHUB_ENV"
+          "$SENT_PY" packaging/acceptance/sentinel_preflight.py --out sentinel-env.json
       - name: Demo and sample isolation on the installed candidate (no sample data on a real installation, no invented state or answers; four install states, every GET route, 88 questions; about 1 minute, any OS)
         id: demo-http
         shell: bash
         timeout-minutes: 8
-        run: python packaging/acceptance/demo_isolation.py --sidecar "$SIDECAR" --out demoiso-evidence
+        run: '"$SENT_PY" packaging/acceptance/demo_isolation.py --sidecar "$SIDECAR" --out demoiso-evidence'
+      - name: Which UI the browser gates run against (nothing may override the one inside the installer)
+        id: ui-identity
+        shell: bash
+        timeout-minutes: 5
+        run: python packaging/acceptance/ui_identity.py --sidecar "$SIDECAR" --out ui-identity.json
       - name: Browser for the UI workflows
         id: browser-setup
         shell: bash
@@ -210,7 +229,7 @@ jobs:
         timeout-minutes: 15
         env:
           PW_ROOT: ${{ github.workspace }}/uiroot
-        run: python packaging/acceptance/demo_isolation.py --ui --sidecar "$SIDECAR" --out demoiso-ui-evidence
+        run: '"$SENT_PY" packaging/acceptance/demo_isolation.py --ui --sidecar "$SIDECAR" --out demoiso-ui-evidence'
       - name: What waits for you, in a real browser against the installed candidate (a waiting approval from a connected agent; the Approvals badge and list, Today, Attention and Sidekick agree, and follow a reject and an approve made with the real buttons without a restart)
         id: pending-ui
         shell: bash
@@ -224,6 +243,15 @@ jobs:
         shell: bash
         timeout-minutes: 8
         run: python packaging/acceptance/model_pending.py --sidecar "$SIDECAR" --out mp-evidence
+
+      # continue-on-error only so that the launcher, uninstall and data-retention steps after it still run: the retention job fails the run
+      # on this step's outcome and on its result file.
+      - name: A damaged approval record on a throwaway profile of the installed candidate (explained, nothing starts, no file changes, nothing says nothing waits)
+        id: damaged-store
+        continue-on-error: true
+        shell: bash
+        timeout-minutes: 20
+        run: python packaging/acceptance/damaged_store.py --sidecar "$SIDECAR" --out damaged-store
 
       # ── the launcher window itself (WebDriver through tauri-driver; macOS has no driver for its web view) ─────────────
       - name: Linux - the launcher window (Start, Stop, About, close) under a virtual display
@@ -318,9 +346,13 @@ jobs:
         if: always()
         with:
           name: candidate-${{ strategy.job-index }}
+          overwrite: true
           path: |
             variant.json
             mp-evidence/model-pending.json
+            sentinel-env.json
+            ui-identity.json
+            damaged-store/damaged-store.json
             native_result.json
             uc-evidence/user-context-acceptance.json
             fg-evidence/functional-gate.json
@@ -399,6 +431,7 @@ jobs:
         if: always()
         with:
           name: upgrade-${{ strategy.job-index }}
+          overwrite: true
           path: upgrade
           if-no-files-found: warn
 
@@ -423,5 +456,6 @@ jobs:
         if: always()
         with:
           name: gate-retention
+          overwrite: true
           path: gate-retention.json
           if-no-files-found: error

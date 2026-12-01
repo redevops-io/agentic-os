@@ -223,11 +223,17 @@ def evaluate(manifest: Dict[str, Any], scope: str, evidence: Optional[Path], man
     for p in problems:
         add("evidence", "-", [{"status": "fail", "check": "", "detail": p}])
     run_ids = set()
+    uis: Dict[str, List[str]] = {}
     for variant in manifest["variants"]:
         directory = jobs.get(("candidate", variant, ""))
         meta: Dict[str, Any] = json.loads((directory / "variant.json").read_text(encoding="utf-8")) if directory else {}
         if directory:
             run_ids.add(str(meta.get("candidate_run_id", "")))
+            try:
+                fingerprint = json.loads((directory / "ui-identity.json").read_text(encoding="utf-8"))["ui"]["fingerprint"]
+                uis.setdefault(str(fingerprint), []).append(variant)
+            except (OSError, ValueError, KeyError, TypeError):
+                pass                                            # the ui-identity gate itself reports a missing or unreadable record
         for gate in manifest["candidate_gates"]:
             if not applies(gate, variant, manifest):
                 continue
@@ -243,6 +249,8 @@ def evaluate(manifest: Dict[str, Any], scope: str, evidence: Optional[Path], man
             up = jobs.get(("upgrade", variant, source))
             for gate in manifest["upgrade_gates"]:
                 add(f"{gate['id']} from {source}", variant, judge_gate(gate, up / gate["file"], variant) if up else [{"status": "missing", "check": "", "detail": f"no upgrade run from {source}"}])
+    if len(uis) > 1:
+        add("one UI", "-", [{"status": "fail", "check": "", "detail": f"the variants served different UI bytes: {[(k[:12], v) for k, v in uis.items()]}"}])
     if len(run_ids) > 1:
         add("one candidate", "-", [{"status": "fail", "check": "", "detail": f"the variants tested installers of different builds: {sorted(run_ids)}"}])
 

@@ -25,7 +25,8 @@ WORKFLOW = (REPO / ".github" / "workflows" / "desktop-candidate-acceptance.yml")
 #: the gates established so far. A gate leaves this list only with a stated decision, in the same change that removes it.
 FLOOR_CANDIDATE = {"native-check", "dashboards", "data-seed", "data-kept", "state-kept", "retained", "user-context", "functional-gate", "hostile-extraction",
                    "demo-isolation-http", "demo-isolation-ui", "ui-workflow", "context-ui", "pending-ui", "open-screens", "open-screens-webkit", "model-pending",
-                   "launcher-window-windows", "launcher-window-linux", "launcher-window-appimage"}
+                   "launcher-window-windows", "launcher-window-linux", "launcher-window-appimage",
+                   "failure-states", "damaged-approval-store", "sentinel-environment", "ui-identity"}
 FLOOR_MANUAL = {"realmodel-public", "realmodel-pack", "realmodel-pack2", "realmodel-pack3", "model-pending-real", "mcp-installed", "native-approval-rehearsal",
                 "native-approval-person", "macos-launcher-window-person", "gate-s-automatic", "gate-s-s6-person", "published-artifacts-acceptance", "privacy-scan"}
 
@@ -38,7 +39,11 @@ def passing_doc(gate, variant):
     """The smallest result document that satisfies a gate."""
     kind = gate.get("kind", "checks")
     if kind in ("demo-http", "demo-ui"):
-        return {"problems": [], "states": {n: {**m, "problems": [], "skipped": None} for n, m in gate["states"].items()}}
+        doc = {"problems": [], "states": {n: {**m, "problems": [], "skipped": None} for n, m in gate["states"].items()}}
+        for dotted, value in gate.get("require_numbers", {}).items():
+            node, leaf = dotted.split(".")
+            doc.setdefault(node, {})[leaf] = value
+        return doc
     if kind == "state-after":
         return {"lost": [], "served": True, "ready": True}
     if kind == "person":
@@ -71,6 +76,8 @@ def passing_doc(gate, variant):
             node[leaf] = minimum
         for key in gate.get("require_keys", []):
             doc[key] = ["recorded"]
+        if gate["id"] == "ui-identity":
+            doc.setdefault("ui", {})["fingerprint"] = "f" * 64
         for dotted, value in gate.get("require_equals", {}).items():
             node = doc
             *path, leaf = dotted.split(".")
@@ -221,6 +228,48 @@ def test_an_open_screen_run_against_another_ui_than_the_bundled_one_does_not_cou
     assert ("open-screens", MAC, "fail") in blocking(run(ev))
 
 
+def test_variants_that_served_different_ui_bytes_are_not_one_candidate(tree):
+    ev, _ = tree
+    edit_json(ev / slug(DEB) / gate("ui-identity")["file"], lambda d: d["ui"].update(fingerprint="e" * 64))
+    assert ("one UI", "-", "fail") in blocking(run(ev))
+
+
+def test_an_overridden_ui_does_not_count(tree):
+    ev, _ = tree
+    edit_json(ev / slug(MAC) / gate("ui-identity")["file"], lambda d: d["ui"].update(override=True))
+    assert ("ui-identity", MAC, "fail") in blocking(run(ev))
+
+
+def test_demo_isolation_with_fewer_sentinels_than_the_shipped_dependencies_give_is_not_a_pass(tree):
+    """On a bare Python the sweep silently watched 388 sentinels instead of 421."""
+    ev, _ = tree
+    edit_json(ev / slug(MAC) / gate("demo-isolation-http")["file"], lambda d: d["sentinels"].update(total=388, whole=250, entities=59, providers=30))
+    assert ("demo-isolation-http", MAC, "fail") in blocking(run(ev))
+
+
+@pytest.mark.parametrize("state", ["inspection-unreachable", "inspected"])
+def test_the_inspection_states_are_required_of_both_isolation_sweeps(tree, state):
+    ev, _ = tree
+    for gid in ("demo-isolation-http", "demo-isolation-ui"):
+        edit_json(ev / slug(MAC) / gate(gid)["file"], lambda d: d["states"].pop(state))
+    assert {("demo-isolation-http", MAC, "missing"), ("demo-isolation-ui", MAC, "missing")} <= blocking(run(ev))
+
+
+def test_only_the_listed_open_screen_row_may_be_unsupported(tree):
+    ev, _ = tree
+    g = gate("open-screens")
+    listed = g["allowed_unsupported"][0]["check"]
+    assert listed == "E3 an agent withdraws its proposal"
+    edit_json(ev / slug(MAC) / g["file"], lambda d: next(r for r in d["results"] if r["name"] == listed).update(status="UNSUPPORTED"))
+    assert not [f for f in run(ev)["blocking"] if f["gate"] == "open-screens"]
+    edit_json(ev / slug(MAC) / g["file"], lambda d: next(r for r in d["results"] if r["name"] != listed).update(status="UNSUPPORTED"))
+    assert ("open-screens", MAC, "unsupported") in blocking(run(ev))
+
+
+def test_no_workflow_step_may_serve_another_ui():
+    assert not [line for line in WORKFLOW.splitlines() if ("PROJECTS_UI_DIR" in line or "AA_UI_DIR" in line) and not line.lstrip().startswith("#")]
+
+
 def test_a_missing_upgrade_run(tree):
     ev, _ = tree
     source = MANIFEST["upgrade_from"][-1]
@@ -321,8 +370,6 @@ def test_the_variants_are_the_workflows_variants():
 
 def test_every_listed_step_exists_in_the_workflow_and_every_result_file_is_uploaded():
     for s in MANIFEST["candidate_steps"]:
-        if s.get("arrives_with") and f"id: {s['id']}\n" not in WORKFLOW:
-            continue                                  # still required by the checker: until that change is in, the candidate is reported not qualified
         assert re.search(rf"^\s+id: {re.escape(s['id'])}$", WORKFLOW, re.M), f"no step with id {s['id']}"
     for g in MANIFEST["candidate_gates"] + MANIFEST["upgrade_gates"]:
         if g.get("arrives_with"):
@@ -331,7 +378,7 @@ def test_every_listed_step_exists_in_the_workflow_and_every_result_file_is_uploa
 
 
 def test_every_acceptance_script_the_workflow_runs_has_a_gate_or_a_step():
-    ran = set(re.findall(r"(?:python3?|node)(?: -I| -B)* packaging/acceptance/([a-z_]+\.(?:py|mjs))", WORKFLOW))
+    ran = set(re.findall(r"(?:python3?|node|\"\$SENT_PY\")(?: -I| -B)* packaging/acceptance/([a-z0-9_]+\.(?:py|mjs))", WORKFLOW))
     listed = {g.get("script", "") for g in MANIFEST["candidate_gates"] + MANIFEST["upgrade_gates"]} | set(MANIFEST["other_scripts"])
     assert ran and ran <= listed, ran - listed
 
