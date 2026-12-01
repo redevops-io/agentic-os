@@ -266,6 +266,14 @@ class EffectOutbox:
             r = c.execute("SELECT * FROM effects WHERE effect_id=?", (effect_id,)).fetchone()
         return dict(r) if r else None
 
+    def list_ids(self, tenant: str, *, state: str = "", limit: int = 5000) -> List[str]:
+        """Effect ids of the tenant, newest first, optionally of one state. Read-only."""
+        with self._db.tx() as c:
+            q, a = "SELECT effect_id FROM effects WHERE tenant=?", [tenant]
+            if state:
+                q, a = q + " AND state=?", a + [state]
+            return [r["effect_id"] for r in c.execute(q + " ORDER BY created_at DESC, rowid DESC LIMIT ?", a + [int(limit)]).fetchall()]
+
     def effect_of(self, effect_id: str) -> Effect:
         row = self.get(effect_id)
         d = json.loads(row["effect"])

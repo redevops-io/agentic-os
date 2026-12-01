@@ -156,6 +156,16 @@ class ConsentStore:
                             (tenant, from_binding, to_binding, self.clock(), actor, evidence_ref))
             return cur.rowcount == 1
 
+    def captured_via_count(self, tenant: str, binding_id: str) -> int:
+        """How many consent records were captured through this connection (what would be answered ``binding_changed`` on another one)."""
+        with self._db.tx() as c:
+            rows = c.execute("SELECT body FROM consent_records WHERE tenant=?", (tenant,)).fetchall()
+        return sum(1 for r in rows if _load(r["body"]).captured_via == binding_id)
+
+    def carried_over(self, tenant: str, from_binding: str, to_binding: str) -> bool:
+        with self._db.tx() as c:
+            return self._carried(c, tenant, from_binding, to_binding)
+
     def _carried(self, c, tenant: str, frm: str, to: str) -> bool:
         return c.execute("SELECT 1 FROM consent_carryovers WHERE tenant=? AND from_binding=? AND to_binding=?", (tenant, frm, to)).fetchone() is not None
 
