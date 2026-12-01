@@ -4,6 +4,9 @@
 //   node pending_ui.mjs <path to redevops-sidecar> <result.json> [<directory for screenshots and the JSON evidence>]
 //   needs: playwright (or @playwright/test) resolvable from $PW_ROOT (a directory with node_modules), Chromium installed for Playwright.
 //
+// This run NAVIGATES into each screen before it reads it, so it only ever tests a freshly opened screen. Screens that are left open are
+// open_screens_ui.mjs. No step here waits a fixed time and then judges: each waits for a condition, with a stated limit.
+//
 // The sidecar runs in a throwaway profile. The waiting item arrives the way a real one does: the person connects an agent on the app's own screen
 // (the only place that gives the permission to propose an install), and the agent proposes through the gateway with its own token. The page only
 // reads, and presses the real Approve / Reject buttons.
@@ -48,7 +51,18 @@ const propose = async (a, id, name) => { const x = await fetch(origin + '/api/ag
   headers: { 'content-type': 'application/json', authorization: 'Bearer ' + a.token }, body: JSON.stringify({ definition: definition(id, name), idempotency_key: 'pending-ui-' + (++keyN).toString().padStart(6, '0') }) });
   const j = await x.json(); assert(x.status === 200 && j.status === 'ok', 'propose ' + name + ': ' + JSON.stringify(j).slice(0, 300)); return j.output.request_id; };
 const nav = (name) => p.locator('nav[aria-label="Primary"] button, nav[aria-label="Settings"] button').filter({ hasText: new RegExp('^\\s*[^A-Za-z]*' + name + '(?![A-Za-z])') }).first();
-const settle = async (ms = 300) => { await p.waitForLoadState('networkidle', { timeout: 1500 }).catch(() => { }); await p.waitForTimeout(ms); };
+const SETTLE_LIMIT_MS = 30000;
+// settled: the screen has drawn something that is not a loading line, and it reads the same twice in a row (polled), within the limit
+const settle = async () => {
+  const t0 = Date.now(); let last = null;
+  while (Date.now() - t0 < SETTLE_LIMIT_MS) {
+    const t = await p.evaluate(() => (document.querySelector('section.content')?.innerText || '').trim()).catch(() => '');
+    if (t && !/^(today\s*)?(loading|checking the deployment)/i.test(t) && t === last) return;
+    last = t; await p.waitForTimeout(300);                                    // the poll interval, not the condition
+  }
+};
+// wait for the screen to say something (a pattern), within the limit; the caller's assertion reports what it said instead
+const says = (re) => p.waitForFunction((src) => new RegExp(src, 'i').test(document.querySelector('section.content, main')?.innerText || ''), re.source, { timeout: SETTLE_LIMIT_MS }).catch(() => { });
 const badge = async (name) => { const b = nav(name).locator('.badge'); return (await b.count()) ? (await b.first().innerText()).trim() : ''; };
 const shot = async (label) => { if (evDir) await p.screenshot({ path: path.join(evDir, label.replace(/[^a-z0-9]+/gi, '-').toLowerCase() + '.png') }).catch(() => { }); };
 
@@ -61,31 +75,35 @@ const readAll = async (label) => {
   A.priorities = (await api('GET', '/api/projects/main/priorities')).json.surfaced.map((s) => s.candidate_id);
   const U = {};
   U.approvalsBadge = await badge('Approvals');
-  await nav('Approvals').click(); await settle(700);
+  await nav('Approvals').click(); await settle();
   const rows = p.locator('section.content .row');
   U.approvalsRows = []; U.approvalsRefs = [];
   for (let i = 0; i < await rows.count(); i++) if (await rows.nth(i).getByRole('button', { name: /^Review/ }).count()) U.approvalsRows.push((await rows.nth(i).innerText()).replace(/\s+/g, ' ').trim());     // the waiting ones (Review); the decided ones below say Open
   U.approvalsText = (await p.locator('section.content').first().innerText()).replace(/\s+/g, ' ').trim().slice(0, 400);
   await shot(label + ' approvals');
-  await nav('Today').click(); await settle(900);
+  await nav('Today').click(); await settle();
   U.todayHeadline = (await p.locator('section.content h1').first().innerText()).trim();
   U.todayBadge = await badge('Today');
   U.todayItems = (await p.locator('section.content .row').allInnerTexts()).length;
   await shot(label + ' today');
-  await p.evaluate(() => { location.hash = '#/attention'; }); await settle(900);
+  await p.evaluate(() => { location.hash = '#/attention'; }); await says(/Attention/); await settle();
   U.attentionRows = (await p.locator('section.content .card .row').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim());
   U.attentionHeading = (await p.locator('section.content h1').first().innerText().catch(() => '')).trim();
   await shot(label + ' attention');
-  await p.getByRole('button', { name: 'Dashboards', exact: true }).first().click().catch(() => { }); await settle(700);
-  await p.locator('main button, section button').filter({ hasText: /^\s*Portfolio health\s*$/ }).first().click({ timeout: 4000 }).catch(() => { }); await settle(1200);
+  await p.getByRole('button', { name: 'Dashboards', exact: true }).first().click().catch(() => { }); await settle();
+  await p.locator('main button, section button').filter({ hasText: /^\s*Portfolio health\s*$/ }).first().click({ timeout: SETTLE_LIMIT_MS }).catch(() => { });
+  await says(/waiting for a person/); await settle();
   const pt = (await p.locator('main, section.content').first().innerText().catch(() => '')).replace(/\s+/g, ' ');
   U.portfolioText = pt.slice(0, 600);
   const pm = pt.match(/(\d+) item\(s\) waiting for a person/); U.portfolioSummary = pm ? Number(pm[1]) : null;
   const tile = pt.match(/Waiting for a person\s*(\d+)/); U.portfolioTile = tile ? Number(tile[1]) : null;
   await shot(label + ' portfolio');
-  await nav('Today').click(); await settle(300);
+  await nav('Today').click(); await settle();
+  const replies = p.locator('.msg.sk'); const had = await replies.count();
   const ask = p.getByLabel('Ask Sidekick').first();
-  await ask.fill('what needs me today?', { timeout: 5000 }); await ask.press('Enter'); await p.waitForTimeout(1500); await settle(300);
+  await ask.fill('what needs me today?', { timeout: SETTLE_LIMIT_MS }); await ask.press('Enter');
+  // a new reply to the question (the first opening also adds the panel's greeting), and no "still working" line
+  await p.waitForFunction((n) => { const m = [...document.querySelectorAll('.msg.sk')]; const you = document.querySelectorAll('.msg.you').length; return you > 0 && m.length > Math.max(n, 1) && !document.querySelector('aside.sk [role="status"] .msg.sk'); }, had, { timeout: SETTLE_LIMIT_MS }).catch(() => { });
   U.sidekick = (await p.locator('.msg.sk').last().innerText()).replace(/\s+/g, ' ').trim();
   await shot(label + ' sidekick');
   evidence.push({ label, api: A, ui: U });
@@ -114,16 +132,18 @@ const agree = (n, { A, U }, dismissals = 0) => {
   return `badge ${U.approvalsBadge || 0} · list ${U.approvalsRows.length} · Today '${U.todayHeadline}' (${A.today.needs}) · Attention ${U.attentionRows.length} · Portfolio ${U.portfolioSummary}/${U.portfolioTile} · Sidekick '${U.sidekick.slice(0, 60)}'`;
 };
 const decideInUi = async (title, button) => {
-  await nav('Approvals').click(); await settle(600);
-  await p.locator('section.content .row').filter({ hasText: title }).first().getByRole('button').first().click(); await settle(700);
+  await nav('Approvals').click(); await settle();
+  await p.locator('section.content .row').filter({ hasText: title }).first().getByRole('button').first().click({ timeout: SETTLE_LIMIT_MS });
   await p.locator('section.content h1').filter({ hasText: title }).first().waitFor({ timeout: 10000 }).catch(async () => { throw new Error('the detail is not for ' + title + '; the screen shows: ' + (await p.locator('section.content').first().innerText()).replace(/\s+/g, ' ').slice(0, 200)); });
-  await p.getByRole('button', { name: button, exact: true }).click(); await settle(1500);
+  const answered = p.waitForResponse((r) => /\/api\/approvals\/.+\/decision$/.test(new URL(r.url()).pathname), { timeout: SETTLE_LIMIT_MS });
+  await p.getByRole('button', { name: button, exact: true }).click({ timeout: SETTLE_LIMIT_MS }); await answered;
+  await p.getByRole('button', { name: button, exact: true }).waitFor({ state: 'detached', timeout: SETTLE_LIMIT_MS }).catch(() => { }); await settle();
   return (await p.locator('section.content').first().innerText()).replace(/\s+/g, ' ').slice(0, 300);
 };
 
 try {
   assert(url, 'the sidecar did not print its URL:\n' + log.slice(-800));
-  await p.goto(url); await p.waitForLoadState('networkidle'); await settle(800);
+  await p.goto(url); await says(/need your decision|nothing needs you/); await settle();
   await check('nothing waiting: the badge, the Approvals list, Today, Attention and Sidekick all say nothing waits', async () => agree(0, await readAll('0-none')));
   agent = await connect('acceptance agent');
   let r1, r2;
@@ -145,7 +165,7 @@ try {
 } catch (e) { results.push({ name: 'the run stopped', status: 'FAIL', detail: String(e && e.stack || e).slice(0, 700) }); }
 await browser.close().catch(() => { });
 try { proc.stdin.end(); } catch { }
-await sleep(500); try { proc.kill(); } catch { }
+await Promise.race([new Promise((r) => proc.once('exit', r)), sleep(5000)]); try { proc.kill(); } catch { }
 const failed = results.filter((r) => r.status !== 'PASS');
 const out = { passed: results.length - failed.length, failed: failed.length, results, lags, evidence };
 if (outFile) fs.writeFileSync(outFile, JSON.stringify(out, null, 1));

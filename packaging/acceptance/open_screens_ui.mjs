@@ -16,8 +16,19 @@
 //
 // A second tab, which navigates freely, then checks that every link to an approval lands on that approval.
 //
-// Nothing here waits a fixed time and then judges: every read polls for the settled state until its deadline, because a slow machine may show
-// a loading line for many seconds before the answer.
+// HOW SOON. The promise is: while the window is visible, every surface shows a change in what waits within 10 seconds, measured from the
+// moment the app has done it (docs/PENDING_DECISIONS.md in redevops-projects). Every surface and transition is timed (polled every 250 ms,
+// all surfaces at once, so a figure is over by at most about half a second) and listed in the result under "latency". Also checked: a window
+// that was hidden shows what happened within the same bound of returning (visibility is EMULATED: a headless browser cannot really hide a
+// window, so this says nothing about a browser's own timer throttling).
+//
+// Transitions: proposed, a second proposed, rejected, approved, agent disconnected, agent authority expired, proposal expired, approvals
+// unreadable and readable again, dismissed. WITHDRAWING a proposal is reported UNSUPPORTED: the product offers an agent no way to do it.
+// Identity: two agents propose applications with the SAME title; each is opened from Today, Attention, Summary and a drill-down, and the
+// opened detail is checked by id, by who asked and by the proposed definition.
+//
+// Nothing here waits a fixed time and then judges: every read waits on a condition until a stated limit, because a slow machine may show a
+// loading line for many seconds before the answer.
 //
 // Finally, screens are opened WHILE requests fail (403, 404, 500, 503, a body that is not JSON, no connection; and the app's answer to
 // "what do you offer?" failing). Each must say plainly that it could not be loaded, never "Loading…" for ever, never "nothing", never the
@@ -43,10 +54,12 @@ let pw; try { pw = require('@playwright/test'); } catch { pw = require('playwrig
 const [side, outFile, evDir] = process.argv.slice(2);
 const BROWSER = process.env.AA_BROWSER || 'chromium';
 const DEADLINE_MS = Number(process.env.AA_STAGE_DEADLINE_S || 40) * 1000;
+const BOUND_S = 10;                                   // the promise; not configurable: a run with another number would not be a test of it
 const FIRSTLOAD_MS = Number(process.env.AA_FIRSTLOAD_DEADLINE_S || 25) * 1000;
 const results = []; const lags = [];
 if (evDir) fs.mkdirSync(evDir, { recursive: true });
 const record = (name, ok, detail) => { results.push({ name, status: ok ? 'PASS' : 'FAIL', detail: String(detail ?? '').slice(0, 700) }); console.log((ok ? 'PASS  ' : 'FAIL  ') + name + (ok ? '' : '  | ' + String(detail).slice(0, 400))); };
+const unsupported = (name, why) => { results.push({ name, status: 'UNSUPPORTED', detail: why }); console.log('UNSUPPORTED  ' + name + '  | ' + why); };
 const check = async (name, fn) => { try { record(name, true, await fn()); } catch (e) { record(name, false, e && e.message || e); } };
 const assert = (c, m) => { if (!c) throw new Error(m); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -75,15 +88,20 @@ const actor = await ctx.newPage(); watch(actor, 'actor');
 const api = (method, route, body) => actor.evaluate(async ([m, r, b]) => { const x = await fetch(r, { method: m, headers: { 'content-type': 'application/json' }, body: b === undefined ? undefined : JSON.stringify(b) });
   let j = null; try { j = await x.json(); } catch { } return { status: x.status, json: j }; }, [method, route, body]);
 let sessionItems = [];
+// the screen has drawn something that is not its loading line (a condition with a limit, never a fixed pause)
+const drawn = (p, ms = 20000) => p.waitForFunction(() => { const c = document.querySelector('section.content'); const t = (c?.innerText || '').trim(); return !!t && !/^(today\s*)?(loading|checking the deployment)/i.test(t); }, null, { timeout: ms }).catch(() => { });
+// visibility is emulated: a headless browser cannot hide a window. The app sees what a hidden page would report, and the event.
+const VISIBILITY = () => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (window.__aaHidden ? 'hidden' : 'visible') }); Object.defineProperty(document, 'hidden', { configurable: true, get: () => !!window.__aaHidden }); };
+const setHidden = (p, hidden) => p.evaluate((h) => { window.__aaHidden = h; document.dispatchEvent(new Event('visibilitychange')); if (!h) window.dispatchEvent(new Event('focus')); else window.dispatchEvent(new Event('blur')); }, hidden);
 // A new tab with the same session (what "duplicate tab" does): the app keeps its session per tab.
 const tab = async (who, hash) => {
   const p = await ctx.newPage(); watch(p, who);
   await p.addInitScript((items) => { for (const [k, v] of items) if (window.sessionStorage.getItem(k) === null) window.sessionStorage.setItem(k, v); }, sessionItems);
-  await p.goto(origin + '/' + hash); await p.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => { });
+  await p.addInitScript(VISIBILITY);
+  await p.goto(origin + '/' + hash); await drawn(p);
   return p;
 };
 const nav = (p, name) => p.locator('nav[aria-label="Primary"] button, nav[aria-label="Settings"] button').filter({ hasText: new RegExp('^\\s*[^A-Za-z]*' + name + '(?![A-Za-z])') }).first();
-const settle = async (p, ms = 400) => { await p.waitForLoadState('networkidle', { timeout: 1500 }).catch(() => { }); await p.waitForTimeout(ms); };
 const flat = (t) => String(t || '').replace(/\s+/g, ' ').trim();
 const text = async (loc) => ((await loc.count()) ? flat(await loc.first().innerText()) : '');
 const heading = (p) => text(p.locator('section.content h1'));
@@ -94,17 +112,29 @@ const definition = (id, name) => ({ schema: 'aos.app-definition/v1', id, name, v
 let keyN = 0;
 const connect = async (label) => { const r = await api('POST', '/api/local-agents', { name: label, grants: ['apps.use', 'apps.install'], days: 30 });
   assert(r.status === 200, 'connect: ' + JSON.stringify(r.json)); return { id: r.json.agent.id, token: fs.readFileSync(r.json.token_file, 'utf8').trim() }; };
+const connectFor = async (label, days) => { const r = await api('POST', '/api/local-agents', { name: label, grants: ['apps.use', 'apps.install'], days });
+  assert(r.status === 200, 'connect: ' + JSON.stringify(r.json)); return { id: r.json.agent.id, token: fs.readFileSync(r.json.token_file, 'utf8').trim() }; };
 const propose = async (a, id, name) => { const x = await fetch(origin + '/api/agent-gateway/capabilities/apps.request_install/invoke', { method: 'POST',
   headers: { 'content-type': 'application/json', authorization: 'Bearer ' + a.token }, body: JSON.stringify({ definition: definition(id, name), idempotency_key: 'open-ui-' + (++keyN).toString().padStart(6, '0') }) });
-  const j = await x.json(); assert(x.status === 200 && j.status === 'ok', 'propose ' + name + ': ' + JSON.stringify(j).slice(0, 300)); };
+  const j = await x.json(); assert(x.status === 200 && j.status === 'ok', 'propose ' + name + ': ' + JSON.stringify(j).slice(0, 300)); return Date.now(); };    // when the app had done it
 const title = (name) => `Install the application ${name} version 1`;
 const waitingNow = async () => (await api('GET', '/api/approvals')).json.waiting;
 const cardOf = async (t) => { const c = (await waitingNow()).find((x) => x.title === t); assert(c, 'not waiting in the app: ' + t); return c; };
-const decideWithButton = async (t, button) => {
-  await nav(actor, 'Approvals').click(); await settle(actor, 700);
-  await actor.getByRole('button', { name: `Review: ${t}`, exact: true }).click({ timeout: 20000 }); await settle(actor, 700);
-  const names = [].concat(button); await actor.locator('section.content .actions button').first().waitFor({ timeout: 10000 });
-  for (const n of names) { const b = actor.getByRole('button', { name: n, exact: true }); if (await b.count()) { await b.click(); await settle(actor, 1500); return; } }
+// the person decides with the app's own button in the other tab; the time returned is when the app answered that it had done it
+const decideWithButton = async (t, button, by = null) => {
+  await nav(actor, 'Today').click(); await nav(actor, 'Approvals').click();
+  if (by) { const c = (await waitingNow()).find((x) => x.title === t && x.requested_by === by); await actor.evaluate((h) => { window.location.hash = h; }, `#/approvals/${c.source}:${c.id}`); }
+  else await actor.getByRole('button', { name: `Review: ${t}`, exact: true }).click({ timeout: 30000 });
+  const names = [].concat(button); await actor.locator('section.content .actions button').filter({ hasText: new RegExp('^(' + names.join('|') + ')$') }).first().waitFor({ timeout: 30000 });
+  for (const n of names) {
+    const b = actor.getByRole('button', { name: n, exact: true });
+    if (!(await b.count())) continue;
+    const answered = actor.waitForResponse((r) => /\/api\/approvals\/.+\/decision$/.test(new URL(r.url()).pathname), { timeout: 30000 });
+    await b.click(); const r = await answered; const at = Date.now();
+    assert(r.ok(), `${n} was refused: ${r.status()}`);
+    await b.waitFor({ state: 'detached', timeout: 30000 }).catch(() => { });
+    return at;
+  }
   throw new Error('no button ' + names.join(' / ') + ' for ' + t);
 };
 
@@ -208,6 +238,33 @@ const screens = {
     }
     return bad;
   },
+  async drill(p, x) {
+    const d = await text(p.locator('aside.drill')); if (!d) return ['the drill-down is no longer open'];
+    const bad = [];
+    if (x.answered) {
+      const n = x.waiting.length, opens = await p.locator('aside.drill button[aria-label^="Open in Approvals:"]').count();
+      if (opens !== n) bad.push(`${opens} records that open in Approvals, expected ${n}: ${d.slice(0, 200)}`);
+      for (const t of x.waiting) if (!d.includes(t.title)) bad.push('does not list ' + t.title);
+      for (const t of x.decided) if (d.includes(t)) bad.push('still lists the decided ' + t);
+    } else {
+      if (!x.simulated && /no record is behind this number|(?<!\d)0 records?\b/i.test(d)) bad.push('says "no record" while what waits is not known');
+      if (!CANNOT.test(d)) bad.push('does not say it cannot tell: ' + d.slice(0, 200));
+    }
+    return bad;
+  },
+  async pill(p, x) {
+    const said = await text(p.locator('.toasts'));
+    if (!x.answered) return /last known|can't tell|can’t tell/i.test(said) ? [] : [`the "needs you" pill says '${said || '(it is gone)'}' while what waits is not known`];
+    const folded = said.match(/^(\d+) needs? you/); let n;
+    if (folded) n = Number(folded[1]);
+    else { const items = await p.locator('.toasts .toast:not(.more):not(.chip)').count(); const more = said.match(/and (\d+) more/); n = items + (more ? Number(more[1]) : 0); }
+    return n === x.waiting.length && !/last known|can't tell/i.test(said) ? [] : [`the "needs you" pill counts ${n} ('${said.slice(0, 120)}'), expected ${x.waiting.length}`];
+  },
+  async title(p, x) {
+    const t = await p.title(), n = x.waiting.length;
+    const ok = !x.answered ? /^\(\?\) /.test(t) : n ? t.startsWith(`(${n}) `) : !t.startsWith('(');
+    return ok ? [] : [`window title '${t}'`];
+  },
   async sidekick(p, x) {
     if (x.simulated) return [];                          // Sidekick's answer comes from the server, which a (simulated) state does not change
     const bad = [], panel = p.locator('aside[aria-label="Sidekick"]');
@@ -245,26 +302,35 @@ const keepOpen = async (name, hash, ready) => {
 };
 const shot = async (p, label) => { if (evDir) await p.screenshot({ path: path.join(evDir, label.replace(/[^a-z0-9]+/gi, '-').toLowerCase() + '.png') }).catch(() => { }); };
 
-// wait until every open screen shows the stage, or the deadline passes; one result per screen, one for its badges
-const stage = async (label, expect, only) => {
-  const names = (only || Object.keys(screens)).filter((n) => open[n]);
+// The pill, the title and the Sidekick panel are three readings of one open tab (Activity with the panel open).
+const SHARED = { pill: 'sidekick', title: 'sidekick' };
+const pageOf = (n) => open[SHARED[n] || n];
+// wait until every open surface shows the change, or the deadline passes; one result per surface, one for its badges, each timed from
+// ``since`` (when the app had done it). A surface that shows it later than the promise fails even though it got there.
+const stage = async (label, expect, only, since) => {
+  const t0 = since ?? Date.now();
+  const names = (only || Object.keys(screens)).filter((n) => pageOf(n));
   const x = { waiting: [], decided: [], known: [], answered: true, state: 'ok', simulated: false, ...expect };
-  const left = new Map(); for (const n of names) { left.set(n, ['not read']); left.set(n + ' badges', ['not read']); }
-  const t0 = Date.now(); const done = {};
-  while (left.size && Date.now() - t0 < DEADLINE_MS) {
-    for (const key of [...left.keys()]) {
-      const isBadge = key.endsWith(' badges'), n = isBadge ? key.slice(0, -7) : key;
-      let bad; try { bad = await (isBadge ? badges(open[n], x) : screens[n](open[n], x)); } catch (e) { bad = ['could not be read: ' + String(e.message || e).slice(0, 200)]; }
-      if (bad.length) left.set(key, bad); else { left.delete(key); done[key] = Math.round((Date.now() - t0) / 100) / 10; }
+  const keys = names.flatMap((n) => (SHARED[n] ? [n] : [n, n + ' badges']));
+  const left = new Map(keys.map((k) => [k, ['not read']])); const done = {};
+  const started = Date.now();
+  const watchOne = async (key) => {
+    const isBadge = key.endsWith(' badges'), n = isBadge ? key.slice(0, -7) : key;
+    while (Date.now() - started < DEADLINE_MS) {
+      let bad; try { bad = await (isBadge ? badges(pageOf(n), x) : screens[n](pageOf(n), x)); } catch (e) { bad = ['could not be read: ' + String(e.message || e).slice(0, 200)]; }
+      if (!bad.length) { left.delete(key); done[key] = Math.round((Date.now() - t0) / 100) / 10; return; }
+      left.set(key, bad); await sleep(n === 'sidekick' && !isBadge ? 3000 : 250);
     }
-    if (left.size) await sleep(names.length === 1 && names[0] === 'sidekick' ? 4000 : 1000);
+  };
+  await Promise.all(keys.map(watchOne));
+  for (const key of keys) {
+    const asked = key === 'sidekick';                     // Sidekick answers when asked: its answer must be right, it is not timed
+    const late = !left.has(key) && !asked && done[key] > BOUND_S;
+    const ok = !left.has(key) && !late;
+    record(`${label} :: open ${key}`, ok, left.has(key) ? `after ${DEADLINE_MS / 1000} s still: ${left.get(key).join(' · ')}` : late ? `followed after ${done[key]} s, over the ${BOUND_S} s bound` : `followed in ${done[key]} s`);
+    if (!asked) lags.push({ transition: label, surface: key, seconds: left.has(key) ? null : done[key] });
   }
-  for (const key of [...names.flatMap((n) => [n, n + ' badges'])]) {
-    const ok = !left.has(key);
-    record(`${label} :: open ${key}`, ok, ok ? `followed in ${done[key]} s` : `after ${DEADLINE_MS / 1000} s still: ${left.get(key).join(' · ')}`);
-    if (ok) lags.push({ stage: label, screen: key, seconds: done[key] });
-  }
-  for (const n of names) if (left.has(n) || left.has(n + ' badges')) await shot(open[n], `${label} ${n}`);
+  for (const n of names) if (left.has(n) || left.has(n + ' badges')) await shot(pageOf(n), `${label} ${n}`);
 };
 
 // ── a person who leaves a screen, and comes back after the change ───────────────────────────────────────────────
@@ -294,8 +360,8 @@ const comeBack = async (label, expect) => {
 };
 
 // ── an approval's detail, left open ─────────────────────────────────────────────────────────────────────────────
-const detail = async (label, want) => {
-  const p = open.detail; const t0 = Date.now(); let bad = ['not read'];
+const detail = async (label, want, since) => {
+  const p = open.detail; const t0 = since ?? Date.now(); let bad = ['not read'];
   while (bad.length && Date.now() - t0 < DEADLINE_MS) {
     const all = await content(p), approve = await p.getByRole('button', { name: 'Approve', exact: true }).count();
     const decide = await p.locator('section.content .actions button').count();
@@ -303,10 +369,13 @@ const detail = async (label, want) => {
     if (want === 'waiting' && !approve) bad.push('no Approve button on a waiting approval: ' + all.slice(0, 200));
     if (want === 'dismissal' && (approve || !/dismiss/i.test(all))) bad.push((approve ? 'still offers Approve' : 'does not say it needs dismissal') + ': ' + all.slice(0, 200));
     if (want === 'rejected' && (decide || !/rejected|declined|refused|not done|will not/i.test(all))) bad.push((decide ? 'still offers decision buttons' : 'does not say it was rejected') + ': ' + all.slice(0, 200));
+    if (want === 'expired' && (decide || !/expired/i.test(all))) bad.push((decide ? 'still offers decision buttons' : 'does not say it expired') + ': ' + all.slice(0, 200));
     if (want === 'unknown' && (!/cannot (tell|confirm|show|be read)|could not be read|did not answer|out of date/i.test(all))) bad.push('does not say that what it shows cannot be confirmed: ' + all.slice(0, 200));
-    if (bad.length) await sleep(1000);
+    if (bad.length) await sleep(250);
   }
-  record(`${label} :: open approval detail`, !bad.length, bad.length ? `after ${DEADLINE_MS / 1000} s still: ${bad.join(' · ')}` : `followed in ${Math.round((Date.now() - t0) / 100) / 10} s`);
+  const took = Math.round((Date.now() - t0) / 100) / 10, late = !bad.length && since !== undefined && took > BOUND_S;
+  record(`${label} :: open approval detail`, !bad.length && !late, bad.length ? `after ${DEADLINE_MS / 1000} s still: ${bad.join(' · ')}` : late ? `followed after ${took} s, over the ${BOUND_S} s bound` : `followed in ${took} s`);
+  if (since !== undefined) lags.push({ transition: label, surface: 'approval detail', seconds: bad.length ? null : took });
   if (bad.length) await shot(p, `${label} detail`);
 };
 const reopenDetail = async (t) => {
@@ -331,7 +400,7 @@ const landsOnList = async (p, how) => {
   for (let i = 0; i < 60; i++) { h = await heading(p); hash = await p.evaluate(() => window.location.hash); if (h === 'Approvals' && hash.startsWith('#/approvals')) return how + ' -> Approvals'; await sleep(500); }
   throw new Error(`${how} lands on ${hash} with heading '${h}', expected the Approvals screen: ${(await content(p)).slice(0, 200)}`);
 };
-const goTo = async (p, hash) => { await p.evaluate((h) => { window.location.hash = h; }, hash); await settle(p, 900); };
+const goTo = async (p, hash) => { await p.evaluate((h) => { window.location.hash = h; }, hash); await p.waitForFunction((h) => window.location.hash === h, hash, { timeout: 20000 }); await drawn(p); };
 const LINK_MS = 30000;                                 // how long a screen may take to settle before a control counts as missing
 const press = async (loc, what, say) => {
   try { await loc.first().waitFor({ state: 'visible', timeout: LINK_MS }); } catch { throw new Error('there is no control: ' + what + (say ? ' ' + await say() : '')); }
@@ -474,11 +543,140 @@ const cannotTellLinks = async () => {
   await p.close();
 };
 
+// ── two approvals with the same title from two agents ───────────────────────────────────────────────────────────
+const openedExactly = async (p, c, appId, how) => {
+  const want = `#/approvals/${c.source}:${c.id}`;
+  await settlesOn(() => p.evaluate(() => decodeURIComponent(window.location.hash)), (h) => h === want, `${how} did not open ${want}`);
+  await settlesOn(() => content(p), (t) => t.includes(c.title) && t.includes('asked by ' + c.requested_by), `${how}: the detail is not for the one ${c.requested_by} asked for`);
+  const technical = await p.locator('section.content pre.technical').first().textContent({ timeout: LINK_MS });
+  assert(new RegExp('"id":\\s*"' + appId + '"').test(technical), `${how}: the opened definition is not ${appId}: ${technical.slice(0, 200)}`);
+  return `${how} -> ${want} (${appId}, asked by ${c.requested_by})`;
+};
+const identity = async (twins) => {
+  const p = await tab('identity', '#/today');
+  const row = (scope, c) => scope.filter({ hasText: 'asked by ' + c.requested_by });
+  const none = (what) => async () => `no ${what} says which agent asked, so two rows with the same title cannot be told apart: ` + (await content(p)).slice(0, 260);
+  for (const { card: c, appId } of twins) {
+    await check(`identity :: Today opens the approval of the agent on its row (${appId})`, async () => {
+      await goTo(p, '#/today'); await press(row(p.locator('section.queue .trow'), c), 'a Today row for that agent', none('Today row'));
+      const aside = p.locator('aside[aria-label="Item details"]'); await settlesOn(() => text(aside), (t) => t.includes('Asked by ' + c.requested_by), 'the panel is not for that agent');
+      await press(aside.getByRole('button', { name: OPENS_APPROVAL }), 'a button in the Today detail that opens the approval'); return openedExactly(p, c, appId, 'Today'); });
+    await check(`identity :: Attention opens the approval of the agent on its row (${appId})`, async () => {
+      await goTo(p, '#/attention'); await press(row(p.locator('section.content .card .row'), c).getByRole('button').first(), 'an Attention row for that agent', none('Attention row')); return openedExactly(p, c, appId, 'Attention'); });
+    await check(`identity :: Summary opens the approval of the agent on its row (${appId})`, async () => {
+      await goTo(p, '#/overview'); await press(row(needsCard(p).locator('.row'), c).getByRole('button').first(), 'a Summary row for that agent', none('Summary row')); return openedExactly(p, c, appId, 'Summary'); });
+    await check(`identity :: a drill-down record opens the approval of the agent it names (${appId})`, async () => {
+      await goTo(p, '#/dashboards/portfolio'); await press(p.locator('section.content button').filter({ hasText: /Waiting for a person/i }), 'the "Waiting for a person" number');
+      await press(p.locator(`aside.drill button[aria-label^="Open in Approvals:"][aria-label$="asked by ${c.requested_by}"]`), 'a drill-down record naming that agent', none('record')); return openedExactly(p, c, appId, 'Drill-down'); });
+  }
+  await p.close();
+};
+// a screen that has not heard yet still lists an item that was decided in the meantime: its link must lead to THAT item, as it now is
+const decidedInTheMeantime = async (c, other, decide) => {
+  await check('link :: a Today link to an item decided in the meantime opens that item as it now is, with nothing to decide', async () => {
+    const p = await tab('meantime', '#/today');
+    const mine = p.locator('section.queue .trow').filter({ hasText: 'asked by ' + c.requested_by });
+    await press(mine, 'a Today row that names its agent'); const aside = p.locator('aside[aria-label="Item details"]');
+    await aside.getByRole('button', { name: OPENS_APPROVAL }).first().waitFor({ timeout: LINK_MS });
+    const hang = () => new Promise(() => { }); await p.route('**/api/**', hang);          // this tab hears nothing while it happens
+    await decide(); await p.unroute('**/api/**', hang);
+    await aside.getByRole('button', { name: OPENS_APPROVAL }).first().click({ timeout: 4000 });
+    const want = `#/approvals/${c.source}:${c.id}`;
+    await settlesOn(() => p.evaluate(() => decodeURIComponent(window.location.hash)), (h) => h === want, 'the stale link did not open ' + want);
+    await settlesOn(() => content(p), (t) => t.includes('asked by ' + c.requested_by) && /rejected/i.test(t), 'it does not show the decided item as rejected');
+    assert(!(await p.locator('section.content .actions button').count()), 'a decided item still offers a decision');
+    assert(!(await content(p)).includes('asked by ' + other.requested_by), 'it shows the other agent\'s item');
+    await p.close(); return want + ' -> rejected';
+  });
+};
+const missingLink = async () => {
+  await check('link :: a link to an approval that does not exist says so, with the way back, and shows no other', async () => {
+    const p = await tab('missing', '#/approvals/writes:mission_000000000000');
+    const said = await settlesOn(() => content(p), (t) => /no approval with this address/i.test(t), 'it does not say there is no such approval');
+    assert(!RAW_WORDS.test(said) && !/Install the application/.test(said), said.slice(0, 200));
+    await press(p.locator('section.content [role="alert"]').getByRole('button', { name: 'All approvals', exact: true }), 'a way back to the list'); const r = await landsOnList(p, 'Missing link'); await p.close(); return r;
+  });
+};
+
+// ── a window that is hidden, and comes back ─────────────────────────────────────────────────────────────────────
+const observers = () => [...new Set(Object.values(open))];
+const hiddenWindow = async (agent) => {
+  const H = { title: title('Hidden change') };
+  for (const p of observers()) await setHidden(p, true);
+  await propose(agent, 'hidden-change', 'Hidden change');
+  const back = Date.now(); for (const p of observers()) await setHidden(p, false);
+  await stage('H1 proposed while hidden, measured from the return to the foreground (emulated)', { waiting: [H] }, undefined, back);
+  for (const p of observers()) await setHidden(p, true);
+  const decided = await decideWithButton(H.title, 'Reject');
+  await check('H2 while still hidden (emulated), the window title follows within the slow poll', async () => {
+    let t = ''; while (Date.now() - decided < 45000) { t = await pageOf('title').title(); if (!t.startsWith('(')) return `title cleared ${Math.round((Date.now() - decided) / 100) / 10} s after the decision`; await sleep(500); }
+    throw new Error(`45 s after the decision the hidden window's title is still '${t}'`); });
+  const again = Date.now(); for (const p of observers()) await setHidden(p, false);
+  await stage('H3 rejected while hidden, measured from the return to the foreground (emulated)', { waiting: [], decided: [H.title] }, undefined, again);
+};
+
+// ── authority that runs out, a proposal that runs out, and withdrawing one ──────────────────────────────────────
+const until = async (read, ok, ms, what) => { const t0 = Date.now(); let v; while (Date.now() - t0 < ms) { v = await read(); if (ok(v)) return Date.now(); await sleep(200); } throw new Error(what + ': ' + JSON.stringify(v).slice(0, 300)); };
+const expiries = async (agent) => {
+  const S = { title: title('Short lived'), dismissal: true };
+  const brief = await connectFor('agent whose authority is short', 45 / 86400);       // a real grant that lasts 45 seconds
+  await propose(brief, 'short-lived', 'Short lived'); await reopenDetail(S.title);
+  await stage('E1a waiting from an agent whose authority is about to end', { waiting: [{ title: S.title }] }, ['today', 'attention', 'summary', 'approvals', 'dashboards']);
+  const ran = await until(async () => (await waitingNow()).find((c) => c.title === S.title), (c) => c?.requires_dismissal === true, 90000, 'the authority did not run out');
+  const why = (await cardOf(S.title)).dismissal_reason;
+  record('E1 the app marks it dismissal-only because the authority expired', /expired/i.test(why), why);
+  await stage('E1 agent authority expired (still connected)', { waiting: [S] }, undefined, ran);
+  await detail('E1 agent authority expired (still connected)', 'dismissal', ran);
+  const gone = await decideWithButton(S.title, ['Dismiss', 'Reject']);
+  await stage('E1b the expired agent\'s item dismissed', { waiting: [], decided: [S.title] }, ['today', 'attention', 'summary', 'approvals', 'dashboards'], gone);
+
+  const W = { title: title('Will expire') };
+  await propose(agent, 'will-expire', 'Will expire'); await reopenDetail(W.title);
+  await stage('E2a waiting', { waiting: [W] }, ['today', 'attention', 'summary', 'approvals', 'dashboards']);
+  const c = await cardOf(W.title);
+  // the request's own time limit (a day) is moved to the past in the THROWAWAY profile's store: the app itself then expires it
+  const { DatabaseSync } = await import('node:sqlite');
+  const file = findStore(home); assert(fs.realpathSync(file).startsWith(fs.realpathSync(home)), 'store outside the throwaway profile');
+  const db = new DatabaseSync(file); const changed = db.prepare('UPDATE requests SET expires = ? WHERE id = ?').run(Date.now() / 1000 - 1, c.id).changes; db.close();
+  const at = Date.now(); assert(Number(changed) === 1, 'the request was not found in the store');
+  await stage('E2 proposal expired without a decision', { waiting: [], decided: [W.title] }, undefined, at);
+  await detail('E2 proposal expired without a decision', 'expired', at);
+  unsupported('E3 an agent withdraws its proposal', 'the product has no way to withdraw a proposal: no gateway capability and no route does it; a proposal ends by a decision, its own expiry, or becomes dismissal-only when its agent\'s authority ends');
+  if (open.detail) { await open.detail.close(); delete open.detail; }
+};
+
+// ── the retest's own journey: every screen seen empty, then stand on one while the proposal arrives, then visit the others ────────
+const journeys = async (agent) => {
+  const hashes = { today: '#/today', attention: '#/attention', summary: '#/overview', approvals: '#/approvals' };
+  for (const start of Object.keys(hashes)) {
+    const p = await tab('journey ' + start, '#/today');
+    for (const h of Object.values(hashes)) await goTo(p, h);
+    await goTo(p, hashes[start]);
+    const A = { title: title('Arrival on ' + start) };
+    const at = await propose(agent, 'arrive-' + start, 'Arrival on ' + start);
+    const x = { waiting: [A], decided: [], known: [], answered: true, state: 'ok', simulated: false };
+    await check(`journey :: standing on ${start} when the proposal arrives, it shows it within ${BOUND_S} s`, async () => {
+      let bad = ['not read']; while (bad.length && Date.now() - at < DEADLINE_MS) { bad = await screens[start](p, x); if (bad.length) await sleep(250); }
+      const took = Math.round((Date.now() - at) / 100) / 10; lags.push({ transition: 'journey: proposed while standing on ' + start, surface: start, seconds: bad.length ? null : took });
+      assert(!bad.length, `after ${DEADLINE_MS / 1000} s still: ${bad.join(' · ')}`); assert(took <= BOUND_S, `${took} s, over the bound`); return took + ' s'; });
+    await check(`journey :: then visiting the others without a reload, each shows it (came from ${start})`, async () => {
+      for (const other of Object.keys(hashes).filter((n) => n !== start)) {
+        if (other === 'approvals') await nav(p, 'Approvals').click(); else await goByClicks(p, other);
+        let bad = ['not read']; const t0 = Date.now(); while (bad.length && Date.now() - t0 < DEADLINE_MS) { bad = await screens[other](p, x); if (bad.length) await sleep(250); }
+        assert(!bad.length, `${other}: ${bad.join(' · ')}`);
+      }
+      return 'all show it'; });
+    await decideWithButton(A.title, 'Reject');
+    await until(waitingNow, (w) => w.length === 0, 30000, 'not cleared');
+    await p.close();
+  }
+};
+
 // ── the run ─────────────────────────────────────────────────────────────────────────────────────────────────────
 let ui = { override: !!process.env.AA_UI_DIR, assets: [] };
 try {
   assert(url, 'the sidecar did not print its launch link:\n' + log.slice(-800).replace(/#lc=\S+/g, '#lc=…'));
-  await actor.goto(url); await actor.waitForLoadState('networkidle'); await settle(actor, 1500);
+  await actor.goto(url); await actor.waitForFunction(() => Object.keys(window.sessionStorage).length > 0, null, { timeout: 60000 }); await drawn(actor);
   sessionItems = await actor.evaluate(() => Object.entries({ ...window.sessionStorage }));
   assert(sessionItems.length, 'no session in the first tab');
   ui.assets = await actor.evaluate(() => [...document.querySelectorAll('script[src],link[rel=stylesheet]')].map((e) => (e.getAttribute('src') || e.getAttribute('href') || '').split('/').pop()));
@@ -496,24 +694,24 @@ try {
   const agent = await connect('acceptance agent');
   const A = { title: title('Visit log') }, B = { title: title('Site notes') }, C = { title: title('Late app'), dismissal: true };
   await goAway();                                      // this tab saw the Summary with nothing waiting, and now is elsewhere
-  await propose(agent, 'visit-log', 'Visit log');
-  await stage('1 one', { waiting: [A] });
+  const one = await propose(agent, 'visit-log', 'Visit log');
+  await stage('1 one', { waiting: [A] }, undefined, one);
   await comeBack('1 one', { waiting: [A] });
-  await propose(agent, 'site-notes', 'Site notes');
+  const two = await propose(agent, 'site-notes', 'Site notes');
+  await stage('2 two', { waiting: [A, B] }, undefined, two);
   await reopenDetail(A.title);                          // the person leaves this one's detail open while it is rejected in another tab
-  await stage('2 two', { waiting: [A, B] });
+  await keepOpen('drill', '#/dashboards/portfolio', async (p) => { await p.locator('section.content button').filter({ hasText: /Waiting for a person/i }).first().click({ timeout: 30000 }); await p.locator('aside.drill table').waitFor({ timeout: 30000 }).catch(() => { }); });
+  await stage('2 two, with a drill-down left open', { waiting: [A, B] }, ['drill']);
   await detail('2 two', 'waiting');
   await links([A.title, B.title]);
-  await toastLink(A.title);
 
   await goAway();
-  await decideWithButton(A.title, 'Reject');
-  await stage('3 reject one', { waiting: [B], decided: [A.title] });
+  const rejected = await decideWithButton(A.title, 'Reject');
+  await Promise.all([stage('3 reject one', { waiting: [B], decided: [A.title] }, undefined, rejected), detail('3 reject one', 'rejected', rejected)]);
   await comeBack('3 reject one', { waiting: [B], decided: [A.title] });
-  await detail('3 reject one', 'rejected');
   await goAway();
-  await decideWithButton(B.title, 'Approve');
-  await stage('4 approve the other', { waiting: [], decided: [A.title, B.title] });
+  const approved = await decideWithButton(B.title, 'Approve');
+  await stage('4 approve the other', { waiting: [], decided: [A.title, B.title] }, undefined, approved);
   await comeBack('4 approve the other', { waiting: [], decided: [A.title, B.title] });
   const apps = (await api('GET', '/api/applications')).json.applications.map((a) => a.app_id);
   record('4 approve the other :: the approved application is installed, the rejected one is not', apps.includes('site-notes') && !apps.includes('visit-log'), apps.join(', '));
@@ -522,32 +720,33 @@ try {
   const gone = await connect('agent to disconnect'); await propose(gone, 'late-app', 'Late app');
   await reopenDetail(C.title);
   await stage('5a waiting from a second agent', { waiting: [{ title: C.title }], decided: [A.title, B.title] }, ['today', 'attention', 'summary', 'approvals', 'dashboards']);
-  const revoked = await api('POST', `/api/local-agents/${gone.id}/revoke`, {}); assert(revoked.status === 200, 'revoke ' + revoked.status);
+  const revoked = await api('POST', `/api/local-agents/${gone.id}/revoke`, {}); const disconnected = Date.now(); assert(revoked.status === 200, 'revoke ' + revoked.status);
   assert((await cardOf(C.title)).requires_dismissal === true, 'the app does not mark it for dismissal');
-  await stage('5b agent disconnected', { waiting: [C], decided: [A.title, B.title] });
-  await detail('5b agent disconnected', 'dismissal');
+  await Promise.all([stage('5b agent disconnected', { waiting: [C], decided: [A.title, B.title] }, undefined, disconnected), detail('5b agent disconnected', 'dismissal', disconnected)]);
 
-  breakStore();
+  breakStore(); const broke = Date.now();
   const said = (await api('GET', '/api/approvals')).json.status.state;
   record('6 unreadable with one waiting :: the app itself answers "stale"', said === 'stale', said);
-  await stage('6 unreadable with one waiting (stale)', { answered: false, state: 'stale', known: [C.title] });
+  await stage('6 unreadable with one waiting (stale)', { answered: false, state: 'stale', known: [C.title] }, undefined, broke);
   await detail('6 unreadable with one waiting (stale)', 'unknown');
   await cannotTellLinks();
   mendStore(); faulted = false;
-  await stage('7 recovered', { waiting: [C], decided: [A.title, B.title] });
+  await stage('7 recovered', { waiting: [C], decided: [A.title, B.title] }, undefined, Date.now());
   await detail('7 recovered', 'dismissal');
 
-  await decideWithButton(C.title, ['Dismiss', 'Reject']);     // a card nobody can approve: "Dismiss" where the UI says so, "Reject" in a UI that does not
-  await stage('8 dismissed', { waiting: [], decided: [A.title, B.title, C.title] });
+  const dismissed = await decideWithButton(C.title, ['Dismiss', 'Reject']);     // a card nobody can approve: "Dismiss" where a UI says so, else "Reject"
+  await stage('8 dismissed', { waiting: [], decided: [A.title, B.title, C.title] }, undefined, dismissed);
   await detail('8 dismissed', 'rejected');
   await open.detail.close(); delete open.detail;
 
-  breakStore();
+  breakStore(); const broke2 = Date.now();
   const empty = (await api('GET', '/api/approvals')).json.status.state;
   record('9 unreadable with nothing waiting :: the app itself answers "unavailable"', empty === 'unavailable', empty);
-  await stage('9 unreadable with nothing waiting (unavailable)', { answered: false, state: 'unavailable' });
+  await stage('9 unreadable with nothing waiting (unavailable)', { answered: false, state: 'unavailable' }, undefined, broke2);
   mendStore(); faulted = false;
-  await stage('10 recovered', { waiting: [], decided: [A.title, B.title, C.title] });
+  await stage('10 recovered', { waiting: [], decided: [A.title, B.title, C.title] }, undefined, Date.now());
+  await hiddenWindow(agent);
+  await expiries(agent);
 
   const watching = ['today', 'attention', 'summary', 'approvals', 'dashboards'];
   const status = (state, reason) => ({ state, count: null, authoritative: false, reason, as_of: null, notes: [], cannot_tell: `I cannot tell (${reason})`, dismissals: null });
@@ -561,13 +760,30 @@ try {
   for (const [label, state, pattern, handler] of simulated) {
     faulted = true;
     for (const n of watching) await open[n].route(pattern, handler);
-    await stage(`${label} (simulated)`, { answered: false, state, simulated: true }, watching);
+    await stage(`${label} (simulated)`, { answered: false, state, simulated: true }, watching, Date.now());
     for (const n of watching) await open[n].unroute(pattern, handler);
-    await stage(`${label}, then recovered`, { waiting: [], decided: [A.title, B.title, C.title] }, watching);
+    await stage(`${label}, then recovered`, { waiting: [], decided: [A.title, B.title, C.title] }, watching, Date.now());
     faulted = false;
   }
 
   await check('no screen was reloaded or moved during the whole run', async () => { for (const n of Object.keys(open)) await unmoved(n); return Object.keys(open).join(', '); });
+  // two agents, two applications, one title
+  const second = await connect('second acceptance agent');
+  await propose(agent, 'twin-first', 'Twin log'); await propose(second, 'twin-second', 'Twin log');
+  const both = (await waitingNow()).filter((c) => c.title === title('Twin log'));
+  const twins = [{ card: both.find((c) => c.requested_by === agent.id), appId: 'twin-first' }, { card: both.find((c) => c.requested_by === second.id), appId: 'twin-second' }];
+  record('identity :: the app holds two waiting items with one title, from two agents, with different ids', both.length === 2 && twins.every((t) => t.card) && twins[0].card.id !== twins[1].card.id, JSON.stringify(both.map((c) => [c.id, c.requested_by])));
+  await stage('T two items with one title, from two agents', { waiting: [{ title: title('Twin log') }, { title: title('Twin log') }] }, ['today', 'attention', 'summary', 'approvals', 'dashboards']);
+  await identity(twins);
+  await decidedInTheMeantime(twins[0].card, twins[1].card, () => decideWithButton(title('Twin log'), 'Reject', agent.id));
+  await missingLink();
+  if ((await waitingNow()).length === 2) await decideWithButton(title('Twin log'), 'Reject', agent.id);
+  await decideWithButton(title('Twin log'), 'Reject', second.id);
+  await until(waitingNow, (w) => w.length === 0, 30000, 'the twins were not cleared');
+  await journeys(agent);
+  await propose(agent, 'toast-app', 'Toast app'); await toastLink(title('Toast app')); await decideWithButton(title('Toast app'), 'Reject');
+  await until(waitingNow, (w) => w.length === 0, 30000, 'not cleared');
+
   await propose(agent, 'first-load', 'First load');
   await firstLoads({ title: title('First load') });
 
@@ -581,9 +797,14 @@ finally {
   await sleep(800); try { proc.kill(); } catch { }       // this run's own sidecar, by its own handle
   try { fs.rmSync(home, { recursive: true, force: true }); } catch { }
 }
-const failed = results.filter((r) => r.status !== 'PASS');
-const out = { browser: BROWSER, stage_deadline_s: DEADLINE_MS / 1000, ui, passed: results.length - failed.length, failed: failed.length, results, lags, console_errors_outside_faults: consoleErrors };
+const failed = results.filter((r) => r.status === 'FAIL'), skipped = results.filter((r) => r.status === 'UNSUPPORTED');
+const timed = lags.filter((l) => l.seconds !== null).map((l) => l.seconds).sort((a, b) => a - b);
+const latency = { bound_s: BOUND_S, measured: timed.length, never_followed: lags.length - timed.length, median_s: timed[Math.floor(timed.length / 2)] ?? null, p95_s: timed[Math.floor(timed.length * 0.95)] ?? null, max_s: timed.at(-1) ?? null,
+  by_surface: Object.fromEntries([...new Set(lags.map((l) => l.surface))].map((n) => { const v = lags.filter((l) => l.surface === n); const t = v.filter((l) => l.seconds !== null).map((l) => l.seconds); return [n, { transitions: v.length, followed: t.length, max_s: t.length ? Math.max(...t) : null }]; })),
+  rows: lags };
+const out = { browser: BROWSER, stage_deadline_s: DEADLINE_MS / 1000, ui, passed: results.length - failed.length - skipped.length, failed: failed.length, unsupported: skipped.length, latency, results, console_errors_outside_faults: consoleErrors };
 if (outFile) fs.writeFileSync(outFile, JSON.stringify(out, null, 1));
 if (evDir) fs.writeFileSync(path.join(evDir, 'open_screens_ui_evidence.json'), JSON.stringify(out, null, 1));
-console.log(`${out.passed} passed, ${out.failed} failed (${BROWSER}${ui.override ? ', UI OVERRIDE: not the pinned bundle' : ''})`);
+console.log('latency by surface (max seconds): ' + Object.entries(latency.by_surface).map(([n, v]) => `${n} ${v.max_s ?? 'never'}${v.followed < v.transitions ? ` (${v.transitions - v.followed} never)` : ''}`).join(', '));
+console.log(`${out.passed} passed, ${out.failed} failed, ${out.unsupported} unsupported (${BROWSER}${ui.override ? ', UI OVERRIDE: not the pinned bundle' : ''})`);
 process.exit(failed.length ? 1 : 0);

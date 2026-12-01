@@ -29,11 +29,23 @@ def test_the_candidate_workflow_runs_it_against_the_installed_ui():
     command = 'run: node packaging/acceptance/open_screens_ui.mjs "$SIDECAR" open_screens_ui_result.json open-screens-evidence'
     assert command in wf
     assert wf.index(command) > wf.index('packaging/acceptance/pending_ui.mjs "$SIDECAR"')
+    assert 'run: node packaging/acceptance/failure_states_ui.mjs "$SIDECAR" failure_states_ui_result.json failure-states-evidence' in wf
+    assert "failure_states_ui_result.json" in wf
     assert "AA_BROWSER: webkit" in wf and "npx playwright install chromium webkit" in wf
     for evidence in ("open_screens_ui_result.json", "open_screens_ui_webkit_result.json", "open-screens-evidence/*.png"):
         assert evidence in wf
     # a candidate's evidence is about the UI inside the installer: nothing in the workflow may serve another one
     assert not [line for line in wf.splitlines() if ("AA_UI_DIR" in line or "PROJECTS_UI_DIR" in line) and not line.lstrip().startswith("#")]
+
+
+@pytest.mark.parametrize("script", ["pending_ui.mjs", "open_screens_ui.mjs", "failure_states_ui.mjs"])
+def test_no_step_passes_because_time_went_by(script):
+    """A fixed pause is only ever the interval of a loop that polls a condition with a limit: no step pauses and then judges."""
+    source = (REPO / "packaging" / "acceptance" / script).read_text(encoding="utf-8")
+    assert "networkidle'); await" not in source
+    pauses = [line.strip() for line in source.splitlines() if "waitForTimeout(" in line]
+    assert all("poll interval" in line for line in pauses), pauses
+    assert "const BOUND_S = 10;" in (REPO / "packaging" / "acceptance" / "open_screens_ui.mjs").read_text(encoding="utf-8")
 
 
 def test_the_script_never_navigates_a_screen_it_holds_open():

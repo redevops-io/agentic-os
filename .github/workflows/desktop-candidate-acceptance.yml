@@ -32,7 +32,7 @@ jobs:
           - {name: linux-arm64 (deb), runner: ubuntu-24.04-arm, artifact: redevops-ubuntu-24.04-arm, find: "*.deb", previous: "*_arm64.deb"}
           - {name: linux-arm64 (AppImage), runner: ubuntu-24.04-arm, artifact: redevops-ubuntu-24.04-arm, find: "*.AppImage", previous: "*_aarch64.AppImage"}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 75
+    timeout-minutes: 90
     env:
       GH_TOKEN: ${{ github.token }}
       RUN_ID: ${{ inputs.run_id }}
@@ -191,6 +191,13 @@ jobs:
         env:
           PW_ROOT: ${{ github.workspace }}/uiroot
         run: node packaging/acceptance/open_screens_ui.mjs "$SIDECAR" open_screens_ui_result.json open-screens-evidence
+      # Health states over real inspection targets (none, unreachable, slow, hanging, clean), and every screen opened while its reads hang or fail
+      - name: What is not known or not answering is said as that (health states; Deployment health; no screen loads for ever), in a real browser against the installed candidate
+        shell: bash
+        timeout-minutes: 15
+        env:
+          PW_ROOT: ${{ github.workspace }}/uiroot
+        run: node packaging/acceptance/failure_states_ui.mjs "$SIDECAR" failure_states_ui_result.json failure-states-evidence
       - name: macOS - the same open-screen run in WebKit
         if: runner.os == 'macOS'
         shell: bash
@@ -272,6 +279,8 @@ jobs:
             pending-ui-evidence/pending_ui_evidence.json
             pending-ui-evidence/*.png
             open_screens_ui_result.json
+            failure_states_ui_result.json
+            failure-states-evidence/*.png
             open_screens_ui_webkit_result.json
             open-screens-evidence/*.png
             open-screens-webkit-evidence/*.png
