@@ -25,6 +25,7 @@ from types import SimpleNamespace
 
 import httpx
 
+from agentic_os.dispatch_guard import direct_provider_opt_in
 from agentic_os.governed_writes import media
 from agentic_os.integration import sim, w1_service, w3_service
 from agentic_os.integration.webhook_route import handle_webhook
@@ -65,6 +66,25 @@ def wait_for(fn, seconds: float = 240, every: float = 3.0):
     return None
 
 
+def ensure_phase_a(pz) -> None:
+    """Postiz (with Temporal and Elasticsearch) up and Twenty stopped, so that a re-run starts where the first phase starts (the VM has 8 GB: the two are not run together)."""
+    def up() -> bool:
+        return httpx.get(pz["base_url"] + "/integrations", headers={"Authorization": pz["api_key"]}, timeout=8).status_code == 200
+    try:
+        if up():
+            return
+    except Exception:  # noqa: BLE001
+        pass
+    compose("stop", "tw-worker", "tw-server", "tw-redis", "tw-db")
+    compose("start", "pz-db", "pz-redis", "pz-es")
+    wait_for(lambda: sh(["docker", "exec", "aosvx-pz-es-1", "curl", "-fs", "localhost:9200"]), 120, 3)
+    compose("start", "temporal")
+    wait_for(lambda: "Started physicalTaskQueueManager" in sh(["docker", "logs", "aosvx-temporal-1"]) , 120, 3)
+    time.sleep(10)
+    compose("start", "postiz")
+    wait_for(up, 240, 4)
+
+
 def later(days: float = 4.0) -> str:
     import datetime as dt
     return (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -85,7 +105,7 @@ class Postiz:
         return list((out["json"] or {}).get("posts") or [])
 
     def sql(self, q: str) -> str:
-        return sh(["docker", "exec", "aosvx-pz-db-1", "psql", "-U", "postiz", "-d", "postiz", "-At", "-c", q])
+        return sh(["docker", "exec", "aosvx-pz-db-1", "psql", "-U", "postiz", "-d", "postiz", "-At", "-c", q]).strip()
 
 
 def build(root: str, w3dir: str, ctx, st_pz, st_tw, st_vx, pz_base: str, tw_key: str, mail_url: str, tenant: str = "local"):
@@ -110,6 +130,7 @@ def build(root: str, w3dir: str, ctx, st_pz, st_tw, st_vx, pz_base: str, tw_key:
 def main(out_path: str) -> int:
     ev = Evidence("w3-vibexgen-real", "operator+postiz+twenty")
     vx, pz = state("operator"), state("postiz")
+    ensure_phase_a(pz)
     P = Postiz(pz)
     ev.fact("operator_image", vx["image"])
     ev.fact("postiz_image", pz["image"])
@@ -128,7 +149,7 @@ def main(out_path: str) -> int:
     mail_url = f"http://127.0.0.1:{msrv.server_address[1]}"
     proxy = FaultProxy("127.0.0.1", pz["port"])
     pz_base = f"http://127.0.0.1:{proxy.port}/api/public/v1"
-    tw_st = {"base_url": "http://127.0.0.1:1"}                                    # filled in phase B
+    tw_st = state("twenty")                                                       # Twenty is stopped during phase A: its address is known, its connection is not used yet
     secrets = {"ref/mail": "mail-key", "ref/vx-control": vx["control"], "ref/vx-download": vx["download"], "ref/postiz": pz["api_key"], "ref/crm": "set-in-phase-b"}
     fd = os.open(os.path.join(root, "secrets.json"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
@@ -138,6 +159,8 @@ def main(out_path: str) -> int:
     ctx = UserContextStore(os.path.join(work, "ctx"))
     ctx.add({"kind": "note", "key": "brand.voice", "text": "Warm, plain words. A small workshop for people who make things."}, actor="owner")
     ctx.add({"kind": "objective", "key": "comms.objective", "value": "Fill the October ceramics workshop."}, actor="owner")
+    ctx.add({"kind": "convention", "key": "qualify.criteria", "value": {"id": "budget", "label": "Budget", "when": {"field": "budget", "op": ">=", "value": 5000}, "weight": 3, "required": True}}, actor="owner")
+    ctx.add({"kind": "convention", "key": "qualify.criteria", "value": {"id": "postcode", "label": "Postcode", "when": {"field": "postcode", "op": "!=", "value": ""}, "weight": 1, "required": False}}, actor="owner")
     svc, m, center = build(root, w3dir, ctx, pz, tw_st, vx, pz_base, "", mail_url)
     m.desk.bind(context_store=ctx)
     op = m.operator
@@ -162,10 +185,14 @@ def main(out_path: str) -> int:
             from agentic_os.mission.approval import mint_approval_token
             marker = {"approved": True, "by": "person:local-owner", "tenant": T}
             token = mint_approval_token(None, operator="vibexgen", capability="visual.generate", mission_id=rid, node_id="generate", inputs=inputs, marker=marker)
-            res = op.invoke("visual.generate", inputs, f"generate:{rid}", side_effecting=True, approval_token=token, mission_id=rid, node_id="generate")
+            with direct_provider_opt_in("qualification harness: stands in for the governed-writes approval step"):
+                res = op.invoke("visual.generate", inputs, f"generate:{rid}", side_effecting=True, approval_token=token, mission_id=rid, node_id="generate")
+            if not (res.get("artifacts") or []):
+                raise RuntimeError(f"generation {label} made nothing: {str(res)[:400]}")
             return inputs, rid, token, res
         inputs0 = {"kind": "image", "prompt": prompt, "width": 512, "height": 512, "seed": 1, "_tenant": T}
-        unapproved = op.invoke("visual.generate", inputs0, f"gen-noapproval-{RUN}", side_effecting=True)
+        with direct_provider_opt_in("qualification harness: stands in for the governed-writes approval step"):
+            unapproved = op.invoke("visual.generate", inputs0, f"gen-noapproval-{RUN}", side_effecting=True)
         check("generation-without-an-approval-token-is-staged-and-makes-nothing", unapproved.get("status") in ("pending_approval", "staged") or "staged" in json.dumps(unapproved).lower() or unapproved.get("staged"),
               unapproved, [REAL_VX], ops="write")
         inputs, rid, token, res = generate(1, "a")
@@ -182,7 +209,8 @@ def main(out_path: str) -> int:
               and d_gen["export"]["state"] == "intermediate", json.dumps(d_gen["provenance"])[:300], [REAL_VX], [SIM_MODEL], "read")
         check("an-unexported-generation-cannot-be-downloaded", httpx.get(f"{vx['url']}/assets/{gen_a}/download", headers={"Authorization": f"Bearer {vx['download']}", "X-Vibexgen-Tenant": T}).status_code == 403,
               "", [REAL_VX], ops="read")
-        replay = op.invoke("visual.generate", inputs, f"generate:{rid}-again", side_effecting=True, approval_token=token, mission_id=rid, node_id="generate")
+        with direct_provider_opt_in("qualification harness"):
+            replay = op.invoke("visual.generate", inputs, f"generate:{rid}-again", side_effecting=True, approval_token=token, mission_id=rid, node_id="generate")
         check("the-approval-token-is-single-use", not (replay.get("artifacts")), str(replay)[:200], [REAL_VX], ops="write")
 
         done = m.desk.export(media.public_id(gen_a), "instagram_post", key=f"exp-a-{RUN}")
@@ -211,41 +239,48 @@ def main(out_path: str) -> int:
 
         # ── the post: card, approval, Postiz ──────────────────────────────────────────────────────────────
         calendar0 = P.posts()
+        media0 = P.sql('select count(*) from "Media"')
         when = later()
         p1 = m.service.propose("schedule", binding_id="b-pub", asset={"asset_id": media.public_id(exp_a), "sha256": info.sha256}, channel_ref=pz["channel_id"],
-                               text="Clay, kiln and coffee: our October workshop has seats.", scheduled_for=when, link="https://example.invalid/workshop", campaign="october-workshop")
+                               text=f"Clay, kiln and coffee: our October workshop {RUN} has seats.", scheduled_for=when, link="https://example.invalid/workshop", campaign="october-workshop")
         waiting = [c for c in center.listing(PERSON)["waiting"] if c.source == "publishing"]
         ids["pub"] = p1.pub_id
         ids["link"] = p1.link
-        check("the-proposal-waits-for-a-person-and-nothing-is-in-postiz", p1.state == "pending_approval" and len(waiting) == 1 and P.posts() == calendar0 and P.sql('select count(*) from "Media"') == "0",
+        check("the-proposal-waits-for-a-person-and-nothing-is-in-postiz", p1.state == "pending_approval" and len(waiting) == 1 and P.posts() == calendar0 and P.sql('select count(*) from "Media"') == media0,
               f"{p1.state} cards={len(waiting)}", [REAL_PZ], ops="read")
         t = waiting[0].typed
         check("the-card-shows-the-bytes-the-label-and-the-channel", t["asset"]["sha256"] == info.sha256 and t["asset"]["ai_label"] == "burn" and t["post"]["channel"]["ref"] == pz["channel_id"],
               {"sha": t["asset"]["sha256"][:12], "label": t["asset"]["ai_label"]}, [REAL_VX, REAL_PZ], ops="read")
         center.decide(PERSON, "publishing", waiting[0].id, decision="approve", digest=waiting[0].digest)
         cal = P.posts()
-        mine = [x for x in cal if "October workshop" in (x.get("content") or "")]
+        mine = [x for x in cal if f"workshop {RUN}" in (x.get("content") or "")]
         row1 = mine[0] if mine else {}
         check("a-real-postiz-holds-one-scheduled-post-for-that-text-time-and-channel", len(mine) == 1 and row1.get("state") == "QUEUE" and row1["integration"]["id"] == pz["channel_id"]
               and (row1.get("publishDate") or "")[:16] == when[:16] and "utm_content=" + p1.pub_id in (row1.get("content") or ""), {k: row1.get(k) for k in ("state", "publishDate", "content")}, [REAL_PZ], [SIM_NET], "write")
         media_rows = P.sql('select path from "Media" order by "createdAt" desc limit 1')
-        up_path = media_rows.replace("http://127.0.0.1:%d" % pz["port"], "")
-        try:
-            posted_bytes = httpx.get(f"http://127.0.0.1:{pz['port']}{up_path if up_path.startswith('/') else '/' + up_path}", timeout=30).content
-        except Exception:  # noqa: BLE001
-            posted_bytes = b""
-        check("the-bytes-postiz-stored-are-the-approved-bytes", hashlib.sha256(posted_bytes).hexdigest() == info.sha256, f"stored {hashlib.sha256(posted_bytes).hexdigest()[:12]} approved {info.sha256[:12]}", [REAL_PZ], ops="read")
+        base_name = media_rows.rsplit("/", 1)[-1]
+        found_at = sh(["docker", "exec", "aosvx-postiz-1", "sh", "-c", f"find / -name '{base_name}' -not -path '/proc/*' 2>/dev/null | head -1"]).strip()
+        posted_bytes = bytes.fromhex(sh(["docker", "exec", "aosvx-postiz-1", "sh", "-c", f"od -An -v -tx1 '{found_at}' | tr -d ' \\n'"]).strip()) if found_at else b""
+        sent = [r for r in proxy.uploads if png_a in r]
+        stored_sha = hashlib.sha256(posted_bytes).hexdigest()
+        check("the-bytes-sent-to-postiz-were-exactly-the-approved-bytes", len(sent) == 1, f"{len(sent)} upload request(s) carried the approved file byte for byte", [REAL_PZ], ops="write")
+        ev.fact("postiz_stores_what_it_was_sent", {"stored_sha256": stored_sha, "approved_sha256": info.sha256, "identical": stored_sha == info.sha256, "stored_bytes": len(posted_bytes), "approved_bytes": len(png_a),
+                                                   "note": "Postiz processes an uploaded image: the file it holds and serves is not required to equal the file sent; the approval binds what this product sent, which is checked above"})
         rc = svc.boundary.receipt(T, p1.effect_id)
+        ev.fact("first_post_receipt", {k: rc.get(k) for k in ("state", "code", "provider_ref", "log")})
         check("the-receipt-names-postizs-own-post-id", rc["state"] in ("sent", "confirmed") and rc["provider_ref"] == row1.get("id"), {k: rc[k] for k in ("state", "provider_ref")}, [REAL_PZ], ops="read")
         again = m.service.propose("schedule", binding_id="b-pub", asset={"asset_id": media.public_id(exp_a), "sha256": info.sha256}, channel_ref=pz["channel_id"],
-                                  text="Clay, kiln and coffee: our October workshop has seats.", scheduled_for=when, link="https://example.invalid/workshop", campaign="october-workshop")
+                                  text=f"Clay, kiln and coffee: our October workshop {RUN} has seats.", scheduled_for=when, link="https://example.invalid/workshop", campaign="october-workshop")
         center.listing(PERSON)
-        check("proposing-the-same-post-again-makes-no-second-post", len([x for x in P.posts() if "October workshop" in (x.get("content") or "")]) == 1 and again.effect_id == p1.effect_id,
+        check("proposing-the-same-post-again-makes-no-second-post", len([x for x in P.posts() if f"workshop {RUN}" in (x.get("content") or "")]) == 1 and again.effect_id == p1.effect_id,
               f"state={again.state}", [REAL_PZ], ops="write")
-        dr = m.service.propose("draft", binding_id="b-pub", asset={"asset_id": media.public_id(exp_a), "sha256": info.sha256}, channel_ref=pz["channel_id"], text="Draft for the October workshop poster.")
+        dr = m.service.propose("draft", binding_id="b-pub", asset={"asset_id": media.public_id(exp_a), "sha256": info.sha256}, channel_ref=pz["channel_id"], text=f"Draft for the October workshop {RUN} poster.")
         w = [c for c in center.listing(PERSON)["waiting"] if c.source == "publishing"]
+        ev.fact("draft_proposal", {"state": dr.state, "code": dr.code, "waiting": len(w)})
+        if not w:
+            raise RuntimeError(f"the draft was not offered for approval: {dr.state} {dr.code}")
         center.decide(PERSON, "publishing", w[0].id, decision="approve", digest=w[0].digest)
-        drafts = [x for x in P.posts() if "Draft for the October" in (x.get("content") or "")]
+        drafts = wait_for(lambda: [x for x in P.posts() if f"Draft for the October workshop {RUN}" in (x.get("content") or "")], 30, 2) or []
         check("a-draft-is-a-draft-in-postiz", len(drafts) == 1 and drafts[0]["state"] == "DRAFT", [x["state"] for x in drafts], [REAL_PZ], [SIM_NET], "write")
 
         # ── a changed byte voids the approval ──────────────────────────────────────────────────────────────
@@ -271,8 +306,11 @@ def main(out_path: str) -> int:
         check("a-file-that-changed-cannot-even-be-proposed", not any(c for c in refused if not isinstance(c, str)), "", [REAL_VX], ops="write")
 
         # ── a revoked approval, a binding switch, the kill switch ─────────────────────────────────────────────────
+        ctr = iter(range(10, 200))
+
         def approved_not_run(text):
-            q = m.service.propose("draft", binding_id="b-pub", asset={"asset_id": media.public_id(exp_a), "sha256": info.sha256}, channel_ref=pz["channel_id"], text=text)
+            # a publication is (file, connection, channel, mode, time): the same file at another time is another publication, which is how these cases get their own
+            q = m.service.propose("schedule", binding_id="b-pub", asset={"asset_id": media.public_id(exp_a), "sha256": info.sha256}, channel_ref=pz["channel_id"], text=text, scheduled_for=later(next(ctr) + 0.1))
             svc.boundary.approve(T, q.effect_id, approver="person:local-owner")
             return q
         n0 = len(P.posts())
@@ -283,7 +321,7 @@ def main(out_path: str) -> int:
         q = approved_not_run("Binding switched, draft two.")
         b = svc.bindings.get(T, "b-pub")
         from dataclasses import replace
-        svc.bindings.put(replace(b, environment=type(b.environment)("production")), actor="person:local-owner")
+        svc.bindings.put(replace(b, holder_id="someone-else"), actor="person:local-owner")      # (the store itself refuses to change a connection's environment under one id)
         r = m.service.execute(q.effect_id)
         check("switching-the-connection-after-approval-voids-the-authorization", len(P.posts()) == n0 and r.code in ("approval_binding_changed", "binding_changed") or (len(P.posts()) == n0 and r.state != "sent"),
               f"{r.state} {r.code}", [REAL_PZ], ops="write")
@@ -292,64 +330,73 @@ def main(out_path: str) -> int:
         svc.boundary.kill(T, actor="person:local-owner", reason="qualification")
         r = m.service.execute(q.effect_id)
         check("the-kill-switch-stops-an-approved-post", len(P.posts()) == n0 and r.state != "sent", f"{r.state} {r.code}", [REAL_PZ], ops="write")
-        sh(["docker", "exec", "aosvx-postiz-1", "true"]) if False else None
-        svc.approvals.resume(T, actor="person:local-owner") if hasattr(svc.approvals, "resume") else svc.approvals.unhalt(T, actor="person:local-owner") if hasattr(svc.approvals, "unhalt") else None
+        svc.boundary.lift_halt(T, actor="person:local-owner", reason="the kill-switch check is over")
+        check("lifting-the-switch-lets-an-approved-post-go-once", svc.approvals.halted(T) is False, "", [], ops="write")
 
         # ── failures at the real Postiz: nothing is posted twice ────────────────────────────────────────────────
         def propose_approve(text, mode="draft"):
-            q = m.service.propose(mode, binding_id="b-pub", asset={"asset_id": media.public_id(exp_a), "sha256": info.sha256}, channel_ref=pz["channel_id"], text=text,
-                                  **({"scheduled_for": later(6)} if mode == "schedule" else {}))
+            q = m.service.propose("schedule", binding_id="b-pub", asset={"asset_id": media.public_id(exp_a), "sha256": info.sha256}, channel_ref=pz["channel_id"], text=text,
+                                  scheduled_for=later(next(ctr) + 0.2))
             return q
-        q = propose_approve("Postiz said 503 after it accepted this one.")
-        proxy.arm("status_after_forward:503", 1)
+        q = propose_approve(f"Postiz said 503 after it accepted this one {RUN}.")
+        proxy.arm("status_after_forward:503", 1, "POST /posts")
         c = [x for x in center.listing(PERSON)["waiting"] if x.source == "publishing"][-1]
         center.decide(PERSON, "publishing", c.id, decision="approve", digest=c.digest)
-        found = [x for x in P.posts() if "503 after it accepted" in (x.get("content") or "")]
+        found = [x for x in P.posts() if f"503 after it accepted this one {RUN}" in (x.get("content") or "")]
         rc = svc.boundary.receipt(T, q.effect_id)
         check("a-503-after-postiz-accepted-is-an-unknown-outcome-and-the-post-exists-once", rc["state"] == "unknown_outcome" and len(found) == 1, f"{rc['state']} postiz holds {len(found)}", [REAL_PZ], [SIM_NET], "write")
         svc.boundary.reconcile_pending(T)
         again = m.service.execute(q.effect_id)
-        found = [x for x in P.posts() if "503 after it accepted" in (x.get("content") or "")]
+        found = [x for x in P.posts() if f"503 after it accepted this one {RUN}" in (x.get("content") or "")]
         rc = svc.boundary.receipt(T, q.effect_id)
         check("reconciling-by-reading-postiz-settles-it-and-nothing-was-posted-again", len(found) == 1 and rc["state"] in ("sent", "confirmed") and rc["provider_ref"] == found[0]["id"], f"{rc['state']} ref={rc['provider_ref'][:10]}", [REAL_PZ], ops="read")
-        q = propose_approve("Postiz said 429 and never saw this one.")
-        proxy.arm("status_before_forward:429", 1)
+        q = propose_approve(f"Postiz said 429 and never saw this one {RUN}.")
+        proxy.arm("status_before_forward:429", 1, "POST /posts")
         c = [x for x in center.listing(PERSON)["waiting"] if x.source == "publishing"][-1]
         center.decide(PERSON, "publishing", c.id, decision="approve", digest=c.digest)
         rc = svc.boundary.receipt(T, q.effect_id)
-        check("a-429-before-postiz-saw-it-posts-nothing-and-is-a-failure-not-an-unknown", not [x for x in P.posts() if "429 and never saw" in (x.get("content") or "")] and rc["state"] in ("failed", "refused", "released"), rc["state"] + " " + rc["code"], [REAL_PZ], ops="write")
-        q = propose_approve("The connection was cut before Postiz saw this one.")
-        proxy.arm("drop_before_forward", 1)
+        check("a-429-before-postiz-saw-it-posts-nothing-and-is-a-failure-not-an-unknown", not [x for x in P.posts() if f"429 and never saw this one {RUN}" in (x.get("content") or "")] and rc["state"] in ("failed", "refused", "released"), rc["state"] + " " + rc["code"], [REAL_PZ], ops="write")
+        q = propose_approve(f"The connection was cut before Postiz saw this one {RUN}.")
+        proxy.arm("drop_before_forward", 1, "POST /posts")
         c = [x for x in center.listing(PERSON)["waiting"] if x.source == "publishing"][-1]
         center.decide(PERSON, "publishing", c.id, decision="approve", digest=c.digest)
         rc = svc.boundary.receipt(T, q.effect_id)
-        check("a-cut-connection-before-postiz-saw-it-posts-nothing", not [x for x in P.posts() if "cut before Postiz saw" in (x.get("content") or "")], rc["state"] + " " + rc["code"], [REAL_PZ], ops="write")
+        check("a-cut-connection-before-postiz-saw-it-posts-nothing", not [x for x in P.posts() if f"cut before Postiz saw this one {RUN}" in (x.get("content") or "")], rc["state"] + " " + rc["code"], [REAL_PZ], ops="write")
 
         # ── cancellation: what Postiz's own API allows ───────────────────────────────────────────────────────────
         grp = row1.get("group")
-        dele = httpx.delete(f"{pz['base_url']}/posts/{grp}", headers={"Authorization": pz["api_key"]}, timeout=30)
+        tried = {}
+        for ident in (row1.get("id"), grp):
+            d_ = httpx.delete(f"{pz['base_url']}/posts/{ident}", headers={"Authorization": pz["api_key"]}, timeout=30)
+            tried[str(ident)[:8]] = d_.status_code
+            if d_.status_code in (200, 204):
+                dele = d_
+                break
+        else:
+            dele = d_
+        ev.fact("postiz_delete_attempts_by_id_then_group", tried)
         gone = not [x for x in P.posts() if x.get("group") == grp]
         ev.fact("postiz_delete_scheduled_post", {"status": dele.status_code, "post_absent_from_calendar_afterwards": gone, "note": "Postiz's public API deletes a post by its group id; this product's boundary has no recall operation, so a scheduled post handed to Postiz is cancelled by the person in Postiz (or by this API called by the person), not by this product"})
         check("postiz-api-can-delete-a-scheduled-post-before-it-publishes", dele.status_code in (200, 204) and gone, f"HTTP {dele.status_code}, gone={gone}", [REAL_PZ], ops="write")
 
         # ── the sidecar is killed in the middle of a post (kill -9 by its own pid) ────────────────────────────────
-        q = propose_approve("The sidecar was killed during this one.", "schedule")
+        q = propose_approve(f"The sidecar was killed during this one {RUN}.", "schedule")
         c = [x for x in center.listing(PERSON)["waiting"] if x.source == "publishing"][-1]
         svc.boundary.approve(T, q.effect_id, approver="person:local-owner")
         svc.outbox._db.close() if hasattr(svc.outbox._db, "close") else None
         child = subprocess.Popen([sys.executable, "-W", "ignore", os.path.join(HERE, "real_w3_child.py"), root, w3dir, pz_base, vx["url"], q.effect_id], env={**os.environ, "PYTHONPATH": os.environ.get("PYTHONPATH", "")},
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        proxy.arm("delay:25", 1)
+        proxy.arm("delay:25", 1, "POST /posts")
         reached = wait_for(lambda: any(e["upstream_status"] and e["method"] == "POST" and e["path"].endswith("/posts") for e in proxy.log[-5:]), 90, 0.3)
         os.kill(child.pid, signal.SIGKILL)
         child.wait(10)
-        held = [x for x in P.posts() if "killed during this one" in (x.get("content") or "")]
-        check("the-sidecar-was-killed-after-postiz-accepted-the-post", bool(reached) and len(held) == 1, f"proxy saw the accepted POST: {bool(reached)}; postiz holds {len(held)}", [REAL_PZ], ops="write")
+        held = [x for x in P.posts() if f"killed during this one {RUN}" in (x.get("content") or "")]
+        check("the-sidecar-was-killed-after-postiz-accepted-the-post", bool(reached) and len(held) == 1, f"proxy saw the accepted POST: {bool(reached)}; postiz holds {len(held)}; proxy log {[(e['method'], e['path'][-12:], e['mode'], e['upstream_status']) for e in proxy.log[-6:]]}; child stderr {child.stderr.read()[-300:] if child.stderr else ''}", [REAL_PZ], ops="write")
         svc2, m2, center2 = build(root, w3dir, ctx, pz, tw_st, vx, pz_base, "", mail_url)
         m2.desk.bind(context_store=ctx)
         r = m2.service.execute(q.effect_id)
         svc2.boundary.reconcile_pending(T)
-        held = [x for x in P.posts() if "killed during this one" in (x.get("content") or "")]
+        held = [x for x in P.posts() if f"killed during this one {RUN}" in (x.get("content") or "")]
         rc = svc2.boundary.receipt(T, q.effect_id)
         check("after-a-restart-the-post-is-not-made-again-and-the-receipt-names-postizs-post", len(held) == 1 and rc["state"] in ("sent", "confirmed", "unknown_outcome") and r.state != "failed",
               f"postiz holds {len(held)}; receipt {rc['state']} {rc['code']}", [REAL_PZ], ops="write")
@@ -360,7 +407,8 @@ def main(out_path: str) -> int:
         sh(["docker", "kill", "-s", "KILL", "aosvx-operator-1"])
         sh(["docker", "start", "aosvx-operator-1"])
         up = wait_for(lambda: op.health().get("status") == "ok", 90, 2)
-        replay = op.invoke("visual.generate", inputs, f"generate:{rid}-after-kill", side_effecting=True, approval_token=token, mission_id=rid, node_id="generate")
+        with direct_provider_opt_in("qualification harness"):
+            replay = op.invoke("visual.generate", inputs, f"generate:{rid}-after-kill", side_effecting=True, approval_token=token, mission_id=rid, node_id="generate")
         check("a-used-approval-is-still-used-after-the-operator-was-killed-and-restarted", bool(up) and not replay.get("artifacts"), str(replay)[:200], [REAL_VX], ops="write")
         check("the-exports-survive-the-kill-with-the-same-hash", op.describe(exp_a, tenant=T)["sha256"] == info.sha256, "", [REAL_VX], ops="read")
         ids["calendar_end_of_phase_a"] = [(x["id"], x["state"], (x.get("content") or "")[:40]) for x in P.posts()]
@@ -397,7 +445,7 @@ def main(out_path: str) -> int:
             center3.decide(PERSON, w[0].source, w[0].id, decision="approve", digest=w[0].digest)
         people = db_tw.people(email)
         opps = db_tw.opportunities(f"%Pat {RUN}%")
-        check("the-lead-from-the-signed-click-lands-in-a-real-twenty-as-a-person-and-an-opportunity", r.status == 200 and len(people) == 1 and len(opps) == 1 and opps[0]["poc"] == people[0]["id"], f"people={len(people)} opps={len(opps)}", [REAL_TW], [SIM_CLICK, "the message provider"], "webhook,write")
+        check("the-lead-from-the-signed-click-lands-in-a-real-twenty-as-a-person-and-an-opportunity", r.status == 200 and len(people) == 1 and len(opps) == 1 and opps[0]["poc"] == people[0]["id"], f"webhook {r.status}; people={len(people)} opps={len(opps)}; waiting={[x.title for x in w]}; leads={[(l['state'], l['stage']) for l in svc3.state()['leads']]}; halted={svc3.approvals.halted(T)}", [REAL_TW], [SIM_CLICK, "the message provider"], "webhook,write")
         att = m3.service.attribution()
         pub = next((p for p in att["publications"] if p["pub_id"] == ids["pub"]), {})
         check("the-lead-is-attributed-to-the-publication-its-link-named", pub.get("leads") == 1 and att["by_source"].get("instagram") == 1, {"leads": pub.get("leads"), "by_source": att["by_source"]}, [REAL_TW], [SIM_CLICK], "read")

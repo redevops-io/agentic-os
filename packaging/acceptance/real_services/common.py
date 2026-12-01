@@ -126,6 +126,7 @@ class FaultProxy:
         self.up = (host, port)
         self.mode, self.count = "pass", 0
         self.log: List[Dict[str, Any]] = []
+        self.uploads: List[bytes] = []             # the raw requests that went to an /upload path (to prove which bytes were sent)
         self.lock = threading.Lock()
         self.sock = socket.socket()
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -136,13 +137,16 @@ class FaultProxy:
         self.thread = threading.Thread(target=self._accept, daemon=True)
         self.thread.start()
 
-    def arm(self, mode: str, count: int = 1) -> None:
+    def arm(self, mode: str, count: int = 1, only: str = "") -> None:
+        """``only`` limits the fault to requests whose "METHOD /path-suffix" ends with it (for example ``POST /posts``); the others pass."""
         with self.lock:
-            self.mode, self.count = mode, count
+            self.mode, self.count, self.only = mode, count, only
 
-    def _take(self) -> str:
+    def _take(self, method: str = "", path: str = "") -> str:
         with self.lock:
-            if self.count > 0 and self.mode != "pass":
+            only = getattr(self, "only", "")
+            want_method, _, want_suffix = only.partition(" ")
+            if self.count > 0 and self.mode != "pass" and (not only or (method == want_method and path.endswith(want_suffix))):
                 self.count -= 1
                 return self.mode
             return "pass"
@@ -198,7 +202,10 @@ class FaultProxy:
                 c.close()
                 return
             first = req.split(b"\r\n", 1)[0].decode("latin1").split(" ")
-            mode = self._take()
+            mode = self._take(first[0], first[1].split("?")[0] if len(first) > 1 else "")
+            if len(first) > 1 and first[1].split("?")[0].endswith("/upload"):
+                with self.lock:
+                    self.uploads.append(req)
             entry = {"method": first[0], "path": first[1].split("?")[0] if len(first) > 1 else "", "mode": mode, "upstream_status": None}
             if mode == "drop_before_forward":
                 with self.lock:

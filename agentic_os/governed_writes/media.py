@@ -177,13 +177,27 @@ class PostizClient(_Http):
                  "disabled": bool(r.get("disabled"))} for r in rows]
 
     def posts_in_month(self, when: _dt.datetime) -> List[Dict[str, Any]]:
-        params = {"display": "month", "month": str(when.month), "year": str(when.year),
-                  "week": str(min(52, when.isocalendar()[1])), "day": str(when.weekday() + 1 if when.weekday() < 6 else 0)}
-        out = self._call("GET", "/posts", params=params)
-        rows = out.get("posts") if isinstance(out, dict) else None
-        if not isinstance(rows, list):
-            raise NotApplied("the calendar could not be read")
-        return rows
+        """The calendar for the month of ``when``. A real Postiz (2026-12) answers HTTP 400 to the older ``display/month/week/year`` query and takes ``startDate`` and ``endDate``;
+        the older query is kept as the second try, for an older Postiz."""
+        first = when.astimezone(_dt.timezone.utc).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        nxt = (first.replace(year=first.year + 1, month=1) if first.month == 12 else first.replace(month=first.month + 1))
+        fmt = lambda d: d.strftime("%Y-%m-%dT%H:%M:%S.000Z")   # noqa: E731
+        tries = ({"startDate": fmt(first), "endDate": fmt(nxt)},
+                 {"display": "month", "month": str(when.month), "year": str(when.year), "week": str(min(52, when.isocalendar()[1])), "day": str(when.weekday() + 1 if when.weekday() < 6 else 0)})
+        last: Exception = NotApplied("the calendar could not be read")
+        for params in tries:
+            try:
+                out = self._call("GET", "/posts", params=params)
+            except NotApplied as e:
+                last = e
+                if "HTTP 400" not in str(e):
+                    raise
+                continue
+            rows = out.get("posts") if isinstance(out, dict) else None
+            if isinstance(rows, list):
+                return rows
+            last = NotApplied("the calendar could not be read")
+        raise last
 
     @provider_effect("content.publish", "postiz")
     def upload(self, data: bytes, filename: str, media_type: str) -> Dict[str, str]:
@@ -205,7 +219,8 @@ class PostizClient(_Http):
     def create_post(self, *, kind: str, when: str, channel: str, caption: str, media: Optional[Dict[str, str]], channel_kind: str = "") -> str:
         """The new post's id, or "" when this version of Postiz accepts the post without naming it (201, empty body)."""
         import httpx  # noqa: PLC0415
-        body = {"type": kind, "date": when, "shortLink": False,
+        # `tags` is required by the real Postiz (HTTP 400 "tags should not be null or undefined" without it); a simulator never asked for it
+        body = {"type": kind, "date": when, "shortLink": False, "tags": [],
                 "posts": [{"integration": {"id": channel}, "settings": postiz_settings(channel_kind),
                            "value": [{"content": caption, "image": [media] if media else []}]}]}
         try:

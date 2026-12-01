@@ -72,13 +72,22 @@ AOSVX_DOWNLOAD_TOKEN=$(rnd 24)
 EOT
   chmod 600 "$SCR/env"
   say "ports: twenty $P1, postiz $P2, operator $P3 (all 127.0.0.1)"
-  compose up -d >"$EV/up.log" 2>&1 || { say "compose up failed"; tail -8 "$EV/up.log"; exit 1; }
+  # The shared Docker VM has 8 GB: Twenty is set up first and stopped, then Postiz (with Temporal and Elasticsearch) is started; the harness runs them one after the other.
+  compose up -d tw-db tw-redis tw-server tw-worker model operator >"$EV/up.log" 2>&1 || { say "compose up failed"; tail -8 "$EV/up.log"; exit 1; }
   for i in $(seq 1 120); do curl -fs "http://127.0.0.1:$P1/healthz" >/dev/null 2>&1 && break; sleep 3; done
   curl -fs "http://127.0.0.1:$P1/healthz" >/dev/null 2>&1 || { say "Twenty did not become healthy"; exit 1; }
   for i in $(seq 1 120); do curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$P3/health" 2>/dev/null | grep -q 200 && break; sleep 2; done
   say "twenty, operator up"
   TWENTY_BASE="http://127.0.0.1:$P1" TWENTY_PORT=$P1 TWENTY_IMAGE="twentycrm/twenty:v2.54.0" TWENTY_SERVICES=tw-server,tw-worker,tw-db,tw-redis "$PY" "$HERE/twenty_setup.py" "$SCR/twenty.json" >"$EV/twenty_setup.json" || { say "twenty setup failed"; exit 1; }
-  for i in $(seq 1 120); do curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$P2/" 2>/dev/null | grep -qE '^(200|30[0-9])' && break; sleep 3; done
+  compose stop tw-worker tw-server tw-redis tw-db >>"$EV/up.log" 2>&1
+  compose up -d pz-db pz-redis pz-es >>"$EV/up.log" 2>&1
+  for i in $(seq 1 90); do docker exec aosvx-pz-es-1 curl -fs localhost:9200 >/dev/null 2>&1 && break; sleep 3; done
+  compose up -d temporal >>"$EV/up.log" 2>&1
+  for i in $(seq 1 90); do docker logs aosvx-temporal-1 2>&1 | grep -q 'Started physicalTaskQueueManager' && break; sleep 3; done
+  sleep 10
+  compose up -d postiz >>"$EV/up.log" 2>&1
+  for i in $(seq 1 100); do curl -s -m 5 "http://127.0.0.1:$P2/api/auth/can-register" | grep -q register && break; sleep 4; done
+  curl -s -m 5 "http://127.0.0.1:$P2/api/auth/can-register" | grep -q register || { say "Postiz did not become healthy"; exit 1; }
   PZ_PORT=$P2 "$PY" "$HERE/vx_setup_postiz.py" "$SCR/postiz.json" >"$EV/postiz_setup.json" || { say "postiz setup failed"; exit 1; }
   "$PY" - "$SCR" "$P3" <<'PYEOF'
 import json, os, sys
