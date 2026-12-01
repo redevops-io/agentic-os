@@ -49,6 +49,21 @@ that wants to mark an earlier answer as old.
   where lines are skipped; `excerpt` is true and `lines` names them.
 * `model_selected`, `model_selection`, `model_answer_withheld` (why a choice was not used), `provenance` (class `evidence`, or `app_help`), `app_state`.
 
+## Why a chooser, and not labelled prose
+
+The requirement is that a model's words cannot contradict what the application knows, even when they are labelled. Free prose can be kept only if something decides what its sentences mean,
+and nothing here can: a phrase list does not cover a paraphrase, a negation or another language, and a second model that judges the first only detects.
+
+| Alternative | What it guarantees | What it leaves open |
+|-------------|--------------------|---------------------|
+| Labelled model prose for document questions; the application composes every statement about state | the application's own sentence is always true | the prose is in the same reply and can still say "nothing is waiting" or "it was installed"; deciding that a question is about documents is not a guarantee (a document or a question can lead the model anywhere) |
+| Model prose, with a judge model reading it | nothing: detection only | what the judge misses |
+| Model prose in a separate panel labelled unverified | nothing about state | the label is the only defence |
+| Model fills a closed schema (yes / no / not stated) that the application words | no model words are shown | the verdict itself can be wrong; not built, a possible extension |
+| A chooser (this change) | no word a model writes is shown | the model's choice of lines can mislead (see below); prose answers (verdicts, summaries, translation) are gone |
+
+The stricter design is needed because a structural guarantee is otherwise not possible for free text.
+
 ## What is guaranteed, and what is not
 
 By construction: no character a model writes reaches any field of a Sidekick reply; the lines shown are a subset of what was offered, in document order; a state that
