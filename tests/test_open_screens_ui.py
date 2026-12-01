@@ -96,8 +96,8 @@ def test_every_fault_injection_control_is_listed_and_implemented():
     source = (REPO / "packaging" / "acceptance" / "fault_injection.py").read_text(encoding="utf-8")
     start = source.index('"""')
     header = source[start:source.index('"""', start + 3)]
-    listed = sorted(set(__import__("re").findall(r"^  (FI-\d)\b", header, __import__("re").M)))
-    assert listed == ["FI-%d" % n for n in range(1, 9)], listed
+    listed = sorted(set(__import__("re").findall(r"^  (FI-\d+)\b", header, __import__("re").M)))
+    assert listed == sorted("FI-%d" % n for n in range(1, 11)), listed
     for cid in listed:
         assert 'want("%s")' % cid in source, cid
     assert "no-timers" in source and "nav-dead" in source and "dashboards-dead" in source and "/assets/fault" in source        # served as files: the page's policy refuses inline scripts
