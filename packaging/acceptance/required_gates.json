@@ -450,40 +450,50 @@
    "script": "demo_isolation.py",
    "file": "demoiso-evidence/demo-isolation.json",
    "kind": "demo-http",
-   "proves": "HTTP only: no sample data or invented state over every GET route and 88 questions in four install states",
+   "proves": "HTTP only: no sample data or invented state over every GET route and 88 questions in six install states, each with at least 200 responses judged; the nine app names of the shipped connector catalogue watched outside it",
    "states": {
     "empty": {
      "routes_requests": 150,
-     "questions": 88
+     "questions": 88,
+     "judged_responses": 200
     },
     "partial": {
      "routes_requests": 150,
-     "questions": 88
+     "questions": 88,
+     "judged_responses": 200
     },
     "disconnected": {
      "routes_requests": 150,
-     "questions": 88
+     "questions": 88,
+     "judged_responses": 200
     },
     "previous": {
      "routes_requests": 150,
-     "questions": 88
+     "questions": 88,
+     "judged_responses": 200
     },
     "inspection-unreachable": {
-     "routes_requests": 150
+     "routes_requests": 150,
+     "judged_responses": 200,
+     "questions": 88
     },
     "inspected": {
-     "routes_requests": 150
+     "routes_requests": 150,
+     "judged_responses": 200,
+     "questions": 88
     }
    },
    "require_numbers": {
-    "sentinels.total": 421,
-    "sentinels.whole": 275,
-    "sentinels.tokens": 24,
-    "sentinels.names": 17,
+    "sentinels.total": 570,
+    "sentinels.whole": 350,
+    "sentinels.tokens": 30,
+    "sentinels.names": 28,
     "sentinels.numbers": 5,
-    "sentinels.entities": 61,
+    "sentinels.entities": 90,
     "sentinels.providers": 33,
-    "sentinels.scripts": 6
+    "sentinels.scripts": 6,
+    "sentinels.apps": 22,
+    "sentinels.shipped_guides": 10
    },
    "class": "installed-test"
   },
@@ -495,25 +505,32 @@
    "proves": "browser sweep: no sample sentinel or demo wording on the screens reached; the hosted demo shows them (negative control)",
    "states": {
     "empty": {
-     "screens": 80
+     "screens": 80,
+     "responses": 70
     },
     "partial": {
-     "screens": 80
+     "screens": 80,
+     "responses": 70
     },
     "disconnected": {
-     "screens": 80
+     "screens": 80,
+     "responses": 70
     },
     "previous": {
-     "screens": 80
+     "screens": 80,
+     "responses": 70
     },
     "inspection-unreachable": {
-     "screens": 80
+     "screens": 80,
+     "responses": 70
     },
     "inspected": {
-     "screens": 80
+     "screens": 80,
+     "responses": 70
     },
     "hosted-demo-control": {
-     "screens": 60
+     "screens": 68,
+     "responses": 55
     }
    },
    "class": "installed-test"
@@ -622,8 +639,8 @@
    "min_pass": 8,
    "required": [
     "nothing waiting: the badge, the Approvals list, Today, Attention and Sidekick all say nothing waits",
-    "one waiting (an agent proposed through the gateway): every surface shows 1, the same item, without a reload",
-    "a second waiting: every surface shows 2, the same two",
+    "one waiting (an agent proposed through the gateway): every surface, opened after the proposal, shows 1, the same item",
+    "a second waiting: every surface, opened after it, shows 2, the same two",
     "the person REJECTS one with the real button: every surface drops to 1 without a restart, and it is the other one that remains",
     "the person APPROVES the other with the real button: every surface drops to 0 and the application is installed",
     "an agent that is then disconnected: its waiting proposal is dismissal-only on every surface",
@@ -1810,6 +1827,62 @@
    "class": "installed-test"
   },
   {
+   "id": "approval-records",
+   "script": "approval_records_ui.mjs",
+   "file": "approval_records_ui_result.json",
+   "proves": "a damaged approval record while the screens are open (real files of a throwaway profile): the app's own sentence shown as written, nothing to approve on an out-of-date list or its detail, a refusal shown as written, a decision that was not confirmed never shown as done, an open detail that stops offering Approve when its agent is disconnected",
+   "arrives_with": "the open-screen acceptance pull request (needs the damaged-store behaviour of the service, #985)",
+   "list": "results",
+   "id_key": "name",
+   "status": "status",
+   "min_pass": 9,
+   "require_equals": {
+    "ui.override": false
+   },
+   "required": [
+    "R0 healthy: two waiting, the app vouches for the list, no out-of-date mark and no sentence of the app's about not being able to tell",
+    "R1 the ledger is deleted while the Approvals list is open: within 10 s the list says it is out of date, shows the app's own sentence as written (it names the file), marks each card, offers no Approve or Reject, and the badge says \"?\" instead of a number or nothing",
+    "R2 the detail of a card of that list: the app still answers it with decisions, and the screen offers none, says it cannot confirm, and does not say \"you can only dismiss this\"",
+    "R3 the ledger is put back: within 10 s the list is the app's answer again and the open detail offers Approve and Reject again, by itself",
+    "R4 a byte of the ledger is flipped: the list still vouches, Approve is pressed, and the app REFUSES with a sentence (503): it is shown as written, it says nothing was done, the item stays open and listed, and the request still waits",
+    "R5 the request record is damaged just as Approve is pressed: the app answers a bare 500; the screen says the decision was NOT CONFIRMED, never that it was done or not done, offers nothing more, and the request still waits afterwards",
+    "R6 a second window of the same person, opened while the ledger is missing: it says the app cannot confirm (the app's sentence, naming the file), never says \"Nothing is waiting\", shows \"?\" on the badge, and a direct link to a card offers no decision",
+    "R7 the agent is disconnected while its approval is open: within 10 s Approve is gone, only Reject is offered, and the screen says it can only be dismissed",
+    "no uncaught page error in any window"
+   ],
+   "class": "installed-test"
+  },
+  {
+   "id": "approval-records-webkit",
+   "script": "approval_records_ui.mjs",
+   "file": "approval_records_ui_webkit_result.json",
+   "proves": "the same in WebKit (macOS)",
+   "arrives_with": "the open-screen acceptance pull request (needs the damaged-store behaviour of the service, #985)",
+   "list": "results",
+   "id_key": "name",
+   "status": "status",
+   "min_pass": 9,
+   "require_equals": {
+    "ui.override": false,
+    "browser": "webkit"
+   },
+   "required": [
+    "R0 healthy: two waiting, the app vouches for the list, no out-of-date mark and no sentence of the app's about not being able to tell",
+    "R1 the ledger is deleted while the Approvals list is open: within 10 s the list says it is out of date, shows the app's own sentence as written (it names the file), marks each card, offers no Approve or Reject, and the badge says \"?\" instead of a number or nothing",
+    "R2 the detail of a card of that list: the app still answers it with decisions, and the screen offers none, says it cannot confirm, and does not say \"you can only dismiss this\"",
+    "R3 the ledger is put back: within 10 s the list is the app's answer again and the open detail offers Approve and Reject again, by itself",
+    "R4 a byte of the ledger is flipped: the list still vouches, Approve is pressed, and the app REFUSES with a sentence (503): it is shown as written, it says nothing was done, the item stays open and listed, and the request still waits",
+    "R5 the request record is damaged just as Approve is pressed: the app answers a bare 500; the screen says the decision was NOT CONFIRMED, never that it was done or not done, offers nothing more, and the request still waits afterwards",
+    "R6 a second window of the same person, opened while the ledger is missing: it says the app cannot confirm (the app's sentence, naming the file), never says \"Nothing is waiting\", shows \"?\" on the badge, and a direct link to a card offers no decision",
+    "R7 the agent is disconnected while its approval is open: within 10 s Approve is gone, only Reject is offered, and the screen says it can only be dismissed",
+    "no uncaught page error in any window"
+   ],
+   "variants": [
+    "macos-arm64 (dmg)"
+   ],
+   "class": "installed-test"
+  },
+  {
    "id": "damaged-approval-store",
    "script": "damaged_store.py",
    "file": "damaged-store/damaged-store.json",
@@ -2754,7 +2827,6 @@
  ],
  "never_covered": [
   "the macOS launcher window by a program (no WebDriver for WKWebView): only a person",
-  "nine entity sentinels the shipped connector catalogue names (apollo, ayrshare, cold outreach, gmail, hubspot, polar, whatsapp, whatsapp business, whatsapp_business) are not watched as entity mentions: demo_isolation.py treats what a real installation lists as neutral; eight are watched only inside 'connected' claims by the HTTP sweep and none by the browser sweep (its export leaves providers out)",
   "what the launcher window shows for a damaged approval store, and a full disk: the damaged-store gate drives the service as the launcher does, not the window",
   "a person closing the launcher window on any system (the automated run ends a WebDriver session); on the AppImages not even that closes the application",
   "the app's pages inside the installed window: every browser check drives the UI the installed service serves, in Playwright browsers",
@@ -2764,7 +2836,8 @@
   "Windows arm64 (separate Store set: not one of the seven variants)",
   "downgrade: observed and recorded by the upgrade runs, never judged (it is not a documented feature)",
   "the hand-run harnesses that stay outside the repository are not reviewed or released by this list: the installed MCP harness (exits 0 whatever it finds; only its checks.json counts), Gate S (hard-codes one release's hashes and commit), the health observation (records screens, asserts nothing), today_detail_signed.py, the published-artifacts acceptance helpers and the signing and manifest verifiers. Their result files are accepted only under the check names and counts declared here, beside a tested.json that names the bytes; none of them is release evidence in its own right",
-  "whether an independent black-box party is in fact independent of this team: the result carries the party's own statement; every session of this team is Claude"
+  "whether an independent black-box party is in fact independent of this team: the result carries the party's own statement; every session of this team is Claude",
+  "approval_records_ui.mjs and the demo-isolation floors ran on macOS arm64 only (Chromium and WebKit), against the damaged-record behaviour of the service as a throwaway profile on real files; not covered: a hidden window or background tab, and 'unavailable' (as opposed to stale) after damage in a real browser; the floors (570 sentinels, 200 judged responses per HTTP state, 80/70 screens/responses, 68/55 for the hosted demo) were set a little below what one combined trial of #980, #986 and #985 observed (578; 274 to 404; 82/81; 73/65), not from a baseline of repeated runs"
  ],
  "invalid_evidence": [
   {

@@ -27,7 +27,7 @@ WORKFLOW = (REPO / ".github" / "workflows" / "desktop-candidate-acceptance.yml")
 FLOOR_CANDIDATE = {"native-check", "dashboards", "data-seed", "data-kept", "state-kept", "retained", "user-context", "functional-gate", "hostile-extraction",
                    "demo-isolation-http", "demo-isolation-ui", "ui-workflow", "context-ui", "pending-ui", "open-screens", "open-screens-webkit", "model-pending",
                    "launcher-window-windows", "launcher-window-linux", "launcher-window-appimage",
-                   "failure-states", "damaged-approval-store", "sentinel-environment", "ui-identity"}
+                   "failure-states", "approval-records", "approval-records-webkit", "damaged-approval-store", "sentinel-environment", "ui-identity"}
 FLOOR_MANUAL = {"independent-blackbox", "realmodel-public", "realmodel-pack", "realmodel-pack2", "realmodel-pack3", "model-pending-real", "mcp-installed", "native-approval-rehearsal",
                 "native-approval-person", "macos-launcher-window-person", "gate-s-automatic", "gate-s-s6-person", "published-artifacts-acceptance", "privacy-scan",
                 "appimage-window-close-person-amd64", "appimage-window-close-person-arm64"}
