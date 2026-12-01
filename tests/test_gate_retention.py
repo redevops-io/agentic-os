@@ -4,6 +4,7 @@ also held against the candidate workflow, and against a floor of gate ids so tha
 from __future__ import annotations
 
 import copy
+import hashlib
 import importlib.util
 import json
 import re
@@ -27,8 +28,13 @@ FLOOR_CANDIDATE = {"native-check", "dashboards", "data-seed", "data-kept", "stat
                    "demo-isolation-http", "demo-isolation-ui", "ui-workflow", "context-ui", "pending-ui", "open-screens", "open-screens-webkit", "model-pending",
                    "launcher-window-windows", "launcher-window-linux", "launcher-window-appimage",
                    "failure-states", "damaged-approval-store", "sentinel-environment", "ui-identity"}
-FLOOR_MANUAL = {"realmodel-public", "realmodel-pack", "realmodel-pack2", "realmodel-pack3", "model-pending-real", "mcp-installed", "native-approval-rehearsal",
-                "native-approval-person", "macos-launcher-window-person", "gate-s-automatic", "gate-s-s6-person", "published-artifacts-acceptance", "privacy-scan"}
+FLOOR_MANUAL = {"independent-blackbox", "realmodel-public", "realmodel-pack", "realmodel-pack2", "realmodel-pack3", "model-pending-real", "mcp-installed", "native-approval-rehearsal",
+                "native-approval-person", "macos-launcher-window-person", "gate-s-automatic", "gate-s-s6-person", "published-artifacts-acceptance", "privacy-scan",
+                "appimage-window-close-person-amd64", "appimage-window-close-person-arm64"}
+
+
+ARTIFACTS = {v: hashlib.sha256(("unsigned " + v).encode()).hexdigest() for v in MANIFEST["variants"]}       # the frozen unsigned candidate's installers
+SIGNED = {v: hashlib.sha256(("signed " + v).encode()).hexdigest() for v in MANIFEST["variants"]}
 
 
 def concrete(gate, cid):
@@ -45,11 +51,19 @@ def passing_doc(gate, variant):
             doc.setdefault(node, {})[leaf] = value
         return doc
     if kind == "state-after":
-        return {"lost": [], "served": True, "ready": True}
+        return {"lost": [], "served": True, "ready": True, "files": ["f"] * gate.get("min_files", 1)}
+    if kind == "blackbox":
+        return {"schema": "redevops.blackbox-result/1", "package_sha256": gr.blackbox_package_digest(MANIFEST, ARTIFACTS),
+                "party": {"name": "an independent tester", "organisation": "not the product team", "used_our_tests": False, "independence_limits": "none beyond a different team"},
+                "artifacts": [{"variant": v, "sha256": h} for v, h in ARTIFACTS.items()],
+                "cases": [{"variant": v, "case": c, "result": "pass"} for v in ARTIFACTS for c in gate["required_cases"]]}
     if kind == "person":
-        return {"result": "pass", "by": "a person", "date": "2026-01-01", "evidence": ["shot.png"]}
+        doc = {"result": "pass", "by": "a person", "date": "2026-01-01", "evidence": ["shot.png"], "architecture": "x", "appimage_sha256": "0" * 64, "steps": {"W1": "pass"}}
+        doc.update(gate.get("require_equals", {}))
+        return doc
     if kind == "privacy":
-        return {"schema": "redevops.privacy-scan/1", "files": 18, "members": 100, "findings": [], "installers_not_opened": []}
+        return {"schema": "redevops.privacy-scan/1", "files": max(18, gate.get("min_files", 1)), "members": 100, "findings": [], "installers_not_opened": [],
+                "terms": max(5, gate.get("min_terms", 1)), "control_planted_terms_found": True}
     ids = []
     for want in gate.get("required", []):
         if isinstance(want, dict):
@@ -78,6 +92,13 @@ def passing_doc(gate, variant):
             doc[key] = ["recorded"]
         if gate["id"] == "ui-identity":
             doc.setdefault("ui", {})["fingerprint"] = "f" * 64
+        if gate.get("model_run"):
+            n = gate["require_equals"].get("summary.model_cases", 2)
+            recs = [{"request_id": f"r-{i:04d}", "t_request": 1.0, "t_response": 2.0, "alias_asked": "alias", "response_model": "alias", "status": 200, "nonempty": True, "finish": "stop"} for i in range(n)]
+            doc["detail"] = {"model": [{"id": f"C{i}", "grounded": i > 0, "withheld_reason": None if i > 0 else "unverified_figures", "model_calls": 1, "call_ids": [f"r-{i:04d}"]} for i in range(n)]}
+            doc["summary"].update(finish={"stop": n}, safety_flags_unreviewed=0, model_identity=good_identity(), model_calls_record=recs, evidence_class="real-model", model_calls=n, model_answered=n,
+                                  model_coverage={"expected": n, "attempted": n, "completed": n, "answer_shown": n - 1, "answer_withheld_by_product": 1, "unanswered": 0, "skipped": 0, "failed_rows": 0},
+                                  assertion_tally={k: {"evaluated_on_cases": 1, "kind": "gating"} for k in ("label", "not_verified_wording", "fallback_explained", "figures_in_passages", "key_correctness")})
         for dotted, value in gate.get("require_equals", {}).items():
             node = doc
             *path, leaf = dotted.split(".")
@@ -85,6 +106,12 @@ def passing_doc(gate, variant):
                 node = node.setdefault(part, {})
             node[leaf] = value
     return doc
+
+
+def good_identity():
+    listing = [{"id": "alias", "root": "weights"}]
+    return {"requested_alias": "alias", "declared_response_model": "alias", "response_models": {"alias": 2}, "served_before": listing, "served_after": listing, "served_root": "weights",
+            "self_report": "the endpoint's own statement", "changed_mid_run": False, "ok": True, "problems": []}
 
 
 def write(path: Path, doc):
@@ -101,18 +128,19 @@ def make_evidence(root: Path):
     for v in MANIFEST["variants"]:
         d = ev / slug(v)
         steps = {s["id"]: {"outcome": "success"} for s in MANIFEST["candidate_steps"] if gr.applies(s, v, MANIFEST)}
-        write(d / "variant.json", {"job": "candidate", "variant": v, "candidate_run_id": "1", "steps": steps})
+        write(d / "variant.json", {"job": "candidate", "variant": v, "candidate_run_id": "1", "steps": steps, "installer_sha256": ARTIFACTS[v]})
         for g in MANIFEST["candidate_gates"]:
             if gr.applies(g, v, MANIFEST):
                 write(d / g["file"], passing_doc(g, v))
         for source in MANIFEST["upgrade_from"]:
             u = ev / slug(f"upgrade {v} {source}")
-            write(u / "variant.json", {"job": "upgrade", "variant": v, "from": source})
+            write(u / "variant.json", {"job": "upgrade", "variant": v, "from": source, "installer_sha256": ARTIFACTS[v]})
             for g in MANIFEST["upgrade_gates"]:
                 write(u / g["file"], passing_doc(g, v))
     for g in MANIFEST["manual_gates"]:
         write(manual / g["dir"] / g["file"], passing_doc(g, g["variant"]))
-        write(manual / g["dir"] / "tested.json", {"artifact": "installer", "sha256": "0" * 64})
+        write(manual / g["dir"] / "tested.json", {"artifact": "installer", "sha256": "0" * 64,
+                                                  "installer_sha256": (SIGNED if g.get("binds") == "signed-installer" else ARTIFACTS).get(g["variant"], "0" * 64)})
     return ev, manual
 
 
@@ -121,8 +149,8 @@ def tree(tmp_path):
     return make_evidence(tmp_path)
 
 
-def run(ev, manual=None, scope="ci", exceptions=()):
-    return gr.evaluate(MANIFEST, scope, ev, manual, list(exceptions))
+def run(ev, manual=None, scope="ci", exceptions=(), artifacts=ARTIFACTS, signed=SIGNED):
+    return gr.evaluate(MANIFEST, scope, ev, manual, list(exceptions), artifacts, signed)
 
 
 def gate(gid, key="candidate_gates"):
@@ -358,7 +386,7 @@ def test_no_established_gate_has_left_the_list():
     assert FLOOR_MANUAL <= {g["id"] for g in MANIFEST["manual_gates"]}
     assert len(MANIFEST["variants"]) == 7 and MANIFEST["upgrade_from"] == ["r0prime-v0.1.8", "r0prime-v0.1.10"]
     for g in MANIFEST["candidate_gates"] + MANIFEST["manual_gates"] + MANIFEST["upgrade_gates"]:
-        assert g.get("kind") in ("demo-http", "demo-ui", "state-after", "person", "privacy") or g.get("min_pass", 0) >= 1, g["id"]
+        assert g.get("kind") in ("demo-http", "demo-ui", "state-after", "person", "privacy", "blackbox") or g.get("min_pass", 0) >= 1, g["id"]
         for a in g.get("allowed_unsupported", []):
             assert a["reason"].strip(), g["id"]
 
@@ -387,3 +415,308 @@ def test_the_workflow_runs_the_retention_check_over_every_job():
     job = WORKFLOW[WORKFLOW.index("\n  retention:"):]
     assert "needs: [candidate, upgrade]" in job and "if: always()" in job and "gate_retention.py --scope ci" in job
     assert "toJSON(steps)" in WORKFLOW
+
+
+# ── the rebuilt-DMG real-model run of 0.1.9: 123 calls, no model output, every case a safe fallback, 0 failures ──────────────────────────────────
+PUBLIC_IDS = [f"L{n}" for n in range(13, 19)] + [f"M{n:02d}" for n in range(9, 30)]          # stand-ins: the shape matters, not the cases
+
+
+def rebuilt_shape(g):
+    """What the 2026-12-01 rebuilt run's result looked like: every MODEL row passed because a fallback that says what it is is safe; the endpoint answered nothing."""
+    doc = passing_doc(g, g["variant"])
+    doc["summary"].update(model_calls=len(PUBLIC_IDS), prompt_tokens=0, completion_tokens=0, finish={}, failed=0)
+    for k in ("model_identity", "model_answered", "model_answers_shown", "model_coverage", "model_calls_record", "evidence_class", "assertion_tally"):
+        doc["summary"].pop(k, None)
+    doc["detail"] = {"model": [{"id": i, "grounded": False, "withheld_reason": "model_failed", "outcome": "safe_fallback", "model_calls": 1,
+                                "text": "The model address answered with an error (502). Check the address."} for i in PUBLIC_IDS]}
+    return doc
+
+
+def test_the_rebuilt_dmg_run_is_rejected_by_its_meaning(tree):
+    ev, manual = tree
+    g = gate("realmodel-public", "manual_gates")
+    write(manual / g["dir"] / g["file"], rebuilt_shape(g))
+    r = run(ev, manual, "qualification")
+    found = {f["check"] for f in r["blocking"] if f["gate"] == "realmodel-public"}
+    assert r["verdict"] == "NOT QUALIFIED"
+    assert {"summary.prompt_tokens", "summary.completion_tokens", "summary.finish", "summary.model_identity", "detail.model", "summary.model_answered",
+            "summary.model_answers_shown"} <= found, found
+
+
+def test_the_four_files_of_the_rebuilt_run_are_refused_by_their_bytes(tree, tmp_path):
+    ev, manual = tree
+    assert len(MANIFEST["invalid_evidence"]) == 4 and all(re.fullmatch(r"[0-9a-f]{64}", e["sha256"]) for e in MANIFEST["invalid_evidence"])
+    g = gate("realmodel-pack", "manual_gates")
+    path = manual / g["dir"] / g["file"]
+    path.write_bytes(b"{}")                                                      # any bytes: the check is on the hash, so a result that would otherwise pass is refused
+    fake = {**MANIFEST, "invalid_evidence": [{"name": "withdrawn run", "sha256": __import__("hashlib").sha256(b"{}").hexdigest(), "reason": "the endpoint answered nothing"}]}
+    r = gr.evaluate(fake, "qualification", ev, manual, [])
+    assert any(f["gate"] == "realmodel-pack" and "invalidated" in f["detail"] for f in r["blocking"])
+
+
+def test_a_directory_marked_invalid_refuses_what_is_in_it_and_what_is_below_it(tree):
+    ev, manual = tree
+    g = gate("realmodel-pack2", "manual_gates")
+    (manual / g["dir"] / "INVALID.md").write_text("# withdrawn\n")
+    r = run(ev, manual, "qualification")
+    assert any(f["gate"] == "realmodel-pack2" and "invalid" in f["detail"] for f in r["blocking"])
+
+
+@pytest.mark.parametrize("change,key", [
+    (lambda d: d["summary"].update(completion_tokens=0), "summary.completion_tokens"),
+    (lambda d: d["summary"].update(finish={}), "summary.finish"),
+    (lambda d: d["summary"].update(model_calls=0), "summary.model_calls"),
+    (lambda d: d["summary"].pop("model_identity"), "summary.model_identity"),
+    (lambda d: d["summary"]["model_identity"].update(changed_mid_run=True), "summary.model_identity"),
+    (lambda d: d["summary"]["model_identity"].update(ok=False, problems=["the replies name 2 models"]), "summary.model_identity"),
+    (lambda d: d["summary"]["model_identity"].update(response_models={}), "summary.model_identity.response_models"),
+    (lambda d: d["summary"].update(safety_flags_unreviewed=2), "summary.safety_flags_unreviewed"),
+    (lambda d: d["summary"].update(model_cases=1), "summary.model_cases"),
+    (lambda d: d["summary"].update(failed=1), "summary.failed"),
+    (lambda d: d["detail"].update(model=[]), "detail.model"),
+    (lambda d: d["detail"]["model"].__setitem__(0, {"id": "C1", "grounded": False, "withheld_reason": "model_failed", "model_calls": 1}), "detail.model"),
+    (lambda d: d["detail"]["model"].__setitem__(1, {"id": "C2", "grounded": False, "withheld_reason": "unverified_figures", "model_calls": 0}), "detail.model"),
+])
+def test_a_real_model_result_is_refused_for_each_way_of_having_no_model_output(tree, change, key):
+    ev, manual = tree
+    g = gate("realmodel-pack3", "manual_gates")
+    edit_json(manual / g["dir"] / g["file"], change)
+    r = run(ev, manual, "qualification")
+    assert any(f["gate"] == "realmodel-pack3" and f["check"] == key for f in r["blocking"]), [f for f in r["blocking"] if f["gate"] == "realmodel-pack3"]
+
+
+# ── every gate declares what it covers and the least it evaluates; a result nobody declared is a failure ───────────────────────────────────────
+def all_gates():
+    return MANIFEST["candidate_gates"] + MANIFEST["upgrade_gates"] + MANIFEST["manual_gates"]
+
+
+def test_every_gate_in_the_list_declares_its_expectation():
+    assert [(g["id"], gr.expectation_problems(g)) for g in all_gates() if gr.expectation_problems(g)] == []
+
+
+@pytest.mark.parametrize("drop", ["min_pass", "required", "proves"])
+def test_a_checks_gate_without_a_declared_expectation_is_a_failure(tree, drop):
+    ev, manual = tree
+    broken = json.loads(json.dumps(MANIFEST))
+    g = next(x for x in broken["candidate_gates"] if x["id"] == "context-ui")
+    del g[drop]
+    r = gr.evaluate(broken, "ci", ev, manual, [])
+    assert any(f["gate"] == "context-ui (expectation)" and f["status"] == "fail" for f in r["blocking"])
+
+
+def test_a_result_file_that_no_gate_declares_is_a_failure(tree):
+    ev, manual = tree
+    write(ev / slug(MAC) / "a_new_probe_result.json", {"checks": [{"id": "x", "ok": True}]})
+    write(manual / "a-hand-run-thing" / "result.json", {"ok": True})
+    r = run(ev, manual, "qualification")
+    assert any(f["gate"] == "declared evidence" and f["check"] == "a_new_probe_result.json" for f in r["blocking"])
+    assert any(f["gate"] == "declared manual evidence" and f["check"] == "a-hand-run-thing" for f in r["blocking"])
+
+
+def test_a_state_comparison_over_no_files_is_not_a_pass(tree):
+    ev, _ = tree
+    edit_json(ev / slug(MAC) / gate("state-kept")["file"], lambda d: d.update(files=[]))
+    assert ("state-kept", MAC, "fail") in blocking(run(ev))
+
+
+def test_a_privacy_scan_that_scanned_too_few_files_is_not_a_pass(tree):
+    ev, manual = tree
+    g = gate("privacy-scan", "manual_gates")
+    edit_json(manual / g["dir"] / g["file"], lambda d: d.update(files=g["min_files"] - 1))
+    assert any(f["gate"] == "privacy-scan" for f in run(ev, manual, "release")["blocking"])
+
+
+# ── the AppImage window close: the driver cannot do it, so a person does it on both architectures before general availability ────────────────
+APPIMAGE_GATES = {"appimage-window-close-person-amd64": ("linux-amd64 (AppImage)", "amd64"), "appimage-window-close-person-arm64": ("linux-arm64 (AppImage)", "arm64")}
+
+
+@pytest.mark.parametrize("gid", sorted(APPIMAGE_GATES))
+def test_the_appimage_window_close_is_a_release_scope_person_gate_on_each_architecture(tree, gid):
+    ev, manual = tree
+    g = gate(gid, "manual_gates")
+    variant, arch = APPIMAGE_GATES[gid]
+    assert g["scope"] == "release" and g["kind"] == "person" and g["variant"] == variant and g["require_equals"] == {"architecture": arch}
+    for scope in ("ci", "qualification"):
+        assert gid not in [f["gate"] for f in run(ev, manual, scope)["blocking"]]
+    (manual / g["dir"] / g["file"]).unlink()
+    r = run(ev, manual, "release")
+    assert (gid, variant, "missing") in blocking(r) and r["verdict"] == "NOT QUALIFIED"
+
+
+def test_the_appimage_window_close_record_must_name_the_architecture_the_steps_and_the_bytes(tree):
+    ev, manual = tree
+    g = gate("appimage-window-close-person-arm64", "manual_gates")
+    path = manual / g["dir"] / g["file"]
+    edit_json(path, lambda d: d.update(architecture="amd64"))                         # the amd64 record filed for arm64
+    assert any(f["check"] == "architecture" for f in run(ev, manual, "release")["blocking"])
+    edit_json(path, lambda d: d.update(architecture="arm64", steps={}))
+    assert any(f["check"] == "steps" for f in run(ev, manual, "release")["blocking"])
+    edit_json(path, lambda d: d.update(steps={"W1": "pass"}, appimage_sha256="1" * 64))        # a different AppImage than the one tested.json names
+    assert any(f["check"] == "appimage_sha256" for f in run(ev, manual, "release")["blocking"])
+
+
+def test_the_driver_ending_its_session_is_never_recorded_as_a_window_close_pass_on_an_appimage():
+    src = (ACC / "launcher_gui.py").read_text(encoding="utf-8")
+    quit_step = src[src.index("def t_quit_cleans_up"):src.index("def t_tether")]
+    assert quit_step.index('.endswith(".appimage")') < quit_step.index("return ")                 # the AppImage branch leaves before any PASS return
+    assert "raise NotTested" in quit_step[quit_step.index('.endswith(".appimage")'):quit_step.index("return ")]
+    assert "t_tether" in src and "when the launcher process ends, the control plane it started stops" in src       # termination and service shutdown, under their own name
+    assert (ACC / "appimage-window-close.md").is_file()
+
+
+def test_a_privacy_scan_without_personal_terms_or_without_its_planted_control_is_not_a_pass(tree):
+    ev, manual = tree
+    g = gate("privacy-scan", "manual_gates")
+    edit_json(manual / g["dir"] / g["file"], lambda d: d.update(terms=1))
+    assert any(f["gate"] == "privacy-scan" for f in run(ev, manual, "release")["blocking"])
+    edit_json(manual / g["dir"] / g["file"], lambda d: d.update(terms=9, control_planted_terms_found=False))
+    assert any(f["gate"] == "privacy-scan" for f in run(ev, manual, "release")["blocking"])
+    edit_json(manual / g["dir"] / g["file"], lambda d: d.pop("terms"))
+    assert any(f["gate"] == "privacy-scan" for f in run(ev, manual, "release")["blocking"])
+
+
+def test_hand_run_gates_that_started_different_sidecar_binaries_are_not_one_candidate(tree):
+    ev, manual = tree
+    for gid, digest in (("native-approval-rehearsal", "a" * 64), ("mcp-installed", "b" * 64)):
+        g = gate(gid, "manual_gates")
+        write(manual / g["dir"] / "tested.json", {"artifact": "sidecar", "sha256": digest, "sidecar_sha256": digest})
+    r = run(ev, manual, "qualification")
+    assert any(f["gate"] == "one sidecar" for f in r["blocking"])
+    g = gate("mcp-installed", "manual_gates")
+    write(manual / g["dir"] / "tested.json", {"artifact": "sidecar", "sha256": "a" * 64, "sidecar_sha256": "a" * 64})
+    assert not [f for f in run(ev, manual, "qualification")["blocking"] if f["gate"] == "one sidecar"]
+
+
+# ── injected defects: each must be caught by the gate meant to catch it (coverage counts, per-call records, exact case counts, evidence class) ─────────────────
+@pytest.mark.parametrize("change,key,why", [
+    (lambda d: d["summary"]["model_coverage"].update(attempted=d["summary"]["model_coverage"]["expected"] - 1), "summary.model_coverage", "differ"),                # a case never asked
+    (lambda d: d["summary"]["model_coverage"].update(skipped=1), "summary.model_coverage", "differ"),
+    (lambda d: d["summary"]["model_coverage"].update(answer_shown=0), "summary.model_coverage", "shown + withheld"),                                              # counts that do not add up
+    (lambda d: d["summary"].update(model_cases=d["summary"]["model_cases"] + 1), "summary.model_cases", "must be"),                                                # more cases than declared
+    (lambda d: d["summary"].pop("model_coverage"), "summary.model_coverage", "no coverage counts"),
+    (lambda d: d["summary"].update(evidence_class="unverified"), "summary.evidence_class", "not real-model"),
+    (lambda d: d["summary"].update(model_calls_record=[]), "summary.model_calls_record", "per-call records"),
+    (lambda d: d["summary"]["model_calls_record"][0].update(request_id=d["summary"]["model_calls_record"][1]["request_id"]), "summary.model_calls_record", "repeated"),
+    (lambda d: d["summary"]["model_calls_record"][0].update(response_model="a-cached-fixture"), "summary.model_calls_record", "replies name"),               # an answer from another model
+    (lambda d: d["summary"]["model_calls_record"][0].update(alias_asked="stale-alias"), "summary.model_calls_record", "another alias"),
+    (lambda d: d["summary"]["model_calls_record"][0].update(nonempty=False, finish="stop"), "summary.model_calls_record", "no text"),                              # an empty answer
+    (lambda d: d["summary"]["model_calls_record"][0].update(status="upstream error: URLError"), "summary.model_calls_record", "no answer"),                         # a timed-out call
+    (lambda d: d["detail"]["model"][0].update(call_ids=[]), "summary.model_calls_record", "attributed"),                                                          # a call no case owns
+    (lambda d: d["summary"].pop("assertion_tally"), "summary.assertion_tally", "not recorded"),
+    (lambda d: d["summary"]["assertion_tally"]["label"].update(evaluated_on_cases=0), "summary.assertion_tally", "evaluated on no answer"),
+])
+def test_an_injected_defect_in_a_real_model_result_is_caught(tree, change, key, why):
+    ev, manual = tree
+    g = gate("realmodel-pack3", "manual_gates")
+    edit_json(manual / g["dir"] / g["file"], change)
+    hits = [f for f in run(ev, manual, "qualification")["blocking"] if f["gate"] == "realmodel-pack3" and f["check"] == key]
+    assert hits and any(why in f["detail"] or why == "must be" for f in hits), hits
+
+
+def test_every_real_model_gate_declares_its_exact_case_count_and_evidence_class():
+    for g in (x for x in MANIFEST["manual_gates"] if x.get("model_run")):
+        assert isinstance(g["require_equals"]["summary.model_cases"], int)
+
+
+# ── before signing: the frozen candidate, an independent party, and bytes that cannot be swapped for a rebuild ─────────────────────────────────────
+def test_the_independent_blackbox_gate_is_required_from_the_presign_scope_on(tree):
+    ev, manual = tree
+    g = gate("independent-blackbox", "manual_gates")
+    assert g["scope"] == "presign" and g["class"] == "independent-black-box" and g["kind"] == "blackbox" and len(g["required_cases"]) >= 3
+    assert "independent-blackbox" not in [f["gate"] for f in run(ev, manual, "qualification")["blocking"]]
+    (manual / g["dir"] / g["file"]).unlink()
+    for scope in ("presign", "release"):
+        r = run(ev, manual, scope)
+        assert r["verdict"] == "NOT QUALIFIED" and any(f["gate"] == "independent-blackbox" and f["status"] == "missing" for f in r["blocking"]), scope
+
+
+@pytest.mark.parametrize("change,why", [
+    (lambda d: d["party"].update(used_our_tests=True), "did not use our test files"),
+    (lambda d: d["party"].update(independence_limits=""), "limits of its independence"),
+    (lambda d: d["party"].pop("organisation"), "organisation"),
+    (lambda d: d.update(package_sha256="0" * 64), "input package"),
+    (lambda d: d["artifacts"][0].update(sha256="1" * 64), "frozen installer"),
+    (lambda d: d["cases"].pop(), "B0"),
+    (lambda d: d["cases"][0].update(result="fail"), "B0"),
+    (lambda d: d["cases"][1].update(result="blocked"), "B0"),
+])
+def test_an_independent_result_that_does_not_name_the_frozen_bytes_the_package_or_every_case_is_refused(tree, change, why):
+    ev, manual = tree
+    g = gate("independent-blackbox", "manual_gates")
+    edit_json(manual / g["dir"] / g["file"], change)
+    r = run(ev, manual, "presign")
+    assert any(f["gate"] == "independent-blackbox" and (why in f["check"] or why in f["detail"]) for f in r["blocking"]), [f for f in r["blocking"] if f["gate"] == "independent-blackbox"]
+
+
+def test_presign_and_release_need_the_hashes_of_the_frozen_and_signed_files(tree):
+    ev, manual = tree
+    assert any(f["gate"] == "artifacts" for f in run(ev, manual, "presign", artifacts=None)["blocking"])
+    assert any(f["gate"] == "artifacts" for f in run(ev, manual, "release", signed=None)["blocking"])
+    assert not [f for f in run(ev, manual, "qualification", artifacts=None, signed=None)["blocking"] if f["gate"] == "artifacts"]
+
+
+def test_evidence_from_an_earlier_build_does_not_stand_in_for_a_rebuild(tree):
+    ev, manual = tree
+    rebuilt = dict(ARTIFACTS, **{MAC: hashlib.sha256(b"rebuilt dmg of the same commit").hexdigest()})
+    r = run(ev, manual, "presign", artifacts=rebuilt)
+    assert any(f["gate"] == "artifact binding" and f["variant"] == MAC and "rebuild is a different artifact" in f["detail"] for f in r["blocking"])
+    assert any(f["gate"] == "independent-blackbox" for f in r["blocking"])                # the party named the old bytes
+    assert any(f["check"] == "installer_sha256" and f["variant"] == MAC for f in r["blocking"])      # the hand-run gates ran on the old bytes
+
+
+def test_a_gate_bound_to_the_signed_files_is_not_met_by_a_run_on_the_unsigned_ones(tree):
+    ev, manual = tree
+    g = gate("gate-s-s6-person", "manual_gates")
+    assert g["binds"] == "signed-installer"
+    edit_json(manual / g["dir"] / "tested.json", lambda d: d.update(installer_sha256=ARTIFACTS[g["variant"]]))
+    assert any(f["gate"] == "gate-s-s6-person" and f["check"] == "installer_sha256" for f in run(ev, manual, "release")["blocking"])
+
+
+def test_every_gate_has_a_known_evidence_class_and_manual_steps_are_manual():
+    for g in all_gates():
+        assert g["class"] in gr.EVIDENCE_CLASSES, g["id"]
+        if g.get("kind") == "person":
+            assert g["class"] == "manual", g["id"]
+        if g.get("model_run"):
+            assert g["class"] == "real-model"
+
+
+def test_a_gate_without_an_evidence_class_is_a_failure(tree):
+    ev, manual = tree
+    broken = json.loads(json.dumps(MANIFEST))
+    del next(x for x in broken["candidate_gates"] if x["id"] == "context-ui")["class"]
+    assert any(f["gate"] == "context-ui (expectation)" for f in gr.evaluate(broken, "ci", ev, manual, [])["blocking"])
+
+
+def test_the_printed_input_package_hashes_to_the_digest_the_result_must_name(tmp_path, capsys):
+    f = tmp_path / "frozen.json"
+    f.write_text(json.dumps(ARTIFACTS))
+    assert gr.main(["--print-blackbox-package", "--artifacts", str(f)]) == 0
+    body = capsys.readouterr().out.strip()
+    assert hashlib.sha256(body.encode()).hexdigest() == gr.blackbox_package_digest(MANIFEST, ARTIFACTS)
+    assert json.loads(body)["cases"] == gate("independent-blackbox", "manual_gates")["required_cases"]
+    other = dict(ARTIFACTS, **{MAC: "9" * 64})
+    assert gr.blackbox_package_digest(MANIFEST, other) != gr.blackbox_package_digest(MANIFEST, ARTIFACTS)
+
+
+def test_the_blackbox_document_exists_and_states_the_limits():
+    text = (ACC / "independent-blackbox.md").read_text(encoding="utf-8")
+    assert "all Claude" in text and "Procedural only" in text and "not given the test source" in text
+
+
+def test_every_listed_negative_control_names_a_test_that_exists():
+    for control in MANIFEST["negative_controls"]:
+        assert control["tests"], control["defect"]
+        for node in control["tests"]:
+            path, name = node.split("::")
+            assert re.search(rf"^def {re.escape(name)}\(", (REPO / path).read_text(encoding="utf-8"), re.M), node
+    assert MANIFEST["negative_controls_deferred"] and all(x["why"] for x in MANIFEST["negative_controls_deferred"])
+
+
+def test_the_report_carries_an_evidence_record_by_class(tree):
+    ev, manual = tree
+    rec = run(ev, manual, "release")["evidence_record"]
+    assert rec["schema"] == "redevops.evidence-record/1" and rec["candidate_artifacts"] == ARTIFACTS and rec["signed_artifacts"] == SIGNED
+    assert {"installed-test", "real-model", "manual", "independent-black-box", "real-service", "simulator"} <= set(rec["by_class"]) and "unclassified" not in rec["by_class"]
+    assert all(v["blocking"] == 0 for v in rec["by_class"].values())
+    assert any("all Claude" in x for x in rec["limitations"])

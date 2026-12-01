@@ -135,7 +135,10 @@ def scenario(name: str, sidecar: str, root: str, model_url: str, model_name: str
         print(("PASS " if ok else "FAIL ") + f"MP {name}: {what}" + ("" if ok else f"  [{str(detail)[:300]}]"), flush=True)
 
     stub = Stub(name) if name in ("invents", "cut") else None
-    url = stub.url if stub else dead_url() if name == "unreachable" else model_url if name == "real" else ""
+    meter = None
+    if name == "real":                                    # the app talks to the real model through a meter, so what answered is counted and named, not assumed
+        meter = load_functional_gate().Endpoint(target=model_url)
+    url = stub.url if stub else dead_url() if name == "unreachable" else meter.url if meter else ""
     app = dp.App(sidecar, os.path.join(root, name))
     if url:
         app.env.update(SIDEKICK_MODEL_BASE_URL=url, SIDEKICK_MODEL_NAME=model_name if name == "real" else "stub-model")
@@ -181,12 +184,37 @@ def scenario(name: str, sidecar: str, root: str, model_url: str, model_name: str
         _, r = app.person("/api/sidekick", "POST", {"ctx": {"project": "main"}, "text": STATUS_QUESTION})
         check("after the person rejects it, the status question no longer reports it as waiting",
               s == 200 and title not in str(r.get("text", "")) and "1 approval is waiting" not in str(r.get("text", "")), [s, str(r.get("text", ""))[:300]])
+        if meter:
+            fg = load_functional_gate()
+            after = served_model(model_url)
+            ident = fg.model_identity(model_name, "", "", SERVED.get("before"), after, meter.response_models)
+            tally.update(model_calls=meter.calls, model_answered=meter.answered, model_replies_with_text=meter.with_content, prompt_tokens=meter.prompt_tokens,
+                         completion_tokens=meter.completion_tokens, finish=meter.finish, model_identity=ident)
+            SERVED["identity"] = ident
+            check("the model was asked and answered: every call returned a completion with text and tokens", meter.calls > 0 and meter.answered == meter.calls and not meter.upstream_errors
+                  and meter.with_content >= 1 and meter.prompt_tokens > 0 and meter.completion_tokens > 0, [meter.calls, meter.answered, meter.with_content, meter.upstream_errors[:2]])
+            check("the model identity is recorded (requested alias, served id and root as the endpoint reports them, the reply's model field) and did not change in the run",
+                  ident["ok"], ident["problems"])
     finally:
         app.stop()
         if stub:
             stub.close()
+        if meter:
+            meter.close()
     return {"phrasings": len(PHRASINGS), **tally, "model_calls_seen_by_the_stub": stub.calls if stub else None,
             "token_sent_to_the_model": any(token in b for b in stub.bodies) if stub else None}
+
+
+SERVED: dict = {}
+
+
+def load_functional_gate():
+    """functional_gate.py beside this file (standard library only): its metering forwarder and identity record are shared, so that every real-model gate says the same things."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("functional_gate", os.path.join(os.path.dirname(os.path.abspath(__file__)), "functional_gate.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def served_model(url: str) -> object:
@@ -217,6 +245,7 @@ def main(argv=None) -> int:
     replies: list = []
     tallies: dict = {}
     served = served_model(a.model_url) if "real" in names else None
+    SERVED["before"] = served
     try:
         for n in names:
             try:
@@ -229,7 +258,7 @@ def main(argv=None) -> int:
         failed = [r for r in results if not r["ok"]]
         with open(os.path.join(a.out, "model-pending.json"), "w", encoding="utf-8") as fh:
             json.dump({"platform": platform.platform(), "scenarios": names, "model_asked_for": a.model_name or None, "model_served": served,
-                       "model_claims_gated": a.gate_model_claims, "model_claims_about_waiting": [r for r in replies if r["class"] == "model_interpretation" and r["false"]],
+                       "model_identity": SERVED.get("identity"), "model_claims_gated": a.gate_model_claims, "model_claims_about_waiting": [r for r in replies if r["class"] == "model_interpretation" and r["false"]],
                        "tallies": tallies, "passed": len(results) - len(failed), "failed": len(failed), "checks": results, "replies": replies}, fh, indent=1)
         print(f"MODEL PENDING: {len(results) - len(failed)}/{len(results)} passed; {json.dumps(tallies)}")
     return 1 if failed else 0

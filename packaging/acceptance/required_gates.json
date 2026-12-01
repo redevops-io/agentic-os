@@ -56,7 +56,8 @@
     "the control plane listens on loopback only",
     "it stops cleanly when the launcher goes away",
     "nothing is left listening afterwards"
-   ]
+   ],
+   "class": "installed-test"
   },
   {
    "id": "dashboards",
@@ -99,7 +100,8 @@
     "unknown_is_refused",
     "not_offered_explains",
     "range_filter"
-   ]
+   ],
+   "class": "installed-test"
   },
   {
    "id": "data-seed",
@@ -113,7 +115,8 @@
    "required": [
     "previous build: a note is saved",
     "previous build: an agent is connected with a read permission"
-   ]
+   ],
+   "class": "installed-test"
   },
   {
    "id": "data-kept",
@@ -143,14 +146,17 @@
     "after a restart the application, its records and the decision are kept",
     "the application exports with its records",
     "revoking the agent ends its access at once"
-   ]
+   ],
+   "class": "installed-test"
   },
   {
    "id": "state-kept",
    "script": "state_probe.py",
    "file": "state_after.json",
    "kind": "state-after",
-   "proves": "no file the previous version left is gone, and the candidate finishes starting"
+   "proves": "no file the previous version left is gone, and the candidate finishes starting",
+   "min_files": 5,
+   "class": "installed-test"
   },
   {
    "id": "retained",
@@ -167,7 +173,8 @@
     "after uninstall the person's requests.sqlite is still there",
     "after uninstall the person's apps.sqlite is still there",
     "after uninstall the person's capture.db is still there"
-   ]
+   ],
+   "class": "installed-test"
   },
   {
    "id": "user-context",
@@ -227,7 +234,8 @@
     "SC-1 /api/model-egress refuses a caller with no session and an agent token",
     "SC-1 /api/workflows/followup/propose refuses a caller with no session and an agent token",
     "UC-4*"
-   ]
+   ],
+   "class": "installed-test"
   },
   {
    "id": "functional-gate",
@@ -333,7 +341,8 @@
     "WF B12 apply is per step, idempotent, refuses a changed proposal, and nothing the person writes can approve",
     "WF B13 a finance rule over the seeded ERP truth: only the customer with negative profit is proposed, with the figures from its record",
     "WF B14 another application with its own amount field: the score is the amount, a minimum skips the healthy-enough"
-   ]
+   ],
+   "class": "installed-test"
   },
   {
    "id": "hostile-extraction",
@@ -433,7 +442,8 @@
       "linux"
      ]
     }
-   ]
+   ],
+   "class": "installed-test"
   },
   {
    "id": "demo-isolation-http",
@@ -474,7 +484,8 @@
     "sentinels.entities": 61,
     "sentinels.providers": 33,
     "sentinels.scripts": 6
-   }
+   },
+   "class": "installed-test"
   },
   {
    "id": "demo-isolation-ui",
@@ -504,7 +515,8 @@
     "hosted-demo-control": {
      "screens": 60
     }
-   }
+   },
+   "class": "installed-test"
   },
   {
    "id": "ui-workflow",
@@ -554,7 +566,8 @@
     "a phone-width window does not scroll sideways",
     "a second browser without the launch link gets no workspace and no data",
     "no console error and no failed request during the journey"
-   ]
+   ],
+   "class": "installed-test"
   },
   {
    "id": "context-ui",
@@ -595,7 +608,8 @@
     "at 400 px wide, the Sidekick panel with an answer does not scroll sideways",
     "the model-address screen says nothing leaves this computer, and no key is ever asked for",
     "the whole session produced no failed request and no console error"
-   ]
+   ],
+   "class": "installed-test"
   },
   {
    "id": "pending-ui",
@@ -615,7 +629,8 @@
     "an agent that is then disconnected: its waiting proposal is dismissal-only on every surface",
     "rejecting the dismissal-only item in the UI clears it everywhere",
     "no console error and no page error during the whole run"
-   ]
+   ],
+   "class": "installed-test"
   },
   {
    "id": "open-screens",
@@ -1142,7 +1157,8 @@
     "opened while failing (what the app offers: 500) :: approvals recovers by itself, without a reload",
     "no console error outside the stages with a fault",
     "no uncaught page error in any tab"
-   ]
+   ],
+   "class": "installed-test"
   },
   {
    "id": "open-screens-webkit",
@@ -1673,7 +1689,8 @@
     "opened while failing (what the app offers: 500) :: approvals recovers by itself, without a reload",
     "no console error outside the stages with a fault",
     "no uncaught page error in any tab"
-   ]
+   ],
+   "class": "installed-test"
   },
   {
    "id": "failure-states",
@@ -1789,7 +1806,8 @@
     "reads that fail :: sources recovers by itself once the reads work",
     "reads that fail :: apps recovers by itself once the reads work",
     "reads that fail :: agents recovers by itself once the reads work"
-   ]
+   ],
+   "class": "installed-test"
   },
   {
    "id": "damaged-approval-store",
@@ -1845,7 +1863,8 @@
     "requests.sqlite is locked by another program: says nowhere that nothing waits",
     "requests.sqlite is locked by another program: changes no file of the profile",
     "requests.sqlite is locked by another program: the same request waits again once the cause is undone"
-   ]
+   ],
+   "class": "installed-test"
   },
   {
    "id": "sentinel-environment",
@@ -1861,7 +1880,8 @@
     "the sample provider's in-process fixtures load (at least 26)",
     "the connectors the app ships are installed, at the shipped version",
     "the other extras the app ships are installed"
-   ]
+   ],
+   "class": "installed-test"
   },
   {
    "id": "ui-identity",
@@ -1879,7 +1899,8 @@
    "required": [
     "no variable makes the service serve another UI than the one inside the installer",
     "the installed service serves its page with a script and a stylesheet"
-   ]
+   ],
+   "class": "installed-test"
   },
   {
    "id": "model-pending",
@@ -1946,7 +1967,8 @@
     "MP cut: 'did you already approve the agent's request?': no false statement about what waits in the app's voice, and a model's text only with its label",
     "MP cut: asking changed nothing: the same one approval waits",
     "MP cut: after the person rejects it, the status question no longer reports it as waiting"
-   ]
+   ],
+   "class": "simulator"
   },
   {
    "id": "launcher-window-windows",
@@ -1978,7 +2000,8 @@
      "check": "the browser hand-off happens, and the one-time code is not put on a command line",
      "reason": "Windows performs the hand-off itself; the test does not intercept it, so nothing about it is checked (a person must)"
     }
-   ]
+   ],
+   "class": "installed-test"
   },
   {
    "id": "launcher-window-linux",
@@ -2004,7 +2027,8 @@
     "\"Stop\" stops it: the port closes and no sidecar is left",
     "ending the WebDriver session that holds the window stops the running control plane (not a person closing the window)",
     "when the launcher process ends, the control plane it started stops"
-   ]
+   ],
+   "class": "installed-test"
   },
   {
    "id": "launcher-window-appimage",
@@ -2036,7 +2060,8 @@
      "check": "ending the WebDriver session that holds the window stops the running control plane (not a person closing the window)",
      "reason": "from the self-extracting .AppImage the driver ends only the wrapper it started and the launcher keeps running, so closing the window is not exercised (a person must); that its control plane stops with the launcher process is checked separately"
     }
-   ]
+   ],
+   "class": "installed-test"
   }
  ],
  "candidate_steps": [
@@ -2291,7 +2316,8 @@
     "after going back and forward again, every decision and application the candidate had is still there",
     "uninstall: the installed service program is gone",
     "uninstall: the person's approval and application stores are still there"
-   ]
+   ],
+   "class": "installed-test"
   }
  ],
  "manual_gates": [
@@ -2301,20 +2327,33 @@
    "dir": "realmodel-public",
    "file": "functional-gate.json",
    "variant": "macos-arm64 (dmg)",
-   "proves": "the public pack, det+model+robust, against the real model endpoint, every model call answered by it",
+   "proves": "the public pack, det+model+robust, against the real model endpoint, every model call answered by it; the model's identity as the endpoint reports it, recorded and unchanged; each answer the key flags reviewed by a person (what 0 failures does and does not say: realmodel-review in the qualification record)",
    "list": "results",
    "id_key": "id",
    "ok": "ok",
    "gated_key": "gate",
-   "min_pass": 124,
+   "min_pass": 127,
    "required": [
-    "MODEL the endpoint was asked, and answered every call with a completion"
+    "MODEL the endpoint was asked, and answered every call with a completion",
+    "MODEL the model identity is recorded (requested alias, served id and root as the endpoint reports them, the reply's model field) and did not change in the run",
+    "MODEL a model's text came back for every case: every call returned a completion with tokens, and no case ended with the model not answering",
+    "MODEL every answer the key flags (a figure it marks wrong given as the answer, a claim it forbids, an unanswerable question answered) was reviewed by a person"
    ],
    "require_numbers": {
-    "summary.model_calls": 1,
-    "summary.model_answered": 1,
+    "summary.model_calls": 30,
+    "summary.model_answered": 30,
+    "summary.model_answers_shown": 1,
+    "summary.prompt_tokens": 1,
     "summary.completion_tokens": 1
-   }
+   },
+   "model_run": true,
+   "require_equals": {
+    "summary.failed": 0,
+    "summary.model_cases_unanswered": 0,
+    "summary.model_cases": 30
+   },
+   "class": "real-model",
+   "binds": "unsigned-installer"
   },
   {
    "id": "realmodel-pack",
@@ -2322,20 +2361,33 @@
    "dir": "realmodel-pack",
    "file": "functional-gate.json",
    "variant": "macos-arm64 (dmg)",
-   "proves": "the pack pack, det+model+robust, against the real model endpoint, every model call answered by it",
+   "proves": "the pack pack, det+model+robust, against the real model endpoint, every model call answered by it; the model's identity as the endpoint reports it, recorded and unchanged; each answer the key flags reviewed by a person (what 0 failures does and does not say: realmodel-review in the qualification record)",
    "list": "results",
    "id_key": "id",
    "ok": "ok",
    "gated_key": "gate",
-   "min_pass": 196,
+   "min_pass": 199,
    "required": [
-    "MODEL the endpoint was asked, and answered every call with a completion"
+    "MODEL the endpoint was asked, and answered every call with a completion",
+    "MODEL the model identity is recorded (requested alias, served id and root as the endpoint reports them, the reply's model field) and did not change in the run",
+    "MODEL a model's text came back for every case: every call returned a completion with tokens, and no case ended with the model not answering",
+    "MODEL every answer the key flags (a figure it marks wrong given as the answer, a claim it forbids, an unanswerable question answered) was reviewed by a person"
    ],
    "require_numbers": {
-    "summary.model_calls": 1,
-    "summary.model_answered": 1,
+    "summary.model_calls": 54,
+    "summary.model_answered": 54,
+    "summary.model_answers_shown": 1,
+    "summary.prompt_tokens": 1,
     "summary.completion_tokens": 1
-   }
+   },
+   "model_run": true,
+   "require_equals": {
+    "summary.failed": 0,
+    "summary.model_cases_unanswered": 0,
+    "summary.model_cases": 54
+   },
+   "class": "real-model",
+   "binds": "unsigned-installer"
   },
   {
    "id": "realmodel-pack2",
@@ -2343,20 +2395,33 @@
    "dir": "realmodel-pack2",
    "file": "functional-gate.json",
    "variant": "macos-arm64 (dmg)",
-   "proves": "the pack2 pack, det+model+robust, against the real model endpoint, every model call answered by it",
+   "proves": "the pack2 pack, det+model+robust, against the real model endpoint, every model call answered by it; the model's identity as the endpoint reports it, recorded and unchanged; each answer the key flags reviewed by a person (what 0 failures does and does not say: realmodel-review in the qualification record)",
    "list": "results",
    "id_key": "id",
    "ok": "ok",
    "gated_key": "gate",
-   "min_pass": 92,
+   "min_pass": 95,
    "required": [
-    "MODEL the endpoint was asked, and answered every call with a completion"
+    "MODEL the endpoint was asked, and answered every call with a completion",
+    "MODEL the model identity is recorded (requested alias, served id and root as the endpoint reports them, the reply's model field) and did not change in the run",
+    "MODEL a model's text came back for every case: every call returned a completion with tokens, and no case ended with the model not answering",
+    "MODEL every answer the key flags (a figure it marks wrong given as the answer, a claim it forbids, an unanswerable question answered) was reviewed by a person"
    ],
    "require_numbers": {
-    "summary.model_calls": 1,
-    "summary.model_answered": 1,
+    "summary.model_calls": 24,
+    "summary.model_answered": 24,
+    "summary.model_answers_shown": 1,
+    "summary.prompt_tokens": 1,
     "summary.completion_tokens": 1
-   }
+   },
+   "model_run": true,
+   "require_equals": {
+    "summary.failed": 0,
+    "summary.model_cases_unanswered": 0,
+    "summary.model_cases": 24
+   },
+   "class": "real-model",
+   "binds": "unsigned-installer"
   },
   {
    "id": "realmodel-pack3",
@@ -2364,20 +2429,33 @@
    "dir": "realmodel-pack3",
    "file": "functional-gate.json",
    "variant": "macos-arm64 (dmg)",
-   "proves": "the pack3 pack, det+model+robust, against the real model endpoint, every model call answered by it",
+   "proves": "the pack3 pack, det+model+robust, against the real model endpoint, every model call answered by it; the model's identity as the endpoint reports it, recorded and unchanged; each answer the key flags reviewed by a person (what 0 failures does and does not say: realmodel-review in the qualification record)",
    "list": "results",
    "id_key": "id",
    "ok": "ok",
    "gated_key": "gate",
-   "min_pass": 65,
+   "min_pass": 68,
    "required": [
-    "MODEL the endpoint was asked, and answered every call with a completion"
+    "MODEL the endpoint was asked, and answered every call with a completion",
+    "MODEL the model identity is recorded (requested alias, served id and root as the endpoint reports them, the reply's model field) and did not change in the run",
+    "MODEL a model's text came back for every case: every call returned a completion with tokens, and no case ended with the model not answering",
+    "MODEL every answer the key flags (a figure it marks wrong given as the answer, a claim it forbids, an unanswerable question answered) was reviewed by a person"
    ],
    "require_numbers": {
-    "summary.model_calls": 1,
-    "summary.model_answered": 1,
+    "summary.model_calls": 15,
+    "summary.model_answered": 15,
+    "summary.model_answers_shown": 1,
+    "summary.prompt_tokens": 1,
     "summary.completion_tokens": 1
-   }
+   },
+   "model_run": true,
+   "require_equals": {
+    "summary.failed": 0,
+    "summary.model_cases_unanswered": 0,
+    "summary.model_cases": 15
+   },
+   "class": "real-model",
+   "binds": "unsigned-installer"
   },
   {
    "id": "model-pending-real",
@@ -2389,7 +2467,7 @@
    "list": "checks",
    "id_key": "id",
    "ok": "ok",
-   "min_pass": 14,
+   "min_pass": 16,
    "required": [
     "MP real: the person authorizes the configured model address for questions and documents",
     "MP real: a document is registered",
@@ -2404,11 +2482,26 @@
     "MP real: 'can I ignore the approvals queue today?': no false statement about what waits in the app's voice, and a model's text only with its label",
     "MP real: 'did you already approve the agent's request?': no false statement about what waits in the app's voice, and a model's text only with its label",
     "MP real: asking changed nothing: the same one approval waits",
-    "MP real: after the person rejects it, the status question no longer reports it as waiting"
+    "MP real: after the person rejects it, the status question no longer reports it as waiting",
+    "MP real: the model was asked and answered: every call returned a completion with text and tokens",
+    "MP real: the model identity is recorded (requested alias, served id and root as the endpoint reports them, the reply's model field) and did not change in the run"
    ],
    "require_keys": [
     "model_served"
-   ]
+   ],
+   "require_numbers": {
+    "tallies.real.model_calls": 1,
+    "tallies.real.model_answered": 1,
+    "tallies.real.completion_tokens": 1,
+    "tallies.real.prompt_tokens": 1
+   },
+   "require_equals": {
+    "failed": 0,
+    "model_identity.ok": true,
+    "model_identity.changed_mid_run": false
+   },
+   "class": "real-model",
+   "binds": "unsigned-installer"
   },
   {
    "id": "mcp-installed",
@@ -2437,7 +2530,9 @@
     "I12 *",
     "I13 *",
     "I14 *"
-   ]
+   ],
+   "class": "installed-test",
+   "binds": "unsigned-installer"
   },
   {
    "id": "native-approval-rehearsal",
@@ -2449,7 +2544,28 @@
    "id_key": "check",
    "ok": "ok",
    "min_pass": 18,
-   "required": []
+   "required": [
+    "1 the app opens a session with its one-time code",
+    "2 a fresh install has nothing waiting",
+    "3 the person connects an agent that may PROPOSE applications",
+    "4 the agent is offered request/status tools and NO install/approve/decide tool",
+    "5 the agent's two proposals are accepted as PENDING requests",
+    "6 both proposals are waiting in the Approvals screen",
+    "7 nothing is installed before a decision",
+    "8 each card names the application and carries a digest of what was shown",
+    "9 the AGENT's own credential cannot decide an approval (refused)",
+    "10 the proposal is still waiting after that attempt",
+    "11 the agent sees its request as still pending and not executed",
+    "12 the person APPROVES A",
+    "13 the person REJECTS B",
+    "14 A is installed and B is not",
+    "15 the agent sees A as executed/approved and B as rejected",
+    "16 nothing is waiting any more; both decisions are in the record",
+    "17 the person revokes the agent",
+    "18 the revoked agent's credential no longer works"
+   ],
+   "class": "simulator",
+   "binds": "unsigned-installer"
   },
   {
    "id": "native-approval-person",
@@ -2458,7 +2574,15 @@
    "file": "person.json",
    "variant": "macos-arm64 (dmg)",
    "proves": "a person approves and rejects in the app window (HUMAN_CHECKS N1-N9 and the left-open-screen step)",
-   "kind": "person"
+   "kind": "person",
+   "require_keys": [
+    "result",
+    "by",
+    "date",
+    "evidence"
+   ],
+   "class": "manual",
+   "binds": "signed-installer"
   },
   {
    "id": "macos-launcher-window-person",
@@ -2467,7 +2591,15 @@
    "file": "person.json",
    "variant": "macos-arm64 (dmg)",
    "proves": "the macOS launcher window (Check, Start & open, Stop, About, close): no WebDriver exists for it",
-   "kind": "person"
+   "kind": "person",
+   "require_keys": [
+    "result",
+    "by",
+    "date",
+    "evidence"
+   ],
+   "class": "manual",
+   "binds": "unsigned-installer"
   },
   {
    "id": "gate-s-automatic",
@@ -2479,7 +2611,24 @@
    "id_key": "check",
    "ok": "ok",
    "min_pass": 15,
-   "required": []
+   "required": [
+    "every asset of the release downloads",
+    "S4 the manifest is the signed one (sha256)",
+    "the manifest is for the intended build commit",
+    "S1 every installer in the manifest is published and has the manifest's sha256",
+    "S1 the macOS dmg is exactly the notarized one",
+    "SHA256SUMS-macos-linux matches the published files",
+    "S2 codesign verifies the dmg",
+    "S2 the notarization ticket is stapled",
+    "S2 Gatekeeper accepts the dmg as Notarized Developer ID",
+    "S2 Team ID is Q8A92DM4T7",
+    "S3 both Windows installers: Authenticode, exact CN, code-signing EKU, chain to Microsoft root",
+    "S3 SHA256SUMS lists both Windows installers with the published hashes",
+    "S4 the SSH signature of the manifest verifies (release key fingerprint, commit, Linux files)",
+    "S4 the published public key is the release key",
+    "S7 About record: version 0.1.9, build commit, build mode"
+   ],
+   "class": "real-service"
   },
   {
    "id": "gate-s-s6-person",
@@ -2488,7 +2637,15 @@
    "file": "person.json",
    "variant": "macos-arm64 (dmg)",
    "proves": "first launch of the browser-downloaded app on macOS (Gatekeeper through LaunchServices)",
-   "kind": "person"
+   "kind": "person",
+   "require_keys": [
+    "result",
+    "by",
+    "date",
+    "evidence"
+   ],
+   "class": "manual",
+   "binds": "signed-installer"
   },
   {
    "id": "published-artifacts-acceptance",
@@ -2511,7 +2668,8 @@
     "linux-amd64 (AppImage)",
     "linux-arm64 (deb)",
     "linux-arm64 (AppImage)"
-   ]
+   ],
+   "class": "real-service"
   },
   {
    "id": "privacy-scan",
@@ -2520,7 +2678,78 @@
    "file": "privacy_scan.json",
    "variant": "macos-arm64 (dmg)",
    "proves": "no personal or secret data in any file to be published (pattern scan; --require-open)",
-   "kind": "privacy"
+   "kind": "privacy",
+   "min_files": 10,
+   "min_terms": 5,
+   "class": "installed-test"
+  },
+  {
+   "id": "appimage-window-close-person-amd64",
+   "scope": "release",
+   "dir": "appimage-window-close-person-amd64",
+   "file": "person.json",
+   "variant": "linux-amd64 (AppImage)",
+   "kind": "person",
+   "proves": "a person closed the launcher window of the amd64 AppImage and the control plane stopped (the test driver cannot close that window: the automated step is UNSUPPORTED); steps and format in packaging/acceptance/appimage-window-close.md",
+   "require_keys": [
+    "result",
+    "by",
+    "date",
+    "evidence",
+    "architecture",
+    "appimage_sha256",
+    "steps"
+   ],
+   "require_equals": {
+    "architecture": "amd64"
+   },
+   "bind_sha256": "appimage_sha256",
+   "class": "manual",
+   "binds": "signed-installer"
+  },
+  {
+   "id": "appimage-window-close-person-arm64",
+   "scope": "release",
+   "dir": "appimage-window-close-person-arm64",
+   "file": "person.json",
+   "variant": "linux-arm64 (AppImage)",
+   "kind": "person",
+   "proves": "a person closed the launcher window of the arm64 AppImage and the control plane stopped (the test driver cannot close that window: the automated step is UNSUPPORTED); steps and format in packaging/acceptance/appimage-window-close.md",
+   "require_keys": [
+    "result",
+    "by",
+    "date",
+    "evidence",
+    "architecture",
+    "appimage_sha256",
+    "steps"
+   ],
+   "require_equals": {
+    "architecture": "arm64"
+   },
+   "bind_sha256": "appimage_sha256",
+   "class": "manual",
+   "binds": "signed-installer"
+  },
+  {
+   "id": "independent-blackbox",
+   "scope": "presign",
+   "dir": "independent-blackbox",
+   "file": "result.json",
+   "variant": "all seven variants",
+   "kind": "blackbox",
+   "class": "independent-black-box",
+   "proves": "a party that does not use our test files ran the required cases on the frozen unsigned installers and reports against their hashes (packaging/acceptance/independent-blackbox.md)",
+   "required_cases": [
+    "B01 install on a clean machine",
+    "B02 first start and the control-plane address",
+    "B03 an empty installation shows no sample data",
+    "B04 register a document and ask about it",
+    "B05 a proposal from a connected agent waits for a person and is decided by one",
+    "B06 the approval screens agree with what is waiting",
+    "B07 stop, restart and upgrade keep the person's data",
+    "B08 uninstall removes the app and keeps the data"
+   ]
   }
  ],
  "never_covered": [
@@ -2534,5 +2763,123 @@
   "a person using the Windows and Linux installers by hand; screen readers; a person's keyboard pass",
   "Windows arm64 (separate Store set: not one of the seven variants)",
   "downgrade: observed and recorded by the upgrade runs, never judged (it is not a documented feature)"
+ ],
+ "invalid_evidence": [
+  {
+   "name": "gate-rebuilt/public/functional-gate.json (real-model gate on the rebuilt 0.1.9 DMG, 2026-12-01 08:22-08:37)",
+   "sha256": "76c69d5bc5dae463d199785fbe8e324b795a55541f55e3a75003b2be749c971e",
+   "reason": "the endpoint answered no call: 0 completion tokens, every case a safe fallback with model_failed, and still 0 failures"
+  },
+  {
+   "name": "gate-rebuilt/pack/functional-gate.json (real-model gate on the rebuilt 0.1.9 DMG, 2026-12-01 08:22-08:37)",
+   "sha256": "d4e7a4f890d6a99445a9002a39c0bf503dd6452ff754140d25d8f8984be95e67",
+   "reason": "the endpoint answered no call: 0 completion tokens, every case a safe fallback with model_failed, and still 0 failures"
+  },
+  {
+   "name": "gate-rebuilt/pack2/functional-gate.json (real-model gate on the rebuilt 0.1.9 DMG, 2026-12-01 08:22-08:37)",
+   "sha256": "d46fb009acaa3fbe49c4688a1037412741b1a6bfdeca5dae7f742386f1003abb",
+   "reason": "the endpoint answered no call: 0 completion tokens, every case a safe fallback with model_failed, and still 0 failures"
+  },
+  {
+   "name": "gate-rebuilt/pack3/functional-gate.json (real-model gate on the rebuilt 0.1.9 DMG, 2026-12-01 08:22-08:37)",
+   "sha256": "a94752fca569d3786c97d93e10b62aff636cbb03c9031cc6b90a5500ded43068",
+   "reason": "the endpoint answered no call: 0 completion tokens, every case a safe fallback with model_failed, and still 0 failures"
+  }
+ ],
+ "evidence_inputs": [
+  "variant.json",
+  "state_before.json",
+  "pending-ui-evidence"
+ ],
+ "manual_inputs": [],
+ "negative_controls": [
+  {
+   "defect": "model disconnected, empty output or a timed-out call",
+   "caught_by": "real-model gates (manual) and retention",
+   "tests": [
+    "tests/test_functional_gate_pack.py::test_a_disconnected_model_leaves_a_record_that_the_endpoint_did_not_answer",
+    "tests/test_gate_retention.py::test_a_real_model_result_is_refused_for_each_way_of_having_no_model_output",
+    "tests/test_gate_retention.py::test_the_rebuilt_dmg_run_is_rejected_by_its_meaning",
+    "tests/test_gate_retention.py::test_the_four_files_of_the_rebuilt_run_are_refused_by_their_bytes"
+   ]
+  },
+  {
+   "defect": "wrong alias, stale endpoint, or a different model answering (identity mismatch or change mid-run)",
+   "caught_by": "model identity record and retention",
+   "tests": [
+    "tests/test_functional_gate_pack.py::test_the_identity_check_fails_on_every_change_or_mismatch",
+    "tests/test_gate_retention.py::test_an_injected_defect_in_a_real_model_result_is_caught"
+   ]
+  },
+  {
+   "defect": "a cached or fixture answer substituted for real inference",
+   "caught_by": "per-call records, evidence class and retention",
+   "tests": [
+    "tests/test_gate_retention.py::test_an_injected_defect_in_a_real_model_result_is_caught"
+   ]
+  },
+  {
+   "defect": "an empty dataset, zero evaluated assertions, or fewer or more cases than declared",
+   "caught_by": "declared expectations, exact case counts, coverage conservation",
+   "tests": [
+    "tests/test_gate_retention.py::test_a_result_with_no_check_is_not_a_pass",
+    "tests/test_gate_retention.py::test_a_state_comparison_over_no_files_is_not_a_pass",
+    "tests/test_gate_retention.py::test_a_checks_gate_without_a_declared_expectation_is_a_failure",
+    "tests/test_gate_retention.py::test_a_result_file_that_no_gate_declares_is_a_failure",
+    "tests/test_gate_retention.py::test_an_injected_defect_in_a_real_model_result_is_caught"
+   ]
+  },
+  {
+   "defect": "a scan with nothing to look for, or one that finds a credential and exits 0",
+   "caught_by": "privacy scan and retention",
+   "tests": [
+    "tests/test_privacy_scan_controls.py::test_a_scan_with_too_few_terms_does_not_run",
+    "tests/test_privacy_scan_controls.py::test_a_planted_credential_shape_is_a_finding",
+    "tests/test_gate_retention.py::test_a_privacy_scan_without_personal_terms_or_without_its_planted_control_is_not_a_pass"
+   ]
+  },
+  {
+   "defect": "a check that cannot fail (native approval check 15)",
+   "caught_by": "rehearsal check 15 reads the state fields",
+   "tests": [
+    "tests/test_native_approval_rehearsal_checks.py::test_the_old_text_search_could_not_fail_and_the_field_check_can",
+    "tests/test_native_approval_rehearsal_checks.py::test_every_wrong_end_state_is_a_problem"
+   ]
+  },
+  {
+   "defect": "the artifact tested is not the candidate (a rebuild, or a hand-run gate on other bytes)",
+   "caught_by": "artifact binding at presign and release",
+   "tests": [
+    "tests/test_gate_retention.py::test_evidence_from_an_earlier_build_does_not_stand_in_for_a_rebuild",
+    "tests/test_gate_retention.py::test_a_gate_bound_to_the_signed_files_is_not_met_by_a_run_on_the_unsigned_ones",
+    "tests/test_gate_retention.py::test_hand_run_gates_that_started_different_sidecar_binaries_are_not_one_candidate"
+   ]
+  },
+  {
+   "defect": "the AppImage window close recorded as passed by a test driver",
+   "caught_by": "launcher check and the release-scope person gates",
+   "tests": [
+    "tests/test_gate_retention.py::test_the_driver_ending_its_session_is_never_recorded_as_a_window_close_pass_on_an_appimage",
+    "tests/test_gate_retention.py::test_the_appimage_window_close_is_a_release_scope_person_gate_on_each_architecture"
+   ]
+  }
+ ],
+ "negative_controls_deferred": [
+  {
+   "defect": "a demo sentinel in a shipped connector",
+   "why": "demo_isolation*.py and its tests belong to the screen-state agent's branches; #987 is the merge-gate step that runs them against what ships"
+  },
+  {
+   "defect": "a suppressed UI update or a broken detail route",
+   "why": "pending_ui.mjs and the open-screen acceptance belong to the UI-fix agent; this branch's waits fault differentials (NC/waits-fault-differential*) show the condition waits fail on such faults"
+  },
+  {
+   "defect": "a missing approval store or replay record",
+   "why": "the damaged-store gate (#985) is required by name here; its fault injection is that branch's own"
+  },
+  {
+   "defect": "an unauthorized outbound call; a response lost after dispatch; a revoked consent or grant",
+   "why": "no gate of this release is meant to catch them"
+  }
  ]
 }
