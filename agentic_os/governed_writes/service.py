@@ -94,6 +94,9 @@ class GovernedWrites:
         self.inline_wait_s = max(0.0, float(inline_wait_s))
         self._jobs: Dict[str, threading.Thread] = {}
         self.mentions: Optional[Callable[[str, str], List[str]]] = None   # set by whoever can read the tenant's messages
+        #: ``halted(tenant) -> bool``: the tenant's kill switch (``integration.outbound``), read at the last moment before a write is performed. A halted
+        #: tenant's approved change is not performed; it ends as not applied and may be proposed again once the switch is off. None = no kill switch.
+        self.halted: Optional[Callable[[str], bool]] = None
         root = Path(state_dir)
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.writers, self.ttl_s, self.clock = dict(writers), float(ttl_s), clock
@@ -221,6 +224,8 @@ class GovernedWrites:
                 allowed = self.authorization(name, requester=row["requester"], tenant=row["tenant"], inputs=args)
                 if allowed.denied:                               # checked again at the last moment, after the approval
                     raise NotApplied(allowed.error)
+                if self.halted is not None and self.halted(row["tenant"]):
+                    raise NotApplied("the kill switch is on for this tenant")
                 writer = self.writers.get(action.app)
                 if writer is None:
                     raise NotApplied(f"{action.app} is not connected")

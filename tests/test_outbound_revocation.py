@@ -85,7 +85,7 @@ def test_the_kill_switch_stops_an_approved_action_a_standing_policy_and_a_crm_gr
         r = w.call(cap, args)
         assert r.output["state"] == "refused" and r.output["code"] in ("halted", "standing_killed"), (cap, r.output)
     assert w.backend.attempts() == [] and w.backend.people() == []
-    w.boundary.resume(T, actor="person:owner", reason="resolved")
+    w.boundary.lift_halt(T, actor="person:owner", reason="resolved")
     assert w.send(appr).output["state"] == "refused"                       # a refusal is terminal for its key ...
     assert w.send(dict(stand, idempotency_key="k-kill-stand-2")).output["state"] == "sent"       # ... and a new effect runs again once the switch is off
 
