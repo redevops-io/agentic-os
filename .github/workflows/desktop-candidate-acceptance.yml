@@ -32,7 +32,7 @@ jobs:
           - {name: linux-arm64 (deb), runner: ubuntu-24.04-arm, artifact: redevops-ubuntu-24.04-arm, find: "*.deb", previous: "*_arm64.deb"}
           - {name: linux-arm64 (AppImage), runner: ubuntu-24.04-arm, artifact: redevops-ubuntu-24.04-arm, find: "*.AppImage", previous: "*_aarch64.AppImage"}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 40
+    timeout-minutes: 90
     env:
       GH_TOKEN: ${{ github.token }}
       RUN_ID: ${{ inputs.run_id }}
@@ -160,7 +160,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p uiroot && cd uiroot && npm init -y >/dev/null && npm i --silent @playwright/test@1.56.1 axe-core@4.10.3
-          if [ "$RUNNER_OS" = Linux ]; then npx playwright install --with-deps chromium; else npx playwright install chromium; fi
+          if [ "$RUNNER_OS" = Linux ]; then npx playwright install --with-deps chromium; elif [ "$RUNNER_OS" = macOS ]; then npx playwright install chromium webkit; else npx playwright install chromium; fi
       - name: UI workflows, keyboard and accessibility in a real browser, on this operating system
         shell: bash
         env:
@@ -183,6 +183,29 @@ jobs:
         env:
           PW_ROOT: ${{ github.workspace }}/uiroot
         run: node packaging/acceptance/pending_ui.mjs "$SIDECAR" pending_ui_result.json pending-ui-evidence
+      # pending_ui.mjs navigates into a screen before it reads it. A person leaves a screen open, so this one never does. The UI under test is
+      # the one INSIDE the installed candidate: the script's AA_UI_DIR override is for qualifying a UI before it is pinned, never for this job.
+      - name: Screens left OPEN follow what waits, in a real browser against the installed candidate (never navigated or reloaded; nothing, one, two, reject, approve, agent disconnected, source unreadable, recovered; every approval link; screens opened while requests fail)
+        shell: bash
+        timeout-minutes: 30
+        env:
+          PW_ROOT: ${{ github.workspace }}/uiroot
+        run: node packaging/acceptance/open_screens_ui.mjs "$SIDECAR" open_screens_ui_result.json open-screens-evidence
+      # Health states over real inspection targets (none, unreachable, slow, hanging, clean), and every screen opened while its reads hang or fail
+      - name: What is not known or not answering is said as that (health states; Deployment health; no screen loads for ever), in a real browser against the installed candidate
+        shell: bash
+        timeout-minutes: 15
+        env:
+          PW_ROOT: ${{ github.workspace }}/uiroot
+        run: node packaging/acceptance/failure_states_ui.mjs "$SIDECAR" failure_states_ui_result.json failure-states-evidence
+      - name: macOS - the same open-screen run in WebKit
+        if: runner.os == 'macOS'
+        shell: bash
+        timeout-minutes: 30
+        env:
+          PW_ROOT: ${{ github.workspace }}/uiroot
+          AA_BROWSER: webkit
+        run: node packaging/acceptance/open_screens_ui.mjs "$SIDECAR" open_screens_ui_webkit_result.json open-screens-webkit-evidence
 
       # ── the launcher window itself (WebDriver through tauri-driver; macOS has no driver for its web view) ─────────────
       - name: Linux - the launcher window (Start, Stop, About, close) under a virtual display
@@ -255,6 +278,12 @@ jobs:
             pending_ui_result.json
             pending-ui-evidence/pending_ui_evidence.json
             pending-ui-evidence/*.png
+            open_screens_ui_result.json
+            failure_states_ui_result.json
+            failure-states-evidence/*.png
+            open_screens_ui_webkit_result.json
+            open-screens-evidence/*.png
+            open-screens-webkit-evidence/*.png
             launcher_gui.json
             state_before.json
             state_after.json

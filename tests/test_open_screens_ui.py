@@ -1,0 +1,71 @@
+"""Screens that stay open follow what waits, and every link to an approval lands on that approval, in a real browser.
+
+The run itself is ``packaging/acceptance/open_screens_ui.mjs``; desktop-candidate-acceptance.yml runs the same script against the installed candidate.
+
+The wiring test always runs. The browser test is opt-in like the other browser tests: ``RDO_BROWSER_TESTS=1``, ``node`` and Playwright resolvable from ``$PW_ROOT``, the browser
+installed. From a checkout it exercises the UI vendored in ``agentic_os/projects_ui`` (the pinned one), or the build named by ``AA_UI_DIR``. It FAILS on a UI that reads a
+screen only when the screen opens (the Projects UI up to 0.5.4)."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parent.parent
+SCRIPT = REPO / "packaging" / "acceptance" / "open_screens_ui.mjs"
+WORKFLOW = REPO / ".github" / "workflows" / "desktop-candidate-acceptance.yml"
+PW = os.environ.get("PW_ROOT", "")
+ready = os.environ.get("RDO_BROWSER_TESTS") == "1" and shutil.which("node") and PW and (Path(PW) / "node_modules").is_dir()
+
+
+def test_the_candidate_workflow_runs_it_against_the_installed_ui():
+    wf = WORKFLOW.read_text(encoding="utf-8")
+    command = 'run: node packaging/acceptance/open_screens_ui.mjs "$SIDECAR" open_screens_ui_result.json open-screens-evidence'
+    assert command in wf
+    assert wf.index(command) > wf.index('packaging/acceptance/pending_ui.mjs "$SIDECAR"')
+    assert 'run: node packaging/acceptance/failure_states_ui.mjs "$SIDECAR" failure_states_ui_result.json failure-states-evidence' in wf
+    assert "failure_states_ui_result.json" in wf
+    assert "AA_BROWSER: webkit" in wf and "npx playwright install chromium webkit" in wf
+    for evidence in ("open_screens_ui_result.json", "open_screens_ui_webkit_result.json", "open-screens-evidence/*.png"):
+        assert evidence in wf
+    # a candidate's evidence is about the UI inside the installer: nothing in the workflow may serve another one
+    assert not [line for line in wf.splitlines() if ("AA_UI_DIR" in line or "PROJECTS_UI_DIR" in line) and not line.lstrip().startswith("#")]
+
+
+@pytest.mark.parametrize("script", ["pending_ui.mjs", "open_screens_ui.mjs", "failure_states_ui.mjs"])
+def test_no_step_passes_because_time_went_by(script):
+    """A fixed pause is only ever the interval of a loop that polls a condition with a limit: no step pauses and then judges."""
+    source = (REPO / "packaging" / "acceptance" / script).read_text(encoding="utf-8")
+    assert "networkidle'); await" not in source
+    pauses = [line.strip() for line in source.splitlines() if "waitForTimeout(" in line]
+    assert all("poll interval" in line for line in pauses), pauses
+    assert "const BOUND_S = 10;" in (REPO / "packaging" / "acceptance" / "open_screens_ui.mjs").read_text(encoding="utf-8")
+
+
+def test_the_script_never_navigates_a_screen_it_holds_open():
+    """The fault this run exists for was missed because the older script navigated into a screen before reading it."""
+    source = SCRIPT.read_text(encoding="utf-8")
+    readers = source[source.index("const screens = {"):source.index("const open = {};")]
+    for verb in (".goto(", ".reload(", ".click(", "location.hash =", "nav("):
+        assert verb not in readers.replace("nav(p, name)", ""), f"a reader of an open screen uses {verb!r}"
+    assert "no screen was reloaded or moved during the whole run" in source
+
+
+@pytest.mark.skipif(not ready, reason="browser tests are opt-in: RDO_BROWSER_TESTS=1, node and Playwright in $PW_ROOT")
+def test_open_screens_follow_what_waits_in_a_real_browser(tmp_path):
+    wrapper = tmp_path / "sidecar.sh"
+    wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{REPO / "packaging" / "sidecar_main.py"}" "$@"\n')
+    wrapper.chmod(wrapper.stat().st_mode | stat.S_IXUSR)
+    out = tmp_path / "result.json"
+    env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "TMPDIR", "PW_ROOT", "SYSTEMROOT", "AA_BROWSER", "AA_UI_DIR")}
+    env["PYTHONPATH"] = str(REPO)
+    done = subprocess.run(["node", str(SCRIPT), str(wrapper), str(out), str(tmp_path / "evidence")], env=env, capture_output=True, text=True, timeout=2400)
+    result = json.loads(out.read_text()) if out.exists() else {"results": [], "failed": 99}
+    failed = [r for r in result["results"] if r["status"] != "PASS"]
+    assert done.returncode == 0 and not failed and result["passed"] >= 200, (failed[:8], done.stdout[-1500:], done.stderr[-500:])
