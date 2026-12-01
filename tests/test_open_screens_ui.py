@@ -32,13 +32,15 @@ def test_the_candidate_workflow_runs_it_against_the_installed_ui():
     assert 'run: node packaging/acceptance/failure_states_ui.mjs "$SIDECAR" failure_states_ui_result.json failure-states-evidence' in wf
     assert "failure_states_ui_result.json" in wf
     assert "AA_BROWSER: webkit" in wf and "npx playwright install chromium webkit" in wf
+    assert 'run: node packaging/acceptance/approval_records_ui.mjs "$SIDECAR" approval_records_ui_result.json approval-records-evidence' in wf
+    assert 'approval_records_ui.mjs "$SIDECAR" approval_records_ui_webkit_result.json approval-records-webkit-evidence' in wf
     for evidence in ("open_screens_ui_result.json", "open_screens_ui_webkit_result.json", "open-screens-evidence/*.png"):
         assert evidence in wf
     # a candidate's evidence is about the UI inside the installer: nothing in the workflow may serve another one
     assert not [line for line in wf.splitlines() if ("AA_UI_DIR" in line or "PROJECTS_UI_DIR" in line) and not line.lstrip().startswith("#")]
 
 
-@pytest.mark.parametrize("script", ["pending_ui.mjs", "open_screens_ui.mjs", "failure_states_ui.mjs"])
+@pytest.mark.parametrize("script", ["pending_ui.mjs", "open_screens_ui.mjs", "failure_states_ui.mjs", "approval_records_ui.mjs"])
 def test_no_step_passes_because_time_went_by(script):
     """A fixed pause is only ever the interval of a loop that polls a condition with a limit: no step pauses and then judges."""
     source = (REPO / "packaging" / "acceptance" / script).read_text(encoding="utf-8")
@@ -69,3 +71,21 @@ def test_open_screens_follow_what_waits_in_a_real_browser(tmp_path):
     result = json.loads(out.read_text()) if out.exists() else {"results": [], "failed": 99}
     failed = [r for r in result["results"] if r["status"] != "PASS"]
     assert done.returncode == 0 and not failed and result["passed"] >= 200, (failed[:8], done.stdout[-1500:], done.stderr[-500:])
+
+
+def test_pending_ui_says_what_it_proves_and_which_ui_it_ran_against():
+    """pending_ui.mjs reads every screen after navigating into it: no name or comment may call that "without a reload", it records its UI, and it swallows no press."""
+    source = (REPO / "packaging" / "acceptance" / "pending_ui.mjs").read_text(encoding="utf-8")
+    assert "without a reload" not in source
+    assert "proves nothing about a screen that is LEFT OPEN" in source
+    assert "ui, results, lags, evidence" in source and "ui = { override: !!process.env.AA_UI_DIR, assets: [] }" in source
+    assert ".click().catch(() => { })" not in source and "click({ timeout: SETTLE_LIMIT_MS }).catch" not in source
+    assert "did not settle" in source and "gave no answer" in source and "was still offered" in source
+
+
+def test_the_damaged_record_run_damages_real_files_and_reads_the_apps_own_answers():
+    source = (REPO / "packaging" / "acceptance" / "approval_records_ui.mjs").read_text(encoding="utf-8")
+    for needed in ("events.jsonl", "requests.sqlite", "cannot_tell", "decision-words", "unconfirmed", "refused", "authoritative === false"):
+        assert needed in source, needed
+    assert source.count(".route(") == 1 and "p.route('**/api/approvals/**/decision'" in source     # the one interception only moves the damage to the moment of the press
+    assert "fulfill(" not in source                                                                  # no answer is made up

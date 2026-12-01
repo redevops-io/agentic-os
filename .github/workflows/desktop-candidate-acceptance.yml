@@ -198,6 +198,14 @@ jobs:
         env:
           PW_ROOT: ${{ github.workspace }}/uiroot
         run: node packaging/acceptance/failure_states_ui.mjs "$SIDECAR" failure_states_ui_result.json failure-states-evidence
+      # A damaged approval record while the app is open (the app's own sentence, nothing to decide on, a refused decision, a decision that was not confirmed). Needs the
+      # damaged-store behaviour of the service (agentic-os #985); the damage is made in the files of a throwaway profile.
+      - name: A damaged approval record, while the screens are open, in a real browser against the installed candidate (the app's own sentence shown as written; nothing to approve on an out-of-date list; a refusal shown as written; a decision that was not confirmed is never "done")
+        shell: bash
+        timeout-minutes: 15
+        env:
+          PW_ROOT: ${{ github.workspace }}/uiroot
+        run: node packaging/acceptance/approval_records_ui.mjs "$SIDECAR" approval_records_ui_result.json approval-records-evidence
       - name: macOS - the same open-screen run in WebKit
         if: runner.os == 'macOS'
         shell: bash
@@ -206,6 +214,14 @@ jobs:
           PW_ROOT: ${{ github.workspace }}/uiroot
           AA_BROWSER: webkit
         run: node packaging/acceptance/open_screens_ui.mjs "$SIDECAR" open_screens_ui_webkit_result.json open-screens-webkit-evidence
+      - name: macOS - the damaged approval record run in WebKit
+        if: runner.os == 'macOS'
+        shell: bash
+        timeout-minutes: 15
+        env:
+          PW_ROOT: ${{ github.workspace }}/uiroot
+          AA_BROWSER: webkit
+        run: node packaging/acceptance/approval_records_ui.mjs "$SIDECAR" approval_records_ui_webkit_result.json approval-records-webkit-evidence
 
       # ── the launcher window itself (WebDriver through tauri-driver; macOS has no driver for its web view) ─────────────
       - name: Linux - the launcher window (Start, Stop, About, close) under a virtual display
@@ -282,6 +298,10 @@ jobs:
             failure_states_ui_result.json
             failure-states-evidence/*.png
             open_screens_ui_webkit_result.json
+            approval_records_ui_result.json
+            approval_records_ui_webkit_result.json
+            approval-records-evidence/*.png
+            approval-records-webkit-evidence/*.png
             open-screens-evidence/*.png
             open-screens-webkit-evidence/*.png
             launcher_gui.json
