@@ -2642,11 +2642,11 @@
   },
   {
    "id": "native-approval-person",
-   "scope": "qualification",
+   "scope": "release",
    "dir": "native-approval-person",
    "file": "person.json",
    "variant": "macos-arm64 (dmg)",
-   "proves": "a person approves and rejects in the app window (HUMAN_CHECKS N1-N9 and the left-open-screen step)",
+   "proves": "a person approves and rejects in the app window (HUMAN_CHECKS N1-N9 and the left-open-screen step) (on the signed files, so after signing: release scope)",
    "kind": "person",
    "require_keys": [
     "result",

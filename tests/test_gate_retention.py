@@ -128,7 +128,7 @@ def make_evidence(root: Path):
     for v in MANIFEST["variants"]:
         d = ev / slug(v)
         steps = {s["id"]: {"outcome": "success"} for s in MANIFEST["candidate_steps"] if gr.applies(s, v, MANIFEST)}
-        write(d / "variant.json", {"job": "candidate", "variant": v, "candidate_run_id": "1", "steps": steps, "installer_sha256": ARTIFACTS[v]})
+        write(d / "variant.json", {"job": "candidate", "variant": v, "candidate_run_id": "1", "steps": steps, "installer_sha256": ARTIFACTS[v], "candidate_head_sha": "c" * 40})
         for g in MANIFEST["candidate_gates"]:
             if gr.applies(g, v, MANIFEST):
                 write(d / g["file"], passing_doc(g, v))
@@ -720,3 +720,13 @@ def test_the_report_carries_an_evidence_record_by_class(tree):
     assert {"installed-test", "real-model", "manual", "independent-black-box", "real-service", "simulator"} <= set(rec["by_class"]) and "unclassified" not in rec["by_class"]
     assert all(v["blocking"] == 0 for v in rec["by_class"].values())
     assert any("all Claude" in x for x in rec["limitations"])
+
+
+def test_evidence_built_from_another_commit_than_the_candidate_is_refused(tree):
+    ev, manual = tree
+    ok = gr.evaluate(MANIFEST, "presign", ev, manual, [], ARTIFACTS, SIGNED, "c" * 40)
+    assert not [f for f in ok["blocking"] if f["gate"] == "candidate commit"]
+    other = gr.evaluate(MANIFEST, "presign", ev, manual, [], ARTIFACTS, SIGNED, "d" * 40)
+    assert {f["variant"] for f in other["blocking"] if f["gate"] == "candidate commit"} == set(MANIFEST["variants"])
+    edit_json(ev / slug(MAC) / "variant.json", lambda d: d.pop("candidate_head_sha"))
+    assert any(f["gate"] == "candidate commit" and f["variant"] == MAC for f in gr.evaluate(MANIFEST, "presign", ev, manual, [], ARTIFACTS, SIGNED, "c" * 40)["blocking"])

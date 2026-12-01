@@ -62,6 +62,7 @@
 #   sign_and_notarize_r0prime_macos_v3.sh --input-dmg PATH --expected-sha256 HEX --out-dir DIR
 #       [--dry-run | --adhoc-test | --real --i-have-owner-authorization SHA --scope-file FILE [--notarize]]
 #       [--entitlements FILE] [--protected-dir DIR]... [--notary-timeout 30m] [--ledger DIR] [--allow-reuse] [--distribution]
+#       [--presign-record FILE --presign-sig FILE]    (--real only, and REQUIRED there: the pre-sign qualification record, signed by the release key, for this commit, tree and dmg sha256)
 
 #
 # ---- FIRST EXECUTABLE LINES (rounds 5 and 6): no external command and no function runs here; only reserved words, parameter expansion, assignments and
@@ -133,7 +134,7 @@ usage() { sed -n -E '/^# Usage:/,/^([^#]|$)/p' "$SELF" | sed '$d' | sed 's/^# \{
 
 INPUT_DMG=""; EXPECTED_SHA=""; OUT_DIR=""; ENTITLEMENTS="$SELF_DIR/../macos/sidecar.entitlements.plist"
 MODE_DRY=0; MODE_ADHOC=0; MODE_REAL=0; AUTH_SHA=""; SCOPE_FILE=""; DO_NOTARIZE=0
-NOTARY_TIMEOUT="30m"; NOTARY_MARGIN=90; PROTECTED=(); LEDGER=""; ALLOW_REUSE=0; DISTRIBUTION=0
+NOTARY_TIMEOUT="30m"; NOTARY_MARGIN=90; PROTECTED=(); LEDGER=""; ALLOW_REUSE=0; DISTRIBUTION=0; PRESIGN_RECORD=""; PRESIGN_SIG=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -147,6 +148,8 @@ while [ $# -gt 0 ]; do
     --i-have-owner-authorization) [ $# -ge 2 ] || die "--i-have-owner-authorization needs the sha256 of the scope file"; AUTH_SHA="$2"; shift 2;;
     --scope-file) [ $# -ge 2 ] || die "--scope-file needs a value"; SCOPE_FILE="$2"; shift 2;;
     --ledger) [ $# -ge 2 ] || die "--ledger needs a value"; LEDGER="$2"; shift 2;;
+    --presign-record) [ $# -ge 2 ] || die "--presign-record needs a value"; PRESIGN_RECORD="$2"; shift 2;;
+    --presign-sig) [ $# -ge 2 ] || die "--presign-sig needs a value"; PRESIGN_SIG="$2"; shift 2;;
     --allow-reuse) ALLOW_REUSE=1; shift;;
     --distribution) DISTRIBUTION=1; shift;;
     --notarize) DO_NOTARIZE=1; shift;;
@@ -175,6 +178,7 @@ if [ "$MODE" != real ]; then
   [ "$DO_NOTARIZE" = 0 ] || die "--notarize exists only with --real"
   [ -z "$AUTH_SHA" ] && [ -z "$SCOPE_FILE" ] || die "--i-have-owner-authorization and --scope-file are used only with --real"
   [ -z "$LEDGER" ] && [ "$ALLOW_REUSE" = 0 ] && [ "$DISTRIBUTION" = 0 ] || die "--ledger, --allow-reuse and --distribution are used only with --real"
+  [ -z "$PRESIGN_RECORD" ] && [ -z "$PRESIGN_SIG" ] || die "--presign-record and --presign-sig are used only with --real"
 fi
 # the identity and profile NAMES are now in shell variables only: they are not exported to any child process
 unset R0P_CODESIGN_IDENTITY R0P_NOTARY_PROFILE
@@ -261,6 +265,7 @@ if [ "$MODE" = real ]; then
   [[ "$S_check_about_sha256" =~ ^[0-9a-f]{64}$ && "$S_generate_about_sha256" =~ ^[0-9a-f]{64}$ && "$S_about_record_sha256" =~ ^[0-9a-f]{64}$ && "$S_legal_signers_sha256" =~ ^[0-9a-f]{64}$ ]] || die "scope file: check_about_sha256, generate_about_sha256, about_record_sha256 and legal_signers_sha256 must be 64 hex chars"
   r0p_about_pins "$S_check_about_sha256" "$S_generate_about_sha256" "$S_about_record_sha256" "$S_legal_signers_sha256"
   r0p_gate macos "$DISTRIBUTION" "$S_gate_sha256" "$S_gate_tool_sha256"
+  r0p_presign "$PRESIGN_RECORD" "$PRESIGN_SIG" "macos-arm64 (dmg)" "$EXPECTED_SHA" "$S_build_commit"
 fi
 
 # ---------------------------------------------------------------- paths: input must be a copy, output must be new

@@ -308,6 +308,59 @@ def blackbox_package_digest(manifest: Dict[str, Any], artifacts: Dict[str, str])
     return hashlib.sha256(blackbox_package_body(manifest, artifacts).encode("utf-8")).hexdigest()
 
 
+def expected_units(manifest: Dict[str, Any], scope: str) -> List[Tuple[str, str]]:
+    """Every (gate, variant) a QUALIFIED report of this scope must list as satisfied, from the list alone (the pre-sign record verifier uses it: it never trusts the record's own list)."""
+    out: List[Tuple[str, str]] = []
+    for variant in manifest["variants"]:
+        for gate in manifest["candidate_gates"]:
+            if applies(gate, variant, manifest):
+                out.append((gate["id"], variant))
+        for step in manifest["candidate_steps"]:
+            if applies(step, variant, manifest):
+                out.append(("step " + step["id"], variant))
+        for source in manifest["upgrade_from"]:
+            for gate in manifest["upgrade_gates"]:
+                out.append((f"{gate['id']} from {source}", variant))
+    for gate in manifest["manual_gates"]:
+        if RANK[gate["scope"]] <= RANK[scope]:
+            out.append((gate["id"], gate["variant"]))
+    return out
+
+
+def manifest_digest(manifest: Dict[str, Any]) -> str:
+    return hashlib.sha256(json.dumps(manifest, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def git_show_sha(repo: str, commit: str, path: str) -> str:
+    import subprocess
+    blob = subprocess.run(["git", "-C", repo, "show", f"{commit}:{path}"], capture_output=True, check=True).stdout
+    return hashlib.sha256(blob).hexdigest()
+
+
+def build_record(report: Dict[str, Any], manifest: Dict[str, Any], artifacts: Dict[str, str], repo: str, commit: str, tree: str, windows_inner: Optional[Dict[str, str]] = None, windows_arm64_inner: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    """The pre-sign qualification record: what gate_retention found at scope presign, with the identities it was found for. Only a QUALIFIED report at that scope makes one."""
+    import subprocess
+    if report["scope"] != "presign" or report["verdict"] != "QUALIFIED":
+        raise Misconfigured(f"no record is made from a {report['scope']} report that is {report['verdict']}")
+    real_tree = subprocess.run(["git", "-C", repo, "rev-parse", f"{commit}^{{tree}}"], capture_output=True, text=True, check=True).stdout.strip()
+    if real_tree != tree:
+        raise Misconfigured(f"the tree of {commit} is {real_tree}, not {tree}")
+    lock = json.loads(subprocess.run(["git", "-C", repo, "show", f"{commit}:packaging/projects_ui.lock.json"], capture_output=True, text=True, check=True).stdout)
+    bb = report["evidence_files"].get("manual/independent-blackbox/result.json")
+    return {"schema": "redevops.presign-record/1", "stage": "presign",
+            "produced_by": {"tool": "gate_retention.py", "tool_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(), "scope": "presign",
+                            "manifest_sha256": manifest_digest(manifest), "created": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")},
+            "candidate": {"commit": commit, "tree": tree, "ui_asset_sha256": lock["sha256"], "ui_source_commit": lock["source_commit"],
+                          "requirements_lock_sha256": git_show_sha(repo, commit, "packaging/requirements.lock"), "uv_lock_sha256": git_show_sha(repo, commit, "uv.lock"),
+                          "toolchain_env_sha256": git_show_sha(repo, commit, "packaging/toolchain.env"), "ui_lock_sha256": git_show_sha(repo, commit, "packaging/projects_ui.lock.json")},
+            "artifacts": dict(sorted(artifacts.items())), "windows_inner": dict(sorted((windows_inner or {}).items())), "windows_arm64_inner": dict(sorted((windows_arm64_inner or {}).items())),
+            "verdict": report["verdict"], "satisfied_gates": [{"gate": g["gate"], "variant": g["variant"], "class": g["class"]} for g in report["satisfied_gates"]],
+            "blocking": [], "excepted": [], "ui": report["ui"],
+            "blackbox": {"package_sha256": blackbox_package_digest(manifest, artifacts), "result_sha256": bb, "artifacts": dict(sorted(artifacts.items()))},
+            "invalid_evidence": {"listed": len(manifest.get("invalid_evidence", [])), "files_checked": len(report["evidence_files"])},
+            "evidence_files": dict(sorted(report["evidence_files"].items())), "by_class": report["evidence_record"]["by_class"]}
+
+
 def expectation_problems(gate: Dict[str, Any]) -> List[str]:
     """A gate declares what it must cover and the fewest cases it must evaluate. A gate that declares neither is a failure of the list, not a gate: a result with no
     expectation could only ever agree with itself."""
@@ -396,7 +449,7 @@ def jobs_of(evidence: Path) -> Tuple[Dict[Tuple[str, str, str], Path], List[str]
 
 
 def evaluate(manifest: Dict[str, Any], scope: str, evidence: Optional[Path], manual: Optional[Path], exceptions: List[Dict[str, str]],
-             artifacts: Optional[Dict[str, str]] = None, signed: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+             artifacts: Optional[Dict[str, str]] = None, signed: Optional[Dict[str, str]] = None, candidate_commit: Optional[str] = None) -> Dict[str, Any]:
     findings: List[Dict[str, Any]] = []
     satisfied: List[Dict[str, str]] = []
     standing: List[Dict[str, str]] = []
@@ -411,7 +464,15 @@ def evaluate(manifest: Dict[str, Any], scope: str, evidence: Optional[Path], man
         add(gate["id"] + " (expectation)", "-", [{"status": "fail", "check": "", "detail": p} for p in expectation_problems(gate)])
     invalid = manifest.get("invalid_evidence", [])
     package = blackbox_package_digest(manifest, artifacts) if artifacts else None
-    judge = lambda gate, path, variant: judge_gate({**gate, "_invalid": invalid, "_artifacts": artifacts, "_package_sha256": package}, path, variant)      # noqa: E731
+    touched: Dict[str, str] = {}
+    ui_seen: List[Dict[str, Any]] = []
+
+    def judge(gate: Dict[str, Any], path: Path, variant: str) -> List[Dict[str, str]]:
+        if path.is_file():                                          # every result file read is named with its sha256 in the record
+            base = next((b for b in (evidence, manual) if b and str(path).startswith(str(b))), None)
+            name = ("evidence/" if base is evidence else "manual/") + str(path.relative_to(base)) if base else str(path)
+            touched[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+        return judge_gate({**gate, "_invalid": invalid, "_artifacts": artifacts, "_package_sha256": package}, path, variant)
     # Evidence belongs to the bytes it ran on. A rebuild is another artifact: its evidence is its own, and the evidence of an earlier build never stands in for it.
     # The frozen unsigned candidate is named before signing; the signed files are named after it, and nothing run on the unsigned files counts for the signed ones.
     needs = {"presign": ("artifacts",), "release": ("artifacts", "signed")}.get(scope, ())
@@ -435,10 +496,14 @@ def evaluate(manifest: Dict[str, Any], scope: str, evidence: Optional[Path], man
         if directory:
             run_ids.add(str(meta.get("candidate_run_id", "")))
             try:
-                fingerprint = json.loads((directory / "ui-identity.json").read_text(encoding="utf-8"))["ui"]["fingerprint"]
+                ui_doc = json.loads((directory / "ui-identity.json").read_text(encoding="utf-8"))["ui"]
+                fingerprint = ui_doc["fingerprint"]
                 uis.setdefault(str(fingerprint), []).append(variant)
+                ui_seen.append({"variant": variant, "override": ui_doc.get("override"), "fingerprint": str(fingerprint)})
             except (OSError, ValueError, KeyError, TypeError):
                 pass                                            # the ui-identity gate itself reports a missing or unreadable record
+        if candidate_commit and directory and meta.get("candidate_head_sha") != candidate_commit:
+            add("candidate commit", variant, [{"status": "fail", "check": "candidate_head_sha", "detail": f"the candidate job's installers were built from {str(meta.get('candidate_head_sha'))[:12] or 'an unrecorded commit'}; the candidate is {candidate_commit[:12]}"}])
         if artifacts and directory:
             ran_on = meta.get("installer_sha256")
             if ran_on != artifacts.get(variant):
@@ -474,7 +539,7 @@ def evaluate(manifest: Dict[str, Any], scope: str, evidence: Optional[Path], man
                 tested = json.loads((directory / "tested.json").read_text(encoding="utf-8"))
                 assert tested.get("artifact") and re.fullmatch(r"[0-9a-f]{64}", str(tested.get("sha256", "")))
                 bind = gate.get("binds")
-                if bind and scope in ("presign", "release"):
+                if bind and (scope == "release" or (scope == "presign" and bind != "signed-installer")):
                     want = ((signed if bind == "signed-installer" else artifacts) or {}).get(variant)
                     if tested.get("installer_sha256") != want or not want:
                         rows = rows + [{"status": "fail", "check": "installer_sha256", "detail": f"this ran on installer {str(tested.get('installer_sha256'))[:12]}; the {'signed' if bind == 'signed-installer' else 'frozen unsigned'} candidate is {str(want)[:12]}"}]
@@ -518,7 +583,9 @@ def evaluate(manifest: Dict[str, Any], scope: str, evidence: Optional[Path], man
               "by_class": by_class, "negative_controls_expected": manifest.get("negative_controls", []), "negative_controls_deferred": manifest.get("negative_controls_deferred", []),
               "negative_controls_detected": "not known to this check: they are tests of the merge gate (tests/); a release record cites the merge-gate run that executed them",
               "limitations": manifest["never_covered"] + ["independence: the team's own sessions are all Claude; only the independent-black-box class could be independent, and its independence is the party's own statement"]}
-    return {"scope": scope, "verdict": verdict, "evidence_record": record, "candidate_run_ids": sorted(run_ids), "satisfied": len(satisfied), "blocking": blocking, "excepted": excepted,
+    for item in satisfied:
+        item["class"] = "installed-test" if item["gate"].startswith("step ") else classes.get(next((i for i in classes if item["gate"] == i or item["gate"].startswith(i + " ")), ""), "retention-meta")
+    return {"scope": scope, "verdict": verdict, "satisfied_gates": satisfied, "ui": ui_seen, "evidence_files": touched, "evidence_record": record, "candidate_run_ids": sorted(run_ids), "satisfied": len(satisfied), "blocking": blocking, "excepted": excepted,
             "unused_exceptions": unused, "standing_unsupported": standing,
             "not_in_this_scope": [g["id"] for g in manifest["manual_gates"] if g not in wanted_manual], "never_covered": manifest["never_covered"]}
 
@@ -554,6 +621,12 @@ def main(argv=None) -> int:
     ap.add_argument("--exceptions")
     ap.add_argument("--manifest", default=str(HERE / "required_gates.json"))
     ap.add_argument("--artifacts", help="JSON {variant: sha256} of the frozen unsigned candidate installers (required for presign and release)")
+    ap.add_argument("--record-out", help="presign scope only: write the pre-sign qualification record (needs --repo, --candidate-commit, --candidate-tree; only a QUALIFIED report makes one)")
+    ap.add_argument("--repo", help="a git checkout that has the candidate commit")
+    ap.add_argument("--candidate-commit")
+    ap.add_argument("--candidate-tree")
+    ap.add_argument("--windows-inner", help="JSON {file name: sha256} of the unsigned inner files of the qualified Windows installers")
+    ap.add_argument("--windows-arm64-inner", help="JSON {file name: sha256} of the unsigned inner files of the qualified Windows arm64 installers (none: the arm64 build is not qualified by the record)")
     ap.add_argument("--print-blackbox-package", action="store_true", help="print the input package for the independent party (from --artifacts) and exit")
     ap.add_argument("--signed-artifacts", help="JSON {variant: sha256} of the signed installers (required for release)")
     ap.add_argument("--out")
@@ -568,12 +641,22 @@ def main(argv=None) -> int:
     try:
         manifest = json.loads(Path(a.manifest).read_text(encoding="utf-8"))
         load = lambda f: json.loads(Path(f).read_text(encoding="utf-8")) if f else None      # noqa: E731
-        report = evaluate(manifest, a.scope, Path(a.evidence), Path(a.manual) if a.manual else None, load_exceptions(a.exceptions), load(a.artifacts), load(a.signed_artifacts))
+        report = evaluate(manifest, a.scope, Path(a.evidence), Path(a.manual) if a.manual else None, load_exceptions(a.exceptions), load(a.artifacts), load(a.signed_artifacts), a.candidate_commit)
     except (Misconfigured, OSError, ValueError, KeyError) as e:
         print(f"gate retention is misconfigured: {type(e).__name__}: {e}", file=sys.stderr)
         return 2
     text = render(report)
     print(text)
+    if a.record_out:
+        try:
+            if a.scope != "presign" or not (a.repo and a.candidate_commit and a.candidate_tree and a.artifacts):
+                raise Misconfigured("--record-out needs --scope presign, --repo, --candidate-commit, --candidate-tree and --artifacts")
+            record = build_record(report, manifest, load(a.artifacts), a.repo, a.candidate_commit, a.candidate_tree, load(a.windows_inner), load(a.windows_arm64_inner))
+        except (Misconfigured, OSError, ValueError, KeyError) as e:
+            print(f"no pre-sign record was written: {e}", file=sys.stderr)
+            return 1
+        Path(a.record_out).write_text(json.dumps(record, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        print(f"pre-sign record written: {a.record_out}")
     if a.out:
         Path(a.out).write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
     summary = os.environ.get("GITHUB_STEP_SUMMARY")

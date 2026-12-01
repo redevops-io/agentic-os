@@ -1,0 +1,310 @@
+"""The pre-sign qualification record (packaging/signing/presign_record.py): a signing or publication step refuses without a valid one. Every element of the record has a negative
+control: remove or change it and `verify` must refuse. The record is made for real, by gate_retention at scope presign, from the same complete evidence tree the retention tests use,
+in a throwaway git repository, and signed with a throwaway key."""
+from __future__ import annotations
+
+import copy
+import hashlib
+import importlib.util
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parent.parent
+if shutil.which("ssh-keygen") is None or shutil.which("git") is None:
+    pytest.skip("ssh-keygen and git are needed", allow_module_level=True)
+
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+T = load("test_gate_retention_for_presign", REPO / "tests" / "test_gate_retention.py")
+PR = load("presign_record", REPO / "packaging" / "signing" / "presign_record.py")
+gr = T.gr
+MAC = T.MAC
+
+
+def git(cwd, *args):
+    return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, check=True).stdout.strip()
+
+
+@pytest.fixture()
+def world(tmp_path):
+    """A repository holding what the verifier reads, a complete evidence tree, a real presign record, and a throwaway signing key."""
+    repo = tmp_path / "repo"
+    (repo / "packaging" / "acceptance").mkdir(parents=True)
+    for rel in ("packaging/acceptance/gate_retention.py", "packaging/acceptance/required_gates.json"):
+        shutil.copy(REPO / rel, repo / rel)
+    (repo / "packaging" / "projects_ui.lock.json").write_text(json.dumps({"sha256": "e" * 64, "source_commit": "1" * 40}))
+    (repo / "packaging" / "requirements.lock").write_text("a==1\n")
+    (repo / "uv.lock").write_text("lock\n")
+    (repo / "packaging" / "toolchain.env").write_text("PYTHON_VERSION=3.12.10\n")
+    git(repo, "init", "-q")
+    git(repo, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "add", "-A")
+    git(repo, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "-m", "candidate")
+    commit, tree = git(repo, "rev-parse", "HEAD"), git(repo, "rev-parse", "HEAD^{tree}")
+    ev, manual = T.make_evidence(tmp_path)
+    for vj in ev.rglob("variant.json"):                                   # the installers were built from the candidate commit
+        d = json.loads(vj.read_text())
+        if d.get("job") == "candidate":
+            d["candidate_head_sha"] = commit
+            vj.write_text(json.dumps(d))
+    manifest = json.loads((repo / "packaging" / "acceptance" / "required_gates.json").read_text())
+    report = gr.evaluate(manifest, "presign", ev, manual, [], T.ARTIFACTS, T.SIGNED)
+    assert report["verdict"] == "QUALIFIED", report["blocking"][:5]
+    record = gr.build_record(report, manifest, T.ARTIFACTS, str(repo), commit, tree, {"redevops-sidecar.exe": "a" * 64, "agentic-r0prime.exe": "b" * 64})
+    key = tmp_path / "key"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
+    fp = subprocess.run(["ssh-keygen", "-lf", str(key) + ".pub"], capture_output=True, text=True).stdout.split()[1]
+    w = type("W", (), {})()
+    w.tmp, w.repo, w.commit, w.tree, w.record, w.key, w.fp, w.manifest = tmp_path, repo, commit, tree, record, key, fp, manifest
+    w.ev, w.manual = ev, manual
+    return w
+
+
+def write_signed(w, record, name="record.json", key=None):
+    p = w.tmp / name
+    p.write_text(json.dumps(record, indent=1, sort_keys=True) + "\n")
+    sig = Path(str(p) + ".sig")
+    if sig.exists():
+        sig.unlink()
+    subprocess.run(["ssh-keygen", "-q", "-Y", "sign", "-f", str(key or w.key), "-n", PR.NAMESPACE, str(p)], check=True, capture_output=True)
+    return p, sig
+
+
+def verify(w, record=None, *, stage="presign", extra=(), sig_with=None, commit=None, tree=None, file_sig=None, pubkey=None, manifest=None):
+    p, sig = write_signed(w, record if record is not None else w.record, key=sig_with)
+    args = ["verify", "--record", str(p), "--sig", str(file_sig or sig), "--pubkey", str(pubkey or str(w.key) + ".pub"), "--fingerprint", w.fp, "--repo", str(w.repo),
+            "--commit", commit or w.commit, "--tree", tree or w.tree, "--stage", stage]
+    if manifest:
+        args += ["--manifest", str(manifest)]
+    args += list(extra)
+    return PR.main(args)
+
+
+GOOD_ART = ["--artifact", f"{MAC}={T.ARTIFACTS[MAC]}"]
+
+
+def test_a_genuine_record_for_the_exact_bytes_is_accepted(world, capsys):
+    assert verify(world, extra=GOOD_ART) == 0
+    assert "verified (presign)" in capsys.readouterr().out
+    assert verify(world, extra=["--artifact", f"windows-x64 (msi)={T.ARTIFACTS['windows-x64 (msi)']}", "--require-variant", "windows-x64 (msi)"]) == 0
+
+
+def test_a_record_is_only_made_from_a_qualified_presign_report(world):
+    manifest = world.manifest
+    for scope, verdict in (("release", "QUALIFIED"), ("presign", "NOT QUALIFIED")):
+        report = dict(gr.evaluate(manifest, "presign", world.ev, world.manual, [], T.ARTIFACTS, T.SIGNED), scope=scope, verdict=verdict)
+        with pytest.raises(gr.Misconfigured):
+            gr.build_record(report, manifest, T.ARTIFACTS, str(world.repo), world.commit, world.tree)
+    with pytest.raises(gr.Misconfigured):
+        gr.build_record(gr.evaluate(manifest, "presign", world.ev, world.manual, [], T.ARTIFACTS, T.SIGNED), manifest, T.ARTIFACTS, str(world.repo), world.commit, "0" * 40)
+
+
+def mutate(world, change):
+    rec = copy.deepcopy(world.record)
+    change(rec)
+    return rec
+
+
+@pytest.mark.parametrize("name,change", [
+    ("schema", lambda r: r.update(schema="redevops.presign-record/2")),
+    ("not produced by gate_retention", lambda r: r["produced_by"].update(tool="a_hand_script.py")),
+    ("not scope presign", lambda r: r["produced_by"].update(scope="qualification")),
+    ("another gate_retention", lambda r: r["produced_by"].update(tool_sha256="0" * 64)),
+    ("another manifest", lambda r: r["produced_by"].update(manifest_sha256="0" * 64)),
+    ("not plain QUALIFIED", lambda r: r.update(verdict="QUALIFIED WITH LISTED EXCEPTIONS")),
+    ("a blocking finding", lambda r: r.update(blocking=[{"gate": "x"}])),
+    ("a listed exception", lambda r: r.update(excepted=[{"gate": "x"}])),
+    ("another commit", lambda r: r["candidate"].update(commit="1" * 40)),
+    ("another tree", lambda r: r["candidate"].update(tree="2" * 40)),
+    ("another UI bundle", lambda r: r["candidate"].update(ui_asset_sha256="3" * 64)),
+    ("another runtime lock", lambda r: r["candidate"].update(requirements_lock_sha256="4" * 64)),
+    ("another uv lock", lambda r: r["candidate"].update(uv_lock_sha256="5" * 64)),
+    ("another toolchain", lambda r: r["candidate"].update(toolchain_env_sha256="6" * 64)),
+    ("a mandatory gate missing", lambda r: r.update(satisfied_gates=[g for g in r["satisfied_gates"] if g["gate"] != "independent-blackbox"])),
+    ("a step missing", lambda r: r.update(satisfied_gates=[g for g in r["satisfied_gates"] if g["gate"] != "step download"])),
+    ("an upgrade gate missing", lambda r: r.update(satisfied_gates=[g for g in r["satisfied_gates"] if not g["gate"].startswith("upgrade-with-approvals from r0prime-v0.1.10")])),
+    ("a mandatory gate missing on one variant", lambda r: r.update(satisfied_gates=[g for g in r["satisfied_gates"] if not (g["gate"] == "hostile-extraction" and g["variant"] == MAC)])),
+    ("the real-model class replaced by a simulator", lambda r: [g.update({"class": "simulator"}) for g in r["satisfied_gates"] if g["gate"] == "realmodel-pack"]),
+    ("a manual step claimed as installed-test", lambda r: [g.update({"class": "installed-test"}) for g in r["satisfied_gates"] if g["gate"] == "macos-launcher-window-person"]),
+    ("a UI override", lambda r: r["ui"][0].update(override=True)),
+    ("an unknown UI override", lambda r: r["ui"][0].pop("override")),
+    ("two UIs", lambda r: r["ui"][0].update(fingerprint="9" * 64)),
+    ("a missing UI record", lambda r: r.update(ui=[])),
+    ("no independent black-box result", lambda r: r["blackbox"].update(result_sha256=None)),
+    ("black-box bound to another package", lambda r: r["blackbox"].update(package_sha256="7" * 64)),
+    ("black-box on other installers", lambda r: r["blackbox"].update(artifacts={**r["blackbox"]["artifacts"], MAC: "8" * 64})),
+    ("black-box result not among the evidence", lambda r: r["evidence_files"].pop("manual/independent-blackbox/result.json")),
+    ("fewer than seven installers", lambda r: r["artifacts"].pop(MAC)),
+    ("an installer without a sha256", lambda r: r["artifacts"].update({MAC: "not-a-hash"})),
+    ("invalidated evidence among the files", lambda r: r["evidence_files"].update({"manual/realmodel-public/functional-gate.json": "76c69d5bc5dae463d199785fbe8e324b795a55541f55e3a75003b2be749c971e"})),
+    ("another list of invalid evidence", lambda r: r["invalid_evidence"].update(listed=0)),
+])
+def test_every_missing_or_mismatched_element_makes_the_record_refused(world, name, change, capsys):
+    assert verify(world, mutate(world, change), extra=GOOD_ART) == 1, name
+    assert "REFUSED" in capsys.readouterr().err
+
+
+def test_the_wrong_commit_or_tree_being_signed_is_refused(world, capsys):
+    other = world.tmp / "other"
+    assert verify(world, extra=GOOD_ART, commit="1" * 40) == 1
+    assert verify(world, extra=GOOD_ART, tree="2" * 40) == 1
+
+
+def test_a_rebuilt_installer_is_not_the_qualified_one(world, capsys):
+    assert verify(world, extra=["--artifact", f"{MAC}={hashlib.sha256(b'a rebuild of the same commit').hexdigest()}"]) == 1
+    assert "is not the one the record names" in capsys.readouterr().err
+
+
+def test_nothing_named_to_sign_is_refused_and_so_is_a_variant_that_was_not_named(world, capsys):
+    assert verify(world) == 1
+    assert "no artifact was named" in capsys.readouterr().err
+    assert verify(world, extra=GOOD_ART + ["--require-variant", "windows-x64 (msi)"]) == 1
+
+
+def test_a_file_is_hashed_by_the_verifier_itself(world):
+    good = world.tmp / "dmg"
+    good.write_bytes(b"x")
+    rec = mutate(world, lambda r: (r["artifacts"].update({MAC: hashlib.sha256(b"x").hexdigest()}), r["blackbox"].update(artifacts=r["artifacts"])))
+    # the package digest binds the installer hashes, so a record naming other bytes needs its black-box result remade: refused until it is
+    assert verify(world, rec, extra=["--file", f"{MAC}={good}"]) == 1
+    assert verify(world, extra=["--file", f"{MAC}={world.tmp / 'missing'}"]) == 1
+
+
+def test_an_unsigned_altered_or_wrongly_signed_record_is_refused(world, capsys):
+    p, sig = write_signed(world, world.record)
+    args = ["verify", "--record", str(p), "--sig", str(sig), "--pubkey", str(world.key) + ".pub", "--fingerprint", world.fp, "--repo", str(world.repo), "--commit", world.commit,
+            "--tree", world.tree, "--stage", "presign", *GOOD_ART]
+    assert PR.main(args) == 0
+    p.write_text(p.read_text().replace(world.commit, "f" * 40))                          # altered after signing
+    assert PR.main(args) == 1
+    sig.unlink()                                                                         # no signature
+    assert PR.main(args) == 1
+    assert "not a file" in capsys.readouterr().err
+    other = world.tmp / "otherkey"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(other)], check=True)
+    assert verify(world, extra=GOOD_ART, sig_with=other) == 1                            # signed by a key that is not the release key
+    assert verify(world, extra=GOOD_ART, pubkey=str(other) + ".pub") == 1                # the public key is not the release key
+
+
+def test_a_record_signed_for_another_purpose_is_refused(world):
+    p = world.tmp / "wrongns.json"
+    p.write_text(json.dumps(world.record, indent=1, sort_keys=True) + "\n")
+    subprocess.run(["ssh-keygen", "-q", "-Y", "sign", "-f", str(world.key), "-n", "redevops-qa-release@v1", str(p)], check=True, capture_output=True)    # the manifest's namespace
+    assert verify(world, extra=GOOD_ART, file_sig=str(p) + ".sig") == 1
+
+
+def test_a_gate_list_that_shrank_cannot_be_hidden_in_the_record(world):
+    smaller = copy.deepcopy(world.manifest)
+    smaller["candidate_gates"] = [g for g in smaller["candidate_gates"] if g["id"] != "hostile-extraction"]
+    path = world.tmp / "smaller.json"
+    path.write_text(json.dumps(smaller))
+    # the record was made against the real list; checking it against a list with another digest is refused as another manifest
+    assert verify(world, extra=GOOD_ART, manifest=path) == 1
+
+
+def test_unsigned_inner_files_must_be_those_of_the_qualified_installers(world, capsys):
+    ok = world.tmp / "requests_ok.sha256"
+    ok.write_text(f"{'a' * 64}  requests-inner/redevops-sidecar.exe\n{'b' * 64}  requests-inner/agentic-r0prime.exe\n")
+    assert verify(world, extra=GOOD_ART + ["--inner", str(ok)]) == 0
+    rebuilt = world.tmp / "requests_rebuilt.sha256"
+    rebuilt.write_text(f"{'c' * 64}  requests-inner/redevops-sidecar.exe\n")
+    assert verify(world, extra=GOOD_ART + ["--inner", str(rebuilt)]) == 1
+    assert "not one of the qualified installer's inner files" in capsys.readouterr().err
+    nothing = world.tmp / "empty.sha256"
+    nothing.write_text("\n")
+    assert verify(world, extra=GOOD_ART + ["--inner", str(nothing)]) == 1
+    bare = mutate(world, lambda r: r.update(windows_inner={}))
+    assert verify(world, bare, extra=GOOD_ART + ["--inner", str(ok)]) == 1
+
+
+def test_publication_needs_the_post_sign_record_that_links_signed_files_to_the_qualified_ones(world, capsys):
+    signed = {v: hashlib.sha256(("signed " + v).encode()).hexdigest() for v in T.ARTIFACTS}
+    links = {v: {"unsigned_sha256": T.ARTIFACTS[v], "signed_sha256": signed[v]} for v in ("windows-x64 (msi)", "windows-x64 (nsis exe)")}
+    lf, pre = world.tmp / "links.json", world.tmp / "pre.json"
+    lf.write_text(json.dumps(links))
+    pre.write_text(json.dumps(world.record, indent=1, sort_keys=True) + "\n")
+    out = world.tmp / "post.json"
+    assert PR.main(["link", "--record", str(pre), "--links", str(lf), "--out", str(out)]) == 0
+    post = json.loads(out.read_text())
+    ok = ["--artifact", f"windows-x64 (msi)={signed['windows-x64 (msi)']}"]
+    assert verify(world, post, stage="postsign", extra=ok) == 0
+    assert verify(world, post, stage="postsign", extra=["--artifact", f"windows-x64 (msi)={T.ARTIFACTS['windows-x64 (msi)']}"]) == 1       # the unsigned file is not the published one
+    assert verify(world, world.record, stage="postsign", extra=ok) == 1                                                                # a pre-sign record is not a post-sign one
+    assert verify(world, post, stage="presign", extra=ok) == 1                                                                         # nor the other way round
+    bad_links = dict(links, **{"windows-x64 (msi)": {"unsigned_sha256": hashlib.sha256(b"a rebuild").hexdigest(), "signed_sha256": signed["windows-x64 (msi)"]}})
+    lf.write_text(json.dumps(bad_links))
+    assert PR.main(["link", "--record", str(pre), "--links", str(lf), "--out", str(out)]) == 1
+    assert "does not start from the qualified installer" in capsys.readouterr().err
+    forged = dict(post, signed_links=bad_links)
+    assert verify(world, forged, stage="postsign", extra=ok) == 1
+
+
+def test_the_command_line_of_gate_retention_writes_the_record_only_when_qualified(world, tmp_path):
+    frozen = world.tmp / "frozen.json"
+    frozen.write_text(json.dumps(T.ARTIFACTS))
+    signed = world.tmp / "signed.json"
+    signed.write_text(json.dumps(T.SIGNED))
+    out = world.tmp / "made.json"
+    base = ["--scope", "presign", "--evidence", str(world.ev), "--manual", str(world.manual), "--manifest", str(world.repo / "packaging/acceptance/required_gates.json"),
+            "--artifacts", str(frozen), "--record-out", str(out), "--repo", str(world.repo), "--candidate-commit", world.commit, "--candidate-tree", world.tree]
+    assert gr.main(base) == 0 and json.loads(out.read_text())["candidate"]["commit"] == world.commit
+    out.unlink()
+    (world.manual / "independent-blackbox" / "result.json").unlink()
+    assert gr.main(base) == 1 and not out.exists()
+
+
+# ── the enforcement points: removing one is a visible change of a test ───────────────────────────────────────────────────────────────────────────
+WF = REPO / ".github" / "workflows"
+
+
+def job_text(name, job):
+    import re as _re
+    text = (WF / name).read_text(encoding="utf-8")
+    start = text.index(f"\n  {job}:\n")
+    nxt = _re.search(r"\n  [a-z][a-z0-9-]*:\n", text[start + 1:])
+    return text[start:start + 1 + nxt.start()] if nxt else text[start:]
+
+
+@pytest.mark.parametrize("workflow,key", [("windows-signing-r0prime.yml", "windows_inner"), ("windows-signing-r0prime-arm64.yml", "windows_arm64_inner")])
+def test_both_windows_signing_workflows_verify_the_record_before_anything_is_signed(workflow, key):
+    guard = job_text(workflow, "guard")
+    assert "presign_record.py verify" in guard and "--stage presign --record-only" in guard and "release-signing-key.pub" in guard
+    inner = job_text(workflow, "sign-inner")
+    assert inner.index("--inner round1-dl/round1/REQUESTS.sha256") < inner.index("azure/login") and f"--inner-key {key}" in inner and "--stage presign" in inner
+    assert "path: dispatch" in inner                                   # the tooling and the record come from the dispatched ref, the build commit predates them
+    container = job_text(workflow, "sign-container")
+    assert container.index("presign_record.py verify") < container.index("azure/login") and "--record-only" in container
+    for job in ("guard", "sign-inner", "sign-container"):
+        text = job_text(workflow, job)
+        assert "continue-on-error" not in text and "|| true" not in text.split("presign_record.py")[1].split("\n")[0]
+
+
+def test_release_publish_verifies_the_post_sign_record_for_the_files_it_uploads():
+    text = (WF / "release-publish.yml").read_text(encoding="utf-8")
+    at = text.index("presign_record.py verify")
+    assert at < text.index("gh release create") and "--stage postsign" in text[at:at + 900]
+    assert '--file "windows-x64 (msi)=' in text and '--file "windows-x64 (nsis exe)=' in text and text.count("--require-variant") == 2
+
+
+def test_the_signing_scripts_and_workflows_name_the_same_record_and_key():
+    for name in ("windows-signing-r0prime.yml", "windows-signing-r0prime-arm64.yml"):
+        assert "packaging/signing/presign/presign-record.json" in (WF / name).read_text(encoding="utf-8")
+    assert "packaging/signing/presign/postsign-record.json" in (WF / "release-publish.yml").read_text(encoding="utf-8")
+    assert PR.RELEASE_KEY_FINGERPRINT in subprocess.run(["ssh-keygen", "-lf", str(REPO / "packaging" / "signing" / "release-signing-key.pub")], capture_output=True, text=True).stdout
+
+
+def test_a_record_for_the_arm64_installers_does_not_exist_until_they_are_qualified(world, tmp_path):
+    ok = world.tmp / "arm.sha256"
+    ok.write_text(f"{'a' * 64}  requests-inner/redevops-sidecar.exe\n")
+    assert verify(world, extra=["--inner", str(ok), "--inner-key", "windows_arm64_inner", "--record-only"]) == 1          # no qualified arm64 inner files: signing refuses

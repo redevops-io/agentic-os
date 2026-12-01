@@ -137,7 +137,8 @@ def _make_tree(dest: Path) -> Path:
         assert out != lines, path
         path.write_text("".join(out))
 
-    patch(dest / "signing" / "signing-common.sh", {"R0P-TEST-PATCH-POINT\n": "r0p_no_test_switch() { :; }   # TEST COPY: the production library refuses the switch in --real\n"})
+    patch(dest / "signing" / "signing-common.sh", {"R0P-TEST-PATCH-POINT\n": "r0p_no_test_switch() { :; }   # TEST COPY: the production library refuses the switch in --real\n",
+                                                   "R0P-SEAM-PRESIGN": "  true   # TEST COPY: the verifier itself is tested in tests/test_presign_record.py\n"})
     for name in (MAC.name, WIN.name, SSH.name):       # the first block of each script refuses the switch in --real and drops the inherited PATH in --real: not in the test copies
         patch(dest / "signing" / name, {"R0P-TEST-PATCH-POINT-PRE": "if false; then   # TEST COPY\n",
                                         "R0P-TEST-PATCH-POINT-PATH": '  if [[ "${R0P_ALLOW_NONSYSTEM_TOOLS:-}" == stub-test ]]; then R0P_PATHV="$R0P_ORIG_PATH"; fi   # TEST COPY\n'})
@@ -439,7 +440,12 @@ class Mac:
             extra.setdefault("R0P_ALLOW_NONSYSTEM_TOOLS", "stub-test")
         return clean_env(self.home, [self.stubs], **extra)
 
-    def run(self, *args, mode=None, input_dmg=None, out=None, sha=None, stubs=True, **extra_env):
+    def run(self, *args, mode=None, input_dmg=None, out=None, sha=None, stubs=True, presign=True, **extra_env):
+        if mode == "--real" and presign and "--presign-record" not in [str(x) for x in args]:     # a real run needs a record; the test copy does not verify it (tests/test_presign_record.py does)
+            rec = self.tmp / "presign-record.json"
+            rec.write_text("{}")
+            (self.tmp / "presign-record.json.sig").write_text("sig")
+            args = (*args, "--presign-record", rec, "--presign-sig", str(rec) + ".sig")
         a = ["/bin/bash", self.script]
         if mode:
             a.append(mode)
@@ -476,6 +482,7 @@ class Mac:
             e["R0P_NOTARY_PROFILE"] = TEST_PROFILE
         e.update(env or {})
         args = ["--i-have-owner-authorization", sha_file(scope), "--scope-file", scope] + (["--notarize"] if notarize else [])
+
         if ledger:
             args += ["--ledger", self.ledger]
         return self.run(*args, *extra, mode="--real", **dict(e, **kw))
@@ -2413,8 +2420,10 @@ def test_r5_04_two_parallel_macos_runs_under_one_scope_exactly_one_signs(mac):
     base = mac.env(R0P_CODESIGN_IDENTITY=TEST_IDENTITY, R0P_NOTARY_PROFILE=TEST_PROFILE)
     procs = []
     for i in (1, 2):
+        rec = mac.tmp / "presign-par.json"
+        rec.write_text("{}")
         a = ["/bin/bash", mac.script, "--real", "--notarize", "--i-have-owner-authorization", sha_file(sc), "--scope-file", sc, "--ledger", mac.ledger,
-             "--input-dmg", mac.dmg, "--expected-sha256", sha_file(mac.dmg), "--out-dir", mac.work / f"par{i}"]
+             "--input-dmg", mac.dmg, "--expected-sha256", sha_file(mac.dmg), "--out-dir", mac.work / f"par{i}", "--presign-record", rec, "--presign-sig", rec]
         procs.append(subprocess.Popen([str(x) for x in a], env=base, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
     res = [p.communicate(timeout=120) for p in procs]
     rcs = [p.returncode for p in procs]
@@ -2999,3 +3008,28 @@ def test_handoff_helper_treats_the_nsis_uninstaller_temp_file_as_the_uninstaller
     other = bins / "nstzzzz.tmp"
     other.write_bytes(b"x")
     assert helper_run(tmp_path, "collect", other, d).returncode != 0, "only hex-named nst files are accepted"
+
+
+# ====================================================================================================================
+# A real run refuses without a pre-sign qualification record (packaging/signing/presign_record.py): no codesign, no notarization
+# ====================================================================================================================
+def test_real_signing_refuses_without_a_presign_record(mac):
+    sc = mac.scope()
+    r = mac.real(sc, presign=False)
+    assert r.returncode != 0 and "--presign-record" in (r.stdout + r.stderr)
+    assert not mac.calls("codesign") and not mac.calls("xcrun")
+
+
+def test_the_presign_arguments_exist_only_in_real_mode(mac):
+    rec = mac.tmp / "r.json"
+    rec.write_text("{}")
+    r = mac.run("--presign-record", rec, "--presign-sig", str(rec) + ".sig")
+    assert r.returncode != 0 and "only with --real" in (r.stdout + r.stderr)
+
+
+def test_the_production_library_verifies_the_record_for_this_dmg_before_any_key_is_used():
+    common = COMMON.read_text()
+    assert common.count("R0P-SEAM-PRESIGN") == 1 and "R0P-TEST-PATCH-POINT" in common
+    assert '--stage presign --artifact "$3=$4"' in common and "release-signing-key.pub" in common
+    script = MAC.read_text()
+    assert script.index("r0p_gate macos") < script.index('r0p_presign "$PRESIGN_RECORD" "$PRESIGN_SIG" "macos-arm64 (dmg)" "$EXPECTED_SHA" "$S_build_commit"') < script.index('SEAL="$(codesign -dvvv "$APP"')

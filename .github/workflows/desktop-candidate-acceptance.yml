@@ -334,10 +334,14 @@ jobs:
         env:
           STEPS_JSON: ${{ toJSON(steps) }}
           VARIANT: ${{ matrix.name }}
+          GH_TOKEN: ${{ github.token }}
         run: |
+          # the commit the candidate bundles were built from: the head of the packaging run the installers came from (named in the pre-sign record)
+          CAND_HEAD="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq .head_sha 2>/dev/null || true)"
+          export CAND_HEAD
           python -I - <<'PY'
           import json, os
-          json.dump({"job": "candidate", "variant": os.environ["VARIANT"], "candidate_run_id": os.environ["RUN_ID"], "installer": os.environ.get("NEW", ""),
+          json.dump({"job": "candidate", "variant": os.environ["VARIANT"], "candidate_run_id": os.environ["RUN_ID"], "candidate_head_sha": os.environ.get("CAND_HEAD", ""), "installer": os.environ.get("NEW", ""),
                      "installer_sha256": os.environ.get("NEW_SHA256", ""),
                      "upgrade_from": os.environ.get("FROM", ""), "harness_commit": os.environ.get("GITHUB_SHA", ""), "steps": json.loads(os.environ["STEPS_JSON"])},
                     open("variant.json", "w"), indent=1)

@@ -318,6 +318,28 @@ r0p_gate() {
   fi
 }
 
+# Pre-sign qualification record (packaging/signing/presign_record.py). A real signing run refuses without a record that is signed by the release key, is for the exact commit and
+# tree, was made by gate_retention.py at scope presign with every mandatory gate satisfied, and names THIS artifact's sha256. The verifier is a file of the repository: its sha256 is
+# printed so that the authorization and the reviewer can pin it (G13).
+r0p_presign_verify() {   # RECORD SIG VARIANT ARTIFACT_SHA BUILD_COMMIT REPO_ROOT
+  local tree
+  tree="$(/usr/bin/git -C "$6" rev-parse "$5^{tree}" 2>/dev/null)" || die "the build commit $5 is not in this repository: the pre-sign record cannot be checked against its tree"
+  /usr/bin/python3 -I "$SELF_DIR/presign_record.py" verify --record "$1" --sig "$2" --pubkey "$SELF_DIR/release-signing-key.pub" --repo "$6" --commit "$5" --tree "$tree" \
+    --stage presign --artifact "$3=$4"
+}
+# r0p_presign RECORD SIG VARIANT ARTIFACT_SHA BUILD_COMMIT : dies unless the record verifies.
+r0p_presign() {
+  local rec="$1" sig="$2" variant="$3" asha="$4" commit="$5" root="$SELF_DIR/../.." rc=0
+  [ -n "$rec" ] && [ -n "$sig" ] || die "--real needs --presign-record FILE and --presign-sig FILE: no signing without a pre-sign qualification record (packaging/acceptance/independent-blackbox.md)"
+  [ -f "$rec" ] && [ -f "$sig" ] || die "the pre-sign record or its signature is not a file"
+  [ -x /usr/bin/python3 ] && [ -x /usr/bin/git ] && [ -x /usr/bin/ssh-keygen ] || die "python3, git or ssh-keygen not found in /usr/bin: the pre-sign record cannot be verified"
+  [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || die "the build commit is not a 40-hex commit id"
+  echo "pre-sign record verifier sha256: $(r0p_sha "$SELF_DIR/presign_record.py")"
+  r0p_presign_verify "$rec" "$sig" "$variant" "$asha" "$commit" "$root" || rc=$?   # R0P-SEAM-PRESIGN (the unit tests run a copy in which this line is a stub)
+  [ "$rc" -eq 0 ] || die "the pre-sign qualification record is REFUSED (exit $rc): no signing"
+  echo "pre-sign record: verified for $variant $asha (record sha256 $(r0p_sha "$rec"))"
+}
+
 # About record of the artifact being signed (RC3) --------------------------------------------------------------------------
 # The code and data this check uses are pinned by the authorization scope (scope_version 3), like every other file that decides or
 # executes during a run: check_about.py, generate_about.py, agentic_os/about_record.py, packaging/legal-allowed-signers and (already)
