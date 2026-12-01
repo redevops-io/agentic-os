@@ -70,10 +70,10 @@ class Build:
         if p is None or p.state not in ("ok", "stale") or not self.access.source("approvals"):
             return []
         cards = p.cards if p.state == "ok" else p.last_known
-        return [Record(source="approvals", kind="attention", id=c.ref, title=f"{c.application}: {c.title}"[:200], status="approval", project=self._approvals_project, at=0.0,
+        return [Record(source="approvals", kind="attention", id=c.item_id, title=f"{c.application}: {c.title}"[:200], status="approval", project=self._approvals_project, at=0.0,
                        fields={"reason": c.dismissal_reason if c.requires_dismissal else (c.state_words or "Waiting for a decision"),
                                "consequence": "It will not be done: you can only dismiss it." if c.requires_dismissal else "Nothing changes until you decide.",
-                               "priority": 90}, ref=f"approval:{c.ref}") for c in cards]
+                               "priority": 90}, ref=c.item_id) for c in cards]
 
     def status(self, sid: str) -> SourceStatus:
         if sid in self._status:

@@ -596,14 +596,13 @@ def is_catalogue(rows: Any) -> bool:
 
 
 def own_approvals(waiting: Any) -> frozenset:
-    """The refs of what really waits in this installation's own Approvals (``GET /api/approvals``): the one kind of case the person's own screens may list."""
-    return frozenset(str(c.get("ref")) for c in (waiting or []) if isinstance(c, dict))
+    """The item identifiers of what really waits in this installation's own Approvals (``GET /api/approvals``): the one kind of case the person's own screens may list."""
+    return frozenset(str(c.get("item_id")) for c in (waiting or []) if isinstance(c, dict))
 
 
 def _only_own_approvals(rows: Any, own: frozenset, key: str) -> bool:
     """True when every row is one of the person's own waiting approvals (and so a thing of this installation, never a sample case)."""
-    return isinstance(rows, list) and all(isinstance(r, dict) and str(r.get(key, "")).removeprefix("approval:") in own and str(r.get(key, "")).startswith("approval:")
-                                          and r.get("source_app", "Approvals") == "Approvals" for r in rows)
+    return isinstance(rows, list) and all(isinstance(r, dict) and str(r.get(key, "")) in own and r.get("source_app", "Approvals") == "Approvals" for r in rows)
 
 
 def empties_ok(path: str, status: int, body: Any, *, sources_expected: int = 0, project_ids: Sequence[str] = ("main",),
@@ -969,10 +968,57 @@ def check_probes(ins: Install, sent: Sentinels) -> List[str]:
     return problems
 
 
+def today_detail_problems(target: Target, results: Dict[str, Tuple[int, Any]], project: str = "main") -> List[str]:
+    """EVERY item of the Today feed has a reachable detail that is the authoritative record: GET /api/projects/<p>/today/<id> (the id percent-encoded as a
+    client sends it) is a 200 whose ``id`` is the item's, and for an approval its ``approval`` is the card of GET /api/approvals (same ref, title, source,
+    requires_dismissal and state). Every approval that waits is also reachable by its single-segment ``item_id``, and an unknown project and an unknown
+    item are a 404. Found in the 0.1.9 candidate acceptance: an item id carrying a ``/`` was decoded before routing, matched no route, reached the static
+    files and was a 404 on macOS and Linux and a 500 on Windows."""
+    from urllib.parse import quote
+    problems: List[str] = []
+    feed = results.get("/api/projects/%s/today" % project, (0, {}))[1]
+    items = feed.get("items", []) if isinstance(feed, dict) else []
+    approvals = results.get("/api/approvals", (0, {}))[1]
+    waiting = {c["item_id"]: c for c in (approvals.get("waiting", []) if isinstance(approvals, dict) else []) if isinstance(c, dict) and c.get("item_id")}
+
+    def same(detail: Any, item_id: str) -> List[str]:
+        card, got = waiting.get(item_id), (detail or {}).get("approval") if isinstance(detail, dict) else None
+        if card is None or not isinstance(got, dict):
+            return ["%s: the detail carries no approval card" % item_id]
+        return ["%s: detail %s is %r, the approval list says %r" % (item_id, k, got.get(k), card.get(k))
+                for k in ("ref", "id", "source", "title", "state", "requires_dismissal", "item_id") if got.get(k) != card.get(k)]
+
+    for it in items:
+        iid = str(it.get("id", ""))
+        s, b = target.get("/api/projects/%s/today/%s" % (project, quote(iid, safe="")))
+        if s != 200 or not isinstance(b, dict) or b.get("id") != iid:
+            problems.append("Today item %s: detail is %s, expected 200 with the item" % (iid, s))
+            continue
+        refs = [r for r in it.get("source_refs", []) if isinstance(r, str) and r.startswith("approval:")]
+        for r in refs:
+            problems.extend("Today item " + x for x in same(b, r))
+    for iid in waiting:
+        s, b = target.get("/api/projects/%s/today/%s" % (project, quote(iid, safe="")))
+        if s != 200:
+            problems.append("waiting approval %s: its Today detail is %s, expected 200" % (iid, s))
+        else:
+            problems.extend("waiting approval " + x for x in same(b, iid))
+        if not any(iid in (it.get("source_refs") or []) for it in items):
+            problems.append("waiting approval %s is not an item of the Today feed" % iid)
+        s2, _ = target.get("/api/projects/customer-ops/today/%s" % quote(iid, safe=""))
+        if s2 != 404:
+            problems.append("a project this installation does not have answers %s for %s, expected 404" % (s2, iid))
+    for bad in ("approval:writes:mission_000000000000", "att_0000000000000000", "approval%3Awrites%2Fmission_000000000000"):
+        s, _ = target.get("/api/projects/%s/today/%s" % (project, bad))
+        if s != 404:
+            problems.append("an unknown Today item (%s) answers %s, expected 404" % (bad, s))
+    return problems
+
+
 def run_sweep(ins: Install, sent: Sentinels, foreign: Dict[str, List[str]]) -> Tuple[Dict[str, Tuple[int, Any]], List[str]]:
     pool = Pool(foreign, project_ids=["main"])
     res = sweep(ins.target, pool)
-    return res, judge_sweep(res, sent, sources_expected=ins.sources_expected, project_ids=("main",))
+    return res, judge_sweep(res, sent, sources_expected=ins.sources_expected, project_ids=("main",)) + today_detail_problems(ins.target, res)
 
 
 def ask_corpus(ins: Install, sent: Sentinels, vocab: str, static: str, *, questions: Optional[Sequence[Tuple[str, str]]] = None,

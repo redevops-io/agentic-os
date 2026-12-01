@@ -78,7 +78,7 @@ class Seen:
         self.priorities = w.get(f"/api/projects/{PROJECT}/priorities").json()
         self.attention = w.get(f"/api/projects/{PROJECT}/attention").json()
         self.notifications = w.get(f"/api/projects/{PROJECT}/today/notifications").json()
-        self.ids = sorted(c["ref"] for c in approvals["waiting"])
+        self.ids = sorted(c["item_id"] for c in approvals["waiting"])
         dash = w.get("/api/dashboards/portfolio").json()                    # the Portfolio dashboard's "Waiting for a person"
         self.portfolio_summary = dash["summary"]
         self.portfolio = next(m for p in dash["panels"] if p["id"] == "summary" for m in p["metrics"] if m["id"] == "needs_you")
@@ -92,8 +92,8 @@ class Seen:
         """All of them say ``n``, name the same cards, and none of them says 'nothing' unless n is 0 and the reader answered."""
         assert self.status["state"] == OK and self.status["count"] == n and self.badge == n, (n, self.status, self.badge)
         assert len(self.priorities["surfaced"]) == n and self.priorities["pending"]["count"] == n
-        assert sorted(i["candidate_id"].removeprefix("approval:") for i in self.priorities["surfaced"]) == self.ids
-        assert sorted(a["id"].removeprefix("approval:") for a in self.attention_cards) == self.ids
+        assert sorted(i["candidate_id"] for i in self.priorities["surfaced"]) == self.ids
+        assert sorted(a["id"] for a in self.attention_cards) == self.ids
         assert self.feed_count == n and self.notifications["count"] == n
         assert self.portfolio["value"] == n and not self.portfolio["unknown"] and f"{n} item(s) waiting for a person" in self.portfolio_summary, (self.portfolio, self.portfolio_summary)
         assert self.portfolio_rows == n
