@@ -132,7 +132,10 @@ def test_what_is_resolved_is_always_inside_the_directory(tree):
         full, st = files.lookup_path(path)
         assert st is not None and os.path.commonpath([os.path.realpath(full), real]) == real, path
     for path in NOT_A_FILE:
-        full, st = files.lookup_path(unquote(path).lstrip("/"))
+        raw = unquote(path)
+        if unsafe_request_path(raw):
+            continue                                     # refused on the request path itself, before any lookup (a backslash is a separator to Windows, so only that layer can tell)
+        full, st = files.lookup_path(raw.lstrip("/"))
         assert st is None, path
 
 
