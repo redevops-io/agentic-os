@@ -2762,7 +2762,9 @@
   "AppImage launch with FUSE mounting (the automated run uses self-extraction)",
   "a person using the Windows and Linux installers by hand; screen readers; a person's keyboard pass",
   "Windows arm64 (separate Store set: not one of the seven variants)",
-  "downgrade: observed and recorded by the upgrade runs, never judged (it is not a documented feature)"
+  "downgrade: observed and recorded by the upgrade runs, never judged (it is not a documented feature)",
+  "the hand-run harnesses that stay outside the repository are not reviewed or released by this list: the installed MCP harness (exits 0 whatever it finds; only its checks.json counts), Gate S (hard-codes one release's hashes and commit), the health observation (records screens, asserts nothing), today_detail_signed.py, the published-artifacts acceptance helpers and the signing and manifest verifiers. Their result files are accepted only under the check names and counts declared here, beside a tested.json that names the bytes; none of them is release evidence in its own right",
+  "whether an independent black-box party is in fact independent of this team: the result carries the party's own statement; every session of this team is Claude"
  ],
  "invalid_evidence": [
   {
