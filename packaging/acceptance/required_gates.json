@@ -706,7 +706,7 @@
    "list": "results",
    "id_key": "name",
    "status": "status",
-   "min_pass": 8,
+   "min_pass": 9,
    "required": [
     "the launcher window opens with its controls",
     "\"Check this device\" runs the readiness report in the window",
@@ -716,7 +716,8 @@
     "pressing Start again does not start a second control plane",
     "\"About / Legal\" opens with the licence texts and returns",
     "\"Stop\" stops it: the port closes and no sidecar is left",
-    "ending the WebDriver session that holds the window stops the running control plane (not a person closing the window)"
+    "ending the WebDriver session that holds the window stops the running control plane (not a person closing the window)",
+    "when the launcher process ends, the control plane it started stops"
    ],
    "allowed_unsupported": [
     {
@@ -737,7 +738,7 @@
    "list": "results",
    "id_key": "name",
    "status": "status",
-   "min_pass": 9,
+   "min_pass": 10,
    "required": [
     "the launcher window opens with its controls",
     "\"Check this device\" runs the readiness report in the window",
@@ -747,7 +748,8 @@
     "pressing Start again does not start a second control plane",
     "\"About / Legal\" opens with the licence texts and returns",
     "\"Stop\" stops it: the port closes and no sidecar is left",
-    "ending the WebDriver session that holds the window stops the running control plane (not a person closing the window)"
+    "ending the WebDriver session that holds the window stops the running control plane (not a person closing the window)",
+    "when the launcher process ends, the control plane it started stops"
    ]
   },
   {
@@ -772,7 +774,14 @@
     "pressing Start again does not start a second control plane",
     "\"About / Legal\" opens with the licence texts and returns",
     "\"Stop\" stops it: the port closes and no sidecar is left",
-    "ending the WebDriver session that holds the window stops the running control plane (not a person closing the window)"
+    "ending the WebDriver session that holds the window stops the running control plane (not a person closing the window)",
+    "when the launcher process ends, the control plane it started stops"
+   ],
+   "allowed_unsupported": [
+    {
+     "check": "ending the WebDriver session that holds the window stops the running control plane (not a person closing the window)",
+     "reason": "from the self-extracting .AppImage the driver ends only the wrapper it started and the launcher keeps running, so closing the window is not exercised (a person must); that its control plane stops with the launcher process is checked separately"
+    }
    ]
   }
  ],
@@ -1261,6 +1270,7 @@
  ],
  "never_covered": [
   "the macOS launcher window by a program (no WebDriver for WKWebView): only a person",
+  "a person closing the launcher window on any system (the automated run ends a WebDriver session); on the AppImages not even that closes the application",
   "the app's pages inside the installed window: every browser check drives the UI the installed service serves, in Playwright browsers",
   "the Windows browser hand-off (performed by the system, not intercepted)",
   "AppImage launch with FUSE mounting (the automated run uses self-extraction)",
