@@ -13,6 +13,14 @@ the limits, the per-run kill budget (3), the process-wide limits of agentic_os/k
 rolling ledger of kills across ALL registrations, a file that killed a child is not run again, one pass per index at a time), explicit
 reporting of skipped documents, that the app stays responsive and that an ordinary document registered afterwards is searchable.
 
+Which processes count as extraction: a process below the sidecar (by parent id) counts only if it was not created before its parent (a parent
+id outlives its process on Windows, so an older process can seem to be a child) and runs the sidecar's own executable (the extraction worker is
+the sidecar re-executing itself). A process whose creation time or executable the OS does not tell is kept, so an unknown cannot hide an
+orphan. Every process left out is listed in the result ("excluded_processes"), and when a process is reported as left over, the whole process
+table (pid, parent, creation time, executable name; never a command line) is recorded ("orphan_snapshots"). Two controls keep the filter from
+passing everything: XP-0 makes the installed binary's own extraction worker a real orphan and requires it to be reported, and every case
+requires that the sampler saw the extraction child at all.
+
 Three sidecar processes are started in throwaway profiles (nothing of the real user is read or written), each stopped by its own handle:
 
   1. default configuration (20 s clock): one registration per hostile case, with probes of /api/desktop and Sidekick during each;
@@ -37,6 +45,8 @@ import platform
 import re
 import shlex
 import shutil
+import signal
+import struct
 import subprocess
 import sys
 import tempfile
@@ -63,6 +73,8 @@ MAC = sys.platform == "darwin"
 RESULTS: List[Dict[str, Any]] = []
 CASES: List[Dict[str, Any]] = []
 SKIPPED_IDS: Set[str] = set()
+ORPHAN_SNAPSHOTS: List[Dict[str, Any]] = []
+EXCLUDED: Dict[str, Dict[str, Any]] = {}                    # processes below the sidecar by parent id that were not counted, with the reason
 
 
 def check(cid: str, ok: bool, detail: str = "") -> bool:
@@ -241,10 +253,14 @@ def ordinary_files(folder: str, tag: str = "x") -> Dict[str, str]:
 
 # ── process observation: look, never kill ───────────────────────────────────────────────────────────────────────────────────────
 class Proc:
-    __slots__ = ("pid", "ppid", "name", "rss", "commit", "zombie")
+    __slots__ = ("pid", "ppid", "name", "rss", "commit", "zombie", "created", "image")
 
-    def __init__(self, pid: int, ppid: int, name: str, rss: Optional[int] = None, commit: Optional[int] = None, zombie: bool = False):
+    def __init__(self, pid: int, ppid: int, name: str, rss: Optional[int] = None, commit: Optional[int] = None, zombie: bool = False,
+                 created: Optional[float] = None, image: str = ""):
         self.pid, self.ppid, self.name, self.rss, self.commit, self.zombie = pid, ppid, name, rss, commit, zombie
+        # created: when the process started, on a clock that is the same for every process of ONE operating system (Linux: ticks since boot;
+        # macOS: seconds since the epoch; Windows: FILETIME). None: not read or not told. image: the executable's file name, "" if unknown.
+        self.created, self.image = created, image
 
     def __repr__(self) -> str:
         return "Proc(%d<-%d %s rss=%s)" % (self.pid, self.ppid, self.name, self.rss)
@@ -267,10 +283,11 @@ def parse_proc_stat(pid: int, stat_text: str, cmdline: bytes, page_size: int) ->
         lp, rp = stat_text.index("("), stat_text.rindex(")")
         rest = stat_text[rp + 2:].split()
         state, ppid, rss_pages = rest[0], int(rest[1]), int(rest[21])
+        started = int(rest[19])                                 # field 22, starttime: clock ticks since boot
     except (ValueError, IndexError):
         return None
     cmd = cmdline.replace(b"\0", b" ").decode("utf-8", "replace").strip() or "(%s)" % stat_text[lp + 1:rp]
-    return Proc(pid, ppid, cmd, rss_pages * page_size, zombie=state.startswith("Z"))
+    return Proc(pid, ppid, cmd, rss_pages * page_size, zombie=state.startswith("Z"), created=started)
 
 
 def snapshot_proc() -> Dict[int, Proc]:
@@ -366,8 +383,78 @@ def win_memory(pid: int) -> Tuple[Optional[int], Optional[int]]:   # pragma: no 
         k.CloseHandle(h)
 
 
-def descendants(root: int, procs: Dict[int, Proc]) -> Set[int]:
-    """The pids below ``root`` (not root itself), following parent links; cycle-safe (a stale parent id on Windows can point anywhere)."""
+def image_name(path: str) -> str:
+    """The file name of an executable path, lower-cased, without the " (deleted)" Linux adds after a replaced file."""
+    name = os.path.basename(path.replace("\\", "/")).lower()
+    return name[:-len(" (deleted)")] if name.endswith(" (deleted)") else name
+
+
+def parse_bsdinfo(raw: bytes) -> Optional[float]:
+    """macOS ``struct proc_bsdinfo`` (136 bytes; sys/proc_info.h) -> the start time in seconds since the epoch."""
+    if len(raw) < 136:
+        return None
+    sec, usec = struct.unpack_from("<QQ", raw, 120)            # pbi_start_tvsec, pbi_start_tvusec
+    return sec + usec / 1e6 if sec else None
+
+
+def _mac_identity(pid: int) -> Tuple[Optional[float], str]:    # pragma: no cover - macOS only
+    import ctypes
+    lib = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+    lib.proc_pidinfo.restype, lib.proc_pidinfo.argtypes = ctypes.c_int, [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
+    lib.proc_pidpath.restype, lib.proc_pidpath.argtypes = ctypes.c_int, [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+    info = ctypes.create_string_buffer(136)
+    created = parse_bsdinfo(info.raw) if lib.proc_pidinfo(pid, 3, 0, info, 136) == 136 else None   # 3: PROC_PIDTBSDINFO
+    path = ctypes.create_string_buffer(4096)
+    n = lib.proc_pidpath(pid, path, 4096)
+    return created, image_name(path.raw[:n].decode("utf-8", "replace")) if n > 0 else ""
+
+
+def _win_created(pid: int) -> Optional[float]:                 # pragma: no cover - Windows only
+    import ctypes
+    from ctypes import wintypes
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.OpenProcess.restype, k.OpenProcess.argtypes = ctypes.c_void_p, [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k.GetProcessTimes.restype = wintypes.BOOL
+    k.GetProcessTimes.argtypes = [ctypes.c_void_p] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+    k.CloseHandle.argtypes = [ctypes.c_void_p]
+    h = k.OpenProcess(0x1000, False, pid)                      # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return None
+    try:
+        times = [wintypes.FILETIME() for _ in range(4)]
+        if not k.GetProcessTimes(h, *[ctypes.byref(t) for t in times]):
+            return None
+        return float((times[0].dwHighDateTime << 32) | times[0].dwLowDateTime)
+    finally:
+        k.CloseHandle(h)
+
+
+def identify(pids: Iterable[int], procs: Dict[int, Proc]) -> None:
+    """Fill ``created`` and ``image`` of these processes where the OS tells them (read only for the pids asked about)."""
+    for pid in pids:
+        p = procs.get(pid)
+        if p is None or (p.created is not None and p.image):
+            continue
+        try:
+            if WINDOWS:                                        # pragma: no cover - Windows only
+                p.image = p.image or image_name(p.name)        # the Toolhelp entry's own executable name
+                p.created = p.created if p.created is not None else _win_created(pid)
+            elif LINUX:
+                p.image = p.image or image_name(os.readlink("/proc/%d/exe" % pid))
+            elif MAC:
+                created, image = _mac_identity(pid)
+                p.created, p.image = p.created if p.created is not None else created, p.image or image
+        except OSError:                                        # it ended while we looked, or it is another user's: stays unknown
+            pass
+
+
+def born_before(child: Proc, parent: Optional[Proc]) -> bool:
+    """True when the OS says ``child`` started before ``parent`` did: then the parent id is stale and ``child`` is not its child."""
+    return parent is not None and child.created is not None and parent.created is not None and child.created < parent.created
+
+
+def linked(root: int, procs: Dict[int, Proc]) -> Set[int]:
+    """Every pid reachable from ``root`` by parent id alone (what ``identify`` is asked about before the rules are applied)."""
     kids: Dict[int, List[int]] = {}
     for p in procs.values():
         kids.setdefault(p.ppid, []).append(p.pid)
@@ -379,6 +466,27 @@ def descendants(root: int, procs: Dict[int, Proc]) -> Set[int]:
             continue
         out.add(pid)
         todo.extend(kids.get(pid, []))
+    return out
+
+
+def descendants(root: int, procs: Dict[int, Proc], excluded: Optional[Dict[int, str]] = None) -> Set[int]:
+    """The pids below ``root`` (not root itself), following parent links; cycle-safe (a stale parent id on Windows can point anywhere).
+    A process that started before its parent is not its child: it and what hangs below it are left out (and named in ``excluded``)."""
+    kids: Dict[int, List[int]] = {}
+    for p in procs.values():
+        kids.setdefault(p.ppid, []).append(p.pid)
+    out: Set[int] = set()
+    todo = [(pid, root) for pid in kids.get(root, [])]
+    while todo:
+        pid, parent = todo.pop()
+        if pid in out or pid == root:
+            continue
+        if pid in procs and born_before(procs[pid], procs.get(parent)):
+            if excluded is not None:
+                excluded[pid] = "started before its parent %d: the parent id is stale" % parent
+            continue
+        out.add(pid)
+        todo.extend((kid, pid) for kid in kids.get(pid, []))
     return out
 
 
@@ -395,10 +503,30 @@ def is_helper(p: Proc) -> bool:
     return os.path.basename(first.replace("\\", "/")).lower() in HELPERS or p.name.lower() in HELPERS
 
 
-def extraction_tree(root: int, procs: Dict[int, Proc], baseline: Set[int]) -> Set[int]:
+def extraction_tree(root: int, procs: Dict[int, Proc], baseline: Set[int], extra_images: Iterable[str] = (),
+                    excluded: Optional[Dict[int, str]] = None) -> Set[int]:
     """What belongs to extraction right now: everything below the sidecar that was not already running when the case began (the sidecar's own
-    bootloader/worker pair and long-lived helpers are the baseline), without the short-lived tools it uses to watch and kill a child."""
-    return {pid for pid in descendants(root, procs) - baseline if pid in procs and not is_helper(procs[pid]) and not procs[pid].zombie}
+    bootloader/worker pair and long-lived helpers are the baseline), without the short-lived tools it uses to watch and kill a child. It must
+    also run the sidecar's own executable (``root``'s image, or one of ``extra_images``); an unknown image is kept."""
+    allowed = {i for i in [procs[root].image if root in procs else ""] + [image_name(x) for x in extra_images] if i}
+    out: Set[int] = set()
+    for pid in descendants(root, procs, excluded) - baseline:
+        p = procs.get(pid)
+        if p is None or is_helper(p) or p.zombie:
+            continue
+        if allowed and p.image and p.image not in allowed:
+            if excluded is not None:
+                excluded[pid] = "runs %s, which is neither the sidecar nor its worker (%s)" % (p.image, ", ".join(sorted(allowed)))
+            continue
+        out.add(pid)
+    return out
+
+
+def process_table(procs: Dict[int, Proc]) -> List[Dict[str, Any]]:
+    """The evidence snapshot: pid, parent, creation time and executable name of every process. No command line (it may hold paths or secrets)."""
+    identify(list(procs), procs)
+    return [{"pid": p.pid, "ppid": p.ppid, "created": p.created, "image": p.image or "(not told)", "zombie": p.zombie}
+            for p in sorted(procs.values(), key=lambda x: x.pid)]
 
 
 def top_level(tree: Set[int], procs: Dict[int, Proc]) -> List[int]:
@@ -406,12 +534,14 @@ def top_level(tree: Set[int], procs: Dict[int, Proc]) -> List[int]:
     return sorted(pid for pid in tree if pid in procs and procs[pid].ppid not in tree)
 
 
-def survivors(seen: Dict[int, str], procs: Dict[int, Proc]) -> List[str]:
-    """Pids this harness saw in the extraction tree that are still alive and still look like the same process (pid reuse: the name is compared)."""
+def survivors(seen: Dict[int, str], procs: Dict[int, Proc], born: Optional[Dict[int, float]] = None) -> List[str]:
+    """Pids this harness saw in the extraction tree that are still alive and still look like the same process (pid reuse: the name is compared,
+    and the creation time where both are known). The parent id is NOT compared: an orphan has lost its parent and is still an orphan."""
     out = []
     for pid, name in seen.items():
         p = procs.get(pid)
-        if p is not None and p.name == name:
+        then = (born or {}).get(pid)
+        if p is not None and p.name == name and not (then is not None and p.created is not None and p.created != then):
             out.append("%d %s%s" % (pid, name[:80], " (defunct)" if p.zombie else ""))
     return out
 
@@ -419,9 +549,12 @@ def survivors(seen: Dict[int, str], procs: Dict[int, Proc]) -> List[str]:
 class TreeSampler(threading.Thread):
     """Samples the extraction tree of one sidecar until stopped: peak total memory, every pid seen, the most children at once."""
 
-    def __init__(self, root: int, baseline: Set[int], interval: float = 0.05):
+    def __init__(self, root: int, baseline: Set[int], interval: float = 0.05, extra_images: Iterable[str] = ()):
         super().__init__(name="tree-sampler", daemon=True)
         self.root, self.baseline, self.interval = root, baseline, interval
+        self.extra_images = tuple(extra_images)
+        self.born: Dict[int, float] = {}
+        self.excluded: Dict[int, Dict[str, Any]] = {}
         self.stop_event = threading.Event()
         self.peak_bytes, self.peak_commit, self.max_children = 0, 0, 0
         self.seen: Dict[int, str] = {}
@@ -441,11 +574,20 @@ class TreeSampler(threading.Thread):
         procs = snapshot()
         if self.root not in procs:
             raise OSError("the sidecar (pid %d) is not in the process list" % self.root)
-        tree = extraction_tree(self.root, procs, self.baseline)
+        identify(linked(self.root, procs) | {self.root}, procs)
+        left_out: Dict[int, str] = {}
+        tree = extraction_tree(self.root, procs, self.baseline, self.extra_images, left_out)
+        for pid, why in left_out.items():
+            if pid not in self.excluded and pid not in self.baseline:
+                p = procs[pid]
+                self.excluded[pid] = {"pid": pid, "ppid": p.ppid, "created": p.created, "image": p.image or "(not told)", "why": why, "sidecar_pid": self.root}
+                EXCLUDED["%d:%s" % (pid, p.created)] = self.excluded[pid]
         total = commit = 0
         for pid in tree:
             p = procs[pid]
             self.seen[pid] = p.name
+            if p.created is not None:
+                self.born[pid] = p.created
             if WINDOWS:
                 p.rss, p.commit = win_memory(pid)
             total += p.rss or 0
@@ -464,14 +606,96 @@ class TreeSampler(threading.Thread):
         return self
 
 
-def wait_gone(seen: Dict[int, str], grace: float = 6.0) -> List[str]:
-    """Pids of the extraction tree that are still alive after ``grace`` seconds (the harness waits, then reports; it kills nothing)."""
+def wait_gone(seen: Dict[int, str], grace: float = 6.0, born: Optional[Dict[int, float]] = None, context: Optional[Dict[str, Any]] = None) -> List[str]:
+    """Pids of the extraction tree that are still alive after ``grace`` seconds (the harness waits, then reports; it kills nothing).
+    When some are, the process table of that moment is recorded in ORPHAN_SNAPSHOTS."""
+    def look() -> Tuple[Dict[int, Proc], List[str]]:
+        procs = snapshot()
+        identify(list(seen), procs)
+        return procs, survivors(seen, procs, born)
     end = time.monotonic() + grace
-    left = survivors(seen, snapshot())
+    procs, left = look()
     while left and time.monotonic() < end:
         time.sleep(0.25)
-        left = survivors(seen, snapshot())
+        procs, left = look()
+    if left:
+        ORPHAN_SNAPSHOTS.append({**(context or {}), "orphans": left, "seen": {str(k): born.get(k) if born else None for k in seen}, "processes": process_table(procs)})
     return left
+
+
+# ── negative control: a REAL orphaned extraction child must be reported on this operating system ───────────────────────────────────
+#: a stand-in parent: starts the given command as its child, prints the child's pid, and stays until it is ended
+STAND_IN = ("import json, subprocess, sys, time\n"
+            "c = subprocess.Popen(json.loads(sys.argv[1]), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=json.loads(sys.argv[2]))\n"
+            "print(c.pid, flush=True)\n"
+            "time.sleep(600)\n")
+
+
+def end_own(seen: Dict[int, str], born: Dict[int, float]) -> List[str]:
+    """End processes THIS run started and saw (by pid, only while the name and creation time still match; never by name). Returns what is left."""
+    procs = snapshot()
+    identify(list(seen), procs)
+    for line in survivors(seen, procs, born):
+        pid = int(line.split()[0])
+        try:
+            if WINDOWS:                                        # pragma: no cover - Windows only
+                subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True, timeout=30)
+            else:
+                os.kill(pid, signal.SIGKILL)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return wait_gone(seen, grace=15, born=born, context={"control": "cleanup of the orphan the control made"})
+
+
+def orphan_control(command: Sequence[str], root: str, env: Dict[str, str], wait: float = 90.0, worker: Optional[List[str]] = None) -> Dict[str, Any]:
+    """Start the extraction worker of the build under test (``<sidecar> extract-text``) on a document that takes longer than this control, as
+    the child of a stand-in parent; sample the parent's tree the way a case does; end ONLY the parent. The worker is then a real orphan. The
+    harness must report it as left over. Afterwards it ends the processes it started."""
+    folder = os.path.join(root, "orphan-control")
+    os.makedirs(folder, exist_ok=True)
+    document = write_case(folder, "shared_stream_500_pages")
+    if worker is None and command[0] == sys.executable:        # a source checkout
+        worker = [sys.executable, "-m", "agentic_os.knowledge.extract_worker", "--", document]
+    elif worker is None:
+        worker = [command[0], "extract-text", "--", document]
+    # the interpreter itself, not a virtual environment's launcher: a Windows launcher ends the processes below it when it is ended
+    stand_in = getattr(sys, "_base_executable", "") or sys.executable
+    parent = subprocess.Popen([stand_in, "-I", "-c", STAND_IN, json.dumps(worker), json.dumps(env)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=folder)
+    sampler = TreeSampler(parent.pid, set(), extra_images=[worker[0], os.path.realpath(worker[0])])
+    result: Dict[str, Any] = {"seen": 0, "child_seen": False, "reported": [], "child_reported": False, "left_after_cleanup": []}
+    child = 0
+    try:
+        child = int(parent.stdout.readline().split()[0])
+        sampler.start()
+        end = time.monotonic() + wait
+        while time.monotonic() < end and child not in sampler.seen:
+            time.sleep(0.05)
+        time.sleep(0.5)                                        # a one-file build's second process appears shortly after the first
+        sampler.finish()
+        parent.kill()                                          # by this handle: only the parent
+        parent.wait(timeout=30)
+        before = len(ORPHAN_SNAPSHOTS)
+        result["reported"] = wait_gone(sampler.seen, grace=2.0, born=sampler.born, context={"control": "negative control: this orphan is made on purpose"})
+        result["snapshot_recorded"] = len(ORPHAN_SNAPSHOTS) > before
+        result["seen"], result["child_seen"] = len(sampler.seen), child in sampler.seen
+        result["child_reported"] = any(line.split()[0] == str(child) for line in result["reported"])
+    finally:
+        if sampler.is_alive():
+            sampler.finish()
+        if parent.poll() is None:
+            parent.kill()
+            parent.wait(timeout=30)
+        result["left_after_cleanup"] = end_own(sampler.seen, sampler.born) if sampler.seen else []
+        result["sampler_error"] = sampler.error
+        result["excluded"] = list(sampler.excluded.values())
+    return result
+
+
+def check_orphan_control(r: Dict[str, Any]) -> None:
+    check("XP-0.1 negative control: a real orphaned extraction child of this build (its parent ended, the worker still running) is reported as left over",
+          bool(r.get("child_seen")) and bool(r.get("child_reported")) and bool(r.get("snapshot_recorded")),
+          "seen=%s reported=%s error=%s excluded=%s" % (r.get("seen"), r.get("reported"), r.get("sampler_error"), r.get("excluded")))
+    check("XP-0.2 the control ends the processes it started and nothing of them is left", not r.get("left_after_cleanup"), str(r.get("left_after_cleanup")))
 
 
 # ── the sidecar: installed binary, source checkout, or an app that is already running ────────────────────────────────────────────
@@ -567,7 +791,9 @@ class Sidecar:
         return (d.get("knowledge") or {}) if isinstance(d, dict) else {}
 
     def base_pids(self) -> Set[int]:
-        return descendants(self.pid, snapshot())
+        procs = snapshot()
+        identify(linked(self.pid, procs) | {self.pid}, procs)
+        return descendants(self.pid, procs)
 
 
 def stats_of(body: Any) -> Dict[str, Any]:
@@ -647,6 +873,16 @@ def expected_kills(case: str, linux: bool = LINUX, windows: bool = WINDOWS, mac:
     return tuple(spec.get(key, spec["kills"]))             # type: ignore[return-value]
 
 
+def tally(results: Sequence[Dict[str, Any]], allow: Iterable[str]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """(passed, failed, skipped but allowed). A skipped check is never a pass: allowed by --allow-skip it does not fail the run, and it stays
+    ``ok: false, skipped: true`` in the result; not allowed, it is a failure."""
+    allow = tuple(allow)
+    skipped = [r for r in results if r.get("skipped") and any(r["id"].startswith(x) for x in allow)]
+    passed = [r for r in results if r["ok"]]
+    failed = [r for r in results if not r["ok"] and r not in skipped]
+    return passed, failed, skipped
+
+
 def kill_budget_ok(stats: Dict[str, Any], hostile_total: int, run_kills: int = RUN_KILLS) -> Tuple[bool, str]:
     """After ``run_kills`` kills in ONE registration, every remaining PDF/DOCX is skipped with limit_exceeded, counted and named; plain text is indexed.
     ``hostile_total`` is the number of PDF/DOCX files in the folder."""
@@ -701,7 +937,7 @@ def run_case(sc: Sidecar, name: str, folder: str, clock: float, q: Tuple[str, st
     probe.finish()
     sampler.finish()
     stats = stats_of(body)
-    orphans = wait_gone(sampler.seen)
+    orphans = wait_gone(sampler.seen, born=sampler.born, context={"case": name, "sidecar_pid": sc.pid})
     t = time.monotonic()
     desktop_ok = sc.http("GET", "/api/desktop", timeout=RESPONSE_BOUND * 3)[0] == 200
     again = sc.ask(q[0])
@@ -711,6 +947,7 @@ def run_case(sc: Sidecar, name: str, folder: str, clock: float, q: Tuple[str, st
             "detail": detail_of(stats), "orphans": orphans, "recovered": bool(recovered), "samples": sampler.samples, "sampler_error": sampler.error,
             "max_children_at_once": sampler.max_children, "probe": {"worst_seconds": round(probe.worst(), 2), "count": len(probe.desktop) + len(probe.answers),
                                                                   "answers_ok": probe.answered_ok, "errors": probe.errors[:3]},
+            "processes_seen": len(sampler.seen), "excluded_processes": list(sampler.excluded.values()),
             "leftover_temp_dirs": sorted(set(leftover_temp(sc.home)) - set(tmp_before))}
 
 
@@ -761,6 +998,8 @@ def phase_default(sc: Sidecar, home: str, only: Optional[Set[str]] = None) -> Di
         r = run_case(sc, name, os.path.join(home, "case-" + name), clock, q, q[1])
         CASES.append(r)
         reasons, (kmin, kmax) = expected_reasons(name), expected_kills(name)
+        check("%s: the sampler saw the extraction child (the memory and orphan checks of this case measured a process)" % name,
+              r["processes_seen"] > 0 and (r["peak_bytes"] or 0) > 0, "processes seen %s, excluded %s" % (r["processes_seen"], r["excluded_processes"]))
         check("%s: finishes within the clock plus slack" % name, r["http_status"] == 200 and time_ok(r["seconds"], clock), "%ss (clock %ss + %ss)" % (r["seconds"], clock, TIME_SLACK))
         check("%s: peak memory of the extraction child tree stays under %d MiB" % (name, PEAK_BOUND // MIB), r["samples"] > 0 and not r["sampler_error"] and memory_ok(r["peak_bytes"]),
               "peak %s MiB over %d samples %s" % ((r["peak_bytes"] or 0) // MIB, r["samples"], r["sampler_error"]))
@@ -817,7 +1056,9 @@ def phase_budget(sc: Sidecar, home: str, timeout: int, q: Tuple[str, str]) -> No
     check("XP-1.3 after 3 killed children in one registration the remaining PDF and DOCX files are skipped (limit_exceeded, run_kill_budget), counted and named", s == 200 and ok, why)
     check("XP-1.3 the plain text file of the same folder is still indexed and found", st.get("indexed", 0) >= 1 and "pelican ledger" in json.dumps(sc.ask("what does the budget docs note mention about a ledger")), "indexed=%s" % st.get("indexed"))
     check("XP-1.3 it cost about three clocks, not one per file (%d files)" % npd, seconds <= 3 * timeout + TIME_SLACK + 2 * timeout, "%.1fs (clock %ss)" % (seconds, timeout))
-    orphans = wait_gone(sampler.seen)
+    check("XP-1.3 the sampler saw the extraction children that were killed (so 'no child' and 'no orphan' below mean something)", bool(sampler.top_seen),
+          "%d samples, excluded %s %s" % (sampler.samples, list(sampler.excluded.values())[:3], sampler.error))
+    orphans = wait_gone(sampler.seen, born=sampler.born, context={"case": "XP-1.3", "sidecar_pid": sc.pid})
     check("XP-1.3 no extraction process is left", not orphans, str(orphans))
     CASES.append({"name": "budget_folder_8_slow", "seconds": round(seconds, 2), "peak_bytes": sampler.peak_bytes or None, "reason": "limit_exceeded", "kills": st.get("index_children_killed", 0),
                   "detail": detail_of(st), "orphans": orphans, "recovered": True})
@@ -869,7 +1110,7 @@ def phase_budget(sc: Sidecar, home: str, timeout: int, q: Tuple[str, str]) -> No
           and st3.get("indexed", 0) >= 1 and seconds < timeout + TIME_SLACK, "%s %.1fs children=%d" % (d3, seconds, len(sampler.top_seen)))
     docs = st3.get("index_skipped_documents") or []
     check("XP-1.5 the report names the skipped documents with the reason and the detail", len(docs) >= 8 and all(d.get("reason") == "limit_exceeded" and d.get("detail") for d in docs[:8]), json.dumps(docs[:2]))
-    check("XP-1.5 no extraction process is left", not wait_gone(sampler.seen), "")
+    check("XP-1.5 no extraction process is left", not wait_gone(sampler.seen, born=sampler.born, context={"case": "XP-1.5", "sidecar_pid": sc.pid}), "")
 
 
 def phase_concurrent(sc: Sidecar, home: str, timeout: int) -> None:
@@ -911,7 +1152,8 @@ def phase_concurrent(sc: Sidecar, home: str, timeout: int) -> None:
     check("XP-1.6 every registration indexed its plain text, and reported every refused PDF with a detail",
           all(x.get("indexed", 0) >= 1 and sum(detail_of(x).values()) + int(x.get("index_children_killed") or 0) == n_slow for x in stats),
           json.dumps([detail_of(x) for x in stats[:3]]))
-    orphans = wait_gone(sampler.seen)
+    check("XP-1.6 the sampler saw extraction children while they ran", sampler.max_children >= 1, "%d samples %s" % (sampler.samples, sampler.error))
+    orphans = wait_gone(sampler.seen, born=sampler.born, context={"case": "XP-1.6", "sidecar_pid": sc.pid})
     check("XP-1.6 no extraction process is left", not orphans and not leftover_temp(home), str(orphans))
     check("XP-1.6 the app answered while all of it ran (worst %.1fs)" % probe.worst(), probe.worst() <= RESPONSE_BOUND and not probe.errors and len(probe.desktop) >= 2, json.dumps(probe.errors[:2]))
     CASES.append({"name": "concurrent_20_hostile_folders", "seconds": round(seconds, 2), "peak_bytes": sampler.peak_bytes or None, "reason": "limit_exceeded", "kills": kills,
@@ -948,6 +1190,8 @@ def run(a: argparse.Namespace) -> int:
             sc.login(a.launch_code)
             home = a.profile or sc.home
             p1 = phase_default(sc, home, only)
+            for cid in ("XP-0.1", "XP-0.2"):
+                skip_check(cid + " (needs the installed executable; not possible on a running app)", "attached")
             for cid in ("XP-1.3", "XP-1.4", "XP-1.5", "XP-1.6"):
                 skip_check(cid + " (needs the sidecar started with AOS_EXTRACT_* settings; not possible on a running app)", "attached")
         else:
@@ -957,11 +1201,22 @@ def run(a: argparse.Namespace) -> int:
             os.makedirs(home)
             sc = Sidecar(cmd, home, {}, src).start()
             sidecars.append(sc)
+            meta["orphan_control"] = orphan_control(cmd, root, sc.env())
+            check_orphan_control(meta["orphan_control"])
             p1 = phase_default(sc, home, only)
             sc.stop()
             timeout = timeout_for(p1["normal_seconds"])
             meta["short_clock_seconds"] = timeout
             env = {"AOS_EXTRACT_TIMEOUT_SECONDS": str(timeout), "AOS_EXTRACT_MAX_KILLS": str(PROCESS_KILLS)}
+            if only:
+                for name in sorted(set(CASE_TABLE) - only):
+                    skip_check("case %s (left out by --only)" % name, "not run")
+            if a.skip_budget:
+                for cid in ("XP-1.3", "XP-1.4", "XP-1.5"):
+                    skip_check(cid + " (left out by --skip-budget)", "not run")
+            if a.skip_concurrent:
+                for cid in ("XP-1.6", "XP-1.7"):
+                    skip_check(cid + " (left out by --skip-concurrent)", "not run")
             if not a.skip_budget:
                 home2 = os.path.join(root, "p2")
                 os.makedirs(home2)
@@ -985,14 +1240,12 @@ def run(a: argparse.Namespace) -> int:
             sc.stop()
         shutil.rmtree(root, ignore_errors=True)
         meta["seconds"] = round(time.monotonic() - t_start, 1)
-        for r in RESULTS:
-            if r.get("skipped") and any(r["id"].startswith(x) for x in allow):
-                r["ok"] = True
-        failed = [r for r in RESULTS if not r["ok"]]
+        passed, failed, skipped = tally(RESULTS, allow)
         os.makedirs(a.out, exist_ok=True)
         with open(os.path.join(a.out, "hostile-extraction.json"), "w") as f:
-            json.dump({**meta, "passed": len(RESULTS) - len(failed), "failed": len(failed), "cases": CASES, "checks": RESULTS}, f, indent=1)
-        print("\nHOSTILE EXTRACTION ACCEPTANCE: %d/%d passed on %s in %ss" % (len(RESULTS) - len(failed), len(RESULTS), platform.platform(), meta.get("seconds")))
+            json.dump({**meta, "passed": len(passed), "failed": len(failed), "skipped": len(skipped), "cases": CASES, "checks": RESULTS,
+                       "excluded_processes": list(EXCLUDED.values()), "orphan_snapshots": ORPHAN_SNAPSHOTS}, f, indent=1)
+        print("\nHOSTILE EXTRACTION ACCEPTANCE: %d/%d passed, %d skipped, %d failed on %s in %ss" % (len(passed), len(RESULTS), len(skipped), len(failed), platform.platform(), meta.get("seconds")))
     return 1 if failed else 0
 
 
