@@ -62,6 +62,12 @@ STATIC_PREFIXES = ("/about", "/assets/")
 UI_CONFIG_DOCUMENTED_LABEL = ("/api/ui-config", "data_source", "sample")
 
 SAMPLE_FLAG_KEYS = ("sample", "serves_fixtures", "demo", "fixture", "simulated", "simulated_actions")
+#: Words that say something on a REAL installation was made up for show. No value it serves may say them (the explicit demo may; see the negative control).
+PRETEND_WORDING = re.compile(r"\bsimulat\w*|\bfake[ds]?\b|\bgoverned fake\b|\bnever mutated\b|\bmock(?:ed)?\b|\billustrative\b", re.I)
+
+
+def pretend_wording(path: str, body: Any) -> List[str]:
+    return ["%s -> pretend wording: %r" % (path, v[max(0, m.start() - 40):m.end() + 40]) for v in strings_of(body) for m in [PRETEND_WORDING.search(v)] if m]
 SAMPLE_BASIS = ("sample", "fixture", "demo")
 
 
@@ -643,6 +649,7 @@ def judge_sweep(results: Dict[str, Tuple[int, Any]], sent: Sentinels, *, sources
                 problems.append("%s -> %s: sentinel %s" % (path, status, h))
         for f in flags_of(path, body):
             problems.append("%s -> %s: flag %s" % (path, status, f))
+        problems.extend(pretend_wording(path, body))
         for e in empties_ok(path, status, body, sources_expected=sources_expected, project_ids=project_ids, approvals=approvals):
             problems.append(e)
         if status >= 500 and status != 501:          # 501 is the documented "this deployment has no such source" answer
@@ -888,6 +895,91 @@ def _without_clock(o: Any) -> Any:
 
 
 STATES = ("empty", "partial", "disconnected", "previous")
+#: A real installation that NAMES a deployment for inspection: one that cannot be reached, and one that answers (a local stand-in with a finding). The four
+#: states above never name one, so what the app then says about a remediation was never swept.
+INSPECTION_STATES = ("inspection-unreachable", "inspected")
+STUB_READS = {
+    "/health": {"status": "ok", "core": "stub-core", "connected": True},
+    "/api/activity": {"connected": True, "has_threat": False, "kpis": [{"label": "Reads answered", "value": "4"}], "decisions": []},
+    "/api/backups/status": {"total": 1, "ok": 0, "never": ["iso-stub-store"], "no_offsite": [], "unencrypted": []},
+    "/api/network/review": {"peers": 1, "connected": 1, "risks": []},
+}
+
+
+class StubDeployment:
+    """A loopback stand-in for a deployment's read endpoints. ``delay`` seconds before each answer makes a check that takes a while."""
+
+    def __init__(self, delay: float = 0.0):
+        import http.server
+        import threading
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(inner) -> None:                    # noqa: N802,N805
+                time.sleep(delay)
+                body = STUB_READS.get(inner.path)
+                inner.send_response(200 if body is not None else 404)
+                inner.send_header("content-type", "application/json")
+                inner.end_headers()
+                try:
+                    inner.wfile.write(json.dumps(body or {}).encode())
+                except OSError:
+                    pass
+
+            def log_message(inner, *a: Any) -> None:      # noqa: N805
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        self.url = "http://127.0.0.1:%d" % self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def build_inspection_state(name: str, root: str, command: Sequence[str], source_root: str = "") -> Tuple["Install", Optional[StubDeployment]]:
+    assert name in INSPECTION_STATES, name
+    stub = StubDeployment() if name == "inspected" else None
+    target = stub.url if stub else "http://127.0.0.1:9"          # a closed port: named, and not reachable
+    return Install(name, root, command, source_root, {"PROJECTS_INSPECTION_TARGET": target}).start(), stub
+
+
+def settled_health(target: "Target", limit: float = 40.0) -> Dict[str, Any]:
+    """The project's health once its check is no longer running (waited for as a condition, with a limit)."""
+    end = time.time() + limit
+    while True:
+        status, body = target.get("/api/projects")
+        project = body[0] if status == 200 and isinstance(body, list) and body else {}
+        if (project.get("health_check") or {}).get("state") != "checking" or time.time() > end:
+            return project
+        time.sleep(0.5)
+
+
+def check_inspection(name: str, ins: "Install") -> List[str]:
+    """What a real installation that names a deployment may say about it."""
+    problems: List[str] = []
+    status, view = ins.target.get("/api/projects/main/deployment-inspection")
+    if status != 200:
+        return ["deployment-inspection answered %s" % status]
+    problems.extend(pretend_wording("/api/projects/main/deployment-inspection", view))
+    if view.get("governed_action") is not None:
+        problems.append("a remediation (approval, receipt, verification) is shown on a real installation: %s" % str(view.get("governed_action"))[:200])
+    if not str((view.get("boundary") or {}).get("remediation", "")).startswith("none"):
+        problems.append("the remediation boundary is %r, expected that the app performs none" % (view.get("boundary") or {}).get("remediation"))
+    project = settled_health(ins.target)
+    check = project.get("health_check") or {}
+    if name == "inspection-unreachable":
+        if view.get("connected") is not False or view.get("finding_count") is not None:
+            problems.append("an unreachable deployment has a result: connected=%r findings=%r" % (view.get("connected"), view.get("finding_count")))
+        if project.get("health") == "ok" or check.get("state") != "unavailable":
+            problems.append("health for an unreachable deployment is %r / %r, expected an unavailable check" % (project.get("health"), check))
+    else:
+        if view.get("connected") is not True or view.get("finding_count") != 1:
+            problems.append("the stand-in deployment was not read: connected=%r findings=%r" % (view.get("connected"), view.get("finding_count")))
+        if check.get("state") != "checked" or check.get("result") != "degraded":
+            problems.append("health with a high finding is %r, expected checked with result degraded" % check)
+    return problems
 
 
 def build_state(name: str, root: str, command: Sequence[str], source_root: str = "") -> Install:
@@ -1154,6 +1246,17 @@ def run_ui_installed(command: Sequence[str], out_dir: str, source_root: str = RE
                 report["problems"].extend("%s: %s" % (name, p) for p in res.get("problems", []))
             finally:
                 ins.stop()
+        for name in INSPECTION_STATES:
+            ins, stub = build_inspection_state(name, root, command, source_root)
+            try:
+                settled_health(ins.target)
+                res = ui_sweep(ins.target, sent, name, out_dir)
+                report["states"][name] = {k: res.get(k) for k in ("screens", "sentinelScreens", "wordingScreens", "sampleChipScreens", "notes", "skipped", "problems")}
+                report["problems"].extend("%s: %s" % (name, p) for p in res.get("problems", []))
+            finally:
+                ins.stop()
+                if stub:
+                    stub.close()
         smp = Target(command, os.path.join(root, "hosted-home"), sample_environment(), source_root)
         os.makedirs(smp.home, exist_ok=True)
         smp.start()
@@ -1205,6 +1308,18 @@ def run_installed(command: Sequence[str], out_dir: str, source_root: str = REPO)
                 report["problems"].extend("%s: %s" % (name, p) for p in probs)
             finally:
                 ins.stop()
+        for name in INSPECTION_STATES:
+            ins, stub = build_inspection_state(name, root, command, source_root)
+            try:
+                probs = check_inspection(name, ins)
+                res, swept = run_sweep(ins, sent, foreign)
+                probs += swept
+                report["states"][name] = {"routes_requests": len(res), "problems": probs}
+                report["problems"].extend("%s: %s" % (name, p) for p in probs)
+            finally:
+                ins.stop()
+                if stub:
+                    stub.close()
     except Exception as e:                       # noqa: BLE001
         report["problems"].append("harness error: %s: %s" % (type(e).__name__, e))
     finally:

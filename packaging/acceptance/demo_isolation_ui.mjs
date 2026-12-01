@@ -20,7 +20,7 @@ const cfg = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 const S = cfg.sentinels;
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const tokenRe = S.tokens.length ? new RegExp('(?<![0-9a-z_.])(?:' + [...S.tokens].sort((a, b) => b.length - a.length).map(esc).join('|') + ')(?![0-9a-z_])', 'g') : null;
-const own = [/\bsample\b/i, /\bdemo\b/i, /\billustrative\b/i, /\bfixture\b/i, /\bAcme\b/, /\bSarah Chen\b/, /\bfake[- ]/i, /\bplaceholder customer\b/i];
+const own = [/\bsample\b/i, /\bdemo\b/i, /\billustrative\b/i, /\bfixture\b/i, /\bAcme\b/, /\bSarah Chen\b/, /\bfake[- ]/i, /\bplaceholder customer\b/i, /\bsimulat/i, /\bnever mutated\b/i, /\bmock(?:ed)?\b/i];
 const multiword = S.entities.filter((e) => /\s/.test(e));
 
 function judge(text) {

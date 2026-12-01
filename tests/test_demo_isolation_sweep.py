@@ -57,7 +57,8 @@ def test_the_install_is_really_in_the_state_it_is_named_for(name):
 def test_the_flags_are_honest_and_the_lists_stay_empty(name):
     ins, (results, _) = swept(name)
     projects = results["/api/projects"][1]
-    assert projects == [{"id": "main", "name": "Operations", "health": "unknown", "health_detail": "no health check has run on this installation", "sample": False}]     # nothing was checked: not "ok"
+    assert projects == [{"id": "main", "name": "Operations", "health": "unknown", "health_detail": "no health check has run on this installation",
+                    "health_check": {"state": "unchecked", "result": None, "detail": "no health check has run on this installation"}, "sample": False}]     # nothing was checked: not "ok"
     cfg = results["/api/ui-config"][1]
     assert cfg["projections"]["basis"] != "sample" and cfg["drilldown"]["mounted"] is False
     mine = di.own_approvals(results["/api/approvals"][1]["waiting"])          # what really waits in this installation's own Approvals is its person's, and the only thing listed
