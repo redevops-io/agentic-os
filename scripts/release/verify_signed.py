@@ -426,6 +426,24 @@ def sbom_entries(evidence: Path, plats: dict, commit: str) -> list[dict]:
     return out
 
 
+def privacy_gate(files: list[Path]) -> None:
+    """Everything the manifest step is about to hand to publication is checked for personal and secret data (privacy_scan.py). No manifest, and so
+    nothing for the owner to sign, comes out of a set that has a finding. The message names rules and places, never the matched value."""
+    try:
+        import privacy_scan  # beside this file, standard library only; imported here so that a missing gate refuses the manifest
+    except ImportError:
+        raise sp.Refused("privacy gate: scripts/release/privacy_scan.py is missing, so nothing was checked") from None
+    try:
+        s = privacy_scan.build_scanner([], sp.ROOT / "LICENSE.md", False)
+    except privacy_scan.ConfigError as e:
+        raise sp.Refused(f"privacy gate misconfigured: {e}") from None
+    for f in files:
+        s.scan_file(f, f.name)
+    if s.findings:
+        where = "; ".join(f"{rule} {at}{':' + str(line) if line else ''}" for (rule, at, line), _ in sorted(s.findings.items())[:20])
+        raise sp.Refused(f"privacy gate: {sum(s.findings.values())} findings in files intended for publication: {where}")
+
+
 def release_manifest(evidence: Path, commit: str, repo: Path) -> bytes:
     if not is_commit(commit):
         raise sp.Refused("--commit must be the 40-hex release commit")
@@ -453,7 +471,11 @@ def release_manifest(evidence: Path, commit: str, repo: Path) -> bytes:
     doc = {"schema": "redevops.release-manifest/1", "release": "0.6.0", "release_commit": c, "release_tree": tree, "approval_sha256": approval,
            "evidence_manifest_sha256": sp.sha_f(evid) if evid.is_file() else None, "platforms": plats, "sbom": sbom_entries(evidence, plats, c),
            "linux_signing_policy": "P-LIN a: SHA256 of each package in this manifest; one detached SSHSIG over this manifest; the packages themselves are not individually signed"}
-    return (json.dumps(doc, indent=1, sort_keys=True) + "\n").encode()
+    text = (json.dumps(doc, indent=1, sort_keys=True) + "\n").encode()
+    signed_records = [p for d in (evidence / "signed" / "macos", win) for p in sorted(d.glob("*")) if p.name.startswith("EVIDENCE") or p.name == "SHA256SUMS"]
+    privacy_gate([mac[0], *(win / f["name"] for f in plats["windows"]), *(lin / f["name"] for f in plats["linux"]),
+                  *(evidence / "sbom" / f["name"] for f in doc["sbom"]), *signed_records])
+    return text
 
 
 def main(argv=None) -> int:

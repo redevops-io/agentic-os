@@ -284,6 +284,18 @@ Windows: `EVIDENCE.txt`, `SHA256SUMS` of each stage (pre- and post-signing hashe
 Manifest: the `.sig` file, the record file of `sign_manifest_sshsig.sh` and the verification line.
 Plus: an ERRATA file for any statement in the evidence that turned out wrong (the frozen set's practice); the sha256 of the signing scripts, plist and verifier; which statements are UNVERIFIED. Public material only: no token, key, profile name or identity string is in any of them (the certificate's own name appears in `codesign -dvvv` Authority lines, as in the frozen evidence).
 
+### Publishing what was signed
+
+An evidence file that is published must not carry the operator's account name, home directory or any other personal or secret value. `EVIDENCE.txt` is redacted as it is written (`<home>`, `<user>`; `r0p_privacy_redact` in `signing-common.sh`) and the script refuses to finish if anything is left. The other records of a run (`TRANSCRIPT.txt`, `codesign/`, `notary/`, `verify/`) are NOT redacted and are not for publication.
+
+Every file added to a release by hand, and the release notes, are staged through the privacy gate and uploaded only from the staged directory; a finding stages nothing:
+
+```sh
+python3 -I scripts/release/privacy_scan.py stage --into "$BASE/upload" "EVIDENCE-macos.txt=$BASE/out-macos/EVIDENCE.txt" "release-notes.md=$BASE/release-notes.md" <the other files to publish>
+```
+
+Run it on the operator's machine (the running account name is then checked too) with `PRIVACY_DENYLIST_FILE` naming a private list of terms kept outside the repository, if there is one. The same gate runs in `verify_signed.py release-manifest`, in `release-publish` before anything is published, and in `published-artifacts-acceptance` over the live release. A finding on a file that is already published is reported to the owner; published files are not replaced without the owner's decision.
+
 ---------------------------------------------------------------------------------------------------------------------------------------
 
 ## 9. Abort and rollback rules

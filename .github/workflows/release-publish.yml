@@ -14,6 +14,9 @@
 #   3. the named signing run must be a completed, successful windows-signing-r0prime.yml run on this exact
 #      branch, whose BUILD_COMMIT matches this workflow's own pin - the artifact must be of the commit this
 #      release claims, not an unrelated or stale run.
+#   4. the privacy scan of exactly the files to be published must pass, with every installer container opened.
+# The files added to a release by hand afterwards (the macOS dmg and evidence, the Linux packages, the manifest and SBOMs) go through the same
+# scan with `scripts/release/privacy_scan.py stage` - see "Publishing what was signed" in packaging/signing/SIGNING-PROCEDURE-R0PRIME.md.
 name: release-publish
 on:
   workflow_dispatch:
@@ -99,6 +102,19 @@ jobs:
           grep -q "build commit $BUILD_COMMIT" signed/EVIDENCE.txt || { echo "EVIDENCE.txt does not name BUILD_COMMIT=$BUILD_COMMIT"; exit 1; }
           grep -q "RESULT: signify verification PASS" signed/EVIDENCE.txt || { echo "EVIDENCE.txt does not record a PASS verification"; exit 1; }
           cd signed && sha256sum --check --strict SHA256SUMS
+
+      - name: Gate 4 (tools) - what opens the installers
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq 7zip msitools
+
+      # Nothing is published with a finding: exactly the files the publish step uploads are scanned first for account names, home paths,
+      # credentials, private addresses and personal data (scripts/release/privacy_scan.py; it never prints a matched value). The two file
+      # lists must stay the same (tests/test_privacy_scan.py compares them). PRIVACY_DENYLIST is optional and private: terms this
+      # repository must never contain. PRIVACY_PUBLIC_EMAILS names the project's public contact addresses, if a file carries one.
+      - name: Gate 4 - no personal or secret data in any file about to be published
+        env:
+          PRIVACY_DENYLIST: ${{ secrets.PRIVACY_DENYLIST }}
+          PRIVACY_PUBLIC_EMAILS: ${{ vars.PRIVACY_PUBLIC_EMAILS }}
+        run: python3 -I scripts/release/privacy_scan.py scan --require-open signed/EVIDENCE.txt signed/SHA256SUMS signed/*.msi signed/*.exe
 
       - name: Refuse to overwrite an existing release
         env:
