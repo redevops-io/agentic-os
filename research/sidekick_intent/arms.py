@@ -18,9 +18,10 @@ class IntentArm:
     """B: the deterministic intent+slot classifier."""
     name = "B intent+slot"
 
-    def __init__(self):
+    def __init__(self, strict_spelling: bool = False, name: str = ""):
         from research.sidekick_intent.classifier import IntentClassifier
-        self.clf = IntentClassifier()
+        self.clf = IntentClassifier(strict_spelling=strict_spelling)
+        self.name = name or self.name
 
     def decide(self, text: str) -> Decision:
         return self.clf.decide(text)

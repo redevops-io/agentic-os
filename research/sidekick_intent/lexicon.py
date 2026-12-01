@@ -75,10 +75,22 @@ def edit_distance_le1(a: str, b: str) -> bool:
     return s[i:] == l[i + 1:]
 
 
+def is_transposition(a: str, b: str) -> bool:
+    if len(a) != len(b) or a == b:
+        return False
+    d = [i for i in range(len(a)) if a[i] != b[i]]
+    return len(d) == 2 and d[1] == d[0] + 1 and a[d[0]] == b[d[1]] and a[d[1]] == b[d[0]]
+
+
+def is_missing_letter(typed: str, word: str) -> bool:
+    return len(typed) + 1 == len(word) and edit_distance_le1(typed, word)
+
+
 class Speller:
     """Fixes a token that is one edit away from exactly one word of the vocabulary. Short words are left alone (too many neighbours)."""
 
-    def __init__(self, vocab: Iterable[str], min_len: int = 5, skip=None):
+    def __init__(self, vocab: Iterable[str], min_len: int = 5, skip=None, strict: bool = False):
+        self.strict = strict
         self.skip = skip or (lambda t: False)
         self.vocab = sorted({w for w in vocab if len(w) >= min_len and w.isalpha()})
         self.known = frozenset(vocab)
@@ -90,9 +102,14 @@ class Speller:
             return tok
         if tok in self._cache:
             return self._cache[tok]
-        near = [w for w in self.vocab if abs(len(w) - len(tok)) <= 1 and w[0] == tok[0] and edit_distance_le1(tok, w)]
-        if not near:
-            near = [w for w in self.vocab if abs(len(w) - len(tok)) <= 1 and w[-1] == tok[-1] and edit_distance_le1(tok, w)]
+        if self.strict:
+            # only the typos a person makes: two letters swapped, or one letter left out of a longer word. A one-letter difference that turns a real word into
+            # another real word ("contract" -> "contact", "rice" -> "price", "cooked" -> "looked") is never a correction.
+            near = [w for w in self.vocab if w[0] == tok[0] and (is_transposition(tok, w) or (len(tok) >= 6 and is_missing_letter(tok, w)))]
+        else:
+            near = [w for w in self.vocab if abs(len(w) - len(tok)) <= 1 and w[0] == tok[0] and edit_distance_le1(tok, w)]
+            if not near:
+                near = [w for w in self.vocab if abs(len(w) - len(tok)) <= 1 and w[-1] == tok[-1] and edit_distance_le1(tok, w)]
         out = near[0] if len(near) == 1 else tok
         self._cache[tok] = out
         return out

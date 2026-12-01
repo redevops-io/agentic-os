@@ -94,13 +94,14 @@ def main(argv=None) -> int:
     res: Dict[str, object] = {}
     base = IntentClassifier()
     for k in a.arms.split(","):
-        if k in ("C1", "C2", "D") and client is None:
+        if k in ("C1", "C2", "C1b", "D") and client is None:
             res[k] = {"skipped": "no reachable endpoint"}
             continue
-        arm = {"A": M.LexicalArm, "B": lambda: M.IntentArm(), "C1": lambda: arbiter.ArbiterArm(base, client, "soft"), "C2": lambda: arbiter.ArbiterArm(base, client, "all"),
+        arm = {"A": M.LexicalArm, "B": lambda: M.IntentArm(), "B2": lambda: M.IntentArm(True, "B2 intent+slot, strict spelling (post-hoc)"),
+               "C1b": lambda: arbiter.ArbiterArm(IntentClassifier(strict_spelling=True), client, "soft", "C1b B2 + arbiter (soft, post-hoc)"), "C1": lambda: arbiter.ArbiterArm(base, client, "soft"), "C2": lambda: arbiter.ArbiterArm(base, client, "all"),
                "D": lambda: M.VetoArm(client)}[k]()
         t0 = time.time()
-        r = evaluate(arm, items, splits, repeat=1 if k in ("C1", "C2", "D") else a.repeat)
+        r = evaluate(arm, items, splits, repeat=1 if k in ("C1", "C2", "C1b", "D") else a.repeat)
         r["wall_s"] = time.time() - t0
         if hasattr(arm, "called"):
             r["model_calls"], r["model_ms_mean"] = arm.called, (sum(arm.lat_ms) / len(arm.lat_ms) if arm.lat_ms else 0)

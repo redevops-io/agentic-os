@@ -88,7 +88,7 @@ class _Cue:
 class IntentClassifier:
     name = "B intent+slot (deterministic)"
 
-    def __init__(self, entries=None):
+    def __init__(self, entries=None, strict_spelling: bool = False):
         from agentic_os import stack_knowledge as sk
         self.entries = tuple(entries or sk.STACK_KNOWLEDGE)
         self.topic = {e.id: e.topic for e in self.entries}
@@ -109,7 +109,7 @@ class IntentClassifier:
         for c in cues:
             self.by_entry.setdefault(c.entry, []).append(c)
         self.explained = (lx.STOP | lx.GENERIC | lx.SOFTWARE | lx.AI | lx.PRONOUN | frozenset(words)) - self.business
-        self.speller = lx.Speller(self.explained | {w for w in words if w.isalpha()}, min_len=4, skip=lambda t: t in self.business or self.is_explained(t))
+        self.speller = lx.Speller(self.explained | {w for w in words if w.isalpha()}, min_len=4, skip=lambda t: t in self.business or self.is_explained(t), strict=strict_spelling)
 
     # ------------------------------------------------------------------------------------------------------------------------------
     def _prepare(self, clause: str) -> Tuple[List[str], str, List[int]]:
