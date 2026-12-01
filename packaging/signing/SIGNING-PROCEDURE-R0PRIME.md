@@ -291,7 +291,8 @@ An evidence file that is published must not carry the operator's account name, h
 Every file added to a release by hand, and the release notes, are staged through the privacy gate and uploaded only from the staged directory; a finding stages nothing:
 
 ```sh
-python3 -I scripts/release/privacy_scan.py stage --into "$BASE/upload" "EVIDENCE-macos.txt=$BASE/out-macos/EVIDENCE.txt" "release-notes.md=$BASE/release-notes.md" <the other files to publish>
+# after the two named files, list every other file to be published (here: everything in a directory that holds exactly those)
+python3 -I scripts/release/privacy_scan.py stage --into "$BASE/upload" "EVIDENCE-macos.txt=$BASE/out-macos/EVIDENCE.txt" "release-notes.md=$BASE/release-notes.md" "$BASE/to-publish"/*
 ```
 
 Run it on the operator's machine (the running account name is then checked too) with `PRIVACY_DENYLIST_FILE` naming a private list of terms kept outside the repository, if there is one. The same gate runs in `verify_signed.py release-manifest`, in `release-publish` before anything is published, and in `published-artifacts-acceptance` over the live release. A finding on a file that is already published is reported to the owner; published files are not replaced without the owner's decision.
