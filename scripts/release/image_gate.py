@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """The privacy gate for container images.
 
-  image_gate.py scan-layout LAYOUT.tar --record NEWFILE [--require-denylist]    BEFORE a push: an OCI layout built locally (buildx type=oci)
+  image_gate.py scan-layout LAYOUT.tar --record NEWFILE [--image ghcr.io/ORG/NAME] [--require-denylist]    BEFORE a push: an OCI layout built locally (buildx type=oci)
   image_gate.py verify-pushed --record FILE --ref REPO@sha256:...               AFTER it: the pushed images are made of the scanned blobs
   image_gate.py scan-published --ref ghcr.io/ORG/NAME:TAG [--platform os/arch] [--require-denylist]     a public image, read without a credential
+
+The one exact file pin that exists (PX-3, edge-sentinel's context_runtime licence paragraph; privacy_scan.py, "EXACT PINS") applies only when the
+image is named: --image for scan-layout, and the reference itself for scan-published. Without a name nothing is pinned.
 
 An image is scanned as its configuration (environment, labels, build history) and its layers. Layers carry a whole operating system and third-party
 packages, so the INSTALLER profile of privacy_scan.py applies: identity and secret rules. A layer that cannot be read is a failure.
@@ -81,11 +84,19 @@ def scan_blobs(s: privacy_scan.Scanner, platform: str, manifest: dict, read) -> 
         s.member(data, name, name, "installer", 1)
 
 
-def new_scanner(require: bool) -> privacy_scan.Scanner:
+def new_scanner(require: bool, image: str | None = None) -> privacy_scan.Scanner:
+    """`image` is the repository the layers belong to (ghcr.io/ORG/NAME). Only the exact file pins of THAT image apply (privacy_scan.py, PX-3);
+    without it no pin applies."""
     s = privacy_scan.build_scanner([], ROOT / "LICENSE.md", True)
+    s.image = image
     if require:
         privacy_scan.require_denylist(s)
     return s
+
+
+def repository_of(ref: str) -> str:
+    """ghcr.io/ORG/NAME from ghcr.io/ORG/NAME:TAG or ghcr.io/ORG/NAME@sha256:..."""
+    return ref.partition("@")[0] if "@" in ref else ref.rpartition(":")[0]
 
 
 def verdict(s: privacy_scan.Scanner) -> int:
@@ -95,7 +106,7 @@ def verdict(s: privacy_scan.Scanner) -> int:
 def scan_layout(a) -> int:
     if a.record.exists():
         raise Refused("the record file exists")
-    s = new_scanner(a.require_denylist)
+    s = new_scanner(a.require_denylist, a.image)
     with tarfile.open(a.layout) as tar:
         members = {m.name.lstrip("./"): m for m in tar.getmembers() if m.isfile()}
 
@@ -171,7 +182,7 @@ def registry_reader(ref: str):
 
 
 def scan_published(a) -> int:
-    s = new_scanner(a.require_denylist)
+    s = new_scanner(a.require_denylist, repository_of(a.ref))
     top, read_manifest, read_blob = registry_reader(a.ref)
     done = 0
     for platform, manifest in images(read_manifest, top, a.platform):
@@ -190,6 +201,7 @@ def main(argv=None) -> int:
     layout = sub.add_parser("scan-layout")
     layout.add_argument("layout", type=Path)
     layout.add_argument("--record", type=Path, required=True)
+    layout.add_argument("--image", help="the repository the layout will be pushed to, ghcr.io/ORG/NAME: the exact file pins of that image apply (none without it)")
     pushed = sub.add_parser("verify-pushed")
     pushed.add_argument("--record", type=Path, required=True)
     pushed.add_argument("--ref", required=True)

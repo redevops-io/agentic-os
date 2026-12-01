@@ -52,6 +52,54 @@ ALLOWANCES (all narrow, all here; evidence gets only the first three)
     scanner is checked out from; none at all if its own LICENSE.md carries neither): those bytes, and nothing else, are ignored. The same name
     anywhere else is still a finding. If the paragraph changes, the allowance stops applying until the pin is reviewed. Evidence gets none.
 
+EXACT PINS (two, approved one by one; there is no blanket exception and no pattern). A pin names bytes by their sha256. It is never a name, a
+shape or a rule switched off. Every pin is reviewed by PINS_REVIEW_BY (2027-03-01): from that day no pin applies (the check fails closed, the
+watch goes red) and tests/test_privacy_pins.py fails until the owner re-reviews. Changing a pin means changing this text, NOTES_PINS or
+LICENCE_FILE_PINS, and the tests, in one reviewed change. Nothing private is written here: only public tags, ids and hashes.
+
+  PX-1  Six old release-notes pages (the watch only).
+    Reason: GitHub generated the notes of these six releases; each "What's Changed" line ends in " by @<login> in <pull request URL>", and the
+    login is the owner's public account. They are public, fixed text. The pins keep the watch from being red for them without allowing the
+    login anywhere else.
+    Where: publish.py watch, on the page `<release name>\\n\\n<body>\\n` (UTF-8) it builds for a release, through Scanner.allow_pinned_notes.
+    Match: ALL of the release tag, the GitHub release id and the sha256 of the exact page equal a NOTES_PINS entry; then only a finding of
+    identity.denylist or identity.running-account on a line listed in that entry is allowed. Any other rule, any other line, any other byte:
+    refused. Pins (tag, release id, sha256 of the page, allowed lines):
+      v0.3.2   391529784  40cfaeda8232534e0397bef74a0ea0bd4d798f31aaa2213864db076dd9e3f09b  14-27
+      v0.3.28  412198619  1e793d3f898fa8eb433e1f8e54e0d5f0d2c575adf03faa563b250a8224701f60  4-13
+      v0.3.29  412674970  2baa7b55ce14064d60023cc437c57ac53718dc38c0c089e3b54b4e4f31563276  4-8
+      v0.3.30  412783589  c01d9fa6658a0198824f33d2f5980bb4e425b0f714d6c3aa688fa4cf155b4fc4  4-7
+      v0.3.40  419944446  ea9d933e0acb0dedf6735095a7865406ac10c0f72aeb43d39d48c88d2444cc00  4-7
+      v0.3.41  419964641  c0180d3ab4c23ca550d15ab3f3224f656f5be6bfeb0121dadba8a53dbe8257c8  4-5
+    Never applies to: publish.py github or r2, the release-publish gate, native-packaging, any release asset (evidence, checksum lists, manifests,
+    SBOMs, installers), any other tag or release id, any page whose bytes differ by one byte, any image. A new release's notes get no pin.
+    Review: any edit, deletion or re-creation of one of the six releases; otherwise by PINS_REVIEW_BY.
+
+  PX-3  The licence paragraph of context_runtime 0.4.1 inside the edge-sentinel image (the image gate only).
+    Reason: the image installs the dependency context_runtime 0.4.1 (pinned by commit and archive sha256 in apps/edge-sentinel). Its
+    dist-info/licenses/LICENSE.md carries the same deliberate authorship paragraph as this repository's LICENSE.md, in a third wording that
+    LICENSE_PASSAGE_SHA256 does not pin. The text is public (the dependency's repository) and is licence text; the paragraph's words are not written here.
+    Where: image_gate.py with --image ghcr.io/redevops-io/edge-sentinel (scan-layout takes it as an argument, scan-published derives it from the
+    reference). Only identity.* rules are affected: secret.* and every other rule read the unblanked bytes.
+    Match (LICENCE_FILE_PINS): ALL of
+      image                ghcr.io/redevops-io/edge-sentinel
+      member path          opt/venv/lib/python3.12/site-packages/context_runtime-0.4.1.dist-info/licenses/LICENSE.md  (exactly, as the only member of a layer's decompressed tar)
+      file sha256, size    3c094c321c75672f73f9411d9227dd714495641fc45f81f1109d7d84c70013c8, 3168 bytes
+      blanked bytes        file offsets 2506 up to 3096 (590 bytes): the paragraph that begins "All authoring commits in this repository", sha256
+                           96e690d3de93ee172eee3a062f7ec1e19f92be347801469ff6903dc859161368
+    Two passes find the same bytes, so both are covered: (1) the member itself, whose whole content must hash to the file sha256; (2) the raw
+    pass over a layer's decompressed tar, where the 590 bytes are blanked only where the 3168-byte window that starts 2506 bytes before the
+    paragraph's first words hashes to the file sha256 and the 590 bytes hash to the paragraph sha256 (raw-layer-pass window rule).
+    Never applies to: evidence, release assets, notes or installers; any other image (also an image the caller did not name); any other member
+    path, file name or dependency version; any file that differs by one byte, even in another paragraph; any secret rule; a layer the pin
+    did not match. Without --image nothing is pinned.
+    Review: any change of the context-runtime pin in apps/edge-sentinel (commit 69fcf6891e90c64ad40a2f0b62da27142f623a6d, archive sha256
+    a705767b7710c29a7ab0f9d1f4d43467862882eeece690bd7d71761e5389887a), a new release of it, or any edit of its LICENSE.md (the pin then stops
+    applying by itself); otherwise by PINS_REVIEW_BY.
+
+  Proposed and NOT approved, so not implemented: PX-2 (.dockerignore line for CODEOWNERS), PX-4 (key-shaped values in redevops-qa Chromium), and
+  the change of the generated release notes in native-packaging.
+
 Standard library only; runs as `python3 -I`.
 """
 from __future__ import annotations
@@ -59,6 +107,8 @@ from __future__ import annotations
 import argparse
 import base64
 import bz2
+import dataclasses
+import datetime
 import getpass
 import gzip
 import hashlib
@@ -92,6 +142,48 @@ NOTICE_NAMES = ("license", "license.md", "license.txt", "third_party_notices.txt
 LICENSE_PASSAGE_SHA256 = (   # the one authorship paragraph, in the two wordings the two lines carry
     "fc70f4a8cf2b91af7369853113d0f4e90ee8f2552c8e9b6e5d6eb248f7a5fdce",   # release/0.6.0
     "2779871e98be824aa27223fc1b12640560a2f4ed3a086de7ea14d503a5f4a350",   # main
+)
+
+#: EXACT PINS (see "EXACT PINS" in the module text for the reason, scope and review of each). From this day no pin applies at all.
+PINS_REVIEW_BY = "2027-03-01"
+NOTES_PIN_RULES = ("identity.denylist", "identity.running-account")
+NOTES_LOCATION = "release-notes.md"                  # the one location the notes pins can ever act on (publish.py watch writes the page under this name)
+
+
+@dataclasses.dataclass(frozen=True)
+class NotesPin:
+    """PX-1: one release-notes page, by tag, GitHub release id and the sha256 of the exact scanned page; `lines` are the only lines allowed."""
+    tag: str
+    release_id: int
+    page_sha256: str
+    lines: tuple
+
+
+@dataclasses.dataclass(frozen=True)
+class FilePin:
+    """PX-3: one file inside one image, by image, exact member path, whole-file sha256, and the paragraph (offset, length, sha256) that is blanked."""
+    image: str
+    member: str
+    file_sha256: str
+    size: int
+    offset: int
+    length: int
+    paragraph_sha256: str
+
+
+NOTES_PINS = (
+    NotesPin("v0.3.2", 391529784, "40cfaeda8232534e0397bef74a0ea0bd4d798f31aaa2213864db076dd9e3f09b", tuple(range(14, 28))),
+    NotesPin("v0.3.28", 412198619, "1e793d3f898fa8eb433e1f8e54e0d5f0d2c575adf03faa563b250a8224701f60", tuple(range(4, 14))),
+    NotesPin("v0.3.29", 412674970, "2baa7b55ce14064d60023cc437c57ac53718dc38c0c089e3b54b4e4f31563276", tuple(range(4, 9))),
+    NotesPin("v0.3.30", 412783589, "c01d9fa6658a0198824f33d2f5980bb4e425b0f714d6c3aa688fa4cf155b4fc4", tuple(range(4, 8))),
+    NotesPin("v0.3.40", 419944446, "ea9d933e0acb0dedf6735095a7865406ac10c0f72aeb43d39d48c88d2444cc00", tuple(range(4, 8))),
+    NotesPin("v0.3.41", 419964641, "c0180d3ab4c23ca550d15ab3f3224f656f5be6bfeb0121dadba8a53dbe8257c8", tuple(range(4, 6))),
+)
+LICENCE_FILE_PINS = (
+    FilePin("ghcr.io/redevops-io/edge-sentinel",
+            "opt/venv/lib/python3.12/site-packages/context_runtime-0.4.1.dist-info/licenses/LICENSE.md",
+            "3c094c321c75672f73f9411d9227dd714495641fc45f81f1109d7d84c70013c8", 3168, 2506, 590,
+            "96e690d3de93ee172eee3a062f7ec1e19f92be347801469ff6903dc859161368"),
 )
 
 ALLOWED_HOME_NAMES = {b"runner", b"runneradmin", b"runner~1", b"shared", b"public", b"default", b"linuxbrew", b"...", "…".encode()}
@@ -334,13 +426,48 @@ def without_licence_passage(data: bytes) -> bytes:
     return b"".join(out) + text[last:]
 
 
+def blanked(data: bytes, spans) -> bytes:
+    """`data` with every (start, end) span replaced by line breaks (the line count of the rest is kept)."""
+    out, last = [], 0
+    for lo, hi in sorted(spans):
+        out += [data[last:lo], b"\n" * data.count(b"\n", lo, hi)]
+        last = hi
+    return b"".join(out) + data[last:]
+
+
+def pin_spans(data: bytes, pin: FilePin, whole_file: bool) -> list[tuple[int, int]]:
+    """PX-3: where the pinned paragraph is in `data`, found WITHOUT knowing its words (only its public opening and the hashes are known).
+
+    whole_file=True  `data` is the member itself: it must be exactly the pinned file (size and sha256).
+    whole_file=False `data` is a layer's decompressed tar: the paragraph counts only where the pinned file's whole span, found by the
+                     paragraph's offset in the file, hashes to the file sha256, and the paragraph's own bytes hash to its sha256.
+    """
+    if whole_file and (len(data) != pin.size or hashlib.sha256(data).hexdigest() != pin.file_sha256):
+        return []
+    spans, i = [], data.find(_PASSAGE_OPENING)
+    while i >= 0:
+        start = i - pin.offset
+        if (start >= 0 and (start == 0 or not whole_file) and start + pin.size <= len(data)
+                and hashlib.sha256(data[start:start + pin.size]).hexdigest() == pin.file_sha256
+                and hashlib.sha256(data[i:i + pin.length]).hexdigest() == pin.paragraph_sha256):
+            spans.append((i, i + pin.length))
+        i = data.find(_PASSAGE_OPENING, i + 1)
+    return spans
+
+
 class Scanner:
     def __init__(self, identities: list[tuple[str, re.Pattern, str]], passage: bytes | None = None, require_open: bool = False,
-                 public: frozenset = frozenset()):
+                 public: frozenset = frozenset(), *, notes_pins=None, file_pins=None, today: datetime.date | None = None, image: str | None = None):
         self.identities = identities
         self.passage = passage
         self.require_open = require_open
         self.public = public
+        #: exact pins (module text, "EXACT PINS"). Tests inject synthetic ones; callers name the image the layers belong to (None: no file pin applies).
+        self.notes_pins = NOTES_PINS if notes_pins is None else tuple(notes_pins)
+        self.file_pins = LICENCE_FILE_PINS if file_pins is None else tuple(file_pins)
+        self.today = today or datetime.datetime.now(datetime.timezone.utc).date()
+        self.image = image
+        self.pins_applied: dict[str, int] = {}
         self.findings: dict[tuple[str, str, int], int] = {}
         #: with private terms loaded, no member name is ever printed
         self.private = any(rule == "identity.denylist" for rule, _, _ in identities)
@@ -416,13 +543,55 @@ class Scanner:
                     pos = m.start()
                 self.add(rule, where, line if lines else 0)
 
-    def apply(self, data: bytes, where: str, profile: str, licence_ok: bool, text: bool, only_identity: bool = False) -> None:
+    # ------------------------------------------------------------------------------------------------------------ exact pins
+    def pins_current(self) -> bool:
+        """False from PINS_REVIEW_BY on: then no pin applies and everything the pins covered is a finding again."""
+        return self.today < datetime.date.fromisoformat(PINS_REVIEW_BY)
+
+    def allow_pinned_notes(self, tag: str, release_id, page: bytes) -> int:
+        """PX-1. After a release's notes page was scanned as NOTES_LOCATION: drop the identity findings the exact pin for this tag, release id and
+        page allows, and nothing else. Returns how many findings were dropped (0: no pin matched, so everything stays a finding)."""
+        if not self.pins_current():
+            return 0
+        digest = hashlib.sha256(page).hexdigest()
+        removed = 0
+        for pin in self.notes_pins:
+            if pin.tag != tag or pin.release_id != release_id or pin.page_sha256 != digest:
+                continue
+            for key in list(self.findings):
+                rule, where, line = key
+                if rule in NOTES_PIN_RULES and where == NOTES_LOCATION and line in pin.lines:
+                    removed += self.findings.pop(key)
+        if removed:
+            self.pins_applied["PX-1"] = self.pins_applied.get("PX-1", 0) + removed
+        return removed
+
+    def _file_pin_spans(self, data: bytes, where: str, raw: bool) -> list[tuple[int, int]]:
+        """PX-3: the spans of the pinned paragraph in this member (raw=False) or in this layer's decompressed tar (raw=True); [] when no pin matches.
+        `where` is "<layer>.layer!decompressed" for the tar and "<layer>.layer!decompressed!<member path>" for a member of it."""
+        if not self.image or not self.file_pins or not self.pins_current():
+            return []
+        parts = where.split("!")
+        if not parts[0].endswith(".layer") or parts[1:2] != ["decompressed"] or len(parts) != (2 if raw else 3):
+            return []
+        spans: list[tuple[int, int]] = []
+        for pin in self.file_pins:
+            if pin.image == self.image and (raw or parts[2] == pin.member):
+                spans += pin_spans(data, pin, whole_file=not raw)
+        if spans:
+            self.pins_applied["PX-3"] = self.pins_applied.get("PX-3", 0) + len(spans)
+        return spans
+
+    def apply(self, data: bytes, where: str, profile: str, licence_ok: bool, text: bool, only_identity: bool = False, blank=()) -> None:
         lower = data.lower()
         ident, ident_lower = data, lower
+        if blank:                                            # an exact pin (PX-3): identity rules do not see these bytes; secret rules still do
+            ident = blanked(data, blank)
+            ident_lower = ident.lower()
         if licence_ok and self.passage:                      # the allowance exists only while LICENSE.md carries a pinned wording
-            ident = without_licence_passage(data)
-            if ident is not data:
-                ident_lower = ident.lower()
+            stripped = without_licence_passage(ident)
+            if stripped is not ident:
+                ident, ident_lower = stripped, stripped.lower()
         for rule, r, term in self.identities:
             self._matches(rule, r, None, ident, ident_lower, (term.split()[0].encode("utf-8").lower(),), where, text)
         if only_identity:
@@ -443,8 +612,9 @@ class Scanner:
         for rule, (r, allowed) in GENERIC_RULES.items():
             check(rule, r, allowed)
 
-    def apply_all_encodings(self, data: bytes, where: str, profile: str, licence_ok: bool) -> bool:
-        """Apply the rules to the bytes and to the UTF-16 text in them. Returns True when the data is text."""
+    def apply_all_encodings(self, data: bytes, where: str, profile: str, licence_ok: bool, blank=()) -> bool:
+        """Apply the rules to the bytes and to the UTF-16 text in them. Returns True when the data is text. `blank` (spans of `data`, an exact pin)
+        applies to the bytes as they are, never to the UTF-16 views."""
         if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
             try:
                 decoded = data.decode("utf-16").encode("utf-8")
@@ -454,7 +624,7 @@ class Scanner:
                 self.apply(decoded, where, profile, licence_ok, text=True)
                 return True
         text = b"\x00" not in data
-        self.apply(data, where, profile, licence_ok, text=text)
+        self.apply(data, where, profile, licence_ok, text=text, blank=blank)
         if not text:
             # UTF-16LE strings inside binaries (Windows paths in particular): every run of ASCII characters stored two bytes wide
             runs = [m.group(0)[::2] for m in re.finditer(rb"(?:[\t\r\n\x20-\x7e]\x00){6,}", data)]
@@ -487,7 +657,8 @@ class Scanner:
             kind = None if profile == "installer" else "unsupported"
         if kind:
             # the container's own bytes: comments, headers and anything appended are seen by the identity rules
-            self.apply(data, where + " [raw]", profile, licence_ok, text=False, only_identity=True)
+            self.apply(data, where + " [raw]", profile, licence_ok, text=False, only_identity=True,
+                       blank=self._file_pin_spans(data, where, raw=True) if kind == "tar" else ())
             try:
                 getattr(self, "open_" + kind)(data, where, profile, depth)
             except Exception as e:  # noqa: BLE001 - any failure to open is a finding or a NOT OPENED, never silence
@@ -496,7 +667,7 @@ class Scanner:
         if _PYI_MAGIC in data and self.open_pyinstaller(data, where, profile, depth):
             self.apply(data, where + " [raw]", profile, licence_ok, text=False, only_identity=True)
             return
-        text = self.apply_all_encodings(data, where, profile, licence_ok)
+        text = self.apply_all_encodings(data, where, profile, licence_ok, blank=self._file_pin_spans(data, where, raw=False))
         if not text and profile == "evidence":
             self.unscannable(where, "unknown-binary")
 
@@ -714,7 +885,7 @@ class Scanner:
     def report(self) -> dict:
         return {"schema": "redevops.privacy-scan/1", "files": self.files, "members": self.members,
                 "findings": [{"rule": r, "location": w, "line": n, "count": c} for (r, w, n), c in sorted(self.findings.items())],
-                "installers_not_opened": self.not_opened}
+                "installers_not_opened": self.not_opened, "exact_pins_applied": dict(self.pins_applied)}
 
 
 def sniff(data: bytes, leaf: str) -> str | None:
@@ -861,6 +1032,9 @@ def print_report(s: Scanner) -> int:
         print(f"FINDING {rule}  {where}{':' + str(line) if line else ''}  (x{count})")
     for n in s.not_opened:
         print(f"NOT OPENED {n}")
+    for pin, n in sorted(s.pins_applied.items()):                       # an allowance is always visible, with where its reason is written
+        what = "finding(s) allowed" if pin == "PX-1" else "span(s) blanked for the identity rules"
+        print(f"EXACT PIN {pin}: {n} {what} (hash-pinned, review by {PINS_REVIEW_BY}; reason and scope: the module text of scripts/release/privacy_scan.py)")
     total = sum(s.findings.values())
     print(f"privacy scan: {s.files} files, {s.members} members, {total} findings, {len(s.not_opened)} installer containers not opened, "
           f"{len(s.identities)} run-time identity terms -> {'REFUSED' if total or not s.files else 'PASS'}")
