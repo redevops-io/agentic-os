@@ -3287,7 +3287,7 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
             # hosted deployment without the gate: the About pages are static and public anyway; register them so the UI's link works
             from .about_ui import install_about
             install_about(app, base_path)
-        from fastapi.staticfiles import StaticFiles
+        from agentic_os.safe_static import SafeStaticFiles as StaticFiles
 
         from agentic_os.projects.operator_gate import gate_enabled as _gate_enabled
         _gated = _gate_enabled()

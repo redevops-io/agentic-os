@@ -218,3 +218,14 @@ def test_the_defect_itself_plain_staticfiles_turns_the_operating_systems_refusal
     fixed = app_for(tree[1])
     assert TestClient(plain, raise_server_exceptions=False).get("/approval:writes:mission_x").status_code == 500
     assert TestClient(fixed, raise_server_exceptions=False).get("/approval:writes:mission_x").status_code == 404
+
+
+def test_the_apps_ui_mount_is_the_safe_static_files_not_starlettes(tree, monkeypatch):
+    """The wiring itself: the application's UI mount must be a SafeStaticFiles (a path with a colon on Windows reached Starlette's own StaticFiles and was a 500)."""
+    from agentic_os.projects_api import SampleProjectionProvider, create_app
+    monkeypatch.setenv("PROJECTS_UI_DIR", str(tree[1]))
+    app = create_app(SampleProjectionProvider())
+    mount = next(r for r in app.routes if getattr(r, "name", "") == "projects-ui")
+    assert isinstance(mount.app, SafeStaticFiles)
+    status, _ = asgi_get(app, "/approval%3Awrites%2Fmission_x")
+    assert status == 404
