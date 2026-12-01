@@ -334,7 +334,7 @@ def test_command_line_and_workflow_wiring():
         hx.main(["--attach", "http://127.0.0.1:1", "--out", "x"])           # attaching needs the launch code and the pid
     a = argparse.Namespace(sidecar=None, command="python packaging/sidecar_main.py")
     cmd, src = hx.launch_command(a)
-    assert cmd[0] == sys.executable and cmd[1] == str(REPO / "packaging" / "sidecar_main.py") and src == str(REPO)
+    assert cmd[0] == sys.executable and os.path.normpath(cmd[1]) == str(REPO / "packaging" / "sidecar_main.py") and src == str(REPO)      # Windows: mixed separators
     wf = (REPO / ".github" / "workflows" / "desktop-candidate-acceptance.yml").read_text(encoding="utf-8")
     assert 'python packaging/acceptance/hostile_extraction.py --sidecar "$SIDECAR" --out hx-evidence' in wf
     assert "hx-evidence/hostile-extraction.json" in wf
