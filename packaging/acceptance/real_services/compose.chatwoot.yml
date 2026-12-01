@@ -1,0 +1,50 @@
+# Throwaway Chatwoot for the real-service tier: rails + sidekiq + postgres (pgvector) + redis. Project `aosreal`, network `aosreal_net` (external), loopback only.
+# NOT the econ-chatwoot of another session: other project, other volumes, other port. Images pinned by digest.
+x-cw: &cw
+  image: chatwoot/chatwoot:v4.19.1@sha256:a0d571a3a2f78f4fa4b1d7c21a53309c0184068d6021b3664ab37788faef04c1
+  environment: &cw_env
+    FRONTEND_URL: "http://127.0.0.1:${AOSREAL_CHATWOOT_PORT}"
+    SECRET_KEY_BASE: "${AOSREAL_CW_SECRET}"
+    RAILS_ENV: production
+    NODE_ENV: production
+    INSTALLATION_ENV: docker
+    RAILS_LOG_TO_STDOUT: "true"
+    ENABLE_ACCOUNT_SIGNUP: "false"
+    FORCE_SSL: "false"
+    # Chatwoot refuses to deliver a webhook to a private or loopback address unless this is set (found by running it: "Hostname ... has no public ip addresses").
+    # A self-hosted deployment that sends webhooks to a receiver on its own network needs it; it is set here only for the receiver on this host's loopback.
+    SAFE_FETCH_ALLOW_PRIVATE_NETWORK: "true"
+    POSTGRES_HOST: cw-db
+    POSTGRES_PORT: "5432"
+    POSTGRES_USERNAME: chatwoot
+    POSTGRES_PASSWORD: "${AOSREAL_PG_PASSWORD}"
+    POSTGRES_DATABASE: chatwoot_production
+    REDIS_URL: redis://cw-redis:6379
+  depends_on: {cw-db: {condition: service_healthy}, cw-redis: {condition: service_healthy}}
+  networks: [aosreal_net]
+services:
+  cw-db:
+    image: pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
+    environment: {POSTGRES_USER: chatwoot, POSTGRES_PASSWORD: "${AOSREAL_PG_PASSWORD}", POSTGRES_DB: chatwoot_production}
+    healthcheck: {test: ["CMD-SHELL", "pg_isready -U chatwoot -d chatwoot_production"], interval: 5s, timeout: 5s, retries: 30}
+    networks: [aosreal_net]
+  cw-redis:
+    image: redis:7-alpine@sha256:8da19c7399dca900c6822a1cf30f9d2285585e2c4b457ff4095b0f4500054d3f
+    healthcheck: {test: ["CMD", "redis-cli", "ping"], interval: 5s, timeout: 5s, retries: 30}
+    networks: [aosreal_net]
+  cw-prepare:
+    <<: *cw
+    command: ["bundle", "exec", "rails", "db:chatwoot_prepare"]
+    restart: "no"
+  cw-rails:
+    <<: *cw
+    depends_on: {cw-db: {condition: service_healthy}, cw-redis: {condition: service_healthy}, cw-prepare: {condition: service_completed_successfully}}
+    command: ["bundle", "exec", "rails", "s", "-p", "3000", "-b", "0.0.0.0"]
+    ports: ["127.0.0.1:${AOSREAL_CHATWOOT_PORT}:3000"]
+    environment: {<<: *cw_env, WEB_CONCURRENCY: "1", RAILS_MAX_THREADS: "5"}
+  cw-sidekiq:
+    <<: *cw
+    depends_on: {cw-db: {condition: service_healthy}, cw-redis: {condition: service_healthy}, cw-prepare: {condition: service_completed_successfully}}
+    command: ["bundle", "exec", "sidekiq", "-C", "config/sidekiq.yml", "-c", "5"]
+networks:
+  aosreal_net: {external: true, name: aosreal_net}

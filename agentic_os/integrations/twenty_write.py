@@ -40,11 +40,15 @@ class TwentyWriteClient:
         """(existing person, lookup error). A failed lookup is reported, never treated as "absent": creating on an
         unanswered lookup is how duplicates are made."""
         try:
-            r = httpx.get(f"{self.base_url}/rest/people", params={"filter": f"emails.primaryEmail[eq]:{email}"},
+            # ``ilike``, not ``eq``: against a real Twenty v2.54.0 ``eq`` compares case-sensitively while a person's e-mail is unique ignoring case, so an address
+            # written in another case missed here and the create then answered 400 "duplicate entry" (docs/integrations/REAL_SERVICE_TIER.md)
+            r = httpx.get(f"{self.base_url}/rest/people", params={"filter": f"emails.primaryEmail[ilike]:{email}"},
                          headers=self._headers(), timeout=self.timeout)
             if r.status_code >= 400:
                 return None, f"lookup failed: http {r.status_code}"
             people = (r.json().get("data", {}) or {}).get("people") or []
+            want = email.strip().lower()
+            people = [p for p in people if "emails" not in p or str((p.get("emails") or {}).get("primaryEmail") or "").strip().lower() == want]   # ``_`` is a wildcard in ilike
             return (people[0] if people else None), None
         except Exception as exc:  # noqa: BLE001
             return None, f"lookup failed: {type(exc).__name__}"
@@ -70,6 +74,10 @@ class TwentyWriteClient:
         try:
             r = httpx.post(f"{self.base_url}/rest/people", json=body, headers=self._headers(),
                           timeout=self.timeout)
+            if r.status_code == 400 and "duplicate" in str(getattr(r, "text", "") or "").lower():     # another writer made the same person between the lookup and the create
+                again, err2 = self._find_person_by_email(email)
+                if again is not None and not err2:
+                    return {"shadow": False, "created": False, "person": again}
             if r.status_code >= 400:
                 return {"shadow": False, "created": False, "error": f"http {r.status_code}"}
             return {"shadow": False, "created": True, "person": (r.json().get("data", {}) or {}).get("createPerson")}

@@ -1,0 +1,39 @@
+# Throwaway Twenty for the real-service tier: server + worker + postgres + redis. Project `aosreal`, network `aosreal_net` (external, created by run.sh),
+# loopback only. Every secret comes from the environment file run.sh writes into its own throwaway directory. Images are pinned by digest.
+services:
+  tw-db:
+    image: postgres:16@sha256:5db6dac2ef5dcff512f4f00a009c3c332b9f2f28f24277175bf3e4a3d02ef83a
+    environment: {POSTGRES_USER: postgres, POSTGRES_PASSWORD: "${AOSREAL_PG_PASSWORD}", POSTGRES_DB: default}
+    healthcheck: {test: ["CMD-SHELL", "pg_isready -U postgres -d default"], interval: 5s, timeout: 5s, retries: 30}
+    networks: [aosreal_net]
+  tw-redis:
+    image: redis:7-alpine@sha256:8da19c7399dca900c6822a1cf30f9d2285585e2c4b457ff4095b0f4500054d3f
+    healthcheck: {test: ["CMD", "redis-cli", "ping"], interval: 5s, timeout: 5s, retries: 30}
+    networks: [aosreal_net]
+  tw-server:
+    image: twentycrm/twenty:v2.54.0@sha256:e64479a4daa9211864eb45ffdf15ce7a44a3664850dab06213105027538fce1e
+    depends_on: {tw-db: {condition: service_healthy}, tw-redis: {condition: service_healthy}}
+    ports: ["127.0.0.1:${AOSREAL_TWENTY_PORT}:3000"]
+    environment: &twenty_env
+      SERVER_URL: "http://127.0.0.1:${AOSREAL_TWENTY_PORT}"
+      PG_DATABASE_URL: "postgres://postgres:${AOSREAL_PG_PASSWORD}@tw-db:5432/default"
+      REDIS_URL: "redis://tw-redis:6379"
+      APP_SECRET: "${AOSREAL_APP_SECRET}"
+      STORAGE_TYPE: local
+      IS_MULTIWORKSPACE_ENABLED: "false"
+      IS_SIGN_UP_DISABLED: "false"
+      DISABLE_DB_MIGRATIONS: "false"
+      # Twenty's outbound HTTP (webhooks) refuses internal hosts unless they are listed (found by running it); only this host's own address, for the harness's receiver
+      OUTBOUND_HTTP_ALLOWED_INTERNAL_HOSTS: host.docker.internal
+    networks: [aosreal_net]
+  tw-worker:
+    image: twentycrm/twenty:v2.54.0@sha256:e64479a4daa9211864eb45ffdf15ce7a44a3664850dab06213105027538fce1e
+    depends_on: {tw-server: {condition: service_started}}
+    command: ["node", "dist/queue-worker/queue-worker"]
+    environment:
+      <<: *twenty_env
+      DISABLE_DB_MIGRATIONS: "true"
+      DISABLE_CRON_JOBS_REGISTRATION: "true"
+    networks: [aosreal_net]
+networks:
+  aosreal_net: {external: true, name: aosreal_net}

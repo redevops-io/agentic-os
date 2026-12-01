@@ -17,15 +17,19 @@ from agentic_os.integration.adapters import HttpAdapter
 from tests.outbound_world import T, World, chat_args, chat_policy, crm_grant
 
 
+def _handler(w):
+    def handler(req: httpx.Request) -> httpx.Response:
+        status, body = sim.handle_http(w.backend, req.method, req.url.raw_path.decode(), dict(req.headers), req.content)
+        return httpx.Response(status, json=body, headers={"retry-after": str(body.get("retry_after", 1))} if status == 429 else {})
+    return handler
+
+
 class HttpWorld(World):
     """The same world with every adapter an ``HttpAdapter`` over the simulator's REST surface."""
 
     def _factory(self, provider):
         def make(b, cred):
-            def handler(req: httpx.Request) -> httpx.Response:
-                status, body = sim.handle_http(self.backend, req.method, req.url.raw_path.decode(), dict(req.headers), req.content)
-                return httpx.Response(status, json=body)
-            return HttpAdapter(self.mint, provider=provider, base_url="http://crm.sim.invalid", credential=cred, transport=httpx.MockTransport(handler))
+            return HttpAdapter(self.mint, provider=provider, base_url="http://crm.sim.invalid", credential=cred, transport=httpx.MockTransport(_handler(self)))
         return make
 
 
@@ -46,7 +50,7 @@ def test_the_crm_operations_over_http_create_one_person_one_opportunity_and_move
     assert p2.output["provider_ref"] == p.output["provider_ref"] and len(w.backend.people()) == 1
     o = w.call("crm.opportunity.create", dict(binding_id="b-crm", person_ref=p.output["provider_ref"], name="Enquiry", idempotency_key="k-http-o", grant_id=g))
     s = w.call("crm.opportunity.update_stage", dict(binding_id="b-crm", opportunity_ref=o.output["provider_ref"], stage="WON", idempotency_key="k-http-s", grant_id=g))
-    assert s.output["state"] == "sent" and [x["stage"] for x in w.backend.opportunities()] == ["WON"]
+    assert s.output["state"] == "sent" and [x["stage"] for x in w.backend.opportunities()] == ["CUSTOMER"]   # W1's WON is Twenty's CUSTOMER (the adapter's stage map; a real Twenty answers 400 to WON)
 
 
 def test_a_gateway_timeout_from_the_provider_is_an_unknown_outcome_and_the_lookup_finds_the_record(w):
@@ -117,3 +121,55 @@ def test_no_credential_value_reaches_a_receipt_an_audit_row_a_card_or_the_outbox
             blob += json.dumps(con.execute(f"SELECT * FROM {name}").fetchall(), default=str)
     for secret in ("sim-key-mail", "sim-key-chat", "sim-key-crm"):
         assert secret not in blob, secret
+
+
+# ── what a real Twenty v2.54.0 did that the first simulator did not (real-service tier, 2026-11-30; docs/integrations/REAL_SERVICE_TIER.md) ──
+def _rest(w):
+    def go(method, path, body=None, key="sim-key-crm", params=None):
+        h = {"authorization": f"Bearer {key}"} if key else {}
+        target = path + ("?" + "&".join(f"{k}={v}" for k, v in params.items()) if params else "")
+        return sim.handle_http(w.backend, method, target, h, json.dumps(body).encode() if body is not None else b"")
+    return go
+
+
+def test_the_simulated_twenty_refuses_what_a_real_one_refused(w):
+    rest = _rest(w)
+    s, b = rest("POST", "/rest/people", {"name": {"firstName": "A", "lastName": "B"}, "emails": {"primaryEmail": "a@example.invalid"}, "source": "newsletter"})
+    assert s == 400 and "doesn't have any \"source\" field" in b["messages"][0]                       # the stock person has no source field
+    assert rest("POST", "/rest/people", {"emails": {"primaryEmail": "Dup@Example.invalid"}})[0] == 201
+    s, b = rest("POST", "/rest/people", {"emails": {"primaryEmail": "dup@example.invalid"}})
+    assert s == 400 and "duplicate entry" in b["messages"][0] and len(w.backend.people()) == 1             # unique, ignoring case
+    pid = rest("GET", "/rest/people")[1]["data"]["people"][0]["id"]
+    s, b = rest("POST", "/rest/opportunities", {"name": "x", "stage": "WON", "pointOfContactId": pid})
+    assert s == 400 and "Valid values are: NEW, SCREENING, MEETING, PROPOSAL, CUSTOMER" in b["messages"][0]
+    assert rest("PATCH", "/rest/opportunities/nope", {"stage": "MEETING"}) == (404, {"statusCode": 404, "error": "NotFoundException", "messages": ["Record not found"]})
+    assert rest("GET", "/rest/people", key="not-a-key")[0] == 401 and rest("GET", "/rest/people", key="")[0] == 403
+    assert len(rest("GET", "/rest/people", params={"filter": "emails.primaryEmail[eq]:DUP@example.invalid"})[1]["data"]["people"]) == 0          # eq is exact
+    assert len(rest("GET", "/rest/people", params={"filter": "emails.primaryEmail[ilike]:DUP@example.invalid"})[1]["data"]["people"]) == 1       # ilike is not
+
+
+def test_the_adapter_maps_stages_resolves_a_duplicate_and_does_not_send_a_source(w):
+    g = crm_grant(w)
+    a = w.call("crm.person.upsert", crm_args("k-real-1", "Mixed.Case@Example.invalid", grant_id=g, source="newsletter"))
+    b = w.call("crm.person.upsert", crm_args("k-real-2", "mixed.case@example.invalid", grant_id=g))                     # the same person written in another case
+    assert a.output["state"] == b.output["state"] == "sent" and a.output["provider_ref"] == b.output["provider_ref"] and len(w.backend.people()) == 1
+    o = w.call("crm.opportunity.create", dict(binding_id="b-crm", person_ref=a.output["provider_ref"], name="Enquiry", stage="NEW", idempotency_key="k-real-o", grant_id=g))
+    for key, logical, held in (("k-s1", "ENGAGED", "SCREENING"), ("k-s2", "MEETING", "MEETING"), ("k-s3", "WON", "CUSTOMER")):
+        r = w.call("crm.opportunity.update_stage", dict(binding_id="b-crm", opportunity_ref=o.output["provider_ref"], stage=logical, idempotency_key=key, grant_id=g))
+        assert r.output["state"] == "sent" and w.backend.opportunities()[0]["stage"] == held
+    r = w.call("crm.opportunity.update_stage", dict(binding_id="b-crm", opportunity_ref=o.output["provider_ref"], stage="LOST", idempotency_key="k-s4", grant_id=g))
+    assert r.output["state"] == "failed" and w.backend.opportunities()[0]["stage"] == "CUSTOMER"                         # no equivalent: refused before any request
+
+
+def test_a_429_is_waited_out_and_repeated_and_never_counted_as_done(w):
+    g = crm_grant(w)
+    waits = []
+    w.adapters["twenty"] = lambda b, cred: HttpAdapter(w.mint, provider="twenty", base_url="http://crm.sim.invalid", credential=cred, sleep=waits.append,
+                                                       transport=httpx.MockTransport(_handler(w)))
+    w.boundary.adapters = w.adapters
+    w.backend.arm_fault("crm_http", "rate_limited", 2)
+    r = w.call("crm.person.upsert", crm_args("k-429", grant_id=g))
+    assert r.output["state"] == "sent" and len(w.backend.people()) == 1 and waits == [1.0, 1.0]
+    w.backend.arm_fault("crm_http", "rate_limited", 50)                                                                    # never lets up: a definite refusal, nothing created
+    r = w.call("crm.person.upsert", crm_args("k-429b", "other@example.invalid", grant_id=g))
+    assert r.output["state"] == "failed" and r.output["code"] == "rejected" and len(w.backend.people()) == 1
