@@ -120,6 +120,8 @@ class W1Service:
         base = {b["provider"]: b.get("base_url", "") for b in cfg.get("bindings", [])}
         self.adapters = {prov: self._adapter(prov) for prov in {b["provider"] for b in cfg.get("bindings", [])}}
         self.boundary = OutboundBoundary(guard=self.guard, outbox=self.outbox, approvals=self.approvals, mint=self.mint, adapters=self.adapters, secrets=self.secrets, clock=clock)
+        self.extensions: List[Any] = []                  # workflows built over this service's boundary (W3): they add roles, timelines, descriptors, permissions
+        self.permissions, self.service_subjects = set(PERMISSIONS), set(SERVICE_SUBJECTS)
         self.registry = CapabilityRegistry()
         # The gateway of an installed app runs in the production profile, which refuses a gateway without durable authority: every service subject
         # (the worker, the scheduler, a mission, Sidekick) holds a stored, expiring envelope. The envelope bounds WHO may ask; it never stands in for
@@ -154,6 +156,19 @@ class W1Service:
     def _adapter(self, provider: str) -> Callable[[Any, str], HttpAdapter]:
         return lambda b, cred: HttpAdapter(self.mint, provider=provider, base_url=b.base_url, credential=cred, timeout=float(self.cfg.get("timeout_s", 8)))
 
+    def attach(self, ext: Any) -> None:
+        """Build another workflow over this service's boundary (W3). Its permissions and service subjects join the gateway's rules and its grants join each subject's
+        stored envelope; its roles, timelines and capability descriptors are what the generic integration screens then read."""
+        self.extensions.append(ext)
+        self.permissions |= set(getattr(ext, "permissions", ()))
+        self.service_subjects |= set(getattr(ext, "service_subjects", ()))
+        self._ensure_envelopes()
+        self._hub = None
+
+    def claimed(self, effect: Any) -> bool:
+        """Whether a workflow built over this one owns this effect, and so shows and decides it on its own card."""
+        return any(getattr(ext, "owns", lambda e: False)(effect) for ext in self.extensions)
+
     def _authority_key(self, gp: GatewayPrincipal) -> str:
         return "w1/sidekick" if gp.subject.startswith("sidekick:") else f"w1/{gp.subject.split(':')[0]}"
 
@@ -161,19 +176,20 @@ class W1Service:
         from dataclasses import replace   # noqa: PLC0415
         from agentic_os.mission.authority import AuthorityEnvelope, AutonomyBudget, Grant   # noqa: PLC0415
         now = self.clock()
-        for subject in ("worker:w1", "scheduler:w1", "mission:w1", "sidekick:person"):
+        grants = (Grant("comms.send", max_tier=2), Grant("crm.*", max_tier=1),
+                  *(Grant(pattern, max_tier=tier) for ext in getattr(self, "extensions", ()) for pattern, tier in getattr(ext, "grants", ())))
+        for subject in ("worker:w1", "scheduler:w1", "mission:w1", "sidekick:person", *(s for ext in getattr(self, "extensions", ()) for s in getattr(ext, "service_subjects", ()))):
             key = self._authority_key(GatewayPrincipal(Principal(subject, "service", (), self.tenant), workspace=self.tenant))
             cur = self.gw_authority.envelopes.get(key)
-            if cur is not None and cur.expires_at > now + 30 * 86400:
+            if cur is not None and cur.expires_at > now + 30 * 86400 and {g.capability for g in cur.grants} >= {g.capability for g in grants}:
                 continue
             env = AuthorityEnvelope(tenant=self.tenant, principal=subject, mission_id=key, goal="run workflow W1 through the outbound boundary",
-                                    grants=(Grant("comms.send", max_tier=2), Grant("crm.*", max_tier=1)), budget=AutonomyBudget(max_actions=1_000_000),
+                                    grants=grants, budget=AutonomyBudget(max_actions=1_000_000),
                                     issued_at=now, expires_at=now + 365 * 86400, revocation_epoch=self.gw_authority.envelopes.epoch(self.tenant))
             self.gw_authority.envelopes.put(env)
 
-    @staticmethod
-    def _authorize(principal: Principal, perm: str) -> bool:
-        return perm in PERMISSIONS and (principal.id in SERVICE_SUBJECTS or principal.id.startswith("sidekick:"))
+    def _authorize(self, principal: Principal, perm: str) -> bool:
+        return perm in self.permissions and (principal.id in self.service_subjects or principal.id.startswith("sidekick:"))
 
     def _ensure_app(self) -> None:
         try:
@@ -188,7 +204,11 @@ class W1Service:
 
     def roles(self) -> List[Dict[str, Any]]:
         extra = self.cfg.get("role_providers") or {}
-        return [{"id": rid, "label": label, "capabilities": list(caps), "providers": list(extra.get(rid) or provs)} for rid, label, caps, provs in self.ROLES]
+        own = [{"id": rid, "label": label, "capabilities": list(caps), "providers": list(extra.get(rid) or provs)} for rid, label, caps, provs in self.ROLES]
+        return own + [r for ext in self.extensions for r in ext.roles()]
+
+    def extra_capability_descriptors(self) -> List[Dict[str, Any]]:
+        return [d for ext in self.extensions for d in ext.capability_descriptors()]
 
     def route(self, role: str) -> str:
         return self.w1.route(self.tenant, role)
@@ -204,11 +224,11 @@ class W1Service:
         for f in self.w1.followups(self.tenant):
             if f["state"] in ("planned", "awaiting_approval") and f["args"].get("binding_id") == binding_id and f"messaging.{f['args'].get('channel')}" == role:
                 out.append({"kind": "followup", "id": f["id"], "consequence": "It is not sent through either connection. The workflow plans it again for the new one."})
-        return out
+        return out + [q for ext in self.extensions for q in ext.queued_for(role, binding_id)]
 
     @property
     def timelines(self) -> Dict[str, Any]:
-        return {"lead": LeadTimeline(self)}
+        return {"lead": LeadTimeline(self), **{k: v for ext in self.extensions for k, v in ext.timelines.items()}}
 
     # ── which standing authority the workflow runs under ─────────────────────────────────────────────
     @property
@@ -434,6 +454,8 @@ class OutboundApprovalSource:
         if row is None:
             return None
         e = effect_from_json(row["effect"])
+        if s.claimed(e):                                   # a post is decided on its own card (the bytes, the channel, the label): not as a "write to your CRM"
+            return None
         card = json.loads(row["card"] or "{}")
         fu = s.w1.followup_by_effect(effect_id)
         lead = s.w1.lead(fu["lead_id"]) if fu else s.w1.lead_by_email(t, e.subject) if e.subject else None
@@ -503,6 +525,9 @@ class OutboundApprovalSource:
     def decide(self, person: Any, record_id: str, *, decision: str, digest: str) -> None:
         s, t = self.svc, self.svc.tenant
         who = f"person:{person.principal}"
+        row = s.approvals.get(t, record_id)
+        if row is not None and s.claimed(effect_from_json(row["effect"])):
+            raise PermissionError("this belongs to another workflow's card: decide it there")
         fu = s.w1.followup_by_effect(record_id)
         if decision == "reject":
             if fu:

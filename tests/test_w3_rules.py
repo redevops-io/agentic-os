@@ -98,7 +98,8 @@ def test_the_inventory_has_the_new_capabilities_guarded_and_the_older_post_path_
     assert "social.request_post" in pathlib.Path(__file__).resolve().parents[1].joinpath("agentic_os/agent_gateway/media_capabilities.py").read_text()
 
 
-def test_the_proposed_vibexgen_profile_is_documentation_and_is_not_in_the_compose_file():
+def test_the_proposed_vibexgen_profile_is_applied_only_to_the_compose_file_and_the_launcher_list_and_to_no_release_file():
+    """On the VibeXGen phase 1 branch the proposal IS applied (the `media` profile and its INSTALLABLE_APPS row); the release files (gate, spec, tauri config) still do not mention it."""
     import pathlib
     root = pathlib.Path(__file__).resolve().parents[1]
     spec = yaml.safe_load((root / "docs/integrations/vibexgen_app.proposed.yaml").read_text())
@@ -107,6 +108,6 @@ def test_the_proposed_vibexgen_profile_is_documentation_and_is_not_in_the_compos
     assert spec["compose_profile"]["ports"][0].startswith("127.0.0.1:")                                                         # loopback only
     compose = (root / "deploy/apps/compose.yml").read_text()
     launcher = (root / "deploy/launcher/src-tauri/src/main.rs").read_text()
-    assert "vibexgen" not in compose.lower() and "profile: \"media\"" not in launcher                                          # nothing applied it
+    assert "vibexgen-operator:" in compose and "profile: \"media\"" in launcher and "127.0.0.1:${VIBEXGEN_OPERATOR_PORT" in compose
     for path in ("packaging/distribution-gate.json", "packaging/redevops-sidecar.spec", "deploy/launcher/src-tauri/tauri.conf.json"):
         assert "vibexgen" not in (root / path).read_text().lower(), path                                                       # and no release file mentions it

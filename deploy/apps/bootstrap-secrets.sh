@@ -92,6 +92,8 @@ gen() { # $1=name $2=value
 }
 gen AGENTIC_OS_APPROVAL_SECRET "$(hex32)"
 gen TWENTY_APP_SECRET "$(hex32)"
+gen VIBEXGEN_CONTROL_TOKEN "$(hex32)"
+gen VIBEXGEN_DOWNLOAD_TOKEN "$(hex32)"
 gen OUTREACH_BASIC_AUTH "operator:$(urlsafe24)"
 echo "  secrets file: $F"
 bundle_passwords

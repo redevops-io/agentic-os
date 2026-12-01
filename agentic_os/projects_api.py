@@ -3091,15 +3091,22 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
         from agentic_os.user_context import store as _ucs
         _followup.register(_caps)
         _w1 = None
+        _w3 = None
         import os as _os
         if _os.environ.get("AGENTIC_OS_W1_DIR", "").strip():       # workflow W1 (lead to conversion): opt-in; imported only then (it needs runtime-contracts' integration contracts)
             from agentic_os.integration import w1_service as _w1
             _w1.register_context(_caps)
+        if _os.environ.get("AGENTIC_OS_W3_DIR", "").strip():       # workflow W3 (a generated file to an approved post): opt-in, over W1's boundary; imported only then
+            from agentic_os.integration import w3_service as _w3
         if LocalAgentStore.from_env() is not None:                  # an installed desktop (its per-user directory is set), as for the agent routes above
             if _w1 is not None:
                 _approval_policies = {**_approval_policies, **_w1.install_from_env(
                     app, center=_pages.center if _pages is not None else None, app_store=getattr(app.state, "app_store", None),
                     context_store=_ucs.from_env(), require_person=desktop_api.require_local_person)}
+            if _w3 is not None:                                      # W3 stands on W1's service: without it the state route says so
+                _approval_policies = {**_approval_policies, **_w3.install_from_env(
+                    app, w1=getattr(app.state, "w1", None), center=_pages.center if _pages is not None else None, require_person=desktop_api.require_local_person,
+                    registry=_caps, context_store=_ucs.from_env())}
             _approval_policies = {**_approval_policies, **context_api.mount(
                 app, store=_ucs.from_env(), app_store=getattr(app.state, "app_store", None), registry=_caps)}
 

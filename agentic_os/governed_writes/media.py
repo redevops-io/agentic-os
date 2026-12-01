@@ -32,6 +32,7 @@ from agentic_os.governed_writes.apps import NotApplied, OutcomeUnknown, _Http
 from agentic_os.dispatch_guard import provider_effect
 
 VIBEXGEN_OPERATOR = "vibexgen"
+ASSET_SCHEMA = "aos.vibexgen-asset/v1"
 TENANT_HEADER = "X-Vibexgen-Tenant"          # whose file a download is: the media service gives one tenant's file to no other
 MAX_MEDIA_BYTES = 256 * 1024 * 1024
 MIN_LEAD_S = 15 * 60
@@ -94,16 +95,44 @@ class VibexgenOperator(_Http):
             raise (OutcomeUnknown if side_effecting else NotApplied)("the media service's answer had no result")
         return result
 
-    def download(self, asset: str, limit: int = MAX_MEDIA_BYTES, *, tenant: str = "") -> bytes:
+    def describe(self, asset: str, *, tenant: str = "") -> Optional[Dict[str, Any]]:
+        """The asset contract ``aos.vibexgen-asset/v1`` (docs/integrations/VIBEXGEN_ASSET_CONTRACT.md): what the media service says one file is, read from the stored
+        bytes at this moment. ``None`` when the service answers that there is no such file of this tenant's (an unknown file and another tenant's file are one answer);
+        :class:`NotApplied` when it cannot be asked or does not speak this version, which a caller must treat as "cannot tell", never as "no"."""
         import httpx  # noqa: PLC0415
         if not self.download_token:
             raise NotApplied("this deployment holds no download token for the media service (VIBEXGEN_DOWNLOAD_TOKEN)")
+        try:
+            with httpx.Client(timeout=min(self.timeout, 60.0), transport=self.transport) as client:
+                r = client.get(f"{self.base_url}/assets/{asset}/describe",
+                               headers={"Authorization": f"Bearer {self.download_token}", **({TENANT_HEADER: tenant} if tenant else {})})
+        except Exception as e:  # noqa: BLE001
+            raise NotApplied(f"the media service could not be asked ({type(e).__name__})") from None
+        if r.status_code == 404:
+            return None
+        if r.status_code != 200:
+            raise NotApplied(f"the media service would not describe the file (HTTP {r.status_code})")
+        try:
+            doc = r.json()
+        except ValueError:
+            raise NotApplied("the media service's description was not understood") from None
+        if not isinstance(doc, dict) or doc.get("schema") != ASSET_SCHEMA or doc.get("asset_id") != asset:
+            raise NotApplied(f"the media service does not speak {ASSET_SCHEMA} (it answered {str((doc or {}).get('schema'))[:60]})")
+        return doc
+
+    def download(self, asset: str, limit: int = MAX_MEDIA_BYTES, *, tenant: str = "", require_hash: bool = False) -> bytes:
+        """The file's bytes. The service names their SHA-256 in ``X-Content-SHA256``; when it does, the bytes must hash to it (``require_hash``: it must)."""
+        import httpx  # noqa: PLC0415
+        if not self.download_token:
+            raise NotApplied("this deployment holds no download token for the media service (VIBEXGEN_DOWNLOAD_TOKEN)")
+        named = ""
         try:
             with httpx.Client(timeout=self.timeout, transport=self.transport) as client:
                 headers = {"Authorization": f"Bearer {self.download_token}", **({TENANT_HEADER: tenant} if tenant else {})}
                 with client.stream("GET", f"{self.base_url}/assets/{asset}/download", headers=headers) as r:
                     if r.status_code != 200:
                         raise NotApplied(f"the media service would not give the file (HTTP {r.status_code})")
+                    named = r.headers.get("x-content-sha256", "").strip().lower()
                     data = bytearray()
                     for chunk in r.iter_bytes():
                         data += chunk
@@ -113,6 +142,9 @@ class VibexgenOperator(_Http):
             raise
         except Exception as e:  # noqa: BLE001
             raise NotApplied(f"the file could not be fetched ({type(e).__name__})") from None
+        if named or require_hash:
+            if not re.fullmatch(r"[0-9a-f]{64}", named) or hashlib.sha256(bytes(data)).hexdigest() != named:
+                raise NotApplied("the file did not arrive as the media service described it (its SHA-256 differs from X-Content-SHA256)")
         return bytes(data)
 
 

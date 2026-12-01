@@ -284,6 +284,11 @@ const INSTALLABLE_APPS: &[InstallableApp] = &[
         label: "Security & Compliance — multi-representation KYC + controls",
         tested_against: &["apps/compliance", "apps/control-tower"],
     },
+    InstallableApp {
+        profile: "media",
+        label: "Media — VibeXGen visual operator (make, edit and export pictures and videos; feeds publishing)",
+        tested_against: &["tests/test_w3_cross_app.py", "tests/test_w3_service.py", "vx-vibexgen-app tests/test_asset_contract.py"],
+    },
 ];
 
 fn agent_service_name(profile: &str) -> &'static str {
@@ -294,6 +299,7 @@ fn agent_service_name(profile: &str) -> &'static str {
         "finance" => "finance-agent",
         "customer-success" => "customer-success",
         "security-compliance" => "security-compliance",
+        "media" => "vibexgen-operator",
         _ => "",
     }
 }

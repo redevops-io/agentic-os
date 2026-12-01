@@ -206,7 +206,8 @@ class IntegrationHub:
             label, effect, card, standing, kinds = CAPABILITY_LABELS.get(n, (n, "record_write", "generic", None, []))
             out.append({"id": n, "label": label, "summary": summaries.get(n, "").split(". ")[0], "effect": effect, "approval": "mandatory", "card": card,
                         "standing_authority": standing, "roles": [r["id"] for r in roles if n in (r.get("capabilities") or [])]})
-        return out
+        extra = getattr(self.b, "extra_capability_descriptors", None)      # a workflow built over this one (W3) adds its own
+        return out + (list(extra()) if callable(extra) else [])
 
     def providers(self) -> List[Dict[str, Any]]:
         out = []

@@ -141,6 +141,7 @@ services:
       security-compliance: {condition: service_started, required: false}
       finance-agent: {condition: service_started, required: false}
       customer-success: {condition: service_started, required: false}
+      vibexgen-operator: {condition: service_started, required: false}
 
   # =========================================================================
   # The 6 governed domain agents (ENTERPRISE, private) — learning + discovery
@@ -293,6 +294,31 @@ services:
     volumes:
       - metabase_db:/var/lib/postgresql/data
 
+  # --- Media: the VibeXGen visual operator (make, edit and export pictures and videos; feeds publishing) ---------
+  # The image is built on this machine (it is not published): the VibeXGen repository's deploy/build-operator-image.sh, pinned to one agentic-os commit (docs/integrations/VIBEXGEN_PHASE1.md).
+  # NO ffmpeg is inside it. The person supplies one: put an ffmpeg (with the drawtext filter and an H.264 encoder) in VIBEXGEN_FFMPEG_DIR; without one the service starts, says so on /health
+  # and refuses every export (an AI-generated file cannot be exported without a label). Models: none bundled; a person connects one (VIBEXGEN_OPENAI_IMAGE_URL ... in docs/IMAGE_MODELS.md of VibeXGen).
+  vibexgen-operator:
+    image: ${VIBEXGEN_OPERATOR_IMAGE:-vibexgen-operator:p1-dev}
+    restart: unless-stopped
+    profiles: [media]
+    networks: [apps]
+    # loopback only on the host: the native sidecar reaches it here; nothing else on the network can
+    ports: ["127.0.0.1:${VIBEXGEN_OPERATOR_PORT:-8250}:8250"]
+    environment:
+      - PORT=8250
+      - VIBEXGEN_HOME=/data
+      - VIBEXGEN_FFMPEG=/opt/ffmpeg/ffmpeg
+      - AGENTIC_OS_APPROVAL_SECRET=${AGENTIC_OS_APPROVAL_SECRET:?run ./bootstrap-secrets.sh (README.md, existing installs)}
+      - AGENTIC_OS_CONTROL_TOKEN=${VIBEXGEN_CONTROL_TOKEN:?run ./bootstrap-secrets.sh (README.md, existing installs)}
+      - VIBEXGEN_DOWNLOAD_TOKEN=${VIBEXGEN_DOWNLOAD_TOKEN:?run ./bootstrap-secrets.sh (README.md, existing installs)}
+      - AGENTIC_OS_PERMISSIONS=${VIBEXGEN_PERMISSIONS:-off}      # the operator refuses to start on an unset value: `off` = deliberately standalone, `1` = enforce grants (owner decision)
+      - VIBEXGEN_LIBRARY_DIR=/library
+    volumes:
+      - vibexgen_data:/data
+      - ${VIBEXGEN_FFMPEG_DIR:-./media-ffmpeg}:/opt/ffmpeg:ro
+      - ${VIBEXGEN_LIBRARY_DIR:-./media-library}:/library:ro
+
   # --- Postiz (social) ----------------------------------------------------
   postiz:
     image: ghcr.io/gitroomhq/postiz-app@sha256:d2b37802e96757729fdea2d3d71287f841c2b619faa1cb4c21dac07df657fde1   # was ghcr.io/gitroomhq/postiz-app:latest
@@ -345,3 +371,4 @@ volumes:
   postiz_db:
   postiz_config:
   postiz_uploads:
+  vibexgen_data:

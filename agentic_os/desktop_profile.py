@@ -28,6 +28,11 @@ ENV_DASHBOARDS_FILE = "AGENTIC_OS_DASHBOARDS"
 ENV_LOCAL_AGENTS_DIR = "AGENTIC_OS_LOCAL_AGENTS_DIR"
 ENV_DASHBOARDS_DEFAULT_FILE = "AGENTIC_OS_DASHBOARDS_DEFAULT_FILE"
 ENV_CAPTURE_DB = "AGENTIC_OS_CAPTURE_DB"
+#: opt-in workflows: the lead workflow (W1), and publishing (W3) built over it. A directory holding w1.json / w3.json (integration/w1_service.py, integration/w3_service.py).
+ENV_W1_DIR = "AGENTIC_OS_W1_DIR"
+ENV_W3_DIR = "AGENTIC_OS_W3_DIR"
+#: the VibeXGen operator service W3 reads (the launcher's `media` Apps profile): where it is, and the secrets the profile generated
+ENV_VIBEXGEN = ("VIBEXGEN_OPERATOR_URL", "VIBEXGEN_CONTROL_TOKEN", "VIBEXGEN_DOWNLOAD_TOKEN")
 STATE_SUBDIR = "authority"
 _TRUE = ("1", "true", "yes", "on")
 
@@ -89,6 +94,12 @@ def apply(env: Optional[MutableMapping[str, str]] = None, home: Optional[str] = 
             env["AGENTIC_OS_WRITES_DIR"] = d + dsep + "writes"
         if not (env.get("AGENTIC_OS_APPS") or "").strip():
             env["AGENTIC_OS_APPS"] = "1"
+        # The opt-in workflows are mounted when the person has configured them: a directory with its own config file next to the other per-user state. Setting a
+        # variable for a directory that holds nothing would advertise a feature that only answers "not configured", so only an existing config is picked up.
+        for var, sub, cfg_file in ((ENV_W1_DIR, "w1", "w1.json"), (ENV_W3_DIR, "w3", "w3.json")):
+            candidate = d + dsep + sub
+            if not (env.get(var) or "").strip() and os.path.isfile(candidate + dsep + cfg_file):
+                env[var] = candidate
         if not (env.get(ENV_DASHBOARDS_FILE) or "").strip():
             default_file = env[ENV_DASHBOARDS_DIR] + dsep + "dashboards.yaml"
             env[ENV_DASHBOARDS_DEFAULT_FILE] = default_file

@@ -66,7 +66,9 @@ def mount(app: Any, *, center: Optional[ApprovalCenter], agents: Optional[Any], 
         require_local_person(request)
         return {"approvals": center is not None, "agents": agents is not None, "applications": app_store is not None,
                 "context": bool(getattr(app.state, "user_context", None) is not None),
-                "integrations": bool(getattr(app.state, "integration_ui", None) is not None)}
+                "integrations": bool(getattr(app.state, "integration_ui", None) is not None),
+                # publishing (W3) is offered only when it is configured AND stands on a running lead workflow: nothing is advertised that would only answer "not configured"
+                "publishing": bool(getattr(app.state, "w3", None) is not None)}
 
     # ── approvals: the shared center, as the signed-in pages use it ─────────────────────────────────────────────
     def _approval_routes() -> None:

@@ -64,6 +64,8 @@ function Set-IfMissing([string]$name, [string]$value) {
 }
 Set-IfMissing 'AGENTIC_OS_APPROVAL_SECRET' (New-Hex 32)
 Set-IfMissing 'TWENTY_APP_SECRET' (New-Hex 32)
+Set-IfMissing 'VIBEXGEN_CONTROL_TOKEN' (New-Hex 32)
+Set-IfMissing 'VIBEXGEN_DOWNLOAD_TOKEN' (New-Hex 32)
 Set-IfMissing 'OUTREACH_BASIC_AUTH' ('operator:' + (New-UrlSafe 24))
 Write-Host "  secrets file: $file"
 & (Join-Path $PSScriptRoot 'bundle-passwords.ps1')

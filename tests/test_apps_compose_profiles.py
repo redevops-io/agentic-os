@@ -23,6 +23,7 @@ AGENT_SERVICE = {
     "finance": "finance-agent",
     "customer-success": "customer-success",
     "security-compliance": "security-compliance",
+    "media": "vibexgen-operator",
 }
 AGENTS = set(AGENT_SERVICE)              # profile names
 AGENT_SVC_NAMES = set(AGENT_SERVICE.values())   # the services those profiles belong to
@@ -100,4 +101,16 @@ def test_no_seventh_profile_or_stray_agent_name_slipped_in():
     all_profiles: set[str] = set()
     for svc in SERVICES.values():
         all_profiles |= set(svc.get("profiles") or [])
-    assert all_profiles == AGENTS, f"profiles in use {all_profiles} must equal exactly the 6 known agents {AGENTS}"
+    assert all_profiles == AGENTS, f"profiles in use {all_profiles} must equal exactly the known profiles {AGENTS}"
+
+
+def test_the_media_profile_is_loopback_only_has_no_bundled_ffmpeg_and_needs_its_secrets():
+    svc = SERVICES["vibexgen-operator"]
+    assert svc["profiles"] == ["media"]
+    assert all(p.startswith("127.0.0.1:") for p in svc["ports"]), "the operator is published on loopback only"
+    env = "\n".join(svc["environment"])
+    assert "AGENTIC_OS_APPROVAL_SECRET=${AGENTIC_OS_APPROVAL_SECRET:?" in env and "AGENTIC_OS_CONTROL_TOKEN=${VIBEXGEN_CONTROL_TOKEN:?" in env and "VIBEXGEN_DOWNLOAD_TOKEN=${VIBEXGEN_DOWNLOAD_TOKEN:?" in env, "the secrets are required, never defaulted"
+    assert "VIBEXGEN_FFMPEG=/opt/ffmpeg/ffmpeg" in env and any(v.endswith(":/opt/ffmpeg:ro") for v in svc["volumes"]), "ffmpeg is the person's, mounted read-only"
+    assert "vibexgen_data" in COMPOSE["volumes"]
+    secrets_script = (ROOT / "deploy" / "apps" / "bootstrap-secrets.sh").read_text()
+    assert "gen VIBEXGEN_CONTROL_TOKEN" in secrets_script and "gen VIBEXGEN_DOWNLOAD_TOKEN" in secrets_script

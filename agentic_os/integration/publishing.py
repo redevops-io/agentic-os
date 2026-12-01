@@ -136,6 +136,42 @@ class LedgerAssetSource:
         return self.operator.download(media.asset_id(asset_id), tenant=tenant)
 
 
+class OperatorAssetSource:
+    """VibeXGen files as the media service itself describes them (``aos.vibexgen-asset/v1``, docs/integrations/VIBEXGEN_ASSET_CONTRACT.md): the SHA-256 is that of the stored
+    bytes at the moment of asking, the AI label counts as burned in only when the exporter's record is bound to those bytes, and a file that is not a finished export is not
+    postable. Nothing is taken from a ledger of this side's own making, so a file that changed, or was never exported, cannot be approved. A service that cannot be asked is
+    :class:`NotApplied` (the policy reads that as "cannot tell": a transient refusal, never "no such file")."""
+
+    def __init__(self, operator: Any, ledger: Optional[media.Ledger] = None) -> None:
+        self.operator, self.ledger = operator, ledger
+
+    def describe(self, tenant: str, asset_id: str) -> Optional[AssetInfo]:
+        try:
+            raw = media.asset_id(asset_id)
+        except ValueError:
+            return None
+        doc = self.operator.describe(raw, tenant=tenant)
+        if doc is None:
+            return None
+        exp, label, prov = doc.get("export") or {}, doc.get("ai_label") or {}, doc.get("provenance") or {}
+        finished = exp.get("state") == "finished_export" and exp.get("downloadable") is True and (doc.get("integrity") or {}).get("matches") is True
+        sources = []
+        for step in prov.get("lineage") or []:
+            if step.get("library_item"):
+                sources.append(f"library item {step['library_item']}")
+            if step.get("model"):
+                sources.append(f"generated {step.get('asset_id')}")
+        if prov.get("model"):
+            sources.append(f"generated {raw}")
+        ai = bool(doc.get("ai_generated"))
+        return AssetInfo(media.public_id(raw), str(doc.get("sha256") or ""), int(doc.get("bytes") or 0), str(doc.get("media_type") or ""),
+                         str(exp.get("target") or "") if finished else "", ai, "burn" if (ai and label.get("verified") is True and label.get("mode") == "burn") else "",
+                         tuple(sorted(set(sources))))
+
+    def fetch(self, tenant: str, asset_id: str) -> bytes:
+        return self.operator.download(media.asset_id(asset_id), tenant=tenant, require_hash=True)
+
+
 class MemoryAssetSource:
     """Files held in memory: for an app whose output is not in VibeXGen's ledger, and for tests. ``put`` records the SHA-256 of the bytes it is given."""
 
