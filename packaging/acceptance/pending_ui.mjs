@@ -4,8 +4,13 @@
 //   node pending_ui.mjs <path to redevops-sidecar> <result.json> [<directory for screenshots and the JSON evidence>]
 //   needs: playwright (or @playwright/test) resolvable from $PW_ROOT (a directory with node_modules), Chromium installed for Playwright.
 //
-// This run NAVIGATES into each screen before it reads it, so it only ever tests a freshly opened screen. Screens that are left open are
-// open_screens_ui.mjs. No step here waits a fixed time and then judges: each waits for a condition, with a stated limit.
+// This run NAVIGATES into each screen before it reads it, so it only ever tests a freshly opened screen: what it proves is that every screen, once opened,
+// agrees with the app about what waits, after each change, without a restart of the app. It proves nothing about a screen that is LEFT OPEN while things change;
+// that is open_screens_ui.mjs, and no claim made here may be read as one. No step here waits a fixed time and then judges: each waits for a condition, with a
+// stated limit, and a press or a wait that fails is a failure, not a skipped step.
+//
+//   AA_UI_DIR=<a built UI directory>: serve that UI instead of the one inside the sidecar (to qualify a UI change before it is pinned). The result says which
+//   UI it ran against (ui: {override, assets}); a run with an override is NOT evidence about the pinned bundle.
 //
 // The sidecar runs in a throwaway profile. The waiting item arrives the way a real one does: the person connects an agent on the app's own screen
 // (the only place that gives the permission to propose an install), and the agent proposes through the gateway with its own token. The page only
@@ -29,6 +34,7 @@ const env = { PATH: process.env.PATH, HOME: home, USERPROFILE: home, LOCALAPPDAT
   XDG_DATA_HOME: path.join(home, 'share'), TMPDIR: process.env.TMPDIR || os.tmpdir(), TEMP: process.env.TEMP || os.tmpdir(), TMP: process.env.TMP || os.tmpdir(),
   SYSTEMROOT: process.env.SYSTEMROOT || '', LANG: 'C.UTF-8', PROJECTS_PORT: String(port) };
 if (process.env.PYTHONPATH) env.PYTHONPATH = process.env.PYTHONPATH;
+if (process.env.AA_UI_DIR) env.PROJECTS_UI_DIR = path.resolve(process.env.AA_UI_DIR);
 const proc = spawn(side, ['serve', '--exit-on-stdin-eof'], { env, stdio: ['pipe', 'pipe', 'pipe'] });
 let log = ''; proc.stdout.on('data', (d) => log += d); proc.stderr.on('data', (d) => log += d);
 let url; for (let i = 0; i < 120 && !url && proc.exitCode === null; i++) { await sleep(1000); const m = log.match(/https?:\/\/127\.0\.0\.1:\d+\/#lc=[A-Za-z0-9_-]+/); if (m) url = m[0]; }
@@ -58,11 +64,13 @@ const settle = async () => {
   while (Date.now() - t0 < SETTLE_LIMIT_MS) {
     const t = await p.evaluate(() => (document.querySelector('section.content')?.innerText || '').trim()).catch(() => '');
     if (t && !/^(today\s*)?(loading|checking the deployment)/i.test(t) && t === last) return;
-    last = t; await p.waitForTimeout(300);                                    // the poll interval, not the condition
+    last = t; await sleep(300);                                               // the poll interval, not the condition
   }
+  throw new Error(`the screen did not settle within ${SETTLE_LIMIT_MS / 1000} s: ${(last || '').replace(/\s+/g, ' ').slice(0, 200)}`);
 };
 // wait for the screen to say something (a pattern), within the limit; the caller's assertion reports what it said instead
-const says = (re) => p.waitForFunction((src) => new RegExp(src, 'i').test(document.querySelector('section.content, main')?.innerText || ''), re.source, { timeout: SETTLE_LIMIT_MS }).catch(() => { });
+const says = (re) => p.waitForFunction((src) => new RegExp(src, 'i').test(document.querySelector('section.content, main')?.innerText || ''), re.source, { timeout: SETTLE_LIMIT_MS })
+  .catch(async () => { throw new Error(`the screen never said ${re}: ${(await p.locator('section.content, main').first().innerText().catch(() => '')).replace(/\s+/g, ' ').slice(0, 200)}`); });
 const badge = async (name) => { const b = nav(name).locator('.badge'); return (await b.count()) ? (await b.first().innerText()).trim() : ''; };
 const shot = async (label) => { if (evDir) await p.screenshot({ path: path.join(evDir, label.replace(/[^a-z0-9]+/gi, '-').toLowerCase() + '.png') }).catch(() => { }); };
 
@@ -90,8 +98,8 @@ const readAll = async (label) => {
   U.attentionRows = (await p.locator('section.content .card .row').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim());
   U.attentionHeading = (await p.locator('section.content h1').first().innerText().catch(() => '')).trim();
   await shot(label + ' attention');
-  await p.getByRole('button', { name: 'Dashboards', exact: true }).first().click().catch(() => { }); await settle();
-  await p.locator('main button, section button').filter({ hasText: /^\s*Portfolio health\s*$/ }).first().click({ timeout: SETTLE_LIMIT_MS }).catch(() => { });
+  await p.getByRole('button', { name: 'Dashboards', exact: true }).first().click({ timeout: SETTLE_LIMIT_MS }); await settle();
+  await p.locator('main button, section button').filter({ hasText: /^\s*Portfolio health\s*$/ }).first().click({ timeout: SETTLE_LIMIT_MS });
   await says(/waiting for a person/); await settle();
   const pt = (await p.locator('main, section.content').first().innerText().catch(() => '')).replace(/\s+/g, ' ');
   U.portfolioText = pt.slice(0, 600);
@@ -103,7 +111,8 @@ const readAll = async (label) => {
   const ask = p.getByLabel('Ask Sidekick').first();
   await ask.fill('what needs me today?', { timeout: SETTLE_LIMIT_MS }); await ask.press('Enter');
   // a new reply to the question (the first opening also adds the panel's greeting), and no "still working" line
-  await p.waitForFunction((n) => { const m = [...document.querySelectorAll('.msg.sk')]; const you = document.querySelectorAll('.msg.you').length; return you > 0 && m.length > Math.max(n, 1) && !document.querySelector('aside.sk [role="status"] .msg.sk'); }, had, { timeout: SETTLE_LIMIT_MS }).catch(() => { });
+  await p.waitForFunction((n) => { const m = [...document.querySelectorAll('.msg.sk')]; const you = document.querySelectorAll('.msg.you').length; return you > 0 && m.length > Math.max(n, 1) && !document.querySelector('aside.sk [role="status"] .msg.sk'); }, had, { timeout: SETTLE_LIMIT_MS })
+    .catch(() => { throw new Error(`Sidekick gave no answer within ${SETTLE_LIMIT_MS / 1000} s`); });
   U.sidekick = (await p.locator('.msg.sk').last().innerText()).replace(/\s+/g, ' ').trim();
   await shot(label + ' sidekick');
   evidence.push({ label, api: A, ui: U });
@@ -137,19 +146,26 @@ const decideInUi = async (title, button) => {
   await p.locator('section.content h1').filter({ hasText: title }).first().waitFor({ timeout: 10000 }).catch(async () => { throw new Error('the detail is not for ' + title + '; the screen shows: ' + (await p.locator('section.content').first().innerText()).replace(/\s+/g, ' ').slice(0, 200)); });
   const answered = p.waitForResponse((r) => /\/api\/approvals\/.+\/decision$/.test(new URL(r.url()).pathname), { timeout: SETTLE_LIMIT_MS });
   await p.getByRole('button', { name: button, exact: true }).click({ timeout: SETTLE_LIMIT_MS }); await answered;
-  await p.getByRole('button', { name: button, exact: true }).waitFor({ state: 'detached', timeout: SETTLE_LIMIT_MS }).catch(() => { }); await settle();
+  await p.getByRole('button', { name: button, exact: true }).waitFor({ state: 'detached', timeout: SETTLE_LIMIT_MS })
+    .catch(() => { throw new Error(`the ${button} button was still offered ${SETTLE_LIMIT_MS / 1000} s after the app answered the decision`); }); await settle();
   return (await p.locator('section.content').first().innerText()).replace(/\s+/g, ' ').slice(0, 300);
 };
 
+let ui = { override: !!process.env.AA_UI_DIR, assets: [] };
 try {
   assert(url, 'the sidecar did not print its URL:\n' + log.slice(-800));
   await p.goto(url); await says(/need your decision|nothing needs you/); await settle();
+  ui.assets = await p.evaluate(() => [...document.querySelectorAll('script[src],link[rel=stylesheet]')].map((e) => (e.getAttribute('src') || e.getAttribute('href') || '').split('/').pop()));
+  if (process.env.AA_UI_DIR) {
+    const index = fs.readFileSync(path.join(path.resolve(process.env.AA_UI_DIR), 'index.html'), 'utf8');
+    assert(ui.assets.some((a) => /^index-.*\.js$/.test(a) && index.includes(a)), 'AA_UI_DIR was not what the sidecar served: ' + ui.assets);
+  }
   await check('nothing waiting: the badge, the Approvals list, Today, Attention and Sidekick all say nothing waits', async () => agree(0, await readAll('0-none')));
   agent = await connect('acceptance agent');
   let r1, r2;
-  await check('one waiting (an agent proposed through the gateway): every surface shows 1, the same item, without a reload', async () => {
+  await check('one waiting (an agent proposed through the gateway): every surface, opened after the proposal, shows 1, the same item', async () => {
     r1 = await propose(agent, 'visit-log', 'Visit log'); const got = await until(1, '1-one'); return agree(1, got); });
-  await check('a second waiting: every surface shows 2, the same two', async () => { r2 = await propose(agent, 'site-notes', 'Site notes'); return agree(2, await until(2, '2-two')); });
+  await check('a second waiting: every surface, opened after it, shows 2, the same two', async () => { r2 = await propose(agent, 'site-notes', 'Site notes'); return agree(2, await until(2, '2-two')); });
   await check('the person REJECTS one with the real button: every surface drops to 1 without a restart, and it is the other one that remains', async () => {
     const said = await decideInUi('Install the application Visit log version 1', 'Reject'); const got = await until(1, '3-after-reject');
     assert(got.A.approvals[0].title.includes('Site notes'), 'the wrong one remained: ' + JSON.stringify(got.A.approvals)); return said + ' || ' + agree(1, got); });
@@ -167,8 +183,8 @@ await browser.close().catch(() => { });
 try { proc.stdin.end(); } catch { }
 await Promise.race([new Promise((r) => proc.once('exit', r)), sleep(5000)]); try { proc.kill(); } catch { }
 const failed = results.filter((r) => r.status !== 'PASS');
-const out = { passed: results.length - failed.length, failed: failed.length, results, lags, evidence };
+const out = { passed: results.length - failed.length, failed: failed.length, ui, results, lags, evidence };
 if (outFile) fs.writeFileSync(outFile, JSON.stringify(out, null, 1));
 if (evDir) fs.writeFileSync(path.join(evDir, 'pending_ui_evidence.json'), JSON.stringify(out, null, 1));
-console.log(`${out.passed} passed, ${out.failed} failed`);
+console.log(`${out.passed} passed, ${out.failed} failed${ui.override ? ' (UI OVERRIDE: not the pinned bundle)' : ''}`);
 process.exit(failed.length ? 1 : 0);
