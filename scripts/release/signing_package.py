@@ -53,7 +53,7 @@ PIN_FILES = (
     "packaging/signing/release-signing-key.pub", "packaging/signing/release/fill_scope_window.sh", "packaging/signing/release/check_scope_parse.sh",
     "packaging/macos/sidecar.entitlements.plist", "packaging/identity.json", "packaging/distribution-gate.json", "packaging/check-distribution-gate.py",
     "packaging/legal-allowed-signers", "packaging/notices/check_about.py", "packaging/notices/generate_about.py", "agentic_os/about_record.py",
-    "scripts/release/signing_package.py", "scripts/release/verify_signed.py", MANIFEST, APPROVAL, APPROVAL + ".sig",
+    "scripts/release/signing_package.py", "scripts/release/verify_signed.py", "scripts/release/privacy_scan.py", MANIFEST, APPROVAL, APPROVAL + ".sig",
 )
 RUN_DIRECTLY = ("packaging/signing/sign_and_notarize_r0prime_macos_v3.sh", "packaging/signing/sign_windows_r0prime_v3.sh", "packaging/signing/sign_manifest_sshsig.sh")   # started as ./script (privileged shebang)
 WINDOW_PH = "<<OWNER-WINDOW: tools/fill_scope_window.sh>>"

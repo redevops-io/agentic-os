@@ -63,6 +63,32 @@ r0p_fix_path() {
 # as the mode is known. (The unit tests run a copy of the library in which the next line is replaced by a no-op; that copy has another sha256.)
 r0p_no_test_switch() { if [ -n "${R0P_ALLOW_NONSYSTEM_TOOLS:-}" ]; then die "R0P_ALLOW_NONSYSTEM_TOOLS (a unit-test switch) is refused in --real"; fi; }   # R0P-TEST-PATCH-POINT
 
+# ---------------------------------------------------------------- publication privacy
+# An evidence file is published as a release asset. These keep the operator's account name and home directory out of it AT THE SOURCE: every
+# line is redacted before it reaches the file, and the finished file is refused if anything is left. Nothing here names a person: home paths and
+# the owner column of `ls -l` are found by shape, the account name is asked for at run time. scripts/release/privacy_scan.py checks again
+# before publication.
+r0p_account() { /usr/bin/id -un 2>/dev/null || true; }
+r0p_privacy_redact() { # stdin -> stdout
+  R0P_RH="${HOME:-}" R0P_RU="$(r0p_account)" /usr/bin/perl -pe '
+    BEGIN {
+      ($h, $u) = ($ENV{R0P_RH}, $ENV{R0P_RU}); $h =~ s{/+$}{};
+      $keep = qr{(?:runner|runneradmin|Shared|linuxbrew)(?![A-Za-z0-9._~-])};
+      $name = qr{[A-Za-z0-9\x80-\xff][A-Za-z0-9._~\x80-\xff-]*};
+    }
+    if (length($h) > 5 && $h !~ m{/$keep$}) { s{\Q$h\E(?![A-Za-z0-9])}{<home>}g }
+    s{/(?:Users|home)/+(?!$keep)$name}{<home>}g;
+    s{(?:[A-Za-z]:)?\\+Users\\+(?!$keep)$name}{<home>}gi;
+    s{(?<=[/\\])-(?:Users|home)-(?!$keep)[A-Za-z0-9._~]+}{-<home>}g;
+    s{^([ \t|>]*[-dlbcps][-rwxsStTl]{9}[\@+.]?[ \t]+\d+[ \t]+)(?!(?:root|runner|wheel|staff|nobody)(?![^ \t\n])|<|_|\d+(?![^ \t\n]))[^ \t\n]+}{$1<user>};
+    if (length($u) >= 3 && $u !~ /^(?:root|runner|runneradmin|admin|user|ubuntu)$/i) { s{(?<![A-Za-z0-9])\Q$u\E(?![A-Za-z0-9])}{<user>}gi }
+  '
+}
+r0p_privacy_assert() { # FILE : die unless the redaction has nothing left to remove (also fails when the redaction itself cannot run)
+  [ -s "$1" ] || die "privacy: the evidence file is missing or empty"
+  r0p_privacy_redact <"$1" | /usr/bin/cmp -s - "$1" || die "privacy: the evidence file still holds an account name or a home path; it must not be published"
+}
+
 # private temp directory (0700) for scope copies and the like; removed by r0p_tmp_cleanup
 r0p_mktmp() {
   R0P_TMP="$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/r0p.XXXXXXXX")" || die "cannot create a private temp directory"

@@ -326,8 +326,9 @@ FINISHED=0; MOUNTS=(); FAIL_NOTE=""; LEDGER_STARTED=0; NOTARY_PID=""
 
 out() { printf '%s\n' "$*"; if [ -n "$TRANSCRIPT" ]; then printf '%s\n' "$*" >>"$TRANSCRIPT"; fi; return 0; }
 say() { out "== $*"; }
-ev() { if [ "$PLAN" = 0 ]; then printf '%s\n' "$*" >>"$EVIDENCE"; fi; return 0; }
-evblock() { if [ "$PLAN" = 0 ]; then { printf -- '--- %s\n' "$1"; shift; "$@" 2>&1 || true; echo; } >>"$EVIDENCE"; fi; return 0; }
+# everything that enters EVIDENCE.txt goes through r0p_privacy_redact: the file is published, so the account name and home path never reach it
+ev() { if [ "$PLAN" = 0 ]; then printf '%s\n' "$*" | r0p_privacy_redact >>"$EVIDENCE"; fi; return 0; }
+evblock() { if [ "$PLAN" = 0 ]; then { printf -- '--- %s\n' "$1"; shift; "$@" 2>&1 || true; echo; } | r0p_privacy_redact >>"$EVIDENCE"; fi; return 0; }
 fail() { FAIL_NOTE="$*"; out "ERROR: $*"; exit 1; }
 qcmd() { local s="" a; for a in "$@"; do s="$s$(printf '%q' "$a") "; done; printf '%s' "${s% }"; }
 # run: print the command (it is a plan line in --dry-run), execute it otherwise, append its output to the transcript
@@ -520,7 +521,7 @@ else
   ev ""; ev "INPUT binaries (before signing; ad-hoc/linker-signed by the build):"
   ev "  $MAIN_EXE sha256=$(sha "$MACOS/$MAIN_EXE")"; ev "  $SIDECAR_EXE sha256=$(sha "$MACOS/$SIDECAR_EXE")"
   ev "  Info.plist sha256=$(sha "$PL"); Licenses files: $NLIC"
-  { printf -- '--- Info.plist keys\n'; plutil -p "$PL" | grep -E 'CFBundleIdentifier|CFBundleShortVersionString|CFBundleVersion|LSMinimumSystemVersion|CFBundleExecutable|RedevopsReleaseLine' || true; echo; } >>"$EVIDENCE"
+  { printf -- '--- Info.plist keys\n'; plutil -p "$PL" | grep -E 'CFBundleIdentifier|CFBundleShortVersionString|CFBundleVersion|LSMinimumSystemVersion|CFBundleExecutable|RedevopsReleaseLine' || true; echo; } | r0p_privacy_redact >>"$EVIDENCE"
   out "  layout OK: 2 executables (arm64), $NLIC licence files, identity matches identity.json"
 fi
 
@@ -796,6 +797,7 @@ rmdir "$OUT_DIR/verify/mnt" 2>/dev/null || true
 rmdir "$OUT_DIR/notary" 2>/dev/null || true
 rmdir "$WORK" 2>/dev/null || ev "WARNING: $WORK not empty and left in place"
 ev ""; ev "OUT-DIR CONTENT AFTER TIDY: the dmg, EVIDENCE.txt, TRANSCRIPT.txt(+.sha256), OUTPUT.sha256, codesign/, notary/, verify/*.txt. Removed: staged app copy, rw.dmg, input copy, app copied out of the output dmg."
+r0p_privacy_assert "$EVIDENCE"
 FINISHED=1
 say "done. Evidence: $EVIDENCE"
 out "output dmg: $OUT_DMG"; out "sha256: $FINAL_SHA"

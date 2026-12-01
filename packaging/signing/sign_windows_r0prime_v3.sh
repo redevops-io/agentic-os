@@ -747,7 +747,8 @@ EVID_TMP="$OUTDIR/EVIDENCE.txt.tmp"
   if [ "$MODE" = throwaway-test ]; then echo "  * THROWAWAY-TEST: signed with a throwaway key; the signatures are NOT trusted by Windows."; fi
   echo
   echo "RESULT: signify verification PASS"
-} 2>&1 | scrub > "$EVID_TMP"
+} 2>&1 | scrub | r0p_privacy_redact > "$EVID_TMP"
+r0p_privacy_assert "$EVID_TMP"   # the evidence is published: no account name or home path may be left in it
 
 # ---- release: move the verified files into --outdir (rename inside one file system), then checksums ----------------
 i=0
