@@ -16,8 +16,8 @@ results = []; T0 = time.time()
 
 
 def record(name, status, detail=""):
-    results.append({"name": name, "status": status, "detail": str(detail)[:600]})
-    print(f"{status:<12}{name}" + (f"  | {str(detail)[:400]}" if detail else "").replace("\n", " / "), flush=True)
+    results.append({"name": name, "status": status, "detail": str(detail)[:900]})
+    print(f"{status:<12}{name}" + (f"  | {str(detail)[:800]}" if detail else "").replace("\n", " / "), flush=True)
 
 
 def check(name, fn):
@@ -209,6 +209,15 @@ def t_stop():
     return text("out").replace("\n", " ")[:100]
 
 
+def related_processes():
+    """For a failure message: is it the launcher that still runs (the driver did not end the app it started), or only its service?"""
+    if sys.platform == "win32":
+        r = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True)
+        return "; ".join(l.split('","')[0].strip('"') + " " + l.split('","')[1] for l in r.stdout.splitlines() if re.search(r"agentic|redevops", l, re.I))[:500]
+    r = subprocess.run(["ps", "-eo", "pid=,ppid=,args="], capture_output=True, text=True)
+    return "; ".join(" ".join(l.split())[:140] for l in r.stdout.splitlines() if re.search(r"agentic-r0prime|redevops-sidecar|AppRun|AppImage", l))[:500]
+
+
 def t_quit_cleans_up():
     driver.find_element(By.ID, "start").click()
     WebDriverWait(driver, 180).until(lambda d: "Running at" in text("out") or text("out").startswith("Error"))
@@ -218,7 +227,7 @@ def t_quit_cleans_up():
         if not listening(port) and not sidecars():
             break
         time.sleep(0.5)
-    assert not listening(port) and not sidecars(), "the control plane outlived the launcher window"
+    assert not listening(port) and not sidecars(), "the control plane outlived the launcher window | still running: " + related_processes()
     return "closing the window stopped the control plane it started"
 
 
