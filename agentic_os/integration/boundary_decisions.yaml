@@ -355,8 +355,6 @@ modules:
   # ═══ this deployment's own services, secrets and processes ═════════════════════════════════════════
   agentic_os/mission/bridge.py: {provider: "peer operators of this deployment", effect: write, enforcement: LOCAL, note: "the operator transport: invokes capabilities of operators in the stack; their own effects are inventoried at the operator (apps/*)"}
   agentic_os/mission/util.py: {provider: "peer operators of this deployment", effect: write, enforcement: LOCAL, note: "the operator transport (post_json)"}
-  agentic_os/integrations/aosdd/cli.py: {provider: "the AOSDD operator (this deployment)", effect: write, enforcement: LOCAL, note: "a transport to this deployment's own AOSDD service"}
-  agentic_os/integrations/aosdd/http.py: {provider: "the AOSDD operator (this deployment)", effect: write, enforcement: LOCAL, note: "a transport to this deployment's own AOSDD service"}
   agentic_os/dashboards/report_junit.py: {provider: "this deployment's dashboards", effect: write, enforcement: LOCAL, note: "posts a test report to the deployment's own dashboards service"}
   agentic_os/secrets/stores.py: {provider: "the user's own secret store (keyring, encrypted file, Vault)", effect: write, enforcement: LOCAL, note: "stores the user's own credentials; not a third-party effect"}
 
