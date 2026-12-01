@@ -60,9 +60,12 @@ try {
     await p.locator('a,button').filter({ hasText: /Your context/ }).first().click(); await p.getByRole('tablist', { name: 'Your context' }).waitFor({ timeout: 15000 }); return 'nav entry present';
   });
   const tabs = ['What Sidekick knows', 'Add or edit', 'Workflows you define', 'What Sidekick will use', 'Import and export', 'Your folders', 'Where your words may go', 'Remove everything'];
+  const panels = new Map();
   for (const t of tabs) await check(`screen "${t}" loads from the real backend with no failed request, no console error and no serious accessibility violation`, async () => {
     const f0 = failed.length, c0 = consoleErrors.length; await tab(t); await settled(p, 'the screen "' + t + '"', { quietMs: 500 });
-    assert(failed.length === f0, 'failed requests: ' + failed.slice(f0).join('; ')); assert(consoleErrors.length === c0, 'console: ' + consoleErrors.slice(c0).join('; ')); return await axe(t);
+    assert(failed.length === f0, 'failed requests: ' + failed.slice(f0).join('; ')); assert(consoleErrors.length === c0, 'console: ' + consoleErrors.slice(c0).join('; '));
+    const panel = (await p.locator('.ctx-panel').innerText()).trim(); assert(panel, 'the tab shows an empty panel'); assert(!panels.has(panel), 'the panel is the one of "' + panels.get(panel) + '": this tab showed nothing of its own'); panels.set(panel, t);
+    return await axe(t);
   });
   await check('data comes in through the product: three applications with records, and a registered folder', async () => {
     const st = (b) => b.state === undefined ? 0 : 0;
@@ -131,7 +134,7 @@ try {
     const t = await p.locator('aside[aria-label="Sidekick"]').innerText(); assert(/Quoted from your documents/.test(t), 'no evidence label: ' + t.slice(0, 300));
     assert(!/\bverified\b/i.test(t.replace(/not verified/gi, '')), 'the word verified appears outside "not verified"'); return 'labelled';
   });
-  await check('a connected agent reads nothing until the person chooses which documents it may read; the screen offers that choice', async () => {
+  await check('no source is allowed to a newly connected agent by default, and the Agents screen offers the person that choice', async () => {
     const ag = await api('POST', '/api/local-agents', { name: 'width test agent', grants: ['projects.read', 'sources.read', 'knowledge.read'], days: 1, client: 'generic' }); assert(ag.status === 200, JSON.stringify(ag.json).slice(0, 200));
     const list = (await api('GET', `/api/local-agents/${ag.json.agent_id || ag.json.id || ag.json.agent?.id}/sources`)); assert(list.status === 200 && list.json.sources.every((x) => x.allowed === false), 'sources not all unauthorized by default: ' + JSON.stringify(list.json).slice(0, 200));
     await p.locator('a,button').filter({ hasText: /Connections/ }).first().click(); await p.getByRole('button', { name: 'Agents', exact: true }).click();

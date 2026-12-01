@@ -169,7 +169,7 @@ def verify(sidecar: str, home: str, seed_file: str) -> None:
             status, out = app.agent(token, "projects.list")
             check("upgrade: its token and stored authority still work", status == 200 and out.get("status") == "ok", [status, out])
             status, out = app.agent(token, "apps.request_install", definition=definition(), idempotency_key="upgrade-000001")
-            check("upgrade: it gained no permission to change anything", status != 200 or out.get("status") != "ok", [status, out])
+            check("upgrade: it gained no permission to change anything", 200 <= status < 500 and out.get("status") != "ok", [status, out])
 
         status, features = app.person("/api/desktop")
         check("the installed app offers approvals, agents and applications", status == 200 and all(features.values()), [status, features])

@@ -100,10 +100,18 @@ if (url) {
       await f.fill('Visa'); await settled(p, 'the list after the query', { quietMs: 900 }); const t = await body(); assert(/Visa documents/i.test(t), 'the matching item is not shown'); await f.fill(''); return 'query "Visa" shows the matching item'; });
   } else unsupported('find narrows the list', 'this build serves no sample cases: there is no list to narrow');
   await check('every main section opens without an error', async () => {
-    const seen = [];
-    for (const name of ['Approvals', 'Applications', 'Work', 'Activity', 'Automations', 'Connections', 'Settings', 'Today']) {
+    const names = ['Approvals', 'Applications', 'Work', 'Activity', 'Automations', 'Connections', 'Settings', 'Today'];
+    // the installed app's own build (it has Approvals in its primary navigation) must offer all of them; an older build, at least four
+    const desktop = await p.getByRole('navigation', { name: 'Primary' }).getByRole('button', { name: /^Approvals/ }).count();
+    const seen = [], places = new Map();
+    for (const name of names) {
       const b = p.getByRole('button', { name: new RegExp('^' + name, 'i') }).first(); if (!(await b.count())) continue;
-      await b.click(); await settled(p, 'the ' + name + ' screen', { quietMs: 700 }); const t = await body(); assert(t.length > 200 && !/something went wrong|unexpected error/i.test(t), name + ' did not render'); seen.push(name); }
+      await b.click(); await settled(p, 'the ' + name + ' screen', { quietMs: 700 }); const t = await body(); assert(t.length > 200 && !/something went wrong|unexpected error/i.test(t), name + ' did not render');
+      // the text of the whole page holds the navigation, so its length says nothing about the section: the address must be this section's own
+      const place = new URL(p.url()).hash || new URL(p.url()).pathname; assert(!places.has(place), 'clicking ' + name + ' left the app on ' + place + ', the address of ' + places.get(place)); places.set(place, name);
+      const heading = await p.locator('main h1, section.content h1, h1').first().innerText({ timeout: 5000 }).catch(() => ''); assert(heading.trim(), name + ' shows no heading');
+      seen.push(name); }
+    if (desktop) assert(seen.length === names.length, 'the desktop app does not offer ' + names.filter((n) => !seen.includes(n)).join(', '));
     assert(seen.length >= 4, 'only ' + seen.join(',') + ' found'); return seen.join(', '); });
   // ---- the installed app's own screens (Projects UI 0.4 and later). A build without them records the checks as UNSUPPORTED. ----
   const desktopScreens = [['#/approvals', 'Approvals', /Nothing is waiting/], ['#/agents', 'Connected agents', /Connect an agent/i], ['#/applications', 'Applications', /No application yet/]];

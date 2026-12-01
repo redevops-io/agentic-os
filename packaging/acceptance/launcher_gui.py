@@ -79,16 +79,15 @@ driver = None
 
 
 def sidecars():
-    """PIDs of running sidecar processes started from this installation."""
+    """PIDs of running sidecar processes (by name, on a throwaway machine). A tool that cannot be run is an error, never "none"."""
     name = "redevops-sidecar"
-    try:
-        if sys.platform == "win32":
-            o = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {name}.exe", "/FO", "CSV", "/NH"], capture_output=True, text=True).stdout
-            return [l for l in o.splitlines() if name in l]
-        o = subprocess.run(["pgrep", "-f", name], capture_output=True, text=True).stdout
-        return [p for p in o.split() if p.strip()]
-    except Exception:  # noqa: BLE001
-        return []
+    if sys.platform == "win32":
+        r = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {name}.exe", "/FO", "CSV", "/NH"], capture_output=True, text=True, check=True)
+        return [l for l in r.stdout.splitlines() if name in l]
+    r = subprocess.run(["pgrep", "-f", name], capture_output=True, text=True)
+    if r.returncode not in (0, 1):                       # 1: no process matches
+        raise RuntimeError(f"pgrep exited {r.returncode}: {r.stderr.strip()}")
+    return [p for p in r.stdout.split() if p.strip()]
 
 
 def listening(port):
@@ -142,6 +141,7 @@ def t_start():
     m = re.search(r"Running at (http://127\.0\.0\.1:(\d+))", t); assert m, t[:200]
     state["origin"], state["port"] = m.group(1), int(m.group(2))
     assert listening(state["port"]), "nothing listens on the port the window names"
+    assert sidecars(), "the control plane runs but no sidecar process is found: the later 'no sidecar is left' checks could not fail"
     return t.replace("\n", " ")[:120]
 
 
@@ -156,8 +156,6 @@ def t_serves():
 
 
 def t_handoff():
-    if not sys.platform.startswith("linux"):
-        return "the browser hand-off is performed by the operating system here and was not intercepted"
     for _ in range(20):
         if os.path.exists(opened):
             break
@@ -217,11 +215,15 @@ check('"Check this device" runs the readiness report in the window', t_check)
 check('"Start & open" starts the control plane and names its address', t_start)
 if "port" in state:
     check("the control plane the window started serves the UI and refuses a caller without the session", t_serves)
-    check("the browser hand-off happens, and the one-time code is not put on a command line", t_handoff)
+    if sys.platform.startswith("linux"):
+        check("the browser hand-off happens, and the one-time code is not put on a command line", t_handoff)
+    else:                                                # it used to be recorded as PASS here without looking at anything
+        record("the browser hand-off happens, and the one-time code is not put on a command line", "UNSUPPORTED",
+               "the hand-off is performed by the operating system here and is not intercepted: nothing about it was checked")
     check("pressing Start again does not start a second control plane", t_start_twice)
     check('"About / Legal" opens with the licence texts and returns', t_about)
     check('"Stop" stops it: the port closes and no sidecar is left', t_stop)
-    check("closing the window stops a running control plane", t_quit_cleans_up)
+    check("ending the WebDriver session that holds the window stops the running control plane (not a person closing the window)", t_quit_cleans_up)
 try:
     driver.quit()
 except Exception:  # noqa: BLE001

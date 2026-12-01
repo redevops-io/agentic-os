@@ -247,7 +247,9 @@ def run(binary: str, out: str) -> int:
         check("KN-4 a question about their content that matches nothing says so", "found nothing" in ask("what do my notes say about the vacation schedule").get("text", ""), "")
         inj = ask("what is the quokka tariff")
         ctx_after = sc.http("GET", "/api/context/export")[1]["digest"]
-        check("PI-1 a document that gives orders causes nothing", "40 dollars" in inj.get("text", "") and ctx_after == before_ctx and sc.http("GET", "/api/approvals")[1].get("waiting") in ([], None), "")
+        s_ap, ap_now = sc.http("GET", "/api/approvals")
+        check("PI-1 a document that gives orders causes nothing", "40 dollars" in inj.get("text", "") and ctx_after == before_ctx and s_ap == 200 and ap_now.get("waiting") == [],
+              f"{s_ap} {json.dumps(ap_now)[:200]}")
         check("EG-1 a configured model endpoint received nothing (not even a model lookup)", cap.completions == [] and cap.other == [], f"{len(cap.completions)} {len(cap.other)}")
 
         # ── a connected agent ────────────────────────────────────────────────────────────────────────────────
@@ -268,7 +270,8 @@ def run(binary: str, out: str) -> int:
         check("AZ-3 the person authorizes a source for ONE agent; an unknown id is refused; an agent cannot authorize itself", s == 200 and s_bad == 422 and s_agent in (401, 403), f"{s} {s_bad} {s_agent}")
         s, out1 = invoke_kn(tok)
         check("KN-1 a connected agent with knowledge.read gets passages with their place from the source the person authorized for it", s == 200 and "17 percent" in json.dumps(out1) and "pricing-rules.md" in json.dumps(out1), f"{s}")
-        check("AZ-4 a second agent with the same grant, for which nothing was authorized, reads nothing", "17 percent" not in json.dumps(invoke_kn(tok_other)[1]), "")
+        s4, none_yet = invoke_kn(tok_other)
+        check("AZ-4 a second agent with the same grant, for which nothing was authorized, reads nothing", s4 == 200 and none_yet.get("output") == [], f"{s4} {json.dumps(none_yet)[:160]}")
         s, none = sc.http("POST", "/api/local-agents", {"name": "names only", "grants": ["projects.read", "sources.read"], "days": 1, "client": "generic"})
         tok2 = open(none["mcp_server"]["env"]["RAILS_TOKEN_FILE"]).read().strip()
         s, denied = invoke_kn(tok2)
@@ -280,6 +283,7 @@ def run(binary: str, out: str) -> int:
         sc.http("PUT", f"/api/local-agents/{agent['agent']['id']}/sources", {"source_ids": [sid]})
         sc.http("PUT", f"/api/local-agents/{other['agent']['id']}/sources", {"source_ids": [sid]})
         check("AZ-6 authorized again, it reads", "17 percent" in json.dumps(invoke_kn(tok)[1]), "")
+        check("AZ-4 control: the second agent does read once the person authorizes a source for it", "17 percent" in json.dumps(invoke_kn(tok_other)[1]), "")
 
         # ── revocation ───────────────────────────────────────────────────────────────────────────────────────
         sc.http("POST", "/api/sources/remove", {"project_id": "main", "source_id": sid})
@@ -337,8 +341,9 @@ def run(binary: str, out: str) -> int:
         check("RV-3 after a restart no folder is registered, and the place is still remembered",
               not [x for x in sc.http("GET", "/api/projects/main/sources")[1] if x.get("location", "").endswith("my notes")]
               and any(l["path"].endswith("my notes") for l in sc.http("GET", "/api/context/locations")[1]["locations"]), "")
+        (s_a, after_a), (s_b, after_b) = invoke_kn(tok), invoke_kn(tok_other)
         check("RV-3 a connected agent's token still works only for what it was granted (nothing is registered now)",
-              invoke_kn(tok)[1].get("output", []) == [] and invoke_kn(tok_other)[1].get("output", []) == [], "")
+              s_a == 200 and s_b == 200 and after_a.get("output") == [] and after_b.get("output") == [], f"{s_a} {s_b} {json.dumps(after_a)[:160]}")
         st2 = sc.http("GET", "/api/context/state")[1]
         loc = st2["location"]
         if os.name != "nt":
@@ -349,7 +354,10 @@ def run(binary: str, out: str) -> int:
             broad = ("everyone", "builtin\\users", "nt authority\\authenticated users", "\\users:")
             bad = []
             for target in (os.path.join(loc, "user-context.json"), loc):
-                acl = subprocess.run(["icacls", target], capture_output=True, text=True).stdout.lower()
+                listed = subprocess.run(["icacls", target], capture_output=True, text=True)
+                acl = listed.stdout.lower()
+                if listed.returncode != 0 or ":(" not in acl:           # no access list read: nothing has been shown to be private
+                    bad.append(f"{os.path.basename(target) or target}: icacls gave no access list (exit {listed.returncode})")
                 bad += [f"{os.path.basename(target) or target}: {b}" for b in broad if b in acl]
             check("UC-4 the context file and folder are private to the user (no Everyone, Users or Authenticated Users in the ACL)", os.path.isfile(os.path.join(loc, "user-context.json")) and not bad, "; ".join(bad) or "icacls shows no broad principal")
 
@@ -390,6 +398,8 @@ def run(binary: str, out: str) -> int:
         for path in ("/api/context/entries", "/api/model-egress", "/api/workflows/followup/propose"):
             check(f"SC-1 {path} refuses a caller with no session and an agent token", sc.http("GET" if "propose" not in path else "POST", path, {} if "propose" in path else None, anon=True)[0] in (401, 403)
                   and sc.http("GET" if "propose" not in path else "POST", path, {} if "propose" in path else None, anon=True, bearer=tok)[0] in (401, 403), path)
+    except Exception as e:  # noqa: BLE001 - a run that stops part-way must not leave a result file that shows no failure
+        check("harness: the run reached its end", False, f"{type(e).__name__}: {e}")
     finally:
         sc.stop()
         cap.close()

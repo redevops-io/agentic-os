@@ -83,17 +83,24 @@ def t_denied_without_session():
     s, raw = http("GET", "/api/projects", anonymous=True)
     assert s == 401, s; return "HTTP 401 without the local session"
 check("the API refuses a caller without the local session (any local process, any web page)", t_denied_without_session)
-def t_cross_origin():
-    s, _ = http("POST", "/api/local/session", {"code": "x" * 32}, headers={"Origin": "https://evil.example"}, anonymous=True)
-    assert s in (400, 401, 403), s; return f"HTTP {s} for a cross-origin exchange"
-check("a cross-origin page cannot open a session", t_cross_origin)
-def t_session():
-    code = None
+def launch_code():
     for _ in range(30):
         m = re.search(r"#lc=([A-Za-z0-9_-]+)", "".join(LOG))
-        if m: code = m.group(1); break
+        if m:
+            return m.group(1)
         time.sleep(1)
-    assert code, "the sidecar printed no one-time launch URL"
+    return None
+def t_cross_origin():
+    # with the REAL launch code: a made-up code is refused whatever its origin, so it would test nothing about the origin. That the same
+    # code then opens a session from the app's own origin is the next check.
+    code = launch_code()
+    assert code, "timed out after 30 s waiting for the sidecar's one-time launch URL"
+    s, _ = http("POST", "/api/local/session", {"code": code}, headers={"Origin": "https://evil.example"}, anonymous=True)
+    assert s in (400, 401, 403), s; return f"HTTP {s} for a cross-origin exchange of the real launch code"
+check("a cross-origin page cannot open a session", t_cross_origin)
+def t_session():
+    code = launch_code()
+    assert code, "timed out after 30 s waiting for the sidecar's one-time launch URL"
     s, raw = http("POST", "/api/local/session", {"code": code}, anonymous=True)
     assert s == 200, (s, raw[:160]); d = J(raw)
     tok = d.get("session_token") or d.get("session") or d.get("token"); csrf = d.get("csrf_token") or d.get("csrf")
@@ -223,8 +230,9 @@ def t_dash_independent():
     return "independent checks: " + (lines[-1] if lines else "no output")[:220]
 check("dashboards: the independent API-level checks pass on this installed build", t_dash_independent)
 def t_anonymous_write_refused():
-    s, _ = http("POST", "/api/products/edge-sentinel/actions/x/execute", {})
-    assert s in (401, 403, 404, 405, 422), s; return f"HTTP {s}"
+    assert SESSION, "no session was opened: 'refused without it' cannot be told from a server that refuses everything"
+    s, _ = http("POST", "/api/products/edge-sentinel/actions/x/execute", {}, anonymous=True)
+    assert s in (401, 403), s; return f"HTTP {s} without a session"
 check("a decision path does not execute for an unauthenticated caller", t_anonymous_write_refused)
 def t_loopback_only():
     import socket
