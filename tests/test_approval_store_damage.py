@@ -62,9 +62,9 @@ def records_root(home: Path) -> Path:
 class Sidecar:
     """One start. ``record`` is the one line the service sends the launcher: ``ready``, or ``error``; None when it ended without one."""
 
-    def __init__(self, home: Path) -> None:
-        self.proc = subprocess.Popen([sys.executable, str(ENTRY), "serve", "--exit-on-stdin-eof"], env=child_env(home), cwd=str(REPO),
-                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    def __init__(self, home: Path, entry: Path = ENTRY, extra: "dict | None" = None) -> None:
+        self.proc = subprocess.Popen([sys.executable, str(entry), "serve", "--exit-on-stdin-eof"], env={**child_env(home), **(extra or {})},
+                                     cwd=str(REPO), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self._first: "queue.Queue[bytes]" = queue.Queue()
         self._err: list = []
         self._threads = [threading.Thread(target=self._stdout, daemon=True), threading.Thread(target=self._stderr, daemon=True)]
@@ -543,6 +543,214 @@ def test_new_approval_records_take_an_explicit_move_of_the_whole_set_and_keep_th
         status, done = s.call(f"/api/approvals/{card['source']}/{card['id']}/decision", {"decision": "approve", "digest": card["digest"]}, person)
         assert status == 200 and done["state"] == "executed_verified", done
         assert installed() == [seed.rejected_app]
+    assert waiting(profile) == ([], "ok"), "the new records, used and then restarted, are not refused"
+
+
+# ── a list that lacks what the ledger shows as decided ───────────────────────────────────────────────────────
+class Later:
+    """A profile with three requests, and the list as it was at two earlier moments."""
+
+    def __init__(self, home: Path, waiting_id: str, after_first: bytes, after_second: bytes) -> None:
+        self.home, self.waiting, self.after_first, self.after_second = home, waiting_id, after_first, after_second
+
+
+@pytest.fixture(scope="module")
+def later(tmp_path_factory) -> Later:
+    """First request approved; the list copied. Second proposed and rejected; the list copied again. Third proposed and left waiting."""
+    home = tmp_path_factory.mktemp("later") / "home"
+    home.mkdir()
+    listing = records_root(home) / "writes" / "requests.sqlite"
+    with running(home) as s:
+        person = s.sign_in()
+        status, made = s.call("/api/local-agents", {"name": "test agent", "grants": ["apps.use", "apps.install"], "days": 30}, person)
+        assert status == 200, made
+        token = Path(made["token_file"]).read_text().strip()
+
+        def propose_install(app_id: str) -> dict:
+            status, out = s.call("/api/agent-gateway/capabilities/apps.request_install/invoke",
+                                 {"definition": definition(app_id), "idempotency_key": "later-" + app_id}, {"Authorization": "Bearer " + token})
+            assert status == 200 and out["status"] == "ok", out
+            _, a = s.call("/api/approvals", headers=person)
+            return next(c for c in a["waiting"] if c["id"] == out["output"]["request_id"])
+
+        def decide(card: dict, decision: str) -> None:
+            status, out = s.call(f"/api/approvals/{card['source']}/{card['id']}/decision", {"decision": decision, "digest": card["digest"]}, person)
+            assert status == 200, out
+        decide(propose_install("first-notes"), "approve")
+        after_first = listing.read_bytes()
+        decide(propose_install("second-notes"), "reject")
+        after_second = listing.read_bytes()
+        third = propose_install("third-notes")["id"]
+    return Later(home, third, after_first, after_second)
+
+
+@pytest.fixture
+def later_profile(later, tmp_path) -> Path:
+    home = tmp_path / "home"
+    shutil.copytree(later.home, home)
+    return home
+
+
+def put_back(target: Path, data: bytes) -> None:
+    _drop_logs(target)
+    target.write_bytes(data)
+
+
+def test_a_list_that_lacks_a_decided_request_is_refused(later_profile, later):
+    """The list from before the second and third requests. Without this check the service started, said nothing was waiting while the third
+    request was, and let the rejected second one be proposed again as new."""
+    target = records_root(later_profile) / "writes" / "requests.sqlite"
+    current = target.read_bytes()
+    put_back(target, later.after_first)
+    before = snapshot(later_profile)
+    for _start in (1, 2):
+        report, _ = refused(later_profile)
+        assert_diagnostic(report, target, "disagrees with another approval record")
+        assert "the ledger shows 1 request(s) as approved or rejected that this list does not hold" in report
+        assert "A proposal you rejected can then come back as a new one" in report and snapshot(later_profile) == before
+    put_back(target, current)
+    assert waiting(later_profile) == ([later.waiting], "ok")
+
+
+def test_a_list_that_lacks_only_a_waiting_request_starts_because_a_crash_leaves_the_same(later_profile, later):
+    """A LIMIT, pinned so that the recovery document stays true: the list from before the third request. It starts, and the waiting request is
+    out of view. Refusing here would lock a person out after a crash while a request was being made (the sweep below)."""
+    put_back(records_root(later_profile) / "writes" / "requests.sqlite", later.after_second)
+    assert waiting(later_profile) == ([], "ok")
+
+
+def test_a_decision_taken_while_the_start_check_runs_is_not_called_a_disagreement(later_profile, later, monkeypatch):
+    """Another instance decides between the copy of the list and the reading of the ledger: the list is read again before it is judged."""
+    from agentic_os import approval_stores
+    target = records_root(later_profile) / "writes" / "requests.sqlite"
+    current = target.read_bytes()
+    put_back(target, later.after_first)                       # what the first copy sees
+    read_ledger = approval_stores._read_ledger
+
+    def and_meanwhile(path):
+        out = read_ledger(path)
+        put_back(target, current)                             # by now the list holds everything the ledger just showed
+        return out
+    monkeypatch.setattr(approval_stores, "_read_ledger", and_meanwhile)
+    assert approval_stores.inspect_startup(in_process_env(later_profile), lock_wait_s=0.5).problems == []
+
+
+# ── the service killed at every step of making, approving and rejecting a request ─────────────────────────────
+CRASH_ENTRY = REPO / "tests" / "_crash_entry.py"
+
+
+@pytest.fixture(scope="module")
+def crash_base(seed, tmp_path_factory) -> "tuple[Path, str]":
+    """The seeded profile with one more waiting request: the one a decision is made on. The seed's own waiting request stays a bystander."""
+    home = tmp_path_factory.mktemp("crash-base") / "home"
+    shutil.copytree(seed.home, home)
+    with running(home) as s:
+        token = (records_root(home) / "agents" / "tokens" / seed.agent_token).read_text().strip()
+        status, out = s.call("/api/agent-gateway/capabilities/apps.request_install/invoke",
+                             {"definition": definition("target-notes"), "idempotency_key": "crash-target"}, {"Authorization": "Bearer " + token})
+        assert status == 200 and out["status"] == "ok", out
+    return home, out["output"]["request_id"]
+
+
+def run_until_it_dies(home: Path, seed: Seed, operation: str, target: str, at: str) -> "list[str]":
+    """One operation with the crash plan armed. ``at`` empty: it completes, and the steps it took are returned."""
+    arm, log, plan = home.parent / "arm", home.parent / "steps.log", home.parent / "crash-plan.json"
+    for p in (arm, log):
+        p.unlink(missing_ok=True)
+    plan.write_text(json.dumps({"arm": str(arm), "log": str(log), "at": at}))
+    s = Sidecar(home, entry=CRASH_ENTRY, extra={"TEST_CRASH_PLAN": str(plan)})
+    try:
+        assert s.ready, f"{s.record}\n{s.stderr()}"
+        person = s.sign_in()
+        if operation == "create":
+            token = (records_root(home) / "agents" / "tokens" / seed.agent_token).read_text().strip()
+            path, body, headers = ("/api/agent-gateway/capabilities/apps.request_install/invoke",
+                                   {"definition": definition("new-notes"), "idempotency_key": "crash-create"}, {"Authorization": "Bearer " + token})
+        else:
+            _, a = s.call("/api/approvals", headers=person)
+            card = next(c for c in a["waiting"] if c["id"] == target)
+            path, body, headers = f"/api/approvals/{card['source']}/{card['id']}/decision", {"decision": operation, "digest": card["digest"]}, person
+        arm.write_text("armed")
+        if at:
+            with contextlib.suppress(Exception):             # the process dies while it answers
+                s.call(path, body, headers)
+            code = s.ended()
+            assert code == 77, f"the crash at {at} did not happen (exit {code}):\n{s.stderr()[-1500:]}"
+            return []
+        status, out = s.call(path, body, headers)
+        assert status == 200, out
+        return log.read_text().splitlines()
+    finally:
+        s.stop()
+
+
+def what_the_crash_left(home: Path) -> "tuple[dict, set, set]":
+    """(rows of the list as {id: state}, requests in the ledger, requests the ledger shows as decided), read independently of the check."""
+    writes = records_root(home) / "writes"
+    events = []
+    for line in (writes / "events.jsonl").read_bytes().split(b"\n"):
+        with contextlib.suppress(ValueError):                # an unfinished last record
+            events.append(json.loads(line))
+    copy = home.parent / "list-copy.sqlite"
+    shutil.copyfile(writes / "requests.sqlite", copy)
+    db = sqlite3.connect(copy)
+    rows = dict(db.execute("SELECT id, state FROM requests").fetchall())
+    db.close()
+    copy.unlink()
+    return rows, {e["mission_id"] for e in events}, {e["mission_id"] for e in events if e["type"] in ("ApprovalGranted", "ApprovalRejected")}
+
+
+@pytest.mark.parametrize("operation", ["create", "approve", "reject"])
+def test_a_service_killed_at_any_step_starts_again_and_still_decides(seed, crash_base, tmp_path, operation):
+    """Every durable step of the operation, and for each ledger append also half-written and written-but-not-checkpointed. After each death the
+    packaged service must start, the bystander request must be decidable (the check before a decision), and a further start check must pass."""
+    from agentic_os import approval_stores
+    base, target = crash_base
+    counting = tmp_path / "count" / "home"
+    shutil.copytree(base, counting)
+    steps = run_until_it_dies(counting, seed, operation, target, "")
+    assert steps and any(s.startswith("ledger") for s in steps) and any(s.startswith("list") for s in steps), steps
+    points = [("1:before", "before " + steps[0])]
+    for n, name in enumerate(steps, 1):
+        modes = ("torn", "unanchored", "after") if name.startswith("ledger") else ("after",)
+        points += [(f"{n}:{mode}", f"{mode} {name}") for mode in modes]
+    refusals, seen = [], set()
+    for index, (at, label) in enumerate(points):
+        home = tmp_path / f"p{index}" / "home"
+        shutil.copytree(base, home)
+        run_until_it_dies(home, seed, operation, target, at)
+        rows, in_ledger, decided = what_the_crash_left(home)
+        assert decided <= set(rows), f"{label}: a crash left a DECIDED request that the list lacks: the check would lock the person out"
+        if in_ledger - set(rows):
+            seen.add("in the ledger, not in the list")
+        if target in decided and rows.get(target) == "deciding":
+            seen.add("decision in the ledger, list not finished")
+        if rows.get(target) == "deciding" and target not in decided:
+            seen.add("claimed in the list, decision not in the ledger")
+        s = Sidecar(home)
+        try:
+            if not s.ready:
+                refusals.append((label, "did not start", (s.record or {}).get("report", s.stderr()[-600:])))
+                continue
+            person = s.sign_in()
+            _, a = s.call("/api/approvals", headers=person)
+            card = next(c for c in a["waiting"] if c["id"] == seed.pending)
+            status, out = s.call(f"/api/approvals/{card['source']}/{card['id']}/decision", {"decision": "reject", "digest": card["digest"]},
+                                 person)
+            if status != 200:
+                refusals.append((label, f"decision refused with {status}", out))
+        finally:
+            s.stop()
+        again = approval_stores.inspect_startup(in_process_env(home), lock_wait_s=0.5).problems
+        if again:
+            refusals.append((label, "refused at the next start", [p.says() for p in again]))
+    assert not refusals, f"{len(refusals)} of {len(points)} crash points over-refused: {refusals[:4]}"
+    expected = {"create": {"in the ledger, not in the list"},
+                "approve": {"decision in the ledger, list not finished", "claimed in the list, decision not in the ledger"},
+                "reject": {"decision in the ledger, list not finished", "claimed in the list, decision not in the ledger"}}[operation]
+    assert expected <= seen, f"the sweep did not reach {expected - seen}: {steps}"
+    if operation == "approve":
+        assert "execute install" in steps
 
 
 # ── a full disk ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -678,6 +886,36 @@ def test_a_record_that_goes_bad_while_running_decides_nothing_and_the_request_st
     finally:
         if path.is_file():
             path.chmod(mode | stat.S_IWRITE)
+
+
+def test_a_list_that_loses_a_decided_request_while_running_takes_no_decision(world):
+    """The same file, rewritten in place (what writing older content into it does), so only the comparison with the ledger can tell. A row that
+    was still waiting is not noticed, as at the start."""
+    from tests.test_pending_decisions_matrix import connect, propose
+    _, agent = connect(world)
+    rejected, kept, only_waiting = (propose(world, agent)["request_id"] for _ in range(3))
+    cards = {c["id"]: c for c in world.get("/api/approvals").json()["waiting"]}
+
+    def decide(request_id: str, decision: str):
+        c = cards[request_id]
+        return world.post(f"/api/approvals/{c['source']}/{c['id']}/decision", {"decision": decision, "digest": c["digest"]})
+
+    def drop_row(request_id: str) -> None:
+        db = sqlite3.connect(world.tmp / "writes" / "requests.sqlite")
+        db.execute("DELETE FROM requests WHERE id=?", (request_id,))
+        db.commit()
+        db.close()
+    assert decide(rejected, "reject").status_code == 200
+    drop_row(only_waiting)
+    fourth = propose(world, agent)["request_id"]
+    cards.update({c["id"]: c for c in world.get("/api/approvals").json()["waiting"]})
+    assert decide(fourth, "reject").status_code == 200, "a list that lacks only a waiting request is not refused"
+    drop_row(rejected)
+    r = decide(kept, "approve")
+    assert r.status_code == 503, r.text
+    assert "requests.sqlite does not hold 1 request(s) that events.jsonl shows as approved or rejected" in r.json()["detail"]["detail"]
+    row = world.app.state.governed_writes._row(kept)
+    assert (row["state"], row["approver"]) == ("pending", None) and world.app_store.installed("local") == []
 
 
 def test_a_full_disk_at_the_moment_of_a_decision_leaves_the_request_waiting(world, monkeypatch):

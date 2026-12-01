@@ -206,7 +206,8 @@ class GovernedWrites:
         return approval_stores.live_problem(
             requests=str(self._journal_dir / approval_stores.REQUESTS), ledger=str(self._journal_dir / approval_stores.LEDGER),
             ledger_bytes=int(getattr(self.runtime.store, "_offset", 0)), replay=replay, authority=authority,
-            verify_ledger=verify_ledger, opened=self._opened)
+            verify_ledger=verify_ledger, opened=self._opened,
+            listed=lambda: {str(r["id"]) for r in self._db.execute("SELECT id FROM requests").fetchall()})
 
     @property
     def state_dir(self) -> Path:

@@ -95,24 +95,33 @@ Keep the moved files. They are the only copy of what was damaged.
 
 ## Older files put back
 
-The checks compare the list and the ledger in two ways only: every request in the list must be in the ledger, and no request may show as
-waiting that the ledger shows as approved or rejected. These cases were tested with application installs, by putting older files back while
-the app was closed. Nothing ran without a new approval in any of them.
+The checks compare the list and the ledger in three ways: every request in the list must be in the ledger, every request the ledger shows
+as approved or rejected must be in the list, and no request may show as waiting that the ledger shows as already decided. The second check
+is also made at the moment you decide something: if the list has lost a request the ledger shows as decided, nothing is decided and the
+screen says the record is unavailable. These cases were tested with application installs, by putting older files back while the app was
+closed. Nothing ran without a new approval in any of them.
 
 | What was put back | What this version does |
 |---|---|
 | An older list that shows as waiting requests decided since | **Noticed.** The app does not start |
+| An older list from before later requests were made, when one of those was decided since | **Noticed.** The app does not start |
+| An older list that lacks only requests that are still waiting | Not noticed. The waiting requests are gone from the list, and the screens show what the list holds: **if nothing else is waiting, the app says that nothing needs you** |
 | The list, ledger, checkpoint and proposals record, together, from an earlier moment | Not noticed. Requests decided since show as waiting. Approving an install rejected since ran it. Approving one approved since ended as `failed`, because that version was still installed |
 | The whole `authority` folder from an earlier moment | Not noticed. Requests decided since show as waiting, and approving them ran them, the approved one for a second time (the restore had also undone its install) |
-| An older list from before later requests were made | **Not noticed.** The later requests are missing from the list. One that was waiting is gone, and **the app says that nothing needs you.** One rejected since can come back as new, and runs only if you approve it |
 | An older ledger and checkpoint beside the current list | Not noticed. Decided requests stayed decided, and the waiting one could still be approved. The ledger no longer showed the decisions made since |
 
-In the second and third cases the list and the ledger agree with each other. In the fourth, the ledger still holds the later requests, but this
-version does not look for ledger requests that the list lacks: a request can be in the ledger and not in the list after a crash while it was
-being made.
+In the fourth and fifth rows the list and the ledger agree with each other, so there is nothing to compare. In the third row the ledger
+cannot be told from what a crash leaves: the service writes a request to the ledger before it adds it to the list, so a crash between the
+two leaves a request that was never shown to anyone, and refusing to start for it would lock people out of a profile that is only
+unfinished. The same crash cannot lose a request that was decided, because a request is added to the list before it can be decided and is never
+removed. That is why the check is made only for requests the ledger shows as decided. Do not read "nothing needs you" as proof that nothing
+is waiting after a restore from a backup.
 
 ## Limits
 
+- An earlier version that found `requests.sqlite` missing started a new, empty list without saying so. If requests were decided before the loss
+  and the profile was used afterwards, this version stops with the second check above, because the ledger shows decisions that the new list
+  does not hold. The files are preserved. Recover as above.
 - If all approval records are removed together, nothing remains to show there were any, and the app starts as new.
 - A corrupt `-wal` file can make SQLite ignore its latest writes, as after a crash. This is only noticed when it makes two records
   contradict each other.

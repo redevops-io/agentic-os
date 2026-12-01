@@ -21,6 +21,7 @@ on:
       - "agentic_os/desktop_profile.py"
       - "packaging/sidecar_main.py"
       - "tests/test_approval_store_damage.py"
+      - "tests/_crash_entry.py"
       - ".github/workflows/approval-store-recovery.yml"
   workflow_dispatch:
 

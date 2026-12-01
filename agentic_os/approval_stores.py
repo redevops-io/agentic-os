@@ -22,8 +22,9 @@ One thing is not a refusal: an unfinished last record in the ledger that its che
 during an append leaves; the record was never acknowledged and the next append removes it. A copy of the whole file is kept first.
 
 Limits. If every approval record is removed together, nothing remains to show there ever were any. Older files put back are noticed only when
-the list holds a request the ledger does not, or shows as waiting one the ledger shows as decided. Older copies that pass both start, including
-a list from before later requests were made, which leaves them out of view. docs/APPROVAL_STORE_RECOVERY.md has the tested cases.
+the list holds a request the ledger does not, lacks one the ledger shows as decided, or shows as waiting one the ledger shows as decided.
+Older copies that pass all three start. Among them is a list that lacks only requests still waiting: a crash while a request is being made
+leaves the same thing, so it is not a fault, and a waiting request can be out of view. docs/APPROVAL_STORE_RECOVERY.md has the tested cases.
 
 The same module gives the running service its cheap check (:func:`live_problem`), so a record that goes bad after the start is reported as
 unavailable and no decision is taken on it. That check never opens a SQLite file: closing any descriptor of a file drops the POSIX locks this
@@ -44,7 +45,7 @@ import sys
 import tempfile
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from .mission.integrity import AnchorFile, IntegrityError, anchor_key_from_env
 
@@ -270,6 +271,11 @@ def _count(copy: str, sql: str) -> int:
         db.close()
 
 
+def _against_decisions(rows: "Sequence[Tuple[str, str]]", decided: "Set[str]") -> "Tuple[Set[str], List[str]]":
+    """(requests the ledger shows as decided that the list does not hold, rows still waiting that the ledger shows as decided)."""
+    return decided - {r for r, _ in rows}, [r for r, state in rows if state == "pending" and r in decided]
+
+
 def _request_rows(copy: str) -> "List[Tuple[str, str]]":
     db = sqlite3.connect(copy)
     try:
@@ -443,14 +449,25 @@ def _inspect(paths: Dict[str, str], lock_wait_s: float) -> Findings:
             elif name in empty or state[name][1] == 0 and not os.path.exists(paths[name] + "-wal"):
                 report(name, EMPTY)
 
-    # 5. the list and the ledger tell the same story
-    if not bad and rows:
+    # 5. the list and the ledger tell the same story. The order they are written in (governed_writes/service.py) says what a crash can leave.
+    # A request is written to the ledger, then added to the list; so the ledger may hold one that the list lacks, WHILE IT IS UNDECIDED. A
+    # decision claims the row in the list first and only then writes to the ledger, and a row is never deleted: so every request the ledger
+    # shows as approved or rejected has its row, and no row shown as decided there is still waiting here.
+    if not bad and (rows or ledger.decided):
         orphans = [r for r, _ in rows if r not in ledger.missions]
-        reopened = [r for r, s in rows if s == "pending" and r in ledger.decided]
         if orphans:
             report(LEDGER, DISAGREES, f"it has no record of {len(orphans)} request(s) that {REQUESTS} holds")
-        elif reopened:
-            report(REQUESTS, DISAGREES, f"it shows {len(reopened)} request(s) as waiting that the ledger shows as already decided")
+        else:
+            forgotten, reopened = _against_decisions(rows, ledger.decided)
+            if forgotten or reopened:
+                # Another instance may have taken a decision between the copy of the list above and the reading of the ledger. The list is
+                # copied again, now that the ledger has been read, before anything is called a disagreement.
+                with _Copy(paths[REQUESTS]) as copy:
+                    forgotten, reopened = _against_decisions(_request_rows(copy), ledger.decided)
+            if forgotten:
+                report(REQUESTS, DISAGREES, f"the ledger shows {len(forgotten)} request(s) as approved or rejected that this list does not hold")
+            elif reopened:
+                report(REQUESTS, DISAGREES, f"it shows {len(reopened)} request(s) as waiting that the ledger shows as already decided")
 
     found.problems = list(bad.values())
     if found.problems:
@@ -554,12 +571,14 @@ def identities(paths: Sequence[str]) -> "Dict[str, Tuple[int, int]]":
 
 
 def live_problem(*, requests: str, ledger: str = "", ledger_bytes: int = 0, replay: str = "", authority: str = "", verify_ledger: bool = False,
-                 opened: "Optional[Mapping[str, Tuple[int, int]]]" = None) -> str:
+                 opened: "Optional[Mapping[str, Tuple[int, int]]]" = None, listed: "Optional[Callable[[], Set[str]]]" = None) -> str:
     """"" while the records the running service holds are still usable, else one short line naming the file. Cheap, and it never opens a
     database. ``ledger_bytes``: how much of the ledger the service has written or read (0: none yet). ``verify_ledger`` reads the whole ledger
     from disk and checks it against its checkpoint: done before a decision is taken, because a decision cannot be recorded on a bad ledger.
     ``opened`` (:func:`identities`, taken when the service opened them): a database deleted since and made again, empty, by whatever opens it
-    next is a different file, and is not the record the service started with."""
+    next is a different file, and is not the record the service started with. ``listed`` (with ``verify_ledger``) gives the requests the list
+    holds, through the service's own connection: every request the ledger shows as approved or rejected must be among them, as at the start.
+    It is asked AFTER the ledger is read, so a decision taken meanwhile cannot be mistaken for a lost row."""
     wanted = [(REQUESTS, requests)]
     if ledger and ledger_bytes:
         wanted += [(LEDGER, ledger), (ANCHOR, ledger + ".anchor")]
@@ -589,6 +608,13 @@ def live_problem(*, requests: str, ledger: str = "", ledger_bytes: int = 0, repl
         seen = _read_ledger(ledger)
         if seen.problem is not None:
             return f"{seen.problem.store} is damaged"
+        if listed is not None:
+            try:
+                forgotten = seen.decided - listed()
+            except Exception:  # noqa: BLE001  (a list that cannot be read is not one to decide from)
+                return f"{REQUESTS} cannot be read"
+            if forgotten:
+                return f"{REQUESTS} does not hold {len(forgotten)} request(s) that {LEDGER} shows as approved or rejected"
     return ""
 
 
