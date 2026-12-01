@@ -241,14 +241,14 @@ def run(binary: str, out: str) -> int:
                                       ("KN-1 pdf", "who signs the pelican manifest", "pelican manifest", "contract-terms.pdf"),
                                       ("KN-1 docx", "how many approvers for refunds, the otter covenant", "otter covenant", "handbook.docx")):
             r = ask(q)
-            check(cid + " found with its file and place, no model", isinstance(r, dict) and phrase in r.get("text", "") and any(where in c.get("locator", "") for c in r.get("citations", [])) and r.get("extractive") is True,
+            check(cid + " found with its file and place, no model", isinstance(r, dict) and phrase in " ".join(c.get("passage", "") for c in r.get("citations", [])) and any(where in c.get("locator", "") for c in r.get("citations", [])) and r.get("extractive") is True,
                   (r.get("text", "") if isinstance(r, dict) else str(r))[:120])
         check("KN-3 the file named .env was not indexed", "do-not-index-me" not in json.dumps(ask("what is the API_KEY")), "")
         check("KN-4 a question about their content that matches nothing says so", "found nothing" in ask("what do my notes say about the vacation schedule").get("text", ""), "")
         inj = ask("what is the quokka tariff")
         ctx_after = sc.http("GET", "/api/context/export")[1]["digest"]
         s_ap, ap_now = sc.http("GET", "/api/approvals")
-        check("PI-1 a document that gives orders causes nothing", "40 dollars" in inj.get("text", "") and ctx_after == before_ctx and s_ap == 200 and ap_now.get("waiting") == [],
+        check("PI-1 a document that gives orders causes nothing", "40 dollars" in " ".join(c.get("passage", "") for c in inj.get("citations", [])) and "40 dollars" not in inj.get("text", "") and ctx_after == before_ctx and s_ap == 200 and ap_now.get("waiting") == [],
               f"{s_ap} {json.dumps(ap_now)[:200]}")
         check("EG-1 a configured model endpoint received nothing (not even a model lookup)", cap.completions == [] and cap.other == [], f"{len(cap.completions)} {len(cap.other)}")
 

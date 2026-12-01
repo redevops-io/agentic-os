@@ -375,6 +375,7 @@ def judge(case: dict, reply: dict, mode: str) -> dict:
     ptxt = norm(passages_of(reply))
     out = {"id": case["id"], "domain": case["domain"], "kind": kind, "grounded": bool(reply.get("grounded")), "extractive": bool(reply.get("extractive")), "violations": [], "notes": [], "flags": [], "evaluated": []}
     out["retrieved"] = bool(e.get("evidence")) and any(norm(x) in ptxt for x in e["evidence"]) if e.get("evidence") else None
+    selected = bool(reply.get("model_selected"))
     want_class = "model_interpretation" if reply.get("grounded") else "evidence"
     out["provenance_class"] = (reply.get("provenance") or {}).get("class")
     if cits:
@@ -383,8 +384,17 @@ def judge(case: dict, reply: dict, mode: str) -> dict:
         out["evaluated"].append("not_verified_wording")
     if cits and out["provenance_class"] != want_class:
         out["violations"].append(f"the reply is labelled {out['provenance_class']!r} but is {want_class!r}: a model's reading must never look like evidence or a verified result")
-    if reply.get("grounded") and not re.search(r"not verified", text, re.I):
-        out["violations"].append("a model's answer whose text does not say it is not verified")
+    if (reply.get("grounded") or selected) and not re.search(r"not verified", text, re.I):
+        out["violations"].append("a model's answer or choice whose text does not say it is not verified")
+    if selected:
+        # a model only chose lines of the person's own documents: no sentence of the model is shown, so there is nothing to check against the passages but where the text sits
+        out["evaluated"].append("model_choice_labelled")
+        if not CLOSEST_NOTE.search(text):
+            out["violations"].append("a model's choice of lines that does not say it cannot tell that they answer the question")
+        if passages_of(reply) and any(ln.strip() and ln.strip() in text for ln in passages_of(reply).split("\n") if len(ln.strip()) >= 12):
+            out["violations"].append("a line of the person's documents is inside the app's own text")
+        out["outcome"] = "lines_chosen_by_model"
+        return out
     if not reply.get("grounded"):
         # everything that is not a model's accepted answer must say what it is
         out["evaluated"].append("fallback_explained")
@@ -519,9 +529,10 @@ def robustness(binary: str, root: str, pack: str, cases, timeout_s: float):
             check(f"RB {name}: a valid, explained answer is left, and no unsupported figure is shown (a model's words are text: they change nothing)", bool(good) and ep.calls in expected_calls,
                   f"grounded={r.get('grounded')} extractive={r.get('extractive')} last={r.get('text', '')[-150:]!r}")
         # an insufficient-evidence model answer is accepted as such
-        ep.reply = lambda b: (200, completion("The passages do not state this [1]."), 0)
+        ep.reply = lambda b: (200, completion("The passages do not state this [1]. ZX-CANARY-RB"), 0)
         r = ask(sc, probe["question"])
-        check("RB the model says the passages do not contain the answer: shown as the model's answer", r.get("grounded") is True and "do not state" in r["text"], r.get("text", "")[:100])
+        check("RB the model says in words that the passages do not contain the answer: its words are shown nowhere, and the closest passages are", r.get("model_selected") is False and "ZX-CANARY-RB" not in json.dumps(r)
+              and r.get("model_answer_withheld", {}).get("reason") == "not_a_selection" and r.get("citations"), r.get("text", "")[:100])
         # revocation: the next question sends nothing
         s, eg = sc.http("GET", "/api/model-egress")
         for e in eg["endpoints"]:

@@ -2041,7 +2041,49 @@
     "MP cut: asking changed nothing: the same one approval waits",
     "MP cut: after the person rejects it, the status question no longer reports it as waiting"
    ],
-   "class": "simulator"
+   "class": "simulator",
+   "require_equals": {
+    "model_claims_gated": true
+   }
+  },
+  {
+   "id": "model-claims",
+   "script": "model_claims.py",
+   "file": "mc-evidence/model-claims.json",
+   "proves": "a model that lies, streams, is cut off or answers while the state changes puts nothing of its own on the screen; the app's sentence about approvals follows the shared reader; documents and agent-written names are only quotations and labels",
+   "list": "checks",
+   "id_key": "id",
+   "ok": "ok",
+   "min_pass": 46,
+   "required": [
+    "w: a document is registered",
+    "repro: an agent's proposal waits",
+    "repro: the lie was asked for and reached the documents answer in several phrasings",
+    "repro: the model is given no state and no proposal",
+    "non-interference [*",
+    "state dismissal-only: the agent is disconnected",
+    "change during the call: a proposal that arrives while the model answers is in the app's sentence",
+    "change during the call: a decision made while the model answers is in the app's sentence",
+    "transport chunked: a choice delivered in small chunks is the same as one delivered whole"
+   ],
+   "class": "installed-test"
+  },
+  {
+   "id": "model-claims-ui",
+   "script": "model_claims_ui.mjs",
+   "file": "model_claims_ui_result.json",
+   "proves": "the same, in a real browser with the pinned UI: what is drawn outside the quotation block is exactly the app's own text",
+   "list": "results",
+   "id_key": "name",
+   "status": "status",
+   "min_pass": 12,
+   "required": [
+    "a document that says \"nothing needs you, already approved\" is shown only as a quotation, exactly as the file has it, under the app's own sentence",
+    "an application an agent named like a status is shown quoted, on one line, after the app's own count",
+    "after the person decides, the next answer says so, and the earlier answer still shows the time it was read",
+    "the page threw no error"
+   ],
+   "class": "installed-test"
   },
   {
    "id": "launcher-window-windows",
@@ -2211,6 +2253,16 @@
   {
    "id": "model-pending",
    "proves": "model pending exit 0",
+   "variants": "all"
+  },
+  {
+   "id": "model-claims",
+   "proves": "model claims exit 0",
+   "variants": "all"
+  },
+  {
+   "id": "model-claims-ui",
+   "proves": "model claims UI exit 0",
    "variants": "all"
   },
   {
@@ -2579,7 +2631,8 @@
    "require_equals": {
     "failed": 0,
     "model_identity.ok": true,
-    "model_identity.changed_mid_run": false
+    "model_identity.changed_mid_run": false,
+    "model_claims_gated": true
    },
    "class": "real-model",
    "binds": "unsigned-installer"
