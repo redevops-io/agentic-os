@@ -4,6 +4,23 @@ Status: **investigation and recommendation. Nothing in a release file was change
 
 Read with [W3.md](W3.md) (what the publishing workflow needs from VibeXGen) and `vx-vibexgen-app` `docs/DESKTOP.md`, `docs/FFMPEG.md`, `LICENSING.md`.
 
+## 0. Acceptance requirement (owner, 2026-12-01)
+
+VibeXGen must not be merely packaged as a standalone application. It must participate in actual cross-app workflows. This is the acceptance requirement for the VibeXGen item of the next major feature update (planned after desktop 0.1.9; no version number or date is promised).
+
+Scope:
+
+* Desktop availability on Windows, macOS and Linux (how it is delivered is the open owner decision in section 6; the requirement holds whichever option is chosen).
+* Integration with the existing social-media repository and the VibeXGen implementation, by reusing structure.
+* Cross-app content creation, publishing and customer acquisition workflows: a generated asset reaches a governed publishing step (W3) and a resulting lead reaches the lead workflow (W1) through the shared contracts and the outbound boundary.
+
+Standing constraints that travel with the requirement:
+
+* The social-media repository is the live publisher of an existing production channel. Reuse its structure only. Nothing in this work calls its publish paths, from tests or from the product, and no test may reach it.
+* Publishing stays behind a person's approval, bound to the exact bytes of the asset (the W3 rule).
+* Packaging alone does not satisfy the requirement. It is satisfied when a recorded run shows a VibeXGen-produced asset going through approval to a publishing step and its resulting lead through W1, with the qualification class stated honestly (fixture-tested until a real-service run exists).
+* When a cross-app path involving VibeXGen has a real run, a record is added to the integration qualification manifest (`qualification/integrations/records/`, a new record with its own run, never an edit of an old one); the website reads only that manifest.
+
 ## 1. Facts
 
 ### 1.1 How `vx-vibexgen-app` builds today
