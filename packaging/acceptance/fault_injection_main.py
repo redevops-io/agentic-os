@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+"""The sidecar with ONE fault put into what a shipped connector says, for the fault-injection controls (fault_injection.py). Never used by a product.
+
+    python fault_injection_main.py --fault=connector-text serve --exit-on-stdin-eof
+
+The faults are made in the connector package's own guides (the data the app turns into the cards of its apps list), in this process only, before the app starts:
+  connector-text        a shipped guide's description also says something only the hosted demo says (a refund for a demo customer, a demo mission number)
+  connector-extra-card  a guide for an app that does not exist is added, named like a demo customer
+"""
+import os
+import runpy
+import sys
+
+fault = ""
+rest = []
+for arg in sys.argv[1:]:
+    if arg.startswith("--fault="):
+        fault = arg.split("=", 1)[1]
+    else:
+        rest.append(arg)
+
+here = os.path.dirname(os.path.abspath(__file__))
+root = os.path.dirname(os.path.dirname(here))
+sys.path.insert(0, root)
+
+if fault:
+    import dataclasses
+    import redevops_connectors as rc
+    guides = rc.SETUP_GUIDES
+    first = guides["hubspot"] if "hubspot" in guides else next(iter(guides.values()))
+    if fault == "connector-text":
+        object.__setattr__(first, "used_for", first.used_for + " Refund for Sarah Chen (#4821) is waiting for approval.")
+    elif fault == "connector-extra-card":
+        guides["acme-demo"] = dataclasses.replace(first, provider="acme-demo", display_name="Customer Operations: Sarah Chen", used_for="Customer refund handling for Sarah Chen.")
+    else:
+        raise SystemExit("unknown fault " + fault)
+
+sys.argv = [os.path.join(root, "packaging", "sidecar_main.py")] + rest
+runpy.run_path(sys.argv[0], run_name="__main__")

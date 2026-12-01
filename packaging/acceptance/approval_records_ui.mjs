@@ -22,6 +22,15 @@ const engine = pw[BROWSER];
 const [sideArg, outFile, evDir] = process.argv.slice(2);
 const results = []; const lags = [];
 if (evDir) fs.mkdirSync(evDir, { recursive: true });
+const whereWeWere = async (ctx_, log_) => {
+  const parts = [];
+  for (const [i, pg] of ctx_.pages().entries()) {
+    const t = await pg.evaluate(() => (document.body ? document.body.innerText : '').replace(/\s+/g, ' ').slice(0, 300)).catch(() => '(unreadable)');
+    const root = await pg.evaluate(() => { const r = document.getElementById('root'); return r ? `root ${r.children.length} child(ren)${getComputedStyle(r).display === 'none' ? ', hidden' : ''}` : 'no #root'; }).catch(() => '');
+    parts.push(`page ${i} ${String(pg.url()).replace(/#lc=\S+/g, '#lc=…')} [${root}]: ${t}`);
+  }
+  return '\n--- ' + parts.join('\n--- ') + '\n--- service log tail: ' + String(log_).replace(/#lc=\S+/g, '#lc=…').slice(-700);
+};
 const check = async (name, fn) => { const t = Date.now(); try { const d = await fn(); results.push({ name, status: 'PASS', detail: String(d ?? '').slice(0, 300), ms: Date.now() - t }); console.log('PASS  ' + name); }
   catch (e) { results.push({ name, status: 'FAIL', detail: String(e && e.message || e).slice(0, 700), ms: Date.now() - t }); console.log('FAIL  ' + name + '  | ' + String(e && e.message || e).slice(0, 400)); } };
 const assert = (c, m) => { if (!c) throw new Error(m); };
@@ -216,7 +225,7 @@ try {
   });
 
   await check('no uncaught page error in any window', async () => { assert(pageErrors.length === 0, pageErrors.join('; ')); return 'none'; });
-} catch (e) { results.push({ name: 'the run stopped', status: 'FAIL', detail: String(e && e.stack || e).slice(0, 700) }); }
+} catch (e) { results.push({ name: 'the run stopped', status: 'FAIL', detail: (String(e && e.stack || e).slice(0, 500) + await whereWeWere(ctx, log).catch(() => '')).slice(0, 1800) }); await shot(p, 'stopped'); }
 try { if (restore) restore(); } catch { }
 await browser.close().catch(() => { });
 try { proc.stdin.end(); } catch { }
