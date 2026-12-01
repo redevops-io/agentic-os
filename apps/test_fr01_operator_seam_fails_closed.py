@@ -226,7 +226,7 @@ DEMO_OPERATOR_SITES = {"agentic_os/mission/pilots.py", "agentic_os/mission/unifi
 # mission-node fronts over the agent gateway (workflow W1; W3 adds its own): the operator only forwards each call to the gateway under a mission subject, and the
 # gateway's decision (consent, provider policy, connection, per-action approval or standing grant, outbox) is the one every entry point gets
 # (tests/test_outbound_entry_points.py). The seam still applies in front of it: with permissions requested and no gate registered under the operator's name, it denies.
-GATEWAY_FRONT_SITES = {"agentic_os/integration/w1.py"}
+GATEWAY_FRONT_SITES = {"agentic_os/integration/w1.py", "agentic_os/integration/w3.py"}
 
 
 def test_a_gateway_front_operator_is_denied_under_permissions_when_no_gate_is_registered(monkeypatch):
@@ -236,4 +236,13 @@ def test_a_gateway_front_operator_is_denied_under_permissions_when_no_gate_is_re
     op = mission_operator(lambda *a, **k: forwarded.append(a), "t")
     name = op.manifest.capabilities[0].name
     out = op.invoke(name, {})
+    assert out["status"] == "denied" and out["executed"] is False and forwarded == []
+
+
+def test_the_w3_gateway_front_operator_is_denied_under_permissions_when_no_gate_is_registered(monkeypatch):
+    from agentic_os.integration.w3 import publishing_operator
+    monkeypatch.setenv("AGENTIC_OS_PERMISSIONS", "1")
+    forwarded = []
+    op = publishing_operator(lambda *a, **k: forwarded.append(a), "t")
+    out = op.invoke(op.manifest.capabilities[0].name, {})
     assert out["status"] == "denied" and out["executed"] is False and forwarded == []

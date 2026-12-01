@@ -25,6 +25,7 @@ OPERATION_TITLES = {
     "crm.person.upsert": "Add or update a person in your CRM", "crm.opportunity.create": "Create an opportunity in your CRM",
     "crm.opportunity.update_stage": "Move an opportunity to a new stage", "email.message.send": "Send an email", "chat.message.send": "Send a chat message",
 }
+OPERATION_TITLES.update({"content.publish": "Save or schedule a post in your social scheduler"})
 CAPABILITY_LABELS = {
     "comms.send": ("Send a message", "external_communication", "external_communication", "standing_policy", ["messaging"]),
     "crm.person.upsert": ("Add or update a person in your CRM", "record_write", "generic", "terms_grant", ["crm"]),

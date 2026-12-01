@@ -20,6 +20,13 @@ modules:
     enforcement: GUARDED
     evidence: ["tests/test_outbound_bypass.py::test_an_adapter_called_directly_sends_nothing", "tests/test_outbound_bypass.py::test_the_http_adapter_is_governed_the_same_way"]
     note: "GovernedAdapter: deliver() demands a ticket from the boundary's own mint; HttpAdapter is the W1 adapter"
+  agentic_os/integration/publishing.py:
+    provider: "Postiz (public API)"
+    effect: publish
+    enforcement: GUARDED
+    evidence: ["tests/test_w3_rules.py::test_the_postiz_client_acts_in_the_production_profile_only_through_the_boundary",
+               "tests/test_w3_publishing.py::test_one_changed_byte_after_the_approval_voids_it_and_nothing_reaches_postiz"]
+    note: "workflow W3: PostizPublisher holds the operations of a ClientAdapter (a GovernedAdapter: it posts only with a ticket the boundary issued for the effect) and hashes the bytes it uploads; the clients it calls (PostizClient.upload and create_post) are themselves guarded; PublishingPolicy is the guard's content check"
   agentic_os/integration/legacy_adapters.py:
     provider: "postmark/gmail/smtp, slack/teams/google chat, postiz, meta, twenty, lago"
     effect: send
@@ -35,6 +42,13 @@ modules:
     enforcement: GUARDED
     evidence: ["tests/test_outbound_bypass.py::test_the_registry_has_exactly_the_declared_outbound_capabilities_and_each_handler_belongs_to_this_boundary"]
     note: "comms.send, crm.person.upsert, crm.company.upsert, crm.opportunity.create, crm.opportunity.update_stage, social.post.publish, billing.refund.execute: all behind OutboundBoundary"
+  agentic_os/agent_gateway/publishing_capabilities.py:
+    provider: outbound
+    effect: publish
+    enforcement: GUARDED
+    evidence: ["tests/test_w3_entry_points.py::test_the_same_approval_path_gives_the_same_decision_card_receipt_and_audit_through_every_entry_point",
+               "tests/test_w3_publishing.py::test_the_gateway_sees_the_publishing_capabilities_as_consequential_and_idempotent"]
+    note: "workflow W3: social.post.draft and social.post.schedule, behind OutboundBoundary (handlers from boundary.handlers(), registered by a deployment that mounts W3); per-action approval of the exact bytes (SHA-256), no grant, no recipient, no publish-now"
   agentic_os/agent_gateway/capabilities.py:
     provider: "Mission Runtime (this host)"
     effect: write
@@ -67,7 +81,7 @@ modules:
     enforcement: LEGACY-PROPOSE-ONLY
     evidence: ["tests/test_boundary_propose_only.py::test_a_propose_only_capability_performs_nothing_until_a_person_approves_and_imports_no_provider_client"]
     note: "propose-only: media generation and a Postiz post are requests; performed only after approval, inside equivalent_enforcement"
-    plan: "Move the Postiz post onto social.post.publish (the boundary operation exists and is tested); keep VibeXGen generation as a governed write."
+    plan: "Superseded for new use by social.post.draft and social.post.schedule (workflow W3: the same ledger and export rule, the approval bound to the file's SHA-256 on the boundary). social.request_post is kept, not deleted, and stays equivalent until the owner retires it (docs/integrations/W3.md section 7); keep VibeXGen generation as a governed write."
     owner_decision: true
   agentic_os/agent_gateway/market_capabilities.py:
     provider: "Market Radar (a peer operator)"
@@ -276,7 +290,7 @@ modules:
     evidence: ["tests/test_boundary_equivalence.py::test_an_approved_governed_write_reaches_the_provider_only_inside_its_performance",
                "tests/test_boundary_equivalence.py::test_a_governed_write_is_performed_once_and_a_halted_tenant_s_approved_change_is_not_performed"]
     note: "performed by GovernedWrites after the Mission Runtime's approval (inputs digest, expiry), the idempotency key and the kill switch; the clients are guarded"
-    plan: "Move the Postiz post to social.post.publish (adapter postiz_publish_op exists) so a post is one approval bound to the media digest and the channel."
+    plan: "The boundary path now exists: social.post.draft and social.post.schedule (integration/publishing.py reuses this module's Ledger, PostizClient, VibexgenOperator, TARGET_CHANNELS and parse_when; the approval is bound to the file's SHA-256 and the connection's fingerprint). perform_post stays, equivalent, until the owner retires social.request_post."
     owner_decision: true
   agentic_os/governed_writes/apps.py:
     provider: "ERPNext, Chatwoot, Twenty"

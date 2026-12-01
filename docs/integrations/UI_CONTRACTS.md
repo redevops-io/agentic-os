@@ -385,6 +385,8 @@ The per-provider onboarding view is `GET /providers` (what an account needs: sco
 
 A workflow chooses the standing authority it runs under from the permissions a person has given that are on now (`W1Service.sync_authorizations` before each pass): a permission taken back, paused or ended returns that kind of step to asking, and nothing is set by hand in the service's configuration.
 
+W3's publication card (`aos.approval-card/publication/v1`, with the asset's preview metadata and SHA-256) and its `PublishingService` backend are described in [W3.md](W3.md) section 9.
+
 Adding W2, W3 or W4 means: register their capabilities and roles, give their approval source a `typed` card where the effect is an external communication, register context-key schemas (`ui_contract.CONTEXT_SCHEMAS`), register a timeline provider, and return their `roles()`. No route and no screen changes.
 
 ## 10. Accessibility and plain language (requirements for every screen)
