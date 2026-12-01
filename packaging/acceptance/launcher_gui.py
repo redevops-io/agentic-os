@@ -62,7 +62,19 @@ if os.environ.get("NATIVE_DRIVER"):
     cmd += ["--native-driver", os.environ["NATIVE_DRIVER"]]
 drv_log = open(os.path.join(home, "tauri-driver.log"), "wb")
 td = subprocess.Popen(cmd, env=env, stdout=drv_log, stderr=subprocess.STDOUT)
-time.sleep(3)
+DRIVER_DEADLINE_S = 60.0
+_end = time.monotonic() + DRIVER_DEADLINE_S
+while True:                                              # until tauri-driver accepts connections
+    try:
+        with socket.create_connection(("127.0.0.1", 4444), timeout=0.5):
+            break
+    except OSError as e:
+        if td.poll() is not None or time.monotonic() >= _end:
+            drv_log.flush()
+            record("the launcher window opens with its controls", "FAIL", f"timed out after {DRIVER_DEADLINE_S:.0f} s waiting for tauri-driver on 127.0.0.1:4444 "
+                   f"(exit {td.poll()}, {e}): " + open(drv_log.name, errors="replace").read()[-800:])
+            finish()
+        time.sleep(0.1)
 driver = None
 
 

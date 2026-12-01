@@ -10,6 +10,7 @@ import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import os from 'node:os'; import fs from 'node:fs'; import path from 'node:path';
+import { waitFor, watch, settled, exited } from './waits.mjs';
 const require = createRequire(path.join(process.env.PW_ROOT || process.cwd(), 'x.js'));
 let pw; try { pw = require('@playwright/test'); } catch { pw = require('playwright'); }
 const { chromium } = pw;
@@ -19,7 +20,6 @@ const results = []; const t00 = Date.now();
 const check = async (name, fn) => { const t = Date.now(); try { const d = await fn(); results.push({ name, status: 'PASS', detail: String(d ?? '').slice(0, 300), ms: Date.now() - t }); console.log('PASS  ' + name); }
   catch (e) { results.push({ name, status: 'FAIL', detail: String(e && e.message || e).slice(0, 500), ms: Date.now() - t }); console.log('FAIL  ' + name + '  | ' + String(e && e.message || e).slice(0, 300)); } };
 const assert = (c, m) => { if (!c) throw new Error(m); };
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'aa-ctxui-'));
 const docs = path.join(home, 'my notes');                       // inside the profile (the folder policy), with a space in the name
@@ -36,7 +36,7 @@ let url; for (let i = 0; i < 120 && !url && proc.exitCode === null; i++) { await
 const origin = url ? new URL(url).origin : '';
 const browser = await chromium.launch();
 const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
-const p = await ctx.newPage();
+const p = await ctx.newPage(); watch(p);
 const consoleErrors = [], failed = [];
 p.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text().slice(0, 200)); });
 p.on('pageerror', (e) => consoleErrors.push('pageerror: ' + String(e).slice(0, 200)));
@@ -48,7 +48,7 @@ const bundle = (id, name, coll, fields, rows = []) => { const definition = { sch
   state: { collections: [{ name: coll, max_records: 100, fields }] }, views: [{ id: 'main', title: name, blocks: [{ type: 'records', collection: coll, columns: fields.map((f) => f.name).slice(0, 3) }] }] };
   const state = rows.length ? { [coll]: rows.map((v, i) => ({ id: `rec_${id}_${i}`, values: v, revision: 1, updated_by: 'acceptance', updated_at: 1700000000 + i })) } : {};
   return { schema: 'aos.app-bundle/v1', definition, state, from_tenant: 'local', exported_by: 'acceptance', exported_at: 1700000000, content_sha256: createHash('sha256').update(canon({ definition, state }), 'utf8').digest('hex') }; };
-const tab = async (name) => { await p.getByRole('tab', { name, exact: true }).click(); await p.waitForTimeout(400); };
+const tab = async (name) => { const t = p.getByRole('tab', { name, exact: true }); await t.click(); await waitFor('the tab "' + name + '" to be selected', async () => (await t.getAttribute('aria-selected')) === 'true'); await settled(p, 'the tab "' + name + '"', { quietMs: 400 }); };
 const axe = async (label) => { await p.evaluate(axeSrc); const r = await p.evaluate(async () => await window.axe.run(document, { runOnly: ['wcag2a', 'wcag2aa'] }));
   const bad = r.violations.filter((v) => ['serious', 'critical'].includes(v.impact)); assert(bad.length === 0, label + ': ' + bad.map((v) => v.id + ' x' + v.nodes.length).join(', ')); return `${r.violations.length} minor, 0 serious/critical`; };
 
@@ -61,7 +61,7 @@ try {
   });
   const tabs = ['What Sidekick knows', 'Add or edit', 'Workflows you define', 'What Sidekick will use', 'Import and export', 'Your folders', 'Where your words may go', 'Remove everything'];
   for (const t of tabs) await check(`screen "${t}" loads from the real backend with no failed request, no console error and no serious accessibility violation`, async () => {
-    const f0 = failed.length, c0 = consoleErrors.length; await tab(t); await p.waitForTimeout(500);
+    const f0 = failed.length, c0 = consoleErrors.length; await tab(t); await settled(p, 'the screen "' + t + '"', { quietMs: 500 });
     assert(failed.length === f0, 'failed requests: ' + failed.slice(f0).join('; ')); assert(consoleErrors.length === c0, 'console: ' + consoleErrors.slice(c0).join('; ')); return await axe(t);
   });
   await check('data comes in through the product: three applications with records, and a registered folder', async () => {
@@ -81,7 +81,8 @@ try {
     await open('Add or edit');
     const sel = p.getByLabel('What would you like to customise'); const opts = await sel.locator('option').evaluateAll((os) => os.map((o) => ({ v: o.value, t: o.textContent })));
     const target = opts.find((o) => /follow-?ups/i.test(o.t || '')); assert(target, 'no follow-up workflow among: ' + JSON.stringify(opts)); await sel.selectOption(target.v);
-    await p.getByLabel(/Who new follow-up records are assigned to/).fill('Alex'); await p.getByRole('button', { name: 'Save', exact: true }).click(); await p.waitForTimeout(800);
+    await p.getByLabel(/Who new follow-up records are assigned to/).fill('Alex'); await p.getByRole('button', { name: 'Save', exact: true }).click();
+    await waitFor('the saved preference in the backend', async () => ((await api('GET', '/api/context/entries')).json.entries || []).some((e) => e.key === 'followup.owner')); await settled(p, 'the screen after Save', { quietMs: 800 });
     const rows = (await api('GET', '/api/context/entries')).json.entries; assert(rows.some((e) => e.key === 'followup.owner' && e.value === 'Alex' && e.enabled), 'not saved: ' + JSON.stringify(rows));
     await tab('What Sidekick knows'); const body = await p.locator('.ctx-panel').innerText(); assert(!/followup\.owner|uc_[0-9a-f]+/.test(body), 'a key or id is shown: ' + body.slice(0, 200)); return body.slice(0, 120);
   });
@@ -95,15 +96,17 @@ try {
     await p.getByRole('button', { name: 'Add another step' }).click();
     await p.getByLabel('Step 2: application').selectOption('invoices'); await p.getByLabel('Step 2: list').selectOption('drafts');
     await p.getByLabel(/^Step 2: Customer/).fill('{customer}'); await p.getByLabel(/^Step 2: Amount/).fill('{amount}');
-    await p.getByRole('button', { name: 'Save workflow' }).click(); await p.waitForTimeout(800);
+    await p.getByRole('button', { name: 'Save workflow' }).click();
+    await waitFor('the saved workflow in the backend', async () => ((await api('GET', '/api/context/entries')).json.entries || []).some((e) => e.key === 'followup.rules')); await settled(p, 'the screen after Save workflow', { quietMs: 800 });
     const rule = (await api('GET', '/api/context/entries')).json.entries.find((e) => e.key === 'followup.rules'); assert(rule, 'no workflow saved');
     assert(rule.value.when.app === 'deals' && rule.value.when.equals === 'won' && rule.value.then.length === 2 && rule.value.then[0].values.title === 'Onboard {customer}', JSON.stringify(rule.value));
     const pr = (await api('POST', '/api/workflows/followup/propose', {})).json; assert(pr.proposals.length === 2 && pr.proposals[0].steps.every((s) => s.status === 'proposed'), JSON.stringify(pr).slice(0, 300)); return JSON.stringify(rule.value.when);
   });
   await check('"What Sidekick will use" explains the owner preference from the real backend', async () => {
-    await open('What Sidekick will use'); await p.waitForTimeout(300);
+    await open('What Sidekick will use'); await settled(p, 'the explain screen', { quietMs: 300 });
     const sel = p.locator('.ctx-panel select').first(); const opts = await sel.locator('option').evaluateAll((os) => os.map((o) => ({ v: o.value, t: o.textContent })));
-    const t = opts.find((o) => /follow-?ups/i.test(o.t || '')); assert(t, 'no workflow to explain among ' + JSON.stringify(opts)); await sel.selectOption(t.v); await p.waitForTimeout(800);
+    const t = opts.find((o) => /follow-?ups/i.test(o.t || '')); assert(t, 'no workflow to explain among ' + JSON.stringify(opts)); await sel.selectOption(t.v);
+    await waitFor('the explanation to name the owner', async () => /Alex/.test(await p.locator('.ctx-panel').innerText()), { timeoutMs: 20000 }); await settled(p, 'the explanation', { quietMs: 800 });
     const txt = await p.locator('.ctx-panel').innerText(); assert(/Alex/.test(txt), 'the owner is not shown: ' + txt.slice(0, 300)); return txt.slice(0, 120);
   });
   await check('Sidekick shows the follow-up cards; applying ONE step writes only that step', async () => {
@@ -112,7 +115,8 @@ try {
     const n0 = await p.getByRole('button', { name: 'Apply this step' }).count(); assert(n0 >= 2, 'expected step buttons, found ' + n0);
     const recs = async (id, c) => ((await api('GET', '/api/applications/' + id)).json.records[c] || []);
     assert((await recs('onboarding', 'tasks')).length === 0 && (await recs('invoices', 'drafts')).length === 0, 'something was written before any step was applied');
-    await p.getByRole('button', { name: 'Apply this step' }).first().click(); await p.waitForTimeout(1500);
+    await p.getByRole('button', { name: 'Apply this step' }).first().click();
+    await waitFor('the applied step to be written', async () => (await recs('onboarding', 'tasks')).length >= 1, { timeoutMs: 20000 }); await settled(p, 'nothing more to be written after the one step', { quietMs: 1500 });
     const tasks = await recs('onboarding', 'tasks'), drafts = await recs('invoices', 'drafts');
     assert(tasks.length === 1 && drafts.length === 0, `applying the first step wrote ${tasks.length} task(s) and ${drafts.length} invoice draft(s); expected 1 and 0`);
     assert(/Onboard (Acme|Big Corp)/.test(tasks[0].values.title) && /alex/i.test(String(tasks[0].values.owner)), 'the written record is not the proposed one: ' + JSON.stringify(tasks[0].values));
@@ -130,17 +134,18 @@ try {
   await check('a connected agent reads nothing until the person chooses which documents it may read; the screen offers that choice', async () => {
     const ag = await api('POST', '/api/local-agents', { name: 'width test agent', grants: ['projects.read', 'sources.read', 'knowledge.read'], days: 1, client: 'generic' }); assert(ag.status === 200, JSON.stringify(ag.json).slice(0, 200));
     const list = (await api('GET', `/api/local-agents/${ag.json.agent_id || ag.json.id || ag.json.agent?.id}/sources`)); assert(list.status === 200 && list.json.sources.every((x) => x.allowed === false), 'sources not all unauthorized by default: ' + JSON.stringify(list.json).slice(0, 200));
-    await p.locator('a,button').filter({ hasText: /Connections/ }).first().click(); await p.getByRole('button', { name: 'Agents', exact: true }).click(); await sleep(800);
+    await p.locator('a,button').filter({ hasText: /Connections/ }).first().click(); await p.getByRole('button', { name: 'Agents', exact: true }).click();
+    await waitFor('the per-agent document choice', async () => /Documents this agent may read/.test(await p.locator('main, .content').first().innerText()), { timeoutMs: 20000 }); await settled(p, 'the Agents screen', { quietMs: 800 });
     const body = await p.locator('main, .content').first().innerText(); assert(/Documents this agent may read/.test(body), 'no per-agent source choice on the Agents screen: ' + body.slice(0, 300)); return 'offered, none by default';
   });
   // ── a 400 px window: no horizontal scroll and nothing wider than the window, on every screen of this release ──
   const overflow0 = async (label) => { const r = await p.evaluate(() => { const vw = document.documentElement.clientWidth; const bad = []; for (const e of document.querySelectorAll('body *')) { const b = e.getBoundingClientRect(); if (b.width > 0 && (b.right > vw + 1)) { const cs = getComputedStyle(e); let a = e.parentElement, clipped = false; while (a && a !== document.body) { const ac = getComputedStyle(a); if (['hidden', 'auto', 'scroll', 'clip'].includes(ac.overflowX) && a.getBoundingClientRect().right <= vw + 1) { clipped = true; break; } a = a.parentElement; } if (!clipped && cs.position !== 'fixed') bad.push(e.tagName + '.' + String(e.className).slice(0, 30)); } } return { sw: document.documentElement.scrollWidth, vw, bad: bad.slice(0, 5) }; });
     assert(r.sw <= r.vw + 1, `${label}: page scrolls horizontally (${r.sw} > ${r.vw})`); assert(r.bad.length === 0, `${label}: wider than the window: ${r.bad.join(', ')}`); return `${r.sw} <= ${r.vw}`; };
   // navigate at a normal width (the navigation is not reachable by click when narrow), then shrink and measure, then restore
-  const narrow = async (label, nav) => { await p.setViewportSize({ width: 1280, height: 900 }); await nav(); await p.setViewportSize({ width: 400, height: 800 }); await sleep(400); try { return await overflow0(label); } finally { await p.setViewportSize({ width: 1280, height: 900 }); await sleep(200); } };
-  for (const t of tabs) await check(`at 400 px wide, "${t}" does not scroll sideways`, async () => narrow(t, async () => { await open(t); await sleep(300); }));
-  await check('at 400 px wide, the Agents screen does not scroll sideways', async () => narrow('Agents', async () => { await p.locator('a,button').filter({ hasText: /Connections/ }).first().click(); await p.getByRole('button', { name: 'Agents', exact: true }).click(); await sleep(600); }));
-  await check('at 400 px wide, the Sidekick panel with an answer does not scroll sideways', async () => narrow('Sidekick', async () => { await open('What Sidekick knows'); await p.getByLabel('Ask Sidekick').fill('what is our enterprise discount ceiling?'); await p.getByLabel('Ask Sidekick').press('Enter'); await p.getByText(/pricing-rules\.md/).first().waitFor({ timeout: 20000 }); await sleep(500); }));
+  const narrow = async (label, nav) => { await p.setViewportSize({ width: 1280, height: 900 }); await nav(); await p.setViewportSize({ width: 400, height: 800 }); await waitFor('the window to be 400 px wide', () => p.evaluate(() => window.innerWidth === 400)); await settled(p, label + ' at 400 px', { quietMs: 400 }); try { return await overflow0(label); } finally { await p.setViewportSize({ width: 1280, height: 900 }); await settled(p, 'the wide layout again', { quietMs: 200 }); } };
+  for (const t of tabs) await check(`at 400 px wide, "${t}" does not scroll sideways`, async () => narrow(t, async () => { await open(t); await settled(p, 'the screen "' + t + '"', { quietMs: 300 }); }));
+  await check('at 400 px wide, the Agents screen does not scroll sideways', async () => narrow('Agents', async () => { await p.locator('a,button').filter({ hasText: /Connections/ }).first().click(); await p.getByRole('button', { name: 'Agents', exact: true }).click(); await settled(p, 'the Agents screen', { quietMs: 600 }); }));
+  await check('at 400 px wide, the Sidekick panel with an answer does not scroll sideways', async () => narrow('Sidekick', async () => { await open('What Sidekick knows'); await p.getByLabel('Ask Sidekick').fill('what is our enterprise discount ceiling?'); await p.getByLabel('Ask Sidekick').press('Enter'); await p.getByText(/pricing-rules\.md/).first().waitFor({ timeout: 20000 }); await settled(p, 'the Sidekick answer', { quietMs: 500 }); }));
   await check('the model-address screen says nothing leaves this computer, and no key is ever asked for', async () => {
     await open('Where your words may go'); const t = await p.locator('.ctx-panel').innerText(); assert(/Nothing leaves this computer/i.test(t), t.slice(0, 200)); assert(!/password/i.test(t) || /name, not the key|variable/i.test(t), 'a key field without the name-only wording'); return 'local only';
   });
@@ -149,7 +154,7 @@ try {
 finally {
   try { await browser.close(); } catch { }
   try { proc.stdin.end(); } catch { }
-  await new Promise((r) => { const t = setTimeout(() => { try { proc.kill(); } catch { } r(); }, 20000); proc.on('exit', () => { clearTimeout(t); r(); }); });
+  if (!(await exited(proc, { timeoutMs: 20000 }))) { try { proc.kill(); } catch { } }
   const bad = results.filter((r) => r.status === 'FAIL').length;
   fs.writeFileSync(outFile, JSON.stringify({ platform: os.platform() + ' ' + os.arch(), node: process.version, ms: Date.now() - t00, pass: results.filter((r) => r.status === 'PASS').length, fail: bad, results }, null, 1));
   console.log(`\nYOUR CONTEXT UI: ${results.filter((r) => r.status === 'PASS').length}/${results.length} passed`);

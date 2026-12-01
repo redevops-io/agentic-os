@@ -242,12 +242,17 @@ def t_stops():
 check("it stops cleanly when the launcher goes away", t_stops)
 if proc.poll() is None:
     proc.kill()
+PORT_FREE_DEADLINE_S = 1.0                  # the process has already ended when this runs: the port must be free within this
 def t_port_free():
-    time.sleep(1)
-    try:
-        http("GET", "/", timeout=3); raise AssertionError("still serving")
-    except (urllib.error.URLError, ConnectionError, OSError):
-        return "port released"
+    end = time.monotonic() + PORT_FREE_DEADLINE_S
+    while True:
+        try:
+            status = http("GET", "/", timeout=3)[0]
+        except (urllib.error.URLError, ConnectionError, OSError):
+            return "port released"
+        if time.monotonic() >= end:
+            raise AssertionError(f"timed out after {PORT_FREE_DEADLINE_S} s waiting for port 8787 to be released: it still answers HTTP {status}")
+        time.sleep(0.05)
 check("nothing is left listening afterwards", t_port_free)
 
 summary = {s: sum(1 for r in results if r["status"] == s) for s in ("pass", "fail", "unsupported")}

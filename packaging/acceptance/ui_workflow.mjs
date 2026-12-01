@@ -11,6 +11,7 @@
 import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
 import os from 'node:os'; import fs from 'node:fs'; import path from 'node:path';
+import { waitFor, watch, settled, exited } from './waits.mjs';
 const require = createRequire(path.join(process.env.PW_ROOT || process.cwd(), 'x.js'));
 const { chromium } = require('@playwright/test');
 const axeSrc = fs.readFileSync(require.resolve('axe-core/axe.min.js'), 'utf8');
@@ -33,7 +34,7 @@ let url; for (let i = 0; i < 120 && !url && proc.exitCode === null; i++) { await
 const origin = url ? new URL(url).origin : '';
 const browser = await chromium.launch();
 const ctx = await browser.newContext({ viewport: { width: 1280, height: 860 } });
-const p = await ctx.newPage();
+const p = await ctx.newPage(); watch(p);
 const consoleErrors = [], failed = [];
 p.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text().slice(0, 160)); });
 p.on('pageerror', (e) => consoleErrors.push('pageerror: ' + String(e).slice(0, 160)));
@@ -78,9 +79,9 @@ if (url) {
       const before = await body();
       const item = p.getByRole('button', { name: /milestone at risk|Visa documents|Quote hasn't|patients haven't/i }).first();
       assert(await item.count(), 'no item button found'); const label = ((await item.innerText()) || '').replace(/\s+/g, ' ').slice(0, 60);
-      await item.click(); await p.waitForTimeout(1200);
+      await item.click(); await settled(p, 'the item to open', { quietMs: 1200 });
       let after = await body();
-      if (after === before) { const open = p.getByRole('button', { name: /^Open$/ }).first(); if (await open.count()) { await open.click(); await p.waitForTimeout(1200); after = await body(); } }
+      if (after === before) { const open = p.getByRole('button', { name: /^Open$/ }).first(); if (await open.count()) { await open.click(); await settled(p, 'the item to open', { quietMs: 1200 }); after = await body(); } }
       const added = after.length - before.length;
       assert(after !== before && /suggest|next step|evidence|trail|approve|why/i.test(after), 'opening the item showed no detail (text changed by ' + added + ' characters)');
       return label + ' (+' + added + ' characters of detail)'; });
@@ -90,18 +91,19 @@ if (url) {
   await check('first workflow: a note is captured from the keyboard and shows up as captured', async () => {
     const note = 'acceptance note ' + Date.now() + ' call Dana about the invoice';
     const cap = p.getByPlaceholder(/Capture anything/i); assert(await cap.count(), 'no capture field');
-    await cap.fill(note); await cap.press('Enter'); await p.waitForTimeout(2500);
+    await cap.fill(note); await cap.press('Enter');
+    await waitFor('the captured note to be shown', async () => (await body()).includes(note), { timeoutMs: 20000 }); await settled(p, 'the screen after the capture', { quietMs: 2500 });
     const t = await body(); assert(t.includes(note), 'the captured note is not shown'); return 'shown under "' + ((t.match(/Captured[^.]{0,30}/i) || ['captured'])[0]) + '"'; });
   if (sample) {
     await check('find narrows the list', async () => {
       const f = p.getByPlaceholder(/Find a customer or item/i); assert(await f.count(), 'no find field');
-      await f.fill('Visa'); await p.waitForTimeout(900); const t = await body(); assert(/Visa documents/i.test(t), 'the matching item is not shown'); await f.fill(''); return 'query "Visa" shows the matching item'; });
+      await f.fill('Visa'); await settled(p, 'the list after the query', { quietMs: 900 }); const t = await body(); assert(/Visa documents/i.test(t), 'the matching item is not shown'); await f.fill(''); return 'query "Visa" shows the matching item'; });
   } else unsupported('find narrows the list', 'this build serves no sample cases: there is no list to narrow');
   await check('every main section opens without an error', async () => {
     const seen = [];
     for (const name of ['Approvals', 'Applications', 'Work', 'Activity', 'Automations', 'Connections', 'Settings', 'Today']) {
       const b = p.getByRole('button', { name: new RegExp('^' + name, 'i') }).first(); if (!(await b.count())) continue;
-      await b.click(); await p.waitForTimeout(700); const t = await body(); assert(t.length > 200 && !/something went wrong|unexpected error/i.test(t), name + ' did not render'); seen.push(name); }
+      await b.click(); await settled(p, 'the ' + name + ' screen', { quietMs: 700 }); const t = await body(); assert(t.length > 200 && !/something went wrong|unexpected error/i.test(t), name + ' did not render'); seen.push(name); }
     assert(seen.length >= 4, 'only ' + seen.join(',') + ' found'); return seen.join(', '); });
   // ---- the installed app's own screens (Projects UI 0.4 and later). A build without them records the checks as UNSUPPORTED. ----
   const desktopScreens = [['#/approvals', 'Approvals', /Nothing is waiting/], ['#/agents', 'Connected agents', /Connect an agent/i], ['#/applications', 'Applications', /No application yet/]];
@@ -126,7 +128,7 @@ if (url) {
         p.waitForResponse((r) => new URL(r.url()).pathname === '/api/dashboards' && r.status() === 200, { timeout: 20000 }),
         dashButton.click()]);
       cat = await resp.json(); offered = (cat.dashboards || []).map((d) => d.title);
-      await p.waitForTimeout(1500); const t = await body();
+      await settled(p, 'the Dashboards section', { quietMs: 1500 }); const t = await body();
       assert(offered.length >= 1, 'the catalogue offers no dashboard'); assert(!/something went wrong|unexpected error/i.test(t), 'the section shows an error');
       const missing = offered.filter((title) => !t.includes(title)); assert(missing.length === 0, 'offered by the API and not on the page: ' + missing.join(', ') + ' | page: ' + t.slice(0, 200));
       return offered.join(', '); });
@@ -134,14 +136,14 @@ if (url) {
       const seen = []; assert((cat.dashboards || []).length >= 1, 'no dashboard to open');
       for (const d of (cat.dashboards || [])) {
         const link = p.getByRole('button', { name: new RegExp(d.title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') }).or(p.getByRole('link', { name: new RegExp(d.title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') })).or(p.getByRole('tab', { name: new RegExp(d.title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') })).first();
-        assert(await link.count(), 'no control opens "' + d.title + '"'); await link.click(); await p.waitForTimeout(1200);
+        assert(await link.count(), 'no control opens "' + d.title + '"'); await link.click(); await settled(p, 'the dashboard ' + d.title, { quietMs: 1200 });
         const t = await body(); assert(!/something went wrong|unexpected error/i.test(t), d.title + ' shows an error');
         const src = (d.sources || []).map((x) => x.label).filter((l) => !t.includes(l)); assert(src.length === 0, d.title + ' does not name its source(s): ' + src.join(', '));
         seen.push(d.id); }
       return seen.join(', '); });
     await check('a dashboard passes WCAG 2 A/AA (axe)', async () => { const v = await axe(); assert(v.length === 0, v.join(', ')); return 'no violations'; });
     await check('a dashboard does not scroll sideways in a phone-width window', async () => {
-      await p.setViewportSize({ width: 390, height: 800 }); await p.waitForTimeout(600);
+      await p.setViewportSize({ width: 390, height: 800 }); await waitFor('the window to be 390 px wide', () => p.evaluate(() => window.innerWidth === 390)); await settled(p, 'the narrow layout', { quietMs: 600 });
       const m = await p.evaluate(() => ({ w: window.innerWidth, sw: document.documentElement.scrollWidth })); await p.setViewportSize({ width: 1280, height: 860 });
       assert(m.sw <= m.w + 1, 'the page is ' + m.sw + ' px wide in a ' + m.w + ' px window'); return '390 px'; });
     // ---- A journey with data. A fresh installation has no number to click: a test run is reported through the app's own intake, from
@@ -167,22 +169,22 @@ if (url) {
         assert(await link.count(), 'no control opens "' + qa.title + '"');
         const [dresp] = await Promise.all([p.waitForResponse((r) => new URL(r.url()).pathname === '/api/dashboards/qa' && r.status() === 200, { timeout: 20000 }), link.click()]);
         const doc = await dresp.json(); const m = {}; for (const pnl of doc.panels || []) for (const x of pnl.metrics || []) m[x.id] = x.value;
-        await p.waitForTimeout(1200); const t = await body();
+        await settled(p, 'the QA dashboard', { quietMs: 1200 }); const t = await body();
         assert(m.failed >= 1 && m.planned >= 2, 'the dashboard does not count the reported run: ' + JSON.stringify({ planned: m.planned, failed: m.failed }));
         assert(/ui-journey/i.test(t), 'the page does not name the reported suite'); assert(/not ready|failed/i.test(t), 'the page does not say that a test failed');
         return qa.title + ': planned ' + m.planned + ', failed ' + m.failed + '; the suite is named on the page'; });
       await check(journeys[1], async () => {
         const failed = p.getByRole('button', { name: /failed/i }).first(); assert(await failed.count(), 'no control on the "failed" number');
         const [dr] = await Promise.all([p.waitForResponse((r) => new URL(r.url()).pathname === '/api/dashboards/qa/drill' && r.status() === 200, { timeout: 20000 }), failed.click()]);
-        const recs = JSON.stringify(await dr.json()); await p.waitForTimeout(900); const t = await body();
+        const recs = JSON.stringify(await dr.json()); await waitFor('the failed test to be shown', async () => (await body()).includes('uijourney.fail')); await settled(p, 'the records behind the number', { quietMs: 900 }); const t = await body();
         assert(recs.includes('uijourney.fail') && !recs.includes('uijourney.pass'), 'the records behind "failed" are not exactly the failed test');
         assert(t.includes('uijourney.fail'), 'the failed test is not shown on the page after the click'); return 'uijourney.fail listed; uijourney.pass not'; });
       await check(journeys[2], async () => { const v = await axe(); assert(v.length === 0, v.join(', ')); await p.keyboard.press('Escape'); return 'no violations'; });
     }
-    const today = p.getByRole('button', { name: /^Today/i }).first(); if (await today.count()) { await today.click(); await p.waitForTimeout(600); }
+    const today = p.getByRole('button', { name: /^Today/i }).first(); if (await today.count()) { await today.click(); await settled(p, 'Today again', { quietMs: 600 }); }
   }
   await check('a phone-width window does not scroll sideways', async () => {
-    await p.setViewportSize({ width: 390, height: 800 }); await p.waitForTimeout(500);
+    await p.setViewportSize({ width: 390, height: 800 }); await waitFor('the window to be 390 px wide', () => p.evaluate(() => window.innerWidth === 390)); await settled(p, 'the narrow layout', { quietMs: 500 });
     const m = await p.evaluate(() => { const w = window.innerWidth, sw = document.documentElement.scrollWidth; const wide = [];
       if (sw > w + 1) for (const el of document.querySelectorAll('body *')) { const r = el.getBoundingClientRect(); if (r.width > 0 && r.right > w + 1 && el.children.length <= 1) wide.push(el.tagName.toLowerCase() + (el.className && typeof el.className === 'string' ? '.' + el.className.split(' ')[0] : '') + ' right=' + Math.round(r.right) + ' "' + (el.innerText || '').replace(/\s+/g, ' ').slice(0, 30) + '"'); }
       return { w, sw, wide: wide.slice(0, 5), font: getComputedStyle(document.body).fontFamily.slice(0, 60) }; });
@@ -192,15 +194,15 @@ if (url) {
   // A defect the release is known to have (set by the workflow for exactly that release) is recorded as KNOWN_DEFECT: not a pass, not a new failure.
   for (const k of known) { const r = results.find((x) => x.name.startsWith('a phone-width window')); if (r) { r.status = 'KNOWN_DEFECT'; r.detail = k; } console.log('KNOWN_DEFECT  ' + k); }
   await check('a second browser without the launch link gets no workspace and no data', async () => {
-    const other = await browser.newContext(); const q = await other.newPage();
-    const r = await q.request.get(origin + '/api/projects'); await q.goto(origin + '/', { waitUntil: 'domcontentloaded' }); await q.waitForTimeout(1200);
+    const other = await browser.newContext(); const q = await other.newPage(); watch(q);
+    const r = await q.request.get(origin + '/api/projects'); await q.goto(origin + '/', { waitUntil: 'domcontentloaded' }); await waitFor('the page without a session to show something', () => q.evaluate(() => document.body.innerText.trim().length > 0)); await settled(q, 'the page without a session', { quietMs: 1200 });
     const t = (await q.locator('body').innerText()).replace(/\s+/g, ' '); await other.close();
     assert(r.status() === 401, 'the API answered ' + r.status() + ' without a session'); assert(!/need your decision/i.test(t), 'the workspace rendered without a session'); return 'API 401; page shows: ' + t.slice(0, 80); });
   await check('no console error and no failed request during the journey', async () => { assert(consoleErrors.length === 0 && failed.length === 0, JSON.stringify({ consoleErrors: consoleErrors.slice(0, 3), failed: failed.slice(0, 5) })); return 'clean'; });
 }
 await browser.close();
 try { proc.stdin.end(); } catch {}
-await new Promise((r) => setTimeout(r, 2500)); if (proc.exitCode === null) proc.kill();
+if (!(await exited(proc, { timeoutMs: 20000 }))) proc.kill();
 const summary = { pass: results.filter((r) => r.status === 'PASS').length, fail: results.filter((r) => r.status === 'FAIL').length, unsupported: results.filter((r) => r.status === 'UNSUPPORTED').length, known_defect: results.filter((r) => r.status === 'KNOWN_DEFECT').length, seconds: Math.round((Date.now() - t00) / 100) / 10 };
 fs.writeFileSync(outFile, JSON.stringify({ platform: os.platform() + ' ' + os.release() + ' ' + os.arch(), sidecar: side, at: new Date().toISOString(), summary, results }, null, 1));
 console.log(JSON.stringify(summary));
