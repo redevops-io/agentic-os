@@ -1,9 +1,11 @@
 # Release inventory and qualification feasibility (RC3 desktop freeze e2f2fa9), 2026-11-05
 
+Paths in this document are written relative to the operator's home directory as `$HOME`; `<home>` stands for that directory inside a tool's scratchpad directory name, and `<session-scratchpad>` for a session's temporary directory.
+
 Status: PRIVATE working document on a local branch (`rel/inventory`, from e2f2fa9, unsigned commit, not pushed). It states facts observed in files and
 read-only git commands on 2026-11-05; it makes no readiness, compliance or legal claim. Evidence levels: OBSERVED (command run or file read in this
 inventory), RECORDED (stated in a named record, not re-run here), STATIC (read from source only), UNVERIFIED (not tested anywhere).
-S = `/private/tmp/claude-501/-Users-arybach-agentic-os/30e85532-95c8-480d-aadc-1f976c943ab3/scratchpad`.
+S = `<session-scratchpad>`.
 Licence wording used throughout: source-available (family licence: AGPL-3.0-or-later with the Commons Clause).
 
 **CORRECTION (2026-11-19), added without altering the facts above**: this remains a point-in-time snapshot of 2026-11-05 and
@@ -20,7 +22,7 @@ component (D-LIC-12 stays OPEN) - see `packaging/PINS.md`'s 2026-11-19 entry and
 
 Two provenance lines exist and are kept in two separate sections. Section 1A (desktop freeze) and section 1B (agentic-os-stack integration) never share SHAs.
 
-## 1A. Provenance line A: the RC3 desktop freeze (repo `/Users/arybach/agentic-os`)
+## 1A. Provenance line A: the RC3 desktop freeze (repo `$HOME/agentic-os`)
 
 ### 1A.1 The frozen tip and its lineage
 
@@ -79,13 +81,13 @@ Method: `git -C <path> rev-parse/log/status/rev-list/merge-base --is-ancestor/fo
 
 ### 1B.1 The reference clone and the integration tip
 
-* `/Users/arybach/projects/agentic-os` (a SECOND clone of `https://github.com/redevops-io/agentic-os`; the desktop session uses `/Users/arybach/agentic-os`): branch `main`, HEAD = `origin/main` = `7b4b11c13c90de905c43637de286df6ac65c6fcd` ("Append-only writers: one locked append so no record is lost on Windows (#608)"), clean, 41 registered worktrees (the 36 `aos-wt/*`, `agentic-os-agent-ui`, `agentic-os-artemis`, `rails-mem-gpu-01-wt/agentic-os`, two `/private/tmp/m8-wt-*`), 37 local branches. `git describe`: `v0.4.1-62-g7b4b11c`. (Note: the desktop clone's `origin/main` is the same 7b4b11c.)
+* `$HOME/projects/agentic-os` (a SECOND clone of `https://github.com/redevops-io/agentic-os`; the desktop session uses `$HOME/agentic-os`): branch `main`, HEAD = `origin/main` = `7b4b11c13c90de905c43637de286df6ac65c6fcd` ("Append-only writers: one locked append so no record is lost on Windows (#608)"), clean, 41 registered worktrees (the 36 `aos-wt/*`, `agentic-os-agent-ui`, `agentic-os-artemis`, `rails-mem-gpu-01-wt/agentic-os`, two `/private/tmp/m8-wt-*`), 37 local branches. `git describe`: `v0.4.1-62-g7b4b11c`. (Note: the desktop clone's `origin/main` is the same 7b4b11c.)
 * The `aos-wt/*` worktrees are worktrees of that clone (`git rev-parse --git-common-dir` = `.git`). Every `feat/*` worktree below has merge-base `7b4b11c1` with origin/main, so all of them are based on current main and NONE is merged into it (0 behind, N ahead).
 * The integration tip is `feat/integration` = `bbf03cbd76d7ed9aa6cdc22408fcec1541434513` (worktree `aos-wt/integ`, clean, last commit 2026-11-05 "docs: PG-6 (rollback-guard race) and PG-7 ... G8 on PG review status"; 263 commits ahead of origin/main, 1151 files changed, +215,962/-115). OBSERVED: every `aos-wt/*` HEAD (including both detached `final-live*` HEADs) and `agentic-os-agent-ui` is an ancestor of it (column "contained in feat/integration"); `agentic-os-artemis` is not.
 * g8pg: the request names `feat/g8-pg a47d11c base 89b166d`. Current state (OBSERVED): `feat/g8-pg` = `2546f17b81bd2bd2382c3af325e9214915aa563c` ("G8 on PostgreSQL: documentation, evidence, register rows"), whose parent is `8192b67` ("G8 data-subject export/erasure on PostgreSQL: one implementation behind a backend seam"); base `89b166d24798330e9e41022371fc414e188ca990` is an ancestor (confirmed). `a47d11c` still exists as an object (message identical to 8192b67, authored 2026-11-05 08:11 -0500) but is reachable only from the reflog (`refs/heads/feat/g8-pg@{3}`), i.e. the branch was rewritten after the request was written; `a47d11c` is NOT an ancestor of any branch. Treat `2546f17b` as the current g8pg HEAD. `feat/g8-pg-review` = `45801214cf21f5b275535b86627480e22334743e` merges it ("Merge feat/g8-pg-review: G8 data-subject export/erasure on PostgreSQL (implementation 8192b67, docs 2546f17, ...)") and is contained in `feat/integration`.
 * Dockerfiles: `feat/integration` adds NO Dockerfile and no workflow relative to origin/main (OBSERVED `git diff --name-only --diff-filter=A origin/main feat/integration`); it adds compose files for live connector stacks (`deploy/listmonk/listmonk.compose.yml`, `deploy/pins/proposed/apps.compose.pinned.yml`, `tests/live/env/*`) and evidence text. So this line contributes no new image definition to section 3.
 
-### 1B.2 The `aos-wt/*` worktrees (all under `/Users/arybach/projects/aos-wt/`)
+### 1B.2 The `aos-wt/*` worktrees (all under `$HOME/projects/aos-wt/`)
 
 | path | branch | HEAD (full SHA) | worktree | commits ahead of origin/main 7b4b11c | contained in feat/integration bbf03cbd | last commit author / date |
 |---|---|---|---|---|---|---|
@@ -125,26 +127,26 @@ Method: `git -C <path> rev-parse/log/status/rev-list/merge-base --is-ancestor/fo
 | aos-wt/sdk | feat/agent-workspace-sdk | `ef1737e26507a5ea7e6c01e0478c12aefab63485` | clean | 43 | yes | Alex Mats, 2026-11-04 |
 | aos-wt/sec-review | feat/sec-review | `4d0c86212e7f4b14cf6bca38c0594dab74ed0123` | clean | 51 | yes | Alex Mats, 2026-11-04 |
 
-Owner session: not recorded in git (all commits are authored "Alex Mats" or "Claude" with the owner's identity). By convention the brief assigns this line to session `agentic-os-stack-6e`; supporting evidence: a scratchpad directory `/private/tmp/claude-501/-Users-arybach-projects-agentic-os-stack` exists, and `/Users/arybach/projects/agentic-os-stack` is NOT a git repository (it holds only audit documents: `audit/PHASE0_AUDIT_AND_REVISED_PLAN.md`, `PHASE2_DURABLE_GOVERNANCE.md`, ...); the stack's code lives in the branches above. Dirty worktrees: `final-live` (5 status entries, among them 2 modified evidence files and an untracked `tests/e2e/chatwoot/node_modules`), `final-live2` (1 modified evidence file), `kit3-review` (1 modified csv): other sessions' scratch state, left as is.
+Owner session: not recorded in git (all commits are authored "Alex Mats" or "Claude" with the owner's identity). By convention the brief assigns this line to session `agentic-os-stack-6e`; supporting evidence: a scratchpad directory `/private/tmp/claude-501/-<home>-projects-agentic-os-stack` exists, and `$HOME/projects/agentic-os-stack` is NOT a git repository (it holds only audit documents: `audit/PHASE0_AUDIT_AND_REVISED_PLAN.md`, `PHASE2_DURABLE_GOVERNANCE.md`, ...); the stack's code lives in the branches above. Dirty worktrees: `final-live` (5 status entries, among them 2 modified evidence files and an untracked `tests/e2e/chatwoot/node_modules`), `final-live2` (1 modified evidence file), `kit3-review` (1 modified csv): other sessions' scratch state, left as is.
 
 ### 1B.3 Other repositories named in the request (path, branch, HEAD, state)
 
 | repo | path | branch | HEAD (full SHA) | worktree | state vs its default branch | owner session (evidence) |
 |---|---|---|---|---|---|---|
-| agentic-os (reference clone) | `/Users/arybach/projects/agentic-os` | main | `7b4b11c13c90de905c43637de286df6ac65c6fcd` | clean | = origin/main | stack line (above) |
-| agentic-os, a worktree of the reference clone | `/Users/arybach/projects/agentic-os-agent-ui` | feat/agent-native-ui | `1e6f99c014b73d3ce25bf315b04f98f6f40f837c` | clean | 42 ahead / 0 behind origin/main, contained in feat/integration | stack line |
-| agentic-os, a worktree of the reference clone (Artemis) | `/Users/arybach/projects/agentic-os-artemis` | feat/artemis-integration-review | `2b2dd9daaca7cd25301a4f0d8ce96da0bdcbfc09` | clean | 7 ahead / 0 behind origin/main, NOT contained in feat/integration, tag `artemis-dev-milestone-354da5f` | not evident |
-| agentic-os-stack | `/Users/arybach/projects/agentic-os-stack` | (not a git repo) | n/a | audit documents only | n/a | `agentic-os-stack-6e` (scratchpad dir name) |
-| agentic-os-src | `/Users/arybach/projects/agentic-os-src` | (not a git repo) | n/a | audit documents (`REPO_CONSOLIDATION_AUDIT.md`, `GO_KERNEL_DIVERGENCE_REVIEW.md`, ...) | n/a | scratchpad dir `-Users-arybach-projects-agentic-os-src` exists |
-| context-runtime | `/Users/arybach/projects/context-runtime` | feat/agent-harness-integration | `c2559459b636b204b0a213288b820b3d43c5c6a2` | dirty 4 (2 modified: `supply_chain.py`, `pyproject.toml`; 2 untracked: `known_malicious.py`, its test) | 7 ahead / 125 behind origin/main; not merged. origin/main = `47d2e3bcf6233c1d4fed11b16fce40139f8c2fda` (the staged snapshot commit); tags v0.4.1, w5, w7 | not evident |
-| agent-harness | `/Users/arybach/projects/agent-harness` | feat/ours-h2 | `aac5a43c79095bcfc31d168a873e486f2488ae9d` | dirty 1 (untracked `experiments/`) | 42 ahead / 52 behind origin/main; not merged. origin/main = `876ae44a506c14b1c47fdfb09f03943081f58c58` (the staged snapshot commit); tags v0.1.0, v0.2.0 | not evident (memory: Harness-squared worktrees are not to be touched) |
-| runtime-contracts | `/Users/arybach/projects/runtime-contracts` | main | `d739c1941fd0f03aad9b5c75c6f9b2a0df67cc26` | clean | = origin/main, tag v0.3.16 (the staged commit). NOTE: the desktop build pins v0.3.4, not v0.3.16 | not evident |
-| redevops-rag | `/Users/arybach/projects/redevops-rag` | (detached) | `6e50d6db262135f9fa51f8c5cbc9be4b8952179b` | clean | an ancestor of origin/main (0 ahead / 73 behind); origin/main = `3a6c25379b93d81124ffc80ca459ff324685f18c`. `pyproject` extra `rag` pins `@main` (excluded from the desktop build) | not evident |
-| agentic-tests | `/Users/arybach/projects/agentic-tests` | master | `249969ec2220ec0f24019e9073bdc8d4f5d3f15a` | clean | = origin/master; PR #44 head is `14de186a8312ed8d30d93234b786b5fa2bbaecce` on origin `hardening/t01-t04-t06` (separate, not in RC3) | the desktop session reviewed it (freeze record section 6) |
-| knowledge-frontier | `/Users/arybach/projects/knowledge-frontier` | master | `976101014b1cf1c48218f732531ce2754aab758b` | clean | = origin/master | n/a (desktop pins v0.1.0 `d6a78ca3...`, a different commit) |
-| ui-agent | `/Users/arybach/projects/ui-agent` | feat/ui-agent-p0-audit | `c5f0f170809d9e485b9ced638fef0df386d3e3cc` | clean | 1 ahead / 0 behind origin/main | not evident |
-| decision-bench | `/Users/arybach/projects/decision-bench` | master | `2279e76013b88354d91f0ae5f8b46cdfe50f9dfc` (2026-09-18) | dirty 1 (untracked `fixtures/corpus/`) | no `origin` remote configured (OBSERVED: empty `remote get-url`), so no merged/unmerged state can be computed | `decision-bench-00` (scratchpad dir `-Users-arybach-projects-decision-bench`) |
-| observability | `/Users/arybach/projects/observability` | (not a git repo) | n/a | documents only (`AUDIT_FINDINGS_2026-11-01.md`, remediation logs) | n/a | `observability-a5` (scratchpad dir `-Users-arybach-projects-observability`, 10 session dirs). The `obs-r0 7aa435e` commit named in the phase-2 report is not a valid object in either agentic-os clone: not located |
+| agentic-os (reference clone) | `$HOME/projects/agentic-os` | main | `7b4b11c13c90de905c43637de286df6ac65c6fcd` | clean | = origin/main | stack line (above) |
+| agentic-os, a worktree of the reference clone | `$HOME/projects/agentic-os-agent-ui` | feat/agent-native-ui | `1e6f99c014b73d3ce25bf315b04f98f6f40f837c` | clean | 42 ahead / 0 behind origin/main, contained in feat/integration | stack line |
+| agentic-os, a worktree of the reference clone (Artemis) | `$HOME/projects/agentic-os-artemis` | feat/artemis-integration-review | `2b2dd9daaca7cd25301a4f0d8ce96da0bdcbfc09` | clean | 7 ahead / 0 behind origin/main, NOT contained in feat/integration, tag `artemis-dev-milestone-354da5f` | not evident |
+| agentic-os-stack | `$HOME/projects/agentic-os-stack` | (not a git repo) | n/a | audit documents only | n/a | `agentic-os-stack-6e` (scratchpad dir name) |
+| agentic-os-src | `$HOME/projects/agentic-os-src` | (not a git repo) | n/a | audit documents (`REPO_CONSOLIDATION_AUDIT.md`, `GO_KERNEL_DIVERGENCE_REVIEW.md`, ...) | n/a | scratchpad dir `-<home>-projects-agentic-os-src` exists |
+| context-runtime | `$HOME/projects/context-runtime` | feat/agent-harness-integration | `c2559459b636b204b0a213288b820b3d43c5c6a2` | dirty 4 (2 modified: `supply_chain.py`, `pyproject.toml`; 2 untracked: `known_malicious.py`, its test) | 7 ahead / 125 behind origin/main; not merged. origin/main = `47d2e3bcf6233c1d4fed11b16fce40139f8c2fda` (the staged snapshot commit); tags v0.4.1, w5, w7 | not evident |
+| agent-harness | `$HOME/projects/agent-harness` | feat/ours-h2 | `aac5a43c79095bcfc31d168a873e486f2488ae9d` | dirty 1 (untracked `experiments/`) | 42 ahead / 52 behind origin/main; not merged. origin/main = `876ae44a506c14b1c47fdfb09f03943081f58c58` (the staged snapshot commit); tags v0.1.0, v0.2.0 | not evident (memory: Harness-squared worktrees are not to be touched) |
+| runtime-contracts | `$HOME/projects/runtime-contracts` | main | `d739c1941fd0f03aad9b5c75c6f9b2a0df67cc26` | clean | = origin/main, tag v0.3.16 (the staged commit). NOTE: the desktop build pins v0.3.4, not v0.3.16 | not evident |
+| redevops-rag | `$HOME/projects/redevops-rag` | (detached) | `6e50d6db262135f9fa51f8c5cbc9be4b8952179b` | clean | an ancestor of origin/main (0 ahead / 73 behind); origin/main = `3a6c25379b93d81124ffc80ca459ff324685f18c`. `pyproject` extra `rag` pins `@main` (excluded from the desktop build) | not evident |
+| agentic-tests | `$HOME/projects/agentic-tests` | master | `249969ec2220ec0f24019e9073bdc8d4f5d3f15a` | clean | = origin/master; PR #44 head is `14de186a8312ed8d30d93234b786b5fa2bbaecce` on origin `hardening/t01-t04-t06` (separate, not in RC3) | the desktop session reviewed it (freeze record section 6) |
+| knowledge-frontier | `$HOME/projects/knowledge-frontier` | master | `976101014b1cf1c48218f732531ce2754aab758b` | clean | = origin/master | n/a (desktop pins v0.1.0 `d6a78ca3...`, a different commit) |
+| ui-agent | `$HOME/projects/ui-agent` | feat/ui-agent-p0-audit | `c5f0f170809d9e485b9ced638fef0df386d3e3cc` | clean | 1 ahead / 0 behind origin/main | not evident |
+| decision-bench | `$HOME/projects/decision-bench` | master | `2279e76013b88354d91f0ae5f8b46cdfe50f9dfc` (2026-09-18) | dirty 1 (untracked `fixtures/corpus/`) | no `origin` remote configured (OBSERVED: empty `remote get-url`), so no merged/unmerged state can be computed | `decision-bench-00` (scratchpad dir `-<home>-projects-decision-bench`) |
+| observability | `$HOME/projects/observability` | (not a git repo) | n/a | documents only (`AUDIT_FINDINGS_2026-11-01.md`, remediation logs) | n/a | `observability-a5` (scratchpad dir `-<home>-projects-observability`, 10 session dirs). The `obs-r0 7aa435e` commit named in the phase-2 report is not a valid object in either agentic-os clone: not located |
 | redevops-qa | read-only mirror of `redevops-io/redevops-qa` (assessed 2026-11-10); the earlier scratch clone `S/id/src/redevops-qa` (2ad97f3e, 2026-11-01) is superseded | n/a | main `acfa0851` (ahead of the staged candidate-3 source `7456c16d162fe6a67e4c30d847629806619a305a` by its PRs #42 to #51; the staging record is RECORDED, not re-verified) | n/a | independent repository: not a runtime, build or qualification dependency of this repository | QA workstream |
 
 Staged private OCI packages (RECORDED in `~/Documents/60_Security_Audits_Code_Review/QA_PRIVATE_STAGING_RECORD_2026-11-02.md`; not re-verified here, no registry contact): `ghcr.io/redevops-io/staged-runtime-contracts:0.3.16-d739c1941fd0` (digest `sha256:268dc75e...c0e` full value in the record); `staged-agent-harness:0.2.0-snapshot-876ae44a506c`; `staged-context-runtime:0.4.1-snapshot-47d2e3bcf623`; `staged-redevops-qa-bundle` candidates 1-3 (candidate 3: tag `0.1.0.dev0-cp312-linux-x86_64-7456c16d162f`, manifest digest `sha256:dba009f72d3e59413d74b8c5ee35517fac95466b6c5b535d4ed33ebff476997f`). These are OCI ARTIFACTS (media type `application/vnd.redevops.staged-source.v1+json`: source tarball, sdist, wheel, SHA256SUMS, PROVENANCE.json), not container images, private, anonymous fetch 401. The record: "agentic-os native packaging" and "redevops-rag" were NOT staged by owner direction.
@@ -164,8 +166,8 @@ Licence classes are the DECLARED statements in `packaging/distribution-gate.json
 | QA bundle (`redevops-qa`) | separate repo; main `acfa0851`, staged candidate-3 source `7456c16d` | NOT in the desktop build and not a dependency of this repository: it runs only against its own bundled fixture app (it makes no claim about this product's behaviour), on Linux x86_64 only. Released independently; Linux x86_64 tarball staged privately | QA workstream | D-LIC-16 hand-off decision OPEN; 29 pending licence decisions in its own matrix (RECORDED, readiness report section 6) |
 | Edge Sentinel (`apps/edge-sentinel`) | this repository, reference application | NOT in the desktop build: absent from every sidecar; run as its own service (port 8203, its own `Dockerfile`), not started by the launcher | this session | independent component; the source here predates its later hardening, which is released separately; same family licence as the repository |
 | agentic-os-stack integration (connectors, custody, G5-G8, PG ledger ...) | `feat/integration` bbf03cbd of the reference clone (section 1B) | NOT in the desktop build; no Dockerfile or image defined in this line | `agentic-os-stack-6e` | family licence (same repo); not assessed here |
-| Observability stack | `/Users/arybach/projects/observability` (documents; no git repo located) | not in the desktop build | `observability-a5` | n/a here |
-| decision-bench | `/Users/arybach/projects/decision-bench` master `2279e760` | not in the desktop build | `decision-bench-00` | not recorded in this tree |
+| Observability stack | `$HOME/projects/observability` (documents; no git repo located) | not in the desktop build | `observability-a5` | n/a here |
+| decision-bench | `$HOME/projects/decision-bench` master `2279e760` | not in the desktop build | `decision-bench-00` | not recorded in this tree |
 | context-runtime, agent-harness | their own repos; staged as OCI artifacts (section 1B.3) | not in the desktop build (extras `rag`/`mcp`/`postgres` are excluded from the native suite: `build-wheelhouse.sh` `EXTRAS="projects,duckdb"`) | not evident | agent-harness described by D-LIC-16 as "plain-AGPL" (open item); context-runtime not stated in this tree |
 | Demo/dev OCI images (section 3C) | agentic-os Dockerfiles at e2f2fa9 | none built or published from this repo | n/a | family licence; base `python:3.12-slim` (Debian + CPython, separate licences, not enumerated here) |
 
@@ -236,8 +238,8 @@ Common facts (OBSERVED unless marked). One recipe: `packaging/build-all.sh` owns
 Status: VERIFIED for RC2 (RECORDED: phase-2 report section 3-4: two clean builds byte-identical on the host except the dmg; candidate smoke 63/63, `verify_dmg.sh` 33, `headless_smoke.sh` 38, 0 FAIL). NOT built at e2f2fa9: F-1 changed the launcher `app.js`, so a launcher rebuild is required (freeze record section 4); the e2f2fa9 native smoke used a validation build.
 
 ```
-S=/private/tmp/claude-501/-Users-arybach-agentic-os/30e85532-95c8-480d-aadc-1f976c943ab3/scratchpad
-git -C /Users/arybach/agentic-os worktree add -b rel/<name> $S/rel/wt-<name> e2f2fa9ef59dfc474eb561a87282019a06469b3b
+S="$SESSION_SCRATCHPAD"
+git -C "$HOME/agentic-os" worktree add -b rel/<name> $S/rel/wt-<name> e2f2fa9ef59dfc474eb561a87282019a06469b3b
 export PATH="$S/toolchain/rust/bin:$S/toolchain/npm/node_modules/.bin:$PATH"   # rustc/cargo 1.98.1 (aarch64-apple-darwin tarball), tauri 2.11.4 (npm @tauri-apps/cli)
 export CARGO_HOME="$S/toolchain/cargo-home"
 cd $S/rel/wt-<name> && packaging/candidate/build-local-macos-candidate.sh "$S/rel/out/<candidate-dir>"   # OUT_DIR must be new or empty
