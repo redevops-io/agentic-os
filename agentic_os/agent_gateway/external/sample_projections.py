@@ -13,7 +13,7 @@ from typing import Any, Callable, Dict, Optional
 from ..social.discovery import to_opportunity
 from ..social.fake_provider import replay_corpus
 from .contracts import AgentCapabilities, CapabilityStatus
-from .deployment_inspection import demo_inspection_mission
+from .deployment_inspection import SENTINEL_READ_ENDPOINTS, _httpx_fetch, demo_inspection_mission
 from .projections import social_mission_view
 
 _REMEDIATION_BOUNDARY = "simulated (governed fake adapter — the live SOC is never mutated)"
@@ -35,9 +35,22 @@ SAMPLE_SNAPSHOT: Dict[str, dict] = {
 
 def deployment_inspection_view(target: str = "", *, project_id: str = "",
                                fetch: Optional[Callable[[str, str], Optional[dict]]] = None) -> dict:
-    """``target`` set → read that deployment live (read-only GETs); empty → the offline sample snapshot."""
+    """``target`` set → read that deployment live (read-only GETs); empty → the offline sample snapshot.
+
+    ``boundary.inspection`` says what the read established, and ``live`` only when a read succeeded: every read answered and the deployment reports its core
+    connected. A target that was named but not reached is ``unreachable (<target> was not reached)`` and its result is not a result (no count, no
+    findings, no action); a target that answered some reads, or answered that its core is not connected, is ``partial (...)`` with what was read."""
     live = bool(target)
-    use_fetch = fetch if fetch is not None else (None if live else (lambda _b, p: SAMPLE_SNAPSHOT.get(p)))
+    base = fetch if fetch is not None else (None if live else (lambda _b, p: SAMPLE_SNAPSHOT.get(p)))
+    answered: list = []
+    if live:
+        def use_fetch(b: str, p: str) -> Optional[dict]:
+            got = (base or _httpx_fetch)(b, p)
+            if got is not None:
+                answered.append(p)
+            return got
+    else:
+        use_fetch = base
     kwargs: Dict[str, Any] = {"fetch": use_fetch}
     if project_id:
         kwargs["project_id"] = project_id
@@ -46,7 +59,7 @@ def deployment_inspection_view(target: str = "", *, project_id: str = "",
     by_sev: Dict[str, list] = {}
     for f in ins["findings"]:
         by_sev.setdefault(f["severity"], []).append(f)
-    return {
+    view = {
         "mission": "Deployment Inspection",
         "target": ins["target"],
         "connected": ins["connected"],
@@ -60,6 +73,17 @@ def deployment_inspection_view(target: str = "", *, project_id: str = "",
         "sample_sources": ins.get("sample_sources", []),
         "governed_action": out["governed_action"],
     }
+    if not live or (ins["connected"] and len(answered) == len(SENTINEL_READ_ENDPOINTS)):
+        return view
+    if not answered:
+        reason = f"{target} was not reached"
+        view.update(connected=False, kpis=[], findings=[], findings_by_severity={}, finding_count=None, proposed_actions=[], governed_action=None, sample_sources=[],
+                    reason=reason, boundary={"inspection": f"unreachable ({reason})", "remediation": _REMEDIATION_BOUNDARY})
+        return view
+    reason = (f"{len(answered)} of {len(SENTINEL_READ_ENDPOINTS)} reads answered" if len(answered) < len(SENTINEL_READ_ENDPOINTS)
+              else "the deployment reports its security core is not connected")
+    view.update(connected=False, reason=reason, boundary={"inspection": f"partial ({reason})", "remediation": _REMEDIATION_BOUNDARY})
+    return view
 
 
 def social_intelligence_view() -> dict:

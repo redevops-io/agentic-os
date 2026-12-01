@@ -968,6 +968,37 @@ def check_probes(ins: Install, sent: Sentinels) -> List[str]:
     return problems
 
 
+HEALTH_VALUES = ("ok", "degraded", "error", "unknown")
+
+
+def health_problems(results: Dict[str, Tuple[int, Any]]) -> List[str]:
+    """No success-valued health or status in a real installation unless a check ran. Scoped to the fields that carry one: ``project.health`` (``/api/projects`` and the
+    overview), the runtime units, and the cards of the apps list. A project is ``ok`` only when the runtime lists at least one unit that reports ``ok`` (a check ran and
+    passed) and none that reports ``bad`` or ``warn``; with no unit it must be ``unknown``; an app card is never ``ok`` or verified without being connected."""
+    problems: List[str] = []
+    projects = results.get("/api/projects", (0, []))[1]
+    rows = [r for r in projects if isinstance(r, dict)] if isinstance(projects, list) else []
+    over = results.get("/api/projects/main/overview", (0, {}))[1]
+    if isinstance(over, dict) and isinstance(over.get("project"), dict):
+        rows.append(over["project"])
+    runtime = results.get("/api/projects/main/runtime", (0, {}))[1]
+    units = [u for u in (runtime.get("runtimes", []) if isinstance(runtime, dict) else []) if isinstance(u, dict)]
+    states = [u.get("state") for u in units]
+    for r in rows:
+        h = r.get("health")
+        if h not in HEALTH_VALUES:
+            problems.append("project %s: health %r is not one of %s" % (r.get("id"), h, "/".join(HEALTH_VALUES)))
+        elif h == "ok" and ("ok" not in states or "bad" in states or "warn" in states):
+            problems.append("project %s says health ok with no passing check behind it (runtime units: %s)" % (r.get("id"), states or "none"))
+        elif h == "unknown" and states and all(x == "ok" for x in states):
+            problems.append("project %s says health unknown although every runtime check passed" % r.get("id"))
+    apps = results.get("/api/projects/main/apps", (0, []))[1]
+    for a in (apps if isinstance(apps, list) else []):
+        if isinstance(a, dict) and a.get("state") == "NOT_CONNECTED" and (a.get("health") == "ok" or a.get("verified")):
+            problems.append("app %s is not connected and says health %r, verified %r" % (a.get("provider"), a.get("health"), a.get("verified")))
+    return problems
+
+
 def today_detail_problems(target: Target, results: Dict[str, Tuple[int, Any]], project: str = "main") -> List[str]:
     """EVERY item of the Today feed has a reachable detail that is the authoritative record: GET /api/projects/<p>/today/<id> (the id percent-encoded as a
     client sends it) is a 200 whose ``id`` is the item's, and for an approval its ``approval`` is the card of GET /api/approvals (same ref, title, source,
@@ -1018,7 +1049,7 @@ def today_detail_problems(target: Target, results: Dict[str, Tuple[int, Any]], p
 def run_sweep(ins: Install, sent: Sentinels, foreign: Dict[str, List[str]]) -> Tuple[Dict[str, Tuple[int, Any]], List[str]]:
     pool = Pool(foreign, project_ids=["main"])
     res = sweep(ins.target, pool)
-    return res, judge_sweep(res, sent, sources_expected=ins.sources_expected, project_ids=("main",)) + today_detail_problems(ins.target, res)
+    return res, judge_sweep(res, sent, sources_expected=ins.sources_expected, project_ids=("main",)) + health_problems(res) + today_detail_problems(ins.target, res)
 
 
 def ask_corpus(ins: Install, sent: Sentinels, vocab: str, static: str, *, questions: Optional[Sequence[Tuple[str, str]]] = None,

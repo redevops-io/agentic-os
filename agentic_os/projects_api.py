@@ -2594,15 +2594,92 @@ class LiveProjectionProvider(RegisteredProducersProvider):
                 "opportunities": {"total": 0, "problem_signals": 0, "solution_seeking": 0, "commercial_intent_evidence": 0, "unknown_commercial_intent": 0},
                 "market_signals": 0, "proposed_actions": [], "opportunity_cards": [], "data_source": "none (no social provider is connected)"}
 
+    #: the last live inspection (when, view): what the project health reads, so a page of ``/api/projects`` never waits on a deployment
+    _inspection_seen: Any = field(default=None, repr=False, compare=False)
+    _inspection_busy: Any = field(default=False, repr=False, compare=False)
+    INSPECTION_FRESH_S = 120.0
+
     def deployment_inspection(self, _pid: str) -> dict:
         import os as _os
+        import time as _time
         target = _os.environ.get("PROJECTS_INSPECTION_TARGET", "").strip()
         if target:
             from agentic_os.agent_gateway.external.sample_projections import deployment_inspection_view
-            return deployment_inspection_view(target)
+            view = deployment_inspection_view(target)
+            self._inspection_seen = (_time.time(), view)
+            return view
+        # no target is named: nothing was inspected, so no count is given (a 0 here would read as "inspected, nothing found")
         return {"mission": "Deployment Inspection", "target": "", "connected": False,
                 "boundary": {"inspection": "unavailable", "remediation": "unavailable"}, "kpis": [], "findings": [],
-                "findings_by_severity": {}, "finding_count": 0, "proposed_actions": [], "governed_action": None}
+                "findings_by_severity": {}, "finding_count": None, "proposed_actions": [], "governed_action": None}
+
+    def _inspection_signal(self) -> "tuple[str, str] | None":
+        """What the inspection says about health, or None when no deployment is named. ``pass``: a live read that reached the deployment and found no
+        critical or high finding; ``warn``: it found one; ``unknown``: it was named and has not (yet) produced a read that succeeded. A read in progress
+        never holds a request: the first call starts it and says so."""
+        import os as _os
+        import threading as _threading
+        import time as _time
+        if not _os.environ.get("PROJECTS_INSPECTION_TARGET", "").strip():
+            return None
+        seen = self._inspection_seen
+        if seen is None or _time.time() - seen[0] > self.INSPECTION_FRESH_S:
+            if not self._inspection_busy:
+                self._inspection_busy = True
+
+                def refresh() -> None:
+                    try:
+                        self.deployment_inspection(self.project_id)
+                    except Exception:  # noqa: BLE001  (a failed read leaves no result: the health stays unknown)
+                        pass
+                    finally:
+                        self._inspection_busy = False
+                _threading.Thread(target=refresh, name="inspection-refresh", daemon=True).start()
+            if seen is None:
+                return "unknown", "the deployment inspection has not completed yet"
+        view = (seen or (0, {}))[1]
+        said = str((view.get("boundary") or {}).get("inspection") or "")
+        if said == "live" and view.get("connected") is True:
+            if any(f.get("severity") in ("critical", "high") for f in view.get("findings") or []):
+                return "warn", "the deployment inspection reports a critical or high finding"
+            return "pass", "the deployment inspection reached the deployment"
+        return "unknown", f"the deployment inspection did not complete ({view.get('reason') or said or 'no answer'})"
+
+    #: The values of ``project.health`` on a real installation. The UI draws "Healthy" for ``ok`` and an ellipsis for anything else.
+    HEALTH_VALUES = ("ok", "degraded", "error", "unknown")
+
+    def health(self) -> "tuple[str, str]":
+        """(health, detail) of this installation from checks that really ran, never from a constant.
+
+        * the checks are the runtime units :meth:`runtime` reports: the Mission Plane when one is configured (read now, cached for a few seconds) and each
+          host check an operator's timer reported (``PROJECTS_STATUS_DIR``; a check that has gone quiet is itself ``bad``);
+        * ``error``: some check failed (a unit is ``bad``); ``degraded``: a check warns, or the approvals could not be read (a real read that failed);
+        * ``ok``: at least one check ran, every one passed, and the approvals (when this deployment has a reader) are not unreadable;
+        * ``unknown``: no check has run. An empty installation has nothing to check, and says so, rather than call itself healthy.
+        The approvals reader can only lower this: reading an empty store is not evidence that anything works."""
+        units = self.runtime(self.project_id)["runtimes"]
+        failed = [u["name"] for u in units if u.get("state") == "bad"]
+        warned = [u["name"] for u in units if u.get("state") == "warn"]
+        passed = [u["name"] for u in units if u.get("state") == "ok"]
+        pending = self.pending()
+        unreadable = pending.state in ("unavailable", "stale")
+        inspection = self._inspection_signal()
+        if failed:
+            return "error", "failing: " + ", ".join(failed)
+        if warned or unreadable or (inspection and inspection[0] == "warn"):
+            return "degraded", ("warning: " + ", ".join(warned) if warned else inspection[1] if inspection and inspection[0] == "warn"
+                                else "the approvals cannot be read right now")
+        if inspection and inspection[0] == "unknown":            # a deployment was named for inspection and it was not read: nothing relevant may be unavailable for ok
+            return "unknown", inspection[1]
+        if inspection and inspection[0] == "pass":
+            passed = passed + ["Deployment inspection"]
+        if passed:
+            return "ok", f"{len(passed)} check(s) ran and passed: " + ", ".join(passed)
+        return "unknown", "no health check has run on this installation"
+
+    def projects(self) -> List[dict]:
+        health, detail = self.health()
+        return [{"id": self.project_id, "name": self.project_name, "health": health, "health_detail": detail, "sample": False}]
 
     def runtime(self, _pid: str) -> dict:
         """What this deployment can actually say about itself: the Mission Plane it reads (answering or not) and the model
@@ -2913,7 +2990,7 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
         if fn is None:
             return {"mission": "Deployment Inspection", "target": "", "connected": False,
                     "boundary": {"inspection": "unavailable", "remediation": "unavailable"}, "kpis": [],
-                    "findings": [], "findings_by_severity": {}, "finding_count": 0,
+                    "findings": [], "findings_by_severity": {}, "finding_count": None,
                     "proposed_actions": [], "governed_action": None}
         return fn(project_id)
 

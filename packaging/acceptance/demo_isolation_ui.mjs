@@ -85,6 +85,11 @@ try {
   const flagged = projects.some((x) => x.sample !== false);
   notes.push('projects: ' + JSON.stringify(projects.map((x) => ({ id: x.id, sample: x.sample }))));
   await collect('Today');
+  // the top bar's pill: "Healthy" only when the app's own health says ok (which on a real installation needs a check that ran and passed)
+  const bar = await p.locator('header.topbar').first().innerText().catch(() => '');
+  const real = projects.filter((x) => x.sample === false);
+  if (real.length && real.every((x) => x.health !== 'ok') && /\bHealthy\b/.test(bar)) problems.push('the top bar says Healthy while the project health is ' + real.map((x) => x.health).join(','));
+  notes.push('top bar: ' + bar.replace(/\s+/g, ' ').trim().slice(0, 80));
   const primary = await p.locator('nav[aria-label="Primary"] button, nav[aria-label="Settings"] button').allInnerTexts();
   const names = primary.map((t) => t.split('\n').map((x) => x.replace(/^[^A-Za-z]*/, '').trim()).find(Boolean)).filter(Boolean);
   notes.push('navigation: ' + names.join(', '));
