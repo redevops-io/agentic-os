@@ -206,6 +206,14 @@ jobs:
         env:
           PW_ROOT: ${{ github.workspace }}/uiroot
         run: node packaging/acceptance/approval_records_ui.mjs "$SIDECAR" approval_records_ui_result.json approval-records-evidence
+      # The saved notes and reminders of Quick Capture (agentic-os #995): a due reminder in the first Today after a restart, a note that cannot be saved is not shown as saved, the line that
+      # says reminder status is unavailable, and the retry. The file of a throwaway profile is really damaged and put back. Needs node 22.13 or later (node:sqlite).
+      - name: Saved notes and reminders, in a real browser against the installed candidate (a due reminder after a restart; a note that cannot be saved is not shown as saved and its words stay; reminder status unavailable is said; the retry works)
+        shell: bash
+        timeout-minutes: 15
+        env:
+          PW_ROOT: ${{ github.workspace }}/uiroot
+        run: node packaging/acceptance/capture_ui.mjs "$SIDECAR" capture_ui_result.json capture-evidence
       - name: macOS - the same open-screen run in WebKit
         if: runner.os == 'macOS'
         shell: bash
@@ -299,6 +307,8 @@ jobs:
             failure-states-evidence/*.png
             open_screens_ui_webkit_result.json
             approval_records_ui_result.json
+            capture_ui_result.json
+            capture-evidence/*.png
             approval_records_ui_webkit_result.json
             approval-records-evidence/*.png
             approval-records-webkit-evidence/*.png
