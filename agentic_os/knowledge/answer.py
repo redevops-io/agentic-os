@@ -109,7 +109,7 @@ def notes_for(question: str, passages: Sequence[Passage]) -> List[str]:
 FOUND = ('the closest passages are quoted under "Where this comes from", exactly as your files have them. '
          "I cannot tell from them alone that they answer your question.")
 PICKED = ('a model you authorized picked {k} line{s} of your documents as relevant to your question. {they} quoted under "Where this comes from", exactly as your files have '
-          "them. The model's choice is not verified: I cannot tell from {them_} alone that {it} answer{es} your question.")
+          "them. The model's choice is not verified, and what is quoted is not a checked answer to your question.")
 
 
 def document_text(lead: Sequence[str], body: str, notes: Sequence[str] = ()) -> str:
@@ -124,7 +124,7 @@ def extractive_text(passages: Sequence[Passage], question: str = "", extra: Sequ
 def selected_text(selection: "Selection", passages: Sequence[Passage], question: str = "", lead: Sequence[str] = ()) -> str:
     k = len(selection.lines)
     one = k == 1
-    body = "From your documents: " + PICKED.format(k=k, s="" if one else "s", they="It is" if one else "They are", them_="it" if one else "them", it="it" if one else "they", es="s" if one else "")
+    body = "From your documents: " + PICKED.format(k=k, s="" if one else "s", they="It is" if one else "They are")
     return document_text(lead, body, notes_for(question, passages))
 
 

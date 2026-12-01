@@ -65,7 +65,7 @@ def test_prompt_offers_every_entry_by_identifier_and_asks_for_identifiers_only()
     assert "Overview" in prompt                                  # live context threaded in
     s = SYSTEM_PROMPT.lower()
     assert "json" in s and "identifiers" in s and "discarded" in s
-    assert "info@redevops.io" not in s                           # the model is not asked to write anything, so it is not given a contact to quote
+    assert "@" not in s and "slack" not in s                     # the model is not asked to write anything, so it is not given a contact to quote
 
 
 def test_an_answer_that_is_not_a_choice_is_nothing():

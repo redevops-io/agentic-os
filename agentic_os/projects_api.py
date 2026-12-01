@@ -1554,7 +1554,7 @@ def sidekick_reply(ctx: Dict[str, Any], text: str,
             from agentic_os.projects import app_state
             sentence, state = app_state.statement(provider)
             reply: Dict[str, Any] = {"text": "\n".join([sentence, app_state.ONE_VOICE_HELP, "", ga.text]), "topic": ga.topic or "Sidekick", "grounded": False, "model_selected": True,
-                                     "provenance": _answer.provenance("app_help"), "app_state": state}
+                                     "provenance": _answer.provenance("app_help"), "app_state": state, "model_selection": {"entries": list(ga.entry_ids)}}
             if ga.sources:
                 reply["actions"] = [{"label": "Where this is enforced", "kind": "explain",
                                      "ref": ga.sources[0]}]

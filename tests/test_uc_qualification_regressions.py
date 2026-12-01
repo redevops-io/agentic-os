@@ -3,7 +3,6 @@ browser tests). One section per finding; the ids (F-n) are those of the qualific
 from __future__ import annotations
 
 import json
-from decimal import Decimal
 
 import pytest
 

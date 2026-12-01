@@ -10,7 +10,6 @@ import json
 
 import pytest
 
-from agentic_os.knowledge import answer as answer_mod
 from agentic_os.projects_api import LiveProjectionProvider, SampleProjectionProvider, sidekick_reply
 from tests._demo_isolation_support import di, fresh, sentinels, state
 

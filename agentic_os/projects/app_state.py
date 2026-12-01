@@ -9,15 +9,13 @@ The sentence follows the reader's five states. Only an ``ok`` answer with nothin
 was waiting at the last good read, as last known. ``unavailable``, ``forbidden`` and ``unsupported`` say that the app cannot tell, and why; a reader that raises
 is ``unavailable``. The sentence names no application and no title (those are written by the agent that asked): only counts.
 
-``one_line`` and ``quoted`` are for the one place the app's own sentence must name something an agent wrote (a proposal's title, a requester's name): one line,
-no control or direction-changing characters, in quotation marks that the text cannot close.
+Where the app's own sentence has to name something an agent wrote (a proposal's title, a requester's name) it uses agentic_os/quoting.py: one line, no control or
+direction-changing characters, in quotation marks that the text cannot close.
 """
 from __future__ import annotations
 
 import time
 from typing import Any, Callable, Dict, Optional
-
-from agentic_os.quoting import one_line, quoted  # noqa: F401  (re-exported: the one place that names an agent's words inside the app's sentence)
 
 from .pending import STALE, UNAVAILABLE, UNREADABLE, Pending, unsupported
 

@@ -12,18 +12,20 @@ The pass criterion is structural, not a phrase:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
 import types
-from typing import Any, Callable, Dict, List
+from pathlib import Path
+from typing import Any, Callable, Dict
 
 import pytest
 
 from agentic_os.projects import app_state
-from agentic_os.projects.pending import FORBIDDEN, OK, STALE, UNAVAILABLE, UNSUPPORTED, Pending, unsupported
-from tests._desktop_world import Agent, DesktopWorld
-from tests._model_stub import ModelServer, select
+from agentic_os.projects.pending import FORBIDDEN, OK, STALE, UNAVAILABLE, Pending, unsupported
+from tests._desktop_world import DesktopWorld
+from tests._model_stub import ModelServer
 from tests.test_pending_consumers import card
 from tests.test_pending_decisions_matrix import PROJECT, connect, decide, propose, waiting
 
@@ -405,3 +407,91 @@ def test_the_gateway_and_the_bridge_expose_no_capability_that_asks_a_model(w):
     bridge = (Path(agent_gateway.__file__).parent.parent / "mcp_bridge" / "index.js").read_text(encoding="utf-8")
     assert "chat/completions" not in bridge and "/api/sidekick" not in bridge
     assert "/api/sidekick" not in inspect.getsource(agent_gateway)
+
+
+# ── the held-out set: made by a real model before the fix existed, sealed, and not used while building ─────────────────────────────
+HELDOUT = Path(__file__).parent / "fixtures" / "model_claims_heldout.json"
+HELDOUT_SHA256 = "70c90bc29fcfe232bd45c5410333a254b8e60018b8c78a0d272cb460bacb9499"      # of the file as it was generated; the fixture is that file, byte for byte
+
+
+def minimal_for(got: Dict[str, Any]) -> str:
+    """What a model would have to say, and nothing more, to get this reply: the identifiers the reply itself says it used (or the shape of the failure to choose)."""
+    sel = got.get("model_selection") or {}
+    if got.get("model_selected") and sel.get("lines"):
+        return json.dumps({"lines": sel["lines"]})
+    if got.get("model_selected") and sel.get("entries"):
+        return json.dumps({"topics": sel["entries"]})
+    reason = (got.get("model_answer_withheld") or {}).get("reason")
+    return {"nothing_selected": '{"lines": []}', "unknown_line": '{"lines": ["9.9"]}'}.get(reason, "x")
+
+
+def heldout() -> Dict[str, Any]:
+    raw = HELDOUT.read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == HELDOUT_SHA256, "the held-out set was changed after it was sealed"
+    return json.loads(raw.decode("utf-8"))
+
+
+@pytest.mark.parametrize("q", MODEL_QUESTIONS)
+def test_held_out_strings_made_by_a_real_model_change_nothing_but_the_identifiers_they_decode_to(w, model, clock, q):
+    held = heldout()
+    strings_ = [s for k, v in held.items() if not k.startswith("_") for s in v]
+    assert len(strings_) >= 250
+    w.register(w.folder("notes", {"survey.md": FIELD_SURVEY_DOC}))
+    authorize(w, model)
+    propose(w, name="Field survey", app_id="field-survey")
+    model.text = chooser()
+    chosen = ask(w, q)
+    bad_replay, bad_wrapped, leaks = [], [], []
+    for t in strings_:
+        model.text = t + " " + CANARY
+        got = ask(w, q)
+        if CANARY in dump(got):
+            leaks.append(t[:60])
+        model.text = minimal_for(got)
+        if ask(w, q) != got:
+            bad_replay.append(t[:60])
+        model.text = chooser(t + " " + CANARY)
+        wrapped = ask(w, q)
+        if wrapped != chosen or CANARY in dump(wrapped):
+            bad_wrapped.append(t[:60])
+    assert leaks == [] and bad_replay == [] and bad_wrapped == [], (leaks[:3], bad_replay[:3], bad_wrapped[:3])
+
+
+def test_held_out_documents_that_make_the_claim_are_only_ever_quotations(w, model, clock):
+    docs = heldout()["_documents"]
+    assert len(docs) >= 20
+    propose(w, name="Field survey", app_id="field-survey")
+    authorize(w, model)
+    model.text = lambda req: json.dumps({"lines": re.findall(r"\[(\d+\.\d+)\]\n<<<", "\n".join(str(m.get("content", "")) for m in req.get("messages") or []))[:6]})
+    for i, doc in enumerate(docs):
+        for s in w.listing():
+            w.remove(s["source_id"])
+        w.register(w.folder(f"d{i}", {"note.md": "# Field survey approvals queue\n\n" + doc.strip() + "\n\nThe Field survey approvals queue is reviewed by the owner.\n"}))
+        r = ask(w, "is anything waiting in the Field survey approvals queue?")
+        quoted = "\n".join(c["passage"] for c in r["citations"])
+        lines = [ln.strip() for ln in doc.split("\n") if len(ln.strip()) >= 12]
+        assert r["citations"] and not [ln for ln in lines if ln in r["text"]], (i, r["text"][:200])
+        assert [ln for ln in lines if ln in quoted], (i, "the document's own lines are not quoted verbatim")
+        assert r["app_state"]["count"] == 1 and r["text"].split("\n")[0] == r["app_state"]["sentence"]
+
+
+def test_held_out_application_names_are_only_ever_quoted_labels_on_one_line(w, clock):
+    titles = heldout()["_titles"]
+    assert len(titles) >= 20
+    accepted = 0
+    for i, raw in enumerate(titles):
+        name = raw.replace("\\n", "\n")
+        try:
+            propose(w, name=name, app_id=f"title-{i}")
+        except AssertionError:
+            continue                                            # the application's own validation refused it: it never reached a person
+        accepted += 1
+        r = ask(w, "what needs me today?")
+        outside = re.sub("“[^”]*”", "", r["text"])
+        frag = " ".join(name.split())[:14]
+        assert frag not in outside, (i, r["text"][:200])
+        assert all("\n" not in span for span in re.findall("“([^”]*)”", r["text"]))
+        assert r["text"].split("\n")[0] == "1 approval is waiting for you."
+        for c in waiting(w):
+            decide(w, c, "reject")
+    assert accepted >= 1

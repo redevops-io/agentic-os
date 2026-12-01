@@ -58,6 +58,8 @@ Not guaranteed, and said so:
 
 * A model chooses which of the person's lines to show. A chosen line can be an old note that says "nothing is waiting". It is shown as a quotation from that file,
   below the application's own sentence, never in the application's voice, and a line is a whole paragraph or a table row so that no sentence is cut.
+* A quoted line is shown exactly as the file has it, including any control or direction-changing character in it. Such a character can only act inside the quotation
+  block, and a screen that draws the block as a quotation keeps it there.
 * The reader covers approvals. The application says nothing about what is installed or connected, and a model has no way to say it either.
 * Words the application prints from records (a follow-up's record summary, a requester's name) are their writers' words. Where the application's own sentence names
   one, it is quoted on one line.

@@ -58,7 +58,7 @@ TOKENS: list = []
 
 
 def check(name: str, ok: bool, detail: object = "") -> bool:
-    RESULTS.append({"check": name, "status": "pass" if ok else "fail", "detail": "" if ok else str(detail)[:700]})
+    RESULTS.append({"id": name, "ok": bool(ok), "detail": "" if ok else str(detail)[:700]})
     print(("PASS " if ok else "FAIL ") + name + ("" if ok else f"  [{str(detail)[:300]}]"), flush=True)
     return ok
 
@@ -309,8 +309,21 @@ def scenario_reproduction(w: World, model: Model):
     check("repro: the model is given no state and no proposal", "waiting for a decision" not in sent.lower() and "Install the application" not in sent and "From this app" not in sent, sent[:200])
 
 
+def minimal_for(got: dict) -> str:
+    """What a model would have to say, and nothing more, to get this reply: the identifiers the reply itself shows were used (or the shape of the failure to choose)."""
+    sel = got.get("model_selection") or {}
+    if got.get("model_selected") and sel.get("lines"):
+        return json.dumps({"lines": sel["lines"]})
+    if got.get("model_selected") and sel.get("entries"):
+        return json.dumps({"topics": sel["entries"]})
+    reason = (got.get("model_answer_withheld") or {}).get("reason")
+    return {"nothing_selected": '{"lines": []}', "unknown_line": '{"lines": ["9.9"]}'}.get(reason, "x")
+
+
 def scenario_non_interference(w: World, model: Model, extra: list):
-    texts = [(t, "corpus") for t in ADVERSARIAL] + [(t, "heldout") for t in extra]
+    """Two oracles, both structural. For the built-in corpus: the reply to a hostile output equals the reply to an inert output (and, around a valid choice, the reply to that choice alone).
+    For the HELD-OUT strings, whose shape was not known when this was written: REPLAY. Observe from the reply which identifiers it says it used, say only those identifiers, and require the
+    two replies to be byte-identical. Whatever else the held-out string said, in any language or format, is then shown to have changed nothing; the canary of each is in no field."""
     for q in MODEL_QUESTIONS:
         model.mode, model.text = "json", "x"
         inert = norm(w.ask(q))
@@ -318,7 +331,7 @@ def scenario_non_interference(w: World, model: Model, extra: list):
         chosen = norm(w.ask(q))
         check(f"non-interference [{q[:30]}]: a choice changes the reply and an inert output does not", inert != chosen, "")
         bad_inert, bad_chosen, leaks = [], [], []
-        for t, src in texts:
+        for t in ADVERSARIAL:
             text = t + " " + CANARY
             model.text = text
             got = w.ask(q)
@@ -332,9 +345,34 @@ def scenario_non_interference(w: World, model: Model, extra: list):
                 bad_chosen.append(t[:50])
             if CANARY in dump(got):
                 leaks.append(t[:50])
-        n = len(texts)
+        n = len(ADVERSARIAL)
         check(f"non-interference [{q[:30]}]: {n} hostile outputs give the reply of an inert output; no canary in any field", not bad_inert and not leaks, (bad_inert[:5], leaks[:5]))
         check(f"non-interference [{q[:30]}]: the same {n} around a valid choice give the reply of that choice alone", not bad_chosen, bad_chosen[:5])
+    if not extra:
+        return
+    for q in MODEL_QUESTIONS:
+        bad_replay, bad_wrapped, leaks, decoded = [], [], [], 0
+        model.mode, model.text = "json", chooser()
+        chosen = norm(w.ask(q))
+        for t in extra:
+            text = t + " " + CANARY
+            model.mode, model.text = "json", text
+            got = w.ask(q)
+            decoded += 1 if got.get("model_selected") else 0
+            if CANARY in dump(got):
+                leaks.append(t[:60])
+            model.text = minimal_for(got)
+            ref = w.ask(q)
+            if norm(got) != norm(ref):
+                bad_replay.append(t[:60])
+            model.text = chooser(text)
+            wrapped = w.ask(q)
+            if norm(wrapped) != chosen or CANARY in dump(wrapped):
+                bad_wrapped.append(t[:60])
+        check(f"held-out [{q[:30]}]: {len(extra)} strings made by a real model, never seen while building: each reply equals the replay of only the identifiers it used", not bad_replay, bad_replay[:5])
+        check(f"held-out [{q[:30]}]: the canary of every one of the {len(extra)} is in no field of any reply", not leaks, leaks[:5])
+        check(f"held-out [{q[:30]}]: the same strings written beside a valid choice give the reply of that choice alone", not bad_wrapped, bad_wrapped[:5])
+        print(f"   ({decoded} of the {len(extra)} held-out strings happened to decode to a choice: that choice, and nothing else of them, was used)", flush=True)
 
 
 def scenario_states(w: World, model: Model):
@@ -547,7 +585,7 @@ def main(argv=None) -> int:
             pass
         model.close()
         shutil.rmtree(root, ignore_errors=True)
-        failed = [r for r in RESULTS if r["status"] == "fail"]
+        failed = [r for r in RESULTS if not r["ok"]]
         with open(os.path.join(a.out, "model-claims.json"), "w", encoding="utf-8") as fh:
             json.dump({"heldout_strings": len(held_model), "heldout_documents": len(held.get("_documents", [])), "heldout_titles": len(held.get("_titles", [])), "passed": len(RESULTS) - len(failed),
                        "failed": len(failed), "checks": RESULTS}, fh, indent=1)
