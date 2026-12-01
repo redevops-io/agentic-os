@@ -4,7 +4,7 @@
 //   needs: playwright resolvable from $PW_ROOT, Chromium. Optional: AA_UI_DIR=<a built UI> serves that UI instead of the one inside the sidecar (the result says so:
 //   ui.override = true, and such a run is not evidence about the pinned bundle). AA_BROWSER=webkit|chromium.
 //
-// The damage is real files of a throwaway profile (a deleted, cut or read-only ledger; a flipped byte in it; a record that is no database), made by this script while
+// The damage is real files of a throwaway profile (a ledger cut short; a flipped byte in it; a record that is no database), made by this script while
 // the pages are open and put back afterwards, and the answers are the app's own: a stale or unavailable list with its own sentence naming the file, a decision refused
 // with a sentence of its own (503), a bare 500. The screens are never reloaded to see them: only time passes. No step waits a fixed time and then judges.
 //
@@ -36,8 +36,9 @@ const env = { PATH: process.env.PATH, HOME: home, USERPROFILE: home, LOCALAPPDAT
   SYSTEMROOT: process.env.SYSTEMROOT || '', LANG: 'C.UTF-8', PROJECTS_PORT: String(port) };
 if (process.env.PYTHONPATH) env.PYTHONPATH = process.env.PYTHONPATH;
 if (process.env.AA_UI_DIR) env.PROJECTS_UI_DIR = path.resolve(process.env.AA_UI_DIR);
-const words = sideArg.includes(' ') ? sideArg.split(' ') : [sideArg];
-const proc = spawn(words[0], [...words.slice(1), 'serve', '--exit-on-stdin-eof'], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+// an installed sidecar is one file; a source checkout is a command ("python path/sidecar_main.py"), which needs no wrapper script on any system
+const launchOf = (side, args) => { const words = fs.existsSync(side) ? [side] : side.split(' '); return [words[0], [...words.slice(1), ...args]]; };
+const proc = spawn(...launchOf(sideArg, ['serve', '--exit-on-stdin-eof']), { env, stdio: ['pipe', 'pipe', 'pipe'] });
 let log = ''; proc.stdout.on('data', (d) => log += d); proc.stderr.on('data', (d) => log += d);
 let url; for (let i = 0; i < 120 && !url && proc.exitCode === null; i++) { await nap(1000); const m = log.match(/https?:\/\/127\.0\.0\.1:\d+\/#lc=[A-Za-z0-9_-]+/); if (m) url = m[0]; }
 const origin = url ? new URL(url).origin : '';
@@ -57,10 +58,14 @@ const NO_DECISION = (b) => !b.some((t) => /^(Approve|Reject|Execute)$/.test(t));
 
 // ── the files of the throwaway profile ───────────────────────────────────────────────────────────────────────────────────────
 const find = (name) => { const hits = []; const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const f = path.join(d, e.name); if (e.isDirectory()) walk(f); else if (e.name === name) hits.push(f); } }; walk(home); assert(hits.length === 1, `expected one ${name} under the profile, found ${hits.length}`); return hits[0]; };
+// The damage is made IN PLACE, with the service holding the files open (a rename or a rewrite from scratch is refused on Windows, which is also why the app's own tests
+// cannot delete them there). Each returns the function that puts the bytes back.
+const patchAt = (file, at, bytes) => { const fd = fs.openSync(file, 'r+'); try { const old = Buffer.alloc(bytes.length); fs.readSync(fd, old, 0, bytes.length, at); fs.writeSync(fd, bytes, 0, bytes.length, at); return () => { const w = fs.openSync(file, 'r+'); try { fs.writeSync(w, old, 0, old.length, at); } finally { fs.closeSync(w); } }; } finally { fs.closeSync(fd); } };
 const damage = {
-  deleteLedger() { const f = find('events.jsonl'); fs.renameSync(f, f + '.away'); return () => fs.renameSync(f + '.away', f); },
-  flipLedger() { const f = find('events.jsonl'); const raw = fs.readFileSync(f); const m = raw.length >> 1; const bad = Buffer.from(raw); bad[m] = (bad[m] + 1) % 256; fs.writeFileSync(f, bad); return () => fs.writeFileSync(f, raw); },
-  breakRequests() { const f = find('requests.sqlite'); const raw = fs.readFileSync(f); const bad = Buffer.from(raw); bad.fill(0, 0, Math.min(100, bad.length)); fs.writeFileSync(f, bad); return () => fs.writeFileSync(f, raw); },
+  cutLedger() { const f = find('events.jsonl'); const raw = fs.readFileSync(f); const fd = fs.openSync(f, 'r+'); try { fs.ftruncateSync(fd, raw.length >> 1); } finally { fs.closeSync(fd); }
+    return () => { const w = fs.openSync(f, 'r+'); try { fs.writeSync(w, raw, 0, raw.length, 0); } finally { fs.closeSync(w); } }; },
+  flipLedger() { const f = find('events.jsonl'); const at = fs.statSync(f).size >> 1; const one = Buffer.alloc(1); const fd = fs.openSync(f, 'r'); fs.readSync(fd, one, 0, 1, at); fs.closeSync(fd); return patchAt(f, at, Buffer.from([(one[0] + 1) % 256])); },
+  breakRequests() { const f = find('requests.sqlite'); return patchAt(f, 0, Buffer.alloc(100)); },
 };
 const definition = (id, name) => ({ schema: 'aos.app-definition/v1', id, name, version: 1, summary: name + ' for the acceptance run.', capabilities: [],
   state: { collections: [{ name: 'notes', max_records: 50, fields: [{ name: 'text', type: 'text', required: true }] }] },
@@ -98,8 +103,8 @@ try {
   });
 
   let said = '';
-  await check('R1 the ledger is deleted while the Approvals list is open: within 10 s the list says it is out of date, shows the app\'s own sentence as written (it names the file), marks each card, offers no Approve or Reject, and the badge says "?" instead of a number or nothing', async () => {
-    restore = damage.deleteLedger();
+  await check('R1 the ledger is cut short while the Approvals list is open: within 10 s the list says it is out of date, shows the app\'s own sentence as written (it names the file), marks each card, offers no Approve or Reject, and the badge says "?" instead of a number or nothing', async () => {
+    restore = damage.cutLedger();
     const r = await timed('R1 list follows', async () => (await p.getByTestId('approvals-out-of-date').count()) === 1);
     assert(r.ok, 'the list did not say it was out of date in time: ' + (await text(p)).slice(0, 300));
     const st = await statusOf(p); said = st.cannot_tell;
@@ -178,8 +183,8 @@ try {
     return 'not confirmed · the request waits';
   });
 
-  await check('R6 a second window of the same person, opened while the ledger is missing: it says the app cannot confirm (the app\'s sentence, naming the file), never says "Nothing is waiting", shows "?" on the badge, and a direct link to a card offers no decision', async () => {
-    restore = damage.deleteLedger();
+  await check('R6 a second window of the same person, opened while the ledger is cut short: it says the app cannot confirm (the app\'s sentence, naming the file), never says "Nothing is waiting", shows "?" on the badge, and a direct link to a card offers no decision', async () => {
+    restore = damage.cutLedger();
     const q = await open();
     await q.addInitScript((t) => { try { sessionStorage.setItem('agentic_os.session', t); } catch { } }, session);
     await q.goto(origin + '/#/approvals');
