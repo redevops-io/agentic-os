@@ -312,14 +312,14 @@ const stage = async (label, expect, only, since) => {
   const names = (only || Object.keys(screens)).filter((n) => pageOf(n));
   const x = { waiting: [], decided: [], known: [], answered: true, state: 'ok', simulated: false, ...expect };
   const keys = names.flatMap((n) => (SHARED[n] ? [n] : [n, n + ' badges']));
-  const left = new Map(keys.map((k) => [k, ['not read']])); const done = {};
+  const left = new Map(keys.map((k) => [k, ['not read']])); const done = {}; const before = {};
   const started = Date.now();
   const watchOne = async (key) => {
     const isBadge = key.endsWith(' badges'), n = isBadge ? key.slice(0, -7) : key;
     while (Date.now() - started < DEADLINE_MS) {
       let bad; try { bad = await (isBadge ? badges(pageOf(n), x) : screens[n](pageOf(n), x)); } catch (e) { bad = ['could not be read: ' + String(e.message || e).slice(0, 200)]; }
       if (!bad.length) { left.delete(key); done[key] = Math.round((Date.now() - t0) / 100) / 10; return; }
-      left.set(key, bad); await sleep(n === 'sidekick' && !isBadge ? 3000 : 250);
+      left.set(key, bad); before[key] = bad.join(' · ').slice(0, 300); await sleep(n === 'sidekick' && !isBadge ? 3000 : 250);
     }
   };
   await Promise.all(keys.map(watchOne));
@@ -327,7 +327,7 @@ const stage = async (label, expect, only, since) => {
     const asked = key === 'sidekick';                     // Sidekick answers when asked: its answer must be right, it is not timed
     const late = !left.has(key) && !asked && done[key] > BOUND_S;
     const ok = !left.has(key) && !late;
-    record(`${label} :: open ${key}`, ok, left.has(key) ? `after ${DEADLINE_MS / 1000} s still: ${left.get(key).join(' · ')}` : late ? `followed after ${done[key]} s, over the ${BOUND_S} s bound` : `followed in ${done[key]} s`);
+    record(`${label} :: open ${key}`, ok, left.has(key) ? `after ${DEADLINE_MS / 1000} s still: ${left.get(key).join(' · ')}` : late ? `followed after ${done[key]} s, over the ${BOUND_S} s bound; until then: ${before[key] || ''}` : `followed in ${done[key]} s`);
     if (!asked) lags.push({ transition: label, surface: key, seconds: left.has(key) ? null : done[key] });
   }
   for (const n of names) if (left.has(n) || left.has(n + ' badges')) await shot(pageOf(n), `${label} ${n}`);
@@ -428,7 +428,7 @@ const links = async (names) => {
       await press(p.locator('section.content button').filter({ hasText: /Waiting for a person/i }), 'the "Waiting for a person" number');
       const drill = p.locator('aside.drill');
       await settlesOn(() => text(drill), (d) => d.includes(t), 'the drill-down did not list the item');
-      await press(drill.getByRole('button', { name: `Open in Approvals: Applications: ${t}`, exact: true }), 'a control on the record that opens the approval; the drawer says:', async () => (await text(drill)).slice(0, 220));
+      await press(drill.locator(`button[aria-label^="Open in Approvals: Applications: ${t}"]`), 'a control on the record that opens the approval; the drawer says:', async () => (await text(drill)).slice(0, 220));
       return landsOn(p, t, 'Dashboards record'); });
   }
   await check('link :: Sidekick "Open Approvals"', async () => {
@@ -544,10 +544,11 @@ const cannotTellLinks = async () => {
 };
 
 // ── two approvals with the same title from two agents ───────────────────────────────────────────────────────────
+const says = (t, words) => t.toLowerCase().includes(words.toLowerCase());       // text as drawn: styles may change its case
 const openedExactly = async (p, c, appId, how) => {
   const want = `#/approvals/${c.source}:${c.id}`;
   await settlesOn(() => p.evaluate(() => decodeURIComponent(window.location.hash)), (h) => h === want, `${how} did not open ${want}`);
-  await settlesOn(() => content(p), (t) => t.includes(c.title) && t.includes('asked by ' + c.requested_by), `${how}: the detail is not for the one ${c.requested_by} asked for`);
+  await settlesOn(() => content(p), (t) => t.includes(c.title) && says(t, 'asked by ' + c.requested_by), `${how}: the detail is not for the one ${c.requested_by} asked for`);
   const technical = await p.locator('section.content pre.technical').first().textContent({ timeout: LINK_MS });
   assert(new RegExp('"id":\\s*"' + appId + '"').test(technical), `${how}: the opened definition is not ${appId}: ${technical.slice(0, 200)}`);
   return `${how} -> ${want} (${appId}, asked by ${c.requested_by})`;
@@ -583,9 +584,9 @@ const decidedInTheMeantime = async (c, other, decide) => {
     await aside.getByRole('button', { name: OPENS_APPROVAL }).first().click({ timeout: 4000 });
     const want = `#/approvals/${c.source}:${c.id}`;
     await settlesOn(() => p.evaluate(() => decodeURIComponent(window.location.hash)), (h) => h === want, 'the stale link did not open ' + want);
-    await settlesOn(() => content(p), (t) => t.includes('asked by ' + c.requested_by) && /rejected/i.test(t), 'it does not show the decided item as rejected');
+    await settlesOn(() => content(p), (t) => says(t, 'asked by ' + c.requested_by) && /rejected/i.test(t), 'it does not show the decided item as rejected');
     assert(!(await p.locator('section.content .actions button').count()), 'a decided item still offers a decision');
-    assert(!(await content(p)).includes('asked by ' + other.requested_by), 'it shows the other agent\'s item');
+    assert(!says(await content(p), 'asked by ' + other.requested_by), 'it shows the other agent\'s item');
     await p.close(); return want + ' -> rejected';
   });
 };
@@ -776,7 +777,7 @@ try {
   await stage('T two items with one title, from two agents', { waiting: [{ title: title('Twin log') }, { title: title('Twin log') }] }, ['today', 'attention', 'summary', 'approvals', 'dashboards']);
   await identity(twins);
   await decidedInTheMeantime(twins[0].card, twins[1].card, () => decideWithButton(title('Twin log'), 'Reject', agent.id));
-  await missingLink();
+  faulted = true; await missingLink(); faulted = false;
   if ((await waitingNow()).length === 2) await decideWithButton(title('Twin log'), 'Reject', agent.id);
   await decideWithButton(title('Twin log'), 'Reject', second.id);
   await until(waitingNow, (w) => w.length === 0, 30000, 'the twins were not cleared');
