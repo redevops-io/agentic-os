@@ -1,11 +1,13 @@
 """Whether the saved approval records of this installation can be used, checked before any of them is opened.
 
 The records are: the list of requests and decisions (``requests.sqlite``), the approval ledger and its checkpoint (``events.jsonl``,
-``events.jsonl.anchor``), who proposed each product action (``proposals.sqlite``), the used approval tokens (``replay.db``) and the agents'
-authority with its checkpoint and usage (``authority.db``, ``.chain``, ``.usage``).
+``events.jsonl.anchor``), who proposed each product action (``proposals.sqlite``), used single-use authorizations (``replay.db``) and the
+agents' authority with its checkpoint and usage (``authority.db``, ``.chain``, ``.usage``). As the desktop app ships, deciding a change uses
+nothing recorded in ``replay.db``; the file is checked like the others.
 
 Opening a damaged one used to end the packaged service with a traceback. Worse, several are opened with "create it if it is not there", so an
-empty or missing ``requests.sqlite`` started a service that said nothing was waiting, and an empty ``replay.db`` forgot every used token.
+empty or missing ``requests.sqlite`` started a service that said nothing was waiting, and an empty or missing ``replay.db`` was silently made
+again.
 
 The rule here: **the packaged service does not start unless every record it needs is usable.** It says what is wrong, where, what was not done
 and what the person can do (:func:`render`). Nothing is repaired, replaced or deleted, and no empty store is made in place of one that should
@@ -19,8 +21,9 @@ nothing was ever asked, absent and empty files are a first start (or one that wa
 One thing is not a refusal: an unfinished last record in the ledger that its checkpoint does not cover. That is what a crash or a full disk
 during an append leaves; the record was never acknowledged and the next append removes it. A copy of the whole file is kept first.
 
-Two limits. If every approval record is removed together, nothing remains to show there ever were any. And a restored *older but consistent*
-copy of all of them cannot be told from the current one.
+Limits. If every approval record is removed together, nothing remains to show there ever were any. Older files put back are noticed only when
+the list holds a request the ledger does not, or shows as waiting one the ledger shows as decided. Older copies that pass both start, including
+a list from before later requests were made, which leaves them out of view. docs/APPROVAL_STORE_RECOVERY.md has the tested cases.
 
 The same module gives the running service its cheap check (:func:`live_problem`), so a record that goes bad after the start is reported as
 unavailable and no decision is taken on it. That check never opens a SQLite file: closing any descriptor of a file drops the POSIX locks this
@@ -66,7 +69,7 @@ HOLDS = {
     LEDGER: "the approval ledger: what was asked, decided and run",
     ANCHOR: "the ledger's checkpoint, which shows if the ledger was cut short",
     PROPOSALS: "which agent proposed each product action",
-    REPLAY: "the approvals already used, so none can be used twice",
+    REPLAY: "used single-use authorizations",
     AUTHORITY: "what each agent may do, and what was revoked",
     CHAIN: "the authority record's checkpoint",
     USAGE: "how much of each agent's authority has been used",
@@ -591,9 +594,8 @@ def live_problem(*, requests: str, ledger: str = "", ledger_bytes: int = 0, repl
 
 # ── saying it ────────────────────────────────────────────────────────────────────────────────────────────────
 TITLE = "Agentic Apps did not start: the saved approval records are damaged or cannot be used."
-NOT_DONE = ("Nothing was started. No change was approved, rejected or run, and no used approval was made usable again. No approval record was "
-            "repaired, replaced or deleted, and no new empty one was created. Whether anything is waiting for your approval is unknown: do not "
-            "assume that nothing is.")
+NOT_DONE = ("Nothing was started. No change was approved, rejected or run. No approval record was repaired, replaced or deleted, and no new "
+            "empty one was created. Whether anything is waiting for your approval is unknown: do not assume that nothing is.")
 
 
 def _advice(problems: Sequence[Problem], paths: Mapping[str, str]) -> List[str]:
@@ -624,13 +626,15 @@ def _advice(problems: Sequence[Problem], paths: Mapping[str, str]) -> List[str]:
                "you already decided as waiting again, and can undo a revocation: check each application, and your agents, before approving "
                "anything.")
     out.append("3. Or start new approval records. You lose, in the app, every change waiting for your approval (none of them will run) and the "
-               "history of what was approved and rejected. An agent can then propose a change again, including one you already approved, so "
-               "check the application before approving. The records in your connected applications are not touched.")
+               "history of what was approved and rejected. A proposal you rejected can then come back as a new one, with nothing to show you "
+               "rejected it; it runs only if you approve it. For anything else an agent proposes again, what happens depends on the operation "
+               "(only application installs were tested), so check the application before approving. The records in your connected applications "
+               "are not touched.")
     step = (f"   To do it: in {records}, make a new folder and MOVE into it (never delete) those of these that exist: {', '.join(RECORD_SET)}, "
             "and any file with one of these names followed by -wal, -shm or -journal.")
     if REPLAY in names:
         step += (f" Move {os.path.basename(paths[REPLAY])} (and its -wal, -shm files) there too. If you ever set APPROVAL_SECRET or "
-                 "AGENTIC_OS_APPROVAL_SECRET yourself, change it first, or an approval used before could be accepted again.")
+                 "AGENTIC_OS_APPROVAL_SECRET yourself, change it first, or a used single-use authorization could be accepted again.")
     if names & set(AUTHORITY_SET):
         step += (f" Move {', '.join(os.path.basename(paths[n]) for n in AUTHORITY_SET if n in paths)} (and their -wal, -shm files) there too. "
                  "Then disconnect every agent and connect it again.")

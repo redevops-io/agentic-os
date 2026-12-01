@@ -18,11 +18,15 @@ All are in the per-user state folder `<app data>/io.redevops.agentic-apps/author
 | `writes/events.jsonl` | the approval ledger |
 | `writes/events.jsonl.anchor` | the ledger's checkpoint |
 | `writes/proposals.sqlite` | which agent proposed each product action |
-| `replay.db` | approval tokens already used |
+| `replay.db` | used single-use authorizations |
 | `authority.db`, `authority.db.chain` | what each agent may do, what was revoked, and the checkpoint of that record |
 | `authority.db.usage` | how much of each agent's authority has been used |
 
 A database may have companion files (`-wal`, `-shm`, `-journal`). A database and its `-wal` or `-journal` file belong together.
+
+As the desktop app ships, approving or rejecting a change uses nothing recorded in `replay.db`: single-use authorizations are signed, and the
+app sets no signing secret. The app still treats the file like the other records: if it is missing or unusable, it does not start, and takes no
+decision.
 
 ## What the app does
 
@@ -58,16 +62,19 @@ and the request it decided would be offered again.
 2. **Copy the whole `authority` folder somewhere safe before changing anything.** Keep that copy.
 3. Choose one of the two paths below.
 
-**Restore from your own backup.** Restore the whole `authority` folder as one set, never a single file. A backup older than your last decision
-shows already decided changes as waiting again, forgets later revocations, and forgets later used approvals. The app cannot tell an older but
-consistent backup from the current records. Check each connected application, and your list of agents, before approving anything.
+**Restore from your own backup.** Restore the whole `authority` folder as one set, never a single file. The app does not notice that a backup
+is old. After a restore of the whole folder, changes you approved or rejected since the backup can show as waiting again, and approving one can
+run it (see [Older files put back](#older-files-put-back)). A backup also does not hold later revocations or later used single-use
+authorizations. Check each connected application, and your list of agents, before approving anything.
 
 **Start new approval records.** This is your explicit choice, and it loses, in the app:
 
 - every change waiting for your approval (none of them will run);
 - the history of what was approved and rejected;
-- the memory of requests already made: an agent that retries can propose a change again, **including one you already approved**. Check the
-  application before approving it.
+- the memory of requests already made. **A proposal you rejected can come back as a new one**, with nothing to show that you rejected it.
+  It runs only if you approve it. For anything else an agent sends again, what happens depends on the operation, and only application
+  installs were tested: there, installing a version that was already installed was refused when the agent proposed it. Check the application
+  before approving.
 
 The records in your connected applications are not touched. To do it:
 
@@ -77,8 +84,8 @@ The records in your connected applications are not touched. To do it:
    you move only the list or only the ledger, the other one shows it is missing and the app refuses to start. Leave `apps.sqlite` (your
    installed applications) and `corrections.sqlite` where they are.
 3. If the report names `replay.db`, move it (with its companions) there too. If you ever set `APPROVAL_SECRET` or
-   `AGENTIC_OS_APPROVAL_SECRET` yourself, change the secret first, or an approval used before could be accepted again. The desktop app does not
-   set one.
+   `AGENTIC_OS_APPROVAL_SECRET` yourself, change the secret first, or a used single-use authorization could be accepted again. The desktop app
+   does not set one.
 4. If the report names `authority.db`, `authority.db.chain` or `authority.db.usage`, move all three (with companions) there too. Then
    disconnect every agent and connect it again. Until then agents cannot propose changes. What an agent may *read* is kept with the agent's
    entry, not in these files, so a revoked agent stays revoked and a connected one can still read what you allowed.
@@ -86,10 +93,27 @@ The records in your connected applications are not touched. To do it:
 
 Keep the moved files. They are the only copy of what was damaged.
 
+## Older files put back
+
+The checks compare the list and the ledger in two ways only: every request in the list must be in the ledger, and no request may show as
+waiting that the ledger shows as approved or rejected. These cases were tested with application installs, by putting older files back while
+the app was closed. Nothing ran without a new approval in any of them.
+
+| What was put back | What this version does |
+|---|---|
+| An older list that shows as waiting requests decided since | **Noticed.** The app does not start |
+| The list, ledger, checkpoint and proposals record, together, from an earlier moment | Not noticed. Requests decided since show as waiting. Approving an install rejected since ran it. Approving one approved since ended as `failed`, because that version was still installed |
+| The whole `authority` folder from an earlier moment | Not noticed. Requests decided since show as waiting, and approving them ran them, the approved one for a second time (the restore had also undone its install) |
+| An older list from before later requests were made | **Not noticed.** The later requests are missing from the list. One that was waiting is gone, and **the app says that nothing needs you.** One rejected since can come back as new, and runs only if you approve it |
+| An older ledger and checkpoint beside the current list | Not noticed. Decided requests stayed decided, and the waiting one could still be approved. The ledger no longer showed the decisions made since |
+
+In the second and third cases the list and the ledger agree with each other. In the fourth, the ledger still holds the later requests, but this
+version does not look for ledger requests that the list lacks: a request can be in the ledger and not in the list after a crash while it was
+being made.
+
 ## Limits
 
 - If all approval records are removed together, nothing remains to show there were any, and the app starts as new.
-- An older but consistent copy of all records cannot be told from the current one.
 - A corrupt `-wal` file can make SQLite ignore its latest writes, as after a crash. This is only noticed when it makes two records
   contradict each other.
 - `apps.sqlite` (installed applications) is not an approval record and is not covered by this check.

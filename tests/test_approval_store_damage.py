@@ -2,7 +2,7 @@
 
 Found by an independent retest of the desktop 0.1.9 prerelease: with a damaged or unreadable approval store the service did not start and printed
 a crash trace. Reproducing it showed more: with ``requests.sqlite`` empty or missing the service started and said "Nothing needs you right now"
-while a request was waiting, and an empty or missing ``replay.db`` was made again, forgetting every used approval.
+while a request was waiting, and an empty or missing ``replay.db`` (used single-use authorizations) was silently made again.
 
 Each case here runs the real packaged entry (``packaging/sidecar_main.py serve``) the way the launcher does, on a throwaway profile that has one
 request waiting and one rejected, all made through the app's own routes. For each damaged record: the service refuses, twice in a row, with a
@@ -153,8 +153,9 @@ def definition(app_id: str) -> dict:
 
 
 class Seed:
-    def __init__(self, home: Path, pending: str, requests_before_rejection: bytes) -> None:
+    def __init__(self, home: Path, pending: str, requests_before_rejection: bytes, agent_token: str, rejected_app: str) -> None:
         self.home, self.pending, self.requests_before_rejection = home, pending, requests_before_rejection
+        self.agent_token, self.rejected_app = agent_token, rejected_app                  # the token file's name, and what was rejected
 
 
 @pytest.fixture(scope="module")
@@ -176,13 +177,14 @@ def seed(tmp_path_factory) -> Seed:
         _, a = s.call("/api/approvals", headers=person)
         assert len(a["waiting"]) == 2, a
         card = a["waiting"][0]
+        rejected_app = next(i for i in ("first-notes", "second-notes") if i in card["title"])
         status, out = s.call(f"/api/approvals/{card['source']}/{card['id']}/decision", {"decision": "reject", "digest": card["digest"]}, person)
         assert status == 200, out
         _, a = s.call("/api/approvals", headers=person)
         assert len(a["waiting"]) == 1
         pending = a["waiting"][0]["id"]
     assert waiting(home) == ([pending], "ok")
-    return Seed(home, pending, before)
+    return Seed(home, pending, before, Path(made["token_file"]).name, rejected_app)
 
 
 @pytest.fixture
@@ -398,7 +400,8 @@ def test_a_damaged_record_is_reported_and_nothing_is_changed_across_a_restart(pr
         assert_diagnostic(report, target, CONTENT[(store, damage)])
         advice = report.split("What you can do:")[1]
         for words in ("copy this whole folder", "restore all of it together", "never a single file", "You lose", "every change waiting",
-                      "propose a change again", "MOVE into it (never delete)"):
+                      "A proposal you rejected can then come back as a new one", "it runs only if you approve it", "depends on the operation",
+                      "only application installs were tested", "MOVE into it (never delete)"):
             assert words in advice, words
         assert snapshot(profile) == before, "a file changed, appeared or disappeared"
     if damage is garbage:                                       # nothing else was touched: with that record put back, the request waits
@@ -519,6 +522,28 @@ def test_new_approval_records_take_an_explicit_move_of_the_whole_set_and_keep_th
     assert {n: (records_root(profile) / n).read_bytes() for n in guards} == guards, "what each agent may do is unchanged"
     assert (records_root(profile) / "replay.db").stat().st_size > 0
 
+    # what the recovery document warns of: the rejected proposal, sent again with the same key, is NEW to these records, and only an approval runs it
+    token = (records_root(profile) / "agents" / "tokens" / seed.agent_token).read_text().strip()
+    with running(profile) as s:
+        person = s.sign_in()
+
+        def installed() -> list:
+            status, out = s.call("/api/applications", headers=person)
+            assert status == 200, out
+            return [x["app_id"] for x in out["applications"]]
+        status, out = s.call("/api/agent-gateway/capabilities/apps.request_install/invoke",
+                             {"definition": definition(seed.rejected_app), "idempotency_key": "seed-" + seed.rejected_app},
+                             {"Authorization": "Bearer " + token})
+        assert status == 200 and out["status"] == "ok", out
+        assert (out["output"]["replayed"], out["output"]["state"]) == (False, "pending"), out["output"]
+        _, a = s.call("/api/approvals", headers=person)
+        assert [c["id"] for c in a["waiting"]] == [out["output"]["request_id"]] and a["recent"] == []
+        assert installed() == [], "nothing runs without an approval"
+        card = a["waiting"][0]
+        status, done = s.call(f"/api/approvals/{card['source']}/{card['id']}/decision", {"decision": "approve", "digest": card["digest"]}, person)
+        assert status == 200 and done["state"] == "executed_verified", done
+        assert installed() == [seed.rejected_app]
+
 
 # ── a full disk ──────────────────────────────────────────────────────────────────────────────────────────────
 def in_process_env(home: Path) -> dict:
@@ -588,7 +613,7 @@ def cut(path: Path) -> None:
 
 
 def made_again_empty(path: Path) -> None:
-    """Deleted, and re-created by the next thing that opens it (the app does this to the replay store whenever it builds an operator)."""
+    """Deleted, and re-created by the next thing that opens it (the app does this to ``replay.db`` whenever it builds an operator)."""
     from agentic_os.mission.approval import SqliteReplayGuard
     for p in (path, Path(str(path) + "-wal"), Path(str(path) + "-shm")):
         p.unlink(missing_ok=True)

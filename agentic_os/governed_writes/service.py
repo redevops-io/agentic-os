@@ -149,7 +149,7 @@ class GovernedWrites:
         self._opened = approval_stores.identities([p for p in (str(db), *self._guard_paths()) if p])
 
     def _guard_paths(self) -> "tuple[str, str]":
-        """The files behind replay protection and the agents' authority ("" for one that is not a file)."""
+        """The file of used single-use authorizations and the agents' authority store ("" for one that is not a file)."""
         envelopes = getattr(self.runtime.authority, "envelopes", None)
         return str(getattr(self.operator.replay_guard, "path", "") or ""), str(getattr(envelopes, "path", "") or "")
 
