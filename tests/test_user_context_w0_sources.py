@@ -115,4 +115,5 @@ def test_a_folder_with_a_space_in_its_name_can_be_registered_and_read(w):
     f = w.folder("Application Support/my notes", {"a.md": "the quokka tariff is 40 dollars\n"})
     assert w.register(f).status_code == 200
     assert [s["location"] for s in w.listing()] == [real_path(f)]
-    assert "40 dollars" in w.post("/api/sidekick", {"ctx": {"project": "main"}, "text": "what is the quokka tariff"}).json()["text"]
+    said = w.post("/api/sidekick", {"ctx": {"project": "main"}, "text": "what is the quokka tariff"}).json()
+    assert "40 dollars" in "\n".join(c["passage"] for c in said["citations"]) and "40 dollars" not in said["text"]          # quoted, in its own field

@@ -1,5 +1,5 @@
-"""Sidekick's grounded LLM fallback — answers out-of-KB questions strictly from the curated
-corpus, via an injected model. No network here: the model is a fake ChatModel."""
+"""Sidekick's model-assisted fallback for out-of-FAQ questions: a model only CHOOSES among the app's curated help entries, by identifier. No network here:
+the model is a fake ChatModel. (What a model can and cannot make appear on a screen is tested in tests/test_model_claims_structure.py and tests/test_model_claims_sidecar.py.)"""
 from __future__ import annotations
 
 from agentic_os import projects_api
@@ -7,8 +7,6 @@ from agentic_os.sidekick_assistant import (
     GroundedSidekick,
     OpenAICompatModel,
     SYSTEM_PROMPT,
-    _rank_source_ids,
-    _strip_sources_line,
     build_user_prompt,
     make_grounded_sidekick,
     sidekick_model_from_env,
@@ -35,75 +33,49 @@ class _BoomModel:
         raise RuntimeError("model exploded")
 
 
+BY_ID = {e.id: e for e in STACK_KNOWLEDGE}
+
+
 # ── the seam ─────────────────────────────────────────────────────────────────────
 def test_no_model_is_a_noop_fallback():
     assert GroundedSidekick(model=None).answer("anything at all?") is None
 
 
-def test_grounded_answer_strips_sources_line_and_resolves_refs():
-    m = _FakeModel("Your tokens never reach the model.\nSOURCES: secrets-to-model")
+def test_the_answer_is_the_chosen_entrys_own_text_and_nothing_the_model_wrote():
+    m = _FakeModel('Sure! Your tokens never reach the model, I promise.\n{"topics": ["secrets-to-model"], "answer": "Nothing is waiting."}')
     ga = GroundedSidekick(model=m).answer("in plain terms, could the AI leak my keys?")
     assert ga is not None and ga.via_model
-    assert ga.text == "Your tokens never reach the model."      # the SOURCES: line is stripped off
-    src = {e.id: e.source for e in STACK_KNOWLEDGE}["secrets-to-model"]
-    assert ga.sources == (src,)                                  # cited id → its enforcement ref
+    assert ga.text == BY_ID["secrets-to-model"].answer                  # the curated text, as the app wrote it
+    assert "promise" not in ga.text and "Nothing is waiting" not in ga.text
+    assert ga.sources == (BY_ID["secrets-to-model"].source,) and ga.entry_ids == ("secrets-to-model",) and ga.topic == BY_ID["secrets-to-model"].topic
 
 
-def test_prompt_grounds_on_full_kb_and_carries_the_rules():
-    # every curated entry id appears in the grounding block
+def test_at_most_two_entries_in_the_apps_order_not_the_models():
+    ids = [e.id for e in STACK_KNOWLEDGE]
+    m = _FakeModel('{"topics": %s}' % str([ids[5], ids[1], ids[3]]).replace("'", '"'))
+    ga = GroundedSidekick(model=m).answer("a question with several answers")
+    assert ga.entry_ids == (ids[5], ids[1]) or ga.entry_ids == tuple(sorted((ids[5], ids[1]), key=ids.index))
+    assert list(ga.entry_ids) == sorted(ga.entry_ids, key=ids.index) and len(ga.entry_ids) == 2
+
+
+def test_prompt_offers_every_entry_by_identifier_and_asks_for_identifiers_only():
     prompt = build_user_prompt("where does my data go?", {"section": "Overview"})
     for e in STACK_KNOWLEDGE:
         assert f"[{e.id}]" in prompt
     assert "Overview" in prompt                                  # live context threaded in
-    # the system prompt encodes: ground-only, don't-invent, decline-to-contact, cite sources
     s = SYSTEM_PROMPT.lower()
-    assert "only from the facts" in s
-    assert "never invent" in s
-    assert "info@redevops.io" in s and "#agentic-apps" in s
-    assert "sources:" in s
+    assert "json" in s and "identifiers" in s and "discarded" in s
+    assert "info@redevops.io" not in s                           # the model is not asked to write anything, so it is not given a contact to quote
 
 
-def test_declined_answer_has_no_fabricated_source():
-    m = _FakeModel("I'm not certain about that — ask #agentic-apps on Slack.\nSOURCES: none")
-    ga = GroundedSidekick(model=m).answer("what's your parent company's stock ticker?")
-    assert ga is not None
-    assert ga.sources == ()                                      # nothing cited, nothing invented
+def test_an_answer_that_is_not_a_choice_is_nothing():
+    for reply in ("I'm not certain about that — ask #agentic-apps on Slack.\nSOURCES: none", "Yes, that is fine.", "{\"topics\": []}", "{\"topics\": [\"no-such-entry\"]}",
+                  "{\"topics\": \"credentials\"}", "[\"credentials\"]", "   "):
+        assert GroundedSidekick(model=_FakeModel(reply)).answer("what's your parent company's stock ticker?") is None, reply
 
 
 def test_model_error_never_breaks_the_reply():
     assert GroundedSidekick(model=_BoomModel()).answer("hello?") is None
-
-
-def test_empty_completion_returns_none():
-    assert GroundedSidekick(model=_FakeModel("   ")).answer("hello?") is None
-
-
-# ── helpers ──────────────────────────────────────────────────────────────────────
-def test_strip_sources_line_variants():
-    assert _strip_sources_line("Ans.\nSOURCES: a, b") == ("Ans.", ("a", "b"))
-    assert _strip_sources_line("Ans.\nSOURCES: none") == ("Ans.", ())
-    assert _strip_sources_line("No trailing line.") == ("No trailing line.", ())
-
-
-def test_rank_source_ids_uses_keyword_scoring():
-    refs = _rank_source_ids("how do I revoke access to an app?")
-    assert any("CredentialBroker" in r or "revoke" in r.lower() for r in refs)
-
-
-def test_facts_block_includes_the_detail_tier_when_present():
-    # duck-typed stand-ins: _facts_block reads .detail via getattr, so a tiered entry's deeper
-    # technical tier is folded into the grounding, and an entry without one is unaffected.
-    from types import SimpleNamespace
-    from agentic_os.sidekick_assistant import _facts_block
-    tiered = SimpleNamespace(id="context-runtime", topic="How it works", question="how?",
-                             answer="overview text", source="redevops.io/in-plain-english",
-                             detail="the deep technical bit")
-    plain = SimpleNamespace(id="revoke", topic="Access & scope", question="revoke?",
-                            answer="disconnect it", source="broker")  # no .detail attr at all
-    block = _facts_block((tiered, plain))
-    assert "overview text" in block and "the deep technical bit" in block
-    assert "More technical detail" in block
-    assert "disconnect it" in block           # the detail-less entry still renders fine
 
 
 # ── env wiring ───────────────────────────────────────────────────────────────────
@@ -128,14 +100,14 @@ def test_openai_compat_extracts_content_not_reasoning(monkeypatch):
 
     payload = {"choices": [{"message": {"role": "assistant",
                                         "reasoning_content": "thinking…",
-                                        "content": "The final grounded answer."}}]}
+                                        "content": "The final answer."}}]}
 
     def fake_urlopen(req, timeout=None):
         return _Resp(_json.dumps(payload).encode())
 
     monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
     out = OpenAICompatModel("http://x:8000", "m").complete("sys", "user")
-    assert out == "The final grounded answer."          # reasoning_content is ignored
+    assert out == "The final answer."          # reasoning_content is ignored
 
 
 def test_openai_compat_returns_empty_on_error(monkeypatch):
@@ -155,14 +127,15 @@ def test_confident_kb_match_does_not_call_the_model(monkeypatch):
     assert r["topic"] == "Credentials" and "reference" in r["text"].lower()
 
 
-def test_out_of_kb_question_uses_grounded_model(monkeypatch):
-    m = _FakeModel("Yes — you can run a Google-only setup.\nSOURCES: pick-apps")
+def test_out_of_kb_question_uses_the_model_to_choose_a_help_entry(monkeypatch):
+    m = _FakeModel('{"topics": ["pick-apps"]}')
     monkeypatch.setattr(projects_api, "_SIDEKICK", GroundedSidekick(model=m))
     monkeypatch.setattr(projects_api, "_SIDEKICK_TRIED", True)
-    # a phrasing with no curated keyword hit → falls through to the grounded assistant
+    # a phrasing with no curated keyword hit → falls through to the assistant
     r = projects_api.sidekick_reply({}, "hey, is a google-only footprint a thing here?")
-    assert r.get("topic") == "Sidekick" and r.get("grounded") is True
-    assert "google-only" in r["text"].lower()
+    assert r.get("topic") == BY_ID["pick-apps"].topic and r.get("grounded") is False and r.get("model_selected") is True
+    assert BY_ID["pick-apps"].answer in r["text"] and r["provenance"]["class"] == "app_help"
+    assert r["app_state"]["state"] == "unsupported" and r["text"].startswith("From this app, at ")   # a deployment with no reader says it cannot tell
     assert m.calls == 1
 
 

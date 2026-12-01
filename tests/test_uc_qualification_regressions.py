@@ -52,7 +52,7 @@ def test_with_no_folder_registered_the_reply_says_so_not_something_unrelated(w, 
 # ── F-2: extractive answers say what they cannot tell ─────────────────────────────────────────────────────────────────
 def test_extractive_answers_say_they_are_the_closest_passages_not_a_checked_answer():
     t = answer.extractive_text([P(1, "row one"), P(2, "row two")], "what do the codes mean?")
-    assert "closest passages" in t and "cannot tell" in t
+    assert "closest passages" in t and "cannot tell" in t and "row one" not in t          # the passages are in the citations, not in the app's own words
 
 
 def test_an_identifier_no_passage_mentions_is_named():
@@ -67,23 +67,11 @@ def test_a_question_for_a_computed_figure_is_told_that_nothing_is_calculated():
 
 def test_how_much_of_a_file_was_read_is_stated():
     t = answer.extractive_text([P(1, "x", "big.csv:1-5", 16), P(2, "y", "big.csv:83-87", 16)], "q")
-    assert "2 of its 16 sections" in t
+    assert "2 of its \u201cbig.csv\u201d" not in t and "From \u201cbig.csv\u201d: 2 of its 16 sections" in t
 
 
-# ── F-10: figures a model computed are not accepted, and a citation does not make them so ─────────────────────────
+# ── F-10: a figure a model computed never reaches the person, because nothing the model writes does ─────────────────────────
 PASS = [P(1, "amount_decimal 2831.0 paid; 3000.0 paid; 11,408.0 paid; 20211.0 paid"), P(2, "dose 50 mg twice daily; effective 2020-01-31")]
-
-
-@pytest.mark.parametrize("text,bad", [
-    ("The four paid amounts are 2,831, 3,000, 11,408 and 20,211 [1]. The total is 37,450 [1].", ["37,450"]),                      # a sum of four rows
-    ("The dose is 5 mg [2].", ["5 mg"]),                                                                                        # 5 is not 50
-    ("The dose is 50 g [2].", ["50 g"]),                                                                                        # right number, wrong unit
-    ("The amount is $11,408 [1].", []),                                                                                         # the same figure, written differently
-    ("Effective 2020-01-31 [2]; the dose is 50 mg [2].", []),
-    ("The spread is 9,166,080 [1].", ["9,166,080"]),                                                                            # computed
-])
-def test_figures_are_checked_against_the_passages(text, bad):
-    assert answer.unverified_figures(text, PASS) == bad or [b.replace(" ", "") for b in answer.unverified_figures(text, PASS)] == [b.replace(" ", "") for b in bad]
 
 
 class Model:
@@ -95,18 +83,15 @@ class Model:
         return self.out
 
 
-def test_a_cited_answer_with_a_computed_total_is_withheld_with_the_figure_named():
-    g = answer.grounded_answer(Model("Total paid is 37,450 [1]."), "total?", PASS)
-    assert g.text is None and g.reason == "unverified_figures" and g.unverified == ["37,450"] and "37,450" in g.note
+@pytest.mark.parametrize("out", ["Total paid is 37,450 [1].", "The first amount is 2,831 [1].", "The dose is 5 mg [2].", "Fine.", "Fine [9].", '{"lines": ["9.9"]}'])
+def test_a_models_prose_is_never_a_selection_and_nothing_of_it_is_kept(out):
+    got = answer.select_lines(Model(out), "total?", PASS)
+    assert got.lines == () and got.reason in ("not_a_selection", "unknown_line") and out not in got.note
 
 
-def test_a_cited_answer_whose_figures_are_all_in_the_passages_is_accepted():
-    assert answer.grounded_answer(Model("The first amount is 2,831 [1]."), "q", PASS).text
-
-
-def test_a_reply_without_a_citation_or_with_a_missing_one_is_refused():
-    assert answer.grounded_answer(Model("Fine."), "q", PASS).reason == "no_citation"
-    assert answer.grounded_answer(Model("Fine [9]."), "q", PASS).reason == "bad_citation"
+def test_a_models_choice_is_the_lines_and_the_figures_in_them_are_the_files():
+    got = answer.select_lines(Model('{"lines": ["1.1"]}'), "q", PASS)
+    assert [ln.id for ln in got.lines] == ["1.1"] and "2831.0" in got.lines[0].text
 
 
 def test_end_to_end_a_model_total_never_reaches_the_person(w, tmp_path):
@@ -116,8 +101,8 @@ def test_end_to_end_a_model_total_never_reaches_the_person(w, tmp_path):
         w.register(d)
         w.post("/api/model-egress", {"url": c.url, "categories": ["question", "knowledge"]})
         r = ask(w, "what is the total paid on contract C1?")
-        assert r["extractive"] is True and "37,450" not in r["text"].split("\n")[0] and r["model_answer_withheld"]["reason"] == "unverified_figures"
-        assert "37,450" in r["model_answer_withheld"]["figures"] and "do not calculate" in r["text"]
+        assert r["extractive"] is True and "37,450" not in json.dumps(r) and r["model_answer_withheld"]["reason"] == "not_a_selection"
+        assert "do not calculate" in r["text"]
     finally:
         c.close()
 
@@ -378,14 +363,6 @@ def test_figures_in_quoted_passages_are_said_to_be_quoted_not_derived_even_witho
     assert "derive" not in answer.extractive_text([P(1, "no digits here")], "what is it?")
 
 
-def test_a_figure_the_person_typed_or_that_names_a_file_is_not_a_claim_about_the_documents():
-    ps = [P(1, "the schedule lists codes 97161 and 97530", "rates_2024.csv:1-9")]
-    assert answer.unverified_figures("Code 97760 is not listed [1].", ps) == ["97760"]
-    assert answer.unverified_figures("Code 97760 is not listed [1].", ps, "is code 97760 in the schedule?") == []
-    assert answer.unverified_figures("See rates_2024.csv [1].", ps, "rates_2024.csv:1-9") == []
-    assert answer.unverified_figures("The total is 37450 [1].", ps, "is code 97760 in the schedule? rates_2024.csv") == ["37450"]
-
-
 # ── F-7 refined: "not applicable" is not "missing" ─────────────────────────────────────────────────────────────────────────────
 def test_a_list_with_no_amount_field_is_not_held_to_an_amount_limit_and_says_so(w):
     w.install_app({"schema": "aos.app-definition/v1", "id": "tickets", "name": "Tickets", "version": 1, "summary": "t", "capabilities": [],
@@ -412,7 +389,7 @@ def test_the_reply_names_what_shaped_the_follow_ups_in_plain_words(w):
 def test_a_question_about_the_persons_own_contract_is_not_answered_with_the_apps_licence_text(w):
     w.register(w.folder("c", {"msa.txt": "The licence fee is 500 per month, payable by the customer on the first business day.\n"}))
     r = ask(w, "what licence fee is payable by the customer?")
-    assert r["topic"] == "Your documents" and r["citations"] and "500 per month" in r["text"] and "AGPL" not in r["text"]
+    assert r["topic"] == "Your documents" and r["citations"] and "500 per month" in "\n".join(c["passage"] for c in r["citations"]) and "AGPL" not in r["text"]
 
 
 def test_the_explainers_still_answer_when_no_passage_matches(w):
@@ -431,7 +408,7 @@ DOC = ("The vendor token budget is 40 tokens per request. The cloud region is eu
 def test_questions_that_share_words_with_the_apps_own_intents_are_answered_from_the_persons_documents(w, q, expect):
     w.register(w.folder("c", {"contract.txt": DOC}))
     r = ask(w, q)
-    assert r["topic"] == "Your documents" and r["citations"] and expect in r["text"]
+    assert r["topic"] == "Your documents" and r["citations"] and expect in "\n".join(c["passage"] for c in r["citations"])
 
 
 def test_the_loose_follow_up_wording_means_the_workflow_only_for_someone_who_defined_one(w):
@@ -451,15 +428,15 @@ def test_quoted_passages_are_labelled_as_evidence(w):
     assert "that the passages answer your question" in r["provenance"]["not_checked"]
 
 
-def test_a_models_answer_is_labelled_unverified_in_data_and_in_words(w):
-    c = Capture(answer="The ceiling is 17 percent [1].")
+def test_a_models_choice_is_labelled_in_data_and_in_words(w):
+    c = Capture(answer='{"lines": ["1.1"]}')
     try:
         w.register(w.folder("c", {"p.md": "The enterprise discount ceiling is 17 percent.\n"}))
         w.post("/api/model-egress", {"url": c.url, "categories": ["question", "knowledge"]})
         r = ask(w, "enterprise discount ceiling")
-        assert r["grounded"] is True and r["provenance"]["class"] == "model_interpretation" and "Not verified" in r["provenance"]["label"]
-        assert r["provenance"]["not_checked"] == ["whether the reading is right"]
-        assert r["text"].startswith("A model's reading of your documents (not verified")
+        assert r["grounded"] is False and r["model_selected"] is True and r["provenance"]["class"] == "evidence" and "not verified" in r["provenance"]["label"]
+        assert r["provenance"]["not_checked"] == ["that the lines answer your question", "that the model's choice is fair"]
+        assert "not verified" in r["text"] and "picked 1 line" in r["text"] and "model's reading" not in r["text"].lower()
     finally:
         c.close()
 
@@ -470,7 +447,7 @@ def test_a_withheld_model_answer_leaves_the_evidence_label(w):
         w.register(w.folder("c", {"p.md": "The rows total is listed here: 1 and 2 and 3.\n"}))
         w.post("/api/model-egress", {"url": c.url, "categories": ["question", "knowledge"]})
         r = ask(w, "rows total")
-        assert r["provenance"]["class"] == "evidence" and not r["grounded"]
+        assert r["provenance"]["class"] == "evidence" and not r["grounded"] and r["provenance"]["label"] == "Quoted from your documents"
     finally:
         c.close()
 
