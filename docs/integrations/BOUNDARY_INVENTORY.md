@@ -1,6 +1,6 @@
 # The boundary inventory (integration phase I-5)
 
-Everything on this page is **fixture-tested**: the clients are driven over injected transports, fakes and `httpx.MockTransport`; no provider was contacted and no network call was made. Nothing here is `real-service-tested`, `provider-sandbox-tested` or `production-verified`. The machine-readable record is [`integration_status.yaml`](../../agentic_os/integrations/business/integration_status.yaml). Foundations: [FOUNDATION.md](FOUNDATION.md), [AUTHORIZATION.md](AUTHORIZATION.md), [W1.md](W1.md).
+Everything on this page is **fixture-tested**: the clients are driven over injected transports, fakes and `httpx.MockTransport`; no provider was contacted and no network call was made. Nothing here is `real-service-tested`, `provider-sandbox-tested` or `production-verified`. The machine-readable record is [`integration_status.yaml`](../../agentic_os/integrations/business/integration_status.yaml). Foundations: [FOUNDATION.md](FOUNDATION.md), [AUTHORIZATION.md](AUTHORIZATION.md), W1.md (the workflow, the next slice of this stack).
 
 Community edition: one host, one tenant boundary per call.
 
