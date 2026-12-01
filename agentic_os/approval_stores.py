@@ -22,9 +22,15 @@ One thing is not a refusal: an unfinished last record in the ledger that its che
 during an append leaves; the record was never acknowledged and the next append removes it. A copy of the whole file is kept first.
 
 Limits. If every approval record is removed together, nothing remains to show there ever were any. Older files put back are noticed only when
-the list holds a request the ledger does not, lacks one the ledger shows as decided, or shows as waiting one the ledger shows as decided.
-Older copies that pass all three start. Among them is a list that lacks only requests still waiting: a crash while a request is being made
-leaves the same thing, so it is not a fault, and a waiting request can be out of view. docs/APPROVAL_STORE_RECOVERY.md has the tested cases.
+the list holds a request the ledger does not, lacks one the ledger shows as decided, shows as waiting one the ledger shows as decided, or shows
+a request as approved, rejected or carried out that the ledger has no decision for. Older copies that pass all four start. Among them are the
+list, the ledger and their checkpoint put back together (they agree), and a list that lacks only requests still waiting: a crash while a
+request is being made leaves the same thing, so it is not a fault, and a waiting request can be out of view. docs/APPROVAL_STORE_RECOVERY.md has
+the tested cases.
+
+``apps.sqlite`` is not an approval record: approved installations are written to it. It is checked here, and only here, for two things: that it
+is a usable database, and that it holds an application when the list shows an installation as approved and carried out. A person who is shown
+"done and verified" for an application that the file has lost is told the truth, in place of a start over an empty file.
 
 The same module gives the running service its cheap check (:func:`live_problem`), so a record that goes bad after the start is reported as
 unavailable and no decision is taken on it. That check never opens a SQLite file: closing any descriptor of a file drops the POSIX locks this
@@ -61,6 +67,11 @@ LOCK_WAIT_S = 5.0
 
 REQUESTS, LEDGER, ANCHOR, PROPOSALS = "requests.sqlite", "events.jsonl", "events.jsonl.anchor", "proposals.sqlite"
 REPLAY, AUTHORITY, CHAIN, USAGE, FOLDER = "replay.db", "authority.db", "authority.db.chain", "authority.db.usage", "folder"
+#: Not approval records: what approved changes are written to. ``apps.sqlite`` is checked here only because an approved installation that the
+#: app then shows as done and verified must still be there; ``corrections.sqlite`` only before a decision (:func:`journal_problem`).
+APPS, CORRECTIONS = "apps.sqlite", "corrections.sqlite"
+INSTALL = "apps.request_install"                    # the action of a request to install an application (governed_writes/actions.py)
+ENV_APPS = "AGENTIC_OS_APPS"
 #: the four files that hold the approval records proper: new ones are started by moving all of them aside together
 RECORD_SET = (REQUESTS, LEDGER, ANCHOR, PROPOSALS)
 AUTHORITY_SET = (AUTHORITY, CHAIN, USAGE)
@@ -75,6 +86,8 @@ HOLDS = {
     CHAIN: "the authority record's checkpoint",
     USAGE: "how much of each agent's authority has been used",
     FOLDER: "the folder that holds the approval records",
+    APPS: "the installed applications and their records: approved installations are written to it, not to an approval record",
+    CORRECTIONS: "the journal of payment corrections: not an approval record",
 }
 
 #: the tables and columns each database must have when it has any content. Columns added by later releases are not required.
@@ -86,6 +99,8 @@ TABLES: Dict[str, Dict[str, Set[str]]] = {
     AUTHORITY: {"envelopes": {"mission_id", "version", "digest", "body", "created"}, "epochs": {"tenant", "epoch"},
                 "revoked": {"mission_id", "at"}},
     USAGE: {"usage": {"k", "name", "v"}, "hits": {"k", "name", "ts"}, "leases": {"lease_id", "k", "deltas", "state", "updated"}},
+    # a crash can leave a file that has one table and not yet the other (app_definitions.AppStore makes them one after the other)
+    APPS: {"apps": {"tenant", "id", "version", "definition", "digest", "contracts", "installed_by", "installed"}},
 }
 
 # kinds: the first four are about the surroundings (nothing is lost once they are fixed); the rest about the content
@@ -94,6 +109,10 @@ UNCHECKED = "unchecked"
 NOT_A_FILE, NOT_A_FOLDER, MISSING, EMPTY = "not_a_file", "not_a_folder", "missing", "empty"
 NOT_A_DATABASE, DAMAGED, WRONG_FORMAT, DISAGREES = "not_a_database", "damaged", "wrong_format", "disagrees"
 SURROUNDINGS = (UNREADABLE, UNWRITABLE, LOCKED, DISK_FULL, UNCHECKED)
+
+#: the states a request is in only once a person's approval or rejection is in the ledger (governed_writes/service.py sets them after
+#: ``runtime.approve``, which appends that record first). Not in it: ``failed``, ``expired`` and ``outcome_unknown``, which can end without one.
+DECIDED_STATES = ("executed_verified", "executed_unverified", "no_change", "previewed", "rejected")
 
 SAYS = {
     UNREADABLE: "it cannot be read (permission denied, or another program holds it)",
@@ -140,6 +159,8 @@ def paths_from_env(env: Mapping[str, str]) -> Dict[str, str]:
         out[REPLAY] = replay
     if authority:
         out[AUTHORITY], out[CHAIN], out[USAGE] = authority, authority + ".chain", authority + ".usage"
+    if (env.get(ENV_APPS) or "").strip() == "1":
+        out[APPS] = os.path.join(writes, APPS)
     return out
 
 
@@ -271,9 +292,28 @@ def _count(copy: str, sql: str) -> int:
         db.close()
 
 
+def _installs_carried_out(copy: str) -> int:
+    """How many requests to install an application the list shows as carried out."""
+    marks = ",".join("?" for _ in ("executed_verified", "executed_unverified"))
+    db = sqlite3.connect(copy)
+    try:
+        return int(db.execute(f"SELECT COUNT(*) FROM requests WHERE action=? AND state IN ({marks})",
+                              (INSTALL, "executed_verified", "executed_unverified")).fetchone()[0])
+    except sqlite3.Error:
+        return 0
+    finally:
+        db.close()
+
+
 def _against_decisions(rows: "Sequence[Tuple[str, str]]", decided: "Set[str]") -> "Tuple[Set[str], List[str]]":
     """(requests the ledger shows as decided that the list does not hold, rows still waiting that the ledger shows as decided)."""
     return decided - {r for r, _ in rows}, [r for r, state in rows if state == "pending" and r in decided]
+
+
+def _unrecorded(rows: "Sequence[Tuple[str, str]]", decided: "Set[str]") -> List[str]:
+    """Rows in a state that only a decision leads to, for which the ledger has no decision. ``rows`` must have been read BEFORE the ledger:
+    the ledger gets the decision first, so a row seen as decided is already in a ledger read after it."""
+    return [r for r, state in rows if state in DECIDED_STATES and r not in decided]
 
 
 def _request_rows(copy: str) -> "List[Tuple[str, str]]":
@@ -382,6 +422,7 @@ def _inspect(paths: Dict[str, str], lock_wait_s: float) -> Findings:
 
     # 2. the content of each database
     rows: List[Tuple[str, str]] = []
+    installs = apps_held = 0                                    # installations the list shows as carried out; applications apps.sqlite holds
     empty: Set[str] = set()                                     # present but holding nothing: a loss only if something shows it was in use
     authority_records = 0
     for name in TABLES:
@@ -397,6 +438,9 @@ def _inspect(paths: Dict[str, str], lock_wait_s: float) -> Findings:
                     kind, detail = _sqlite_content(name, copy)
                     if not kind and name == REQUESTS:
                         rows = _request_rows(copy)
+                        installs = _installs_carried_out(copy)
+                    if not kind and name == APPS:
+                        apps_held = _count(copy, "SELECT COUNT(*) FROM apps")
                     if not kind and name == AUTHORITY:
                         authority_records = _count(copy, "SELECT COUNT(*) FROM authority_log")
                         # a checkpoint that cannot be used is already reported as itself: the database is not blamed for it
@@ -449,10 +493,21 @@ def _inspect(paths: Dict[str, str], lock_wait_s: float) -> Findings:
             elif name in empty or state[name][1] == 0 and not os.path.exists(paths[name] + "-wal"):
                 report(name, EMPTY)
 
+    # 4b. an installation that was approved and carried out is in apps.sqlite. The application is written there BEFORE its request is marked
+    # as carried out, and nothing removes an application, so a list that shows one and a file that holds none means the file was lost, emptied
+    # or replaced: the app would start with its applications gone, and the approvals would still say "done and verified".
+    if APPS in paths and installs and APPS not in bad:
+        lost = f"{installs} installation(s) were approved and carried out, and the file holds no application"
+        if state[APPS][0] == "absent":
+            report(APPS, MISSING, lost)
+        elif APPS in empty or apps_held == 0:
+            report(APPS, EMPTY, lost)
+
     # 5. the list and the ledger tell the same story. The order they are written in (governed_writes/service.py) says what a crash can leave.
     # A request is written to the ledger, then added to the list; so the ledger may hold one that the list lacks, WHILE IT IS UNDECIDED. A
     # decision claims the row in the list first and only then writes to the ledger, and a row is never deleted: so every request the ledger
-    # shows as approved or rejected has its row, and no row shown as decided there is still waiting here.
+    # shows as approved or rejected has its row, and no row shown as decided there is still waiting here. By the same order, a row that shows a
+    # request as approved, rejected or carried out has its decision in the ledger.
     if not bad and (rows or ledger.decided):
         orphans = [r for r, _ in rows if r not in ledger.missions]
         if orphans:
@@ -464,10 +519,14 @@ def _inspect(paths: Dict[str, str], lock_wait_s: float) -> Findings:
                 # copied again, now that the ledger has been read, before anything is called a disagreement.
                 with _Copy(paths[REQUESTS]) as copy:
                     forgotten, reopened = _against_decisions(_request_rows(copy), ledger.decided)
+            unrecorded = _unrecorded(rows, ledger.decided)                  # the list as first read: before the ledger
             if forgotten:
                 report(REQUESTS, DISAGREES, f"the ledger shows {len(forgotten)} request(s) as approved or rejected that this list does not hold")
             elif reopened:
                 report(REQUESTS, DISAGREES, f"it shows {len(reopened)} request(s) as waiting that the ledger shows as already decided")
+            elif unrecorded:
+                report(LEDGER, DISAGREES, f"it holds no approval or rejection for {len(unrecorded)} request(s) that {REQUESTS} shows as "
+                                          "approved, rejected or carried out")
 
     found.problems = list(bad.values())
     if found.problems:
@@ -571,14 +630,15 @@ def identities(paths: Sequence[str]) -> "Dict[str, Tuple[int, int]]":
 
 
 def live_problem(*, requests: str, ledger: str = "", ledger_bytes: int = 0, replay: str = "", authority: str = "", verify_ledger: bool = False,
-                 opened: "Optional[Mapping[str, Tuple[int, int]]]" = None, listed: "Optional[Callable[[], Set[str]]]" = None) -> str:
+                 opened: "Optional[Mapping[str, Tuple[int, int]]]" = None, listed: "Optional[Callable[[], Mapping[str, str]]]" = None) -> str:
     """"" while the records the running service holds are still usable, else one short line naming the file. Cheap, and it never opens a
     database. ``ledger_bytes``: how much of the ledger the service has written or read (0: none yet). ``verify_ledger`` reads the whole ledger
     from disk and checks it against its checkpoint: done before a decision is taken, because a decision cannot be recorded on a bad ledger.
     ``opened`` (:func:`identities`, taken when the service opened them): a database deleted since and made again, empty, by whatever opens it
-    next is a different file, and is not the record the service started with. ``listed`` (with ``verify_ledger``) gives the requests the list
-    holds, through the service's own connection: every request the ledger shows as approved or rejected must be among them, as at the start.
-    It is asked AFTER the ledger is read, so a decision taken meanwhile cannot be mistaken for a lost row."""
+    next is a different file, and is not the record the service started with. ``listed`` (with ``verify_ledger``) gives each request the list
+    holds and its state, through the service's own connection. As at the start, every request the ledger shows as approved or rejected must be
+    among them, and every request in a state that only a decision leads to (``DECIDED_STATES``) must have its decision in the ledger. It is asked
+    twice, once before the ledger is read and once after, so that a decision taken meanwhile is not mistaken for either fault."""
     wanted = [(REQUESTS, requests)]
     if ledger and ledger_bytes:
         wanted += [(LEDGER, ledger), (ANCHOR, ledger + ".anchor")]
@@ -605,17 +665,61 @@ def live_problem(*, requests: str, ledger: str = "", ledger_bytes: int = 0, repl
         if name in (ANCHOR, CHAIN) and _anchor_record(path)[1]:
             return f"{name} is damaged"
     if verify_ledger and ledger and ledger_bytes:
+        before: "Mapping[str, str]" = {}
+        if listed is not None:
+            try:
+                before = listed()                           # first: a decision reaches the ledger before its row, so this is never ahead of it
+            except Exception:  # noqa: BLE001  (a list that cannot be read is not one to decide from)
+                return f"{REQUESTS} cannot be read"
         seen = _read_ledger(ledger)
         if seen.problem is not None:
             return f"{seen.problem.store} is damaged"
         if listed is not None:
             try:
-                forgotten = seen.decided - listed()
-            except Exception:  # noqa: BLE001  (a list that cannot be read is not one to decide from)
+                forgotten = seen.decided - set(listed())    # and again, after: a decision taken meanwhile cannot be mistaken for a lost row
+            except Exception:  # noqa: BLE001
                 return f"{REQUESTS} cannot be read"
             if forgotten:
                 return f"{REQUESTS} does not hold {len(forgotten)} request(s) that {LEDGER} shows as approved or rejected"
+            unrecorded = _unrecorded(list(before.items()), seen.decided)
+            if unrecorded:
+                return f"{LEDGER} holds no approval or rejection for {len(unrecorded)} request(s) that {REQUESTS} shows as decided"
     return ""
+
+
+def target_problem(name: str, path: str, opened: "Optional[Mapping[str, Tuple[int, int]]]" = None, *, write: bool = True,
+                   nonempty: bool = False) -> str:
+    """"" while a file that an approved change is written to is still the one the service holds, else one short line. It never opens the
+    file. Not there at all is fine for one the service never opened (it is made when first needed)."""
+    what, size = _stat(path)
+    if what == "absent":
+        return f"{name} is missing" if opened and path in opened else ""
+    if what != "file":
+        return f"{name} cannot be used"
+    if not os.access(path, os.R_OK | (os.W_OK if write else 0)):
+        return f"{name} cannot be read and written" if write else f"{name} cannot be read"
+    if opened and path in opened and identities([path]).get(path) != opened[path]:
+        return f"{name} was replaced after the service started"
+    if nonempty and size == 0:
+        return f"{name} is empty"
+    return ""
+
+
+def journal_problem(path: str, opened: "Optional[Mapping[str, Tuple[int, int]]]" = None, *, held: bool = False) -> str:
+    """The same for the payment-correction journal, before a decision that needs it. ``held``: this process has it open already. Only then is
+    the file not looked into: closing any descriptor of a file drops the locks this process holds on it. Otherwise its first bytes must say it
+    is a database, because opening one that is not ends the decision after the request was claimed."""
+    wrong = target_problem(CORRECTIONS, path, opened, write=False)
+    if wrong or held:
+        return wrong
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(16)
+    except FileNotFoundError:
+        return ""
+    except OSError:
+        return f"{CORRECTIONS} cannot be read"
+    return f"{CORRECTIONS} is not a database" if head and head != b"SQLite format 3\x00" else ""
 
 
 # ── saying it ────────────────────────────────────────────────────────────────────────────────────────────────
@@ -648,16 +752,32 @@ def _advice(problems: Sequence[Problem], paths: Mapping[str, str]) -> List[str]:
                    "have one, then press Start again.")
         return out
     out.append(f"1. Quit the app. Before changing anything, copy this whole folder somewhere safe: {keep_all}")
-    out.append("2. If you have a backup of that whole folder, restore all of it together, never a single file. An older backup can show changes "
-               "you already decided as waiting again, and can undo a revocation: check each application, and your agents, before approving "
-               "anything.")
-    out.append("3. Or start new approval records. You lose, in the app, every change waiting for your approval (none of them will run) and the "
-               "history of what was approved and rejected. A proposal you rejected can then come back as a new one, with nothing to show you "
-               "rejected it; it runs only if you approve it. For anything else an agent proposes again, what happens depends on the operation "
-               "(only application installs were tested), so check the application before approving. The records in your connected applications "
-               "are not touched.")
+    if names == {APPS}:
+        out.append("2. If you have a copy of apps.sqlite from before this happened (a backup of this whole folder has one), put that file back "
+                   "as it was. Applications installed after that copy are not in it, although the approvals show them as done: install them "
+                   "again.")
+        out.append("3. Or start new approval records. The app then starts without the applications and the records that apps.sqlite held: "
+                   "install them again. You also lose, in the app, every change waiting for your approval (none of them will run) and the "
+                   "history of what was approved and rejected. A proposal you rejected can then come back as a new one, with nothing to show "
+                   "you rejected it; it runs only if you approve it. Check each application before approving anything.")
+    else:
+        out.append("2. If you have a backup of that whole folder, restore all of it together, never a single file. An older backup can show "
+                   "changes you already decided as waiting again, and can undo a revocation: check each application, and your agents, before "
+                   "approving anything.")
+        out.append("3. Or start new approval records. You lose, in the app, every change waiting for your approval (none of them will run) and "
+                   "the history of what was approved and rejected. A proposal you rejected can then come back as a new one, with nothing to "
+                   "show you rejected it; it runs only if you approve it. For anything else an agent proposes again, what happens depends on "
+                   "the operation (only application installs were tested), so check the application before approving. The records in your "
+                   "connected applications are not touched" + (", except that apps.sqlite is moved as said below, and what it held is then "
+                                                                 "gone from the app" if APPS in names else "") + ".")
     step = (f"   To do it: in {records}, make a new folder and MOVE into it (never delete) those of these that exist: {', '.join(RECORD_SET)}, "
             "and any file with one of these names followed by -wal, -shm or -journal.")
+    if APPS in names and not all(p.kind in (MISSING, EMPTY) for p in content if p.store == APPS):
+        step += (f" Move {os.path.basename(paths[APPS])} (and its -journal file) there too: the applications and records in it are then gone "
+                 "from the app, and you install them again.")
+    elif APPS in names:
+        step += (f" Leave {os.path.basename(paths[APPS])} where it is: once the list no longer shows an installation as carried out, an "
+                 "empty one is no loss.")
     if REPLAY in names:
         step += (f" Move {os.path.basename(paths[REPLAY])} (and its -wal, -shm files) there too. If you ever set APPROVAL_SECRET or "
                  "AGENTIC_OS_APPROVAL_SECRET yourself, change it first, or a used single-use authorization could be accepted again.")
@@ -719,5 +839,5 @@ def refuse(problems: Sequence[Problem], env: Mapping[str, str]) -> int:
     return EXIT
 
 
-__all__ = ["Problem", "Findings", "inspect_startup", "live_problem", "render", "summary", "handoff_record", "refuse", "paths_from_env",
+__all__ = ["Problem", "Findings", "inspect_startup", "live_problem", "target_problem", "journal_problem", "identities", "render", "summary", "handoff_record", "refuse", "paths_from_env",
            "CODE", "DOC"]

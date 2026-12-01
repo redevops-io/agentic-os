@@ -21,6 +21,8 @@ All are in the per-user state folder `<app data>/io.redevops.agentic-apps/author
 | `replay.db` | used single-use authorizations |
 | `authority.db`, `authority.db.chain` | what each agent may do, what was revoked, and the checkpoint of that record |
 | `authority.db.usage` | how much of each agent's authority has been used |
+| `writes/apps.sqlite` | **not an approval record**: the installed applications and their records, which approved installations are written to |
+| `writes/corrections.sqlite` | **not an approval record**: the journal of payment corrections (empty on the desktop, where none can be granted) |
 
 A database may have companion files (`-wal`, `-shm`, `-journal`). A database and its `-wal` or `-journal` file belong together.
 
@@ -39,13 +41,25 @@ does not start. The launcher window and the service's error output say what is w
   where it is; its content is checked on a private temporary copy.
 - Starting again gives the same answer until the cause is gone.
 
+`apps.sqlite` is checked for two things only: that it is a usable database this user can read and write, and that it holds at least one
+application when the list shows an installation as approved and carried out. Nothing in the app removes an application, and an application is
+written there before its request is marked as carried out, so an empty or missing file in that case is a loss. Before this check the app started
+over an empty file, the installed applications were gone, and the approvals still said "Done and verified". An older `apps.sqlite` that still
+holds one application is not noticed, whatever was installed after it was copied.
+
 **One case starts normally:** an unfinished last line in the ledger that the checkpoint does not cover, as a crash or a full disk during a
 write leaves it. A copy of the whole ledger is kept first, as `events.jsonl.unfinished-<digest>`, because the next write removes that line.
 
 **While running.** If a record goes missing, is replaced, cut short, emptied or made unreadable after the start, the pending state is reported
 as unavailable (or as the last known list, marked out of date). Before every decision the whole ledger is also read from disk and checked, so a
 change inside it that keeps its size is found then. The decision is refused before the request is claimed, and the request stays waiting. Quit
-and start the app to see the full report. A disk that fills between claiming a request and writing the ledger is not covered by this check.
+and start the app to see the full report.
+
+Before an approval is claimed, the file it writes to is checked as well: for an application install, `apps.sqlite` must still be the file the
+service opened, be there and be readable and writable; and for any action that builds the payment-correction journal, `corrections.sqlite`
+must be readable and, if the service has not opened it yet, must start like a database. Otherwise the decision is refused as unavailable and the
+request stays waiting. Before this, such an approval was used up: the request ended as `outcome_unknown` with nothing installed. Rejecting
+needs neither file. A read-only or empty `corrections.sqlite` is not refused.
 
 ## What you can do
 
@@ -82,7 +96,7 @@ The records in your connected applications are not touched. To do it:
 2. **Move** (never delete) into it those of these that exist: `requests.sqlite`, `events.jsonl`, `events.jsonl.anchor`, `proposals.sqlite`,
    and any file with one of these names followed by `-wal`, `-shm` or `-journal`. Move all four, including the ones that are not damaged. If
    you move only the list or only the ledger, the other one shows it is missing and the app refuses to start. Leave `apps.sqlite` (your
-   installed applications) and `corrections.sqlite` where they are.
+   installed applications) and `corrections.sqlite` where they are, unless the report names one of them (see below).
 3. If the report names `replay.db`, move it (with its companions) there too. If you ever set `APPROVAL_SECRET` or
    `AGENTIC_OS_APPROVAL_SECRET` yourself, change the secret first, or a used single-use authorization could be accepted again. The desktop app
    does not set one.
@@ -93,36 +107,77 @@ The records in your connected applications are not touched. To do it:
 
 Keep the moved files. They are the only copy of what was damaged.
 
+### The report names `apps.sqlite`
+
+It holds your installed applications and their records. The report says either that the file cannot be used (damaged, not a file, or in
+another format), or that it holds no application although the list shows installations as approved and carried out. In the second case the file
+was lost, emptied or replaced, and the app was stopped from starting over it: before this check it would have started with those applications
+gone while the approvals said "Done and verified". Nothing was changed.
+
+- **If you have a copy of the file from before** (a backup of the `authority` folder has one), put `apps.sqlite` back as it was, with the app
+  closed. Applications installed after that copy are not in it, although the approvals show them as done. Install them again.
+- **Or start new approval records** (above). The app then starts without the applications and the records that `apps.sqlite` held, and you
+  install them again. If the report said the file cannot be used, move `apps.sqlite` (and its `-journal` file) into the same new folder too.
+  If the report said it holds no application, leave it where it is: once the list no longer shows an installation as carried out, an empty
+  file is no loss. The moved files are kept, and the records in the moved `apps.sqlite` can be read with any SQLite tool.
+
+### An approval is refused as unavailable and the request keeps waiting
+
+Quit the app and look at the file the message names. For `apps.sqlite`, make it readable and writable for your user, or restore it as above. For
+`corrections.sqlite`: if it is not a database, move it aside (never delete it) and start the app; the next approval makes a new, empty journal.
+On the desktop it holds nothing, because no payment correction can be granted there.
+
 ## Older files put back
 
-The checks compare the list and the ledger in three ways: every request in the list must be in the ledger, every request the ledger shows
-as approved or rejected must be in the list, and no request may show as waiting that the ledger shows as already decided. The second check
-is also made at the moment you decide something: if the list has lost a request the ledger shows as decided, nothing is decided and the
-screen says the record is unavailable. These cases were tested with application installs, by putting older files back while the app was
-closed. Nothing ran without a new approval in any of them.
+The checks compare the list and the ledger in four ways: every request in the list must be in the ledger; every request the ledger shows as
+approved or rejected must be in the list; no request may show as waiting that the ledger shows as already decided; and every request the list
+shows as approved, rejected or carried out (`executed_verified`, `executed_unverified`, `no_change`, `previewed`, `rejected`) must have its
+approval or rejection in the ledger. A request that ended as `failed`, `expired` or `outcome_unknown` may lack one, and is not checked. The second
+and fourth are also made at the moment you decide something: if the list has lost a request the ledger shows as decided, or shows one as decided
+that the ledger has no decision for, nothing is decided and the screen says the record is unavailable. These cases were tested with application
+installs, by putting older files back while the app was closed. Nothing ran without a new approval in any of them.
 
 | What was put back | What this version does |
 |---|---|
 | An older list that shows as waiting requests decided since | **Noticed.** The app does not start |
 | An older list from before later requests were made, when one of those was decided since | **Noticed.** The app does not start |
+| An older ledger and checkpoint beside the current list, when the list shows a request as decided that the ledger does not | **Noticed.** The app does not start |
 | An older list that lacks only requests that are still waiting | Not noticed. The waiting requests are gone from the list, and the screens show what the list holds: **if nothing else is waiting, the app says that nothing needs you** |
 | The list, ledger, checkpoint and proposals record, together, from an earlier moment | Not noticed. Requests decided since show as waiting. Approving an install rejected since ran it. Approving one approved since ended as `failed`, because that version was still installed |
 | The whole `authority` folder from an earlier moment | Not noticed. Requests decided since show as waiting, and approving them ran them, the approved one for a second time (the restore had also undone its install) |
-| An older ledger and checkpoint beside the current list | Not noticed. Decided requests stayed decided, and the waiting one could still be approved. The ledger no longer showed the decisions made since |
+| An older ledger and checkpoint beside a list that shows nothing as decided | Not noticed: there is nothing to compare |
 
-In the fourth and fifth rows the list and the ledger agree with each other, so there is nothing to compare. In the third row the ledger
-cannot be told from what a crash leaves: the service writes a request to the ledger before it adds it to the list, so a crash between the
-two leaves a request that was never shown to anyone, and refusing to start for it would lock people out of a profile that is only
-unfinished. The same crash cannot lose a request that was decided, because a request is added to the list before it can be decided and is never
-removed. That is why the check is made only for requests the ledger shows as decided. Do not read "nothing needs you" as proof that nothing
-is waiting after a restore from a backup.
+In the fifth and sixth rows the list and the ledger agree with each other, so there is nothing to compare. The check cannot be made stricter
+without refusing a profile that is only unfinished. The service writes a request to the ledger before it adds it to the list, so a crash between
+the two leaves a request that was never shown to anyone, and that is the same thing as the fourth row. The same crash cannot lose a request that
+was decided, because a request is added to the list before it can be decided and is never removed, and a decision is written to the ledger
+before the request is marked as decided. That is why the checks apply only to requests shown as decided. Do not read "nothing needs you" as proof
+that nothing is waiting after a restore from a backup.
+
+An unlikely case: after a power loss on a system that does not flush to the platter on a plain sync (macOS), the end of the ledger can be lost
+while the list, which was written after it, survives. The fourth check would then stop the app although nothing was restored. The files are
+untouched, and the recovery above applies. This was not tested.
 
 ## Limits
 
+These are known, tested where the test is named, and not changed by this check.
+
+- **A disk that fills after a request is claimed.** If the ledger cannot be written after the request was claimed, the approval ends as
+  `outcome_unknown` ("the runtime stopped; check the application"): nothing is installed, and the person's approval is used up, so the agent
+  must propose again. A crash right after the claim leaves the request in `deciding`, which later ends the same way. This fails closed and is kept
+  on purpose: putting the request back as waiting could not be shown to be safe, because after a power loss the ledger's last record can be lost
+  although the change was made.
 - An earlier version that found `requests.sqlite` missing started a new, empty list without saying so. If requests were decided before the loss
   and the profile was used afterwards, this version stops with the second check above, because the ledger shows decisions that the new list
-  does not hold. The files are preserved. Recover as above.
+  does not hold. This is a lock-out of that profile until the recovery above is done. The files are preserved.
 - If all approval records are removed together, nothing remains to show there were any, and the app starts as new.
 - A corrupt `-wal` file can make SQLite ignore its latest writes, as after a crash. This is only noticed when it makes two records
   contradict each other.
-- `apps.sqlite` (installed applications) is not an approval record and is not covered by this check.
+- The "reopened" check (a request waiting that the ledger shows as decided) could in theory stop the app after a power loss, if the claim of a
+  request was lost while a later write to the ledger survived. `requests.sqlite` keeps a rollback journal and syncs fully, which narrows this to
+  the last commit; it was not tested.
+- `replay.db` is made again, empty, at run time when it is deleted while the app runs. The next start passes.
+- With the authority record unreadable while the app runs, the Today screen still answers with an error.
+- Not checked: `dashboards.sqlite` (it stops the start with a trace when damaged, and is made again, empty, when missing or empty; it is
+  not an approval or pending-write record), and the media and market stores (not tested).
+- An older `apps.sqlite` that still holds an application passes; so does an older or missing `corrections.sqlite`.

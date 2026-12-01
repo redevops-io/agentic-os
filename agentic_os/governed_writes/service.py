@@ -146,7 +146,24 @@ class GovernedWrites:
         # a write runs in the authority of the agent that asked for it: its stored envelope, never one made here
         self.runtime.authority_key = lambda mission: self._authority_key_of(str(getattr(mission, "principal", "") or ""))
         # which files these are now, so that one deleted and made again while the service runs is not taken for the same record
-        self._opened = approval_stores.identities([p for p in (str(db), *self._guard_paths()) if p])
+        self._opened = approval_stores.identities([p for p in (str(db), *self._guard_paths(), *self._target_paths()) if p])
+
+    def _target_paths(self) -> "tuple[str, ...]":
+        """The file the installed applications are written to, when this service writes to one."""
+        return (str(self._journal_dir / approval_stores.APPS),) if "apps" in self.writers else ()
+
+    def _targets_problem(self, action: str, app: str) -> str:
+        """"" while what approving this request writes to is usable, else one short line. Asked before the request is claimed: a target that
+        fails after it would end the request as ``outcome_unknown`` and use up the approval, with nothing run."""
+        if app == "apps" and "apps" in self.writers:
+            wrong = approval_stores.target_problem(approval_stores.APPS, str(self._journal_dir / approval_stores.APPS), self._opened,
+                                                   nonempty=True)
+            if wrong:
+                return wrong
+        if ACTIONS[action].prepare is not None:                  # its context opens the journal of payment corrections
+            return approval_stores.journal_problem(str(self._journal_dir / approval_stores.CORRECTIONS), self._opened,
+                                                   held=self._journal is not None)
+        return ""
 
     def _guard_paths(self) -> "tuple[str, str]":
         """The file of used single-use authorizations and the agents' authority store ("" for one that is not a file)."""
@@ -207,7 +224,7 @@ class GovernedWrites:
             requests=str(self._journal_dir / approval_stores.REQUESTS), ledger=str(self._journal_dir / approval_stores.LEDGER),
             ledger_bytes=int(getattr(self.runtime.store, "_offset", 0)), replay=replay, authority=authority,
             verify_ledger=verify_ledger, opened=self._opened,
-            listed=lambda: {str(r["id"]) for r in self._db.execute("SELECT id FROM requests").fetchall()})
+            listed=lambda: {str(r["id"]): str(r["state"]) for r in self._db.execute("SELECT id, state FROM requests").fetchall()})
 
     @property
     def state_dir(self) -> Path:
@@ -223,6 +240,7 @@ class GovernedWrites:
         with self._lock:
             if self._journal is None:
                 self._journal = payment_correction.Journal(self._journal_dir, self.clock)
+                self._opened.update(approval_stores.identities([str(self._journal_dir / approval_stores.CORRECTIONS)]))
         return payment_correction.Context(tenant=tenant, journal=self._journal, approver=approver, evidence=evidence, mentions=self.mentions,
                                           requester=requester, state_dir=self._journal_dir, operators=self.writers)
 
@@ -486,6 +504,11 @@ class GovernedWrites:
             if wrong:
                 raise WriteError("unavailable", f"the approval records are damaged or cannot be used: {wrong}. Nothing was decided or changed; "
                                                 "the request is still waiting. Quit the app and start it again to see what to do")
+            if approve:
+                unusable = self._targets_problem(row["action"], row["app"])
+                if unusable:
+                    raise WriteError("unavailable", f"{unusable}. Nothing was decided or changed; the request is still waiting. Keep the file "
+                                                    f"and see {approval_stores.DOC}")
             taken = self._db.execute("UPDATE requests SET state=?, approver=?, decided=?, attested=? WHERE id=? AND state=?",
                                      (DECIDING, approver, self.clock(), statement if approve else None, request_id, PENDING)).rowcount
             if taken != 1:

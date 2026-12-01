@@ -721,6 +721,10 @@ def test_a_service_killed_at_any_step_starts_again_and_still_decides(seed, crash
         run_until_it_dies(home, seed, operation, target, at)
         rows, in_ledger, decided = what_the_crash_left(home)
         assert decided <= set(rows), f"{label}: a crash left a DECIDED request that the list lacks: the check would lock the person out"
+        assert {r for r, state in rows.items() if state in approval_stores.DECIDED_STATES} <= decided, \
+            f"{label}: a crash left a request in a decided state that the ledger has no decision for: the check would lock the person out"
+        if rows.get(target) in approval_stores.DECIDED_STATES:
+            seen.add("finished")
         if in_ledger - set(rows):
             seen.add("in the ledger, not in the list")
         if target in decided and rows.get(target) == "deciding":
@@ -746,8 +750,8 @@ def test_a_service_killed_at_any_step_starts_again_and_still_decides(seed, crash
             refusals.append((label, "refused at the next start", [p.says() for p in again]))
     assert not refusals, f"{len(refusals)} of {len(points)} crash points over-refused: {refusals[:4]}"
     expected = {"create": {"in the ledger, not in the list"},
-                "approve": {"decision in the ledger, list not finished", "claimed in the list, decision not in the ledger"},
-                "reject": {"decision in the ledger, list not finished", "claimed in the list, decision not in the ledger"}}[operation]
+                "approve": {"decision in the ledger, list not finished", "claimed in the list, decision not in the ledger", "finished"},
+                "reject": {"decision in the ledger, list not finished", "claimed in the list, decision not in the ledger", "finished"}}[operation]
     assert expected <= seen, f"the sweep did not reach {expected - seen}: {steps}"
     if operation == "approve":
         assert "execute install" in steps
@@ -757,7 +761,7 @@ def test_a_service_killed_at_any_step_starts_again_and_still_decides(seed, crash
 def in_process_env(home: Path) -> dict:
     root = records_root(home)
     return {"AGENTIC_OS_WRITES_DIR": str(root / "writes"), "AGENTIC_OS_REPLAY_DB": str(root / "replay.db"),
-            "AGENTIC_OS_AUTHORITY_DB": str(root / "authority.db")}
+            "AGENTIC_OS_AUTHORITY_DB": str(root / "authority.db"), "AGENTIC_OS_APPS": "1"}
 
 
 def no_space(*_a, **_k):
@@ -945,3 +949,329 @@ def test_the_pending_reader_never_answers_over_a_failed_health_check():
         answer = PendingDecisions(ApprovalCenter(), health=health).read(Person("local-owner"))
         assert answer.state == UNAVAILABLE and answer.nothing is False and answer.cannot_tell()
     assert PendingDecisions(ApprovalCenter()).read(Person("local-owner")).nothing is True
+
+
+# ── a list that shows a request as decided that the ledger has no decision for ───────────────────────────────
+class Pair:
+    """A profile in which two requests were made, then (later) one approved and one rejected; and the four records as they were between."""
+
+    def __init__(self, home: Path, between: "dict[str, bytes]", ids: "tuple[str, str]") -> None:
+        self.home, self.between, self.ids = home, between, ids
+
+
+def read_set(writes: Path) -> "dict[str, bytes]":
+    return {p.name: p.read_bytes() for p in writes.iterdir() if p.is_file() and p.name.split("-")[0] in RECORD_SET and not p.name.endswith("-shm")}
+
+
+def put_set(writes: Path, files: "dict[str, bytes]") -> None:
+    for name in RECORD_SET:
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            (writes / (name + suffix)).unlink(missing_ok=True)
+    for name, data in files.items():
+        (writes / name).write_bytes(data)
+
+
+def install_card(s: "Sidecar", person: dict, request_id: str) -> dict:
+    _, a = s.call("/api/approvals", headers=person)
+    return next(c for c in a["waiting"] if c["id"] == request_id)
+
+
+def decide_card(s: "Sidecar", person: dict, request_id: str, decision: str):
+    card = install_card(s, person, request_id)
+    return s.call(f"/api/approvals/{card['source']}/{card['id']}/decision", {"decision": decision, "digest": card["digest"]}, person)
+
+
+def propose_install(s: "Sidecar", token: str, app_id: str) -> str:
+    status, out = s.call("/api/agent-gateway/capabilities/apps.request_install/invoke",
+                         {"definition": definition(app_id), "idempotency_key": "pair-" + app_id}, {"Authorization": "Bearer " + token})
+    assert status == 200 and out["status"] == "ok", out
+    return out["output"]["request_id"]
+
+
+@pytest.fixture(scope="module")
+def pair(tmp_path_factory) -> Pair:
+    home = tmp_path_factory.mktemp("pair") / "home"
+    home.mkdir()
+    with running(home) as s:
+        person = s.sign_in()
+        status, made = s.call("/api/local-agents", {"name": "test agent", "grants": ["apps.use", "apps.install"], "days": 30}, person)
+        assert status == 200, made
+        token = Path(made["token_file"]).read_text().strip()
+        ids = (propose_install(s, token, "pair-a"), propose_install(s, token, "pair-b"))
+    between = read_set(records_root(home) / "writes")
+    with running(home) as s:
+        person = s.sign_in()
+        assert decide_card(s, person, ids[0], "approve")[1]["state"] == "executed_verified"
+        assert decide_card(s, person, ids[1], "reject")[1]["state"] == "rejected"
+    return Pair(home, between, ids)
+
+
+@pytest.fixture
+def pair_profile(pair, tmp_path) -> Path:
+    home = tmp_path / "home"
+    shutil.copytree(pair.home, home)
+    return home
+
+
+def test_an_older_ledger_beside_the_current_list_is_refused(pair_profile, pair):
+    """The ledger and its checkpoint from before the two decisions, put back alone. The list says approved and rejected; the ledger has no
+    decision for either. Before this check the service started, and the ledger no longer showed what had been decided."""
+    writes = records_root(pair_profile) / "writes"
+    current = {n: (writes / n).read_bytes() for n in ("events.jsonl", "events.jsonl.anchor")}
+    for name in current:
+        (writes / name).write_bytes(pair.between[name])
+    before = snapshot(pair_profile)
+    for _start in (1, 2):
+        report, _ = refused(pair_profile)
+        assert_diagnostic(report, writes / "events.jsonl", "disagrees with another approval record")
+        assert "it holds no approval or rejection for 2 request(s) that requests.sqlite shows as approved, rejected or carried out" in report
+        assert "restore all of it together" in report and snapshot(pair_profile) == before
+    for name, data in current.items():
+        (writes / name).write_bytes(data)
+    assert waiting(pair_profile) == ([], "ok")
+
+
+def test_the_four_records_together_from_an_earlier_moment_start_because_they_agree_with_each_other(pair_profile, pair):
+    """A LIMIT, pinned so that the recovery document stays true: nothing in the records says that they are old. Both requests wait again."""
+    put_set(records_root(pair_profile) / "writes", pair.between)
+    assert sorted(waiting(pair_profile)[0]) == sorted(pair.ids)
+
+
+@pytest.mark.parametrize("state", ["failed", "expired", "outcome_unknown"])
+def test_a_request_that_ended_without_a_decision_is_not_called_unrecorded(later_profile, later, state):
+    """These end a request that was never approved or rejected (or whose decision could not be recorded), so they are not a fault."""
+    target = records_root(later_profile) / "writes" / "requests.sqlite"
+    db = sqlite3.connect(target)
+    db.execute("UPDATE requests SET state=? WHERE id=?", (state, later.waiting))
+    db.commit()
+    db.close()
+    assert waiting(later_profile) == ([], "ok")
+
+
+def test_every_state_is_one_a_decision_leads_to_or_one_that_can_end_without_it():
+    """A new state must be put on one side or the other: the check at start and before each decision reads this list."""
+    from agentic_os import approval_stores
+    from agentic_os.governed_writes.service import FINAL
+    assert set(approval_stores.DECIDED_STATES) | {"failed", "expired", "outcome_unknown"} == set(FINAL)
+    assert not set(approval_stores.DECIDED_STATES) & {"pending", "deciding", "failed", "expired", "outcome_unknown"}
+
+
+def test_a_list_that_shows_a_decision_the_ledger_lacks_takes_no_further_decision(world):
+    """The older ledger, in miniature: a row says executed, the ledger has no decision for it. Nothing more is decided on this list."""
+    from tests.test_pending_decisions_matrix import connect, propose
+    _, agent = connect(world)
+    first, second, third = (propose(world, agent)["request_id"] for _ in range(3))
+    cards = {c["id"]: c for c in world.get("/api/approvals").json()["waiting"]}
+
+    def decide(request_id: str, decision: str):
+        c = cards[request_id]
+        return world.post(f"/api/approvals/{c['source']}/{c['id']}/decision", {"decision": decision, "digest": c["digest"]})
+
+    def set_state(request_id: str, state: str) -> None:
+        db = sqlite3.connect(world.tmp / "writes" / "requests.sqlite")
+        db.execute("UPDATE requests SET state=? WHERE id=?", (state, request_id))
+        db.commit()
+        db.close()
+    assert decide(first, "reject").status_code == 200
+    set_state(second, "executed_verified")
+    r = decide(third, "approve")
+    assert r.status_code == 503, r.text
+    assert "events.jsonl holds no approval or rejection for 1 request(s) that requests.sqlite shows as decided" in r.json()["detail"]["detail"]
+    row = world.app.state.governed_writes._row(third)
+    assert (row["state"], row["approver"]) == ("pending", None) and world.app_store.installed("local") == []
+    set_state(second, "failed")                                  # a request that ended without a decision is not a reason to refuse
+    assert decide(third, "reject").status_code == 200
+
+
+# ── apps.sqlite: what approved installations are written to ───────────────────────────────────────────────────
+APPS_FILE = "writes/apps.sqlite"
+
+
+def rows_removed(path: Path) -> None:
+    _drop_logs(path)
+    db = sqlite3.connect(path)
+    db.execute("DELETE FROM apps")
+    db.commit()
+    db.close()
+
+
+LOST = "installation(s) were approved and carried out, and the file holds no application"
+#: (damage, what the diagnostic says about the file)
+APPS_DAMAGE = [(garbage, "not a readable database"), (truncated, "damaged or cut short"), (directory, "not a file"),
+               (other_format, "not in a format"), (empty, LOST), (missing, LOST), (rows_removed, LOST)]
+
+
+@pytest.mark.parametrize("damage,says", APPS_DAMAGE, ids=[d.__name__ for d, _ in APPS_DAMAGE])
+def test_an_apps_file_that_lost_an_approved_installation_is_refused_and_says_what_is_lost(later_profile, later, damage, says):
+    """Before this, an empty or missing apps.sqlite started silently with the installed application gone, while the approvals still said
+    "done and verified"; a damaged one ended the start with a trace. The files are untouched, and putting the file back starts the app."""
+    target = records_root(later_profile) / APPS_FILE
+    original = target.read_bytes()
+    damage(target)
+    before = snapshot(later_profile)
+    for _start in (1, 2):
+        report, _ = refused(later_profile)
+        assert_diagnostic(report, target, says)
+        advice = report.split("What you can do:")[1]
+        assert "the installed applications and their records" in report
+        for words in ("put that file back as it was", "start new approval records", "install them again", "MOVE into it (never delete)"):
+            assert words in advice, words
+        assert snapshot(later_profile) == before, "a file changed, appeared or disappeared"
+    if target.is_dir():
+        target.rmdir()
+    _drop_logs(target)
+    target.write_bytes(original)
+    assert waiting(later_profile) == ([later.waiting], "ok")
+    with running(later_profile) as s:
+        status, out = s.call("/api/applications", headers=s.sign_in())
+        assert [x["app_id"] for x in out["applications"]] == ["first-notes"]
+
+
+@pytest.mark.parametrize("damage", [empty, missing, rows_removed], ids=lambda d: d.__name__)
+def test_an_apps_file_with_nothing_lost_in_it_is_not_called_damaged(profile, seed, damage):
+    """The seed profile has one installation rejected and none carried out, so there is nothing for an empty apps.sqlite to have lost."""
+    if damage is not rows_removed:                              # (no row to remove in this profile)
+        damage(records_root(profile) / APPS_FILE)
+    assert waiting(profile) == ([seed.pending], "ok")
+
+
+@pytest.mark.parametrize("cause,says", [(unreadable, "cannot be read"), (read_only, "cannot be written"), (locked, "holding it locked")],
+                         ids=["unreadable", "read_only", "locked"])
+def test_an_apps_file_that_cannot_be_used_is_reported_and_once_usable_the_request_waits(profile, seed, cause, says):
+    target = records_root(profile) / APPS_FILE
+    before = snapshot(profile)
+    with cause(target):
+        report, _ = refused(profile)
+        assert_diagnostic(report, target, says)
+        assert "Nothing is lost" in report
+    assert snapshot(profile) == before
+    assert waiting(profile) == ([seed.pending], "ok")
+
+
+def test_apps_lost_with_the_documented_new_records_start_and_keep_everything_moved(later_profile, later):
+    """The recovery of docs/APPROVAL_STORE_RECOVERY.md for an apps.sqlite that is gone: the four approval records are moved aside, so that the
+    list no longer shows an installation as carried out. The app starts without the application, and the installation can be proposed again."""
+    writes = records_root(later_profile) / "writes"
+    (writes / "apps.sqlite").unlink()
+    refused(later_profile)
+    aside = writes / "damaged-kept"
+    aside.mkdir()
+    originals = {n: (writes / n).read_bytes() for n in RECORD_SET}
+    for name in RECORD_SET:
+        (writes / name).rename(aside / name)
+    token = next((records_root(later_profile) / "agents" / "tokens").iterdir()).read_text().strip()
+    with running(later_profile) as s:
+        person = s.sign_in()
+        _, a = s.call("/api/approvals", headers=person)
+        assert a["waiting"] == [] and a["recent"] == []
+        status, out = s.call("/api/applications", headers=person)
+        assert out["applications"] == [], "the application is gone from the app, as the document says"
+        again = propose_install(s, token, "first-notes")
+        assert decide_card(s, person, again, "approve")[1]["state"] == "executed_verified"
+        _, out = s.call("/api/applications", headers=person)
+        assert [x["app_id"] for x in out["applications"]] == ["first-notes"]
+    assert {n: (aside / n).read_bytes() for n in RECORD_SET} == originals
+    assert waiting(later_profile) == ([], "ok")
+
+
+def test_a_garbage_apps_file_is_moved_aside_with_the_four_records_and_kept(later_profile, later):
+    writes = records_root(later_profile) / "writes"
+    garbage(writes / "apps.sqlite")
+    damaged = (writes / "apps.sqlite").read_bytes()
+    report, _ = refused(later_profile)
+    assert "Move apps.sqlite (and its -journal file) there too" in report
+    aside = writes / "damaged-kept"
+    aside.mkdir()
+    for name in (*RECORD_SET, "apps.sqlite"):
+        (writes / name).rename(aside / name)
+    assert waiting(later_profile) == ([], "ok")
+    assert (aside / "apps.sqlite").read_bytes() == damaged
+
+
+# ── what approving writes to, checked before the request is claimed ──────────────────────────────────────────
+def test_an_apps_file_that_cannot_take_an_approved_install_leaves_the_request_waiting(world):
+    """Before this, the approval was used up: the request ended outcome_unknown with nothing installed."""
+    from tests.test_pending_decisions_matrix import connect, propose
+    if WINDOWS or ROOT_USER:
+        pytest.skip("needs a file that is open to be made read-only, as a person or another program can on this system")
+    _, agent = connect(world)
+    request_id = propose(world, agent)["request_id"]
+    card = world.get("/api/approvals").json()["waiting"][0]
+    target = world.tmp / "writes" / "apps.sqlite"
+    mode = stat.S_IMODE(target.stat().st_mode)
+
+    def approve():
+        return world.post(f"/api/approvals/{card['source']}/{card['id']}/decision", {"decision": "approve", "digest": card["digest"]})
+    target.chmod(stat.S_IREAD)
+    try:
+        r = approve()
+        assert r.status_code == 503 and "apps.sqlite cannot be read and written" in r.json()["detail"]["detail"], r.text
+        row = world.app.state.governed_writes._row(request_id)
+        assert (row["state"], row["approver"], row["decided"]) == ("pending", None, None) and world.app_store.installed("local") == []
+    finally:
+        target.chmod(mode)
+    assert approve().status_code == 200, "once the file can be written, the same request is approved"
+    assert world.app.state.governed_writes._row(request_id)["state"] == "executed_verified" and len(world.app_store.installed("local")) == 1
+
+
+def test_an_apps_file_removed_or_replaced_while_running_takes_no_approval(world):
+    from tests.test_pending_decisions_matrix import connect, propose
+    if WINDOWS:
+        pytest.skip("Windows does not allow this on a file that is open")
+    _, agent = connect(world)
+    request_id = propose(world, agent)["request_id"]
+    card = world.get("/api/approvals").json()["waiting"][0]
+    target = world.tmp / "writes" / "apps.sqlite"
+    for how in ("removed", "replaced"):
+        target.unlink(missing_ok=True)
+        if how == "replaced":
+            target.write_bytes(b"")
+        r = world.post(f"/api/approvals/{card['source']}/{card['id']}/decision", {"decision": "approve", "digest": card["digest"]})
+        assert r.status_code == 503, r.text
+        assert ("is missing" if how == "removed" else "was replaced after the service started") in r.json()["detail"]["detail"]
+        assert world.app.state.governed_writes._row(request_id)["state"] == "pending"
+
+
+@pytest.mark.parametrize("damage,says", [(garbage, "corrections.sqlite is not a database"), (unreadable, "corrections.sqlite cannot be read")],
+                         ids=["garbage", "unreadable"])
+def test_a_damaged_corrections_journal_leaves_an_install_waiting_instead_of_using_up_the_approval(later_profile, later, damage, says):
+    """The journal of payment corrections is built when an install is approved. Before this, a damaged one ended the approval as
+    outcome_unknown with nothing installed."""
+    target = records_root(later_profile) / "writes" / "corrections.sqlite"
+    assert target.exists()
+    original = target.read_bytes()
+    if damage is unreadable:
+        if ROOT_USER or WINDOWS:
+            pytest.skip("permissions do not stop root, and chmod does not make a file unreadable on Windows")
+        target.chmod(0)
+    else:
+        damage(target)
+    damaged = None if damage is unreadable else target.read_bytes()
+    try:
+        with running(later_profile) as s:
+            person = s.sign_in()
+            status, out = decide_card(s, person, later.waiting, "approve")
+            said = json.loads(out)["detail"]["detail"]
+            assert status == 503 and says in said and "Nothing was decided or changed" in said, out
+            _, a = s.call("/api/approvals", headers=person)
+            assert [c["id"] for c in a["waiting"]] == [later.waiting], "the request still waits"
+        assert damaged is None or target.read_bytes() == damaged, "the damaged file was not touched"
+    finally:
+        if damage is unreadable:
+            target.chmod(stat.S_IRUSR | stat.S_IWUSR)
+    if damage is not unreadable:
+        _drop_logs(target)
+        target.write_bytes(original)
+    with running(later_profile) as s:
+        person = s.sign_in()
+        assert decide_card(s, person, later.waiting, "approve")[1]["state"] == "executed_verified", "with the file as it was, it is approved"
+
+
+@pytest.mark.parametrize("damage", [empty, missing], ids=lambda d: d.__name__)
+def test_a_corrections_journal_that_is_empty_or_missing_is_made_again_and_the_install_is_approved(later_profile, later, damage):
+    """Pinned: only a file that is not a database, or cannot be read, is refused. The journal is empty on the desktop, where no payment
+    correction can be granted."""
+    damage(records_root(later_profile) / "writes" / "corrections.sqlite")
+    with running(later_profile) as s:
+        person = s.sign_in()
+        assert decide_card(s, person, later.waiting, "approve")[1]["state"] == "executed_verified"
