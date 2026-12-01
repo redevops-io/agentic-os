@@ -36,12 +36,14 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: pyproject.toml
-      - name: Install the kernel + dev + duckdb + mcp extras
+      - name: Install the kernel + dev + duckdb + mcp extras, and the projects extra the app ships
         # duckdb: two durable-ledger tests need the optional DuckDB event store; without it they fail.
         # mcp (fastmcp): the Agent Gateway's FastMCP transport tests, including the real HTTP server + client test, need it; without it they skip.
+        # projects: the connectors the packaged service ships (packaging/verify-pins.py BUILT_EXTRAS). Without them the demo-isolation tests
+        # ran against an app that offers no connector catalogue, which is not what ships.
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev,duckdb,mcp]"
+          pip install -e ".[dev,duckdb,mcp,projects]"
       - name: Fetch real connector fixtures (public repo) for the normalization tests
         run: git clone --depth 1 https://github.com/redevops-io/redevops-connectors "$RUNNER_TEMP/redevops-connectors"
       - name: Full kernel suite (tests/, incl. tests/conformance)
