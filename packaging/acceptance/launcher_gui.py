@@ -63,18 +63,29 @@ if os.environ.get("NATIVE_DRIVER"):
 drv_log = open(os.path.join(home, "tauri-driver.log"), "wb")
 td = subprocess.Popen(cmd, env=env, stdout=drv_log, stderr=subprocess.STDOUT)
 DRIVER_DEADLINE_S = 60.0
-_end = time.monotonic() + DRIVER_DEADLINE_S
-while True:                                              # until tauri-driver accepts connections
+
+
+def driver_ready():
+    """None when the WebDriver answers its status request, else why not. An open port is NOT enough: tauri-driver listens before the
+    platform's own driver behind it does, and then drops the session request. /status is passed on to that driver."""
     try:
-        with socket.create_connection(("127.0.0.1", 4444), timeout=0.5):
-            break
-    except OSError as e:
-        if td.poll() is not None or time.monotonic() >= _end:
-            drv_log.flush()
-            record("the launcher window opens with its controls", "FAIL", f"timed out after {DRIVER_DEADLINE_S:.0f} s waiting for tauri-driver on 127.0.0.1:4444 "
-                   f"(exit {td.poll()}, {e}): " + open(drv_log.name, errors="replace").read()[-800:])
-            finish()
-        time.sleep(0.1)
+        with urllib.request.urlopen("http://127.0.0.1:4444/status", timeout=3) as r:
+            return None if r.status == 200 else f"HTTP {r.status}"
+    except Exception as e:  # noqa: BLE001 - refused, dropped, a gateway error: not ready yet
+        return f"{type(e).__name__}: {e}"
+
+
+_end = time.monotonic() + DRIVER_DEADLINE_S
+while True:
+    why = driver_ready()
+    if why is None:
+        break
+    if td.poll() is not None or time.monotonic() >= _end:
+        drv_log.flush()
+        record("the launcher window opens with its controls", "FAIL", f"timed out after {DRIVER_DEADLINE_S:.0f} s waiting for the WebDriver to answer /status "
+               f"(tauri-driver exit {td.poll()}; {why}): " + open(drv_log.name, errors="replace").read()[-800:])
+        finish()
+    time.sleep(0.2)
 driver = None
 
 
