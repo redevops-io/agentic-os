@@ -10,7 +10,7 @@ permissions:
 jobs:
   diag:
     runs-on: windows-2022
-    timeout-minutes: 30
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -22,13 +22,17 @@ jobs:
           path: cand
           run-id: "46551718146"
           github-token: ${{ github.token }}
-      - name: Install the candidate MSI and reproduce
+      - name: Extract the candidate MSI (administrative image; no install)
         shell: pwsh
         run: |
           $msi = (Get-ChildItem cand -Recurse -Filter *.msi | Select-Object -First 1).FullName
-          $p = Start-Process msiexec -ArgumentList '/i', $msi, '/qn', '/norestart' -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "msiexec $($p.ExitCode)" }
-          $side = Get-ChildItem -Path "$env:ProgramFiles", "$env:LOCALAPPDATA" -Recurse -Filter 'redevops-sidecar.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+          Write-Host "msi: $msi"
+          $dst = Join-Path $env:RUNNER_TEMP 'admin'
+          $p = Start-Process msiexec -ArgumentList '/a', "`"$msi`"", '/qn', "TARGETDIR=`"$dst`"" -PassThru
+          if (-not $p.WaitForExit(600000)) { $p.Kill(); throw 'msiexec /a did not finish in 10 minutes' }
+          Write-Host "msiexec exit $($p.ExitCode)"
+          $side = Get-ChildItem -Path $dst -Recurse -Filter 'redevops-sidecar.exe' | Select-Object -First 1
+          Write-Host "sidecar: $($side.FullName)"
           "SIDECAR=$($side.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Reproduce
         shell: bash
