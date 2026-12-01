@@ -93,7 +93,7 @@ def test_authorizing_for_the_question_sends_exactly_the_question_and_nothing_els
     out = w.post("/api/model-egress", {"url": model.url, "categories": ["question"]})
     assert out.status_code == 200 and out.json()["authorization"]["boundary"] == "inside"
     r = ask(w)
-    assert r["grounded"] is True and len(model.completions) == 1
+    assert len(model.completions) == 1 and "A grounded answer" not in json.dumps(r)          # the model was asked; what it wrote (not a choice of an entry) is shown nowhere
     sent = model.completions[0][2]
     assert OUT_OF_KB in sent and "Applications" in sent
     assert not any(m in sent for m in ("PRIVATE-NOTE-MARKER", "PRIVATE-TERM-MARKER", "PRIVATE-DOC-MARKER", folder.name + "/plan.md"))
@@ -203,4 +203,4 @@ def test_a_hosted_deployment_keeps_the_model_its_operator_configured(monkeypatch
     monkeypatch.setattr(pa, "_SIDEKICK", None)
     monkeypatch.setattr(pa, "_SIDEKICK_TRIED", False)
     r = pa.sidekick_reply({}, OUT_OF_KB)                 # no installed-app context: the operator's configuration is the authorization, as before
-    assert r.get("grounded") is True and len(model.completions) == 1
+    assert len(model.completions) == 1 and "A grounded answer" not in json.dumps(r)
