@@ -3,16 +3,16 @@
  "repository": "https://github.com/redevops-io/redevops-projects",
  "base_commit": "84f17fceddb84d1af909a5919b5efbb2956b2b22",
  "base_commit_public": true,
- "source_commit": "e4a672f6e328b64fe1a33a643f5b66bc84bb3965",
- "source_tree": "745189e55cad41f2170724fa2350e11af8195f10",
+ "source_commit": "11e94dab75fcdf6c5a784edaff5836f1ef6db3bf",
+ "source_tree": "e573db0d38bbaca2b1736e81fca179bfcc754f95",
  "source_commit_published": true,
- "source_status": "public commit on the redevops-projects repository's own main branch, reachable today at https://github.com/redevops-io/redevops-projects/commit/e4a672f6e328b64fe1a33a643f5b66bc84bb3965 (release tag v0.5.3: honest labels on an installation with no data source); descends from the public v0.2.0 release (base_commit).",
- "previous_source_commit": "aa8fe878239b592a5ee44784d31c369db48d6732",
+ "source_status": "public commit on the redevops-projects repository's own main branch, reachable today at https://github.com/redevops-io/redevops-projects/commit/11e94dab75fcdf6c5a784edaff5836f1ef6db3bf (release tag v0.5.4: plain wording on the screens and an honest Inspection screen); descends from the public v0.2.0 release (base_commit).",
+ "previous_source_commit": "e4a672f6e328b64fe1a33a643f5b66bc84bb3965",
  "previous_bundle": "the entire previous local-source lineage (assets/index-76LJRJ18.js sha256 828bb55cbbdbc60df8ecad9fffc76ec3c0d2ba918c9b072d0d1d92b3a728649c, built from the now-unrecoverable local commit ea9e53e5, and its own ancestor chain back through 9a1788b1/5751e9e5/312a811a/2f24719e/ee958a01/2fdef7f5) is superseded; see packaging/projects_ui.lock.json's previous_pin for the full chain, kept as history.",
- "package_json_git_blob": "881f2cf00b8c0c4e6f36434f08c97d24db46584d",
- "package_json_sha256": "fdf7ec9ccedda1190556be1ae3c58d53f07f6e493d892ada24cfaa0a81b9a803",
- "package_lock_git_blob": "7bcaeefb98ad5ab98e9f29c7ad0167457ca3b3db",
- "package_lock_sha256": "0c7d1cbed43a45805d2c88e9e1afde7ed70f1f3127ebc4dad742350a1616e159",
+ "package_json_git_blob": "93b15084d2334f15f7d3de8dc03230de333e71ab",
+ "package_json_sha256": "8b19b771151684ebd860b37306673470d136705bb93484e374db7bcacd70f1c1",
+ "package_lock_git_blob": "9cffe1398b110303f707ec5c93f94359320862e3",
+ "package_lock_sha256": "8c7507b5f4f21e61fd02ee19d7c7c3ecbb483acf307e7896aad855f3ca353d88",
  "lock_unchanged_since_base": false,
  "build": {
   "node": "v24.22.3",
@@ -22,21 +22,21 @@
    "npm ci",
    "VITE_PROJECTS_API=/ npm run build -- --base=/"
   ],
-  "reproduced": "built three times on 2026-11-30 from a clean `git archive` of the source commit, each in its own throwaway HOME, TMPDIR and npm cache (env -i, node v24.22.3, npm 11.19.1): identical archives (sha256 785568fec2f69947e20a0c9781ba50b2f885a204e1d07433391d1d32c22fa368), which is the published v0.5.3 release asset."
+  "reproduced": "built twice from a clean `git archive` of the source commit (node v24.22.3, npm 11.19.1): identical archives (sha256 e9ba8b0c7bb3128b3a1a8c620f79cdc79cad4682858e8a03edd8c079d0f1eb93), which is the published v0.5.4 release asset (checked again here: asset = SHA256SUMS = GitHub digest = RESULT.json)."
  },
  "files": {
-  "index.html": "1947116ed6e3a0fd2a1faefcfc869f0675f5cc068aab930284a84bef4d68d9d7",
-  "assets/index-DNhxunt_.js": "7c7511eaf31d5eff01ae3739b0cec99dc882f39ab52b1c2af2ac35a913231729",
-  "assets/index-Tr41oHW5.css": "d5ee308fcba97dcf6ddbb4cdc8b3c201a2e4435789cac840792f34f327714b78",
+  "index.html": "1cd920a5ad4c831ebd00d3816954afd3a71e281f14c68f3983f94201bcbb1438",
+  "assets/index-B4uqb9Q1.js": "c2e20f8b1bc459a7cffe4fe48a32465e0fe3ed9419607a8923b3efb82e095f17",
+  "assets/index-auk7V7kD.css": "3981fc35ec009dcc8a21bf414b41232973a43d812f047579d877bafe95b672c6",
   "assets/mockDashboards-Lw4QGbeP.js": "6959df5eb1bdc38bbd3eb77e354093ab5c9e11ae514ad1298d96f21215245e08"
  },
  "artifact": {
-  "path": "packaging/ui-artifacts/projects-ui-root-e4a672f6.tgz",
-  "sha256": "785568fec2f69947e20a0c9781ba50b2f885a204e1d07433391d1d32c22fa368",
+  "path": "packaging/ui-artifacts/projects-ui-root-11e94dab.tgz",
+  "sha256": "e9ba8b0c7bb3128b3a1a8c620f79cdc79cad4682858e8a03edd8c079d0f1eb93",
   "lock": "packaging/projects_ui.lock.json",
   "pack_recipe": "scripts/make_projects_ui_artifact.py",
   "url": "",
-  "url_note": "the artifact is the published release asset projects-ui-root.tgz of redevops-projects v0.5.3; the lock's url stays empty because the build fetches the vendored copy offline"
+  "url_note": "the artifact is the published release asset projects-ui-root.tgz of redevops-projects v0.5.4; the lock's url stays empty because the build fetches the vendored copy offline"
  },
  "merged_public_release": {
   "tag": "v0.2.0",
