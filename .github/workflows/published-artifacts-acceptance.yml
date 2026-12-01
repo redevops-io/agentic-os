@@ -13,6 +13,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/published-artifacts-acceptance.yml
+      - scripts/release/privacy_scan.py
       - packaging/acceptance/native_check.py
       - packaging/acceptance/release_assets_check.py
       - packaging/acceptance/compat_check.py
@@ -49,6 +50,45 @@ jobs:
         with:
           name: release-assets-check
           path: release_assets_check.json
+          if-no-files-found: warn
+  # Every asset a visitor can download from the release, and its title and notes, scanned for personal and secret data
+  # (scripts/release/privacy_scan.py; neither the log nor the report contains a matched value). Read only: a finding means stop and
+  # report. What happens to a published file is the owner's decision.
+  privacy:
+    name: privacy scan of every published asset
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.release_tag || 'r0prime-v0.1.5' }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          persist-credentials: false
+      - name: Tools that open the installers
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq 7zip msitools squashfs-tools
+      - name: Download every asset of the published release, with its title and notes
+        run: |
+          mkdir -p published/assets published/page
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > release.json
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D published/assets
+          python3 -I - <<'PY'
+          import json, os
+          release = json.load(open("release.json"))
+          want, got = {a["name"] for a in release["assets"]}, set(os.listdir("published/assets"))
+          if not want or want != got:
+              raise SystemExit(f"the download is not the whole release: missing {sorted(want - got)}, extra {sorted(got - want)}")
+          open("published/page/release-notes.md", "w", encoding="utf-8").write(f"{release['name'] or ''}\n\n{release['body'] or ''}\n")
+          PY
+      - name: Scan them
+        env:
+          PRIVACY_PUBLIC_EMAILS: ${{ vars.PRIVACY_PUBLIC_EMAILS }}
+        run: python3 -I scripts/release/privacy_scan.py scan --require-open --json privacy_scan.json published
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        if: always()
+        with:
+          name: privacy-scan
+          path: privacy_scan.json
           if-no-files-found: warn
   native:
     name: ${{ matrix.name }}
