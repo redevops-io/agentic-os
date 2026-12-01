@@ -265,8 +265,10 @@ def watch(a, where: Path) -> int:
         d = where / f"release-{number}"
         d.mkdir()
         page = d / NOTES
-        page.write_text(f"{rel.get('name') or ''}\n\n{rel.get('body') or ''}\n", encoding="utf-8")
+        page.write_bytes(f"{rel.get('name') or ''}\n\n{rel.get('body') or ''}\n".encode("utf-8"))     # exact bytes: an exact pin (PX-1) is a hash of them
         s.scan_file(page, NOTES)
+        # PX-1: the six old pages named in privacy_scan.NOTES_PINS, by tag + release id + page hash + line; nothing else is allowed, here or anywhere
+        s.allow_pinned_notes(rel["tag_name"], rel.get("id"), page.read_bytes())
         skipped = 0
         for asset in rel["assets"]:
             name = asset["name"]
