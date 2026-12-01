@@ -311,6 +311,9 @@ def deployment(ctx: Context) -> SourceResult:
     if (view.get("boundary") or {}).get("inspection") == "unavailable":
         return SourceResult(_status("deployment", NOT_CONNECTED, detail="no deployment is named for inspection (PROJECTS_INSPECTION_TARGET)",
                                     remedy="set PROJECTS_INSPECTION_TARGET to the deployment to inspect, and restart"))
+    said = str((view.get("boundary") or {}).get("inspection") or "")
+    if said.startswith(("unreachable", "partial")):             # a target was named and the read did not succeed: nothing was inspected, so no count is a result
+        return SourceResult(_status("deployment", UNAVAILABLE, detail=f"the inspection did not complete ({view.get('reason') or said})"))
     live = bool(view.get("connected"))
     rows = [Record(source="deployment", kind="deployment_finding", id=f"{f.get('source', '')}:{f.get('kind', '')}:{i}", title=str(f.get("detail") or f.get("kind") or ""),
                    status=str(f.get("severity") or "unknown").lower(), project=ctx.default_project, at=now,

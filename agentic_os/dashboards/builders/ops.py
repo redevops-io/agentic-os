@@ -269,7 +269,8 @@ def infrastructure(b: Build) -> None:
                              tone=tone_of(pct(ok, len(units)), good=100, warn=80), note=f"{ok} of {len(units)} components report healthy"), {"": (ok, len(units))})
     d.panels.append(panel("summary", "Deployment", "stats", sources=("runtime", "deployment"), span=2, metrics=[
         b.metric("units", "Components", needs=("runtime",), value=len(units), drill="units"), avail,
-        b.metric("down", "Down", needs=("runtime",), value=len(bad), drill="units:bad", tone="bad" if bad else "ok", good="down"),
+        b.metric("down", "Down", needs=("runtime",), value=len(bad), drill="units:bad", tone="bad" if bad else "ok" if units else "mut", good="down",
+                 unknown="" if units else "no_data"),                  # no component reported is not "0 down": nothing was checked
         b.metric("findings", "Deployment findings", needs=("deployment",), value=len(finds), tone="warn" if finds else "ok", good="down",
                  drill=b.drill("findings", "Deployment findings", finds, columns=("plane", "finding"))),
         b.metric("findings_high", "Critical and high", needs=("deployment",), value=len(high), tone="bad" if high else "ok", good="down",
@@ -284,7 +285,9 @@ def infrastructure(b: Build) -> None:
     d.panels.append(panel("findings", "Deployment findings by severity", "bars", sources=("deployment",), empty="" if finds else "The inspection reports no finding.",
                           items=[{"label": s.title(), "value": len(by[s]), "tone": SEV_TONE.get(s, "mut"),
                                   "drill": b.drill(f"findings:{s}", f"Deployment findings: {s}", by[s], columns=("plane", "finding"))} for s in SEVERITIES if s in by]))
-    d.summary = f"{ok} of {len(units)} component(s) healthy; {len(finds)} deployment finding(s)."
+    comp = f"{ok} of {len(units)} component(s) healthy" if units else "no component reported"        # nothing reported is not "0 of 0 healthy"
+    insp = f"{len(finds)} deployment finding(s)" if b.usable("deployment") else "the deployment inspection did not give a result"
+    d.summary = f"{comp}; {insp}."
 
 
 # ── AI resource utilisation and cost ────────────────────────────────────────────────────────────────────────────────
