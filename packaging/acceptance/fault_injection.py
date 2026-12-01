@@ -11,6 +11,8 @@ sidecar process (fault_injection_main.py); nothing of the product changes.
   FI-1   a sample (demo) sentinel in what a shipped connector says                     -> demo-isolation-http   (a sentinel in /api/projects/main/apps; the card is not the shipped one)
   FI-2   the same, extra card for an app that does not exist                           -> demo-isolation-http
   FI-3   the same, seen in a browser on the Connections screens                        -> demo-isolation-ui     (a sentinel or a non-exempt card on a screen)
+  FI-9   a demo sentinel in the OUTPUT OF A SHIPPED ADAPTER (the files connector's row)  -> demo-isolation-http   (a sentinel in /api/projects/main/sources, state "partial")
+  FI-10  the same, seen in a browser                                                   -> demo-isolation-ui     (a sentinel on a Data sources screen)
   FI-4   the shared store of what waits stops refreshing (no timers)                   -> approval-records      (the list never says it is out of date) and, with --long, open-screens
   FI-5   a browser state that was asked for cannot run (no Playwright; no browser)      -> demo-isolation-ui     (exit status not 0: "not run" is a problem)
   FI-6   a navigation button that cannot be pressed                                    -> demo-isolation-ui     ("not reached", never a skipped screen)
@@ -111,14 +113,14 @@ class World:
         return self._sent
 
 
-def http_control(world, cid, fault, defect, must_say):
+def http_control(world, cid, fault, defect, must_say, state="empty"):
     sent, foreign, _ = world.sentinels()
-    clean = di.build_state("empty", world.root, CLEAN, REPO)
+    clean = di.build_state(state, world.root, CLEAN, REPO)
     try:
         _, clean_problems = di.run_sweep(clean, sent, foreign)
     finally:
         clean.stop()
-    ins = di.build_state("empty", tempfile.mkdtemp(prefix="fi-", dir=world.root), faulty(fault), REPO)
+    ins = di.build_state(state, tempfile.mkdtemp(prefix="fi-", dir=world.root), faulty(fault), REPO)
     try:
         _, problems = di.run_sweep(ins, sent, foreign)
     finally:
@@ -159,6 +161,18 @@ def main(argv=None):
             res = ui_sweep_on(world, None, "fi3", command=faulty("connector-text"))
             hits = [p for p in (res.get("problems") or []) if re.search(r"sentinel|string:|name:", p)]
             rows.append(result("FI-3", "demo-isolation-ui", "the same defect, on the Connections screens", "a sentinel on a Connections screen", {"problems": len(res.get("problems") or []), "matching": hits[:3]}, bool(hits)))
+        if want("FI-9"):
+            rows.append(http_control(world, "FI-9", "adapter-source", "a demo sentinel in the output of a shipped adapter (the files connector's row for a registered folder), not in a route",
+                                     r"sources.*sentinel|sentinel .*(customer policy docs|4821)", state="partial"))
+        if want("FI-10"):
+            sent, _, _ = world.sentinels()
+            ins = di.build_state("partial", tempfile.mkdtemp(prefix="fi-", dir=world.root), faulty("adapter-source"), REPO)
+            try:
+                res = di.ui_sweep(ins.target, sent, "fi10", os.path.join(world.root, "out-fi10"))
+            finally:
+                ins.stop()
+            hits = [p for p in (res.get("problems") or []) if re.search(r"Data sources|Today|Summary|Sources", p) and re.search(r"sentinel|string:|name:", p)]
+            rows.append(result("FI-10", "demo-isolation-ui", "the same defect, in the browser", "a sentinel on a Data sources screen", {"problems": len(res.get("problems") or []), "matching": hits[:3]}, bool(hits)))
         if want("FI-4"):
             ui = faulty_ui(base_ui, "no-timers", root)
             out = os.path.join(args.out, "fi4-records")

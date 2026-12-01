@@ -29,7 +29,8 @@ const whereWeWere = async (ctx_, log_) => {
   for (const [i, pg] of ctx_.pages().entries()) {
     const t = await pg.evaluate(() => (document.body ? document.body.innerText : '').replace(/\s+/g, ' ').slice(0, 300)).catch(() => '(unreadable)');
     const root = await pg.evaluate(() => { const r = document.getElementById('root'); return r ? `root ${r.children.length} child(ren)${getComputedStyle(r).display === 'none' ? ', hidden' : ''}` : 'no #root'; }).catch(() => '');
-    parts.push(`page ${i} ${String(pg.url()).replace(/#lc=\S+/g, '#lc=…')} [${root}]: ${t}`);
+    const served = await pg.evaluate(async () => Promise.all([...document.querySelectorAll('script[src],link[rel=stylesheet]')].map(async (e) => { const u = e.getAttribute('src') || e.getAttribute('href'); try { const r = await fetch(u); return `${u.split('/').pop()} ${r.status} ${r.headers.get('content-type')}`; } catch (x) { return `${u} ${x}`; } }))).catch(() => []);
+    parts.push(`page ${i} ${String(pg.url()).replace(/#lc=\S+/g, '#lc=…')} [${root}] served: ${served.join('; ')}: ${t}`);
   }
   return '\n--- ' + parts.join('\n--- ') + '\n--- service log tail: ' + String(log_).replace(/#lc=\S+/g, '#lc=…').slice(-700);
 };
