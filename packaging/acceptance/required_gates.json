@@ -3006,24 +3006,31 @@
     "tests/test_gate_retention.py::test_the_driver_ending_its_session_is_never_recorded_as_a_window_close_pass_on_an_appimage",
     "tests/test_gate_retention.py::test_the_appimage_window_close_is_a_release_scope_person_gate_on_each_architecture"
    ]
+  },
+  {
+   "defect": "a demo sentinel in a shipped route; a broken Today detail route; revoked consent that still lets the endpoint be used (source copies with the defect injected, the gate must fail; the unmodified tree must pass)",
+   "caught_by": "demo isolation (HTTP), user-context RV-4",
+   "tests": [
+    "tests/test_fault_controls.py::test_every_control_names_a_gate_a_defect_and_the_text_it_changes"
+   ]
   }
  ],
  "negative_controls_deferred": [
   {
-   "defect": "a demo sentinel in a shipped connector",
-   "why": "demo_isolation*.py and its tests belong to the screen-state agent's branches; #987 is the merge-gate step that runs them against what ships"
-  },
-  {
    "defect": "a suppressed UI update or a broken detail route",
-   "why": "pending_ui.mjs and the open-screen acceptance belong to the UI-fix agent; this branch's waits fault differentials (NC/waits-fault-differential*) show the condition waits fail on such faults"
-  },
-  {
-   "defect": "a missing approval store or replay record",
-   "why": "the damaged-store gate (#985) is required by name here; its fault injection is that branch's own"
+   "why": "the open-screen and pending-ui gates belong to the screen-state agent; the control needs the pinned UI with a fault injected into its bundle and is theirs to run (fault_controls.py does not cover it)"
   },
   {
    "defect": "an unauthorized outbound call; a response lost after dispatch; a revoked consent or grant",
    "why": "no gate of this release is meant to catch them"
+  },
+  {
+   "defect": "a missing or empty approval store, a missing or empty apps.sqlite",
+   "why": "covered: the damaged-approval-store gate fails on the published 0.1.9 (13 of 51) and passes on a source sidecar of #985 (51 of 51); evidence in qualification/damaged-store-apps"
+  },
+  {
+   "defect": "an unauthorized outbound call to a connector, and a response lost after dispatch",
+   "why": "no gate of this release is meant to catch them: not covered. A model address used without consent is covered by user-context EG-1, EG-2 and RV-4 (revoked consent: control revoked-consent-still-used); an endpoint used for a category of data the person did not authorize is NOT caught (control category-of-consent-ignored, recorded as a gap)"
   }
  ]
 }
