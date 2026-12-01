@@ -87,6 +87,23 @@ def _item(*, tenant: str, project: str, key: str, dedupe: str, title: str, reaso
     return base
 
 
+def _nothing_summary(priorities: Optional[dict]) -> str:
+    """The lock-screen line when no item needs the person: "nothing" only when the reader answered."""
+    state = ((priorities or {}).get("pending") or {})
+    return "Nothing needs you" if state.get("state", "ok") == "ok" else (state.get("cannot_tell") or "I cannot tell right now what needs you")
+
+
+def _headline(n: int, priorities: Optional[dict]) -> str:
+    """"Nothing needs you" only when the sources answered and nothing waits; if the approvals could not be read, say so."""
+    state = ((priorities or {}).get("pending") or {})
+    if n:
+        return (f"{n} thing{'s' if n != 1 else ''} need{'s' if n == 1 else ''} your decision."
+                + (" This may be out of date: the approvals cannot be read right now." if state.get("state") == "stale" else ""))
+    if state.get("state", "ok") != "ok":
+        return (state.get("cannot_tell") or "I cannot tell right now what needs you") + "."
+    return "Nothing needs you right now."
+
+
 # ── projections over the existing surfaces ────────────────────────────────────────────
 def project_priorities(prio: Optional[dict], *, tenant: str, project: str, now: float) -> List[dict]:
     out: List[dict] = []
@@ -95,7 +112,7 @@ def project_priorities(prio: Optional[dict], *, tenant: str, project: str, now: 
             subject, action = d.get("subject", ""), d.get("proposed_action", "")
             out.append(_item(
                 tenant=tenant, project=project, key=f"priority:{d.get('candidate_id') or subject}",
-                dedupe=_norm(subject), title=subject, reason=d.get("rationale", ""), state=state,
+                dedupe=_norm(d.get("dedupe_key") or subject), title=subject, reason=d.get("rationale", ""), state=state,
                 score=float(d.get("priority", 0.0)), label=action, executable=False,
                 source_refs=[d.get("candidate_id", "")], confidence=d.get("confidence"), now=now,
                 source_app=d.get("source_app", ""), risk_tier=d.get("risk_tier", ""),
@@ -106,8 +123,10 @@ def project_priorities(prio: Optional[dict], *, tenant: str, project: str, now: 
 def project_attention(att: Optional[Sequence[dict]], *, tenant: str, project: str, now: float) -> List[dict]:
     out: List[dict] = []
     for a in att or []:
+        if a.get("kind") == "unavailable":          # a state, not a thing to decide: the headline says it (feed), the Attention view lists it
+            continue
         out.append(_item(
-            tenant=tenant, project=project, key=f"attention:{a.get('id')}", dedupe=_norm(a.get("reason", "")),
+            tenant=tenant, project=project, key=f"attention:{a.get('id')}", dedupe=_norm(a.get("dedupe_key") or a.get("reason", "")),
             title=a.get("title", ""), reason=a.get("reason", "") or a.get("consequence", ""),
             state="needs_action", score=float(a.get("priority", 0)) / 100.0, label=a.get("title", ""),
             executable=False, source_refs=[a.get("source_ref", "") or a.get("id", "")], confidence=None,
@@ -405,8 +424,7 @@ class Today:
             return {"project_id": self.project, "generated_at": now,
                     "basis": "sample" if self.sample_cases else (priorities or {}).get("basis", "live"),
                     "simulated_actions": self.sample_cases,
-                    "headline": (f"{n} thing{'s' if n != 1 else ''} need{'s' if n == 1 else ''} your decision."
-                                 if n else "Nothing needs you right now."),
+                    "headline": _headline(n, priorities),
                     "counts": counts, "items": merged,
                     "handled_automatically": (priorities or {}).get("handled_automatically", 0),
                     "abstained": (priorities or {}).get("abstained", 0)}
@@ -767,7 +785,7 @@ class Today:
         n = len(actionable)
         silenced = quiet or not self._prefs["enabled"]
         return {"generated_at": now, "count": n,
-                "summary": f"{n} thing{'s' if n != 1 else ''} need{'s' if n == 1 else ''} you" if n else "Nothing needs you",
+                "summary": (f"{n} thing{'s' if n != 1 else ''} need{'s' if n == 1 else ''} you" if n else _nothing_summary(priorities)),
                 "pending": [] if silenced else pending, "suppressed": len(pending) if silenced else 0,
                 "quiet_now": quiet, "prefs": dict(self._prefs)}
 

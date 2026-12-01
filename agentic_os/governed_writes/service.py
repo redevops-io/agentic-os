@@ -122,6 +122,9 @@ class GovernedWrites:
         for column, kind in (("evidence", "TEXT"), ("attested", "TEXT"), ("heartbeat", "REAL")):   # added after the first release
             if column not in columns:
                 self._db.execute(f"ALTER TABLE requests ADD COLUMN {column} {kind}")
+        self._db.execute("""CREATE TABLE IF NOT EXISTS refusals(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, request_id TEXT NOT NULL, approver TEXT NOT NULL, decision TEXT NOT NULL,
+            reason TEXT NOT NULL, at REAL NOT NULL)""")                        # a decision that was attempted and refused leaves a row
         self._journal: Any = None
         self._journal_dir = root
         self.preauthorizations = Preauthorizations(self._db, self.clock)
@@ -415,6 +418,16 @@ class GovernedWrites:
             self._erase_old()
             rows = [self._fresh(r) for r in self._db.execute(sql + " ORDER BY created DESC LIMIT 500", args).fetchall()]
             return [self._view(r, for_approver=for_approver) for r in rows if not state or r["state"] == state][: max(1, min(limit, 200))]
+
+    def record_refusal(self, request_id: str, *, approver: str, decision: str, reason: str) -> None:
+        """Keep a row for a decision that was attempted and refused (the request is untouched: nothing was claimed, nothing ran)."""
+        with self._lock:
+            self._db.execute("INSERT INTO refusals(request_id,approver,decision,reason,at) VALUES(?,?,?,?,?)",
+                             (str(request_id)[:80], str(approver)[:120], str(decision)[:20], str(reason)[:400], self.clock()))
+
+    def refusals(self, request_id: str) -> List[Dict[str, Any]]:
+        with self._lock:
+            return [dict(r) for r in self._db.execute("SELECT * FROM refusals WHERE request_id=? ORDER BY id", (request_id,)).fetchall()]
 
     # ── deciding: a person, never the requester ──────────────────────────────────
     def decide(self, request_id: str, *, approve: bool, digest: str, approver: str, tenant: Optional[str] = None,

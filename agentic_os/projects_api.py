@@ -312,6 +312,9 @@ class SampleProjectionProvider:
     #: Set by ``create_app`` behind the desktop gate: ``view(project_id)`` returns the registrations of the REQUEST'S OWN session, judged at the
     #: moment of the call (agentic_os/desktop_sources.py). The sources a desktop session registers live there, never in ``session_sources``.
     session_source_view: Optional[Callable[[str], List[dict]]] = field(default=None, repr=False, compare=False)
+    #: Set by ``create_app`` behind the desktop gate: the ONE reader of what waits in Approvals (agentic_os/projects/pending.py), as seen by the
+    #: caller of THIS request. The live provider's 'what needs me?', Today and Attention read it, as the Approvals screen does, so they agree.
+    pending_decisions: Optional[Callable[[], Any]] = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if self.policy_registry is None:
@@ -1277,12 +1280,14 @@ def apps_from_setup_guides(connected: Optional[Set[str]] = None) -> Optional[Lis
 def _is_priorities_query(t: str) -> bool:
     """An ACTIONABLE 'what needs me?' — wants the live prioritised surface, not an explanation of the
     feature. Explanatory phrasings ('how does…', 'what is…') fall through to the KB roadmap explainer."""
-    if any(x in t for x in ("how does", "how do", "what is", "what's the", "explain", "roadmap")):
+    if any(x in t for x in ("how does", "how do", "what is", "what's the", "explain", "roadmap", "how long", "why ")):
         return False
     return any(k in t for k in (
         "what needs me", "what needs my attention", "what should i work on", "what should i do next",
         "on my plate", "anything need me", "anything need my attention", "what needs doing",
-        "what do i need to look at", "my priorities", "what needs approval", "what needs my sign"))
+        "what do i need to look at", "my priorities", "what needs approval", "what needs my sign",
+        "approvals are pending", "approvals pending", "pending approval", "awaiting my approval", "waiting for my approval",
+        "approvals are waiting", "approvals waiting", "waiting for me"))
 
 
 def _followup_reply(context: Any, text: str) -> Optional[Dict[str, Any]]:
@@ -1421,7 +1426,9 @@ def sidekick_reply(ctx: Dict[str, Any], text: str,
             surf = fn(ctx.get("project") or "customer-ops")
             return {"text": surf.get("summary", ""), "topic": "Priorities",
                     "items": surf.get("surfaced", []),
-                    "actions": [{"label": "Open Projects", "kind": "navigate", "ref": "attention"}]}
+                    "actions": ([{"label": "Open Approvals", "kind": "navigate", "ref": "approvals"}]
+                                if any(i.get("action_kind") == "approval" for i in surf.get("surfaced", []))
+                                else []) + [{"label": "Open Projects", "kind": "navigate", "ref": "attention"}]}
     # Standalone products: a product-related message becomes a typed tool call (read, or a proposal that awaits a
     # person), or a question for the missing input. None => unchanged behaviour (no products, or not about one).
     if provider is not None:
@@ -1725,6 +1732,31 @@ def _proposals(app: "FastAPI") -> Any:
         directory = os.environ.get("AGENTIC_OS_WRITES_DIR", "").strip()
         app.state.approval_proposals = Proposals(os.path.join(directory, "proposals.sqlite") if directory else None)
     return app.state.approval_proposals
+
+
+def _pending_for_local_person(pending: Any) -> Callable[[], Any]:
+    """What waits for the person at the installed app, through the one reader: for the local owner's live session and nobody else. A request
+    that is not that person (no session, an agent's token) is ``forbidden``: it is told it cannot see them, and none of them is counted for it."""
+    from agentic_os.desktop_sources import current_session
+    from agentic_os.products.principal import LOCAL_OWNER, current_principal
+    from agentic_os.projects.approval_center import Person
+
+    def view() -> Any:
+        session = current_session.get()
+        if current_principal("") != LOCAL_OWNER or session is None:
+            return pending.read(None)
+        return pending.read(Person(LOCAL_OWNER), session=session)
+    return view
+
+
+def _authorization_epoch() -> str:
+    """What the person's connected agents and their grants are right now, as one string: it changes when an agent is connected, revoked or
+    given other grants, so what the pending reader kept from before is not shown after."""
+    import hashlib
+    from agentic_os.local_agents import LocalAgentStore
+    store = LocalAgentStore.from_env()
+    rows = sorted((r.id, r.revoked_at is not None, tuple(sorted(r.grants))) for r in (store.list() if store is not None else []))
+    return hashlib.sha256(repr(rows).encode()).hexdigest()
 
 
 def mount_approvals(app: "FastAPI", prov: "ProjectionProvider") -> Dict[str, Any]:
@@ -2297,6 +2329,95 @@ def production_profile() -> bool:
     return _os.environ.get("AGENTIC_OS_PROFILE", "").strip().lower() == "production"
 
 
+_APPROVALS_SHOWN = 5       # how many waiting approvals the sentence lists; the items carry all of them
+
+
+def _shown(pending: Any) -> "tuple[tuple, tuple]":
+    """(what can be decided, what can only be dismissed) that a surface may list: an answer's, or a stale answer's last known; else none."""
+    if pending.state == "ok":
+        return tuple(pending.waiting), tuple(pending.dismissals)
+    if pending.state == "stale":
+        known = tuple(pending.last_known)
+        return tuple(c for c in known if not c.requires_dismissal), tuple(c for c in known if c.requires_dismissal)
+    return (), ()
+
+
+def _approval_items(decide: Any, dismiss: Any) -> List[dict]:
+    rows = []
+    for c, dismissal in [(c, False) for c in decide] + [(c, True) for c in dismiss]:
+        who = f" (proposed by {c.requester_label})" if c.requester_label else ""
+        rows.append({"source_app": "Approvals", "subject": f"{c.application}: {c.title}"[:200],
+                     "proposed_action": "Open Approvals and dismiss" if dismissal else "Open Approvals and decide", "action": "request_approval",
+                     "rationale": (c.dismissal_reason if dismissal else (c.state_words or "Waiting for a decision") + who),
+                     "confidence": 1.0, "priority": 1.0, "risk_tier": "", "requires_approval": True, "candidate_id": f"approval:{c.ref}",
+                     "dedupe_key": f"approval:{c.ref}", "action_kind": "approval", "requires_dismissal": dismissal})
+    return rows
+
+
+def _count_words(nd: int, nx: int) -> str:
+    parts = []
+    if nd:
+        parts.append(f"{nd} approval{' is' if nd == 1 else 's are'} waiting for you.")
+    if nx:
+        parts.append(f"{nx} item{' needs' if nx == 1 else 's need'} dismissal.")
+    return " ".join(parts)
+
+
+def _read_pending(pending_decisions: Optional[Callable[[], Any]]) -> Any:
+    """What the reader says; a deployment with no reader says so (``unsupported``) instead of looking empty."""
+    if pending_decisions is None:
+        from agentic_os.projects.pending import unsupported
+        return unsupported()
+    return pending_decisions()
+
+
+def _with_waiting_approvals(base: dict, pending_decisions: Optional[Callable[[], Any]]) -> dict:
+    """``base`` (the registered producers' surface) plus what waits for the person in Approvals, read through the one reader
+    (agentic_os/projects/pending.py) that the Approvals screen and the Attention view read too. This counts nothing of its own, and it says
+    "Nothing needs you" only when that reader answered and nothing waits: otherwise it says it cannot tell, and why."""
+    pending = _read_pending(pending_decisions)
+    out = {**base, "pending": pending.as_dict()}
+    if pending.nothing:
+        return out
+    decide, dismiss = _shown(pending)
+    items = _approval_items(decide, dismiss)
+    sentence = pending.cannot_tell()
+    lines: List[str] = []
+    if items:
+        count = _count_words(len(decide), len(dismiss))
+        lines = [f"{sentence}: {count}" if sentence else count, ""]
+        for i, d in enumerate(items[:_APPROVALS_SHOWN], 1):
+            lines += [f"{i}. {d['subject']}", f"   {d['rationale']}."]
+        if len(items) > _APPROVALS_SHOWN:
+            lines.append(f"…and {len(items) - _APPROVALS_SHOWN} more in Approvals.")
+        if pending.notes:
+            lines += ["", "Not shown: " + "; ".join(pending.notes) + "."]
+    elif sentence:
+        lines = [sentence[0].upper() + sentence[1:] + "."]
+    if base.get("surfaced"):                               # the producers' own items follow, under their own summary
+        lines += ["", base.get("summary", "")]
+    out["summary"] = "\n".join(lines).strip()
+    out["surfaced"] = items + list(base.get("surfaced") or [])
+    return out
+
+
+def _approval_attention(pending_decisions: Optional[Callable[[], Any]]) -> List[dict]:
+    """The Attention view's rows for what waits in Approvals (the same reader). A state that is not an answer is one row saying so
+    (not for ``forbidden``: that caller is told nothing about the person's approvals)."""
+    pending = _read_pending(pending_decisions)
+    decide, dismiss = _shown(pending)
+    rows = [{"id": f"approval:{c.ref}", "kind": "approval", "title": f"{c.application}: {c.title}"[:200],
+             "reason": (c.dismissal_reason if c.requires_dismissal else c.state_words or "Waiting for a decision"),
+             "consequence": "Nothing changes until you decide." if not c.requires_dismissal else "It will not be done: you can only dismiss it.",
+             "available_actions": ["Open Approvals"], "priority": 90, "requires_dismissal": c.requires_dismissal,
+             "dedupe_key": f"approval:{c.ref}", **_prov("project", f"approvals:{c.ref}")} for c in decide + dismiss]
+    if pending.state in ("unavailable", "stale", "unsupported"):
+        rows.append({"id": "approvals:unavailable", "kind": "unavailable", "title": pending.cannot_tell()[:200], "reason": pending.reason,
+                     "consequence": "What waits for you in Approvals may not be shown here.", "available_actions": ["Open Approvals"], "priority": 95,
+                     **_prov("project", "approvals:state")})
+    return rows
+
+
 _EMPTY_PRIORITIES = {"summary": "Nothing needs you right now.", "surfaced": [], "deferred": [], "handled_automatically": 0, "abstained": 0}
 
 
@@ -2394,7 +2515,7 @@ class LiveProjectionProvider(RegisteredProducersProvider):
         return out
 
     def attention(self, _pid: str) -> List[dict]:
-        return [{"id": f"host:{r['id']}", "kind": "reconnect", "title": f"{r['name']}: {r['detail']}"[:200], "reason": "reported by this deployment's host check",
+        return _approval_attention(self.pending_decisions) + [{"id": f"host:{r['id']}", "kind": "reconnect", "title": f"{r['name']}: {r['detail']}"[:200], "reason": "reported by this deployment's host check",
                  "consequence": r["remedy"] or "this part of the deployment is not working until someone acts", "available_actions": ["Review"], "priority": 95,
                  **_prov("project", f"host-status:{r['id']}")} for r in self._host_status() if r["state"] == "bad"]
 
@@ -2422,10 +2543,17 @@ class LiveProjectionProvider(RegisteredProducersProvider):
         return {"provider": provider, "state": "NOT_CONNECTED", "connected": False,
                 "detail": "connections on this deployment are configured by its operator, not from this screen"}
 
+    def pending(self) -> Any:
+        """What waits for the person making this request, through the one reader (agentic_os/projects/pending.py): a ``Pending`` of any state,
+        ``unsupported`` on a deployment that has no reader. The dashboards read it per request, as Sidekick, Today and Attention do."""
+        return _read_pending(self.pending_decisions)
+
     def priorities(self, project_id: str) -> dict:
         if not registered_live_sources(self.registry):
-            return {**_EMPTY_PRIORITIES, "basis": "none"}
-        return super().priorities(project_id)
+            base = {**_EMPTY_PRIORITIES, "basis": "none"}
+        else:
+            base = super().priorities(project_id)
+        return _with_waiting_approvals(base, self.pending_decisions)
 
     def social_intelligence(self, _pid: str) -> dict:
         return {"mission": "Social Intelligence", "sources": [], "observations": 0,
@@ -2602,8 +2730,10 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
         # provider without it yields the honest empty state rather than an error.
         fn = getattr(prov, "priorities", None)
         if fn is None:
-            return {"summary": "Nothing needs you right now.", "surfaced": [], "deferred": [],
-                    "handled_automatically": 0, "abstained": 0, "basis": "unavailable"}
+            from agentic_os.projects.pending import unsupported
+            gone = unsupported()
+            return {"summary": gone.cannot_tell() + ".", "surfaced": [], "deferred": [], "handled_automatically": 0, "abstained": 0,
+                    "basis": "unavailable", "pending": gone.as_dict()}
         return fn(project_id)
 
     # ── Today (outcome-first AttentionItem feed). Anonymous callers get a per-session SIMULATED sandbox; the
@@ -3090,9 +3220,16 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
         from agentic_os.local_agents import LocalAgentStore
         from agentic_os.projects import desktop_api
         _pages = getattr(app.state, "approval_pages", None)
+        from agentic_os.projects.pending import PendingDecisions
+        _pending = PendingDecisions(_pages.center, epoch=_authorization_epoch) if _pages is not None else None
+        app.state.pending_decisions = _pending
+        if _pending is not None:                       # a session that ends (sign-out, expiry) takes what was kept for it
+            capability.add_session_end_listener(_pending.forget)
         _approval_policies = {**_approval_policies, **desktop_api.mount(
-            app, center=_pages.center if _pages is not None else None, agents=LocalAgentStore.from_env(),
+            app, center=_pages.center if _pages is not None else None, pending=_pending, agents=LocalAgentStore.from_env(),
             app_store=getattr(app.state, "app_store", None), grantable=lambda: getattr(app.state, "local_grantable", {}))}
+        if _pages is not None and hasattr(prov, "pending_decisions"):
+            prov.pending_decisions = _pending_for_local_person(_pending)
         # "Your context": what the person tells Sidekick and their applications about how they work (agentic_os/user_context)
         from agentic_os.projects import context_api
         from agentic_os.sidekick import followup as _followup

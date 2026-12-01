@@ -117,7 +117,7 @@ def missions(b: Build) -> None:
         b.down("Missions cannot be read right now.", "missions", "Missions", S)
         return
     ms = b.records("missions", "mission")
-    att = b.records("attention", "attention")
+    att = b.records("attention", "attention") + b.approval_records()
     done = [r for r in ms if r.status == "completed"]
     failed = [r for r in ms if r.status == "failed"]
     needs = [r for r in ms if r.status == "needs"]
@@ -132,14 +132,14 @@ def missions(b: Build) -> None:
     rate = b.track(b.metric("success_rate", "Success rate", needs=S, ratio=True, num=len(done), den=len(finished), unit="%", good="up", drill="m:failed" if failed else "m:done",
                             tone=tone_of(pct(len(done), len(finished)), good=95, warn=80), note=f"{len(done)} of {len(finished)} finished missions succeeded"),
                    {p: (len([r for r in v if r.status == "completed"]), len(v)) for p, v in per.items()})
-    d.panels.append(panel("summary", "Missions", "stats", sources=("missions", "attention"), span=2, metrics=[
+    d.panels.append(panel("summary", "Missions", "stats", sources=("missions", "attention") + b.approval_needs(), span=2, metrics=[
         b.metric("missions", "Missions", needs=S, value=len(ms), drill="m:all"), rate,
         b.metric("failed", "Failed", needs=S, value=len(failed), drill="m:failed", tone="bad" if failed else "ok", good="down"),
         b.metric("needs", "Waiting for a person", needs=S, value=len(needs), drill="m:needs", tone="warn" if needs else "ok", good="down"),
         b.metric("running", "Running or scheduled", needs=S, value=len(running), drill="m:running", tone="run"),
         b.metric("p50", "Median duration", needs=S, value=round(median(durs) / 1000.0, 1) if durs else None, unit="s", good="down",
                  unknown="" if durs else "no_data", note="" if durs else "this deployment's missions carry no timing"),
-        b.metric("attention", "Attention items", needs=("attention",), value=len(att), drill=b.drill("att:all", "Attention items", att, columns=("reason", "consequence")),
+        b.metric("attention", "Attention items", needs=("attention",) + b.approval_needs(), value=len(att), drill=b.drill("att:all", "Attention items", att, columns=("reason", "consequence")),
                  tone="warn" if att else "ok", good="down"),
     ]))
     wfs = sorted({str(r.get("workflow") or "—") for r in ms})
@@ -154,7 +154,7 @@ def missions(b: Build) -> None:
         series.append({"id": st, "label": label, "tone": tone, "values": vals, "drills": drills})
     d.panels.append(panel("by_workflow", "Missions by workflow", "stacked", sources=S, x=wfs, series=series, span=2, empty="" if ms else "No mission has run."))
     kinds = b.group(att, lambda r: r.status)
-    d.panels.append(panel("attention", "What needs a person", "bars", sources=("attention",), empty="" if att else "Nothing needs a person.",
+    d.panels.append(panel("attention", "What needs a person", "bars", sources=("attention",) + b.approval_needs(), empty="" if att else "Nothing needs a person." if b.usable("attention", *b.approval_needs()) else "I cannot tell what needs a person right now.",
                           items=[{"label": k.replace("_", " ").title(), "value": len(v), "tone": "warn",
                                   "drill": b.drill(f"att:{k}", f"Attention: {k.replace('_', ' ')}", v, columns=("reason", "consequence"))} for k, v in sorted(kinds.items())]))
     days = b.days()
@@ -184,7 +184,7 @@ def portfolio(b: Build) -> None:
     opened = _open_cases(b) if sec_ok else []
     sec_all = b.records("sentinel", timed=False) if sec_ok else []
     ms = b.records("missions", "mission") if mis_ok else []
-    att = b.records("attention", "attention")
+    att = b.records("attention", "attention") + b.approval_records()
     cols = ("suite_name", "platform", "reason")
     rows, ready, known = [], 0, 0
     health_pts: Dict[str, tuple] = {}
@@ -211,7 +211,7 @@ def portfolio(b: Build) -> None:
         rows.append(row({"project": b.project_name(pid), "health": {"ok": "Healthy", "warn": "Needs attention", "bad": "At risk", "mut": "Not known"}[tone],
                          "release": rd["label"], "coverage": pct(k.get("executed"), k.get("planned")) if k else None,
                          "failed_tests": k.get("failed") if k and k.get("planned") else None, "critical": len(crit) if has_sec else None,
-                         "missions_failed": len(pfail) if pm else None, "needs_you": len(pneeds)},
+                         "missions_failed": len(pfail) if pm else None, "needs_you": len(pneeds) if b.usable("attention", *b.approval_needs()) else None},
                         tone=tone, drill=b.drill(f"project:{pid}", f"{b.project_name(pid)}: what blocks the release and needs attention", recs, columns=cols + ("severity", "workflow")) if recs else ""))
     c = qa.counts() if qa.available else {}
     crit_all = [r for r in opened if r.get("severity") in ("critical", "high")]
@@ -220,7 +220,7 @@ def portfolio(b: Build) -> None:
     healthy = b.track(b.metric("healthy", "Healthy projects", needs=("missions", "sentinel") + QA_SRC, any_of=True, ratio=True, num=ready, den=known, unit="%", good="up",
                                tone=tone_of(pct(ready, known), good=100, warn=60), note=f"{ready} of {known} projects with data have no failing signal",
                                unknown="" if known else "no_data"), health_pts)
-    d.panels.append(panel("summary", "Portfolio", "stats", sources=("missions", "attention", "sentinel") + QA_SRC, span=2, metrics=[
+    d.panels.append(panel("summary", "Portfolio", "stats", sources=("missions", "attention", "sentinel") + QA_SRC + b.approval_needs(), span=2, metrics=[
         b.metric("projects", "Projects", needs=("missions",), any_of=True, value=len(rows)), healthy,
         b.metric("coverage", "Test execution coverage", needs=QA_SRC, any_of=True, ratio=True, num=c.get("executed"), den=c.get("planned"), unit="%", good="up",
                  tone=tone_of(pct(c.get("executed"), c.get("planned")), good=95, warn=80),
@@ -230,7 +230,7 @@ def portfolio(b: Build) -> None:
         b.metric("mission_success", "Mission success rate", needs=("missions",), ratio=True, num=len([r for r in finished if r.status == "completed"]), den=len(finished),
                  unit="%", good="up", tone=tone_of(pct(len(finished) - len(failed_m), len(finished)), good=95, warn=80),
                  drill=b.drill("missions_failed", "Failed missions", failed_m, columns=("workflow", "progress")) if failed_m else ""),
-        b.metric("needs_you", "Waiting for a person", needs=("attention",), value=len(att), tone="warn" if att else "ok", good="down",
+        b.metric("needs_you", "Waiting for a person", needs=("attention",) + b.approval_needs(), value=len(att), tone="warn" if att else "ok", good="down",
                  drill=b.drill("needs_you", "What is waiting for a person", att, columns=("reason", "consequence"))),
     ]))
     d.panels.append(panel("projects", "Projects", "table", sources=("missions", "attention", "sentinel") + QA_SRC, span=2, rows=rows,
@@ -246,7 +246,8 @@ def portfolio(b: Build) -> None:
                                     tone="bad", ref=r.ref, url=r.url) for r in risks],
                           columns=[col("what", "What"), col("kind", "Kind"), col("detail", "Detail"), col("project", "Project")],
                           empty="" if risks else "No open critical finding and no failed mission."))
-    d.summary = f"{ready} of {known} project(s) healthy; {len(crit_all)} critical or high finding(s); {len(att)} item(s) waiting for a person."
+    waiting = f"{len(att)} item(s) waiting for a person" if b.usable("attention", *b.approval_needs()) else "I cannot tell what is waiting for a person right now"
+    d.summary = f"{ready} of {known} project(s) healthy; {len(crit_all)} critical or high finding(s); {waiting}."
 
 
 # ── infrastructure and deployments ──────────────────────────────────────────────────────────────────────────────────

@@ -177,6 +177,12 @@ jobs:
         env:
           PW_ROOT: ${{ github.workspace }}/uiroot
         run: python packaging/acceptance/demo_isolation.py --ui --sidecar "$SIDECAR" --out demoiso-ui-evidence
+      - name: What waits for you, in a real browser against the installed candidate (a waiting approval from a connected agent; the Approvals badge and list, Today, Attention and Sidekick agree, and follow a reject and an approve made with the real buttons without a restart)
+        shell: bash
+        timeout-minutes: 10
+        env:
+          PW_ROOT: ${{ github.workspace }}/uiroot
+        run: node packaging/acceptance/pending_ui.mjs "$SIDECAR" pending_ui_result.json pending-ui-evidence
 
       # ── the launcher window itself (WebDriver through tauri-driver; macOS has no driver for its web view) ─────────────
       - name: Linux - the launcher window (Start, Stop, About, close) under a virtual display
@@ -246,6 +252,9 @@ jobs:
             dashboards_check.json
             ui_result.json
             context_ui_result.json
+            pending_ui_result.json
+            pending-ui-evidence/pending_ui_evidence.json
+            pending-ui-evidence/*.png
             launcher_gui.json
             state_before.json
             state_after.json

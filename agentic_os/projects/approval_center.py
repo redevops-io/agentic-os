@@ -34,9 +34,9 @@ _PUBLIC_URL = {"erpnext": "ERPNEXT_PUBLIC_URL", "chatwoot": "CHATWOOT_PUBLIC_URL
 
 
 class DecisionRefused(Exception):
-    def __init__(self, status: int, detail: str) -> None:
+    def __init__(self, status: int, detail: str, code: str = "") -> None:
         super().__init__(detail)
-        self.status, self.detail = status, detail
+        self.status, self.detail, self.code = status, detail, code
 
 
 @dataclass(frozen=True)
@@ -94,6 +94,8 @@ class Card:
     native_note: str = ""
     technical: str = ""                              # the exact thing being approved, shown folded under the explanation
     running: bool = False                            # approved and being performed as a job: the view refreshes until it ends
+    requires_dismissal: bool = False                 # nobody can approve it (its agent was disconnected, or its authority ended): reject is all there is
+    dismissal_reason: str = ""                       # said plainly, for the person
 
     @property
     def ref(self) -> str:
@@ -200,6 +202,11 @@ class ApprovalCenter:
             why = person.refusal(WRITE_PERMISSION) or ("a requester does not decide changes" if person.role == "requester" else "")
             if authorization.get("verdict") == "denied":
                 card.decisions, card.blocked = ([] if why else ["reject"]), why or f"It cannot be approved: {authorization.get('reason', '')}"
+                if card.decisions:
+                    gone = str(authorization.get("reason", ""))
+                    card.requires_dismissal = True
+                    card.dismissal_reason = ("this agent was disconnected; you can only dismiss this" if "revoked" in gone
+                                             else f"{gone.rstrip('.')}; you can only dismiss this" if gone else "it cannot be approved; you can only dismiss this")
             else:
                 card.decisions, card.blocked = ([] if why else ["approve", "reject"]), why
         else:
@@ -386,8 +393,12 @@ class ApprovalCenter:
     def decide(self, person: Person, source: str, record_id: str, *, decision: str, digest: str, attested: bool = False) -> Card:
         card = self.card(person, source, record_id)                 # read fresh: another tenant's does not exist
         if decision not in card.decisions:
+            if card.waiting and source == WRITES and getattr(self.writes, "record_refusal", None) is not None:
+                self.writes.record_refusal(record_id, approver=person.principal, decision=decision,
+                                           reason=card.dismissal_reason or card.blocked or "not offered")        # the attempt leaves a row
             raise DecisionRefused(403 if card.waiting else 409,
-                                  card.blocked or (f"this cannot be decided that way now: it is {card.state_words.lower()}"))
+                                  card.blocked or (f"this cannot be decided that way now: it is {card.state_words.lower()}"),
+                                  "requires_dismissal" if card.requires_dismissal else "")
         if not digest or digest != card.digest:
             raise DecisionRefused(409, "it changed since you reviewed it; review it again")
         if source == WRITES:
