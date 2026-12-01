@@ -25,13 +25,16 @@ With a :class:`CaptureStore` the intake is durable: items and their histories su
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
+import os
 import re
 import sqlite3
 import threading
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 SOURCES = ("manual", "sidekick", "email", "whatsapp", "connector")
@@ -57,13 +60,23 @@ class CaptureError(Exception):
         return {"error": self.code, "detail": self.detail}
 
 
+UNAVAILABLE_TEXT = "Reminder status unavailable \u2014 saved notes could not be read."
+LOADING_TEXT = "Reminder status loading \u2014 saved notes are being read."
+BUSY_S = 30.0                                    # how long a locked file is waited for
+PROBE_S = 2.0                                    # how long the answer of the readability probe of the store is kept
+
+
 class CaptureStoreError(CaptureError):
     """The durable store of captures cannot be used (damaged, other columns, read-only, locked, gone). 503, not a bare 500: the
-    app can then say that saved notes and reminders cannot be read, in place of showing none. ``reason`` is our own fixed text."""
+    app can then say that saved notes and reminders cannot be read, in place of showing none. ``reason`` is our own fixed text.
+    ``draft`` is what the person had typed, when the failure was a save of it: it is returned, so that they can send it again."""
 
-    def __init__(self, reason: str) -> None:
+    def __init__(self, reason: str, draft: Optional[dict] = None) -> None:
         super().__init__(503, "capture_unavailable", f"your saved notes and reminders cannot be read or saved: {reason}")
-        self.reason = reason
+        self.reason, self.draft = reason, draft
+
+    def as_dict(self) -> dict:
+        return {"error": self.code, "detail": self.detail, **({"draft": self.draft} if self.draft else {})}
 
 
 def _why(e: BaseException) -> str:
@@ -206,15 +219,21 @@ class CaptureStore:
     def __init__(self, path: str) -> None:
         self.path = path
         self._lock = threading.Lock()
+        self._checked: Optional[tuple] = None             # (when, "" or why not) of the last probe
+        self._ident: Optional[tuple] = None
+        self._open()
+
+    def _open(self) -> None:
+        path = self.path
         # Opening is serialised across the process, and a busy file is waited for: two requests that both open the store for the first
         # time used to collide on the journal-mode change ("database is locked"), and the first page load of a fresh install answered 500.
         with _OPEN_LOCK:
             try:
-                self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None, timeout=30)
+                self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None, timeout=BUSY_S)
             except (sqlite3.Error, OSError) as e:
                 raise CaptureStoreError(_why(e)) from None
             try:
-                self._db.execute("PRAGMA busy_timeout=30000")
+                self._db.execute(f"PRAGMA busy_timeout={int(BUSY_S * 1000)}")
                 # Read what the file is BEFORE anything is written to it: setting the log mode changes a file, and a file with a table of
                 # this name and other columns is not ours to change.
                 columns = {r[1] for r in self._db.execute("PRAGMA table_info(captures)")}
@@ -223,12 +242,97 @@ class CaptureStore:
                 self._db.execute("PRAGMA journal_mode=WAL")
                 self._db.execute("CREATE TABLE IF NOT EXISTS captures (tenant TEXT NOT NULL, project TEXT NOT NULL, id TEXT NOT NULL, "
                                  "actor TEXT NOT NULL, updated REAL NOT NULL, doc TEXT NOT NULL, PRIMARY KEY (tenant, project, id))")
+                self._marked = os.path.exists(self.used_marker)
+                if not self._marked and self._db.execute("SELECT 1 FROM captures LIMIT 1").fetchone():
+                    self._mark_used()                # a store that already holds notes (made before the marker existed)
+                st = os.stat(path)
+                self._ident = (st.st_dev, st.st_ino)
             except CaptureStoreError:
                 self._db.close()
                 raise
-            except sqlite3.Error as e:
+            except (sqlite3.Error, OSError) as e:
                 self._db.close()
                 raise CaptureStoreError(_why(e)) from None
+
+    def check(self) -> None:
+        """Raise :class:`CaptureStoreError` unless the file can be read right now, by what is on disk and not by what this connection remembers:
+        an empty or broken file under a running service is seen at the next read, and a file that can be read again is seen at the one after.
+        The answer is kept for ``PROBE_S`` seconds. A file that was replaced is opened again."""
+        import time as _time  # noqa: PLC0415
+        now = _time.monotonic()
+        if self._checked is not None and now - self._checked[0] < PROBE_S:
+            why = self._checked[1]
+        else:
+            why = self._probe()
+            self._checked = (now, why)
+        if why:
+            raise CaptureStoreError(why)
+
+    def _probe(self) -> str:
+        try:
+            st = os.stat(self.path)
+        except OSError:
+            return "the file is gone"
+        if (st.st_dev, st.st_ino) != self._ident:          # replaced or put back: this connection is to the file that was
+            try:
+                with self._lock:
+                    self._db.close()
+                self._open()
+            except CaptureStoreError as e:
+                return e.reason
+        try:
+            ro = sqlite3.connect(Path(self.path).as_uri() + "?mode=ro", uri=True, timeout=1.0)
+            try:
+                if ro.execute("PRAGMA quick_check(1)").fetchone()[0] != "ok":
+                    return "the file is damaged or is not a database"
+                ro.execute("SELECT 1 FROM captures LIMIT 1").fetchone()
+            finally:
+                ro.close()
+        except sqlite3.Error as e:
+            return _why(e)
+        return ""
+
+    # A note is never deleted (archiving keeps it), so a store that once held one and holds none now has lost them. ``<file>.used`` is written
+    # when the first note is saved: without it, an empty or missing file is a first start (verified fresh); with it, it is a loss.
+    @property
+    def used_marker(self) -> str:
+        return self.path + ".used"
+
+    def _mark_used(self) -> None:
+        try:
+            with open(self.used_marker, "w", encoding="utf-8") as fh:
+                fh.write("notes were saved in capture.db; if it holds none, they were lost\n")
+            self._marked = True
+        except OSError:
+            pass                                     # best effort: without the marker an empty file is taken for a first start
+
+    def holds_any(self) -> bool:
+        try:
+            with self._lock:
+                return self._db.execute("SELECT 1 FROM captures LIMIT 1").fetchone() is not None
+        except sqlite3.Error as e:
+            raise CaptureStoreError(_why(e)) from None
+
+    def lost(self) -> bool:
+        """True when notes were saved here before and the file holds none now."""
+        return os.path.exists(self.used_marker) and not self.holds_any()
+
+    def unmark_if_empty(self) -> None:
+        """Take back the marker that a save that was not acknowledged made, when that save left the file empty (it was the first note)."""
+        try:
+            if not self.holds_any():
+                os.remove(self.used_marker)
+                self._marked = False
+        except (OSError, CaptureStoreError):
+            pass
+
+    def delete(self, tenant: str, project: str, capture_id: str) -> None:
+        """Only to take back a save that was not acknowledged: nothing else deletes a note."""
+        try:
+            with self._lock:
+                self._db.execute("DELETE FROM captures WHERE tenant=? AND project=? AND id=?", (tenant, project, capture_id))
+        except sqlite3.Error as e:
+            raise CaptureStoreError(_why(e)) from None
 
     def load(self, tenant: str, project: str) -> List[dict]:
         try:
@@ -245,6 +349,8 @@ class CaptureStore:
             with self._lock:
                 self._db.execute("INSERT OR REPLACE INTO captures (tenant, project, id, actor, updated, doc) VALUES (?,?,?,?,?,?)",
                                  (tenant, project, doc["id"], doc["actor_id"], at, json.dumps(doc, sort_keys=True)))
+            if not self._marked:
+                self._mark_used()
         except sqlite3.Error as e:
             raise CaptureStoreError(_why(e)) from None
 
@@ -265,10 +371,17 @@ class Intake:
         self.today, self.actor, self.clock, self.store = today, actor, clock, store
         self._items: Dict[str, CaptureItem] = {}
         self._lock = threading.RLock()
-        for doc in (store.load(today.tenant, today.project) if store is not None else []):
-            if doc.get("tenant_id") != today.tenant:           # never adopt another tenant's row, whatever the key said
-                continue
-            item = CaptureItem(**{k: doc[k] for k in _FIELDS if k in doc}, attachments=(), source_refs=tuple(doc.get("source_refs") or ()))
+        # All of it is read and checked first, and only then is anything put in place: an intake that fails to load leaves nothing behind.
+        loaded: List[CaptureItem] = []
+        try:
+            for doc in (store.load(today.tenant, today.project) if store is not None else []):
+                if doc.get("tenant_id") != today.tenant:       # never adopt another tenant's row, whatever the key said
+                    continue
+                loaded.append(CaptureItem(**{k: doc[k] for k in _FIELDS if k in doc}, attachments=(),
+                                          source_refs=tuple(doc.get("source_refs") or ())))
+        except (KeyError, TypeError, ValueError, AttributeError):
+            raise CaptureStoreError("a saved note cannot be read") from None
+        for item in loaded:
             self._items[item.id] = item
             r = item.routing or {}
             if r.get("kind") == "reminder" and item.status != "archived" and r.get("due") is not None:
@@ -282,11 +395,44 @@ class Intake:
         item.events.append({"at": self.clock(), "kind": kind, "text": text, "version": item.version, "actor": self._who(actor)})
         item.version += 1
 
+    def _doc(self, item: CaptureItem) -> dict:
+        doc = {k: getattr(item, k) for k in _FIELDS}
+        doc["source_refs"] = list(item.source_refs)
+        return doc
+
     def _save(self, item: CaptureItem) -> None:
         if self.store is not None:
-            doc = {k: getattr(item, k) for k in _FIELDS}
-            doc["source_refs"] = list(item.source_refs)
-            self.store.save(self.today.tenant, self.today.project, doc, self.clock())
+            self.store.save(self.today.tenant, self.today.project, self._doc(item), self.clock())
+
+    def _change(self, item_id: str, run: Callable[[], Any], *, draft: Optional[dict] = None) -> Any:
+        """Do ``run`` (it changes an item in memory, in Today, and saves). If the save fails, the item, Today's reminders and cases, and the
+        store are put back as they were, so that no note or reminder exists that was not saved, and the error carries ``draft`` (what the person
+        typed) so that it can be sent again. A write that did land before the failure is taken back (deleted, or put back as it was)."""
+        before = copy.deepcopy(self._items.get(item_id))
+        before_doc = self._doc(before) if before is not None else None
+        marked = self.store is not None and os.path.exists(self.store.used_marker)
+        undo_today = self.today.checkpoint()
+        try:
+            return run()
+        except CaptureStoreError as e:
+            undo_today()
+            if before is None:
+                self._items.pop(item_id, None)
+            else:
+                self._items[item_id] = before
+            if self.store is not None:
+                try:
+                    if before_doc is None:
+                        self.store.delete(self.today.tenant, self.today.project, item_id)
+                        if not marked:
+                            self.store.unmark_if_empty()
+                    else:
+                        self.store.save(self.today.tenant, self.today.project, before_doc, self.clock())
+                except CaptureStoreError:
+                    pass                               # the store is still unusable: the start check and the typed state say so
+            if draft is not None and e.draft is None:
+                e.draft = draft
+            raise
 
     def _entities(self) -> List[str]:
         names = set()
@@ -315,9 +461,11 @@ class Intake:
             prior = next((i for i in self._items.values() if i.dedup_key == key and now - i.captured_at < DEDUP_WINDOW_S
                           and i.status != "archived"), None)
             if prior is not None:                              # same words, same place, same day: not a second capture
-                self._event(prior, "duplicate", "Captured again — kept the original", who)
-                self._save(prior)
-                return {**prior.view(), "duplicate": True}
+                def again() -> dict:
+                    self._event(prior, "duplicate", "Captured again — kept the original", who)
+                    self._save(prior)
+                    return {**prior.view(), "duplicate": True}
+                return self._change(prior.id, again, draft={"content": text, "source": source})
             if len(self._items) >= MAX_PER_SESSION:
                 raise CaptureError(429, "too_many", "too many captures in this session")
             item = CaptureItem(id="cap_" + hashlib.sha256(f"{key}|{now}|{len(self._items)}".encode()).hexdigest()[:14],
@@ -325,14 +473,16 @@ class Intake:
                                captured_at=now, observed_at=observed_at if observed_at is not None else now,
                                dedup_key=key, attachments=(), source_refs=tuple(source_refs),
                                linked_project_id=self.today.project)
-            self._items[item.id] = item
-            self._event(item, "captured", f"Captured from {source}", who)
-            item.classification = classify(text, now=now, known_entities=self._entities())
-            self._event(item, "classified", f"Understood as {item.classification['intent']} "
-                                            f"({item.classification['method']})", who)
-            self._route(item, who)
-            self._save(item)
-            return {**item.view(), "duplicate": False}
+            def make() -> dict:
+                self._items[item.id] = item
+                self._event(item, "captured", f"Captured from {source}", who)
+                item.classification = classify(text, now=now, known_entities=self._entities())
+                self._event(item, "classified", f"Understood as {item.classification['intent']} "
+                                                f"({item.classification['method']})", who)
+                self._route(item, who)
+                self._save(item)
+                return {**item.view(), "duplicate": False}
+            return self._change(item.id, make, draft={"content": text, "source": source})
 
     # ── routing ─────────────────────────────────────────────────────────────────────────
     def _route(self, item: CaptureItem, who: Optional[str] = None) -> None:
@@ -392,18 +542,23 @@ class Intake:
                 raise CaptureError(409, "nothing_to_resolve", "this capture is not waiting on a case choice")
             if case_id not in {o["case_id"] for o in item.question["options"]}:
                 raise CaptureError(422, "not_an_option", "choose one of the suggested cases")
-            self._event(item, "resolved", "You chose the case", who)
-            self._link(item, case_id, who)
-            self._save(item)
-            return item.view()
+            def choose() -> dict:
+                self._event(item, "resolved", "You chose the case", who)
+                self._link(item, case_id, who)
+                self._save(item)
+                return item.view()
+            return self._change(item.id, choose)
 
     def archive(self, capture_id: str, *, actor: Optional[str] = None) -> dict:
         with self._lock:
             item = self._get(capture_id)
-            item.status = "archived"
-            self._event(item, "archived", "Archived", actor)
-            self._save(item)
-            return item.view()
+
+            def put_away() -> dict:
+                item.status = "archived"
+                self._event(item, "archived", "Archived", actor)
+                self._save(item)
+                return item.view()
+            return self._change(item.id, put_away)
 
     def _get(self, capture_id: str) -> CaptureItem:
         item = self._items.get(capture_id)

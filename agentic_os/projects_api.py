@@ -418,13 +418,14 @@ class SampleProjectionProvider:
         if actor and not self.today_sample_cases:
             # An authenticated caller on a real deployment: ONE ledger per tenant and project (not a per-browser sandbox), kept for
             # the life of the process, with a durable intake when a capture store is configured.
-            from agentic_os.capture import CaptureStoreError
-            try:
-                store = self._capture_store()
-            except CaptureStoreError:
-                # The saved notes cannot be read: Today is still answered (the feed says so in ``captures``) from a ledger that is NOT kept, so
-                # that the same Today, with its notes, is made when the file can be used again.
-                return Today(tenant=tenant, project=pid, sample_cases=False)
+            state = self.capture_state()
+            if state["state"] == "unavailable":
+                # The saved notes cannot be read (or are gone): Today is still answered (the feed says so in ``captures``, and never gives an
+                # all-clear) from a ledger that is NOT kept, so that the same Today, with its notes, is made the moment the file can be used again.
+                gone = Today(tenant=tenant, project=pid, sample_cases=False)
+                gone.store_state = state
+                return gone
+            store = self._capture_store()
             with _FIRST_USE:                              # ONE ledger per tenant and project, also when two requests arrive together
                 if getattr(self, "_tenant_today", None) is None:
                     self._tenant_today = {}
@@ -433,6 +434,7 @@ class SampleProjectionProvider:
                     t = Today(tenant=tenant, project=pid, sample_cases=False)
                     t.capture_store = store
                     self._tenant_today[(tenant, pid)] = t
+            t.store_state = state
             return t
         if getattr(self, "_today_sessions", None) is None:
             self._today_sessions = TodaySessions()
@@ -444,9 +446,8 @@ class SampleProjectionProvider:
         feed = self._today(pid, session).feed(self.priorities(pid), self.attention(pid))
         # What Today can do here, so the UI offers only that. Without a governed case source Today is read-only: capture and the item detail
         # both answer 501, and a UI that was not told would show a dead Quick Capture box and request both on every load.
-        state = self.capture_state()
+        state = feed.setdefault("captures", self.capture_state())
         feed["supports"] = {"capture": state["state"] == "ok", "detail": bool(self.today_sample_cases)}
-        feed["captures"] = state
         return feed
 
     def today_item(self, pid: str, item_id: str, session: str = "", targets=None, identity_id=None) -> dict:
@@ -549,7 +550,7 @@ class SampleProjectionProvider:
         """What the intake behind "Track in Today" is, as a state (the same words and fields as the pending reader's ``as_dict``):
         ``ok`` (it answers, and ``authoritative`` is true), ``unsupported`` (this deployment or caller has none), or ``unavailable`` (it is
         configured and cannot be read: saved notes and reminders are NOT shown, and nothing can be said about them)."""
-        from agentic_os.capture import CaptureStoreError
+        from agentic_os.capture import UNAVAILABLE_TEXT, CaptureStoreError
         if self.today_sample_cases:
             return {"state": "ok", "authoritative": True, "reason": "", "cannot_tell": ""}
         if not self._caller()[0]:
@@ -559,9 +560,14 @@ class SampleProjectionProvider:
             if self._capture_store() is None:
                 return {"state": "unsupported", "authoritative": False, "reason": "capture is not enabled for this deployment",
                         "cannot_tell": "I cannot tell here (capture is not enabled for this deployment)"}
+            store = self._capture_store()
+            if store is not None:
+                store.check()                              # the file as it is on disk now, not as this process remembers it
+            if store is not None and store.lost():
+                return {"state": "unavailable", "authoritative": False, "cannot_tell": UNAVAILABLE_TEXT,
+                        "reason": "notes were saved here before, and the file holds none now"}
         except CaptureStoreError as e:
-            return {"state": "unavailable", "authoritative": False, "reason": e.reason,
-                    "cannot_tell": f"I cannot tell right now whether a reminder is due or what you saved ({e.reason})"}
+            return {"state": "unavailable", "authoritative": False, "reason": e.reason, "cannot_tell": UNAVAILABLE_TEXT}
         return {"state": "ok", "authoritative": True, "reason": "", "cannot_tell": ""}
 
     def capture_supported(self) -> bool:
@@ -2908,9 +2914,16 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
     @app.post("/api/projects/{project_id}/capture")
     def _capture(project_id: str, req: _CaptureReq, request: Request,
                  x_demo_session: Optional[str] = Header(default=None)) -> dict:
-        return _capture_call("capture", project_id, session=_today_session(request, x_demo_session),
-                             content=req.content, source=req.source, observed_at=req.observed_at,
-                             attachments=req.attachments)
+        from agentic_os.capture import CaptureStoreError
+        try:
+            return _capture_call("capture", project_id, session=_today_session(request, x_demo_session),
+                                 content=req.content, source=req.source, observed_at=req.observed_at,
+                                 attachments=req.attachments)
+        except HTTPException as e:
+            # a note that could not be saved comes back with the answer, so that the person can send it again
+            if e.status_code == 503 and isinstance(e.detail, dict) and e.detail.get("error") == "capture_unavailable" and "draft" not in e.detail:
+                e.detail = {**e.detail, "draft": {"content": req.content, "source": req.source}}
+            raise
 
     @app.get("/api/projects/{project_id}/capture")
     def _capture_list(project_id: str, request: Request, status: Optional[str] = None,

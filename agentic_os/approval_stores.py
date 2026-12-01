@@ -451,6 +451,7 @@ def _inspect(paths: Dict[str, str], lock_wait_s: float) -> Findings:
 
     # 2. the content of each database
     rows: List[Tuple[str, str]] = []
+    capture_rows = 0                                            # notes capture.db holds
     installs = apps_held = 0                                    # installations the list shows as carried out; applications apps.sqlite holds
     empty: Set[str] = set()                                     # present but holding nothing: a loss only if something shows it was in use
     authority_records = 0
@@ -470,6 +471,8 @@ def _inspect(paths: Dict[str, str], lock_wait_s: float) -> Findings:
                         installs = _installs_carried_out(copy)
                     if not kind and name == APPS:
                         apps_held = _count(copy, "SELECT COUNT(*) FROM apps")
+                    if not kind and name == CAPTURE:
+                        capture_rows = _count(copy, "SELECT COUNT(*) FROM captures")
                     if not kind and name == AUTHORITY:
                         authority_records = _count(copy, "SELECT COUNT(*) FROM authority_log")
                         # a checkpoint that cannot be used is already reported as itself: the database is not blamed for it
@@ -531,6 +534,16 @@ def _inspect(paths: Dict[str, str], lock_wait_s: float) -> Findings:
             report(APPS, MISSING, lost)
         elif APPS in empty or apps_held == 0:
             report(APPS, EMPTY, lost)
+
+    # 4c. A note is never deleted, and ``capture.db.used`` is written when the first one is saved. A file that holds none although that marker is
+    # there has lost them: that is not a first start. (Without the marker, an empty or missing file is taken for a first start: a profile made before
+    # the marker existed, or one whose marker was lost too, cannot be told apart.)
+    if CAPTURE in paths and CAPTURE not in bad and os.path.exists(paths[CAPTURE] + ".used"):
+        gone = "notes were saved here before, and the file holds none now"
+        if state[CAPTURE][0] == "absent":
+            report(CAPTURE, MISSING, gone)
+        elif CAPTURE in empty or capture_rows == 0:
+            report(CAPTURE, EMPTY, gone)
 
     # 5. the list and the ledger tell the same story. The order they are written in (governed_writes/service.py) says what a crash can leave.
     # A request is written to the ledger, then added to the list; so the ledger may hold one that the list lacks, WHILE IT IS UNDECIDED. A
@@ -783,8 +796,8 @@ def _advice(problems: Sequence[Problem], paths: Mapping[str, str]) -> List[str]:
         where = paths.get(CAPTURE, "capture.db")
         out.append(f"- capture.db holds the notes and reminders you tracked in Today. It is not an approval record, and nothing was changed. "
                    f"Quit the app and copy {where} somewhere safe. If you have a copy of the file from before this happened, put it back as it "
-                   "was (with its -wal and -shm files). Or MOVE capture.db and those files out of that folder (never delete them) and start the "
-                   "app: it makes a new, empty one, and the notes and reminders in it are then gone from the app.")
+                   "was (with its -wal and -shm files). Or MOVE capture.db, capture.db.used and those files out of that folder (never delete them) and "
+                   "start the app: it makes a new, empty one, and the notes and reminders in it are then gone from the app.")
         content = [p for p in content if p.store != CAPTURE]
     if not content:
         out.append("Do not delete or replace any of these files to get past this message.")

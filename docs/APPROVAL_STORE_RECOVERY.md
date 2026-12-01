@@ -143,9 +143,10 @@ The approval records are not involved, so do not start new approval records for 
 ### The report names `capture.db`
 
 It holds the notes and reminders you tracked in Today, and nothing in it decides anything. The report says it cannot be used (damaged, cut short, not a
-file, in another format, a table of the same name with other columns, read-only, unreadable or locked). Nothing was changed. With the app closed, put
-back a copy of the file from before (with its `-wal` and `-shm` files), or **move** `capture.db` and those files out of the state folder (never delete
-them) and start the app: it makes a new, empty one, and the notes and reminders in it are then gone from the app. The approval records are not involved.
+file, in another format, a table of the same name with other columns, read-only, unreadable or locked), or that notes were saved and the file holds none
+now. Nothing was changed. With the app closed, put back a copy of the file from before (with its `-wal` and `-shm` files), or **move** `capture.db`,
+`capture.db.used` and those files out of the state folder (never delete them) and start the app: it makes a new, empty one, and the notes and reminders
+in the moved one are then gone from the app. The approval records are not involved.
 
 ### An approval is refused as unavailable and the request keeps waiting
 
@@ -228,24 +229,36 @@ app is not stopped.
 
 ## capture.db
 
-It holds the notes and reminders a person tracks in Today. Today lists a reminder from it when it is due, and counts it in the headline.
+It holds the notes and reminders a person tracks in Today. Today lists a reminder from it when it is due, and counts it in the headline. A file
+`capture.db.used` beside it is written when the first note is saved (and for a store that already holds notes, when it is first opened).
 
-**What the headline counts.** "N things need your decision" and "Nothing needs you right now" count the items of Today that are in the state
-`needs_action`: the approvals waiting for you, the attention items, and the reminders that are due. They do not count a reminder that is not due yet,
-a note waiting for a clarifying answer, or anything the app has no record of. So the headline says "nothing" when Today lists no such item, and it is not
-a statement about notes and reminders that Today cannot read or that were lost.
+**What the headline counts.** "N things need your decision" and "Nothing needs you right now" count the items of Today in the state `needs_action`: the
+approvals waiting for you, the attention items, and the reminders that are due. They do not count a reminder that is not due yet or is snoozed, or a
+note waiting for a clarifying answer. While the saved notes cannot be read, or are still being read, the headline does not say "Nothing needs you": it
+says "Reminder status unavailable — saved notes could not be read." (or "Reminder status loading — saved notes are being read."), after the number of things
+that need you when there are some.
 
-| Damage | What happens now | Before this check |
+**The typed state.** Today's feed has `captures: {state, authoritative, reason, cannot_tell}`, the fields of the pending reader's state. `state` is `ok`,
+`loading` (another request is reading the saved notes right now), `unavailable` (they cannot be read, or are gone) or `unsupported` (this deployment keeps
+none). With anything but `ok`, `supports.capture` is false (no Quick Capture box), and the capture routes answer 503 `capture_unavailable`. The
+saved reminders are loaded before the feed is answered, once, whatever the number of requests that arrive together.
+
+**A note that cannot be saved.** The note, its reminder and any change it made to a case are taken back, so nothing is shown that was not saved, and a
+write that did land before the failure is taken back too. The 503 carries `draft` (what was typed) so the screen can show it again; sending it again
+saves it once. The same holds for archiving a note and for choosing a case for one.
+
+| Damage | What happens now | Before |
 |---|---|---|
-| garbage, cut short, a folder, other tables, a table of the same name with other columns, unreadable, read-only, locked | the app does not start and says what is wrong; the file is kept byte for byte | the app started and Today, the whole screen, answered with an error; for other columns the file was first changed (its log mode is set before its table is looked at); read-only started, and saving a note answered with an error |
-| empty or missing | the app starts with a new, empty one. The saved notes and the due reminders are gone, and Today does not say so | the same |
+| garbage, cut short, a folder, other tables, a table of the same name with other columns, unreadable, read-only, locked | the app does not start and says what is wrong; the file is kept byte for byte | the app started and Today, the whole screen, answered with an error; for other columns the file was first changed (its log mode is set before its table is looked at) |
+| empty, missing, or its notes deleted, **after a note was saved** (the marker is there) | the app does not start and says that notes were saved and the file holds none; at run time the state is `unavailable` and nothing is saved over it | the app started empty and said nothing |
+| empty or missing, **no note was ever saved** (no marker) | a verified fresh profile: starts empty, `ok` | the same |
+| empty or missing, and no marker (a profile made before the marker existed, or one whose marker is gone too) | starts empty and Today does not say that notes were lost. This is a limit: nothing shows that any were | the same |
 | an older copy | starts and shows the older notes, with nothing marking it old | the same |
-| the store cannot be read after the app started | Today answers, with `captures.state` `unavailable` (`authoritative` false, a `reason` and a `cannot_tell` sentence), and the Quick Capture box is not offered; the capture routes answer 503 `capture_unavailable` | Today and the capture routes answered with a bare 500 |
+| the store cannot be read, is locked, is cut short or is replaced, after the app started | `unavailable` at the next Today (a bounded read-only check of the file on disk, kept 2 seconds) for as long as it lasts; the next request after it can be read is served without a restart, with nothing lost or doubled | a bare 500 |
 
-The last case is the typed state of the pending reader (`state`, `authoritative`, `reason`, `cannot_tell`), so that a screen can say "I cannot tell right
-now whether a reminder is due" in place of showing no reminder. The headline wording is not changed by it. An empty or missing file and an older copy are
-limits that are documented, not detected: nothing in the file or around it says it was lost or is old.
+Recovery for a lost store: put the file back (with its `-wal` and `-shm` files), or **move** `capture.db`, `capture.db.used` and those files out of the
+folder (never delete them) and start the app: it makes a new, empty store, and the notes and reminders in the moved one are then gone from the app.
 
-A saved reminder is now in the first Today of a new run. Before, the reminders were loaded only when the list of captures was first asked for, so
-a due reminder was missing from the first Today after a restart, and the headline said "Nothing needs you right now", until the page was reloaded
-(seen in a real browser on the published 0.1.9 with the pinned UI).
+A saved reminder is in the first Today of a new run. Before, the reminders were loaded only when the list of captures was first asked for, so a due
+reminder was missing from the first Today after a restart, and the headline said "Nothing needs you right now", until the page was reloaded (seen in
+a real browser on the published 0.1.9 with the pinned UI).
