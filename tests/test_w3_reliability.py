@@ -10,6 +10,8 @@ import sys
 
 import pytest
 
+pytest.importorskip("httpx", reason="the Postiz simulator is driven over httpx.MockTransport; the native core lane installs no web stack")
+
 from agentic_os.agent_gateway.contracts import GatewayStatus
 from tests.outbound_world import T
 from tests.w3_world import PNG, W3World
