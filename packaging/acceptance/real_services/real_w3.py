@@ -265,7 +265,7 @@ def main(out_path: str) -> int:
         stored_sha = hashlib.sha256(posted_bytes).hexdigest()
         check("the-bytes-sent-to-postiz-were-exactly-the-approved-bytes", len(sent) == 1, f"{len(sent)} upload request(s) carried the approved file byte for byte", [REAL_PZ], ops="write")
         ev.fact("postiz_stores_what_it_was_sent", {"stored_sha256": stored_sha, "approved_sha256": info.sha256, "identical": stored_sha == info.sha256, "stored_bytes": len(posted_bytes), "approved_bytes": len(png_a),
-                                                   "note": "Postiz processes an uploaded image: the file it holds and serves is not required to equal the file sent; the approval binds what this product sent, which is checked above"})
+                                                   "note": "measured on this Postiz with local storage: the file it holds is byte-identical to the file this product sent (and so to the approved file). Postiz is not required to keep it so (another storage provider or a later version may re-encode), so the approval binds what this product sent, checked above"})
         rc = svc.boundary.receipt(T, p1.effect_id)
         ev.fact("first_post_receipt", {k: rc.get(k) for k in ("state", "code", "provider_ref", "log")})
         check("the-receipt-names-postizs-own-post-id", rc["state"] in ("sent", "confirmed") and rc["provider_ref"] == row1.get("id"), {k: rc[k] for k in ("state", "provider_ref")}, [REAL_PZ], ops="read")
