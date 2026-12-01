@@ -33,6 +33,7 @@ def test_the_candidate_workflow_runs_it_against_the_installed_ui():
     assert "failure_states_ui_result.json" in wf
     assert "AA_BROWSER: webkit" in wf and "npx playwright install chromium webkit" in wf
     assert 'run: node packaging/acceptance/approval_records_ui.mjs "$SIDECAR" approval_records_ui_result.json approval-records-evidence' in wf
+    assert 'run: node packaging/acceptance/capture_ui.mjs "$SIDECAR" capture_ui_result.json capture-evidence' in wf
     assert 'approval_records_ui.mjs "$SIDECAR" approval_records_ui_webkit_result.json approval-records-webkit-evidence' in wf
     for evidence in ("open_screens_ui_result.json", "open_screens_ui_webkit_result.json", "open-screens-evidence/*.png"):
         assert evidence in wf
@@ -40,7 +41,7 @@ def test_the_candidate_workflow_runs_it_against_the_installed_ui():
     assert not [line for line in wf.splitlines() if ("AA_UI_DIR" in line or "PROJECTS_UI_DIR" in line) and not line.lstrip().startswith("#")]
 
 
-@pytest.mark.parametrize("script", ["pending_ui.mjs", "open_screens_ui.mjs", "failure_states_ui.mjs", "approval_records_ui.mjs"])
+@pytest.mark.parametrize("script", ["pending_ui.mjs", "open_screens_ui.mjs", "failure_states_ui.mjs", "approval_records_ui.mjs", "capture_ui.mjs"])
 def test_no_step_passes_because_time_went_by(script):
     """A fixed pause is only ever the interval of a loop that polls a condition with a limit: no step pauses and then judges."""
     source = (REPO / "packaging" / "acceptance" / script).read_text(encoding="utf-8")
@@ -103,3 +104,10 @@ def test_every_fault_injection_control_is_listed_and_implemented():
     assert "no-timers" in source and "nav-dead" in source and "dashboards-dead" in source and "/assets/fault" in source        # served as files: the page's policy refuses inline scripts
     assert "inline" not in source.replace("not an inline element", "")
     assert (REPO / "packaging" / "acceptance" / "fault_injection_main.py").is_file()
+
+
+def test_the_capture_run_damages_the_real_file_and_says_what_it_proves():
+    source = (REPO / "packaging" / "acceptance" / "capture_ui.mjs").read_text(encoding="utf-8")
+    for needed in ("capture.db", "Reminder status unavailable — saved notes could not be read.", "capture_unavailable", "ftruncateSync", "C1 ", "C2 ", "C3 ", "C4 ", "C5 "):
+        assert needed in source, needed
+    assert "waitForTimeout" not in source and "fulfill(" not in source and ".route(" not in source           # no fixed pause, and no answer is made up or intercepted
