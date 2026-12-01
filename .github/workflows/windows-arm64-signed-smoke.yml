@@ -1,0 +1,106 @@
+# Windows ARM64 (Microsoft Store track) smoke on the EXACT signed arm64 bytes of one windows-signing-r0prime-arm64 run, on a GitHub-hosted
+# windows-11-arm runner. Not the seven-variant desktop acceptance, and not part of the release: a separate, one-off run. What it checks, and
+# what it does not, is written in the evidence it uploads (EVIDENCE-windows-arm64-smoke.txt).
+name: windows-arm64-signed-smoke
+on:
+  pull_request:
+    paths:
+      - .github/workflows/windows-arm64-signed-smoke.yml
+permissions:
+  contents: read
+  actions: read
+env:
+  SIGNING_RUN_ID: "46587260726"
+  EXPECT_CN: "ReDevOps.io LLC"
+jobs:
+  smoke:
+    runs-on: windows-11-arm
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Download the signed arm64 containers of the signing run
+        uses: actions/download-artifact@v4
+        with:
+          name: signed-containers-final
+          path: signed
+          run-id: ${{ env.SIGNING_RUN_ID }}
+          github-token: ${{ github.token }}
+      - name: The files are the signed ones, signed correctly, for ARM64
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $log = New-Object System.Collections.Generic.List[string]
+          function Say($m) { $log.Add($m); Write-Host $m }
+          Say "runner: $env:PROCESSOR_ARCHITECTURE / $([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture) / $([System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture)"
+          Get-ChildItem signed | ForEach-Object { Say ("file: {0} {1} {2}" -f $_.Name, $_.Length, (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()) }
+          foreach ($line in Get-Content signed/SHA256SUMS) {
+            if (-not $line.Trim()) { continue }
+            $h, $n = $line -split '\s+', 2; $n = $n.Trim()
+            $got = (Get-FileHash (Join-Path signed $n) -Algorithm SHA256).Hash.ToLower()
+            if ($got -ne $h) { throw "hash mismatch for $n" }
+            Say "SHA256SUMS ok: $n"
+          }
+          function Machine($p) {
+            $b = [System.IO.File]::ReadAllBytes($p); $pe = [BitConverter]::ToInt32($b, 0x3c)
+            if ([System.Text.Encoding]::ASCII.GetString($b, $pe, 2) -ne 'PE') { return 'not-a-PE' }
+            '0x{0:X4}' -f [BitConverter]::ToUInt16($b, $pe + 4)
+          }
+          foreach ($f in Get-ChildItem signed -Include *.msi,*.exe -Recurse) {
+            $s = Get-AuthenticodeSignature $f.FullName
+            Say ("Authenticode {0}: {1}; subject {2}; chain/timestamp: {3}" -f $f.Name, $s.Status, $s.SignerCertificate.Subject, $s.TimeStamperCertificate.Subject)
+            if ($s.Status -ne 'Valid') { throw "signature of $($f.Name) is $($s.Status)" }
+            if ($s.SignerCertificate.Subject -notmatch "CN=$([regex]::Escape($env:EXPECT_CN))(,|$)") { throw "signer is $($s.SignerCertificate.Subject)" }
+            if (-not $s.TimeStamperCertificate) { throw "no timestamp on $($f.Name)" }
+          }
+          # the MSI's declared platform (Summary Information Template): Arm64
+          $msi = (Get-ChildItem signed -Filter *.msi | Select-Object -First 1).FullName
+          $inst = New-Object -ComObject WindowsInstaller.Installer
+          $db = $inst.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $inst, @($msi, 0))
+          $si = $db.GetType().InvokeMember('SummaryInformation', 'GetProperty', $null, $db, @(0))
+          $tmpl = $si.GetType().InvokeMember('Property', 'GetProperty', $null, $si, @(7))
+          Say "MSI Template (platform): $tmpl"
+          if ($tmpl -notmatch 'Arm64') { throw "the MSI template is '$tmpl', not Arm64" }
+          $log | Set-Content evidence-1.txt
+      - name: Install the signed MSI, check the installed binaries, start the control plane
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Machine($p) { $b = [System.IO.File]::ReadAllBytes($p); $pe = [BitConverter]::ToInt32($b, 0x3c); '0x{0:X4}' -f [BitConverter]::ToUInt16($b, $pe + 4) }
+          $msi = (Get-ChildItem signed -Filter *.msi | Select-Object -First 1).FullName
+          $p = Start-Process msiexec -ArgumentList '/i', $msi, '/qn', '/norestart' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "msiexec exit code $($p.ExitCode)" }
+          $side = Get-ChildItem -Path "$env:ProgramFiles", "$env:LOCALAPPDATA" -Recurse -Filter 'redevops-sidecar.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $side) { throw 'redevops-sidecar.exe not found after install' }
+          $launcher = Get-ChildItem -Path (Split-Path $side.FullName) -Filter 'agentic-r0prime.exe' | Select-Object -First 1
+          $out = @()
+          foreach ($f in @($side, $launcher)) {
+            $m = Machine $f.FullName; $s = Get-AuthenticodeSignature $f.FullName
+            $out += "installed $($f.Name): PE machine $m (0xAA64 = ARM64), Authenticode $($s.Status), $($s.SignerCertificate.Subject)"
+            if ($m -ne '0xAA64') { throw "$($f.Name) is not an ARM64 binary ($m)" }
+            if ($s.Status -ne 'Valid') { throw "$($f.Name) signature $($s.Status)" }
+          }
+          $out | ForEach-Object { Write-Host $_ }
+          $out | Set-Content evidence-2.txt
+          "SIDECAR=$($side.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Control-plane smoke on the installed sidecar (packaging/acceptance/native_check.py)
+        shell: bash
+        run: python packaging/acceptance/native_check.py "$SIDECAR" native_result.json
+      - name: Uninstall
+        shell: pwsh
+        run: |
+          $msi = (Get-ChildItem signed -Filter *.msi | Select-Object -First 1).FullName
+          $p = Start-Process msiexec -ArgumentList '/x', $msi, '/qn', '/norestart' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "uninstall exit code $($p.ExitCode)" }
+          if (Test-Path $env:SIDECAR) { throw 'the sidecar is still on disk after uninstall' }
+          "uninstall ok" | Set-Content evidence-3.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-arm64-smoke
+          path: |
+            evidence-*.txt
+            native_result.json
+          if-no-files-found: warn
