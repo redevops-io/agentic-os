@@ -55,10 +55,10 @@ const shot = async (label) => { if (evDir) await p.screenshot({ path: path.join(
 // Everything the app says about what waits, read at one moment, from the screen AND from the app's own API: { api, ui }
 const readAll = async (label) => {
   const A = {};
-  const ap = (await api('GET', '/api/approvals')).json; A.approvals = ap.waiting.map((c) => ({ ref: c.ref, title: c.title, dismissal: c.requires_dismissal })); A.status = ap.status;
+  const ap = (await api('GET', '/api/approvals')).json; A.approvals = ap.waiting.map((c) => ({ ref: c.item_id, title: c.title, dismissal: c.requires_dismissal })); A.status = ap.status;
   const td = (await api('GET', '/api/projects/main/today')).json; A.today = { headline: td.headline, needs: td.counts.needs_action };
-  A.attention = ((await api('GET', '/api/projects/main/attention')).json || []).filter((a) => a.kind === 'approval').map((a) => a.id.replace('approval:', ''));
-  A.priorities = (await api('GET', '/api/projects/main/priorities')).json.surfaced.map((s) => s.candidate_id.replace('approval:', ''));
+  A.attention = ((await api('GET', '/api/projects/main/attention')).json || []).filter((a) => a.kind === 'approval').map((a) => a.id);
+  A.priorities = (await api('GET', '/api/projects/main/priorities')).json.surfaced.map((s) => s.candidate_id);
   const U = {};
   U.approvalsBadge = await badge('Approvals');
   await nav('Approvals').click(); await settle(700);

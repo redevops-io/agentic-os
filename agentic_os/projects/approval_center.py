@@ -11,6 +11,7 @@ and the products do not all record it.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -100,6 +101,28 @@ class Card:
     @property
     def ref(self) -> str:
         return f"{self.source}/{self.id}"
+
+    @property
+    def item_id(self) -> str:
+        """This approval's identifier on every surface that lists it as an item (Today, Attention, the priorities, the dashboards) and in a URL:
+        ONE path segment with nothing a path treats specially, ``approval:<source>:<id>`` (the UI's own ``source:id`` form behind a prefix).
+        ``ref`` (``source/id``) is for the approval pages' routes; it holds a ``/``, which a client sends as ``%2F`` and a server decodes before it
+        routes, so it can never be one segment. It is derived from the source and the id alone, so it is the same after a restart, and two approvals
+        never share it. A source or id with a character outside ``[A-Za-z0-9._-]`` (none today) gets ``approval:x<digest>`` instead, still one segment."""
+        if _SAFE_PART.fullmatch(self.source) and _SAFE_PART.fullmatch(self.id):
+            return f"approval:{self.source}:{self.id}"
+        return "approval:x" + hashlib.sha256(f"{self.source}\0{self.id}".encode("utf-8")).hexdigest()[:32]
+
+
+_SAFE_PART = re.compile(r"[A-Za-z0-9._-]{1,120}")
+
+
+def find_by_item_id(cards: Any, item_id: str) -> Optional[Card]:
+    """The card an item identifier names, among the cards the caller may see: the one inverse of ``Card.item_id``. None for anything else,
+    whether it never existed, was decided, or is not this caller's: the answer is the same."""
+    if not isinstance(item_id, str) or not item_id.startswith("approval:"):
+        return None
+    return next((c for c in cards if c.item_id == item_id), None)
 
 
 class Proposals:
