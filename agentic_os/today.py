@@ -22,6 +22,7 @@ process. A deployment swaps the case source and adapter, not the contract.
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import re
 import threading
@@ -93,15 +94,25 @@ def _nothing_summary(priorities: Optional[dict]) -> str:
     return "Nothing needs you" if state.get("state", "ok") == "ok" else (state.get("cannot_tell") or "I cannot tell right now what needs you")
 
 
-def _headline(n: int, priorities: Optional[dict]) -> str:
-    """"Nothing needs you" only when the sources answered and nothing waits; if the approvals could not be read, say so."""
+def _headline(n: int, priorities: Optional[dict], captures: Optional[dict] = None) -> str:
+    """"Nothing needs you" only when the sources answered and nothing waits; if the approvals could not be read, say so. The saved notes and
+    reminders are a source too: while they cannot be read, or are still being read, there is no all-clear."""
     state = ((priorities or {}).get("pending") or {})
+    notes = (captures or {}).get("cannot_tell", "") if (captures or {}).get("state") in ("unavailable", "loading") else ""
     if n:
         return (f"{n} thing{'s' if n != 1 else ''} need{'s' if n == 1 else ''} your decision."
-                + (" This may be out of date: the approvals cannot be read right now." if state.get("state") == "stale" else ""))
+                + (" This may be out of date: the approvals cannot be read right now." if state.get("state") == "stale" else "")
+                + (f" {notes}" if notes else ""))
     if state.get("state", "ok") != "ok":
-        return (state.get("cannot_tell") or "I cannot tell right now what needs you") + "."
+        return (state.get("cannot_tell") or "I cannot tell right now what needs you") + "." + (f" {notes}" if notes else "")
+    if notes:
+        return notes
     return "Nothing needs you right now."
+
+
+def _build_intake(today: "Today"):
+    from agentic_os.capture import Intake  # noqa: PLC0415
+    return Intake(today, clock=today.clock, store=today.capture_store)
 
 
 # ── projections over the existing surfaces ────────────────────────────────────────────
@@ -282,6 +293,10 @@ class Today:
         self._reminders: Dict[str, _Reminder] = {}
         self._intake: Any = None
         self.capture_store: Any = None                   # an agentic_os.capture.CaptureStore makes the intake durable
+        self.store_state: Optional[dict] = None          # set by whoever hands this Today out: the typed state of the durable store itself
+        self._init_lock = threading.Lock()               # one build of the intake: a second reader waits for it (a bounded time), then is told "loading"
+        self._init_failure: Optional[tuple] = None       # (reason, number) of the build that failed last: the readers that were waiting for it share it
+        self._init_failures = 0                          # builds that have failed so far. A counter, not a clock: a coarse clock (Windows ticks ~16 ms) cannot tell "was waiting for it" from "asked just after it"
         self._undo: Dict[str, dict] = {}                 # batch undo tokens (single use, expiring)
         self._seen: Dict[str, float] = {}                # notification keys already acknowledged
         self._prefs: Dict[str, Any] = {"enabled": True, "quiet_start": None, "quiet_end": None, "tz_offset_minutes": 0}
@@ -409,7 +424,58 @@ class Today:
         return ""
 
     # ── the feed ────────────────────────────────────────────────────────────────────
+    def captures_state(self) -> Optional[dict]:
+        """The typed state of the saved notes and reminders (``state``, ``authoritative``, ``reason``, ``cannot_tell``), None when this Today keeps
+        none. The saved reminders are loaded with the intake, BEFORE the feed is made: if they cannot be loaded, or another request is still loading
+        them, the answer is ``unavailable`` or ``loading``, never an empty list with an all-clear."""
+        from agentic_os import capture as _capture  # noqa: PLC0415
+        from agentic_os.capture import LOADING_TEXT, UNAVAILABLE_TEXT, CaptureError  # noqa: PLC0415
+
+        def unavailable(reason: str) -> dict:
+            return {"state": "unavailable", "authoritative": False, "reason": reason, "cannot_tell": UNAVAILABLE_TEXT}
+        given = self.store_state
+        if given is not None and given.get("state") != "ok":
+            return given                                   # the store itself is not usable (or this deployment has none)
+        if self.capture_store is None:
+            return given
+        if self._intake is None:
+            seen = self._init_failures                     # the builds that had failed when this request asked
+            # A build in progress is waited for, not started again and not answered with half of it. Only a build slower than the bound is "loading".
+            if not self._init_lock.acquire(timeout=_capture.INTAKE_WAIT_S):
+                return {"state": "loading", "authoritative": False, "reason": "saved notes are being read", "cannot_tell": LOADING_TEXT}
+            try:
+                if self._intake is None:
+                    failed = self._init_failure
+                    if failed is not None and failed[1] > seen:
+                        return unavailable(failed[0])           # a build failed after this request asked, while it waited: the same answer, no second build
+                    try:
+                        self._intake = _build_intake(self)
+                        self._init_failure = None
+                    except CaptureError as e:
+                        reason = getattr(e, "reason", e.detail)
+                        self._init_failures += 1
+                        self._init_failure = (reason, self._init_failures)
+                        return unavailable(reason)
+            finally:
+                self._init_lock.release()
+        return {"state": "ok", "authoritative": True, "reason": "", "cannot_tell": ""}
+
+    def checkpoint(self):
+        """A way back to this moment for the reminders and the cases (what a note that fails to save must leave as it found them)."""
+        with self._lock:
+            reminders = dict(self._reminders)
+            cases = copy.deepcopy(self._cases)
+
+        def undo() -> None:
+            with self._lock:
+                self._reminders.clear()
+                self._reminders.update(reminders)
+                self._cases.clear()
+                self._cases.update(cases)
+        return undo
+
     def feed(self, priorities: Optional[dict] = None, attention: Optional[Sequence[dict]] = None) -> dict:
+        captures = self.captures_state()                    # first, and outside the lock: the intake adds its reminders under it
         with self._lock:
             now = self.clock()
             items = project_priorities(priorities, tenant=self.tenant, project=self.project, now=now)
@@ -425,7 +491,8 @@ class Today:
             return {"project_id": self.project, "generated_at": now, **({"pending": said} if said else {}),
                     "basis": "sample" if self.sample_cases else (priorities or {}).get("basis", "live"),
                     "simulated_actions": self.sample_cases,
-                    "headline": _headline(n, priorities),
+                    "headline": _headline(n, priorities, captures),
+                    **({"captures": captures} if captures is not None else {}),
                     "counts": counts, "items": merged,
                     "handled_automatically": (priorities or {}).get("handled_automatically", 0),
                     "abstained": (priorities or {}).get("abstained", 0)}
@@ -585,10 +652,9 @@ class Today:
 
     @property
     def intake(self):
-        from agentic_os.capture import Intake
-        with self._lock:                          # one intake per ledger, also when two requests ask for it together
+        with self._init_lock:                     # one intake per ledger, also when two requests ask for it together
             if self._intake is None:
-                self._intake = Intake(self, clock=self.clock, store=self.capture_store)
+                self._intake = _build_intake(self)
             return self._intake
 
     # ── intake hooks (agentic_os.capture routes into these; Today stays a projection) ──
@@ -774,6 +840,7 @@ class Today:
         it notifies once). ``summary`` is content-free so it is safe on a lock screen; titles are in-app only."""
         feed = self.feed(priorities, attention)
         now = feed["generated_at"]
+        notes = (feed.get("captures") or {}).get("cannot_tell", "") if (feed.get("captures") or {}).get("state") in ("unavailable", "loading") else ""
         actionable = [i for i in feed["items"] if i["state"] == "needs_action"]
         quiet = self._quiet_now(now)
         pending = []
@@ -788,9 +855,9 @@ class Today:
         said = feed.get("pending")
         return {"generated_at": now, "count": n,
                 # ``count`` counts the items listed. While what waits is not known it is not a total: a badge or tray must not read 0 as "nothing"
-                # ("pending" below is the list of notifications, so the state of what waits has its own key)
-                "count_known": not said or said.get("state") == "ok", **({"pending_state": said} if said else {}),
-                "summary": (f"{n} thing{'s' if n != 1 else ''} need{'s' if n == 1 else ''} you" if n else _nothing_summary(priorities)),
+                # ("pending" below is the list of notifications, so the state of what waits has its own key). The saved reminders are part of what waits.
+                "count_known": (not said or said.get("state") == "ok") and not notes, **({"pending_state": said} if said else {}),
+                "summary": (f"{n} thing{'s' if n != 1 else ''} need{'s' if n == 1 else ''} you" if n else (notes or _nothing_summary(priorities))),
                 "pending": [] if silenced else pending, "suppressed": len(pending) if silenced else 0,
                 "quiet_now": quiet, "prefs": dict(self._prefs)}
 

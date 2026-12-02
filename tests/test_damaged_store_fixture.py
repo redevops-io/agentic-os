@@ -39,6 +39,7 @@ def test_a_build_that_refuses_to_start_over_the_damage_is_judged_correct(correct
     assert r["verdict"] == "correct", r
     if kind == "control":
         assert r["started"] and r["observed"]["waiting"] == 1 and r["observed"]["applications"] == ["fixture-approved"]
+        assert r["observed"]["captures"] == 1
     else:
         assert not r["started"] and r["observed"]["record_code"] == fixture.CODE and r["observed"]["exit_code"] == 1
         assert r["files_changed_by_the_start"] == [], "the damaged profile is as it was"
@@ -47,7 +48,9 @@ def test_a_build_that_refuses_to_start_over_the_damage_is_judged_correct(correct
 @pytest.mark.parametrize("kind,says", [
     ("requests-missing", "it shows 0 request(s) waiting while one is"), ("requests-empty", "it shows 0 request(s) waiting while one is"),
     ("apps-missing", "the application that was approved and installed is gone from the app"),
-    ("apps-empty", "the approvals still say the installation was done and verified")])
+    ("apps-empty", "the approvals still say the installation was done and verified"),
+    ("capture-garbage", "the note that was saved is not shown"),
+    ("capture-columns", "the note that was saved is not shown")])
 def test_a_build_that_starts_over_the_damage_is_judged_to_misbehave_and_says_how(build_without_the_check, kind, says):
     r = build_without_the_check[kind]
     assert r["verdict"] == "misbehaves" and r["started"], r
@@ -70,7 +73,12 @@ def test_the_fixture_makes_the_profile_it_says_it_does(tmp_path):
         import shutil
         shutil.copytree(tmp_path / "home", home)
         fixture.damage(home, kind)
-        name = "requests.sqlite" if kind.startswith("requests") else "apps.sqlite"
-        target = fixture.state_folder(home) / "writes" / name
-        assert (not target.exists()) if kind.endswith("missing") else target.stat().st_size == 0
+        name = fixture.FILES[kind.split("-")[0]]
+        target = fixture.state_folder(home) / ("writes" if not kind.startswith("capture") else ".") / name
+        if kind.endswith("missing"):
+            assert not target.exists()
+        elif kind.endswith("empty"):
+            assert target.stat().st_size == 0
+        else:
+            assert target.stat().st_size > 0
     assert (writes / "requests.sqlite").stat().st_size > 0 and (writes / "apps.sqlite").stat().st_size > 0, "the original profile is not damaged"

@@ -27,6 +27,8 @@ on:
       - "tests/test_damaged_store_fixture.py"
       - "packaging/acceptance/damaged_store_fixture.py"
       - "agentic_os/dashboards/store.py"
+      - "agentic_os/capture.py"
+      - "agentic_os/today.py"
       - ".github/workflows/approval-store-recovery.yml"
   workflow_dispatch:
 

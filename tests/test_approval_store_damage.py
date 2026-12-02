@@ -1396,3 +1396,573 @@ def test_a_dashboards_file_moved_aside_is_kept_and_a_new_one_is_made(profile, se
     assert waiting(profile) == ([seed.pending], "ok")
     assert (aside / target.name).read_bytes() == damaged and damaged != original
     assert target.exists() and target.stat().st_size > 0, "a new, empty file"
+
+
+# ── capture.db: the notes and reminders tracked in Today (not an approval record) ─────────────────────────────
+CAPTURE_FILE = "capture.db"
+
+
+def captures_other_columns(path: Path) -> None:
+    _drop_logs(path)
+    path.unlink()
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE captures (something TEXT)")
+    db.commit()
+    db.close()
+
+
+def make_reminder_due(path: Path) -> None:
+    """Every saved reminder, due an hour ago (the service is stopped)."""
+    import time as _time
+    db = sqlite3.connect(path)
+    db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    past = _time.time() - 3600
+    for rowid, doc in db.execute("SELECT rowid, doc FROM captures").fetchall():
+        d = json.loads(doc)
+        if (d.get("routing") or {}).get("kind") == "reminder":
+            d["routing"]["due"] = past
+            d["classification"]["due"] = past
+            d["suggested_action"]["due"] = past
+            db.execute("UPDATE captures SET doc=? WHERE rowid=?", (json.dumps(d, sort_keys=True), rowid))
+    db.commit()
+    db.close()
+
+
+@pytest.fixture(scope="module")
+def captured(seed, tmp_path_factory) -> Path:
+    """The seed profile with one saved note and one saved reminder that is already due."""
+    home = tmp_path_factory.mktemp("captured") / "home"
+    shutil.copytree(seed.home, home)
+    with running(home) as s:
+        person = s.sign_in()
+        for text in ("Call the bank about the card", "Remind me to call John in 1 minute"):
+            status, out = s.call("/api/projects/main/capture", {"content": text, "source": "manual"}, person)
+            assert status == 200, out
+    make_reminder_due(records_root(home) / CAPTURE_FILE)
+    return home
+
+
+@pytest.fixture
+def captured_profile(captured, tmp_path) -> Path:
+    home = tmp_path / "home"
+    shutil.copytree(captured, home)
+    return home
+
+
+def today_of(s: Sidecar, person: dict) -> dict:
+    status, feed = s.call("/api/projects/main/today", headers=person)
+    assert status == 200, feed
+    return feed
+
+
+CAPTURE_DAMAGE = [(garbage, "not a readable database"), (truncated, "damaged or cut short"), (directory, "not a file"),
+                  (not_ours, "not in a format"), (captures_other_columns, "not in a format")]
+
+
+@pytest.mark.parametrize("damage,says", CAPTURE_DAMAGE, ids=[d.__name__ for d, _ in CAPTURE_DAMAGE])
+def test_a_damaged_capture_file_is_explained_and_kept_as_it_is(captured_profile, seed, damage, says):
+    """Before this the service started, and Today (the whole screen) answered with an error; a file with a table of this name and other columns
+    was first changed (the log mode was set before its table was looked at)."""
+    target = records_root(captured_profile) / CAPTURE_FILE
+    folded_in(target)
+    original = target.read_bytes()
+    damage(target)
+    before = snapshot(captured_profile)
+    for _start in (1, 2):
+        report, _ = refused(captured_profile)
+        assert report.startswith("Agentic Apps did not start: a saved data file is damaged or cannot be used.")
+        wrong = report.split("What is wrong:")[1].split("What was not done:")[0]
+        named = [ln for ln in wrong.splitlines() if ln.startswith("- capture.db (")]
+        assert named and says in named[0] and "not an approval record" in named[0], wrong
+        assert [ln for ln in wrong.splitlines() if ln.startswith("- ")] == named
+        advice = report.split("What you can do:")[1]
+        for words in ("MOVE capture.db", "never delete them", "notes and reminders", "gone from the app"):
+            assert words in advice, words
+        assert "start new approval records" not in advice
+        assert snapshot(captured_profile) == before, "a file changed, appeared or disappeared"
+    if target.is_dir():
+        target.rmdir()
+    _drop_logs(target)
+    target.write_bytes(original)
+    assert waiting(captured_profile) == ([seed.pending], "ok")
+
+
+@pytest.mark.parametrize("cause,says", [(unreadable, "cannot be read"), (read_only, "cannot be written"), (locked, "holding it locked")],
+                         ids=["unreadable", "read_only", "locked"])
+def test_a_capture_file_that_cannot_be_used_is_reported_and_once_usable_the_request_waits(captured_profile, seed, cause, says):
+    target = records_root(captured_profile) / CAPTURE_FILE
+    before = None if cause is unreadable else snapshot(captured_profile)
+    with cause(target):
+        during = snapshot(captured_profile) if cause is locked else None      # the holder makes its own, empty, log file
+        report, _ = refused(captured_profile)
+        assert "capture.db (" in report and says in report and "Nothing is lost" in report
+        if during is not None:
+            assert snapshot(captured_profile) == during
+    if before is not None and cause is not locked:
+        assert snapshot(captured_profile) == before
+    assert waiting(captured_profile) == ([seed.pending], "ok")
+
+
+LOST = "notes were saved here before, and the file holds none now"
+
+
+def delete_rows(path: Path) -> None:
+    _drop_logs(path)
+    db = sqlite3.connect(path)
+    db.execute("DELETE FROM captures")
+    db.commit()
+    db.close()
+
+
+@pytest.mark.parametrize("damage", [empty, missing, delete_rows], ids=lambda d: d.__name__)
+def test_an_empty_or_missing_capture_file_after_notes_were_saved_is_a_loss_and_is_refused(captured_profile, seed, damage):
+    """Notes are never deleted, and a marker (capture.db.used) is written when the first one is saved. A file that holds none although the
+    marker is there has lost them: it is not shown as an empty list. Recovery is to put the file back, or to move it and the marker aside."""
+    root = records_root(captured_profile)
+    original = (root / CAPTURE_FILE).read_bytes() if (root / CAPTURE_FILE).exists() else b""
+    assert (root / "capture.db.used").exists()
+    damage(root / CAPTURE_FILE)
+    before = snapshot(captured_profile)
+    for _start in (1, 2):
+        report, _ = refused(captured_profile)
+        assert "capture.db (" in report and LOST in report and "Reminder" not in report
+        assert "capture.db.used" in report.split("What you can do:")[1]
+        assert snapshot(captured_profile) == before
+    aside = root / "capture-kept"
+    aside.mkdir()
+    for name in ("capture.db", "capture.db.used", "capture.db-wal", "capture.db-shm"):
+        if (root / name).exists():
+            (root / name).rename(aside / name)
+    assert waiting(captured_profile) == ([seed.pending], "ok"), "moved aside, as the report says, the app starts with a new store"
+    assert (aside / "capture.db.used").exists()
+
+
+@pytest.mark.parametrize("damage", [empty, missing], ids=lambda d: d.__name__)
+def test_a_store_that_never_held_a_note_is_a_verified_fresh_profile(profile, seed, damage):
+    """No note was ever saved here, so there is no marker, and an empty or missing file is a first start, not a loss."""
+    target = records_root(profile) / CAPTURE_FILE
+    assert not (records_root(profile) / "capture.db.used").exists()
+    if target.exists():
+        damage(target)
+    assert waiting(profile) == ([seed.pending], "ok")
+    with running(profile) as s:
+        assert today_of(s, s.sign_in())["captures"]["state"] == "ok"
+
+
+@pytest.mark.parametrize("damage", [empty, missing], ids=lambda d: d.__name__)
+def test_a_profile_without_the_marker_starts_empty_a_documented_limit(captured_profile, damage):
+    """A profile made before the marker existed (or whose marker is gone too) cannot be told from a first start: it starts empty, and Today does
+    not say that notes were lost, because nothing shows that any were."""
+    root = records_root(captured_profile)
+    (root / "capture.db.used").unlink()
+    damage(root / CAPTURE_FILE)
+    with running(captured_profile) as s:
+        person = s.sign_in()
+        feed = today_of(s, person)
+        assert feed["captures"]["state"] == "ok" and not [i for i in feed["items"] if "Reminder" in i["user_title"]]
+        assert s.call("/api/projects/main/capture", headers=person)[1] == []
+
+
+def test_a_saved_reminder_that_is_due_is_in_todays_first_answer_after_a_restart(captured_profile):
+    """The undamaged profile. Before this, the first Today after a restart had no saved reminder (and said "Nothing needs you right now") until
+    the list of captures had been asked for: the intake, which holds them, was made on first use. Seen in the real UI on the published 0.1.9."""
+    with running(captured_profile) as s:
+        person = s.sign_in()
+        feed = today_of(s, person)                      # nothing else was asked for first
+        due = [i for i in feed["items"] if i["user_title"] == "Reminder: call John in 1 minute"]
+        assert due and due[0]["state"] == "needs_action", feed["items"]
+        assert feed["headline"] == "2 things need your decision.", feed["headline"]       # the waiting approval and the reminder
+        assert feed["captures"]["state"] == "ok"
+
+
+# in-process: the typed state of the intake, and the answers around it
+@pytest.fixture(autouse=True)
+def probe_every_time(monkeypatch):
+    """The answer of the store's readability probe is kept for a couple of seconds in the app; the tests ask every time."""
+    from agentic_os import capture
+    monkeypatch.setattr(capture, "PROBE_S", 0.0, raising=False)
+
+
+@pytest.fixture
+def capture_world(tmp_path, monkeypatch):
+    from tests._desktop_world import DesktopWorld
+    return DesktopWorld(tmp_path, monkeypatch, env={"AGENTIC_OS_CAPTURE_DB": str(tmp_path / "capture.db")})
+
+
+def _fresh_world(tmp_path, monkeypatch, damage):
+    from tests._desktop_world import DesktopWorld
+    target = tmp_path / "capture.db"
+    db = sqlite3.connect(target)                         # a store as the app makes it, with one note
+    db.execute("CREATE TABLE captures (tenant TEXT NOT NULL, project TEXT NOT NULL, id TEXT NOT NULL, actor TEXT NOT NULL, updated REAL NOT NULL, "
+               "doc TEXT NOT NULL, PRIMARY KEY (tenant, project, id))")
+    db.commit()
+    db.close()
+    damage(target)
+    return DesktopWorld(tmp_path, monkeypatch, env={"AGENTIC_OS_CAPTURE_DB": str(target)}), target
+
+
+@pytest.mark.parametrize("damage", [garbage, captures_other_columns], ids=lambda d: d.__name__)
+def test_an_unreadable_capture_store_is_a_typed_unavailable_state_not_a_500_and_the_file_is_untouched(tmp_path, monkeypatch, damage):
+    """Today still answers, and says in ``captures`` (the fields of the pending reader's state) that the saved notes cannot be read. The
+    capture routes answer 503 ``capture_unavailable``. The Quick Capture box is not offered. The headline is not touched by this (the PR proposes wording)."""
+    world, target = _fresh_world(tmp_path, monkeypatch, damage)
+    before = target.read_bytes()
+    feed = world.get("/api/projects/main/today")
+    assert feed.status_code == 200, feed.text
+    c = feed.json()["captures"]
+    assert c["state"] == "unavailable" and c["authoritative"] is False and c["reason"]
+    assert c["cannot_tell"] == "Reminder status unavailable \u2014 saved notes could not be read."
+    assert "Nothing needs you" not in feed.json()["headline"] and c["cannot_tell"] in feed.json()["headline"], "no all-clear over notes that cannot be read"
+    assert feed.json()["supports"]["capture"] is False
+    for r in (world.get("/api/projects/main/capture"), world.post("/api/projects/main/capture", {"content": "a note", "source": "manual"})):
+        assert r.status_code == 503 and r.json()["detail"]["error"] == "capture_unavailable", r.text
+    assert target.read_bytes() == before, "the file was not changed, not even its log mode"
+
+
+def test_a_capture_store_that_goes_read_only_answers_503_when_a_note_is_saved(capture_world, tmp_path):
+    if WINDOWS or ROOT_USER:
+        pytest.skip("needs a file that is open to be made read-only, as a person or another program can on this system")
+    first = capture_world.post("/api/projects/main/capture", {"content": "Call the bank about the card", "source": "manual"})
+    assert first.status_code == 200, first.text
+    restarted(capture_world)                              # the file is made read-only before the new process opens it
+    target = tmp_path / "capture.db"
+    mode = stat.S_IMODE(target.stat().st_mode)
+    for suffix in ("-wal", "-shm"):
+        if Path(str(target) + suffix).exists():
+            os.chmod(str(target) + suffix, stat.S_IREAD)
+    target.chmod(stat.S_IREAD)
+    try:
+        r = capture_world.post("/api/projects/main/capture", {"content": "Write to the bank", "source": "manual"})
+        assert r.status_code == 503 and r.json()["detail"]["error"] == "capture_unavailable", r.text
+    finally:
+        target.chmod(mode)
+        for suffix in ("-wal", "-shm"):
+            if Path(str(target) + suffix).exists():
+                os.chmod(str(target) + suffix, mode)
+
+
+def test_a_due_reminder_is_in_the_first_feed_after_a_restart_without_asking_for_the_captures(capture_world, tmp_path):
+    out = capture_world.post("/api/projects/main/capture", {"content": "Remind me to call John in 1 minute", "source": "manual"})
+    assert out.status_code == 200, out.text
+    make_reminder_due(tmp_path / "capture.db")
+    restarted(capture_world)
+    feed = capture_world.get("/api/projects/main/today").json()          # the first request of the new process
+    assert [i["state"] for i in feed["items"] if i["user_title"] == "Reminder: call John in 1 minute"] == ["needs_action"]
+    assert feed["headline"] == "1 thing needs your decision." and feed["captures"]["state"] == "ok"
+
+
+# ── saves that fail, reminders loaded before Today answers, and a store that comes back ────────────────────────────
+def restarted(world) -> None:
+    """The app process starting again: the old one's connection to the file is closed first (a process that ends does that), then a new app."""
+    store = getattr(world.provider, "_cstore", None)
+    if store is not None:
+        store._db.close()
+    world.restart()
+
+
+def notes_in_file(path: Path) -> int:
+    db = sqlite3.connect(path)
+    try:
+        return db.execute("SELECT COUNT(*) FROM captures").fetchone()[0]
+    finally:
+        db.close()
+
+
+REMINDER = {"content": "Remind me to call John in 1 minute", "source": "manual"}
+
+
+def reminder_items(world) -> list:
+    return [i for i in world.get("/api/projects/main/today").json()["items"] if i["user_title"].startswith("Reminder:")]
+
+
+@pytest.mark.parametrize("when", ["during the write", "after the write"])
+def test_a_save_that_fails_leaves_no_note_and_no_reminder_returns_the_input_and_the_retry_works(capture_world, tmp_path, monkeypatch, when):
+    """A note that is not saved is not in the list, not in Today's reminders and not in the file; the error carries what was typed; sending it again
+    saves it once. For the failure after the write, the row that did land is taken back."""
+    from agentic_os.capture import CaptureStore, CaptureStoreError
+    real = CaptureStore.save
+    failures = []
+
+    def failing(self, tenant, project, doc, at):
+        if not failures:
+            failures.append(doc["id"])
+            if when == "after the write":
+                real(self, tenant, project, doc, at)
+            raise CaptureStoreError("the disk is full")
+        return real(self, tenant, project, doc, at)
+    capture_world.get("/api/projects/main/today")                       # the store is open: its file exists
+    monkeypatch.setattr(CaptureStore, "save", failing)
+    r = capture_world.post("/api/projects/main/capture", REMINDER)
+    assert r.status_code == 503 and r.json()["detail"]["error"] == "capture_unavailable", r.text
+    assert r.json()["detail"]["draft"] == REMINDER, "what the person typed comes back, to be shown again"
+    assert capture_world.get("/api/projects/main/capture").json() == [], "no phantom note"
+    assert reminder_items(capture_world) == [], "no phantom reminder"
+    assert notes_in_file(tmp_path / "capture.db") == 0, "and nothing in the file"
+    again = capture_world.post("/api/projects/main/capture", REMINDER)
+    assert again.status_code == 200, again.text
+    assert [c["content"] for c in capture_world.get("/api/projects/main/capture").json()] == [REMINDER["content"]]
+    assert len(reminder_items(capture_world)) == 1 and notes_in_file(tmp_path / "capture.db") == 1, "saved once"
+
+
+def test_an_archive_that_fails_to_save_leaves_the_note_as_it_was(capture_world, tmp_path, monkeypatch):
+    from agentic_os.capture import CaptureStore, CaptureStoreError
+    note = capture_world.post("/api/projects/main/capture", {"content": "Call the bank about the card", "source": "manual"}).json()
+    real = CaptureStore.save
+    monkeypatch.setattr(CaptureStore, "save", lambda self, *a, **k: (_ for _ in ()).throw(CaptureStoreError("the disk is full")))
+    r = capture_world.post(f"/api/projects/main/capture/{note['id']}/archive", {})
+    assert r.status_code == 503, r.text
+    monkeypatch.setattr(CaptureStore, "save", real)
+    listed = capture_world.get("/api/projects/main/capture").json()
+    assert [(c["id"], c["status"]) for c in listed] == [(note["id"], note["status"])] and note["status"] != "archived"
+    assert capture_world.post(f"/api/projects/main/capture/{note['id']}/archive", {}).status_code == 200
+
+
+def _due_reminder_then_restart(world, tmp_path) -> None:
+    assert world.post("/api/projects/main/capture", REMINDER).status_code == 200
+    make_reminder_due(tmp_path / "capture.db")
+    restarted(world)
+
+
+def _read_feeds(world, readers: int, *, started=None) -> list:
+    """The first Today of a new run, asked for by ``readers`` requests at the same moment (each its own sign-in), as a page does when Today and its
+    notifications are asked together. Returns what each was answered."""
+    import threading
+    clients = [world.session()[0] for _ in range(readers)]
+    gate, answers = threading.Barrier(readers), [None] * readers
+
+    def ask(i: int) -> None:
+        gate.wait(30)
+        answers[i] = world.get("/api/projects/main/today", client=clients[i]).json()
+    threads = [threading.Thread(target=ask, args=(i,)) for i in range(readers)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(120)
+    return answers
+
+
+def _reminder_states(feed: dict) -> list:
+    return [i["state"] for i in feed["items"] if i["user_title"] == "Reminder: call John in 1 minute"]
+
+
+def test_two_first_requests_at_once_both_carry_the_saved_reminder_and_it_is_built_once(capture_world, tmp_path, monkeypatch):
+    import threading
+    from agentic_os.capture import CaptureStore
+    _due_reminder_then_restart(capture_world, tmp_path)
+    loads, real = [], CaptureStore.load
+
+    def slow(self, tenant, project):
+        loads.append(1)
+        threading.Event().wait(0.3)                               # a build that is not instant
+        return real(self, tenant, project)
+    monkeypatch.setattr(CaptureStore, "load", slow)
+    first, second = _read_feeds(capture_world, 2)
+    for feed in (first, second):
+        assert feed["captures"]["state"] == "ok" and _reminder_states(feed) == ["needs_action"], feed["captures"]
+        assert "Nothing needs you" not in feed["headline"]
+    assert len(loads) == 1, "one build, shared"
+
+
+def test_a_slow_build_makes_the_second_request_wait_for_it_and_then_carry_the_reminder(capture_world, tmp_path, monkeypatch):
+    import threading
+    from agentic_os.capture import CaptureStore
+    _due_reminder_then_restart(capture_world, tmp_path)
+    entered, release, loads, real = threading.Event(), threading.Event(), [], CaptureStore.load
+
+    def slow(self, tenant, project):
+        loads.append(1)
+        entered.set()
+        assert release.wait(60)
+        return real(self, tenant, project)
+    monkeypatch.setattr(CaptureStore, "load", slow)
+    answers = {}
+    first_client = capture_world.session()[0]
+    reader = threading.Thread(target=lambda: answers.setdefault("first", capture_world.get("/api/projects/main/today", client=first_client).json()))
+    reader.start()
+    assert entered.wait(60), "the first reader never started loading"
+    threading.Timer(0.3, release.set).start()                     # the build ends while the second request is waiting for it
+    second = capture_world.get("/api/projects/main/today", client=capture_world.session()[0]).json()
+    reader.join(60)
+    assert second["captures"]["state"] == "ok" and _reminder_states(second) == ["needs_action"], second["captures"]
+    assert answers["first"]["captures"]["state"] == "ok" and _reminder_states(answers["first"]) == ["needs_action"]
+    assert len(loads) == 1
+
+
+def test_a_build_slower_than_the_bound_is_loading_with_no_items_and_no_all_clear_and_the_next_read_carries_the_reminder(capture_world, tmp_path,
+                                                                                                                        monkeypatch):
+    import threading
+    from agentic_os import capture
+    from agentic_os.capture import LOADING_TEXT, CaptureStore
+    _due_reminder_then_restart(capture_world, tmp_path)
+    monkeypatch.setattr(capture, "INTAKE_WAIT_S", 0.2)
+    entered, release, loads, real = threading.Event(), threading.Event(), [], CaptureStore.load
+
+    def stuck(self, tenant, project):
+        loads.append(1)
+        entered.set()
+        assert release.wait(60)
+        return real(self, tenant, project)
+    monkeypatch.setattr(CaptureStore, "load", stuck)
+    answers = {}
+    first_client = capture_world.session()[0]
+    reader = threading.Thread(target=lambda: answers.setdefault("first", capture_world.get("/api/projects/main/today", client=first_client).json()))
+    reader.start()
+    try:
+        assert entered.wait(60)
+        meanwhile = capture_world.get("/api/projects/main/today", client=capture_world.session()[0]).json()
+        assert meanwhile["captures"]["state"] == "loading" and meanwhile["captures"]["cannot_tell"] == LOADING_TEXT
+        assert meanwhile["items"] == [] and "Nothing needs you" not in meanwhile["headline"] and LOADING_TEXT in meanwhile["headline"]
+    finally:
+        release.set()
+        reader.join(60)
+    after = capture_world.get("/api/projects/main/today", client=capture_world.session()[0]).json()
+    assert after["captures"]["state"] == "ok" and _reminder_states(after) == ["needs_action"]
+    assert len(loads) == 1, "never built twice"
+
+
+def test_a_build_that_fails_is_unavailable_to_every_request_that_waited_for_it_and_is_tried_again_after(capture_world, tmp_path, monkeypatch):
+    import threading
+    from agentic_os.capture import UNAVAILABLE_TEXT, CaptureStore, CaptureStoreError
+    _due_reminder_then_restart(capture_world, tmp_path)
+    loads, real = [], CaptureStore.load
+
+    def failing(self, tenant, project):
+        loads.append(1)
+        threading.Event().wait(0.3)
+        raise CaptureStoreError("a saved note cannot be read")
+    monkeypatch.setattr(CaptureStore, "load", failing)
+    first, second = _read_feeds(capture_world, 2)
+    for feed in (first, second):
+        assert feed["captures"]["state"] == "unavailable" and feed["captures"]["cannot_tell"] == UNAVAILABLE_TEXT, feed["captures"]
+        assert feed["items"] == [] and "Nothing needs you" not in feed["headline"]
+    assert len(loads) == 1, "the second request shared the failure, it did not build again"
+    monkeypatch.setattr(CaptureStore, "load", real)
+    after = capture_world.get("/api/projects/main/today", client=capture_world.session()[0]).json()
+    assert after["captures"]["state"] == "ok" and _reminder_states(after) == ["needs_action"], "the next request builds again, with nothing lost"
+
+
+def test_a_request_after_a_failed_build_builds_again_even_when_the_clock_cannot_tell_them_apart(capture_world, tmp_path, monkeypatch):
+    """Windows' monotonic clock ticks about every 16 ms: a request asked just after a failed build can carry the same reading as the failure.
+    Whether a request waited for a build or came after it is decided by counting builds, not by comparing times (seen failing on windows-2022)."""
+    import threading
+    import agentic_os.today as today_module
+    from agentic_os.capture import UNAVAILABLE_TEXT, CaptureStore, CaptureStoreError
+    _due_reminder_then_restart(capture_world, tmp_path)
+    real = CaptureStore.load
+    monkeypatch.setattr(today_module.time, "monotonic", lambda: 1000.0)   # a clock that never moves
+
+    def failing(self, tenant, project):
+        raise CaptureStoreError("a saved note cannot be read")
+    monkeypatch.setattr(CaptureStore, "load", failing)
+    first = capture_world.get("/api/projects/main/today", client=capture_world.session()[0]).json()
+    assert first["captures"]["state"] == "unavailable" and first["captures"]["cannot_tell"] == UNAVAILABLE_TEXT
+    monkeypatch.setattr(CaptureStore, "load", real)
+    after = capture_world.get("/api/projects/main/today", client=capture_world.session()[0]).json()
+    assert after["captures"]["state"] == "ok" and _reminder_states(after) == ["needs_action"], "the next request builds again, with nothing lost"
+    assert threading.active_count() >= 1
+
+
+def test_an_unreadable_store_that_becomes_readable_again_is_used_by_the_next_request_with_nothing_lost_or_doubled(tmp_path, monkeypatch):
+    from tests._desktop_world import DesktopWorld
+    if WINDOWS or ROOT_USER:
+        pytest.skip("permissions do not stop root, and chmod does not make a file unreadable on Windows")
+    target = tmp_path / "capture.db"
+    world = DesktopWorld(tmp_path, monkeypatch, env={"AGENTIC_OS_CAPTURE_DB": str(target)})
+    assert world.post("/api/projects/main/capture", REMINDER).status_code == 200
+    make_reminder_due(target)
+    restarted(world)
+    mode = stat.S_IMODE(target.stat().st_mode)
+    target.chmod(0)
+    try:
+        feed = world.get("/api/projects/main/today").json()
+        assert feed["captures"]["state"] == "unavailable" and feed["captures"]["cannot_tell"] in feed["headline"] and "Nothing needs you" not in feed["headline"] and feed["items"] == []
+        assert world.get("/api/projects/main/capture").status_code == 503
+    finally:
+        target.chmod(mode)
+    feed = world.get("/api/projects/main/today").json()                     # no restart
+    assert feed["captures"]["state"] == "ok" and [i["state"] for i in feed["items"]] == ["needs_action"]
+    assert [c["content"] for c in world.get("/api/projects/main/capture").json()] == [REMINDER["content"]]
+    assert notes_in_file(target) == 1
+
+
+def test_a_locked_store_that_is_released_is_used_by_the_next_request_with_nothing_lost_or_doubled(tmp_path, monkeypatch):
+    from agentic_os import capture
+    from tests._desktop_world import DesktopWorld
+    target = tmp_path / "capture.db"
+    world = DesktopWorld(tmp_path, monkeypatch, env={"AGENTIC_OS_CAPTURE_DB": str(target)})
+    assert world.post("/api/projects/main/capture", REMINDER).status_code == 200
+    make_reminder_due(target)
+    restarted(world)
+    monkeypatch.setattr(capture, "BUSY_S", 0.5)                              # a locked file is waited for this long, not 30 s
+    with locked(target):
+        feed = world.get("/api/projects/main/today").json()
+        assert feed["captures"]["state"] == "unavailable" and feed["captures"]["cannot_tell"] in feed["headline"]
+        assert "locked" in feed["captures"]["reason"]
+        assert world.post("/api/projects/main/capture", {"content": "Call the bank", "source": "manual"}).status_code == 503
+    feed = world.get("/api/projects/main/today").json()
+    assert feed["captures"]["state"] == "ok" and [i["state"] for i in feed["items"]] == ["needs_action"]
+    assert world.post("/api/projects/main/capture", {"content": "Call the bank", "source": "manual"}).status_code == 200
+    assert notes_in_file(target) == 2, "the first note once, and the retried one once"
+
+
+@pytest.mark.parametrize("damage", [missing, empty, delete_rows], ids=lambda d: d.__name__)
+def test_a_store_that_lost_its_notes_is_unavailable_in_todays_feed_and_not_an_empty_list(capture_world, tmp_path, damage):
+    """Evidence the product has: capture.db.used, written when the first note was saved. With it, a file that holds none is a loss."""
+    from agentic_os.capture import UNAVAILABLE_TEXT
+    assert capture_world.post("/api/projects/main/capture", REMINDER).status_code == 200
+    target = tmp_path / "capture.db"
+    assert (tmp_path / "capture.db.used").exists()
+    restarted(capture_world)
+    damage(target)
+    feed = capture_world.get("/api/projects/main/today").json()
+    assert feed["captures"]["state"] == "unavailable" and feed["captures"]["cannot_tell"] == UNAVAILABLE_TEXT, feed["captures"]
+    assert "none now" in feed["captures"]["reason"] and UNAVAILABLE_TEXT in feed["headline"] and feed["supports"]["capture"] is False
+    r = capture_world.post("/api/projects/main/capture", {"content": "A note", "source": "manual"})
+    assert r.status_code == 503, "nothing is saved over a store that lost its notes"
+
+
+def test_a_verified_fresh_profile_is_not_called_a_loss(capture_world, tmp_path):
+    feed = capture_world.get("/api/projects/main/today").json()
+    assert feed["captures"]["state"] == "ok" and not (tmp_path / "capture.db.used").exists()
+    assert capture_world.post("/api/projects/main/capture", {"content": "Call the bank", "source": "manual"}).status_code == 200
+    assert (tmp_path / "capture.db.used").exists(), "the first saved note is what makes an empty file a loss from then on"
+
+
+def test_a_store_that_breaks_while_the_app_runs_is_unavailable_in_the_next_feed_and_ok_again_when_put_back(capture_world, tmp_path):
+    """The reads that decide the state look at the file, not at what the process remembers: after the file is cut to nothing (its log folded in
+    first, so that it is the main file that is damaged), the feed says ``unavailable`` and the list of captures answers 503; put back byte for byte, both
+    recover with no restart, and nothing is lost or doubled."""
+    target = tmp_path / "capture.db"
+    assert capture_world.post("/api/projects/main/capture", REMINDER).status_code == 200
+    db = sqlite3.connect(target)
+    db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    db.close()
+    good = target.read_bytes()
+    assert capture_world.get("/api/projects/main/today").json()["captures"]["state"] == "ok"
+    os.truncate(target, 0)
+    feed = capture_world.get("/api/projects/main/today").json()
+    assert feed["captures"]["state"] == "unavailable" and "Nothing needs you" not in feed["headline"] and feed["supports"]["capture"] is False
+    assert capture_world.get("/api/projects/main/capture").status_code == 503, "not served from memory"
+    target.write_bytes(good)
+    assert capture_world.get("/api/projects/main/today").json()["captures"]["state"] == "ok"
+    assert [c["content"] for c in capture_world.get("/api/projects/main/capture").json()] == [REMINDER["content"]]
+    assert notes_in_file(target) == 1
+
+
+def test_a_store_file_that_is_removed_and_put_back_while_the_app_runs_is_unavailable_and_then_used_again(capture_world, tmp_path):
+    if WINDOWS:
+        pytest.skip("Windows does not allow this on a file that is open")
+    target = tmp_path / "capture.db"
+    assert capture_world.post("/api/projects/main/capture", REMINDER).status_code == 200
+    db = sqlite3.connect(target)
+    db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    db.close()
+    good = target.read_bytes()
+    target.unlink()
+    for suffix in ("-wal", "-shm"):
+        Path(str(target) + suffix).unlink(missing_ok=True)
+    assert capture_world.get("/api/projects/main/today").json()["captures"]["state"] == "unavailable"
+    target.write_bytes(good)                                    # a new file: the connection is made again
+    assert capture_world.get("/api/projects/main/today").json()["captures"]["state"] == "ok"
+    saved = capture_world.post("/api/projects/main/capture", {"content": "Call the bank", "source": "manual"})
+    assert saved.status_code == 200 and notes_in_file(target) == 2, "a save after it is back goes to the file that is there"
