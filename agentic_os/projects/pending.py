@@ -39,6 +39,7 @@ OK, UNAVAILABLE, STALE, FORBIDDEN, UNSUPPORTED = "ok", "unavailable", "stale", "
 _LOG = logging.getLogger("agentic_os.projects.pending")
 NOT_THE_PERSON = "approvals are shown only to the person at the app"
 UNREADABLE = "the approvals could not be read"
+UNUSABLE = "the approval records are damaged or cannot be used"
 NO_READER = "no pending reader for this deployment"
 
 
@@ -134,8 +135,10 @@ def unsupported() -> Pending:
 class PendingDecisions:
     """The single reader of the approval center for the person at the app."""
 
-    def __init__(self, center: ApprovalCenter, *, clock: Callable[[], float] = time.time, epoch: Callable[[], str] = lambda: "") -> None:
+    def __init__(self, center: ApprovalCenter, *, clock: Callable[[], float] = time.time, epoch: Callable[[], str] = lambda: "",
+                 health: Callable[[], str] = lambda: "") -> None:
         self.center, self.clock, self.epoch = center, clock, epoch
+        self.health = health        # "" while the approval records are usable, else why not: a list read from a bad record is not an answer
         self._lock = threading.Lock()
         # the last read that had no problem, per (person, session): (session, epoch, when, cards). The session object is held so a
         # reused ``id`` can never be mistaken for it.
@@ -148,6 +151,14 @@ class PendingDecisions:
             now_epoch = self.epoch()
         except Exception:  # noqa: BLE001  (an authorization state that cannot be read is a change: keep nothing from before)
             now_epoch = "?" + str(time.time())
+        try:
+            wrong = self.health()
+        except Exception as e:  # noqa: BLE001  (a check that cannot be made is a record that cannot be trusted)
+            _LOG.warning("the approval records could not be checked: %s", type(e).__name__)
+            return self._lapse(person, session, now_epoch, UNREADABLE)
+        if wrong:
+            _LOG.warning("the approval records cannot be used: %s", wrong)
+            return self._lapse(person, session, now_epoch, f"{UNUSABLE}: {wrong}")
         try:
             listing = self.center.listing(person, recent=recent)
         except Exception as e:  # noqa: BLE001  (a store that cannot be read is "unknown", never "empty")

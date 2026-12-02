@@ -27,8 +27,11 @@ use std::time::{Duration, Instant};
 pub const PROTO: &str = "agentic-os-local-capability/1";
 const HANDSHAKE_CONTEXT: &str = "agentic-os-handshake-v1";
 const MINT_CONTEXT: &str = "agentic-os-mint-v1";
-/// A hand-off line is about 330 bytes; anything past this is refused instead of buffered.
-pub const MAX_HANDOFF_LINE: usize = 4096;
+/// A `ready` line is about 330 bytes; an `error` line may carry a diagnostic for the person to read
+/// (`report`, at most 16,000 bytes on the wire). Anything past this is refused instead of buffered.
+pub const MAX_HANDOFF_LINE: usize = 16 * 1024;
+/// How much of a diagnostic the window shows.
+const MAX_REPORT_CHARS: usize = 12_000;
 /// Handshake/mint responses are tiny JSON objects.
 const MAX_RESPONSE: usize = 16 * 1024;
 /// Total budget for one HTTP exchange with the sidecar.
@@ -205,6 +208,14 @@ pub enum HandoffError {
     BindFailed(String),
     /// Any other `event":"error"` record.
     Rejected(String),
+    /// An `error` record with a `report`: the sidecar's own words for the person (what is wrong, where,
+    /// what was not done, what they can do), shown as written. No secret is in it: none was made yet.
+    Diagnostic(String),
+}
+
+/// A report keeps its line breaks; every other control character is dropped.
+fn sanitize_report(s: &str) -> String {
+    s.chars().filter(|c| *c == '\n' || !c.is_control()).take(MAX_REPORT_CHARS).collect()
 }
 
 fn sanitize(s: &str, max: usize) -> String {
@@ -236,6 +247,10 @@ pub fn parse_handoff_line(line: &[u8]) -> Result<Handoff, HandoffError> {
         Some("error") => {
             let code = sanitize(obj.get("code").and_then(Value::as_str).unwrap_or("unknown"), 40);
             let detail = sanitize(obj.get("detail").and_then(Value::as_str).unwrap_or(""), 200);
+            let report = sanitize_report(obj.get("report").and_then(Value::as_str).unwrap_or(""));
+            if code != "bind_failed" && !report.trim().is_empty() {
+                return Err(HandoffError::Diagnostic(report));
+            }
             return Err(if code == "bind_failed" {
                 HandoffError::BindFailed(detail)
             } else {
@@ -829,6 +844,26 @@ pub(crate) mod tests {
         );
         let l = "{\"v\":1,\"event\":\"error\",\"code\":\"x\",\"detail\":\"a\\u0007b\"}";
         assert_eq!(parse_handoff_line(l.as_bytes()).unwrap_err(), HandoffError::Rejected("x: ab".into()), "control chars dropped");
+    }
+
+    #[test]
+    fn handoff_error_with_a_report_is_kept_whole_with_its_lines() {
+        let report = format!("did not start.\n\nWhat is wrong:\n- requests.sqlite: empty.\n  Where: /data/{}\n\u{7}end", "x".repeat(5000));
+        let line = serde_json::json!({"v": 1, "event": "error", "code": "approval_store_unusable", "detail": "short", "report": report}).to_string();
+        assert!(line.len() > 4096 && line.len() <= MAX_HANDOFF_LINE);
+        match parse_handoff_line(line.as_bytes()).unwrap_err() {
+            HandoffError::Diagnostic(r) => {
+                assert!(r.contains("What is wrong:\n- requests.sqlite: empty.\n  Where: /data/"), "line breaks are kept");
+                assert!(r.ends_with("\nend") && !r.contains('\u{7}'), "other control characters are dropped");
+            }
+            other => panic!("expected Diagnostic, got {other:?}"),
+        }
+        let mut data = line.into_bytes();
+        data.push(b'\n');
+        assert!(matches!(read_handoff(Cursor::new(data), Duration::from_secs(2)), Err(HandoffError::Diagnostic(_))));
+        // an empty report falls back to the one-line form
+        let l = br#"{"v":1,"event":"error","code":"x","detail":"d","report":"  "}"#;
+        assert_eq!(parse_handoff_line(l).unwrap_err(), HandoffError::Rejected("x: d".into()));
     }
 
     #[test]
