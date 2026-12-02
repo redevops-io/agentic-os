@@ -592,7 +592,7 @@ def test_the_installed_uninstaller_is_found_through_the_products_own_entry_and_v
     ps1 = (Path(wps.__file__).resolve().parent / "find_installed_uninstaller.ps1").read_text()
     assert "Uninstall" in ps1 and "redevops-sidecar.exe" in ps1 and "$found.Count -ne 1" in ps1
     if arch == "x64":
-        assert "post-sign-installed" in body and "tested.json" in body and "uninstaller-result.json" in body
+        assert "--out post-sign-installed/uninstaller-result.json" in body and "post-sign-installed/tested.json" in body and "name: post-sign-installed" in body
         gate = next(g for g in json.loads((Path(wps.__file__).resolve().parents[2] / "packaging" / "acceptance" / "required_gates.json").read_text())["manual_gates"] if g["id"] == "windows-signed-uninstaller")
         assert gate["dir"] == "windows-post-sign-installed" and gate["file"] == "uninstaller-result.json" and gate["variant"] == "windows-x64 (nsis exe)"
 
@@ -613,3 +613,51 @@ def test_the_release_publication_binds_the_post_sign_results_by_hash_and_does_no
     assert "windows-link-check" in publish and "--results post-sign/post-sign-results.json" in publish
     if "manifest-check" not in publish:
         assert "manifest-check is run by whoever assembles the final manifest" in brief
+
+
+# ── found on a Windows runner (the signing trial) ────────────────────────────────────────────────────────────────────────────
+
+def test_the_short_names_the_bundler_makes_up_at_every_build_do_not_make_two_msis_differ():
+    """'2y4d_fpm.md|NOTICES_MISSING.md' against '1_wcjikc.txt|THIRD_PARTY_NOTICES.txt': the 8.3 part is new at every build, the long name is the file."""
+    base = dump()
+    base["tables"]["File"]["rows"] = [["Path", "C1", "k4d_fpm.md|NOTICES.md", "10", "1"], ["PathFile_I" + "a" * 32, "C2", "7-dqdpu8.md|LICENSING.md", "20", "2"]]
+    base["tables"]["Directory"] = {"columns": ["Directory", "Directory_Parent", "DefaultDir"], "rows": [["I" + "d" * 32, "INSTALLDIR", "xyz123|Licenses"]]}
+    other = json.loads(json.dumps(base))
+    other["tables"]["File"]["rows"] = [["Path", "C1", "q9w8e7r6.md|NOTICES.md", "10", "2"], ["PathFile_I" + "b" * 32, "C2", "a1b2c3d4.md|LICENSING.md", "20", "1"]]
+    other["tables"]["Directory"]["rows"] = [["I" + "e" * 32, "INSTALLDIR", "u8i7o6|Licenses"]]
+    assert wmt.compare(base, other, MANIFEST, {"Binary.x": "1" * 64}, {"Binary.x": "1" * 64})["ok"]
+    other["tables"]["File"]["rows"][0] = ["Path", "C1", "q9w8e7r6.md|NOTICE.md", "10", "2"]                     # another LONG name is another file
+    r = wmt.compare(base, other, MANIFEST, {"Binary.x": "1" * 64}, {"Binary.x": "1" * 64})
+    assert not r["ok"] and any("table File" in p for p in r["problems"])
+    other["tables"]["File"]["rows"][0] = ["Path", "C1", "k4d_fpm.md|NOTICES.md", "10", "2"]
+    other["tables"]["Directory"]["rows"] = [["I" + "e" * 32, "INSTALLDIR", "u8i7o6|Elsewhere"]]
+    assert any("table Directory" in p for p in wmt.compare(base, other, MANIFEST, {"Binary.x": "1" * 64}, {"Binary.x": "1" * 64})["problems"])
+
+
+def test_the_cabinet_is_not_compared_as_a_blob_and_the_package_copy_msiexec_writes_is_dropped(tmp_path, monkeypatch):
+    seven = tmp_path / "7z"
+    seven.write_text("#!/usr/bin/env python3\nimport sys, os\nout=[a for a in sys.argv if a.startswith('-o')][0][2:]\nos.makedirs(out, exist_ok=True)\n"
+                     "open(out + '/app.cab', 'wb').write(b'cab')\nopen(out + '/Binary.WixUIWixca', 'wb').write(b'dll')\nopen(out + '/!Property', 'wb').write(b'table')\nopen(out + '/[5]SummaryInformation', 'wb').write(b'x')\n")
+    seven.chmod(seven.stat().st_mode | stat.S_IXUSR)
+    got = wmt.streams(str(seven), str(tmp_path / "x.msi"))
+    assert list(got) == ["Binary.WixUIWixca"]
+    root = tmp_path / "extract"
+    (root / "PFiles").mkdir(parents=True)
+    (root / "Agentic Apps_0.1.9_x64_en-US.msi").write_bytes(b"the package copy")
+    (root / "PFiles" / "keep.msi").write_bytes(b"a payload that happens to end in .msi")
+    wps.drop_admin_copy(str(root))
+    assert not (root / "Agentic Apps_0.1.9_x64_en-US.msi").exists() and (root / "PFiles" / "keep.msi").exists()
+
+
+def test_no_powershell_string_has_a_variable_followed_by_a_colon():
+    """Found on a Windows runner: "... beside $un: ..." is a parse error (a drive-qualified variable name). The PowerShell here cannot be run on a developer machine, so the pattern is looked for."""
+    bad = re.compile(r'"[^"\n]*\$(?!env:|global:|script:|local:|private:)[A-Za-z_][A-Za-z0-9_]*:[^"\n]*"')
+    texts = {p.name: p.read_text() for p in Path(wps.__file__).resolve().parent.glob("*.ps1")}
+    for fn in list(SIGNING.values()) + list(PREBUILD.values()):
+        for jname, job in load(fn)["jobs"].items():
+            for s in job["steps"]:
+                if s.get("shell") == "pwsh":
+                    texts[f"{fn}:{jname}:{s.get('name')}"] = s.get("run", "")
+    assert len(texts) >= 4
+    for name, body in texts.items():
+        assert not bad.search(body), (name, bad.search(body).group(0))

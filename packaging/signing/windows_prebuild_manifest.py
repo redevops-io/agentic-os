@@ -66,16 +66,43 @@ def pe_layout(data: bytes) -> Tuple[int, int, int, int]:
     return opt + 64, cert_entry, cert_off, cert_size
 
 
-def authenticode_digest(path) -> str:
+def _digest(data: bytes, layout: Tuple[int, int, int, int], end: int) -> str:
+    checksum, entry, _, _ = layout
+    return sha256_bytes(b"".join([data[:checksum], data[checksum + 4:entry], data[entry + 8:end]]))
+
+
+def authenticode_digest(path, unsigned_size: Optional[int] = None) -> str:
+    """The PE Authenticode digest: sha256 over the file without the checksum field, the certificate-table entry and the certificate table.
+
+    A signer pads the file to a multiple of 8 bytes before it appends the certificate table, so a signed file is longer than the file that was signed. The padding is not guessed from
+    trailing zeros (a PyInstaller archive can end in zeros of its own: seen on the arm64 sidecar, 40172557 bytes before and 40172560 after): a SIGNED file is only digested together with
+    the size of its unsigned self, which must leave 0 to 7 zero bytes before the certificate table. An unsigned file is digested whole."""
     data = Path(path).read_bytes()
-    checksum, entry, cert_off, cert_size = pe_layout(data)
-    end = cert_off if cert_off and cert_size else len(data)
-    body = data[:end]
-    stripped = 0
-    while body.endswith(b"\0") and stripped < 7 and len(body) > entry + 8:
-        body, stripped = body[:-1], stripped + 1                      # the padding a signer adds before the certificate table
-    parts = [body[:checksum], body[checksum + 4:entry], body[entry + 8:]]
-    return sha256_bytes(b"".join(parts))
+    layout = pe_layout(data)
+    cert_off, cert_size = layout[2], layout[3]
+    if not (cert_off and cert_size):
+        return _digest(data, layout, len(data))
+    if unsigned_size is None:
+        raise Refuse(f"{os.path.basename(str(path))} is signed: its digest is only comparable with the size of the unsigned file it was made from")
+    pad = cert_off - unsigned_size
+    if not 0 <= pad < 8 or any(data[unsigned_size:cert_off]):
+        raise Refuse(f"{os.path.basename(str(path))}: the {pad} bytes between the unsigned size {unsigned_size} and the certificate table at {cert_off} are not 0 to 7 zero bytes of padding")
+    return _digest(data, layout, unsigned_size)
+
+
+def match_payload(path, payloads: List[dict]) -> Optional[dict]:
+    """The payload of the manifest this file is: the unsigned file itself (same digest and size), or a signed file whose unsigned self it is (same digest at that payload's size)."""
+    data = Path(path).read_bytes()
+    layout = pe_layout(data)
+    cert_off, cert_size = layout[2], layout[3]
+    if not (cert_off and cert_size):
+        d = _digest(data, layout, len(data))
+        return next((p for p in payloads if p["authenticode_digest"] == d and int(p["size"]) == len(data)), None)
+    for p in payloads:
+        pad = cert_off - int(p["size"])
+        if 0 <= pad < 8 and not any(data[int(p["size"]):cert_off]) and _digest(data, layout, int(p["size"])) == p["authenticode_digest"]:
+            return p
+    return None
 
 
 def pe_machine(path) -> int:
@@ -306,7 +333,6 @@ def signed_payloads(a: argparse.Namespace) -> List[str]:
     """Every file in --signed (the signed payloads) is a qualified payload with a signature, and every payload of the manifest is there once."""
     m = json.loads(Path(a.manifest).read_text(encoding="utf-8"))
     problems: List[str] = []
-    by_digest = {p["authenticode_digest"]: p for p in m["payloads"]}
     seen = {}
     for dirpath, _, names in os.walk(a.signed):
         for n in names:
@@ -314,13 +340,12 @@ def signed_payloads(a: argparse.Namespace) -> List[str]:
             if not n.lower().endswith(".exe"):
                 continue
             try:
-                d = authenticode_digest(f)
+                p = match_payload(f, m["payloads"])
             except Refuse as e:
                 problems.append(f"{n}: {e}")
                 continue
-            p = by_digest.get(d)
             if p is None:
-                problems.append(f"{n}: not one of the qualified payloads (authenticode digest {d[:12]})")
+                problems.append(f"{n}: not one of the qualified payloads (no payload of the manifest has this digest at its size)")
             elif not has_signature(f):
                 problems.append(f"{n}: the payload is not signed")
             elif p["role"] in seen:
@@ -362,7 +387,7 @@ def state_compare(a: argparse.Namespace) -> List[str]:
             problems.append(f"changed, and not a signable payload: {rel}")
         else:
             try:
-                if not has_signature(after[rel]) or authenticode_digest(after[rel]) != p["authenticode_digest"]:
+                if not has_signature(after[rel]) or authenticode_digest(after[rel], int(p["size"])) != p["authenticode_digest"]:
                     problems.append(f"{rel}: a payload changed beyond its signature")
             except Refuse as e:
                 problems.append(f"{rel}: {e}")
@@ -383,6 +408,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     v.add_argument("--seven-zip", default=None, help="7-Zip: also recompute the WebView2 offline installer hashes from the installers")
     d = sub.add_parser("digest")
     d.add_argument("file")
+    d.add_argument("--unsigned-size", type=int, help="needed for a signed file: the size of the unsigned file it was made from")
     sg = sub.add_parser("signed")
     sg.add_argument("--manifest", required=True)
     sg.add_argument("--signed", required=True)
@@ -393,7 +419,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     a = ap.parse_args(argv)
     try:
         if a.cmd == "digest":
-            print(authenticode_digest(a.file))
+            print(authenticode_digest(a.file, getattr(a, "unsigned_size", None)))
             return 0
         if a.cmd == "build":
             Path(a.out).write_text(json.dumps(build(a), indent=1, sort_keys=True) + "\n", encoding="utf-8")

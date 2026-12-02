@@ -58,11 +58,44 @@ def test_a_signature_does_not_change_the_authenticode_digest_and_any_other_chang
     for pe32plus in (True, False):
         base = make_pe(b"the launcher code", overlay=b"PYINSTALLER-ARCHIVE" * 5, pe32plus=pe32plus)
         unsigned, signed = pe_path("u.exe", base), pe_path("s.exe", sign(base))
+        size = len(base)
         assert wpm.sha256_file(unsigned) != wpm.sha256_file(signed)
-        assert wpm.authenticode_digest(unsigned) == wpm.authenticode_digest(signed) and wpm.has_signature(signed) and not wpm.has_signature(unsigned)
+        assert wpm.authenticode_digest(unsigned) == wpm.authenticode_digest(signed, size) and wpm.has_signature(signed) and not wpm.has_signature(unsigned)
         assert wpm.authenticode_digest(pe_path("a.exe", make_pe(b"the launcher codf", overlay=b"PYINSTALLER-ARCHIVE" * 5, pe32plus=pe32plus))) != wpm.authenticode_digest(unsigned)
         assert wpm.authenticode_digest(pe_path("b.exe", make_pe(b"the launcher code", overlay=b"PYINSTALLER-ARCHIVE" * 5 + b"X", pe32plus=pe32plus))) != wpm.authenticode_digest(unsigned)
-        assert wpm.authenticode_digest(pe_path("c.exe", sign(make_pe(b"the launcher code", overlay=b"PYINSTALLER-ARCHIVF" * 5, pe32plus=pe32plus)))) != wpm.authenticode_digest(unsigned)
+        assert wpm.authenticode_digest(pe_path("c.exe", sign(make_pe(b"the launcher code", overlay=b"PYINSTALLER-ARCHIVF" * 5, pe32plus=pe32plus))), size) != wpm.authenticode_digest(unsigned)
+
+
+@pytest.mark.parametrize("tail", [0, 1, 3, 7, 8, 13])
+def test_a_file_that_ends_in_zeros_of_its_own_still_digests_the_same_signed_and_unsigned(pe_path, tail):
+    """Found on a Windows runner: the arm64 sidecar is 40172557 bytes, ends in zeros, and signtool padded it by 3. Stripping 'up to 7 trailing zeros' from both sides made the two differ."""
+    for body_len in range(0, 8):
+        base = make_pe(b"sidecar" + b"x" * body_len, overlay=b"ARCHIVE" * 3 + b"\0" * tail)
+        unsigned, signed = pe_path("u.exe", base), pe_path("s.exe", sign(base))
+        assert wpm.authenticode_digest(unsigned) == wpm.authenticode_digest(signed, len(base)), (tail, body_len, len(base) % 8)
+        payload = {"role": "sidecar", "size": len(base), "authenticode_digest": wpm.authenticode_digest(unsigned), "sha256": wpm.sha256_file(unsigned)}
+        assert wpm.match_payload(signed, [payload]) is payload and wpm.match_payload(unsigned, [payload]) is payload
+
+
+def test_a_signed_file_is_only_digested_with_the_size_of_the_file_it_was_made_from(pe_path):
+    base = make_pe(b"launcher", overlay=b"ARCHIVE" * 3)
+    signed = pe_path("s.exe", sign(base))
+    with pytest.raises(wpm.Refuse, match="size of the unsigned file"):
+        wpm.authenticode_digest(signed)
+    for wrong in (len(base) - 8, len(base) + 8, 0):
+        with pytest.raises(wpm.Refuse, match="padding"):
+            wpm.authenticode_digest(signed, wrong)
+    for near in (len(base) - 1, len(base) + 1):                      # inside the padding window: not refused, but not the unsigned file's digest either
+        try:
+            assert wpm.authenticode_digest(signed, near) != wpm.authenticode_digest(pe_path("u.exe", base))
+        except wpm.Refuse:
+            pass
+    padded = bytearray(sign(base))
+    cert_off = wpm.pe_layout(bytes(padded))[2]
+    if cert_off > len(base):
+        padded[len(base)] = 0xFF                                     # a non-zero byte where the signer's padding should be
+        assert wpm.match_payload(pe_path("p.exe", bytes(padded)), [{"role": "x", "size": len(base), "authenticode_digest": wpm.authenticode_digest(pe_path("q.exe", base))}]) is None
+    assert wpm.match_payload(signed, [{"role": "x", "size": len(base), "authenticode_digest": "0" * 64}]) is None
 
 
 def test_a_file_that_is_not_a_pe_is_refused(pe_path):
@@ -209,7 +242,7 @@ def test_the_expected_signature_modifications_are_the_only_ones_accepted(world, 
     ("an executable that is not a payload changed", lambda u, s: (s / "app" / "lib.dll").write_bytes(make_pe(b"another dll")), "not a signable payload"),
     ("a payload left unsigned", lambda u, s: (s / "app" / "agentic-r0prime.exe").write_bytes((u / "app" / "agentic-r0prime.exe").read_bytes()), "UNSIGNED"),
     ("a payload changed beyond its signature", lambda u, s: (s / "app" / "redevops-sidecar.exe").write_bytes(sign(make_pe(b"sidecar!", overlay=b"ARCHIVE" * 9))), "beyond its signature"),
-    ("a payload with a changed overlay", lambda u, s: (s / "app" / "redevops-sidecar.exe").write_bytes(sign(make_pe(b"sidecar", overlay=b"ARCHIVE" * 9 + b"Z"))), "beyond its signature"),
+    ("a payload with a changed overlay", lambda u, s: (s / "app" / "redevops-sidecar.exe").write_bytes(sign(make_pe(b"sidecar", overlay=b"ARCHIVE" * 9 + b"Z"))), "padding"),
     ("a payload changed and not signed", lambda u, s: (s / "app" / "agentic-r0prime.exe").write_bytes(make_pe(b"launcher!")), "no signature"),
 ])
 def test_every_unexpected_difference_fails_the_comparison(world, extracts, name, change, text):
@@ -332,7 +365,7 @@ def test_a_complete_signed_build_is_qualified_and_linked(signed_world):
     ("a signature that does not verify", lambda ns, w, ue, se, si: None, "signature verification"),
     ("an unexpected file in the signed installer", lambda ns, w, ue, se, si: (se / "app" / "extra.dll").write_bytes(b"x"), "unexpected in the signed installer"),
     ("a file missing from the signed installer", lambda ns, w, ue, se, si: (se / "app" / "readme.txt").unlink(), "missing from the signed installer"),
-    ("an executable changed beyond signing", lambda ns, w, ue, se, si: (se / "app" / "redevops-sidecar.exe").write_bytes(sign(make_pe(b"sidecar", overlay=b"OTHER"))), "beyond its signature"),
+    ("an executable changed beyond signing", lambda ns, w, ue, se, si: (se / "app" / "redevops-sidecar.exe").write_bytes(sign(make_pe(b"sidecar", overlay=b"OTHER"))), "padding"),
     ("a signed payload that is not a qualified one", lambda ns, w, ue, se, si: (si / "redevops-sidecar.exe").write_bytes(sign(make_pe(b"foreign"))), "signed payloads"),
     ("a payload left unsigned", lambda ns, w, ue, se, si: (si / "agentic-r0prime.exe").write_bytes(w.files["agentic-r0prime.exe"]), "signed payloads"),
     ("an unsigned installer that is not the manifest's", lambda ns, w, ue, se, si: (Path(ns.unsigned) / "Agentic.Apps_0.1.9_x64-setup.exe").write_bytes(b"swapped"), "not the one the manifest names"),

@@ -16,5 +16,5 @@ if ($found.Count -ne 1) { throw "expected one uninstall entry for '$ProductName'
 $un = $found[0].Path
 if (-not (Test-Path -LiteralPath $un -PathType Leaf)) { throw "the uninstall entry names $un, which is not a file" }
 if ((Split-Path $un -Leaf) -ne 'uninstall.exe') { throw "the uninstall entry names $un, which is not uninstall.exe" }
-if (-not (Test-Path -LiteralPath (Join-Path (Split-Path $un) $Sidecar) -PathType Leaf)) { throw "$Sidecar is not beside $un: this is not the product's installation" }
+if (-not (Test-Path -LiteralPath (Join-Path (Split-Path $un) $Sidecar) -PathType Leaf)) { throw "${Sidecar} is not beside ${un}: this is not the product's installation" }
 Write-Output $un

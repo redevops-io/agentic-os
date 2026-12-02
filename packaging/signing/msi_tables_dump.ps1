@@ -2,6 +2,7 @@
 # Read-only (the database is opened read-only). Stream columns (Binary.Data, Icon.Data, the cabinets) are not read here: windows_msi_tables.py hashes them with 7-Zip.
 param([Parameter(Mandatory = $true)][string]$Msi, [Parameter(Mandatory = $true)][string]$Out)
 $ErrorActionPreference = 'Stop'
+trap { Write-Error ("msi_tables_dump.ps1 failed: $($_.Exception.Message) at line $($_.InvocationInfo.ScriptLineNumber): $($_.InvocationInfo.Line.Trim())"); exit 1 }
 function Call($o, $name, $a) { $o.GetType().InvokeMember($name, 'InvokeMethod', $null, $o, $a) }
 function Prop($o, $name, $a) { $o.GetType().InvokeMember($name, 'GetProperty', $null, $o, $a) }
 $path = (Resolve-Path -LiteralPath $Msi).Path
@@ -16,7 +17,7 @@ $tables = [ordered]@{}
 foreach ($t in ($names | Sort-Object)) {
   $v = Call $db 'OpenView' @("SELECT * FROM ``$t``")
   Call $v 'Execute' @() | Out-Null
-  $ci = Call $v 'ColumnInfo' @(0)                   # 0 = msiColumnInfoNames
+  $ci = Prop $v 'ColumnInfo' @(0)                   # a property with a parameter: 0 = msiColumnInfoNames
   $n = [int](Prop $ci 'FieldCount' @())
   $cols = @(); for ($i = 1; $i -le $n; $i++) { $cols += [string](Prop $ci 'StringData' @($i)) }
   $rows = @()

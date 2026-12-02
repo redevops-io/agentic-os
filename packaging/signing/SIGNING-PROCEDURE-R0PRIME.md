@@ -394,3 +394,42 @@ In the repository these are placeholders (`__SET_AT_FREEZE__`). At freeze, set a
 5. The pre-sign records (`presign-record.json`, `presign-record-arm64.json`) and their signatures are made for that commit and tree, after the prebuild and the acceptance.
 
 A guard refuses a run if any pin is a placeholder, if the five workflows and `freeze.json` disagree, or if the commit is not in the repository or its tree is not the frozen one (`tests/test_windows_signing_workflows.py`).
+
+### Before the Azure login, and what runs after it
+
+`sign-inner` and `sign-container` provision and check EVERYTHING before `azure/login`; after it they run the signing script and nothing that downloads, installs or unpacks (a test fails the PR if a fetch step follows the login):
+the JDK (Temurin 21.0.5+11), the jsign 7.6 jar and the 7-Zip 24.08 macOS build are each downloaded and compared with a sha256 written in the workflow BEFORE they are unpacked; the Python venv (signify 0.9.3, olefile 0.47 and
+their dependencies, including the Microsoft trust store `mscerts`) is installed with `pip install --require-hashes --only-binary=:all: --no-deps -r packaging/signing/signing-venv.lock` and then
+`check_venv_matches_lock.py` shows it holds exactly the locked packages; the scope file is built from those pinned tools and `--dry-run` runs, all before the login. To change a pin: edit `signing-venv.in`, run
+`uv pip compile packaging/signing/signing-venv.in --generate-hashes --universal --python-version 3.9 -o packaging/signing/signing-venv.lock`, and change the sha256 in the workflows with a reason in the commit; the tests
+compare nothing but the shape (a hash for every wheel), so a reviewer reads the diff. The Azure CLI is the runner image's own; its sha256 goes into the scope file and is not pinned by this workflow (a known limit).
+
+`sign-container` first runs `windows_container_check.py`: it extracts the repackaged MSI and NSIS setup with the pinned 7-Zip and fails the job, before any credential, unless every payload inside them is byte for byte the
+file `sign-inner` signed (found by Authenticode digest in the manifest), every other file or stream is the qualified installer's, and the WebView2 offline installer is the one the prebuild recorded. The bundler names the files in an
+MSI cabinet with random ids at every build, so the MSI cabinet is compared as a set of hashes; the NSIS setup, whose files have their names, is compared by path.
+
+### The WebView2 installer, the MSI tables, and the NSIS script
+
+* The bundler (`offlineInstaller`) downloads Microsoft's WebView2 offline installer at bundle time from a moving link, with no pinned hash. The prebuild records its sha256 inside each installer in the manifest (`webview2`);
+  the container check and `verify-signed` compare it. If Microsoft publishes a new one between the prebuild and the repackage, the run stops BEFORE signing (not tampering, and not the qualified installer either): repeat the prebuild.
+* `verify-signed` reads the signed MSI's tables with the Windows Installer COM object (`msi_tables_dump.ps1`) and compares them with the qualified MSI's (`windows_msi_tables.py`): every table, its columns and rows, the binary streams
+  (the custom-action DLL, icons, the WebView2 installer) and the summary. It accounts for what a build and a signing legitimately change (the product and package codes, the random ids the bundler writes, the sizes of the signed
+  payloads) and nothing else.
+* NOT covered, and not claimed: the NSIS setup's own installer script (what it writes, runs and registers at install and uninstall time) is not extractable with the 7-Zip build used; the comparison of its files cannot see it. The
+  release gate `windows-nsis-script-person` requires a person to read what the setup does against the script it was built from, and record it (`person.json`: result, by, date, evidence).
+
+### The signed installers are tested by a separately dispatched acceptance run
+
+`verify-installed` installs and uninstalls the signed NSIS setup and proves the uninstaller (found through the product's own entry in the uninstall registry, not by searching Program Files): its signature verifies, it is the
+Authenticode-equal qualified uninstaller, and it is byte for byte the file `sign-inner` signed. It writes `post-sign-installed/uninstaller-result.json` and `tested.json`; `verify-signed` writes `post-sign-qualification/post-sign-results.json`,
+`signing-link.json` and `tested.json`. The other installed-artifact gates (launch, shutdown, upgrade, demo isolation, hostile documents, UI, uninstall) are NOT run by the signing workflow: they are the candidate acceptance run on the
+signed bytes, dispatched on purpose:
+
+    gh workflow run desktop-candidate-acceptance.yml --ref release/0.6.0 -f run_id=<any packaging run id> -f windows_source_run_id=<the signing run id> -f windows_source_artifact=signed-containers-final
+    # the acceptance runs every variant of its matrix; only the two Windows ones matter here. Then, from the downloaded evidence of that run:
+    python3 -I packaging/acceptance/gate_retention.py --scope ci --evidence <evidence> --only-variants 'windows-x64 (msi),windows-x64 (nsis exe)' \
+        --artifacts '{"windows-x64 (msi)": "<sha256 of the signed msi>", "windows-x64 (nsis exe)": "<sha256 of the signed setup>"}' --out retention-windows.json
+
+The release gate `windows-signed-acceptance` accepts that file only if its `evidence_record.candidate_artifacts` are exactly the two signed installers' hashes (the jobs record the sha256 of the installer they ran on, and `--artifacts` makes the
+check fail on any other): a report of a run on the unsigned installers does not satisfy it. The final release manifest is checked, by the person assembling it, with
+`python3 -I packaging/signing/presign_record.py manifest-check --manifest <manifest.json> --record packaging/signing/presign/postsign-record.json` (no workflow runs it: `release-publish` publishes only the signed installers).

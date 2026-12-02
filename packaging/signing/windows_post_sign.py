@@ -10,8 +10,8 @@ Runs on a Windows runner with no credentials. It checks, and fails on any proble
   3. the extracted content of each final installer against the extracted content of the qualified unsigned installer (windows_payload_compare.py): the same files, the same
      bytes, except the signable payloads, which may differ only by their signature; any unexpected file, missing file or other executable change fails;
 and it writes signing-link.json: unsigned payload sha256 -> signed payload sha256, and unsigned installer sha256 -> signed installer sha256, bound to the prebuild manifest and this
-signing run. The owner signs the post-sign record that carries its hash (presign_record.py link --windows-link). The NSIS uninstaller is not inside the setup file; it is
-compared after an install (windows_payload_compare.py --installed-uninstaller)."""
+signing run. The owner signs the post-sign record that carries its hash (presign_record.py link --windows-link). The NSIS uninstaller image may or may not be listed by the 7-Zip build that opens the
+setup (it was, on the trial's runner); either way it is checked after an install (windows_payload_compare.py check-uninstaller), where it is the file the product's own uninstall entry names."""
 import argparse
 import json
 import os
@@ -57,6 +57,14 @@ def extract_msi(msi: str, dest: str) -> None:
         r = subprocess.run(["msiextract", "-C", dest, msi], capture_output=True, text=True, timeout=300)
     if r.returncode != 0:
         raise wpm.Refuse(f"the MSI could not be extracted ({r.returncode}): {(r.stdout + r.stderr)[-300:]}")
+    drop_admin_copy(dest)
+
+
+def drop_admin_copy(dest: str) -> None:
+    """msiexec /a writes a copy of the package itself into the target folder (found on a Windows runner: it is the one file that differs between the qualified and the signed MSI by
+    construction). It is the container, not its content: the container is verified and linked on its own."""
+    for f in Path(dest).glob("*.msi"):
+        f.unlink()
 
 
 def verify_signatures(verifier: str, files: List[str]) -> Dict[str, object]:
@@ -96,7 +104,9 @@ def run(a: argparse.Namespace, extract_msi_fn=None, extract_nsis_fn=None, verify
     signed_by_digest: Dict[str, str] = {}
     for f in payload_files:
         try:
-            signed_by_digest[wpm.authenticode_digest(f)] = wpm.sha256_file(f)
+            p = wpm.match_payload(f, m["payloads"])
+            if p:
+                signed_by_digest[p["authenticode_digest"]] = wpm.sha256_file(f)
         except wpm.Refuse:
             pass                                               # reported by the signed-payloads check above
     comparisons, pairs = {}, {}
@@ -136,10 +146,9 @@ def run(a: argparse.Namespace, extract_msi_fn=None, extract_nsis_fn=None, verify
     by_digest = {p["authenticode_digest"]: p for p in m["payloads"]}
     link_payloads = []
     for f in payload_files:
-        d = wpm.authenticode_digest(f)
-        p = by_digest.get(d)
+        p = wpm.match_payload(f, m["payloads"])
         if p:
-            link_payloads.append({"role": p["role"], "unsigned_sha256": p["sha256"], "authenticode_digest": d, "signed_sha256": wpm.sha256_file(f)})
+            link_payloads.append({"role": p["role"], "unsigned_sha256": p["sha256"], "authenticode_digest": p["authenticode_digest"], "signed_sha256": wpm.sha256_file(f)})
     link = {"schema": "redevops.windows-signing-link/1", "arch": a.arch, "prebuild_manifest_sha256": wpm.sha256_file(a.manifest), "source": m["source"],
             "prebuild_run_id": m["workflow"]["run_id"], "signing_run_id": str(a.signing_run_id),
             "payloads": sorted(link_payloads, key=lambda x: x["role"]),

@@ -11,7 +11,7 @@ account for:
     digest as the manifest says, and a different sha256 (an unsigned file in the signed installer fails); this is the ONLY executable change allowed, and the only
     differences it may have are the ones the digest ignores: the signature, the checksum field and the certificate-table entry.
 The container itself (the .msi or the setup .exe) is a different file by construction and is not compared here: its signature is verified separately and its hash is linked to
-the unsigned one in signing-link.json. The NSIS uninstaller is generated at install time; it is compared after an install, by --installed-uninstaller."""
+the unsigned one in signing-link.json. The NSIS uninstaller is written at install time (7-Zip may also list its image inside the setup); it is checked after an install, by check-uninstaller."""
 import argparse
 import json
 import os
@@ -55,8 +55,8 @@ def compare(unsigned: str, signed: str, manifest: dict, installed_uninstaller: O
         try:
             if not wpm.has_signature(b[rel]):
                 problems.append(f"{rel}: the payload changed and carries no signature")
-            elif wpm.authenticode_digest(b[rel]) != payload["authenticode_digest"]:
-                problems.append(f"{rel}: the signed payload differs from the qualified one beyond its signature (authenticode digest {wpm.authenticode_digest(b[rel])[:12]} != {payload['authenticode_digest'][:12]})")
+            elif wpm.authenticode_digest(b[rel], int(payload["size"])) != payload["authenticode_digest"]:
+                problems.append(f"{rel}: the signed payload differs from the qualified one beyond its signature (authenticode digest {wpm.authenticode_digest(b[rel], int(payload['size']))[:12]} != {payload['authenticode_digest'][:12]})")
             elif signed_hashes is not None and signed_hashes.get(payload["authenticode_digest"]) != hb:
                 problems.append(f"{rel}: the payload inside the installer ({hb[:12]}) is not the file that was signed ({str(signed_hashes.get(payload['authenticode_digest']))[:12]}): another signature, or another signing")
             else:
@@ -69,7 +69,7 @@ def compare(unsigned: str, signed: str, manifest: dict, installed_uninstaller: O
             problems.append("the manifest names no NSIS uninstaller")
         else:
             try:
-                if not wpm.has_signature(installed_uninstaller) or wpm.authenticode_digest(installed_uninstaller) != up["authenticode_digest"]:
+                if not wpm.has_signature(installed_uninstaller) or wpm.authenticode_digest(installed_uninstaller, int(up["size"])) != up["authenticode_digest"]:
                     problems.append("the installed uninstaller is unsigned or is not the qualified one beyond its signature")
                 else:
                     payload_pairs.append({"role": "nsis-uninstaller", "path": "(installed) uninstall.exe", "unsigned_sha256": up["sha256"], "signed_sha256": wpm.sha256_file(installed_uninstaller),
@@ -90,7 +90,7 @@ def compare_uninstaller(manifest: dict, installed: str, signed_dir: Optional[str
     try:
         if not wpm.has_signature(installed):
             return ["the installed uninstaller is not signed"]
-        if wpm.authenticode_digest(installed) != up["authenticode_digest"]:
+        if wpm.authenticode_digest(installed, int(up["size"])) != up["authenticode_digest"]:
             return ["the installed uninstaller differs from the qualified one beyond its signature"]
     except wpm.Refuse as e:
         return [str(e)]
@@ -99,7 +99,7 @@ def compare_uninstaller(manifest: dict, installed: str, signed_dir: Optional[str
         match = []
         for f in signed:
             try:
-                if wpm.authenticode_digest(f) == up["authenticode_digest"] and wpm.has_signature(f):
+                if wpm.has_signature(f) and wpm.authenticode_digest(f, int(up["size"])) == up["authenticode_digest"]:
                     match.append(f)
             except wpm.Refuse:
                 pass

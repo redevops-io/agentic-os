@@ -44,14 +44,14 @@ def dump(msi: str) -> dict:
 
 
 def streams(seven_zip: str, msi: str) -> Dict[str, str]:
-    """sha256 of every binary stream of the MSI that is not a table (Binary.*, Icon.*, the cabinets): what 7-Zip lists as a file and not as a '!Table'."""
+    """sha256 of every binary stream of the MSI that is not a table or a cabinet (Binary.*, Icon.*): what 7-Zip lists as a file and not as a '!Table'."""
     out: Dict[str, str] = {}
     with tempfile.TemporaryDirectory() as tmp:
         r = subprocess.run([seven_zip, "x", "-y", f"-o{tmp}", msi], capture_output=True, text=True)
         if r.returncode != 0:
             raise wpm.Refuse(f"7-Zip could not open the MSI: {(r.stdout + r.stderr)[-300:]}")
         for f in sorted(Path(tmp).iterdir()):
-            if f.is_file() and not f.name.startswith(("!", "[")):
+            if f.is_file() and not f.name.startswith(("!", "[")) and not f.name.lower().endswith(".cab"):          # the cabinet's files are compared as files, not as one blob
                 out[f.name] = wpm.sha256_file(f)
     if not out:
         raise wpm.Refuse("7-Zip found no binary stream in the MSI")
@@ -77,6 +77,8 @@ def _clean(table: dict) -> dict:
 RANDOM_ID = re.compile(r"^(?:[A-Za-z]+_)?I[0-9a-f]{32}$")
 #: columns that carry nothing but a build's random identity or the order the files were put in the cabinet: dropped before the rows are compared
 IGNORED_COLUMNS = {"File": {"File", "Component_", "Sequence"}, "Component": {"Component", "ComponentId", "KeyPath"}}
+#: columns that hold 'ShortName|LongName' where the 8.3 short name is made up anew at every build (seen: '2y4d_fpm.md|NOTICES_MISSING.md'): only the long name is compared
+SHORT_LONG = {"File": {"FileName"}, "Directory": {"DefaultDir"}, "RemoveFile": {"FileName"}, "Shortcut": {"Name"}}
 COUNT_ONLY = {"MsiFileHash"}                  # hashes of files: a signed payload's differs, and the files themselves are compared byte for byte by windows_payload_compare.py
 
 
@@ -85,7 +87,14 @@ def _rows(name: str, tbl: dict) -> List[List[str]]:
     Uuid::new_v4), so those cells read '<id>' and the columns that are only identity are dropped. A changed custom action, property, registry entry or service still shows."""
     cols = tbl["columns"]
     keep = [i for i, c in enumerate(cols) if c not in IGNORED_COLUMNS.get(name, set())]
-    return sorted([[("<id>" if RANDOM_ID.match(str(r[i])) else str(r[i])) for i in keep] for r in tbl["rows"]])
+    long_cols = {i for i, c in enumerate(cols) if c in SHORT_LONG.get(name, set())}
+
+    def cell(i, v):
+        v = str(v)
+        if i in long_cols and "|" in v:
+            v = v.split("|", 1)[1]
+        return "<id>" if RANDOM_ID.match(v) else v
+    return sorted([[cell(i, r[i]) for i in keep] for r in tbl["rows"]])
 
 
 def compare(unsigned: dict, signed: dict, manifest: dict, unsigned_streams: Optional[Dict[str, str]] = None, signed_streams: Optional[Dict[str, str]] = None) -> dict:

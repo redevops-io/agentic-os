@@ -109,7 +109,9 @@ def run(a: argparse.Namespace) -> dict:
             f = os.path.join(d, n)
             if n.lower().endswith(".exe"):
                 try:
-                    signed_by_digest[wpm.authenticode_digest(f)] = wpm.sha256_file(f)
+                    p = wpm.match_payload(f, m["payloads"])
+                    if p:
+                        signed_by_digest[p["authenticode_digest"]] = wpm.sha256_file(f)
                 except wpm.Refuse:
                     pass
     with tempfile.TemporaryDirectory() as tmp:
