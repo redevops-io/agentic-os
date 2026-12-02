@@ -128,7 +128,9 @@ try {
   });
   await check('an answer from the registered documents shows its file and place', async () => {
     await p.getByLabel('Ask Sidekick').fill('what is our enterprise discount ceiling?'); await p.getByLabel('Ask Sidekick').press('Enter');
-    await p.getByText(/pricing-rules\.md/).first().waitFor({ timeout: 20000 }); const t = await p.locator('aside[aria-label="Sidekick"]').innerText(); assert(/17 percent/.test(t), t.slice(0, 300)); return 'cited';
+    await p.getByText(/pricing-rules\.md/).first().waitFor({ timeout: 20000 });
+    await p.evaluate(() => document.querySelectorAll('aside[aria-label="Sidekick"] details:not([open])').forEach((d) => d.setAttribute('open', '')));
+    const t = await p.locator('aside[aria-label="Sidekick"]').innerText(); assert(/17 percent/.test(t), t.slice(0, 300)); return 'cited';
   });
   await check('an answer from the documents says what kind of result it is: quoted evidence, never a verified result', async () => {
     const t = await p.locator('aside[aria-label="Sidekick"]').innerText(); assert(/Quoted from your documents/.test(t), 'no evidence label: ' + t.slice(0, 300));

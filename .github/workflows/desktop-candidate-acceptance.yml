@@ -289,7 +289,19 @@ jobs:
         id: model-pending
         shell: bash
         timeout-minutes: 8
-        run: python packaging/acceptance/model_pending.py --sidecar "$SIDECAR" --out mp-evidence
+        run: python packaging/acceptance/model_pending.py --sidecar "$SIDECAR" --out mp-evidence --gate-model-claims
+      - name: A model that lies, streams, is cut off or answers while the state changes puts nothing of its own on the screen, and the app's sentence about approvals follows the shared reader, on the installed candidate
+        id: model-claims
+        shell: bash
+        timeout-minutes: 10
+        run: python packaging/acceptance/model_claims.py --sidecar "$SIDECAR" --out mc-evidence
+      - name: What a person sees when a model lies about the application, in a real browser against the installed candidate (the pinned UI, the real Ask Sidekick box)
+        id: model-claims-ui
+        shell: bash
+        timeout-minutes: 10
+        env:
+          PW_ROOT: ${{ github.workspace }}/uiroot
+        run: node packaging/acceptance/model_claims_ui.mjs "$SIDECAR" model_claims_ui_result.json model-claims-ui-evidence
 
       # continue-on-error only so that the launcher, uninstall and data-retention steps after it still run: the retention job fails the run
       # on this step's outcome and on its result file.
@@ -401,6 +413,8 @@ jobs:
           path: |
             variant.json
             mp-evidence/model-pending.json
+            mc-evidence/model-claims.json
+            model_claims_ui_result.json
             sentinel-env.json
             ui-identity.json
             damaged-store/damaged-store.json
