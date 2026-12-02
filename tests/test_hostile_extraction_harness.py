@@ -149,6 +149,146 @@ def test_the_sampler_sees_a_real_child_tree_its_peak_memory_and_its_survivors(tm
     assert not sampler.error
 
 
+# ── identity: a descendant by parent id alone is not enough ────────────────────────────────────────────────────────────────────
+def _windows_false_positive():
+    """The shape of candidate acceptance run 46576226783 (Windows NSIS): session processes whose parent id points into the sidecar's tree.
+    The sidecar and its children were created late; the session processes belong to an earlier logon and run their own executables."""
+    P = hx.Proc
+    side = "redevops-sidecar.exe"
+
+    def win(pid, ppid, name, at):
+        return P(pid, ppid, name, created=at, image=name)
+    return {100: P(100, 1, side, created=1000.0, image=side), 101: P(101, 100, side, created=1001.0, image=side),
+            200: P(200, 101, side, created=2000.0, image=side), 201: P(201, 200, side, created=2001.0, image=side),
+            6684: win(6684, 200, "csrss.exe", 500.0), 6732: win(6732, 200, "winlogon.exe", 501.0),
+            6780: win(6780, 6732, "fontdrvhost.exe", 502.0), 6828: win(6828, 6732, "dwm.exe", 503.0)}
+
+
+def test_a_stale_parent_id_does_not_make_an_older_process_a_child():
+    procs, why = _windows_false_positive(), {}
+    assert hx.linked(100, procs) == {101, 200, 201, 6684, 6732, 6780, 6828}          # what parent ids alone say (the old rule)
+    assert hx.extraction_tree(100, procs, {101}, excluded=why) == {200, 201}
+    assert set(why) == {6684, 6732} and "started before its parent" in why[6684]     # what hangs below them goes with them
+
+
+def test_a_newer_process_that_is_not_the_sidecar_or_its_worker_is_not_counted_and_is_named():
+    procs, why = _windows_false_positive(), {}
+    for pid in (6684, 6732, 6780, 6828):
+        procs[pid].created = 3000.0 + pid                                              # the time rule alone would keep them
+    assert hx.extraction_tree(100, procs, {101}, excluded=why) == {200, 201}
+    assert set(why) == {6684, 6732, 6780, 6828} and "neither the sidecar nor its worker" in why[6828]
+
+
+def test_an_unknown_creation_time_or_image_never_hides_a_process():
+    procs = _windows_false_positive()
+    for pid in (200, 201):
+        procs[pid].created, procs[pid].image = None, ""
+    assert {200, 201} <= hx.extraction_tree(100, procs, {101})
+    procs[100].created, procs[100].image = None, ""
+    assert {200, 201} <= hx.extraction_tree(100, procs, {101})
+
+
+def test_an_orphan_that_lost_its_parent_is_still_reported_and_a_reused_pid_is_not():
+    procs = {200: hx.Proc(200, 1, "sidecar extract-text", created=2000.0, image="redevops-sidecar")}      # reparented to 1
+    assert hx.survivors({200: "sidecar extract-text"}, procs, {200: 2000.0}) == ["200 sidecar extract-text"]
+    assert hx.survivors({200: "sidecar extract-text"}, procs, {200: 1999.0}) == []                         # same pid and name, another process
+    procs[200].created = None
+    assert hx.survivors({200: "sidecar extract-text"}, procs, {200: 2000.0}) == ["200 sidecar extract-text"]
+
+
+def test_images_and_the_macos_and_linux_creation_times_are_read():
+    import struct
+    assert hx.image_name("/a b/Agentic Apps.app/Contents/MacOS/redevops-sidecar") == "redevops-sidecar"
+    assert hx.image_name("C:\\Program Files\\X\\RedEvops-Sidecar.EXE") == "redevops-sidecar.exe"
+    assert hx.image_name("/usr/bin/redevops-sidecar (deleted)") == "redevops-sidecar"
+    raw = bytearray(136)
+    struct.pack_into("<QQ", raw, 120, 1_700_000_000, 250_000)
+    assert hx.parse_bsdinfo(bytes(raw)) == 1_700_000_000.25 and hx.parse_bsdinfo(bytes(64)) is None
+    stat = "4321 (x) S 100 4321 4321 0 -1 4194304 1 0 0 0 5 6 0 0 20 0 3 0 99 123456789 250 18446744073709551615 0 0"
+    assert hx.parse_proc_stat(4321, stat, b"x", 4096).created == 99
+
+
+def test_this_operating_system_tells_the_creation_time_and_executable_of_a_child():
+    """The two rules do something on this OS only if both are read here."""
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        procs = hx.snapshot()
+        hx.identify({os.getpid(), child.pid}, procs)
+        me, it = procs[os.getpid()], procs[child.pid]
+        assert me.created is not None and it.created is not None and it.created >= me.created, (me.created, it.created)
+        assert me.image and it.image, (me.image, it.image)
+    finally:
+        child.kill()
+        child.wait(timeout=30)
+
+
+def _orphan(tmp_path):
+    base = getattr(sys, "_base_executable", "") or sys.executable
+    return hx.orphan_control([base], str(tmp_path), dict(os.environ), worker=[base, "-c", "import time; time.sleep(120)"], stable=1.0)
+
+
+def test_the_orphan_control_ends_a_process_the_orphan_started_late(tmp_path):
+    """A one-file build's second process appears after the first has unpacked: it must be seen, or at least ended, not left running."""
+    base = getattr(sys, "_base_executable", "") or sys.executable
+    marker = tmp_path / "late.pid"
+    late = ("import subprocess, sys, time\n"
+            "time.sleep(2)\n"
+            "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
+            "open(%r, 'w').write(str(c.pid))\n"
+            "time.sleep(120)\n" % str(marker))
+    r = hx.orphan_control([base], str(tmp_path), dict(os.environ), worker=[base, "-c", late], stable=4.0)
+    assert r["child_reported"] and r["left_after_cleanup"] == [], r
+    pid = int(marker.read_text())
+    deadline = time.monotonic() + 15
+    while pid in hx.snapshot() and not hx.snapshot()[pid].zombie and time.monotonic() < deadline:
+        time.sleep(0.2)
+    now = hx.snapshot()
+    assert pid not in now or now[pid].zombie, "the process the orphan started is still running"
+    assert r["seen"] >= 2
+
+
+def test_negative_control_a_real_orphan_is_detected_on_this_operating_system(tmp_path):
+    """A parent is ended while its child runs on: a real orphan, on whichever OS this runs. The harness must report it, record the process
+    table, and then end exactly what it started."""
+    hx.ORPHAN_SNAPSHOTS.clear()
+    r = _orphan(tmp_path)
+    assert r["child_seen"] and r["child_reported"] and r["snapshot_recorded"] and not r["sampler_error"], r
+    assert r["left_after_cleanup"] == []
+    table = hx.ORPHAN_SNAPSHOTS[0]["processes"]
+    assert table and set(table[0]) == {"pid", "ppid", "created", "image", "zombie"}      # never a command line
+    before = len(hx.RESULTS)
+    hx.check_orphan_control(r)
+    assert [x["ok"] for x in hx.RESULTS[before:]] == [True, True]
+    del hx.RESULTS[before:]
+
+
+def test_the_orphan_control_fails_when_the_orphan_is_not_reported(tmp_path, monkeypatch):
+    """The control is itself controlled: blind the report and XP-0.1 must fail."""
+    real = hx.wait_gone
+
+    def blind(seen, grace=6.0, born=None, context=None):
+        if context and "made on purpose" in context.get("control", ""):
+            return []
+        return real(seen, grace=grace, born=born, context=context)
+    monkeypatch.setattr(hx, "wait_gone", blind)
+    r = _orphan(tmp_path)
+    assert r["left_after_cleanup"] == []
+    before = len(hx.RESULTS)
+    hx.check_orphan_control(r)
+    first = hx.RESULTS[before]
+    del hx.RESULTS[before:]
+    assert not r["child_reported"] and first["ok"] is False
+
+
+def test_a_skipped_check_is_never_a_pass():
+    rows = [{"id": "a", "ok": True}, {"id": "XP-1.6 (left out)", "ok": False, "skipped": True}, {"id": "b", "ok": False}]
+    passed, failed, skipped = hx.tally(rows, [])
+    assert [r["id"] for r in passed] == ["a"] and [r["id"] for r in failed] == ["XP-1.6 (left out)", "b"] and skipped == []
+    passed, failed, skipped = hx.tally(rows, ["XP-1.6"])
+    assert [r["id"] for r in passed] == ["a"] and [r["id"] for r in failed] == ["b"] and [r["id"] for r in skipped] == ["XP-1.6 (left out)"]
+    assert rows[1]["ok"] is False
+
+
 # ── assertions ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 def test_bounds():
     assert hx.PEAK_BOUND == 2 * 1024 * MIB + 256 * MIB
@@ -214,7 +354,7 @@ def test_command_line_and_workflow_wiring():
         hx.main(["--attach", "http://127.0.0.1:1", "--out", "x"])           # attaching needs the launch code and the pid
     a = argparse.Namespace(sidecar=None, command="python packaging/sidecar_main.py")
     cmd, src = hx.launch_command(a)
-    assert cmd[0] == sys.executable and cmd[1] == str(REPO / "packaging" / "sidecar_main.py") and src == str(REPO)
+    assert cmd[0] == sys.executable and os.path.normpath(cmd[1]) == str(REPO / "packaging" / "sidecar_main.py") and src == str(REPO)      # Windows: mixed separators
     wf = (REPO / ".github" / "workflows" / "desktop-candidate-acceptance.yml").read_text(encoding="utf-8")
     assert 'python packaging/acceptance/hostile_extraction.py --sidecar "$SIDECAR" --out hx-evidence' in wf
     assert "hx-evidence/hostile-extraction.json" in wf
