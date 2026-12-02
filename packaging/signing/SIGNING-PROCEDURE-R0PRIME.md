@@ -392,6 +392,9 @@ In the repository these are placeholders (`__SET_AT_FREEZE__`). At freeze, set a
 3. `BUILD_COMMIT` in the job `env:` of `.github/workflows/release-publish.yml`.
 4. The confirmation phrases are NOT written anywhere: the guards derive them (`prebuild <BUILD_COMMIT>`, `prebuild arm64 <BUILD_COMMIT>`, `sign <BUILD_COMMIT>`, `sign arm64 <BUILD_COMMIT>`, `PUBLISH <tag>`).
 5. The pre-sign records (`presign-record.json`, `presign-record-arm64.json`) and their signatures are made for that commit and tree, after the prebuild and the acceptance.
+6. The pinned tools that open the repackaged archives (credential-free jobs `verify-containers` and `verify-signed`, both architectures): 7-Zip 26.06, `7z2606-x64.exe` sha256 `9b697f65ecc2d9b0152f5ee96d72dde522a7827690349d9307935dacf40f42ec` and
+   `7z2606-arm64.exe` sha256 `036a00d478ef81f4b4b85fb37b0f934d558341f3f51aa7d36d2a26454740e625` (the digests GitHub publishes for the ip7z/7zip release). At a freeze check that the version is still at least 25.00 (see the 7-Zip limit below) and, if it is changed,
+   change both hashes in both workflows in one change. The credentialed jobs pin the JDK (sha256 `dc6db734...`) and jsign 7.6; the venv is `signing-venv.lock`.
 
 A guard refuses a run if any pin is a placeholder, if the five workflows and `freeze.json` disagree, or if the commit is not in the repository or its tree is not the frozen one (`tests/test_windows_signing_workflows.py`).
 
@@ -409,7 +412,8 @@ It runs `windows_container_verify.py`: the content check (`windows_container_che
 installer is the recorded one) AND the comparison of the repackaged MSI's TABLES (custom actions, properties, registry, services, files, components, directories, sequences), summary and binary streams with the qualified MSI's
 (`windows_msi_tables.py`, tables read by `msi_tables_dump.ps1`). Only when both pass it publishes `approved-containers.json`: the sha256 and name of each container, the prebuild manifest's sha256, the prebuild run, and the run id and workflow sha that
 approved them. `sign-container` needs that job, and BEFORE the login it only downloads the list and re-hashes the files it is about to sign (`check_approved_containers.py`: two JSON documents and file hashes; it opens no archive and parses no
-installer, so no archive reaches an extractor inside the job that holds the Azure token). It refuses any container that is not on the list, any list made against another manifest, prebuild run, workflow run or sha, and any extra installer in the folder.
+installer, so no archive reaches an extractor inside the job that holds the Azure token). It refuses any container that is not on the list, any list made against another manifest, prebuild run, workflow run or sha, any extra installer in the folder, and a manifest whose sha256 is not the one the owner-signed
+pre-sign record names (the record's signature is verified in the step before): the chain owner-signed record, manifest, approved list, files to be signed has no gap.
 
 ### Limits that remain, named
 
@@ -417,10 +421,11 @@ installer, so no archive reaches an extractor inside the job that holds the Azur
 * The vcpkg ref and the OpenSSL port version of the arm64 build are recorded in its manifest (`toolchain_pins`), not pinned.
 * The WebView2 offline installer is downloaded by the bundler from a moving Microsoft link; its hash is recorded and compared at every later stage, and a legitimate Microsoft update between the prebuild and the repackage stops the run before signing: repeat the prebuild.
 * The NSIS setup's own installer script is not extractable by the 7-Zip build used: it is covered only by the person gate `windows-nsis-script-person`.
-* 7-Zip: the credentialed jobs no longer run any (the macOS 7-Zip 24.08 pin was removed with the extraction). The verify and post-sign jobs use the Windows runner image's own 7-Zip; its version is recorded in `container-verify.json`.
-  The 7-Zip history after 24.08 matters to this use: 25.00 fixed a crash on malformed COM (Compound File) archives, which is the container format of an MSI (CVE-2025-53817), 26.00 and 26.03 improved the Compound code, and 26.01 to 26.06 fixed
-  vulnerabilities in the NTFS, UEFI, UDF, WIM, SquashFS, Ar and XZ handlers (none is the NSIS or CAB handler). These jobs hold no credential, so an extractor bug can at worst fail or mislead the check of that run; a freeze should record the image's 7-Zip version and be
-  made on an image whose version is at least 25.00 (both Windows images carried 26.06 in the trial).
+* 7-Zip: the credentialed jobs run none. `verify-containers` and `verify-signed` install a hash-pinned 7-Zip 26.06 (checked before it runs) and use it for every extraction; its banner is recorded in `container-verify.json`. The prebuild still uses the Windows image's own
+  7-Zip, on the installers it has just built itself, to record the WebView2 hash. The 7-Zip history after 24.08 matters to this use: 25.00 fixed a crash on malformed COM (Compound File) archives, which is the container format of an MSI (CVE-2025-53817), 26.00 and
+  26.03 improved the Compound code, and 26.01 to 26.06 fixed vulnerabilities in the NTFS, UEFI, UDF, WIM, SquashFS, Ar and XZ handlers (none is the NSIS or CAB handler). A pin below 25.00 is a freeze blocker.
+* The MSI comparison reads the top level of the MSI only (the table streams, `Binary.*`, `Icon.*`, the cabinets): a sub-storage or a `_Storages` stream makes it REFUSE, rather than claim to have compared it (the trial's MSI lists 49 flat entries). The sha256 of a cabinet's
+  files is tied to the File rows by the member names (the bundler names the members with the File keys), and every MsiFileHash row is checked as the MD5 of the member it names.
 * The signed MSI and NSIS are installed and tested by a separately dispatched acceptance run (below), not by the signing workflow.
 * The Authenticode digest requires the certificate table to end exactly at the end of the file (real signtool output does); a signer that leaves trailing bytes after the table would be refused, fail-closed, at the first production run.
 

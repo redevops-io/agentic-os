@@ -313,7 +313,8 @@ import windows_post_sign as wps  # noqa: E402
 
 WEBVIEW2 = {"msi": "a" * 64, "nsis": "b" * 64}
 MSI_DUMP = {"tables": {"Property": {"columns": ["Property", "Value"], "rows": [["ProductCode", "{AAA}"], ["ProductName", "Agentic"]]},
-                       "CustomAction": {"columns": ["Action", "Type", "Source", "Target"], "rows": [["Wixca", "1", "Binary", "Run"]]}},
+                       "CustomAction": {"columns": ["Action", "Type", "Source", "Target"], "rows": [["Wixca", "1", "Binary", "Run"]]},
+                       "Component": {"columns": ["Component", "ComponentId"], "rows": [["C1", "{E56F056B-AEDB-58E0-9D3F-30A6023028EE}"]]}},
             "summary": {"2": "Installation Database", "9": "{PKG-1}"}}
 
 

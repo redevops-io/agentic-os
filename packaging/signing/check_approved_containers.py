@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """The credentialed signing job's whole check of its input: the containers it is about to sign are exactly the ones the credential-free verify job approved. Standard library only.
 
-    check_approved_containers.py --approved approved-containers.json --manifest prebuild-manifest.json --containers DIR --arch x64|arm64 --prebuild-run-id N --run-id N --workflow-sha SHA
+    check_approved_containers.py --approved approved-containers.json --manifest prebuild-manifest.json --record presign-record.json --containers DIR --arch x64|arm64 --prebuild-run-id N
+                                 --run-id N --workflow-sha SHA
 
 It hashes files and reads two JSON documents. It opens no archive, runs no extractor and parses no installer (the point of moving the content checks out of the job that holds the Azure
 token). It refuses: another schema or architecture; a manifest that is not the one the list was made against; another prebuild run; an approval made by another workflow run or sha;
-a container that is missing, that is not on the list (by name and sha256), or that is one of two of a kind; any other installer file in the folder."""
+a manifest that is not the one the owner-signed record names (whose signature the step before verifies), or a record that names another prebuild run; a container that is missing,
+that is not on the list (by name and sha256), or that is one of two of a kind; any other installer file in the folder."""
 import argparse
 import hashlib
 import json
@@ -40,6 +42,20 @@ def problems(a: argparse.Namespace) -> List[str]:
             out.append("the list was made against another prebuild manifest")
     except OSError as e:
         out.append(f"the manifest cannot be read: {e}")
+    # the manifest the approval rests on is the one the owner's signed pre-sign record names (its signature is verified by the step before this one): the chain
+    # owner-signed record -> manifest -> approved list -> the files about to be signed has no gap
+    try:
+        rec = json.loads(Path(a.record).read_text(encoding="utf-8"))
+        key = "windows_prebuild" if a.arch == "x64" else "windows_arm64_prebuild"
+        recorded = (rec.get(key) or {}).get("manifest_sha256")
+        if not recorded or recorded != sha256_file(a.manifest):
+            out.append(f"the prebuild manifest ({sha256_file(a.manifest)[:12]}) is not the one the owner-signed record names ({str(recorded)[:12]})")
+        if recorded and ap.get("manifest_sha256") != recorded:
+            out.append("the approved list was made against a manifest that is not the one the owner-signed record names")
+        if str((rec.get(key) or {}).get("run_id")) != str(a.prebuild_run_id):
+            out.append(f"the owner-signed record names prebuild run {(rec.get(key) or {}).get('run_id')}, not {a.prebuild_run_id}")
+    except (OSError, ValueError) as e:
+        out.append(f"the owner-signed record cannot be read: {e}")
     if str(ap.get("prebuild_run_id")) != str(a.prebuild_run_id):
         out.append(f"the list names prebuild run {ap.get('prebuild_run_id')}, not {a.prebuild_run_id}")
     wf = ap.get("workflow") or {}
@@ -65,7 +81,7 @@ def problems(a: argparse.Namespace) -> List[str]:
 
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    for n in ("approved", "manifest", "containers", "arch", "prebuild-run-id", "run-id", "workflow-sha"):
+    for n in ("approved", "manifest", "record", "containers", "arch", "prebuild-run-id", "run-id", "workflow-sha"):
         ap.add_argument("--" + n, required=True)
     a = ap.parse_args(argv)
     bad = problems(a)

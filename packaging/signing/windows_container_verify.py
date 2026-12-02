@@ -52,6 +52,23 @@ def run(a: argparse.Namespace, tables_fn=None, streams_fn=None, check_fn=None) -
     unsigned_msi = next(p for p in Path(a.unsigned_installers).rglob("*.msi"))
     tables = wmt.compare(tables_fn(str(unsigned_msi)), tables_fn(str(found["msi"])), m, streams_fn(str(unsigned_msi)), streams_fn(str(found["msi"])))
     problems += [f"msi tables: {p}" for p in tables["problems"]]
+    # which file holds which content: a File row's content is the qualified one's (a payload: its signed file), so contents cannot be permuted among files whose hashes are all known;
+    # and every MsiFileHash row is the MD5 of the member it names
+    contents = check.get("contents")
+    if contents is None:
+        problems.append("file contents: the content check returned no cabinet listing")
+    else:
+        tu = {t: v for t, v in (tables_fn(str(unsigned_msi)) or {}).get("tables", {}).items()}
+        tr = {t: v for t, v in (tables_fn(str(found["msi"])) or {}).get("tables", {}).items()}
+        mu, pu = wmt.file_members(tu, contents["unsigned_msi"]["by_name"], contents["unsigned_msi"]["md5s"])
+        mr, pr = wmt.file_members(tr, contents["repackaged_msi"]["by_name"], contents["repackaged_msi"]["md5s"])
+        problems += [f"file contents (qualified MSI): {p}" for p in pu] + [f"file contents (repackaged MSI): {p}" for p in pr]
+        by_sha = {p["sha256"]: p for p in m["payloads"]}
+        sbd = contents["signed_by_digest"]
+        expected = {lab: (sbd.get(by_sha[h]["authenticode_digest"], h) if h in by_sha else h) for lab, h in mu.items()}
+        for lab in sorted(set(expected) | set(mr)):
+            if expected.get(lab) != mr.get(lab):
+                problems.append(f"file contents: the file labelled {lab[:60]} holds {str(mr.get(lab))[:12]}, the qualified MSI's file holds {str(expected.get(lab))[:12]} (a payload: its signed file)")
     result = {"schema": "redevops.container-verify/1", "arch": a.arch, "seven_zip": seven_zip_banner(a.seven_zip), "problems": problems, "ok": not problems, "msi_tables_compared": tables["tables_compared"],
               "msi_streams_compared": tables["streams_compared"], "content_check_ok": check["ok"]}
     Path(a.result).write_text(json.dumps(result, indent=1) + "\n", encoding="utf-8")

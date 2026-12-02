@@ -16,6 +16,7 @@ The MSI's tables (custom actions, properties, registry, services) are read by th
 read them on macOS, and says so."""
 import argparse
 import collections
+import hashlib
 import json
 import os
 import subprocess
@@ -25,6 +26,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import windows_msi_tables as wmt  # noqa: E402
 import windows_payload_compare as wpc  # noqa: E402
 import windows_prebuild_manifest as wpm  # noqa: E402
 
@@ -36,23 +38,34 @@ def extract(seven_zip: str, archive: str, dest: str) -> None:
 
 
 def msi_content(seven_zip: str, msi: str, tmp: str) -> Dict[str, object]:
-    """The streams that are not tables (by name and sha256) and the files inside the cabinets (a list of sha256: their names are random at every build)."""
+    """The streams that are not tables (by name and sha256), and the files inside the cabinets: a list of sha256, and by member name with the member's sha256 and MD5 (the bundler names the
+    members with the File keys, which are random at every build: the list is for comparing, the names for tying a file to its content)."""
     root = os.path.join(tmp, "msi")
     extract(seven_zip, msi, root)
+    wmt.nested(root)
     streams: Dict[str, str] = {}
     members: List[str] = []
+    by_name: Dict[str, str] = {}
+    md5s: Dict[str, bytes] = {}
     for f in sorted(Path(root).iterdir()):
         if not f.is_file() or f.name.startswith(("!", "[")):
             continue
         if f.name.lower().endswith(".cab"):
             cab_dir = os.path.join(tmp, "cab-" + f.name)
             extract(seven_zip, str(f), cab_dir)
-            members += [wpm.sha256_file(m) for m in Path(cab_dir).rglob("*") if m.is_file()]
+            for m in Path(cab_dir).rglob("*"):
+                if m.is_file():
+                    members.append(wpm.sha256_file(m))
+                    rel = str(m.relative_to(cab_dir))
+                    if rel in by_name:
+                        raise wpm.Refuse(f"two cabinet members are called {rel}")
+                    by_name[rel] = members[-1]
+                    md5s[rel] = hashlib.md5(m.read_bytes()).digest()
         else:
             streams[f.name] = wpm.sha256_file(f)
     if not members:
         raise wpm.Refuse("no file was found inside the MSI's cabinet: the MSI was not read")
-    return {"streams": streams, "members": members}
+    return {"streams": streams, "members": members, "by_name": by_name, "md5s": md5s}
 
 
 def compare_msi(unsigned: dict, repackaged: dict, manifest: dict, signed_by_digest: Dict[str, str]) -> List[str]:
@@ -132,7 +145,7 @@ def run(a: argparse.Namespace) -> dict:
     result = {"schema": "redevops.windows-container-check/1", "manifest_sha256": wpm.sha256_file(a.manifest), "containers": {k: {"name": os.path.basename(v), "sha256": wpm.sha256_file(v)} for k, v in repack.items()},
               "msi_cabinet_files": len(r_msi["members"]), "nsis_files_compared": nsis["files_compared"], "problems": problems, "ok": not problems}
     Path(a.out).write_text(json.dumps(result, indent=1) + "\n", encoding="utf-8")
-    return result
+    return dict(result, contents={"unsigned_msi": u_msi, "repackaged_msi": r_msi, "signed_by_digest": signed_by_digest})
 
 
 def main(argv: Optional[List[str]] = None) -> int:

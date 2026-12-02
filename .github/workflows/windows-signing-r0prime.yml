@@ -602,14 +602,29 @@ jobs:
         with:
           name: signed-inner
           path: signed-inner-dl
+      - name: Provision 7-Zip 26.06 (sha256 pinned and checked before it runs - this job holds no credential, and it is the one that opens the repackaged archives)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = Join-Path $env:RUNNER_TEMP '7z2606-x64.exe'
+          Invoke-WebRequest -Uri 'https://github.com/ip7z/7zip/releases/download/26.06/7z2606-x64.exe' -OutFile $setup
+          $want = '9b697f65ecc2d9b0152f5ee96d72dde522a7827690349d9307935dacf40f42ec'
+          $got = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLower()
+          if ($got -ne $want) { throw "7-Zip setup sha256 mismatch: got $got, want $want" }
+          $dest = Join-Path $env:RUNNER_TEMP '7z-pinned'
+          Start-Process -FilePath $setup -ArgumentList '/S', "/D=$dest" -Wait
+          $exe = Join-Path $dest '7z.exe'
+          if (-not (Test-Path -LiteralPath $exe)) { throw "7-Zip was not installed to $dest" }
+          $banner = (& $exe | Select-Object -First 2) -join ' '
+          if ($banner -notmatch '7-Zip 26\.06') { throw "the 7-Zip that was installed is not 26.06: $banner" }
+          $banner
       - name: The repackaged containers are the qualified installers with the signed payloads in place, their MSI tables are the qualified MSI's, and nothing else - decided HERE, with no credential, before anything is signed
         shell: bash
         env:
           PREBUILD_RUN_ID: ${{ github.event.inputs.prebuild_run_id }}
         run: |
           set -euo pipefail
-          [ -f "/c/Program Files/7-Zip/7z.exe" ] || { echo "::error::no 7-Zip on this runner"; exit 1; }
-          SEVEN="$(cygpath -w '/c/Program Files/7-Zip/7z.exe')"
+          SEVEN="$(cygpath -w "$RUNNER_TEMP/7z-pinned/7z.exe")"
           python -I dispatch/packaging/signing/windows_container_verify.py --manifest prebuild-dl/prebuild-manifest.json --unsigned-installers unsigned-dl --containers round2-dl \
             --signed-payloads signed-inner-dl --seven-zip "$SEVEN" --arch x64 --prebuild-run-id "$PREBUILD_RUN_ID" --run-id "${{ github.run_id }}" \
             --run-attempt "${{ github.run_attempt }}" --workflow-sha "${{ github.sha }}" --out approved-containers.json --result container-verify.json
@@ -676,6 +691,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -I dispatch/packaging/signing/check_approved_containers.py --approved approved-dl/approved-containers.json --manifest prebuild-dl/prebuild-manifest.json \
+            --record dispatch/packaging/signing/presign/presign-record.json \
             --containers round2-dl --arch x64 --prebuild-run-id "$PREBUILD_RUN_ID" --run-id "$GITHUB_RUN_ID" --workflow-sha "$GITHUB_SHA"
       - name: Provision tools - JDK (Temurin 21.0.5+11, macOS aarch64; sha256 pinned and checked before it is unpacked)
         run: |
@@ -741,6 +757,7 @@ jobs:
           NSIS_SHA="$(sha "$RUNNER_TEMP/container-inputs/${PRODUCT_SLUG}_x64-setup.exe")"
           SORTED_HASHES="$(printf '%s\n%s\n' "$MSI_SHA" "$NSIS_SHA" | sort | tr '\n' ',' | sed 's/,$//')"
           python3 -I dispatch/packaging/signing/check_approved_containers.py --approved approved-dl/approved-containers.json --manifest prebuild-dl/prebuild-manifest.json \
+            --record dispatch/packaging/signing/presign/presign-record.json \
             --containers "$RUNNER_TEMP/container-inputs" --arch x64 --prebuild-run-id "$PREBUILD_RUN_ID" --run-id "$GITHUB_RUN_ID" --workflow-sha "$GITHUB_SHA"
           # One argument per line (PRODUCT_SLUG contains spaces), read back into a bash array
           # in the REAL signing step, same as stage inner.
@@ -882,6 +899,22 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
         with:
           python-version: "3.12.10"
+      - name: Provision 7-Zip 26.06 (sha256 pinned and checked before it runs - this job holds no credential, and it is the one that opens the repackaged archives)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = Join-Path $env:RUNNER_TEMP '7z2606-x64.exe'
+          Invoke-WebRequest -Uri 'https://github.com/ip7z/7zip/releases/download/26.06/7z2606-x64.exe' -OutFile $setup
+          $want = '9b697f65ecc2d9b0152f5ee96d72dde522a7827690349d9307935dacf40f42ec'
+          $got = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLower()
+          if ($got -ne $want) { throw "7-Zip setup sha256 mismatch: got $got, want $want" }
+          $dest = Join-Path $env:RUNNER_TEMP '7z-pinned'
+          Start-Process -FilePath $setup -ArgumentList '/S', "/D=$dest" -Wait
+          $exe = Join-Path $dest '7z.exe'
+          if (-not (Test-Path -LiteralPath $exe)) { throw "7-Zip was not installed to $dest" }
+          $banner = (& $exe | Select-Object -First 2) -join ' '
+          if ($banner -notmatch '7-Zip 26\.06') { throw "the 7-Zip that was installed is not 26.06: $banner" }
+          $banner
       - name: The qualification of the signed files (signatures, chains and timestamps; the content of each installer against the qualified payloads), and the link
         shell: bash
         env:
@@ -892,6 +925,7 @@ jobs:
           venv-v/Scripts/python -m pip install --quiet --require-hashes --only-binary=:all: --no-deps -r dispatch/packaging/signing/signing-venv.lock
           venv-v/Scripts/python -I dispatch/packaging/signing/check_venv_matches_lock.py dispatch/packaging/signing/signing-venv.lock
           venv-v/Scripts/python -I dispatch/packaging/signing/windows_post_sign.py --arch x64 --manifest prebuild-dl/prebuild-manifest.json --unsigned unsigned-dl --signed signed-dl --signed-payloads signed-inner-dl \
+            --seven-zip "$(cygpath -w "$RUNNER_TEMP/7z-pinned/7z.exe")" \
             --verifier dispatch/packaging/signing/verify_signature_v2.py --signing-run-id "${{ github.run_id }}" --out post-sign
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         if: always()

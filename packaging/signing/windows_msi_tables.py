@@ -17,6 +17,7 @@ import json
 import hashlib
 import os
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -44,6 +45,16 @@ def dump(msi: str) -> dict:
         return json.loads(Path(out).read_text(encoding="utf-8-sig"))
 
 
+def nested(root: str) -> None:
+    """What 7-Zip lists for an MSI is flat: the table streams, 'Binary.*', 'Icon.*', the cabinets. A sub-storage (a transform, an embedded storage: `_Storages`) would appear as a folder
+    or a path, and this comparison only reads the top level: so it refuses, instead of silently comparing less than the MSI holds. (The real MSI of the trial lists 49 flat entries.)"""
+    for p in Path(root).rglob("*"):
+        if p.is_dir() or p.parent != Path(root):
+            raise wpm.Refuse(f"the MSI holds a sub-storage ({p.relative_to(root)}): this comparison reads the top level only and will not claim to have compared it")
+        if p.name.startswith("!_Storages"):
+            raise wpm.Refuse("the MSI has a _Storages table stream: embedded storages are not compared")
+
+
 def streams(seven_zip: str, msi: str) -> Dict[str, str]:
     """sha256 of every binary stream of the MSI that is not a table or a cabinet (Binary.*, Icon.*): what 7-Zip lists as a file and not as a '!Table'."""
     out: Dict[str, str] = {}
@@ -51,6 +62,7 @@ def streams(seven_zip: str, msi: str) -> Dict[str, str]:
         r = subprocess.run([seven_zip, "x", "-y", f"-o{tmp}", msi], capture_output=True, text=True)
         if r.returncode != 0:
             raise wpm.Refuse(f"7-Zip could not open the MSI: {(r.stdout + r.stderr)[-300:]}")
+        nested(tmp)
         for f in sorted(Path(tmp).iterdir()):
             if f.is_file() and not f.name.startswith(("!", "[")) and not f.name.lower().endswith(".cab"):          # the cabinet's files are compared as files, not as one blob
                 out[f.name] = wpm.sha256_file(f)
@@ -105,7 +117,7 @@ def _prepare(tables: Dict[str, dict]) -> Dict[str, Tuple[List[str], List[List[st
     return out
 
 
-def normalize(tables: Dict[str, dict]) -> Dict[str, dict]:
+def normalize(tables: Dict[str, dict], return_labels: bool = False):
     """Every random id the bundler writes (File, Component and Directory ids are 'I' plus 32 random hex digits: tauri-bundler uses Uuid::new_v4) becomes a LABEL that names what it is
     by the graph around it, not a blank: the label of an id is a hash of every row it appears in, with the other ids in those rows replaced by their own labels, refined a few times.
     Two builds of the same sources therefore give the same labels to the same file, component and directory, and a row that is re-pointed to another id (a custom action's source, a
@@ -129,7 +141,82 @@ def normalize(tables: Dict[str, dict]) -> Dict[str, dict]:
     result = {}
     for t, (cols, rows) in prepared.items():
         result[t] = {"columns": cols, "rows": sorted([["<id:" + label[v] + ">" if v in label else v for v in r] for r in rows])}
-    return result
+    return (result, label) if return_labels else result
+
+
+GUID = re.compile(r"^\{[0-9A-F]{8}-[0-9A-F]{4}-([45])[0-9A-F]{3}-[89AB][0-9A-F]{3}-[0-9A-F]{12}\}$")
+
+
+def component_ids(tables: Dict[str, dict]) -> Tuple[List[str], List[str], List[str]]:
+    """(problems, version-4 ids, version-5 ids) of the Component table. A component's id is what Windows Installer counts references to: an empty one, a repeated one, the nil GUID or a
+    value that is not a version 4 (random) or version 5 (name-based) GUID, as the bundler writes, is refused, not ignored."""
+    tbl = tables.get("Component")
+    if tbl is None:
+        return ["the MSI has no Component table"], [], []
+    cols = tbl["columns"]
+    if "ComponentId" not in cols:
+        return ["the Component table has no ComponentId column"], [], []
+    ci = cols.index("ComponentId")
+    problems: List[str] = []
+    v4: List[str] = []
+    v5: List[str] = []
+    seen = set()
+    for r in tbl["rows"]:
+        g = str(r[ci])
+        m = GUID.match(g)
+        if not g:
+            problems.append(f"component {r[0]}: an empty ComponentId")
+        elif g in seen:
+            problems.append(f"component {r[0]}: the ComponentId {g} is used twice")
+        elif g == "{00000000-0000-0000-0000-000000000000}" or not m:
+            problems.append(f"component {r[0]}: the ComponentId {g!r} is not a version 4 or version 5 GUID")
+        else:
+            (v4 if m.group(1) == "4" else v5).append(g)
+        seen.add(g)
+    return problems, sorted(v4), sorted(v5)
+
+
+def md5_parts(data_md5: bytes) -> List[str]:
+    """What MsiFileHash stores for a file: its MD5 as four little-endian signed 32-bit integers (checked against the real MSI of the trial)."""
+    return [str(x) for x in struct.unpack("<4i", data_md5)]
+
+
+def file_members(tables: Dict[str, dict], members: Dict[str, str], md5s: Optional[Dict[str, bytes]] = None) -> Tuple[Dict[str, str], List[str]]:
+    """The mapping 'which file holds which content': every File row's key names its member in the cabinet (7-Zip lists the cabinet's files under the File keys), and the key is labelled by
+    the reference graph (windows_msi_tables.normalize), so the same file in two builds has the same label. Returns ({label: sha256 of the content}, problems). With md5s (the MD5 of each
+    member), every MsiFileHash row must also be the MD5 of the content it names: the hashes are derived from the files, so they are checked against them, not counted."""
+    problems: List[str] = []
+    ft = tables.get("File")
+    if ft is None:
+        return {}, ["the MSI has no File table"]
+    _, label = normalize({t: _clean(v) for t, v in tables.items() if t in ("File", "Component", "Directory", "FeatureComponents", "CustomAction", "Shortcut", "RemoveFile", "Registry")}, True)
+    ft = _clean(ft)
+    ki = ft["columns"].index("File")
+    keys = [str(r[ki]) for r in ft["rows"]]
+    mapping: Dict[str, str] = {}
+    for k in keys:
+        if k not in members:
+            problems.append(f"file {k}: no member of that name in the cabinet")
+            continue
+        lab = label.get(k, k)
+        if lab in mapping:
+            problems.append(f"file {k}: another file has the same label ({lab})")
+        mapping[lab] = members[k]
+    for m in sorted(set(members) - set(keys)):
+        problems.append(f"cabinet member {m}: no File row names it")
+    ht = tables.get("MsiFileHash")
+    if md5s is not None and ht is not None:
+        ht = _clean(ht)
+        hc = ht["columns"]
+        fi = hc.index("File_")
+        parts = [hc.index(f"HashPart{i}") for i in (1, 2, 3, 4)]
+        for r in ht["rows"]:
+            k = str(r[fi])
+            if k not in md5s:
+                problems.append(f"MsiFileHash {k}: no cabinet member to compare it with")
+            elif [str(r[i]) for i in parts] != md5_parts(md5s[k]):
+                problems.append(f"MsiFileHash {k}: the stored hash is not the MD5 of the file's content")
+    return mapping, problems
 
 
 def compare(unsigned: dict, signed: dict, manifest: dict, unsigned_streams: Optional[Dict[str, str]] = None, signed_streams: Optional[Dict[str, str]] = None) -> dict:
@@ -144,6 +231,10 @@ def compare(unsigned: dict, signed: dict, manifest: dict, unsigned_streams: Opti
         problems.append(f"table {t}: not in the qualified MSI")
     payload_sizes = {int(p["size"]) for p in manifest.get("payloads", [])}
     payload_file_rows = 0
+    cu, cs_ = component_ids(ut), component_ids(st)
+    problems += [f"qualified MSI: {p}" for p in cu[0]] + [f"repackaged MSI: {p}" for p in cs_[0]]
+    if not cu[0] and not cs_[0] and (cu[2] != cs_[2] or len(cu[1]) != len(cs_[1])):
+        problems.append("table Component: the version-5 (name-based) ComponentIds are not the same, or the number of random ones differs")
     common = sorted(set(ut) & set(st))
     for t in common:
         if ut[t]["columns"] != st[t]["columns"]:

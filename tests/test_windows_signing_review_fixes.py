@@ -103,9 +103,10 @@ def dump(**changes):
     """A small MSI whose File, Component and Directory ids are the random ones the bundler writes, with a graph that can be re-pointed: two directories, two components, two files, a custom action that names a directory."""
     d = json.loads(json.dumps(MSI_DUMP))
     d["tables"]["File"] = {"columns": ["File", "Component_", "FileName", "FileSize", "Sequence"],
-                           "rows": [["Path", "C1", "agentic.exe", "1000", "1"], ["PathFile_" + rid("a"), rid("b"), "k4d_fpm.md|NOTICES.md", "10", "2"], ["PathFile_" + rid("e"), rid("f"), "7-dqdpu8.md|LICENSING.md", "20", "3"]]}
+                           "rows": [["Path", "C1", "agentic.exe", "1000", "1"], ["Bin_redevops_sidecar.exe", "C1", "redevops-sidecar.exe", "2000", "4"],
+                                    ["PathFile_I" + rid("a")[1:], rid("b"), "k4d_fpm.md|NOTICES.md", "10", "2"], ["PathFile_I" + rid("e")[1:], rid("f"), "7-dqdpu8.md|LICENSING.md", "20", "3"]]}
     d["tables"]["Component"] = {"columns": ["Component", "ComponentId", "Directory_", "Attributes", "Condition", "KeyPath"],
-                                "rows": [["C1", "{G1}", "INSTALLDIR", "0", "", "Path"], [rid("b"), "{G2}", rid("c"), "0", "", "PathFile_" + rid("a")], [rid("f"), "{G3}", rid("d"), "0", "", "PathFile_" + rid("e")]]}
+                                "rows": [["C1", "{E56F056B-AEDB-58E0-9D3F-30A6023028EE}", "INSTALLDIR", "0", "", "Path"], [rid("b"), "{A1B2C3D4-0001-4000-8000-000000000001}", rid("c"), "0", "", "PathFile_" + rid("a")], [rid("f"), "{A1B2C3D4-0002-4000-8000-000000000002}", rid("d"), "0", "", "PathFile_" + rid("e")]]}
     d["tables"]["Directory"] = {"columns": ["Directory", "Directory_Parent", "DefaultDir"], "rows": [[rid("c"), "INSTALLDIR", "xyz123|Licenses"], [rid("d"), "INSTALLDIR", "qrs456|Resources"]]}
     d["tables"]["FeatureComponents"] = {"columns": ["Feature_", "Component_"], "rows": [["App", "C1"], ["App", rid("b")], ["App", rid("f")]]}
     d["tables"]["CustomAction"]["rows"].append(["SetLicDir", "51", rid("c"), "[Licenses]"])
@@ -120,7 +121,7 @@ def another_build(d):
     text = json.dumps(d)
     for old, new in (("a", "1"), ("b", "2"), ("c", "3"), ("e", "4"), ("f", "5"), ("d", "6")):
         text = text.replace("I" + old * 32, "I" + new * 32)
-    text = text.replace("{G1}", "{H1}").replace("{G2}", "{H2}").replace("{G3}", "{H3}").replace("k4d_fpm", "m0n9b8").replace("xyz123", "uvw789")
+    text = text.replace("A1B2C3D4-0001-4000-8000-000000000001", "C9D8E7F6-1111-4222-9333-444444444441").replace("A1B2C3D4-0002-4000-8000-000000000002", "C9D8E7F6-2222-4222-9333-444444444442").replace("k4d_fpm", "m0n9b8").replace("xyz123", "uvw789")
     d.clear()
     d.update(json.loads(text))
     rows = d["tables"]["File"]["rows"]
@@ -155,20 +156,20 @@ def repoint(table, row, col, to):
     ("a property", lambda d: d["tables"]["Property"]["rows"].__setitem__(1, ["ProductName", "Other"]), "table Property"),
     ("a table that is new", lambda d: d["tables"].update({"Registry": {"columns": ["Registry"], "rows": [["r"]]}}), "not in the qualified MSI"),
     ("a table that is gone", lambda d: d["tables"].pop("CustomAction"), "missing from the signed MSI"),
-    ("a file size that is not a payload's", lambda d: d["tables"]["File"]["rows"].__setitem__(1, ["PathFile_" + rid("a"), rid("b"), "k4d_fpm.md|NOTICES.md", "20", "2"]), "table File"),
+    ("a file size that is not a payload's", lambda d: d["tables"]["File"]["rows"].__setitem__(2, ["PathFile_" + rid("a"), rid("b"), "k4d_fpm.md|NOTICES.md", "20", "2"]), "table File"),
     ("a payload that got smaller", lambda d: d["tables"]["File"]["rows"].__setitem__(0, ["Path", "C1", "agentic.exe", "900", "1"]), "table File"),
     ("a file that is new", lambda d: d["tables"]["File"]["rows"].append(["PathFile_" + rid("9"), "C1", "evil.dll", "5", "4"]), "table File"),
-    ("a file in another component directory", lambda d: d["tables"]["Component"]["rows"].__setitem__(0, ["C1", "{G1}", "SYSTEMFOLDER", "0", "", "Path"]), "table Component"),
+    ("a file in another component directory", lambda d: d["tables"]["Component"]["rows"].__setitem__(0, ["C1", "{E56F056B-AEDB-58E0-9D3F-30A6023028EE}", "SYSTEMFOLDER", "0", "", "Path"]), "table Component"),
     ("a file hash row added", lambda d: d["tables"]["MsiFileHash"]["rows"].append(["x", "0", "5"]), "table MsiFileHash"),
     ("the summary template", lambda d: d["summary"].update({"2": "Another"}), "summary property 2"),
     # the graph: a re-pointed reference to ANOTHER random id of the same kind is not hidden by the ids being random
     ("a custom action re-pointed to another directory", repoint("CustomAction", 1, "Source", rid("d")), "table CustomAction"),
     ("a component re-pointed to another directory", repoint("Component", 1, "Directory_", rid("d")), "table Component"),
-    ("a file re-pointed to another component", repoint("File", 1, "Component_", rid("f")), "table File"),
+    ("a file re-pointed to another component", repoint("File", 2, "Component_", rid("f")), "table File"),
     ("a component's key path re-pointed to another file", repoint("Component", 1, "KeyPath", "PathFile_" + rid("e")), "table Component"),
     ("a directory re-parented", repoint("Directory", 0, "Directory_Parent", rid("d")), "table Directory"),
     ("a feature that names another component", repoint("FeatureComponents", 1, "Component_", rid("f")), "table FeatureComponents"),
-    ("the cabinet sequence numbers changed to other numbers", repoint("File", 1, "Sequence", "9"), "sequence numbers"),
+    ("the cabinet sequence numbers changed to other numbers", repoint("File", 2, "Sequence", "9"), "sequence numbers"),
 ])
 def test_every_change_to_what_the_msi_does_is_refused(name, change, text):
     r = wmt.compare(dump(), dump(n=another_build, x=change), MANIFEST, {"Binary.x": "1" * 64}, {"Binary.x": "1" * 64})
@@ -195,9 +196,10 @@ def test_a_changed_binary_stream_or_one_that_is_added_or_removed_is_refused():
 
 
 def test_the_powershell_shapes_a_one_row_or_one_column_table_comes_back_in_are_read():
-    flat = {"tables": {"Upgrade": {"columns": "UpgradeCode", "rows": ["x"]}, "Empty": {"columns": ["A", "B"], "rows": None}, "One": {"columns": ["A", "B"], "rows": ["1", "2"]}}, "summary": {}}
+    flat = {"tables": {"Upgrade": {"columns": "UpgradeCode", "rows": ["x"]}, "Empty": {"columns": ["A", "B"], "rows": None}, "One": {"columns": ["A", "B"], "rows": ["1", "2"]},
+                        "Component": {"columns": ["Component", "ComponentId"], "rows": ["C", "{E56F056B-AEDB-58E0-9D3F-30A6023028EE}"]}}, "summary": {}}
     r = wmt.compare(flat, flat, MANIFEST, {"s": "1" * 64}, {"s": "1" * 64})
-    assert r["ok"] and r["tables_compared"] == 3
+    assert r["ok"] and r["tables_compared"] == 4, r["problems"]
 
 
 def test_the_post_sign_results_fail_on_a_changed_custom_action(signed_world):
@@ -365,9 +367,12 @@ class Containers:
             (root / "Binary.MicrosoftEdgeWebView2RuntimeInstaller.exe").write_bytes(wv_m)
             (root / "!Property").write_bytes(b"table")
             (root / "app.cab").write_bytes(b"cab " + suffix.encode())
-            (cab / ("PathFile_I" + suffix * 32)).write_bytes(b"a resource")             # the id the bundler gives a file is random at every build
-            for name in ("agentic-r0prime.exe", "redevops-sidecar.exe"):
-                (cab / (name + "-" + suffix)).write_bytes(sign(world.files[name]) if sign_it else world.files[name])
+            # the members of the cabinet are named by the File keys of the MSI, and the keys of the resources are random at every build: the unsigned MSI's are a and e, the repackaged one's 1 and 4
+            ids = ("a", "e") if suffix == "u" else ("1", "4")
+            (cab / ("PathFile_I" + ids[0] * 32)).write_bytes(b"resource A")
+            (cab / ("PathFile_I" + ids[1] * 32)).write_bytes(b"resource B")
+            for key, name in (("Path", "agentic-r0prime.exe"), ("Bin_redevops_sidecar.exe", "redevops-sidecar.exe")):
+                (cab / key).write_bytes(sign(world.files[name]) if sign_it else world.files[name])
         for root, sign_it in ((self.nsis_u, False), (self.nsis_r, True)):
             (root / "$TEMP").mkdir()
             (root / "$TEMP" / "MicrosoftEdgeWebView2RuntimeInstaller.exe").write_bytes(wv_n)
@@ -427,14 +432,14 @@ def containers(world, tmp_path, monkeypatch):
 def test_containers_with_every_payload_replaced_by_its_signed_file_pass(containers):
     r = wcc.run(containers.args())
     assert r["ok"], r["problems"]
-    assert r["msi_cabinet_files"] == 3 and r["nsis_files_compared"] >= 4
+    assert r["msi_cabinet_files"] == 4 and r["nsis_files_compared"] >= 4
 
 
 @pytest.mark.parametrize("name,change,text", [
-    ("an msi payload that is not the signed file", lambda c: (c.cab_r / "redevops-sidecar.exe-r").write_bytes(sign(c.world.files["redevops-sidecar.exe"], cert=b"OTHER" * 20)), "not in the qualified one"),
-    ("an msi payload left unsigned", lambda c: (c.cab_r / "agentic-r0prime.exe-r").write_bytes(c.world.files["agentic-r0prime.exe"]), "not in the qualified one"),
+    ("an msi payload that is not the signed file", lambda c: (c.cab_r / "Bin_redevops_sidecar.exe").write_bytes(sign(c.world.files["redevops-sidecar.exe"], cert=b"OTHER" * 20)), "not in the qualified one"),
+    ("an msi payload left unsigned", lambda c: (c.cab_r / "Path").write_bytes(c.world.files["agentic-r0prime.exe"]), "not in the qualified one"),
     ("an extra file in the msi cabinet", lambda c: (c.cab_r / "evil.dll").write_bytes(b"evil"), "not in the qualified one"),
-    ("a file missing from the msi cabinet", lambda c: (c.cab_r / ("PathFile_I" + "r" * 32)).unlink(), "missing from the repackaged one"),
+    ("a file missing from the msi cabinet", lambda c: (c.cab_r / ("PathFile_I" + "1" * 32)).unlink(), "missing from the repackaged one"),
     ("a changed custom action dll", lambda c: (c.msi_r / "Binary.WixUIWixca").write_bytes(b"evil dll"), "MSI stream Binary.WixUIWixca"),
     ("a new binary stream", lambda c: (c.msi_r / "Binary.New").write_bytes(b"x"), "MSI stream Binary.New"),
     ("a changed webview2 installer in the msi", lambda c: (c.msi_r / "Binary.MicrosoftEdgeWebView2RuntimeInstaller.exe").write_bytes(b"another webview2"), "webview2"),
@@ -464,6 +469,7 @@ def test_the_command_exits_one_and_writes_the_result(containers, capsys):
 # ── what a credentialed job runs, and in what order ──────────────────────────────────────────────────────────────────────────
 
 import re  # noqa: E402
+import struct  # noqa: E402
 
 from test_windows_signing_workflows import ARCHS, job_text, load, text  # noqa: E402,F401
 
@@ -471,7 +477,7 @@ SIGNING = {"x64": "windows-signing-r0prime.yml", "arm64": "windows-signing-r0pri
 PREBUILD = {"x64": "windows-prebuild-r0prime.yml", "arm64": "windows-prebuild-r0prime-arm64.yml"}
 FETCH = re.compile(r"\bcurl\b|\bwget\b|\bpip3? install|python3? -m pip|\bnpm\b|\bbrew\b|apt(-get)?\s+install|\bcargo install|\btar\s+-?x|\bunzip\b|download-artifact|actions/checkout"
                    r"|urllib|\brequests\b|http\.client|httpx|aiohttp|socket\.create_connection|\bgit\s+(fetch|clone|pull|submodule|ls-remote|remote)\b|\bgh\s|\bgh$|\buv\s|\buvx\b|\bnpx\b|\bgo (get|install)\b"
-                   r"|Invoke-WebRequest|Invoke-RestMethod|\biwr\b|\birm\b|Start-BitsTransfer|Net\.WebClient|DownloadFile|DownloadString|\b7zz?\b|\b7za\b|msiextract|msiexec|Expand-Archive|\bnc\s|\bscp\b|\bsftp\b|\brsync\b")
+                   r"|Invoke-WebRequest|Invoke-RestMethod|\biwr\b|\birm\b|Start-BitsTransfer|Net\.WebClient|DownloadFile|DownloadString|\b7zz?\b|\b7za\b|msiextract|msiexec|Expand-Archive|\bnc\s|\bscp\b|\bsftp\b|\brsync\b|\bbash\s+-[a-z]*c\b|\bsh\s+-[a-z]*c\b|\beval\b|\bsource\s|(^|[;&|]\s*)\.\s+\S|\bopenssl\b|\bssh\b|python3?\s+(-\S+\s+)*-c\s+.*(socket|ssl|\bsys\.modules\b|__import__|importlib)|\bsocket\b|\bssl\b")
 
 
 def steps_of(name, job):
@@ -595,7 +601,9 @@ def test_the_verify_job_has_no_credential_surface(arch):
     "curl -fsSL https://example.invalid/x", "wget https://example.invalid/x", "pip install x", "python -m pip install x", "npm install x", "brew install x", "apt-get install x", "cargo install x", "tar -xzf x.tgz",
     "unzip x.zip", "python3 -c 'import urllib.request; urllib.request.urlopen(1)'", "python3 -c 'import requests'", "python3 -c 'import http.client'", "git fetch origin", "git clone https://x", "git pull", "git submodule update",
     "gh run download 1", "gh api x", "uv pip install x", "uv run x", "Invoke-WebRequest https://x", "iwr https://x", "Start-BitsTransfer -Source x", "(New-Object Net.WebClient).DownloadFile('x','y')", "7zz x a.zip", "7z x a.zip",
-    "msiextract a.msi", "msiexec /a a.msi", "Expand-Archive a.zip", "nc example.invalid 1", "scp a b:", "rsync a b:"])
+    "msiextract a.msi", "msiexec /a a.msi", "Expand-Archive a.zip", "nc example.invalid 1", "scp a b:", "rsync a b:",
+    "bash -c 'curl x'", "bash -lc 'echo hi'", "sh -c 'echo hi'", "eval \"$CMD\"", "source ./tool.sh", ". ./tool.sh", "true && . ./tool.sh", "openssl s_client -connect x:443", "ssh host ls",
+    "python3 -c 'import socket; socket.create_connection((\"x\", 1))'", "python3 -I -c 'import ssl'", "python3 -c '__import__(\"urllib.request\")'"])
 def test_every_way_of_fetching_or_unpacking_after_the_login_is_recognised(snippet):
     """Review: the post-login test knew only curl, wget, pip, npm, brew, cargo install, tar, unzip and download-artifact."""
     assert FETCH.search(snippet), snippet
@@ -712,7 +720,7 @@ def test_the_short_names_the_bundler_makes_up_at_every_build_do_not_make_two_msi
     base = dump()
     other = dump(n=another_build)                                                  # also changes k4d_fpm and xyz123, the 8.3 parts
     assert wmt.compare(base, other, MANIFEST, {"Binary.x": "1" * 64}, {"Binary.x": "1" * 64})["ok"]
-    other["tables"]["File"]["rows"][1][2] = "m0n9b8.md|NOTICE.md"                  # another LONG name is another file
+    other["tables"]["File"]["rows"][2][2] = "m0n9b8.md|NOTICE.md"                  # another LONG name is another file
     r = wmt.compare(base, other, MANIFEST, {"Binary.x": "1" * 64}, {"Binary.x": "1" * 64})
     assert not r["ok"] and any("table File" in p for p in r["problems"])
     other = dump(n=another_build)
@@ -760,14 +768,28 @@ def verify_args(c, out_dir):
                               prebuild_run_id="123", run_id="777", run_attempt="1", workflow_sha="f" * 40, out=str(out_dir / "approved-containers.json"), result=str(out_dir / "container-verify.json"))
 
 
-def verify_with(c, repackaged_dump, tmp_path):
-    base = dump()
+def members_of(folder):
+    return {p.name: p.read_bytes() for p in Path(folder).iterdir() if p.is_file()}
+
+
+def hash_rows(members):
+    return {"columns": ["File_", "Options", "HashPart1", "HashPart2", "HashPart3", "HashPart4"], "rows": [[k, "0", *wmt.md5_parts(hashlib.md5(v).digest())] for k, v in sorted(members.items())]}
+
+
+def verify_with(c, repackaged_change, tmp_path, unsigned_change=None):
+    """The qualified MSI's dump and the repackaged one's, each with the MsiFileHash rows the bundler would write for the members of ITS cabinet (so a clean repackage is clean)."""
+    base = dump(h=lambda d: d["tables"].update({"MsiFileHash": hash_rows(members_of(c.cab_u))}), **({"u": unsigned_change} if unsigned_change else {}))
+    changes = {"n": another_build}
+    if repackaged_change:
+        changes["x"] = repackaged_change
+    changes["h"] = lambda d: d["tables"].update({"MsiFileHash": hash_rows(members_of(c.cab_r))})
+    repackaged = dump(**changes)
     streams = {"Binary.WixUIWixca": "c" * 64}
-    return wcv.run(verify_args(c, tmp_path), tables_fn=lambda msi: base if msi.startswith(str(c.unsigned)) else repackaged_dump, streams_fn=lambda msi: dict(streams))
+    return wcv.run(verify_args(c, tmp_path), tables_fn=lambda msi: base if msi.startswith(str(c.unsigned)) else repackaged, streams_fn=lambda msi: dict(streams))
 
 
 def test_the_verify_job_approves_a_clean_repackage_and_writes_the_list(containers, tmp_path):
-    r = verify_with(containers, dump(n=another_build), tmp_path)
+    r = verify_with(containers, None, tmp_path)
     assert r["ok"], r["problems"]
     approved = json.loads((tmp_path / "approved-containers.json").read_text())
     assert approved["schema"] == "redevops.approved-containers/1" and approved["manifest_sha256"] == wpm.sha256_file(containers.mpath) and approved["prebuild_run_id"] == "123"
@@ -785,7 +807,7 @@ def test_the_verify_job_approves_a_clean_repackage_and_writes_the_list(container
     ("a file that is new", lambda d: d["tables"]["File"]["rows"].append(["PathFile_" + rid("9"), "C1", "evil.dll", "5", "4"])),
 ])
 def test_a_repackaged_msi_whose_tables_were_changed_is_refused_by_the_verify_job_and_nothing_is_approved(containers, tmp_path, name, change):
-    r = verify_with(containers, dump(n=another_build, x=change), tmp_path)
+    r = verify_with(containers, change, tmp_path)
     assert not r["ok"] and any(p.startswith("msi tables:") for p in r["problems"]), (name, r["problems"])
     assert not (tmp_path / "approved-containers.json").exists()
     assert json.loads((tmp_path / "container-verify.json").read_text())["ok"] is False
@@ -793,21 +815,23 @@ def test_a_repackaged_msi_whose_tables_were_changed_is_refused_by_the_verify_job
 
 def test_a_repackaged_container_with_a_changed_payload_is_refused_by_the_verify_job_too(containers, tmp_path):
     (containers.cab_r / "evil.dll").write_bytes(b"evil")
-    r = verify_with(containers, dump(n=another_build), tmp_path)
+    r = verify_with(containers, None, tmp_path)
     assert not r["ok"] and any(p.startswith("content:") for p in r["problems"]) and not (tmp_path / "approved-containers.json").exists()
 
 
 def approved_world(containers, tmp_path):
-    r = verify_with(containers, dump(n=another_build), tmp_path)
+    r = verify_with(containers, None, tmp_path)
     assert r["ok"]
-    return argparse.Namespace(approved=str(tmp_path / "approved-containers.json"), manifest=str(containers.mpath), containers=str(containers.repack), arch="x64", prebuild_run_id="123",
-                              run_id="777", workflow_sha="f" * 40)
+    record = tmp_path / "presign-record.json"
+    record.write_text(json.dumps({"windows_prebuild": {"run_id": "123", "manifest_sha256": wpm.sha256_file(containers.mpath)}}))
+    return argparse.Namespace(approved=str(tmp_path / "approved-containers.json"), manifest=str(containers.mpath), record=str(record), containers=str(containers.repack), arch="x64",
+                              prebuild_run_id="123", run_id="777", workflow_sha="f" * 40)
 
 
 def test_the_signing_job_signs_only_what_the_list_names(containers, tmp_path):
     a = approved_world(containers, tmp_path)
     assert cac.problems(a) == []
-    assert cac.main(["--approved", a.approved, "--manifest", a.manifest, "--containers", a.containers, "--arch", "x64", "--prebuild-run-id", "123", "--run-id", "777", "--workflow-sha", "f" * 40]) == 0
+    assert cac.main(["--approved", a.approved, "--manifest", a.manifest, "--record", a.record, "--containers", a.containers, "--arch", "x64", "--prebuild-run-id", "123", "--run-id", "777", "--workflow-sha", "f" * 40]) == 0
 
 
 @pytest.mark.parametrize("name,change,text", [
@@ -859,3 +883,213 @@ def test_no_checkout_of_a_prebuild_workflow_keeps_the_token(arch):
         f = Path(wps.__file__).resolve().parents[1] / script
         if f.exists():
             assert not re.search(r"\bgit\s+(fetch|clone|pull|push|ls-remote|submodule)\b", f.read_text()), script
+
+
+
+# ── third review: N1 the owner-signed record, N2 the pinned 7-Zip, c) ComponentId, d) file contents, e) nested storage, f) the allowed steps after the login ─────────────────
+
+def test_the_manifest_the_approval_rests_on_is_the_one_the_owner_signed_record_names(containers, tmp_path):
+    """N1: the old `verify --record` step disappeared with the check that moved out; nothing near the signature compared the manifest's hash with the owner's record."""
+    a = approved_world(containers, tmp_path)
+    assert cac.problems(a) == []
+    rec = json.loads(Path(a.record).read_text())
+    for name, change, text in (
+            ("a record that names another manifest", lambda r: r["windows_prebuild"].update(manifest_sha256="0" * 64), "not the one the owner-signed record names"),
+            ("a record with no prebuild entry", lambda r: r.pop("windows_prebuild"), "not the one the owner-signed record names"),
+            ("a record that names another prebuild run", lambda r: r["windows_prebuild"].update(run_id="999"), "owner-signed record names prebuild run 999")):
+        bad = json.loads(json.dumps(rec))
+        change(bad)
+        Path(a.record).write_text(json.dumps(bad))
+        out = cac.problems(a)
+        assert any(text in p for p in out), (name, out)
+    Path(a.record).write_text("not json")
+    assert any("owner-signed record cannot be read" in p for p in cac.problems(a))
+    # an approved list made against another manifest than the record's, with the record and the manifest agreeing with each other
+    Path(a.record).write_text(json.dumps(rec))
+    approved = json.loads(Path(a.approved).read_text())
+    approved["manifest_sha256"] = "1" * 64
+    Path(a.approved).write_text(json.dumps(approved))
+    assert any("another prebuild manifest" in p or "not the one the owner-signed record names" in p for p in cac.problems(a))
+    a.arch = "arm64"                                                      # the arm64 record keeps its entry under another key
+    assert cac.problems(a)
+
+
+@pytest.mark.parametrize("arch", SIGNING)
+def test_sign_container_checks_the_manifest_against_the_signed_record_before_the_login(arch):
+    sc = steps_of(SIGNING[arch], "sign-container")
+    rec = ARCHS[arch][2]
+    verify_record = next(i for i, s in enumerate(sc) if "presign_record.py verify" in run_of(s))
+    checks = [i for i, s in enumerate(sc) if "check_approved_containers.py" in run_of(s)]
+    assert verify_record < checks[0] < login_index(sc)                                   # the record's signature is verified first, then the manifest is compared with it
+    for i in checks:
+        assert f"--record dispatch/packaging/signing/presign/{rec}" in run_of(sc[i])
+
+
+# N2: the 7-Zip that opens the repackaged archives
+SEVEN = {"x64": ("7z2606-x64.exe", "9b697f65ecc2d9b0152f5ee96d72dde522a7827690349d9307935dacf40f42ec"),
+         "arm64": ("7z2606-arm64.exe", "036a00d478ef81f4b4b85fb37b0f934d558341f3f51aa7d36d2a26454740e625")}
+
+
+@pytest.mark.parametrize("arch", SIGNING)
+@pytest.mark.parametrize("job", ["verify-containers", "verify-signed"])
+def test_the_job_that_opens_the_repackaged_archives_uses_a_hash_pinned_7zip_of_version_25_or_later(arch, job):
+    steps = steps_of(SIGNING[arch], job)
+    asset, sha = SEVEN[arch]
+    i = next(k for k, s in enumerate(steps) if "Provision 7-Zip" in str(s.get("name")))
+    body = run_of(steps[i])
+    assert f"/releases/download/26.06/{asset}" in body and f"$want = '{sha}'" in body
+    assert body.index("-ne $want") < body.index("Start-Process") and "throw" in body                # the hash is compared, and refused, before the installer runs
+    assert re.search(r"26\.06", body) and int(re.search(r"download/(\d+)\.", body).group(1)) >= 25
+    user = next(k for k, s in enumerate(steps) if "windows_container_verify.py" in run_of(s) or "windows_post_sign.py" in run_of(s))
+    assert i < user
+    use = run_of(steps[user])
+    assert "7z-pinned" in use and ("--seven-zip" in use)
+    whole = job_text(SIGNING[arch], job)
+    for runner_copy in ("Program Files/7-Zip", "Program Files\\7-Zip", "ProgramFiles"):
+        assert runner_copy not in whole, (arch, job, runner_copy)
+    assert "azure" not in whole and "id-token" not in whole
+
+
+def test_the_pinned_7zip_hashes_are_the_published_ones_and_are_in_the_freeze_checklist():
+    procedure = (Path(wps.__file__).resolve().parent / "SIGNING-PROCEDURE-R0PRIME.md").read_text()
+    for asset, sha in SEVEN.values():
+        assert sha in procedure and asset in procedure
+    assert "7-Zip 26.06" in procedure
+
+
+def test_post_sign_extracts_only_with_the_pinned_7zip_when_it_is_given_one(tmp_path, monkeypatch):
+    monkeypatch.setattr(wps, "PINNED_SEVEN_ZIP", str(tmp_path / "missing" / "7z.exe"))
+    with pytest.raises(wpm.Refuse, match="pinned 7-Zip"):
+        wps.seven_zip()
+    exe = tmp_path / "7z.exe"
+    exe.write_text("x")
+    monkeypatch.setattr(wps, "PINNED_SEVEN_ZIP", str(exe))
+    assert wps.seven_zip() == str(exe)
+
+
+# c) ComponentId
+
+def comp_dump(ids):
+    d = dump()
+    d["tables"]["Component"]["rows"] = [[f"C{i}", g, "INSTALLDIR", "0", "", "Path"] for i, g in enumerate(ids)]
+    return d
+
+
+V5 = "{E56F056B-AEDB-58E0-9D3F-30A6023028EE}"
+V4 = ["{A1B2C3D4-0001-4000-8000-000000000001}", "{A1B2C3D4-0002-4000-8000-000000000002}"]
+
+
+@pytest.mark.parametrize("name,ids,text", [
+    ("an empty id", [V5, ""], "empty ComponentId"),
+    ("a repeated id", [V5, V4[0], V4[0]], "used twice"),
+    ("the nil GUID", [V5, "{00000000-0000-0000-0000-000000000000}"], "not a version 4 or version 5 GUID"),
+    ("not a GUID", [V5, "{G2}"], "not a version 4 or version 5 GUID"),
+    ("a lower-case GUID", [V5, V4[0].lower()], "not a version 4 or version 5 GUID"),
+    ("a version 1 GUID (a hand-picked one)", [V5, "{6B29FC40-CA47-11D1-B31D-00A0C90F8FBC}"], "not a version 4 or version 5 GUID"),
+])
+def test_a_component_id_that_is_empty_repeated_nil_or_not_a_bundler_guid_is_refused_not_ignored(name, ids, text):
+    r = wmt.compare(comp_dump([V5] + V4), comp_dump(ids), MANIFEST, {"Binary.x": "1" * 64}, {"Binary.x": "1" * 64})
+    assert not r["ok"] and any(text in p for p in r["problems"]), (name, r["problems"])
+
+
+def test_the_name_based_component_ids_must_be_the_same_in_both_msis_and_the_random_ones_may_differ():
+    ok = wmt.compare(comp_dump([V5] + V4), comp_dump([V5, "{C9D8E7F6-1111-4222-9333-444444444441}", "{C9D8E7F6-2222-4222-9333-444444444442}"]), MANIFEST,
+                     {"Binary.x": "1" * 64}, {"Binary.x": "1" * 64})
+    assert not [p for p in ok["problems"] if "Component" in p and "ComponentId" in p]
+    changed = wmt.compare(comp_dump([V5] + V4), comp_dump(["{E56F056B-AEDB-58E0-9D3F-30A6023028EF}"] + V4), MANIFEST, {"Binary.x": "1" * 64}, {"Binary.x": "1" * 64})
+    assert any("version-5" in p for p in changed["problems"])
+    fewer = wmt.compare(comp_dump([V5] + V4), comp_dump([V5, V4[0]]), MANIFEST, {"Binary.x": "1" * 64}, {"Binary.x": "1" * 64})
+    assert not fewer["ok"]
+    nocomp = dump()
+    nocomp["tables"].pop("Component")
+    assert any("no Component table" in p for p in wmt.compare(dump(), nocomp, MANIFEST, {"Binary.x": "1" * 64}, {"Binary.x": "1" * 64})["problems"])
+
+
+# d) which file holds which content, and e) the MsiFileHash rows
+
+def swap_members(c):
+    a, b = c.cab_r / ("PathFile_I" + "1" * 32), c.cab_r / ("PathFile_I" + "4" * 32)
+    x, y = a.read_bytes(), b.read_bytes()
+    a.write_bytes(y)
+    b.write_bytes(x)
+
+
+def test_contents_permuted_among_the_files_of_a_repackaged_msi_are_refused(containers, tmp_path):
+    """The set of cabinet hashes is unchanged by swapping two files' contents; the File row -> member hash mapping is not."""
+    swap_members(containers)
+    r = verify_with(containers, None, tmp_path)
+    assert not r["ok"] and any(p.startswith("file contents:") for p in r["problems"]), r["problems"]
+    assert not any(p.startswith("content:") for p in r["problems"])                           # the old, set-based check could not see it
+    assert not (tmp_path / "approved-containers.json").exists()
+
+
+def test_the_file_to_content_mapping_ties_a_payload_to_its_signed_file(containers, tmp_path):
+    (containers.cab_r / "Path").write_bytes(sign(containers.world.files["redevops-sidecar.exe"]))                  # the launcher's place now holds the (signed) sidecar
+    r = verify_with(containers, None, tmp_path)
+    assert not r["ok"] and any("file contents" in p for p in r["problems"])
+
+
+def test_an_msi_file_hash_that_is_not_the_md5_of_its_file_is_refused(containers, tmp_path):
+    def wrong(d):
+        d["tables"]["MsiFileHash"]["rows"][0][2] = "12345"
+    base = dump(h=lambda d: d["tables"].update({"MsiFileHash": hash_rows(members_of(containers.cab_u))}))
+    repackaged = dump(n=another_build, h=lambda d: d["tables"].update({"MsiFileHash": hash_rows(members_of(containers.cab_r))}), w=wrong)
+    r = wcv.run(verify_args(containers, tmp_path), tables_fn=lambda msi: base if msi.startswith(str(containers.unsigned)) else repackaged, streams_fn=lambda msi: {"Binary.WixUIWixca": "c" * 64})
+    assert not r["ok"] and any("is not the MD5 of the file's content" in p for p in r["problems"]), r["problems"]
+
+
+def test_a_file_without_a_member_and_a_member_without_a_file_are_refused(containers, tmp_path):
+    (containers.cab_r / "Rogue.dll").write_bytes(b"x")
+    r = verify_with(containers, None, tmp_path)
+    assert any("no File row names it" in p for p in r["problems"])
+    (containers.cab_r / "Rogue.dll").unlink()
+    (containers.cab_r / "PathFile_I" + "1" * 32 if False else containers.cab_r / ("PathFile_I" + "1" * 32)).unlink()
+    r = verify_with(containers, None, tmp_path)
+    assert any("no member of that name in the cabinet" in p for p in r["problems"])
+
+
+def test_the_md5_parts_are_what_the_real_msi_stores():
+    assert wmt.md5_parts(bytes(range(16))) == [str(x) for x in struct.unpack("<4i", bytes(range(16)))]
+    assert wmt.md5_parts(hashlib.md5(b"x").digest())[0].lstrip("-").isdigit()
+
+
+# e) nested storage
+
+def fake_seven_with(tmp_path, entries):
+    seven = tmp_path / "7z-nested"
+    lines = ["#!/usr/bin/env python3", "import sys, os", "out=[a for a in sys.argv if a.startswith('-o')][0][2:]", "os.makedirs(out, exist_ok=True)"]
+    for name in entries:
+        lines += [f"os.makedirs(os.path.dirname(os.path.join(out, {name!r})) or out, exist_ok=True)", f"open(os.path.join(out, {name!r}), 'wb').write(b'x')"]
+    seven.write_text("\n".join(lines) + "\n")
+    seven.chmod(seven.stat().st_mode | stat.S_IXUSR)
+    return str(seven)
+
+
+def test_an_msi_with_a_sub_storage_is_refused_instead_of_being_compared_at_the_top_level_only(tmp_path):
+    flat = fake_seven_with(tmp_path, ["Binary.A", "app.cab", "!Property"])
+    assert wmt.streams(flat, str(tmp_path / "x.msi")) == {"Binary.A": wpm.sha256_bytes(b"x")}
+    for entries in (["Binary.A", "Transform1/Binary.B"], ["Binary.A", "!_Storages"], ["Binary.A", "Sub.mst/!Property"]):
+        with pytest.raises(wpm.Refuse, match="sub-storage|_Storages"):
+            wmt.streams(fake_seven_with(tmp_path, entries), str(tmp_path / "x.msi"))
+    with pytest.raises(wpm.Refuse, match="sub-storage|_Storages"):
+        wcc.msi_content(fake_seven_with(tmp_path, ["Binary.A", "app.cab", "Sub/Binary.C"]), str(tmp_path / "x.msi"), str(tmp_path / "work"))
+
+
+# f) the only steps that may follow the login
+
+ALLOWED_USES_AFTER_LOGIN = {"actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02"}
+
+
+@pytest.mark.parametrize("arch", SIGNING)
+@pytest.mark.parametrize("job", ["sign-inner", "sign-container"])
+def test_only_the_upload_of_the_results_may_be_a_uses_step_after_the_login(arch, job):
+    """Review f): the post-login test scanned `run:` text; a composite or local action after the login would have run unseen. An explicit allowlist: exactly the pinned upload-artifact."""
+    steps = steps_of(SIGNING[arch], job)
+    after = steps[login_index(steps) + 1:]
+    for s in after:
+        if "uses" in s:
+            assert s["uses"] in ALLOWED_USES_AFTER_LOGIN, (arch, job, s["uses"])
+            assert s["uses"].startswith("actions/upload-artifact@") and "name" in s["with"]
+    assert any("uses" in s for s in after)                                               # the results are uploaded after the signing
+    for s in after:
+        assert "working-directory" not in s and "shell" not in s or s.get("shell") in (None, "bash"), (arch, job, s.get("name"))

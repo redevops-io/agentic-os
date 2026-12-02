@@ -34,7 +34,14 @@ def find(folder: str, suffix: str) -> str:
     return found[0]
 
 
+PINNED_SEVEN_ZIP: Optional[str] = None            # set by --seven-zip: the workflow's hash-pinned 7-Zip, used for every extraction of this run
+
+
 def seven_zip() -> str:
+    if PINNED_SEVEN_ZIP:
+        if not os.path.exists(PINNED_SEVEN_ZIP):
+            raise wpm.Refuse(f"the pinned 7-Zip {PINNED_SEVEN_ZIP} is not there")
+        return PINNED_SEVEN_ZIP
     for c in (shutil.which("7z"), shutil.which("7zz"), r"C:\Program Files\7-Zip\7z.exe"):
         if c and os.path.exists(c):
             return c
@@ -175,9 +182,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     for n in ("arch", "manifest", "unsigned", "signed", "signed-payloads", "verifier", "signing-run-id", "out"):
         ap.add_argument("--" + n, required=True)
-    for n in ("unsigned-extract-msi", "signed-extract-msi", "unsigned-extract-nsis", "signed-extract-nsis"):
+    for n in ("unsigned-extract-msi", "signed-extract-msi", "unsigned-extract-nsis", "signed-extract-nsis", "seven-zip"):
         ap.add_argument("--" + n)
     a = ap.parse_args(argv)
+    global PINNED_SEVEN_ZIP
+    PINNED_SEVEN_ZIP = a.seven_zip
     try:
         r = run(a)
     except (wpm.Refuse, OSError, ValueError, subprocess.SubprocessError) as e:
