@@ -582,7 +582,7 @@ def test_every_job_that_requires_opened_installers_installs_what_opens_them():
 def test_the_published_release_acceptance_scans_every_live_asset_and_cannot_skip_it():
     job = workflow("published-artifacts-acceptance.yml")["jobs"]["privacy"]
     text = "\n".join(str(s.get("run", "")) for s in job["steps"])
-    assert 'gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D published/assets\n' in text      # no -p: the whole release
+    assert 'bash packaging/acceptance/gh_release_download.sh "$TAG" -R "$GITHUB_REPOSITORY" -D published/assets\n' in text      # no -p: the whole release; retried only on a GitHub 5xx
     assert "privacy_scan.py scan --require-open ${REQUIRE_DENYLIST} --json privacy_scan.json published" in text
     assert "||" not in text and not job.get("if") and not any(s.get("continue-on-error") for s in job["steps"])
     assert not re.search(r"gh release (?!download)|gh api[^\n]*(-X|--method|-f |-F )", text)          # read only

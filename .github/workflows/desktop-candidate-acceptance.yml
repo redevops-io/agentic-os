@@ -3,6 +3,11 @@
 # at three levels: the state the previous version left is still there, the process and API checks (native_check.py), and the UI workflows
 # with accessibility in a real browser (ui_workflow.mjs). Candidates are unsigned: the platform signature is reported, not required. The
 # signed, published artifacts are tested by published-artifacts-acceptance.yml.
+#
+# Three jobs: "candidate" (all gates, on the seven installer variants), "upgrade" (each variant, from the last generally available release
+# and from the newest published prerelease, with approvals decided and waiting, and what a downgrade does) and "retention", which fails the
+# run unless every gate listed in packaging/acceptance/required_gates.json ran on every variant it must run on: a missing, skipped or
+# unlisted-unsupported gate means the candidate is not qualified, whatever the other jobs say.
 name: desktop-candidate-acceptance
 on:
   workflow_dispatch:
@@ -50,23 +55,33 @@ jobs:
         with:
           node-version: "22"
       - name: Download the candidate installer (and the previous published one, where there is one)
+        id: download
         shell: bash
         run: |
           gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n "${{ matrix.artifact }}" -D cand
           NEW="$(find cand -name "$FIND" -type f | head -1)"; [ -n "$NEW" ] || { echo "no $FIND in the candidate artifact"; find cand -type f | head -40; exit 1; }
           cp "$NEW" "./candidate-$(basename "$NEW" | tr ' ' '.')"; NEW="candidate-$(basename "$NEW" | tr ' ' '.')"
           echo "NEW=$NEW" >> "$GITHUB_ENV"; (sha256sum "$NEW" 2>/dev/null || shasum -a 256 "$NEW")
+          # taken now: on some variants the last steps delete the installer file before the run is recorded
+          echo "NEW_SHA256=$( (sha256sum "$NEW" 2>/dev/null || shasum -a 256 "$NEW") | cut -d' ' -f1)" >> "$GITHUB_ENV"
           OLD=""
-          if [ -n "$PREVIOUS" ] && [ -n "$FROM" ]; then mkdir -p prev && gh release download "$FROM" -R "$GITHUB_REPOSITORY" -p "$PREVIOUS" -D prev && OLD="$(ls prev/* | head -1)"; fi
+          if [ -n "$PREVIOUS" ] && [ -n "$FROM" ]; then
+            mkdir -p prev; gh release download "$FROM" -R "$GITHUB_REPOSITORY" -p "$PREVIOUS" -D prev
+            OLD="$(find prev -type f | head -1)"
+            # without this a failed download made every upgrade step skip and the run stay green as a clean install
+            [ -n "$OLD" ] || { echo "$FROM has no asset matching $PREVIOUS: the upgrade that was asked for cannot run"; exit 1; }
+          fi
           echo "OLD=$OLD" >> "$GITHUB_ENV"; echo "previous installer: ${OLD:-none published for this platform (clean install only)}"
 
       # ── previous version: install and let it leave its state ──────────────────────────────────────────────
       - name: macOS - install the previous version
+        id: previous-install-macos
         if: runner.os == 'macOS' && env.OLD != ''
         run: |
           hdiutil attach -nobrowse -readonly -mountpoint /tmp/aa-old "$OLD"; mkdir -p "$HOME/aa-install"; cp -R /tmp/aa-old/*.app "$HOME/aa-install/"; hdiutil detach /tmp/aa-old
           echo "SIDECAR=$(ls -d "$HOME"/aa-install/*.app | head -1)/Contents/MacOS/redevops-sidecar" >> "$GITHUB_ENV"
       - name: Windows - install the previous version
+        id: previous-install-windows
         if: runner.os == 'Windows' && env.OLD != ''
         shell: pwsh
         run: |
@@ -75,26 +90,31 @@ jobs:
           $side = Get-ChildItem -Path "$env:ProgramFiles", "$env:LOCALAPPDATA" -Recurse -Filter 'redevops-sidecar.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
           "SIDECAR=$($side.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Linux - unpack the previous AppImage
+        id: previous-unpack-appimage
         if: runner.os == 'Linux' && endsWith(env.OLD, '.AppImage')
         run: |
           mkdir -p prevroot && cp "$OLD" prevroot/previous.AppImage && cd prevroot && chmod +x previous.AppImage && ./previous.AppImage --appimage-extract >/dev/null
           echo "SIDECAR=$(find "$PWD/squashfs-root" -name redevops-sidecar -type f | head -1)" >> "$GITHUB_ENV"
       - name: Linux - install the previous .deb
+        id: previous-install-deb
         if: runner.os == 'Linux' && endsWith(env.OLD, '.deb')
         run: |
           sudo apt-get update -qq && sudo apt-get install -y "./$OLD"
           echo "SIDECAR=/usr/bin/redevops-sidecar" >> "$GITHUB_ENV"
       - name: The previous version runs once and leaves its state
+        id: previous-state
         if: env.OLD != ''
         shell: bash
         run: python packaging/acceptance/state_probe.py "$SIDECAR" "$RUNNER_TEMP/aa-state" state_before.json
       - name: The previous version saves real data - a note, and a connected agent
+        id: previous-data
         if: env.OLD != ''
         shell: bash
         run: python packaging/acceptance/data_probe.py seed "$SIDECAR" "$RUNNER_TEMP/aa-data" seed.json
 
       # ── the candidate, installed over it ──────────────────────────────────────────────────────────────────
       - name: macOS - install the candidate (over the previous version when there is one)
+        id: install-macos
         if: runner.os == 'macOS'
         run: |
           hdiutil attach -nobrowse -readonly -mountpoint /tmp/aa "$NEW"; APP="$(ls -d /tmp/aa/*.app | head -1)"
@@ -104,6 +124,7 @@ jobs:
           echo "SIDECAR=$HOME/aa-install/$(basename "$APP")/Contents/MacOS/redevops-sidecar" >> "$GITHUB_ENV"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$HOME/aa-install/$(basename "$APP")/Contents/Info.plist"
       - name: Windows - install the candidate (over the previous version when there is one)
+        id: install-windows
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -115,27 +136,32 @@ jobs:
           "SIDECAR=$($sides[0].FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like 'Agentic Apps*' } | ForEach-Object { "installed: $($_.DisplayName) $($_.DisplayVersion)" }
       - name: Linux - install the candidate .deb (an upgrade when the previous one is installed)
+        id: install-deb
         if: runner.os == 'Linux' && endsWith(env.NEW, '.deb')
         run: |
           sudo apt-get update -qq && sudo apt-get install -y "./$NEW"
           dpkg -l | awk '/agentic|redevops/ {print "installed:", $2, $3}'
           echo "SIDECAR=/usr/bin/redevops-sidecar" >> "$GITHUB_ENV"
       - name: Linux - unpack the candidate AppImage
+        id: unpack-appimage
         if: runner.os == 'Linux' && endsWith(env.NEW, '.AppImage')
         run: |
           chmod +x "$NEW" && "./$NEW" --appimage-extract >/dev/null
           echo "SIDECAR=$(find "$PWD/squashfs-root" -name redevops-sidecar -type f | head -1)" >> "$GITHUB_ENV"
 
-      - name: After the upgrade - the previous state is still there, and the new build adds its durable stores
+      - name: After the upgrade - the previous state is still there (no file the previous version left is gone)
+        id: state-kept
         if: env.OLD != ''
         shell: bash
         run: python packaging/acceptance/state_probe.py "$SIDECAR" "$RUNNER_TEMP/aa-state" state_after.json --expect-kept state_before.json
       - name: The saved data and connection survive; the installed candidate's governed actions work and persist
+        id: data-kept
         shell: bash
         run: |
           SEED=""; [ -f seed.json ] && SEED=seed.json
           python packaging/acceptance/data_probe.py verify "$SIDECAR" "$RUNNER_TEMP/aa-data" data_probe.json $SEED
       - name: Native checks of the installed candidate (process and API level)
+        id: native-check
         shell: bash
         env:
           # the dashboards session's independent API checks run inside native_check.py and write dashboards_check.json
@@ -143,49 +169,93 @@ jobs:
           DASH_CHECK_RELEASE: "candidate-${{ inputs.run_id }}"
         run: python packaging/acceptance/native_check.py "$SIDECAR" native_result.json
       - name: User context, registered documents, the follow-up workflow and model endpoints, on the installed candidate (throwaway profile, any OS)
+        id: user-context
         shell: bash
         run: python packaging/acceptance/user_context_acceptance.py --sidecar "$SIDECAR" --out uc-evidence
       - name: Compact multi-domain functional gate (legal, medical, financial, business workflows; no model, then a misbehaving model), on the installed candidate
+        id: functional-gate
         shell: bash
         run: python packaging/acceptance/functional_gate.py --sidecar "$SIDECAR" --pack packaging/acceptance/functional_pack --modes det,robust --public-only --out fg-evidence
       - name: Hostile documents against the installed extraction path (memory and time limits, kill budgets, orphans, concurrency; about 2 minutes, any OS)
+        id: hostile
         shell: bash
         timeout-minutes: 6
         run: python packaging/acceptance/hostile_extraction.py --sidecar "$SIDECAR" --out hx-evidence
+      # demo_isolation.py takes part of its sentinels from the sample provider's own functions, imported by the Python that runs it. With the
+      # runner's bare Python that import failed without a word and 33 of 421 sentinels (and half of the curated-help words) were not watched.
+      - name: A Python with what the app ships, for demo isolation (the sentinels need it)
+        id: sentinel-env
+        shell: bash
+        timeout-minutes: 10
+        env:
+          AGENTIC_OS_SKIP_UI_FETCH: "1"
+        run: |
+          python -m venv "$RUNNER_TEMP/sentinel-venv"
+          SENT_PY="$RUNNER_TEMP/sentinel-venv/bin/python"; [ -x "$SENT_PY" ] || SENT_PY="$RUNNER_TEMP/sentinel-venv/Scripts/python.exe"
+          "$SENT_PY" -m pip install --quiet ".[projects,duckdb,documents]"
+          echo "SENT_PY=$SENT_PY" >> "$GITHUB_ENV"
+          "$SENT_PY" packaging/acceptance/sentinel_preflight.py --out sentinel-env.json
       - name: Demo and sample isolation on the installed candidate (no sample data on a real installation, no invented state or answers; four install states, every GET route, 88 questions; about 1 minute, any OS)
+        id: demo-http
         shell: bash
         timeout-minutes: 8
-        run: python packaging/acceptance/demo_isolation.py --sidecar "$SIDECAR" --out demoiso-evidence
+        run: '"$SENT_PY" packaging/acceptance/demo_isolation.py --sidecar "$SIDECAR" --out demoiso-evidence'
+      - name: Which UI the browser gates run against (nothing may override the one inside the installer)
+        id: ui-identity
+        shell: bash
+        timeout-minutes: 5
+        run: python packaging/acceptance/ui_identity.py --sidecar "$SIDECAR" --out ui-identity.json
       - name: Browser for the UI workflows
+        id: browser-setup
         shell: bash
         run: |
           mkdir -p uiroot && cd uiroot && npm init -y >/dev/null && npm i --silent @playwright/test@1.56.1 axe-core@4.10.3
           if [ "$RUNNER_OS" = Linux ]; then npx playwright install --with-deps chromium; else npx playwright install chromium; fi
       - name: UI workflows, keyboard and accessibility in a real browser, on this operating system
+        id: ui-workflow
         shell: bash
         env:
           PW_ROOT: ${{ github.workspace }}/uiroot
         run: node packaging/acceptance/ui_workflow.mjs "$SIDECAR" ui_result.json
       - name: Your context screens and the Sidekick follow-up and citation cards, in a real browser against the installed candidate, with an accessibility scan of every screen
+        id: context-ui
         shell: bash
         env:
           PW_ROOT: ${{ github.workspace }}/uiroot
         run: node packaging/acceptance/context_ui.mjs "$SIDECAR" context_ui_result.json
       - name: Demo and sample isolation in the UI, in a real browser against the installed candidate (every screen and tab, the Sidekick panel, four install states, the hosted demo as the negative control; about 5 minutes)
+        id: demo-ui
         shell: bash
         timeout-minutes: 15
         env:
           PW_ROOT: ${{ github.workspace }}/uiroot
-        run: python packaging/acceptance/demo_isolation.py --ui --sidecar "$SIDECAR" --out demoiso-ui-evidence
+        run: '"$SENT_PY" packaging/acceptance/demo_isolation.py --ui --sidecar "$SIDECAR" --out demoiso-ui-evidence'
       - name: What waits for you, in a real browser against the installed candidate (a waiting approval from a connected agent; the Approvals badge and list, Today, Attention and Sidekick agree, and follow a reject and an approve made with the real buttons without a restart)
+        id: pending-ui
         shell: bash
         timeout-minutes: 10
         env:
           PW_ROOT: ${{ github.workspace }}/uiroot
         run: node packaging/acceptance/pending_ui.mjs "$SIDECAR" pending_ui_result.json pending-ui-evidence
 
+      - name: What waits, asked with a configured model in every state it can be in on this machine (none; one that invents state; unreachable; cut off mid-answer), on the installed candidate (the real model is a hand-run gate)
+        id: model-pending
+        shell: bash
+        timeout-minutes: 8
+        run: python packaging/acceptance/model_pending.py --sidecar "$SIDECAR" --out mp-evidence
+
+      # continue-on-error only so that the launcher, uninstall and data-retention steps after it still run: the retention job fails the run
+      # on this step's outcome and on its result file.
+      - name: A damaged approval record on a throwaway profile of the installed candidate (explained, nothing starts, no file changes, nothing says nothing waits)
+        id: damaged-store
+        continue-on-error: true
+        shell: bash
+        timeout-minutes: 20
+        run: python packaging/acceptance/damaged_store.py --sidecar "$SIDECAR" --out damaged-store
+
       # ── the launcher window itself (WebDriver through tauri-driver; macOS has no driver for its web view) ─────────────
       - name: Linux - the launcher window (Start, Stop, About, close) under a virtual display
+        id: launcher-linux
         if: always() && runner.os == 'Linux' && endsWith(env.NEW, '.deb')
         run: |
           sudo apt-get install -y webkit2gtk-driver xvfb >/dev/null
@@ -193,7 +263,8 @@ jobs:
           pip install --quiet selenium
           xvfb-run -a python packaging/acceptance/launcher_gui.py "$(command -v agentic-r0prime)" launcher_gui.json
       - name: Windows - the launcher window (Start, Stop, About, close)
-        if: always() && runner.os == 'Windows' && endsWith(env.NEW, '.msi')
+        id: launcher-windows
+        if: always() && runner.os == 'Windows'
         shell: pwsh
         run: |
           cargo install tauri-driver --locked --quiet
@@ -208,7 +279,21 @@ jobs:
           $env:NATIVE_DRIVER = (Resolve-Path edgedriver\msedgedriver.exe).Path
           python packaging/acceptance/launcher_gui.py $app launcher_gui.json
 
+      - name: Linux - the launcher window of the AppImage itself (the .AppImage file is what is started; it unpacks and runs itself, so no FUSE is needed), under a virtual display
+        id: launcher-appimage
+        if: always() && runner.os == 'Linux' && endsWith(env.NEW, '.AppImage')
+        timeout-minutes: 15
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y webkit2gtk-driver xvfb >/dev/null
+          cargo install tauri-driver --locked --quiet
+          pip install --quiet selenium
+          chmod +x "$NEW"
+          xvfb-run -a python packaging/acceptance/launcher_gui.py "$PWD/$NEW" launcher_gui.json
+
       - name: Windows - uninstall leaves nothing behind
+        id: uninstall-msi
         if: runner.os == 'Windows' && endsWith(env.NEW, '.msi')
         shell: pwsh
         run: |
@@ -216,11 +301,13 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "uninstall exit code $($p.ExitCode)" }
           if (Test-Path $env:SIDECAR) { throw 'the sidecar is still on disk after uninstall' }
       - name: Linux - uninstall the .deb
+        id: uninstall-deb
         if: runner.os == 'Linux' && endsWith(env.NEW, '.deb')
         run: |
           sudo apt-get remove -y "$(dpkg-deb -f "$NEW" Package)"
           test ! -e /usr/bin/redevops-sidecar
       - name: Windows - uninstall the NSIS installation
+        id: uninstall-nsis
         if: runner.os == 'Windows' && endsWith(env.NEW, '.exe')
         shell: pwsh
         run: |
@@ -230,18 +317,42 @@ jobs:
           for ($i = 0; $i -lt 60 -and (Test-Path $env:SIDECAR); $i++) { Start-Sleep 2 }
           if (Test-Path $env:SIDECAR) { throw 'the sidecar is still on disk after uninstall' }
       - name: macOS and AppImage - remove the application (the way a person uninstalls it)
+        id: remove-app
         if: runner.os == 'macOS' || endsWith(env.NEW, '.AppImage')
         run: |
+          # Removing these is deleting files, so "the file is gone" cannot fail. What can: a service left running from the removed copy.
+          if pgrep -f "$SIDECAR" >/dev/null; then echo "a sidecar started from the installed copy is still running:"; pgrep -fl "$SIDECAR"; exit 1; fi
           if [ "$RUNNER_OS" = macOS ]; then rm -rf "$HOME"/aa-install/*.app; else rm -rf squashfs-root "$NEW"; fi
           test ! -e "$SIDECAR"
       - name: After uninstalling, the person's data is still there
+        id: retained
         shell: bash
         run: python packaging/acceptance/data_probe.py retained "$RUNNER_TEMP/aa-data" retained.json
+      - name: Record which variant this was and what each step's outcome was (read by the retention check)
+        if: always()
+        shell: bash
+        env:
+          STEPS_JSON: ${{ toJSON(steps) }}
+          VARIANT: ${{ matrix.name }}
+        run: |
+          python -I - <<'PY'
+          import json, os
+          json.dump({"job": "candidate", "variant": os.environ["VARIANT"], "candidate_run_id": os.environ["RUN_ID"], "installer": os.environ.get("NEW", ""),
+                     "installer_sha256": os.environ.get("NEW_SHA256", ""),
+                     "upgrade_from": os.environ.get("FROM", ""), "harness_commit": os.environ.get("GITHUB_SHA", ""), "steps": json.loads(os.environ["STEPS_JSON"])},
+                    open("variant.json", "w"), indent=1)
+          PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: candidate-${{ strategy.job-index }}
+          overwrite: true
           path: |
+            variant.json
+            mp-evidence/model-pending.json
+            sentinel-env.json
+            ui-identity.json
+            damaged-store/damaged-store.json
             native_result.json
             uc-evidence/user-context-acceptance.json
             fg-evidence/functional-gate.json
@@ -262,3 +373,89 @@ jobs:
             data_probe.json
             retained.json
           if-no-files-found: warn
+
+  # ── upgrade, with approvals in flight, from the last generally available release and from the newest published prerelease ─────────────
+  upgrade:
+    name: upgrade ${{ matrix.variant.name }} from ${{ matrix.from }}
+    strategy:
+      fail-fast: false
+      matrix:
+        from: [r0prime-v0.1.8, r0prime-v0.1.10]       # app 0.1.7 (generally available) and app 0.1.9 (prerelease)
+        variant:
+          - {name: macos-arm64 (dmg), kind: dmg, runner: macos-15, artifact: redevops-macos-15, find: "*.dmg", previous: "*_aarch64.dmg"}
+          - {name: windows-x64 (msi), kind: msi, runner: windows-2022, artifact: redevops-windows-2022, find: "*.msi", previous: "*_x64_en-US.msi"}
+          - {name: windows-x64 (nsis exe), kind: nsis, runner: windows-2022, artifact: redevops-windows-2022, find: "*-setup.exe", previous: "*_x64-setup.exe"}
+          - {name: linux-amd64 (deb), kind: deb, runner: ubuntu-24.04, artifact: redevops-ubuntu-24.04, find: "*.deb", previous: "*_amd64.deb"}
+          - {name: linux-amd64 (AppImage), kind: appimage, runner: ubuntu-24.04, artifact: redevops-ubuntu-24.04, find: "*.AppImage", previous: "*_amd64.AppImage"}
+          - {name: linux-arm64 (deb), kind: deb, runner: ubuntu-24.04-arm, artifact: redevops-ubuntu-24.04-arm, find: "*.deb", previous: "*_arm64.deb"}
+          - {name: linux-arm64 (AppImage), kind: appimage, runner: ubuntu-24.04-arm, artifact: redevops-ubuntu-24.04-arm, find: "*.AppImage", previous: "*_aarch64.AppImage"}
+    runs-on: ${{ matrix.variant.runner }}
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN_ID: ${{ inputs.run_id }}
+      FROM: ${{ matrix.from }}
+      FIND: ${{ matrix.variant.find }}
+      PREVIOUS: ${{ matrix.variant.previous }}
+      KIND: ${{ matrix.variant.kind }}
+      VARIANT: ${{ matrix.variant.name }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
+        with:
+          python-version: "3.12"
+      - name: Download the candidate installer and the published previous one
+        shell: bash
+        run: |
+          gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n "${{ matrix.variant.artifact }}" -D cand
+          NEW="$(find cand -name "$FIND" -type f | head -1)"; [ -n "$NEW" ] || { echo "no $FIND in the candidate artifact"; exit 1; }
+          mkdir -p new prev && cp "$NEW" "new/$(basename "$NEW" | tr ' ' '.')"
+          gh release download "$FROM" -R "$GITHUB_REPOSITORY" -p "$PREVIOUS" -D prev
+          [ -n "$(find prev -type f | head -1)" ] || { echo "$FROM has no asset matching $PREVIOUS"; exit 1; }
+          echo "NEW=$(find new -type f | head -1)" >> "$GITHUB_ENV"; echo "OLD=$(find prev -type f | head -1)" >> "$GITHUB_ENV"
+      - name: Record which variant and which previous release this is
+        shell: bash
+        run: |
+          mkdir -p upgrade
+          python -I -c 'import hashlib, json, os; json.dump({"job": "upgrade", "variant": os.environ["VARIANT"], "from": os.environ["FROM"], "candidate_run_id": os.environ["RUN_ID"], "installer_sha256": hashlib.sha256(open(os.environ["NEW"], "rb").read()).hexdigest(), "previous_sha256": hashlib.sha256(open(os.environ["OLD"], "rb").read()).hexdigest()}, open("upgrade/variant.json", "w"), indent=1)'
+      - name: Linux - refresh the package index
+        if: runner.os == 'Linux' && matrix.variant.kind == 'deb'
+        run: sudo apt-get update -qq
+      - name: Upgrade with approvals decided and waiting, then what a downgrade does
+        shell: bash
+        timeout-minutes: 20
+        run: python packaging/acceptance/upgrade_probe.py --kind "$KIND" --previous "$OLD" --candidate "$NEW" --work "$RUNNER_TEMP/upgrade-work" --out upgrade/result.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        if: always()
+        with:
+          name: upgrade-${{ strategy.job-index }}
+          overwrite: true
+          path: upgrade
+          if-no-files-found: warn
+
+  # ── may this candidate be called qualified as far as this workflow can tell? ─────────────────────────────────────────────────────
+  retention:
+    name: required gates retained on every variant
+    needs: [candidate, upgrade]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        with:
+          pattern: "{candidate,upgrade}-*"
+          path: evidence
+      - name: Every required gate ran, on every variant it must run on, with nothing missing, skipped or unsupported that is not listed
+        run: python3 -I packaging/acceptance/gate_retention.py --scope ci --evidence evidence --out gate-retention.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        if: always()
+        with:
+          name: gate-retention
+          overwrite: true
+          path: gate-retention.json
+          if-no-files-found: error

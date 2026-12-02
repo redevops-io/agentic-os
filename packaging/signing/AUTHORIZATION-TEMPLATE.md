@@ -17,7 +17,7 @@ review but cannot approve it.
 ## 0. General statements (sign once per signing session)
 
 * I, the owner, authorize the approvals ticked below, and only those. Refusing one does not refuse another; signing the manifest does not sign the dmg and signing the dmg does not sign the manifest.
-* Gates G1 to G10 of `SIGNING-PROCEDURE-R0PRIME.md` section 3.1 hold (initial each): G1 ___ G2 ___ G3 ___ G4 ___ G5 ___ G6 ___ G7 ___ G8 ___ G9 ___ G10 ___
+* Gates G1 to G13 of `SIGNING-PROCEDURE-R0PRIME.md` section 3.1 hold (initial each; G13 is the pre-sign qualification with the independent black-box result, attach its report and sha256): G13 ___ G1 ___ G2 ___ G3 ___ G4 ___ G5 ___ G6 ___ G7 ___ G8 ___ G9 ___ G10 ___
 * This is a PRIVATE candidate signing: [ ] yes (scope `distribution=no`; the run prints the open decisions and the statement that signing does not imply permission to distribute)  [ ] no, it is a DISTRIBUTION candidate (scope `distribution=yes` and `--distribution`: the script runs `check-distribution-gate.py --platform <p> --distribution` itself and refuses while any blocker is OPEN; decisions recorded in `docs/legal/OWNER_DECISION_FORM.md`).
 * Signing does not publish, tag, release or upload anything except what a block below names. Where the signed files may be stored afterwards: ______________________
 * Time window of this session (UTC): from ____-__-__T__:__:__Z to ____-__-__T__:__:__Z (at most 24 hours; the scripts refuse a longer one). Outside it nothing may be signed under this authorization.

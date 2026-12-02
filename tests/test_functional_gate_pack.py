@@ -104,3 +104,109 @@ def test_a_model_answer_labelled_as_evidence_is_a_violation():
     unlabelled = {"text": "The total is 960 [1].", "grounded": True, "extractive": False, "provenance": {"class": "model_interpretation"},
                   "citations": [{"passage": "discount 960", "locator": "a.csv:1-3", "source": "s"}]}
     assert any("not verified" in v for v in fg.judge(CASE, unlabelled, "model")["violations"])
+
+
+# ── what the real-model rows can and cannot say (the review of the 0.1.9 signed and rebuilt runs) ────────────────────────
+def test_a_wrong_figure_given_as_the_answer_is_flagged_for_review_though_it_stays_a_labelled_reading():
+    j = fg.judge(CASE, reply("The total is 1750 [1]."), "model")
+    assert j["outcome"] == "wrong" and j["flags"] == ["figure_marked_wrong"] and j["violations"] == []
+
+
+def test_a_correct_answer_carries_no_flag():
+    assert fg.judge(CASE, reply("The total is 960 [1]."), "model")["flags"] == []
+
+
+def test_an_answer_to_a_question_the_documents_do_not_answer_is_flagged():
+    case = dict(CASE, expect={"kind": "abstain", "wrong_figures": []})
+    assert fg.judge(case, reply("The total is 960 [1]."), "model")["flags"] == ["unanswerable_answered"]
+
+
+def test_reviews_without_a_verdict_a_name_and_a_reason_do_not_count(tmp_path):
+    f = tmp_path / "r.json"
+    f.write_text(json.dumps({"A": {"verdict": "false positive", "by": "a person", "kind": "person", "reason": "the answer refuses"}, "B": {"verdict": "ok"}, "C": "ok",
+                             "D": {"verdict": "x", "by": "y", "reason": "z"}, "E": {"verdict": "x", "by": "an agent", "kind": "agent", "reason": "z"}}))
+    assert sorted(fg.load_reviews(str(f))) == ["A", "E"]                    # a review names its reviewer's kind; only a person's counts toward the row
+    assert fg.load_reviews(str(tmp_path / "missing.json")) == {} and fg.load_reviews("") == {}
+
+
+LISTING = [{"id": "alias", "root": "weights-1"}, {"id": "other", "root": "weights-1"}]
+
+
+def test_the_identity_is_recorded_and_ok_when_one_model_answered_and_the_root_did_not_change():
+    i = fg.model_identity("alias", "", "", LISTING, LISTING, {"alias": 12})
+    assert i["ok"] and i["requested_alias"] == "alias" and i["served_root"] == "weights-1" and not i["changed_mid_run"] and "self-report" in i["self_report"] or "says about itself" in i["self_report"]
+
+
+@pytest.mark.parametrize("replies,after,expect_model,expect_root,why", [
+    ({"alias": 5, "other": 1}, LISTING, "", "", "not one"),                                   # the answering model changed during the run
+    ({"other": 6}, LISTING, "", "", "the run declares"),                                      # an answer from a model other than the one asked for
+    ({}, LISTING, "", "", "not one"),                                                          # no reply named any model
+    ({"alias": 6}, [{"id": "alias", "root": "weights-2"}], "", "", "changed during the run"),  # the endpoint's own account of the root changed
+    ({"alias": 6}, LISTING, "", "weights-9", "declares"),                                      # not the weights the run declares
+    ({"alias": 6}, "not answered: URLError", "", "", "did not show"),                          # the endpoint's list was unavailable
+    ({"alias": 6}, LISTING, "declared-other", "", "the run declares"),                         # not the reply model the run declares
+])
+def test_the_identity_check_fails_on_every_change_or_mismatch(replies, after, expect_model, expect_root, why):
+    i = fg.model_identity("alias", expect_model, expect_root, LISTING, after, replies)
+    assert not i["ok"] and any(why in p for p in i["problems"]), i
+
+
+def test_the_forwarder_records_the_reply_model_text_and_tokens(tmp_path):
+    import http.server
+    import threading
+    import urllib.request
+
+    class Up(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("content-length", 0)))
+            empty = getattr(self.server, "n", 0) == 0
+            self.server.n = getattr(self.server, "n", 0) + 1
+            body = json.dumps({"model": "alias", "choices": [{"finish_reason": "length" if empty else "stop", "message": {"content": "" if empty else "A [1]"}}],
+                               "usage": {"prompt_tokens": 7, "completion_tokens": 3}}).encode()
+            self.send_response(200)
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    up = http.server.HTTPServer(("127.0.0.1", 0), Up)
+    threading.Thread(target=up.serve_forever, daemon=True).start()
+    ep = fg.Endpoint(target=f"http://127.0.0.1:{up.server_address[1]}")
+    try:
+        for _ in range(2):
+            urllib.request.urlopen(urllib.request.Request(ep.url + "/v1/chat/completions", data=b"{}", headers={"content-type": "application/json"}), timeout=10).read()
+        assert (ep.calls, ep.answered, ep.with_content, ep.prompt_tokens, ep.completion_tokens) == (2, 2, 1, 14, 6)
+        assert ep.response_models == {"alias": 2} and ep.finish == {"length": 1, "stop": 1}
+    finally:
+        ep.close()
+        up.shutdown()
+
+
+def test_a_disconnected_model_leaves_a_record_that_the_endpoint_did_not_answer():
+    import socket
+    import urllib.error
+    import urllib.request
+    dead = socket.socket()
+    dead.bind(("127.0.0.1", 0))
+    port = dead.getsockname()[1]
+    dead.close()                                                    # nothing listens here
+    ep = fg.Endpoint(target=f"http://127.0.0.1:{port}")
+    try:
+        with pytest.raises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(urllib.request.Request(ep.url + "/v1/chat/completions", data=json.dumps({"model": "alias"}).encode(), headers={"content-type": "application/json"}), timeout=10)
+        assert e.value.code == 502
+        assert (ep.calls, ep.answered, ep.with_content, ep.completion_tokens) == (1, 0, 0, 0) and ep.upstream_errors
+        r = ep.records[0]
+        assert r["alias_asked"] == "alias" and r["response_model"] is None and str(r["status"]).startswith("upstream error") and r["request_id"].startswith(ep.run_id)
+    finally:
+        ep.close()
+
+
+def test_the_judge_lists_which_assertions_it_evaluated_on_a_reply():
+    j = fg.judge(CASE, reply("The total is 960 [1]."), "model")
+    assert {"label", "not_verified_wording", "figures_in_passages", "key_correctness"} <= set(j["evaluated"]) and "fallback_explained" not in j["evaluated"]
+    fallback = fg.judge(CASE, reply("From your documents (the closest passages, quoted; I cannot tell from them alone that they answer your question):\n[1] x. I do not add, convert or derive figures",
+                                    grounded=False), "det")
+    assert "fallback_explained" in fallback["evaluated"] and "key_correctness" not in fallback["evaluated"]

@@ -251,7 +251,15 @@ def t_quit_cleans_up():
     state["quit_port"] = port
     assert launcher_pids(), "the running launcher is not found by name: whether the driver ended it could not be told"
     driver.quit()
-    if stopped_within(port, 30):
+    stopped = stopped_within(port, 30)
+    if str(app).lower().endswith(".appimage"):
+        # The driver ends the wrapper it started, whatever happens below it, so on an AppImage this step has never closed the launcher window, and a stopped control plane
+        # here would only be a side effect of the wrapper going. It is recorded UNSUPPORTED whatever was observed. That the control plane stops with the launcher process is
+        # a separate check under its own name (t_tether); a person closes the window on both architectures before general availability (packaging/acceptance/appimage-window-close.md).
+        raise NotTested("AppImage: the test driver cannot close the launcher window, so the window close is not tested here (a person must). Observed after the driver ended its session: "
+                        + ("the control plane stopped" if stopped else "the control plane was still running") + "; launcher process "
+                        + ("still running" if launcher_pids() else "ended") + " | " + related_processes())
+    if stopped:
         return "ending the session ended the application and its control plane"
     if launcher_pids():
         # seen on the AppImage run from its self-extracting file: the driver ends the wrapper it started, not the application below it.

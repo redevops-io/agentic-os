@@ -3,13 +3,13 @@
     kind create cluster --name deploy-scan-test
     kubectl --context kind-deploy-scan-test apply -f <fixtures with the specific gaps below>
 
-Skipped entirely when that context isn't present (CI and most dev machines won't have it set up).
+Skipped when the cluster is not there (CI and most dev machines won't have it set up), and the skip says whether it is ABSENT, UNAVAILABLE or TIMED_OUT (k8s_guard.py).
+A mandatory gate sets AOS_REQUIRE_K8S=1: then none of those states skips, they all fail.
 """
 from __future__ import annotations
 
 import importlib
 import json
-import shutil
 import subprocess
 
 import pytest
@@ -18,20 +18,25 @@ k8s_rbac = importlib.import_module("deploy-scan.scanners.k8s_rbac")
 k8s_netpol = importlib.import_module("deploy-scan.scanners.k8s_netpol")
 k8s_exposure = importlib.import_module("deploy-scan.scanners.k8s_exposure")
 k8s_identity = importlib.import_module("deploy-scan.scanners.k8s_identity")
+k8s_guard = importlib.import_module("deploy-scan.k8s_guard")
 
 _CTX = "kind-deploy-scan-test"
 _NS = "deploy-scan-fixture"
 
 
-def _context_exists() -> bool:
-    if not shutil.which("kubectl"):
-        return False
-    out = subprocess.run(["kubectl", "config", "get-contexts", "-o", "name"],
-                          capture_output=True, text=True, timeout=10)
-    return _CTX in out.stdout.splitlines()
+_STATE, _REASON = k8s_guard.cluster_state(_CTX)
+_ACTION, _TEXT = k8s_guard.decision(_STATE, _REASON, k8s_guard.required_by_environment())
 
 
-pytestmark = pytest.mark.skipif(not _context_exists(), reason=f"kubeconfig context {_CTX!r} not present")
+@pytest.fixture(autouse=True)
+def _mandatory_cluster_is_ready():
+    """In a mandatory gate (AOS_REQUIRE_K8S=1) an absent, unavailable or timed-out cluster FAILS every test here, with the state and the reason: it never skips."""
+    if _ACTION == "fail":
+        pytest.fail(_TEXT, pytrace=False)
+
+
+# An ordinary suite skips, and the reason names the state (ABSENT, UNAVAILABLE or TIMED_OUT), so that a stalled kubectl is not mistaken for a machine without one.
+pytestmark = pytest.mark.skipif(_ACTION == "skip", reason=_TEXT or "")
 
 
 def test_rbac_flags_the_wildcard_clusterrole_bound_in_the_fixture_namespace():
