@@ -17,11 +17,16 @@ $script:LauncherExe = 'agentic-r0prime.exe'
 $script:LauncherProcess = 'agentic-r0prime'
 $script:AppId = 'io.redevops.agentic-apps.r0prime'
 $script:AppVersion = '0.1.9'
-$script:ManufacturerKey = 'HKCU:\Software\redevops\Agentic Apps R0-prime'
+# The vendor key is Software\<publisher> with the publisher of tauri.conf.json (bundle.publisher, "ReDevOps.io LLC" since #664), NOT the second element of
+# the identifier: the NSIS setup writes the install folder to <vendor key>\<product> and the runner dumps of the real setup show exactly that.
+$script:Publisher = 'ReDevOps.io LLC'
+$script:VendorKey = 'HKCU:\Software\ReDevOps.io LLC'
+$script:ManufacturerKey = 'HKCU:\Software\ReDevOps.io LLC\Agentic Apps R0-prime'
 $script:FrozenProductName = 'Agentic Apps'
 $script:FrozenLauncherExe = 'agentic-apps.exe'
 $script:FrozenLauncherProcess = 'agentic-apps'
 $script:FrozenAppId = 'io.redevops.agentic-apps'
+$script:FrozenPublisher = 'redevops'
 $script:FrozenManufacturerKey = 'HKCU:\Software\redevops\Agentic Apps'
 
 # Provider key / endpoint variables that change what `bootstrap` prints (see agentic_os/mission/default_llm.py).
@@ -49,21 +54,27 @@ function Import-KitIdentity {
       $j = Get-Content -LiteralPath $c -Raw -Encoding UTF8 | ConvertFrom-Json
       $b = $j.$line
       if (-not $b -or -not $b.product_name -or -not $b.bundle_identifier -or -not $b.main_binary_name) { continue }
-      $parts = ([string]$b.bundle_identifier).Split('.')
-      $pub = $(if ($parts.Count -gt 1) { $parts[1] } else { [string]$b.bundle_identifier })
       $script:ProductName = [string]$b.product_name
       $script:AppVersion = [string]$b.version
       $script:AppId = [string]$b.bundle_identifier
       $script:LauncherProcess = [string]$b.main_binary_name
       $script:LauncherExe = $script:LauncherProcess + '.exe'
-      $script:ManufacturerKey = 'HKCU:\Software\' + $pub + '\' + $script:ProductName
+      # the publisher is not in identity.json: read bundle.publisher from tauri.conf.json when it is found (R0P_TAURI_CONF, next to this file, or in the checkout), else keep the literal above
+      $tcs = @(); if ($env:R0P_TAURI_CONF) { $tcs += $env:R0P_TAURI_CONF }
+      $tcs += (Join-Path $PSScriptRoot 'tauri.conf.json'); $tcs += (Join-Path $PSScriptRoot '..\..\..\deploy\launcher\src-tauri\tauri.conf.json')
+      if ($line -eq 'frozen') { $script:Publisher = $script:FrozenPublisher; $tcs = @() }   # the frozen v0.3.2 installer used the publisher 'redevops'
+      foreach ($tc in $tcs) {
+        if (-not (Test-Path -LiteralPath $tc)) { continue }
+        try { $tp = [string]((Get-Content -LiteralPath $tc -Raw -Encoding UTF8 | ConvertFrom-Json).bundle.publisher); if ($tp) { $script:Publisher = $tp; break } } catch { }
+      }
+      $script:VendorKey = 'HKCU:\Software\' + $script:Publisher
+      $script:ManufacturerKey = $script:VendorKey + '\' + $script:ProductName
       if ($b.sidecar_binary_name) { $script:SidecarProcess = [string]$b.sidecar_binary_name; $script:SidecarExe = $script:SidecarProcess + '.exe' }
       $fz = $j.frozen
       if ($fz -and $fz.product_name) {
-        $fparts = ([string]$fz.bundle_identifier).Split('.')
         $script:FrozenProductName = [string]$fz.product_name; $script:FrozenAppId = [string]$fz.bundle_identifier
         $script:FrozenLauncherProcess = [string]$fz.main_binary_name; $script:FrozenLauncherExe = $script:FrozenLauncherProcess + '.exe'
-        $script:FrozenManufacturerKey = 'HKCU:\Software\' + $fparts[1] + '\' + $script:FrozenProductName
+        $script:FrozenManufacturerKey = 'HKCU:\Software\' + $script:FrozenPublisher + '\' + $script:FrozenProductName
       }
       $script:IdentitySource = ("{0} [{1}]" -f (Resolve-Path -LiteralPath $c).Path, $line)
       return

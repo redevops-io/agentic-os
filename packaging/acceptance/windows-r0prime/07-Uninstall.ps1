@@ -4,7 +4,7 @@
 .DESCRIPTION
   msi: msiexec /x {ProductCode} /qn (needs the same elevated, non-SYSTEM session as the install).
   exe: <install dir>\uninstall.exe /S (the NSIS uninstaller copies itself to %TEMP% and returns at once, so this script polls).
-  Then reports leftovers: install dir, uninstall registry entries, HKCU\Software\redevops, shortcuts (Start Menu, Desktop, Public Desktop),
+  Then reports leftovers: install dir, uninstall registry entries, HKCU\Software\<publisher>\<product> and the vendor key when empty (UNI-05, UNI-05b), shortcuts (Start Menu, Desktop, Public Desktop),
   processes (agentic-r0prime / redevops-sidecar), _MEI directories in %TEMP%, per-user app data (io.redevops.agentic-apps.r0prime), firewall rules.
   The frozen v0.3.2 NSIS uninstall left the Start Menu .lnk and HKCU\Software\redevops\Agentic Apps (its frozen key) behind (observed as SYSTEM only).
   Idempotent: when nothing is installed it only runs the leftover scan.  Never kills processes: a running sidecar is reported as a FAIL.
@@ -52,8 +52,13 @@ try {
   foreach ($d in (Get-CandidateInstallDirs)) { if (Test-Path -LiteralPath $d) { $items = @(Get-ChildItem -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue); [void]$left.Add(("dir {0} ({1} items)" -f $d, $items.Count)) } }
   Add-Result 'UNI-03' 'install directory removed' $(if ($left.Count -eq 0) { 'PASS' } else { 'FAIL' }) $(if ($left.Count) { $left -join '; ' } else { 'gone' })
   Add-Result 'UNI-04' 'uninstall registry entry removed' $(if ((@(Get-InstalledProduct)).Count -eq 0) { 'PASS' } else { 'FAIL' }) ("remaining: {0}" -f (@(Get-InstalledProduct)).Count)
-  $hk = Test-Path $script:ManufacturerKey
-  Add-Result 'UNI-05' ('{0} removed' -f $script:ManufacturerKey) $(if (-not $hk) { 'PASS' } else { 'FAIL' }) $(if ($hk) { 'key remains (frozen v0.3.2 NSIS left it)' } else { 'gone' })
+  # the install-location key (<vendor key>\<product>, the real one: publisher of tauri.conf.json) is installation metadata and the uninstaller removes it; the vendor key above it goes only when it is then empty
+  $hk = Test-Path -LiteralPath $script:ManufacturerKey
+  Add-Result 'UNI-05' ('{0} removed' -f $script:ManufacturerKey) $(if (-not $hk) { 'PASS' } else { 'FAIL' }) $(if ($hk) { 'key remains (installation metadata the uninstaller must remove)' } else { 'gone' })
+  $vk = $null; try { $vk = Get-Item -LiteralPath $script:VendorKey -ErrorAction Stop } catch { }
+  if (-not $vk) { Add-Result 'UNI-05b' ('{0} removed when empty' -f $script:VendorKey) 'PASS' 'gone' }
+  elseif ((@($vk.GetSubKeyNames()).Count -eq 0) -and (@($vk.GetValueNames()).Count -eq 0)) { Add-Result 'UNI-05b' ('{0} removed when empty' -f $script:VendorKey) 'FAIL' 'an EMPTY vendor key remains' }
+  else { Add-Result 'UNI-05b' ('{0} removed when empty' -f $script:VendorKey) 'PASS' ('kept because it is not empty: subkeys [{0}] values [{1}]' -f ((@($vk.GetSubKeyNames())) -join ', '), ((@($vk.GetValueNames())) -join ', ')) }
   $lnks = @()
   foreach ($d in @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('CommonPrograms'), [Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('CommonDesktopDirectory'))) {
     if ($d -and (Test-Path -LiteralPath $d)) { $lnks += @(Get-ChildItem -LiteralPath $d -Recurse -Filter '*Agentic*' -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }) }

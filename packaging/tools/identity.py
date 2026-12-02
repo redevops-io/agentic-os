@@ -24,6 +24,9 @@ import uuid
 from pathlib import Path
 
 IDENTITY = Path(__file__).resolve().parent.parent / "identity.json"
+TAURI_CONF = Path(__file__).resolve().parent.parent.parent / "deploy" / "launcher" / "src-tauri" / "tauri.conf.json"
+# The frozen v0.3.2 installer's publisher (the registry key it wrote: HKCU\Software\redevops\Agentic Apps). Recorded, never to change.
+FROZEN_PUBLISHER = "redevops"
 
 # Apple: CFBundleShortVersionString / CFBundleVersion are one to three period-separated integers.
 APPLE_VERSION = re.compile(r"^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){0,2}$")
@@ -38,8 +41,17 @@ def wix_default_upgrade_code(product_name: str) -> str:
     return str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{product_name}.exe.app.x64"))
 
 
-def derived(line: dict) -> dict:
+def publisher(frozen: bool = False) -> str:
+    """The publisher the NSIS template turns into the `Software\\<publisher>` registry key: `bundle.publisher` of tauri.conf.json (the
+    frozen line's was `redevops`, the second element of its identifier; recorded above)."""
+    if frozen:
+        return FROZEN_PUBLISHER
+    return json.loads(TAURI_CONF.read_text(encoding="utf-8"))["bundle"]["publisher"]
+
+
+def derived(line: dict, frozen: bool = False) -> dict:
     p, v = line["product_name"], line["version"]
+    vendor = publisher(frozen)
     return {
         "app_bundle": f"{p}.app",
         "dmg_macos_arm64": f"{p}_{v}_aarch64.dmg",
@@ -49,7 +61,8 @@ def derived(line: dict) -> dict:
         "sidecar_exe_windows": f"{line['sidecar_binary_name']}.exe",
         "dmg_volume_name": p,
         "nsis_uninstall_key": rf"HKCU or HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\{p}",
-        "install_dir_registry_key": rf"HKCU\Software\{line['bundle_identifier'].split('.')[1]}\{p}",
+        "vendor_registry_key": rf"HKCU\Software\{vendor}",
+        "install_dir_registry_key": rf"HKCU\Software\{vendor}\{p}",
         "msi_install_dir_name": p,
         "webview_and_cache_dir_name": line["bundle_identifier"],
     }
@@ -58,7 +71,7 @@ def derived(line: dict) -> dict:
 def resolve(frozen: bool = False, path: Path = IDENTITY) -> dict:
     d = load(path)
     line = d["frozen" if frozen else "r0prime"]
-    out = {"release_line": "frozen-v0.3.2" if frozen else d["release_line"], **line, **derived(line)}
+    out = {"release_line": "frozen-v0.3.2" if frozen else d["release_line"], **line, **derived(line, frozen)}
     return out
 
 

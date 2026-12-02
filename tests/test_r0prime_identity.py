@@ -268,6 +268,9 @@ def test_windows_kit_literals_equal_the_identity():
     assert _ps_var(common, "AppId") == NEW["bundle_identifier"]
     assert _ps_var(common, "AppVersion") == NEW["version"]
     assert _ps_var(common, "ManufacturerKey") == "HKCU:\\" + NEW["install_dir_registry_key"].split("\\", 1)[1]
+    assert _ps_var(common, "VendorKey") == "HKCU:\\" + NEW["vendor_registry_key"].split("\\", 1)[1]
+    assert _ps_var(common, "Publisher") == CONF["bundle"]["publisher"]
+    assert _ps_var(common, "FrozenPublisher") == "redevops"
     assert _ps_var(common, "FrozenProductName") == OLD["product_name"]
     assert _ps_var(common, "FrozenLauncherExe") == OLD["launcher_exe_windows"]
     assert _ps_var(common, "FrozenAppId") == OLD["bundle_identifier"]
@@ -331,3 +334,51 @@ def test_no_document_claims_the_r0prime_bundle_is_the_frozen_identity():
         text = (ROOT / rel).read_text(encoding="utf-8")
         assert "io.redevops.agentic-apps/launch" not in text, rel                       # the cache directory is the R0-prime one
         assert "Agentic Apps.app/Contents" not in text and "Contents/MacOS/agentic-apps`" not in text, rel
+
+
+# ------------------------------------------------------------------------------------------------ the registry key the NSIS setup really writes
+REAL_VENDOR_KEY = "HKCU\\Software\\ReDevOps.io LLC"                       # observed on a hosted Windows runner (PR #1005 evidence, dumps of the real setup)
+REAL_PRODUCT_KEY = REAL_VENDOR_KEY + "\\Agentic Apps R0-prime"
+
+
+def test_the_install_location_key_is_the_one_the_setup_really_writes_not_redevops():
+    # since #664 the installer's publisher is "ReDevOps.io LLC": the template writes Software\<publisher>\<productName>
+    assert CONF["bundle"]["publisher"] == "ReDevOps.io LLC"
+    assert NEW["vendor_registry_key"] == REAL_VENDOR_KEY
+    assert NEW["install_dir_registry_key"] == REAL_PRODUCT_KEY
+    assert "redevops\\" not in NEW["install_dir_registry_key"].replace("ReDevOps", "")
+    # the frozen v0.3.2 installer's key is recorded as it was
+    assert OLD["install_dir_registry_key"] == "HKCU\\Software\\redevops\\Agentic Apps"
+
+
+def test_the_windows_kit_holds_the_real_key_and_no_other_live_assignment_of_the_old_one():
+    common = (WIN / "Common.ps1").read_text(encoding="ascii")
+    assert _ps_var(common, "ManufacturerKey") == "HKCU:\\" + REAL_PRODUCT_KEY.split("\\", 1)[1]
+    assert _ps_var(common, "VendorKey") == "HKCU:\\" + REAL_VENDOR_KEY.split("\\", 1)[1]
+    for f in WIN.glob("*.ps1"):
+        for n, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
+            code = line.split("#", 1)[0]
+            assert "Software\\redevops\\Agentic Apps R0-prime" not in code, f"{f.name}:{n} still pins the old key"
+    # the install folder is still read from the (real) key
+    assert "Get-ItemProperty $script:ManufacturerKey" in common
+
+
+def test_uni_05_checks_the_product_key_and_the_vendor_key_if_empty_rule():
+    uni = (WIN / "07-Uninstall.ps1").read_text(encoding="utf-8")
+    assert "Add-Result 'UNI-05'" in uni and "$script:ManufacturerKey" in uni
+    assert "Add-Result 'UNI-05b'" in uni and "$script:VendorKey" in uni
+    # the vendor key fails only when it exists EMPTY; a vendor key that still holds a sibling passes
+    vendor = uni[uni.index("$vk = $null"):uni.index("$lnks = @()")]
+    assert "GetSubKeyNames" in vendor and "GetValueNames" in vendor
+    assert re.search(r"\.Count -eq 0\) -and .*\.Count -eq 0\).*'FAIL'", vendor, re.S)
+    assert vendor.count("'FAIL'") == 1 and "'PASS'" in vendor
+    # the product key must be gone: FAIL when it remains
+    assert re.search(r"\$hk\) \{ 'FAIL' \} else \{ 'PASS' \}|-not \$hk\) \{ 'PASS' \} else \{ 'FAIL' \}", uni)
+    # and the check no longer reads the key through the (silent) wildcard-expanding Test-Path default parameter
+    assert "Test-Path -LiteralPath $script:ManufacturerKey" in uni
+
+
+def test_the_identity_documentation_states_the_real_key():
+    doc = (ROOT / "docs" / "R0_PRIME_IDENTITY.md").read_text(encoding="utf-8")
+    assert "HKCU\\Software\\ReDevOps.io LLC\\Agentic Apps R0-prime" in doc
+    assert "HKCU\\Software\\redevops\\Agentic Apps R0-prime" not in doc
