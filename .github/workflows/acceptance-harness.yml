@@ -41,6 +41,15 @@ jobs:
         shell: bash
         run: uv sync --frozen --extra dev
 
+      - name: Windows - the registry metadata script parses (PowerShell parser; the candidate run calls it on the installers)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $errs = $null; $toks = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'packaging/acceptance/registry_metadata.ps1').Path, [ref]$toks, [ref]$errs)
+          if ($errs -and $errs.Count) { $errs | ForEach-Object { "line $($_.Extent.StartLineNumber): $($_.Message)" }; throw 'packaging/acceptance/registry_metadata.ps1 does not parse' }
+          'packaging/acceptance/registry_metadata.ps1 parses'
+
       - name: Harness tests (hostile extraction), including the real-orphan negative control on this operating system
         shell: bash
         run: uv run --frozen --extra dev pytest -q -rs -p no:cacheprovider tests/test_hostile_extraction_harness.py

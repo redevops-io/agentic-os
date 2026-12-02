@@ -89,6 +89,12 @@ jobs:
           fi
           echo "OLD=$OLD" >> "$GITHUB_ENV"; echo "previous installer: ${OLD:-none published for this platform (clean install only)}"
 
+      - name: Windows - the registry identity (publisher and product name read from tauri.conf.json; fails when either is empty)
+        id: registry-identity-windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./packaging/acceptance/registry_metadata.ps1 -Mode Identity
+
       # ── previous version: install and let it leave its state ──────────────────────────────────────────────
       - name: macOS - install the previous version
         id: previous-install-macos
@@ -117,6 +123,11 @@ jobs:
         run: |
           sudo apt-get update -qq && sudo apt-get install -y "./$OLD"
           echo "SIDECAR=/usr/bin/redevops-sidecar" >> "$GITHUB_ENV"
+      - name: Windows - the previous installer wrote its install-location key (so that the check after the uninstall cannot pass vacuously)
+        id: registry-previous-windows
+        if: runner.os == 'Windows' && env.OLD != ''
+        shell: pwsh
+        run: ./packaging/acceptance/registry_metadata.ps1 -Mode Present -InstallDir (Split-Path $env:SIDECAR) -Label 'previous install' -IdentityFrom Installed -CheckDefault:($env:OLD -notlike '*.msi') -Installer $env:OLD
       - name: The previous version runs once and leaves its state
         id: previous-state
         if: env.OLD != ''
@@ -151,6 +162,11 @@ jobs:
           if ($sides.Count -ne 1) { throw "expected one installed sidecar after the upgrade, found $($sides.Count): $($sides.FullName -join ', ')" }
           "SIDECAR=$($sides[0].FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like 'Agentic Apps*' } | ForEach-Object { "installed: $($_.DisplayName) $($_.DisplayVersion)" }
+      - name: Windows - the candidate installer wrote its install-location key, and it names the install folder (after an upgrade too)
+        id: registry-installed-windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./packaging/acceptance/registry_metadata.ps1 -Mode Present -InstallDir (Split-Path $env:SIDECAR) -Label 'candidate install' -CheckDefault:($env:NEW -notlike '*.msi') -Installer $env:NEW
       - name: Linux - install the candidate .deb (an upgrade when the previous one is installed)
         id: install-deb
         if: runner.os == 'Linux' && endsWith(env.NEW, '.deb')
@@ -391,6 +407,11 @@ jobs:
           Start-Process $un -ArgumentList '/S' -Wait
           for ($i = 0; $i -lt 60 -and (Test-Path $env:SIDECAR); $i++) { Start-Sleep 2 }
           if (Test-Path $env:SIDECAR) { throw 'the sidecar is still on disk after uninstall' }
+      - name: Windows - uninstalling removed the install-location key, and the vendor key when it is empty (what is left of the install folder is listed in the job summary)
+        id: registry-removed-windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./packaging/acceptance/registry_metadata.ps1 -Mode Removed -InstallDir (Split-Path $env:SIDECAR)
       - name: macOS and AppImage - remove the application (the way a person uninstalls it)
         id: remove-app
         if: runner.os == 'macOS' || endsWith(env.NEW, '.AppImage')

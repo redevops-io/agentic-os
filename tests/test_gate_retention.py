@@ -944,3 +944,66 @@ def test_a_retention_report_gate_without_bound_variants_is_misconfigured():
 def test_the_nsis_script_person_gate_is_in_the_release_floor():
     g = manual_gate("windows-nsis-script-person")
     assert g["scope"] == "release" and g["kind"] == "nsis-manual" and g["binds"] == "signed-installer" and "NSIS-MANUAL-VERIFICATION.md" in g["proves"]
+
+
+# ── the registry assertions of the candidate run (PR #1005): the retention report calls the candidate unqualified when one is missing, skipped or failed ──
+WIN_MSI, WIN_NSIS = "windows-x64 (msi)", "windows-x64 (nsis exe)"
+REGISTRY_STEPS = ("registry-identity-windows", "registry-previous-windows", "registry-installed-windows", "registry-removed-windows")
+REGISTRY_CHECKS = ("registry (after the upgrade to the candidate): the installed product's identity equals tauri.conf.json",
+                   "registry (after the upgrade to the candidate): the Uninstall entry's DisplayVersion is the candidate's version",
+                   "registry (after the uninstall): the install-location key is gone",
+                   "registry (after the uninstall): the vendor key is gone unless it holds something else")
+
+
+def test_the_registry_steps_are_required_on_the_two_windows_legs_and_only_there():
+    steps = {s["id"]: s for s in MANIFEST["candidate_steps"]}
+    for sid in REGISTRY_STEPS:
+        assert steps[sid]["variants"] == [WIN_MSI, WIN_NSIS], sid
+        assert steps[sid]["proves"].strip()
+        assert [v for v in MANIFEST["variants"] if gr.applies(steps[sid], v, MANIFEST)] == [WIN_MSI, WIN_NSIS]
+
+
+@pytest.mark.parametrize("sid", REGISTRY_STEPS)
+@pytest.mark.parametrize("variant", [WIN_MSI, WIN_NSIS])
+@pytest.mark.parametrize("outcome,status", [("skipped", "skipped"), ("failure", "fail"), (None, "missing")])
+def test_a_registry_step_that_did_not_succeed_blocks_the_candidate(tree, sid, variant, outcome, status):
+    ev, _ = tree
+    edit_json(ev / slug(variant) / "variant.json", lambda d: d["steps"].__setitem__(sid, {"outcome": outcome} if outcome else {}))
+    assert ("step " + sid, variant, status) in blocking(run(ev))
+
+
+def test_the_registry_checks_of_the_upgrade_probe_are_required_on_windows_only():
+    g = gate("upgrade-with-approvals", "upgrade_gates")
+    entries = [w for w in g["required"] if isinstance(w, dict)]
+    assert [(w["check"], w["variants"]) for w in entries] == [(c, ["windows"]) for c in REGISTRY_CHECKS]
+    # the list stays within what min_pass lets a gate name
+    assert len(g["required"]) <= g["min_pass"] + 4 and not gr.expectation_problems(g)
+
+
+@pytest.mark.parametrize("check", REGISTRY_CHECKS)
+@pytest.mark.parametrize("variant", [WIN_MSI, WIN_NSIS])
+def test_an_upgrade_run_without_a_registry_check_is_missing_on_windows(tree, check, variant):
+    ev, _ = tree
+    g = gate("upgrade-with-approvals", "upgrade_gates")
+    source = MANIFEST["upgrade_from"][-1]
+    edit_json(ev / slug(f"upgrade {variant} {source}") / g["file"], lambda d: d.update(results=[r for r in d["results"] if r["check"] != check]))
+    assert any(f["check"] == check and f["status"] == "missing" and f["variant"] == variant for f in run(ev)["blocking"])
+
+
+@pytest.mark.parametrize("check", REGISTRY_CHECKS)
+def test_a_failed_registry_check_of_the_upgrade_probe_blocks(tree, check):
+    ev, _ = tree
+    g = gate("upgrade-with-approvals", "upgrade_gates")
+    source = MANIFEST["upgrade_from"][0]
+    edit_json(ev / slug(f"upgrade {WIN_NSIS} {source}") / g["file"], lambda d: [r.update(status="fail") for r in d["results"] if r["check"] == check])
+    assert any(f["check"] == check and f["status"] == "fail" for f in run(ev)["blocking"])
+
+
+@pytest.mark.parametrize("variant", [MAC, DEB])
+def test_the_registry_checks_are_not_asked_of_the_other_variants(tree, variant):
+    ev, _ = tree
+    g = gate("upgrade-with-approvals", "upgrade_gates")
+    source = MANIFEST["upgrade_from"][-1]
+    doc = json.loads((ev / slug(f"upgrade {variant} {source}") / g["file"]).read_text())
+    assert not [r for r in doc["results"] if r["check"] in REGISTRY_CHECKS]
+    assert not any(f["variant"] == variant and f["check"] in REGISTRY_CHECKS for f in run(ev)["blocking"])
