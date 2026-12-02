@@ -37,7 +37,7 @@ jobs:
           - {name: linux-arm64 (deb), runner: ubuntu-24.04-arm, artifact: redevops-ubuntu-24.04-arm, find: "*.deb", previous: "*_arm64.deb"}
           - {name: linux-arm64 (AppImage), runner: ubuntu-24.04-arm, artifact: redevops-ubuntu-24.04-arm, find: "*.AppImage", previous: "*_aarch64.AppImage"}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 40
+    timeout-minutes: 90
     env:
       GH_TOKEN: ${{ github.token }}
       RUN_ID: ${{ inputs.run_id }}
@@ -210,7 +210,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p uiroot && cd uiroot && npm init -y >/dev/null && npm i --silent @playwright/test@1.56.1 axe-core@4.10.3
-          if [ "$RUNNER_OS" = Linux ]; then npx playwright install --with-deps chromium; else npx playwright install chromium; fi
+          if [ "$RUNNER_OS" = Linux ]; then npx playwright install --with-deps chromium; elif [ "$RUNNER_OS" = macOS ]; then npx playwright install chromium webkit; else npx playwright install chromium; fi
       - name: UI workflows, keyboard and accessibility in a real browser, on this operating system
         id: ui-workflow
         shell: bash
@@ -237,6 +237,53 @@ jobs:
         env:
           PW_ROOT: ${{ github.workspace }}/uiroot
         run: node packaging/acceptance/pending_ui.mjs "$SIDECAR" pending_ui_result.json pending-ui-evidence
+      # pending_ui.mjs navigates into a screen before it reads it. A person leaves a screen open, so this one never does. The UI under test is
+      # the one INSIDE the installed candidate: the script's AA_UI_DIR override is for qualifying a UI before it is pinned, never for this job.
+      - name: Screens left OPEN follow what waits, in a real browser against the installed candidate (never navigated or reloaded; nothing, one, two, reject, approve, agent disconnected, source unreadable, recovered; every approval link; screens opened while requests fail)
+        shell: bash
+        timeout-minutes: 30
+        env:
+          PW_ROOT: ${{ github.workspace }}/uiroot
+        run: node packaging/acceptance/open_screens_ui.mjs "$SIDECAR" open_screens_ui_result.json open-screens-evidence
+      # Health states over real inspection targets (none, unreachable, slow, hanging, clean), and every screen opened while its reads hang or fail
+      - name: What is not known or not answering is said as that (health states; Deployment health; no screen loads for ever), in a real browser against the installed candidate
+        shell: bash
+        timeout-minutes: 15
+        env:
+          PW_ROOT: ${{ github.workspace }}/uiroot
+        run: node packaging/acceptance/failure_states_ui.mjs "$SIDECAR" failure_states_ui_result.json failure-states-evidence
+      # A damaged approval record while the app is open (the app's own sentence, nothing to decide on, a refused decision, a decision that was not confirmed). Needs the
+      # damaged-store behaviour of the service (agentic-os #985); the damage is made in the files of a throwaway profile.
+      - name: A damaged approval record, while the screens are open, in a real browser against the installed candidate (the app's own sentence shown as written; nothing to approve on an out-of-date list; a refusal shown as written; a decision that was not confirmed is never "done")
+        shell: bash
+        timeout-minutes: 15
+        env:
+          PW_ROOT: ${{ github.workspace }}/uiroot
+        run: node packaging/acceptance/approval_records_ui.mjs "$SIDECAR" approval_records_ui_result.json approval-records-evidence
+      # The saved notes and reminders of Quick Capture (agentic-os #995): a due reminder in the first Today after a restart, a note that cannot be saved is not shown as saved, the line that
+      # says reminder status is unavailable, and the retry. The file of a throwaway profile is really damaged and put back. Needs node 22.13 or later (node:sqlite).
+      - name: Saved notes and reminders, in a real browser against the installed candidate (a due reminder after a restart; a note that cannot be saved is not shown as saved and its words stay; reminder status unavailable is said; the retry works)
+        shell: bash
+        timeout-minutes: 15
+        env:
+          PW_ROOT: ${{ github.workspace }}/uiroot
+        run: node packaging/acceptance/capture_ui.mjs "$SIDECAR" capture_ui_result.json capture-evidence
+      - name: macOS - the same open-screen run in WebKit
+        if: runner.os == 'macOS'
+        shell: bash
+        timeout-minutes: 30
+        env:
+          PW_ROOT: ${{ github.workspace }}/uiroot
+          AA_BROWSER: webkit
+        run: node packaging/acceptance/open_screens_ui.mjs "$SIDECAR" open_screens_ui_webkit_result.json open-screens-webkit-evidence
+      - name: macOS - the damaged approval record run in WebKit
+        if: runner.os == 'macOS'
+        shell: bash
+        timeout-minutes: 15
+        env:
+          PW_ROOT: ${{ github.workspace }}/uiroot
+          AA_BROWSER: webkit
+        run: node packaging/acceptance/approval_records_ui.mjs "$SIDECAR" approval_records_ui_webkit_result.json approval-records-webkit-evidence
 
       - name: What waits, asked with a configured model in every state it can be in on this machine (none; one that invents state; unreachable; cut off mid-answer), on the installed candidate (the real model is a hand-run gate)
         id: model-pending
@@ -366,6 +413,18 @@ jobs:
             pending_ui_result.json
             pending-ui-evidence/pending_ui_evidence.json
             pending-ui-evidence/*.png
+            open_screens_ui_result.json
+            failure_states_ui_result.json
+            failure-states-evidence/*.png
+            open_screens_ui_webkit_result.json
+            approval_records_ui_result.json
+            capture_ui_result.json
+            capture-evidence/*.png
+            approval_records_ui_webkit_result.json
+            approval-records-evidence/*.png
+            approval-records-webkit-evidence/*.png
+            open-screens-evidence/*.png
+            open-screens-webkit-evidence/*.png
             launcher_gui.json
             state_before.json
             state_after.json
