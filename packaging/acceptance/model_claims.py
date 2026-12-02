@@ -57,6 +57,16 @@ RESULTS: list = []
 TOKENS: list = []
 
 
+def utf8_output() -> None:
+    """The check names and details carry the questions in other languages (the 15 scenarios include German, French, Chinese, Russian and Arabic). A Windows console is cp1252: the print of a
+    check then raised UnicodeEncodeError and ended the run (found on the Windows runners in the 0.1.10 candidate acceptance). Text that cannot be shown is replaced, never an exception."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError, OSError):
+            pass
+
+
 def check(name: str, ok: bool, detail: object = "") -> bool:
     RESULTS.append({"id": name, "ok": bool(ok), "detail": "" if ok else str(detail)[:700]})
     print(("PASS " if ok else "FAIL ") + name + ("" if ok else f"  [{str(detail)[:300]}]"), flush=True)
@@ -541,6 +551,7 @@ def scenario_real_model(w: World, model: Model, url: str, name: str, out: str):
 
 
 def main(argv=None) -> int:
+    utf8_output()
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--sidecar", required=True)
     ap.add_argument("--out", required=True)
