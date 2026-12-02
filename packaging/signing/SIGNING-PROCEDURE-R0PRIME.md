@@ -68,6 +68,7 @@ Signing is not publication, a signature is not a licence, and a notarization tic
 | G11 Ledger | a real run needs `--ledger DIR` (absolute, a directory outside the repository, created 0700): the scope is CLAIMED atomically (`mkdir` of `claims/<scope sha>`) right before the first use of the owner's session, so of several parallel runs of one scope exactly one proceeds; every event is a separate file created with O_EXCL (a planted symlink is never followed) carrying the sha256 of the previous one, and `LENGTH` records the count and last hash: a broken chain, a gap or a truncated tail is refused. The same scope is refused again unless `--allow-reuse` is passed (recorded). **RC3:** the INPUT ARTIFACT is claimed too (`claims/<artifact key>`: `dmg-<sha256 of the input dmg>`, `win-<stage>-<hash of the stage and the sorted input hashes>`, `manifest-<sha256 of the manifest>`), before the scope claim, so a scope file rewritten for the same artifact (a different byte string, a different scope sha256) cannot start a second run, and in particular cannot submit the same dmg to the notary service twice, unless the owner passes `--allow-reuse`; the repeat is recorded (`artifact_reuse=1`). A failed run burns its scope AND its artifact claim on purpose; a removed artifact claim that the chain records is refused as tampering. Limit: the owner's own account can still delete the whole directory | signer |
 | G12 Literals verified against their sources | `tools/check-literals-against-sources.sh <sources root>` exits 0 (every digest and fingerprint typed into `packaging/signing/**` re-verified against the frozen scripts, the evidence set and the committed release PUBLIC key; a missing source is a FAILURE). The unit test without a source root is a self-consistency check only and says so. **A signer MUST run this gate with the real sources root before the first real run** and attach its output | signer |
 | G10 The evidence set matches the identity | the evidence set that describes the dmg being signed is for the R0-prime identity (see 3.3) | owner |
+| G13 Pre-sign qualification, with an independent black-box result | `python3 -I packaging/acceptance/gate_retention.py --scope presign --evidence <candidate evidence> --manual <hand-run evidence> --artifacts <frozen.json>` reports QUALIFIED (not "with listed exceptions" unless the owner accepted each), where `<frozen.json>` holds the sha256 of every unsigned candidate installer and is the same set G3 to G6 recomputed. The `independent-blackbox` result (`packaging/acceptance/independent-blackbox.md`) names those same hashes and the input package built from them. A rebuilt dmg or installer is a different artifact: the evidence of the earlier build does not carry over to it, and the report says so. **Procedural, not enforced by the signing scripts**: they do not read the report (their scope files and hashes are frozen and a change to them needs a new independent review round), so the signer attaches the report and its sha256 to the authorization and the reviewer checks it. | signer, reviewer |
 
 ### 3.2 Private candidate versus DISTRIBUTION candidate
 
@@ -296,6 +297,22 @@ python3 -I scripts/release/privacy_scan.py stage --into "$BASE/upload" "EVIDENCE
 ```
 
 Run it on the operator's machine (the running account name is then checked too) with `PRIVACY_DENYLIST_FILE` naming a private list of terms kept outside the repository, if there is one. The same gate runs in `verify_signed.py release-manifest`, in `release-publish` before anything is published, and in `published-artifacts-acceptance` over the live release. A finding on a file that is already published is reported to the owner; published files are not replaced without the owner's decision.
+
+### REQUIRED at the next real signing run: the redaction at source has not yet run in a real signing
+
+The redaction was tested with synthetic evidence and by replaying earlier evidence through it; no real signing run has used it. The next one does, and the release does not proceed until every line below is recorded as passed for each signed platform (macOS; Windows x64; Windows arm64 if signed).
+
+| # | Pass criterion |
+|---|---|
+| R1 | The scripts that ran contain the redaction: `signing-common.sh` and the signing script used have the sha256 the scope file binds, and both name `r0p_privacy_redact`. |
+| R2 | The script ended with exit status 0 and wrote `EVIDENCE.txt` (so `r0p_privacy_assert` passed). A stop with a `privacy:` message is a FAIL: nothing is edited by hand and nothing is re-run without the owner. |
+| R3 | The redaction took effect: the macOS `EVIDENCE.txt` has `<home>` in its `ledger:` line and `<user>` as the owner in every `ls -l` block. |
+| R4 | `env -i PATH=/usr/bin:/bin LOGNAME=runner python3 -I scripts/release/privacy_scan.py scan EVIDENCE.txt` prints `0 findings` (the shapes alone, as CI sees it). |
+| R5 | The same scan on the operator's machine with `--require-denylist` and `PRIVACY_DENYLIST_FILE` prints `0 findings`. |
+| R6 | `verify_signed.py` gives the same result for the run as it did before the redaction existed: the lines it requires (notary status, stapling, ledger, release commit, signer subject) are intact. |
+| R7 | `TRANSCRIPT.txt`, `codesign/`, `notary/` and `verify/` are not redacted: none of them is in the staged upload directory. |
+
+Record the result of R1 to R7, the sha256 of each `EVIDENCE.txt` and the two scan summary lines with the release's qualification evidence.
 
 ---------------------------------------------------------------------------------------------------------------------------------------
 

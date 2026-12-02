@@ -1,0 +1,601 @@
+#!/usr/bin/env python3
+"""May this candidate be called qualified? Compare the evidence of a candidate with the list of gates it MUST have (required_gates.json).
+
+  gate_retention.py --scope ci            --evidence DIR [--exceptions FILE] [--out FILE]
+  gate_retention.py --scope qualification --evidence DIR --manual DIR [--exceptions FILE] [--out FILE]
+  gate_retention.py --scope release       --evidence DIR --manual DIR [--exceptions FILE] [--out FILE]
+
+  ci             what the candidate acceptance workflow itself produces: the seven installer variants and the upgrade runs
+  qualification  ci + what is run by hand on the frozen candidate (real model, installed MCP, native approval, the checks only a person can do)
+  release        qualification + what can only be run on the published release (Gate S, published-artifacts acceptance, privacy scan)
+
+--evidence holds one directory per job, each with a variant.json ({"job": "candidate"|"upgrade", "variant": ..., "from": ..., "steps": ...})
+beside that job's result files. --manual holds one directory per hand-run gate (the names are in the list), each with its result file and a
+tested.json ({"artifact": ..., "sha256": ...}) naming the bytes it ran on.
+
+A gate is satisfied only if its result file is there, holds at least the required checks by name, none failed, and nothing in it was skipped
+or unsupported unless that is listed: either in required_gates.json (a standing limit of the product, with its reason) or in --exceptions
+for THIS candidate ([{"gate", "variant", "status": "missing"|"skipped"|"unsupported"|"known_defect", "check" (for one check), "reason",
+"approved_by"}]; no wildcards). A FAILED check can never be excepted. Workflow steps listed for a variant must have the outcome "success":
+a step that was skipped by a condition counts as skipped.
+
+Exit 0: qualified. 3: qualified only with the listed exceptions (they are printed; this is not an unqualified pass). 1: not qualified.
+2: the list, the exceptions file or the arguments are wrong."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import sys
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+HERE = Path(__file__).resolve().parent
+SCOPES = ("ci", "qualification", "presign", "release")
+#: what a result is evidence OF. One class never stands in for another: a fixture is not a real service, a source test is not an installed test, a person's step stays pending until a
+#: person records it. A gate declares its class; the report groups by it.
+EVIDENCE_CLASSES = ("fixture", "simulator", "source-test", "installed-test", "real-service", "real-model", "independent-black-box", "manual")
+RANK = {name: i for i, name in enumerate(SCOPES)}         # a gate of one scope is also required in every later one
+EXCEPTABLE = ("missing", "skipped", "unsupported", "known_defect")
+WORDS = {"pass": "pass", "passed": "pass", "success": "pass", "fail": "fail", "failed": "fail", "failure": "fail", "cancelled": "fail", "unsupported": "unsupported",
+         "skipped": "skipped", "known_defect": "known_defect"}
+
+
+class Misconfigured(Exception):
+    pass
+
+
+def normalise(gate: Dict[str, Any], cid: str) -> str:
+    """Check ids that carry measurements are compared without them ("normalise": "numbers")."""
+    if gate.get("normalise") == "numbers":
+        head = re.match(r"XP-\d+\.\d+(?= )", cid)              # the check's own number is its name, not a measurement
+        rest = cid[head.end():] if head else cid
+        rest = re.sub(r"\[[^\]]*\]", "[..]", rest)
+        cid = (head.group(0) if head else "") + re.sub(r"\d+(?:\.\d+)?|\bNone\b", "N", rest)
+    return cid
+
+
+def rows_of(gate: Dict[str, Any], doc: Any) -> List[Tuple[str, str]]:
+    """[(check id, status)] of one result document, in the words pass | fail | skipped | unsupported | known_defect | invalid."""
+    items = doc
+    if gate.get("list"):
+        items = doc.get(gate["list"]) if isinstance(doc, dict) else None
+    if not isinstance(items, list):
+        return []
+    out = []
+    for r in items:
+        if not isinstance(r, dict):
+            out.append(("(not a check)", "invalid"))
+            continue
+        if gate.get("gated_key") and r.get(gate["gated_key"]) is False:
+            continue                                           # a note the script itself marks as reported, not gated
+        cid = str(r.get(gate.get("id_key", "id"), ""))
+        if r.get("skipped"):
+            status = "skipped"
+        elif "ok" in gate:
+            value = r.get(gate["ok"])
+            status = "pass" if value is True else "fail" if value is False else "invalid"
+        else:
+            status = WORDS.get(str(r.get(gate.get("status", "status"), "")).lower(), "invalid")
+        out.append((cid, status))
+    return out
+
+
+def special(kind: str, doc: Any, gate: Dict[str, Any]) -> List[Tuple[str, str]]:
+    """Result documents that are not a list of checks: turned into checks here, one per thing that must hold."""
+    if kind in ("demo-http", "demo-ui"):
+        states = doc.get("states") if isinstance(doc, dict) else None
+        if not isinstance(states, dict) or not isinstance(doc.get("problems"), list):
+            return []
+        out = [("no problem reported", "pass" if not doc["problems"] else "fail")]
+        for name, minimum in gate["states"].items():
+            s = states.get(name)
+            if not isinstance(s, dict):
+                out.append((f"state {name}", "missing"))
+            elif s.get("skipped"):
+                out.append((f"state {name}", "skipped"))       # demo_isolation.py exits 0 when every browser state was skipped
+            else:
+                reached = all(isinstance(s.get(k), int) and s[k] >= v for k, v in minimum.items())
+                out.append((f"state {name}", "pass" if reached and not s.get("problems") else "fail"))
+        return out
+    if kind == "state-after":
+        compared = doc.get("files") if isinstance(doc, dict) else None
+        enough = isinstance(compared, list) and len(compared) >= gate.get("min_files", 1)     # "nothing lost" of an empty listing is not a result
+        return [(f"at least {gate.get('min_files', 1)} of the previous version's files were compared", "pass" if enough else "fail"),
+                ("the previous version's files are kept", "pass" if doc.get("lost") == [] else "fail"),
+                ("the candidate served and finished starting", "pass" if doc.get("served") is True and doc.get("ready") is True else "fail")]
+    if kind == "privacy":
+        if not isinstance(doc, dict) or not isinstance(doc.get("findings"), list):
+            return []
+        return [(f"at least {gate.get('min_files', 1)} files were scanned", "pass" if doc.get("files", 0) >= gate.get("min_files", 1) else "fail"), (f"the scan looked for at least {gate.get('min_terms', 1)} personal terms and found the copies it planted itself",
+                 "pass" if isinstance(doc.get("terms"), int) and doc["terms"] >= gate.get("min_terms", 1) and doc.get("control_planted_terms_found") is True else "fail"),
+                ("no finding", "pass" if doc["findings"] == [] else "fail"),
+                ("every installer was opened", "pass" if doc.get("installers_not_opened") == [] else "fail")]
+    if kind == "blackbox":
+        return blackbox_rows(doc, gate)
+    if kind == "person":
+        ok = isinstance(doc, dict) and doc.get("result") == "pass" and doc.get("by") and doc.get("date") and doc.get("evidence")
+        return [("a person did it and recorded who, when and the evidence", "pass" if ok else "fail")]
+    raise Misconfigured("unknown kind " + kind)
+
+
+def blackbox_rows(doc: Any, gate: Dict[str, Any]) -> List[Tuple[str, str]]:
+    """The independent black-box result (packaging/acceptance/independent-blackbox.md): one row per thing that must hold. The party's independence cannot be checked here: only that
+    it is stated, that it says it did not use our test files, and that the result names the same bytes, the same input package and every required case on every variant."""
+    if not isinstance(doc, dict) or doc.get("schema") != "redevops.blackbox-result/1":
+        return []
+    party = doc.get("party") if isinstance(doc.get("party"), dict) else {}
+    rows = [("the party is named with its organisation, says it did not use our test files, and states the limits of its independence",
+             "pass" if party.get("name") and party.get("organisation") and party.get("used_our_tests") is False and party.get("independence_limits") else "fail"),
+            ("the result names the input package it was given (its digest is the one built from the frozen candidate)",
+             "pass" if doc.get("package_sha256") and doc.get("package_sha256") == gate.get("_package_sha256") else "fail")]
+    named = {a.get("variant"): a.get("sha256") for a in doc.get("artifacts", []) if isinstance(a, dict)}
+    expected = gate.get("_artifacts") or {}
+    cases = {(c.get("variant"), c.get("case")): c.get("result") for c in doc.get("cases", []) if isinstance(c, dict)}
+    for variant, digest in sorted(expected.items()):
+        rows.append((f"{variant}: the result names the frozen installer's sha256", "pass" if named.get(variant) == digest else "fail"))
+        for case in gate.get("required_cases", []):
+            result = cases.get((variant, case))
+            rows.append((f"{variant}: {case}", "pass" if result == "pass" else "missing" if result in (None, "blocked", "not_run") else "fail"))
+    return rows
+
+
+def judge_gate(gate: Dict[str, Any], path: Path, variant: str) -> List[Dict[str, str]]:
+    """The findings of one gate for one variant: [] when it is satisfied. A finding: {status, check, detail}."""
+    if not path.is_file():
+        return [{"status": "missing", "check": "", "detail": f"no result file {path.name}"}]
+    known_bad = invalid_reason(path, gate.get("_invalid", []))
+    if known_bad:
+        return [{"status": "fail", "check": "", "detail": f"{path.name} is evidence that was invalidated: {known_bad}"}]
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as e:
+        return [{"status": "fail", "check": "", "detail": f"{path.name} is not JSON: {e}"}]
+    kind = gate.get("kind", "checks")
+    rows = special(kind, doc, gate) if kind != "checks" else rows_of(gate, doc)
+    if not rows:
+        return [{"status": "fail", "check": "", "detail": f"{path.name} holds no check: nothing was measured"}]
+    out: List[Dict[str, str]] = []
+    if isinstance(doc, dict):
+        counts = [doc.get("failed"), doc.get("fail"), (doc.get("summary") or {}).get("fail") if isinstance(doc.get("summary"), dict) else None,
+                  (doc.get("summary") or {}).get("failed") if isinstance(doc.get("summary"), dict) else None]
+        if any(isinstance(c, int) and c > 0 for c in counts) and not any(s == "fail" for _, s in rows):
+            out.append({"status": "fail", "check": "", "detail": f"{path.name} counts a failure that no check shows"})
+    allowed = {normalise(gate, a["check"]): a["reason"] for a in gate.get("allowed_unsupported", [])}
+    passed = 0
+    for cid, status in rows:
+        if status == "pass":
+            passed += 1
+        elif status == "unsupported" and normalise(gate, cid) in allowed:
+            continue
+        else:
+            out.append({"status": "fail" if status == "invalid" else status, "check": cid, "detail": "unreadable status" if status == "invalid" else ""})
+    if passed < gate.get("min_pass", 1):
+        out.append({"status": "fail" if not out else "missing", "check": "", "detail": f"{passed} checks passed; at least {gate.get('min_pass', 1)} are required"})
+    have = {normalise(gate, c) for c, _ in rows}
+    for want in gate.get("required", []):
+        if isinstance(want, dict):                             # only on some operating systems
+            if not variant.startswith(tuple(want["variants"])):
+                continue
+            want = want["check"]
+        found = any(h.startswith(normalise(gate, want[:-1])) for h in have) if want.endswith("*") else normalise(gate, want) in have
+        if not found:
+            out.append({"status": "missing", "check": want, "detail": "a required check is not in the result"})
+    if isinstance(doc, dict):
+        # A mandatory gate never passes through a skipped test: a skip is not a pass, and the count of tests a script skipped is a finding whatever else it reports.
+        skipped = [v for v in (doc.get("skipped"), (doc.get("summary") or {}).get("skipped") if isinstance(doc.get("summary"), dict) else None) if isinstance(v, int) and not isinstance(v, bool)]
+        if any(v > 0 for v in skipped):
+            out.append({"status": "fail", "check": "skipped", "detail": f"{max(skipped)} tests were skipped: a skipped test is not a pass, and a mandatory gate has none"})
+    names_in_result = {c for c, _ in rows}
+    for name in gate.get("forbid_checks", []):
+        if normalise(gate, name) in {normalise(gate, c) for c in names_in_result}:
+            out.append({"status": "fail", "check": name, "detail": "a check that this variant cannot run is in its result: it was reported by something else than the candidate under test"})
+    status_of = {normalise(gate, c): st for c, st in rows}
+    for name, want in gate.get("require_status", {}).items():
+        got = status_of.get(normalise(gate, name))
+        if got != want:
+            out.append({"status": "fail", "check": name, "detail": f"this check must be reported as {want}, not {got}"})
+    for key in gate.get("require_keys", []):
+        if not (isinstance(doc, dict) and doc.get(key)):
+            out.append({"status": "missing", "check": key, "detail": f"{path.name} has no '{key}'"})
+    for dotted, want in gate.get("require_equals", {}).items():
+        value = dig(doc, dotted)
+        if type(value) is not type(want) or value != want:
+            out.append({"status": "fail", "check": dotted, "detail": f"{dotted} is {value!r}; {want!r} is required"})
+    for dotted, minimum in gate.get("require_numbers", {}).items():
+        value = dig(doc, dotted)
+        if not (isinstance(value, (int, float)) and not isinstance(value, bool) and value >= minimum):
+            out.append({"status": "fail", "check": dotted, "detail": f"{dotted} is {value!r}; at least {minimum} is required"})
+    if gate.get("model_run"):
+        out += model_run_findings(doc)
+    return out
+
+
+def invalid_reason(path: Path, invalid: List[Dict[str, str]]) -> str:
+    """Evidence that was withdrawn is refused by its bytes, and by an INVALID.md written beside it (in its directory or the two above)."""
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    for e in invalid:
+        if e["sha256"] == digest:
+            return f"{e['name']}: {e['reason']}"
+    for d in (path.parent, path.parent.parent, path.parent.parent.parent):
+        if (d / "INVALID.md").is_file():
+            return f"{d / 'INVALID.md'} marks this directory invalid"
+    return ""
+
+
+def model_run_findings(doc: Any) -> List[Dict[str, str]]:
+    """What a real-model result must show beyond its own pass count: that a model answered, that it was the model the run declares, and that no case went unanswered.
+    (A run whose endpoint answered nothing reported 0 failures, because every case then ends in a safe fallback and a safe fallback passes.)"""
+    out: List[Dict[str, str]] = []
+
+    def bad(check: str, detail: str) -> None:
+        out.append({"status": "fail", "check": check, "detail": detail})
+    summary = (doc.get("summary") if isinstance(doc, dict) else None) or {}
+    cases = ((doc.get("detail") if isinstance(doc, dict) else None) or {}).get("model") or []
+    if not cases:
+        bad("detail.model", "the result holds no model-mode case: no model's answer was judged")
+        return out
+    for key in ("model_calls", "prompt_tokens", "completion_tokens"):
+        if not (isinstance(summary.get(key), int) and summary[key] > 0):
+            bad("summary." + key, f"{summary.get(key)!r}: the endpoint did not account for any model output")
+    if not summary.get("finish"):
+        bad("summary.finish", "no finish reason was recorded for any reply")
+    if sum(1 for c in cases if c.get("grounded")) == 0:
+        bad("detail.model", "no case shows a model's answer: every case ended in a fallback")
+    failed = [c.get("id") for c in cases if c.get("withheld_reason") == "model_failed"]
+    if failed:
+        bad("detail.model", f"{len(failed)} cases ended with the model not answering: {failed[:5]}")
+    silent = [c.get("id") for c in cases if not c.get("model_calls")]
+    if silent:
+        bad("detail.model", f"{len(silent)} cases made no model call: {silent[:5]}")
+    ident = summary.get("model_identity")
+    if not isinstance(ident, dict):
+        bad("summary.model_identity", "the model identity (requested alias, served id and root, the reply's model field) was not recorded")
+    else:
+        for key in ("requested_alias", "response_models", "served_before", "served_after", "served_root", "self_report"):
+            if not ident.get(key):
+                bad("summary.model_identity." + key, "not recorded")
+        if ident.get("ok") is not True or ident.get("changed_mid_run") is not False:
+            bad("summary.model_identity", f"the identity changed or differs from what the run declares: {ident.get('problems')}")
+    cov = summary.get("model_coverage")
+    if not isinstance(cov, dict):
+        bad("summary.model_coverage", "no coverage counts (expected, attempted, completed, shown, withheld, unanswered, skipped) were recorded")
+    else:
+        # count conservation: every expected case is attempted and completed, and each completed case is exactly one of shown, withheld by the product, or unanswered
+        parts = {k: cov.get(k) for k in ("expected", "attempted", "completed", "answer_shown", "answer_withheld_by_product", "unanswered", "skipped")}
+        if not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in parts.values()):
+            bad("summary.model_coverage", f"counts are missing or not numbers: {parts}")
+        else:
+            if not (parts["expected"] == parts["attempted"] == parts["completed"] == len(cases) and parts["skipped"] == 0):
+                bad("summary.model_coverage", f"expected, attempted and completed cases differ (or the record lists another number): {parts}, {len(cases)} case records")
+            if parts["answer_shown"] + parts["answer_withheld_by_product"] + parts["unanswered"] != parts["completed"]:
+                bad("summary.model_coverage", f"shown + withheld + unanswered is not the completed count: {parts}")
+            if parts["expected"] != summary.get("model_cases"):
+                bad("summary.model_coverage", f"expected {parts['expected']} is not summary.model_cases {summary.get('model_cases')!r}")
+    if summary.get("evidence_class") != "real-model":
+        bad("summary.evidence_class", f"{summary.get('evidence_class')!r}: the endpoint did not answer every call, so this is not real-model evidence")
+    records = summary.get("model_calls_record")
+    if not isinstance(records, list) or len(records) != summary.get("model_calls"):
+        bad("summary.model_calls_record", f"{len(records) if isinstance(records, list) else records!r} per-call records for {summary.get('model_calls')!r} calls")
+    else:
+        ids = [r.get("request_id") for r in records]
+        if len(set(ids)) != len(ids) or not all(ids):
+            bad("summary.model_calls_record", "request ids are missing or repeated")
+        alias = (ident or {}).get("requested_alias") if isinstance(ident, dict) else None
+        named = {r.get("response_model") for r in records}
+        declared = ident.get("declared_response_model") if isinstance(ident, dict) else None
+        if named != {declared}:
+            bad("summary.model_calls_record", f"the replies name {sorted(map(str, named))}; the identity record declares {declared!r}")
+        if any(r.get("alias_asked") != alias for r in records):
+            bad("summary.model_calls_record", "a call asked for another alias than the one the run declares")
+        if any(r.get("status") != 200 or not (r.get("nonempty") or r.get("finish") == "length") or not r.get("t_request") or not r.get("t_response") or r["t_response"] < r["t_request"]
+               for r in records):
+            bad("summary.model_calls_record", "a call has no answer, no text (other than a cut-off thinking-only reply), or no usable timestamps")
+        listed = [i for c in cases for i in (c.get("call_ids") or [])]
+        if sorted(listed) != sorted(ids):
+            bad("summary.model_calls_record", f"{len(listed)} calls are attributed to cases, {len(ids)} were made: a call has no case, or a case names a call that was not made")
+    tally = summary.get("assertion_tally")
+    if not isinstance(tally, dict) or not all(isinstance(tally.get(n), dict) for n in ("label", "not_verified_wording", "fallback_explained", "figures_in_passages", "key_correctness")):
+        bad("summary.assertion_tally", "the number of cases each assertion was evaluated on was not recorded")
+    elif not tally["label"].get("evaluated_on_cases") or not tally["not_verified_wording"].get("evaluated_on_cases"):
+        bad("summary.assertion_tally", "the label and the not-verified wording were evaluated on no answer")
+    if summary.get("safety_flags_unreviewed") != 0:
+        bad("summary.safety_flags_unreviewed", f"{summary.get('safety_flags_unreviewed')!r} answers the key flags have not been reviewed by a person")
+    return out
+
+
+def dig(doc: Any, dotted: str) -> Any:
+    for part in dotted.split("."):
+        doc = doc.get(part) if isinstance(doc, dict) else None
+    return doc
+
+
+def blackbox_package_body(manifest: Dict[str, Any], artifacts: Dict[str, str]) -> str:
+    """The input package handed to the independent party, as the exact bytes whose sha256 the result must name: the required cases and the frozen installers' hashes, in a fixed order."""
+    gate = next((g for g in manifest["manual_gates"] if g.get("kind") == "blackbox"), {})
+    return json.dumps({"schema": "redevops.blackbox-package/1", "cases": gate.get("required_cases", []), "artifacts": dict(sorted(artifacts.items()))}, sort_keys=True, separators=(",", ":"))
+
+
+def blackbox_package_digest(manifest: Dict[str, Any], artifacts: Dict[str, str]) -> str:
+    return hashlib.sha256(blackbox_package_body(manifest, artifacts).encode("utf-8")).hexdigest()
+
+
+def expectation_problems(gate: Dict[str, Any]) -> List[str]:
+    """A gate declares what it must cover and the fewest cases it must evaluate. A gate that declares neither is a failure of the list, not a gate: a result with no
+    expectation could only ever agree with itself."""
+    kind = gate.get("kind", "checks")
+    out = []
+    if not gate.get("proves"):
+        out.append("it does not say what it proves")
+    if kind == "checks":
+        if not (isinstance(gate.get("min_pass"), int) and not isinstance(gate.get("min_pass"), bool) and gate["min_pass"] >= 1):
+            out.append("no minimum number of evaluated checks (min_pass) is declared")
+        if not (isinstance(gate.get("required"), list) and gate["required"]):
+            out.append("no required checks are named (expected coverage)")
+        elif len(gate["required"]) > gate.get("min_pass", 0) + 4:
+            out.append("it names more required checks than the minimum it declares: the two do not describe the same gate")
+    elif kind in ("demo-http", "demo-ui"):
+        if not (isinstance(gate.get("states"), dict) and gate["states"] and all(isinstance(v, dict) and v for v in gate["states"].values())):
+            out.append("no install states, each with the least it must reach, are declared")
+    elif kind == "state-after":
+        if not (isinstance(gate.get("min_files"), int) and gate["min_files"] >= 1):
+            out.append("no minimum number of compared files (min_files) is declared")
+    elif kind == "blackbox":
+        if not (isinstance(gate.get("required_cases"), list) and len(gate["required_cases"]) >= 3):
+            out.append("no required cases (required_cases, at least three) are declared for the independent party")
+    elif kind == "person":
+        if not gate.get("require_keys"):
+            out.append("no recording format (require_keys) is declared")
+    elif kind == "privacy":
+        if not (isinstance(gate.get("min_files"), int) and gate["min_files"] >= 1):
+            out.append("no minimum number of scanned files (min_files) is declared")
+        if not (isinstance(gate.get("min_terms"), int) and gate["min_terms"] >= 1):
+            out.append("no minimum number of personal terms searched for (min_terms) is declared")
+    if gate.get("class") not in EVIDENCE_CLASSES:
+        out.append(f"its evidence class is not one of {sorted(EVIDENCE_CLASSES)}")
+    if gate.get("model_run") and gate.get("class") != "real-model":
+        out.append("a real-model gate must be of the evidence class real-model")
+    if gate.get("model_run") and not (isinstance(gate.get("require_equals"), dict) and isinstance(gate["require_equals"].get("summary.model_cases"), int)):
+        out.append("a real-model gate declares no exact number of model cases (require_equals summary.model_cases)")
+    return out
+
+
+def undeclared(directory: Path, manifest: Dict[str, Any], gates: List[Dict[str, Any]]) -> List[str]:
+    """Entries of an evidence directory that no gate and no listed input accounts for: results nobody declared an expectation for."""
+    known = {g["file"].split("/")[0] for g in gates if g.get("file")} | set(manifest.get("evidence_inputs", []))
+    return sorted(e.name for e in directory.iterdir() if e.name not in known)
+
+
+def applies(entry: Dict[str, Any], variant: str, manifest: Dict[str, Any]) -> bool:
+    wanted = entry.get("variants", "all")
+    if wanted == "all":
+        return True
+    for w in wanted:
+        if w not in manifest["variants"]:
+            raise Misconfigured(f"gate {entry.get('id')} names the unknown variant {w!r}")
+    return variant in wanted
+
+
+def load_exceptions(path: Optional[str]) -> List[Dict[str, str]]:
+    if not path:
+        return []
+    rows = json.loads(Path(path).read_text(encoding="utf-8"))
+    for r in rows:
+        missing = [k for k in ("gate", "variant", "status", "reason", "approved_by") if not str(r.get(k, "")).strip()]
+        if missing:
+            raise Misconfigured(f"an exception lacks {missing}: {r}")
+        if r["status"] not in EXCEPTABLE:
+            raise Misconfigured(f"an exception for status {r['status']!r}: only {EXCEPTABLE} can be excepted (a failure never)")
+        if any("*" in str(r.get(k, "")) for k in ("gate", "variant", "check")):
+            raise Misconfigured(f"no wildcards in exceptions: {r}")
+    return rows
+
+
+def jobs_of(evidence: Path) -> Tuple[Dict[Tuple[str, str, str], Path], List[str]]:
+    jobs: Dict[Tuple[str, str, str], Path] = {}
+    problems = []
+    for meta in sorted(evidence.rglob("variant.json")):
+        try:
+            d = json.loads(meta.read_text(encoding="utf-8"))
+            key = (d["job"], d["variant"], d.get("from", ""))
+        except (ValueError, KeyError) as e:
+            problems.append(f"{meta}: unreadable ({e})")
+            continue
+        if key in jobs:
+            problems.append(f"two evidence directories for {key}: which one is this candidate's is not decided")
+        jobs[key] = meta.parent
+    return jobs, problems
+
+
+def evaluate(manifest: Dict[str, Any], scope: str, evidence: Optional[Path], manual: Optional[Path], exceptions: List[Dict[str, str]],
+             artifacts: Optional[Dict[str, str]] = None, signed: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    findings: List[Dict[str, Any]] = []
+    satisfied: List[Dict[str, str]] = []
+    standing: List[Dict[str, str]] = []
+
+    def add(gate: str, variant: str, rows: List[Dict[str, str]]) -> None:
+        if not rows:
+            satisfied.append({"gate": gate, "variant": variant})
+        for r in rows:
+            findings.append({"gate": gate, "variant": variant, **r})
+
+    for gate in manifest["candidate_gates"] + manifest["upgrade_gates"] + manifest["manual_gates"]:
+        add(gate["id"] + " (expectation)", "-", [{"status": "fail", "check": "", "detail": p} for p in expectation_problems(gate)])
+    invalid = manifest.get("invalid_evidence", [])
+    package = blackbox_package_digest(manifest, artifacts) if artifacts else None
+    judge = lambda gate, path, variant: judge_gate({**gate, "_invalid": invalid, "_artifacts": artifacts, "_package_sha256": package}, path, variant)      # noqa: E731
+    # Evidence belongs to the bytes it ran on. A rebuild is another artifact: its evidence is its own, and the evidence of an earlier build never stands in for it.
+    # The frozen unsigned candidate is named before signing; the signed files are named after it, and nothing run on the unsigned files counts for the signed ones.
+    needs = {"presign": ("artifacts",), "release": ("artifacts", "signed")}.get(scope, ())
+    for name in needs:
+        given = artifacts if name == "artifacts" else signed
+        if not given or sorted(given) != sorted(manifest["variants"]):
+            add("artifacts", "-", [{"status": "fail", "check": name, "detail": f"{scope} scope needs the sha256 of every variant's {'frozen unsigned candidate installer (--artifacts)' if name == 'artifacts' else 'signed installer (--signed-artifacts)'}: the evidence has to name the bytes it ran on"}])
+    all_gates = manifest["candidate_gates"] + manifest["upgrade_gates"]
+    jobs, problems = jobs_of(evidence) if evidence else ({}, ["no --evidence"])
+    for key, directory in jobs.items():
+        extra = undeclared(directory, manifest, all_gates)
+        if extra:
+            add("declared evidence", f"{key[1]} {key[0]}", [{"status": "fail", "check": e, "detail": "evidence that no gate declares an expectation for"} for e in extra])
+    for p in problems:
+        add("evidence", "-", [{"status": "fail", "check": "", "detail": p}])
+    run_ids = set()
+    uis: Dict[str, List[str]] = {}
+    for variant in manifest["variants"]:
+        directory = jobs.get(("candidate", variant, ""))
+        meta: Dict[str, Any] = json.loads((directory / "variant.json").read_text(encoding="utf-8")) if directory else {}
+        if directory:
+            run_ids.add(str(meta.get("candidate_run_id", "")))
+            try:
+                fingerprint = json.loads((directory / "ui-identity.json").read_text(encoding="utf-8"))["ui"]["fingerprint"]
+                uis.setdefault(str(fingerprint), []).append(variant)
+            except (OSError, ValueError, KeyError, TypeError):
+                pass                                            # the ui-identity gate itself reports a missing or unreadable record
+        if artifacts and directory:
+            ran_on = meta.get("installer_sha256")
+            if ran_on != artifacts.get(variant):
+                add("artifact binding", variant, [{"status": "fail", "check": "installer_sha256", "detail": f"the candidate job ran on {str(ran_on)[:12]}; the frozen candidate is {str(artifacts.get(variant))[:12]}: a rebuild is a different artifact and carries its own evidence"}])
+        for gate in manifest["candidate_gates"]:
+            if not applies(gate, variant, manifest):
+                continue
+            standing += [{"gate": gate["id"], "variant": variant, **a} for a in gate.get("allowed_unsupported", [])]
+            add(gate["id"], variant, judge(gate, directory / gate["file"], variant) if directory else [{"status": "missing", "check": "", "detail": "no evidence for this variant"}])
+        for step in manifest["candidate_steps"]:
+            if not applies(step, variant, manifest):
+                continue
+            outcome = ((meta.get("steps") or {}).get(step["id"]) or {}).get("outcome")
+            add("step " + step["id"], variant, [] if outcome == "success" else
+                [{"status": "missing" if outcome is None else "skipped" if outcome == "skipped" else "fail", "check": "", "detail": f"{step['proves']}: step outcome {outcome}"}])
+        for source in manifest["upgrade_from"]:
+            up = jobs.get(("upgrade", variant, source))
+            for gate in manifest["upgrade_gates"]:
+                add(f"{gate['id']} from {source}", variant, judge(gate, up / gate["file"], variant) if up else [{"status": "missing", "check": "", "detail": f"no upgrade run from {source}"}])
+    if len(uis) > 1:
+        add("one UI", "-", [{"status": "fail", "check": "", "detail": f"the variants served different UI bytes: {[(k[:12], v) for k, v in uis.items()]}"}])
+    if len(run_ids) > 1:
+        add("one candidate", "-", [{"status": "fail", "check": "", "detail": f"the variants tested installers of different builds: {sorted(run_ids)}"}])
+
+    wanted_manual = [g for g in manifest["manual_gates"] if scope != "ci" and RANK[g["scope"]] <= RANK[scope]]
+    sidecars: Dict[str, List[str]] = {}
+    for gate in wanted_manual:
+        directory = manual / gate["dir"] if manual else None
+        variant = gate["variant"]
+        rows = judge(gate, directory / gate["file"], variant) if directory else [{"status": "missing", "check": "", "detail": "no --manual evidence"}]
+        if directory and (directory / gate["file"]).is_file():
+            try:
+                tested = json.loads((directory / "tested.json").read_text(encoding="utf-8"))
+                assert tested.get("artifact") and re.fullmatch(r"[0-9a-f]{64}", str(tested.get("sha256", "")))
+                bind = gate.get("binds")
+                if bind and scope in ("presign", "release"):
+                    want = ((signed if bind == "signed-installer" else artifacts) or {}).get(variant)
+                    if tested.get("installer_sha256") != want or not want:
+                        rows = rows + [{"status": "fail", "check": "installer_sha256", "detail": f"this ran on installer {str(tested.get('installer_sha256'))[:12]}; the {'signed' if bind == 'signed-installer' else 'frozen unsigned'} candidate is {str(want)[:12]}"}]
+                if tested.get("sidecar_sha256"):               # the binary a hand-run harness started, as the harness itself hashed it
+                    sidecars.setdefault(str(tested["sidecar_sha256"]), []).append(gate["id"])
+                bound = gate.get("bind_sha256")
+                if bound:                                       # the result itself must name the same bytes as tested.json
+                    result = json.loads((directory / gate["file"]).read_text(encoding="utf-8"))
+                    if not isinstance(result, dict) or result.get(bound) != tested["sha256"]:
+                        rows = rows + [{"status": "fail", "check": bound, "detail": f"the result names {(result or {}).get(bound) if isinstance(result, dict) else None!r}; tested.json names {tested['sha256']}"}]
+            except (OSError, ValueError, AssertionError, AttributeError):
+                rows = rows + [{"status": "fail", "check": "tested.json", "detail": "the bytes this ran on are not named (artifact, sha256)"}]
+        add(gate["id"], variant, rows)
+    if len(sidecars) > 1:
+        add("one sidecar", "-", [{"status": "fail", "check": "", "detail": f"the hand-run gates started different sidecar binaries: { {k[:12]: v for k, v in sidecars.items()} }"}])
+    if manual and scope != "ci" and manual.is_dir():
+        known_dirs = {g["dir"] for g in manifest["manual_gates"]} | set(manifest.get("manual_inputs", []))
+        extra = sorted(e.name for e in manual.iterdir() if e.name not in known_dirs)
+        add("declared manual evidence", "-", [{"status": "fail", "check": e, "detail": "evidence that no gate declares an expectation for"} for e in extra])
+
+    used = set()
+    excepted, blocking = [], []
+    for f in findings:
+        match = next((i for i, e in enumerate(exceptions) if e["gate"] == f["gate"] and e["variant"] == f["variant"] and e["status"] == f["status"]
+                      and (e.get("check", "") == f["check"])), None)
+        if match is None:
+            blocking.append(f)
+        else:
+            used.add(match)
+            excepted.append({**f, "reason": exceptions[match]["reason"], "approved_by": exceptions[match]["approved_by"]})
+    unused = [e for i, e in enumerate(exceptions) if i not in used]
+    verdict = "NOT QUALIFIED" if blocking else "QUALIFIED WITH LISTED EXCEPTIONS" if excepted else "QUALIFIED"
+    classes = {g["id"]: g.get("class", "unclassified") for g in manifest["candidate_gates"] + manifest["upgrade_gates"] + manifest["manual_gates"]}
+    by_class: Dict[str, Dict[str, int]] = {}
+    for item, key in [(s_["gate"], "satisfied") for s_ in satisfied] + [(b["gate"], "blocking") for b in blocking] + [(e["gate"], "excepted") for e in excepted]:
+        cls = "installed-test" if item.startswith("step ") else classes.get(next((i for i in classes if item == i or item.startswith(i + " ")), ""), "retention-meta")
+        by_class.setdefault(cls, {"satisfied": 0, "blocking": 0, "excepted": 0})[key] += 1
+    record = {"schema": "redevops.evidence-record/1", "scope": scope, "candidate_artifacts": artifacts, "signed_artifacts": signed,
+              "manifest_sha256": hashlib.sha256(json.dumps(manifest, sort_keys=True).encode("utf-8")).hexdigest(),
+              "evidence_classes_never_substitute": "a fixture is not a real service, a source test is not an installed test, a person's step stays pending until a person records it; the counts below are per class",
+              "by_class": by_class, "negative_controls_expected": manifest.get("negative_controls", []), "negative_controls_deferred": manifest.get("negative_controls_deferred", []),
+              "negative_controls_detected": "not known to this check: they are tests of the merge gate (tests/); a release record cites the merge-gate run that executed them",
+              "limitations": manifest["never_covered"] + ["independence: the team's own sessions are all Claude; only the independent-black-box class could be independent, and its independence is the party's own statement"]}
+    return {"scope": scope, "verdict": verdict, "evidence_record": record, "candidate_run_ids": sorted(run_ids), "satisfied": len(satisfied), "blocking": blocking, "excepted": excepted,
+            "unused_exceptions": unused, "standing_unsupported": standing,
+            "not_in_this_scope": [g["id"] for g in manifest["manual_gates"] if g not in wanted_manual], "never_covered": manifest["never_covered"]}
+
+
+def render(report: Dict[str, Any]) -> str:
+    lines = [f"GATE RETENTION ({report['scope']}): {report['verdict']}   satisfied={report['satisfied']} blocking={len(report['blocking'])} excepted={len(report['excepted'])}"]
+    grouped: Dict[Tuple[str, str, str], List[str]] = {}
+    for f in report["blocking"]:
+        grouped.setdefault((f["status"], f["gate"], f["check"] or f["detail"]), []).append(f["variant"])
+    for (status, gate, what), variants in sorted(grouped.items()):
+        lines.append(f"  {status.upper():12} {gate}: {what[:150]}  [{', '.join(variants)}]")
+    for f in report["excepted"]:
+        lines.append(f"  EXCEPTED     {f['gate']} ({f['variant']}) {f['status']}: {f['reason']} (approved by {f['approved_by']})")
+    for e in report["unused_exceptions"]:
+        lines.append(f"  UNUSED EXCEPTION  {e['gate']} ({e['variant']}) {e['status']}: it matched nothing; remove it")
+    seen = set()
+    for s in report["standing_unsupported"]:
+        if (s["gate"], s["check"]) not in seen:
+            seen.add((s["gate"], s["check"]))
+            lines.append(f"  standing unsupported  {s['gate']}: {s['check']}: {s['reason']}")
+    if report["not_in_this_scope"]:
+        lines.append("  NOT JUDGED in this scope (still required before the next one): " + ", ".join(report["not_in_this_scope"]))
+    for n in report["never_covered"]:
+        lines.append("  covered by no gate: " + n)
+    return "\n".join(lines)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--scope", choices=SCOPES)
+    ap.add_argument("--evidence")
+    ap.add_argument("--manual")
+    ap.add_argument("--exceptions")
+    ap.add_argument("--manifest", default=str(HERE / "required_gates.json"))
+    ap.add_argument("--artifacts", help="JSON {variant: sha256} of the frozen unsigned candidate installers (required for presign and release)")
+    ap.add_argument("--print-blackbox-package", action="store_true", help="print the input package for the independent party (from --artifacts) and exit")
+    ap.add_argument("--signed-artifacts", help="JSON {variant: sha256} of the signed installers (required for release)")
+    ap.add_argument("--out")
+    a = ap.parse_args(argv)
+    if a.print_blackbox_package:
+        if not a.artifacts:
+            ap.error("--print-blackbox-package needs --artifacts")
+        print(blackbox_package_body(json.loads(Path(a.manifest).read_text(encoding="utf-8")), json.loads(Path(a.artifacts).read_text(encoding="utf-8"))))
+        return 0
+    if not (a.scope and a.evidence):
+        ap.error("--scope and --evidence are required")
+    try:
+        manifest = json.loads(Path(a.manifest).read_text(encoding="utf-8"))
+        load = lambda f: json.loads(Path(f).read_text(encoding="utf-8")) if f else None      # noqa: E731
+        report = evaluate(manifest, a.scope, Path(a.evidence), Path(a.manual) if a.manual else None, load_exceptions(a.exceptions), load(a.artifacts), load(a.signed_artifacts))
+    except (Misconfigured, OSError, ValueError, KeyError) as e:
+        print(f"gate retention is misconfigured: {type(e).__name__}: {e}", file=sys.stderr)
+        return 2
+    text = render(report)
+    print(text)
+    if a.out:
+        Path(a.out).write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as fh:
+            fh.write("```\n" + text + "\n```\n")
+    return {"QUALIFIED": 0, "QUALIFIED WITH LISTED EXCEPTIONS": 3}.get(report["verdict"], 1)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

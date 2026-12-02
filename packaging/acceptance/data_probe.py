@@ -87,11 +87,13 @@ class App:
         if code is None:
             with open(path, encoding="utf-8", errors="replace") as fh:
                 raise SystemExit("the app did not start:\n" + fh.read()[-2000:])
+        status, made = 0, "no answer within 30 s of waiting for the session route"
         for _ in range(60):
             try:
                 status, made = request(self.url + "/api/local/session", method="POST", body={"code": code})
                 break
-            except OSError:
+            except OSError as e:
+                made = f"timed out after 30 s waiting for the session route: {e}"
                 time.sleep(0.5)
         if status != 200:
             raise SystemExit(f"no session ({status}): {made}")
@@ -167,7 +169,7 @@ def verify(sidecar: str, home: str, seed_file: str) -> None:
             status, out = app.agent(token, "projects.list")
             check("upgrade: its token and stored authority still work", status == 200 and out.get("status") == "ok", [status, out])
             status, out = app.agent(token, "apps.request_install", definition=definition(), idempotency_key="upgrade-000001")
-            check("upgrade: it gained no permission to change anything", status != 200 or out.get("status") != "ok", [status, out])
+            check("upgrade: it gained no permission to change anything", 200 <= status < 500 and out.get("status") != "ok", [status, out])
 
         status, features = app.person("/api/desktop")
         check("the installed app offers approvals, agents and applications", status == 200 and all(features.values()), [status, features])

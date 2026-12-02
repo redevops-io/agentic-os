@@ -21,7 +21,7 @@ PUBLISH_ACTIONS = ("softprops/action-gh-release", "actions/create-release", "act
                    "ncipollo/release-action", "marvinpinto/action-automatic-releases", "pypa/gh-action-pypi-publish",
                    "docker/build-push-action", "JamesIves/github-pages-deploy-action", "peaceiris/actions-gh-pages")
 PUBLISH_COMMANDS = re.compile(r"gh\s+release(?!\s+download\b)|gh\s+api\b|twine\s+upload|npm\s+publish|cargo\s+publish|docker\s+push|"
-                              r"git\s+push|git\s+tag|vsce\s+publish|uv\s+publish|pip\s+upload", re.I)
+                              r"git\s+push|git\s+tag|vsce\s+publish|uv\s+publish|pip\s+upload|publish\.py\s+(github|r2)\b", re.I)
 WRITE_PERMS = re.compile(r"^\s*(contents|packages|id-token|deployments|pages|releases|attestations|statuses)\s*:\s*write\b|"
                          r"^\s*permissions\s*:\s*write-all", re.I | re.M)
 
@@ -72,8 +72,19 @@ READ_ONLY_API_WORKFLOWS = {"report-qa-jobs.yml": "reads a finished run's job lis
 _API_WRITES = re.compile(r"(^|\s)(-X|--method|-f|-F|--field|--raw-field|--input)([\s=]|$)")
 
 
+# Read-only checks that need the privacy gate's private denylist (scripts/release/privacy_scan.py): the ONE secret each may name. Their token
+# stays read-only (`violations` still reports any write permission) and tests/test_privacy_scan.py checks how the value is handled.
+PRIVACY_SECRET = "PRIVACY_DENYLIST"
+PRIVACY_CHECK_WORKFLOWS = {"published-artifacts-acceptance.yml": "scans a published release; the list on manual dispatch only",
+                           "publication-privacy-watch.yml": "scans what is public, after publication"}
+
+
 def read_only_exceptions(name: str, text: str, found: list[str]) -> list[str]:
     code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
+    if name in PRIVACY_CHECK_WORKFLOWS and "uses secrets.*" in found:
+        named = set(re.findall(r"secrets\.([A-Za-z0-9_]+)", code))
+        assert named == {PRIVACY_SECRET}, f"{name} may name only {PRIVACY_SECRET}, not {sorted(named)}"
+        found = [v for v in found if v != "uses secrets.*"]
     if name in REPORTING_WORKFLOWS and "uses secrets.*" in found:
         named = set(re.findall(r"secrets\.([A-Za-z0-9_]+)", code))
         assert named == {REPORT_SECRET}, f"{name} may name only {REPORT_SECRET}, not {sorted(named)}"
@@ -165,6 +176,10 @@ def test_the_release_image_publisher_builds_only_a_tag_contained_in_main_signs_i
     ("report-qa-jobs.yml", "token: ${{ secrets.RELEASE_TOKEN }}"),
     ("published-artifacts-acceptance.yml", "run: gh release create v1 dist/*"),
     ("tests.yml", "token: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}"),
+    ("publication-privacy-watch.yml", "token: ${{ secrets.RELEASE_TOKEN }}"),
+    ("publication-privacy-watch.yml", "run: gh release delete-asset v1 x"),
+    ("publication-privacy-watch.yml", "run: python3 -I scripts/release/publish.py github --repo o/r --tag v1 f"),
+    ("published-artifacts-acceptance.yml", "run: python3 -I scripts/release/publish.py r2 --bucket b f"),
 ])
 def test_a_read_only_exception_does_not_cover_anything_that_writes(name, added):
     """Each exception, tried against the change it must still refuse."""

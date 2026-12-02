@@ -41,7 +41,10 @@ jobs:
           mkdir -p rel
           gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > release.json
           # the patterns may match nothing on a broken release: the check then reports what is missing
-          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D rel -p "release-manifest.json*" -p release-signing-key.pub -p "sbom-*.cdx.json" || echo "no matching asset on the release"
+          rc=0; bash packaging/acceptance/gh_release_download.sh "$TAG" -R "$GITHUB_REPOSITORY" -D rel -p "release-manifest.json*" -p release-signing-key.pub -p "sbom-*.cdx.json" || rc=$?
+          # only "nothing matched" may be read as a finding about the release; a GitHub server error that outlasts the retries is not one
+          if [ "$rc" -eq 75 ]; then echo "::error::GitHub answered with a server error on every try"; exit 1; fi
+          if [ "$rc" -ne 0 ]; then echo "no matching asset on the release"; fi
           python3 -I packaging/acceptance/release_assets_check.py --tag "$TAG" --dir rel --assets-json release.json --out release_assets_check.json
       - name: The release is the one deploy/compat/releases.json pairs with this tag
         run: python3 -I packaging/acceptance/compat_check.py --tag "$TAG" --release-dir rel
@@ -71,7 +74,7 @@ jobs:
         run: |
           mkdir -p published/assets published/page
           gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > release.json
-          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D published/assets
+          bash packaging/acceptance/gh_release_download.sh "$TAG" -R "$GITHUB_REPOSITORY" -D published/assets
           python3 -I - <<'PY'
           import json, os
           release = json.load(open("release.json"))
@@ -83,7 +86,11 @@ jobs:
       - name: Scan them
         env:
           PRIVACY_PUBLIC_EMAILS: ${{ vars.PRIVACY_PUBLIC_EMAILS }}
-        run: python3 -I scripts/release/privacy_scan.py scan --require-open --json privacy_scan.json published
+          # The private list only on a manual dispatch, where it is then required. A pull_request run executes the pull request's own code:
+          # it gets no secret, and checks the shapes only.
+          PRIVACY_DENYLIST: ${{ github.event_name == 'workflow_dispatch' && secrets.PRIVACY_DENYLIST || '' }}
+          REQUIRE_DENYLIST: ${{ github.event_name == 'workflow_dispatch' && '--require-denylist' || '' }}
+        run: python3 -I scripts/release/privacy_scan.py scan --require-open ${REQUIRE_DENYLIST} --json privacy_scan.json published
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         if: always()
         with:
@@ -120,8 +127,8 @@ jobs:
         shell: bash
         run: |
           # A release carries either the signed manifest (v0.6.1) or checksum lists from the signing runs (the r0prime prereleases).
-          mkdir -p dl ref && gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p "$PATTERN" -D dl
-          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p release-manifest.json -p "SHA256SUMS*" -D ref
+          mkdir -p dl ref && bash packaging/acceptance/gh_release_download.sh "$TAG" -R "$GITHUB_REPOSITORY" -p "$PATTERN" -D dl
+          bash packaging/acceptance/gh_release_download.sh "$TAG" -R "$GITHUB_REPOSITORY" -p release-manifest.json -p "SHA256SUMS*" -D ref
           python - <<'PY'
           import glob, hashlib, os
           asset = glob.glob("dl/*")[0]

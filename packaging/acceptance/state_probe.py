@@ -28,7 +28,31 @@ for _ in range(120):
         if p.poll() is not None:
             break
         time.sleep(1)
-time.sleep(3)
+
+
+def state_files():
+    return sorted(os.path.relpath(os.path.join(d, f), home).replace("\\", "/") for d, _, fs in os.walk(home) for f in fs)
+
+
+# Wait until the build has finished starting (it says so) AND the files under its home have stopped changing, so that what is listed
+# below is what this version leaves, not what it had written by an arbitrary moment.
+QUIET_S, READY_DEADLINE_S = 3.0, 90.0
+ready, why = False, "the app never served"
+if up:
+    end, last, since = time.monotonic() + READY_DEADLINE_S, None, time.monotonic()
+    while time.monotonic() < end and p.poll() is None:
+        with open(out + ".log", "rb") as fh:
+            started = b"startup complete" in fh.read().lower()
+        now = [(f, os.path.getsize(os.path.join(home, f))) for f in state_files() if os.path.isfile(os.path.join(home, f))]
+        if now != last:
+            last, since = now, time.monotonic()
+        if started and time.monotonic() - since >= QUIET_S:
+            ready = True
+            break
+        why = "the log does not say 'startup complete'" if not started else "the files under its home kept changing"
+        time.sleep(0.1)
+    if not ready:
+        print(f"timed out after {READY_DEADLINE_S:.0f} s (or the app ended) waiting for the app to finish starting: {why}", flush=True)
 try:
     p.stdin.close(); p.wait(timeout=30)
 except Exception:  # noqa: BLE001
@@ -37,10 +61,10 @@ log.close()
 files = sorted(os.path.relpath(os.path.join(d, f), home).replace("\\", "/") for d, _, fs in os.walk(home) for f in fs)
 text = open(out + ".log", "rb").read().decode("utf-8", "replace")
 posture = next((l.strip() for l in text.splitlines() if l.startswith("redevops-sidecar: profile=")), "")
-res = {"served": up, "files": files, "posture": posture}
+res = {"served": up, "ready": ready, "files": files, "posture": posture}
 if before is not None:
     res["lost"] = [f for f in before["files"] if f not in files and not f.endswith(("-wal", "-shm"))]
     res["added"] = [f for f in files if f not in before["files"]]
 json.dump(res, open(out, "w"), indent=1)
 print(json.dumps({k: (v if k != "files" else len(v)) for k, v in res.items()}))
-sys.exit(0 if up and not res.get("lost") else 1)
+sys.exit(0 if up and ready and not res.get("lost") else 1)
