@@ -359,3 +359,24 @@ def test_command_line_and_workflow_wiring():
     assert 'python packaging/acceptance/hostile_extraction.py --sidecar "$SIDECAR" --out hx-evidence' in wf
     assert "hx-evidence/hostile-extraction.json" in wf
     assert wf.index("hostile_extraction.py") > wf.index("user_context_acceptance.py")
+
+
+# ── the responsiveness probe reads the reply as the product writes it ───────────────────────────────────────────────────────────
+def test_the_probe_finds_the_phrase_where_the_product_puts_it_not_in_the_apps_own_sentence(tmp_path, monkeypatch):
+    """A document answer's ``text`` is only what the app says; the quoted lines are in their own field. A probe that looked in ``text`` failed on every case of every
+    installer of 0.1.10 (found in the first candidate acceptance run), although the app answered at once."""
+    from tests._desktop_world import DesktopWorld
+    w = DesktopWorld(tmp_path, monkeypatch, apps=True)
+    folder = w.folder("probe docs", {"probe.txt": "The lighthouse keeper logs seventeen gulls every morning.\n"})
+    assert w.register(folder).status_code == 200
+    q, phrase = "how many gulls does the lighthouse keeper log", "seventeen gulls"
+    reply = w.post("/api/sidekick", {"ctx": {"project": "main"}, "text": q}).json()
+    assert phrase not in reply.get("text", "")                       # the quotation is not in the app's voice
+    assert hx.reply_mentions(reply, phrase)                          # but the reply carries it, in its own field
+    assert not hx.reply_mentions(w.post("/api/sidekick", {"ctx": {"project": "main"}, "text": "what is the weather on Mars"}).json(), phrase)
+
+
+def test_reply_mentions_is_false_for_anything_but_a_reply_that_carries_the_phrase():
+    assert hx.reply_mentions({"text": "x", "sources": [{"line": "seventeen gulls"}]}, "seventeen gulls")
+    assert not hx.reply_mentions({"text": "nothing here"}, "seventeen gulls")
+    assert not hx.reply_mentions(None, "seventeen gulls") and not hx.reply_mentions("seventeen gulls", "seventeen gulls") and not hx.reply_mentions([{"text": "seventeen gulls"}], "seventeen gulls")
