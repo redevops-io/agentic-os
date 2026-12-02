@@ -833,9 +833,13 @@ def detail_of(stats: Dict[str, Any]) -> Dict[str, int]:
 
 
 def reply_mentions(reply: Any, phrase: str) -> bool:
-    """Whether a Sidekick reply carries ``phrase`` from the person's own documents, wherever the reply puts it. Since the quoted lines of a document answer are shown in their
-    own field and never in the app's sentence (``text`` says only what the app itself says), the phrase is looked for in the whole reply, as the setup check does."""
-    return isinstance(reply, dict) and phrase in json.dumps(reply, ensure_ascii=False)
+    """Whether a Sidekick reply quotes ``phrase`` from the person's own documents. Since #989 the app's own sentence (``text``) never carries a document's words: the passages
+    it found are in ``citations`` (each with its ``passage`` and ``locator``). The phrase must be in a cited passage: an empty reply, an error, a fallback without citations
+    or a ``text`` that merely repeats the phrase is not an answer from the documents."""
+    if not isinstance(reply, dict):
+        return False
+    cites = reply.get("citations")
+    return isinstance(cites, list) and any(isinstance(c, dict) and phrase in str(c.get("passage", "")) for c in cites)
 
 
 class Probe(threading.Thread):

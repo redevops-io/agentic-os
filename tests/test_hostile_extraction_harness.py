@@ -362,21 +362,61 @@ def test_command_line_and_workflow_wiring():
 
 
 # ── the responsiveness probe reads the reply as the product writes it ───────────────────────────────────────────────────────────
+PHRASE = "seventeen gulls"
+
+
 def test_the_probe_finds_the_phrase_where_the_product_puts_it_not_in_the_apps_own_sentence(tmp_path, monkeypatch):
-    """A document answer's ``text`` is only what the app says; the quoted lines are in their own field. A probe that looked in ``text`` failed on every case of every
-    installer of 0.1.10 (found in the first candidate acceptance run), although the app answered at once."""
+    """A document answer's ``text`` is only what the app says; the passages are in ``citations``. A probe that looked in ``text`` failed on every case of every installer of
+    0.1.10 (found in the first candidate acceptance run), although the app answered at once."""
     from tests._desktop_world import DesktopWorld
     w = DesktopWorld(tmp_path, monkeypatch, apps=True)
     folder = w.folder("probe docs", {"probe.txt": "The lighthouse keeper logs seventeen gulls every morning.\n"})
     assert w.register(folder).status_code == 200
-    q, phrase = "how many gulls does the lighthouse keeper log", "seventeen gulls"
-    reply = w.post("/api/sidekick", {"ctx": {"project": "main"}, "text": q}).json()
-    assert phrase not in reply.get("text", "")                       # the quotation is not in the app's voice
-    assert hx.reply_mentions(reply, phrase)                          # but the reply carries it, in its own field
-    assert not hx.reply_mentions(w.post("/api/sidekick", {"ctx": {"project": "main"}, "text": "what is the weather on Mars"}).json(), phrase)
+    reply = w.post("/api/sidekick", {"ctx": {"project": "main"}, "text": "how many gulls does the lighthouse keeper log"}).json()
+    assert PHRASE not in reply["text"]                                                  # the quotation is not in the app's voice
+    assert [c["passage"] for c in reply["citations"]] == ["The lighthouse keeper logs seventeen gulls every morning."]
+    assert hx.reply_mentions(reply, PHRASE)
+    nothing = w.post("/api/sidekick", {"ctx": {"project": "main"}, "text": "what is the weather on Mars"}).json()
+    assert "citations" not in nothing and not hx.reply_mentions(nothing, PHRASE)         # the real fallback: no passage, no pass
 
 
-def test_reply_mentions_is_false_for_anything_but_a_reply_that_carries_the_phrase():
-    assert hx.reply_mentions({"text": "x", "sources": [{"line": "seventeen gulls"}]}, "seventeen gulls")
-    assert not hx.reply_mentions({"text": "nothing here"}, "seventeen gulls")
-    assert not hx.reply_mentions(None, "seventeen gulls") and not hx.reply_mentions("seventeen gulls", "seventeen gulls") and not hx.reply_mentions([{"text": "seventeen gulls"}], "seventeen gulls")
+@pytest.mark.parametrize("reply", [
+    None, "", [], {}, [{"text": PHRASE}], PHRASE,
+    {"text": "I found no passage about that.", "topic": "Sidekick"},                                       # the real fallback, no citations
+    {"error": "model_failed", "detail": PHRASE},                                                           # an error that names the phrase
+    {"text": PHRASE, "citations": []},                                                                     # the phrase only in the app's own text
+    {"text": "x", "citations": [{"n": 1, "source": "a", "passage": "a different gull count: seven"}]},     # a citation of another passage
+    {"text": "x", "citations": [PHRASE], "notes": [PHRASE]},                                               # not a citation record; the phrase elsewhere
+    {"text": "x", "citations": {"passage": PHRASE}},                                                       # not a list
+])
+def test_the_probe_fails_on_a_reply_that_does_not_quote_the_phrase_from_a_citation(reply):
+    assert not hx.reply_mentions(reply, PHRASE)
+
+
+def test_the_probe_passes_only_on_a_cited_passage_with_the_phrase_and_a_probe_of_such_replies_is_not_ok(monkeypatch):
+    assert hx.reply_mentions({"text": "x", "citations": [{"n": 1, "passage": "The lighthouse keeper logs seventeen gulls every morning."}]}, PHRASE)
+    assert not hx.reply_mentions({"text": "x", "citations": [{"n": 1, "passage": "The lighthouse keeper logs seventeen gulls every morning."}]}, "eighteen gulls")   # another phrase
+    replies = iter([{"text": "no passage"}, {}, None])
+
+    class Sc:
+        def http(self, *a, **k):
+            return 200, {}
+
+        def ask(self, q):
+            return next(replies)
+
+    p = hx.Probe(Sc(), "q", PHRASE, every=0.0)
+    p.stop_event.set()
+    p.stop_event.clear()
+    import threading
+    orig = p.stop_event.wait
+    calls = {"n": 0}
+
+    def wait(t):
+        calls["n"] += 1
+        if calls["n"] >= 3:
+            p.stop_event.set()
+        return orig(0)
+    p.stop_event.wait = wait
+    p.run()
+    assert p.answered_ok is False and len(p.answers) == 3                                # a regression cannot pass: the probe records it, and the case fails
