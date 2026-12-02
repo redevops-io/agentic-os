@@ -1717,40 +1717,128 @@ def test_an_archive_that_fails_to_save_leaves_the_note_as_it_was(capture_world, 
     assert capture_world.post(f"/api/projects/main/capture/{note['id']}/archive", {}).status_code == 200
 
 
-def test_a_second_reader_while_the_reminders_are_being_loaded_is_told_loading_and_nothing_is_built_twice(capture_world, tmp_path, monkeypatch):
-    """The intake is built once. A request that arrives while it is being built is not given half of it and is not given an all-clear: it is told
-    ``loading``. Afterwards both see the same, complete answer."""
-    import threading
-    from agentic_os.capture import LOADING_TEXT, CaptureStore
-    assert capture_world.post("/api/projects/main/capture", REMINDER).status_code == 200
+def _due_reminder_then_restart(world, tmp_path) -> None:
+    assert world.post("/api/projects/main/capture", REMINDER).status_code == 200
     make_reminder_due(tmp_path / "capture.db")
-    restarted(capture_world)
-    entered, release, loads = threading.Event(), threading.Event(), []
-    real = CaptureStore.load
+    restarted(world)
+
+
+def _read_feeds(world, readers: int, *, started=None) -> list:
+    """The first Today of a new run, asked for by ``readers`` requests at the same moment (each its own sign-in), as a page does when Today and its
+    notifications are asked together. Returns what each was answered."""
+    import threading
+    clients = [world.session()[0] for _ in range(readers)]
+    gate, answers = threading.Barrier(readers), [None] * readers
+
+    def ask(i: int) -> None:
+        gate.wait(30)
+        answers[i] = world.get("/api/projects/main/today", client=clients[i]).json()
+    threads = [threading.Thread(target=ask, args=(i,)) for i in range(readers)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(120)
+    return answers
+
+
+def _reminder_states(feed: dict) -> list:
+    return [i["state"] for i in feed["items"] if i["user_title"] == "Reminder: call John in 1 minute"]
+
+
+def test_two_first_requests_at_once_both_carry_the_saved_reminder_and_it_is_built_once(capture_world, tmp_path, monkeypatch):
+    import threading
+    from agentic_os.capture import CaptureStore
+    _due_reminder_then_restart(capture_world, tmp_path)
+    loads, real = [], CaptureStore.load
+
+    def slow(self, tenant, project):
+        loads.append(1)
+        threading.Event().wait(0.3)                               # a build that is not instant
+        return real(self, tenant, project)
+    monkeypatch.setattr(CaptureStore, "load", slow)
+    first, second = _read_feeds(capture_world, 2)
+    for feed in (first, second):
+        assert feed["captures"]["state"] == "ok" and _reminder_states(feed) == ["needs_action"], feed["captures"]
+        assert "Nothing needs you" not in feed["headline"]
+    assert len(loads) == 1, "one build, shared"
+
+
+def test_a_slow_build_makes_the_second_request_wait_for_it_and_then_carry_the_reminder(capture_world, tmp_path, monkeypatch):
+    import threading
+    from agentic_os.capture import CaptureStore
+    _due_reminder_then_restart(capture_world, tmp_path)
+    entered, release, loads, real = threading.Event(), threading.Event(), [], CaptureStore.load
 
     def slow(self, tenant, project):
         loads.append(1)
         entered.set()
-        assert release.wait(60), "the first reader was never released"
+        assert release.wait(60)
         return real(self, tenant, project)
     monkeypatch.setattr(CaptureStore, "load", slow)
     answers = {}
-    first_client, first_csrf = capture_world.session()
-    second_client, _ = capture_world.session()
+    first_client = capture_world.session()[0]
+    reader = threading.Thread(target=lambda: answers.setdefault("first", capture_world.get("/api/projects/main/today", client=first_client).json()))
+    reader.start()
+    assert entered.wait(60), "the first reader never started loading"
+    threading.Timer(0.3, release.set).start()                     # the build ends while the second request is waiting for it
+    second = capture_world.get("/api/projects/main/today", client=capture_world.session()[0]).json()
+    reader.join(60)
+    assert second["captures"]["state"] == "ok" and _reminder_states(second) == ["needs_action"], second["captures"]
+    assert answers["first"]["captures"]["state"] == "ok" and _reminder_states(answers["first"]) == ["needs_action"]
+    assert len(loads) == 1
+
+
+def test_a_build_slower_than_the_bound_is_loading_with_no_items_and_no_all_clear_and_the_next_read_carries_the_reminder(capture_world, tmp_path,
+                                                                                                                        monkeypatch):
+    import threading
+    from agentic_os import capture
+    from agentic_os.capture import LOADING_TEXT, CaptureStore
+    _due_reminder_then_restart(capture_world, tmp_path)
+    monkeypatch.setattr(capture, "INTAKE_WAIT_S", 0.2)
+    entered, release, loads, real = threading.Event(), threading.Event(), [], CaptureStore.load
+
+    def stuck(self, tenant, project):
+        loads.append(1)
+        entered.set()
+        assert release.wait(60)
+        return real(self, tenant, project)
+    monkeypatch.setattr(CaptureStore, "load", stuck)
+    answers = {}
+    first_client = capture_world.session()[0]
     reader = threading.Thread(target=lambda: answers.setdefault("first", capture_world.get("/api/projects/main/today", client=first_client).json()))
     reader.start()
     try:
-        assert entered.wait(60), "the first reader never started loading"
-        meanwhile = capture_world.get("/api/projects/main/today", client=second_client).json()
+        assert entered.wait(60)
+        meanwhile = capture_world.get("/api/projects/main/today", client=capture_world.session()[0]).json()
         assert meanwhile["captures"]["state"] == "loading" and meanwhile["captures"]["cannot_tell"] == LOADING_TEXT
-        assert "Nothing needs you" not in meanwhile["headline"] and LOADING_TEXT in meanwhile["headline"] and not meanwhile["items"], "no all-clear, and no half-built list"
+        assert meanwhile["items"] == [] and "Nothing needs you" not in meanwhile["headline"] and LOADING_TEXT in meanwhile["headline"]
     finally:
         release.set()
         reader.join(60)
-    assert answers["first"]["captures"]["state"] == "ok" and [i["state"] for i in answers["first"]["items"]] == ["needs_action"]
-    after = capture_world.get("/api/projects/main/today", client=second_client).json()
-    assert after["captures"]["state"] == "ok" and [i["user_title"] for i in after["items"]] == [i["user_title"] for i in answers["first"]["items"]]
-    assert len(loads) == 1, "built once"
+    after = capture_world.get("/api/projects/main/today", client=capture_world.session()[0]).json()
+    assert after["captures"]["state"] == "ok" and _reminder_states(after) == ["needs_action"]
+    assert len(loads) == 1, "never built twice"
+
+
+def test_a_build_that_fails_is_unavailable_to_every_request_that_waited_for_it_and_is_tried_again_after(capture_world, tmp_path, monkeypatch):
+    import threading
+    from agentic_os.capture import UNAVAILABLE_TEXT, CaptureStore, CaptureStoreError
+    _due_reminder_then_restart(capture_world, tmp_path)
+    loads, real = [], CaptureStore.load
+
+    def failing(self, tenant, project):
+        loads.append(1)
+        threading.Event().wait(0.3)
+        raise CaptureStoreError("a saved note cannot be read")
+    monkeypatch.setattr(CaptureStore, "load", failing)
+    first, second = _read_feeds(capture_world, 2)
+    for feed in (first, second):
+        assert feed["captures"]["state"] == "unavailable" and feed["captures"]["cannot_tell"] == UNAVAILABLE_TEXT, feed["captures"]
+        assert feed["items"] == [] and "Nothing needs you" not in feed["headline"]
+    assert len(loads) == 1, "the second request shared the failure, it did not build again"
+    monkeypatch.setattr(CaptureStore, "load", real)
+    after = capture_world.get("/api/projects/main/today", client=capture_world.session()[0]).json()
+    assert after["captures"]["state"] == "ok" and _reminder_states(after) == ["needs_action"], "the next request builds again, with nothing lost"
 
 
 def test_an_unreadable_store_that_becomes_readable_again_is_used_by_the_next_request_with_nothing_lost_or_doubled(tmp_path, monkeypatch):

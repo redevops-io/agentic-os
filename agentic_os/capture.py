@@ -63,6 +63,10 @@ class CaptureError(Exception):
 UNAVAILABLE_TEXT = "Reminder status unavailable \u2014 saved notes could not be read."
 LOADING_TEXT = "Reminder status loading \u2014 saved notes are being read."
 BUSY_S = 30.0                                    # how long a locked file is waited for
+# How long a request that arrives while the saved reminders are being loaded waits for that same load. Measured: building the intake over the most notes
+# one holds (MAX_PER_SESSION, 199) takes about 1 ms (6 ms at the worst of 15 builds), so any wait that is not a stuck load ends far inside this; a
+# file that is held locked is waited for up to BUSY_S, and a request does not wait that long: after this it is told "loading".
+INTAKE_WAIT_S = 3.0
 PROBE_S = 2.0                                    # how long the answer of the readability probe of the store is kept
 
 

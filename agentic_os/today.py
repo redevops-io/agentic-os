@@ -294,7 +294,8 @@ class Today:
         self._intake: Any = None
         self.capture_store: Any = None                   # an agentic_os.capture.CaptureStore makes the intake durable
         self.store_state: Optional[dict] = None          # set by whoever hands this Today out: the typed state of the durable store itself
-        self._init_lock = threading.Lock()               # one build of the intake, and a second reader is told "loading", not given half of it
+        self._init_lock = threading.Lock()               # one build of the intake: a second reader waits for it (a bounded time), then is told "loading"
+        self._init_failure: Optional[tuple] = None       # (reason, when) of the build that failed last: the readers that were waiting for it share it
         self._undo: Dict[str, dict] = {}                 # batch undo tokens (single use, expiring)
         self._seen: Dict[str, float] = {}                # notification keys already acknowledged
         self._prefs: Dict[str, Any] = {"enabled": True, "quiet_start": None, "quiet_end": None, "tz_offset_minutes": 0}
@@ -426,6 +427,7 @@ class Today:
         """The typed state of the saved notes and reminders (``state``, ``authoritative``, ``reason``, ``cannot_tell``), None when this Today keeps
         none. The saved reminders are loaded with the intake, BEFORE the feed is made: if they cannot be loaded, or another request is still loading
         them, the answer is ``unavailable`` or ``loading``, never an empty list with an all-clear."""
+        from agentic_os import capture as _capture  # noqa: PLC0415
         from agentic_os.capture import LOADING_TEXT, UNAVAILABLE_TEXT, CaptureError  # noqa: PLC0415
 
         def unavailable(reason: str) -> dict:
@@ -436,14 +438,22 @@ class Today:
         if self.capture_store is None:
             return given
         if self._intake is None:
-            if not self._init_lock.acquire(blocking=False):
+            asked = time.monotonic()
+            # A build in progress is waited for, not started again and not answered with half of it. Only a build slower than the bound is "loading".
+            if not self._init_lock.acquire(timeout=_capture.INTAKE_WAIT_S):
                 return {"state": "loading", "authoritative": False, "reason": "saved notes are being read", "cannot_tell": LOADING_TEXT}
             try:
                 if self._intake is None:
+                    failed = self._init_failure
+                    if failed is not None and failed[1] >= asked:
+                        return unavailable(failed[0])           # the build this request waited for failed: the same answer, no second build
                     try:
                         self._intake = _build_intake(self)
+                        self._init_failure = None
                     except CaptureError as e:
-                        return unavailable(getattr(e, "reason", e.detail))
+                        reason = getattr(e, "reason", e.detail)
+                        self._init_failure = (reason, time.monotonic())
+                        return unavailable(reason)
             finally:
                 self._init_lock.release()
         return {"state": "ok", "authoritative": True, "reason": "", "cannot_tell": ""}

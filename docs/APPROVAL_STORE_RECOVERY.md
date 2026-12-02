@@ -239,9 +239,9 @@ says "Reminder status unavailable — saved notes could not be read." (or "Remin
 that need you when there are some.
 
 **The typed state.** Today's feed has `captures: {state, authoritative, reason, cannot_tell}`, the fields of the pending reader's state. `state` is `ok`,
-`loading` (another request is reading the saved notes right now), `unavailable` (they cannot be read, or are gone) or `unsupported` (this deployment keeps
+`loading` (the saved notes are still being read after a request waited 3 seconds for that read, which normally takes a few milliseconds), `unavailable` (they cannot be read, or are gone) or `unsupported` (this deployment keeps
 none). With anything but `ok`, `supports.capture` is false (no Quick Capture box), and the capture routes answer 503 `capture_unavailable`. The
-saved reminders are loaded before the feed is answered, once, whatever the number of requests that arrive together.
+saved reminders are loaded before the feed is answered, once: requests that arrive together wait for the same load and all carry the result (`ok` or `unavailable`).
 
 **A note that cannot be saved.** The note, its reminder and any change it made to a case are taken back, so nothing is shown that was not saved, and a
 write that did land before the failure is taken back too. The 503 carries `draft` (what was typed) so the screen can show it again; sending it again
