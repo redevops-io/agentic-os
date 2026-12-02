@@ -16,7 +16,7 @@ let pw; try { pw = require('@playwright/test'); } catch { pw = require('playwrig
 const BROWSER = process.env.AA_BROWSER === 'webkit' ? 'webkit' : 'chromium';
 const { DatabaseSync } = await import('node:sqlite');
 const [sideArg, outFile, evDir] = process.argv.slice(2);
-const results = []; const lags = [];
+const results = []; const lags = []; const firstAnswers = [];
 if (evDir) fs.mkdirSync(evDir, { recursive: true });
 const check = async (name, fn) => { const t = Date.now(); try { const d = await fn(); results.push({ name, status: 'PASS', detail: String(d ?? '').slice(0, 300), ms: Date.now() - t }); console.log('PASS  ' + name); }
   catch (e) { results.push({ name, status: 'FAIL', detail: String(e && e.message || e).slice(0, 900), ms: Date.now() - t }); console.log('FAIL  ' + name + '  | ' + String(e && e.message || e).slice(0, 500)); } };
@@ -34,8 +34,9 @@ if (process.env.PYTHONPATH) env.PYTHONPATH = process.env.PYTHONPATH;
 if (process.env.AA_UI_DIR) env.PROJECTS_UI_DIR = path.resolve(process.env.AA_UI_DIR);
 const launchOf = (side, args) => { const words = fs.existsSync(side) ? [side] : side.split(' '); return [words[0], [...words.slice(1), ...args]]; };
 let proc = null; let log = '';
-const startService = async () => {
-  log = ''; proc = spawn(...launchOf(sideArg, ['serve', '--exit-on-stdin-eof']), { env, stdio: ['pipe', 'pipe', 'pipe'] });
+const HERE = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+const startService = async (command = sideArg) => {
+  log = ''; proc = spawn(...launchOf(command, ['serve', '--exit-on-stdin-eof']), { env, stdio: ['pipe', 'pipe', 'pipe'] });
   proc.stdout.on('data', (d) => log += d); proc.stderr.on('data', (d) => log += d);
   let url; for (let i = 0; i < 300 && !url && proc.exitCode === null; i++) { await nap(200); const m = log.match(/https?:\/\/127\.0\.0\.1:\d+\/#lc=[A-Za-z0-9_-]+/); if (m) url = m[0]; }
   assert(url, 'the service did not print its address:\n' + log.replace(/#lc=\S+/g, '#lc=…').slice(-800));
@@ -51,12 +52,14 @@ const body = async (pg) => ((await pg.locator('body').innerText({ timeout: 3000 
 const shot = async (pg, label) => { if (evDir) await pg.screenshot({ path: path.join(evDir, label.replace(/[^a-z0-9]+/gi, '-').toLowerCase() + '.png') }).catch(() => { }); };
 const WORDS = 'Remind me to call John tomorrow';
 let ctx = null, p = null, firstFeeds = [], loads = 0, drawnLoads = 0;
-const openToday = async (url) => {
+let label = 'A';
+const openToday = async (url, which = 'A') => {
+  label = which;
   ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   p = await ctx.newPage(); firstFeeds = []; loads = 0;
   p.on('load', () => { loads += 1; });
   p.on('pageerror', (e) => pageErrors.push(String(e).slice(0, 200)));
-  p.on('response', async (r) => { if (/\/api\/projects\/[^/]+\/today$/.test(new URL(r.url()).pathname)) { try { firstFeeds.push(await r.json()); } catch { } } });
+  p.on('response', async (r) => { if (/\/api\/projects\/[^/]+\/today$/.test(new URL(r.url()).pathname)) { try { const j = await r.json(); firstFeeds.push(j); if (firstFeeds.length === 1) firstAnswers.push({ window: label, state: (j.captures || {}).state ?? '(none)', items: (j.items || []).length, headline: j.headline }); } catch { } } });
   await p.goto(url);
   assert(await until(async () => (await p.locator('section.content h1').count()) > 0, 30000), 'Today never drew: ' + (await body(p)).slice(0, 300));
   drawnLoads = loads;
@@ -95,7 +98,7 @@ try {
     await openToday(url);
     assert(await until(async () => /call John/i.test(await body(p))), 'the due reminder is not in Today on the first load: ' + (await body(p)).slice(0, 400));
     const first = firstFeeds[0];
-    assert(first && first.items.some((i) => /call John/i.test(i.user_title || '')), 'the first answer of the app did not carry the reminder: ' + JSON.stringify((first || {}).items || []).slice(0, 300));
+    assert(first && first.items.some((i) => /call John/i.test(i.user_title || '')), 'the first answer of the app did not carry the reminder (its captures.state was "' + ((first || {}).captures || {}).state + '", items: ' + ((first || {}).items || []).length + ', headline: "' + (first || {}).headline + '"): ' + JSON.stringify((first || {}).items || []).slice(0, 200));
     const h = (await p.locator('section.content h1').first().innerText()).trim();
     assert(!/nothing needs you/i.test(h) && /\b1 thing needs your decision/i.test(h), 'the headline says: ' + h);
     assert(loads === drawnLoads, 'the page was loaded again');
@@ -163,13 +166,54 @@ try {
     assert(rows.some((c) => /invoice to Maria/i.test(c)), 'the note is not in capture.db (' + rows.length + ' rows: ' + rows.join(' | ').slice(0, 200) + '): it would be lost at the next restart');
     return rows.length + ' notes in the file';
   });
+  // C1b: the intake takes a long time to build after a start (injected: source runs only). A second window's read meanwhile is answered "loading": it is no all-clear, it says so
+  // in the app's own words, and the reminders appear by themselves when the build is done, with no reload.
+  {
+    const words = sideArg.split(' '); const at = words.findIndex((w) => /sidecar_main\.py$/.test(w));
+    if (fs.existsSync(sideArg) || at < 0) { results.push({ name: 'C1b the intake is slow to build: "loading" is no all-clear and the reminders appear without a reload', status: 'UNSUPPORTED', detail: 'an installed sidecar cannot be given a slow disk from here; the unit tests and the source run cover it' }); console.log('UNSUPPORTED  C1b'); }
+    else await check('C1b the intake is slow to build: a second window is told "loading" (no items, no all-clear, the app\'s sentence, no dismiss), and the reminders appear by themselves with no reload', async () => {
+      await ctx.close(); await stopService();
+      const slow = [...words.slice(0, at), path.join(HERE, 'fault_injection_main.py'), '--fault=slow-intake:' + (process.env.AA_SLOW_INTAKE_S || '25')].join(' ');
+      const url2 = await startService(slow);
+      const ctxA = await browser.newContext({ viewport: { width: 1280, height: 900 } }); const pa = await ctxA.newPage();
+      let asked = false; pa.on('request', (r) => { if (/\/api\/projects\/[^/]+\/today$/.test(new URL(r.url()).pathname)) asked = true; });
+      await pa.goto(url2);                                                    // this window's first read starts the slow build
+      assert(await until(async () => asked && !!(await pa.evaluate(() => sessionStorage.getItem('agentic_os.session'))), 30000), 'the first window never asked for Today');
+      const token = await pa.evaluate(() => sessionStorage.getItem('agentic_os.session'));
+      ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+      await ctx.addInitScript((t) => { try { sessionStorage.setItem('agentic_os.session', t); } catch { } }, token);
+      p = await ctx.newPage(); firstFeeds = []; loads = 0; label = 'B (while the first is still building)';
+      p.on('pageerror', (e) => pageErrors.push(String(e).slice(0, 200))); p.on('load', () => { loads += 1; });
+      p.on('response', async (r) => { if (/\/api\/projects\/[^/]+\/today$/.test(new URL(r.url()).pathname)) { try { const j = await r.json(); firstFeeds.push(j); if (firstFeeds.length === 1) firstAnswers.push({ window: label, state: (j.captures || {}).state ?? '(none)', items: (j.items || []).length, headline: j.headline }); } catch { } } });
+      await p.goto(new URL(url2).origin + '/');
+      assert(await until(async () => firstFeeds.length > 0 && (await p.locator('section.content h1').count()) > 0, 30000), 'the second window never drew Today: ' + (await body(p)).slice(0, 300));
+      drawnLoads = loads;
+      const first = firstFeeds[0];
+      assert((first.captures || {}).state === 'loading', 'the second window\'s first answer was not "loading" (captures.state "' + (first.captures || {}).state + '", ' + first.items.length + ' items): the injected delay was not longer than the app\'s own wait');
+      assert(first.items.length === 0, 'a "loading" answer lists items');
+      const line = p.getByTestId('captures-loading');
+      assert(await until(async () => (await line.count()) === 1, 10000), 'no line says the notes are being read: ' + (await body(p)).slice(0, 300));
+      assert((await line.innerText()).trim() === first.captures.cannot_tell && (await line.locator('button').count()) === 0, 'the line is not the app\'s sentence, or it can be dismissed: ' + (await line.innerText()));
+      const h = (await p.locator('section.content h1').first().innerText()).trim();
+      assert(!/nothing needs you/i.test(h) && !/Nothing needs you right now/.test(await body(p)), 'an all-clear while loading: ' + h);
+      await shot(p, 'c1b-loading');
+      const t0 = Date.now();
+      assert(await until(async () => /call John/i.test(await body(p)) && (await p.getByTestId('captures-loading').count()) === 0, 60000, 200), 'the reminder did not appear by itself: ' + (await body(p)).slice(0, 400));
+      lags.push({ label: 'C1b reminder appears after the build', seconds: Math.round((Date.now() - t0) / 100) / 10, within_bound: true });
+      assert(loads === drawnLoads, 'the page was loaded again');
+      const done = (await p.locator('section.content h1').first().innerText()).trim();
+      assert(/\b1 thing needs your decision/i.test(done), 'the headline after the build says: ' + done);
+      await ctxA.close();
+      return `loading (${first.items.length} items) → "${done}" ${lags[lags.length - 1].seconds} s after the first window's build ended`;
+    });
+  }
   await check('no uncaught page error', async () => { assert(pageErrors.length === 0, pageErrors.join('; ')); return 'none'; });
 } catch (e) { results.push({ name: 'the run stopped', status: 'FAIL', detail: (String(e && e.stack || e).slice(0, 600) + '\n--- page: ' + (p ? (await body(p)).slice(0, 300) : '') + '\n--- service log tail: ' + log.replace(/#lc=\S+/g, '#lc=…').slice(-500)).slice(0, 1800) }); }
 try { if (restore) restore(); } catch { }
 await browser.close().catch(() => { });
 await stopService().catch(() => { });
-const failed = results.filter((r) => r.status !== 'PASS');
-const out = { passed: results.length - failed.length, failed: failed.length, browser: BROWSER, ui, results, lags };
+const failed = results.filter((r) => r.status !== 'PASS' && r.status !== 'UNSUPPORTED');
+const out = { passed: results.filter((r) => r.status === 'PASS').length, failed: failed.length, unsupported: results.filter((r) => r.status === 'UNSUPPORTED').length, browser: BROWSER, ui, first_answers: firstAnswers, results, lags };
 if (outFile) fs.writeFileSync(outFile, JSON.stringify(out, null, 1));
 if (evDir) fs.writeFileSync(path.join(evDir, 'capture_evidence.json'), JSON.stringify(out, null, 1));
 console.log(`${out.passed} passed, ${out.failed} failed (${BROWSER}${ui.override ? ', UI OVERRIDE: not the pinned bundle' : ''})`);

@@ -108,6 +108,6 @@ def test_every_fault_injection_control_is_listed_and_implemented():
 
 def test_the_capture_run_damages_the_real_file_and_says_what_it_proves():
     source = (REPO / "packaging" / "acceptance" / "capture_ui.mjs").read_text(encoding="utf-8")
-    for needed in ("capture.db", "Reminder status unavailable — saved notes could not be read.", "capture_unavailable", "ftruncateSync", "C1 ", "C2 ", "C3 ", "C4 ", "C5 "):
+    for needed in ("capture.db", "Reminder status unavailable — saved notes could not be read.", "capture_unavailable", "ftruncateSync", "C1 ", "C1b ", "C2 ", "C3 ", "C4 ", "C5 ", "first_answers", "captures-loading", "slow-intake"):
         assert needed in source, needed
     assert "waitForTimeout" not in source and "fulfill(" not in source and ".route(" not in source           # no fixed pause, and no answer is made up or intercepted
