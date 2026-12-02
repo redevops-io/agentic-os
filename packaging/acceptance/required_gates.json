@@ -2953,7 +2953,8 @@
    "scope": "release",
    "variant": "windows-x64 (msi)",
    "class": "installed-test",
-   "binds": "signed-installer"
+   "binds": "signed-installer",
+   "record_sha256_key": "windows_post_sign_results_sha256"
   },
   {
    "id": "windows-signing-link",
@@ -2976,7 +2977,18 @@
    "scope": "release",
    "variant": "windows-x64 (msi)",
    "class": "installed-test",
-   "binds": "signed-installer"
+   "binds": "signed-installer",
+   "record_sha256_key": "windows_signing_link_sha256",
+   "bound_hashes": {
+    "signed": {
+     "windows-x64 (msi)": "installers.msi.signed_sha256",
+     "windows-x64 (nsis exe)": "installers.nsis.signed_sha256"
+    },
+    "unsigned": {
+     "windows-x64 (msi)": "installers.msi.unsigned_sha256",
+     "windows-x64 (nsis exe)": "installers.nsis.unsigned_sha256"
+    }
+   }
   },
   {
    "id": "windows-signed-uninstaller",
@@ -3016,16 +3028,14 @@
    "dir": "windows-nsis-script-person",
    "file": "person.json",
    "variant": "windows-x64 (nsis exe)",
-   "proves": "a person (not the tool) reads what the NSIS setup of the signed candidate does at install and uninstall time: the compiled installer script is not extracted by the 7-Zip build the comparison uses, so what it writes, runs and registers is compared by a person against the one the qualified unsigned setup was built from (a known gap of the automatic comparison, not covered by it)",
-   "kind": "person",
-   "require_keys": [
-    "result",
-    "by",
-    "date",
-    "evidence"
-   ],
+   "proves": "a person (not the author of the build, not the signer of releases) verified by hand what the NSIS setup does at install and uninstall time, against the qualified unsigned setup, because the compiled installer script is not extractable by the 7-Zip build the automatic comparison uses (a known gap of that comparison, covered only by this gate): the exact steps, criteria and record format are in packaging/signing/NSIS-MANUAL-VERIFICATION.md; the record is bound to the signed setup's sha256, the frozen unsigned setup's, the candidate commit, the post-sign record the gate verified, and its capture files (regular files of the right type made by packaging/signing/nsis_state_diff.py from state snapshots), and is attested by the person's SSH signature under a key the owner listed in a register the owner signed",
+   "kind": "nsis-manual",
    "class": "manual",
-   "binds": "signed-installer"
+   "binds": "signed-installer",
+   "allowed_signers": "packaging/signing/nsis-verifiers.allowed-signers",
+   "register": "packaging/signing/nsis-verifiers.register.json",
+   "release_pubkey": "packaging/signing/release-signing-key.pub",
+   "requires_post_sign_record": true
   }
  ],
  "never_covered": [

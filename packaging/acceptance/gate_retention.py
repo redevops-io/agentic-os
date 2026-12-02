@@ -28,6 +28,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -83,6 +84,178 @@ def rows_of(gate: Dict[str, Any], doc: Any) -> List[Tuple[str, str]]:
     return out
 
 
+#: the manual verification of the NSIS setup (packaging/signing/NSIS-MANUAL-VERIFICATION.md): what a person must have done, recorded in one JSON document and attested with an SSH signature
+NSIS_SCHEMA = "redevops.nsis-manual-verification/1"
+NSIS_NAMESPACE = "redevops-nsis-manual@v1"
+NSIS_VARIANT = "windows-x64 (nsis exe)"
+NSIS_STEPS = tuple(f"S{i}" for i in range(1, 8))
+NSIS_CRITERIA = tuple(f"C{i}" for i in range(1, 15))
+REPO_ROOT = HERE.parent.parent
+#: the release key's fingerprint (packaging/signing/presign_record.py): the person who attests the NSIS setup is not the one who signs releases
+RELEASE_KEY_FINGERPRINT = "SHA256:wUoE8wxKJpmtTH7GqWXMIl9/BW0SH1Isc5/w9HEiwqA"
+HEX64 = re.compile(r"^[0-9a-f]{64}$")
+ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2}Z)?$")
+
+
+SIGNING_DIR = HERE.parent / "signing"
+EXCEPTIONS_NAMESPACE = "redevops-gate-exceptions@v1"
+REGISTER_NAMESPACE = "redevops-nsis-verifiers@v1"
+REGISTER_SCHEMA = "redevops.nsis-verifiers/1"
+
+
+def signing_module(name: str):
+    """A module of packaging/signing, loaded by path (the gate runs with python -I, from anywhere)."""
+    import importlib.util
+    key = name if name == "nsis_captures" else "gate_signing_" + name
+    if key in sys.modules:
+        return sys.modules[key]
+    spec = importlib.util.spec_from_file_location(key, SIGNING_DIR / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[key] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+NSIS_TOOL_FILES = ("nsis_captures.py", "nsis_state_diff.py", "nsis-declared-footprint.json")
+
+
+def nsis_tools_sha256() -> Dict[str, str]:
+    """the sha256 of the files that decide what the NSIS verification accepts (the capture rules and the hard deny list, the diff tool, the declared footprint): the owner-signed report names them"""
+    return {n: file_sha256(SIGNING_DIR / n) for n in NSIS_TOOL_FILES if (SIGNING_DIR / n).is_file()}
+
+
+def file_sha256(p: Path) -> str:
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def nsis_attestation(record: Path, sig: Path, allowed_signers: Path, principal: str, release_fingerprint: str = RELEASE_KEY_FINGERPRINT) -> Tuple[str, str]:
+    """('', fingerprint of the signing key) when the record is attested: its SSH signature verifies (namespace NSIS_NAMESPACE) under a key that allowed_signers lists for exactly this principal, and
+    that key is not the release key. Otherwise (the reason, '')."""
+    if not sig.is_file():
+        return f"the record has no signature ({sig.name}): an unattested record is not evidence", ""
+    if not allowed_signers.is_file():
+        return f"the list of verifier keys {allowed_signers.name} is not there", ""
+    listed = [l for l in allowed_signers.read_text(encoding="utf-8").splitlines() if l.strip() and not l.lstrip().startswith("#")]
+    if not listed:
+        return "no verifier key is listed: nobody can attest the NSIS setup yet (the owner lists a person's public key in nsis-verifiers.allowed-signers, by a reviewed change)", ""
+    if not principal or not re.fullmatch(r"[A-Za-z0-9._@+-]+", principal):
+        return "the performer's principal is empty or not a plain identity", ""
+    try:
+        with open(record, "rb") as f:
+            r = subprocess.run(["ssh-keygen", "-Y", "verify", "-f", str(allowed_signers), "-I", principal, "-n", NSIS_NAMESPACE, "-s", str(sig)], stdin=f, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as e:
+        return f"the signature could not be checked: {e}", ""
+    out = r.stdout + r.stderr
+    if r.returncode != 0:
+        return f"the signature does not verify for {principal} in the namespace {NSIS_NAMESPACE}: {out.strip()[:160]}", ""
+    if release_fingerprint in out:
+        return "the record is signed with the release key: the person who verifies the NSIS setup is not the one who signs releases", ""
+    m = re.search(r"key (SHA256:\S+)", out)
+    return "", (m.group(1) if m else "")
+
+
+def owner_signature_problem(path: Path, sig: Path, pubkey: Path, fingerprint: str, namespace: str) -> str:
+    """'' when path is signed by the release key in this namespace (the owner's signature); otherwise why not."""
+    try:
+        signing_module("presign_record").check_signature(str(path), str(sig), str(pubkey), fingerprint, namespace)
+    except signing_module("presign_record").Refuse as e:
+        return str(e)
+    except (OSError, subprocess.SubprocessError) as e:
+        return f"the signature could not be checked: {e}"
+    return ""
+
+
+def nsis_register_problem(gate: Dict[str, Any], perf: Dict[str, Any], signer_fingerprint: str) -> str:
+    """The owner chooses the verifier: the register of verifiers is a file the OWNER signed with the release key (namespace REGISTER_NAMESPACE), and it lists this person's principal, name and
+    organisation and the fingerprint of the key that signed the record. The gate cannot know that the person is a person and not an agent: it can only know that the owner named them."""
+    reg = REPO_ROOT / str(gate.get("register", ""))
+    if not gate.get("register") or not reg.is_file():
+        return "the owner has not signed a register of verifiers (" + str(gate.get("register", "")) + "): nobody was chosen by the owner"
+    pub = REPO_ROOT / str(gate.get("release_pubkey", ""))
+    problem = owner_signature_problem(reg, reg.with_name(reg.name + ".sig"), pub, gate.get("release_fingerprint", RELEASE_KEY_FINGERPRINT), REGISTER_NAMESPACE)
+    if problem:
+        return "the register of verifiers is not signed by the owner: " + problem
+    try:
+        doc = json.loads(reg.read_text(encoding="utf-8"))
+    except ValueError:
+        return "the register of verifiers is not JSON"
+    entries = doc.get("verifiers") if isinstance(doc, dict) and doc.get("schema") == REGISTER_SCHEMA else None
+    if not isinstance(entries, list):
+        return f"the register of verifiers is not of the schema {REGISTER_SCHEMA}"
+    for e in entries:
+        if isinstance(e, dict) and e.get("principal") == perf.get("principal") and e.get("name") == perf.get("name") and e.get("organisation") == perf.get("organisation") \
+                and e.get("key_fingerprint") == signer_fingerprint and signer_fingerprint and isinstance(e.get("handle"), str) and e["handle"].strip() \
+                and isinstance(e.get("chosen_by_owner"), str) and e["chosen_by_owner"].strip():
+            return ""
+    return "the owner's register does not list this principal, name, organisation and the fingerprint of the key that signed the record"
+
+
+def nsis_manual_rows(doc: Any, gate: Dict[str, Any]) -> List[Tuple[str, str]]:
+    """One row per thing the manual verification of the NSIS setup must satisfy. Everything is bound: to the signed setup's sha256, to the frozen unsigned setup's, to the candidate commit, to
+    the post-sign record, to the capture files (regular files of the right type, parsing as it, made from each other by this repository's own tool), and to the person by a signature the owner
+    can trace to a key the owner listed."""
+    if not isinstance(doc, dict):
+        return []
+    rows: List[Tuple[str, str]] = []
+
+    def row(name: str, ok: bool) -> None:
+        rows.append((name, "pass" if ok else "fail"))
+    path = Path(gate["_path"]) if gate.get("_path") else None
+    folder = path.parent if path else None
+    row("the record is of the schema " + NSIS_SCHEMA, doc.get("schema") == NSIS_SCHEMA)
+    row("the person recorded a pass", doc.get("result") == "pass")
+    cand = doc.get("candidate") if isinstance(doc.get("candidate"), dict) else {}
+    want_commit = gate.get("_candidate_commit")
+    row("it is of the candidate commit (--candidate-commit)", bool(want_commit) and cand.get("commit") == want_commit)
+    inst = doc.get("installer") if isinstance(doc.get("installer"), dict) else {}
+    signed = (gate.get("_signed") or {}).get(NSIS_VARIANT)
+    row("it names the SIGNED NSIS setup by the sha256 the post-sign record links (--signed-artifacts)", bool(signed) and inst.get("sha256") == signed)
+    unsigned = (gate.get("_artifacts") or {}).get(NSIS_VARIANT)
+    row("it names the frozen UNSIGNED NSIS setup it was compared with", bool(unsigned) and inst.get("unsigned_sha256") == unsigned and signed != unsigned)
+    want_record = gate.get("_post_sign_record_sha256")
+    row("it names the post-sign record it was bound to (sha256), and the gate was given that record (--post-sign-record)",
+        isinstance(doc.get("post_sign_record_sha256"), str) and bool(HEX64.match(doc["post_sign_record_sha256"])) and bool(want_record) and doc["post_sign_record_sha256"] == want_record)
+    perf = doc.get("performer") if isinstance(doc.get("performer"), dict) else {}
+    machine = perf.get("machine") if isinstance(perf.get("machine"), dict) else {}
+    row("the performer is a named person (principal, name, organisation) who did not author the build and did not sign it, and says so", all(isinstance(perf.get(k), str) and perf[k].strip() for k in ("principal", "name", "organisation", "independence_statement"))
+        and perf.get("not_build_author") is True and perf.get("not_signer") is True and perf.get("person") is True)
+    row("it was done on a machine that was reverted to a clean snapshot before each install", machine.get("snapshot_reverted") is True and machine.get("virtual") is True and bool(machine.get("os_build")))
+    row("it is dated", isinstance(doc.get("date"), str) and bool(ISO_DATE.match(doc["date"])))
+    steps = doc.get("steps") if isinstance(doc.get("steps"), dict) else {}
+    row("every step " + ", ".join(NSIS_STEPS) + " was done and passed", set(steps) == set(NSIS_STEPS) and all(isinstance(steps[k], dict) and steps[k].get("result") == "pass" and steps[k].get("finished") for k in NSIS_STEPS))
+    caps_mod = signing_module("nsis_captures")
+    diff_tool, declared = SIGNING_DIR / "nsis_state_diff.py", SIGNING_DIR / "nsis-declared-footprint.json"
+    if folder is not None and diff_tool.is_file() and declared.is_file():
+        problems = caps_mod.check_record(doc, folder, str(inst.get("name", "")), file_sha256(diff_tool), file_sha256(declared), json.loads(declared.read_text(encoding="utf-8")),
+                                        (signing_module("nsis_state_diff"), declared))
+    else:
+        problems = {k: ["no record folder, or the diff tool or the declared footprint is missing"] for k in ("files", "bindings", "criteria", "context")}
+    row("every capture is a regular file of the right type beside the record (no link, at most " + str(caps_mod.MAX_CAPTURE_BYTES >> 20) + " MiB, the sha256 the record names, parsing as its type and as large as a real capture): "
+        + ("; ".join(problems["files"])[:300] or "ok"), not problems["files"])
+    row("the captures are about each other as they must be (identities, snapshots, diffs made by this repository's tool, nothing flagged, equal installs): " + ("; ".join(problems["bindings"])[:300] or "ok"),
+        not problems["bindings"])
+    crit = doc.get("criteria") if isinstance(doc.get("criteria"), dict) else {}
+    ok_crit = set(crit) == set(NSIS_CRITERIA) and not problems["criteria"]
+    if ok_crit:
+        for k in NSIS_CRITERIA:
+            c = crit[k]
+            if not (isinstance(c, dict) and c.get("result") == "pass" and isinstance(c.get("detail"), str) and c["detail"].strip()):
+                ok_crit = False
+    row("every criterion " + NSIS_CRITERIA[0] + " to " + NSIS_CRITERIA[-1] + " passed, with a detail and evidence that cites the captures of the types it needs: " + ("; ".join(problems["criteria"])[:200] or "ok"), ok_crit)
+    row("the user context, the standard-user run, the second run and the limits of the method are stated as the document requires: " + ("; ".join(problems["context"])[:300] or "ok"), not problems["context"])
+    row("the setup that was signed behaves exactly as the qualified unsigned setup: no difference is listed", doc.get("differences_from_unsigned") == [])
+    fp = gate.get("release_fingerprint", RELEASE_KEY_FINGERPRINT)
+    att, signer_fp = nsis_attestation(path, path.with_name(path.name + ".sig"), REPO_ROOT / str(gate.get("allowed_signers", "")), str(perf.get("principal", "")), fp) if path else ("no record path", "")
+    row("the record is attested by the person's SSH signature (" + (att or "verified") + ")", att == "")
+    reg = nsis_register_problem(gate, perf, signer_fp) if att == "" else "not asked: the record is not attested"
+    row("the person is the verifier the owner chose: the owner-signed register lists the principal, name, organisation and key (" + (reg or "listed") + ")", reg == "")
+    return rows
+
+
 def special(kind: str, doc: Any, gate: Dict[str, Any]) -> List[Tuple[str, str]]:
     """Result documents that are not a list of checks: turned into checks here, one per thing that must hold."""
     if kind in ("demo-http", "demo-ui"):
@@ -121,6 +294,8 @@ def special(kind: str, doc: Any, gate: Dict[str, Any]) -> List[Tuple[str, str]]:
                 ("it names the installers it ran on", "pass" if ok and isinstance(doc["evidence_record"].get("candidate_artifacts"), dict) and doc["evidence_record"]["candidate_artifacts"] else "fail")]
     if kind == "blackbox":
         return blackbox_rows(doc, gate)
+    if kind == "nsis-manual":
+        return nsis_manual_rows(doc, gate)
     if kind == "person":
         ok = isinstance(doc, dict) and doc.get("result") == "pass" and doc.get("by") and doc.get("date") and doc.get("evidence")
         return [("a person did it and recorded who, when and the evidence", "pass" if ok else "fail")]
@@ -160,7 +335,7 @@ def judge_gate(gate: Dict[str, Any], path: Path, variant: str) -> List[Dict[str,
     except ValueError as e:
         return [{"status": "fail", "check": "", "detail": f"{path.name} is not JSON: {e}"}]
     kind = gate.get("kind", "checks")
-    rows = special(kind, doc, gate) if kind != "checks" else rows_of(gate, doc)
+    rows = special(kind, doc, {**gate, "_path": str(path)}) if kind != "checks" else rows_of(gate, doc)
     if not rows:
         return [{"status": "fail", "check": "", "detail": f"{path.name} holds no check: nothing was measured"}]
     out: List[Dict[str, str]] = []
@@ -441,6 +616,13 @@ def expectation_problems(gate: Dict[str, Any]) -> List[str]:
     elif kind == "retention-report":
         if not gate.get("bound_variants"):
             out.append("a retention-report gate declares no bound_variants: the report must name the signed installers it ran on")
+    elif kind == "nsis-manual":
+        if not (gate.get("allowed_signers") and gate.get("binds") == "signed-installer" and gate.get("variant") == NSIS_VARIANT):
+            out.append("an nsis-manual gate names its verifier keys (allowed_signers), is bound to the signed installer and is of the NSIS variant")
+        if gate.get("requires_post_sign_record") is not True:
+            out.append("an nsis-manual gate must require the post-sign record (requires_post_sign_record: true): its evidence is bound to the bytes that record links")
+        if not (gate.get("register") and gate.get("release_pubkey")):
+            out.append("an nsis-manual gate names the owner-signed register of verifiers (register) and the release public key that signs it (release_pubkey)")
     elif kind == "person":
         if not gate.get("require_keys"):
             out.append("no recording format (require_keys) is declared")
@@ -475,18 +657,46 @@ def applies(entry: Dict[str, Any], variant: str, manifest: Dict[str, Any]) -> bo
 
 
 def load_exceptions(path: Optional[str]) -> List[Dict[str, str]]:
+    """The exceptions file: rows {gate, variant, status, check, reason, approved_by} and, at every scope but ci, {candidate_commit, installer_sha256} that bind the row to one candidate. A key that
+    starts with an underscore is the gate's own (the verified approver) and a file cannot carry it."""
     if not path:
         return []
     rows = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(rows, list):
+        raise Misconfigured("the exceptions file is not a list")
     for r in rows:
+        if not isinstance(r, dict):
+            raise Misconfigured(f"an exception is not an object: {r}")
         missing = [k for k in ("gate", "variant", "status", "reason", "approved_by") if not str(r.get(k, "")).strip()]
-        if missing:
-            raise Misconfigured(f"an exception lacks {missing}: {r}")
+        if missing or "check" not in r:
+            raise Misconfigured(f"an exception lacks {missing or ['check']}: {r}")
         if r["status"] not in EXCEPTABLE:
             raise Misconfigured(f"an exception for status {r['status']!r}: only {EXCEPTABLE} can be excepted (a failure never)")
         if any("*" in str(r.get(k, "")) for k in ("gate", "variant", "check")):
             raise Misconfigured(f"no wildcards in exceptions: {r}")
+        if any(str(k).startswith("_") for k in r):
+            raise Misconfigured(f"an exception file cannot carry the gate's own keys: {r}")
+        if "candidate_commit" in r and not re.fullmatch(r"[0-9a-f]{40}", str(r["candidate_commit"])):
+            raise Misconfigured(f"candidate_commit is not a 40-hex commit: {r}")
+        if "installer_sha256" in r and not HEX64.match(str(r["installer_sha256"])):
+            raise Misconfigured(f"installer_sha256 is not a sha256: {r}")
     return rows
+
+
+def exception_refusal(e: Dict[str, Any], scope: str, candidate_commit: Optional[str], artifacts: Optional[Dict[str, str]], signed: Optional[Dict[str, str]]) -> str:
+    """'' when the exception row may apply to this candidate; else why it may not. Above the ci scope an exception is bound to ONE candidate (its commit and the sha256 of the installer of the
+    variant: the signed one at release, the frozen unsigned one before) and to an approver the gate verified (the owner's signature on the exceptions file): an exception that was given for
+    one candidate is not one for another, and a name typed into a file approves nothing."""
+    if scope == "ci":
+        return ""
+    if not e.get("_approver"):
+        return "the exceptions file is not signed by the owner (release key): a typed name approves nothing"
+    if not candidate_commit or e.get("candidate_commit") != candidate_commit:
+        return f"the exception is for candidate commit {str(e.get('candidate_commit'))[:12]}, not {str(candidate_commit)[:12]}"
+    want = ((signed if scope == "release" else artifacts) or {}).get(e["variant"])
+    if not want or e.get("installer_sha256") != want:
+        return f"the exception is for installer {str(e.get('installer_sha256'))[:12]}, not {str(want)[:12]} ({'signed' if scope == 'release' else 'frozen'} {e['variant']})"
+    return ""
 
 
 def jobs_of(evidence: Path) -> Tuple[Dict[Tuple[str, str, str], Path], List[str]]:
@@ -505,9 +715,42 @@ def jobs_of(evidence: Path) -> Tuple[Dict[Tuple[str, str, str], Path], List[str]
     return jobs, problems
 
 
+#: the release scope is about the bytes the post-sign record links: it must be given, and authenticated
+LINKED_VARIANTS = ("windows-x64 (msi)", "windows-x64 (nsis exe)")
+
+
+def post_sign_record_rows(manifest: Dict[str, Any], record: Optional[Dict[str, Any]], record_sha256: Optional[str], authentic: Optional[bool], artifacts: Optional[Dict[str, str]],
+                          signed: Optional[Dict[str, str]]) -> List[Dict[str, str]]:
+    """The release scope's own first requirement: the owner-signed post-sign record is given, its signature verified (by this run, not assumed), it is a post-sign record, and the installers
+    it links are the ones this run was given: --signed-artifacts and --artifacts are not free text beside it."""
+    def bad(check: str, detail: str) -> Dict[str, str]:
+        return {"status": "fail", "check": check, "detail": detail}
+    if record is None or not record_sha256:
+        return [bad("post-sign record", "the release scope needs --post-sign-record: the installers it judges are the ones that record links")]
+    rows: List[Dict[str, str]] = []
+    if authentic is not True:
+        rows.append(bad("owner signature", "the post-sign record's signature by the release key was not verified by this run (--post-sign-record-sig, --release-pubkey)"))
+    if record.get("stage") != "postsign":
+        rows.append(bad("stage", f"the record is of stage {record.get('stage')!r}, not postsign"))
+    links = record.get("signed_links") if isinstance(record.get("signed_links"), dict) else {}
+    for variant in LINKED_VARIANTS:
+        if variant in manifest["variants"] and variant not in links:
+            rows.append(bad("signed_links", f"the post-sign record links no signed {variant}"))
+    for variant, link_ in links.items():
+        if not isinstance(link_, dict):
+            rows.append(bad("signed_links", f"{variant}: not a link"))
+            continue
+        if (signed or {}).get(variant) != link_.get("signed_sha256"):
+            rows.append(bad("signed_links", f"{variant}: --signed-artifacts has {str((signed or {}).get(variant))[:12]}, the post-sign record links {str(link_.get('signed_sha256'))[:12]}"))
+        if (artifacts or {}).get(variant) != link_.get("unsigned_sha256"):
+            rows.append(bad("signed_links", f"{variant}: --artifacts has {str((artifacts or {}).get(variant))[:12]}, the post-sign record links {str(link_.get('unsigned_sha256'))[:12]}"))
+    return rows
+
+
 def evaluate(manifest: Dict[str, Any], scope: str, evidence: Optional[Path], manual: Optional[Path], exceptions: List[Dict[str, str]],
              artifacts: Optional[Dict[str, str]] = None, signed: Optional[Dict[str, str]] = None, candidate_commit: Optional[str] = None,
-             only_variants: Optional[List[str]] = None) -> Dict[str, Any]:
+             only_variants: Optional[List[str]] = None, post_sign_record_sha256: Optional[str] = None, post_sign_record: Optional[Dict[str, Any]] = None,
+             post_sign_authentic: Optional[bool] = None) -> Dict[str, Any]:
     if only_variants:                      # a run on some variants only (the signed Windows installers): the others are neither required nor looked at
         unknown = [v for v in only_variants if v not in manifest["variants"]]
         if unknown:
@@ -535,7 +778,8 @@ def evaluate(manifest: Dict[str, Any], scope: str, evidence: Optional[Path], man
             base = next((b for b in (evidence, manual) if b and str(path).startswith(str(b))), None)
             name = ("evidence/" if base is evidence else "manual/") + str(path.relative_to(base)) if base else str(path)
             touched[name] = hashlib.sha256(path.read_bytes()).hexdigest()
-        return judge_gate({**gate, "_invalid": invalid, "_artifacts": artifacts, "_package_sha256": package}, path, variant)
+        return judge_gate({**gate, "_invalid": invalid, "_artifacts": artifacts, "_package_sha256": package, "_signed": signed, "_candidate_commit": candidate_commit,
+                           "_post_sign_record_sha256": post_sign_record_sha256}, path, variant)
     # Evidence belongs to the bytes it ran on. A rebuild is another artifact: its evidence is its own, and the evidence of an earlier build never stands in for it.
     # The frozen unsigned candidate is named before signing; the signed files are named after it, and nothing run on the unsigned files counts for the signed ones.
     needs = {"presign": ("artifacts",), "release": ("artifacts", "signed")}.get(scope, ())
@@ -543,6 +787,8 @@ def evaluate(manifest: Dict[str, Any], scope: str, evidence: Optional[Path], man
         given = artifacts if name == "artifacts" else signed
         if not given or sorted(given) != sorted(manifest["variants"]):
             add("artifacts", "-", [{"status": "fail", "check": name, "detail": f"{scope} scope needs the sha256 of every variant's {'frozen unsigned candidate installer (--artifacts)' if name == 'artifacts' else 'signed installer (--signed-artifacts)'}: the evidence has to name the bytes it ran on"}])
+    if scope == "release":
+        add("post-sign record", "-", post_sign_record_rows(manifest, post_sign_record, post_sign_record_sha256, post_sign_authentic, artifacts, signed))
     all_gates = manifest["candidate_gates"] + manifest["upgrade_gates"]
     jobs, problems = jobs_of(evidence) if evidence else ({}, ["no --evidence"])
     for key, directory in jobs.items():
@@ -606,6 +852,24 @@ def evaluate(manifest: Dict[str, Any], scope: str, evidence: Optional[Path], man
                     want = ((signed if bind == "signed-installer" else artifacts) or {}).get(variant)
                     if tested.get("installer_sha256") != want or not want:
                         rows = rows + [{"status": "fail", "check": "installer_sha256", "detail": f"this ran on installer {str(tested.get('installer_sha256'))[:12]}; the {'signed' if bind == 'signed-installer' else 'frozen unsigned'} candidate is {str(want)[:12]}"}]
+                if scope == "release" and gate.get("bound_hashes"):
+                    # the document names the installers it is about: they are the frozen unsigned ones and the signed ones this run is given (found when the negative controls were run on real
+                    # artifacts: a signing link with another hash was accepted by this gate; only the publication step's link check noticed)
+                    doc_ = json.loads((directory / gate["file"]).read_text(encoding="utf-8"))
+                    for which, mapping in gate["bound_hashes"].items():
+                        given = (signed if which == "signed" else artifacts) or {}
+                        for variant_, dotted in mapping.items():
+                            if not given.get(variant_) or dig(doc_, dotted) != given[variant_]:
+                                rows = rows + [{"status": "fail", "check": dotted, "detail": f"{gate['file']} names {str(dig(doc_, dotted))[:12]} there; the {which} {variant_} installer is {str(given.get(variant_))[:12]}"}]
+                if scope == "release" and gate.get("requires_post_sign_record") and not (post_sign_record_sha256 and post_sign_record):
+                    rows = rows + [{"status": "fail", "check": "post_sign_record_sha256", "detail": "this gate is bound to the post-sign record: the release scope refuses it without --post-sign-record"}]
+                if scope == "release" and gate.get("record_sha256_key"):
+                    # the evidence file is the one the owner-signed post-sign record names (its sha256), not another file with the same shape
+                    want_sha = (post_sign_record or {}).get(gate["record_sha256_key"])
+                    if not post_sign_record:
+                        rows = rows + [{"status": "fail", "check": gate["record_sha256_key"], "detail": "the release scope needs --post-sign-record: this evidence is bound to the post-sign record by its sha256"}]
+                    elif not want_sha or hashlib.sha256((directory / gate["file"]).read_bytes()).hexdigest() != want_sha:
+                        rows = rows + [{"status": "fail", "check": gate["record_sha256_key"], "detail": f"{gate['file']} is not the file the post-sign record names ({str(want_sha)[:12]})"}]
                 if gate.get("kind") == "retention-report" and scope == "release" and gate.get("bound_variants"):
                     # the acceptance of the signed installers is the one that ran on THESE signed bytes: the report names the installers each variant's job ran on (the acceptance's
                     # own installer_sha256 per variant), and they are the signed installers, not the unsigned ones the prebuild was tested on
@@ -634,16 +898,26 @@ def evaluate(manifest: Dict[str, Any], scope: str, evidence: Optional[Path], man
     if scope != "ci":
         add("safety findings", "-", open_safety_findings(Path(manifest.get("safety_findings_file", str(HERE / "safety_findings.json")))))
     used = set()
+    refused: Dict[int, str] = {}
     excepted, blocking = [], []
     for f in findings:
-        match = next((i for i, e in enumerate(exceptions) if e["gate"] == f["gate"] and e["variant"] == f["variant"] and e["status"] == f["status"]
-                      and (e.get("check", "") == f["check"])), None)
+        match = None
+        for i, e in enumerate(exceptions):
+            if e["gate"] == f["gate"] and e["variant"] == f["variant"] and e["status"] == f["status"] and e.get("check", "") == f["check"]:
+                why = exception_refusal(e, scope, candidate_commit, artifacts, signed)
+                if why:
+                    refused[i] = why
+                    continue
+                match = i
+                break
         if match is None:
             blocking.append(f)
         else:
             used.add(match)
-            excepted.append({**f, "reason": exceptions[match]["reason"], "approved_by": exceptions[match]["approved_by"]})
-    unused = [e for i, e in enumerate(exceptions) if i not in used]
+            e = exceptions[match]
+            excepted.append({**f, "reason": e["reason"], "approved_by": e["approved_by"], "approver": e.get("_approver", ""), "candidate_commit": e.get("candidate_commit", ""),
+                             "installer_sha256": e.get("installer_sha256", "")})
+    unused = [{**{k: v for k, v in e.items() if not str(k).startswith("_")}, **({"refused": refused[i]} if i in refused else {})} for i, e in enumerate(exceptions) if i not in used]
     verdict = "NOT QUALIFIED" if blocking else "QUALIFIED WITH LISTED EXCEPTIONS" if excepted else "QUALIFIED"
     classes = {g["id"]: g.get("class", "unclassified") for g in manifest["candidate_gates"] + manifest["upgrade_gates"] + manifest["manual_gates"]}
     by_class: Dict[str, Dict[str, int]] = {}
@@ -658,7 +932,8 @@ def evaluate(manifest: Dict[str, Any], scope: str, evidence: Optional[Path], man
               "limitations": manifest["never_covered"] + ["independence: the team's own sessions are all Claude; only the independent-black-box class could be independent, and its independence is the party's own statement"]}
     for item in satisfied:
         item["class"] = "installed-test" if item["gate"].startswith("step ") else classes.get(next((i for i in classes if item["gate"] == i or item["gate"].startswith(i + " ")), ""), "retention-meta")
-    return {"scope": scope, "verdict": verdict, "satisfied_gates": satisfied, "ui": ui_seen, "evidence_files": touched, "evidence_record": record, "candidate_run_ids": sorted(run_ids), "satisfied": len(satisfied), "blocking": blocking, "excepted": excepted,
+    return {"scope": scope, "verdict": verdict, "candidate_commit": candidate_commit, "post_sign_record_sha256": post_sign_record_sha256, "post_sign_authenticated": bool(post_sign_authentic) if post_sign_record_sha256 else None,
+            "tool_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(), "nsis_tools_sha256": nsis_tools_sha256(), "satisfied_gates": satisfied, "ui": ui_seen, "evidence_files": touched, "evidence_record": record, "candidate_run_ids": sorted(run_ids), "satisfied": len(satisfied), "blocking": blocking, "excepted": excepted,
             "unused_exceptions": unused, "standing_unsupported": standing,
             "not_in_this_scope": [g["id"] for g in manifest["manual_gates"] if g not in wanted_manual], "never_covered": manifest["never_covered"]}
 
@@ -671,9 +946,9 @@ def render(report: Dict[str, Any]) -> str:
     for (status, gate, what), variants in sorted(grouped.items()):
         lines.append(f"  {status.upper():12} {gate}: {what[:150]}  [{', '.join(variants)}]")
     for f in report["excepted"]:
-        lines.append(f"  EXCEPTED     {f['gate']} ({f['variant']}) {f['status']}: {f['reason']} (approved by {f['approved_by']})")
+        lines.append(f"  EXCEPTED     {f['gate']} ({f['variant']}) {f['status']}: {f['reason']} (approved by {f.get('approver') or f['approved_by'] + ' - not verified'})")
     for e in report["unused_exceptions"]:
-        lines.append(f"  UNUSED EXCEPTION  {e['gate']} ({e['variant']}) {e['status']}: it matched nothing; remove it")
+        lines.append(f"  UNUSED EXCEPTION  {e['gate']} ({e['variant']}) {e['status']}: " + (f"REFUSED, {e['refused']}" if e.get("refused") else "it matched nothing; remove it"))
     seen = set()
     for s in report["standing_unsupported"]:
         if (s["gate"], s["check"]) not in seen:
@@ -701,6 +976,10 @@ def main(argv=None) -> int:
     ap.add_argument("--windows-manifest", help="the Windows x64 prebuild manifest (windows_prebuild_manifest.py): its payloads and run go into the record")
     ap.add_argument("--windows-inner", help="JSON {file name: sha256} of the unsigned inner files of the qualified Windows installers")
     ap.add_argument("--windows-arm64-inner", help="JSON {file name: sha256} of the unsigned inner files of the qualified Windows arm64 installers (none: the arm64 build is not qualified by the record)")
+    ap.add_argument("--post-sign-record", help="the owner-signed post-sign record: the NSIS manual verification must name its sha256, and the signing link and the post-sign results must be the files it names; its owner signature is verified by this run")
+    ap.add_argument("--post-sign-record-sig", help="its signature (default: the record's file name + .sig)")
+    ap.add_argument("--release-pubkey", default=str(REPO_ROOT / "packaging" / "signing" / "release-signing-key.pub"), help="the release key's public key (the owner's signatures on the post-sign record and the exceptions are verified with it)")
+    ap.add_argument("--exceptions-sig", help="the owner's signature on the exceptions file (default: the file name + .sig); above the ci scope an exception without it applies to nothing")
     ap.add_argument("--only-variants", help="comma-separated variants: judge only these (the acceptance of the signed Windows installers); no manual gate is required then")
     ap.add_argument("--print-blackbox-package", action="store_true", help="print the input package for the independent party (from --artifacts) and exit")
     ap.add_argument("--signed-artifacts", help="JSON {variant: sha256} of the signed installers (required for release)")
@@ -716,8 +995,25 @@ def main(argv=None) -> int:
     try:
         manifest = json.loads(Path(a.manifest).read_text(encoding="utf-8"))
         load = lambda f: json.loads(Path(f).read_text(encoding="utf-8")) if f else None      # noqa: E731
-        report = evaluate(manifest, a.scope, Path(a.evidence), Path(a.manual) if a.manual else None, load_exceptions(a.exceptions), load(a.artifacts), load(a.signed_artifacts), a.candidate_commit,
-                          [v.strip() for v in a.only_variants.split(",")] if a.only_variants else None)
+        exceptions = load_exceptions(a.exceptions)
+        if exceptions and a.scope != "ci":
+            why = owner_signature_problem(Path(a.exceptions), Path(a.exceptions_sig or a.exceptions + ".sig"), Path(a.release_pubkey), RELEASE_KEY_FINGERPRINT, EXCEPTIONS_NAMESPACE)
+            if why:
+                print(f"the exceptions file is not signed by the owner: {why}", file=sys.stderr)
+            else:
+                for e in exceptions:
+                    e["_approver"] = f"release key {RELEASE_KEY_FINGERPRINT}"
+        authentic = None
+        if a.post_sign_record:
+            why = owner_signature_problem(Path(a.post_sign_record), Path(a.post_sign_record_sig or a.post_sign_record + ".sig"), Path(a.release_pubkey), RELEASE_KEY_FINGERPRINT,
+                                          signing_module("presign_record").NAMESPACE)
+            authentic = not why
+            if why:
+                print(f"the post-sign record is not authentic: {why}", file=sys.stderr)
+        report = evaluate(manifest, a.scope, Path(a.evidence), Path(a.manual) if a.manual else None, exceptions, load(a.artifacts), load(a.signed_artifacts), a.candidate_commit,
+                          [v.strip() for v in a.only_variants.split(",")] if a.only_variants else None,
+                          hashlib.sha256(Path(a.post_sign_record).read_bytes()).hexdigest() if a.post_sign_record else None,
+                          json.loads(Path(a.post_sign_record).read_text(encoding="utf-8")) if a.post_sign_record else None, authentic)
     except (Misconfigured, OSError, ValueError, KeyError) as e:
         print(f"gate retention is misconfigured: {type(e).__name__}: {e}", file=sys.stderr)
         return 2

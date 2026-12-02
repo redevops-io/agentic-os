@@ -123,6 +123,12 @@ jobs:
           gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n post-sign-qualification -D post-sign
           python3 -I packaging/signing/presign_record.py windows-link-check --record packaging/signing/presign/postsign-record.json --link post-sign/signing-link.json --results post-sign/post-sign-results.json
 
+      - name: The release-scope gate ran on THIS post-sign record - its report is signed by the release key, names this record's sha256, this commit and these installers, and holds every release gate (the NSIS manual verification included)
+        run: |
+          python3 -I packaging/signing/presign_record.py gate-report-check --report packaging/signing/presign/release-gate-report.json --sig packaging/signing/presign/release-gate-report.json.sig \
+            --pubkey packaging/signing/release-signing-key.pub --repo . --commit "$BUILD_COMMIT" --record packaging/signing/presign/postsign-record.json \
+            --require-gate windows-nsis-script-person --require-gate windows-signing-link --require-gate windows-signed-qualification
+
       - name: Gate 4 (tools) - what opens the installers
         run: sudo apt-get update -qq && sudo apt-get install -y -qq 7zip msitools squashfs-tools
 
