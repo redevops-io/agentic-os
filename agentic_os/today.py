@@ -485,7 +485,8 @@ class Today:
             for it in merged:
                 counts[it["state"]] += 1
             n = counts["needs_action"]
-            return {"project_id": self.project, "generated_at": now,
+            said = (priorities or {}).get("pending")
+            return {"project_id": self.project, "generated_at": now, **({"pending": said} if said else {}),
                     "basis": "sample" if self.sample_cases else (priorities or {}).get("basis", "live"),
                     "simulated_actions": self.sample_cases,
                     "headline": _headline(n, priorities, captures),
@@ -849,7 +850,11 @@ class Today:
                             "kind": it.get("kind", "signal"), "resurfaced": bool(it.get("resurfaced"))})
         n = len(actionable)
         silenced = quiet or not self._prefs["enabled"]
+        said = feed.get("pending")
         return {"generated_at": now, "count": n,
+                # ``count`` counts the items listed. While what waits is not known it is not a total: a badge or tray must not read 0 as "nothing"
+                # ("pending" below is the list of notifications, so the state of what waits has its own key). The saved reminders are part of what waits.
+                "count_known": (not said or said.get("state") == "ok") and not notes, **({"pending_state": said} if said else {}),
                 "summary": (f"{n} thing{'s' if n != 1 else ''} need{'s' if n == 1 else ''} you" if n else (notes or _nothing_summary(priorities))),
                 "pending": [] if silenced else pending, "suppressed": len(pending) if silenced else 0,
                 "quiet_now": quiet, "prefs": dict(self._prefs)}

@@ -60,7 +60,8 @@ def health(w):
 # ── an empty installation ────────────────────────────────────────────────────────────────────────────────────
 def test_an_empty_installation_does_not_claim_health(w):
     one = w.get("/api/projects").json()
-    assert one == [{"id": "main", "name": "Operations", "health": "unknown", "health_detail": "no health check has run on this installation", "sample": False}]
+    assert one == [{"id": "main", "name": "Operations", "health": "unknown", "health_detail": "no health check has run on this installation",
+                    "health_check": {"state": "unchecked", "result": None, "detail": "no health check has run on this installation"}, "sample": False}]
     over = w.get("/api/projects/main/overview").json()
     assert over["project"]["health"] == "unknown"
 

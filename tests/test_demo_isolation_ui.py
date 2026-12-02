@@ -21,16 +21,16 @@ OUT = tempfile.mkdtemp(prefix="ui-sweep-", dir=root())
 def sweep(name, ins, **kw):
     sent, _, _ = sentinels()
     res = di.ui_sweep(ins.target, sent, name, OUT, **kw)
-    if res.get("skipped"):
-        pytest.skip(res["skipped"])
+    assert not res.get("skipped"), "the browser sweep was asked for and did not run: %s" % res.get("skipped")      # opted in: a skipped state is a failure, not a pass
     return res
 
 
 @pytest.mark.parametrize("name", di.STATES)
 def test_no_screen_of_the_ui_shows_demo_content_on_a_real_installation(name):
     res = sweep(name, state(name))
-    assert res["problems"] == [], res["problems"][:10]
-    assert res["screens"] >= 60                                      # the navigation, its sub-sections and tabs, the Sidekick questions: not a handful of pages
+    assert di.ui_state_problems(res) == [], res["problems"][:10]
+    assert res["screens"] >= 80 and res["responses"] >= 70           # the navigation, its sub-sections and tabs, the Sidekick questions: not a handful of pages
+    assert res["exemptionControl"]["caught"] is True                 # a made-up card on the screen that lists the catalogue is caught: the exemption is only the exact card
     assert res["sampleChipScreens"] == []                            # no Sample chip: this provider serves no fixtures
     assert 'projects: [{"id":"main","sample":false}]' in res["notes"][0]
 
@@ -51,8 +51,9 @@ def test_the_sweep_finds_the_demo_on_the_hosted_demos_provider():
         res = di.ui_sweep(t, sent, "hosted", OUT, expect_sample=True)
     finally:
         t.stop()
-    if res.get("skipped"):
-        pytest.skip(res["skipped"])
-    assert res["problems"] == [], res["problems"]
-    assert len(res["sentinelScreens"]) >= 8 and res["screens"] >= 25
+    assert di.ui_state_problems(res) == [], res["problems"]
+    control = res["negativeControl"]
+    assert control["contentScreens"] >= 35 and control["distinctSentinels"] >= 150 and control["scriptedReplies"] >= 3 and control["appNames"] >= 1, control
+    assert all(n is not None and n >= 3 for n in control["perScreen"].values()), control["perScreen"]
+    assert res["screens"] >= 68 and res["responses"] >= 55
     assert 'projects: [{"id":"customer-ops","sample":true}]' in res["notes"][0]
