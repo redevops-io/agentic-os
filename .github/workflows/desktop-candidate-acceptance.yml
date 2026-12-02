@@ -19,6 +19,14 @@ on:
         description: "Published release to upgrade from (its installer is installed first where one exists for the platform)"
         required: false
         default: r0prime-v0.1.8
+      windows_source_run_id:
+        description: "Windows variants only: take the installers from THIS run's artifact instead of the packaging run's (the windows-prebuild run for the unsigned installers, the windows-signing run for the signed ones)"
+        required: false
+        default: ""
+      windows_source_artifact:
+        description: "The artifact of that run: unsigned-installers (a prebuild) or signed-containers-final (a signing run)"
+        required: false
+        default: ""
 permissions:
   contents: read
   actions: read
@@ -42,6 +50,8 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       RUN_ID: ${{ inputs.run_id }}
       FROM: ${{ inputs.upgrade_from }}
+      WIN_SRC_RUN: ${{ inputs.windows_source_run_id }}
+      WIN_SRC_ARTIFACT: ${{ inputs.windows_source_artifact }}
       FIND: ${{ matrix.find }}
       PREVIOUS: ${{ matrix.previous }}
     steps:
@@ -58,7 +68,13 @@ jobs:
         id: download
         shell: bash
         run: |
-          gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n "${{ matrix.artifact }}" -D cand
+          SRC_RUN="$RUN_ID"; SRC_ART="${{ matrix.artifact }}"
+          if [ "${{ runner.os }}" = Windows ] && [ -n "$WIN_SRC_RUN" ]; then
+            [ -n "$WIN_SRC_ARTIFACT" ] || { echo "windows_source_run_id needs windows_source_artifact"; exit 1; }
+            SRC_RUN="$WIN_SRC_RUN"; SRC_ART="$WIN_SRC_ARTIFACT"
+          fi
+          echo "installer source: run $SRC_RUN, artifact $SRC_ART"; echo "SRC_RUN=$SRC_RUN" >> "$GITHUB_ENV"; echo "SRC_ART=$SRC_ART" >> "$GITHUB_ENV"
+          gh run download "$SRC_RUN" -R "$GITHUB_REPOSITORY" -n "$SRC_ART" -D cand
           NEW="$(find cand -name "$FIND" -type f | head -1)"; [ -n "$NEW" ] || { echo "no $FIND in the candidate artifact"; find cand -type f | head -40; exit 1; }
           cp "$NEW" "./candidate-$(basename "$NEW" | tr ' ' '.')"; NEW="candidate-$(basename "$NEW" | tr ' ' '.')"
           echo "NEW=$NEW" >> "$GITHUB_ENV"; (sha256sum "$NEW" 2>/dev/null || shasum -a 256 "$NEW")
@@ -66,7 +82,7 @@ jobs:
           echo "NEW_SHA256=$( (sha256sum "$NEW" 2>/dev/null || shasum -a 256 "$NEW") | cut -d' ' -f1)" >> "$GITHUB_ENV"
           OLD=""
           if [ -n "$PREVIOUS" ] && [ -n "$FROM" ]; then
-            mkdir -p prev; gh release download "$FROM" -R "$GITHUB_REPOSITORY" -p "$PREVIOUS" -D prev
+            mkdir -p prev; bash packaging/acceptance/gh_release_download.sh "$FROM" -R "$GITHUB_REPOSITORY" -p "$PREVIOUS" -D prev
             OLD="$(find prev -type f | head -1)"
             # without this a failed download made every upgrade step skip and the run stay green as a clean install
             [ -n "$OLD" ] || { echo "$FROM has no asset matching $PREVIOUS: the upgrade that was asked for cannot run"; exit 1; }
@@ -400,7 +416,7 @@ jobs:
           export CAND_HEAD
           python -I - <<'PY'
           import json, os
-          json.dump({"job": "candidate", "variant": os.environ["VARIANT"], "candidate_run_id": os.environ["RUN_ID"], "candidate_head_sha": os.environ.get("CAND_HEAD", ""), "installer": os.environ.get("NEW", ""),
+          json.dump({"job": "candidate", "variant": os.environ["VARIANT"], "candidate_run_id": os.environ["RUN_ID"], "installer_source": {"run": os.environ.get("SRC_RUN", ""), "artifact": os.environ.get("SRC_ART", "")}, "candidate_head_sha": os.environ.get("CAND_HEAD", ""), "installer": os.environ.get("NEW", ""),
                      "installer_sha256": os.environ.get("NEW_SHA256", ""),
                      "upgrade_from": os.environ.get("FROM", ""), "harness_commit": os.environ.get("GITHUB_SHA", ""), "steps": json.loads(os.environ["STEPS_JSON"])},
                     open("variant.json", "w"), indent=1)
@@ -476,6 +492,8 @@ jobs:
       PREVIOUS: ${{ matrix.variant.previous }}
       KIND: ${{ matrix.variant.kind }}
       VARIANT: ${{ matrix.variant.name }}
+      WIN_SRC_RUN: ${{ inputs.windows_source_run_id }}
+      WIN_SRC_ARTIFACT: ${{ inputs.windows_source_artifact }}
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
         with:
@@ -486,10 +504,16 @@ jobs:
       - name: Download the candidate installer and the published previous one
         shell: bash
         run: |
-          gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n "${{ matrix.variant.artifact }}" -D cand
+          SRC_RUN="$RUN_ID"; SRC_ART="${{ matrix.variant.artifact }}"
+          if [ "${{ runner.os }}" = Windows ] && [ -n "$WIN_SRC_RUN" ]; then      # the Windows installers of a prebuild or of a signing run, as in the candidate job
+            [ -n "$WIN_SRC_ARTIFACT" ] || { echo "windows_source_run_id needs windows_source_artifact"; exit 1; }
+            SRC_RUN="$WIN_SRC_RUN"; SRC_ART="$WIN_SRC_ARTIFACT"
+          fi
+          echo "installer source: run $SRC_RUN, artifact $SRC_ART"
+          gh run download "$SRC_RUN" -R "$GITHUB_REPOSITORY" -n "$SRC_ART" -D cand
           NEW="$(find cand -name "$FIND" -type f | head -1)"; [ -n "$NEW" ] || { echo "no $FIND in the candidate artifact"; exit 1; }
           mkdir -p new prev && cp "$NEW" "new/$(basename "$NEW" | tr ' ' '.')"
-          gh release download "$FROM" -R "$GITHUB_REPOSITORY" -p "$PREVIOUS" -D prev
+          bash packaging/acceptance/gh_release_download.sh "$FROM" -R "$GITHUB_REPOSITORY" -p "$PREVIOUS" -D prev
           [ -n "$(find prev -type f | head -1)" ] || { echo "$FROM has no asset matching $PREVIOUS"; exit 1; }
           echo "NEW=$(find new -type f | head -1)" >> "$GITHUB_ENV"; echo "OLD=$(find prev -type f | head -1)" >> "$GITHUB_ENV"
       - name: Record which variant and which previous release this is

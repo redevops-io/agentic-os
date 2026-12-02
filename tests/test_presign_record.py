@@ -298,8 +298,8 @@ def test_release_publish_verifies_the_post_sign_record_for_the_files_it_uploads(
 
 
 def test_the_signing_scripts_and_workflows_name_the_same_record_and_key():
-    for name in ("windows-signing-r0prime.yml", "windows-signing-r0prime-arm64.yml"):
-        assert "packaging/signing/presign/presign-record.json" in (WF / name).read_text(encoding="utf-8")
+    for name, rec in (("windows-signing-r0prime.yml", "presign-record.json"), ("windows-signing-r0prime-arm64.yml", "presign-record-arm64.json")):
+        assert f"packaging/signing/presign/{rec}" in (WF / name).read_text(encoding="utf-8")
     assert "packaging/signing/presign/postsign-record.json" in (WF / "release-publish.yml").read_text(encoding="utf-8")
     assert PR.RELEASE_KEY_FINGERPRINT in subprocess.run(["ssh-keygen", "-lf", str(REPO / "packaging" / "signing" / "release-signing-key.pub")], capture_output=True, text=True).stdout
 
@@ -334,3 +334,152 @@ def test_the_owners_signing_command_signs_a_record_with_a_throwaway_key_end_to_e
     real = subprocess.run(["bash", str(script), "--record", str(rec), "--confirm-sha256", digest, "--private-key", str(world.key), "--pubkey", str(world.key) + ".pub", "--repo", str(world.repo)],
                           capture_output=True, text=True, timeout=120)
     assert real.returncode != 0 and "needs --fingerprint" in real.stderr
+
+
+# ── the Windows additions: the arm64 Store-track record, the signing link, the release manifest ────────────────────────────────
+def arm64_record(world):
+    gr_ = world.record["candidate"]
+    return {"schema": "redevops.presign-record-arm64/1", "stage": "presign", "candidate": {"commit": world.commit, "tree": world.tree, **{k: v for k, v in gr_.items() if k.endswith("_sha256")}},
+            "artifacts": {"windows-arm64 (msi)": "a" * 64, "windows-arm64 (nsis exe)": "b" * 64}, "windows_arm64_inner": {"sidecar.exe": "c" * 64, "launcher.exe": "d" * 64},
+            "windows_arm64_payloads": [{"role": "sidecar", "sha256": "c" * 64}], "windows_arm64_prebuild": {"run_id": "5", "manifest_sha256": "e" * 64},
+            "store_track": {"results": [{"check": n, "status": "pass"} for n in PR.ARM64_STORE_TRACK]}}
+
+
+def arm_verify(world, rec, extra=()):
+    return verify(world, rec, extra=["--kind", "arm64", *extra])
+
+
+def test_the_arm64_record_is_separate_from_the_seven_variant_one_and_needs_its_own_store_track_results(world, capsys):
+    rec = arm64_record(world)
+    assert arm_verify(world, rec, ["--record-only"]) == 0
+    assert arm_verify(world, rec, ["--artifact", "windows-arm64 (msi)=" + "a" * 64]) == 0
+    for name, change in (("a seven-variant record offered as arm64", lambda r: r.update(schema="redevops.presign-record/1")),
+                         ("a Store-track check missing", lambda r: r["store_track"]["results"].pop()),
+                         ("a Store-track check failed", lambda r: r["store_track"]["results"][0].update(status="fail")),
+                         ("another commit", lambda r: r["candidate"].update(commit="1" * 40)),
+                         ("a seven-variant installer in it", lambda r: r["artifacts"].update({MAC: "f" * 64})),
+                         ("an installer without a sha256", lambda r: r["artifacts"].update({"windows-arm64 (msi)": "x"})),
+                         ("no arm64 payloads", lambda r: r.update(windows_arm64_payloads=[]))):
+        bad = copy.deepcopy(rec)
+        change(bad)
+        assert arm_verify(world, bad, ["--record-only"]) == 1, name
+    assert arm_verify(world, rec, ["--artifact", "windows-arm64 (msi)=" + "9" * 64]) == 1                                        # another build
+    ok = world.tmp / "inner_ok.sha256"
+    ok.write_text(f"{'c' * 64}  requests-inner/redevops-sidecar.exe\n")
+    assert arm_verify(world, rec, ["--inner", str(ok)]) == 0
+    ok.write_text(f"{'0' * 64}  requests-inner/redevops-sidecar.exe\n")
+    assert arm_verify(world, rec, ["--inner", str(ok)]) == 1
+    # and the seven-variant verifier does not accept an arm64 record
+    assert verify(world, rec, extra=["--record-only"]) == 1
+
+
+def windows_link(world, manifest_sha="m" * 64):
+    return {"schema": "redevops.windows-signing-link/1", "arch": "x64", "prebuild_manifest_sha256": manifest_sha, "source": {"commit": world.commit, "tree": world.tree},
+            "payloads": [{"role": "launcher", "unsigned_sha256": "1" * 64, "signed_sha256": "2" * 64}, {"role": "sidecar", "unsigned_sha256": "3" * 64, "signed_sha256": "4" * 64}],
+            "installers": {"msi": {"unsigned_sha256": T.ARTIFACTS["windows-x64 (msi)"], "signed_sha256": "5" * 64}, "nsis": {"unsigned_sha256": T.ARTIFACTS["windows-x64 (nsis exe)"], "signed_sha256": "6" * 64}}}
+
+
+def windows_pre(world):
+    rec = copy.deepcopy(world.record)
+    rec["windows_payloads"] = [{"role": "launcher", "sha256": "1" * 64}, {"role": "sidecar", "sha256": "3" * 64}]
+    rec["windows_prebuild"] = {"run_id": "7", "manifest_sha256": "m" * 64}
+    return rec
+
+
+def good_results(world, tmp_name="x"):
+    import windows_prebuild_manifest as wpm_
+    rp = world.tmp / f"{tmp_name}-results.json"
+    rp.write_text(json.dumps({"arch": "x64", "results": [{"name": n, "status": "PASS"} for n in wpm_.POST_SIGN_ROWS], "problems": []}))
+    return rp
+
+
+def make_link(world, rec, link, tmp_name="x", results=None):
+    pre, lf, out = world.tmp / f"{tmp_name}-pre.json", world.tmp / f"{tmp_name}-link.json", world.tmp / f"{tmp_name}-post.json"
+    pre.write_text(json.dumps(rec, indent=1, sort_keys=True) + "\n")
+    lf.write_text(json.dumps(link))
+    rp = results or good_results(world, tmp_name)
+    rc = PR.main(["link", "--record", str(pre), "--windows-link", str(lf), "--windows-results", str(rp), "--out", str(out)])
+    return rc, out, lf
+
+
+def test_the_post_sign_record_takes_the_windows_links_from_the_signing_link_and_names_its_hash(world):
+    rc, out, lf = make_link(world, windows_pre(world), windows_link(world))
+    assert rc == 0
+    post = json.loads(out.read_text())
+    assert post["stage"] == "postsign" and post["windows_signing_link_sha256"] == PR.sha256_file(str(lf))
+    assert post["signed_links"]["windows-x64 (msi)"] == {"unsigned_sha256": T.ARTIFACTS["windows-x64 (msi)"], "signed_sha256": "5" * 64}
+    assert verify(world, post, stage="postsign", extra=["--artifact", "windows-x64 (nsis exe)=" + "6" * 64]) == 0
+    assert verify(world, post, stage="postsign", extra=["--artifact", "windows-x64 (nsis exe)=" + T.ARTIFACTS["windows-x64 (nsis exe)"]]) == 1
+
+
+@pytest.mark.parametrize("name,change", [
+    ("another prebuild manifest", lambda l: l.update(prebuild_manifest_sha256="0" * 64)),
+    ("another commit", lambda l: l["source"].update(commit="9" * 40)),
+    ("unsigned payloads that are not the record's", lambda l: l["payloads"][0].update(unsigned_sha256="0" * 64)),
+    ("a payload missing", lambda l: l["payloads"].pop()),
+    ("an arm64 link", lambda l: l.update(arch="arm64")),
+    ("another schema", lambda l: l.update(schema="redevops.windows-signing-link/2")),
+])
+def test_a_signing_link_that_is_not_of_this_record_is_refused(world, name, change, capsys):
+    link = windows_link(world)
+    change(link)
+    assert make_link(world, windows_pre(world), link, "bad")[0] == 1, name
+
+
+def test_the_final_release_manifest_must_name_the_signed_windows_installers_and_no_arm64_file(world, tmp_path):
+    rc, out, _ = make_link(world, windows_pre(world), windows_link(world))
+    man = {"platforms": {"macos": [{"name": "Agentic.Apps.R0-prime_0.1.9_aarch64.dmg", "sha256": "7" * 64}], "windows-x64": [{"name": "Agentic.Apps.R0-prime_0.1.9_x64_en-US.msi", "sha256": "5" * 64},
+                                                                                                              {"name": "Agentic.Apps.R0-prime_0.1.9_x64-setup.exe", "sha256": "6" * 64}]}}
+    mp = tmp_path / "man.json"
+    mp.write_text(json.dumps(man))
+    check = lambda: PR.main(["manifest-check", "--manifest", str(mp), "--record", str(out)])      # noqa: E731
+    assert check() == 0
+    good = json.loads(json.dumps(man))
+    man["platforms"]["windows-x64"][0]["sha256"] = T.ARTIFACTS["windows-x64 (msi)"]                  # the UNSIGNED installer in the manifest
+    mp.write_text(json.dumps(man))
+    assert check() == 1
+    man = json.loads(json.dumps(good))
+    man["platforms"]["windows-x64"].pop()                                                             # one missing
+    mp.write_text(json.dumps(man))
+    assert check() == 1
+    man = json.loads(json.dumps(good))
+    man["platforms"]["windows-arm64"] = [{"name": "Agentic.Apps.R0-prime_0.1.9_arm64_en-US.msi", "sha256": "8" * 64}]
+    mp.write_text(json.dumps(man))
+    assert check() == 1
+    mp.write_text(json.dumps(good))
+    assert check() == 0
+
+
+def test_the_publication_check_ties_the_signing_link_and_the_post_sign_results_to_the_record(world, tmp_path):
+    import windows_prebuild_manifest as wpm_
+    rc, out, lf = make_link(world, windows_pre(world), windows_link(world))
+    res = world.tmp / "x-results.json"                                                                  # the file the record was made with
+    args = lambda: ["windows-link-check", "--record", str(out), "--link", str(lf), "--results", str(res)]      # noqa: E731
+    assert PR.main(args()) == 0
+    good = res.read_text()
+    res.write_text(json.dumps({"arch": "x64", "results": [{"name": n, "status": "FAIL"} for n in wpm_.POST_SIGN_ROWS], "problems": ["x"]}))
+    assert PR.main(args()) == 1
+    res.write_text(good)
+    other = json.loads(lf.read_text())
+    other["installers"]["msi"]["signed_sha256"] = "9" * 64
+    lf.write_text(json.dumps(other))
+    assert PR.main(args()) == 1                                                                         # a link other than the one the record names
+
+
+def test_results_other_than_the_ones_the_record_was_made_with_are_refused_even_when_every_row_passes(world, capsys):
+    """Found in review: only 'every row PASS' was checked, so a hand-written results file with one passing row could stand for the post-signing qualification."""
+    import windows_prebuild_manifest as wpm_
+    rc, out, lf = make_link(world, windows_pre(world), windows_link(world))
+    res = world.tmp / "x-results.json"
+    args = ["windows-link-check", "--record", str(out), "--link", str(lf), "--results", str(res)]
+    assert PR.main(args) == 0
+    res.write_text(json.dumps({"results": [{"name": "a", "status": "PASS"}], "problems": []}))                          # a different file: not the record's hash
+    assert PR.main(args) == 1 and "windows_post_sign_results_sha256" in capsys.readouterr().err
+    short = world.tmp / "short.json"
+    short.write_text(json.dumps({"results": [{"name": n, "status": "PASS"} for n in wpm_.POST_SIGN_ROWS[:2]], "problems": []}))
+    assert make_link(world, windows_pre(world), windows_link(world), "short", results=short)[0] == 1                      # the record is not made from partial results
+    failing = world.tmp / "failing.json"
+    failing.write_text(json.dumps({"results": [{"name": n, "status": "PASS"} for n in wpm_.POST_SIGN_ROWS], "problems": ["a problem"]}))
+    assert make_link(world, windows_pre(world), windows_link(world), "failing", results=failing)[0] == 1
+    rc2 = PR.main(["link", "--record", str(world.tmp / "x-pre.json"), "--windows-link", str(lf), "--out", str(world.tmp / "nope.json")])
+    assert rc2 == 1 and "--windows-results" in capsys.readouterr().err
