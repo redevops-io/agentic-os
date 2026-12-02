@@ -1911,7 +1911,13 @@
    "require_equals": {
     "ui.override": false
    },
-   "class": "installed-test"
+   "class": "installed-test",
+   "forbid_checks": [
+    "C1b the intake is slow to build: a second window is told \"loading\" (no items, no all-clear, the app's sentence, no dismiss), and the reminders appear by themselves with no reload"
+   ],
+   "require_status": {
+    "C1b the intake is slow to build: \"loading\" is no all-clear and the reminders appear without a reload": "unsupported"
+   }
   },
   {
    "id": "damaged-approval-store",
