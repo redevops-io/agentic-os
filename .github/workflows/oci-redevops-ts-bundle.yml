@@ -85,6 +85,12 @@ jobs:
             docker buildx imagetools inspect "$ref" >/dev/null || { echo "missing: $ref"; exit 1; }
           done
 
+      - name: Privacy gate - no personal or secret data in the compose application about to be published
+        env:
+          PRIVACY_DENYLIST: ${{ secrets.PRIVACY_DENYLIST }}
+          PRIVACY_PUBLIC_EMAILS: ${{ vars.PRIVACY_PUBLIC_EMAILS }}
+        run: python3 -I scripts/release/privacy_scan.py scan --require-denylist deploy/combined/compose.bundle.yml
+
       - name: Publish the compose application (every referenced image pinned to a digest)
         working-directory: deploy/combined
         run: |
