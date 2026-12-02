@@ -16,13 +16,19 @@ results = []; T0 = time.time()
 
 
 def record(name, status, detail=""):
-    results.append({"name": name, "status": status, "detail": str(detail)[:600]})
-    print(f"{status:<12}{name}" + (f"  | {str(detail)[:400]}" if detail else "").replace("\n", " / "), flush=True)
+    results.append({"name": name, "status": status, "detail": str(detail)[:900]})
+    print(f"{status:<12}{name}" + (f"  | {str(detail)[:800]}" if detail else "").replace("\n", " / "), flush=True)
+
+
+class NotTested(Exception):
+    """The run could not exercise what the check names: recorded UNSUPPORTED with the reason, never as a pass."""
 
 
 def check(name, fn):
     try:
         record(name, "PASS", fn() or "")
+    except NotTested as e:
+        record(name, "UNSUPPORTED", str(e))
     except Exception as e:  # noqa: BLE001
         record(name, "FAIL", f"{type(e).__name__}: {e}")
 
@@ -62,21 +68,43 @@ if os.environ.get("NATIVE_DRIVER"):
     cmd += ["--native-driver", os.environ["NATIVE_DRIVER"]]
 drv_log = open(os.path.join(home, "tauri-driver.log"), "wb")
 td = subprocess.Popen(cmd, env=env, stdout=drv_log, stderr=subprocess.STDOUT)
-time.sleep(3)
+DRIVER_DEADLINE_S = 60.0
+
+
+def driver_ready():
+    """None when the WebDriver answers its status request, else why not. An open port is NOT enough: tauri-driver listens before the
+    platform's own driver behind it does, and then drops the session request. /status is passed on to that driver."""
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:4444/status", timeout=3) as r:
+            return None if r.status == 200 else f"HTTP {r.status}"
+    except Exception as e:  # noqa: BLE001 - refused, dropped, a gateway error: not ready yet
+        return f"{type(e).__name__}: {e}"
+
+
+_end = time.monotonic() + DRIVER_DEADLINE_S
+while True:
+    why = driver_ready()
+    if why is None:
+        break
+    if td.poll() is not None or time.monotonic() >= _end:
+        drv_log.flush()
+        record("the launcher window opens with its controls", "FAIL", f"timed out after {DRIVER_DEADLINE_S:.0f} s waiting for the WebDriver to answer /status "
+               f"(tauri-driver exit {td.poll()}; {why}): " + open(drv_log.name, errors="replace").read()[-800:])
+        finish()
+    time.sleep(0.2)
 driver = None
 
 
 def sidecars():
-    """PIDs of running sidecar processes started from this installation."""
+    """PIDs of running sidecar processes (by name, on a throwaway machine). A tool that cannot be run is an error, never "none"."""
     name = "redevops-sidecar"
-    try:
-        if sys.platform == "win32":
-            o = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {name}.exe", "/FO", "CSV", "/NH"], capture_output=True, text=True).stdout
-            return [l for l in o.splitlines() if name in l]
-        o = subprocess.run(["pgrep", "-f", name], capture_output=True, text=True).stdout
-        return [p for p in o.split() if p.strip()]
-    except Exception:  # noqa: BLE001
-        return []
+    if sys.platform == "win32":
+        r = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {name}.exe", "/FO", "CSV", "/NH"], capture_output=True, text=True, check=True)
+        return [l for l in r.stdout.splitlines() if name in l]
+    r = subprocess.run(["pgrep", "-f", name], capture_output=True, text=True)
+    if r.returncode not in (0, 1):                       # 1: no process matches
+        raise RuntimeError(f"pgrep exited {r.returncode}: {r.stderr.strip()}")
+    return [p for p in r.stdout.split() if p.strip()]
 
 
 def listening(port):
@@ -130,6 +158,7 @@ def t_start():
     m = re.search(r"Running at (http://127\.0\.0\.1:(\d+))", t); assert m, t[:200]
     state["origin"], state["port"] = m.group(1), int(m.group(2))
     assert listening(state["port"]), "nothing listens on the port the window names"
+    assert sidecars(), "the control plane runs but no sidecar process is found: the later 'no sidecar is left' checks could not fail"
     return t.replace("\n", " ")[:120]
 
 
@@ -144,8 +173,6 @@ def t_serves():
 
 
 def t_handoff():
-    if not sys.platform.startswith("linux"):
-        return "the browser hand-off is performed by the operating system here and was not intercepted"
     for _ in range(20):
         if os.path.exists(opened):
             break
@@ -188,28 +215,79 @@ def t_stop():
     return text("out").replace("\n", " ")[:100]
 
 
+def launcher_pids():
+    """PIDs of running launcher processes (by executable name, on a throwaway machine)."""
+    if sys.platform == "win32":
+        r = subprocess.run(["tasklist", "/FI", "IMAGENAME eq agentic-r0prime.exe", "/FO", "CSV", "/NH"], capture_output=True, text=True, check=True)
+        return [int(l.split('","')[1]) for l in r.stdout.splitlines() if l.lower().startswith('"agentic-r0prime.exe"')]
+    r = subprocess.run(["ps", "-eo", "pid=,args="], capture_output=True, text=True, check=True)
+    rows = [l.split(None, 1) for l in r.stdout.splitlines()]
+    return [int(row[0]) for row in rows if len(row) == 2 and os.path.basename(row[1].split()[0]) == "agentic-r0prime"]
+
+
+def stopped_within(port, seconds):
+    end = time.monotonic() + seconds
+    while True:
+        if not listening(port) and not sidecars():
+            return True
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.5)
+
+
+def related_processes():
+    """For a failure message: is it the launcher that still runs (the driver did not end the app it started), or only its service?"""
+    if sys.platform == "win32":
+        r = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True)
+        return "; ".join(l.split('","')[0].strip('"') + " " + l.split('","')[1] for l in r.stdout.splitlines() if re.search(r"agentic|redevops", l, re.I))[:500]
+    r = subprocess.run(["ps", "-eo", "pid=,ppid=,args="], capture_output=True, text=True)
+    return "; ".join(" ".join(l.split())[:140] for l in r.stdout.splitlines() if re.search(r"agentic-r0prime|redevops-sidecar|AppRun|AppImage", l))[:500]
+
+
 def t_quit_cleans_up():
     driver.find_element(By.ID, "start").click()
     WebDriverWait(driver, 180).until(lambda d: "Running at" in text("out") or text("out").startswith("Error"))
     port = int(re.search(r"127\.0\.0\.1:(\d+)", text("out")).group(1)); assert listening(port)
+    state["quit_port"] = port
+    assert launcher_pids(), "the running launcher is not found by name: whether the driver ended it could not be told"
     driver.quit()
-    for _ in range(60):
-        if not listening(port) and not sidecars():
-            break
-        time.sleep(0.5)
-    assert not listening(port) and not sidecars(), "the control plane outlived the launcher window"
-    return "closing the window stopped the control plane it started"
+    if stopped_within(port, 30):
+        return "ending the session ended the application and its control plane"
+    if launcher_pids():
+        # seen on the AppImage run from its self-extracting file: the driver ends the wrapper it started, not the application below it.
+        # An application that still runs rightly keeps its control plane, so nothing about closing it has been tested.
+        raise NotTested("the driver ended its session and the launcher itself is still running: the application was never closed | " + related_processes())
+    raise AssertionError("the control plane outlived the launcher window | still running: " + related_processes())
+
+
+def t_tether():
+    port = state["quit_port"]
+    left = launcher_pids()
+    for pid in left:                                     # the application this run started, by pid
+        if sys.platform == "win32":
+            subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
+        else:
+            os.kill(pid, 15)
+    assert stopped_within(port, 60), "the control plane outlived its launcher process | still running: " + related_processes()
+    assert not launcher_pids(), "the launcher did not end"
+    return ("ended the launcher process(es) the driver had left: " if left else "the driver had already ended the launcher process: ") + "the port closed and no sidecar is left"
 
 
 check('"Check this device" runs the readiness report in the window', t_check)
 check('"Start & open" starts the control plane and names its address', t_start)
 if "port" in state:
     check("the control plane the window started serves the UI and refuses a caller without the session", t_serves)
-    check("the browser hand-off happens, and the one-time code is not put on a command line", t_handoff)
+    if sys.platform.startswith("linux"):
+        check("the browser hand-off happens, and the one-time code is not put on a command line", t_handoff)
+    else:                                                # it used to be recorded as PASS here without looking at anything
+        record("the browser hand-off happens, and the one-time code is not put on a command line", "UNSUPPORTED",
+               "the hand-off is performed by the operating system here and is not intercepted: nothing about it was checked")
     check("pressing Start again does not start a second control plane", t_start_twice)
     check('"About / Legal" opens with the licence texts and returns', t_about)
     check('"Stop" stops it: the port closes and no sidecar is left', t_stop)
-    check("closing the window stops a running control plane", t_quit_cleans_up)
+    check("ending the WebDriver session that holds the window stops the running control plane (not a person closing the window)", t_quit_cleans_up)
+    if "quit_port" in state:
+        check("when the launcher process ends, the control plane it started stops", t_tether)
 try:
     driver.quit()
 except Exception:  # noqa: BLE001
