@@ -183,6 +183,20 @@ def judge_gate(gate: Dict[str, Any], path: Path, variant: str) -> List[Dict[str,
         found = any(h.startswith(normalise(gate, want[:-1])) for h in have) if want.endswith("*") else normalise(gate, want) in have
         if not found:
             out.append({"status": "missing", "check": want, "detail": "a required check is not in the result"})
+    if isinstance(doc, dict):
+        # A mandatory gate never passes through a skipped test: a skip is not a pass, and the count of tests a script skipped is a finding whatever else it reports.
+        skipped = [v for v in (doc.get("skipped"), (doc.get("summary") or {}).get("skipped") if isinstance(doc.get("summary"), dict) else None) if isinstance(v, int) and not isinstance(v, bool)]
+        if any(v > 0 for v in skipped):
+            out.append({"status": "fail", "check": "skipped", "detail": f"{max(skipped)} tests were skipped: a skipped test is not a pass, and a mandatory gate has none"})
+    names_in_result = {c for c, _ in rows}
+    for name in gate.get("forbid_checks", []):
+        if normalise(gate, name) in {normalise(gate, c) for c in names_in_result}:
+            out.append({"status": "fail", "check": name, "detail": "a check that this variant cannot run is in its result: it was reported by something else than the candidate under test"})
+    status_of = {normalise(gate, c): st for c, st in rows}
+    for name, want in gate.get("require_status", {}).items():
+        got = status_of.get(normalise(gate, name))
+        if got != want:
+            out.append({"status": "fail", "check": name, "detail": f"this check must be reported as {want}, not {got}"})
     for key in gate.get("require_keys", []):
         if not (isinstance(doc, dict) and doc.get(key)):
             out.append({"status": "missing", "check": key, "detail": f"{path.name} has no '{key}'"})
