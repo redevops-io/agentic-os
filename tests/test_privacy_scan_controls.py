@@ -58,3 +58,10 @@ def test_no_personal_term_is_written_in_the_script():
     text = SCAN.read_text(encoding="utf-8")
     assert "EXTRA = [" in text and "TERMS_FILE" in text
     assert not re.search(r"/Users/[A-Za-z]", text)                   # no home folder of anybody is written in the script
+
+
+def test_the_installer_scan_shares_no_pin_or_exception_with_the_publication_gate():
+    """scripts/release/privacy_scan.py carries exact pins (PX-1, PX-3) for the publication gate. This scan, which opens installers, imports nothing from it and has none."""
+    text = SCAN.read_text(encoding="utf-8")
+    assert not re.search(r"PX-\d|pins_applied|scripts[./]release|import privacy_scan", text)
+    assert "allowlist" not in text.lower() and "denylist" not in text.lower()          # its only list of terms is the owner's terms file, and a finding is never waived

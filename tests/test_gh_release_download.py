@@ -19,7 +19,7 @@ def run(tmp_path, answers):
     bin_dir.mkdir()
     counter = tmp_path / "calls"
     counter.write_text("0")
-    script = ["#!/bin/sh", f'n=$(cat "{counter}"); n=$((n+1)); echo $n > "{counter}"', 'case $n in']
+    script = ["#!/bin/sh", f'n=$(cat "{counter}"); n=$((n+1)); echo $n > "{counter}"; echo "$@" >> "{tmp_path}/args"', 'case $n in']
     for i, (status, text) in enumerate(answers, 1):
         script.append(f"  {i}) echo '{text}' >&2; exit {status} ;;")
     script.append(f"  *) echo '{answers[-1][1]}' >&2; exit {answers[-1][0]} ;;")
@@ -37,6 +37,13 @@ SERVER = (1, "HTTP 500 (https://api.github.com/repos/o/r/releases/assets/1)")
 
 def test_a_server_error_that_goes_away_is_retried_and_succeeds(tmp_path):
     assert run(tmp_path, [SERVER, SERVER, (0, "")]) == (0, 3)
+
+
+def test_a_retry_overwrites_what_the_failed_try_left_behind(tmp_path):
+    """The privacy job of #984 failed twice over: HTTP 500 on the second asset, then the retry died on 'already exists' for the first."""
+    assert run(tmp_path, [SERVER, (0, "")]) == (0, 2)
+    first, second = (tmp_path / "args").read_text().splitlines()
+    assert "--clobber" not in first and second.endswith("--clobber")
 
 
 def test_a_server_error_that_stays_is_status_75_not_a_finding_about_the_release(tmp_path):

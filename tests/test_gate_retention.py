@@ -27,7 +27,7 @@ WORKFLOW = (REPO / ".github" / "workflows" / "desktop-candidate-acceptance.yml")
 FLOOR_CANDIDATE = {"native-check", "dashboards", "data-seed", "data-kept", "state-kept", "retained", "user-context", "functional-gate", "hostile-extraction",
                    "demo-isolation-http", "demo-isolation-ui", "ui-workflow", "context-ui", "pending-ui", "open-screens", "open-screens-webkit", "model-pending",
                    "launcher-window-windows", "launcher-window-linux", "launcher-window-appimage",
-                   "failure-states", "approval-records", "approval-records-webkit", "damaged-approval-store", "sentinel-environment", "ui-identity"}
+                   "failure-states", "approval-records", "approval-records-webkit", "capture-ui", "damaged-approval-store", "sentinel-environment", "ui-identity"}
 FLOOR_MANUAL = {"independent-blackbox", "realmodel-public", "realmodel-pack", "realmodel-pack2", "realmodel-pack3", "model-pending-real", "mcp-installed", "native-approval-rehearsal",
                 "native-approval-person", "macos-launcher-window-person", "gate-s-automatic", "gate-s-s6-person", "published-artifacts-acceptance", "privacy-scan",
                 "appimage-window-close-person-amd64", "appimage-window-close-person-arm64"}
@@ -720,3 +720,10 @@ def test_the_report_carries_an_evidence_record_by_class(tree):
     assert {"installed-test", "real-model", "manual", "independent-black-box", "real-service", "simulator"} <= set(rec["by_class"]) and "unclassified" not in rec["by_class"]
     assert all(v["blocking"] == 0 for v in rec["by_class"].values())
     assert any("all Claude" in x for x in rec["limitations"])
+
+
+def test_capture_ui_is_eight_checks_on_every_system_with_the_source_only_one_listed_unsupported():
+    g = gate("capture-ui")
+    assert len(g["required"]) == 8 and g["min_pass"] == 7 and g.get("variants") is None and g["require_equals"] == {"ui.override": False}
+    c1b = g["allowed_unsupported"][0]["check"]
+    assert c1b in g["required"] and c1b.startswith("C1b ")

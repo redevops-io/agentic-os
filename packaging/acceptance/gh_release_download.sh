@@ -10,7 +10,9 @@ tries="${GH_DOWNLOAD_TRIES:-4}"
 pause="${GH_DOWNLOAD_PAUSE:-15}"
 n=1
 while :; do
-  out="$(gh release download "$@" 2>&1)"
+  # A try that failed part-way leaves files behind, and gh refuses to overwrite them ("already exists"), which would turn a retry into a second failure (seen in the
+  # privacy job of #984: the first try got one asset, then HTTP 500 on the next; the second try died on the first asset). From the second try on, --clobber.
+  if [ "$n" -gt 1 ]; then out="$(gh release download "$@" --clobber 2>&1)"; else out="$(gh release download "$@" 2>&1)"; fi
   rc=$?
   [ -n "$out" ] && printf '%s\n' "$out" >&2
   [ "$rc" -eq 0 ] && exit 0

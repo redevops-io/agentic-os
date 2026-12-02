@@ -104,12 +104,27 @@ jobs:
             echo "publish_skipped=1" >> "$GITHUB_ENV"
           fi
 
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        if: env.publish_skipped != '1'
+        with:
+          persist-credentials: false
+
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
         if: env.publish_skipped != '1'
         with:
           pattern: snap-*
           path: snaps
           merge-multiple: true
+
+      - name: Privacy gate - no personal or secret data in any snap about to be published
+        if: env.publish_skipped != '1'
+        env:
+          PRIVACY_DENYLIST: ${{ secrets.PRIVACY_DENYLIST }}
+          PRIVACY_PUBLIC_EMAILS: ${{ vars.PRIVACY_PUBLIC_EMAILS }}
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq 7zip msitools squashfs-tools
+          python3 -I scripts/release/privacy_scan.py scan --require-open --require-denylist snaps
+          (cd snaps && sha256sum -- *.snap) > "$RUNNER_TEMP/scanned.sha256"
 
       - name: Install snapcraft
         if: env.publish_skipped != '1'
@@ -120,6 +135,8 @@ jobs:
         env:
           SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
         run: |
+          # the bytes uploaded are the bytes scanned
+          (cd snaps && sha256sum --check --strict "$RUNNER_TEMP/scanned.sha256")
           for f in snaps/*.snap; do
             echo "uploading $f to channel edge"
             snapcraft upload "$f" --release=edge

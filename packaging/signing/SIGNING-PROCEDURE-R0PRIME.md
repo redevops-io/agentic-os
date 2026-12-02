@@ -298,6 +298,22 @@ python3 -I scripts/release/privacy_scan.py stage --into "$BASE/upload" "EVIDENCE
 
 Run it on the operator's machine (the running account name is then checked too) with `PRIVACY_DENYLIST_FILE` naming a private list of terms kept outside the repository, if there is one. The same gate runs in `verify_signed.py release-manifest`, in `release-publish` before anything is published, and in `published-artifacts-acceptance` over the live release. A finding on a file that is already published is reported to the owner; published files are not replaced without the owner's decision.
 
+### REQUIRED at the next real signing run: the redaction at source has not yet run in a real signing
+
+The redaction was tested with synthetic evidence and by replaying earlier evidence through it; no real signing run has used it. The next one does, and the release does not proceed until every line below is recorded as passed for each signed platform (macOS; Windows x64; Windows arm64 if signed).
+
+| # | Pass criterion |
+|---|---|
+| R1 | The scripts that ran contain the redaction: `signing-common.sh` and the signing script used have the sha256 the scope file binds, and both name `r0p_privacy_redact`. |
+| R2 | The script ended with exit status 0 and wrote `EVIDENCE.txt` (so `r0p_privacy_assert` passed). A stop with a `privacy:` message is a FAIL: nothing is edited by hand and nothing is re-run without the owner. |
+| R3 | The redaction took effect: the macOS `EVIDENCE.txt` has `<home>` in its `ledger:` line and `<user>` as the owner in every `ls -l` block. |
+| R4 | `env -i PATH=/usr/bin:/bin LOGNAME=runner python3 -I scripts/release/privacy_scan.py scan EVIDENCE.txt` prints `0 findings` (the shapes alone, as CI sees it). |
+| R5 | The same scan on the operator's machine with `--require-denylist` and `PRIVACY_DENYLIST_FILE` prints `0 findings`. |
+| R6 | `verify_signed.py` gives the same result for the run as it did before the redaction existed: the lines it requires (notary status, stapling, ledger, release commit, signer subject) are intact. |
+| R7 | `TRANSCRIPT.txt`, `codesign/`, `notary/` and `verify/` are not redacted: none of them is in the staged upload directory. |
+
+Record the result of R1 to R7, the sha256 of each `EVIDENCE.txt` and the two scan summary lines with the release's qualification evidence.
+
 ---------------------------------------------------------------------------------------------------------------------------------------
 
 ## 9. Abort and rollback rules
