@@ -26,8 +26,11 @@ _NS = "deploy-scan-fixture"
 def _context_exists() -> bool:
     if not shutil.which("kubectl"):
         return False
-    out = subprocess.run(["kubectl", "config", "get-contexts", "-o", "name"],
-                          capture_output=True, text=True, timeout=10)
+    try:
+        out = subprocess.run(["kubectl", "config", "get-contexts", "-o", "name"],
+                             capture_output=True, text=True, timeout=10)
+    except subprocess.TimeoutExpired:      # raised at collection, it aborted every per-app suite of a CI run ("Interrupted: 1 error during collection"): no answer is "not present"
+        return False
     return _CTX in out.stdout.splitlines()
 
 

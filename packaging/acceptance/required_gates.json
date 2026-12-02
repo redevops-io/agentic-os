@@ -1883,6 +1883,37 @@
    "class": "installed-test"
   },
   {
+   "id": "capture-ui",
+   "script": "capture_ui.mjs",
+   "file": "capture_ui_result.json",
+   "proves": "a saved reminder that is due is in the first Today after a restart; a note that cannot be saved is never shown as saved, the app says why in one line that cannot be dismissed and the headline is no all-clear; the person's retry is saved and is in the file (8 checks on every system; C1b, a slow disk, is a source-only check and an installed sidecar reports it UNSUPPORTED)",
+   "arrives_with": "#986 (capture_ui.mjs, head 78d33a2c) with #995 (capture.db is explained and kept, head 4ffd8dfb) and the UI of redevops-projects #53 (head 58099cc)",
+   "list": "results",
+   "id_key": "name",
+   "status": "status",
+   "min_pass": 7,
+   "required": [
+    "C0 a healthy installation: the box is there, a reminder is saved and acknowledged, and no line says the notes cannot be read",
+    "C1 the service is restarted: a saved reminder that is due is in the FIRST Today the new page draws, and the headline counts it; the page is never reloaded",
+    "C2 the saved notes become unreadable while Today is open: a note that cannot be saved is not shown as saved, its words stay in the box, and the app's sentence is shown",
+    "C3 Today says, in the owner's words and in one line that cannot be dismissed, that reminder status is unavailable, and the headline is no all-clear",
+    "C4 the notes are readable again and the person retries with the words still in the box: it is saved, the line goes, and the page is never reloaded",
+    "C5 what the person retried is in the file, not only in the memory of the running app",
+    "C1b the intake is slow to build: \"loading\" is no all-clear and the reminders appear without a reload",
+    "no uncaught page error"
+   ],
+   "allowed_unsupported": [
+    {
+     "check": "C1b the intake is slow to build: \"loading\" is no all-clear and the reminders appear without a reload",
+     "reason": "an installed sidecar cannot be given a slow disk from here: C1b runs on a source sidecar only, and the unit tests cover it (the installed run records it UNSUPPORTED, never PASS)"
+    }
+   ],
+   "require_equals": {
+    "ui.override": false
+   },
+   "class": "installed-test"
+  },
+  {
    "id": "damaged-approval-store",
    "script": "damaged_store.py",
    "file": "damaged-store/damaged-store.json",
@@ -2880,7 +2911,8 @@
  "evidence_inputs": [
   "variant.json",
   "state_before.json",
-  "pending-ui-evidence"
+  "pending-ui-evidence",
+  "capture-ui-evidence"
  ],
  "manual_inputs": [],
  "negative_controls": [

@@ -1,6 +1,7 @@
 """The sibling licence-tag verifier passes on the prepared tags (when the workspace clones are present) and fails closed on anything else."""
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -11,7 +12,20 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts" / "release"))
 import verify_sibling_licences as v  # noqa: E402
 
-WORK = Path("/Users/arybach/qualification/0.6.0-rc1/xrepo/work-t1")
+
+def _account_home() -> Path:
+    """The account's home from the password database, not $HOME: the clean test environment (scripts/testenv/run_tests.sh) replaces HOME, and
+    the workspace clones live in the real one."""
+    try:
+        import pwd
+
+        return Path(pwd.getpwuid(os.getuid()).pw_dir)
+    except (ImportError, KeyError):
+        return Path.home()
+
+
+# the operator's workspace clones of the sibling tags; SIBLING_TAG_CLONES names another directory
+WORK = Path(os.environ.get("SIBLING_TAG_CLONES") or _account_home() / "qualification" / "0.6.0-rc1" / "xrepo" / "work-t1")
 
 
 @pytest.mark.skipif(not (WORK / "connectors" / ".git").exists(), reason="the workspace clones of the sibling tags are not here")

@@ -1,0 +1,52 @@
+# AFTER publication. Anyone with write access can still add or edit a release on the web page or with `gh`, past every gate; this finds that
+# and fails loudly. It prevents nothing and it changes nothing (read only). A finding means: it is public now, tell the owner.
+#   release   a release published or edited by a person (releases made with the workflow token raise no event; the schedule covers them,
+#             and assets added later raise no event either). The run uses the workflow file at the release's tag, the scanner of the
+#             default branch.
+#   schedule  daily, from the default branch: every release's notes and non-installer assets, and every asset of releases changed in 48 h
+#   dispatch  one release in full
+# It reads the private denylist secret. The secret reaches only this step's environment, as one "b64:" line; the scanner never prints a
+# term, a matched value or (with a denylist) a member name. Whoever can push a branch or tag here could change a workflow and read any
+# repository secret: only an environment with protected-branch rules closes that.
+name: publication-privacy-watch
+on:
+  release:
+    types: [published, edited, released, prereleased]
+  schedule:
+    - cron: "23 6 * * *"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Scan every asset of this release (empty: all releases, installers only where changed in the last 48 hours)"
+        required: false
+permissions:
+  contents: read
+concurrency:
+  group: publication-privacy-watch-${{ github.event.release.tag_name || inputs.release_tag || 'all' }}
+  cancel-in-progress: false
+jobs:
+  watch:
+    name: scan what is public
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Tools that open the installers
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq 7zip msitools squashfs-tools
+      - name: Scan the public releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRIVACY_DENYLIST: ${{ secrets.PRIVACY_DENYLIST }}
+          PRIVACY_PUBLIC_EMAILS: ${{ vars.PRIVACY_PUBLIC_EMAILS }}
+          WATCH_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
+        run: |
+          python3 -I scripts/release/publish.py watch --repo "$GITHUB_REPOSITORY" --require-denylist ${WATCH_TAG:+--tag "$WATCH_TAG"} --json privacy_watch.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        if: always()
+        with:
+          name: privacy-watch
+          path: privacy_watch.json
+          if-no-files-found: warn

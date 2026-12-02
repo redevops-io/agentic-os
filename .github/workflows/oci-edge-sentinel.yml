@@ -70,6 +70,37 @@ jobs:
               echo "ghcr.io/redevops-io/${NAME}:${t} already exists; tags are never moved"; exit 1
             fi
           done
+      - name: Privacy gate 1 of 3 - build the image locally from the same inputs; nothing is pushed
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a  # v7.3.0
+        with:
+          context: .
+          file: ${{ env.FILE }}
+          platforms: linux/amd64,linux/arm64
+          build-args: SOURCE_DATE_EPOCH=${{ steps.vars.outputs.sde }}
+          tags: |
+            ghcr.io/redevops-io/${{ env.NAME }}:${{ steps.vars.outputs.version }}
+            ghcr.io/redevops-io/${{ env.NAME }}:${{ steps.vars.outputs.version }}-${{ steps.vars.outputs.short }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/redevops-io/agentic-os
+            org.opencontainers.image.revision=${{ steps.vars.outputs.commit }}
+            org.opencontainers.image.version=${{ steps.vars.outputs.version }}
+            org.opencontainers.image.title=edge-sentinel
+            org.opencontainers.image.description=Edge Sentinel standalone: SOC dashboard and API over a CrowdSec core (built from the main line of redevops-io/agentic-os, not from the v0.6.x release line)
+            org.opencontainers.image.licenses=AGPL-3.0-or-later WITH Commons-Clause
+          annotations: |
+            index:org.opencontainers.image.source=https://github.com/redevops-io/agentic-os
+            index:org.opencontainers.image.revision=${{ steps.vars.outputs.commit }}
+            index:org.opencontainers.image.version=${{ steps.vars.outputs.version }}
+          outputs: type=oci,dest=${{ runner.temp }}/gate.image.tar,rewrite-timestamp=true
+          provenance: false
+          sbom: false
+      # The image is scanned BEFORE anything is pushed (identity and secret rules over its configuration and every layer, both platforms).
+      # The push below builds from the same builder cache; the third step proves the pushed configuration and layers are the scanned ones.
+      - name: Privacy gate 2 of 3 - no personal or secret data in the image about to be pushed
+        env:
+          PRIVACY_DENYLIST: ${{ secrets.PRIVACY_DENYLIST }}
+          PRIVACY_PUBLIC_EMAILS: ${{ vars.PRIVACY_PUBLIC_EMAILS }}
+        run: python3 -I scripts/release/image_gate.py scan-layout "$RUNNER_TEMP/gate.image.tar" --record "$RUNNER_TEMP/scanned-image.json" --image "ghcr.io/redevops-io/${NAME}" --require-denylist
       - name: Build and push (linux/amd64, linux/arm64; SBOM and max provenance attached by BuildKit)
         id: build
         uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a  # v7.3.0
@@ -95,6 +126,8 @@ jobs:
           outputs: type=image,push=true,rewrite-timestamp=true
           provenance: mode=max
           sbom: true
+      - name: Privacy gate 3 of 3 - the pushed image is the scanned image (before it is signed or announced)
+        run: python3 -I scripts/release/image_gate.py verify-pushed --record "$RUNNER_TEMP/scanned-image.json" --ref "ghcr.io/redevops-io/${NAME}@${{ steps.build.outputs.digest }}"
       - name: "Smoke test the pushed digest (amd64): refuses to start unconfigured, probes answer, anonymous requests are refused"
         run: |
           IMG="ghcr.io/redevops-io/${NAME}@${{ steps.build.outputs.digest }}"

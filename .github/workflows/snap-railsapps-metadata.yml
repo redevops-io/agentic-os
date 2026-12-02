@@ -73,6 +73,14 @@ jobs:
           mksquashfs extracted metadata-carrier.snap -noappend -comp xz
           ls -la metadata-carrier.snap
 
+      # the text this step publishes; the icon is an image and is not read by the gate
+      - name: Privacy gate - no personal or secret data in the listing text
+        if: env.push_skipped != '1'
+        env:
+          PRIVACY_DENYLIST: ${{ secrets.PRIVACY_DENYLIST }}
+          PRIVACY_PUBLIC_EMAILS: ${{ vars.PRIVACY_PUBLIC_EMAILS }}
+        run: python3 -I scripts/release/privacy_scan.py scan --require-denylist snap/snapcraft.yaml extracted/meta/snap.yaml
+
       - name: "Push the listing text to the Store (summary/description/icon only; no new revision)"
         if: env.push_skipped != '1'
         env:

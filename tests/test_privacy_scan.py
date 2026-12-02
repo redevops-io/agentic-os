@@ -5,6 +5,7 @@ Every name here is made up. Tokens and key blocks are assembled at run time, so 
 from __future__ import annotations
 
 import gzip
+import hashlib
 import io
 import json
 import lzma
@@ -478,11 +479,37 @@ def test_the_licence_allowance_is_the_passage_and_nothing_else(tmp_path):
     assert rules(scan(tmp_path, licence, "THIRD_PARTY_NOTICES.txt", env=term)).get("identity.denylist") is None       # a notices file
     elsewhere = deb({"usr/share/doc/app/LICENSE.md": licence + b"\nauthoring commits\n"})
     s = scan(tmp_path, elsewhere, "App.deb", env=term)                                                              # the same words elsewhere
-    assert set(rules(s)) == {"identity.denylist"} and any("LICENSE.md" in where for _, where, _ in s.findings)
+    assert set(rules(s)) == {"identity.denylist"} and any(re.search(r"member-\d+\.md", where) for _, where, _ in s.findings)   # opaque: a list is loaded
+    assert not any("LICENSE" in where for _, where, _ in s.findings)
     altered = licence.replace(passage, passage.replace(b"identities", b"accounts"))
     assert altered != licence
     assert "identity.denylist" in rules(scan(tmp_path, deb({"usr/share/doc/app/LICENSE.md": altered}), "App.deb", env=term))
     assert "identity.denylist" in rules(scan(tmp_path, passage, "EVIDENCE.txt", env=term))                           # evidence gets none
+
+
+def test_either_pinned_wording_is_allowed_from_either_checkout_and_only_as_a_whole_paragraph(tmp_path, monkeypatch):
+    """A synthetic second wording stands for the other line's paragraph, which this checkout's LICENSE.md does not contain."""
+    other = b"All authoring commits in this repository were made by Synthetic Author Zq,\nunder one identity."
+    monkeypatch.setattr(ps, "LICENSE_PASSAGE_SHA256", (*ps.LICENSE_PASSAGE_SHA256, hashlib.sha256(other).hexdigest()))
+    term = {"PRIVACY_DENYLIST": "Synthetic Author Zq"}
+    inside = deb({"usr/share/doc/app/LICENSE.md": b"# L\n\n" + other + b"\n\nmore\n"})
+    assert rules(scan(tmp_path, inside, "App.deb", env=term)) == {}
+    for text in (b"# L\n" + other + b"\n\nmore\n",                       # not a paragraph of its own
+                 b"# L\n\n" + other + b" And Synthetic Author Zq.\n\n",    # a longer paragraph
+                 b"# L\n\n" + other + b"\n\nSynthetic Author Zq\n"):        # the name again elsewhere
+        assert "identity.denylist" in rules(scan(tmp_path, deb({"usr/share/doc/app/LICENSE.md": text}), "App.deb", env=term)), text
+    assert "identity.denylist" in rules(scan(tmp_path, inside, "App.deb", env=term, license_file=tmp_path / "no-such-licence"))
+    assert "identity.denylist" in rules(scan(tmp_path, b"\n" + other + b"\n", "EVIDENCE.txt", env=term))
+
+
+def test_a_plain_file_named_like_an_archive_is_read_inside_installers_and_refused_as_evidence(tmp_path):
+    named = {"var/lib/dpkg/alternatives/builtins.7.gz": b"auto\n/usr/share/man/man7/builtins.7.gz\n"}
+    assert rules(scan(tmp_path, deb(named), "App.deb", require_open=True)) == {}
+    token = ("gh" + "p_" + DIGITS[:36]).encode()
+    assert "secret.github-token" in rules(scan(tmp_path, deb({"x/notes.gz": token}), "App.deb", require_open=True))     # still read
+    s = scan(tmp_path, deb({"x/real.7z": b"7z\xbc\xaf\x27\x1c\x00\x04"}), "App.deb", require_open=True)
+    assert "unscannable.installer-not-opened" in rules(s)                                                           # a real archive we cannot open
+    assert any(r.startswith("unscannable.") for r in rules(scan(tmp_path, b"auto\n", "builtins.7.gz")))
 
 
 # ------------------------------------------------------------------------------------------------ staging and the places that publish
@@ -556,6 +583,139 @@ def test_the_published_release_acceptance_scans_every_live_asset_and_cannot_skip
     job = workflow("published-artifacts-acceptance.yml")["jobs"]["privacy"]
     text = "\n".join(str(s.get("run", "")) for s in job["steps"])
     assert 'bash packaging/acceptance/gh_release_download.sh "$TAG" -R "$GITHUB_REPOSITORY" -D published/assets\n' in text      # no -p: the whole release; retried only on a GitHub 5xx
-    assert "privacy_scan.py scan --require-open --json privacy_scan.json published" in text
+    assert "privacy_scan.py scan --require-open ${REQUIRE_DENYLIST} --json privacy_scan.json published" in text
     assert "||" not in text and not job.get("if") and not any(s.get("continue-on-error") for s in job["steps"])
     assert not re.search(r"gh release (?!download)|gh api[^\n]*(-X|--method|-f |-F )", text)          # read only
+
+
+def jobs_naming_the_denylist():
+    for wf in sorted((ROOT / ".github/workflows").glob("*.yml")):
+        doc = yaml.safe_load(wf.read_text())
+        for name, job in (doc.get("jobs") or {}).items():
+            if "secrets.PRIVACY_DENYLIST" in yaml.safe_dump(job):
+                yield wf.name, doc, name, job
+
+
+def test_the_denylist_secret_reaches_only_the_step_that_scans_and_is_never_expanded_or_dumped():
+    """GitHub's masking is not relied on: the value is one opaque line, it is given to one step's environment, no command refers to it, and
+    no step that holds it traces its shell or prints its environment."""
+    seen = []
+    for wf, doc, name, job in jobs_naming_the_denylist():
+        assert "secrets.PRIVACY_DENYLIST" not in yaml.safe_dump({"env": doc.get("env"), "job_env": job.get("env")}), f"{wf}: not for a whole job"
+        for step in job["steps"]:
+            run = str(step.get("run", ""))
+            assert "secrets.PRIVACY_DENYLIST" not in run + yaml.safe_dump(step.get("with")), f"{wf}: never in a command or an action input"
+            assert not re.search(r"\$\{?PRIVACY_DENYLIST", run), f"{wf}: no command refers to the variable"
+            if "secrets.PRIVACY_DENYLIST" in yaml.safe_dump(step.get("env")):
+                seen.append(wf)
+                assert not re.search(r"set\s+-\w*x|bash\s+-\w*x|^\s*(env|printenv|export -p|set)\s*($|\|)", run, re.M), f"{wf}: no trace, no dump"
+                assert "xtrace" not in str(step.get("shell", "")) and " -x" not in str(step.get("shell", ""))
+                assert re.search(r"scripts/release/(privacy_scan\.py|publish\.py watch|image_gate\.py)", run), f"{wf}: the step that holds it scans"
+    assert {"release-publish.yml", "publication-privacy-watch.yml", "published-artifacts-acceptance.yml"} <= set(seen)
+
+
+def test_a_pull_request_never_gets_the_denylist():
+    """A pull_request run executes the pull request's own scripts, and its log is public."""
+    for wf, doc, name, job in jobs_naming_the_denylist():
+        triggers = doc.get(True, doc.get("on", {})) or {}
+        if "pull_request" in triggers or "pull_request_target" in triggers:
+            for step in job["steps"]:
+                value = (step.get("env") or {}).get("PRIVACY_DENYLIST")
+                if value is not None:
+                    assert value == "${{ github.event_name == 'workflow_dispatch' && secrets.PRIVACY_DENYLIST || '' }}", wf
+    selftest = (ROOT / ".github/workflows/privacy-gate-selftest.yml").read_text()
+    assert "secrets." not in selftest and "pull_request_target" not in selftest
+
+
+def test_every_publishing_workflow_requires_the_denylist_before_it_publishes():
+    publishes = {"release-publish.yml": "gh release create", "snap-railsapps.yml": 'snapcraft upload "$f"',
+                 "snap-railsapps-metadata.yml": "snapcraft upload-metadata metadata-carrier.snap",
+                 "oci-redevops-ts-bundle.yml": "compose.bundle.yml publish --app", "native-packaging.yml": None}
+    for wf, command in publishes.items():
+        if command is None or not (ROOT / ".github/workflows" / wf).is_file():
+            continue
+        for job in yaml.safe_load((ROOT / ".github/workflows" / wf).read_text())["jobs"].values():
+            runs = [str(s.get("run", "")) for s in job["steps"]]
+            publish = [i for i, r in enumerate(runs) if command in r]
+            if not publish:
+                continue
+            gates = [i for i, r in enumerate(runs) if "privacy_scan.py scan" in r and "--require-denylist" in r]
+            assert gates and gates[0] <= publish[0], wf
+            gate = job["steps"][gates[0]]
+            assert not gate.get("continue-on-error") and gate.get("if") == job["steps"][publish[0]].get("if") and "|| true" not in runs[gates[0]], wf
+            assert gate["env"]["PRIVACY_DENYLIST"] == "${{ secrets.PRIVACY_DENYLIST }}", wf
+
+
+def test_release_publish_proves_that_what_became_public_is_what_was_scanned():
+    steps = workflow("release-publish.yml")["jobs"]["publish"]["steps"]
+    runs = [str(s.get("run", "")) for s in steps]
+    gate = next(i for i, r in enumerate(runs) if "privacy_scan.py scan" in r)
+    create = next(i for i, r in enumerate(runs) if "gh release create" in r)
+    proof = next(i for i, r in enumerate(runs) if "THE PUBLIC RELEASE IS NOT WHAT WAS SCANNED" in r)
+    assert gate < create < proof and "scanned.sha256" in runs[gate] and "release-notes.md" in runs[gate]
+    assert "--notes-file release-notes.md" in runs[create] and '--notes "' not in runs[create]
+    assert not steps[proof].get("continue-on-error") and not steps[proof].get("if")
+
+
+IMAGE_WORKFLOWS = [p.name for p in sorted((ROOT / ".github/workflows").glob("oci-*.yml"))
+                   if "type=image,push=true" in p.read_text()]
+
+
+def test_every_workflow_that_pushes_an_image_is_known_to_this_test():
+    assert len(IMAGE_WORKFLOWS) >= 4
+    for p in (ROOT / ".github/workflows").glob("*.yml"):
+        text = p.read_text()
+        if re.search(r"^\s*push:\s*true\b|type=image,push=true|docker push\b|imagetools create", text, re.M):
+            assert p.name in IMAGE_WORKFLOWS, f"{p.name} pushes an image without the gate"
+
+
+@pytest.mark.parametrize("name", IMAGE_WORKFLOWS)
+def test_an_image_is_built_scanned_pushed_and_proven_in_that_order(name):
+    for job_name, job in workflow(name)["jobs"].items():
+        steps = job.get("steps") or []
+        pushes = [i for i, s in enumerate(steps) if "type=image,push=true" in str((s.get("with") or {}).get("outputs"))]
+        if not pushes:
+            continue
+        assert len(pushes) == 1
+        push = pushes[0]
+        gate = next(i for i, s in enumerate(steps) if "type=oci,dest=" in str((s.get("with") or {}).get("outputs")))
+        scan_at = next(i for i, s in enumerate(steps) if "image_gate.py scan-layout" in str(s.get("run")))
+        proof = next(i for i, s in enumerate(steps) if "image_gate.py verify-pushed" in str(s.get("run")))
+        sign = next(i for i, s in enumerate(steps) if "cosign sign" in str(s.get("run")))
+        assert gate < scan_at < push < proof < sign, f"{name}:{job_name}"
+        strip = lambda w: {k: v for k, v in w.items() if k not in ("outputs", "provenance", "sbom")}
+        assert strip(steps[gate]["with"]) == strip(steps[push]["with"]), "the gate builds from exactly the inputs that are pushed"
+        assert steps[gate]["uses"] == steps[push]["uses"] and "push" not in steps[gate]["with"]["outputs"].replace("rewrite", "")
+        assert steps[gate]["with"]["provenance"] is False and steps[gate]["with"]["sbom"] is False
+        assert "--require-denylist" in steps[scan_at]["run"]
+        assert not any(steps[i].get("continue-on-error") or steps[i].get("if") for i in (gate, scan_at, proof))
+
+
+def test_the_image_gate_reads_a_layout_and_refuses_a_hit_without_writing_a_record(tmp_path):
+    import image_gate
+
+    def layout(files: dict[str, bytes]) -> Path:
+        blobs = {}
+
+        def blob(data: bytes) -> dict:
+            d = "sha256:" + hashlib.sha256(data).hexdigest()
+            blobs["blobs/sha256/" + d[7:]] = data
+            return {"digest": d, "size": len(data)}
+
+        manifest = {"config": blob(b'{"config": {"Env": ["APP_HOME=/app"]}}'), "layers": [blob(tar_bytes(files, mode="w:gz"))]}
+        index = {"manifests": [{**blob(json.dumps(manifest).encode()), "platform": {"os": "linux", "architecture": "amd64"}}]}
+        p = tmp_path / f"{len(list(tmp_path.iterdir()))}.image.tar"
+        p.write_bytes(tar_bytes({"index.json": json.dumps(index).encode(), **blobs}))
+        return p
+
+    env = {"PATH": "/usr/bin:/bin"}
+    run = lambda *a, **e: subprocess.run([sys.executable, "-I", str(ROOT / "scripts/release/image_gate.py"), *a], capture_output=True, text=True,
+                                         env={**env, **e}, timeout=120)
+    q = run("scan-layout", str(layout({"app/ok.txt": b"clean\n"})), "--record", str(tmp_path / "r.json"))
+    assert q.returncode == 0, q.stdout + q.stderr
+    rec = json.loads((tmp_path / "r.json").read_text())["platforms"]["linux/amd64"]
+    assert rec["config"].startswith("sha256:") and len(rec["layers"]) == 1
+    q = run("scan-layout", str(layout({"app/leak.txt": b"zqsynthetic\n"})), "--record", str(tmp_path / "r2.json"), PRIVACY_DENYLIST="zqsynthetic")
+    assert q.returncode == 1 and not (tmp_path / "r2.json").exists() and "zqsynthetic" not in q.stdout + q.stderr
+    q = run("scan-layout", str(layout({"app/ok.txt": b"clean\n"})), "--record", str(tmp_path / "r3.json"), "--require-denylist")
+    assert q.returncode == 1 and "denylist" in q.stderr
