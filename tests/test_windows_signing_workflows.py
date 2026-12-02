@@ -143,6 +143,8 @@ def test_the_candidate_acceptance_can_take_the_windows_installers_from_a_prebuil
     t = text("desktop-candidate-acceptance.yml")
     assert "windows_source_run_id" in t and "windows_source_artifact" in t and 'SRC_RUN="$WIN_SRC_RUN"; SRC_ART="$WIN_SRC_ARTIFACT"' in t
     assert "gh release download" not in t and t.count("gh_release_download.sh") == 2
+    # both the candidate job and the upgrade job take the Windows installers from that run (found on a Windows runner: the upgrade job did not)
+    assert t.count('SRC_RUN="$WIN_SRC_RUN"; SRC_ART="$WIN_SRC_ARTIFACT"') == 2 and t.count("WIN_SRC_RUN: ${{ inputs.windows_source_run_id }}") == 2
 
 
 def test_release_publish_requires_the_freeze_and_the_signing_link():

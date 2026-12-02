@@ -8,6 +8,7 @@ import hashlib
 import importlib.util
 import json
 import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -845,3 +846,22 @@ def test_a_skipped_test_in_a_mandatory_gate_fails_it_and_a_skip_is_not_counted_a
         write(path, passing_doc(gate("context-ui"), MAC))
     edit_json(path, lambda d: d["results"].__setitem__(0, dict(d["results"][0], status="SKIPPED")))
     assert [f for f in run(ev)["blocking"] if f["gate"] == "context-ui" and f["status"] in ("skipped", "missing")]       # a skipped row is not one of the passes either
+
+
+WINDOWS_ONLY = ["windows-x64 (msi)", "windows-x64 (nsis exe)"]
+
+
+def test_a_run_on_the_windows_variants_only_does_not_need_the_other_variants_evidence(tree):
+    """Found on a Windows runner: a gate that names macOS or Linux made the run 'misconfigured' once those variants were left out."""
+    ev, manual = tree
+    for d in list(ev.iterdir()):
+        if not any(slug(v) in d.name for v in WINDOWS_ONLY):
+            shutil.rmtree(d)
+    only = gr.evaluate(MANIFEST, "ci", ev, None, [], None, None, None, WINDOWS_ONLY)
+    assert only["verdict"] == "QUALIFIED", only["blocking"][:6]
+    everything = run(ev, manual)                                    # the same evidence, judged on all seven variants: the others are missing
+    assert everything["verdict"] != "QUALIFIED" and any(f["variant"] == MAC for f in everything["blocking"])
+    broken = ev / slug(WINDOWS_ONLY[0]) / gate("hostile-extraction")["file"]
+    broken.unlink()
+    again = gr.evaluate(MANIFEST, "ci", ev, None, [], None, None, None, WINDOWS_ONLY)
+    assert again["verdict"] != "QUALIFIED" and ("hostile-extraction", WINDOWS_ONLY[0], "fail") in blocking(again) | {(f["gate"], f["variant"], "fail") for f in again["blocking"]}

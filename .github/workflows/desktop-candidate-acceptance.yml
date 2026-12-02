@@ -419,6 +419,8 @@ jobs:
       PREVIOUS: ${{ matrix.variant.previous }}
       KIND: ${{ matrix.variant.kind }}
       VARIANT: ${{ matrix.variant.name }}
+      WIN_SRC_RUN: ${{ inputs.windows_source_run_id }}
+      WIN_SRC_ARTIFACT: ${{ inputs.windows_source_artifact }}
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
         with:
@@ -429,7 +431,13 @@ jobs:
       - name: Download the candidate installer and the published previous one
         shell: bash
         run: |
-          gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n "${{ matrix.variant.artifact }}" -D cand
+          SRC_RUN="$RUN_ID"; SRC_ART="${{ matrix.variant.artifact }}"
+          if [ "${{ runner.os }}" = Windows ] && [ -n "$WIN_SRC_RUN" ]; then      # the Windows installers of a prebuild or of a signing run, as in the candidate job
+            [ -n "$WIN_SRC_ARTIFACT" ] || { echo "windows_source_run_id needs windows_source_artifact"; exit 1; }
+            SRC_RUN="$WIN_SRC_RUN"; SRC_ART="$WIN_SRC_ARTIFACT"
+          fi
+          echo "installer source: run $SRC_RUN, artifact $SRC_ART"
+          gh run download "$SRC_RUN" -R "$GITHUB_REPOSITORY" -n "$SRC_ART" -D cand
           NEW="$(find cand -name "$FIND" -type f | head -1)"; [ -n "$NEW" ] || { echo "no $FIND in the candidate artifact"; exit 1; }
           mkdir -p new prev && cp "$NEW" "new/$(basename "$NEW" | tr ' ' '.')"
           bash packaging/acceptance/gh_release_download.sh "$FROM" -R "$GITHUB_REPOSITORY" -p "$PREVIOUS" -D prev

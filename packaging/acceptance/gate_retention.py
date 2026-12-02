@@ -468,7 +468,7 @@ def applies(entry: Dict[str, Any], variant: str, manifest: Dict[str, Any]) -> bo
     if wanted == "all":
         return True
     for w in wanted:
-        if w not in manifest["variants"]:
+        if w not in manifest.get("all_variants", manifest["variants"]):       # a run on some variants only still knows the others by name
             raise Misconfigured(f"gate {entry.get('id')} names the unknown variant {w!r}")
     return variant in wanted
 
@@ -511,7 +511,7 @@ def evaluate(manifest: Dict[str, Any], scope: str, evidence: Optional[Path], man
         unknown = [v for v in only_variants if v not in manifest["variants"]]
         if unknown:
             raise Misconfigured(f"--only-variants names variants the list does not have: {unknown}")
-        manifest = {**manifest, "variants": [v for v in manifest["variants"] if v in only_variants], "manual_gates": [g for g in manifest["manual_gates"] if g.get("variant") in only_variants and g["scope"] == "ci"]}
+        manifest = {**manifest, "all_variants": list(manifest["variants"]), "variants": [v for v in manifest["variants"] if v in only_variants], "manual_gates": [g for g in manifest["manual_gates"] if g.get("variant") in only_variants and g["scope"] == "ci"]}
     findings: List[Dict[str, Any]] = []
     satisfied: List[Dict[str, str]] = []
     standing: List[Dict[str, str]] = []
