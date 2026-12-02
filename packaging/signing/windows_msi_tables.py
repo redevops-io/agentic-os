@@ -14,13 +14,14 @@ tables. This comparison fails on any difference except the ones listed here, eac
 Not covered, and said so: the NSIS setup's own installer script (the 7-Zip build used here does not extract it), and the contents of the cabinet beyond the files in it."""
 import argparse
 import json
+import hashlib
 import os
 import re
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import windows_prebuild_manifest as wpm  # noqa: E402
@@ -75,26 +76,60 @@ def _clean(table: dict) -> dict:
 
 
 RANDOM_ID = re.compile(r"^(?:[A-Za-z]+_)?I[0-9a-f]{32}$")
-#: columns that carry nothing but a build's random identity or the order the files were put in the cabinet: dropped before the rows are compared
-IGNORED_COLUMNS = {"File": {"File", "Component_", "Sequence"}, "Component": {"Component", "ComponentId", "KeyPath"}}
+#: cells that carry nothing but a build's random identity (a component's GUID: new at every build) or the order the files were put in the cabinet: masked
+MASKED = {("Component", "ComponentId"): "<guid>", ("File", "Sequence"): "<seq>"}
 #: columns that hold 'ShortName|LongName' where the 8.3 short name is made up anew at every build (seen: '2y4d_fpm.md|NOTICES_MISSING.md'): only the long name is compared
 SHORT_LONG = {"File": {"FileName"}, "Directory": {"DefaultDir"}, "RemoveFile": {"FileName"}, "Shortcut": {"Name"}}
 COUNT_ONLY = {"MsiFileHash"}                  # hashes of files: a signed payload's differs, and the files themselves are compared byte for byte by windows_payload_compare.py
+REFINEMENTS = 6
 
 
-def _rows(name: str, tbl: dict) -> List[List[str]]:
-    """The rows of a table without what every build makes new: the bundler writes File, Component and Directory ids as 'I' plus 32 random hex digits (tauri-bundler uses
-    Uuid::new_v4), so those cells read '<id>' and the columns that are only identity are dropped. A changed custom action, property, registry entry or service still shows."""
-    cols = tbl["columns"]
-    keep = [i for i, c in enumerate(cols) if c not in IGNORED_COLUMNS.get(name, set())]
-    long_cols = {i for i, c in enumerate(cols) if c in SHORT_LONG.get(name, set())}
+def _prepare(tables: Dict[str, dict]) -> Dict[str, Tuple[List[str], List[List[str]]]]:
+    out = {}
+    for t, tbl in tables.items():
+        if t in COUNT_ONLY:
+            continue
+        cols = tbl["columns"]
+        rows = []
+        for r in tbl["rows"]:
+            row = []
+            for i, c in enumerate(cols):
+                v = str(r[i])
+                if c in SHORT_LONG.get(t, set()) and "|" in v:
+                    v = v.split("|", 1)[1]
+                if (t, c) in MASKED:
+                    v = MASKED[(t, c)]
+                row.append(v)
+            rows.append(row)
+        out[t] = (cols, rows)
+    return out
 
-    def cell(i, v):
-        v = str(v)
-        if i in long_cols and "|" in v:
-            v = v.split("|", 1)[1]
-        return "<id>" if RANDOM_ID.match(v) else v
-    return sorted([[cell(i, r[i]) for i in keep] for r in tbl["rows"]])
+
+def normalize(tables: Dict[str, dict]) -> Dict[str, dict]:
+    """Every random id the bundler writes (File, Component and Directory ids are 'I' plus 32 random hex digits: tauri-bundler uses Uuid::new_v4) becomes a LABEL that names what it is
+    by the graph around it, not a blank: the label of an id is a hash of every row it appears in, with the other ids in those rows replaced by their own labels, refined a few times.
+    Two builds of the same sources therefore give the same labels to the same file, component and directory, and a row that is re-pointed to another id (a custom action's source, a
+    component's directory, a file's component, a component's key path) reads differently. A cell that is not an id is compared as it is."""
+    prepared = _prepare(tables)
+    ids = sorted({v for cols, rows in prepared.values() for r in rows for v in r if RANDOM_ID.match(v)})
+    occurrences: Dict[str, List[Tuple[str, List[str]]]] = {i: [] for i in ids}
+    for t, (cols, rows) in prepared.items():
+        size_col = cols.index("FileSize") if t == "File" and "FileSize" in cols else -1       # a signed payload's size differs: it must not change the labels
+        for r in rows:
+            masked = [("<size>" if k == size_col else v) for k, v in enumerate(r)]
+            for v in set(x for x in masked if x in occurrences):
+                occurrences[v].append((t, masked))
+    label = {i: "" for i in ids}
+    for _ in range(REFINEMENTS):
+        new = {}
+        for i in ids:
+            sigs = sorted(t + "|" + "|".join("SELF" if v == i else ("L" + label[v] if v in label else v) for v in row) for t, row in occurrences[i])
+            new[i] = hashlib.sha1("\n".join(sigs).encode("utf-8")).hexdigest()[:12]
+        label = new
+    result = {}
+    for t, (cols, rows) in prepared.items():
+        result[t] = {"columns": cols, "rows": sorted([["<id:" + label[v] + ">" if v in label else v for v in r] for r in rows])}
+    return result
 
 
 def compare(unsigned: dict, signed: dict, manifest: dict, unsigned_streams: Optional[Dict[str, str]] = None, signed_streams: Optional[Dict[str, str]] = None) -> dict:
@@ -109,22 +144,30 @@ def compare(unsigned: dict, signed: dict, manifest: dict, unsigned_streams: Opti
         problems.append(f"table {t}: not in the qualified MSI")
     payload_sizes = {int(p["size"]) for p in manifest.get("payloads", [])}
     payload_file_rows = 0
-    for t in sorted(set(ut) & set(st)):
+    common = sorted(set(ut) & set(st))
+    for t in common:
         if ut[t]["columns"] != st[t]["columns"]:
             problems.append(f"table {t}: its columns differ")
+    nu, ns = normalize({t: ut[t] for t in common}), normalize({t: st[t] for t in common})
+    for t in common:
+        if ut[t]["columns"] != st[t]["columns"]:
             continue
         if t in COUNT_ONLY:
             if len(ut[t]["rows"]) != len(st[t]["rows"]):
                 problems.append(f"table {t}: {len(ut[t]['rows'])} rows became {len(st[t]['rows'])}")
             continue
-        ur, sr = _rows(t, ut[t]), _rows(t, st[t])
+        ur, sr = nu[t]["rows"], ns[t]["rows"]
         if t == "Property":
             for rows in (ur, sr):
                 rows[:] = [r if r[0] not in ALLOWED_PROPERTIES else [r[0], "<allowed to differ>"] for r in rows]
             ur, sr = sorted(ur), sorted(sr)
         if t == "File":
-            keep = [c for c in ut[t]["columns"] if c not in IGNORED_COLUMNS["File"]]
-            si = keep.index("FileSize")
+            cols = ut[t]["columns"]
+            si = cols.index("FileSize")
+            seq_u = sorted(int(r[cols.index("Sequence")]) for r in ut[t]["rows"] if str(r[cols.index("Sequence")]).isdigit())
+            seq_s = sorted(int(r[cols.index("Sequence")]) for r in st[t]["rows"] if str(r[cols.index("Sequence")]).isdigit())
+            if seq_u != seq_s:
+                problems.append("table File: the cabinet sequence numbers are not the same set")
             groups_u: Dict[tuple, List[int]] = {}
             groups_s: Dict[tuple, List[int]] = {}
             for rows, groups in ((ur, groups_u), (sr, groups_s)):

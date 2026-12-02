@@ -397,16 +397,32 @@ A guard refuses a run if any pin is a placeholder, if the five workflows and `fr
 
 ### Before the Azure login, and what runs after it
 
-`sign-inner` and `sign-container` provision and check EVERYTHING before `azure/login`; after it they run the signing script and nothing that downloads, installs or unpacks (a test fails the PR if a fetch step follows the login):
-the JDK (Temurin 21.0.5+11), the jsign 7.6 jar and the 7-Zip 24.08 macOS build are each downloaded and compared with a sha256 written in the workflow BEFORE they are unpacked; the Python venv (signify 0.9.3, olefile 0.47 and
+`sign-inner` and `sign-container` provision and check EVERYTHING before `azure/login`; after it they run the signing script and nothing that downloads, installs or unpacks (a test fails the PR if a fetch, install, unpack or extraction
+step of any kind follows the login): the JDK (Temurin 21.0.5+11) and the jsign 7.6 jar are each downloaded and compared with a sha256 written in the workflow BEFORE they are unpacked; the Python venv (signify 0.9.3, olefile 0.47 and
 their dependencies, including the Microsoft trust store `mscerts`) is installed with `pip install --require-hashes --only-binary=:all: --no-deps -r packaging/signing/signing-venv.lock` and then
 `check_venv_matches_lock.py` shows it holds exactly the locked packages; the scope file is built from those pinned tools and `--dry-run` runs, all before the login. To change a pin: edit `signing-venv.in`, run
 `uv pip compile packaging/signing/signing-venv.in --generate-hashes --universal --python-version 3.9 -o packaging/signing/signing-venv.lock`, and change the sha256 in the workflows with a reason in the commit; the tests
-compare nothing but the shape (a hash for every wheel), so a reviewer reads the diff. The Azure CLI is the runner image's own; its sha256 goes into the scope file and is not pinned by this workflow (a known limit).
+compare nothing but the shape (a hash for every wheel), so a reviewer reads the diff.
 
-`sign-container` first runs `windows_container_check.py`: it extracts the repackaged MSI and NSIS setup with the pinned 7-Zip and fails the job, before any credential, unless every payload inside them is byte for byte the
-file `sign-inner` signed (found by Authenticode digest in the manifest), every other file or stream is the qualified installer's, and the WebView2 offline installer is the one the prebuild recorded. The bundler names the files in an
-MSI cabinet with random ids at every build, so the MSI cabinet is compared as a set of hashes; the NSIS setup, whose files have their names, is compared by path.
+The repackaged containers are decided by a credential-free job, `verify-containers`, that runs between `repackage` and `sign-container` (one per architecture, on a Windows runner: `contents: read`, no environment, no `id-token`, no secret).
+It runs `windows_container_verify.py`: the content check (`windows_container_check.py`: every payload inside the repackaged MSI and NSIS setup is byte for byte the file `sign-inner` signed, everything else is the qualified installers', the WebView2
+installer is the recorded one) AND the comparison of the repackaged MSI's TABLES (custom actions, properties, registry, services, files, components, directories, sequences), summary and binary streams with the qualified MSI's
+(`windows_msi_tables.py`, tables read by `msi_tables_dump.ps1`). Only when both pass it publishes `approved-containers.json`: the sha256 and name of each container, the prebuild manifest's sha256, the prebuild run, and the run id and workflow sha that
+approved them. `sign-container` needs that job, and BEFORE the login it only downloads the list and re-hashes the files it is about to sign (`check_approved_containers.py`: two JSON documents and file hashes; it opens no archive and parses no
+installer, so no archive reaches an extractor inside the job that holds the Azure token). It refuses any container that is not on the list, any list made against another manifest, prebuild run, workflow run or sha, and any extra installer in the folder.
+
+### Limits that remain, named
+
+* The Azure CLI is the runner image's own: its sha256 goes into the scope file and is recorded, not pinned by this workflow.
+* The vcpkg ref and the OpenSSL port version of the arm64 build are recorded in its manifest (`toolchain_pins`), not pinned.
+* The WebView2 offline installer is downloaded by the bundler from a moving Microsoft link; its hash is recorded and compared at every later stage, and a legitimate Microsoft update between the prebuild and the repackage stops the run before signing: repeat the prebuild.
+* The NSIS setup's own installer script is not extractable by the 7-Zip build used: it is covered only by the person gate `windows-nsis-script-person`.
+* 7-Zip: the credentialed jobs no longer run any (the macOS 7-Zip 24.08 pin was removed with the extraction). The verify and post-sign jobs use the Windows runner image's own 7-Zip; its version is recorded in `container-verify.json`.
+  The 7-Zip history after 24.08 matters to this use: 25.00 fixed a crash on malformed COM (Compound File) archives, which is the container format of an MSI (CVE-2025-53817), 26.00 and 26.03 improved the Compound code, and 26.01 to 26.06 fixed
+  vulnerabilities in the NTFS, UEFI, UDF, WIM, SquashFS, Ar and XZ handlers (none is the NSIS or CAB handler). These jobs hold no credential, so an extractor bug can at worst fail or mislead the check of that run; a freeze should record the image's 7-Zip version and be
+  made on an image whose version is at least 25.00.
+* The signed MSI and NSIS are installed and tested by a separately dispatched acceptance run (below), not by the signing workflow.
+* The Authenticode digest requires the certificate table to end exactly at the end of the file (real signtool output does); a signer that leaves trailing bytes after the table would be refused, fail-closed, at the first production run.
 
 ### The WebView2 installer, the MSI tables, and the NSIS script
 

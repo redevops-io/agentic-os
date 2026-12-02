@@ -84,6 +84,8 @@ def authenticode_digest(path, unsigned_size: Optional[int] = None) -> str:
         return _digest(data, layout, len(data))
     if unsigned_size is None:
         raise Refuse(f"{os.path.basename(str(path))} is signed: its digest is only comparable with the size of the unsigned file it was made from")
+    if cert_off + cert_size != len(data):
+        raise Refuse(f"{os.path.basename(str(path))}: the certificate table (at {cert_off}, {cert_size} bytes) does not end at the end of the file ({len(data)} bytes): bytes after it are covered by no digest")
     pad = cert_off - unsigned_size
     if not 0 <= pad < 8 or any(data[unsigned_size:cert_off]):
         raise Refuse(f"{os.path.basename(str(path))}: the {pad} bytes between the unsigned size {unsigned_size} and the certificate table at {cert_off} are not 0 to 7 zero bytes of padding")
@@ -98,6 +100,8 @@ def match_payload(path, payloads: List[dict]) -> Optional[dict]:
     if not (cert_off and cert_size):
         d = _digest(data, layout, len(data))
         return next((p for p in payloads if p["authenticode_digest"] == d and int(p["size"]) == len(data)), None)
+    if cert_off + cert_size != len(data):
+        return None                                                 # bytes after the certificate table are covered by no digest: it is no payload of the manifest
     for p in payloads:
         pad = cert_off - int(p["size"])
         if 0 <= pad < 8 and not any(data[int(p["size"]):cert_off]) and _digest(data, layout, int(p["size"])) == p["authenticode_digest"]:

@@ -93,8 +93,9 @@ def test_the_signing_workflow_compiles_nothing(arch):
 def test_every_stage_checks_what_it_is_given_before_it_uses_it(arch):
     name, _, rec, key = ARCHS[arch][1], None, ARCHS[arch][2], ARCHS[arch][3]
     doc = load(name)
-    assert list(doc["jobs"])[:5] == ["guard", "verify-inputs", "sign-inner", "repackage", "sign-container"]
-    assert [doc["jobs"][j].get("needs") for j in ("verify-inputs", "sign-inner", "repackage", "sign-container", "verify-signed")] == ["guard", "verify-inputs", "sign-inner", "repackage", "sign-container"]
+    assert list(doc["jobs"])[:6] == ["guard", "verify-inputs", "sign-inner", "repackage", "verify-containers", "sign-container"]
+    assert [doc["jobs"][j].get("needs") for j in ("verify-inputs", "sign-inner", "repackage", "verify-containers", "sign-container", "verify-signed")] == \
+        ["guard", "verify-inputs", "sign-inner", "repackage", "verify-containers", "sign-container"]
     guard = job_text(name, "guard")
     assert "check_freeze.py --require-frozen" in guard and "windows_prebuild_manifest.py verify" in guard and "presign_record.py verify" in guard and f"presign/{rec}" in guard
     # the run named by the person is the run that wrote the manifest: its head sha is the workflow sha the manifest records

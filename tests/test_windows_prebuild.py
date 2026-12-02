@@ -430,3 +430,16 @@ def test_the_names_a_real_build_produces_two_launchers_get_their_own_roles(world
     assert len({p["sha256"] for p in m["payloads"]}) == 4
     again = wpm.build(ns)                                  # the same files give the same roles
     assert {p["sha256"]: p["role"] for p in again["payloads"]} == {p["sha256"]: p["role"] for p in m["payloads"]}
+
+
+@pytest.mark.parametrize("tail", [b"X", b"\0", b"\0" * 7, b"MZ-appended-code" * 4])
+def test_bytes_after_the_certificate_table_are_refused_because_no_digest_covers_them(pe_path, tail):
+    """Found in the second review: nothing required the table to end at the end of the file, so anything appended after it was ignored by the digest."""
+    base = make_pe(b"launcher", overlay=b"ARCHIVE" * 3)
+    payload = {"role": "x", "size": len(base), "authenticode_digest": wpm.authenticode_digest(pe_path("q.exe", base)), "sha256": "0" * 64}
+    good = pe_path("good.exe", sign(base))
+    assert wpm.authenticode_digest(good, len(base)) == payload["authenticode_digest"] and wpm.match_payload(good, [payload]) is payload
+    bad = pe_path("bad.exe", sign(base) + tail)
+    with pytest.raises(wpm.Refuse, match="does not end at the end of the file"):
+        wpm.authenticode_digest(bad, len(base))
+    assert wpm.match_payload(bad, [payload]) is None

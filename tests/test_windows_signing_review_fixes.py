@@ -95,12 +95,20 @@ def test_the_link_records_the_hash_of_the_payload_found_inside_the_installers(si
 
 # ── S7: the MSI tables, binary streams and summary ───────────────────────────────────────────────────────────────────────────
 
+def rid(c):
+    return "I" + c * 32
+
+
 def dump(**changes):
+    """A small MSI whose File, Component and Directory ids are the random ones the bundler writes, with a graph that can be re-pointed: two directories, two components, two files, a custom action that names a directory."""
     d = json.loads(json.dumps(MSI_DUMP))
     d["tables"]["File"] = {"columns": ["File", "Component_", "FileName", "FileSize", "Sequence"],
-                           "rows": [["Path", "C1", "agentic.exe", "1000", "1"], ["PathFile_I" + "a" * 32, "I" + "b" * 32, "readme.txt", "10", "2"]]}
-    d["tables"]["Component"] = {"columns": ["Component", "ComponentId", "Directory_", "Attributes", "Condition", "KeyPath"], "rows": [["C1", "{G1}", "INSTALLDIR", "0", "", "Path"],
-                                                                                                                                  ["I" + "b" * 32, "{G2}", "I" + "c" * 32, "0", "", "PathFile_I" + "a" * 32]]}
+                           "rows": [["Path", "C1", "agentic.exe", "1000", "1"], ["PathFile_" + rid("a"), rid("b"), "k4d_fpm.md|NOTICES.md", "10", "2"], ["PathFile_" + rid("e"), rid("f"), "7-dqdpu8.md|LICENSING.md", "20", "3"]]}
+    d["tables"]["Component"] = {"columns": ["Component", "ComponentId", "Directory_", "Attributes", "Condition", "KeyPath"],
+                                "rows": [["C1", "{G1}", "INSTALLDIR", "0", "", "Path"], [rid("b"), "{G2}", rid("c"), "0", "", "PathFile_" + rid("a")], [rid("f"), "{G3}", rid("d"), "0", "", "PathFile_" + rid("e")]]}
+    d["tables"]["Directory"] = {"columns": ["Directory", "Directory_Parent", "DefaultDir"], "rows": [[rid("c"), "INSTALLDIR", "xyz123|Licenses"], [rid("d"), "INSTALLDIR", "qrs456|Resources"]]}
+    d["tables"]["FeatureComponents"] = {"columns": ["Feature_", "Component_"], "rows": [["App", "C1"], ["App", rid("b")], ["App", rid("f")]]}
+    d["tables"]["CustomAction"]["rows"].append(["SetLicDir", "51", rid("c"), "[Licenses]"])
     d["tables"]["MsiFileHash"] = {"columns": ["File_", "Options", "HashPart1"], "rows": [["Path", "0", "111"]]}
     for k, fn in changes.items():
         fn(d)
@@ -108,9 +116,17 @@ def dump(**changes):
 
 
 def another_build(d):
-    """What the next build of the same sources writes: new random ids, new component GUIDs, another file order."""
-    d["tables"]["File"]["rows"] = [["Path", "C1", "agentic.exe", "1000", "2"], ["PathFile_I" + "e" * 32, "I" + "f" * 32, "readme.txt", "10", "1"]]
-    d["tables"]["Component"]["rows"] = [["C1", "{G9}", "INSTALLDIR", "0", "", "Path"], ["I" + "f" * 32, "{G8}", "I" + "d" * 32, "0", "", "PathFile_I" + "e" * 32]]
+    """What the next build of the same sources writes: every random id new, new component GUIDs, another cabinet order, other 8.3 short names."""
+    text = json.dumps(d)
+    for old, new in (("a", "1"), ("b", "2"), ("c", "3"), ("e", "4"), ("f", "5"), ("d", "6")):
+        text = text.replace("I" + old * 32, "I" + new * 32)
+    text = text.replace("{G1}", "{H1}").replace("{G2}", "{H2}").replace("{G3}", "{H3}").replace("k4d_fpm", "m0n9b8").replace("xyz123", "uvw789")
+    d.clear()
+    d.update(json.loads(text))
+    rows = d["tables"]["File"]["rows"]
+    seq = [r[4] for r in rows]
+    for r, q in zip(rows, reversed(seq)):
+        r[4] = q
 
 
 MANIFEST = {"payloads": [{"size": 1000, "role": "launcher"}]}
@@ -120,11 +136,17 @@ def test_tables_that_differ_only_in_what_a_build_and_a_signing_change_are_accept
     signed = dump(a=lambda d: d["tables"]["Property"]["rows"].__setitem__(0, ["ProductCode", "{BBB}"]),
                   b=lambda d: d["summary"].update({"9": "{PKG-2}"}),
                   n=another_build,
-                  c=lambda d: d["tables"]["File"]["rows"].__setitem__(0, ["Path", "C1", "agentic.exe", "1500", "2"]),
+                  c=lambda d: d["tables"]["File"]["rows"].__setitem__(0, ["Path", "C1", "agentic.exe", "1500", d["tables"]["File"]["rows"][0][4]]),
                   e=lambda d: d["tables"]["MsiFileHash"]["rows"].__setitem__(0, ["Path", "0", "999"]))
     r = wmt.compare(dump(), signed, MANIFEST, {"Binary.x": "1" * 64}, {"Binary.x": "1" * 64})
     assert r["ok"], r["problems"]
     assert r["payload_file_rows"] == 1
+
+
+def repoint(table, row, col, to):
+    def change(d):
+        d["tables"][table]["rows"][row][d["tables"][table]["columns"].index(col)] = to
+    return change
 
 
 @pytest.mark.parametrize("name,change,text", [
@@ -133,16 +155,34 @@ def test_tables_that_differ_only_in_what_a_build_and_a_signing_change_are_accept
     ("a property", lambda d: d["tables"]["Property"]["rows"].__setitem__(1, ["ProductName", "Other"]), "table Property"),
     ("a table that is new", lambda d: d["tables"].update({"Registry": {"columns": ["Registry"], "rows": [["r"]]}}), "not in the qualified MSI"),
     ("a table that is gone", lambda d: d["tables"].pop("CustomAction"), "missing from the signed MSI"),
-    ("a file size that is not a payload's", lambda d: d["tables"]["File"]["rows"].__setitem__(1, ["PathFile_I" + "a" * 32, "I" + "b" * 32, "readme.txt", "20", "2"]), "table File"),
+    ("a file size that is not a payload's", lambda d: d["tables"]["File"]["rows"].__setitem__(1, ["PathFile_" + rid("a"), rid("b"), "k4d_fpm.md|NOTICES.md", "20", "2"]), "table File"),
     ("a payload that got smaller", lambda d: d["tables"]["File"]["rows"].__setitem__(0, ["Path", "C1", "agentic.exe", "900", "1"]), "table File"),
-    ("a file that is new", lambda d: d["tables"]["File"]["rows"].append(["PathFile_I" + "9" * 32, "C1", "evil.dll", "5", "3"]), "table File"),
+    ("a file that is new", lambda d: d["tables"]["File"]["rows"].append(["PathFile_" + rid("9"), "C1", "evil.dll", "5", "4"]), "table File"),
     ("a file in another component directory", lambda d: d["tables"]["Component"]["rows"].__setitem__(0, ["C1", "{G1}", "SYSTEMFOLDER", "0", "", "Path"]), "table Component"),
     ("a file hash row added", lambda d: d["tables"]["MsiFileHash"]["rows"].append(["x", "0", "5"]), "table MsiFileHash"),
     ("the summary template", lambda d: d["summary"].update({"2": "Another"}), "summary property 2"),
+    # the graph: a re-pointed reference to ANOTHER random id of the same kind is not hidden by the ids being random
+    ("a custom action re-pointed to another directory", repoint("CustomAction", 1, "Source", rid("d")), "table CustomAction"),
+    ("a component re-pointed to another directory", repoint("Component", 1, "Directory_", rid("d")), "table Component"),
+    ("a file re-pointed to another component", repoint("File", 1, "Component_", rid("f")), "table File"),
+    ("a component's key path re-pointed to another file", repoint("Component", 1, "KeyPath", "PathFile_" + rid("e")), "table Component"),
+    ("a directory re-parented", repoint("Directory", 0, "Directory_Parent", rid("d")), "table Directory"),
+    ("a feature that names another component", repoint("FeatureComponents", 1, "Component_", rid("f")), "table FeatureComponents"),
+    ("the cabinet sequence numbers changed to other numbers", repoint("File", 1, "Sequence", "9"), "sequence numbers"),
 ])
 def test_every_change_to_what_the_msi_does_is_refused(name, change, text):
     r = wmt.compare(dump(), dump(n=another_build, x=change), MANIFEST, {"Binary.x": "1" * 64}, {"Binary.x": "1" * 64})
     assert not r["ok"] and any(text in p for p in r["problems"]), (name, r["problems"])
+
+
+def test_two_builds_with_the_ids_swapped_between_two_equal_looking_files_are_told_apart():
+    """The labels come from the graph, not from a blank: the licence file in the Licenses directory and the one in Resources are different even though both ids are random."""
+    base = dump()
+    swapped = dump(n=another_build)
+    rows = swapped["tables"]["Component"]["rows"]
+    rows[1][2], rows[2][2] = rows[2][2], rows[1][2]                       # each component now sits in the other's directory
+    r = wmt.compare(base, swapped, MANIFEST, {"Binary.x": "1" * 64}, {"Binary.x": "1" * 64})
+    assert not r["ok"] and any("table Component" in p for p in r["problems"])
 
 
 def test_a_changed_binary_stream_or_one_that_is_added_or_removed_is_refused():
@@ -429,7 +469,9 @@ from test_windows_signing_workflows import ARCHS, job_text, load, text  # noqa: 
 
 SIGNING = {"x64": "windows-signing-r0prime.yml", "arm64": "windows-signing-r0prime-arm64.yml"}
 PREBUILD = {"x64": "windows-prebuild-r0prime.yml", "arm64": "windows-prebuild-r0prime-arm64.yml"}
-FETCH = re.compile(r"\bcurl\b|\bwget\b|pip3? install|python3? -m pip|\bnpm\b|brew install|apt-get|Invoke-WebRequest|\bcargo install|\btar -x[a-zA-Z]*|\bunzip\b|download-artifact")
+FETCH = re.compile(r"\bcurl\b|\bwget\b|\bpip3? install|python3? -m pip|\bnpm\b|\bbrew\b|apt(-get)?\s+install|\bcargo install|\btar\s+-?x|\bunzip\b|download-artifact|actions/checkout"
+                   r"|urllib|\brequests\b|http\.client|httpx|aiohttp|socket\.create_connection|\bgit\s+(fetch|clone|pull|submodule|ls-remote|remote)\b|\bgh\s|\bgh$|\buv\s|\buvx\b|\bnpx\b|\bgo (get|install)\b"
+                   r"|Invoke-WebRequest|Invoke-RestMethod|\biwr\b|\birm\b|Start-BitsTransfer|Net\.WebClient|DownloadFile|DownloadString|\b7zz?\b|\b7za\b|msiextract|msiexec|Expand-Archive|\bnc\s|\bscp\b|\bsftp\b|\brsync\b")
 
 
 def steps_of(name, job):
@@ -503,19 +545,67 @@ def test_the_post_sign_job_uses_the_locked_verifier_venv_and_never_a_bare_pip_in
 
 
 @pytest.mark.parametrize("arch", SIGNING)
-def test_the_containers_are_checked_against_the_manifest_and_the_signed_payloads_before_the_credential(arch):
-    steps = steps_of(SIGNING[arch], "sign-container")
-    names = [str(s.get("name", s.get("uses"))) for s in steps]
-    check = next(i for i, s in enumerate(steps) if "windows_container_check.py" in run_of(s))
-    assert check < login_index(steps)
-    seven = next(i for i, s in enumerate(steps) if "7zz" in run_of(s) and "curl" in run_of(s))
-    assert seven < check and "4d87dae186279ff717749abae3c75dc6f29ce5aea370aa42db4b8083299a9055" in run_of(steps[seven])
-    body = run_of(steps[check])
-    assert "--containers round2-dl" in body and "--signed-payloads signed-inner-dl" in body and "--unsigned-installers unsigned-dl" in body and "--record" in body and "--installers unsigned-dl" in body
-    assert "set -euo pipefail" in body                                                       # a failing check stops the job, so there is no login
-    scope = next(i for i, s in enumerate(steps) if s.get("id") == "scope")
-    assert check < scope < login_index(steps) < next(i for i, s in enumerate(steps) if "REAL signing" in str(s.get("name")))
-    assert names.count("Upload final signed installers + evidence") == 1
+def test_the_containers_are_decided_by_a_credential_free_job_that_sign_container_depends_on(arch):
+    """Review B4 residual: the MSI tables need Windows, so the content check cannot run in the macOS job that holds the Azure token. A verify job decides, sign-container only re-hashes."""
+    doc = load(SIGNING[arch])
+    jobs = doc["jobs"]
+    assert list(jobs)[:6] == ["guard", "verify-inputs", "sign-inner", "repackage", "verify-containers", "sign-container"]
+    assert jobs["verify-containers"]["needs"] == "repackage" and jobs["sign-container"]["needs"] == "verify-containers"
+    assert jobs["verify-signed"]["needs"] == "sign-container"
+    assert jobs["verify-containers"]["runs-on"] == ("windows-2022" if arch == "x64" else "windows-11-arm")
+    vc = job_text(SIGNING[arch], "verify-containers")
+    assert "windows_container_verify.py" in vc and "--seven-zip" in vc and "approved-containers.json" in vc and "name: approved-containers" in vc and "name: container-verify" in vc
+    assert "--containers round2-dl" in vc and "--signed-payloads signed-inner-dl" in vc and "--unsigned-installers unsigned-dl" in vc
+    assert "run-id: ${{ github.event.inputs.prebuild_run_id }}" in vc
+    sc = steps_of(SIGNING[arch], "sign-container")
+    check = [i for i, s in enumerate(sc) if "check_approved_containers.py" in run_of(s)]
+    assert len(check) == 2 and check[0] < login_index(sc) and check[1] < login_index(sc)                  # fail-fast, and again on the exact files handed to the signer
+    assert "--containers round2-dl" in run_of(sc[check[0]]) and '--containers "$RUNNER_TEMP/container-inputs"' in run_of(sc[check[1]])
+    assert any(s.get("with", {}).get("name") == "approved-containers" for s in sc if str(s.get("uses", "")).startswith("actions/download-artifact"))
+    assert not any(s.get("with", {}).get("name") in ("unsigned-installers", "signed-inner") for s in sc if str(s.get("uses", "")).startswith("actions/download-artifact"))
+
+
+@pytest.mark.parametrize("arch", SIGNING)
+@pytest.mark.parametrize("job", ["sign-inner", "sign-container"])
+def test_a_credentialed_job_opens_no_archive_it_did_not_pin_and_parses_no_installer(arch, job):
+    """The 7-Zip run on attacker-influenced archives was inside the job that holds the token. Now the only extraction is of the sha256-pinned JDK tarball."""
+    body = job_text(SIGNING[arch], job)
+    code = re.sub(r"(?m)^\s*#.*$", "", body)
+    for forbidden in ("7zz", "7z ", "7z.exe", "msiextract", "msiexec", "unzip", "zipfile", "Expand-Archive", "windows_container_check", "windows_msi_tables", "msi_tables_dump", "windows_payload_compare", "windows_prebuild_manifest.py signed", "cabextract"):
+        assert forbidden not in code, (arch, job, forbidden)
+    for line in code.splitlines():
+        if re.search(r"\btar\s+-?x", line):
+            assert "jdk.tar.gz" in line, (arch, job, line)
+
+
+@pytest.mark.parametrize("arch", SIGNING)
+def test_the_verify_job_has_no_credential_surface(arch):
+    body = job_text(SIGNING[arch], "verify-containers")
+    code = re.sub(r"(?m)^\s*#.*$", "", body)
+    for forbidden in ("azure", "id-token", "environment:", "secrets.", "vars.", "windows-signing", "jsign", "signtool", "az ", "persist-credentials: true"):
+        assert forbidden not in code, (arch, forbidden)
+    job = load(SIGNING[arch])["jobs"]["verify-containers"]
+    assert job["permissions"] == {"contents": "read", "actions": "read"} and "environment" not in job
+    for s in job["steps"]:
+        if str(s.get("uses", "")).startswith("actions/checkout@"):
+            assert s["with"]["persist-credentials"] is False
+
+
+@pytest.mark.parametrize("snippet", [
+    "curl -fsSL https://example.invalid/x", "wget https://example.invalid/x", "pip install x", "python -m pip install x", "npm install x", "brew install x", "apt-get install x", "cargo install x", "tar -xzf x.tgz",
+    "unzip x.zip", "python3 -c 'import urllib.request; urllib.request.urlopen(1)'", "python3 -c 'import requests'", "python3 -c 'import http.client'", "git fetch origin", "git clone https://x", "git pull", "git submodule update",
+    "gh run download 1", "gh api x", "uv pip install x", "uv run x", "Invoke-WebRequest https://x", "iwr https://x", "Start-BitsTransfer -Source x", "(New-Object Net.WebClient).DownloadFile('x','y')", "7zz x a.zip", "7z x a.zip",
+    "msiextract a.msi", "msiexec /a a.msi", "Expand-Archive a.zip", "nc example.invalid 1", "scp a b:", "rsync a b:"])
+def test_every_way_of_fetching_or_unpacking_after_the_login_is_recognised(snippet):
+    """Review: the post-login test knew only curl, wget, pip, npm, brew, cargo install, tar, unzip and download-artifact."""
+    assert FETCH.search(snippet), snippet
+
+
+@pytest.mark.parametrize("snippet", [
+    "./packaging/signing/sign_windows_r0prime_v3.sh --stage inner --real", "az role assignment list --query x", "cat \"$OUT/EVIDENCE.txt\" || true", "shasum -a 256 file", "set -euo pipefail",
+    "\"$RUNNER_TEMP/venv-v/bin/python\" -I -c 'import signify'"])
+def test_the_post_login_pattern_does_not_flag_what_the_signing_stage_legitimately_runs(snippet):
+    assert not FETCH.search(snippet), snippet
 
 
 @pytest.mark.parametrize("arch", SIGNING)
@@ -620,17 +710,13 @@ def test_the_release_publication_binds_the_post_sign_results_by_hash_and_does_no
 def test_the_short_names_the_bundler_makes_up_at_every_build_do_not_make_two_msis_differ():
     """'2y4d_fpm.md|NOTICES_MISSING.md' against '1_wcjikc.txt|THIRD_PARTY_NOTICES.txt': the 8.3 part is new at every build, the long name is the file."""
     base = dump()
-    base["tables"]["File"]["rows"] = [["Path", "C1", "k4d_fpm.md|NOTICES.md", "10", "1"], ["PathFile_I" + "a" * 32, "C2", "7-dqdpu8.md|LICENSING.md", "20", "2"]]
-    base["tables"]["Directory"] = {"columns": ["Directory", "Directory_Parent", "DefaultDir"], "rows": [["I" + "d" * 32, "INSTALLDIR", "xyz123|Licenses"]]}
-    other = json.loads(json.dumps(base))
-    other["tables"]["File"]["rows"] = [["Path", "C1", "q9w8e7r6.md|NOTICES.md", "10", "2"], ["PathFile_I" + "b" * 32, "C2", "a1b2c3d4.md|LICENSING.md", "20", "1"]]
-    other["tables"]["Directory"]["rows"] = [["I" + "e" * 32, "INSTALLDIR", "u8i7o6|Licenses"]]
+    other = dump(n=another_build)                                                  # also changes k4d_fpm and xyz123, the 8.3 parts
     assert wmt.compare(base, other, MANIFEST, {"Binary.x": "1" * 64}, {"Binary.x": "1" * 64})["ok"]
-    other["tables"]["File"]["rows"][0] = ["Path", "C1", "q9w8e7r6.md|NOTICE.md", "10", "2"]                     # another LONG name is another file
+    other["tables"]["File"]["rows"][1][2] = "m0n9b8.md|NOTICE.md"                  # another LONG name is another file
     r = wmt.compare(base, other, MANIFEST, {"Binary.x": "1" * 64}, {"Binary.x": "1" * 64})
     assert not r["ok"] and any("table File" in p for p in r["problems"])
-    other["tables"]["File"]["rows"][0] = ["Path", "C1", "k4d_fpm.md|NOTICES.md", "10", "2"]
-    other["tables"]["Directory"]["rows"] = [["I" + "e" * 32, "INSTALLDIR", "u8i7o6|Elsewhere"]]
+    other = dump(n=another_build)
+    other["tables"]["Directory"]["rows"][0][2] = "uvw789|Elsewhere"
     assert any("table Directory" in p for p in wmt.compare(base, other, MANIFEST, {"Binary.x": "1" * 64}, {"Binary.x": "1" * 64})["problems"])
 
 
@@ -661,3 +747,93 @@ def test_no_powershell_string_has_a_variable_followed_by_a_colon():
     assert len(texts) >= 4
     for name, body in texts.items():
         assert not bad.search(body), (name, bad.search(body).group(0))
+
+
+# ── the verify job's decision and the signing job's re-hash ────────────────────────────────────────────────────────────────────
+
+import windows_container_verify as wcv  # noqa: E402
+import check_approved_containers as cac  # noqa: E402
+
+
+def verify_args(c, out_dir):
+    return argparse.Namespace(manifest=str(c.mpath), unsigned_installers=str(c.unsigned), containers=str(c.repack), signed_payloads=str(c.signed_inner), seven_zip=str(c.seven), arch="x64",
+                              prebuild_run_id="123", run_id="777", run_attempt="1", workflow_sha="f" * 40, out=str(out_dir / "approved-containers.json"), result=str(out_dir / "container-verify.json"))
+
+
+def verify_with(c, repackaged_dump, tmp_path):
+    base = dump()
+    streams = {"Binary.WixUIWixca": "c" * 64}
+    return wcv.run(verify_args(c, tmp_path), tables_fn=lambda msi: base if msi.startswith(str(c.unsigned)) else repackaged_dump, streams_fn=lambda msi: dict(streams))
+
+
+def test_the_verify_job_approves_a_clean_repackage_and_writes_the_list(containers, tmp_path):
+    r = verify_with(containers, dump(n=another_build), tmp_path)
+    assert r["ok"], r["problems"]
+    approved = json.loads((tmp_path / "approved-containers.json").read_text())
+    assert approved["schema"] == "redevops.approved-containers/1" and approved["manifest_sha256"] == wpm.sha256_file(containers.mpath) and approved["prebuild_run_id"] == "123"
+    assert approved["workflow"] == {"run_id": "777", "run_attempt": "1", "sha": "f" * 40}
+    assert {k: v["sha256"] for k, v in approved["containers"].items()} == {"msi": wpm.sha256_file(containers.repack / containers.msi_name), "nsis": wpm.sha256_file(containers.repack / containers.nsis_name)}
+
+
+@pytest.mark.parametrize("name,change", [
+    ("an added custom action", lambda d: d["tables"]["CustomAction"]["rows"].append(["Evil", "3138", "powershell.exe", "-enc AAAA"])),
+    ("an inline-script custom action replacing the real one", lambda d: d["tables"]["CustomAction"]["rows"].__setitem__(0, ["Wixca", "6", "Binary", "Evil script"])),
+    ("a changed property", lambda d: d["tables"]["Property"]["rows"].__setitem__(1, ["ProductName", "Other"])),
+    ("an added registry table", lambda d: d["tables"].update({"Registry": {"columns": ["Registry", "Root", "Key"], "rows": [["r", "2", "SOFTWARE\\Run"]]}})),
+    ("an added service", lambda d: d["tables"].update({"ServiceInstall": {"columns": ["ServiceInstall", "Name"], "rows": [["s", "evil"]]}})),
+    ("a custom action re-pointed to another directory", repoint("CustomAction", 1, "Source", rid("d"))),
+    ("a file that is new", lambda d: d["tables"]["File"]["rows"].append(["PathFile_" + rid("9"), "C1", "evil.dll", "5", "4"])),
+])
+def test_a_repackaged_msi_whose_tables_were_changed_is_refused_by_the_verify_job_and_nothing_is_approved(containers, tmp_path, name, change):
+    r = verify_with(containers, dump(n=another_build, x=change), tmp_path)
+    assert not r["ok"] and any(p.startswith("msi tables:") for p in r["problems"]), (name, r["problems"])
+    assert not (tmp_path / "approved-containers.json").exists()
+    assert json.loads((tmp_path / "container-verify.json").read_text())["ok"] is False
+
+
+def test_a_repackaged_container_with_a_changed_payload_is_refused_by_the_verify_job_too(containers, tmp_path):
+    (containers.cab_r / "evil.dll").write_bytes(b"evil")
+    r = verify_with(containers, dump(n=another_build), tmp_path)
+    assert not r["ok"] and any(p.startswith("content:") for p in r["problems"]) and not (tmp_path / "approved-containers.json").exists()
+
+
+def approved_world(containers, tmp_path):
+    r = verify_with(containers, dump(n=another_build), tmp_path)
+    assert r["ok"]
+    return argparse.Namespace(approved=str(tmp_path / "approved-containers.json"), manifest=str(containers.mpath), containers=str(containers.repack), arch="x64", prebuild_run_id="123",
+                              run_id="777", workflow_sha="f" * 40)
+
+
+def test_the_signing_job_signs_only_what_the_list_names(containers, tmp_path):
+    a = approved_world(containers, tmp_path)
+    assert cac.problems(a) == []
+    assert cac.main(["--approved", a.approved, "--manifest", a.manifest, "--containers", a.containers, "--arch", "x64", "--prebuild-run-id", "123", "--run-id", "777", "--workflow-sha", "f" * 40]) == 0
+
+
+@pytest.mark.parametrize("name,change,text", [
+    ("an MSI whose hash is not on the list", lambda c, a: (c.repack / c.msi_name).write_bytes(b"another msi"), "not the approved one"),
+    ("a setup whose hash is not on the list", lambda c, a: (c.repack / c.nsis_name).write_bytes(b"another setup"), "not the approved one"),
+    ("a container missing", lambda c, a: (c.repack / c.nsis_name).unlink(), "expected one nsis container, found 0"),
+    ("a second installer in the folder", lambda c, a: (c.repack / "Other_x64-setup.exe").write_bytes(b"x"), "expected one nsis container, found 2"),
+    ("an MSI under another name", lambda c, a: (c.repack / c.msi_name).rename(c.repack / "Renamed.msi"), "not the approved one"),
+    ("another manifest", lambda c, a: setattr(a, "manifest", str(c.tmp / "other-manifest.json")) or (c.tmp / "other-manifest.json").write_text("{}"), "another prebuild manifest"),
+    ("another prebuild run", lambda c, a: setattr(a, "prebuild_run_id", "124"), "names prebuild run 123"),
+    ("an approval from another run", lambda c, a: setattr(a, "run_id", "778"), "approved by run 777"),
+    ("an approval at another workflow sha", lambda c, a: setattr(a, "workflow_sha", "e" * 40), "approved by run 777"),
+    ("another architecture", lambda c, a: setattr(a, "arch", "arm64"), "is for 'x64'"),
+    ("a list of another schema", lambda c, a: Path(a.approved).write_text(json.dumps({**json.loads(Path(a.approved).read_text()), "schema": "x"})), "schema"),
+    ("a list that cannot be read", lambda c, a: Path(a.approved).write_text("not json"), "cannot be read"),
+    ("a list with only one container", lambda c, a: Path(a.approved).write_text(json.dumps({**json.loads(Path(a.approved).read_text()), "containers": {"msi": json.loads(Path(a.approved).read_text())["containers"]["msi"]}})), "not exactly a msi and a nsis"),
+])
+def test_a_container_that_is_not_on_the_approved_list_and_every_mismatch_of_the_list_is_refused(containers, tmp_path, name, change, text):
+    a = approved_world(containers, tmp_path)
+    change(containers, a)
+    bad = cac.problems(a)
+    assert bad and any(text in p for p in bad), (name, bad)
+
+
+def test_the_approved_list_check_opens_no_archive_and_imports_no_installer_code():
+    src = (Path(wps.__file__).resolve().parent / "check_approved_containers.py").read_text()
+    code = re.sub(r'"""[\s\S]*?"""', "", src, count=1)
+    assert not re.search(r"^\s*(import|from)\s+(subprocess|zipfile|tarfile|windows_|msilib|olefile)", code, re.M)
+    assert "subprocess" not in code and "extract" not in code.lower()
