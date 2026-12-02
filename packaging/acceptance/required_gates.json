@@ -2431,6 +2431,38 @@
    ]
   },
   {
+   "id": "registry-identity-windows",
+   "proves": "the publisher and product name the registry checks use were read from tauri.conf.json (and are not empty)",
+   "variants": [
+    "windows-x64 (msi)",
+    "windows-x64 (nsis exe)"
+   ]
+  },
+  {
+   "id": "registry-previous-windows",
+   "proves": "the previous installer wrote its install-location key (so the check after the uninstall cannot pass vacuously)",
+   "variants": [
+    "windows-x64 (msi)",
+    "windows-x64 (nsis exe)"
+   ]
+  },
+  {
+   "id": "registry-installed-windows",
+   "proves": "the candidate installer wrote its install-location key under the identity and version of tauri.conf.json and the installer, and (NSIS) it names the install folder",
+   "variants": [
+    "windows-x64 (msi)",
+    "windows-x64 (nsis exe)"
+   ]
+  },
+  {
+   "id": "registry-removed-windows",
+   "proves": "after the uninstall the install-location key is gone and the vendor key is gone unless it holds something else",
+   "variants": [
+    "windows-x64 (msi)",
+    "windows-x64 (nsis exe)"
+   ]
+  },
+  {
    "id": "uninstall-deb",
    "proves": "package removed",
    "variants": [
@@ -2485,7 +2517,31 @@
     "upgrade: after a restart every decision and application is kept",
     "after going back and forward again, every decision and application the candidate had is still there",
     "uninstall: the installed service program is gone",
-    "uninstall: the person's approval and application stores are still there"
+    "uninstall: the person's approval and application stores are still there",
+    {
+     "check": "registry (after the upgrade to the candidate): the installed product's identity equals tauri.conf.json",
+     "variants": [
+      "windows"
+     ]
+    },
+    {
+     "check": "registry (after the upgrade to the candidate): the Uninstall entry's DisplayVersion is the candidate's version",
+     "variants": [
+      "windows"
+     ]
+    },
+    {
+     "check": "registry (after the uninstall): the install-location key is gone",
+     "variants": [
+      "windows"
+     ]
+    },
+    {
+     "check": "registry (after the uninstall): the vendor key is gone unless it holds something else",
+     "variants": [
+      "windows"
+     ]
+    }
    ],
    "class": "installed-test"
   }

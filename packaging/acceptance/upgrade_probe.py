@@ -300,9 +300,9 @@ class Registry:
         try:
             got = _read_key_retry(key)
         except OSError as e:
-            check(f"registry ({label}): HKCU\\{key} can be read", False, e)
+            check(f"registry ({label}): the install-location key can be read", False, f"HKCU\\{key}: {e}")
             return
-        check(f"registry ({label}): HKCU\\{key} exists", got is not None, "absent")
+        check(f"registry ({label}): the install-location key exists", got is not None, f"HKCU\\{key} is absent")
         if got is None:
             return
         if not previous:
@@ -324,14 +324,14 @@ class Registry:
             if state is None or time.monotonic() >= end:
                 break
             time.sleep(1)
-        check(f"registry (after the uninstall): HKCU\\{self.key} is gone", state is None, f"still exists or unreadable: {err or state}")
+        check("registry (after the uninstall): the install-location key is gone", state is None, f"HKCU\\{self.key} still exists or is unreadable: {err or state}")
         try:
             v = _read_key_retry(self.vendor)
         except OSError as e:
-            check(f"registry (after the uninstall): HKCU\\{self.vendor} can be read", False, e)
+            check("registry (after the uninstall): the vendor key can be read", False, f"HKCU\\{self.vendor}: {e}")
             return
         ok, detail = vendor_verdict(v is not None, v[2] if v else [], v[1] if v else [])
-        check(f"registry (after the uninstall): HKCU\\{self.vendor} is gone unless it holds something else", ok, detail)
+        check("registry (after the uninstall): the vendor key is gone unless it holds something else", ok, f"HKCU\\{self.vendor}: {detail}")
         if ok and v is not None:
             observe("registry: the vendor key is kept", detail)
 

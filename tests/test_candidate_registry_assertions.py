@@ -305,7 +305,7 @@ def test_removed_passes_when_the_keys_are_gone_and_fails_on_a_leftover(monkeypat
     r, _ = _registry(monkeypatch, {r.key: (INSTALL, [], []), r.vendor: (None, [], [PRODUCT])})
     r.seen = True
     r.removed(INSTALL, wait=0)
-    assert any("is gone" in c and PRODUCT in c for c in _failed())
+    assert any("the install-location key is gone" in c for c in _failed())
 
 
 def test_removed_never_passes_vacuously(monkeypatch):
@@ -375,3 +375,32 @@ def test_the_candidate_must_have_written_the_installation_its_displayversion_is_
     r, _ = _registry(monkeypatch, {key: (INSTALL, [], [])}, uninstall=[_entry(version=CONF["version"])])
     r.installed("candidate", INSTALL, installer="setup.exe")
     assert _failed() == []
+
+
+# ------------------------------------------------------------------------------------------------ the gate list (required_gates.json) names them
+GATES = json.loads((REPO / "packaging" / "acceptance" / "required_gates.json").read_text(encoding="utf-8"))
+REGISTRY_STEP_IDS = ("registry-identity-windows", "registry-previous-windows", "registry-installed-windows", "registry-removed-windows")
+
+
+def test_every_registry_step_is_in_the_gate_list_for_the_two_windows_legs():
+    listed = {s["id"]: s for s in GATES["candidate_steps"]}
+    for sid in REGISTRY_STEP_IDS:
+        assert sid in _by_id("candidate"), f"{sid} is not a step of the workflow"
+        assert sid in listed, f"{sid} is not required by required_gates.json: a candidate whose {sid} step did not run would be called qualified"
+        assert listed[sid]["variants"] == ["windows-x64 (msi)", "windows-x64 (nsis exe)"]
+
+
+def test_the_probe_registry_checks_the_gate_requires_are_the_names_the_probe_produces(monkeypatch):
+    up = next(g for g in GATES["upgrade_gates"] if g["id"] == "upgrade-with-approvals")
+    required = [w["check"] for w in up["required"] if isinstance(w, dict)]
+    assert len(required) == 4 and all(w["variants"] == ["windows"] for w in up["required"] if isinstance(w, dict))
+    key = "Software\\" + PUBLISHER + "\\" + PRODUCT
+    r, _ = _registry(monkeypatch, {key: (INSTALL, [], [])})
+    r.installed("after the upgrade to the candidate", INSTALL, installer=CANDIDATE_FILE)
+    monkeypatch.setattr(probe, "_read_key", FakeRegistry({}).read)
+    r.removed(INSTALL, wait=0)
+    produced = {x["check"] for x in probe.RESULTS}
+    assert set(required) <= produced, set(required) - produced
+    # the check that records a crash of the checks after the uninstall exists only as a failure: it cannot be a required name, and stays a failing check
+    assert "registry: the checks after the uninstall ran" not in produced and "registry: the checks after the uninstall ran" not in up["required"]
+    assert 'check("registry: the checks after the uninstall ran", False' in PROBE.read_text(encoding="utf-8")
