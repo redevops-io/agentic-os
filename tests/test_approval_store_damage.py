@@ -1841,6 +1841,27 @@ def test_a_build_that_fails_is_unavailable_to_every_request_that_waited_for_it_a
     assert after["captures"]["state"] == "ok" and _reminder_states(after) == ["needs_action"], "the next request builds again, with nothing lost"
 
 
+def test_a_request_after_a_failed_build_builds_again_even_when_the_clock_cannot_tell_them_apart(capture_world, tmp_path, monkeypatch):
+    """Windows' monotonic clock ticks about every 16 ms: a request asked just after a failed build can carry the same reading as the failure.
+    Whether a request waited for a build or came after it is decided by counting builds, not by comparing times (seen failing on windows-2022)."""
+    import threading
+    import agentic_os.today as today_module
+    from agentic_os.capture import UNAVAILABLE_TEXT, CaptureStore, CaptureStoreError
+    _due_reminder_then_restart(capture_world, tmp_path)
+    real = CaptureStore.load
+    monkeypatch.setattr(today_module.time, "monotonic", lambda: 1000.0)   # a clock that never moves
+
+    def failing(self, tenant, project):
+        raise CaptureStoreError("a saved note cannot be read")
+    monkeypatch.setattr(CaptureStore, "load", failing)
+    first = capture_world.get("/api/projects/main/today", client=capture_world.session()[0]).json()
+    assert first["captures"]["state"] == "unavailable" and first["captures"]["cannot_tell"] == UNAVAILABLE_TEXT
+    monkeypatch.setattr(CaptureStore, "load", real)
+    after = capture_world.get("/api/projects/main/today", client=capture_world.session()[0]).json()
+    assert after["captures"]["state"] == "ok" and _reminder_states(after) == ["needs_action"], "the next request builds again, with nothing lost"
+    assert threading.active_count() >= 1
+
+
 def test_an_unreadable_store_that_becomes_readable_again_is_used_by_the_next_request_with_nothing_lost_or_doubled(tmp_path, monkeypatch):
     from tests._desktop_world import DesktopWorld
     if WINDOWS or ROOT_USER:

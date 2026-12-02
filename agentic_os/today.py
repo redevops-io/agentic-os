@@ -295,7 +295,8 @@ class Today:
         self.capture_store: Any = None                   # an agentic_os.capture.CaptureStore makes the intake durable
         self.store_state: Optional[dict] = None          # set by whoever hands this Today out: the typed state of the durable store itself
         self._init_lock = threading.Lock()               # one build of the intake: a second reader waits for it (a bounded time), then is told "loading"
-        self._init_failure: Optional[tuple] = None       # (reason, when) of the build that failed last: the readers that were waiting for it share it
+        self._init_failure: Optional[tuple] = None       # (reason, number) of the build that failed last: the readers that were waiting for it share it
+        self._init_failures = 0                          # builds that have failed so far. A counter, not a clock: a coarse clock (Windows ticks ~16 ms) cannot tell "was waiting for it" from "asked just after it"
         self._undo: Dict[str, dict] = {}                 # batch undo tokens (single use, expiring)
         self._seen: Dict[str, float] = {}                # notification keys already acknowledged
         self._prefs: Dict[str, Any] = {"enabled": True, "quiet_start": None, "quiet_end": None, "tz_offset_minutes": 0}
@@ -438,21 +439,22 @@ class Today:
         if self.capture_store is None:
             return given
         if self._intake is None:
-            asked = time.monotonic()
+            seen = self._init_failures                     # the builds that had failed when this request asked
             # A build in progress is waited for, not started again and not answered with half of it. Only a build slower than the bound is "loading".
             if not self._init_lock.acquire(timeout=_capture.INTAKE_WAIT_S):
                 return {"state": "loading", "authoritative": False, "reason": "saved notes are being read", "cannot_tell": LOADING_TEXT}
             try:
                 if self._intake is None:
                     failed = self._init_failure
-                    if failed is not None and failed[1] >= asked:
-                        return unavailable(failed[0])           # the build this request waited for failed: the same answer, no second build
+                    if failed is not None and failed[1] > seen:
+                        return unavailable(failed[0])           # a build failed after this request asked, while it waited: the same answer, no second build
                     try:
                         self._intake = _build_intake(self)
                         self._init_failure = None
                     except CaptureError as e:
                         reason = getattr(e, "reason", e.detail)
-                        self._init_failure = (reason, time.monotonic())
+                        self._init_failures += 1
+                        self._init_failure = (reason, self._init_failures)
                         return unavailable(reason)
             finally:
                 self._init_lock.release()
