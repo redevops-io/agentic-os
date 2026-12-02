@@ -837,3 +837,25 @@ def test_the_approved_list_check_opens_no_archive_and_imports_no_installer_code(
     code = re.sub(r'"""[\s\S]*?"""', "", src, count=1)
     assert not re.search(r"^\s*(import|from)\s+(subprocess|zipfile|tarfile|windows_|msilib|olefile)", code, re.M)
     assert "subprocess" not in code and "extract" not in code.lower()
+
+
+@pytest.mark.parametrize("arch", SIGNING)
+def test_the_container_listing_msiexec_no_longer_hides_a_failed_extraction(arch):
+    """Review (d): `msiexec ... || true` let a failed or empty extraction pass; the verify job supersedes it, and the step now fails when msiexec extracts nothing."""
+    body = job_text(SIGNING[arch], "repackage")
+    line = next(l for l in body.splitlines() if "msiexec /a" in l and not l.lstrip().startswith("#"))
+    assert "|| true" not in line and "timeout 180" in line
+    assert "msiexec extracted no file from the repackaged MSI" in body
+
+
+@pytest.mark.parametrize("arch", PREBUILD)
+def test_no_checkout_of_a_prebuild_workflow_keeps_the_token(arch):
+    """Review (e): the build job's checkout kept it. The build runs no git network command (the packaging scripts have none) and passed without it in the trial."""
+    for jname, job in load(PREBUILD[arch])["jobs"].items():
+        for s in job["steps"]:
+            if str(s.get("uses", "")).startswith("actions/checkout@"):
+                assert (s.get("with") or {}).get("persist-credentials") is False, (jname, s)
+    for script in ("build-wheelhouse.sh", "build-sidecar.sh", "build-notices.sh", "stage-sidecar.sh"):
+        f = Path(wps.__file__).resolve().parents[1] / script
+        if f.exists():
+            assert not re.search(r"\bgit\s+(fetch|clone|pull|push|ls-remote|submodule)\b", f.read_text()), script
