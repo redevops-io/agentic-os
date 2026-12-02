@@ -8,6 +8,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -518,6 +519,51 @@ def test_check_about_cli_on_the_real_repository_files_fails_without_a_folder(tmp
     r = subprocess.run([sys.executable, "-I", str(NOTICES / "check_about.py"), "--licenses-dir", str(tmp_path)],
                        capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"})
     assert r.returncode == 1 and "about.json" in r.stderr
+
+
+# ------------------------------------------------------------------------------------------- the platform the record names
+def _platform_named_by_the_build_script(tmp_path, platform_arg, uname_s, uname_m, env):
+    """Run the REAL build-licenses.sh with stand-ins for uname and python3: what --platform does it hand to generate_about.py?"""
+    bindir = tmp_path / "bin"
+    bindir.mkdir(exist_ok=True)
+    (bindir / "uname").write_text(f'#!/bin/sh\ncase "$1" in -s) echo "{uname_s}" ;; -m) echo "{uname_m}" ;; *) echo "{uname_s}" ;; esac\n')
+    (bindir / "python3").write_text('#!/bin/sh\nfor a in "$@"; do case "$a" in *identity.py) echo "Agentic Apps"; exit 0 ;; *generate_about.py) '
+                                    'shift 0; while [ $# -gt 0 ]; do [ "$1" = --platform ] && echo "ABOUT_PLATFORM=$2"; shift; done; exit 0 ;; esac; done\nexit 0\n')
+    for f in bindir.iterdir():
+        f.chmod(0o755)
+    sbom = tmp_path / "sbom.json"
+    sbom.write_text("{}")
+    r = subprocess.run(["bash", str(NOTICES / "build-licenses.sh"), "--platform", platform_arg, "--sbom", str(sbom), "--site-packages", str(tmp_path),
+                        "--out", str(tmp_path / "out")], capture_output=True, text=True, env={"PATH": f"{bindir}:/usr/bin:/bin", "HOME": str(tmp_path), **env})
+    named = [line.split("=", 1)[1] for line in r.stdout.splitlines() if line.startswith("ABOUT_PLATFORM=")]
+    return r, named
+
+
+@pytest.mark.skipif(os.name == "nt", reason="stand-ins are POSIX scripts; the rule under test is the shell's")
+@pytest.mark.parametrize("env,expected", [
+    # windows-11-arm runner: git-bash runs emulated, so PROCESSOR_ARCHITECTURE says AMD64 and only RUNNER_ARCH is right
+    ({"RUNNER_ARCH": "ARM64", "PROCESSOR_ARCHITECTURE": "AMD64"}, "windows-arm64"),
+    ({"RUNNER_ARCH": "X64", "PROCESSOR_ARCHITECTURE": "AMD64"}, "windows-x64"),
+    ({"PROCESSOR_ARCHITECTURE": "AMD64"}, "windows-x64"),
+    ({"PROCESSOR_ARCHITECTURE": "ARM64"}, "windows-arm64"),
+])
+def test_the_windows_about_record_names_the_machine_it_was_built_on(tmp_path, env, expected):
+    r, named = _platform_named_by_the_build_script(tmp_path, "windows", "MINGW64_NT-10.0", "x86_64", env)
+    assert r.returncode == 0 and named == [expected], (named, r.stderr)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="stand-ins are POSIX scripts")
+def test_an_unknown_windows_architecture_writes_no_about_record(tmp_path):
+    r, named = _platform_named_by_the_build_script(tmp_path, "windows", "MINGW64_NT-10.0", "x86_64", {})
+    assert r.returncode == 2 and named == [] and "architecture" in r.stderr, (named, r.stderr)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="stand-ins are POSIX scripts")
+@pytest.mark.parametrize("platform_arg,uname_s,uname_m,expected", [("macos", "Darwin", "arm64", "macos-arm64"), ("linux", "Linux", "aarch64", "linux-arm64"),
+                                                                  ("linux", "Linux", "x86_64", "linux-x86-64")])
+def test_the_macos_and_linux_about_platforms_are_unchanged(tmp_path, platform_arg, uname_s, uname_m, expected):
+    r, named = _platform_named_by_the_build_script(tmp_path, platform_arg, uname_s, uname_m, {})
+    assert r.returncode == 0 and named == [expected], (named, r.stderr)
 
 
 # ------------------------------------------------------------------------------------------- wiring
