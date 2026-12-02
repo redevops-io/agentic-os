@@ -454,5 +454,7 @@ signed bytes, dispatched on purpose:
         --artifacts '{"windows-x64 (msi)": "<sha256 of the signed msi>", "windows-x64 (nsis exe)": "<sha256 of the signed setup>"}' --out retention-windows.json
 
 The release gate `windows-signed-acceptance` accepts that file only if its `evidence_record.candidate_artifacts` are exactly the two signed installers' hashes (the jobs record the sha256 of the installer they ran on, and `--artifacts` makes the
-check fail on any other): a report of a run on the unsigned installers does not satisfy it. The final release manifest is checked, by the person assembling it, with
+check fail on any other): a report of a run on the unsigned installers does not satisfy it. At release scope `gate_retention.py` is given `--post-sign-record packaging/signing/presign/postsign-record.json` and then requires the evidence files `signing-link.json` and `post-sign-results.json` to be the files that record names (their sha256 in
+`windows_signing_link_sha256` and `windows_post_sign_results_sha256`), and the signing link to name the signed and the unsigned installers of this release (`--signed-artifacts`, `--artifacts`); without the record those two gates fail.
+The final release manifest is checked, by the person assembling it, with
 `python3 -I packaging/signing/presign_record.py manifest-check --manifest <manifest.json> --record packaging/signing/presign/postsign-record.json` (no workflow runs it: `release-publish` publishes only the signed installers).

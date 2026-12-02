@@ -63,6 +63,13 @@ def passing_doc(gate, variant):
         return {"lost": [], "served": True, "ready": True, "files": ["f"] * gate.get("min_files", 1)}
     if kind == "document":
         doc = {"x": 1}
+        for which, mapping in gate.get("bound_hashes", {}).items():                          # the document names the installers it is about
+            for variant_, dotted in mapping.items():
+                node = doc
+                *path, leaf = dotted.split(".")
+                for part in path:
+                    node = node.setdefault(part, {})
+                node[leaf] = (SIGNED if which == "signed" else ARTIFACTS)[variant_]
         for dotted, value in gate.get("require_equals", {}).items():
             node = doc
             *path, leaf = dotted.split(".")
@@ -170,7 +177,21 @@ def make_evidence(root: Path):
         write(manual / g["dir"] / g["file"], passing_doc(g, g["variant"]))
         write(manual / g["dir"] / "tested.json", {"artifact": "installer", "sha256": "0" * 64,
                                                   "installer_sha256": (SIGNED if g.get("binds") == "signed-installer" else ARTIFACTS).get(g["variant"], "0" * 64)})
+    RECORDS[str(manual)] = post_sign_record_of(manual)                    # the owner-signed post-sign record names the evidence files as they are NOW (genuine); later edits are what the tests try
     return ev, manual
+
+
+#: manual folder -> the post-sign record's sha256 entries for it, taken when the evidence was genuine
+RECORDS = {}
+
+
+def post_sign_record_of(manual):
+    rec = {}
+    for g in MANIFEST["manual_gates"]:
+        k = g.get("record_sha256_key")
+        if k and (manual / g["dir"] / g["file"]).is_file():
+            rec[k] = hashlib.sha256((manual / g["dir"] / g["file"]).read_bytes()).hexdigest()
+    return rec
 
 
 @pytest.fixture()
@@ -179,7 +200,7 @@ def tree(tmp_path):
 
 
 def run(ev, manual=None, scope="ci", exceptions=(), artifacts=ARTIFACTS, signed=SIGNED):
-    return gr.evaluate(MANIFEST, scope, ev, manual, list(exceptions), artifacts, signed, nsf.COMMIT)
+    return gr.evaluate(MANIFEST, scope, ev, manual, list(exceptions), artifacts, signed, nsf.COMMIT, None, None, RECORDS.get(str(manual)))
 
 
 def gate(gid, key="candidate_gates"):

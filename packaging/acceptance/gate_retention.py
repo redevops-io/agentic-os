@@ -609,7 +609,7 @@ def jobs_of(evidence: Path) -> Tuple[Dict[Tuple[str, str, str], Path], List[str]
 
 def evaluate(manifest: Dict[str, Any], scope: str, evidence: Optional[Path], manual: Optional[Path], exceptions: List[Dict[str, str]],
              artifacts: Optional[Dict[str, str]] = None, signed: Optional[Dict[str, str]] = None, candidate_commit: Optional[str] = None,
-             only_variants: Optional[List[str]] = None, post_sign_record_sha256: Optional[str] = None) -> Dict[str, Any]:
+             only_variants: Optional[List[str]] = None, post_sign_record_sha256: Optional[str] = None, post_sign_record: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     if only_variants:                      # a run on some variants only (the signed Windows installers): the others are neither required nor looked at
         unknown = [v for v in only_variants if v not in manifest["variants"]]
         if unknown:
@@ -709,6 +709,22 @@ def evaluate(manifest: Dict[str, Any], scope: str, evidence: Optional[Path], man
                     want = ((signed if bind == "signed-installer" else artifacts) or {}).get(variant)
                     if tested.get("installer_sha256") != want or not want:
                         rows = rows + [{"status": "fail", "check": "installer_sha256", "detail": f"this ran on installer {str(tested.get('installer_sha256'))[:12]}; the {'signed' if bind == 'signed-installer' else 'frozen unsigned'} candidate is {str(want)[:12]}"}]
+                if scope == "release" and gate.get("bound_hashes"):
+                    # the document names the installers it is about: they are the frozen unsigned ones and the signed ones this run is given (found when the negative controls were run on real
+                    # artifacts: a signing link with another hash was accepted by this gate; only the publication step's link check noticed)
+                    doc_ = json.loads((directory / gate["file"]).read_text(encoding="utf-8"))
+                    for which, mapping in gate["bound_hashes"].items():
+                        given = (signed if which == "signed" else artifacts) or {}
+                        for variant_, dotted in mapping.items():
+                            if not given.get(variant_) or dig(doc_, dotted) != given[variant_]:
+                                rows = rows + [{"status": "fail", "check": dotted, "detail": f"{gate['file']} names {str(dig(doc_, dotted))[:12]} there; the {which} {variant_} installer is {str(given.get(variant_))[:12]}"}]
+                if scope == "release" and gate.get("record_sha256_key"):
+                    # the evidence file is the one the owner-signed post-sign record names (its sha256), not another file with the same shape
+                    want_sha = (post_sign_record or {}).get(gate["record_sha256_key"])
+                    if not post_sign_record:
+                        rows = rows + [{"status": "fail", "check": gate["record_sha256_key"], "detail": "the release scope needs --post-sign-record: this evidence is bound to the post-sign record by its sha256"}]
+                    elif not want_sha or hashlib.sha256((directory / gate["file"]).read_bytes()).hexdigest() != want_sha:
+                        rows = rows + [{"status": "fail", "check": gate["record_sha256_key"], "detail": f"{gate['file']} is not the file the post-sign record names ({str(want_sha)[:12]})"}]
                 if gate.get("kind") == "retention-report" and scope == "release" and gate.get("bound_variants"):
                     # the acceptance of the signed installers is the one that ran on THESE signed bytes: the report names the installers each variant's job ran on (the acceptance's
                     # own installer_sha256 per variant), and they are the signed installers, not the unsigned ones the prebuild was tested on
@@ -804,7 +820,7 @@ def main(argv=None) -> int:
     ap.add_argument("--windows-manifest", help="the Windows x64 prebuild manifest (windows_prebuild_manifest.py): its payloads and run go into the record")
     ap.add_argument("--windows-inner", help="JSON {file name: sha256} of the unsigned inner files of the qualified Windows installers")
     ap.add_argument("--windows-arm64-inner", help="JSON {file name: sha256} of the unsigned inner files of the qualified Windows arm64 installers (none: the arm64 build is not qualified by the record)")
-    ap.add_argument("--post-sign-record", help="the owner-signed post-sign record: the NSIS manual verification must name its sha256")
+    ap.add_argument("--post-sign-record", help="the owner-signed post-sign record: the NSIS manual verification must name its sha256, and the signing link and the post-sign results must be the files it names")
     ap.add_argument("--only-variants", help="comma-separated variants: judge only these (the acceptance of the signed Windows installers); no manual gate is required then")
     ap.add_argument("--print-blackbox-package", action="store_true", help="print the input package for the independent party (from --artifacts) and exit")
     ap.add_argument("--signed-artifacts", help="JSON {variant: sha256} of the signed installers (required for release)")
@@ -822,7 +838,8 @@ def main(argv=None) -> int:
         load = lambda f: json.loads(Path(f).read_text(encoding="utf-8")) if f else None      # noqa: E731
         report = evaluate(manifest, a.scope, Path(a.evidence), Path(a.manual) if a.manual else None, load_exceptions(a.exceptions), load(a.artifacts), load(a.signed_artifacts), a.candidate_commit,
                           [v.strip() for v in a.only_variants.split(",")] if a.only_variants else None,
-                          hashlib.sha256(Path(a.post_sign_record).read_bytes()).hexdigest() if a.post_sign_record else None)
+                          hashlib.sha256(Path(a.post_sign_record).read_bytes()).hexdigest() if a.post_sign_record else None,
+                          json.loads(Path(a.post_sign_record).read_text(encoding="utf-8")) if a.post_sign_record else None)
     except (Misconfigured, OSError, ValueError, KeyError) as e:
         print(f"gate retention is misconfigured: {type(e).__name__}: {e}", file=sys.stderr)
         return 2

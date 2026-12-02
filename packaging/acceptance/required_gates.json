@@ -2953,7 +2953,8 @@
    "scope": "release",
    "variant": "windows-x64 (msi)",
    "class": "installed-test",
-   "binds": "signed-installer"
+   "binds": "signed-installer",
+   "record_sha256_key": "windows_post_sign_results_sha256"
   },
   {
    "id": "windows-signing-link",
@@ -2976,7 +2977,18 @@
    "scope": "release",
    "variant": "windows-x64 (msi)",
    "class": "installed-test",
-   "binds": "signed-installer"
+   "binds": "signed-installer",
+   "record_sha256_key": "windows_signing_link_sha256",
+   "bound_hashes": {
+    "signed": {
+     "windows-x64 (msi)": "installers.msi.signed_sha256",
+     "windows-x64 (nsis exe)": "installers.nsis.signed_sha256"
+    },
+    "unsigned": {
+     "windows-x64 (msi)": "installers.msi.unsigned_sha256",
+     "windows-x64 (nsis exe)": "installers.nsis.unsigned_sha256"
+    }
+   }
   },
   {
    "id": "windows-signed-uninstaller",
