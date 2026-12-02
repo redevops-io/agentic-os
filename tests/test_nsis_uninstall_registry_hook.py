@@ -96,8 +96,9 @@ def test_nothing_is_deleted_by_wildcard_or_outside_the_two_keys():
         assert forbidden not in code, forbidden
     # the only registry roots named are SHCTX (the install's own hive) and HKCU
     assert set(re.findall(r"DeleteRegKey (?:/ifempty )?(\w+) ", code)) == {"SHCTX", "HKCU"}
-    # the data folders stay: no hook, and the retention doc is the place that says so
-    assert "kept" in (ROOT / "docs" / "release" / "DATA_RETENTION.md").read_text(encoding="utf-8")
+    # the data folders stay: the hook names none of them (checked above); the retention doc's registry section says they are kept
+    section = _retention_section()
+    assert "the data folders in the table above" in section.split("- kept:", 1)[1]
 
 
 def test_the_hook_is_a_recorded_build_input():
@@ -105,6 +106,26 @@ def test_the_hook_is_a_recorded_build_input():
     assert '"deploy/launcher/src-tauri/windows/*.nsh"' in src
 
 
-def test_the_retention_doc_says_what_the_uninstaller_removes_and_keeps():
+def _retention_section() -> str:
     doc = (ROOT / "docs" / "release" / "DATA_RETENTION.md").read_text(encoding="utf-8")
-    assert PRODUCT in doc and VENDOR in doc
+    heading = "## What the Windows (NSIS) uninstaller removes and keeps in the registry"
+    assert heading in doc
+    return doc.split(heading, 1)[1]
+
+
+def test_the_retention_doc_says_what_the_uninstaller_removes_and_keeps():
+    section = _retention_section()
+    assert f"- removed: `{PRODUCT}`" in section
+    assert f"- removed only if it is then empty (no subkeys, no values): `{VENDOR}`" in section
+    assert "- kept:" in section
+    # the doc's data table names the folder the hook must not touch, and the section does not claim an HKLM install
+    doc = (ROOT / "docs" / "release" / "DATA_RETENTION.md").read_text(encoding="utf-8")
+    assert "%LOCALAPPDATA%\\io.redevops.agentic-apps\\" in doc.split("## What the Windows", 1)[0]
+    assert "HKLM" not in section and "per-machine" not in section
+
+
+def test_the_hook_comment_says_what_it_knows_about_upgrades_and_what_was_not_run():
+    text = HOOK
+    assert "does NOT run the old uninstaller" in text
+    assert "have not been run on a machine" in text
+    assert "would be deleted by" in text.replace("\n; ", " ")
