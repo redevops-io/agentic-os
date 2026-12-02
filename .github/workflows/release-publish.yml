@@ -49,7 +49,7 @@ jobs:
       TAG: ${{ inputs.release_tag }}
       CONFIRM: ${{ inputs.confirm }}
       RUN_ID: ${{ inputs.signing_run_id }}
-      BUILD_COMMIT: 026e03b4e644483e2c65b4d2bbf87c42adfb6a1f
+      BUILD_COMMIT: __SET_AT_FREEZE__
     steps:
       - name: Check the confirmation and the branch
         run: |
@@ -60,6 +60,9 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+
+      - name: The pins that name the candidate are set and agree with freeze.json and the commit
+        run: python3 -I packaging/signing/check_freeze.py --require-frozen
 
       - name: Gate 1 - the distribution gate must pass (every legal decision DECIDED and signed, every About slot filled)
         run: python3 -I packaging/check-distribution-gate.py --platform all --distribution --about-slots
@@ -112,6 +115,13 @@ jobs:
             --pubkey packaging/signing/release-signing-key.pub --repo . --commit "$BUILD_COMMIT" --tree "$TREE" --stage postsign \
             --file "windows-x64 (msi)=${MSI[0]}" --file "windows-x64 (nsis exe)=${EXE[0]}" \
             --require-variant "windows-x64 (msi)" --require-variant "windows-x64 (nsis exe)"
+
+      - name: The post-signing qualification of these installers (signatures, the content against the qualified payloads, unsigned to signed to installer) is the one the post-sign record names
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n post-sign-qualification -D post-sign
+          python3 -I packaging/signing/presign_record.py windows-link-check --record packaging/signing/presign/postsign-record.json --link post-sign/signing-link.json --results post-sign/post-sign-results.json
 
       - name: Gate 4 (tools) - what opens the installers
         run: sudo apt-get update -qq && sudo apt-get install -y -qq 7zip msitools squashfs-tools

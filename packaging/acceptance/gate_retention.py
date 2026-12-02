@@ -113,6 +113,12 @@ def special(kind: str, doc: Any, gate: Dict[str, Any]) -> List[Tuple[str, str]]:
                  "pass" if isinstance(doc.get("terms"), int) and doc["terms"] >= gate.get("min_terms", 1) and doc.get("control_planted_terms_found") is True else "fail"),
                 ("no finding", "pass" if doc["findings"] == [] else "fail"),
                 ("every installer was opened", "pass" if doc.get("installers_not_opened") == [] else "fail")]
+    if kind == "document":                  # a result that is one document: its keys and values are judged by require_keys, require_equals and require_numbers
+        return [("the document is present and is a record", "pass" if isinstance(doc, dict) and doc else "fail")]
+    if kind == "retention-report":          # the report of a retention run on other evidence (the signed Windows installers' acceptance)
+        ok = isinstance(doc, dict) and doc.get("verdict") == "QUALIFIED" and doc.get("blocking") == [] and isinstance(doc.get("evidence_record"), dict)
+        return [("the retention check of that run says QUALIFIED with nothing blocking", "pass" if ok else "fail"),
+                ("it names the installers it ran on", "pass" if ok and isinstance(doc["evidence_record"].get("candidate_artifacts"), dict) and doc["evidence_record"]["candidate_artifacts"] else "fail")]
     if kind == "blackbox":
         return blackbox_rows(doc, gate)
     if kind == "person":
@@ -371,7 +377,8 @@ def git_show_sha(repo: str, commit: str, path: str) -> str:
     return hashlib.sha256(blob).hexdigest()
 
 
-def build_record(report: Dict[str, Any], manifest: Dict[str, Any], artifacts: Dict[str, str], repo: str, commit: str, tree: str, windows_inner: Optional[Dict[str, str]] = None, windows_arm64_inner: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+def build_record(report: Dict[str, Any], manifest: Dict[str, Any], artifacts: Dict[str, str], repo: str, commit: str, tree: str, windows_inner: Optional[Dict[str, str]] = None, windows_arm64_inner: Optional[Dict[str, str]] = None,
+                 windows_manifest: Optional[Dict[str, Any]] = None, windows_manifest_sha256: str = "") -> Dict[str, Any]:
     """The pre-sign qualification record: what gate_retention found at scope presign, with the identities it was found for. Only a QUALIFIED report at that scope makes one."""
     import subprocess
     if report["scope"] != "presign" or report["verdict"] != "QUALIFIED":
@@ -381,7 +388,17 @@ def build_record(report: Dict[str, Any], manifest: Dict[str, Any], artifacts: Di
         raise Misconfigured(f"the tree of {commit} is {real_tree}, not {tree}")
     lock = json.loads(subprocess.run(["git", "-C", repo, "show", f"{commit}:packaging/projects_ui.lock.json"], capture_output=True, text=True, check=True).stdout)
     bb = report["evidence_files"].get("manual/independent-blackbox/result.json")
-    return {"schema": "redevops.presign-record/1", "stage": "presign",
+    win: Dict[str, Any] = {}
+    if windows_manifest:                      # the Windows x64 prebuild: its payloads and its run are what signing must be given
+        m = windows_manifest
+        if m.get("arch") != "x64" or m["source"] != {"commit": commit, "tree": tree}:
+            raise Misconfigured("the Windows prebuild manifest is not for x64 and this commit and tree")
+        if artifacts.get("windows-x64 (msi)") != m["installers"]["msi"]["sha256"] or artifacts.get("windows-x64 (nsis exe)") != m["installers"]["nsis"]["sha256"]:
+            raise Misconfigured("the Windows installers named in --artifacts are not the prebuild manifest's")
+        win = {"windows_inner": {p["name"]: p["sha256"] for p in m["payloads"]}, "windows_payloads": [{"role": p["role"], "sha256": p["sha256"]} for p in m["payloads"]],
+               "windows_prebuild": {"run_id": m["workflow"]["run_id"], "manifest_sha256": windows_manifest_sha256}}
+        windows_inner = None
+    return {**win, "schema": "redevops.presign-record/1", "stage": "presign",
             "produced_by": {"tool": "gate_retention.py", "tool_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(), "scope": "presign",
                             "manifest_sha256": manifest_digest(manifest), "created": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")},
             "candidate": {"commit": commit, "tree": tree, "ui_asset_sha256": lock["sha256"], "ui_source_commit": lock["source_commit"],
@@ -418,6 +435,11 @@ def expectation_problems(gate: Dict[str, Any]) -> List[str]:
     elif kind == "blackbox":
         if not (isinstance(gate.get("required_cases"), list) and len(gate["required_cases"]) >= 3):
             out.append("no required cases (required_cases, at least three) are declared for the independent party")
+    elif kind == "document":
+        if not (gate.get("require_equals") or gate.get("require_keys")):
+            out.append("a document gate declares no keys or values that the document must have")
+    elif kind == "retention-report":
+        pass
     elif kind == "person":
         if not gate.get("require_keys"):
             out.append("no recording format (require_keys) is declared")
@@ -483,7 +505,13 @@ def jobs_of(evidence: Path) -> Tuple[Dict[Tuple[str, str, str], Path], List[str]
 
 
 def evaluate(manifest: Dict[str, Any], scope: str, evidence: Optional[Path], manual: Optional[Path], exceptions: List[Dict[str, str]],
-             artifacts: Optional[Dict[str, str]] = None, signed: Optional[Dict[str, str]] = None, candidate_commit: Optional[str] = None) -> Dict[str, Any]:
+             artifacts: Optional[Dict[str, str]] = None, signed: Optional[Dict[str, str]] = None, candidate_commit: Optional[str] = None,
+             only_variants: Optional[List[str]] = None) -> Dict[str, Any]:
+    if only_variants:                      # a run on some variants only (the signed Windows installers): the others are neither required nor looked at
+        unknown = [v for v in only_variants if v not in manifest["variants"]]
+        if unknown:
+            raise Misconfigured(f"--only-variants names variants the list does not have: {unknown}")
+        manifest = {**manifest, "variants": [v for v in manifest["variants"] if v in only_variants], "manual_gates": [g for g in manifest["manual_gates"] if g.get("variant") in only_variants and g["scope"] == "ci"]}
     findings: List[Dict[str, Any]] = []
     satisfied: List[Dict[str, str]] = []
     standing: List[Dict[str, str]] = []
@@ -661,8 +689,10 @@ def main(argv=None) -> int:
     ap.add_argument("--repo", help="a git checkout that has the candidate commit")
     ap.add_argument("--candidate-commit")
     ap.add_argument("--candidate-tree")
+    ap.add_argument("--windows-manifest", help="the Windows x64 prebuild manifest (windows_prebuild_manifest.py): its payloads and run go into the record")
     ap.add_argument("--windows-inner", help="JSON {file name: sha256} of the unsigned inner files of the qualified Windows installers")
     ap.add_argument("--windows-arm64-inner", help="JSON {file name: sha256} of the unsigned inner files of the qualified Windows arm64 installers (none: the arm64 build is not qualified by the record)")
+    ap.add_argument("--only-variants", help="comma-separated variants: judge only these (the acceptance of the signed Windows installers); no manual gate is required then")
     ap.add_argument("--print-blackbox-package", action="store_true", help="print the input package for the independent party (from --artifacts) and exit")
     ap.add_argument("--signed-artifacts", help="JSON {variant: sha256} of the signed installers (required for release)")
     ap.add_argument("--out")
@@ -677,7 +707,8 @@ def main(argv=None) -> int:
     try:
         manifest = json.loads(Path(a.manifest).read_text(encoding="utf-8"))
         load = lambda f: json.loads(Path(f).read_text(encoding="utf-8")) if f else None      # noqa: E731
-        report = evaluate(manifest, a.scope, Path(a.evidence), Path(a.manual) if a.manual else None, load_exceptions(a.exceptions), load(a.artifacts), load(a.signed_artifacts), a.candidate_commit)
+        report = evaluate(manifest, a.scope, Path(a.evidence), Path(a.manual) if a.manual else None, load_exceptions(a.exceptions), load(a.artifacts), load(a.signed_artifacts), a.candidate_commit,
+                          [v.strip() for v in a.only_variants.split(",")] if a.only_variants else None)
     except (Misconfigured, OSError, ValueError, KeyError) as e:
         print(f"gate retention is misconfigured: {type(e).__name__}: {e}", file=sys.stderr)
         return 2
@@ -687,7 +718,8 @@ def main(argv=None) -> int:
         try:
             if a.scope != "presign" or not (a.repo and a.candidate_commit and a.candidate_tree and a.artifacts):
                 raise Misconfigured("--record-out needs --scope presign, --repo, --candidate-commit, --candidate-tree and --artifacts")
-            record = build_record(report, manifest, load(a.artifacts), a.repo, a.candidate_commit, a.candidate_tree, load(a.windows_inner), load(a.windows_arm64_inner))
+            record = build_record(report, manifest, load(a.artifacts), a.repo, a.candidate_commit, a.candidate_tree, load(a.windows_inner), load(a.windows_arm64_inner), load(a.windows_manifest),
+                                  hashlib.sha256(Path(a.windows_manifest).read_bytes()).hexdigest() if a.windows_manifest else "")
         except (Misconfigured, OSError, ValueError, KeyError) as e:
             print(f"no pre-sign record was written: {e}", file=sys.stderr)
             return 1

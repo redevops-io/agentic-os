@@ -362,3 +362,33 @@ Record the result of R1 to R7, the sha256 of each `EVIDENCE.txt` and the two sca
 ## 12. UNVERIFIED (consolidated)
 
 Real Developer ID signing and notarization of the new bundle id/entitlement; `codesign -d --entitlements - --xml` output on a Developer-ID-signed, timestamped binary; offline first launch of an app copied from a stapled dmg; hardened-runtime behaviour of the signed sidecar through "Start & open" with a Team ID; every Azure call; Jsign output for the new names; `tauri bundle` with `signCommand` and pre-built binaries; the PowerShell signature check of the hand-off helper (no Windows host); whether `ssh-keygen -Y sign -U` with a real agent behaves as the fake-agent tests show; byte-identity of the uninstaller and launcher across rounds; whether files inside the containers carry the signatures; Windows 10/11 behaviour of a Jsign-signed MSI without `MsiDigitalSignatureEx`; behaviour of the dated frozen-signature check; bash other than 3.2.57; Linux.
+
+---------------------------------------------------------------------------------------------------------------------------------------
+
+## Windows: prebuild, signing and post-signing qualification (replaces the old "collect" round of the signing workflow)
+
+The unsigned Windows build is made ONCE, with no credential, by `windows-prebuild-r0prime.yml` (x64) and `windows-prebuild-r0prime-arm64.yml`. They write a PREBUILD MANIFEST (`windows_prebuild_manifest.py`): the source
+commit and tree, the pins, this run, the sha256 of each installer, the sha256 and the Authenticode digest of EVERY signable payload (the launcher, the sidecar, the NSIS uninstaller), and a digest of the build tree. The
+candidate acceptance (`desktop-candidate-acceptance.yml`, inputs `windows_source_run_id` and `windows_source_artifact` = `unsigned-installers`) and the independent black-box run test exactly those installers. The signed
+pre-sign record (`PRESIGN-RECORD.md`) names the manifest's payloads, installers and run.
+
+`windows-signing-r0prime.yml` and `-arm64.yml` take that run's id. `guard`, `verify-inputs`, `repackage` and `verify-signed` have no credential; only `sign-inner` and `sign-container` log in to Azure. They sign the
+qualified payloads, repackage them (bundling only: nothing is compiled), sign the two containers, and `verify-signed` checks every signature, compares the extracted content of each final installer with the qualified one
+(nothing missing, nothing unexpected, no executable changed beyond its signature) and writes `signing-link.json` (unsigned payload -> signed payload -> final installer). The owner signs the post-sign record that carries its
+hash (`presign_record.py link --windows-link`); `release-publish` and `presign_record.py manifest-check` bind the publication and the release manifest to the signed hashes. The review brief is
+`WINDOWS-SIGNING-REVIEW-BRIEF.md`.
+
+The arm64 build stays a separate Store-track set: its own manifest, its own record (`presign-record-arm64.json`, `presign_record.py make-arm64`), its own post-sign evidence (`windows_arm64_store_track.py`) and never an entry
+of the seven-variant manifest.
+
+### What names the candidate, and where it is set (the freeze checklist)
+
+In the repository these are placeholders (`__SET_AT_FREEZE__`). At freeze, set all of them in ONE change, then run `python3 -I packaging/signing/check_freeze.py --require-frozen`:
+
+1. `packaging/signing/freeze.json`: `build_commit`, `tree`, `tree_prefix`, `product_slug`, `product_version`.
+2. `BUILD_COMMIT`, `TREE_PREFIX`, `PRODUCT_SLUG` and `PRODUCT_VERSION` in the `env:` of `.github/workflows/windows-prebuild-r0prime.yml`, `windows-prebuild-r0prime-arm64.yml`, `windows-signing-r0prime.yml` and `windows-signing-r0prime-arm64.yml`.
+3. `BUILD_COMMIT` in the job `env:` of `.github/workflows/release-publish.yml`.
+4. The confirmation phrases are NOT written anywhere: the guards derive them (`prebuild <BUILD_COMMIT>`, `prebuild arm64 <BUILD_COMMIT>`, `sign <BUILD_COMMIT>`, `sign arm64 <BUILD_COMMIT>`, `PUBLISH <tag>`).
+5. The pre-sign records (`presign-record.json`, `presign-record-arm64.json`) and their signatures are made for that commit and tree, after the prebuild and the acceptance.
+
+A guard refuses a run if any pin is a placeholder, if the five workflows and `freeze.json` disagree, or if the commit is not in the repository or its tree is not the frozen one (`tests/test_windows_signing_workflows.py`).

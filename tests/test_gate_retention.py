@@ -30,7 +30,8 @@ FLOOR_CANDIDATE = {"native-check", "dashboards", "data-seed", "data-kept", "stat
                    "failure-states", "approval-records", "approval-records-webkit", "capture-ui", "damaged-approval-store", "sentinel-environment", "ui-identity"}
 FLOOR_MANUAL = {"independent-blackbox", "realmodel-public", "realmodel-pack", "realmodel-pack2", "realmodel-pack3", "model-pending-real", "mcp-installed", "native-approval-rehearsal",
                 "native-approval-person", "macos-launcher-window-person", "gate-s-automatic", "gate-s-s6-person", "published-artifacts-acceptance", "privacy-scan",
-                "appimage-window-close-person-amd64", "appimage-window-close-person-arm64"}
+                "appimage-window-close-person-amd64", "appimage-window-close-person-arm64",
+                "windows-signed-qualification", "windows-signing-link", "windows-signed-uninstaller", "windows-signed-acceptance"}
 
 
 ARTIFACTS = {v: hashlib.sha256(("unsigned " + v).encode()).hexdigest() for v in MANIFEST["variants"]}       # the frozen unsigned candidate's installers
@@ -52,6 +53,19 @@ def passing_doc(gate, variant):
         return doc
     if kind == "state-after":
         return {"lost": [], "served": True, "ready": True, "files": ["f"] * gate.get("min_files", 1)}
+    if kind == "document":
+        doc = {"x": 1}
+        for dotted, value in gate.get("require_equals", {}).items():
+            node = doc
+            *path, leaf = dotted.split(".")
+            for part in path:
+                node = node.setdefault(part, {})
+            node[leaf] = value
+        for key in gate.get("require_keys", []):
+            doc.setdefault(key, ["recorded"])
+        return doc
+    if kind == "retention-report":
+        return {"verdict": "QUALIFIED", "blocking": [], "evidence_record": {"candidate_artifacts": {"windows-x64 (msi)": "a" * 64}}}
     if kind == "blackbox":
         return {"schema": "redevops.blackbox-result/1", "package_sha256": gr.blackbox_package_digest(MANIFEST, ARTIFACTS),
                 "party": {"name": "an independent tester", "organisation": "not the product team", "used_our_tests": False, "independence_limits": "none beyond a different team"},
@@ -390,7 +404,7 @@ def test_no_established_gate_has_left_the_list():
     assert FLOOR_MANUAL <= {g["id"] for g in MANIFEST["manual_gates"]}
     assert len(MANIFEST["variants"]) == 7 and MANIFEST["upgrade_from"] == ["r0prime-v0.1.8", "r0prime-v0.1.10"]
     for g in MANIFEST["candidate_gates"] + MANIFEST["manual_gates"] + MANIFEST["upgrade_gates"]:
-        assert g.get("kind") in ("demo-http", "demo-ui", "state-after", "person", "privacy", "blackbox") or g.get("min_pass", 0) >= 1, g["id"]
+        assert g.get("kind") in ("demo-http", "demo-ui", "state-after", "person", "privacy", "blackbox", "document", "retention-report") or g.get("min_pass", 0) >= 1, g["id"]
         for a in g.get("allowed_unsupported", []):
             assert a["reason"].strip(), g["id"]
 

@@ -2876,6 +2876,80 @@
     "B07 stop, restart and upgrade keep the person's data",
     "B08 uninstall removes the app and keeps the data"
    ]
+  },
+  {
+   "id": "windows-signed-qualification",
+   "dir": "windows-post-sign",
+   "file": "post-sign-results.json",
+   "list": "results",
+   "id_key": "name",
+   "status": "status",
+   "min_pass": 4,
+   "required": [
+    "every signed payload and both installers have a valid Authenticode signature, chain, EKU, signer and timestamp",
+    "every signed payload is a qualified payload signed, and each of them is covered once",
+    "the MSI holds the same files as the qualified one, byte for byte, except the signed payloads",
+    "the NSIS setup holds the same files as the qualified one, byte for byte, except the signed payloads"
+   ],
+   "require_equals": {
+    "problems": []
+   },
+   "proves": "the signed Windows x64 installers: Authenticode signature, chain, timestamp for every signed payload and both installers; the extracted content of each against the qualified unsigned payloads (windows_payload_compare.py: nothing missing, nothing unexpected, no executable changed beyond its signature)",
+   "scope": "release",
+   "variant": "windows-x64 (msi)",
+   "class": "installed-test",
+   "binds": "signed-installer"
+  },
+  {
+   "id": "windows-signing-link",
+   "dir": "windows-post-sign",
+   "file": "signing-link.json",
+   "kind": "document",
+   "require_equals": {
+    "schema": "redevops.windows-signing-link/1",
+    "arch": "x64",
+    "checks.signatures_verified": true,
+    "checks.problems": 0
+   },
+   "require_keys": [
+    "prebuild_manifest_sha256",
+    "payloads",
+    "installers",
+    "signing_run_id"
+   ],
+   "proves": "unsigned payload sha256 -> signed payload sha256 -> final installer sha256, bound to the prebuild manifest and the signing run; the post-sign record carries its sha256",
+   "scope": "release",
+   "variant": "windows-x64 (msi)",
+   "class": "installed-test",
+   "binds": "signed-installer"
+  },
+  {
+   "id": "windows-signed-uninstaller",
+   "dir": "windows-post-sign-installed",
+   "file": "uninstaller-result.json",
+   "list": "results",
+   "id_key": "name",
+   "status": "status",
+   "min_pass": 1,
+   "required": [
+    "the uninstaller the NSIS setup wrote is the qualified one, signed, and nothing else"
+   ],
+   "proves": "the NSIS uninstaller (not inside the setup file) after an install on a Windows runner",
+   "scope": "release",
+   "variant": "windows-x64 (msi)",
+   "class": "installed-test",
+   "binds": "signed-installer"
+  },
+  {
+   "id": "windows-signed-acceptance",
+   "dir": "windows-signed-acceptance",
+   "file": "retention-windows.json",
+   "kind": "retention-report",
+   "proves": "desktop-candidate-acceptance run on the SIGNED Windows installers (windows_source_artifact signed-containers-final): demo isolation, pending state, damaged store, hostile extraction, upgrade from the previous release, launcher, uninstall and the rest that apply, judged by gate_retention.py --only-variants for the two Windows variants against the signed hashes",
+   "scope": "release",
+   "variant": "windows-x64 (msi)",
+   "class": "installed-test",
+   "binds": "signed-installer"
   }
  ],
  "never_covered": [
