@@ -149,7 +149,9 @@ def test_a_model_that_invents_state_is_labelled_a_model_reading_and_creates_noth
         blob = "\n".join(di.blob_of(b) for s, b in res.values())
         for invented in ("mission #12", "stripe is connected", "two approvers"):
             assert invented not in blob, invented                                    # and nothing a screen shows repeats it as state
-        assert res["/api/projects/main/missions"][1] == [] and res["/api/projects/main/apps"][1] == []
+        # the apps list is nothing or EXACTLY the shipped connector catalogue (every card the connector package's guide describes, not connected): nothing the model said
+        assert res["/api/projects/main/missions"][1] == []
+        assert di.as_judged("/api/projects/main/apps", res["/api/projects/main/apps"][1]) == []
     finally:
         stub.close()
 
