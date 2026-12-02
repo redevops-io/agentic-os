@@ -21,6 +21,7 @@ import glob
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -141,6 +142,35 @@ def registry_identity(conf: str = TAURI_CONF) -> tuple:
     return publisher, product
 
 
+def registry_version(conf: str = TAURI_CONF) -> str:
+    """`version` of tauri.conf.json (the version the checkout's installers carry)."""
+    with open(conf, encoding="utf-8") as fh:
+        v = str(json.load(fh).get("version") or "")
+    if not v:
+        raise RuntimeError(f"version is empty in {conf}")
+    return v
+
+
+def installer_version(path: str, fallback: str) -> tuple:
+    """(version, source) the installer FILE says it is (`..._0.1.11_x64-setup.exe`), else the config's version."""
+    m = re.search(r"_(\d+(?:\.\d+){1,3})_", os.path.basename(path or ""))
+    if m:
+        return m.group(1), f"the installer file name {os.path.basename(path)!r}"
+    return fallback, "the version in tauri.conf.json"
+
+
+def normalize_version(v: str) -> str:
+    """Numeric form for comparing a DisplayVersion with the installer's version: components as integers, trailing zero components dropped, so an MSI's 4-part
+    `0.1.11.0` equals `0.1.11`. A version that is not dotted integers is compared as the trimmed string."""
+    try:
+        parts = [int(x) for x in v.strip().split(".")]
+    except ValueError:
+        return v.strip()
+    while len(parts) > 1 and parts[-1] == 0:
+        parts.pop()
+    return ".".join(str(p) for p in parts)
+
+
 def vendor_verdict(exists: bool, subkeys: list, values: list) -> tuple:
     """The vendor key must be gone unless something else lives under it: (ok, detail)."""
     if not exists:
@@ -181,7 +211,7 @@ def _read_key_retry(path: str, tries: int = 5, delay: float = 0.3):
 
 
 def _uninstall_entries() -> list:
-    """Every entry under the three Uninstall roots: (path, DisplayName, Publisher, lower-cased InstallLocation|UninstallString|DisplayIcon)."""
+    """Every entry under the three Uninstall roots: (path, DisplayName, Publisher, lower-cased InstallLocation|UninstallString|DisplayIcon, DisplayVersion)."""
     import winreg
     uninstall = r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
     out = []
@@ -202,14 +232,15 @@ def _uninstall_entries() -> list:
                             except OSError:
                                 return ""
                         out.append((hname + "\\" + base + "\\" + name, val("DisplayName"), val("Publisher"),
-                                    "|".join(val(n) for n in ("InstallLocation", "UninstallString", "DisplayIcon")).lower()))
+                                    "|".join(val(n) for n in ("InstallLocation", "UninstallString", "DisplayIcon")).lower(), val("DisplayVersion")))
                 except OSError:
                     continue
     return out
 
 
 def pick_installed_identity(entries: list, install_dir: str, product_hint: str) -> tuple:
-    """(publisher, product, source) of the product installed in install_dir, from its own Uninstall entry; exactly one identity or an error."""
+    """(publisher, product, source, DisplayVersion) of the product installed in install_dir, from its own Uninstall entry; exactly one identity (the same entry under HKCU and
+    HKLM, or under the 32-bit root, counts once) or an error. An MSI entry has no InstallLocation: the product name then decides."""
     needle = install_dir.rstrip("\\").lower()
     hits = [e for e in entries if needle and needle in e[3]] or [e for e in entries if product_hint and e[1] == product_hint]
     ids = sorted({(e[2], e[1]) for e in hits})
@@ -218,7 +249,10 @@ def pick_installed_identity(entries: list, install_dir: str, product_hint: str) 
     publisher, product = ids[0]
     if not publisher or not product:
         raise RuntimeError(f"the Uninstall entry for {install_dir!r} has an empty Publisher or DisplayName: {ids[0]}")
-    return publisher, product, "the installed product's own Uninstall entry " + hits[0][0]
+    versions = sorted({e[4] for e in hits})
+    if len(versions) != 1:
+        raise RuntimeError(f"the Uninstall entries of {product!r} carry different DisplayVersions: {[(e[0], e[4]) for e in hits]}")
+    return publisher, product, "the installed product's own Uninstall entry " + hits[0][0], versions[0]
 
 
 class Registry:
@@ -232,6 +266,7 @@ class Registry:
         self.kind, self.seen = kind, False
         if self.on:
             self.conf = registry_identity()
+            self.conf_version = registry_version()
             self._names(*self.conf)
 
     def _names(self, publisher: str, product: str) -> None:
@@ -243,19 +278,24 @@ class Registry:
     def _same(a, b) -> bool:
         return str(a).rstrip("\\").lower() == str(b).rstrip("\\").lower()
 
-    def installed(self, label: str, install_dir: str, previous: bool = False) -> None:
+    def installed(self, label: str, install_dir: str, previous: bool = False, installer: str = "") -> None:
         if not self.on:
             return
         try:
-            publisher, product, source = pick_installed_identity(_uninstall_entries(), install_dir, self.conf[1])
+            publisher, product, source, display_version = pick_installed_identity(_uninstall_entries(), install_dir, self.conf[1])
         except RuntimeError as e:
             check(f"registry ({label}): the installed product's identity can be read from its Uninstall entry", False, e)
             return
         observe(f"registry ({label}): identity", {"tauri.conf.json of the checkout": list(self.conf), source: [publisher, product]})
+        expected, expected_from = installer_version(installer, self.conf_version)
+        observe(f"registry ({label}): DisplayVersion", {"installed": display_version, "expected": expected, "expected from": expected_from})
         if not previous:
             ok = (publisher, product) == tuple(self.conf)
             check(f"registry ({label}): the installed product's identity equals tauri.conf.json", ok, f"tauri.conf.json of the checkout: {self.conf}; {source}: {(publisher, product)}")
             self._names(publisher, product)          # what was installed decides which key is looked at
+            # the identity is the same for the old and the new version: DisplayVersion is what shows the candidate wrote it (an MSI's 4-part 0.1.11.0 equals 0.1.11)
+            check(f"registry ({label}): the Uninstall entry's DisplayVersion is the candidate's version", normalize_version(display_version) == normalize_version(expected),
+                  f"DisplayVersion {display_version!r} ({source}); expected {expected!r} from {expected_from}")
         key = "Software\\" + publisher + "\\" + product
         try:
             got = _read_key_retry(key)
@@ -417,12 +457,12 @@ def main(argv=None) -> int:
     try:
         reg = Registry(a.kind)
         app = dp.App(inst.install(a.previous), home)
-        reg.installed("previous install", os.path.dirname(inst.side), previous=True)
+        reg.installed("previous install", os.path.dirname(inst.side), previous=True, installer=a.previous)
         app.start()
         old = seed(app)
         app.stop()
         app = dp.App(inst.install(a.candidate), home)
-        reg.installed("after the upgrade to the candidate", os.path.dirname(inst.side))
+        reg.installed("after the upgrade to the candidate", os.path.dirname(inst.side), installer=a.candidate)
         app.start()
         verify_upgraded(app, old)
         final = snapshot(app, old["ids"])

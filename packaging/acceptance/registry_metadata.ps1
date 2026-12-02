@@ -2,12 +2,16 @@
 # Called by .github/workflows/desktop-candidate-acceptance.yml (Windows candidate job); Windows PowerShell 5.1 or PowerShell 7.
 #
 #   registry_metadata.ps1 -Mode Identity                                   read the publisher and product name from tauri.conf.json (fails when either is empty)
-#   registry_metadata.ps1 -Mode Present -InstallDir <dir> [-Label <text>] [-CheckDefault] [-IdentityFrom Installed|InstalledAndConf]
+#   registry_metadata.ps1 -Mode Present -InstallDir <dir> [-Label <text>] [-CheckDefault] [-IdentityFrom Installed|InstalledAndConf] [-Installer <file>]
 #                                                                          the product key must exist now (so the later check cannot pass vacuously); print its (default);
 #                                                                          with -CheckDefault (the NSIS setups) it must equal the install folder.
 #                                                                          The key names come from the INSTALLED product's own Uninstall entry (Publisher, DisplayName). With
 #                                                                          InstalledAndConf (the candidate) they must also equal tauri.conf.json: a mismatch fails and shows both
 #                                                                          with the source of each; with Installed (the previous version, whose identity may be older) they are used as found.
+#                                                                          The identity is the same for the old and the new version, so with InstalledAndConf the Uninstall entry's DisplayVersion must also be the
+#                                                                          candidate's version: taken from the installer file name (-Installer, `..._0.1.11_x64-setup.exe`), else tauri.conf.json `version`. The
+#                                                                          comparison is numeric (components as integers, trailing zero components dropped: an MSI's 0.1.11.0 equals 0.1.11).
+#                                                                          DisplayVersion is printed for the previous install too.
 #   registry_metadata.ps1 -Mode Removed -InstallDir <dir> [-WaitSeconds 120]
 #                                                                          after the uninstall: the product key must be gone (and must have been seen); the vendor key must be
 #                                                                          gone unless it still holds another subkey or value; lists what is left of the install folder (INFO)
@@ -19,6 +23,7 @@ param(
   [string]$InstallDir,
   [string]$Label = 'install',
   [switch]$CheckDefault,
+  [string]$Installer,
   [ValidateSet('InstalledAndConf', 'Installed')][string]$IdentityFrom = 'InstalledAndConf',
   [int]$WaitSeconds = 120,
   [string]$Conf = (Join-Path $PSScriptRoot '..\..\deploy\launcher\src-tauri\tauri.conf.json')
@@ -31,9 +36,12 @@ function Get-ConfIdentity {
   $product = [string]$c.productName
   if (-not $publisher) { throw "bundle.publisher is empty in $Conf" }
   if (-not $product) { throw "productName is empty in $Conf" }
+  $version = [string]$c.version
   $commit = 'unknown'
-  try { $g = (& git -C (Split-Path -Parent (Resolve-Path -LiteralPath $Conf).Path) rev-parse HEAD 2>$null); if ($g) { $commit = [string]$g } } catch { }
-  [pscustomobject]@{ Publisher = $publisher; Product = $product; Source = "tauri.conf.json ($Conf) of the checkout at commit $commit" }
+  try { $g = (& git -C (Split-Path -Parent (Resolve-Path -LiteralPath $Conf).Path) rev-parse HEAD 2>$null); if ($LASTEXITCODE -eq 0 -and $g) { $commit = [string]$g } } catch { }
+  # the command exits non-zero outside a repository (or on 'dubious ownership'): the step wrapper ends with `exit $LASTEXITCODE`, which would fail a step whose script succeeded
+  $global:LASTEXITCODE = 0
+  [pscustomobject]@{ Publisher = $publisher; Product = $product; Version = $version; Source = "tauri.conf.json ($Conf) of the checkout at commit $commit" }
 }
 
 # The product the installer says it installed: its own entry under Uninstall (NSIS: DisplayName = productName, Publisher = publisher; MSI: the same from the package).
@@ -45,7 +53,7 @@ function Get-InstalledIdentity([string]$Dir, [string]$ProductHint) {
     foreach ($k in @(Get-ChildItem -LiteralPath $r -ErrorAction SilentlyContinue)) {
       $p = Get-ItemProperty -LiteralPath $k.PSPath -ErrorAction SilentlyContinue
       if (-not $p) { continue }
-      $all += [pscustomobject]@{ Path = $k.Name; DisplayName = [string]$p.DisplayName; Publisher = [string]$p.Publisher; Locations = ((@([string]$p.InstallLocation, [string]$p.UninstallString, [string]$p.DisplayIcon)) -join '|').ToLowerInvariant() }
+      $all += [pscustomobject]@{ Path = $k.Name; DisplayName = [string]$p.DisplayName; Publisher = [string]$p.Publisher; Version = [string]$p.DisplayVersion; Locations = ((@([string]$p.InstallLocation, [string]$p.UninstallString, [string]$p.DisplayIcon)) -join '|').ToLowerInvariant() }
     }
   }
   $needle = $Dir.TrimEnd('\').ToLowerInvariant()
@@ -55,7 +63,28 @@ function Get-InstalledIdentity([string]$Dir, [string]$ProductHint) {
   if ($ids.Count -ne 1) { throw "expected exactly one installed product entry for '$Dir' under Uninstall, found $($ids.Count): [$($hits | ForEach-Object { $_.Path + ' (' + $_.DisplayName + ' / ' + $_.Publisher + ')' })]" }
   if (-not $hits[0].Publisher) { throw "the Uninstall entry $($hits[0].Path) has no Publisher" }
   if (-not $hits[0].DisplayName) { throw "the Uninstall entry $($hits[0].Path) has no DisplayName" }
-  [pscustomobject]@{ Publisher = $hits[0].Publisher; Product = $hits[0].DisplayName; Source = "the installed product's own Uninstall entry ($($hits[0].Path))" }
+  $vers = @($hits | ForEach-Object { $_.Version } | Sort-Object -Unique)
+  if ($vers.Count -ne 1) { throw "the Uninstall entries of '$($hits[0].DisplayName)' carry different DisplayVersions: [$($hits | ForEach-Object { $_.Path + ' = ' + $_.Version })]" }
+  [pscustomobject]@{ Publisher = $hits[0].Publisher; Product = $hits[0].DisplayName; Version = $vers[0]; Source = "the installed product's own Uninstall entry ($($hits[0].Path))" }
+}
+
+# Components as integers, trailing zero components dropped (an MSI's 0.1.11.0 equals 0.1.11); not dotted integers: compared as trimmed text.
+function Normalize-Version([string]$V) {
+  $parts = @()
+  foreach ($x in ($V.Trim() -split '\.')) { $n = 0; if (-not [int]::TryParse($x, [ref]$n)) { return $V.Trim() }; $parts += $n }
+  while ($parts.Count -gt 1 -and $parts[$parts.Count - 1] -eq 0) { $parts = @($parts[0..($parts.Count - 2)]) }
+  return ($parts -join '.')
+}
+
+# The version the installer FILE says it is (`..._0.1.11_x64-setup.exe`), else the version in tauri.conf.json.
+function Get-ExpectedVersion([string]$InstallerPath, [string]$ConfVersion) {
+  if ($InstallerPath) {
+    $leaf = Split-Path -Leaf $InstallerPath
+    $m = [regex]::Match($leaf, '_(\d+(?:\.\d+){1,3})_')
+    if ($m.Success) { return [pscustomobject]@{ Version = $m.Groups[1].Value; Source = "the installer file name '$leaf'" } }
+  }
+  if (-not $ConfVersion) { throw "no version to compare with: the installer file name has none and version is empty in $Conf" }
+  [pscustomobject]@{ Version = $ConfVersion; Source = "the version in tauri.conf.json" }
 }
 
 function Get-Keys([string]$Publisher, [string]$Product) {
@@ -100,6 +129,13 @@ switch ($Mode) {
     if ($IdentityFrom -eq 'InstalledAndConf') {
       if ($inst.Publisher -cne $confId.Publisher -or $inst.Product -cne $confId.Product) {
         throw "identity mismatch: $($confId.Source) says publisher '$($confId.Publisher)', product '$($confId.Product)'; $($inst.Source) says publisher '$($inst.Publisher)', product '$($inst.Product)'"
+      }
+    }
+    $expected = Get-ExpectedVersion $Installer ($confId.Version)
+    "DisplayVersion of $($inst.Source): '$($inst.Version)'; the version expected from $($expected.Source): '$($expected.Version)'"
+    if ($IdentityFrom -eq 'InstalledAndConf') {
+      if ((Normalize-Version ($inst.Version)) -ne (Normalize-Version ($expected.Version))) {
+        throw "version mismatch: $($inst.Source) says DisplayVersion '$($inst.Version)'; $($expected.Source) says '$($expected.Version)': the candidate did not write this installation"
       }
     }
     $id = Get-Keys ($inst.Publisher) ($inst.Product)

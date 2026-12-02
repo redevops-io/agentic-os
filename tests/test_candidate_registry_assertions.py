@@ -70,8 +70,8 @@ def test_each_step_calls_the_script_in_exactly_this_form_without_array_splatting
     run = lambda sid: ids[sid]["run"].strip()  # noqa: E731
     assert run("registry-identity-windows") == f"{SCRIPT} -Mode Identity"
     assert run("registry-previous-windows") == (f"{SCRIPT} -Mode Present {IN_DIR} -Label 'previous install' -IdentityFrom Installed "
-                                                "-CheckDefault:($env:OLD -notlike '*.msi')")
-    assert run("registry-installed-windows") == f"{SCRIPT} -Mode Present {IN_DIR} -Label 'candidate install' -CheckDefault:($env:NEW -notlike '*.msi')"
+                                                "-CheckDefault:($env:OLD -notlike '*.msi') -Installer $env:OLD")
+    assert run("registry-installed-windows") == f"{SCRIPT} -Mode Present {IN_DIR} -Label 'candidate install' -CheckDefault:($env:NEW -notlike '*.msi') -Installer $env:NEW"
     assert run("registry-removed-windows") == f"{SCRIPT} -Mode Removed {IN_DIR}"
     # an array of strings that start with a dash is bound BY POSITION in PowerShell: never splat one into this script
     for sid in ("registry-identity-windows", "registry-previous-windows", "registry-installed-windows", "registry-removed-windows"):
@@ -132,6 +132,33 @@ def test_the_script_checks_what_the_assertion_list_requires_with_the_exact_condi
     assert "$_.Path -like '*\\~nsu*'" in t and "$_.ProcessName -like 'Un_*'" in t and "$env:TEMP" not in t
 
 
+def test_the_script_never_leaves_a_non_zero_exit_code_behind():
+    """The step wrapper ends with `exit $LASTEXITCODE`: git exits non-zero outside a repository, which would fail a step whose script succeeded."""
+    t = PS1.read_text(encoding="utf-8")
+    code = "\n".join(ln for ln in t.splitlines() if not ln.lstrip().startswith("#"))
+    assert code.count("& git ") == 1                                   # the only native command in the script
+    for native in ("cmd ", "cmd.exe", "msiexec", "reg.exe", "reg ", "sc.exe", "powershell", "pwsh "):
+        assert native not in code, native
+    assert code.index("& git ") < code.index("$global:LASTEXITCODE = 0") < code.index("[pscustomobject]@{ Publisher = $publisher")
+    assert "if ($LASTEXITCODE -eq 0 -and $g) { $commit = [string]$g }" in code
+
+
+def test_the_displayversion_must_be_the_candidates_and_a_mismatch_fails_with_both_values():
+    t = PS1.read_text(encoding="utf-8")
+    assert "[string]$Installer," in t
+    assert r"$m = [regex]::Match($leaf, '_(\d+(?:\.\d+){1,3})_')" in t                             # the version from the installer file name
+    assert "$expected = Get-ExpectedVersion $Installer ($confId.Version)" in t and "$version = [string]$c.version" in t
+    assert "if ((Normalize-Version ($inst.Version)) -ne (Normalize-Version ($expected.Version))) {" in t
+    assert "version mismatch:" in t and "$($inst.Source) says DisplayVersion '$($inst.Version)'" in t and "$($expected.Source) says '$($expected.Version)'" in t
+    # numeric comparison: trailing zero components are dropped (an MSI's 0.1.11.0), and a comment says so
+    assert "while ($parts.Count -gt 1 -and $parts[$parts.Count - 1] -eq 0)" in t and "0.1.11.0 equals 0.1.11" in t
+    # printed for the previous install as well, and only ENFORCED for the candidate
+    assert t.index("DisplayVersion of $($inst.Source)") < t.index("version mismatch:")
+    guard = "if ($IdentityFrom -eq 'InstalledAndConf') {\n      if ((Normalize-Version"
+    assert guard in t
+    assert "if ($vers.Count -ne 1) { throw" in t                       # the same product under two roots with different versions
+
+
 def test_the_harness_workflow_parses_the_script_with_the_powershell_parser_on_windows():
     wf = yaml.safe_load(HARNESS.read_text(encoding="utf-8"))
     steps = wf["jobs"]["harness"]["steps"]
@@ -151,7 +178,8 @@ def test_the_upgrade_job_runs_the_probe_for_msi_and_nsis_and_the_probe_checks_th
     main = src[src.index("def main("):]
     assert main.count("reg.installed(") == 2
     assert main.index('reg.installed("previous install"') < main.index('reg.installed("after the upgrade to the candidate"') < main.index("inst.uninstall(a.candidate)") < main.index("reg.removed(folder)")
-    assert 'reg.installed("previous install", os.path.dirname(inst.side), previous=True)' in main
+    assert 'reg.installed("previous install", os.path.dirname(inst.side), previous=True, installer=a.previous)' in main
+    assert 'reg.installed("after the upgrade to the candidate", os.path.dirname(inst.side), installer=a.candidate)' in main
     assert "reg.leftovers(folder)" in main
     # a failure in the registry checks is recorded and the check of the person's stores after it still runs
     assert main.index("reg.removed(folder)") < main.index('check("registry: the checks after the uninstall ran"') < main.index("uninstall: the person's approval and application stores are still there")
@@ -181,15 +209,22 @@ def test_the_probe_registry_checks_are_a_no_op_off_windows():
 INSTALL = "C:\\Users\\u\\AppData\\Local\\" + PRODUCT
 
 
-def _entry(publisher=PUBLISHER, product=PRODUCT, where=None, path="HKCU\\x\\" + PRODUCT):
-    return (path, product, publisher, (where if where is not None else f'"{INSTALL}"|"{INSTALL}\\uninstall.exe"|').lower())
+VERSION = "0.1.11"
+CANDIDATE_FILE = "candidate-Agentic.Apps.R0-prime_" + VERSION + "_x64-setup.exe"
+MSI_FILE = "candidate-Agentic.Apps.R0-prime_" + VERSION + "_x64_en-US.msi"
+GUID = "{11111111-2222-3333-4444-555555555555}"
+# an MSI's entry: no InstallLocation, the icon under C:\Windows\Installer, the uninstall string is msiexec
+MSI_WHERE = "|MsiExec.exe /X" + GUID + "|C:\\Windows\\Installer\\" + GUID + "\\icon.exe"
+MSI_DIR = "C:\\Program Files\\" + PRODUCT
+
+
+def _entry(publisher=PUBLISHER, product=PRODUCT, where=None, path="HKCU\\x\\" + PRODUCT, version=VERSION):
+    return (path, product, publisher, (where if where is not None else f'"{INSTALL}"|"{INSTALL}\\uninstall.exe"|').lower(), version)
 
 
 def test_the_installed_identity_is_picked_from_the_entry_of_the_install_folder():
-    other = _entry("Igor Pavlov", "7-Zip", "c:\\program files\\7-zip|", "HKLM\\7zip")
-    assert probe.pick_installed_identity([other, _entry()], INSTALL, PRODUCT) == (PUBLISHER, PRODUCT, "the installed product's own Uninstall entry HKCU\\x\\" + PRODUCT)
-    # an MSI entry without a location is found by the product name
-    assert probe.pick_installed_identity([other, _entry(where="")], "C:\\Program Files\\Elsewhere", PRODUCT)[:2] == (PUBLISHER, PRODUCT)
+    other = _entry("Igor Pavlov", "7-Zip", "c:\\program files\\7-zip|", "HKLM\\7zip", "26.06")
+    assert probe.pick_installed_identity([other, _entry()], INSTALL, PRODUCT) == (PUBLISHER, PRODUCT, "the installed product's own Uninstall entry HKCU\\x\\" + PRODUCT, VERSION)
     # two different identities for one folder, or none, is an error that shows what was found
     with pytest.raises(RuntimeError, match="exactly one"):
         probe.pick_installed_identity([_entry(), _entry("Someone Else", PRODUCT, path="HKLM\\y")], INSTALL, PRODUCT)
@@ -197,6 +232,38 @@ def test_the_installed_identity_is_picked_from_the_entry_of_the_install_folder()
         probe.pick_installed_identity([other], INSTALL, PRODUCT)
     with pytest.raises(RuntimeError, match="empty Publisher"):
         probe.pick_installed_identity([_entry(publisher="")], INSTALL, PRODUCT)
+
+
+def test_an_msi_entry_without_a_location_is_found_by_the_product_name():
+    msi = _entry(where=MSI_WHERE, path="HKLM\\" + GUID)
+    other = _entry("Igor Pavlov", "7-Zip", "c:\\program files\\7-zip|", "HKLM\\7zip", "26.06")
+    # the install folder is in none of the MSI entry's fields: the DisplayName (case-sensitively equal to the product name) decides
+    assert probe.pick_installed_identity([other, msi], MSI_DIR, PRODUCT)[:2] == (PUBLISHER, PRODUCT)
+    # a differently cased name is not the product
+    with pytest.raises(RuntimeError, match="exactly one"):
+        probe.pick_installed_identity([_entry(product=PRODUCT.lower(), where=MSI_WHERE)], MSI_DIR, PRODUCT)
+    # the same entry under HKCU and HKLM (and the 32-bit root) is ONE identity
+    twice = [msi, _entry(where=MSI_WHERE, path="HKCU\\" + GUID), _entry(where=MSI_WHERE, path="HKLM\\WOW6432Node\\" + GUID)]
+    assert probe.pick_installed_identity(twice, MSI_DIR, PRODUCT)[:2] == (PUBLISHER, PRODUCT)
+    # two entries with different identities: exactly-one error, with both listed
+    with pytest.raises(RuntimeError, match="exactly one") as e:
+        probe.pick_installed_identity([msi, _entry("Someone Else", where=MSI_WHERE, path="HKCU\\" + GUID)], MSI_DIR, PRODUCT)
+    assert "Someone Else" in str(e.value) and PUBLISHER in str(e.value)
+    # the same identity with different versions is an error too
+    with pytest.raises(RuntimeError, match="different DisplayVersions"):
+        probe.pick_installed_identity([msi, _entry(where=MSI_WHERE, path="HKCU\\" + GUID, version="0.1.10")], MSI_DIR, PRODUCT)
+
+
+def test_versions_are_compared_numerically_and_the_installer_file_name_is_the_source():
+    n = probe.normalize_version
+    assert n("0.1.11") == n("0.1.11.0") == n(" 0.1.11 ") == "0.1.11"
+    assert n("0.1.11") != n("0.1.110") and n("0.1.11") != n("0.1.10") and n("1.0") == n("1.0.0.0") == "1"
+    assert n("0.1.11-rc1") == "0.1.11-rc1"                              # not dotted integers: compared as text
+    assert probe.installer_version("x/" + CANDIDATE_FILE, "9.9.9") == (VERSION, "the installer file name " + repr(CANDIDATE_FILE))
+    assert probe.installer_version("x/" + MSI_FILE, "9.9.9")[0] == VERSION
+    assert probe.installer_version("x/Agentic.Apps.R0-prime_0.1.7_x64-setup.exe", "9.9.9")[0] == "0.1.7"
+    assert probe.installer_version("x/setup.exe", "9.9.9") == ("9.9.9", "the version in tauri.conf.json")
+    assert probe.registry_version() == CONF["version"]
 
 
 class FakeRegistry:
@@ -221,7 +288,7 @@ def _registry(monkeypatch, keys, uninstall=None, **kw):
     monkeypatch.setattr(probe, "RESULTS", [])
     monkeypatch.setattr(probe, "OBSERVATIONS", [])
     r = probe.Registry("nsis")
-    r.on, r.conf = True, (PUBLISHER, PRODUCT)
+    r.on, r.conf, r.conf_version = True, (PUBLISHER, PRODUCT), CONF["version"]
     r._names(PUBLISHER, PRODUCT)
     return r, fake
 
@@ -272,11 +339,11 @@ def test_a_key_marked_for_deletion_is_retried_not_reported_as_an_error(monkeypat
 def test_installed_uses_the_installed_identity_and_a_mismatch_with_the_config_fails_with_both_shown(monkeypatch):
     key = "Software\\" + PUBLISHER + "\\" + PRODUCT
     r, _ = _registry(monkeypatch, {key: (INSTALL, [], [])})
-    r.installed("candidate", INSTALL)
+    r.installed("candidate", INSTALL, installer=CANDIDATE_FILE)
     assert _failed() == [] and r.seen
     # the installed product says another publisher than the checkout's tauri.conf.json: a failed check showing both
     r, _ = _registry(monkeypatch, {"Software\\Other Co\\" + PRODUCT: (INSTALL, [], [])}, uninstall=[_entry("Other Co")])
-    r.installed("candidate", INSTALL)
+    r.installed("candidate", INSTALL, installer=CANDIDATE_FILE)
     failed = [x for x in probe.RESULTS if x["status"] == "fail"]
     assert len(failed) == 1 and "equals tauri.conf.json" in failed[0]["check"]
     assert "Other Co" in failed[0]["detail"] and PUBLISHER in failed[0]["detail"] and "Uninstall entry" in failed[0]["detail"]
@@ -285,6 +352,26 @@ def test_installed_uses_the_installed_identity_and_a_mismatch_with_the_config_fa
 
 def test_the_previous_version_is_checked_with_its_own_identity_and_never_marks_the_candidate_seen(monkeypatch):
     r, _ = _registry(monkeypatch, {"Software\\Old Publisher\\Old Product": (INSTALL, [], [])}, uninstall=[_entry("Old Publisher", "Old Product")])
-    r.installed("previous install", INSTALL, previous=True)
+    r.installed("previous install", INSTALL, previous=True, installer="Agentic.Apps.R0-prime_0.1.7_x64-setup.exe")
     assert _failed() == [] and not r.seen
+    assert any(o["observation"].endswith("DisplayVersion") and o["value"]["installed"] == VERSION and o["value"]["expected"] == "0.1.7" for o in probe.OBSERVATIONS)   # printed, not enforced
     assert (r.publisher, r.product) == (PUBLISHER, PRODUCT)                  # the candidate's names are untouched
+
+
+def test_the_candidate_must_have_written_the_installation_its_displayversion_is_checked(monkeypatch):
+    key = "Software\\" + PUBLISHER + "\\" + PRODUCT
+    # the old version's entry (same identity) is still there after the "upgrade": a failed check showing both versions
+    r, _ = _registry(monkeypatch, {key: (INSTALL, [], [])}, uninstall=[_entry(version="0.1.7")])
+    r.installed("after the upgrade to the candidate", INSTALL, installer=CANDIDATE_FILE)
+    failed = [x for x in probe.RESULTS if x["status"] == "fail"]
+    assert len(failed) == 1 and "DisplayVersion is the candidate's version" in failed[0]["check"]
+    assert "'0.1.7'" in failed[0]["detail"] and "'" + VERSION + "'" in failed[0]["detail"] and CANDIDATE_FILE in failed[0]["detail"]
+    # an MSI's 4-part DisplayVersion equals the 3-part file name version
+    r, _ = _registry(monkeypatch, {key: (None, ["InstallDir"], [])}, uninstall=[_entry(where=MSI_WHERE, version=VERSION + ".0")])
+    r.kind = "msi"
+    r.installed("candidate", MSI_DIR, installer=MSI_FILE)
+    assert _failed() == [] and r.seen
+    # without a version in the file name, the config's version is the expectation
+    r, _ = _registry(monkeypatch, {key: (INSTALL, [], [])}, uninstall=[_entry(version=CONF["version"])])
+    r.installed("candidate", INSTALL, installer="setup.exe")
+    assert _failed() == []
