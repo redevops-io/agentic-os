@@ -28,6 +28,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -83,6 +84,102 @@ def rows_of(gate: Dict[str, Any], doc: Any) -> List[Tuple[str, str]]:
     return out
 
 
+#: the manual verification of the NSIS setup (packaging/signing/NSIS-MANUAL-VERIFICATION.md): what a person must have done, recorded in one JSON document and attested with an SSH signature
+NSIS_SCHEMA = "redevops.nsis-manual-verification/1"
+NSIS_NAMESPACE = "redevops-nsis-manual@v1"
+NSIS_VARIANT = "windows-x64 (nsis exe)"
+NSIS_STEPS = tuple(f"S{i}" for i in range(1, 8))
+NSIS_CRITERIA = tuple(f"C{i}" for i in range(1, 15))
+NSIS_CAPTURES = ("baseline_unsigned_capture", "observed_signed_capture", "system_diff_unsigned", "system_diff_signed", "system_diff_uninstall")
+REPO_ROOT = HERE.parent.parent
+#: the release key's fingerprint (packaging/signing/presign_record.py): the person who attests the NSIS setup is not the one who signs releases
+RELEASE_KEY_FINGERPRINT = "SHA256:wUoE8wxKJpmtTH7GqWXMIl9/BW0SH1Isc5/w9HEiwqA"
+HEX64 = re.compile(r"^[0-9a-f]{64}$")
+ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2}Z)?$")
+
+
+def nsis_attestation(record: Path, sig: Path, allowed_signers: Path, principal: str) -> str:
+    """'' when the record is attested: its SSH signature verifies (namespace NSIS_NAMESPACE) under a key that allowed_signers lists for exactly this principal, and that key is not the release
+    key. Otherwise the reason."""
+    if not sig.is_file():
+        return f"the record has no signature ({sig.name}): an unattested record is not evidence"
+    if not allowed_signers.is_file():
+        return f"the list of verifier keys {allowed_signers.name} is not there"
+    listed = [l for l in allowed_signers.read_text(encoding="utf-8").splitlines() if l.strip() and not l.lstrip().startswith("#")]
+    if not listed:
+        return "no verifier key is listed: nobody can attest the NSIS setup yet (the owner lists a person's public key in nsis-verifiers.allowed-signers, by a reviewed change)"
+    if not principal or not re.fullmatch(r"[A-Za-z0-9._@+-]+", principal):
+        return "the performer's principal is empty or not a plain identity"
+    try:
+        with open(record, "rb") as f:
+            r = subprocess.run(["ssh-keygen", "-Y", "verify", "-f", str(allowed_signers), "-I", principal, "-n", NSIS_NAMESPACE, "-s", str(sig)], stdin=f, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as e:
+        return f"the signature could not be checked: {e}"
+    if r.returncode != 0:
+        return f"the signature does not verify for {principal} in the namespace {NSIS_NAMESPACE}: {(r.stdout + r.stderr).strip()[:160]}"
+    if RELEASE_KEY_FINGERPRINT in (r.stdout + r.stderr):
+        return "the record is signed with the release key: the person who verifies the NSIS setup is not the one who signs releases"
+    return ""
+
+
+def nsis_manual_rows(doc: Any, gate: Dict[str, Any]) -> List[Tuple[str, str]]:
+    """One row per thing the manual verification of the NSIS setup must satisfy. Everything is bound: to the signed setup's sha256, to the frozen unsigned setup's, to the candidate commit, to
+    the capture files by their sha256, and to the person by a signature."""
+    if not isinstance(doc, dict):
+        return []
+    rows: List[Tuple[str, str]] = []
+
+    def row(name: str, ok: bool) -> None:
+        rows.append((name, "pass" if ok else "fail"))
+    path = Path(gate["_path"]) if gate.get("_path") else None
+    folder = path.parent if path else None
+    row("the record is of the schema " + NSIS_SCHEMA, doc.get("schema") == NSIS_SCHEMA)
+    row("the person recorded a pass", doc.get("result") == "pass")
+    cand = doc.get("candidate") if isinstance(doc.get("candidate"), dict) else {}
+    want_commit = gate.get("_candidate_commit")
+    row("it is of the candidate commit (--candidate-commit)", bool(want_commit) and cand.get("commit") == want_commit)
+    inst = doc.get("installer") if isinstance(doc.get("installer"), dict) else {}
+    signed = (gate.get("_signed") or {}).get(NSIS_VARIANT)
+    row("it names the SIGNED NSIS setup by the sha256 the post-sign record links (--signed-artifacts)", bool(signed) and inst.get("sha256") == signed)
+    unsigned = (gate.get("_artifacts") or {}).get(NSIS_VARIANT)
+    row("it names the frozen UNSIGNED NSIS setup it was compared with", bool(unsigned) and inst.get("unsigned_sha256") == unsigned and signed != unsigned)
+    row("it names the post-sign record it was bound to (sha256)", isinstance(doc.get("post_sign_record_sha256"), str) and bool(HEX64.match(doc["post_sign_record_sha256"]))
+        and (not gate.get("_post_sign_record_sha256") or doc["post_sign_record_sha256"] == gate["_post_sign_record_sha256"]))
+    perf = doc.get("performer") if isinstance(doc.get("performer"), dict) else {}
+    machine = perf.get("machine") if isinstance(perf.get("machine"), dict) else {}
+    row("the performer is a named person (principal, name, organisation) who did not author the build and did not sign it, and says so", all(isinstance(perf.get(k), str) and perf[k].strip() for k in ("principal", "name", "organisation", "independence_statement"))
+        and perf.get("not_build_author") is True and perf.get("not_signer") is True and perf.get("person") is True)
+    row("it was done on a machine that was reverted to a clean snapshot before each install", machine.get("snapshot_reverted") is True and machine.get("virtual") is True and bool(machine.get("os_build")))
+    row("it is dated", isinstance(doc.get("date"), str) and bool(ISO_DATE.match(doc["date"])))
+    steps = doc.get("steps") if isinstance(doc.get("steps"), dict) else {}
+    row("every step " + ", ".join(NSIS_STEPS) + " was done and passed", set(steps) == set(NSIS_STEPS) and all(isinstance(steps[k], dict) and steps[k].get("result") == "pass" and steps[k].get("finished") for k in NSIS_STEPS))
+    captures = doc.get("captures") if isinstance(doc.get("captures"), dict) else {}
+    named = {k: v for k, v in captures.items() if isinstance(v, dict)}
+    files_ok = bool(named) and set(NSIS_CAPTURES) <= set(named) and folder is not None
+    detail_bad: List[str] = []
+    if files_ok:
+        for key, entry in named.items():
+            f = (folder / "captures" / str(entry.get("file", "")))
+            if not entry.get("file") or "/" in str(entry["file"]) or "\\" in str(entry["file"]) or not f.is_file() or f.stat().st_size == 0 or not HEX64.match(str(entry.get("sha256", ""))) \
+                    or hashlib.sha256(f.read_bytes()).hexdigest() != entry["sha256"]:
+                files_ok = False
+                detail_bad.append(key)
+    row("every capture (" + ", ".join(NSIS_CAPTURES) + ") is a non-empty file beside the record whose sha256 is the one the record names", files_ok)
+    crit = doc.get("criteria") if isinstance(doc.get("criteria"), dict) else {}
+    ok_crit = set(crit) == set(NSIS_CRITERIA)
+    if ok_crit:
+        for k in NSIS_CRITERIA:
+            c = crit[k]
+            ev = c.get("evidence") if isinstance(c, dict) else None
+            if not (isinstance(c, dict) and c.get("result") == "pass" and isinstance(c.get("detail"), str) and c["detail"].strip() and isinstance(ev, list) and ev and all(e in named for e in ev)):
+                ok_crit = False
+    row("every criterion " + NSIS_CRITERIA[0] + " to " + NSIS_CRITERIA[-1] + " passed, with a detail and evidence that names a capture of the record", ok_crit)
+    row("the setup that was signed behaves exactly as the qualified unsigned setup: no difference is listed", doc.get("differences_from_unsigned") == [])
+    att = nsis_attestation(path, path.with_name(path.name + ".sig"), REPO_ROOT / str(gate.get("allowed_signers", "")), str(perf.get("principal", ""))) if path else "no record path"
+    row("the record is attested by the person's SSH signature (" + (att or "verified") + ")", att == "")
+    return rows
+
+
 def special(kind: str, doc: Any, gate: Dict[str, Any]) -> List[Tuple[str, str]]:
     """Result documents that are not a list of checks: turned into checks here, one per thing that must hold."""
     if kind in ("demo-http", "demo-ui"):
@@ -121,6 +218,8 @@ def special(kind: str, doc: Any, gate: Dict[str, Any]) -> List[Tuple[str, str]]:
                 ("it names the installers it ran on", "pass" if ok and isinstance(doc["evidence_record"].get("candidate_artifacts"), dict) and doc["evidence_record"]["candidate_artifacts"] else "fail")]
     if kind == "blackbox":
         return blackbox_rows(doc, gate)
+    if kind == "nsis-manual":
+        return nsis_manual_rows(doc, gate)
     if kind == "person":
         ok = isinstance(doc, dict) and doc.get("result") == "pass" and doc.get("by") and doc.get("date") and doc.get("evidence")
         return [("a person did it and recorded who, when and the evidence", "pass" if ok else "fail")]
@@ -160,7 +259,7 @@ def judge_gate(gate: Dict[str, Any], path: Path, variant: str) -> List[Dict[str,
     except ValueError as e:
         return [{"status": "fail", "check": "", "detail": f"{path.name} is not JSON: {e}"}]
     kind = gate.get("kind", "checks")
-    rows = special(kind, doc, gate) if kind != "checks" else rows_of(gate, doc)
+    rows = special(kind, doc, {**gate, "_path": str(path)}) if kind != "checks" else rows_of(gate, doc)
     if not rows:
         return [{"status": "fail", "check": "", "detail": f"{path.name} holds no check: nothing was measured"}]
     out: List[Dict[str, str]] = []
@@ -441,6 +540,9 @@ def expectation_problems(gate: Dict[str, Any]) -> List[str]:
     elif kind == "retention-report":
         if not gate.get("bound_variants"):
             out.append("a retention-report gate declares no bound_variants: the report must name the signed installers it ran on")
+    elif kind == "nsis-manual":
+        if not (gate.get("allowed_signers") and gate.get("binds") == "signed-installer" and gate.get("variant") == NSIS_VARIANT):
+            out.append("an nsis-manual gate names its verifier keys (allowed_signers), is bound to the signed installer and is of the NSIS variant")
     elif kind == "person":
         if not gate.get("require_keys"):
             out.append("no recording format (require_keys) is declared")
@@ -507,7 +609,7 @@ def jobs_of(evidence: Path) -> Tuple[Dict[Tuple[str, str, str], Path], List[str]
 
 def evaluate(manifest: Dict[str, Any], scope: str, evidence: Optional[Path], manual: Optional[Path], exceptions: List[Dict[str, str]],
              artifacts: Optional[Dict[str, str]] = None, signed: Optional[Dict[str, str]] = None, candidate_commit: Optional[str] = None,
-             only_variants: Optional[List[str]] = None) -> Dict[str, Any]:
+             only_variants: Optional[List[str]] = None, post_sign_record_sha256: Optional[str] = None) -> Dict[str, Any]:
     if only_variants:                      # a run on some variants only (the signed Windows installers): the others are neither required nor looked at
         unknown = [v for v in only_variants if v not in manifest["variants"]]
         if unknown:
@@ -535,7 +637,8 @@ def evaluate(manifest: Dict[str, Any], scope: str, evidence: Optional[Path], man
             base = next((b for b in (evidence, manual) if b and str(path).startswith(str(b))), None)
             name = ("evidence/" if base is evidence else "manual/") + str(path.relative_to(base)) if base else str(path)
             touched[name] = hashlib.sha256(path.read_bytes()).hexdigest()
-        return judge_gate({**gate, "_invalid": invalid, "_artifacts": artifacts, "_package_sha256": package}, path, variant)
+        return judge_gate({**gate, "_invalid": invalid, "_artifacts": artifacts, "_package_sha256": package, "_signed": signed, "_candidate_commit": candidate_commit,
+                           "_post_sign_record_sha256": post_sign_record_sha256}, path, variant)
     # Evidence belongs to the bytes it ran on. A rebuild is another artifact: its evidence is its own, and the evidence of an earlier build never stands in for it.
     # The frozen unsigned candidate is named before signing; the signed files are named after it, and nothing run on the unsigned files counts for the signed ones.
     needs = {"presign": ("artifacts",), "release": ("artifacts", "signed")}.get(scope, ())
@@ -701,6 +804,7 @@ def main(argv=None) -> int:
     ap.add_argument("--windows-manifest", help="the Windows x64 prebuild manifest (windows_prebuild_manifest.py): its payloads and run go into the record")
     ap.add_argument("--windows-inner", help="JSON {file name: sha256} of the unsigned inner files of the qualified Windows installers")
     ap.add_argument("--windows-arm64-inner", help="JSON {file name: sha256} of the unsigned inner files of the qualified Windows arm64 installers (none: the arm64 build is not qualified by the record)")
+    ap.add_argument("--post-sign-record", help="the owner-signed post-sign record: the NSIS manual verification must name its sha256")
     ap.add_argument("--only-variants", help="comma-separated variants: judge only these (the acceptance of the signed Windows installers); no manual gate is required then")
     ap.add_argument("--print-blackbox-package", action="store_true", help="print the input package for the independent party (from --artifacts) and exit")
     ap.add_argument("--signed-artifacts", help="JSON {variant: sha256} of the signed installers (required for release)")
@@ -717,7 +821,8 @@ def main(argv=None) -> int:
         manifest = json.loads(Path(a.manifest).read_text(encoding="utf-8"))
         load = lambda f: json.loads(Path(f).read_text(encoding="utf-8")) if f else None      # noqa: E731
         report = evaluate(manifest, a.scope, Path(a.evidence), Path(a.manual) if a.manual else None, load_exceptions(a.exceptions), load(a.artifacts), load(a.signed_artifacts), a.candidate_commit,
-                          [v.strip() for v in a.only_variants.split(",")] if a.only_variants else None)
+                          [v.strip() for v in a.only_variants.split(",")] if a.only_variants else None,
+                          hashlib.sha256(Path(a.post_sign_record).read_bytes()).hexdigest() if a.post_sign_record else None)
     except (Misconfigured, OSError, ValueError, KeyError) as e:
         print(f"gate retention is misconfigured: {type(e).__name__}: {e}", file=sys.stderr)
         return 2

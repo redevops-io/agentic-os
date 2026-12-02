@@ -22,6 +22,13 @@ sys.modules["gate_retention"] = gr
 spec.loader.exec_module(gr)
 
 MANIFEST = json.loads((ACC / "required_gates.json").read_text(encoding="utf-8"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import nsis_manual_fixture as nsf  # noqa: E402
+
+NSIS_KEYS = nsf.make_keys()
+for _g in MANIFEST["manual_gates"]:
+    if _g.get("kind") == "nsis-manual":
+        _g["allowed_signers"] = str(NSIS_KEYS["allowed"])           # the tests' own verifier key: the repository's list is empty on purpose
 WORKFLOW = (REPO / ".github" / "workflows" / "desktop-candidate-acceptance.yml").read_text(encoding="utf-8")
 
 #: the gates established so far. A gate leaves this list only with a stated decision, in the same change that removes it.
@@ -157,6 +164,9 @@ def make_evidence(root: Path):
             for g in MANIFEST["upgrade_gates"]:
                 write(u / g["file"], passing_doc(g, v))
     for g in MANIFEST["manual_gates"]:
+        if g.get("kind") == "nsis-manual":
+            nsf.write_manual(manual / g["dir"], NSIS_KEYS, SIGNED[g["variant"]], ARTIFACTS[g["variant"]])
+            continue
         write(manual / g["dir"] / g["file"], passing_doc(g, g["variant"]))
         write(manual / g["dir"] / "tested.json", {"artifact": "installer", "sha256": "0" * 64,
                                                   "installer_sha256": (SIGNED if g.get("binds") == "signed-installer" else ARTIFACTS).get(g["variant"], "0" * 64)})
@@ -169,7 +179,7 @@ def tree(tmp_path):
 
 
 def run(ev, manual=None, scope="ci", exceptions=(), artifacts=ARTIFACTS, signed=SIGNED):
-    return gr.evaluate(MANIFEST, scope, ev, manual, list(exceptions), artifacts, signed)
+    return gr.evaluate(MANIFEST, scope, ev, manual, list(exceptions), artifacts, signed, nsf.COMMIT)
 
 
 def gate(gid, key="candidate_gates"):
@@ -405,7 +415,7 @@ def test_no_established_gate_has_left_the_list():
     assert FLOOR_MANUAL <= {g["id"] for g in MANIFEST["manual_gates"]}
     assert len(MANIFEST["variants"]) == 7 and MANIFEST["upgrade_from"] == ["r0prime-v0.1.8", "r0prime-v0.1.10"]
     for g in MANIFEST["candidate_gates"] + MANIFEST["manual_gates"] + MANIFEST["upgrade_gates"]:
-        assert g.get("kind") in ("demo-http", "demo-ui", "state-after", "person", "privacy", "blackbox", "document", "retention-report") or g.get("min_pass", 0) >= 1, g["id"]
+        assert g.get("kind") in ("demo-http", "demo-ui", "state-after", "person", "privacy", "blackbox", "document", "retention-report", "nsis-manual") or g.get("min_pass", 0) >= 1, g["id"]
         for a in g.get("allowed_unsupported", []):
             assert a["reason"].strip(), g["id"]
 
@@ -897,4 +907,4 @@ def test_a_retention_report_gate_without_bound_variants_is_misconfigured():
 
 def test_the_nsis_script_person_gate_is_in_the_release_floor():
     g = manual_gate("windows-nsis-script-person")
-    assert g["scope"] == "release" and g["kind"] == "person" and g["binds"] == "signed-installer" and "not covered" in g["proves"]
+    assert g["scope"] == "release" and g["kind"] == "nsis-manual" and g["binds"] == "signed-installer" and "NSIS-MANUAL-VERIFICATION.md" in g["proves"]

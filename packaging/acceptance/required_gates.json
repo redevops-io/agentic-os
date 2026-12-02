@@ -3016,16 +3016,11 @@
    "dir": "windows-nsis-script-person",
    "file": "person.json",
    "variant": "windows-x64 (nsis exe)",
-   "proves": "a person (not the tool) reads what the NSIS setup of the signed candidate does at install and uninstall time: the compiled installer script is not extracted by the 7-Zip build the comparison uses, so what it writes, runs and registers is compared by a person against the one the qualified unsigned setup was built from (a known gap of the automatic comparison, not covered by it)",
-   "kind": "person",
-   "require_keys": [
-    "result",
-    "by",
-    "date",
-    "evidence"
-   ],
+   "proves": "a person (not the author of the build, not the signer of releases) verified by hand what the NSIS setup does at install and uninstall time, against the qualified unsigned setup, because the compiled installer script is not extractable by the 7-Zip build the automatic comparison uses (a known gap of that comparison, covered only by this gate): the exact steps, criteria and record format are in packaging/signing/NSIS-MANUAL-VERIFICATION.md; the record is bound to the signed setup's sha256, the frozen unsigned setup's, the candidate commit and its capture files, and is attested by the person's SSH signature",
+   "kind": "nsis-manual",
    "class": "manual",
-   "binds": "signed-installer"
+   "binds": "signed-installer",
+   "allowed_signers": "packaging/signing/nsis-verifiers.allowed-signers"
   }
  ],
  "never_covered": [
