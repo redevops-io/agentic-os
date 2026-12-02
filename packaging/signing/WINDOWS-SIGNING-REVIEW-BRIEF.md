@@ -74,9 +74,17 @@ Whole set: `pytest -q tests/test_windows_prebuild.py tests/test_windows_signing_
 
 - No run of the signing workflows, `sign-inner`, `sign-container` or `verify-signed` has been made: they need Azure and a real signing session. The trial (see the pull request) ran only the prebuild and the
   acceptance on its output, on Windows runners, with the pins set on a throwaway branch.
-- `cargo tauri bundle` is believed to bundle without compiling application code. The trial log shows whether it did; `state-compare` is the control after the fact.
+- `cargo tauri bundle` in the repackage job: the prebuild's own bundle steps (the same command, in collect mode) logged no `Compiling` line on x64 or arm64 (the compile lines of the trial are in the launcher build and the CLI install only), but the repackage job itself, in apply mode with signed payloads, has not run. `state-compare` is the control after the fact.
 - The PE Authenticode digest is this repository's implementation of the standard algorithm, normalizing at most 7 bytes of padding; it is tested on synthetic PE files and on the real payloads of the trial,
   not against `signtool`. A reviewer should check it against a signed file made by the real service when one exists.
-- NSIS extraction by 7-Zip and MSI extraction by `msiexec /a` are used by `verify-signed`; their file lists on the unsigned installers were exercised in the trial, on signed ones not yet.
+- NSIS extraction by 7-Zip and MSI extraction by `msiexec /a` are used by `verify-signed`; that job did not run in the trial, so neither extraction has been exercised on a real installer yet.
 - `release/0.6.0` and the `windows-signing` environment are not protected by a rule that this change adds. Anyone with write access to the branch can change a workflow and its tests together.
 - The black-box party and the owner's signature on the records do not exist yet.
+
+## What the trial on Windows runners showed
+
+- Prebuild, x64 and arm64, on the integration commit with the pins set on a throwaway branch: both built the unsigned installers and payloads once with `contents: read` and no Azure; the manifest verified against the downloaded files, and failed for a wrong commit, a wrong run id, one changed payload byte and one changed installer byte.
+- Found and fixed by the trial: a build has TWO launchers (the MSI build and the NSIS build each make one), so payload roles are `launcher-1`, `launcher-2`, `sidecar`, `nsis-uninstaller`; the upgrade job of the candidate acceptance did not take the Windows installers from the prebuild run; a retention run on some variants only called a gate that names another variant misconfigured.
+- Two builds of one commit gave different payload and installer hashes (checked between the first and the second trial run), which is why the stages after the prebuild take that run's files.
+- Acceptance on the prebuild's unsigned installers (install over the previous version, upgrade state, native, functional, hostile documents, demo isolation, UI, launcher window, uninstall) passed on both Windows installers, except gates owned by another change that fail on the integration commit (open screens, health states): those were skipped on the throwaway branch only and the retention check then correctly reported them missing.
+
