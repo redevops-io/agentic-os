@@ -162,6 +162,19 @@ pub fn probe(h: &dyn Http, base: &Url, token: Option<&Secret>) -> Status {
 pub struct Counts {
     pub count: u32,
     pub summary: String,
+    /// whether `count` is a total: while what waits cannot be read, the server's count is not one
+    pub known: bool,
+}
+
+/// The text beside the tray icon: the count when it is one, nothing when it is a known zero, and "?" when it is not known, which must not
+/// look like zero. `None` for `c` means the server could not be asked.
+pub fn tray_title(c: Option<&Counts>) -> Option<String> {
+    match c {
+        Some(c) if !c.known => Some("?".to_string()),
+        Some(c) if c.count > 0 => Some(c.count.to_string()),
+        Some(_) => None,
+        None => Some("?".to_string()),
+    }
 }
 
 pub fn counts(h: &dyn Http, base: &Url, project: &str, token: Option<&Secret>) -> Option<Counts> {
@@ -175,7 +188,9 @@ pub fn counts(h: &dyn Http, base: &Url, project: &str, token: Option<&Secret>) -
     let v: serde_json::Value = serde_json::from_slice(&r.body).ok()?;
     let count = u32::try_from(v.get("count")?.as_u64()?).ok()?;
     let summary: String = v.get("summary")?.as_str()?.chars().filter(|c| !c.is_control()).take(80).collect();
-    Some(Counts { count, summary })
+    // a server that predates `count_known` says "Nothing needs you" exactly when its zero is a real one
+    let known = v.get("count_known").and_then(|k| k.as_bool()).unwrap_or(count > 0 || summary == "Nothing needs you");
+    Some(Counts { count, summary, known })
 }
 
 #[cfg(test)]
@@ -259,10 +274,22 @@ mod tests {
     }
 
     #[test]
+    fn an_unknown_count_is_never_shown_as_zero() {
+        let of = |body: &str| counts(&Fake::new(vec![Ok((200, body))]), &base(), "p", None);
+        assert_eq!(tray_title(of(r#"{"count":0,"count_known":true,"summary":"Nothing needs you"}"#).as_ref()), None);
+        assert_eq!(tray_title(of(r#"{"count":0,"count_known":false,"summary":"I cannot tell right now"}"#).as_ref()), Some("?".into()));
+        assert_eq!(tray_title(of(r#"{"count":1,"count_known":false,"summary":"1 thing needs you"}"#).as_ref()), Some("?".into()));
+        assert_eq!(tray_title(of(r#"{"count":2,"summary":"2 things need you"}"#).as_ref()), Some("2".into()));
+        assert_eq!(tray_title(of(r#"{"count":0,"summary":"I cannot tell right now (x)"}"#).as_ref()), Some("?".into()));
+        assert_eq!(tray_title(of(r#"{"count":0,"summary":"Nothing needs you"}"#).as_ref()), None);
+        assert_eq!(tray_title(None), Some("?".into()));
+    }
+
+    #[test]
     fn counts_reads_only_the_content_free_summary() {
         let f = Fake::new(vec![Ok((200, r#"{"count":5,"summary":"5 things need you","pending":[{"title":"Taylor Brooks visa"}]}"#))]);
         let c = counts(&f, &base(), "customer-ops", None).unwrap();
-        assert_eq!(c, Counts { count: 5, summary: "5 things need you".into() });
+        assert_eq!(c, Counts { count: 5, summary: "5 things need you".into(), known: true });
         // control characters and over-long text from a hostile server are not passed through
         let f = Fake::new(vec![Ok((200, &format!(r#"{{"count":1,"summary":"{}\u0007x"}}"#, "a".repeat(500))))]);
         let c = counts(&f, &base(), "p", None).unwrap();

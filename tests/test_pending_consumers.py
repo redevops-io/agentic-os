@@ -56,7 +56,7 @@ def test_only_an_ok_answer_with_nothing_is_nothing():
 
 # ── the source of every consumer ──────────────────────────────────────────────────────────────────────────────
 CONSUMERS = ["agentic_os/projects_api.py", "agentic_os/projects/desktop_api.py", "agentic_os/today.py", "agentic_os/dashboards/build.py",
-             "agentic_os/dashboards/service.py", "agentic_os/dashboards/builders/ops.py"]
+             "agentic_os/dashboards/service.py", "agentic_os/dashboards/builders/ops.py", "agentic_os/projects/app_state.py"]
 
 
 def _functions(tree):

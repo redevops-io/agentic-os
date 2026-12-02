@@ -53,6 +53,8 @@ pub enum StartError {
     Spawn(String),
     BindFailed(String),
     Rejected(String),
+    /// The sidecar did not start and said why in full (for example a damaged approval record).
+    Diagnostic(String),
     ExitedEarly(String),
     Timeout,
     BadHandoff(&'static str),
@@ -74,6 +76,7 @@ impl std::fmt::Display for StartError {
                  whatever else is listening was not touched or reused."
             ),
             StartError::Rejected(d) => write!(f, "The control plane refused to start: {d}"),
+            StartError::Diagnostic(report) => f.write_str(report),
             StartError::ExitedEarly(d) => write!(f, "The control plane exited before it was ready{d}."),
             StartError::Timeout => write!(
                 f,
@@ -226,6 +229,7 @@ pub fn start_sidecar(cmd: &mut Command, ready_timeout: Duration) -> Result<Runni
             return Err(match e {
                 HandoffError::BindFailed(d) => StartError::BindFailed(d),
                 HandoffError::Rejected(d) => StartError::Rejected(d),
+                HandoffError::Diagnostic(r) => StartError::Diagnostic(r),
                 HandoffError::Timeout => StartError::Timeout,
                 HandoffError::TooLong => StartError::HandoffTooLong,
                 HandoffError::Malformed(w) => StartError::BadHandoff(w),
@@ -507,6 +511,45 @@ mod tests {
         assert_eq!(r.unwrap_err(), capability::OpenError::Busy);
         let srv = hs_server(key(), vec![], Hs::Status(404, ""));
         assert!(matches!(capability::fresh_launch_code_with(srv.port, &key(), 3, &|_| ()), Err(capability::OpenError::Untrusted(_))));
+    }
+
+    /// A damaged approval record: the real sidecar does not start, and what the launcher shows is its full
+    /// diagnostic (what, where, what was not done, what to do). The damaged file is left byte for byte.
+    /// `RDO_SIDECAR=<frozen> | RDO_TEST_PYTHON=<python>  cargo test damaged_approval -- --ignored`
+    #[test]
+    #[ignore]
+    fn real_sidecar_with_a_damaged_approval_record_says_why_in_the_window() {
+        let root = std::env::temp_dir().join(format!("rdo-damaged-{}", std::process::id()));
+        let (writes, authority) = (root.join("authority").join("writes"), root.join("authority"));
+        std::fs::create_dir_all(&writes).unwrap();
+        let damaged = writes.join("requests.sqlite");
+        let bytes = b"this is not a database ".repeat(200);
+        std::fs::write(&damaged, &bytes).unwrap();
+        let mut cmd = real_sidecar_cmd();
+        cmd.env("HOME", &root) // every per-user path is inside the throwaway folder
+            .env("USERPROFILE", &root)
+            .env("LOCALAPPDATA", &root)
+            .env("XDG_STATE_HOME", &root)
+            .env("AGENTIC_OS_WRITES_DIR", &writes)
+            .env("AGENTIC_OS_AUTHORITY_DB", authority.join("authority.db"))
+            .env("AGENTIC_OS_REPLAY_DB", authority.join("replay.db"))
+            .env_remove("AGENTIC_OS_PROFILE");
+        let err = match start_sidecar(&mut cmd, READY_TIMEOUT) {
+            Err(e) => e,
+            Ok(running) => {
+                running.stop();
+                panic!("the sidecar started over a damaged approval record");
+            }
+        };
+        let shown = err.to_string();
+        assert!(matches!(err, StartError::Diagnostic(_)), "{shown}");
+        for needle in ["did not start", "requests.sqlite", "not a readable database", "Where: ", "What was not done:", "What you can do:"] {
+            assert!(shown.contains(needle), "missing {needle:?} in:\n{shown}");
+        }
+        assert!(shown.lines().count() > 8, "shown with its line breaks:\n{shown}");
+        assert!(!shown.contains("Traceback"), "{shown}");
+        assert_eq!(std::fs::read(&damaged).unwrap(), bytes, "the damaged file is untouched");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// Normal start -> handshake OK -> launch URL has #lc= -> the code yields a working session ->

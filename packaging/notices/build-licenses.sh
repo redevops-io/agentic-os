@@ -44,7 +44,20 @@ set -e
 # The About record (schema redevops.about/1) is generated from the notices just written, the identity, git and the legal-slot
 # gate. In a DISTRIBUTION build (REDEVOPS_DISTRIBUTION_BUILD anything but empty or 0) a legal slot without an approved text makes
 # this step fail with exit 3 and no about.json is written.
-case "$PLATFORM" in macos) ABOUT_PLATFORM="macos-$(uname -m | sed 's/aarch64/arm64/')" ;; windows) ABOUT_PLATFORM="windows-x64" ;; *) ABOUT_PLATFORM="$PLATFORM-$(uname -m | sed 's/aarch64/arm64/; s/_/-/')" ;; esac
+# The About record's build.platform. On Windows the machine's architecture comes from the one rule in packaging/common.sh (RUNNER_ARCH
+# first: under git-bash on an ARM64 host, uname and PROCESSOR_ARCHITECTURE describe the emulated x64 shell). An unknown one is refused:
+# a record must not name a platform that was not established.
+case "$PLATFORM" in
+  macos) ABOUT_PLATFORM="macos-$(uname -m | sed 's/aarch64/arm64/')" ;;
+  windows)
+    WIN_ARCH="$(. "$ROOT/packaging/common.sh" >/dev/null && echo "$ARCH")"
+    case "$WIN_ARCH" in
+      amd64) ABOUT_PLATFORM="windows-x64" ;;
+      arm64) ABOUT_PLATFORM="windows-arm64" ;;
+      *) echo "cannot tell this Windows machine's architecture (RUNNER_ARCH='${RUNNER_ARCH:-}', PROCESSOR_ARCHITECTURE='${PROCESSOR_ARCHITECTURE:-}'): the About record is not written" >&2; exit 2 ;;
+    esac ;;
+  *) ABOUT_PLATFORM="$PLATFORM-$(uname -m | sed 's/aarch64/arm64/; s/_/-/')" ;;
+esac
 python3 -I "$HERE/generate_about.py" --notices-dir "$OUT" --platform "$ABOUT_PLATFORM"
 python3 -I "$HERE/stage_licenses.py" --notices-dir "$OUT" "${DEST[@]+"${DEST[@]}"}"
 exit $RC

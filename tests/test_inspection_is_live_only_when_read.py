@@ -112,7 +112,7 @@ def test_a_closed_port_is_unreachable_never_live_and_gives_no_count(w, monkeypat
     assert v["boundary"]["inspection"] == "unreachable (http://127.0.0.1:9 was not reached)" and v["reason"] == "http://127.0.0.1:9 was not reached"
     assert v["boundary"]["inspection"] != "live" and v["target"] == "http://127.0.0.1:9"
     never_a_result(v)
-    assert v["boundary"]["remediation"].startswith("simulated")
+    assert v["boundary"]["remediation"] == "none: this app only reads the deployment" and v["governed_action"] is None
 
 
 def test_an_unreachable_inspection_is_not_a_passing_check_for_the_project_health(w, monkeypatch, tmp_path):

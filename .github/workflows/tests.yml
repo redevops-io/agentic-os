@@ -21,8 +21,10 @@ concurrency:
 jobs:
   pytest:
     runs-on: ubuntu-latest
-    # the desktop line's full suite takes 16-22 minutes on a shared runner and the app suites follow it: 25 minutes cancelled a passing run
-    timeout-minutes: 40
+    # the desktop line's full suite takes 16-22 minutes on a shared runner and the app suites follow it: 25 minutes cancelled a passing run. With the
+    # approval-store, capture, model-claims and gate tests it takes about 37 minutes (agentic-os #995: the full kernel suite passed in 37 min and the
+    # app-level suite step was cancelled by the 40 minute job limit), so the limit is 75: a timeout here must mean a hung test, not a long suite
+    timeout-minutes: 75
     env:
       PYTHONDONTWRITEBYTECODE: "1"
       # the dashboard behaviour tests run the page scripts with node (preinstalled on ubuntu-latest): a missing node must FAIL here, not skip
@@ -36,12 +38,14 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: pyproject.toml
-      - name: Install the kernel + dev + duckdb + mcp extras
+      - name: Install the kernel + dev + duckdb + mcp extras, and the projects extra the app ships
         # duckdb: two durable-ledger tests need the optional DuckDB event store; without it they fail.
         # mcp (fastmcp): the Agent Gateway's FastMCP transport tests, including the real HTTP server + client test, need it; without it they skip.
+        # projects: the connectors the packaged service ships (packaging/verify-pins.py BUILT_EXTRAS). Without them the demo-isolation tests
+        # ran against an app that offers no connector catalogue, which is not what ships.
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev,duckdb,mcp]"
+          pip install -e ".[dev,duckdb,mcp,projects]"
       - name: Fetch real connector fixtures (public repo) for the normalization tests
         run: git clone --depth 1 https://github.com/redevops-io/redevops-connectors "$RUNNER_TEMP/redevops-connectors"
       - name: Full kernel suite (tests/, incl. tests/conformance)

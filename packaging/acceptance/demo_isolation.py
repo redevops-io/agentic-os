@@ -16,13 +16,19 @@ scripted Sidekick replies. This module
 * judges every response: no sentinel, honest ``sample`` / ``serves_fixtures`` flags, lists that must be empty are empty, and every Sidekick reply is
   an honest fallback or derived only from state that exists in that installation (its own GET data, the person's registered documents and entries).
 
-The same functions run in ``tests/test_demo_isolation_*.py`` (against the source tree) and here, against an installed artifact. Standard library only: when
+One thing on a real installation may name apps the demo also shows: the connector catalogue, the cards of what this build CAN connect. It is exempt only as the
+exact card the connector package's own guide describes, not connected, at the two places that list it (:func:`without_shipped_catalogue`), and the guides are
+read from ``redevops-connectors`` installed in the Python that runs this module, never from the app under test. Run it with what the app ships installed
+(``pip install ".[projects,duckdb,documents]"``); without the package nothing is exempt and a listed catalogue is a problem.
+
+The same functions run in ``tests/test_demo_isolation_*.py`` (against the source tree) and here, against an installed artifact. Otherwise standard library only: when
 the source tree's ``agentic_os`` package cannot be imported (a runner with no dependencies), the sample fixtures are read from the installed sidecar itself running
 as the hosted demo, and the curated help from its own answers to its help questions.
 """
 from __future__ import annotations
 
 import argparse
+import html
 import importlib.util
 import json
 import os
@@ -62,6 +68,12 @@ STATIC_PREFIXES = ("/about", "/assets/")
 UI_CONFIG_DOCUMENTED_LABEL = ("/api/ui-config", "data_source", "sample")
 
 SAMPLE_FLAG_KEYS = ("sample", "serves_fixtures", "demo", "fixture", "simulated", "simulated_actions")
+#: Words that say something on a REAL installation was made up for show. No value it serves may say them (the explicit demo may; see the negative control).
+PRETEND_WORDING = re.compile(r"\bsimulat\w*|\bfake[ds]?\b|\bgoverned fake\b|\bnever mutated\b|\bmock(?:ed)?\b|\billustrative\b", re.I)
+
+
+def pretend_wording(path: str, body: Any) -> List[str]:
+    return ["%s -> pretend wording: %r" % (path, v[max(0, m.start() - 40):m.end() + 40]) for v in strings_of(body) for m in [PRETEND_WORDING.search(v)] if m]
 SAMPLE_BASIS = ("sample", "fixture", "demo")
 
 
@@ -227,11 +239,105 @@ def query_strings(names: Sequence[str], pool: Pool) -> List[str]:
     return ["&".join("%s=%s" % (n, quote(v, safe="")) for n, v in combo) for combo in product(*lists)]
 
 
+# ── the one legitimate place a real installation names apps the demo also shows ───────────────────────────────────────────────────
+#: The only two places that list what this build can connect: the apps list, and the ``apps`` of the project overview.
+CATALOGUE_APPS_ROUTE = re.compile(r"/api/projects/[^/]+/apps")
+CATALOGUE_OVERVIEW_ROUTE = re.compile(r"/api/projects/[^/]+/overview")
+
+
+def shipped_guide_rows() -> Dict[str, Dict[str, Any]]:
+    """{provider: card}: each card an honest build may serve for an app it can connect, rebuilt HERE from the connector package's own guides. {} when the package is
+    not installed in this interpreter, and then nothing is exempt. The app's own function that builds these cards is deliberately not used: it is under test."""
+    try:
+        from redevops_connectors import SETUP_GUIDES          # type: ignore
+    except ImportError:
+        return {}
+    return {g.provider: {"provider": g.provider, "display_name": g.display_name, "used_for": g.used_for, "state": "NOT_CONNECTED", "health": "mut", "verified": "",
+                         "capabilities": [], "setup_url": g.setup_url, "manual_steps": list(g.manual_steps), "required_scopes": list(g.required_scopes),
+                         "credential_fields": [{"name": c.name, "label": c.label, "secret": c.secret} for c in g.credential_fields],
+                         "source_runtime": "connector", "source_refs": ["app:%s" % g.provider, "guide:%s" % g.provider]}
+            for g in SETUP_GUIDES.values()}
+
+
+def is_shipped_card(row: Any, guides: Dict[str, Dict[str, Any]]) -> bool:
+    """True only when every field of ``row`` is the shipped guide's, nothing is added or missing, and it is not connected."""
+    return isinstance(row, dict) and isinstance(row.get("provider"), str) and guides.get(row["provider"]) == row
+
+
+def without_shipped_catalogue(path: str, body: Any, guides: Optional[Dict[str, Dict[str, Any]]] = None) -> Any:
+    """``body`` without the cards that are exactly a shipped guide, at the two places that list them. Everything else (another route, a changed or added field, a
+    connected state, any text beside the cards) stays and is judged."""
+    guides = shipped_guide_rows() if guides is None else guides
+    base = path.split("?")[0]
+    if CATALOGUE_APPS_ROUTE.fullmatch(base) and isinstance(body, list):
+        return [r for r in body if not is_shipped_card(r, guides)]
+    if CATALOGUE_OVERVIEW_ROUTE.fullmatch(base) and isinstance(body, dict) and isinstance(body.get("apps"), list):
+        return dict(body, apps=[r for r in body["apps"] if not is_shipped_card(r, guides)])
+    return body
+
+
+def without_path_echo(path: str, body: Any) -> Any:
+    """A page that repeats the address it was asked for (the approval sign-in page's hidden ``next`` field) says nothing about the installation. Only the exact
+    request path is removed, only from a text page, and only a path deep enough to carry an identifier."""
+    if not isinstance(body, str):
+        return body
+    base = path.split("?")[0]
+    for echo in sorted({path, base, html.escape(path), html.escape(base)}, key=len, reverse=True):
+        if echo.count("/") >= 3:
+            body = body.replace(echo, " ")
+    return body
+
+
+def as_judged(path: str, body: Any, guides: Optional[Dict[str, Dict[str, Any]]] = None) -> Any:
+    return without_shipped_catalogue(path, without_path_echo(path, body), guides)
+
+
+def catalogue_problems(path: str, status: int, body: Any, guides: Dict[str, Dict[str, Any]]) -> List[str]:
+    """Every card a real installation lists is exactly a shipped guide, not connected."""
+    base = path.split("?")[0]
+    rows = body if CATALOGUE_APPS_ROUTE.fullmatch(base) else body.get("apps") if CATALOGUE_OVERVIEW_ROUTE.fullmatch(base) and isinstance(body, dict) else None
+    if status != 200 or not isinstance(rows, list):
+        return []
+    odd = [r for r in rows if not is_shipped_card(r, guides)]
+    if not odd:
+        return []
+    why = "" if guides else " (they cannot be verified: redevops-connectors is not installed in the Python that runs this check)"
+    return ["%s lists %d card(s) that are not exactly a shipped connector guide, not connected%s: %s" % (base, len(odd), why, json.dumps(odd[0])[:160])]
+
+
+def coverage_problems(sent: "Sentinels", guides: Dict[str, Dict[str, Any]]) -> List[str]:
+    """Every app name of the shipped catalogue that the demo ALSO shows is watched, wherever it is run (a name lost here is a leak nobody would see). A name that the app's own
+    authored catalogues say on every installation (the curated help; the dashboards catalogue, which lists the apps a dashboard needs) is not one the app can be held to; nothing else may be missing. With no guides to read, this says so."""
+    if not guides:
+        return ["the shipped connector guides cannot be read in this Python (redevops-connectors is not installed): the catalogue names the demo also shows cannot be checked"]
+    help_text = (sent.said_by_app or sent.static).lower()
+    lost = []
+    for g in guides.values():
+        for name in {g["provider"].lower(), g["provider"].lower().replace("_", " "), g["display_name"].lower()}:
+            if name in sent.providers and name not in sent.apps and name not in sent.entities and not says_word(name, help_text):
+                lost.append(name)
+    return ["%d app name(s) of the shipped catalogue that the demo also shows are not watched: %s" % (len(set(lost)), ", ".join(sorted(set(lost))))] if lost else []
+
+
+def says_word(word: str, low: str) -> bool:
+    return re.search(r"(?<![a-z0-9])" + re.escape(word) + r"(?![a-z0-9])", low) is not None
+
+
 # ── the sentinels ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 _ID_TOKEN = re.compile(r"#\d+|[a-z][\w.-]*/[\w-]{4,}|\$\d[\d,.]*|\bch_\w+|\btier-\d\b|\b\d{3,}\b")
 _DATELIKE = re.compile(r"^(\d{4}-\d{2}-\d{2}|\d+\s*(s|sec|min|h|hr|hour|day)s?\s+ago)", re.I)
 _NAME_PHRASE = re.compile(r"\b[A-Z][a-z]+(?: [A-Z][a-z0-9]+)+\b")
 ENTITY_KEYS = ("name", "display_name", "provider", "title", "goal", "suggested_workflow", "label", "source_id", "workflow")
+
+
+def _without_field_ids(obj: Any) -> Any:
+    """``credential_fields[].name`` is the identifier of a form field ("session", "token"), not the name of anything the demo has."""
+    if isinstance(obj, dict):
+        return {k: ([{f: x for f, x in r.items() if f != "name"} if isinstance(r, dict) else r for r in v] if k == "credential_fields" and isinstance(v, list)
+                    else _without_field_ids(v)) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_without_field_ids(v) for v in obj]
+    return obj
 
 
 class Sentinels:
@@ -245,15 +351,22 @@ class Sentinels:
         self.numbers: Set[Tuple[str, Any]] = set()
         self.entities: Set[str] = set()
         self.providers: Set[str] = set()          # names of apps the demo shows as connected or connectable; never subtracted (the curated help names them too)
+        self.apps: Set[str] = set()               # the providers a real installation does not name by itself (catalogue aside): watched wherever they appear
         self.scripts: Set[str] = set()
         self.static = ""                          # the curated help as THIS build says it (the answers to its own help questions): the same on every installation
+        self.said_by_app = ""                     # the help and the app's other authored catalogues (CATALOGUE_ROUTES): words every installation says, lower-cased
         self._token_re: Optional["re.Pattern[str]"] = None
 
     def count(self) -> int:
         return len(self.whole) + len(self.tokens) + len(self.names) + len(self.numbers) + len(self.entities) + len(self.providers) + len(self.scripts)
 
     def parts(self) -> Dict[str, int]:
-        return {k: len(getattr(self, k)) for k in ("whole", "tokens", "names", "numbers", "entities", "providers", "scripts")}
+        return {k: len(getattr(self, k)) for k in ("whole", "tokens", "names", "numbers", "entities", "providers", "scripts", "apps")}
+
+    def app_mentions(self, body: Any) -> List[str]:
+        """The watched app names that ``body`` (already :func:`as_judged`) says."""
+        low = blob_of(body)
+        return [a for a in sorted(self.apps) if says_word(a, low)]
 
     def learn(self, body: Any, neutral: Optional["Neutral"]) -> None:
         """Add what ``body`` says. ``neutral`` None: the body is a fixture by definition (the sample provider's own functions) and nothing is subtracted; with a
@@ -264,7 +377,7 @@ class Sentinels:
             for n in names:
                 if isinstance(n, str) and 3 <= len(n) <= 40:
                     self.providers.update({n.lower(), n.lower().replace("_", " "), n.lower().replace("_", " ").split(" ")[0]})
-        for k, v in leaves(body):
+        for k, v in leaves(_without_field_ids(body)):
             if isinstance(v, bool) or v is None:
                 continue
             if isinstance(v, (int, float)):
@@ -336,7 +449,8 @@ class Sentinels:
 
     def export(self) -> Dict[str, List[str]]:
         """What the browser sweep (demo_isolation_ui.mjs) judges visible text against."""
-        return {"whole": sorted(self.whole), "tokens": sorted(self.tokens), "names": sorted(self.names), "scripts": sorted(self.scripts), "entities": sorted(self.entities)}
+        return {"whole": sorted(self.whole), "tokens": sorted(self.tokens), "names": sorted(self.names), "scripts": sorted(self.scripts), "entities": sorted(self.entities),
+                "providers": sorted(self.apps)}
 
     def entity_mentions(self, text: str) -> List[str]:
         low = text.lower()
@@ -467,7 +581,9 @@ def derive_sentinels(command: Sequence[str], root: str, source_root: str = "", l
     try:
         pool_real = Pool(project_ids=[p["id"] for p in (empty.get("/api/projects")[1] or []) if isinstance(p, dict)] or ["main"])
         res_real = sweep(empty, pool_real)
-        real_bodies.extend(b for s, b in res_real.values())
+        guides = shipped_guide_rows()
+        # the catalogue names apps the demo shows too, and a sign-in page repeats the id it was asked for: neither is the installation's own word
+        real_bodies.extend(as_judged(path, b, guides) for path, (s, b) in res_real.items())
         real_replies = {q: empty.ask(q)[1] for _, q in corpus()}
         real_bodies.extend(real_replies.values())
         helps = res_real.get("/api/sidekick/help", (0, []))[1]
@@ -507,10 +623,7 @@ def derive_sentinels(command: Sequence[str], root: str, source_root: str = "", l
     catalogue.text = static
     for path in CATALOGUE_ROUTES:
         catalogue.learn(res_real.get(path, (0, None))[1])
-    apps_real = res_real.get("/api/projects/%s/apps" % pool_real.projects[0], (0, None))[1]
-    if is_catalogue(apps_real):
-        catalogue.learn(apps_real)              # what this build offers to connect (all NOT_CONNECTED): its own catalogue, which shares app names and descriptions with the demo's
-        catalogue.text += "\n" + blob_of(apps_real)
+    sent.said_by_app = catalogue.text.lower()
     for b in _provider_fixtures():
         sent.learn(b, catalogue)
     # scripted replies: whole sentences the sample says in answer to a question and the empty installation does not
@@ -523,7 +636,10 @@ def derive_sentinels(command: Sequence[str], root: str, source_root: str = "", l
     # a script that equals a neutral string (the shared generic answer) is not a sentinel
     sent.scripts = {s for s in sent.scripts if not any(s.startswith(n[:120]) for n in neutral.strings if len(n) > 40)}
     sent.finalize()
-    meta = {"sample_routes": len(res), "sample_ids": sum(len(v) for v in pool_s.own.values()), "neutral_strings": len(neutral.strings)}
+    said = neutral.text.lower()
+    sent.apps = {n for n in sent.providers if len(n) >= 3 and not says_word(n, said)}
+    meta = {"sample_routes": len(res), "sample_ids": sum(len(v) for v in pool_s.own.values()), "neutral_strings": len(neutral.strings),
+            "shipped_guides": len(guides)}
     return sent, pool_s.export(), meta
 
 
@@ -634,15 +750,22 @@ def empties_ok(path: str, status: int, body: Any, *, sources_expected: int = 0, 
 
 
 def judge_sweep(results: Dict[str, Tuple[int, Any]], sent: Sentinels, *, sources_expected: int = 0, project_ids: Sequence[str] = ("main",),
-                allow: Callable[[str, str], bool] = lambda path, hit: False) -> List[str]:
+                allow: Callable[[str, str], bool] = lambda path, hit: False, guides: Optional[Dict[str, Dict[str, Any]]] = None) -> List[str]:
     problems: List[str] = []
     approvals = own_approvals((results.get("/api/approvals", (0, {}))[1] or {}).get("waiting") if isinstance((results.get("/api/approvals", (0, {}))[1]), dict) else [])
+    guides = shipped_guide_rows() if guides is None else guides
     for path, (status, body) in results.items():
-        for h in sent.hits(body):
+        judged = as_judged(path, body, guides)
+        for h in sent.hits(judged):
             if not allow(path, h):
                 problems.append("%s -> %s: sentinel %s" % (path, status, h))
+        for a in sent.app_mentions(judged):
+            if not allow(path, "app:" + a):
+                problems.append("%s -> %s: sentinel app:%s (named outside the shipped catalogue)" % (path, status, a))
+        problems.extend(catalogue_problems(path, status, body, guides))
         for f in flags_of(path, body):
             problems.append("%s -> %s: flag %s" % (path, status, f))
+        problems.extend(pretend_wording(path, body))
         for e in empties_ok(path, status, body, sources_expected=sources_expected, project_ids=project_ids, approvals=approvals):
             problems.append(e)
         if status >= 500 and status != 501:          # 501 is the documented "this deployment has no such source" answer
@@ -659,8 +782,10 @@ CLAIM_TOKEN = re.compile(r"#\d+|\$\d[\d,.]*|\btier-\d\b|\bch_\w+|\bmission\s+\d+
 
 
 def install_vocabulary(target: Target, results: Dict[str, Tuple[int, Any]], documents: Iterable[str] = ()) -> str:
-    """Everything this installation itself can say: its own GET responses and the text of the person's registered documents and entries, lower-cased."""
-    parts = [blob_of(b) for s, b in results.values() if s == 200]
+    """Everything this installation itself can say: its own GET responses and the text of the person's registered documents and entries, lower-cased. What it could
+    connect (the shipped catalogue) and a page's echo of the address asked for are not things it HAS: they do not let a reply name an app."""
+    guides = shipped_guide_rows()
+    parts = [blob_of(as_judged(path, b, guides)) for path, (s, b) in results.items() if s == 200]
     parts.extend(d.lower() for d in documents)
     return "\n".join(parts)
 
@@ -888,6 +1013,93 @@ def _without_clock(o: Any) -> Any:
 
 
 STATES = ("empty", "partial", "disconnected", "previous")
+#: Every state must have had at least this many responses judged (GET answers, Sidekick replies and probe answers): a sweep that got few answers proved little.
+MIN_JUDGED_RESPONSES = 200
+#: A real installation that NAMES a deployment for inspection: one that cannot be reached, and one that answers (a local stand-in with a finding). The four
+#: states above never name one, so what the app then says about a remediation was never swept.
+INSPECTION_STATES = ("inspection-unreachable", "inspected")
+STUB_READS = {
+    "/health": {"status": "ok", "core": "stub-core", "connected": True},
+    "/api/activity": {"connected": True, "has_threat": False, "kpis": [{"label": "Reads answered", "value": "4"}], "decisions": []},
+    "/api/backups/status": {"total": 1, "ok": 0, "never": ["iso-stub-store"], "no_offsite": [], "unencrypted": []},
+    "/api/network/review": {"peers": 1, "connected": 1, "risks": []},
+}
+
+
+class StubDeployment:
+    """A loopback stand-in for a deployment's read endpoints. ``delay`` seconds before each answer makes a check that takes a while."""
+
+    def __init__(self, delay: float = 0.0):
+        import http.server
+        import threading
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(inner) -> None:                    # noqa: N802,N805
+                time.sleep(delay)
+                body = STUB_READS.get(inner.path)
+                inner.send_response(200 if body is not None else 404)
+                inner.send_header("content-type", "application/json")
+                inner.end_headers()
+                try:
+                    inner.wfile.write(json.dumps(body or {}).encode())
+                except OSError:
+                    pass
+
+            def log_message(inner, *a: Any) -> None:      # noqa: N805
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        self.url = "http://127.0.0.1:%d" % self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def build_inspection_state(name: str, root: str, command: Sequence[str], source_root: str = "") -> Tuple["Install", Optional[StubDeployment]]:
+    assert name in INSPECTION_STATES, name
+    stub = StubDeployment() if name == "inspected" else None
+    target = stub.url if stub else "http://127.0.0.1:9"          # a closed port: named, and not reachable
+    return Install(name, root, command, source_root, {"PROJECTS_INSPECTION_TARGET": target}).start(), stub
+
+
+def settled_health(target: "Target", limit: float = 40.0) -> Dict[str, Any]:
+    """The project's health once its check is no longer running (waited for as a condition, with a limit)."""
+    end = time.time() + limit
+    while True:
+        status, body = target.get("/api/projects")
+        project = body[0] if status == 200 and isinstance(body, list) and body else {}
+        if (project.get("health_check") or {}).get("state") != "checking" or time.time() > end:
+            return project
+        time.sleep(0.5)
+
+
+def check_inspection(name: str, ins: "Install") -> List[str]:
+    """What a real installation that names a deployment may say about it."""
+    problems: List[str] = []
+    status, view = ins.target.get("/api/projects/main/deployment-inspection")
+    if status != 200:
+        return ["deployment-inspection answered %s" % status]
+    problems.extend(pretend_wording("/api/projects/main/deployment-inspection", view))
+    if view.get("governed_action") is not None:
+        problems.append("a remediation (approval, receipt, verification) is shown on a real installation: %s" % str(view.get("governed_action"))[:200])
+    if not str((view.get("boundary") or {}).get("remediation", "")).startswith("none"):
+        problems.append("the remediation boundary is %r, expected that the app performs none" % (view.get("boundary") or {}).get("remediation"))
+    project = settled_health(ins.target)
+    check = project.get("health_check") or {}
+    if name == "inspection-unreachable":
+        if view.get("connected") is not False or view.get("finding_count") is not None:
+            problems.append("an unreachable deployment has a result: connected=%r findings=%r" % (view.get("connected"), view.get("finding_count")))
+        if project.get("health") == "ok" or check.get("state") != "unavailable":
+            problems.append("health for an unreachable deployment is %r / %r, expected an unavailable check" % (project.get("health"), check))
+    else:
+        if view.get("connected") is not True or view.get("finding_count") != 1:
+            problems.append("the stand-in deployment was not read: connected=%r findings=%r" % (view.get("connected"), view.get("finding_count")))
+        if check.get("state") != "checked" or check.get("result") != "degraded":
+            problems.append("health with a high finding is %r, expected checked with result degraded" % check)
+    return problems
 
 
 def build_state(name: str, root: str, command: Sequence[str], source_root: str = "") -> Install:
@@ -959,6 +1171,10 @@ def check_probes(ins: Install, sent: Sentinels) -> List[str]:
         s, b = ins.target.send(method, path, body)
         for h in sent.hits(b):
             problems.append("%s %s -> %s: sentinel %s" % (method, path, s, h))
+        asked = (path + " " + json.dumps(body)).lower()
+        for a in sent.app_mentions(b):
+            if not says_word(a, asked.replace("/", " ")):                      # an answer may repeat the app it was asked about, and name no other
+                problems.append("%s %s -> %s: sentinel app:%s (not named by the request)" % (method, path, s, a))
         for f in flags_of(path, b):
             problems.append("%s %s -> %s: flag %s" % (method, path, s, f))
         if isinstance(b, dict) and (b.get("connected") is True or "VERIFIED" in json.dumps(b) or "MISSION_READY" in json.dumps(b)):
@@ -1119,12 +1335,14 @@ def ui_sweep(target: Target, sent: Sentinels, label: str, out_dir: str, *, expec
     if not ok:
         return {"label": label, "skipped": node, "problems": []}
     os.makedirs(out_dir, exist_ok=True)
-    cfg = {"base": target.sc.base, "token": target.sc.sess["t"], "label": label, "expectSample": expect_sample, "sentinels": sent.export(), "questions": UI_QUESTIONS, "knownUi": KNOWN_UI_FINDINGS,
+    catalogue = [{"name": c["display_name"], "used_for": c["used_for"]} for c in shipped_guide_rows().values()]        # from the connector package, not the app
+    cfg = {"base": target.sc.base, "token": target.sc.sess["t"], "label": label, "expectSample": expect_sample, "sentinels": sent.export(), "catalogue": catalogue,
+           "questions": UI_QUESTIONS, "knownUi": KNOWN_UI_FINDINGS,
            "shots": shots, "out": os.path.join(out_dir, "ui-%s.json" % label)}
     path = os.path.join(out_dir, "ui-%s-config.json" % label)
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(cfg, fh)
-    r = subprocess.run([node, UI_SCRIPT, path], capture_output=True, text=True, timeout=400, env=dict(os.environ))
+    r = subprocess.run([node, UI_SCRIPT, path], capture_output=True, text=True, timeout=600, env=dict(os.environ))
     if r.returncode == 3:
         return {"label": label, "skipped": "no Chromium for Playwright: " + r.stdout.strip()[:200], "problems": []}
     try:
@@ -1133,6 +1351,19 @@ def ui_sweep(target: Target, sent: Sentinels, label: str, out_dir: str, *, expec
     except (OSError, ValueError):
         return {"label": label, "problems": ["the browser sweep produced no result: " + (r.stdout + r.stderr)[-500:]]}
     return res
+
+
+UI_STATE_KEYS = ("screens", "responses", "sentinelScreens", "wordingScreens", "sampleChipScreens", "notes", "skipped", "problems")
+
+
+def ui_state_problems(res: Dict[str, Any]) -> List[str]:
+    """The problems of one browser state. A state that was skipped, or whose result says nothing about what it reached, was not checked: that is a problem."""
+    problems = list(res.get("problems") or [])
+    if res.get("skipped"):
+        problems.append("not run: %s" % res["skipped"])
+    elif not problems and not (isinstance(res.get("screens"), int) and isinstance(res.get("responses"), int)):
+        problems.append("the browser sweep did not say what it reached")
+    return problems
 
 
 def run_ui_installed(command: Sequence[str], out_dir: str, source_root: str = REPO) -> int:
@@ -1146,21 +1377,34 @@ def run_ui_installed(command: Sequence[str], out_dir: str, source_root: str = RE
     t0 = time.time()
     try:
         sent, foreign, meta = derive_sentinels(command, root, source_root)
+        report["watched_app_names"] = sorted(sent.apps)
+        report["problems"].extend("sentinels: " + p for p in coverage_problems(sent, shipped_guide_rows()))
         for name in STATES:
             ins = build_state(name, root, command, source_root)
             try:
                 res = ui_sweep(ins.target, sent, name, out_dir, shots=os.path.join(out_dir, "ui-sweep", name) if name == "empty" else "")
-                report["states"][name] = {k: res.get(k) for k in ("screens", "sentinelScreens", "wordingScreens", "sampleChipScreens", "knownUiFindings", "knownUiFindingsGone", "notes", "skipped", "problems")}
-                report["problems"].extend("%s: %s" % (name, p) for p in res.get("problems", []))
+                report["states"][name] = {k: res.get(k) for k in UI_STATE_KEYS + ("knownUiFindings", "knownUiFindingsGone", "exemptCards", "exemptionControl")}
+                report["problems"].extend("%s: %s" % (name, p) for p in ui_state_problems(res))
             finally:
                 ins.stop()
+        for name in INSPECTION_STATES:
+            ins, stub = build_inspection_state(name, root, command, source_root)
+            try:
+                settled_health(ins.target)
+                res = ui_sweep(ins.target, sent, name, out_dir)
+                report["states"][name] = {k: res.get(k) for k in UI_STATE_KEYS + ("exemptCards", "exemptionControl")}
+                report["problems"].extend("%s: %s" % (name, p) for p in ui_state_problems(res))
+            finally:
+                ins.stop()
+                if stub:
+                    stub.close()
         smp = Target(command, os.path.join(root, "hosted-home"), sample_environment(), source_root)
         os.makedirs(smp.home, exist_ok=True)
         smp.start()
         try:
             res = ui_sweep(smp, sent, "hosted-demo-control", out_dir, expect_sample=True)
-            report["states"]["hosted-demo-control"] = {k: res.get(k) for k in ("screens", "sentinelScreens", "sampleChipScreens", "notes", "skipped", "problems")}
-            report["problems"].extend("hosted-demo-control: %s" % p for p in res.get("problems", []))
+            report["states"]["hosted-demo-control"] = {k: res.get(k) for k in UI_STATE_KEYS + ("negativeControl",)}
+            report["problems"].extend("hosted-demo-control: %s" % p for p in ui_state_problems(res))
         finally:
             smp.stop()
     except Exception as e:                       # noqa: BLE001
@@ -1177,6 +1421,10 @@ def run_ui_installed(command: Sequence[str], out_dir: str, source_root: str = RE
     return 0 if not report["problems"] else 1
 
 
+def too_few_responses(judged: int) -> List[str]:
+    return [] if judged >= MIN_JUDGED_RESPONSES else ["only %d responses were judged, expected at least %d" % (judged, MIN_JUDGED_RESPONSES)]
+
+
 def run_installed(command: Sequence[str], out_dir: str, source_root: str = REPO) -> int:
     """The whole sweep against an installed sidecar: the four states, the corpus, the writes; the verdict goes to ``out_dir/demo-isolation.json``."""
     root = tempfile.mkdtemp(prefix="demoiso-")
@@ -1185,6 +1433,8 @@ def run_installed(command: Sequence[str], out_dir: str, source_root: str = REPO)
     try:
         sent, foreign, meta = derive_sentinels(command, root, source_root)
         report["sentinels"] = dict(sent.parts(), total=sent.count(), **meta)
+        report["watched_app_names"] = sorted(sent.apps)
+        report["problems"].extend("sentinels: " + p for p in coverage_problems(sent, shipped_guide_rows()))
         static = sent.static
         for name in STATES:
             ins = build_state(name, root, command, source_root)
@@ -1201,10 +1451,28 @@ def run_installed(command: Sequence[str], out_dir: str, source_root: str = REPO)
                 kinds: Dict[str, int] = {}
                 for r in rows:
                     kinds[r["kind"]] = kinds.get(r["kind"], 0) + 1
-                report["states"][name] = {"routes_requests": len(res), "questions": len(rows), "reply_kinds": kinds, "problems": probs}
+                judged = len(res) + len(rows) + len(post_probes("main"))
+                probs += too_few_responses(judged)
+                report["states"][name] = {"routes_requests": len(res), "questions": len(rows), "judged_responses": judged, "reply_kinds": kinds, "problems": probs}
                 report["problems"].extend("%s: %s" % (name, p) for p in probs)
             finally:
                 ins.stop()
+        for name in INSPECTION_STATES:
+            ins, stub = build_inspection_state(name, root, command, source_root)
+            try:
+                probs = check_inspection(name, ins)
+                res, swept = run_sweep(ins, sent, foreign)
+                probs += swept
+                rows, qprobs = ask_corpus(ins, sent, install_vocabulary(ins.target, res, ins.docs), static)
+                probs += qprobs + check_probes(ins, sent)
+                judged = len(res) + len(rows) + len(post_probes("main"))
+                probs += too_few_responses(judged)
+                report["states"][name] = {"routes_requests": len(res), "questions": len(rows), "judged_responses": judged, "problems": probs}
+                report["problems"].extend("%s: %s" % (name, p) for p in probs)
+            finally:
+                ins.stop()
+                if stub:
+                    stub.close()
     except Exception as e:                       # noqa: BLE001
         report["problems"].append("harness error: %s: %s" % (type(e).__name__, e))
     finally:

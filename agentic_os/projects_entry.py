@@ -20,6 +20,17 @@ def refusal_line(err: BaseException) -> str:
 
 
 def main() -> int:
+    import os
+    if os.environ.get("AGENTIC_OS_PACKAGED", "").strip() == "1":
+        # The installed app: its saved approval records are checked BEFORE the import below, which opens them. A damaged or lost record is
+        # said in words, to the launcher and on stderr, and nothing starts (agentic_os/approval_stores.py).
+        from . import approval_stores
+        found = approval_stores.inspect_startup(os.environ)
+        if found.problems:
+            return approval_stores.refuse(found.problems, os.environ)
+        for note in found.notes:
+            sys.stderr.write("redevops-sidecar: " + note + "\n")
+        sys.stderr.flush()
     from .drilldown.mount import DrilldownConfigError
     try:
         from .projects_api import main as serve        # importing builds the app: a bad drill-down configuration raises here
@@ -27,7 +38,6 @@ def main() -> int:
         sys.stderr.write(refusal_line(e) + "\n")
         sys.stderr.flush()
         return 1
-    import os
     if os.environ.get("AGENTIC_OS_PACKAGED", "").strip() == "1":      # after the refusal above, so a refusal stays ONE line on stderr
         from .desktop_profile import posture_line
         sys.stderr.write(posture_line() + "\n")

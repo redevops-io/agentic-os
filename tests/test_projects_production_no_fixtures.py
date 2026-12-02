@@ -53,6 +53,13 @@ def test_no_projects_surface_carries_a_fixture_in_production(monkeypatch, tmp_pa
         r = c.get(f"/api/projects/{pid}/{path}", headers=H)
         assert r.status_code == 200, (path, r.status_code, r.text[:200])
         seen[path] = r.json()
+    # With the shipped connectors installed (the app ships them) the apps list is the CATALOGUE: a card for each app this build can connect. Refund, HubSpot, WhatsApp
+    # and Stripe are in those cards and nowhere else, because they are what the connector package's guides say about those apps. A card is taken out here only if it is
+    # exactly the guide's, not connected (tests/_demo_isolation_support.di); a made-up or changed card stays and is judged below.
+    from tests._demo_isolation_support import di
+    guides = di.shipped_guide_rows()
+    seen["apps"] = di.without_shipped_catalogue(f"/api/projects/{pid}/apps", seen["apps"], guides)
+    seen["overview"] = di.without_shipped_catalogue(f"/api/projects/{pid}/overview", seen["overview"], guides)
     r = c.get(f"/api/projects/{pid}/today/notifications", headers=H)
     if r.status_code == 200:
         seen["notifications"] = r.json()

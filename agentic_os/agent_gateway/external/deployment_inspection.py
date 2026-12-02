@@ -202,7 +202,7 @@ def build_remediation_request(finding: DeploymentFinding, *, principal: Principa
 def demo_inspection_mission(base_url: str = "https://sentinel.redevops.io", *,
                             fetch: Optional[Callable[[str, str], Optional[dict]]] = None,
                             project_id: str = "proj:redevops-demo",
-                            mission_id: str = "mission:inspect-deployments") -> dict:
+                            mission_id: str = "mission:inspect-deployments", govern: bool = True) -> dict:
     """End-to-end demo: inspect the LIVE deployment (read-only) → govern a remediation of the top finding
     → project it for Projects/Sidekick. The remediation runs through a fake adapter (never touches live
     infra) but exercises the real approval → Decision → operator → receipt → verification path."""
@@ -210,7 +210,7 @@ def demo_inspection_mission(base_url: str = "https://sentinel.redevops.io", *,
     result: dict = {"inspection": report.view(), "governed_action": None}
 
     finding = report.top_finding
-    if finding is None:
+    if finding is None or not govern:                       # a real installation: nothing is proposed to a stand-in, approved or "performed"
         return result
 
     principal = Principal(id="user:operator", kind="user", roles=("operator",), tenant="redevops")

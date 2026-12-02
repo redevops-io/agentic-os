@@ -326,8 +326,11 @@ class SampleProjectionProvider:
             self.outcome_events = list(FileOutcomeStore(self.persist_path).load())
 
     def projects(self) -> List[dict]:
-        # ``sample`` tells the UI whether this deployment serves demo fixtures, so it shows its illustrative content only there
-        return [{"id": self.project_id, "name": self.project_name, "health": "ok", "sample": bool(self.serves_fixtures)}]
+        # ``sample`` tells the UI whether this deployment serves demo fixtures, so it shows its illustrative content only there. Only a
+        # demo may show a health it did not check; anything else says that no check ran.
+        shown = {"health": "ok"} if self.serves_fixtures else {"health": "unknown", "health_detail": "no health check has run on this deployment",
+                                                              "health_check": {"state": "unchecked", "result": None, "detail": "no health check has run on this deployment"}}
+        return [{"id": self.project_id, "name": self.project_name, **shown, "sample": bool(self.serves_fixtures)}]
 
     def missions(self, _pid: str) -> List[dict]:
         m = [
@@ -418,6 +421,13 @@ class SampleProjectionProvider:
         if actor and not self.today_sample_cases:
             # An authenticated caller on a real deployment: ONE ledger per tenant and project (not a per-browser sandbox), kept for
             # the life of the process, with a durable intake when a capture store is configured.
+            state = self.capture_state()
+            if state["state"] == "unavailable":
+                # The saved notes cannot be read (or are gone): Today is still answered (the feed says so in ``captures``, and never gives an
+                # all-clear) from a ledger that is NOT kept, so that the same Today, with its notes, is made the moment the file can be used again.
+                gone = Today(tenant=tenant, project=pid, sample_cases=False)
+                gone.store_state = state
+                return gone
             store = self._capture_store()
             with _FIRST_USE:                              # ONE ledger per tenant and project, also when two requests arrive together
                 if getattr(self, "_tenant_today", None) is None:
@@ -427,6 +437,7 @@ class SampleProjectionProvider:
                     t = Today(tenant=tenant, project=pid, sample_cases=False)
                     t.capture_store = store
                     self._tenant_today[(tenant, pid)] = t
+            t.store_state = state
             return t
         if getattr(self, "_today_sessions", None) is None:
             self._today_sessions = TodaySessions()
@@ -438,7 +449,8 @@ class SampleProjectionProvider:
         feed = self._today(pid, session).feed(self.priorities(pid), self.attention(pid))
         # What Today can do here, so the UI offers only that. Without a governed case source Today is read-only: capture and the item detail
         # both answer 501, and a UI that was not told would show a dead Quick Capture box and request both on every load.
-        feed["supports"] = {"capture": self.capture_supported(), "detail": bool(self.today_sample_cases)}
+        state = feed.setdefault("captures", self.capture_state())
+        feed["supports"] = {"capture": state["state"] == "ok", "detail": bool(self.today_sample_cases)}
         return feed
 
     def today_item(self, pid: str, item_id: str, session: str = "", targets=None, identity_id=None) -> dict:
@@ -537,16 +549,41 @@ class SampleProjectionProvider:
     def today_simulate_outcome(self, pid: str, item_id: str, session: str = "") -> dict:
         return self._today(pid, session).observe_outcome(item_id)
 
+    def capture_state(self) -> dict:
+        """What the intake behind "Track in Today" is, as a state (the same words and fields as the pending reader's ``as_dict``):
+        ``ok`` (it answers, and ``authoritative`` is true), ``unsupported`` (this deployment or caller has none), or ``unavailable`` (it is
+        configured and cannot be read: saved notes and reminders are NOT shown, and nothing can be said about them)."""
+        from agentic_os.capture import UNAVAILABLE_TEXT, CaptureStoreError
+        if self.today_sample_cases:
+            return {"state": "ok", "authoritative": True, "reason": "", "cannot_tell": ""}
+        if not self._caller()[0]:
+            return {"state": "unsupported", "authoritative": False, "reason": "capture is not enabled for this deployment",
+                    "cannot_tell": "I cannot tell here (capture is not enabled for this deployment)"}
+        try:
+            if self._capture_store() is None:
+                return {"state": "unsupported", "authoritative": False, "reason": "capture is not enabled for this deployment",
+                        "cannot_tell": "I cannot tell here (capture is not enabled for this deployment)"}
+            store = self._capture_store()
+            if store is not None:
+                store.check()                              # the file as it is on disk now, not as this process remembers it
+            if store is not None and store.lost():
+                return {"state": "unavailable", "authoritative": False, "cannot_tell": UNAVAILABLE_TEXT,
+                        "reason": "notes were saved here before, and the file holds none now"}
+        except CaptureStoreError as e:
+            return {"state": "unavailable", "authoritative": False, "reason": e.reason, "cannot_tell": UNAVAILABLE_TEXT}
+        return {"state": "ok", "authoritative": True, "reason": "", "cannot_tell": ""}
+
     def capture_supported(self) -> bool:
         """The sample sandbox always has an intake. A real deployment has one only for a caller the server authenticated AND with a
         durable store configured: an intake that cannot name its actor and tenant, or forgets on restart, is not offered."""
-        if self.today_sample_cases:
-            return True
-        return bool(self._caller()[0]) and self._capture_store() is not None
+        return self.capture_state()["state"] == "ok"
 
     def _intake(self, pid: str, session: str):
-        from agentic_os.capture import CaptureError
-        if not self.capture_supported():                      # fail closed: durable intake needs tenant+actor binding
+        from agentic_os.capture import CaptureError, CaptureStoreError
+        state = self.capture_state()
+        if state["state"] == "unavailable":
+            raise CaptureStoreError(state["reason"])
+        if state["state"] != "ok":                            # fail closed: durable intake needs tenant+actor binding
             raise CaptureError(501, "unsupported", "capture is not enabled for this deployment")
         return self._today(pid, session).intake
 
@@ -1393,6 +1430,7 @@ def _knowledge_reply(context: Any, text: str, ctx: Dict[str, Any], provider: Any
     if authority is None:
         return None
     from agentic_os.knowledge import answer, search
+    from agentic_os.projects import app_state
     pid = str(ctx.get("project") or ((provider.projects() or [{}])[0].get("id") if provider is not None else "") or "main")
     if not search.has_sources(authority, pid):
         return None
@@ -1403,17 +1441,25 @@ def _knowledge_reply(context: Any, text: str, ctx: Dict[str, Any], provider: Any
         return None
     model, lines = context.knowledge_model()
     notes = answer.notes_for(text, passages)
-    body, grounded, withheld = answer.extractive_text(passages, text), False, None
-    if model is not None:
-        g = answer.grounded_answer(model, text, passages, lines)
-        if g.text:
-            body, grounded = answer.MODEL_READING_LINE + "\n" + g.text + "\n\n" + "Sources: " + "; ".join(f"[{p.n}] {p.locator or p.source_name}" for p in passages) + ("\n" + "\n".join(notes) if notes else ""), True
-        else:
-            withheld = {"reason": g.reason, "note": g.note, "figures": g.unverified}
-            body = answer.extractive_text(passages, text, extra=[g.note])
-    reply = {"text": body, "topic": "Your documents", "grounded": grounded, "extractive": not grounded, "citations": [p.public() for p in passages], "notes": notes,
-             "provenance": answer.provenance("model_interpretation" if grounded else "evidence"),
+    # A model only CHOOSES lines of the person's passages (it answers with their numbers; nothing else it writes is read or shown). What the app says about
+    # approvals is read AFTER the model has answered, so a change during a slow answer is what the person sees, and it is the app's own sentence from the one
+    # reader of what waits. No document text and no model text is in ``text``: the quotations are only in ``citations``, where a screen shows them as quotations.
+    chosen = answer.select_lines(model, text, passages, lines) if model is not None else None
+    sentence, state = app_state.statement(provider)
+    lead = [sentence, app_state.ONE_VOICE]
+    withheld, picked = None, bool(chosen is not None and chosen.lines)
+    if picked:
+        body, cites, kind = answer.selected_text(chosen, passages, text, lead), answer.selected_citations(passages, chosen.lines), "model_selection"
+    else:
+        extra = [chosen.note] if chosen is not None else []
+        if chosen is not None:
+            withheld = {"reason": chosen.reason, "note": chosen.note, "figures": []}
+        body, cites, kind = answer.extractive_text(passages, text, extra=extra, lead=lead), [p.public() for p in passages], "evidence"
+    reply = {"text": body, "topic": "Your documents", "grounded": False, "extractive": True, "model_selected": picked, "citations": cites, "notes": notes,
+             "provenance": answer.provenance(kind), "app_state": state,
              "actions": [{"label": "Where this came from", "kind": "explain", "ref": passages[0].locator or passages[0].source_name}]}
+    if picked:
+        reply["model_selection"] = {"offered": chosen.offered, "lines": chosen.ids}
     if withheld:
         reply["model_answer_withheld"] = withheld
     return reply
@@ -1458,8 +1504,10 @@ def sidekick_reply(ctx: Dict[str, Any], text: str,
         fn = getattr(provider, "priorities", None)
         if fn is not None:
             surf = fn(ctx.get("project") or "customer-ops")
+            import time as _time
             return {"text": surf.get("summary", ""), "topic": "Priorities",
                     "items": surf.get("surfaced", []),
+                    **({"app_state": {**surf["pending"], "read_at": _time.time()}} if isinstance(surf.get("pending"), dict) else {}),
                     "actions": ([{"label": "Open Approvals", "kind": "navigate", "ref": "approvals"}]
                                 if any(i.get("action_kind") == "approval" for i in surf.get("surfaced", []))
                                 else []) + [{"label": "Open Projects", "kind": "navigate", "ref": "attention"}]}
@@ -1536,10 +1584,14 @@ def sidekick_reply(ctx: Dict[str, Any], text: str,
     if assistant is not None:
         ga = assistant.answer(text, ctx)
         if ga is not None:
-            # A model's words are labelled as such, in data and in words, and never as a statement of this installation's state: the model was given the app's built-in
-            # help only (agentic_os/sidekick_assistant.py), so what it says about connections, missions or records is its own invention.
+            # A model only CHOSE which entry of the app's own built-in help answers; the text is that entry's, as the app wrote it (agentic_os/sidekick_assistant.py).
+            # The model was given none of the installation's state and has no channel to say anything about it. What the app says about approvals is its own sentence
+            # from the one reader, read now, after the model has answered (agentic_os/projects/app_state.py).
             from agentic_os.knowledge import answer as _answer
-            reply: Dict[str, Any] = {"text": _answer.MODEL_HELP_LINE + "\n" + ga.text, "topic": "Sidekick", "grounded": True, "provenance": _answer.provenance("model_help_reading")}
+            from agentic_os.projects import app_state
+            sentence, state = app_state.statement(provider)
+            reply: Dict[str, Any] = {"text": "\n".join([sentence, app_state.ONE_VOICE_HELP, "", ga.text]), "topic": ga.topic or "Sidekick", "grounded": False, "model_selected": True,
+                                     "provenance": _answer.provenance("app_help"), "app_state": state, "model_selection": {"entries": list(ga.entry_ids)}}
             if ga.sources:
                 reply["actions"] = [{"label": "Where this is enforced", "kind": "explain",
                                      "ref": ga.sources[0]}]
@@ -2389,12 +2441,8 @@ def _approval_items(decide: Any, dismiss: Any) -> List[dict]:
 
 
 def _count_words(nd: int, nx: int) -> str:
-    parts = []
-    if nd:
-        parts.append(f"{nd} approval{' is' if nd == 1 else 's are'} waiting for you.")
-    if nx:
-        parts.append(f"{nx} item{' needs' if nx == 1 else 's need'} dismissal.")
-    return " ".join(parts)
+    from agentic_os.projects.app_state import count_words
+    return count_words(nd, nx)
 
 
 def _read_pending(pending_decisions: Optional[Callable[[], Any]]) -> Any:
@@ -2420,8 +2468,12 @@ def _with_waiting_approvals(base: dict, pending_decisions: Optional[Callable[[],
     if items:
         count = _count_words(len(decide), len(dismiss))
         lines = [f"{sentence}: {count}" if sentence else count, ""]
-        for i, d in enumerate(items[:_APPROVALS_SHOWN], 1):
-            lines += [f"{i}. {d['subject']}", f"   {d['rationale']}."]
+        # What an agent wrote (a proposal's title, its name) is named inside this sentence of the app as a quoted label on one line, never as part of the sentence.
+        from agentic_os.quoting import quoted
+        for i, c in enumerate((list(decide) + list(dismiss))[:_APPROVALS_SHOWN], 1):
+            why = c.dismissal_reason if c.requires_dismissal else (c.state_words or "Waiting for a decision")
+            who = f" (proposed by {quoted(c.requester_label, 80)})" if c.requester_label and not c.requires_dismissal else ""
+            lines += [f"{i}. {c.application}: {quoted(c.title, 200)}", f"   {why}{who}."]
         if len(items) > _APPROVALS_SHOWN:
             lines.append(f"…and {len(items) - _APPROVALS_SHOWN} more in Approvals.")
         if pending.notes:
@@ -2605,12 +2657,12 @@ class LiveProjectionProvider(RegisteredProducersProvider):
         target = _os.environ.get("PROJECTS_INSPECTION_TARGET", "").strip()
         if target:
             from agentic_os.agent_gateway.external.sample_projections import deployment_inspection_view
-            view = deployment_inspection_view(target)
+            view = deployment_inspection_view(target, demonstrate_remediation=False)
             self._inspection_seen = (_time.time(), view)
             return view
         # no target is named: nothing was inspected, so no count is given (a 0 here would read as "inspected, nothing found")
         return {"mission": "Deployment Inspection", "target": "", "connected": False,
-                "boundary": {"inspection": "unavailable", "remediation": "unavailable"}, "kpis": [], "findings": [],
+                "boundary": {"inspection": "unavailable", "remediation": "none: this app does not change a deployment"}, "kpis": [], "findings": [],
                 "findings_by_severity": {}, "finding_count": None, "proposed_actions": [], "governed_action": None}
 
     def _inspection_signal(self) -> "tuple[str, str] | None":
@@ -2630,8 +2682,8 @@ class LiveProjectionProvider(RegisteredProducersProvider):
                 def refresh() -> None:
                     try:
                         self.deployment_inspection(self.project_id)
-                    except Exception:  # noqa: BLE001  (a failed read leaves no result: the health stays unknown)
-                        pass
+                    except Exception as e:  # noqa: BLE001  (a check that failed is a finished check without a result: never "still checking")
+                        self._inspection_seen = (_time.time(), {"connected": False, "boundary": {"inspection": f"unavailable (the check failed: {type(e).__name__})"}})
                     finally:
                         self._inspection_busy = False
                 _threading.Thread(target=refresh, name="inspection-refresh", daemon=True).start()
@@ -2645,8 +2697,19 @@ class LiveProjectionProvider(RegisteredProducersProvider):
             return "pass", "the deployment inspection reached the deployment"
         return "unknown", f"the deployment inspection did not complete ({view.get('reason') or said or 'no answer'})"
 
-    #: The values of ``project.health`` on a real installation. The UI draws "Healthy" for ``ok`` and an ellipsis for anything else.
+    #: The values of ``project.health`` on a real installation, and of ``project.health_check.state``.
     HEALTH_VALUES = ("ok", "degraded", "error", "unknown")
+    CHECK_STATES = ("unchecked", "checking", "unavailable", "checked")
+
+    def health_check(self, health: str, detail: str, inspection: "tuple[str, str] | None") -> dict:
+        """What was checked, said as one of four states, so that no indicator has to guess what "unknown" means: ``unchecked`` (nothing has
+        been checked), ``checking`` (the named deployment's first read is running; a read is bounded, see ``INSPECTION_LIMIT_S``),
+        ``unavailable`` (a check that did not complete), or ``checked``, which carries the ``result`` (``ok``, ``degraded`` or ``error``)."""
+        if health in ("ok", "degraded", "error"):
+            return {"state": "checked", "result": health, "detail": detail}
+        if inspection and inspection[0] == "unknown":
+            return {"state": "checking" if self._inspection_busy and self._inspection_seen is None else "unavailable", "result": None, "detail": detail}
+        return {"state": "unchecked", "result": None, "detail": detail}
 
     def health(self) -> "tuple[str, str]":
         """(health, detail) of this installation from checks that really ran, never from a constant.
@@ -2657,6 +2720,10 @@ class LiveProjectionProvider(RegisteredProducersProvider):
         * ``ok``: at least one check ran, every one passed, and the approvals (when this deployment has a reader) are not unreadable;
         * ``unknown``: no check has run. An empty installation has nothing to check, and says so, rather than call itself healthy.
         The approvals reader can only lower this: reading an empty store is not evidence that anything works."""
+        health, detail, _ = self._health_with_inspection()
+        return health, detail
+
+    def _health_with_inspection(self) -> "tuple[str, str, tuple[str, str] | None]":
         units = self.runtime(self.project_id)["runtimes"]
         failed = [u["name"] for u in units if u.get("state") == "bad"]
         warned = [u["name"] for u in units if u.get("state") == "warn"]
@@ -2665,21 +2732,22 @@ class LiveProjectionProvider(RegisteredProducersProvider):
         unreadable = pending.state in ("unavailable", "stale")
         inspection = self._inspection_signal()
         if failed:
-            return "error", "failing: " + ", ".join(failed)
+            return "error", "failing: " + ", ".join(failed), inspection
         if warned or unreadable or (inspection and inspection[0] == "warn"):
             return "degraded", ("warning: " + ", ".join(warned) if warned else inspection[1] if inspection and inspection[0] == "warn"
-                                else "the approvals cannot be read right now")
+                                else "the approvals cannot be read right now"), inspection
         if inspection and inspection[0] == "unknown":            # a deployment was named for inspection and it was not read: nothing relevant may be unavailable for ok
-            return "unknown", inspection[1]
+            return "unknown", inspection[1], inspection
         if inspection and inspection[0] == "pass":
             passed = passed + ["Deployment inspection"]
         if passed:
-            return "ok", f"{len(passed)} check(s) ran and passed: " + ", ".join(passed)
-        return "unknown", "no health check has run on this installation"
+            return "ok", f"{len(passed)} check(s) ran and passed: " + ", ".join(passed), inspection
+        return "unknown", "no health check has run on this installation", inspection
 
     def projects(self) -> List[dict]:
-        health, detail = self.health()
-        return [{"id": self.project_id, "name": self.project_name, "health": health, "health_detail": detail, "sample": False}]
+        health, detail, inspection = self._health_with_inspection()
+        return [{"id": self.project_id, "name": self.project_name, "health": health, "health_detail": detail,
+                 "health_check": self.health_check(health, detail, inspection), "sample": False}]
 
     def runtime(self, _pid: str) -> dict:
         """What this deployment can actually say about itself: the Mission Plane it reads (answering or not) and the model
@@ -2880,9 +2948,16 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
     @app.post("/api/projects/{project_id}/capture")
     def _capture(project_id: str, req: _CaptureReq, request: Request,
                  x_demo_session: Optional[str] = Header(default=None)) -> dict:
-        return _capture_call("capture", project_id, session=_today_session(request, x_demo_session),
-                             content=req.content, source=req.source, observed_at=req.observed_at,
-                             attachments=req.attachments)
+        from agentic_os.capture import CaptureStoreError
+        try:
+            return _capture_call("capture", project_id, session=_today_session(request, x_demo_session),
+                                 content=req.content, source=req.source, observed_at=req.observed_at,
+                                 attachments=req.attachments)
+        except HTTPException as e:
+            # a note that could not be saved comes back with the answer, so that the person can send it again
+            if e.status_code == 503 and isinstance(e.detail, dict) and e.detail.get("error") == "capture_unavailable" and "draft" not in e.detail:
+                e.detail = {**e.detail, "draft": {"content": req.content, "source": req.source}}
+            raise
 
     @app.get("/api/projects/{project_id}/capture")
     def _capture_list(project_id: str, request: Request, status: Optional[str] = None,
@@ -3332,7 +3407,9 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
         from agentic_os.projects import desktop_api
         _pages = getattr(app.state, "approval_pages", None)
         from agentic_os.projects.pending import PendingDecisions
-        _pending = PendingDecisions(_pages.center, epoch=_authorization_epoch) if _pages is not None else None
+        _writes = getattr(app.state, "governed_writes", None)
+        _pending = PendingDecisions(_pages.center, epoch=_authorization_epoch,
+                                    health=_writes.records_problem if _writes is not None else (lambda: "")) if _pages is not None else None
         app.state.pending_decisions = _pending
         if _pending is not None:                       # a session that ends (sign-out, expiry) takes what was kept for it
             capability.add_session_end_listener(_pending.forget)
