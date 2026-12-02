@@ -80,6 +80,10 @@ def passing_doc(gate, variant):
         else:
             row[gate.get("status", "status")] = "PASS"
         rows.append(row)
+    for row in rows:                                                      # a check the gate lists as unsupported is what a real run reports for it
+        for a in gate.get("allowed_unsupported", []):
+            if row.get(gate.get("id_key", "id")) == a["check"] and gate.get("status"):
+                row[gate["status"]] = "UNSUPPORTED"
     doc = {gate["list"]: rows} if gate.get("list") else rows
     if isinstance(doc, dict):
         for dotted, minimum in gate.get("require_numbers", {}).items():
@@ -727,3 +731,63 @@ def test_capture_ui_is_eight_checks_on_every_system_with_the_source_only_one_lis
     assert len(g["required"]) == 8 and g["min_pass"] == 7 and g.get("variants") is None and g["require_equals"] == {"ui.override": False}
     c1b = g["allowed_unsupported"][0]["check"]
     assert c1b in g["required"] and c1b.startswith("C1b ")
+
+
+# ── capture-ui: eight names, seven passes, C1b explicitly unsupported on an installed sidecar ────────────────────────────────────────────────────
+CAPTURE = "capture-ui"
+CAPTURE_SOURCE_C1B = 'C1b the intake is slow to build: a second window is told "loading" (no items, no all-clear, the app\'s sentence, no dismiss), and the reminders appear by themselves with no reload'
+
+
+def capture_path(ev):
+    return ev / slug(MAC) / gate(CAPTURE)["file"]
+
+
+def test_the_complete_capture_ui_result_with_c1b_unsupported_satisfies_the_gate(tree):
+    ev, _ = tree
+    g = gate(CAPTURE)
+    doc = json.loads(capture_path(ev).read_text())
+    by = {r["name"]: r["status"] for r in doc["results"]}
+    assert len(g["required"]) == 8 and by[g["allowed_unsupported"][0]["check"]] == "UNSUPPORTED" and sum(v == "PASS" for v in by.values()) == 7
+    assert not [f for f in run(ev)["blocking"] if f["gate"] == CAPTURE]
+
+
+@pytest.mark.parametrize("index", range(8))
+def test_a_missing_mandatory_capture_check_fails_the_gate_whichever_of_the_eight_it_is(tree, index):
+    ev, _ = tree
+    g = gate(CAPTURE)
+    gone = g["required"][index]
+    edit_json(capture_path(ev), lambda d: d.update(results=[r for r in d["results"] if r["name"] != gone]))
+    hits = [f for f in run(ev)["blocking"] if f["gate"] == CAPTURE]
+    assert any(f["check"] == gone and f["status"] == "missing" for f in hits), (gone, hits)
+
+
+def test_an_extra_unnamed_pass_cannot_stand_in_for_a_missing_one(tree):
+    ev, _ = tree
+    gone = gate(CAPTURE)["required"][2]
+    edit_json(capture_path(ev), lambda d: d.update(results=[r for r in d["results"] if r["name"] != gone] + [{"name": "C9 something else that passed", "status": "PASS"},
+                                                                                                     {"name": "C2 a lookalike that passed", "status": "PASS"}]))
+    hits = [f for f in run(ev)["blocking"] if f["gate"] == CAPTURE]
+    assert any(f["check"] == gone and f["status"] == "missing" for f in hits)
+
+
+def test_a_c1b_pass_reported_by_an_installed_sidecar_is_refused(tree):
+    ev, _ = tree
+    g = gate(CAPTURE)
+    inst = g["allowed_unsupported"][0]["check"]
+    edit_json(capture_path(ev), lambda d: [r.update(status="PASS") for r in d["results"] if r["name"] == inst])                     # the installed run says PASS for what cannot be run
+    hits = [f for f in run(ev)["blocking"] if f["gate"] == CAPTURE]
+    assert any(f["check"] == inst and "must be reported as unsupported" in f["detail"] for f in hits)
+    edit_json(capture_path(ev), lambda d: d["results"].append({"name": CAPTURE_SOURCE_C1B, "status": "PASS"}))                     # or reports the source-only check as run
+    assert any(f["check"] == CAPTURE_SOURCE_C1B and "cannot run" in f["detail"] for f in run(ev)["blocking"] if f["gate"] == CAPTURE)
+
+
+def test_a_skipped_test_in_a_mandatory_gate_fails_it_and_a_skip_is_not_counted_as_a_pass(tree):
+    ev, _ = tree
+    path = ev / slug(MAC) / gate("context-ui")["file"]
+    for change in (lambda d: d.update(skipped=3), lambda d: d.update(summary={"passed": 29, "skipped": 1})):
+        edit_json(path, change)
+        hits = [f for f in run(ev)["blocking"] if f["gate"] == "context-ui" and f["check"] == "skipped"]
+        assert hits and hits[0]["status"] == "fail" and "not a pass" in hits[0]["detail"]
+        write(path, passing_doc(gate("context-ui"), MAC))
+    edit_json(path, lambda d: d["results"].__setitem__(0, dict(d["results"][0], status="SKIPPED")))
+    assert [f for f in run(ev)["blocking"] if f["gate"] == "context-ui" and f["status"] in ("skipped", "missing")]       # a skipped row is not one of the passes either
