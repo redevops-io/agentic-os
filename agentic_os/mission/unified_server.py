@@ -176,6 +176,10 @@ def _build_app():
                                 res["reason"])
         return res
 
+    # Provider webhooks: opt-in (AGENTIC_OS_WEBHOOKS=1); mounts nothing otherwise. Public by signature; appends to a durable inbox only.
+    from agentic_os.integration import webhook_route as _webhook_route
+    _webhook_route.install_from_env(app)
+
     @app.get("/api/needs-you")
     def needs_you():
         return {"items": _needs_you()}

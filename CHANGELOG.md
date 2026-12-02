@@ -2,6 +2,7 @@
 
 No curated changelog is kept. History:
 
+- Dependency pins: `runtime-contracts` v0.3.14 -> v0.3.18 (graph, integration and business modules; the v0.3.15 credential tenant-binding gate now applies on this line, so the tests that build authorities name the tenant) and `discovery-runtime` v0.1.19 -> v0.1.22 (requires the same `runtime-contracts` exactly; no source change). `uv.lock`, the voice integration's lock and `native-core.yml` follow.
 - Edge Sentinel SOC 2 evidence (SEC-CFG-01): `RetainedHostScans` turns retained kube-bench and Trivy scans of the AKS nodes into `scanner_result` evidence, refusing a raw report whose hash no longer matches, treating a failed scan or an empty window as a gap, and carrying the worst scan of each window. The first real scan of the dev node found 21 distinct CRITICAL kernel CVEs.
 - Edge Sentinel SOC 2 evidence (SEC-ACC-02, SEC-ACC-03): `EntraAccess` collects privileged accounts (directory roles, Azure RBAC, service principals) and leaver revocation times from the Entra directory audit log, joined with append-only `ReviewLog` and `LeaverLog` records written by people; any unreadable page is a gap; read-only `az` paths only; no sign-in or MFA claims (no premium licence). Not yet exercised against a live tenant lifecycle.
 - Tags: <https://github.com/redevops-io/agentic-os/tags> (`v0.1.0`, `v0.2.0..v0.2.4`, `v0.3.0..v0.3.34`; never deleted or rewritten).
@@ -16,6 +17,8 @@ The release notes for the permissions and authorization work are in [RELEASE_NOT
 - Making the strict permission setting the default (an unset `AGENTIC_OS_PERMISSIONS` refuses to start, `=off` for development) is planned for the next compatibility-breaking release. Until then: the permissions plane and the app execution paths were reviewed in a multi-stage, AI-assisted security review with separate reviewer agents working from the code diff; this is not an external audit or third-party certification. Deployment configuration may still run unenforced when the setting is absent. The app reports `authorization: unenforced` on `/health`; see `docs/PERMISSIONS_MIGRATION.md` section 28 for the exact configuration of an externally reachable deployment.
 
 ## Unreleased (after v0.4.34; no version set)
+
+- Integration foundation (I-1), fixture-tested only: a durable webhook inbox with verifiers for Meta, Telegram, Stripe, generic HMAC, Chatwoot, Twenty and Frappe/ERPNext (`/api/webhooks/{provider}`, opt-in); one append-only consent and suppression store consulted at approval and again before the send, with the three older suppression mechanisms as adapters; an effect outbox that never resends an unknown outcome and reconciles it through a provider lookup; a SQLite idempotency store for the gateway (always in the production profile); a provider policy table (window, template class, quota, cost, data use, with learning and training excluded by default) enforced before approval and before the send; one connector-to-gateway tier mapping; connectivity bindings whose change voids grants and consent grants and never falls back on its own. Needs a `runtime-contracts` release containing `runtime_contracts.integration`. See [docs/integrations/FOUNDATION.md](docs/integrations/FOUNDATION.md).
 
 ## v0.4.34 (record permissions; long approved actions run as jobs)
 

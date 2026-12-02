@@ -1,0 +1,41 @@
+# Integration status by provider and aspect: how far each claim has actually been tested.
+#
+# Classes (a claim is promoted only by recorded evidence of that class; never on mocks):
+#   fixture-tested         tested against fixtures, simulators or canned responses in this repository
+#   real-service-tested    exercised in a recorded run against a real service (a self-hosted core, a provider API) with synthetic data
+#   provider-sandbox-tested exercised in a recorded run against the provider's own sandbox or test environment
+#   production-verified    recorded evidence of real production use
+#
+# Everything below was added with integration phase I-1 and is fixture-tested: signatures are produced by the test with the
+# provider's documented scheme and checked by our code; no provider was contacted. This file does not re-grade older evidence
+# (for example the recorded Twenty and Chatwoot runs of their REST clients); it covers the webhook, consent, outbox and policy
+# aspects added here. tests/test_integration_foundation.py checks the vocabulary and that each item's evidence file exists.
+contract_version: integration-status/v1
+classes: [fixture-tested, real-service-tested, provider-sandbox-tested, production-verified]
+items:
+
+  # ── webhook ingress: verifier, durable inbox, route ──
+  - {provider: meta, aspect: webhook.ingress, class: fixture-tested, evidence: [tests/test_integration_webhooks.py], note: "X-Hub-Signature-256 over the raw body and the hub.challenge handshake; serves whatsapp, messenger, instagram, facebook"}
+  - {provider: telegram, aspect: webhook.ingress, class: fixture-tested, evidence: [tests/test_integration_webhooks.py], note: "secret-token header; update_id dedup; the scheme is not a MAC over the body"}
+  - {provider: stripe, aspect: webhook.ingress, class: fixture-tested, evidence: [tests/test_integration_webhooks.py], note: "timestamp + v1 HMAC, 5 minute tolerance, several v1 for secret rolling"}
+  - {provider: generic, aspect: webhook.ingress, class: fixture-tested, evidence: [tests/test_integration_webhooks.py], note: "HMAC-SHA256 over the raw body"}
+  - {provider: chatwoot, aspect: webhook.ingress, class: fixture-tested, evidence: [tests/test_integration_webhooks.py], note: "scheme taken from a prior reading of the provider source and not checked against a live Chatwoot here"}
+  - {provider: twenty, aspect: webhook.ingress, class: fixture-tested, evidence: [tests/test_integration_webhooks.py], note: "scheme taken from a prior reading of the provider source and not checked against a live Twenty here"}
+  - {provider: frappe, aspect: webhook.ingress, class: fixture-tested, evidence: [tests/test_integration_webhooks.py], note: "Frappe/ERPNext Webhook doctype: authenticity only, no timestamp; serves erpnext"}
+
+  # ── provider policy table: window, template class, quota, cost, data use ──
+  - {provider: whatsapp_business, aspect: provider_policy, class: fixture-tested, evidence: [tests/test_integration_foundation.py], note: "24 h window, template classes, throughput and pair quotas; per-message price not carried"}
+  - {provider: messenger, aspect: provider_policy, class: fixture-tested, evidence: [tests/test_integration_foundation.py], note: "24 h window; outside it nothing is sent (the Human Agent tag is not modelled)"}
+  - {provider: instagram, aspect: provider_policy, class: fixture-tested, evidence: [tests/test_integration_foundation.py], note: "24 h window"}
+  - {provider: telegram, aspect: provider_policy, class: fixture-tested, evidence: [tests/test_integration_foundation.py], note: "per-chat and bulk send rates"}
+  - {provider: gmail, aspect: provider_policy, class: fixture-tested, evidence: [tests/test_integration_foundation.py], note: "send rate; the user-data policy was not read from an official page, so the provider is treated as restricted"}
+  - {provider: stripe, aspect: provider_policy, class: fixture-tested, evidence: [tests/test_integration_foundation.py], note: "global request rate; the sandbox limit differs"}
+  - {provider: hubspot, aspect: provider_policy, class: fixture-tested, evidence: [tests/test_integration_foundation.py], note: "private-app burst limit"}
+
+  # ── provider-neutral foundation ──
+  - {provider: "*", aspect: durable_inbox, class: fixture-tested, evidence: [tests/test_integration_durable_inbox.py, tests/test_integration_webhooks.py], note: "crash recovery, lease fencing, concurrent workers and processes, DLQ, replay window"}
+  - {provider: "*", aspect: consent_store, class: fixture-tested, evidence: [tests/test_integration_foundation.py], note: "append-only, tenant-scoped, purpose and channel specific; adapters for the three older suppression mechanisms"}
+  - {provider: "*", aspect: effect_outbox, class: fixture-tested, evidence: [tests/test_integration_foundation.py], note: "unknown outcome is never retried automatically; reconcile asks the provider once per call"}
+  - {provider: "*", aspect: idempotency_store, class: fixture-tested, evidence: [tests/test_integration_foundation.py], note: "survives a restart; a write claim with an unknown outcome is never released by time"}
+  - {provider: "*", aspect: bindings_and_grants, class: fixture-tested, evidence: [tests/test_integration_foundation.py], note: "no mode privileged; a changed binding voids grants and consent grants; no automatic fallback"}
+  - {provider: "*", aspect: tier_mapping, class: fixture-tested, evidence: [tests/test_integration_foundation.py], note: "connector tier 0..4 to gateway RiskTier 0..3, one place"}

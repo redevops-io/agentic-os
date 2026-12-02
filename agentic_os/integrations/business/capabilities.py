@@ -38,6 +38,17 @@ class ConnectorCapability:
     verification: str = ""                    # "contract" | "live" | ""
     human_required: bool = False
 
+    @property
+    def gateway_tier(self):
+        """The gateway ``RiskTier`` of this capability (the one tier mapping: ``agentic_os.integration.tiers``)."""
+        from agentic_os.integration.tiers import gateway_tier   # noqa: PLC0415
+        return gateway_tier(self.tier, write=self.write)
+
+    @property
+    def approval_policy(self):
+        from agentic_os.integration.tiers import approval_policy_for   # noqa: PLC0415
+        return approval_policy_for(self.tier, write=self.write, human_required=self.human_required)
+
 
 def _default_path() -> Path:
     return Path(__file__).resolve().parent / "connector_capabilities.yaml"

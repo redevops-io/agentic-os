@@ -24,9 +24,14 @@ _log = logging.getLogger(__name__)
 
 
 class SuppressionList:
-    """Per-tenant suppressed recipients. Bounces/complaints/unsubscribes land here and block future sends."""
-    def __init__(self, path: str):
+    """Per-tenant suppressed recipients. Bounces/complaints/unsubscribes land here and block future sends.
+
+    Adapter to the shared consent store: pass ``consent=`` (an ``integration.consent_store.ConsentStore``) and every ``add`` is mirrored there
+    as a suppression on the email channel, while ``contains`` also answers True for a recipient suppressed there (an inbound STOP, another
+    mechanism). The file and its behaviour are unchanged; without ``consent`` nothing differs."""
+    def __init__(self, path: str, *, consent=None):
         self.path = path
+        self._consent = consent
         os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
         self._set: set[tuple[str, str]] = set()
         if os.path.exists(path):
@@ -38,15 +43,22 @@ class SuppressionList:
                         self._set.add((d["tenant"], d["recipient"]))
 
     def contains(self, tenant: str, recipient: str) -> bool:
-        return (tenant, recipient) in self._set
+        if (tenant, recipient) in self._set:
+            return True
+        return self._consent is not None and self._consent.is_suppressed(tenant, [recipient], "email")
 
     def add(self, tenant: str, recipient: str, reason: str = "") -> bool:
         key = (tenant, recipient)
-        if key in self._set:
-            return False
-        _append_line(self.path, json.dumps({"tenant": tenant, "recipient": recipient, "reason": reason}), fsync=fsync_enabled())
-        self._set.add(key)                      # in memory only once the record is on disk: a failed write must not look like a suppression
-        return True
+        new = key not in self._set
+        if new:
+            _append_line(self.path, json.dumps({"tenant": tenant, "recipient": recipient, "reason": reason}), fsync=fsync_enabled())
+            self._set.add(key)                  # in memory only once the record is on disk: a failed write must not look like a suppression
+        if self._consent is not None:
+            try:
+                self._consent.suppress(tenant, recipient, "email", reason=reason, source="suppression_list")
+            except Exception:  # noqa: BLE001 - the file already holds it; a mirror failure must not turn a recorded suppression into an error
+                _log.exception("suppression recorded in %s but not mirrored to the consent store: tenant=%s", self.path, tenant)
+        return new
 
 
 class ReceiptStore:
@@ -108,11 +120,27 @@ def send_email(
     *,
     receipts: Optional[ReceiptStore] = None,
     suppression: Optional[SuppressionList] = None,
+    consent_gate=None,
 ) -> EmailDeliveryReceipt:
     """Send one message through the governed path. Suppression + idempotency are enforced before the provider is
-    ever called, so a suppressed or duplicate send costs nothing."""
+    ever called, so a suppressed or duplicate send costs nothing.
+
+    ``consent_gate`` (an ``integration.consent_store.ConsentGate``) is the execution-time consent check: with it, a recipient with no
+    granted, unexpired, unrevoked consent for the gate's channel and purpose is refused here, whatever was approved earlier. An opt-out
+    recorded after approval therefore blocks the send."""
     tenant = request.tenant
     recipient = request.message.recipient
+
+    if consent_gate is not None:
+        verdict = consent_gate.allows(tenant, recipient)
+        if not verdict.allowed:
+            r = EmailDeliveryReceipt(
+                provider=getattr(provider, "provider_id", "?"), tenant=tenant,
+                idempotency_key=request.idempotency_key, status=EmailDeliveryStatus.DROPPED,
+                submit_failure=EmailSubmitFailure.SUPPRESSED, reason=f"no consent: {verdict.reason}")
+            if receipts is not None:
+                receipts.append(r)
+            return r
 
     if suppression is not None and suppression.contains(tenant, recipient):
         r = EmailDeliveryReceipt(
