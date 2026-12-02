@@ -10,11 +10,13 @@ hosted Windows Server 2022 runner (administrator, no snapshot to revert to, so t
 comparison, the Process Monitor pass and the network capture ran, and the gate's own capture checks passed on those real files except where the run could not meet them (below). That run found that the first draft hashed every file of
 ProgramData and walked links, which took more than 45 minutes on that machine (now: names and sizes everywhere, the hash only in the install folder, no links followed; a snapshot takes about 16 seconds warm and about 3 minutes cold on a machine
 with 800 000 files), that Process Monitor's own driver and registry keys polluted the state diff (now a separate pass), that Windows writes caches whenever a setup runs (`os_noise`), that the `EstimatedSize` of the Uninstall entry differs by the
-size of the signatures, and that the uninstaller leaves a registry key behind (below). It has not run on Windows 11, on a clean virtual machine reverted between runs, as a standard user, on the release candidate, or with the real signature.
+size of the signatures, and that the uninstaller of the earlier builds leaves a registry key behind (below). It has not run on Windows 11, on a clean virtual machine reverted between runs, as a standard user, on the release candidate, or with the real signature.
 
-**First calibration finding, for the owner:** on the unsigned setup and on the test-signed setup, uninstalled silently (`/S`), the uninstaller removed every file of the install folder and the Start Menu shortcut, and left
-`HKEY_CURRENT_USER\Software\ReDevOps.io LLC\Agentic Apps R0-prime` with its `(default)` value (the install folder's path) and the vendor key above it. Criterion C13 cannot pass while that is so: the owner either accepts it by listing it in
-`allowed_leftovers` of the declared footprint (a reviewed change) or has the installer remove it.
+**First calibration finding, and what the owner decided:** on the unsigned setup and on the test-signed setup of the builds before the fix (0.1.9, 0.1.10), uninstalled silently (`/S`), the uninstaller removed every file of the install folder and the Start Menu shortcut, and left
+`HKEY_CURRENT_USER\Software\ReDevOps.io LLC\Agentic Apps R0-prime` with its `(default)` value (the install folder's path) and the vendor key above it. The owner decided that this is fixed in the installer, not allowed: the installer hook of PR #1005
+(`deploy/launcher/src-tauri/windows/installer-hooks.nsh`) makes the uninstaller remove the product key always and the vendor key `HKCU\Software\ReDevOps.io LLC` only if it is empty. So the installer is EXPECTED to remove both keys on a true uninstall, and the footprint does NOT list them in
+`allowed_leftovers`: a leftover product key, or an empty vendor key, is a C13 FAILURE; a vendor key that still holds other content is kept by the hook, and the person explains in C13's `detail` what it holds and why it is not the product's. C13 is only expected to pass on builds that include
+that fix, and the fix was verified on a hosted runner with a stub payload only (not the real payload, not signed, not a clean Windows 11): a person runs C13 against the exact candidate installers, never against 0.1.9 or 0.1.10.
 
 ## What this does not prove, stated plainly
 
@@ -182,7 +184,7 @@ signed WebView2 runtime. Declared leftovers after uninstall: the person's data f
 * **C11 - no network.** (`process_capture`, `network_runtime`) The installer and uninstaller processes make no network operation beyond loopback (the process capture), and the running product's connections are loopback only (the expected set; `network_runtime`). FAIL on one.
 * **C12 - the uninstall entry is the product's own.** (`diff_signed_install`, `identity_signed`) `UninstallString` names `<install folder>\uninstall.exe`; that file's sha256 is the signed uninstaller the signing link names (`signing-link.json`, role `nsis-uninstaller`); the entry's
   name, publisher and version are the product's; there is exactly one entry. FAIL on any other.
-* **C13 - clean uninstall.** (`diff_signed_uninstall`) After the uninstall the system state equals the "before" state except the declared leftovers: no file, key, shortcut, service, task, rule or autostart of the product remains. FAIL on one.
+* **C13 - clean uninstall.** (`diff_signed_uninstall`) After the uninstall the system state equals the "before" state except the declared leftovers: no file, key, shortcut, service, task, rule or autostart of the product remains. FAIL on one. The product key `HKCU\Software\ReDevOps.io LLC\Agentic Apps R0-prime` and an empty vendor key `HKCU\Software\ReDevOps.io LLC` count as the product's: they are NOT declared leftovers (the installer removes them, PR #1005); run C13 on the exact candidate installers only.
 * **C14 - quiet start and stop.** (`process_capture`, `network_runtime`) The installer does not start the product by itself unless the unsigned baseline did; from the shortcut the product starts, listens on loopback only, and stops leaving no process. FAIL otherwise.
 
 ## The record (JSON, schema `redevops.nsis-manual-verification/1`), the captures and the attestation
