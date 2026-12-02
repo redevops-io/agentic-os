@@ -148,3 +148,8 @@ Second round (after the second review), on a new throwaway branch with the same 
 - TAMPERED x64 (a custom action added to the repackaged MSI before the verify job): `verify-containers` failed with `table CustomAction: ... signed only: [['TrialEvil', ...]]`, no approved list was written, and `sign-container`, the container signing and `verify-signed` never started. The inner payloads had been signed earlier by design.
 - On the genuine run's real repackaged MSI, five more table changes were each refused (a property changed, a property added, a registry value added, an execute-sequence row added, a second custom action) and the untouched MSI was approved; a launch-condition row could not be tested because the MSI has no such table.
 - The Windows runner images' own 7-Zip was 26.06 (recorded in `container-verify.json`), above the 25.00 that fixed a crash on malformed Compound File archives.
+
+Third round (after the third review): the changed jobs on the same kind of throwaway branch, test certificate, no Azure. Genuine x64 and arm64: `verify-containers` installed the hash-pinned 7-Zip 26.06 (x64 and arm64 builds, banners in `container-verify.json`), compared 36 tables and 9 streams, the File-to-content mapping and every
+MsiFileHash MD5 on the real MSI and approved it; `sign-container` compared the manifest with a stand-in record (the trial has no owner key) and, in the same step, REFUSED a record that names another manifest; every later job passed. Tampered x64 (a custom action added to the repackaged MSI): `verify-containers` failed, no approved list was
+written and nothing after it ran.
+
