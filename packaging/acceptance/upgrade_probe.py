@@ -126,6 +126,103 @@ class Installer:
             shutil.rmtree(os.path.join(self.work, "install" if self.kind == "dmg" else "appimage"), ignore_errors=True)
 
 
+
+# ── the installation metadata in the registry (Windows msi and nsis) ────────────────────────────────────────────────
+TAURI_CONF = os.path.join(HERE, "..", "..", "deploy", "launcher", "src-tauri", "tauri.conf.json")
+
+
+def registry_identity(conf: str = TAURI_CONF) -> tuple:
+    """(publisher, productName) from tauri.conf.json: the NSIS template writes Software\\<publisher>\\<productName>. Empty is an error, never a default."""
+    with open(conf, encoding="utf-8") as fh:
+        c = json.load(fh)
+    publisher, product = str(c.get("bundle", {}).get("publisher") or ""), str(c.get("productName") or "")
+    if not publisher or not product:
+        raise RuntimeError(f"bundle.publisher or productName is empty in {conf}")
+    return publisher, product
+
+
+def vendor_verdict(exists: bool, subkeys: list, values: list) -> tuple:
+    """The vendor key must be gone unless something else lives under it: (ok, detail)."""
+    if not exists:
+        return True, "gone"
+    if not subkeys and not values:
+        return False, "the vendor key still exists and is empty"
+    return True, f"kept because it is not empty: subkeys {sorted(subkeys)}, values {sorted(values)}"
+
+
+def _read_key(path: str):
+    """None when the key does not exist (FileNotFoundError and nothing else); else (default value, value names, subkey names)."""
+    import winreg
+    try:
+        k = winreg.OpenKey(winreg.HKEY_CURRENT_USER, path)
+    except FileNotFoundError:
+        return None
+    with k:
+        nsub, nval, _ = winreg.QueryInfoKey(k)
+        names = [winreg.EnumValue(k, i)[0] for i in range(nval)]
+        subs = [winreg.EnumKey(k, i) for i in range(nsub)]
+        try:
+            default = winreg.QueryValueEx(k, "")[0]
+        except FileNotFoundError:
+            default = None
+    return default, names, subs
+
+
+class Registry:
+    """The install-location key of the installed product, checked on Windows for the msi and nsis kinds (a no-op elsewhere)."""
+
+    def __init__(self, kind: str):
+        self.on = kind in ("msi", "nsis") and sys.platform == "win32"
+        self.kind, self.seen = kind, False
+        if self.on:
+            self.publisher, self.product = registry_identity()
+            self.vendor = "Software\\" + self.publisher
+            self.key = self.vendor + "\\" + self.product
+
+    @staticmethod
+    def _same(a, b) -> bool:
+        return str(a).rstrip("\\").lower() == str(b).rstrip("\\").lower()
+
+    def installed(self, label: str, install_dir: str) -> None:
+        if not self.on:
+            return
+        got = _read_key(self.key)
+        check(f"registry ({label}): HKCU\\{self.key} exists", got is not None, "absent")
+        if got is None:
+            return
+        self.seen = True
+        observe(f"registry ({label}): HKCU\\{self.key}", {"(default)": got[0], "values": got[1]})
+        if self.kind == "nsis":
+            check(f"registry ({label}): its (default) value is the install folder", got[0] is not None and self._same(got[0], install_dir), [got[0], install_dir])
+
+    def removed(self, install_dir: str, wait: int = 120) -> None:
+        if not self.on:
+            return
+        check("registry: the product key was seen after an install, so the check after the uninstall is not vacuous", self.seen)
+        end = time.monotonic() + wait
+        while _read_key(self.key) is not None and time.monotonic() < end:           # the NSIS uninstaller removes it at the very end of its run
+            time.sleep(1)
+        check(f"registry (after the uninstall): HKCU\\{self.key} is gone", _read_key(self.key) is None, "still exists")
+        v = _read_key(self.vendor)
+        ok, detail = vendor_verdict(v is not None, v[2] if v else [], v[1] if v else [])
+        check(f"registry (after the uninstall): HKCU\\{self.vendor} is gone unless it holds something else", ok, detail)
+        if ok and v is not None:
+            observe("registry: the vendor key is kept", detail)
+
+    @staticmethod
+    def leftovers(install_dir: str) -> None:
+        """INFO, not a check: what an old version installed and a later one drops is still under the folder after the uninstall."""
+        left = []
+        for root, dirs, files in os.walk(install_dir):
+            left += [os.path.relpath(os.path.join(root, n), install_dir) for n in dirs + files]
+        line = f"left under the install folder after the uninstall ({install_dir}): {len(left)} item(s): {' | '.join(sorted(left))[:3000]}"
+        observe("install folder after the uninstall", {"folder": install_dir, "left": sorted(left)[:200]})
+        summary = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary:
+            with open(summary, "a", encoding="utf-8") as fh:
+                fh.write("INFO " + line + "\n")
+
+
 # ── what the person sees ────────────────────────────────────────────────────────────────────────────────────────────
 APPS = {"approved": ("upgrade-approved", "Upgrade approved"), "rejected": ("upgrade-rejected", "Upgrade rejected"), "waiting": ("upgrade-waiting", "Upgrade waiting")}
 
@@ -232,11 +329,14 @@ def main(argv=None) -> int:
     inst = Installer(a.kind, work)
     app = None
     try:
+        reg = Registry(a.kind)
         app = dp.App(inst.install(a.previous), home)
+        reg.installed("previous install", os.path.dirname(inst.side))
         app.start()
         old = seed(app)
         app.stop()
         app = dp.App(inst.install(a.candidate), home)
+        reg.installed("after the upgrade to the candidate", os.path.dirname(inst.side))
         app.start()
         verify_upgraded(app, old)
         final = snapshot(app, old["ids"])
@@ -268,8 +368,12 @@ def main(argv=None) -> int:
             got = snapshot(app, old["ids"])
             check("after going back and forward again, every decision and application the candidate had is still there", got == final, [final, got])
             app.stop()
+        folder = os.path.dirname(inst.side)
         inst.uninstall(a.candidate)
         check("uninstall: the installed service program is gone", not os.path.exists(inst.side), inst.side)
+        reg.removed(folder)
+        if reg.on:
+            reg.leftovers(folder)
         kept = [os.path.basename(f) for _, _, fs in os.walk(home) for f in fs]
         check("uninstall: the person's approval and application stores are still there", all(n in kept for n in ("requests.sqlite", "apps.sqlite", "capture.db", "agents.json")), sorted(set(kept))[:30])
     except (Exception, SystemExit) as e:  # noqa: BLE001 - a run that stops is a failed run, recorded
