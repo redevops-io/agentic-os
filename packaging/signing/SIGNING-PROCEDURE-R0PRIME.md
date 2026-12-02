@@ -378,6 +378,8 @@ qualified payloads, repackage them (bundling only: nothing is compiled), sign th
 hash (`presign_record.py link --windows-link`); `release-publish` and `presign_record.py manifest-check` bind the publication and the release manifest to the signed hashes. The review brief is
 `WINDOWS-SIGNING-REVIEW-BRIEF.md`.
 
+Payload roles: the MSI build and the NSIS build each make their own launcher, so a build has two launchers, a sidecar and an NSIS uninstaller (seen on a Windows runner). The manifest names them `launcher-1`, `launcher-2` (in the order of their file names), `sidecar` and `nsis-uninstaller`; the roles are only labels, every check matches payloads by sha256. Two builds of the same commit do not give the same payload hashes, which is why the Windows build is made once and the later stages work on that run's files.
+
 The arm64 build stays a separate Store-track set: its own manifest, its own record (`presign-record-arm64.json`, `presign_record.py make-arm64`), its own post-sign evidence (`windows_arm64_store_track.py`) and never an entry
 of the seven-variant manifest.
 
