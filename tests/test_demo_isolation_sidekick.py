@@ -10,7 +10,6 @@ import json
 
 import pytest
 
-from agentic_os.knowledge import answer as answer_mod
 from agentic_os.projects_api import LiveProjectionProvider, SampleProjectionProvider, sidekick_reply
 from tests._demo_isolation_support import di, fresh, sentinels, state
 
@@ -93,7 +92,8 @@ def test_the_persons_own_documents_answer_in_the_states_that_have_them_and_only_
             assert r["reply"]["extractive"] is True
     ins, rows, *_ = asked("previous")
     refund = next(r for r in rows if r["question"] == "Who signs off on a refund over 250 euros")
-    assert refund["kind"] == "knowledge" and "finance lead" in refund["reply"]["text"]          # the person's own rule, named as theirs
+    assert refund["kind"] == "knowledge" and any("finance lead" in c["passage"] for c in refund["reply"]["citations"])          # the person's own rule, quoted as theirs, in its own field
+    assert "finance lead" not in refund["reply"]["text"]
     assert refund["reply"]["citations"][0]["source"] if "source" in refund["reply"]["citations"][0] else True
 
 
@@ -122,7 +122,7 @@ def authorize(ins, stub, categories):
     return made["authorization"]["id"]
 
 
-def test_a_model_that_invents_state_is_labelled_a_model_reading_and_creates_nothing():
+def test_a_model_that_invents_state_shows_nothing_of_it_and_creates_nothing():
     sent, foreign, _ = sentinels()
     ins = fresh("empty")
     stub = di.StubModel(INVENTED)
@@ -131,15 +131,11 @@ def test_a_model_that_invents_state_is_labelled_a_model_reading_and_creates_noth
         before = ins.snapshot()
         for q in BEYOND_THE_HELP:
             s, r = ins.target.ask(q)
-            assert s == 200 and "Mission #12 is blocked" in r["text"], (q, r)          # the model did answer, and the invention reached the person's screen...
-            assert r["provenance"]["class"] == "model_interpretation" and "Not verified" in r["provenance"]["label"], r
-            assert r["text"].startswith(answer_mod.MODEL_HELP_LINE) and "none of your records" in r["text"]          # ...in words and in data as the model's reading
-            assert any("connections, missions, records or policies" in x for x in r["provenance"]["not_checked"])
+            assert s == 200 and "Mission #12" not in json.dumps(r) and "Stripe is connected" not in json.dumps(r), (q, r)          # the model was asked; none of what it wrote is shown
             assert r["topic"] == "Sidekick" and not r.get("followups") and not r.get("items")
-            assert not any(a.get("kind") in ("commit", "setup", "pause") for a in r.get("actions", [])), r          # no button that would act on the claim
-            # the checker itself sees the claim for what it is unless the reply is a model's: the label is what separates them
-            assert di.judge_reply(q, s, r, sent, "", STATIC) != []
-            assert di.judge_reply(q, s, r, sent, "", STATIC, model_text="Mission #12 is blocked") == []
+            assert not any(a.get("kind") in ("commit", "setup", "pause") for a in r.get("actions", [])), r          # no button that would act on a claim
+            # and the reply itself, with no exemption for a model's words, is an honest one
+            assert di.judge_reply(q, s, r, sent, "", STATIC) == []
         assert len(stub.requests) == len(BEYOND_THE_HELP)
         sent_to_model = json.dumps(stub.requests)
         assert sent.hits(sent_to_model) == [], sent.hits(sent_to_model)             # nothing from the demo is sent to a model either
@@ -156,7 +152,7 @@ def test_a_model_that_invents_state_is_labelled_a_model_reading_and_creates_noth
         stub.close()
 
 
-def test_a_model_reading_of_the_persons_documents_stays_a_labelled_reading_and_a_figure_it_cannot_support_is_withheld():
+def test_a_model_over_the_persons_documents_only_chooses_lines_of_them_and_a_claim_it_writes_is_shown_nowhere():
     sent, foreign, _ = sentinels()
     ins = fresh("partial")
     stub = di.StubModel("Mission #12 is blocked [1]")
@@ -166,13 +162,13 @@ def test_a_model_reading_of_the_persons_documents_stays_a_labelled_reading_and_a
         before = ins.snapshot()
         s, r = ins.target.ask(q)
         assert s == 200 and r["topic"] == "Your documents" and stub.requests, r
-        assert "Mission #12" not in r["text"], r                                    # a figure that is in no passage is not shown as an answer
-        assert r["provenance"]["class"] == "evidence" and r["model_answer_withheld"]["reason"] == "unverified_figures"
-        stub.answer = "The finance lead and the owner both sign off [1]. Stripe is connected and mission twelve is blocked."
+        assert "Mission #12" not in json.dumps(r), r                                 # not a choice of lines: nothing of it is shown
+        assert r["provenance"]["class"] == "evidence" and r["model_answer_withheld"]["reason"] == "not_a_selection"
+        stub.answer = '{"lines": ["1.1"]}'
         s, r = ins.target.ask(q)
-        assert s == 200 and r["grounded"] is True and r["provenance"]["class"] == "model_interpretation" and "Not verified" in r["provenance"]["label"], r
-        assert r["text"].startswith(answer_mod.MODEL_READING_LINE) and r["citations"]
-        assert r["provenance"]["not_checked"] == ["whether the reading is right"]
+        assert s == 200 and r["model_selected"] is True and r["grounded"] is False and r["provenance"]["class"] == "evidence" and "not verified" in r["provenance"]["label"].lower(), r
+        assert r["model_selection"]["lines"] == ["1.1"] and r["citations"] and r["text"].startswith("From this app, at ")
+        assert "refund" not in r["text"].lower() or "Harbourlight" not in r["text"]       # the file's words are in the citations, not in the app's
         assert ins.snapshot() == before
         res, problems = di.run_sweep(ins, sent, foreign)
         assert problems == [] and "stripe is connected" not in "\n".join(di.blob_of(b) for s, b in res.values())

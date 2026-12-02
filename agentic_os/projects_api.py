@@ -1430,6 +1430,7 @@ def _knowledge_reply(context: Any, text: str, ctx: Dict[str, Any], provider: Any
     if authority is None:
         return None
     from agentic_os.knowledge import answer, search
+    from agentic_os.projects import app_state
     pid = str(ctx.get("project") or ((provider.projects() or [{}])[0].get("id") if provider is not None else "") or "main")
     if not search.has_sources(authority, pid):
         return None
@@ -1440,17 +1441,25 @@ def _knowledge_reply(context: Any, text: str, ctx: Dict[str, Any], provider: Any
         return None
     model, lines = context.knowledge_model()
     notes = answer.notes_for(text, passages)
-    body, grounded, withheld = answer.extractive_text(passages, text), False, None
-    if model is not None:
-        g = answer.grounded_answer(model, text, passages, lines)
-        if g.text:
-            body, grounded = answer.MODEL_READING_LINE + "\n" + g.text + "\n\n" + "Sources: " + "; ".join(f"[{p.n}] {p.locator or p.source_name}" for p in passages) + ("\n" + "\n".join(notes) if notes else ""), True
-        else:
-            withheld = {"reason": g.reason, "note": g.note, "figures": g.unverified}
-            body = answer.extractive_text(passages, text, extra=[g.note])
-    reply = {"text": body, "topic": "Your documents", "grounded": grounded, "extractive": not grounded, "citations": [p.public() for p in passages], "notes": notes,
-             "provenance": answer.provenance("model_interpretation" if grounded else "evidence"),
+    # A model only CHOOSES lines of the person's passages (it answers with their numbers; nothing else it writes is read or shown). What the app says about
+    # approvals is read AFTER the model has answered, so a change during a slow answer is what the person sees, and it is the app's own sentence from the one
+    # reader of what waits. No document text and no model text is in ``text``: the quotations are only in ``citations``, where a screen shows them as quotations.
+    chosen = answer.select_lines(model, text, passages, lines) if model is not None else None
+    sentence, state = app_state.statement(provider)
+    lead = [sentence, app_state.ONE_VOICE]
+    withheld, picked = None, bool(chosen is not None and chosen.lines)
+    if picked:
+        body, cites, kind = answer.selected_text(chosen, passages, text, lead), answer.selected_citations(passages, chosen.lines), "model_selection"
+    else:
+        extra = [chosen.note] if chosen is not None else []
+        if chosen is not None:
+            withheld = {"reason": chosen.reason, "note": chosen.note, "figures": []}
+        body, cites, kind = answer.extractive_text(passages, text, extra=extra, lead=lead), [p.public() for p in passages], "evidence"
+    reply = {"text": body, "topic": "Your documents", "grounded": False, "extractive": True, "model_selected": picked, "citations": cites, "notes": notes,
+             "provenance": answer.provenance(kind), "app_state": state,
              "actions": [{"label": "Where this came from", "kind": "explain", "ref": passages[0].locator or passages[0].source_name}]}
+    if picked:
+        reply["model_selection"] = {"offered": chosen.offered, "lines": chosen.ids}
     if withheld:
         reply["model_answer_withheld"] = withheld
     return reply
@@ -1495,8 +1504,10 @@ def sidekick_reply(ctx: Dict[str, Any], text: str,
         fn = getattr(provider, "priorities", None)
         if fn is not None:
             surf = fn(ctx.get("project") or "customer-ops")
+            import time as _time
             return {"text": surf.get("summary", ""), "topic": "Priorities",
                     "items": surf.get("surfaced", []),
+                    **({"app_state": {**surf["pending"], "read_at": _time.time()}} if isinstance(surf.get("pending"), dict) else {}),
                     "actions": ([{"label": "Open Approvals", "kind": "navigate", "ref": "approvals"}]
                                 if any(i.get("action_kind") == "approval" for i in surf.get("surfaced", []))
                                 else []) + [{"label": "Open Projects", "kind": "navigate", "ref": "attention"}]}
@@ -1573,10 +1584,14 @@ def sidekick_reply(ctx: Dict[str, Any], text: str,
     if assistant is not None:
         ga = assistant.answer(text, ctx)
         if ga is not None:
-            # A model's words are labelled as such, in data and in words, and never as a statement of this installation's state: the model was given the app's built-in
-            # help only (agentic_os/sidekick_assistant.py), so what it says about connections, missions or records is its own invention.
+            # A model only CHOSE which entry of the app's own built-in help answers; the text is that entry's, as the app wrote it (agentic_os/sidekick_assistant.py).
+            # The model was given none of the installation's state and has no channel to say anything about it. What the app says about approvals is its own sentence
+            # from the one reader, read now, after the model has answered (agentic_os/projects/app_state.py).
             from agentic_os.knowledge import answer as _answer
-            reply: Dict[str, Any] = {"text": _answer.MODEL_HELP_LINE + "\n" + ga.text, "topic": "Sidekick", "grounded": True, "provenance": _answer.provenance("model_help_reading")}
+            from agentic_os.projects import app_state
+            sentence, state = app_state.statement(provider)
+            reply: Dict[str, Any] = {"text": "\n".join([sentence, app_state.ONE_VOICE_HELP, "", ga.text]), "topic": ga.topic or "Sidekick", "grounded": False, "model_selected": True,
+                                     "provenance": _answer.provenance("app_help"), "app_state": state, "model_selection": {"entries": list(ga.entry_ids)}}
             if ga.sources:
                 reply["actions"] = [{"label": "Where this is enforced", "kind": "explain",
                                      "ref": ga.sources[0]}]
@@ -2426,12 +2441,8 @@ def _approval_items(decide: Any, dismiss: Any) -> List[dict]:
 
 
 def _count_words(nd: int, nx: int) -> str:
-    parts = []
-    if nd:
-        parts.append(f"{nd} approval{' is' if nd == 1 else 's are'} waiting for you.")
-    if nx:
-        parts.append(f"{nx} item{' needs' if nx == 1 else 's need'} dismissal.")
-    return " ".join(parts)
+    from agentic_os.projects.app_state import count_words
+    return count_words(nd, nx)
 
 
 def _read_pending(pending_decisions: Optional[Callable[[], Any]]) -> Any:
@@ -2457,8 +2468,12 @@ def _with_waiting_approvals(base: dict, pending_decisions: Optional[Callable[[],
     if items:
         count = _count_words(len(decide), len(dismiss))
         lines = [f"{sentence}: {count}" if sentence else count, ""]
-        for i, d in enumerate(items[:_APPROVALS_SHOWN], 1):
-            lines += [f"{i}. {d['subject']}", f"   {d['rationale']}."]
+        # What an agent wrote (a proposal's title, its name) is named inside this sentence of the app as a quoted label on one line, never as part of the sentence.
+        from agentic_os.quoting import quoted
+        for i, c in enumerate((list(decide) + list(dismiss))[:_APPROVALS_SHOWN], 1):
+            why = c.dismissal_reason if c.requires_dismissal else (c.state_words or "Waiting for a decision")
+            who = f" (proposed by {quoted(c.requester_label, 80)})" if c.requester_label and not c.requires_dismissal else ""
+            lines += [f"{i}. {c.application}: {quoted(c.title, 200)}", f"   {why}{who}."]
         if len(items) > _APPROVALS_SHOWN:
             lines.append(f"…and {len(items) - _APPROVALS_SHOWN} more in Approvals.")
         if pending.notes:
