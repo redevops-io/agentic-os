@@ -6,6 +6,7 @@
 The faults are made in the connector package's own guides (the data the app turns into the cards of its apps list), in this process only, before the app starts:
   connector-text        a shipped guide's description also says something only the hosted demo says (a refund for a demo customer, a demo mission number)
   connector-extra-card  a guide for an app that does not exist is added, named like a demo customer
+  slow-intake:N         the first build of the intake (the saved notes and reminders) takes N seconds (needs agentic-os #995)
   adapter-source        the files adapter (LocalFilesConnector) returns the row of a registered folder named like a demo source, with a demo health line
 """
 import os
@@ -19,6 +20,7 @@ for arg in sys.argv[1:]:
         fault = arg.split("=", 1)[1]
     else:
         rest.append(arg)
+fault, _, fault_arg = fault.partition(":")
 
 here = os.path.dirname(os.path.abspath(__file__))
 root = os.path.dirname(os.path.dirname(here))
@@ -44,6 +46,17 @@ elif fault == "adapter-source":
         object.__setattr__(row.health, "detail", "Stripe refund-API finding affects 1 workflow (Mission #4821)")
         return row
     _sources.LocalFilesConnector.connect_and_scan = _patched
+elif fault == "slow-intake":
+    # the first build of the intake (where the saved notes and reminders are read) takes N seconds, as on a slow disk: a second read meanwhile finds it in progress
+    import time
+    from agentic_os import today as _today
+    _build = _today._build_intake
+    _seconds = float(fault_arg or "10")
+
+    def _slow(*a, **k):
+        time.sleep(_seconds)
+        return _build(*a, **k)
+    _today._build_intake = _slow
 elif fault:
     raise SystemExit("unknown fault " + fault)
 
