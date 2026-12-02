@@ -38,6 +38,7 @@ two lines apart) and **replaces them from an identity file when it finds one**, 
 `identity.json` next to `Common.ps1`, `..\..\identity.json` (kit inside a checkout); `$env:R0P_IDENTITY_LINE=frozen` selects the frozen block. **Copy `packaging/identity.json` next to
 `Common.ps1` when the kit runs off-repo** (`tools/stage-to-host.sh --copy` does). Every transcript header prints the `identity` and `identity source` lines: check them before reading any result;
 `built-in R0-prime literals` means no file was found and the defaults compiled into the kit were used.
+The registry vendor key (`$script:VendorKey`, `$script:ManufacturerKey` = vendor key + product name) uses the publisher of `deploy/launcher/src-tauri/tauri.conf.json` (`bundle.publisher`, not in `identity.json`): the kit reads it from `R0P_TAURI_CONF`, from a `tauri.conf.json` next to `Common.ps1`, or from the checkout, and otherwise keeps the compiled-in literal (`ReDevOps.io LLC`, kept equal to the config by `tests/test_r0prime_identity.py`). Step 7 (`UNI-05`, `UNI-05b`) checks that the product key is gone and that the vendor key is gone unless it still holds another subkey or value.
 
 ## Host requirements
 
