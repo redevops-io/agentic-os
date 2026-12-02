@@ -40,7 +40,9 @@ One file `result.json` (and `tested.json`) in `independent-blackbox/` of the man
 
 Enforced by `gate_retention.py`: that the result exists for the `presign` and `release` scopes; that it names the hashes `--artifacts` names (a rebuilt installer is a different artifact and fails the match); that every required case is present and `pass`; that the package digest is the one rebuilt from the same inputs.
 
-Procedural only: that the party really is separate from the team, that it did not receive our tests, that it performed each case as it says, and that the signing scripts require this report before signing. The scripts are hash-pinned under an earlier independent review, so they do not read it; `SIGNING-PROCEDURE-R0PRIME.md` gate G13 puts it in the authorization, and the reviewer checks the attached report.
+Enforced by the signing and publication code: the pre-sign record (`packaging/signing/PRESIGN-RECORD.md`) carries this result's sha256 and package digest, and `presign_record.py verify` is run by the macOS signing script, both Windows signing workflows and `release-publish`; each refuses without a record that is signed by the release key, names the installer being signed, and contains this result.
+
+Procedural only: that the party really is separate from the team, that it did not receive our tests, that it performed each case as it says, who may change the verifier and the workflows (branch protection and review), and the owner's key.
 
 ## Results are evidence of this build only
 

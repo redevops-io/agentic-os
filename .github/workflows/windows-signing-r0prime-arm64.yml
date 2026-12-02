@@ -183,6 +183,12 @@ jobs:
           fi
           echo "BUILD_COMMIT verified present, tree prefix dc2b1544 confirmed."
 
+      - name: Pre-sign qualification record - signed by the release key, for this commit and tree, every mandatory gate satisfied, the independent black-box result present
+        run: |
+          TREE="$(git rev-parse "${BUILD_COMMIT}^{tree}")"
+          python3 -I packaging/signing/presign_record.py verify --record packaging/signing/presign/presign-record.json --sig packaging/signing/presign/presign-record.json.sig \
+            --pubkey packaging/signing/release-signing-key.pub --repo . --commit "$BUILD_COMMIT" --tree "$TREE" --stage presign --record-only
+
   collect:
     needs: guard
     runs-on: windows-11-arm
@@ -378,6 +384,20 @@ jobs:
         with:
           name: round1-state
           path: round1-dl
+
+      - name: The tooling and the record come from the ref this run was dispatched from (the build commit predates them)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          path: dispatch
+          fetch-depth: 0
+
+      - name: Pre-sign qualification record - the unsigned inner files to be signed are the qualified ones (a rebuild is a different artifact)
+        run: |
+          git -C dispatch rev-parse HEAD
+          TREE="$(git -C dispatch rev-parse "${BUILD_COMMIT}^{tree}")"
+          python3 -I dispatch/packaging/signing/presign_record.py verify --record dispatch/packaging/signing/presign/presign-record.json \
+            --sig dispatch/packaging/signing/presign/presign-record.json.sig --pubkey dispatch/packaging/signing/release-signing-key.pub --repo dispatch \
+            --commit "$BUILD_COMMIT" --tree "$TREE" --stage presign --inner round1-dl/round1/REQUESTS.sha256 --inner-key windows_arm64_inner
 
       - name: Azure login via OIDC (no stored secret)
         uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5  # v2
@@ -733,6 +753,19 @@ jobs:
         with:
           name: round2-containers
           path: round2-dl
+
+      - name: The tooling and the record come from the ref this run was dispatched from (the build commit predates them)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          path: dispatch
+          fetch-depth: 0
+
+      - name: Pre-sign qualification record - still valid for this commit and tree (the containers are rebuilt from signed inner files, so their own hashes are not the qualified ones)
+        run: |
+          TREE="$(git -C dispatch rev-parse "${BUILD_COMMIT}^{tree}")"
+          python3 -I dispatch/packaging/signing/presign_record.py verify --record dispatch/packaging/signing/presign/presign-record.json \
+            --sig dispatch/packaging/signing/presign/presign-record.json.sig --pubkey dispatch/packaging/signing/release-signing-key.pub --repo dispatch \
+            --commit "$BUILD_COMMIT" --tree "$TREE" --stage presign --record-only
 
       - name: Azure login via OIDC (no stored secret)
         uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5  # v2

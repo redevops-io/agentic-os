@@ -68,7 +68,8 @@ READ_ONLY_SECRET_WORKFLOWS = {"pin-currency.yml": "weekly pin-currency report; o
 REPORT_SECRET = "QA_DASHBOARD_TOKEN"                  # sends test results to the QA dashboard; no repository right
 REPORTING_WORKFLOWS = {"tests.yml": "reports the test results", "report-qa-jobs.yml": "reports a finished run's job results"}
 READ_ONLY_API_WORKFLOWS = {"report-qa-jobs.yml": "reads a finished run's job list",
-                           "published-artifacts-acceptance.yml": "reads a published release's record to check it"}
+                           "published-artifacts-acceptance.yml": "reads a published release's record to check it",
+                           "desktop-candidate-acceptance.yml": "reads the head commit of the packaging run whose installers it tests, to name it in its result"}
 _API_WRITES = re.compile(r"(^|\s)(-X|--method|-f|-F|--field|--raw-field|--input)([\s=]|$)")
 
 
@@ -248,3 +249,16 @@ def test_the_frozen_workflow_at_feeca065_is_flagged_when_available():
     if r.returncode != 0:
         pytest.skip("feeca065 is not in this clone")
     assert violations(r.stdout), "the v0.3.2 workflow must be flagged"
+
+
+@pytest.mark.parametrize("write", ["-X POST", "--method PATCH", "-f title=x", "-F body=@file", "--field a=b", "--raw-field a=b", "--input payload.json"])
+def test_the_candidate_workflows_read_only_api_exception_is_lost_the_moment_a_call_can_write(write):
+    """desktop-candidate-acceptance.yml may call `gh api` only to READ (the head commit of the packaging run). Give any one call a write flag and the guard must refuse."""
+    name = "desktop-candidate-acceptance.yml"
+    assert name in READ_ONLY_API_WORKFLOWS
+    text = (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
+    assert read_only_exceptions(name, text, []) == []                                                  # as it is: every call reads
+    changed = text.replace('gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID"', f'gh api {write} "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID"', 1)
+    assert changed != text
+    with pytest.raises(AssertionError, match="must only read"):
+        read_only_exceptions(name, changed, [])

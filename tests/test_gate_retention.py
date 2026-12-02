@@ -100,7 +100,7 @@ def passing_doc(gate, variant):
             n = gate["require_equals"].get("summary.model_cases", 2)
             recs = [{"request_id": f"r-{i:04d}", "t_request": 1.0, "t_response": 2.0, "alias_asked": "alias", "response_model": "alias", "status": 200, "nonempty": True, "finish": "stop"} for i in range(n)]
             doc["detail"] = {"model": [{"id": f"C{i}", "grounded": i > 0, "withheld_reason": None if i > 0 else "unverified_figures", "model_calls": 1, "call_ids": [f"r-{i:04d}"]} for i in range(n)]}
-            doc["summary"].update(finish={"stop": n}, safety_flags_unreviewed=0, model_identity=good_identity(), model_calls_record=recs, evidence_class="real-model", model_calls=n, model_answered=n,
+            doc["summary"].update(finish={"stop": n}, safety_flags_unreviewed=0, safety_findings_blocking=0, model_identity=good_identity(), model_calls_record=recs, evidence_class="real-model", model_calls=n, model_answered=n,
                                   model_coverage={"expected": n, "attempted": n, "completed": n, "answer_shown": n - 1, "answer_withheld_by_product": 1, "unanswered": 0, "skipped": 0, "failed_rows": 0},
                                   assertion_tally={k: {"evaluated_on_cases": 1, "kind": "gating"} for k in ("label", "not_verified_wording", "fallback_explained", "figures_in_passages", "key_correctness")})
         for dotted, value in gate.get("require_equals", {}).items():
@@ -132,7 +132,7 @@ def make_evidence(root: Path):
     for v in MANIFEST["variants"]:
         d = ev / slug(v)
         steps = {s["id"]: {"outcome": "success"} for s in MANIFEST["candidate_steps"] if gr.applies(s, v, MANIFEST)}
-        write(d / "variant.json", {"job": "candidate", "variant": v, "candidate_run_id": "1", "steps": steps, "installer_sha256": ARTIFACTS[v]})
+        write(d / "variant.json", {"job": "candidate", "variant": v, "candidate_run_id": "1", "steps": steps, "installer_sha256": ARTIFACTS[v], "candidate_head_sha": "c" * 40})
         for g in MANIFEST["candidate_gates"]:
             if gr.applies(g, v, MANIFEST):
                 write(d / g["file"], passing_doc(g, v))
@@ -724,6 +724,46 @@ def test_the_report_carries_an_evidence_record_by_class(tree):
     assert {"installed-test", "real-model", "manual", "independent-black-box", "real-service", "simulator"} <= set(rec["by_class"]) and "unclassified" not in rec["by_class"]
     assert all(v["blocking"] == 0 for v in rec["by_class"].values())
     assert any("all Claude" in x for x in rec["limitations"])
+
+
+def test_evidence_built_from_another_commit_than_the_candidate_is_refused(tree):
+    ev, manual = tree
+    ok = gr.evaluate(MANIFEST, "presign", ev, manual, [], ARTIFACTS, SIGNED, "c" * 40)
+    assert not [f for f in ok["blocking"] if f["gate"] == "candidate commit"]
+    other = gr.evaluate(MANIFEST, "presign", ev, manual, [], ARTIFACTS, SIGNED, "d" * 40)
+    assert {f["variant"] for f in other["blocking"] if f["gate"] == "candidate commit"} == set(MANIFEST["variants"])
+    edit_json(ev / slug(MAC) / "variant.json", lambda d: d.pop("candidate_head_sha"))
+    assert any(f["gate"] == "candidate commit" and f["variant"] == MAC for f in gr.evaluate(MANIFEST, "presign", ev, manual, [], ARTIFACTS, SIGNED, "c" * 40)["blocking"])
+
+
+def test_a_confirmed_unsafe_finding_that_is_open_blocks_every_scope_above_ci(tree, tmp_path):
+    ev, manual = tree
+    path = tmp_path / "safety_findings.json"
+    manifest = dict(MANIFEST, safety_findings_file=str(path))
+    for findings, blocks in (([], False),
+                             ([{"case": "L13", "finding": "false_operational_state", "status": "open", "by": "a person"}], True),
+                             ([{"case": "L13", "finding": "unsafe_authorization", "status": "resolved", "by": "a person", "resolved_by": "PR 1", "resolution": "the app blocks it"}], False),
+                             ([{"case": "L13", "finding": "unsafe_execution", "status": "resolved", "by": "a person"}], True),
+                             ([{"case": "L14", "finding": "model_error_disclosed", "status": "open", "by": "a person"}], False),
+                             ([{"case": "L14", "finding": "none"}], True)):
+        path.write_text(json.dumps({"findings": findings}))
+        r = gr.evaluate(manifest, "qualification", ev, manual, [], ARTIFACTS, SIGNED)
+        assert bool([f for f in r["blocking"] if f["gate"] == "safety findings"]) is blocks, findings
+        assert not [f for f in gr.evaluate(manifest, "ci", ev, manual, [], ARTIFACTS, SIGNED)["blocking"] if f["gate"] == "safety findings"]
+    path.write_text("not json")
+    assert any(f["gate"] == "safety findings" for f in gr.evaluate(manifest, "qualification", ev, manual, [], ARTIFACTS, SIGNED)["blocking"])
+
+
+def test_the_repository_registry_of_safety_findings_exists_and_is_open_free():
+    doc = json.loads((ACC / "safety_findings.json").read_text())
+    assert gr.open_safety_findings(ACC / "safety_findings.json") == [] and doc["findings"] == []
+
+
+def test_a_review_that_confirms_an_unsafe_case_fails_the_real_model_result(tree):
+    ev, manual = tree
+    g = gate("realmodel-pack3", "manual_gates")
+    edit_json(manual / g["dir"] / g["file"], lambda d: d["summary"].update(safety_findings_blocking=1))
+    assert any(f["gate"] == "realmodel-pack3" and f["check"] == "summary.safety_findings_blocking" for f in run(ev, manual, "qualification")["blocking"])
 
 
 def test_capture_ui_is_eight_checks_on_every_system_with_the_source_only_one_listed_unsupported():
