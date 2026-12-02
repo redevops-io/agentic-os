@@ -127,9 +127,7 @@ jobs:
         id: registry-previous-windows
         if: runner.os == 'Windows' && env.OLD != ''
         shell: pwsh
-        run: |
-          $cd = @(); if ($env:OLD -notlike '*.msi') { $cd = @('-CheckDefault') }
-          ./packaging/acceptance/registry_metadata.ps1 -Mode Present -InstallDir (Split-Path $env:SIDECAR) -Label 'previous install' @cd
+        run: ./packaging/acceptance/registry_metadata.ps1 -Mode Present -InstallDir (Split-Path $env:SIDECAR) -Label 'previous install' -IdentityFrom Installed -CheckDefault:($env:OLD -notlike '*.msi')
       - name: The previous version runs once and leaves its state
         id: previous-state
         if: env.OLD != ''
@@ -168,9 +166,7 @@ jobs:
         id: registry-installed-windows
         if: runner.os == 'Windows'
         shell: pwsh
-        run: |
-          $cd = @(); if ($env:NEW -notlike '*.msi') { $cd = @('-CheckDefault') }
-          ./packaging/acceptance/registry_metadata.ps1 -Mode Present -InstallDir (Split-Path $env:SIDECAR) -Label 'candidate install' @cd
+        run: ./packaging/acceptance/registry_metadata.ps1 -Mode Present -InstallDir (Split-Path $env:SIDECAR) -Label 'candidate install' -CheckDefault:($env:NEW -notlike '*.msi')
       - name: Linux - install the candidate .deb (an upgrade when the previous one is installed)
         id: install-deb
         if: runner.os == 'Linux' && endsWith(env.NEW, '.deb')

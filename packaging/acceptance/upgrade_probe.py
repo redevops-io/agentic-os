@@ -151,7 +151,7 @@ def vendor_verdict(exists: bool, subkeys: list, values: list) -> tuple:
 
 
 def _read_key(path: str):
-    """None when the key does not exist (FileNotFoundError and nothing else); else (default value, value names, subkey names)."""
+    """None when the key does not exist (FileNotFoundError and nothing else); else (default value, value names, subkey names). Any other OSError propagates."""
     import winreg
     try:
         k = winreg.OpenKey(winreg.HKEY_CURRENT_USER, path)
@@ -168,30 +168,106 @@ def _read_key(path: str):
     return default, names, subs
 
 
+def _read_key_retry(path: str, tries: int = 5, delay: float = 0.3):
+    """_read_key, tried again when the read fails: a key that the uninstaller is deleting right now can be 'marked for deletion' for a moment."""
+    last = None
+    for _ in range(tries):
+        try:
+            return _read_key(path)
+        except OSError as e:
+            last = e
+            time.sleep(delay)
+    raise last
+
+
+def _uninstall_entries() -> list:
+    """Every entry under the three Uninstall roots: (path, DisplayName, Publisher, lower-cased InstallLocation|UninstallString|DisplayIcon)."""
+    import winreg
+    uninstall = r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
+    out = []
+    for hive, hname, base in ((winreg.HKEY_CURRENT_USER, "HKCU", uninstall), (winreg.HKEY_LOCAL_MACHINE, "HKLM", uninstall),
+                              (winreg.HKEY_LOCAL_MACHINE, "HKLM", r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall")):
+        try:
+            root = winreg.OpenKey(hive, base)
+        except OSError:
+            continue
+        with root:
+            for i in range(winreg.QueryInfoKey(root)[0]):
+                try:
+                    name = winreg.EnumKey(root, i)
+                    with winreg.OpenKey(root, name) as sub:
+                        def val(n, sub=sub):
+                            try:
+                                return str(winreg.QueryValueEx(sub, n)[0])
+                            except OSError:
+                                return ""
+                        out.append((hname + "\\" + base + "\\" + name, val("DisplayName"), val("Publisher"),
+                                    "|".join(val(n) for n in ("InstallLocation", "UninstallString", "DisplayIcon")).lower()))
+                except OSError:
+                    continue
+    return out
+
+
+def pick_installed_identity(entries: list, install_dir: str, product_hint: str) -> tuple:
+    """(publisher, product, source) of the product installed in install_dir, from its own Uninstall entry; exactly one identity or an error."""
+    needle = install_dir.rstrip("\\").lower()
+    hits = [e for e in entries if needle and needle in e[3]] or [e for e in entries if product_hint and e[1] == product_hint]
+    ids = sorted({(e[2], e[1]) for e in hits})
+    if len(ids) != 1:
+        raise RuntimeError(f"expected exactly one installed product entry for {install_dir!r} under Uninstall, found {len(ids)}: {[(e[0], e[1], e[2]) for e in hits]}")
+    publisher, product = ids[0]
+    if not publisher or not product:
+        raise RuntimeError(f"the Uninstall entry for {install_dir!r} has an empty Publisher or DisplayName: {ids[0]}")
+    return publisher, product, "the installed product's own Uninstall entry " + hits[0][0]
+
+
 class Registry:
-    """The install-location key of the installed product, checked on Windows for the msi and nsis kinds (a no-op elsewhere)."""
+    """The install-location key of the installed product, checked on Windows for the msi and nsis kinds (a no-op elsewhere).
+
+    The key names come from the INSTALLED product's own Uninstall entry (Publisher, DisplayName); for the candidate they must also equal tauri.conf.json of the checkout
+    (a mismatch is a failed check that shows both and where each came from); the previous version's identity may be older, so it is used as found."""
 
     def __init__(self, kind: str):
         self.on = kind in ("msi", "nsis") and sys.platform == "win32"
         self.kind, self.seen = kind, False
         if self.on:
-            self.publisher, self.product = registry_identity()
-            self.vendor = "Software\\" + self.publisher
-            self.key = self.vendor + "\\" + self.product
+            self.conf = registry_identity()
+            self._names(*self.conf)
+
+    def _names(self, publisher: str, product: str) -> None:
+        self.publisher, self.product = publisher, product
+        self.vendor = "Software\\" + publisher
+        self.key = self.vendor + "\\" + product
 
     @staticmethod
     def _same(a, b) -> bool:
         return str(a).rstrip("\\").lower() == str(b).rstrip("\\").lower()
 
-    def installed(self, label: str, install_dir: str) -> None:
+    def installed(self, label: str, install_dir: str, previous: bool = False) -> None:
         if not self.on:
             return
-        got = _read_key(self.key)
-        check(f"registry ({label}): HKCU\\{self.key} exists", got is not None, "absent")
+        try:
+            publisher, product, source = pick_installed_identity(_uninstall_entries(), install_dir, self.conf[1])
+        except RuntimeError as e:
+            check(f"registry ({label}): the installed product's identity can be read from its Uninstall entry", False, e)
+            return
+        observe(f"registry ({label}): identity", {"tauri.conf.json of the checkout": list(self.conf), source: [publisher, product]})
+        if not previous:
+            ok = (publisher, product) == tuple(self.conf)
+            check(f"registry ({label}): the installed product's identity equals tauri.conf.json", ok, f"tauri.conf.json of the checkout: {self.conf}; {source}: {(publisher, product)}")
+            self._names(publisher, product)          # what was installed decides which key is looked at
+        key = "Software\\" + publisher + "\\" + product
+        try:
+            got = _read_key_retry(key)
+        except OSError as e:
+            check(f"registry ({label}): HKCU\\{key} can be read", False, e)
+            return
+        check(f"registry ({label}): HKCU\\{key} exists", got is not None, "absent")
         if got is None:
             return
-        self.seen = True
-        observe(f"registry ({label}): HKCU\\{self.key}", {"(default)": got[0], "values": got[1]})
+        if not previous:
+            self.seen = True
+        observe(f"registry ({label}): HKCU\\{key}", {"(default)": got[0], "values": got[1]})
         if self.kind == "nsis":
             check(f"registry ({label}): its (default) value is the install folder", got[0] is not None and self._same(got[0], install_dir), [got[0], install_dir])
 
@@ -199,11 +275,21 @@ class Registry:
         if not self.on:
             return
         check("registry: the product key was seen after an install, so the check after the uninstall is not vacuous", self.seen)
-        end = time.monotonic() + wait
-        while _read_key(self.key) is not None and time.monotonic() < end:           # the NSIS uninstaller removes it at the very end of its run
+        end, err, state = time.monotonic() + wait, None, "unread"
+        while True:                                                                  # the NSIS uninstaller removes the key at the very end of its run
+            try:
+                state, err = _read_key_retry(self.key), None
+            except OSError as e:                                                     # still unreadable after the retries: not "gone"
+                state, err = "unreadable", e
+            if state is None or time.monotonic() >= end:
+                break
             time.sleep(1)
-        check(f"registry (after the uninstall): HKCU\\{self.key} is gone", _read_key(self.key) is None, "still exists")
-        v = _read_key(self.vendor)
+        check(f"registry (after the uninstall): HKCU\\{self.key} is gone", state is None, f"still exists or unreadable: {err or state}")
+        try:
+            v = _read_key_retry(self.vendor)
+        except OSError as e:
+            check(f"registry (after the uninstall): HKCU\\{self.vendor} can be read", False, e)
+            return
         ok, detail = vendor_verdict(v is not None, v[2] if v else [], v[1] if v else [])
         check(f"registry (after the uninstall): HKCU\\{self.vendor} is gone unless it holds something else", ok, detail)
         if ok and v is not None:
@@ -331,7 +417,7 @@ def main(argv=None) -> int:
     try:
         reg = Registry(a.kind)
         app = dp.App(inst.install(a.previous), home)
-        reg.installed("previous install", os.path.dirname(inst.side))
+        reg.installed("previous install", os.path.dirname(inst.side), previous=True)
         app.start()
         old = seed(app)
         app.stop()
@@ -371,9 +457,12 @@ def main(argv=None) -> int:
         folder = os.path.dirname(inst.side)
         inst.uninstall(a.candidate)
         check("uninstall: the installed service program is gone", not os.path.exists(inst.side), inst.side)
-        reg.removed(folder)
-        if reg.on:
-            reg.leftovers(folder)
+        try:                                                       # a failure here is recorded and the checks after it still run
+            reg.removed(folder)
+            if reg.on:
+                reg.leftovers(folder)
+        except Exception as e:  # noqa: BLE001
+            check("registry: the checks after the uninstall ran", False, f"{type(e).__name__}: {e}")
         kept = [os.path.basename(f) for _, _, fs in os.walk(home) for f in fs]
         check("uninstall: the person's approval and application stores are still there", all(n in kept for n in ("requests.sqlite", "apps.sqlite", "capture.db", "agents.json")), sorted(set(kept))[:30])
     except (Exception, SystemExit) as e:  # noqa: BLE001 - a run that stops is a failed run, recorded
