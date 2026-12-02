@@ -14,3 +14,18 @@ uninstall.
 To remove everything, uninstall the app and then delete that folder. Before deleting it, revoke connected agents on the
 app's Agents screen, or delete the folder while no agent is running: their token files are inside it. Export any
 application you want to keep first (Applications, then Export).
+
+## What the Windows (NSIS) uninstaller removes and keeps in the registry
+
+The installer records where it installed the app under `HKCU\Software\ReDevOps.io LLC\Agentic Apps R0-prime` (for a
+per-machine install, the same path under `HKLM`). That is installation metadata, not your data, so a real uninstall
+removes it:
+
+- removed: `Software\ReDevOps.io LLC\Agentic Apps R0-prime` (the product key, with its `(default)` install-path value);
+- removed only if it is then empty (no subkeys, no values): `Software\ReDevOps.io LLC` (the vendor key). Another
+  product's key under the vendor key is left alone, and so is the vendor key then;
+- kept: all other registry keys and settings, and the data folders in the table above.
+
+An upgrade is not an uninstall: during an upgrade (the installer's update mode) the key is left in place, because the
+new installer reads the install folder from it. The MSI package removes its own registry entries through Windows
+Installer's component handling and is not changed. The hook is `deploy/launcher/src-tauri/windows/installer-hooks.nsh`.

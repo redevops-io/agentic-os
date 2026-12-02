@@ -37,7 +37,7 @@ INPUT_GLOBS = [
     "packaging/build-sidecar.sh", "packaging/build-launcher.sh", "packaging/build-windows.ps1",
     "packaging/stage-sidecar.sh", "packaging/tools/*.py", "packaging/cargo-targets/*",
     "deploy/launcher/src-tauri/Cargo.toml", "deploy/launcher/src-tauri/Cargo.lock",
-    "deploy/launcher/src-tauri/tauri.conf.json", "deploy/launcher/src-tauri/build.rs", "deploy/launcher/src-tauri/Info.plist",
+    "deploy/launcher/src-tauri/tauri.conf.json", "deploy/launcher/src-tauri/windows/*.nsh", "deploy/launcher/src-tauri/build.rs", "deploy/launcher/src-tauri/Info.plist",
     "packaging/identity.json",
     "deploy/launcher/src-tauri/src/*.rs", "deploy/launcher/rust-toolchain.toml",
     ".github/workflows/native-packaging.yml",
