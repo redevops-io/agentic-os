@@ -420,7 +420,7 @@ installer, so no archive reaches an extractor inside the job that holds the Azur
 * 7-Zip: the credentialed jobs no longer run any (the macOS 7-Zip 24.08 pin was removed with the extraction). The verify and post-sign jobs use the Windows runner image's own 7-Zip; its version is recorded in `container-verify.json`.
   The 7-Zip history after 24.08 matters to this use: 25.00 fixed a crash on malformed COM (Compound File) archives, which is the container format of an MSI (CVE-2025-53817), 26.00 and 26.03 improved the Compound code, and 26.01 to 26.06 fixed
   vulnerabilities in the NTFS, UEFI, UDF, WIM, SquashFS, Ar and XZ handlers (none is the NSIS or CAB handler). These jobs hold no credential, so an extractor bug can at worst fail or mislead the check of that run; a freeze should record the image's 7-Zip version and be
-  made on an image whose version is at least 25.00.
+  made on an image whose version is at least 25.00 (both Windows images carried 26.06 in the trial).
 * The signed MSI and NSIS are installed and tested by a separately dispatched acceptance run (below), not by the signing workflow.
 * The Authenticode digest requires the certificate table to end exactly at the end of the file (real signtool output does); a signer that leaves trailing bytes after the table would be refused, fail-closed, at the first production run.
 
