@@ -386,11 +386,19 @@ def windows_pre(world):
     return rec
 
 
-def make_link(world, rec, link, tmp_name="x"):
+def good_results(world, tmp_name="x"):
+    import windows_prebuild_manifest as wpm_
+    rp = world.tmp / f"{tmp_name}-results.json"
+    rp.write_text(json.dumps({"arch": "x64", "results": [{"name": n, "status": "PASS"} for n in wpm_.POST_SIGN_ROWS], "problems": []}))
+    return rp
+
+
+def make_link(world, rec, link, tmp_name="x", results=None):
     pre, lf, out = world.tmp / f"{tmp_name}-pre.json", world.tmp / f"{tmp_name}-link.json", world.tmp / f"{tmp_name}-post.json"
     pre.write_text(json.dumps(rec, indent=1, sort_keys=True) + "\n")
     lf.write_text(json.dumps(link))
-    rc = PR.main(["link", "--record", str(pre), "--windows-link", str(lf), "--out", str(out)])
+    rp = results or good_results(world, tmp_name)
+    rc = PR.main(["link", "--record", str(pre), "--windows-link", str(lf), "--windows-results", str(rp), "--out", str(out)])
     return rc, out, lf
 
 
@@ -443,15 +451,35 @@ def test_the_final_release_manifest_must_name_the_signed_windows_installers_and_
 
 
 def test_the_publication_check_ties_the_signing_link_and_the_post_sign_results_to_the_record(world, tmp_path):
+    import windows_prebuild_manifest as wpm_
     rc, out, lf = make_link(world, windows_pre(world), windows_link(world))
-    res = tmp_path / "res.json"
-    res.write_text(json.dumps({"results": [{"name": "a", "status": "PASS"}], "problems": []}))
+    res = world.tmp / "x-results.json"                                                                  # the file the record was made with
     args = lambda: ["windows-link-check", "--record", str(out), "--link", str(lf), "--results", str(res)]      # noqa: E731
     assert PR.main(args()) == 0
-    res.write_text(json.dumps({"results": [{"name": "a", "status": "FAIL"}], "problems": ["x"]}))
+    good = res.read_text()
+    res.write_text(json.dumps({"arch": "x64", "results": [{"name": n, "status": "FAIL"} for n in wpm_.POST_SIGN_ROWS], "problems": ["x"]}))
     assert PR.main(args()) == 1
-    res.write_text(json.dumps({"results": [{"name": "a", "status": "PASS"}], "problems": []}))
+    res.write_text(good)
     other = json.loads(lf.read_text())
     other["installers"]["msi"]["signed_sha256"] = "9" * 64
     lf.write_text(json.dumps(other))
     assert PR.main(args()) == 1                                                                         # a link other than the one the record names
+
+
+def test_results_other_than_the_ones_the_record_was_made_with_are_refused_even_when_every_row_passes(world, capsys):
+    """Found in review: only 'every row PASS' was checked, so a hand-written results file with one passing row could stand for the post-signing qualification."""
+    import windows_prebuild_manifest as wpm_
+    rc, out, lf = make_link(world, windows_pre(world), windows_link(world))
+    res = world.tmp / "x-results.json"
+    args = ["windows-link-check", "--record", str(out), "--link", str(lf), "--results", str(res)]
+    assert PR.main(args) == 0
+    res.write_text(json.dumps({"results": [{"name": "a", "status": "PASS"}], "problems": []}))                          # a different file: not the record's hash
+    assert PR.main(args) == 1 and "windows_post_sign_results_sha256" in capsys.readouterr().err
+    short = world.tmp / "short.json"
+    short.write_text(json.dumps({"results": [{"name": n, "status": "PASS"} for n in wpm_.POST_SIGN_ROWS[:2]], "problems": []}))
+    assert make_link(world, windows_pre(world), windows_link(world), "short", results=short)[0] == 1                      # the record is not made from partial results
+    failing = world.tmp / "failing.json"
+    failing.write_text(json.dumps({"results": [{"name": n, "status": "PASS"} for n in wpm_.POST_SIGN_ROWS], "problems": ["a problem"]}))
+    assert make_link(world, windows_pre(world), windows_link(world), "failing", results=failing)[0] == 1
+    rc2 = PR.main(["link", "--record", str(world.tmp / "x-pre.json"), "--windows-link", str(lf), "--out", str(world.tmp / "nope.json")])
+    assert rc2 == 1 and "--windows-results" in capsys.readouterr().err

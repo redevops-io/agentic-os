@@ -23,12 +23,9 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import windows_msi_tables as wmt  # noqa: E402
 import windows_payload_compare as wpc  # noqa: E402
 import windows_prebuild_manifest as wpm  # noqa: E402
-
-EXPECT_CN = "ReDevOps.io LLC"
-EXPECT_EKU = "1.3.6.1.5.5.7.3.3"
-
 
 def find(folder: str, suffix: str) -> str:
     found = sorted(str(p) for p in Path(folder).rglob("*") if p.is_file() and p.name.endswith(suffix))
@@ -63,13 +60,24 @@ def extract_msi(msi: str, dest: str) -> None:
 
 
 def verify_signatures(verifier: str, files: List[str]) -> Dict[str, object]:
-    r = subprocess.run([sys.executable, "-I", verifier, "--expect-cn", EXPECT_CN, "--expect-eku", EXPECT_EKU, *files], capture_output=True, text=True)
-    passed = r.stdout.count("=> PASS")
-    return {"files": [os.path.basename(f) for f in files], "passed": passed, "ok": r.returncode == 0 and passed == len(files), "exit": r.returncode, "output_tail": r.stdout[-1500:]}
+    return wpm.verify_signatures(verifier, files)
 
 
-def run(a: argparse.Namespace, extract_msi_fn=None, extract_nsis_fn=None, verify_fn=None) -> dict:
+def msi_tables(msi: str) -> dict:
+    return wmt.dump(msi)
+
+
+def msi_streams(msi: str) -> dict:
+    return wmt.streams(seven_zip(), msi)
+
+
+def webview2(msi: str, nsis: str) -> dict:
+    return wpm.webview2_hashes(seven_zip(), msi, nsis)
+
+
+def run(a: argparse.Namespace, extract_msi_fn=None, extract_nsis_fn=None, verify_fn=None, tables_fn=None, streams_fn=None, webview2_fn=None) -> dict:
     extract_msi_fn, extract_nsis_fn, verify_fn = extract_msi_fn or extract_msi, extract_nsis_fn or extract_nsis, verify_fn or verify_signatures
+    tables_fn, streams_fn, webview2_fn = tables_fn or msi_tables, streams_fn or msi_streams, webview2_fn or webview2
     m = json.loads(Path(a.manifest).read_text(encoding="utf-8"))
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -85,6 +93,12 @@ def run(a: argparse.Namespace, extract_msi_fn=None, extract_nsis_fn=None, verify
     if not sig["ok"]:
         problems.append(f"signature verification: {sig['passed']} of {len(sig['files'])} files passed (exit {sig['exit']})")
     (out / "authenticode.json").write_text(json.dumps(sig, indent=1) + "\n", encoding="utf-8")
+    signed_by_digest: Dict[str, str] = {}
+    for f in payload_files:
+        try:
+            signed_by_digest[wpm.authenticode_digest(f)] = wpm.sha256_file(f)
+        except wpm.Refuse:
+            pass                                               # reported by the signed-payloads check above
     comparisons, pairs = {}, {}
     with tempfile.TemporaryDirectory() as tmp:
         for kind, fn in (("msi", extract_msi_fn), ("nsis", extract_nsis_fn)):
@@ -95,12 +109,30 @@ def run(a: argparse.Namespace, extract_msi_fn=None, extract_nsis_fn=None, verify
                 os.makedirs(se)
                 fn(unsigned[kind], ue)
                 fn(signed[kind], se)
-            res = wpc.compare(ue, se, m)
+            res = wpc.compare(ue, se, m, signed_hashes=signed_by_digest)
             comparisons[kind] = res
             (out / f"payload-compare-{kind}.json").write_text(json.dumps(res, indent=1) + "\n", encoding="utf-8")
             problems += [f"{kind}: {p}" for p in res["problems"]]
             for pair in res["payload_pairs"]:
                 pairs.setdefault(pair["role"], pair)
+    # the signed payloads of the signing stage must be the ones inside the installers: every payload that an installer carries (all but the NSIS uninstaller, which the setup
+    # writes at install time) was found inside at least one of them, and byte for byte the file that was signed (compare() fails on any other)
+    for p in m["payloads"]:
+        if p["role"] != "nsis-uninstaller" and p["role"] not in pairs:
+            problems.append(f"the signed payload {p['name']} ({p['role']}) is in neither installer")
+    # the MSI's tables, binary streams and summary against the qualified MSI's
+    tables = wmt.compare(tables_fn(unsigned["msi"]), tables_fn(signed["msi"]), m, streams_fn(unsigned["msi"]), streams_fn(signed["msi"]))
+    (out / "msi-tables-compare.json").write_text(json.dumps(tables, indent=1) + "\n", encoding="utf-8")
+    problems += [f"msi tables: {p}" for p in tables["problems"]]
+    wv_ok = True
+    if m.get("webview2"):
+        got = webview2_fn(signed["msi"], signed["nsis"])
+        wv_ok = got == m["webview2"]
+        if not wv_ok:
+            problems.append(f"webview2: the Microsoft WebView2 offline installer inside the signed installers is not the one the prebuild recorded: {got} against {m['webview2']}")
+    else:
+        wv_ok = False
+        problems.append("webview2: the prebuild manifest records no WebView2 offline installer hash")
     by_digest = {p["authenticode_digest"]: p for p in m["payloads"]}
     link_payloads = []
     for f in payload_files:
@@ -112,16 +144,21 @@ def run(a: argparse.Namespace, extract_msi_fn=None, extract_nsis_fn=None, verify
             "prebuild_run_id": m["workflow"]["run_id"], "signing_run_id": str(a.signing_run_id),
             "payloads": sorted(link_payloads, key=lambda x: x["role"]),
             "installers": {k: {"name": os.path.basename(signed[k]), "unsigned_sha256": m["installers"][k]["sha256"], "signed_sha256": wpm.sha256_file(signed[k])} for k in ("msi", "nsis")},
-            "checks": {"signatures_verified": bool(sig["ok"]), "files_compared": {k: v["files_compared"] for k, v in comparisons.items()}, "problems": len(problems)}}
+            "checks": {"signatures_verified": bool(sig["ok"]), "files_compared": {k: v["files_compared"] for k, v in comparisons.items()}, "problems": len(problems),
+                       "embedded_payloads": {r: {"path": pr["path"], "signed_sha256": pr["signed_sha256"]} for r, pr in sorted(pairs.items())}}}
     if len(link["payloads"]) != len(m["payloads"]) or len({p["role"] for p in link["payloads"]}) != len(m["payloads"]):
         problems.append("the signed payloads do not cover every payload of the manifest exactly once")
     link["checks"]["problems"] = len(problems)
     (out / "signing-link.json").write_text(json.dumps(link, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-    rows = [{"name": "every signed payload and both installers have a valid Authenticode signature, chain, EKU, signer and timestamp", "status": "PASS" if sig["ok"] else "FAIL"},
-            {"name": "every signed payload is a qualified payload signed, and each of them is covered once", "status": "PASS" if not [p for p in problems if p.startswith("signed payloads") or "cover every payload" in p] else "FAIL"},
-            {"name": "the MSI holds the same files as the qualified one, byte for byte, except the signed payloads", "status": "PASS" if comparisons["msi"]["ok"] else "FAIL"},
-            {"name": "the NSIS setup holds the same files as the qualified one, byte for byte, except the signed payloads", "status": "PASS" if comparisons["nsis"]["ok"] else "FAIL"}]
-    (out / "post-sign-results.json").write_text(json.dumps({"arch": a.arch, "results": rows, "problems": problems}, indent=1) + "\n", encoding="utf-8")
+    statuses = [sig["ok"], not [p for p in problems if p.startswith("signed payloads") or "cover every payload" in p or "is in neither installer" in p],
+                comparisons["msi"]["ok"], comparisons["nsis"]["ok"], tables["ok"], wv_ok]
+    rows = [{"name": n, "status": "PASS" if ok else "FAIL"} for n, ok in zip(wpm.POST_SIGN_ROWS, statuses)]
+    assert len(rows) == len(wpm.POST_SIGN_ROWS)
+    results_path = out / "post-sign-results.json"
+    results_path.write_text(json.dumps({"arch": a.arch, "results": rows, "problems": problems}, indent=1) + "\n", encoding="utf-8")
+    # the manual-evidence layout of the release gates (windows-signed-qualification, windows-signing-link): what this ran on, bound by hash
+    (out / "tested.json").write_text(json.dumps({"artifact": "the signed Windows installers (post-signing qualification)", "sha256": wpm.sha256_file(results_path),
+                                                  "installer_sha256": wpm.sha256_file(signed["msi"]), "nsis_installer_sha256": wpm.sha256_file(signed["nsis"])}, indent=1) + "\n", encoding="utf-8")
     return {"ok": not problems, "problems": problems, "link": link}
 
 

@@ -197,13 +197,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          SEVEN="$(cygpath -w '/c/Program Files/7-Zip/7z.exe')"
+          [ -f "/c/Program Files/7-Zip/7z.exe" ] || { echo "::error::no 7-Zip on this runner: the WebView2 installer inside each installer cannot be recorded"; exit 1; }
           TREE="$(git -C dispatch rev-parse "${BUILD_COMMIT}^{tree}")"
           python3 -I dispatch/packaging/signing/windows_prebuild_manifest.py build --arch x64 --repo dispatch --commit "$BUILD_COMMIT" --tree "$TREE" \
             --run-id "${{ github.run_id }}" --run-attempt "${{ github.run_attempt }}" --workflow-sha "${{ github.sha }}" \
             --installers out/unsigned-installers --payloads out/signable-payloads/round1/requests-inner --requests out/signable-payloads/round1/REQUESTS.sha256 \
-            --state out/state --out out/prebuild-manifest.json
+            --state out/state --out out/prebuild-manifest.json --seven-zip "$SEVEN" 
           python3 -I dispatch/packaging/signing/windows_prebuild_manifest.py verify --manifest out/prebuild-manifest.json --arch x64 --commit "$BUILD_COMMIT" --tree "$TREE" --repo dispatch \
-            --run-id "${{ github.run_id }}" --payloads out/signable-payloads/round1/requests-inner --requests out/signable-payloads/round1/REQUESTS.sha256 --state out/state --installers out/unsigned-installers
+            --run-id "${{ github.run_id }}" --payloads out/signable-payloads/round1/requests-inner --requests out/signable-payloads/round1/REQUESTS.sha256 --state out/state --installers out/unsigned-installers --seven-zip "$SEVEN"
           cat out/prebuild-manifest.json
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4

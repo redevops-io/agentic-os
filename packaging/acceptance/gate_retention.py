@@ -439,7 +439,8 @@ def expectation_problems(gate: Dict[str, Any]) -> List[str]:
         if not (gate.get("require_equals") or gate.get("require_keys")):
             out.append("a document gate declares no keys or values that the document must have")
     elif kind == "retention-report":
-        pass
+        if not gate.get("bound_variants"):
+            out.append("a retention-report gate declares no bound_variants: the report must name the signed installers it ran on")
     elif kind == "person":
         if not gate.get("require_keys"):
             out.append("no recording format (require_keys) is declared")
@@ -605,6 +606,14 @@ def evaluate(manifest: Dict[str, Any], scope: str, evidence: Optional[Path], man
                     want = ((signed if bind == "signed-installer" else artifacts) or {}).get(variant)
                     if tested.get("installer_sha256") != want or not want:
                         rows = rows + [{"status": "fail", "check": "installer_sha256", "detail": f"this ran on installer {str(tested.get('installer_sha256'))[:12]}; the {'signed' if bind == 'signed-installer' else 'frozen unsigned'} candidate is {str(want)[:12]}"}]
+                if gate.get("kind") == "retention-report" and scope == "release" and gate.get("bound_variants"):
+                    # the acceptance of the signed installers is the one that ran on THESE signed bytes: the report names the installers each variant's job ran on (the acceptance's
+                    # own installer_sha256 per variant), and they are the signed installers, not the unsigned ones the prebuild was tested on
+                    report = json.loads((directory / gate["file"]).read_text(encoding="utf-8"))
+                    ran_on = ((report.get("evidence_record") or {}).get("candidate_artifacts") or {}) if isinstance(report, dict) else {}
+                    wanted = {v: (signed or {}).get(v) for v in gate["bound_variants"]}
+                    if not all(wanted.values()) or {v: ran_on.get(v) for v in gate["bound_variants"]} != wanted or set(ran_on) != set(gate["bound_variants"]):
+                        rows = rows + [{"status": "fail", "check": "candidate_artifacts", "detail": f"the report ran on {sorted((v, str(h)[:12]) for v, h in ran_on.items())}; the signed installers are {sorted((v, str(h)[:12]) for v, h in wanted.items())}"}]
                 if tested.get("sidecar_sha256"):               # the binary a hand-run harness started, as the harness itself hashed it
                     sidecars.setdefault(str(tested["sidecar_sha256"]), []).append(gate["id"])
                 bound = gate.get("bind_sha256")

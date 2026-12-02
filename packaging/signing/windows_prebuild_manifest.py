@@ -23,6 +23,7 @@ import os
 import struct
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -89,6 +90,31 @@ def has_signature(path) -> bool:
     return bool(cert_off and cert_size)
 
 
+#: the rows post-sign-results.json carries: the release gate (windows-signed-qualification) and the arm64 Store-track assembler name exactly these
+POST_SIGN_ROWS = ("every signed payload and both installers have a valid Authenticode signature, chain, EKU, signer and timestamp",
+                  "every signed payload is a qualified payload signed, and each of them is covered once",
+                  "the MSI holds the same files as the qualified one, byte for byte, except the signed payloads",
+                  "the NSIS setup holds the same files as the qualified one, byte for byte, except the signed payloads",
+                  "the MSI's tables, binary streams and summary are the qualified MSI's, except the product and package codes and the signed payloads' sizes",
+                  "the Microsoft WebView2 offline installer in each installer is the one the prebuild recorded")
+
+
+EXPECT_CN = "ReDevOps.io LLC"
+EXPECT_EKUS = ("1.3.6.1.5.5.7.3.3", "1.3.6.1.4.1.311.97.1.0")      # code signing, and the Microsoft Artifact Signing (Trusted Signing) one the signing script also requires
+
+
+def verify_signatures(verifier: str, files: List[str]) -> Dict[str, object]:
+    """verify_signature_v2.py on every file, with the arguments the signing script itself uses for its own check: the exact signer CN, both EKUs and a REQUIRED timestamp
+    (without --require-timestamp the verifier permits a file with no countersignature)."""
+    args = ["--require-timestamp", "--expect-cn", EXPECT_CN]
+    for eku in EXPECT_EKUS:
+        args += ["--expect-eku", eku]
+    r = subprocess.run([sys.executable, "-I", verifier, *args, *files], capture_output=True, text=True)
+    passed = r.stdout.count("=> PASS")
+    return {"files": [os.path.basename(f) for f in files], "passed": passed, "ok": r.returncode == 0 and passed == len(files), "exit": r.returncode, "output_tail": r.stdout[-1500:],
+            "args": args}
+
+
 def tree_digest(root: str) -> str:
     """sha256 over the sorted lines 'sha256  relative/path' of every file under root."""
     lines = []
@@ -123,6 +149,25 @@ def read_requests(path: str) -> Dict[str, str]:
             out[os.path.basename(parts[1].strip())] = parts[0]
     if not out:
         raise Refuse(f"{path} names no payload")
+    return out
+
+
+WEBVIEW2_PATTERN = "*WebView2RuntimeInstaller*"
+
+
+def webview2_hashes(seven_zip: str, msi: str, nsis: str) -> Dict[str, str]:
+    """sha256 of the Microsoft WebView2 offline installer each installer embeds. tauri-bundler downloads it at bundle time from a moving Microsoft link and does not pin it
+    (found in the trial: 'Downloading https://go.microsoft.com/fwlink/?linkid=2124701' in each bundle step), so it is recorded here and compared before signing."""
+    out: Dict[str, str] = {}
+    for kind, path in (("msi", msi), ("nsis", nsis)):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = subprocess.run([seven_zip, "x", "-y", f"-o{tmp}", f"-ir!{WEBVIEW2_PATTERN}", path], capture_output=True, text=True)
+            if r.returncode != 0:
+                raise Refuse(f"7-Zip could not open the {kind} installer to find the WebView2 installer: {(r.stdout + r.stderr)[-300:]}")
+            found = sorted(str(f) for f in Path(tmp).rglob("*") if f.is_file() and "webview2runtimeinstaller" in f.name.lower())
+            if len(found) != 1:
+                raise Refuse(f"expected one WebView2 offline installer in the {kind} installer, found {len(found)}")
+            out[kind] = sha256_file(found[0])
     return out
 
 
@@ -162,9 +207,20 @@ def build(a: argparse.Namespace) -> dict:
             raise Refuse(f"expected one {kind} installer in {a.installers}, found {found}")
         p = os.path.join(a.installers, found[0])
         installers[kind] = {"name": found[0], "size": os.path.getsize(p), "sha256": sha256_file(p)}
-    return {"schema": SCHEMA, "arch": a.arch, "source": {"commit": a.commit, "tree": a.tree}, "pins": pins,
-            "workflow": {"run_id": str(a.run_id), "run_attempt": str(a.run_attempt), "sha": a.workflow_sha},
-            "installers": installers, "payloads": payloads, "requests_sha256": sha256_file(a.requests), "state_tree_sha256": tree_digest(a.state)}
+    m = {"schema": SCHEMA, "arch": a.arch, "source": {"commit": a.commit, "tree": a.tree}, "pins": pins,
+         "workflow": {"run_id": str(a.run_id), "run_attempt": str(a.run_attempt), "sha": a.workflow_sha},
+         "installers": installers, "payloads": payloads, "requests_sha256": sha256_file(a.requests), "state_tree_sha256": tree_digest(a.state)}
+    extra = {}
+    for item in getattr(a, "extra_pin", None) or []:
+        name, _, value = item.partition("=")
+        if not name or not value or name in extra or name in LOCKS:
+            raise Refuse(f"--extra-pin wants NAME=VALUE, once, not a lock name: {item!r}")
+        extra[name] = value
+    if extra:
+        m["toolchain_pins"] = extra
+    if getattr(a, "seven_zip", None):
+        m["webview2"] = webview2_hashes(a.seven_zip, os.path.join(a.installers, installers["msi"]["name"]), os.path.join(a.installers, installers["nsis"]["name"]))
+    return m
 
 
 def verify(a: argparse.Namespace) -> List[str]:
@@ -221,6 +277,18 @@ def verify(a: argparse.Namespace) -> List[str]:
             inst = (m.get("installers") or {}).get(kind) or {}
             f = Path(a.installers) / str(inst.get("name"))
             need(f.is_file() and sha256_file(f) == inst.get("sha256"), f"the {kind} installer is missing or is not the manifest's")
+        if getattr(a, "seven_zip", None):
+            try:
+                need(webview2_hashes(a.seven_zip, str(Path(a.installers) / m["installers"]["msi"]["name"]), str(Path(a.installers) / m["installers"]["nsis"]["name"])) == m.get("webview2"),
+                     "the WebView2 offline installers inside the installers are not the ones the manifest records")
+            except (Refuse, KeyError) as e:
+                problems.append(f"WebView2: {e}")
+    w2 = m.get("webview2")
+    if w2 is not None:
+        need(isinstance(w2, dict) and set(w2) == {"msi", "nsis"} and all(isinstance(v, str) and len(v) == 64 for v in w2.values()), "webview2 is not {msi, nsis: sha256}")
+    if m.get("arch") == "arm64":
+        tp = m.get("toolchain_pins") or {}
+        need(bool(tp.get("vcpkg_ref")) and bool(tp.get("vcpkg_openssl")) and "unrecorded" not in tp.values(), "an arm64 manifest records the vcpkg commit and the OpenSSL port version it built against")
     if a.record:
         rec = json.loads(Path(a.record).read_text(encoding="utf-8"))
         want = {p["role"]: p["sha256"] for p in rec.get("windows_payloads" if m.get("arch") == "x64" else "windows_arm64_payloads", [])}
@@ -307,9 +375,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     b = sub.add_parser("build")
     for n in ("arch", "repo", "commit", "tree", "run-id", "run-attempt", "workflow-sha", "installers", "payloads", "requests", "state", "out"):
         b.add_argument("--" + n, required=True)
+    b.add_argument("--extra-pin", action="append", default=[], help="NAME=VALUE, a toolchain pin outside the locks (the arm64 build's vcpkg commit and OpenSSL port version)")
+    b.add_argument("--seven-zip", help="7-Zip: records the sha256 of the WebView2 offline installer inside each installer")
     v = sub.add_parser("verify")
     for n in ("manifest", "commit", "tree", "repo", "payloads", "requests", "state", "installers", "record", "arch", "run-id"):
         v.add_argument("--" + n, default=None, required=(n == "manifest"))
+    v.add_argument("--seven-zip", default=None, help="7-Zip: also recompute the WebView2 offline installer hashes from the installers")
     d = sub.add_parser("digest")
     d.add_argument("file")
     sg = sub.add_parser("signed")

@@ -32,7 +32,7 @@ FLOOR_CANDIDATE = {"native-check", "dashboards", "data-seed", "data-kept", "stat
 FLOOR_MANUAL = {"independent-blackbox", "realmodel-public", "realmodel-pack", "realmodel-pack2", "realmodel-pack3", "model-pending-real", "mcp-installed", "native-approval-rehearsal",
                 "native-approval-person", "macos-launcher-window-person", "gate-s-automatic", "gate-s-s6-person", "published-artifacts-acceptance", "privacy-scan",
                 "appimage-window-close-person-amd64", "appimage-window-close-person-arm64",
-                "windows-signed-qualification", "windows-signing-link", "windows-signed-uninstaller", "windows-signed-acceptance"}
+                "windows-signed-qualification", "windows-signing-link", "windows-signed-uninstaller", "windows-signed-acceptance", "windows-nsis-script-person"}
 
 
 ARTIFACTS = {v: hashlib.sha256(("unsigned " + v).encode()).hexdigest() for v in MANIFEST["variants"]}       # the frozen unsigned candidate's installers
@@ -66,7 +66,7 @@ def passing_doc(gate, variant):
             doc.setdefault(key, ["recorded"])
         return doc
     if kind == "retention-report":
-        return {"verdict": "QUALIFIED", "blocking": [], "evidence_record": {"candidate_artifacts": {"windows-x64 (msi)": "a" * 64}}}
+        return {"verdict": "QUALIFIED", "blocking": [], "evidence_record": {"candidate_artifacts": {v: SIGNED[v] for v in gate.get("bound_variants", [])}}}
     if kind == "blackbox":
         return {"schema": "redevops.blackbox-result/1", "package_sha256": gr.blackbox_package_digest(MANIFEST, ARTIFACTS),
                 "party": {"name": "an independent tester", "organisation": "not the product team", "used_our_tests": False, "independence_limits": "none beyond a different team"},
@@ -865,3 +865,36 @@ def test_a_run_on_the_windows_variants_only_does_not_need_the_other_variants_evi
     broken.unlink()
     again = gr.evaluate(MANIFEST, "ci", ev, None, [], None, None, None, WINDOWS_ONLY)
     assert again["verdict"] != "QUALIFIED" and ("hostile-extraction", WINDOWS_ONLY[0], "fail") in blocking(again) | {(f["gate"], f["variant"], "fail") for f in again["blocking"]}
+
+
+def manual_gate(gid):
+    return next(g for g in MANIFEST["manual_gates"] if g["id"] == gid)
+
+
+def test_the_acceptance_of_the_signed_installers_must_have_run_on_the_signed_bytes(tree):
+    """A QUALIFIED acceptance report is not enough at release scope: it must name the signed installers of both Windows variants as what it ran on (found in review: an unsigned run passed)."""
+    ev, manual = tree
+    g = manual_gate("windows-signed-acceptance")
+    assert run(ev, manual, "release")["verdict"] == "QUALIFIED"
+    path = manual / g["dir"] / g["file"]
+    for change in (lambda d: d["evidence_record"]["candidate_artifacts"].update({"windows-x64 (msi)": ARTIFACTS["windows-x64 (msi)"]}),       # the unsigned installer
+                   lambda d: d["evidence_record"]["candidate_artifacts"].pop("windows-x64 (nsis exe)"),                                          # one variant missing
+                   lambda d: d["evidence_record"]["candidate_artifacts"].update({"linux-amd64 (deb)": "c" * 64}),                                  # an extra variant
+                   lambda d: d["evidence_record"].update({"candidate_artifacts": {}})):
+        original = path.read_text()
+        edit_json(path, change)
+        report = run(ev, manual, "release")
+        assert report["verdict"] != "QUALIFIED" and any(f["gate"] == "windows-signed-acceptance" and f["check"] == "candidate_artifacts" for f in report["blocking"]), change
+        path.write_text(original)
+    assert run(ev, manual, "release")["verdict"] == "QUALIFIED"
+
+
+def test_a_retention_report_gate_without_bound_variants_is_misconfigured():
+    g = dict(manual_gate("windows-signed-acceptance"))
+    g.pop("bound_variants")
+    assert any("bound_variants" in p for p in gr.expectation_problems(g))
+
+
+def test_the_nsis_script_person_gate_is_in_the_release_floor():
+    g = manual_gate("windows-nsis-script-person")
+    assert g["scope"] == "release" and g["kind"] == "person" and g["binds"] == "signed-installer" and "not covered" in g["proves"]

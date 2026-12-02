@@ -32,7 +32,7 @@ def files_of(root: str) -> Dict[str, str]:
     return out
 
 
-def compare(unsigned: str, signed: str, manifest: dict, installed_uninstaller: Optional[str] = None) -> dict:
+def compare(unsigned: str, signed: str, manifest: dict, installed_uninstaller: Optional[str] = None, signed_hashes: Optional[Dict[str, str]] = None) -> dict:
     a, b = files_of(unsigned), files_of(signed)
     by_hash = {p["sha256"]: p for p in manifest["payloads"]}
     by_digest = {p["authenticode_digest"]: p for p in manifest["payloads"]}
@@ -57,6 +57,8 @@ def compare(unsigned: str, signed: str, manifest: dict, installed_uninstaller: O
                 problems.append(f"{rel}: the payload changed and carries no signature")
             elif wpm.authenticode_digest(b[rel]) != payload["authenticode_digest"]:
                 problems.append(f"{rel}: the signed payload differs from the qualified one beyond its signature (authenticode digest {wpm.authenticode_digest(b[rel])[:12]} != {payload['authenticode_digest'][:12]})")
+            elif signed_hashes is not None and signed_hashes.get(payload["authenticode_digest"]) != hb:
+                problems.append(f"{rel}: the payload inside the installer ({hb[:12]}) is not the file that was signed ({str(signed_hashes.get(payload['authenticode_digest']))[:12]}): another signature, or another signing")
             else:
                 payload_pairs.append({"role": payload["role"], "path": rel, "unsigned_sha256": ha, "signed_sha256": hb, "authenticode_digest": payload["authenticode_digest"]})
         except wpm.Refuse as e:
@@ -77,11 +79,14 @@ def compare(unsigned: str, signed: str, manifest: dict, installed_uninstaller: O
     return {"files_compared": len(set(a) | set(b)), "payload_pairs": payload_pairs, "problems": problems, "ok": not problems}
 
 
-def compare_uninstaller(manifest: dict, installed: str) -> List[str]:
-    """The NSIS uninstaller is made while the setup is built and written at install time: after an install, it must be the qualified one with its signature and nothing else."""
+def compare_uninstaller(manifest: dict, installed: str, signed_dir: Optional[str] = None, verify_fn=None, verifier: Optional[str] = None) -> List[str]:
+    """The NSIS uninstaller is made while the setup is built and written at install time. After an install it must be the qualified one with its signature and nothing else:
+    signed (a certificate table is not enough: the signature is VERIFIED, chain, signer, EKUs and timestamp), the same Authenticode digest as the manifest, and byte for byte
+    the file that sign-inner signed (the one in the signed payload folder)."""
     up = next((p for p in manifest["payloads"] if p["role"] == "nsis-uninstaller"), None)
     if up is None:
         return ["the manifest names no NSIS uninstaller"]
+    problems: List[str] = []
     try:
         if not wpm.has_signature(installed):
             return ["the installed uninstaller is not signed"]
@@ -89,7 +94,24 @@ def compare_uninstaller(manifest: dict, installed: str) -> List[str]:
             return ["the installed uninstaller differs from the qualified one beyond its signature"]
     except wpm.Refuse as e:
         return [str(e)]
-    return []
+    if signed_dir is not None:
+        signed = [os.path.join(d, n) for d, _, ns in os.walk(signed_dir) for n in ns if n.lower().endswith(".exe")]
+        match = []
+        for f in signed:
+            try:
+                if wpm.authenticode_digest(f) == up["authenticode_digest"] and wpm.has_signature(f):
+                    match.append(f)
+            except wpm.Refuse:
+                pass
+        if len(match) != 1:
+            problems.append(f"the signed payloads hold {len(match)} signed uninstallers, expected one")
+        elif wpm.sha256_file(match[0]) != wpm.sha256_file(installed):
+            problems.append(f"the installed uninstaller ({wpm.sha256_file(installed)[:12]}) is not the file sign-inner signed ({wpm.sha256_file(match[0])[:12]})")
+    if verifier is not None:
+        res = (verify_fn or wpm.verify_signatures)(verifier, [installed])
+        if not res["ok"]:
+            problems.append("the installed uninstaller's signature, chain, signer, EKUs or timestamp do not verify")
+    return problems
 
 
 def main(argv=None) -> int:
@@ -104,11 +126,21 @@ def main(argv=None) -> int:
     u = sub.add_parser("check-uninstaller")
     u.add_argument("--manifest", required=True)
     u.add_argument("--installed", required=True)
+    u.add_argument("--signed-payloads", help="the folder of the files sign-inner signed: the installed uninstaller must be byte-identical to one of them")
+    u.add_argument("--verifier", help="verify_signature_v2.py: the installed uninstaller's signature is verified, not only present")
+    u.add_argument("--out", help="the gate result (uninstaller-result.json), with the installed file's sha256 and path")
     a = ap.parse_args(argv)
     if a.cmd == "check-uninstaller":
-        r = compare_uninstaller(json.loads(Path(a.manifest).read_text(encoding="utf-8")), a.installed)
+        manifest = json.loads(Path(a.manifest).read_text(encoding="utf-8"))
+        r = compare_uninstaller(manifest, a.installed, a.signed_payloads, verifier=a.verifier)
         for p in r:
             print("PAYLOAD COMPARE: " + p, file=sys.stderr)
+        if a.out:
+            row = "the uninstaller the NSIS setup wrote is the qualified one, signed, and nothing else"
+            Path(a.out).write_text(json.dumps({"schema": "redevops.windows-uninstaller-result/1", "results": [{"name": row, "status": "FAIL" if r else "PASS"}], "problems": r,
+                                               "installed_path": os.path.basename(os.path.dirname(a.installed)) + "/" + os.path.basename(a.installed),
+                                               "installed_sha256": wpm.sha256_file(a.installed), "signature_verified": bool(a.verifier), "compared_with_signed_payloads": bool(a.signed_payloads),
+                                               "manifest_sha256": wpm.sha256_file(a.manifest)}, indent=1) + "\n", encoding="utf-8")
         print("the installed uninstaller is the qualified one, signed" if not r else "")
         return 1 if r else 0
     result = compare(a.unsigned, a.signed, json.loads(Path(a.manifest).read_text(encoding="utf-8")), a.installed_uninstaller)

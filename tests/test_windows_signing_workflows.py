@@ -97,7 +97,9 @@ def test_every_stage_checks_what_it_is_given_before_it_uses_it(arch):
     assert [doc["jobs"][j].get("needs") for j in ("verify-inputs", "sign-inner", "repackage", "sign-container", "verify-signed")] == ["guard", "verify-inputs", "sign-inner", "repackage", "sign-container"]
     guard = job_text(name, "guard")
     assert "check_freeze.py --require-frozen" in guard and "windows_prebuild_manifest.py verify" in guard and "presign_record.py verify" in guard and f"presign/{rec}" in guard
-    assert "headSha" not in guard or True
+    # the run named by the person is the run that wrote the manifest: its head sha is the workflow sha the manifest records
+    assert "--json headSha" in guard and "prebuild-head.txt" in guard and "m['workflow']['sha'] == h" in guard
+    assert 'tr -d' not in guard and guard.index("prebuild-head.txt") < guard.index("m['workflow']['sha']")
     assert "completed success" in guard and "workflow_dispatch" in guard                          # the named prebuild run is a successful dispatch of the prebuild workflow
     vi = job_text(name, "verify-inputs")
     assert "--payloads payloads-dl/round1/requests-inner" in vi and "--requests" in vi and "--state state-dl" in vi and "--record" in vi and f"--inner-key {key}" in vi

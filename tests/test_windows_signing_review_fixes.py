@@ -1,0 +1,615 @@
+"""The findings of the independent review of the Windows signing prebuild (PR #1000), each with a test that fails without its fix."""
+from __future__ import annotations
+
+import argparse
+import json
+import stat
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packaging" / "signing"))
+
+import windows_arm64_store_track as wat  # noqa: E402
+import windows_msi_tables as wmt  # noqa: E402
+import windows_payload_compare as wpc  # noqa: E402
+import windows_post_sign as wps  # noqa: E402
+import windows_prebuild_manifest as wpm  # noqa: E402
+from test_windows_prebuild import MSI_DUMP, WEBVIEW2, make_pe, post_fakes, sign, signed_world, world  # noqa: E402,F401  (fixtures)
+
+
+# ── B2: the verifier is called with --require-timestamp and both EKUs ────────────────────────────────────────────────────────────
+
+STUB = """#!/usr/bin/env python3
+import sys
+args = sys.argv[1:]
+files = [a for a in args if a.endswith(('.exe', '.msi'))]
+need_ts = '--require-timestamp' in args
+ekus = [args[i + 1] for i, a in enumerate(args) if a == '--expect-eku']
+cn = args[args.index('--expect-cn') + 1] if '--expect-cn' in args else None
+bad = 0
+for f in files:
+    data = open(f, 'rb').read()
+    ok = cn == 'ReDevOps.io LLC' and '1.3.6.1.5.5.7.3.3' in ekus and '1.3.6.1.4.1.311.97.1.0' in ekus
+    if b'NO-TIMESTAMP' in data and need_ts:
+        ok = False
+    print(f'checks: {{}} => ' + ('PASS' if ok else 'FAIL'))
+    bad += 0 if ok else 1
+sys.exit(1 if bad else 0)
+"""
+
+
+def stub(tmp_path):
+    p = tmp_path / "stub_verifier.py"
+    p.write_text(STUB)
+    return str(p)
+
+
+def test_the_verifier_gets_a_required_timestamp_both_ekus_and_the_exact_signer(tmp_path):
+    good = tmp_path / "good.exe"
+    good.write_bytes(b"signed and timestamped")
+    r = wpm.verify_signatures(stub(tmp_path), [str(good)])
+    assert r["ok"] and r["passed"] == 1
+    assert "--require-timestamp" in r["args"] and r["args"].count("--expect-eku") == 2 and "1.3.6.1.4.1.311.97.1.0" in r["args"] and "ReDevOps.io LLC" in r["args"]
+
+
+def test_a_file_with_no_timestamp_fails_the_signature_row(tmp_path):
+    """The verifier defaults to countersignature_mode=permit: without --require-timestamp an untimestamped file passes. The stub fails it only when the flag is passed."""
+    bad = tmp_path / "untimestamped.exe"
+    bad.write_bytes(b"signed NO-TIMESTAMP")
+    r = wpm.verify_signatures(stub(tmp_path), [str(bad)])
+    assert not r["ok"] and r["exit"] == 1
+    assert wps.verify_signatures(stub(tmp_path), [str(bad)])["ok"] is False                          # the post-sign module calls the same function
+
+
+def test_the_post_sign_module_has_no_verifier_arguments_of_its_own():
+    text = (Path(wps.__file__)).read_text()
+    assert "--expect-eku" not in text and "--require-timestamp" not in text and "EXPECT_EKU" not in text
+
+
+# ── S1: the payload inside each installer is the file sign-inner signed ───────────────────────────────────────────────────────
+
+def test_a_payload_signed_by_another_signing_is_refused_even_with_the_right_digest(signed_world):
+    ns, ok, world, ue, se, si = signed_world
+    (se / "app" / "redevops-sidecar.exe").write_bytes(sign(world.files["redevops-sidecar.exe"], cert=b"ANOTHER-SIGNATURE" * 20))        # same content, another signature
+    r = wps.run(ns, **post_fakes(world, ok))
+    assert not r["ok"] and any("is not the file that was signed" in p for p in r["problems"]), r["problems"]
+
+
+def test_a_signed_payload_that_is_in_neither_installer_is_refused(signed_world):
+    ns, ok, world, ue, se, si = signed_world
+    for root in (ue, se):
+        (root / "app" / "agentic-r0prime.exe").unlink()
+    r = wps.run(ns, **post_fakes(world, ok))
+    assert not r["ok"] and any("is in neither installer" in p for p in r["problems"]), r["problems"]
+
+
+def test_the_link_records_the_hash_of_the_payload_found_inside_the_installers(signed_world):
+    ns, ok, world, *_ = signed_world
+    r = wps.run(ns, **post_fakes(world, ok))
+    emb = r["link"]["checks"]["embedded_payloads"]
+    assert set(emb) == {"launcher", "sidecar"} and all(len(v["signed_sha256"]) == 64 for v in emb.values())
+
+
+# ── S7: the MSI tables, binary streams and summary ───────────────────────────────────────────────────────────────────────────
+
+def dump(**changes):
+    d = json.loads(json.dumps(MSI_DUMP))
+    d["tables"]["File"] = {"columns": ["File", "Component_", "FileName", "FileSize", "Sequence"],
+                           "rows": [["Path", "C1", "agentic.exe", "1000", "1"], ["PathFile_I" + "a" * 32, "I" + "b" * 32, "readme.txt", "10", "2"]]}
+    d["tables"]["Component"] = {"columns": ["Component", "ComponentId", "Directory_", "Attributes", "Condition", "KeyPath"], "rows": [["C1", "{G1}", "INSTALLDIR", "0", "", "Path"],
+                                                                                                                                  ["I" + "b" * 32, "{G2}", "I" + "c" * 32, "0", "", "PathFile_I" + "a" * 32]]}
+    d["tables"]["MsiFileHash"] = {"columns": ["File_", "Options", "HashPart1"], "rows": [["Path", "0", "111"]]}
+    for k, fn in changes.items():
+        fn(d)
+    return d
+
+
+def another_build(d):
+    """What the next build of the same sources writes: new random ids, new component GUIDs, another file order."""
+    d["tables"]["File"]["rows"] = [["Path", "C1", "agentic.exe", "1000", "2"], ["PathFile_I" + "e" * 32, "I" + "f" * 32, "readme.txt", "10", "1"]]
+    d["tables"]["Component"]["rows"] = [["C1", "{G9}", "INSTALLDIR", "0", "", "Path"], ["I" + "f" * 32, "{G8}", "I" + "d" * 32, "0", "", "PathFile_I" + "e" * 32]]
+
+
+MANIFEST = {"payloads": [{"size": 1000, "role": "launcher"}]}
+
+
+def test_tables_that_differ_only_in_what_a_build_and_a_signing_change_are_accepted():
+    signed = dump(a=lambda d: d["tables"]["Property"]["rows"].__setitem__(0, ["ProductCode", "{BBB}"]),
+                  b=lambda d: d["summary"].update({"9": "{PKG-2}"}),
+                  n=another_build,
+                  c=lambda d: d["tables"]["File"]["rows"].__setitem__(0, ["Path", "C1", "agentic.exe", "1500", "2"]),
+                  e=lambda d: d["tables"]["MsiFileHash"]["rows"].__setitem__(0, ["Path", "0", "999"]))
+    r = wmt.compare(dump(), signed, MANIFEST, {"Binary.x": "1" * 64}, {"Binary.x": "1" * 64})
+    assert r["ok"], r["problems"]
+    assert r["payload_file_rows"] == 1
+
+
+@pytest.mark.parametrize("name,change,text", [
+    ("a custom action target", lambda d: d["tables"]["CustomAction"]["rows"].__setitem__(0, ["Wixca", "1", "Binary", "Evil"]), "table CustomAction"),
+    ("a new custom action", lambda d: d["tables"]["CustomAction"]["rows"].append(["Evil", "3138", "x", "cmd"]), "table CustomAction"),
+    ("a property", lambda d: d["tables"]["Property"]["rows"].__setitem__(1, ["ProductName", "Other"]), "table Property"),
+    ("a table that is new", lambda d: d["tables"].update({"Registry": {"columns": ["Registry"], "rows": [["r"]]}}), "not in the qualified MSI"),
+    ("a table that is gone", lambda d: d["tables"].pop("CustomAction"), "missing from the signed MSI"),
+    ("a file size that is not a payload's", lambda d: d["tables"]["File"]["rows"].__setitem__(1, ["PathFile_I" + "a" * 32, "I" + "b" * 32, "readme.txt", "20", "2"]), "table File"),
+    ("a payload that got smaller", lambda d: d["tables"]["File"]["rows"].__setitem__(0, ["Path", "C1", "agentic.exe", "900", "1"]), "table File"),
+    ("a file that is new", lambda d: d["tables"]["File"]["rows"].append(["PathFile_I" + "9" * 32, "C1", "evil.dll", "5", "3"]), "table File"),
+    ("a file in another component directory", lambda d: d["tables"]["Component"]["rows"].__setitem__(0, ["C1", "{G1}", "SYSTEMFOLDER", "0", "", "Path"]), "table Component"),
+    ("a file hash row added", lambda d: d["tables"]["MsiFileHash"]["rows"].append(["x", "0", "5"]), "table MsiFileHash"),
+    ("the summary template", lambda d: d["summary"].update({"2": "Another"}), "summary property 2"),
+])
+def test_every_change_to_what_the_msi_does_is_refused(name, change, text):
+    r = wmt.compare(dump(), dump(n=another_build, x=change), MANIFEST, {"Binary.x": "1" * 64}, {"Binary.x": "1" * 64})
+    assert not r["ok"] and any(text in p for p in r["problems"]), (name, r["problems"])
+
+
+def test_a_changed_binary_stream_or_one_that_is_added_or_removed_is_refused():
+    base = {"Binary.WixUIWixca": "1" * 64, "Binary.MicrosoftEdgeWebView2RuntimeInstaller.exe": "2" * 64}
+    assert wmt.compare(dump(), dump(), MANIFEST, base, dict(base))["ok"]
+    for signed in ({**base, "Binary.WixUIWixca": "3" * 64}, {**base, "Binary.New": "4" * 64}, {"Binary.WixUIWixca": "1" * 64}):
+        r = wmt.compare(dump(), dump(), MANIFEST, base, signed)
+        assert not r["ok"] and any("binary stream" in p for p in r["problems"])
+    assert not wmt.compare(dump(), dump(), MANIFEST, {}, {})["ok"]                                    # nothing compared is not a pass
+
+
+def test_the_powershell_shapes_a_one_row_or_one_column_table_comes_back_in_are_read():
+    flat = {"tables": {"Upgrade": {"columns": "UpgradeCode", "rows": ["x"]}, "Empty": {"columns": ["A", "B"], "rows": None}, "One": {"columns": ["A", "B"], "rows": ["1", "2"]}}, "summary": {}}
+    r = wmt.compare(flat, flat, MANIFEST, {"s": "1" * 64}, {"s": "1" * 64})
+    assert r["ok"] and r["tables_compared"] == 3
+
+
+def test_the_post_sign_results_fail_on_a_changed_custom_action(signed_world):
+    ns, ok, world, *_ = signed_world
+    changed = json.loads(json.dumps(MSI_DUMP))
+    changed["tables"]["CustomAction"]["rows"][0][3] = "Evil"
+    calls = []
+
+    def tables(msi):
+        calls.append(msi)
+        return MSI_DUMP if len(calls) == 1 else changed          # the qualified MSI first, then the signed one
+    r = wps.run(ns, **post_fakes(world, ok, tables_fn=tables))
+    rows = {x["name"]: x["status"] for x in json.loads((Path(ns.out) / "post-sign-results.json").read_text())["results"]}
+    assert not r["ok"] and rows[wpm.POST_SIGN_ROWS[4]] == "FAIL" and all(v == "PASS" for k, v in rows.items() if k != wpm.POST_SIGN_ROWS[4])
+
+
+# ── S10: the WebView2 offline installer the bundler downloads ────────────────────────────────────────────────────────────────
+
+def test_the_webview2_installer_inside_the_signed_installers_must_be_the_recorded_one(signed_world):
+    ns, ok, world, *_ = signed_world
+    r = wps.run(ns, **post_fakes(world, ok, webview2_fn=lambda msi, nsis: {"msi": "d" * 64, "nsis": WEBVIEW2["nsis"]}))
+    assert not r["ok"] and any(p.startswith("webview2:") for p in r["problems"])
+    manifest = json.loads(Path(ns.manifest).read_text())
+    manifest.pop("webview2")
+    Path(ns.manifest).write_text(json.dumps(manifest))
+    r = wps.run(ns, **post_fakes(world, ok))
+    assert not r["ok"] and any("records no WebView2" in p for p in r["problems"])
+
+
+def test_the_manifest_records_the_webview2_hashes_from_the_installers(world, tmp_path):
+    seven = tmp_path / "7z"
+    seven.write_text("""#!/usr/bin/env python3
+import sys, os, hashlib
+args = sys.argv[1:]
+out = [a for a in args if a.startswith('-o')][0][2:]
+src = args[-1]
+os.makedirs(out + '/x', exist_ok=True)
+open(out + '/x/MicrosoftEdgeWebView2RuntimeInstaller.exe', 'wb').write(b'webview2 of ' + os.path.basename(src).encode())
+""")
+    seven.chmod(seven.stat().st_mode | stat.S_IXUSR)
+    got = wpm.webview2_hashes(str(seven), str(world.installers / "Agentic.Apps_0.1.9_x64_en-US.msi"), str(world.installers / "Agentic.Apps_0.1.9_x64-setup.exe"))
+    assert set(got) == {"msi", "nsis"} and got["msi"] != got["nsis"]
+    broken = tmp_path / "7z-none"
+    broken.write_text("#!/bin/sh\nexit 0\n")
+    broken.chmod(broken.stat().st_mode | stat.S_IXUSR)
+    with pytest.raises(wpm.Refuse, match="expected one WebView2"):
+        wpm.webview2_hashes(str(broken), str(world.installers / "Agentic.Apps_0.1.9_x64_en-US.msi"), str(world.installers / "Agentic.Apps_0.1.9_x64-setup.exe"))
+
+
+def test_the_arm64_manifest_records_its_vcpkg_ref_and_openssl_version(world):
+    m = dict(world.manifest, arch="arm64")
+    path = world.tmp / "arm.json"
+    path.write_text(json.dumps(m))
+    args = argparse.Namespace(manifest=str(path), arch="arm64", commit=None, tree=None, repo=None, run_id=None, payloads=None, requests=None, state=None, installers=None, record=None, seven_zip=None)
+    assert any("vcpkg" in p for p in wpm.verify(args))
+    m["toolchain_pins"] = {"vcpkg_ref": "a" * 40, "vcpkg_openssl": "openssl:arm64-windows-static-md 3.4.1"}
+    path.write_text(json.dumps(m))
+    assert not [p for p in wpm.verify(args) if "vcpkg" in p]
+    m["toolchain_pins"]["vcpkg_openssl"] = "unrecorded"
+    path.write_text(json.dumps(m))
+    assert any("vcpkg" in p for p in wpm.verify(args))
+
+
+# ── S6: the installed uninstaller ────────────────────────────────────────────────────────────────────────────────────────────
+
+def test_the_installed_uninstaller_must_be_the_file_that_was_signed_and_its_signature_must_verify(world, tmp_path, capsys):
+    signed_dir = tmp_path / "signed-inner"
+    signed_dir.mkdir()
+    qualified = sign(world.files["uninstaller-1.exe"])
+    (signed_dir / "uninstaller-1.exe").write_bytes(qualified)
+    installed = tmp_path / "installed" / "uninstall.exe"
+    installed.parent.mkdir()
+    out = tmp_path / "result.json"
+    args = ["check-uninstaller", "--manifest", str(world.mpath), "--installed", str(installed), "--signed-payloads", str(signed_dir), "--verifier", stub(tmp_path), "--out", str(out)]
+    installed.write_bytes(qualified)
+    assert wpc.main(args) == 0
+    res = json.loads(out.read_text())
+    assert res["results"][0]["status"] == "PASS" and res["installed_sha256"] == wpm.sha256_file(installed) and res["signature_verified"] and res["compared_with_signed_payloads"]
+    installed.write_bytes(sign(world.files["uninstaller-1.exe"], cert=b"ANOTHER-SIGNATURE" * 20))             # right content, another signature: not the file that was signed
+    assert wpc.main(args) == 1 and "not the file sign-inner signed" in capsys.readouterr().err
+    assert json.loads(out.read_text())["results"][0]["status"] == "FAIL"
+    installed.write_bytes(sign(world.files["uninstaller-1.exe"], cert=b"NO-TIMESTAMP" * 20))
+    (signed_dir / "uninstaller-1.exe").write_bytes(sign(world.files["uninstaller-1.exe"], cert=b"NO-TIMESTAMP" * 20))   # the same bytes, but the signature does not verify
+    assert wpc.main(args) == 1 and "do not verify" in capsys.readouterr().err
+    assert wpc.main(["check-uninstaller", "--manifest", str(world.mpath), "--installed", str(installed)]) == 0     # the old form (digest and a certificate table) still works, but is no longer the workflow's
+
+
+# ── S2: the arm64 Store-track assembler ──────────────────────────────────────────────────────────────────────────────────────
+
+def store_inputs(tmp_path, rows):
+    post = tmp_path / "post.json"
+    post.write_text(json.dumps({"arch": "arm64", "results": rows, "problems": []}))
+    pay = tmp_path / "pay"
+    pay.mkdir(exist_ok=True)
+    smoke = tmp_path / "smoke.json"
+    smoke.write_text(json.dumps({"summary": {"pass": 3, "fail": 0}}))
+    return ["--post-sign", str(post), "--payloads-dir", str(pay), "--msi-platform", "Arm64;1033", "--smoke-msi", str(smoke), "--smoke-nsis", str(smoke), "--out", str(tmp_path / "o.json")]
+
+
+def arm_payload(tmp_path):
+    data = bytearray(make_pe(b"arm"))
+    data[0x84:0x86] = (0xAA64).to_bytes(2, "little")
+    (tmp_path / "pay").mkdir(exist_ok=True)
+    (tmp_path / "pay" / "launcher.exe").write_bytes(bytes(data))
+
+
+def test_the_store_track_needs_every_post_sign_row_and_none_missing(tmp_path, capsys):
+    arm_payload(tmp_path)
+    full = [{"name": n, "status": "PASS"} for n in wpm.POST_SIGN_ROWS]
+    assert wat.main(store_inputs(tmp_path, full)) == 0
+    for rows in ([], full[:3], [r for r in full if "Authenticode" not in r["name"]], full + [{"name": "an extra row", "status": "PASS"}], full[:-1] + [dict(full[-1], status="FAIL")]):
+        assert wat.main(store_inputs(tmp_path, rows)) == 1, rows
+        capsys.readouterr()
+
+
+def test_the_post_sign_rows_the_release_gate_requires_are_the_rows_the_job_writes():
+    gate = next(g for g in json.loads((Path(wps.__file__).resolve().parents[2] / "packaging" / "acceptance" / "required_gates.json").read_text())["manual_gates"] if g["id"] == "windows-signed-qualification")
+    assert tuple(gate["required"]) == wpm.POST_SIGN_ROWS and gate["min_pass"] == len(wpm.POST_SIGN_ROWS)
+
+
+# ── B4: the repackaged containers are checked before anything is signed ──────────────────────────────────────────────────────
+
+import hashlib  # noqa: E402
+import os  # noqa: E402
+import shutil  # noqa: E402
+
+import windows_container_check as wcc  # noqa: E402
+
+FAKE_7Z = """#!/usr/bin/env python3
+import json, os, shutil, sys
+args = sys.argv[1:]
+out = [a for a in args if a.startswith('-o')][0][2:]
+archive = args[-1]
+plan = json.load(open(os.environ['FAKE_7Z_PLAN']))
+src = plan[os.path.basename(archive)] if os.path.basename(archive) in plan else plan[archive]
+os.makedirs(out, exist_ok=True)
+for root, _, files in os.walk(src):
+    for f in files:
+        rel = os.path.relpath(os.path.join(root, f), src)
+        os.makedirs(os.path.dirname(os.path.join(out, rel)) or out, exist_ok=True)
+        shutil.copyfile(os.path.join(root, f), os.path.join(out, rel))
+"""
+
+
+class Containers:
+    """A qualified unsigned MSI and NSIS and the repackaged ones, as the fake 7-Zip 'extracts' them."""
+
+    def __init__(self, world, tmp):
+        self.world, self.tmp = world, Path(tmp)
+        self.signed_inner = self.tmp / "signed-inner"
+        self.signed_inner.mkdir()
+        for name, data in world.files.items():
+            (self.signed_inner / name).write_bytes(sign(data))
+        self.unsigned = self.tmp / "unsigned"
+        self.unsigned.mkdir()
+        self.repack = self.tmp / "repack"
+        self.repack.mkdir()
+        self.msi_u, self.msi_r, self.nsis_u, self.nsis_r = (self.tmp / n for n in ("msi-u", "msi-r", "nsis-u", "nsis-r"))
+        self.cab_u, self.cab_r = self.tmp / "cab-u", self.tmp / "cab-r"
+        for d in (self.msi_u, self.msi_r, self.nsis_u, self.nsis_r, self.cab_u, self.cab_r):
+            d.mkdir()
+        wv_m, wv_n = b"webview2 for the msi", b"webview2 for the nsis"
+        for root, cab, sign_it, suffix in ((self.msi_u, self.cab_u, False, "u"), (self.msi_r, self.cab_r, True, "r")):
+            (root / "Binary.WixUIWixca").write_bytes(b"custom action dll")
+            (root / "Binary.MicrosoftEdgeWebView2RuntimeInstaller.exe").write_bytes(wv_m)
+            (root / "!Property").write_bytes(b"table")
+            (root / "app.cab").write_bytes(b"cab " + suffix.encode())
+            (cab / ("PathFile_I" + suffix * 32)).write_bytes(b"a resource")             # the id the bundler gives a file is random at every build
+            for name in ("agentic-r0prime.exe", "redevops-sidecar.exe"):
+                (cab / (name + "-" + suffix)).write_bytes(sign(world.files[name]) if sign_it else world.files[name])
+        for root, sign_it in ((self.nsis_u, False), (self.nsis_r, True)):
+            (root / "$TEMP").mkdir()
+            (root / "$TEMP" / "MicrosoftEdgeWebView2RuntimeInstaller.exe").write_bytes(wv_n)
+            (root / "Licenses").mkdir()
+            (root / "Licenses" / "LICENSE").write_text("licence")
+            for name in ("agentic-r0prime.exe", "redevops-sidecar.exe"):
+                (root / name).write_bytes(sign(world.files[name]) if sign_it else world.files[name])
+        # the manifest as the prebuild made it (installers are the files in world.installers: copy them here, the fake 7-Zip is told what is inside)
+        self.msi_name, self.nsis_name = "Agentic.Apps_0.1.9_x64_en-US.msi", "Agentic.Apps_0.1.9_x64-setup.exe"
+        shutil.copy(world.installers / self.msi_name, self.unsigned / self.msi_name)
+        shutil.copy(world.installers / self.nsis_name, self.unsigned / self.nsis_name)
+        (self.repack / self.msi_name).write_bytes(b"repackaged msi")
+        (self.repack / self.nsis_name).write_bytes(b"repackaged nsis")
+        m = json.loads(world.mpath.read_text())
+        m["webview2"] = {"msi": hashlib.sha256(wv_m).hexdigest(), "nsis": hashlib.sha256(wv_n).hexdigest()}
+        self.mpath = self.tmp / "m.json"
+        self.mpath.write_text(json.dumps(m))
+        self.seven = self.tmp / "7zz"
+        self.seven.write_text(FAKE_7Z)
+        self.seven.chmod(self.seven.stat().st_mode | stat.S_IXUSR)
+        self.plan = self.tmp / "plan.json"
+        self.write_plan()
+
+    def write_plan(self):
+        self.plan.write_text(json.dumps({str(self.unsigned / self.msi_name): str(self.msi_u), str(self.repack / self.msi_name): str(self.msi_r),
+                                         str(self.unsigned / self.nsis_name): str(self.nsis_u), str(self.repack / self.nsis_name): str(self.nsis_r)}))
+        os.environ["FAKE_7Z_PLAN"] = str(self.plan)
+
+    def cab_plan(self):
+        # the cabinet inside each fake MSI is extracted to its own folder: the fake 7-Zip is keyed by the cab's path in the temporary folder, so give it by file name
+        plan = json.loads(self.plan.read_text())
+        plan["app.cab"] = None
+        return plan
+
+    def args(self):
+        return argparse.Namespace(manifest=str(self.mpath), unsigned_installers=str(self.unsigned), containers=str(self.repack), signed_payloads=str(self.signed_inner),
+                                  seven_zip=str(self.seven), out=str(self.tmp / "result.json"))
+
+
+@pytest.fixture()
+def containers(world, tmp_path, monkeypatch):
+    c = Containers(world, tmp_path)
+    original = wcc.extract
+
+    def fake_extract(seven, archive, dest):
+        """app.cab of the unsigned MSI is the unsigned cab folder, that of the repackaged one the repackaged folder (the cab file's bytes say which)."""
+        data = Path(archive).read_bytes() if os.path.isfile(archive) else b""
+        if archive.endswith(".cab"):
+            src = c.cab_u if data == b"cab u" else c.cab_r
+            shutil.copytree(src, dest)
+            return
+        original(seven, archive, dest)
+    monkeypatch.setattr(wcc, "extract", fake_extract)
+    return c
+
+
+def test_containers_with_every_payload_replaced_by_its_signed_file_pass(containers):
+    r = wcc.run(containers.args())
+    assert r["ok"], r["problems"]
+    assert r["msi_cabinet_files"] == 3 and r["nsis_files_compared"] >= 4
+
+
+@pytest.mark.parametrize("name,change,text", [
+    ("an msi payload that is not the signed file", lambda c: (c.cab_r / "redevops-sidecar.exe-r").write_bytes(sign(c.world.files["redevops-sidecar.exe"], cert=b"OTHER" * 20)), "not in the qualified one"),
+    ("an msi payload left unsigned", lambda c: (c.cab_r / "agentic-r0prime.exe-r").write_bytes(c.world.files["agentic-r0prime.exe"]), "not in the qualified one"),
+    ("an extra file in the msi cabinet", lambda c: (c.cab_r / "evil.dll").write_bytes(b"evil"), "not in the qualified one"),
+    ("a file missing from the msi cabinet", lambda c: (c.cab_r / ("PathFile_I" + "r" * 32)).unlink(), "missing from the repackaged one"),
+    ("a changed custom action dll", lambda c: (c.msi_r / "Binary.WixUIWixca").write_bytes(b"evil dll"), "MSI stream Binary.WixUIWixca"),
+    ("a new binary stream", lambda c: (c.msi_r / "Binary.New").write_bytes(b"x"), "MSI stream Binary.New"),
+    ("a changed webview2 installer in the msi", lambda c: (c.msi_r / "Binary.MicrosoftEdgeWebView2RuntimeInstaller.exe").write_bytes(b"another webview2"), "webview2"),
+    ("a changed webview2 installer in the nsis", lambda c: (c.nsis_r / "$TEMP" / "MicrosoftEdgeWebView2RuntimeInstaller.exe").write_bytes(b"another webview2"), "webview2"),
+    ("an nsis payload that is not the signed file", lambda c: (c.nsis_r / "redevops-sidecar.exe").write_bytes(sign(c.world.files["redevops-sidecar.exe"], cert=b"OTHER" * 20)), "not the file that was signed"),
+    ("an nsis payload left unsigned", lambda c: (c.nsis_r / "agentic-r0prime.exe").write_bytes(c.world.files["agentic-r0prime.exe"]), "UNSIGNED"),
+    ("an extra file in the nsis setup", lambda c: (c.nsis_r / "evil.exe").write_bytes(b"evil"), "unexpected in the signed installer"),
+    ("a changed licence in the nsis setup", lambda c: (c.nsis_r / "Licenses" / "LICENSE").write_text("another"), "not a signable payload"),
+    ("a signed payload that is not a qualified one", lambda c: (c.signed_inner / "redevops-sidecar.exe").write_bytes(sign(make_pe(b"foreign"))), "not one of the qualified payloads"),
+    ("an unsigned installer that is not the manifest's", lambda c: (c.unsigned / c.nsis_name).write_bytes(b"swapped"), "not the one the manifest names"),
+])
+def test_every_way_the_repackaged_containers_can_differ_is_refused_before_signing(containers, name, change, text):
+    change(containers)
+    r = wcc.run(containers.args())
+    assert not r["ok"] and any(text in p for p in r["problems"]), (name, r["problems"])
+
+
+def test_the_command_exits_one_and_writes_the_result(containers, capsys):
+    argv = ["--manifest", str(containers.mpath), "--unsigned-installers", str(containers.unsigned), "--containers", str(containers.repack), "--signed-payloads", str(containers.signed_inner),
+            "--seven-zip", str(containers.seven), "--out", str(containers.tmp / "r.json")]
+    assert wcc.main(argv) == 0
+    (containers.cab_r / "evil.dll").write_bytes(b"evil")
+    assert wcc.main(argv) == 1 and "CONTAINER CHECK" in capsys.readouterr().err
+    assert json.loads((containers.tmp / "r.json").read_text())["ok"] is False
+
+
+# ── what a credentialed job runs, and in what order ──────────────────────────────────────────────────────────────────────────
+
+import re  # noqa: E402
+
+from test_windows_signing_workflows import ARCHS, job_text, load, text  # noqa: E402,F401
+
+SIGNING = {"x64": "windows-signing-r0prime.yml", "arm64": "windows-signing-r0prime-arm64.yml"}
+PREBUILD = {"x64": "windows-prebuild-r0prime.yml", "arm64": "windows-prebuild-r0prime-arm64.yml"}
+FETCH = re.compile(r"\bcurl\b|\bwget\b|pip3? install|python3? -m pip|\bnpm\b|brew install|apt-get|Invoke-WebRequest|\bcargo install|\btar -x[a-zA-Z]*|\bunzip\b|download-artifact")
+
+
+def steps_of(name, job):
+    return load(name)["jobs"][job]["steps"]
+
+
+def login_index(steps):
+    hits = [i for i, s in enumerate(steps) if str(s.get("uses", "")).startswith("azure/login@")]
+    assert len(hits) == 1
+    return hits[0]
+
+
+def run_of(step):
+    return step.get("run", "")
+
+
+@pytest.mark.parametrize("arch", SIGNING)
+@pytest.mark.parametrize("job", ["sign-inner", "sign-container"])
+def test_nothing_is_downloaded_installed_or_unpacked_after_the_azure_login(arch, job):
+    """Review finding 3: the JDK, the jar and the Python packages were fetched after azure/login, with id-token: write in the job. Everything now comes first and by hash."""
+    steps = steps_of(SIGNING[arch], job)
+    after = steps[login_index(steps) + 1:]
+    for s in after:
+        body = run_of(s) + str(s.get("uses", ""))
+        assert not FETCH.search(body), (arch, job, s.get("name"), FETCH.search(body).group(0))
+
+
+@pytest.mark.parametrize("arch", SIGNING)
+@pytest.mark.parametrize("job", ["sign-inner", "sign-container"])
+def test_every_download_in_a_credentialed_job_is_checked_against_a_pinned_sha256_before_it_is_used(arch, job):
+    steps = steps_of(SIGNING[arch], job)
+    for s in steps[:login_index(steps)]:
+        body = run_of(s)
+        if re.search(r"\bcurl\b", body):
+            pins = re.findall(r'WANT="([0-9a-f]{64})"', body)
+            assert len(pins) == 1, (job, s.get("name"))
+            assert re.search(r'GOT="\$\(shasum -a 256 [^)]*\)"', body) and re.search(r'"\$GOT" ?(=|!=) ?"\$WANT"', body)
+            use = re.search(r"\btar -x|\bunzip\b", body)
+            if use:
+                assert body.index("$WANT") < use.start(), "the hash is checked before the archive is unpacked"
+        if re.search(r"pip3? install|-m pip install", body):
+            assert "--require-hashes" in body and "--only-binary=:all:" in body and "--no-deps" in body and "signing-venv.lock" in body
+
+
+@pytest.mark.parametrize("arch", SIGNING)
+def test_the_signing_venv_lock_names_signify_0_9_3_and_olefile_with_a_hash_for_every_wheel(arch):
+    lock = (Path(wps.__file__).resolve().parent / "signing-venv.lock").read_text()
+    reqs = re.findall(r"(?m)^([A-Za-z0-9_.-]+)==(\S+) \\$", lock)
+    names = {n.lower().replace("_", "-"): v for n, v in reqs}
+    assert names["signify"] == "0.9.3" and names["olefile"] == "0.47" and "certvalidator" in names and "oscrypto" in names
+    blocks = re.split(r"(?m)^(?=[A-Za-z0-9_.-]+==)", lock)[1:]
+    assert len(blocks) == len(names) and all(len(re.findall(r"--hash=sha256:[0-9a-f]{64}", b)) >= 1 for b in blocks)
+    for fn in list(SIGNING.values()) + list(PREBUILD.values()):
+        for m in re.finditer(r"signify==([0-9.]+)", text(fn)):
+            raise AssertionError(f"{fn} installs signify=={m.group(1)} by itself: only the lock may")
+
+
+@pytest.mark.parametrize("arch", SIGNING)
+def test_the_post_sign_job_uses_the_locked_verifier_venv_and_never_a_bare_pip_install(arch):
+    name = SIGNING[arch]
+    body = job_text(name, "verify-signed")
+    assert "--require-hashes" in body and "signing-venv.lock" in body and "check_venv_matches_lock.py" in body
+    assert "venv-v/Scripts/python -I dispatch/packaging/signing/windows_post_sign.py" in body
+    for fn in (name, PREBUILD[arch]):
+        for step in load(fn)["jobs"].values():
+            for s in step["steps"]:
+                for line in run_of(s).splitlines():
+                    if re.search(r"pip3? install|-m pip install", line):
+                        assert "--require-hashes" in line, (fn, line)
+    assert "pefile" not in text(PREBUILD[arch])
+
+
+@pytest.mark.parametrize("arch", SIGNING)
+def test_the_containers_are_checked_against_the_manifest_and_the_signed_payloads_before_the_credential(arch):
+    steps = steps_of(SIGNING[arch], "sign-container")
+    names = [str(s.get("name", s.get("uses"))) for s in steps]
+    check = next(i for i, s in enumerate(steps) if "windows_container_check.py" in run_of(s))
+    assert check < login_index(steps)
+    seven = next(i for i, s in enumerate(steps) if "7zz" in run_of(s) and "curl" in run_of(s))
+    assert seven < check and "4d87dae186279ff717749abae3c75dc6f29ce5aea370aa42db4b8083299a9055" in run_of(steps[seven])
+    body = run_of(steps[check])
+    assert "--containers round2-dl" in body and "--signed-payloads signed-inner-dl" in body and "--unsigned-installers unsigned-dl" in body and "--record" in body and "--installers unsigned-dl" in body
+    assert "set -euo pipefail" in body                                                       # a failing check stops the job, so there is no login
+    scope = next(i for i, s in enumerate(steps) if s.get("id") == "scope")
+    assert check < scope < login_index(steps) < next(i for i, s in enumerate(steps) if "REAL signing" in str(s.get("name")))
+    assert names.count("Upload final signed installers + evidence") == 1
+
+
+@pytest.mark.parametrize("arch", SIGNING)
+def test_no_workflow_expression_of_a_dispatch_input_is_pasted_into_a_shell_command(arch):
+    """Review S5: the run id came from github.event.inputs inside a run: block. A person's input reaches a shell only through env."""
+    for fn in (SIGNING[arch], PREBUILD[arch]):
+        for jname, job in load(fn)["jobs"].items():
+            for s in job["steps"]:
+                assert not re.search(r"\$\{\{\s*(github\.event\.inputs|inputs)\.", run_of(s)), (fn, jname, s.get("name"))
+    assert "PREBUILD_RUN_ID: ${{ github.event.inputs.prebuild_run_id }}" in job_text(SIGNING[arch], "repackage")
+
+
+@pytest.mark.parametrize("arch", SIGNING)
+def test_repackage_fails_on_a_compile_line_and_checks_the_record(arch):
+    body = job_text(SIGNING[arch], "repackage")
+    assert body.count("tee \"$RUNNER_TEMP/bundle-") == 2 and "check_no_compile.py" in body
+    verify = body[body.index("The build tree is exactly the manifest's"):body.index("Download signed-inner files")]
+    assert f"--record dispatch/packaging/signing/presign/{ARCHS[arch][2]}" in verify
+
+
+def test_a_bundling_log_with_a_compile_download_or_index_line_fails_and_a_quiet_one_passes(tmp_path):
+    import check_no_compile as cnc
+    quiet = tmp_path / "quiet.log"
+    quiet.write_text("       Debug [tauri_cli] found project\n    Bundling Agentic.msi\n    Finished 1 bundle at: x.msi\n")
+    assert cnc.main([str(quiet)]) == 0
+    for line in ("\x1b[1m\x1b[92m   Compiling\x1b[0m proc-macro2 v1.0.107", "   Compiling agentic v0.1.0", "     Running `rustc --crate-name x`", "  Downloaded serde v1.0.1", "    Updating crates.io index"):
+        bad = tmp_path / "bad.log"
+        bad.write_text("Bundling\n" + line + "\n")
+        assert cnc.main([str(bad)]) == 1, line
+    empty = tmp_path / "empty.log"
+    empty.write_text("")
+    assert cnc.main([str(empty)]) == 1                                        # a log that is empty checked nothing
+    assert cnc.main([]) == 2
+
+
+def test_a_venv_with_another_version_or_an_extra_package_does_not_match_its_lock(tmp_path, monkeypatch):
+    import check_venv_matches_lock as cvl
+    lock = tmp_path / "x.lock"
+    lock.write_text("alpha==1.0 \\\n    --hash=sha256:" + "a" * 64 + "\nbeta==2.0 \\\n    --hash=sha256:" + "b" * 64 + "\n")
+
+    class D:
+        def __init__(self, n, v):
+            self.metadata, self.version = {"Name": n}, v
+    have = [D("alpha", "1.0"), D("Beta", "2.0"), D("pip", "99")]
+    monkeypatch.setattr(cvl.metadata, "distributions", lambda: have)
+    assert cvl.problems(str(lock)) == []
+    have[1] = D("beta", "2.1")
+    assert any("locked 2.0, installed 2.1" in p for p in cvl.problems(str(lock)))
+    have[1] = D("beta", "2.0")
+    have.append(D("evil", "1"))
+    assert any("not in the lock" in p for p in cvl.problems(str(lock)))
+
+
+@pytest.mark.parametrize("arch", SIGNING)
+def test_the_signing_workflow_is_dispatch_only_checks_ancestry_and_never_keeps_the_token(arch):
+    name = SIGNING[arch]
+    doc = load(name)
+    trig = doc.get(True, doc.get("on"))
+    assert set(trig) == {"workflow_dispatch"}
+    assert "git merge-base --is-ancestor \"$BUILD_COMMIT\" HEAD" in job_text(name, "guard")
+    for jname, job in doc["jobs"].items():
+        for s in job["steps"]:
+            if str(s.get("uses", "")).startswith("actions/checkout@"):
+                assert (s.get("with") or {}).get("persist-credentials") is False, (jname, s)
+
+
+@pytest.mark.parametrize("arch", SIGNING)
+def test_the_installed_uninstaller_is_found_through_the_products_own_entry_and_verified(arch):
+    name = SIGNING[arch]
+    job = "verify-installed" if arch == "x64" else "install-smoke"
+    body = job_text(name, job)
+    assert "find_installed_uninstaller.ps1" in body and "check-uninstaller" in body and "--signed-payloads signed-inner-dl" in body and "--verifier" in body
+    assert "-Recurse -Filter 'uninstall.exe'" not in body and "-Filter 'uninstall.exe'" not in body              # a search of Program Files finds another product's uninstaller (7-Zip)
+    ps1 = (Path(wps.__file__).resolve().parent / "find_installed_uninstaller.ps1").read_text()
+    assert "Uninstall" in ps1 and "redevops-sidecar.exe" in ps1 and "$found.Count -ne 1" in ps1
+    if arch == "x64":
+        assert "post-sign-installed" in body and "tested.json" in body and "uninstaller-result.json" in body
+        gate = next(g for g in json.loads((Path(wps.__file__).resolve().parents[2] / "packaging" / "acceptance" / "required_gates.json").read_text())["manual_gates"] if g["id"] == "windows-signed-uninstaller")
+        assert gate["dir"] == "windows-post-sign-installed" and gate["file"] == "uninstaller-result.json" and gate["variant"] == "windows-x64 (nsis exe)"
+
+
+@pytest.mark.parametrize("arch", PREBUILD)
+def test_the_prebuild_records_what_the_bundler_downloads_and_what_the_arm64_build_links(arch):
+    t = text(PREBUILD[arch])
+    assert t.count('--seven-zip "$SEVEN"') == 2                                       # in the manifest build and in its verification
+    if arch == "arm64":
+        assert '--extra-pin "vcpkg_ref=$VCPKG_REF"' in t and '--extra-pin "vcpkg_openssl=$VCPKG_OPENSSL"' in t and "vcpkg.exe\" list openssl" in t
+    else:
+        assert "vcpkg" not in t
+
+
+def test_the_release_publication_binds_the_post_sign_results_by_hash_and_does_not_claim_a_manifest_check_it_does_not_run():
+    brief = (Path(wps.__file__).resolve().parent / "WINDOWS-SIGNING-REVIEW-BRIEF.md").read_text()
+    publish = text("release-publish.yml")
+    assert "windows-link-check" in publish and "--results post-sign/post-sign-results.json" in publish
+    if "manifest-check" not in publish:
+        assert "manifest-check is run by whoever assembles the final manifest" in brief

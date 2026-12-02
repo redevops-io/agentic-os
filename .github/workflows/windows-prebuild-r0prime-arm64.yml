@@ -108,6 +108,17 @@ jobs:
             echo "OPENSSL_STATIC=1"
           } >> "$GITHUB_ENV"
 
+      - name: Record the vcpkg ref and the OpenSSL port this build links (they go into the manifest)
+        shell: bash
+        run: |
+          set -euo pipefail
+          VCPKG_REF="$(git -C "$VCPKG_INSTALLATION_ROOT" rev-parse HEAD 2>/dev/null || true)"
+          [ -n "$VCPKG_REF" ] || VCPKG_REF="$("$VCPKG_INSTALLATION_ROOT/vcpkg.exe" version | head -1)"
+          VCPKG_OPENSSL="$("$VCPKG_INSTALLATION_ROOT/vcpkg.exe" list openssl:arm64-windows-static-md | head -1 | tr -s ' ' | cut -d' ' -f1-2)"
+          { [ -n "$VCPKG_REF" ] && [ -n "$VCPKG_OPENSSL" ]; } || { echo "::error::the vcpkg ref or the OpenSSL port could not be recorded"; exit 1; }
+          echo "vcpkg: $VCPKG_REF"; echo "openssl: $VCPKG_OPENSSL"
+          { echo "VCPKG_REF=$VCPKG_REF"; echo "VCPKG_OPENSSL=$VCPKG_OPENSSL"; } >> "$GITHUB_ENV"
+
       - name: Pins are consistent
         shell: bash
         run: python -I packaging/verify-pins.py
@@ -115,31 +126,6 @@ jobs:
       - name: Task 1 - reproducible wheelhouse
         shell: bash
         run: ./packaging/build-wheelhouse.sh
-
-      - name: DIAGNOSTIC - did openssl-sys actually link OpenSSL statically into cryptography?
-        shell: bash
-        run: |
-          # Task 3 has twice failed with unattributed libcrypto-3-arm64.dll / libssl-3-arm64.dll in the
-          # built archive, even after switching to vcpkg's arm64-windows-static-md triplet (PR #732).
-          # This answers, in this same run, whether cryptography's own .pyd still imports those two DLLs
-          # (static linking genuinely failed) or not (something else - e.g. a PyInstaller hook - is
-          # pulling them in), so a Task 3 failure doesn't need a third blind round trip.
-          set -x
-          WH="packaging/wheelhouse"
-          WHL="$(ls "$WH"/cryptography-50.0.1-*.whl)"
-          echo "wheel: $WHL"
-          TMPD="$(mktemp -d)"
-          python3 -c "import zipfile,sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$WHL" "$TMPD"
-          find "$TMPD" \( -iname "*.pyd" -o -iname "*.dll" \) -print
-          PYD="$(find "$TMPD" -iname "*.pyd" | head -1)"
-          python3 -m pip install --quiet pefile
-          python3 -c "import pefile, sys; pe = pefile.PE(sys.argv[1]); print('IMPORTS:', [e.dll.decode() for e in getattr(pe, 'DIRECTORY_ENTRY_IMPORT', [])])" "$PYD"
-          echo "== vcpkg arm64-windows-static-md installed/lib =="
-          ls -la "$VCPKG_INSTALLATION_ROOT/installed/arm64-windows-static-md/lib" 2>&1 || echo "MISSING"
-          echo "== vcpkg arm64-windows-static-md installed/bin (should not exist for a true static triplet) =="
-          ls -la "$VCPKG_INSTALLATION_ROOT/installed/arm64-windows-static-md/bin" 2>&1 || echo "absent (expected)"
-          set +x
-        continue-on-error: true
 
       - name: Task 2 - freeze the Python sidecar (pass 1)
         shell: bash
@@ -240,13 +226,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          SEVEN="$(cygpath -w '/c/Program Files/7-Zip/7z.exe')"
+          [ -f "/c/Program Files/7-Zip/7z.exe" ] || { echo "::error::no 7-Zip on this runner: the WebView2 installer inside each installer cannot be recorded"; exit 1; }
           TREE="$(git -C dispatch rev-parse "${BUILD_COMMIT}^{tree}")"
           python3 -I dispatch/packaging/signing/windows_prebuild_manifest.py build --arch arm64 --repo dispatch --commit "$BUILD_COMMIT" --tree "$TREE" \
             --run-id "${{ github.run_id }}" --run-attempt "${{ github.run_attempt }}" --workflow-sha "${{ github.sha }}" \
             --installers out/unsigned-installers --payloads out/signable-payloads/round1/requests-inner --requests out/signable-payloads/round1/REQUESTS.sha256 \
-            --state out/state --out out/prebuild-manifest.json
+            --state out/state --out out/prebuild-manifest.json --seven-zip "$SEVEN" --extra-pin "vcpkg_ref=$VCPKG_REF" --extra-pin "vcpkg_openssl=$VCPKG_OPENSSL"
           python3 -I dispatch/packaging/signing/windows_prebuild_manifest.py verify --manifest out/prebuild-manifest.json --arch arm64 --commit "$BUILD_COMMIT" --tree "$TREE" --repo dispatch \
-            --run-id "${{ github.run_id }}" --payloads out/signable-payloads/round1/requests-inner --requests out/signable-payloads/round1/REQUESTS.sha256 --state out/state --installers out/unsigned-installers
+            --run-id "${{ github.run_id }}" --payloads out/signable-payloads/round1/requests-inner --requests out/signable-payloads/round1/REQUESTS.sha256 --state out/state --installers out/unsigned-installers --seven-zip "$SEVEN"
           cat out/prebuild-manifest.json
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4

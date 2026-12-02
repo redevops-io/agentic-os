@@ -278,8 +278,26 @@ import argparse  # noqa: E402
 import windows_post_sign as wps  # noqa: E402
 
 
+WEBVIEW2 = {"msi": "a" * 64, "nsis": "b" * 64}
+MSI_DUMP = {"tables": {"Property": {"columns": ["Property", "Value"], "rows": [["ProductCode", "{AAA}"], ["ProductName", "Agentic"]]},
+                       "CustomAction": {"columns": ["Action", "Type", "Source", "Target"], "rows": [["Wixca", "1", "Binary", "Run"]]}},
+            "summary": {"2": "Installation Database", "9": "{PKG-1}"}}
+
+
+def post_fakes(world, verify=None, **over):
+    """What wps.run needs on a machine with no Windows Installer and no 7-Zip: the tables, the binary streams and the WebView2 hashes the real tools would read."""
+    fakes = dict(verify_fn=verify or (lambda v, files: {"files": [Path(f).name for f in files], "passed": len(files), "ok": True, "exit": 0, "output_tail": ""}),
+                 tables_fn=lambda msi: MSI_DUMP, streams_fn=lambda msi: {"Binary.WixUIWixca": "c" * 64}, webview2_fn=lambda msi, nsis: dict(WEBVIEW2))
+    fakes.update(over)
+    return fakes
+
+
 @pytest.fixture()
 def signed_world(world, tmp_path):
+    m = json.loads(world.mpath.read_text())
+    m["webview2"] = dict(WEBVIEW2)
+    world.mpath.write_text(json.dumps(m, sort_keys=True))
+    world.manifest = m
     sdir, sinner, ue, se = tmp_path / "signed", tmp_path / "signed-inner", tmp_path / "ue", tmp_path / "se"
     for d in (sdir, sinner):
         d.mkdir()
@@ -301,13 +319,13 @@ def signed_world(world, tmp_path):
 
 def test_a_complete_signed_build_is_qualified_and_linked(signed_world):
     ns, ok, world, *_ = signed_world
-    r = wps.run(ns, verify_fn=ok)
+    r = wps.run(ns, **post_fakes(world, ok))
     assert r["ok"], r["problems"]
     link = json.loads((Path(ns.out) / "signing-link.json").read_text())
     assert link["schema"] == "redevops.windows-signing-link/1" and link["prebuild_manifest_sha256"] == wpm.sha256_file(world.mpath) and link["signing_run_id"] == "777"
     assert {p["role"] for p in link["payloads"]} == {"launcher", "sidecar", "nsis-uninstaller"} and all(p["unsigned_sha256"] != p["signed_sha256"] for p in link["payloads"])
     assert link["installers"]["msi"]["unsigned_sha256"] == world.manifest["installers"]["msi"]["sha256"] and link["installers"]["msi"]["signed_sha256"] == wpm.sha256_file(Path(ns.signed) / "Agentic.Apps_0.1.9_x64_en-US.msi")
-    assert [r["status"] for r in json.loads((Path(ns.out) / "post-sign-results.json").read_text())["results"]] == ["PASS"] * 4
+    assert [r["status"] for r in json.loads((Path(ns.out) / "post-sign-results.json").read_text())["results"]] == ["PASS"] * 6
 
 
 @pytest.mark.parametrize("name,change,text", [
@@ -323,14 +341,18 @@ def test_every_failure_of_the_post_sign_qualification_is_refused(signed_world, n
     ns, ok, world, ue, se, si = signed_world
     verify = (lambda v, files: {"files": files, "passed": 0, "ok": False, "exit": 1, "output_tail": ""}) if name.startswith("a signature") else ok
     change(ns, world, ue, se, si)
-    r = wps.run(ns, verify_fn=verify)
+    r = wps.run(ns, **post_fakes(world, verify))
     assert not r["ok"] and any(text in p for p in r["problems"]), (name, r["problems"])
     assert any(row["status"] == "FAIL" for row in json.loads((Path(ns.out) / "post-sign-results.json").read_text())["results"]) or any("not the one" in p for p in r["problems"])
 
 
 def test_the_post_sign_command_line_fails_on_a_problem_and_the_installer_tools_are_named_when_missing(signed_world, capsys, monkeypatch):
     ns, ok, world, ue, se, si = signed_world
+    fk = post_fakes(world, ok)
     monkeypatch.setattr(wps, "verify_signatures", ok)
+    monkeypatch.setattr(wps, "msi_tables", fk["tables_fn"])
+    monkeypatch.setattr(wps, "msi_streams", fk["streams_fn"])
+    monkeypatch.setattr(wps, "webview2", fk["webview2_fn"])
     base = ["--arch", "x64", "--manifest", ns.manifest, "--unsigned", ns.unsigned, "--signed", ns.signed, "--signed-payloads", ns.signed_payloads, "--verifier", "v", "--signing-run-id", "1",
             "--out", ns.out, "--unsigned-extract-msi", str(ue), "--signed-extract-msi", str(se), "--unsigned-extract-nsis", str(ue), "--signed-extract-nsis", str(se)]
     assert wps.main(base) == 0

@@ -48,17 +48,20 @@ jobs:
           CONFIRM: ${{ github.event.inputs.confirm }}
         run: |
           [ "$CONFIRM" = "sign arm64 $BUILD_COMMIT" ] || { echo "::error::the confirmation phrase is not 'sign arm64 <BUILD_COMMIT>'"; exit 1; }
-      - name: BUILD_COMMIT is in this repository and its tree has the frozen prefix
+      - name: BUILD_COMMIT is in this repository, its tree has the frozen prefix, and the dispatched ref contains it
         run: |
           git cat-file -e "${BUILD_COMMIT}^{commit}" || { echo "::error::BUILD_COMMIT is not in this repository"; exit 1; }
           TREE="$(git rev-parse "${BUILD_COMMIT}^{tree}")"
           [ "${TREE:0:${#TREE_PREFIX}}" = "$TREE_PREFIX" ] || { echo "::error::the tree of BUILD_COMMIT ($TREE) does not start with TREE_PREFIX"; exit 1; }
+          git merge-base --is-ancestor "$BUILD_COMMIT" HEAD || { echo "::error::BUILD_COMMIT is not an ancestor of the dispatched ref"; exit 1; }
+
       - name: The named prebuild run is a successful windows-prebuild-r0prime-arm64 run of exactly BUILD_COMMIT
         env:
           GH_TOKEN: ${{ github.token }}
           PREBUILD_RUN_ID: ${{ github.event.inputs.prebuild_run_id }}
         run: |
-          gh run view "$PREBUILD_RUN_ID" --repo "$GITHUB_REPOSITORY" --json status,conclusion,headSha,workflowName,event -q '.status + " " + .conclusion + " " + .workflowName + " " + .event' | tee prebuild.txt
+          gh run view "$PREBUILD_RUN_ID" --repo "$GITHUB_REPOSITORY" --json status,conclusion,workflowName,event -q '.status + " " + .conclusion + " " + .workflowName + " " + .event' | tee prebuild.txt
+          gh run view "$PREBUILD_RUN_ID" --repo "$GITHUB_REPOSITORY" --json headSha -q .headSha > prebuild-head.txt
           grep -qx "completed success windows-prebuild-r0prime-arm64 workflow_dispatch" prebuild.txt || { echo "::error::run $PREBUILD_RUN_ID is not a successful windows-prebuild-r0prime-arm64 dispatch"; exit 1; }
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
         with:
@@ -73,6 +76,7 @@ jobs:
           TREE="$(git rev-parse "${BUILD_COMMIT}^{tree}")"
           python3 -I packaging/signing/windows_prebuild_manifest.py verify --manifest prebuild-dl/prebuild-manifest.json --arch arm64 --commit "$BUILD_COMMIT" --tree "$TREE" --repo . \
             --run-id "$PREBUILD_RUN_ID" --record packaging/signing/presign/presign-record-arm64.json
+          python3 -I -c "import json,sys; m=json.load(open('prebuild-dl/prebuild-manifest.json')); h=open('prebuild-head.txt').read().strip(); sys.exit(0 if m['workflow']['sha'] == h else 'the manifest was written by a workflow at %s, but the run it names was of %s' % (m['workflow']['sha'], h))"
       - name: Pre-sign qualification record - signed by the release key, for this commit and tree, every mandatory gate satisfied, the independent black-box result present
         run: |
           TREE="$(git rev-parse "${BUILD_COMMIT}^{tree}")"
@@ -137,7 +141,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
           ref: ${{ env.BUILD_COMMIT }}
-
+          persist-credentials: false
       - name: Download the VERIFIED payloads (the ones verify-inputs checked against the manifest and the record)
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
         with:
@@ -156,6 +160,7 @@ jobs:
         with:
           path: dispatch
           fetch-depth: 0
+          persist-credentials: false
 
       - name: The files about to be signed are the manifest's and the record's payloads, again, before any credential is used
         env:
@@ -168,25 +173,16 @@ jobs:
             --pubkey dispatch/packaging/signing/release-signing-key.pub --repo dispatch --commit "$BUILD_COMMIT" --tree "$TREE" --stage presign \
             --inner round1-dl/round1/REQUESTS.sha256 --inner-key windows_arm64_inner --kind arm64
 
-      - name: Azure login via OIDC (no stored secret)
-        uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5  # v2
-        with:
-          client-id: ${{ vars.AZURE_CLIENT_ID }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-
-      - name: Confirm the signer role is actually held (read-only check, no signing yet)
-        run: |
-          az role assignment list --assignee-object-id "$(az ad sp show --id "${{ vars.AZURE_CLIENT_ID }}" --query id -o tsv)" \
-            --query "[?roleDefinitionName=='Artifact Signing Certificate Profile Signer']" -o table
-
-      - name: Provision tools - JDK (Temurin 21, macOS aarch64, portable layout the script expects)
+      - name: Provision tools - JDK (Temurin 21.0.5+11, macOS aarch64; sha256 pinned and checked before it is unpacked)
         run: |
           set -euo pipefail
           TOOLS="$RUNNER_TEMP/tools"
           mkdir -p "$TOOLS/jdk/x"
           curl -fsSL -o "$RUNNER_TEMP/jdk.tar.gz" \
             "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.5%2B11/OpenJDK21U-jdk_aarch64_mac_hotspot_21.0.5_11.tar.gz"
+          GOT="$(shasum -a 256 "$RUNNER_TEMP/jdk.tar.gz" | awk '{print $1}')"
+          WANT="dc6db7347907d23743d13af935d3c10e8b3490acdf542115f578838227da0dab"
+          [ "$GOT" = "$WANT" ] || { echo "::error::JDK tarball sha256 mismatch: got $GOT want $WANT"; exit 1; }
           tar -xzf "$RUNNER_TEMP/jdk.tar.gz" -C "$TOOLS/jdk/x"
           ls -d "$TOOLS"/jdk/x/*/Contents/Home
           "$TOOLS"/jdk/x/*/Contents/Home/bin/java -version
@@ -202,25 +198,26 @@ jobs:
           WANT="6cf58aa080e7ff82656f320cff8d4a3bff30408df8766806dcba3740dd839fa5"
           if [ "$GOT" != "$WANT" ]; then echo "::error::jsign jar sha256 mismatch: got $GOT want $WANT"; exit 1; fi
 
-      # The signing script's own fixed PATH is /usr/bin:/bin:/usr/sbin:/sbin plus --tools-dir only -
-      # it does not include wherever this runner's Azure CLI actually lives. Symlinking it into the
-      # same tools dir already passed as --tools-dir makes it resolve there too, under the same
-      # sha256 pin the scope file already computes (shasum follows the symlink to the real content).
+      # The signing script's own fixed PATH is /usr/bin:/bin:/usr/sbin:/sbin plus --tools-dir only - it does not include wherever this runner's Azure CLI actually lives.
+      # Symlinking it into the tools dir makes it resolve there too, under the same sha256 pin the scope file computes (shasum follows the symlink). The Azure CLI is the
+      # runner image's own; nothing is installed or updated here, and no login has happened yet.
       - name: Provision tools - az CLI symlink into the tools dir
         run: |
           set -euo pipefail
-          REAL_AZ="$(command -v az)"
-          ln -sf "$REAL_AZ" "$RUNNER_TEMP/tools/az"
+          mkdir -p "$RUNNER_TEMP/tools"
+          ln -sf "$(command -v az)" "$RUNNER_TEMP/tools/az"
           shasum -a 256 "$RUNNER_TEMP/tools/az"
 
-      - name: Provision tools - Python venv with signify (for the script's own post-sign verification)
+      - name: Provision tools - Python venv from the hash lock (signify, olefile and their dependencies - every wheel by sha256, nothing resolved on the day)
         run: |
           set -euo pipefail
           /usr/bin/python3 -m venv "$RUNNER_TEMP/venv-v"
-          "$RUNNER_TEMP/venv-v/bin/pip" install --no-cache-dir "signify==0.9.3" "olefile==0.47"
-          "$RUNNER_TEMP/venv-v/bin/python" -I -c "import signify; print(signify.__version__)"
+          # olefile is required for signify's MSI support: without it signify silently drops SignedMsiFile and the container stage's existing-signature check fails on the .msi.
+          "$RUNNER_TEMP/venv-v/bin/pip" install --no-cache-dir --require-hashes --only-binary=:all: --no-deps -r dispatch/packaging/signing/signing-venv.lock
+          "$RUNNER_TEMP/venv-v/bin/python" -I dispatch/packaging/signing/check_venv_matches_lock.py dispatch/packaging/signing/signing-venv.lock
+          "$RUNNER_TEMP/venv-v/bin/python" -I -c "from signify.authenticode.signed_file import SignedMsiFile, SignedPEFile; import signify; print(signify.__version__)"
 
-      - name: Build the scope file for stage inner (every value computed live on this runner)
+      - name: Build the scope file for stage inner (every tool hash is of a pinned, already-provisioned tool - this runs BEFORE the Azure login)
         id: scope
         run: |
           set -euo pipefail
@@ -310,13 +307,25 @@ jobs:
           echo "tools_dir=$TOOLS" >> "$GITHUB_OUTPUT"
           echo "py=$PY" >> "$GITHUB_OUTPUT"
 
-      - name: Plan (dry-run) - sanity check before touching Azure
+      - name: Plan (dry-run) - sanity check, still before any credential
         run: |
           set -euo pipefail
           INPUT_ARGS=(); while IFS= read -r line; do [ -n "$line" ] && INPUT_ARGS+=("$line"); done <<< "${{ steps.scope.outputs.input_args }}"
           ./packaging/signing/sign_windows_r0prime_v3.sh --stage inner "${INPUT_ARGS[@]}" \
             --outdir "$RUNNER_TEMP/out-inner-plan" --dry-run \
             --tools-dir "${{ steps.scope.outputs.tools_dir }}" --python "${{ steps.scope.outputs.py }}"
+
+      - name: Azure login via OIDC (no stored secret)
+        uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5  # v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Confirm the signer role is actually held (read-only check, no signing yet)
+        run: |
+          az role assignment list --assignee-object-id "$(az ad sp show --id "${{ vars.AZURE_CLIENT_ID }}" --query id -o tsv)" \
+            --query "[?roleDefinitionName=='Artifact Signing Certificate Profile Signer']" -o table
 
       - name: REAL signing - stage inner (this is the live Azure Trusted Signing call)
         env:
@@ -369,7 +378,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
           ref: ${{ env.BUILD_COMMIT }}
-
+          persist-credentials: false
       - name: CPython 3.12.10
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
         with:
@@ -416,11 +425,14 @@ jobs:
           path: round1-dl
       - name: The build tree is exactly the manifest's, and the signed payloads are the qualified payloads signed (nothing else was made or changed)
         shell: bash
+        env:
+          PREBUILD_RUN_ID: ${{ github.event.inputs.prebuild_run_id }}
         run: |
           set -euo pipefail
           TREE="$(git -C dispatch rev-parse "${BUILD_COMMIT}^{tree}")"
           python3 -I dispatch/packaging/signing/windows_prebuild_manifest.py verify --manifest prebuild-dl/prebuild-manifest.json --arch arm64 --commit "$BUILD_COMMIT" --tree "$TREE" --repo dispatch \
-            --run-id "${{ github.event.inputs.prebuild_run_id }}" --state state-dl --requests round1-dl/round1/REQUESTS.sha256
+            --run-id "$PREBUILD_RUN_ID" --state state-dl --requests round1-dl/round1/REQUESTS.sha256 \
+            --record dispatch/packaging/signing/presign/presign-record-arm64.json
 
       - name: Download signed-inner files
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
@@ -483,7 +495,7 @@ jobs:
           R0P_EXPECT_ISSUER_SUBSTR: "Microsoft"
         run: |
           cp target/release/agentic-r0prime.exe.pristine target/release/agentic-r0prime.exe
-          cargo tauri bundle -v --bundles msi --config "$(cat "$RUNNER_TEMP/override.json")"
+          cargo tauri bundle -v --bundles msi --config "$(cat "$RUNNER_TEMP/override.json")" 2>&1 | tee "$RUNNER_TEMP/bundle-msi.log"
 
       - name: Apply + rebuild NSIS with signed inner files
         shell: bash
@@ -496,12 +508,13 @@ jobs:
           R0P_EXPECT_ISSUER_SUBSTR: "Microsoft"
         run: |
           cp target/release/agentic-r0prime.exe.pristine target/release/agentic-r0prime.exe
-          cargo tauri bundle -v --bundles nsis --config "$(cat "$RUNNER_TEMP/override.json")"
+          cargo tauri bundle -v --bundles nsis --config "$(cat "$RUNNER_TEMP/override.json")" 2>&1 | tee "$RUNNER_TEMP/bundle-nsis.log"
 
-      - name: No application code was built - the build tree is unchanged apart from the signed payloads
+      - name: No application code was built - the bundling logs hold no compile line, and the build tree is unchanged apart from the signed payloads
         shell: bash
         run: |
           set -euo pipefail
+          python3 -I dispatch/packaging/signing/check_no_compile.py "$RUNNER_TEMP/bundle-msi.log" "$RUNNER_TEMP/bundle-nsis.log"
           mkdir -p after-state
           for p in deploy/launcher/src-tauri/target/release/agentic-r0prime.exe.pristine deploy/launcher/src-tauri/target/release/redevops-sidecar.exe \
                    deploy/launcher/src-tauri/target/release/licenses deploy/launcher/src-tauri/target/release/build deploy/launcher/src-tauri/target/release/resources \
@@ -562,7 +575,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
           ref: ${{ env.BUILD_COMMIT }}
-
+          persist-credentials: false
       - name: Download round2 containers
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
         with:
@@ -574,6 +587,7 @@ jobs:
         with:
           path: dispatch
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Pre-sign qualification record - still valid for this commit and tree (the containers are rebuilt from signed inner files, so their own hashes are not the qualified ones)
         run: |
@@ -582,33 +596,99 @@ jobs:
             --sig dispatch/packaging/signing/presign/presign-record-arm64.json.sig --pubkey dispatch/packaging/signing/release-signing-key.pub --repo dispatch \
             --commit "$BUILD_COMMIT" --tree "$TREE" --stage presign --record-only --kind arm64
 
-      - name: Azure login via OIDC (no stored secret)
-        uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5  # v2
+      - name: Download the prebuild manifest (from the named prebuild run)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          name: prebuild-manifest
+          path: prebuild-dl
+          run-id: ${{ github.event.inputs.prebuild_run_id }}
+          github-token: ${{ github.token }}
+      - name: Download the qualified unsigned installers (from the named prebuild run)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        with:
+          name: unsigned-installers
+          path: unsigned-dl
+          run-id: ${{ github.event.inputs.prebuild_run_id }}
+          github-token: ${{ github.token }}
+      - name: Download the signed payloads of sign-inner
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        with:
+          name: signed-inner
+          path: signed-inner-dl
 
-      - name: Provision tools (same pins as sign-inner)
+      - name: Provision the container check's tool - 7-Zip 24.08 for macOS (sha256 pinned and checked before it is unpacked; no credential exists yet)
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/7z"
+          curl -fsSL -o "$RUNNER_TEMP/7z.tar.xz" "https://github.com/ip7z/7zip/releases/download/24.08/7z2408-mac.tar.xz"
+          GOT="$(shasum -a 256 "$RUNNER_TEMP/7z.tar.xz" | awk '{print $1}')"
+          WANT="4d87dae186279ff717749abae3c75dc6f29ce5aea370aa42db4b8083299a9055"
+          [ "$GOT" = "$WANT" ] || { echo "::error::7-Zip sha256 mismatch: got $GOT want $WANT"; exit 1; }
+          tar -xJf "$RUNNER_TEMP/7z.tar.xz" -C "$RUNNER_TEMP/7z"
+          "$RUNNER_TEMP/7z/7zz" | head -2
+
+      - name: The repackaged containers are the qualified installers with the signed payloads in place, and nothing else - checked BEFORE any credential exists in this job
+        env:
+          PREBUILD_RUN_ID: ${{ github.event.inputs.prebuild_run_id }}
+        run: |
+          set -euo pipefail
+          TREE="$(git -C dispatch rev-parse "${BUILD_COMMIT}^{tree}")"
+          python3 -I dispatch/packaging/signing/windows_prebuild_manifest.py verify --manifest prebuild-dl/prebuild-manifest.json --arch arm64 --commit "$BUILD_COMMIT" --tree "$TREE" --repo dispatch \
+            --run-id "$PREBUILD_RUN_ID" --installers unsigned-dl --record dispatch/packaging/signing/presign/presign-record-arm64.json
+          python3 -I dispatch/packaging/signing/windows_container_check.py --manifest prebuild-dl/prebuild-manifest.json --unsigned-installers unsigned-dl --containers round2-dl \
+            --signed-payloads signed-inner-dl --seven-zip "$RUNNER_TEMP/7z/7zz" --out container-check.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        if: always()
+        with:
+          name: container-check
+          retention-days: 90
+          path: container-check.json
+
+      - name: Provision tools - JDK (Temurin 21.0.5+11, macOS aarch64; sha256 pinned and checked before it is unpacked)
         run: |
           set -euo pipefail
           TOOLS="$RUNNER_TEMP/tools"
-          mkdir -p "$TOOLS/jdk/x" "$TOOLS/jsign"
+          mkdir -p "$TOOLS/jdk/x"
           curl -fsSL -o "$RUNNER_TEMP/jdk.tar.gz" \
             "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.5%2B11/OpenJDK21U-jdk_aarch64_mac_hotspot_21.0.5_11.tar.gz"
+          GOT="$(shasum -a 256 "$RUNNER_TEMP/jdk.tar.gz" | awk '{print $1}')"
+          WANT="dc6db7347907d23743d13af935d3c10e8b3490acdf542115f578838227da0dab"
+          [ "$GOT" = "$WANT" ] || { echo "::error::JDK tarball sha256 mismatch: got $GOT want $WANT"; exit 1; }
           tar -xzf "$RUNNER_TEMP/jdk.tar.gz" -C "$TOOLS/jdk/x"
+          ls -d "$TOOLS"/jdk/x/*/Contents/Home
+          "$TOOLS"/jdk/x/*/Contents/Home/bin/java -version
+
+      - name: Provision tools - jsign 7.6 jar (hash-pinned)
+        run: |
+          set -euo pipefail
+          TOOLS="$RUNNER_TEMP/tools"
+          mkdir -p "$TOOLS/jsign"
           curl -fsSL -o "$TOOLS/jsign/jsign-7.6.jar" \
             "https://github.com/ebourg/jsign/releases/download/7.6/jsign-7.6.jar"
           GOT="$(shasum -a 256 "$TOOLS/jsign/jsign-7.6.jar" | awk '{print $1}')"
-          [ "$GOT" = "6cf58aa080e7ff82656f320cff8d4a3bff30408df8766806dcba3740dd839fa5" ] || { echo "::error::jsign hash mismatch"; exit 1; }
-          /usr/bin/python3 -m venv "$RUNNER_TEMP/venv-v"
-          "$RUNNER_TEMP/venv-v/bin/pip" install --no-cache-dir "signify==0.9.3" "olefile==0.47"
-          # same reasoning as sign-inner's own step: the signing script's fixed PATH does not include
-          # wherever this runner's az actually lives, only /usr/bin:/bin:/usr/sbin:/sbin + --tools-dir.
-          ln -sf "$(command -v az)" "$TOOLS/az"
-          shasum -a 256 "$TOOLS/az"
+          WANT="6cf58aa080e7ff82656f320cff8d4a3bff30408df8766806dcba3740dd839fa5"
+          if [ "$GOT" != "$WANT" ]; then echo "::error::jsign jar sha256 mismatch: got $GOT want $WANT"; exit 1; fi
 
-      - name: Build the scope file for stage container
+      # The signing script's own fixed PATH is /usr/bin:/bin:/usr/sbin:/sbin plus --tools-dir only - it does not include wherever this runner's Azure CLI actually lives.
+      # Symlinking it into the tools dir makes it resolve there too, under the same sha256 pin the scope file computes (shasum follows the symlink). The Azure CLI is the
+      # runner image's own; nothing is installed or updated here, and no login has happened yet.
+      - name: Provision tools - az CLI symlink into the tools dir
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/tools"
+          ln -sf "$(command -v az)" "$RUNNER_TEMP/tools/az"
+          shasum -a 256 "$RUNNER_TEMP/tools/az"
+
+      - name: Provision tools - Python venv from the hash lock (signify, olefile and their dependencies - every wheel by sha256, nothing resolved on the day)
+        run: |
+          set -euo pipefail
+          /usr/bin/python3 -m venv "$RUNNER_TEMP/venv-v"
+          # olefile is required for signify's MSI support: without it signify silently drops SignedMsiFile and the container stage's existing-signature check fails on the .msi.
+          "$RUNNER_TEMP/venv-v/bin/pip" install --no-cache-dir --require-hashes --only-binary=:all: --no-deps -r dispatch/packaging/signing/signing-venv.lock
+          "$RUNNER_TEMP/venv-v/bin/python" -I dispatch/packaging/signing/check_venv_matches_lock.py dispatch/packaging/signing/signing-venv.lock
+          "$RUNNER_TEMP/venv-v/bin/python" -I -c "from signify.authenticode.signed_file import SignedMsiFile, SignedPEFile; import signify; print(signify.__version__)"
+
+      - name: Build the scope file for stage container (before the Azure login, from the pinned tools)
         id: scope
         run: |
           set -euo pipefail
@@ -689,6 +769,13 @@ jobs:
           echo "py=$PY" >> "$GITHUB_OUTPUT"
           echo "listing=round2-dl/round2/listing/container-listing.txt" >> "$GITHUB_OUTPUT"
 
+      - name: Azure login via OIDC (no stored secret)
+        uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5  # v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
       - name: REAL signing - stage container (live Azure Trusted Signing call)
         env:
           R0P_AZ_ENDPOINT: https://eus.codesigning.azure.net/
@@ -768,8 +855,10 @@ jobs:
           PREBUILD_RUN_ID: ${{ github.event.inputs.prebuild_run_id }}
         run: |
           set -euo pipefail
-          python -m pip install --quiet "signify==0.7.1"
-          python3 -I dispatch/packaging/signing/windows_post_sign.py --arch arm64 --manifest prebuild-dl/prebuild-manifest.json --unsigned unsigned-dl --signed signed-dl --signed-payloads signed-inner-dl \
+          python -m venv venv-v
+          venv-v/Scripts/python -m pip install --quiet --require-hashes --only-binary=:all: --no-deps -r dispatch/packaging/signing/signing-venv.lock
+          venv-v/Scripts/python -I dispatch/packaging/signing/check_venv_matches_lock.py dispatch/packaging/signing/signing-venv.lock
+          venv-v/Scripts/python -I dispatch/packaging/signing/windows_post_sign.py --arch arm64 --manifest prebuild-dl/prebuild-manifest.json --unsigned unsigned-dl --signed signed-dl --signed-payloads signed-inner-dl \
             --verifier dispatch/packaging/signing/verify_signature_v2.py --signing-run-id "${{ github.run_id }}" --out post-sign
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         if: always()
@@ -811,6 +900,13 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
         with:
           python-version: "3.12.10"
+      - name: Pinned verifier venv (signify, olefile and their dependencies by hash - the same lock the signing stages use)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m venv venv-v
+          venv-v/Scripts/python -m pip install --quiet --require-hashes --only-binary=:all: --no-deps -r dispatch/packaging/signing/signing-venv.lock
+          venv-v/Scripts/python -I dispatch/packaging/signing/check_venv_matches_lock.py dispatch/packaging/signing/signing-venv.lock
       - name: The Store-track checks of the arm64 build - MSI platform, install and control-plane smoke of BOTH installers on a real ARM64 runner, uninstall
         shell: pwsh
         run: |
@@ -830,7 +926,15 @@ jobs:
             python -I dispatch/packaging/acceptance/native_check.py $sides[0].FullName "native_$kind.json"
             $rc = $LASTEXITCODE
             if ($kind -eq 'msi') { $q = Start-Process msiexec -ArgumentList '/x', "`"$($installer.FullName)`"", '/qn', '/norestart' -Wait -PassThru }
-            else { $un = Get-ChildItem -Path "$env:ProgramFiles", "$env:LOCALAPPDATA" -Recurse -Filter 'uninstall.exe' -ErrorAction SilentlyContinue | Select-Object -First 1; $q = Start-Process $un.FullName -ArgumentList '/S' -Wait -PassThru }
+            else {
+              $product = (git -C dispatch show "${env:BUILD_COMMIT}:deploy/launcher/src-tauri/tauri.conf.json" | ConvertFrom-Json).productName
+              $un = (& pwsh -NoProfile -File dispatch/packaging/signing/find_installed_uninstaller.ps1 -ProductName $product)
+              if ($LASTEXITCODE -ne 0 -or -not $un) { throw "no uninstaller of $product was installed" }
+              .\venv-v\Scripts\python.exe -I dispatch/packaging/signing/windows_payload_compare.py check-uninstaller --manifest prebuild-dl/prebuild-manifest.json --installed "$un" `
+                --signed-payloads signed-inner-dl --verifier dispatch/packaging/signing/verify_signature_v2.py --out uninstaller-result.json
+              if ($LASTEXITCODE -ne 0) { throw 'the installed uninstaller is not the qualified one, signed' }
+              $q = Start-Process $un -ArgumentList '/S' -Wait -PassThru
+            }
             if ($q.ExitCode -ne 0) { throw "$kind uninstall exit code $($q.ExitCode)" }
             if (Test-Path $sides[0].FullName) { throw "the sidecar is still on disk after the $kind uninstall" }
             if ($rc -ne 0) { throw "native_check on the $kind install failed ($rc)" }

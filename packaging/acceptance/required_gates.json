@@ -2884,12 +2884,14 @@
    "list": "results",
    "id_key": "name",
    "status": "status",
-   "min_pass": 4,
+   "min_pass": 6,
    "required": [
     "every signed payload and both installers have a valid Authenticode signature, chain, EKU, signer and timestamp",
     "every signed payload is a qualified payload signed, and each of them is covered once",
     "the MSI holds the same files as the qualified one, byte for byte, except the signed payloads",
-    "the NSIS setup holds the same files as the qualified one, byte for byte, except the signed payloads"
+    "the NSIS setup holds the same files as the qualified one, byte for byte, except the signed payloads",
+    "the MSI's tables, binary streams and summary are the qualified MSI's, except the product and package codes and the signed payloads' sizes",
+    "the Microsoft WebView2 offline installer in each installer is the one the prebuild recorded"
    ],
    "require_equals": {
     "problems": []
@@ -2936,7 +2938,7 @@
    ],
    "proves": "the NSIS uninstaller (not inside the setup file) after an install on a Windows runner",
    "scope": "release",
-   "variant": "windows-x64 (msi)",
+   "variant": "windows-x64 (nsis exe)",
    "class": "installed-test",
    "binds": "signed-installer"
   },
@@ -2949,6 +2951,27 @@
    "scope": "release",
    "variant": "windows-x64 (msi)",
    "class": "installed-test",
+   "binds": "signed-installer",
+   "bound_variants": [
+    "windows-x64 (msi)",
+    "windows-x64 (nsis exe)"
+   ]
+  },
+  {
+   "id": "windows-nsis-script-person",
+   "scope": "release",
+   "dir": "windows-nsis-script-person",
+   "file": "person.json",
+   "variant": "windows-x64 (nsis exe)",
+   "proves": "a person (not the tool) reads what the NSIS setup of the signed candidate does at install and uninstall time: the compiled installer script is not extracted by the 7-Zip build the comparison uses, so what it writes, runs and registers is compared by a person against the one the qualified unsigned setup was built from (a known gap of the automatic comparison, not covered by it)",
+   "kind": "person",
+   "require_keys": [
+    "result",
+    "by",
+    "date",
+    "evidence"
+   ],
+   "class": "manual",
    "binds": "signed-installer"
   }
  ],

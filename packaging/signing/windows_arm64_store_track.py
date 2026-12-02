@@ -30,9 +30,12 @@ def main(argv=None) -> int:
         ap.add_argument("--" + n, required=True)
     a = ap.parse_args(argv)
     post = json.loads(Path(a.post_sign).read_text(encoding="utf-8"))
-    rows = {r["name"]: r["status"] for r in post["results"]}
-    sig_ok = all(v == "PASS" for k, v in rows.items() if k.startswith(("every signed payload and both installers",)))
-    content_ok = all(v == "PASS" for k, v in rows.items() if k.startswith(("every signed payload is", "the MSI holds", "the NSIS setup holds")))
+    # exactly the rows the post-sign job writes, each once: an empty or partial list must not pass (all() over no rows is true)
+    names = [r.get("name") for r in post.get("results", [])]
+    complete = sorted(names) == sorted(wpm.POST_SIGN_ROWS)
+    rows = {r["name"]: r["status"] for r in post.get("results", [])}
+    sig_ok = complete and rows[wpm.POST_SIGN_ROWS[0]] == "PASS"
+    content_ok = complete and all(rows[n] == "PASS" for n in wpm.POST_SIGN_ROWS[1:]) and not post.get("problems")
     machines = []
     for f in sorted(Path(a.payloads_dir).rglob("*.exe")):
         try:
@@ -42,7 +45,7 @@ def main(argv=None) -> int:
     pe_ok = bool(machines) and all(m == 0xAA64 for n, m in machines if "uninstall" not in n.lower() and not n.lower().startswith("nst")) and any(m == 0xAA64 for _, m in machines)
     results = [
         (pr.ARM64_STORE_TRACK[0], sig_ok),
-        (pr.ARM64_STORE_TRACK[1], content_ok and not post.get("problems")),
+        (pr.ARM64_STORE_TRACK[1], content_ok),
         (pr.ARM64_STORE_TRACK[2], a.msi_platform.startswith("Arm64")),
         (pr.ARM64_STORE_TRACK[3], pe_ok),
         (pr.ARM64_STORE_TRACK[4], smoke_ok(a.smoke_msi)),

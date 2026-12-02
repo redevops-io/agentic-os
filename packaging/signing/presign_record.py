@@ -241,7 +241,13 @@ def link(a: argparse.Namespace) -> None:
         want = {p["role"]: p["sha256"] for p in rec.get("windows_payloads", [])}
         if {p["role"]: p["unsigned_sha256"] for p in wl.get("payloads", [])} != want or not want:
             raise Refuse("the unsigned payloads of the Windows signing link are not the record's")
-        extra = {"windows_signing_link_sha256": sha256_file(a.windows_link), "windows_signed_payloads": wl["payloads"]}
+        results = getattr(a, "windows_results", None)
+        if not results:
+            raise Refuse("--windows-link needs --windows-results: the post-sign record binds the post-signing qualification's results by their hash")
+        problems = post_sign_results_problems(results)
+        if problems:
+            raise Refuse("the post-signing qualification did not pass: " + "; ".join(problems)[:300])
+        extra = {"windows_signing_link_sha256": sha256_file(a.windows_link), "windows_signed_payloads": wl["payloads"], "windows_post_sign_results_sha256": sha256_file(results)}
     if rec.get("stage") != "presign":
         raise Refuse("link starts from a pre-sign record")
     if not links:
@@ -253,6 +259,20 @@ def link(a: argparse.Namespace) -> None:
     Path(a.out).write_text(json.dumps(out, indent=1, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def post_sign_results_problems(results_path: str) -> List[str]:
+    """The post-sign results are exactly the rows windows_prebuild_manifest.POST_SIGN_ROWS names, each once, all PASS, and nothing in problems."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import windows_prebuild_manifest as wpm
+    res = json.loads(Path(results_path).read_text(encoding="utf-8"))
+    names = [r.get("name") for r in res.get("results", [])]
+    out: List[str] = []
+    if sorted(names) != sorted(wpm.POST_SIGN_ROWS):
+        out.append("the rows are not exactly the ones the post-signing qualification writes")
+    if res.get("problems") or any(r.get("status") != "PASS" for r in res.get("results", [])) or not res.get("results"):
+        out.append("a check is not PASS: " + "; ".join(str(x) for x in (res.get("problems") or ["a row is not PASS"]))[:200])
+    return out
+
+
 def windows_link_check(record_path: str, link_path: str, results_path: str) -> List[str]:
     """What the publication of the signed Windows installers needs of the post-signing qualification: its signing link is the one the owner-signed post-sign record names, and
     every post-signing check passed."""
@@ -262,9 +282,9 @@ def windows_link_check(record_path: str, link_path: str, results_path: str) -> L
         return ["the record is not a post-sign record"]
     if sha256_file(link_path) != rec.get("windows_signing_link_sha256"):
         problems.append("the signing link is not the one the post-sign record names (windows_signing_link_sha256)")
-    res = json.loads(Path(results_path).read_text(encoding="utf-8"))
-    if res.get("problems") or not res.get("results") or any(r.get("status") != "PASS" for r in res["results"]):
-        problems.append("the post-signing qualification did not pass: " + "; ".join(str(x) for x in (res.get("problems") or ["a check is not PASS"]))[:300])
+    if sha256_file(results_path) != rec.get("windows_post_sign_results_sha256"):
+        problems.append("the post-signing results are not the ones the post-sign record names (windows_post_sign_results_sha256)")
+    problems += ["the post-signing qualification did not pass: " + p for p in post_sign_results_problems(results_path)]
     link = json.loads(Path(link_path).read_text(encoding="utf-8"))
     if {p["role"]: p["unsigned_sha256"] for p in link.get("payloads", [])} != {p["role"]: p["sha256"] for p in rec.get("windows_payloads", [])}:
         problems.append("the signing link's unsigned payloads are not the record's")
@@ -353,6 +373,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     lk.add_argument("--record", required=True)
     lk.add_argument("--links")
     lk.add_argument("--windows-link")
+    lk.add_argument("--windows-results", help="post-sign-results.json of the same post-signing run: bound into the record by its sha256")
     lk.add_argument("--out", required=True)
     a = ap.parse_args(argv)
     try:
