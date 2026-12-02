@@ -29,6 +29,9 @@ NSIS_KEYS = nsf.make_keys()
 for _g in MANIFEST["manual_gates"]:
     if _g.get("kind") == "nsis-manual":
         _g["allowed_signers"] = str(NSIS_KEYS["allowed"])           # the tests' own verifier key: the repository's list is empty on purpose
+        _g["register"] = str(NSIS_KEYS["register"])                 # ... and the tests' own owner key and register of verifiers
+        _g["release_pubkey"] = str(NSIS_KEYS["release_pub"])
+        _g["release_fingerprint"] = NSIS_KEYS["release_fp"]
 WORKFLOW = (REPO / ".github" / "workflows" / "desktop-candidate-acceptance.yml").read_text(encoding="utf-8")
 
 #: the gates established so far. A gate leaves this list only with a stated decision, in the same change that removes it.
@@ -172,12 +175,14 @@ def make_evidence(root: Path):
                 write(u / g["file"], passing_doc(g, v))
     for g in MANIFEST["manual_gates"]:
         if g.get("kind") == "nsis-manual":
-            nsf.write_manual(manual / g["dir"], NSIS_KEYS, SIGNED[g["variant"]], ARTIFACTS[g["variant"]])
             continue
         write(manual / g["dir"] / g["file"], passing_doc(g, g["variant"]))
         write(manual / g["dir"] / "tested.json", {"artifact": "installer", "sha256": "0" * 64,
                                                   "installer_sha256": (SIGNED if g.get("binds") == "signed-installer" else ARTIFACTS).get(g["variant"], "0" * 64)})
     RECORDS[str(manual)] = post_sign_record_of(manual)                    # the owner-signed post-sign record names the evidence files as they are NOW (genuine); later edits are what the tests try
+    for g in MANIFEST["manual_gates"]:
+        if g.get("kind") == "nsis-manual":
+            nsf.write_manual(manual / g["dir"], NSIS_KEYS, SIGNED[g["variant"]], ARTIFACTS[g["variant"]], post_sign=record_sha(RECORDS[str(manual)]))
     return ev, manual
 
 
@@ -185,8 +190,14 @@ def make_evidence(root: Path):
 RECORDS = {}
 
 
+def record_sha(rec):
+    """the sha256 of the post-sign record (a stand-in for the hash of the owner-signed file)"""
+    return hashlib.sha256(json.dumps(rec, sort_keys=True).encode()).hexdigest()
+
+
 def post_sign_record_of(manual):
-    rec = {}
+    rec = {"schema": "redevops.presign-record/1", "stage": "postsign", "candidate": {"commit": nsf.COMMIT},
+           "signed_links": {v: {"unsigned_sha256": ARTIFACTS[v], "signed_sha256": SIGNED[v]} for v in WINDOWS_LINKED}}
     for g in MANIFEST["manual_gates"]:
         k = g.get("record_sha256_key")
         if k and (manual / g["dir"] / g["file"]).is_file():
@@ -194,13 +205,17 @@ def post_sign_record_of(manual):
     return rec
 
 
+WINDOWS_LINKED = ("windows-x64 (msi)", "windows-x64 (nsis exe)")
+
+
 @pytest.fixture()
 def tree(tmp_path):
     return make_evidence(tmp_path)
 
 
-def run(ev, manual=None, scope="ci", exceptions=(), artifacts=ARTIFACTS, signed=SIGNED):
-    return gr.evaluate(MANIFEST, scope, ev, manual, list(exceptions), artifacts, signed, nsf.COMMIT, None, None, RECORDS.get(str(manual)))
+def run(ev, manual=None, scope="ci", exceptions=(), artifacts=ARTIFACTS, signed=SIGNED, authentic=True):
+    rec = RECORDS.get(str(manual))
+    return gr.evaluate(MANIFEST, scope, ev, manual, list(exceptions), artifacts, signed, nsf.COMMIT, None, record_sha(rec) if rec else None, rec, authentic if rec else None)
 
 
 def gate(gid, key="candidate_gates"):

@@ -3028,11 +3028,14 @@
    "dir": "windows-nsis-script-person",
    "file": "person.json",
    "variant": "windows-x64 (nsis exe)",
-   "proves": "a person (not the author of the build, not the signer of releases) verified by hand what the NSIS setup does at install and uninstall time, against the qualified unsigned setup, because the compiled installer script is not extractable by the 7-Zip build the automatic comparison uses (a known gap of that comparison, covered only by this gate): the exact steps, criteria and record format are in packaging/signing/NSIS-MANUAL-VERIFICATION.md; the record is bound to the signed setup's sha256, the frozen unsigned setup's, the candidate commit and its capture files, and is attested by the person's SSH signature",
+   "proves": "a person (not the author of the build, not the signer of releases) verified by hand what the NSIS setup does at install and uninstall time, against the qualified unsigned setup, because the compiled installer script is not extractable by the 7-Zip build the automatic comparison uses (a known gap of that comparison, covered only by this gate): the exact steps, criteria and record format are in packaging/signing/NSIS-MANUAL-VERIFICATION.md; the record is bound to the signed setup's sha256, the frozen unsigned setup's, the candidate commit, the post-sign record the gate verified, and its capture files (regular files of the right type made by packaging/signing/nsis_state_diff.py from state snapshots), and is attested by the person's SSH signature under a key the owner listed in a register the owner signed",
    "kind": "nsis-manual",
    "class": "manual",
    "binds": "signed-installer",
-   "allowed_signers": "packaging/signing/nsis-verifiers.allowed-signers"
+   "allowed_signers": "packaging/signing/nsis-verifiers.allowed-signers",
+   "register": "packaging/signing/nsis-verifiers.register.json",
+   "release_pubkey": "packaging/signing/release-signing-key.pub",
+   "requires_post_sign_record": true
   }
  ],
  "never_covered": [

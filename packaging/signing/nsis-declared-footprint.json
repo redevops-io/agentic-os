@@ -1,0 +1,59 @@
+{
+ "schema": "redevops.nsis-declared/1",
+ "_comment": "The footprint of a good install of Agentic Apps R0-prime by its NSIS setup: what the setup may add, change or remove; everything else a diff shows is FLAGGED (nsis_state_diff.py). Paths and keys are lower-cased or as the capture wrote them; patterns are regular expressions searched in the entry's key, case-insensitive, optionally limited to kinds of change by 'added::', 'removed,changed::' and so on. First calibrated on the observed install of the unsigned and the test-signed setups on one Windows Server 2022 runner (the real keys and files below are what it wrote); the person's run on a clean Windows 11 machine decides what else is needed, and a change to this file is a reviewed change of the repository, never made during a run.",
+ "signed_payload_names": [
+  "agentic-r0prime.exe",
+  "redevops-sidecar.exe",
+  "uninstall.exe"
+ ],
+ "allowed_child_processes": [],
+ "deny_values": {
+  "acl": [
+   "\\(A;[^)]*;;;(WD|AN|AU|BU)\\)"
+  ]
+ },
+ "selftest_install_dir": "c:\\users\\u\\appdata\\local\\agentic apps r0-prime",
+ "allowed": {
+  "files": [
+   "\\\\appdata\\\\local\\\\agentic apps r0-prime(\\\\|$)",
+   "\\\\appdata\\\\roaming\\\\microsoft\\\\windows\\\\start menu\\\\programs\\\\agentic apps r0-prime",
+   "\\\\microsoft\\\\edgewebview\\\\"
+  ],
+  "registry": [
+   "^(hkcu|hkey_current_user)\\\\software\\\\redevops\\.io llc(\\\\|$)",
+   "^(hkcu|hkey_current_user)\\\\software\\\\microsoft\\\\windows\\\\currentversion\\\\uninstall(\\\\agentic apps r0-prime(\\\\|$)|\\\\$)"
+  ],
+  "acl": [
+   "added::agentic apps r0-prime$"
+  ],
+  "profiles": [],
+  "startup": []
+ },
+ "notes": {
+  "registry": "The product's own keys are its vendor key and its entry under Uninstall. os_noise: MuiCache and MrtCache (Windows' cache of display names and resources, written the first time any program runs), UserAssist (the shell's run counts), Search, CloudStore and Shell Bags (the shell's own state) are written by Windows when a setup is run, whatever the setup does; they are allowed, shown in every diff and left out of the comparison of two installs, so that the comparison is about the setup.",
+  "files": "the product folder, its Start Menu shortcut and Microsoft's WebView2 runtime (only when it was absent). Windows' churn (Packages, Caches, Temp, WebCache, notifications, logs) is not listed by the capture at all.",
+  "compare": "EstimatedSize of the Uninstall entry is the size of the installed files in KB: it differs between the unsigned and the signed install by the size of the signatures, which is the signature itself, so its VALUE is left out of the comparison (the key must still be there).",
+  "services": "BITS is a demand-start Windows service whose recorded state changes by itself on some machines (seen on the hosted runner); a change of it is allowed as noise, and the process capture shows any sc.exe, reg.exe or registry write by the installer's tree.",
+  "leftovers": "What may remain after the uninstall (allowed_leftovers): only the Uninstall parent key, which is Windows' own. FINDING of the first calibration, on the unsigned and the test-signed setups uninstalled silently (/S) on a hosted runner: the uninstaller leaves HKCU\\\\Software\\\\ReDevOps.io LLC\\\\Agentic Apps R0-prime with its (default) value, the install folder's path, and the vendor key above it; no file of the install folder remains. It is NOT listed here: until the owner either accepts it, by listing it in this file in a reviewed change, or has the installer remove it, C13 of the verification cannot pass."
+ },
+ "os_noise": {
+  "registry": [
+   "^(hkcu|hkey_current_user)\\\\software\\\\classes\\\\local settings\\\\(muicache|mrtcache)\\\\",
+   "^(hkcu|hkey_current_user)\\\\software\\\\microsoft\\\\windows\\\\currentversion\\\\explorer\\\\userassist\\\\",
+   "^(hkcu|hkey_current_user)\\\\software\\\\microsoft\\\\windows\\\\(currentversion\\\\(search|cloudstore)\\\\|shell\\\\bags\\\\)"
+  ],
+  "services": [
+   "changed::^bits$"
+  ]
+ },
+ "compare_ignore_values": {
+  "registry": [
+   "\\\\uninstall\\\\[^\\\\]*\\\\estimatedsize$"
+  ]
+ },
+ "allowed_leftovers": {
+  "registry": [
+   "^(hkcu|hkey_current_user)\\\\software\\\\microsoft\\\\windows\\\\currentversion\\\\uninstall\\\\$"
+  ]
+ }
+}
