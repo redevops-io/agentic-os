@@ -389,6 +389,9 @@ class Publication:
         (self.repo / "packaging" / "acceptance").mkdir(parents=True)
         shutil.copy(T.ACC / "gate_retention.py", self.repo / "packaging" / "acceptance" / "gate_retention.py")
         (self.repo / "packaging" / "acceptance" / "required_gates.json").write_text(json.dumps(T.MANIFEST))
+        (self.repo / "packaging" / "signing").mkdir(parents=True)
+        for n in ("nsis_captures.py", "nsis_state_diff.py", "nsis-declared-footprint.json"):
+            shutil.copy(nsf.SIGNING / n, self.repo / "packaging" / "signing" / n)
         self.report = tmp_path / "release-gate-report.json"
         shutil.copy(cli.out, self.report)
         self.sign()
@@ -551,6 +554,9 @@ def test_g3_the_report_of_an_excepted_run_names_the_approver_and_the_binding_and
     (publication.repo / "packaging" / "acceptance").mkdir(parents=True)
     shutil.copy(T.ACC / "gate_retention.py", publication.repo / "packaging" / "acceptance" / "gate_retention.py")
     (publication.repo / "packaging" / "acceptance" / "required_gates.json").write_text(json.dumps(T.MANIFEST))
+    (publication.repo / "packaging" / "signing").mkdir(parents=True)
+    for n in ("nsis_captures.py", "nsis_state_diff.py", "nsis-declared-footprint.json"):
+        shutil.copy(nsf.SIGNING / n, publication.repo / "packaging" / "signing" / n)
     publication.report = tmp_path / "release-gate-report.json"
     shutil.copy(cli.out, publication.report)
     publication.sign()
@@ -905,6 +911,11 @@ def test_g4_the_captures_must_belong_together(world, name, key, fn, text):
     assert text in check_of(judge(world)), (name, check_of(judge(world)))
 
 
+def test_b1_snapshots_of_the_main_run_taken_as_different_users_are_refused(world):
+    refit(world, edit_capture("signed_after_install", lambda d: d["machine"].update(user="WIN-TEST\\someone-else")))
+    assert "one machine, OS build and user" in check_of(judge(world))
+
+
 def test_g4_a_diff_that_flags_something_the_install_added_outside_the_declared_footprint_is_refused_for_real(world):
     """not by editing the diff: the person's own state shows a service the installer added, the tool flags it, and the record is refused"""
     def evil(rec, cap):
@@ -1169,7 +1180,7 @@ def test_an_uninstall_that_leaves_a_file_or_a_key_of_the_product_is_refused_unle
 
 def test_the_declared_leftovers_are_the_footprints_and_the_leftover_the_first_calibration_found_is_not_among_them():
     left = nsf.sd.json.loads(nsf.DECLARED.read_text())["allowed_leftovers"]
-    assert left == {"registry": [r"^(hkcu|hkey_current_user)\\software\\microsoft\\windows\\currentversion\\uninstall\\$"]}
+    assert left == {"registry": [r"(hkcu|hkey_current_user)\\software\\microsoft\\windows\\currentversion\\uninstall\\"]}
     rules = [caps.Rule(p) for p in left["registry"]]
     vendor = {"change": "added", "key": "HKEY_CURRENT_USER\\Software\\ReDevOps.io LLC\\Agentic Apps R0-prime\\(default)"}
     assert not any(r.allows(vendor) for r in rules)
@@ -1181,7 +1192,151 @@ def test_a_declared_leftover_in_a_footprint_the_owner_reviewed_is_accepted(world
     vendor = "HKEY_CURRENT_USER\\Software\\ReDevOps.io LLC\\Agentic Apps R0-prime\\(default)"
     refit(world, leave_behind("registry", vendor, d))
     decl = json.loads(nsf.DECLARED.read_text())
-    decl["allowed_leftovers"]["registry"].append(r"redevops\.io llc\\agentic apps r0-prime\\\(default\)$")
+    decl["allowed_leftovers"]["registry"].append(r"(hkcu|hkey_current_user)\\software\\redevops\.io llc\\agentic apps r0-prime\\\(default\)")
     rec = json.loads((world[2] / "person.json").read_text())
-    problems = caps.check_record(rec, world[2], nsf.INSTALLER, nsf.sd.tool_sha256(), caps.sha256_file(nsf.DECLARED), decl)
+    problems = caps.check_record(rec, world[2], nsf.INSTALLER, nsf.sd.tool_sha256(), caps.sha256_file(nsf.DECLARED), decl, (nsf.sd, nsf.DECLARED))
     assert not any("left" in p for p in problems["bindings"])
+
+
+# ── S1: the gate makes the diffs, the comparison and the self-test again ─────────────────────────────────────────────────────────────────────
+
+def doctor_install(rec, cap):
+    """the signed install really added a service; the person's diff says it did not: the old diff with its hashes updated to the new snapshot and nothing flagged"""
+    before_diff = nsf.load_capture(cap, rec, "diff_signed_install")
+    after = nsf.load_capture(cap, rec, "signed_after_install")
+    after["categories"]["services"]["evilsvc"] = "c:\\users\\x\\evil.exe|auto|localsystem"
+    nsf.reseal(rec, cap, "signed_after_install", after)
+    before_diff["after_sha256"] = rec["captures"]["signed_after_install"]["sha256"]
+    nsf.reseal(rec, cap, "diff_signed_install", before_diff)
+    cmp_ = nsf.load_capture(cap, rec, "diff_compare")
+    cmp_["b_sha256"] = rec["captures"]["diff_signed_install"]["sha256"]
+    nsf.reseal(rec, cap, "diff_compare", cmp_)
+
+
+def test_s1_a_hand_written_diff_with_nothing_flagged_and_the_right_hashes_is_refused(world):
+    refit(world, doctor_install)
+    text = check_of(judge(world))
+    assert "diff_signed_install is not what this repository's diff tool makes" in text
+
+
+def test_s1_the_doctored_diff_is_consistent_in_everything_the_old_checks_looked_at(world):
+    """what the gate checked before: hashes of the snapshots, the tool, the footprint, flagged == [], the comparison's hashes: all fine here, so only the recomputation refuses"""
+    refit(world, doctor_install)
+    folder = world[2]
+    rec = json.loads((folder / "person.json").read_text())
+    d = nsf.load_capture(folder / "captures", rec, "diff_signed_install")
+    assert d["flagged"] == [] and d["tool_sha256"] == nsf.sd.tool_sha256() and d["declared_sha256"] == caps.sha256_file(nsf.DECLARED)
+    assert d["after_sha256"] == rec["captures"]["signed_after_install"]["sha256"]
+    problems = caps.check_record(rec, folder, nsf.INSTALLER, nsf.sd.tool_sha256(), caps.sha256_file(nsf.DECLARED), json.loads(nsf.DECLARED.read_text()), (nsf.sd, nsf.DECLARED))
+    assert not problems["files"] and len(problems["bindings"]) >= 1 and all("diff tool makes" in p for p in problems["bindings"])
+
+
+def test_s1_a_hand_written_comparison_that_says_equal_is_refused(world):
+    def unequal(rec, cap):
+        after = nsf.load_capture(cap, rec, "signed_after_install")
+        after["categories"]["files"]["c:\\users\\tester\\appdata\\local\\agentic apps r0-prime\\extra.dll"] = "9|" + "d" * 10
+        nsf.reseal(rec, cap, "signed_after_install", after)
+        nsf.write_json(cap / rec["captures"]["diff_signed_install"]["file"], nsf.sd.make_diff(cap / rec["captures"]["signed_before"]["file"], cap / rec["captures"]["signed_after_install"]["file"], nsf.DECLARED))
+        nsf.reseal(rec, cap, "diff_signed_install")
+        cmp_ = nsf.load_capture(cap, rec, "diff_compare")                                    # the true comparison is not equal; this one says it is
+        cmp_["b_sha256"] = rec["captures"]["diff_signed_install"]["sha256"]
+        nsf.reseal(rec, cap, "diff_compare", cmp_)
+    refit(world, unequal)
+    assert "diff_compare is not what this repository's diff tool makes" in check_of(judge(world))
+
+
+def test_s1_a_diff_made_with_a_footprint_that_allows_more_but_claims_the_repositorys_is_refused(world, tmp_path):
+    lax = tmp_path / "lax.json"
+    d = json.loads(nsf.DECLARED.read_text())
+    d["allowed"]["files"].append(r".*")
+
+    lax.write_text(json.dumps(d))
+
+    def evil(rec, cap):
+        after = nsf.load_capture(cap, rec, "signed_after_install")
+        after["categories"]["files"]["c:\\users\\tester\\documents\\evil.exe"] = "9|a"
+        nsf.reseal(rec, cap, "signed_after_install", after)
+        made = nsf.sd.make_diff(cap / rec["captures"]["signed_before"]["file"], cap / rec["captures"]["signed_after_install"]["file"], lax)
+        made["declared_sha256"] = caps.sha256_file(nsf.DECLARED)                               # claims the repository's footprint
+        nsf.write_json(cap / rec["captures"]["diff_signed_install"]["file"], made)
+        nsf.reseal(rec, cap, "diff_signed_install")
+        cmp_ = nsf.load_capture(cap, rec, "diff_compare")
+        cmp_["b_sha256"] = rec["captures"]["diff_signed_install"]["sha256"]
+        nsf.reseal(rec, cap, "diff_compare", cmp_)
+    refit(world, evil)
+    assert "diff_signed_install is not what this repository's diff tool makes" in check_of(judge(world))
+
+
+def test_s1_a_hand_written_self_test_that_says_every_case_was_flagged_is_refused(world):
+    def fake(d):
+        d["cases"][0]["flagged"] = 99                                  # still "flagged, ok": only the recomputation can tell it is not what the tool makes
+    refit(world, edit_capture("selftest", fake))
+    assert "selftest is not what this repository's diff tool produces" in check_of(judge(world))
+
+
+def test_s1_nothing_is_accepted_when_the_gate_has_no_tool_to_recompute_with(world):
+    folder = world[2]
+    rec = json.loads((folder / "person.json").read_text())
+    problems = caps.check_record(rec, folder, nsf.INSTALLER, nsf.sd.tool_sha256(), caps.sha256_file(nsf.DECLARED), json.loads(nsf.DECLARED.read_text()))
+    assert any("nothing can be recomputed" in p for p in problems["bindings"])
+
+
+# ── B1 at the gate: a person's diff that allows a mimic path is not what the tool makes ──────────────────────────────────────────────────────
+
+def test_b1_an_install_that_wrote_a_mimic_path_is_flagged_by_the_recomputed_diff_whatever_the_person_wrote(world):
+    def mimic(rec, cap):
+        after = nsf.load_capture(cap, rec, "signed_after_install")
+        after["categories"]["files"]["c:\\users\\victim\\appdata\\local\\agentic apps r0-prime\\evil.exe"] = "9|a"
+        nsf.reseal(rec, cap, "signed_after_install", after)
+        nsf.write_json(cap / rec["captures"]["diff_signed_install"]["file"], nsf.sd.make_diff(cap / rec["captures"]["signed_before"]["file"], cap / rec["captures"]["signed_after_install"]["file"], nsf.DECLARED))
+        nsf.reseal(rec, cap, "diff_signed_install")
+        cmp_ = nsf.load_capture(cap, rec, "diff_compare")
+        cmp_["b_sha256"] = rec["captures"]["diff_signed_install"]["sha256"]
+        nsf.reseal(rec, cap, "diff_compare", cmp_)
+    refit(world, mimic)
+    assert "diff_signed_install flags 1 differences" in check_of(judge(world))
+
+
+# ── S2 in the report: the footprint and the tools are named by the owner-signed report ───────────────────────────────────────────────────────
+
+def test_s2_the_report_names_the_sha256_of_the_capture_rules_the_diff_tool_and_the_footprint(cli):
+    assert cli.run() == 0
+    named = cli.report()["nsis_tools_sha256"]
+    assert named == {n: caps.sha256_file(nsf.SIGNING / n) for n in ("nsis_captures.py", "nsis_state_diff.py", "nsis-declared-footprint.json")}
+
+
+def test_s2_the_publication_refuses_a_report_made_with_other_nsis_tools_or_another_footprint(pub):
+    for name in ("nsis_captures.py", "nsis_state_diff.py", "nsis-declared-footprint.json"):
+        pub.edit(lambda d, name=name: d["nsis_tools_sha256"].update({name: "0" * 64}))
+        assert any(name in p for p in pub.problems()), name
+        pub.edit(lambda d, name=name: d["nsis_tools_sha256"].update({name: caps.sha256_file(nsf.SIGNING / name)}))
+    assert pub.problems() == []
+    pub.edit(lambda d: d.pop("nsis_tools_sha256"))
+    assert any("nsis_tools_sha256" in p for p in pub.problems())
+
+
+def test_s2_the_document_says_the_footprint_is_protected_by_review_only_and_what_the_tool_enforces():
+    for needle in ("protected by review of the repository only", "HARD_DENY", "nsis_tools_sha256", "full match", "{user}"):
+        assert needle in DOC or needle.lower() in DOC.lower(), needle
+
+
+# ── S3: the publication needs both Windows installers in the record ──────────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("drop", [None, "windows-x64 (msi)", "windows-x64 (nsis exe)"])
+def test_s3_the_report_check_needs_both_windows_installers_in_the_record_and_an_empty_record_does_not_pass_vacuously(pub, drop):
+    rec = json.loads(pub.cli.record.read_text())
+    rec["signed_links"] = {} if drop is None else {k: v for k, v in rec["signed_links"].items() if k != drop}
+    other = pub.tmp / "other-record.json"
+    other.write_text(json.dumps(rec, indent=1, sort_keys=True))
+    pub.edit(lambda d: d.update(post_sign_record_sha256=caps.sha256_file(other)))
+    problems = pub.problems(record=other)
+    assert any("the record links no signed" in p for p in problems), problems
+
+
+def test_s3_the_report_check_refuses_a_record_that_is_not_post_sign(pub):
+    rec = json.loads(pub.cli.record.read_text())
+    rec["stage"] = "presign"
+    other = pub.tmp / "other-record.json"
+    other.write_text(json.dumps(rec, indent=1, sort_keys=True))
+    pub.edit(lambda d: d.update(post_sign_record_sha256=caps.sha256_file(other)))
+    assert any("not a post-sign record" in p for p in pub.problems(record=other))

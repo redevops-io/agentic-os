@@ -35,6 +35,7 @@ PRINCIPAL = "redevops-release"
 #: the release key the manifest is signed with (packaging/signing/release-signing-key.pub); the record is signed with the same key under another namespace
 RELEASE_KEY_FINGERPRINT = "SHA256:wUoE8wxKJpmtTH7GqWXMIl9/BW0SH1Isc5/w9HEiwqA"
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
+WINDOWS_LINKED = ("windows-x64 (msi)", "windows-x64 (nsis exe)")
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
 HERE = Path(__file__).resolve().parent
 
@@ -319,6 +320,15 @@ def gate_report_problems(report_path: str, sig: str, pubkey: str, fingerprint: s
     need(rep.get("candidate_commit") == commit and (rec.get("candidate") or {}).get("commit") == commit, "the report or the record is of another commit than the one published", problems)
     links = rec.get("signed_links") or {}
     ev = rep.get("evidence_record") or {}
+    need(rec.get("stage") == "postsign", "the record is not a post-sign record", problems)
+    for variant in WINDOWS_LINKED:                       # an empty or partial signed_links must not make the installer match below vacuous
+        need(isinstance(links.get(variant), dict) and HEX64.match(str(links[variant].get("signed_sha256"))) is not None, f"the record links no signed {variant}", problems)
+    named_tools = rep.get("nsis_tools_sha256")
+    need(isinstance(named_tools, dict) and bool(named_tools), "the report does not name the sha256 of the NSIS verification's tools (nsis_tools_sha256)", problems)
+    for name in ("nsis_captures.py", "nsis_state_diff.py", "nsis-declared-footprint.json"):
+        here = Path(repo) / "packaging" / "signing" / name
+        need(isinstance(named_tools, dict) and here.is_file() and named_tools.get(name) == sha256_file(str(here)),
+             f"{name}: the report was made with another version than this checkout's (or the file is missing)", problems)
     for variant, link_ in links.items():
         need((ev.get("signed_artifacts") or {}).get(variant) == link_.get("signed_sha256") and (ev.get("candidate_artifacts") or {}).get(variant) == link_.get("unsigned_sha256"),
              f"{variant}: the report names other installers than the post-sign record links", problems)

@@ -95,7 +95,7 @@ all users), `acl` (the security descriptor of the install folder).
       powershell -ExecutionPolicy Bypass -File .\nsis_state_capture.ps1 -Mode Identity -Setup .\setups\unsigned\<setup>.exe -Out captures\identity_unsigned.json
 
   The self-test flags: a service, a driver, a scheduled task, a Run key, a firewall rule, a file outside the declared locations, a PATH change (user and machine), a WMI permanent event subscription, a BITS job, a certificate in a root
-  store, a file association, a Startup folder entry, an ACL change on the install folder, a world-writable ACL on it (an allow entry for Everyone, anonymous, Authenticated Users or Users is flagged whatever the footprint allows: `deny_values`), a new user profile, a file in ProgramData, in System32 and in the Default profile, and a key in another user's hive; and it does not flag a clean install (only the
+  store, a file association, a Startup folder entry, an ACL change on the install folder, a world-writable ACL on it (an allow entry for Everyone, anonymous, Authenticated Users or Users is flagged whatever the footprint allows: `deny_values`), a new user profile, a file in ProgramData, in System32 and in the Default profile, and a key in another user's hive; paths that only look like the declared locations (the product's folder under System32, in another user's profile or in capitals, under a longer folder name; the WebView2 and Start Menu folders under another path; an ACL entry on such a path); and, with a footprint that allows EVERYTHING, the persistence and privilege locations the tool refuses itself (the drivers and tasks folders, Startup folders, Winlogon, Run and RunOnce, Image File Execution Options, AppInit_DLLs, service keys, shell extensions, file associations, services, drivers, tasks and the rest); and it does not flag a clean install (only the
   declared footprint). Record the OS build. The identity of the signed setup must show `Valid`, signer `ReDevOps.io LLC`, a timestamp.
 * **S2 - baseline.** Revert to the snapshot; open an elevated PowerShell. Install the qualified UNSIGNED setup exactly as a person does (interactive, defaults), then also silently (`/S`) on a second revert if the interactive run asked
   anything the silent one does not.
@@ -140,6 +140,13 @@ all users), `acl` (the security descriptor of the install folder).
       py -3 .\nsis_state_diff.py diff --before captures\signed_before.json --after captures\signed_after_uninstall.json --out captures\diff_signed_uninstall.json
 
 ## The objective rule of S4 and the allowed differences
+
+How the footprint matches: every pattern must match the WHOLE key (a full match, case-insensitive), so a path that merely contains the product's folder name is not the product's folder, and `{user}` in a per-user pattern is the name of the user the snapshot was taken as, so the
+patterns bind to the installing user's profile and to no other. What no footprint can allow is enforced by the tool itself (`nsis_captures.py`, `HARD_DENY_CATEGORIES` and `HARD_DENY_PATTERNS`), whatever the footprint file says: everything under the Windows folder, Startup
+folders, the Run, RunOnce, Winlogon, Image File Execution Options, AppInit_DLLs, service, shell-extension, CLSID, extension and Active Setup keys, and the whole of services (but a change of the demand-start BITS service, `BUILTIN_NOISE`), drivers, tasks, firewall, environment, WMI,
+BITS, certificates, associations, hives, profiles and Startup. The footprint file itself is protected by review of the repository only; its sha256, and those of `nsis_captures.py` and `nsis_state_diff.py`, are recorded (`nsis_tools_sha256`) in the owner-signed release gate
+report and compared with the checkout by `gate-report-check`. The gate does not trust the person's diffs, comparisons or self-test for what they say about themselves: it makes them again from the hash-bound snapshots and the repository's footprint and refuses any file that is
+not what the tool makes of them.
 
 `nsis-declared-footprint.json` lists, per category, what a good install may add, change or remove (patterns on the lower-cased path or key, optionally limited to `added::`, `removed::`, `changed::`). A difference no pattern allows is FLAGGED.
 Between two installs (the unsigned and the signed one, or the signed one under another user and on another date) the only allowed differences are:
@@ -214,7 +221,7 @@ run without the record. Then it judges the folder and REFUSES (the gate is not s
 the commit is not the candidate's; `installer.sha256` is not the signed NSIS setup's, or `unsigned_sha256` not the frozen unsigned one's, or they are equal; the performer's independence statements are missing or false, or the machine was not a
 virtual machine reverted to a snapshot; a step or a criterion is missing, extra, not `pass`, without detail, or whose `evidence` does not cite the captures it needs; `differences_from_unsigned` is not empty; a capture is missing, is a symbolic or
 hard link or not a regular file, is empty or larger than 256 MiB, is not the file whose sha256 the record names, is of two keys at once, does not parse as its type or is smaller than a real capture of that type; the captures do not belong together
-(an identity of other bytes, a signature that is not `Valid` by `ReDevOps.io LLC`, a diff not made from the snapshots the record names, a diff or self-test made by another tool or footprint, a diff that flags anything, a comparison that is not equal,
+(an identity of other bytes, a signature that is not `Valid` by `ReDevOps.io LLC`, a diff not made from the snapshots the record names, a diff, comparison or self-test that is not what this repository's tool makes of the snapshots it names (the gate recomputes them), a diff that flags anything, a comparison that is not equal,
 a snapshot not taken elevated, snapshots of different machines); the context or the limits are not stated as above. `tested.json` must also name the signed setup's sha256, as for every manual gate.
 
 ## What a failure blocks, and exceptions

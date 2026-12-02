@@ -116,6 +116,14 @@ def signing_module(name: str):
     return mod
 
 
+NSIS_TOOL_FILES = ("nsis_captures.py", "nsis_state_diff.py", "nsis-declared-footprint.json")
+
+
+def nsis_tools_sha256() -> Dict[str, str]:
+    """the sha256 of the files that decide what the NSIS verification accepts (the capture rules and the hard deny list, the diff tool, the declared footprint): the owner-signed report names them"""
+    return {n: file_sha256(SIGNING_DIR / n) for n in NSIS_TOOL_FILES if (SIGNING_DIR / n).is_file()}
+
+
 def file_sha256(p: Path) -> str:
     h = hashlib.sha256()
     with open(p, "rb") as f:
@@ -222,7 +230,8 @@ def nsis_manual_rows(doc: Any, gate: Dict[str, Any]) -> List[Tuple[str, str]]:
     caps_mod = signing_module("nsis_captures")
     diff_tool, declared = SIGNING_DIR / "nsis_state_diff.py", SIGNING_DIR / "nsis-declared-footprint.json"
     if folder is not None and diff_tool.is_file() and declared.is_file():
-        problems = caps_mod.check_record(doc, folder, str(inst.get("name", "")), file_sha256(diff_tool), file_sha256(declared), json.loads(declared.read_text(encoding="utf-8")))
+        problems = caps_mod.check_record(doc, folder, str(inst.get("name", "")), file_sha256(diff_tool), file_sha256(declared), json.loads(declared.read_text(encoding="utf-8")),
+                                        (signing_module("nsis_state_diff"), declared))
     else:
         problems = {k: ["no record folder, or the diff tool or the declared footprint is missing"] for k in ("files", "bindings", "criteria", "context")}
     row("every capture is a regular file of the right type beside the record (no link, at most " + str(caps_mod.MAX_CAPTURE_BYTES >> 20) + " MiB, the sha256 the record names, parsing as its type and as large as a real capture): "
@@ -924,7 +933,7 @@ def evaluate(manifest: Dict[str, Any], scope: str, evidence: Optional[Path], man
     for item in satisfied:
         item["class"] = "installed-test" if item["gate"].startswith("step ") else classes.get(next((i for i in classes if item["gate"] == i or item["gate"].startswith(i + " ")), ""), "retention-meta")
     return {"scope": scope, "verdict": verdict, "candidate_commit": candidate_commit, "post_sign_record_sha256": post_sign_record_sha256, "post_sign_authenticated": bool(post_sign_authentic) if post_sign_record_sha256 else None,
-            "tool_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(), "satisfied_gates": satisfied, "ui": ui_seen, "evidence_files": touched, "evidence_record": record, "candidate_run_ids": sorted(run_ids), "satisfied": len(satisfied), "blocking": blocking, "excepted": excepted,
+            "tool_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(), "nsis_tools_sha256": nsis_tools_sha256(), "satisfied_gates": satisfied, "ui": ui_seen, "evidence_files": touched, "evidence_record": record, "candidate_run_ids": sorted(run_ids), "satisfied": len(satisfied), "blocking": blocking, "excepted": excepted,
             "unused_exceptions": unused, "standing_unsupported": standing,
             "not_in_this_scope": [g["id"] for g in manifest["manual_gates"] if g not in wanted_manual], "never_covered": manifest["never_covered"]}
 

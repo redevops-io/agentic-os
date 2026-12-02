@@ -15,16 +15,17 @@
  "selftest_install_dir": "c:\\users\\u\\appdata\\local\\agentic apps r0-prime",
  "allowed": {
   "files": [
-   "\\\\appdata\\\\local\\\\agentic apps r0-prime(\\\\|$)",
-   "\\\\appdata\\\\roaming\\\\microsoft\\\\windows\\\\start menu\\\\programs\\\\agentic apps r0-prime",
-   "\\\\microsoft\\\\edgewebview\\\\"
+   "[a-z]:\\\\users\\\\{user}\\\\appdata\\\\local\\\\agentic apps r0-prime(\\\\.*)?",
+   "[a-z]:\\\\users\\\\{user}\\\\appdata\\\\roaming\\\\microsoft\\\\windows\\\\start menu\\\\programs\\\\agentic apps r0-prime(\\.lnk|\\\\.*)",
+   "[a-z]:\\\\program files( \\(x86\\))?\\\\microsoft\\\\edgewebview\\\\.*",
+   "[a-z]:\\\\users\\\\{user}\\\\appdata\\\\local\\\\microsoft\\\\edgewebview\\\\.*"
   ],
   "registry": [
-   "^(hkcu|hkey_current_user)\\\\software\\\\redevops\\.io llc(\\\\|$)",
-   "^(hkcu|hkey_current_user)\\\\software\\\\microsoft\\\\windows\\\\currentversion\\\\uninstall(\\\\agentic apps r0-prime(\\\\|$)|\\\\$)"
+   "(hkcu|hkey_current_user)\\\\software\\\\redevops\\.io llc(\\\\.*)?",
+   "(hkcu|hkey_current_user)\\\\software\\\\microsoft\\\\windows\\\\currentversion\\\\uninstall\\\\(agentic apps r0-prime(\\\\.*)?)?"
   ],
   "acl": [
-   "added::agentic apps r0-prime$"
+   "added::[a-z]:\\\\users\\\\{user}\\\\appdata\\\\local\\\\agentic apps r0-prime"
   ],
   "profiles": [],
   "startup": []
@@ -33,27 +34,24 @@
   "registry": "The product's own keys are its vendor key and its entry under Uninstall. os_noise: MuiCache and MrtCache (Windows' cache of display names and resources, written the first time any program runs), UserAssist (the shell's run counts), Search, CloudStore and Shell Bags (the shell's own state) are written by Windows when a setup is run, whatever the setup does; they are allowed, shown in every diff and left out of the comparison of two installs, so that the comparison is about the setup.",
   "files": "the product folder, its Start Menu shortcut and Microsoft's WebView2 runtime (only when it was absent). Windows' churn (Packages, Caches, Temp, WebCache, notifications, logs) is not listed by the capture at all.",
   "compare": "EstimatedSize of the Uninstall entry is the size of the installed files in KB: it differs between the unsigned and the signed install by the size of the signatures, which is the signature itself, so its VALUE is left out of the comparison (the key must still be there).",
-  "services": "BITS is a demand-start Windows service whose recorded state changes by itself on some machines (seen on the hosted runner); a change of it is allowed as noise, and the process capture shows any sc.exe, reg.exe or registry write by the installer's tree.",
-  "leftovers": "What may remain after the uninstall (allowed_leftovers): only the Uninstall parent key, which is Windows' own. FINDING of the first calibration, on the unsigned and the test-signed setups uninstalled silently (/S) on a hosted runner: the uninstaller leaves HKCU\\\\Software\\\\ReDevOps.io LLC\\\\Agentic Apps R0-prime with its (default) value, the install folder's path, and the vendor key above it; no file of the install folder remains. It is NOT listed here: until the owner either accepts it, by listing it in this file in a reviewed change, or has the installer remove it, C13 of the verification cannot pass."
+  "leftovers": "What may remain after the uninstall (allowed_leftovers): only the Uninstall parent key, which is Windows' own. FINDING of the first calibration, on the unsigned and the test-signed setups uninstalled silently (/S) on a hosted runner: the uninstaller leaves HKCU\\\\Software\\\\ReDevOps.io LLC\\\\Agentic Apps R0-prime with its (default) value, the install folder's path, and the vendor key above it; no file of the install folder remains. It is NOT listed here: until the owner either accepts it, by listing it in this file in a reviewed change, or has the installer remove it, C13 of the verification cannot pass.",
+  "matching": "Every pattern must match the WHOLE key (case-insensitive full match); {user} is the name of the user the snapshot was taken as, so the per-user patterns bind to that user's profile and to no other. What no footprint may allow (the Windows folder, Startup folders, the Run, Winlogon, Image File Execution Options, AppInit, service, shell-extension and association keys, and the whole of services, drivers, tasks, firewall, environment, WMI, BITS, certificates, associations, hives, profiles and Startup) is enforced by the tool (nsis_captures.py HARD_DENY_*), whatever this file says. This file is protected by review of the repository only; its sha256 is recorded in the owner-signed release gate report."
  },
  "os_noise": {
   "registry": [
-   "^(hkcu|hkey_current_user)\\\\software\\\\classes\\\\local settings\\\\(muicache|mrtcache)\\\\",
-   "^(hkcu|hkey_current_user)\\\\software\\\\microsoft\\\\windows\\\\currentversion\\\\explorer\\\\userassist\\\\",
-   "^(hkcu|hkey_current_user)\\\\software\\\\microsoft\\\\windows\\\\(currentversion\\\\(search|cloudstore)\\\\|shell\\\\bags\\\\)"
-  ],
-  "services": [
-   "changed::^bits$"
+   "(hkcu|hkey_current_user)\\\\software\\\\classes\\\\local settings\\\\(muicache|mrtcache)\\\\.*",
+   "(hkcu|hkey_current_user)\\\\software\\\\microsoft\\\\windows\\\\currentversion\\\\explorer\\\\userassist\\\\.*",
+   "(hkcu|hkey_current_user)\\\\software\\\\microsoft\\\\windows\\\\(currentversion\\\\(search|cloudstore)|shell\\\\bags)(\\\\.*)?"
   ]
  },
  "compare_ignore_values": {
   "registry": [
-   "\\\\uninstall\\\\[^\\\\]*\\\\estimatedsize$"
+   ".*\\\\uninstall\\\\[^\\\\]*\\\\estimatedsize"
   ]
  },
  "allowed_leftovers": {
   "registry": [
-   "^(hkcu|hkey_current_user)\\\\software\\\\microsoft\\\\windows\\\\currentversion\\\\uninstall\\\\$"
+   "(hkcu|hkey_current_user)\\\\software\\\\microsoft\\\\windows\\\\currentversion\\\\uninstall\\\\"
   ]
  }
 }

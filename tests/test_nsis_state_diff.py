@@ -16,7 +16,7 @@ import nsis_manual_fixture as nsf  # noqa: E402
 sd, caps = nsf.sd, nsf.caps
 REPO = Path(__file__).resolve().parents[1]
 DECLARED = json.loads(nsf.DECLARED.read_text())
-RULES = sd.declared_rules(DECLARED)
+RULES = sd.declared_rules(DECLARED, "tester")
 DENY = sd.declared_deny(DECLARED)
 PS1 = (REPO / "packaging" / "signing" / "nsis_state_capture.ps1").read_text()
 
@@ -41,7 +41,7 @@ def test_the_self_test_covers_exactly_the_cases_the_gate_requires(tmp_path):
     assert {c["name"] for c in res["cases"] if c["expected"] == "flag"} == set(caps.SELFTEST_CASES)
 
 
-@pytest.mark.parametrize("category", ["files", "registry", "services", "drivers", "tasks", "firewall", "env", "wmi", "bits", "certs", "classes", "hives", "profiles", "startup"])
+@pytest.mark.parametrize("category", ["files", "registry"])
 def test_a_footprint_that_allows_everything_in_a_category_makes_the_self_test_fail_so_the_positive_control_has_teeth(tmp_path, category):
     lax = copy.deepcopy(DECLARED)
     lax["allowed"][category] = [".*"]
@@ -68,7 +68,10 @@ def test_an_allow_entry_for_everyone_on_the_install_folder_is_flagged_whatever_t
     lax["allowed"]["acl"] = [".*"]
     path = tmp_path / "lax.json"
     path.write_text(json.dumps(lax))
-    assert sd.selftest(path, tmp_path / "o.json")["all_ok"] is True
+    res = sd.selftest(path, tmp_path / "o.json")
+    by = {c["name"]: c for c in res["cases"]}
+    assert by["a world-writable ACL on the install folder"]["ok"] and by["an ACL change on the install folder"]["ok"]      # the value rules still flag them
+    assert not by["a mimic: an ACL entry on another user's install folder"]["ok"] and res["all_ok"] is False              # a lax ACL rule is caught by the mimic cases
     before, after = state_pair()
     d = "c:\\users\\tester\\appdata\\local\\agentic apps r0-prime"
     for ace in ("(A;OICI;FA;;;WD)", "(A;OICI;FA;;;AN)", "(A;OICI;FA;;;AU)", "(A;OICI;FA;;;BU)"):
@@ -242,7 +245,7 @@ def test_noise_is_never_allowed_outside_the_patterns_the_footprint_names():
     before, after = state_pair()
     after["categories"]["registry"]["HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\\Evil"] = "x"
     after["categories"]["services"]["evil"] = "x"
-    flagged = {(f["category"], f["key"]) for f in sd.differences(before, after, RULES, DENY, sd.declared_noise(DECLARED))["flagged"]}
+    flagged = {(f["category"], f["key"]) for f in sd.differences(before, after, RULES, DENY, sd.declared_noise(DECLARED, "tester"))["flagged"]}
     assert ("registry", "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\\Evil") in flagged and ("services", "evil") in flagged
 
 
@@ -255,8 +258,154 @@ def test_the_estimated_size_of_the_uninstall_entry_differs_by_the_signature_and_
     assert sd.compare(diffs_of(tmp_path, b, u_after, "u"), diffs_of(tmp_path, b, s_after, "s"), nsf.DECLARED)["equal"] is True
     del s_after["categories"]["registry"][key]
     assert sd.compare(diffs_of(tmp_path, b, u_after, "u2"), diffs_of(tmp_path, b, s_after, "s2"), nsf.DECLARED)["equal"] is False
+    near = key + "Evil"                                                                       # a value whose name only starts like the derived one is compared
+    s_after["categories"]["registry"][key] = "48946"
+    u_after["categories"]["registry"][near], s_after["categories"]["registry"][near] = "1", "2"
+    assert sd.compare(diffs_of(tmp_path, b, u_after, "u4"), diffs_of(tmp_path, b, s_after, "s4"), nsf.DECLARED)["equal"] is False
+    del u_after["categories"]["registry"][near], s_after["categories"]["registry"][near]
     other = "HKEY_CURRENT_USER\\Software\\ReDevOps.io LLC\\Agentic Apps R0-prime\\EstimatedSize"
     s_after["categories"]["registry"][other] = "1"
     u_after["categories"]["registry"][other] = "2"
     s_after["categories"]["registry"][key] = "48946"
     assert sd.compare(diffs_of(tmp_path, b, u_after, "u3"), diffs_of(tmp_path, b, s_after, "s3"), nsf.DECLARED)["equal"] is False       # only the Uninstall entry's value is derived
+
+
+# ── B1: every pattern is a full-path match bound to the installing user ──────────────────────────────────────────────────────────────────────────
+
+def flagged_keys(category, key, value="9|a", user="tester", change="added", footprint=None):
+    before, after = state_pair(user)
+    if category == "acl":
+        after["categories"]["acl"].clear()
+    after["categories"][category][key] = value
+    foot = footprint or DECLARED
+    d = sd.differences(before, after, sd.declared_rules(foot, user), sd.declared_deny(foot), sd.declared_noise(foot, user))
+    return [f["key"] for f in d["flagged"]]
+
+
+@pytest.mark.parametrize("category,key", [
+    ("files", "c:\\windows\\system32\\appdata\\local\\agentic apps r0-prime\\evil.dll"),                                       # the reviewer's five
+    ("files", "c:\\users\\victim\\appdata\\local\\agentic apps r0-prime\\evil.exe"),
+    ("files", "c:\\windows\\system32\\microsoft\\edgewebview\\evil.dll"),
+    ("files", "c:\\programdata\\x\\appdata\\roaming\\microsoft\\windows\\start menu\\programs\\agentic apps r0-prime\\evil.exe"),
+    ("acl", "c:\\programdata\\x\\agentic apps r0-prime"),
+    ("files", "C:\\USERS\\VICTIM\\APPDATA\\LOCAL\\AGENTIC APPS R0-PRIME\\EVIL.EXE"),                                             # case variant
+    ("files", "c:\\users\\tester\\appdata\\local\\agentic apps r0-prime-evil\\x.dll"),                                         # trailing segments
+    ("files", "c:\\users\\tester\\appdata\\local\\agentic apps r0-prime.evil\\x.dll"),
+    ("files", "c:\\users\\tester\\appdata\\roaming\\microsoft\\windows\\start menu\\programs\\agentic apps r0-prime-evil.lnk"),
+    ("files", "c:\\users\\tester2\\appdata\\local\\agentic apps r0-prime\\evil.exe"),                                          # a user whose name starts like the installing user's
+    ("acl", "c:\\users\\tester\\appdata\\local\\agentic apps r0-prime-evil"),
+    ("acl", "c:\\users\\victim\\appdata\\local\\agentic apps r0-prime"),
+    ("registry", "HKEY_CURRENT_USER\\Software\\ReDevOps.io LLC Evil\\x"),
+    ("registry", "HKEY_CURRENT_USER\\Software\\Evil\\ReDevOps.io LLC\\x"),
+])
+def test_b1_a_path_that_only_looks_like_a_declared_location_is_flagged(category, key):
+    assert key in flagged_keys(category, key), (category, key)
+
+
+@pytest.mark.parametrize("category,key", [
+    ("files", "c:\\users\\tester\\appdata\\local\\agentic apps r0-prime\\sub\\a.dll"),
+    ("files", "C:\\Users\\Tester\\AppData\\Local\\Agentic Apps R0-prime\\a.dll"),
+    ("files", "c:\\users\\tester\\appdata\\roaming\\microsoft\\windows\\start menu\\programs\\agentic apps r0-prime.lnk"),
+    ("files", "c:\\program files (x86)\\microsoft\\edgewebview\\application\\x.dll"),
+    ("acl", "c:\\users\\tester\\appdata\\local\\agentic apps r0-prime"),
+    ("registry", "HKEY_CURRENT_USER\\Software\\ReDevOps.io LLC\\Agentic Apps R0-prime\\(default)"),
+])
+def test_b1_the_declared_locations_of_the_installing_user_are_allowed(category, key):
+    assert key not in flagged_keys(category, key)
+
+
+def test_b1_a_rule_matches_the_whole_key_and_the_user_in_it_is_the_installing_users():
+    r = caps.Rule(r"added::[a-z]:\\users\\{user}\\x(\\.*)?", user="Tester")
+    assert r.allows({"change": "added", "key": "c:\\users\\tester\\x\\y"}) and r.allows({"change": "added", "key": "C:\\Users\\TESTER\\X"})
+    assert not r.allows({"change": "added", "key": "c:\\users\\tester\\xy"}) and not r.allows({"change": "added", "key": "d:\\prefix c:\\users\\tester\\x"})
+    assert not r.allows({"change": "added", "key": "c:\\users\\other\\x"}) and not r.allows({"change": "changed", "key": "c:\\users\\tester\\x"})
+    assert not caps.Rule(r"[a-z]:\\users\\{user}\\x").allows({"change": "added", "key": "c:\\users\\\\x"})          # no user known: the per-user patterns match nothing
+
+
+def test_b1_every_allowed_pattern_of_the_footprint_is_anchored():
+    for part in ("allowed", "os_noise", "allowed_leftovers"):
+        for cat, patterns in DECLARED.get(part, {}).items():
+            for p in patterns:
+                body = p.split("::", 1)[-1]
+                assert not body.startswith("\\\\") and body not in ("", ".*"), (part, cat, p)
+                if cat in ("files", "acl"):
+                    assert body.startswith("[a-z]:\\\\"), (part, cat, p)
+
+
+def test_b1_the_second_runs_user_binds_the_patterns_to_that_user():
+    other = nsf.base_state(user="other")
+    after = nsf.installed(other, user="other", payload="signed")
+    pb, pa = tmp_pair = None, None
+    d = sd.differences(other, after, sd.declared_rules(DECLARED, "other"), sd.declared_deny(DECLARED), sd.declared_noise(DECLARED, "other"))
+    assert d["flagged"] == []
+    d = sd.differences(other, after, sd.declared_rules(DECLARED, "tester"), sd.declared_deny(DECLARED), sd.declared_noise(DECLARED, "tester"))
+    assert d["flagged"]                                                             # the same files are flagged when they are another user's
+
+
+# ── S2: what no footprint can allow ──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def permissive(*categories):
+    f = copy.deepcopy(DECLARED)
+    for c in categories or sd.cap.DIFF_CATEGORIES:
+        f["allowed"][c] = [".*"]
+        f.setdefault("os_noise", {})[c] = [".*"]
+    f["deny_values"] = {}
+    return f
+
+
+HARD_KEYS = [
+    ("files", "c:\\windows\\system32\\drivers\\evil.sys"), ("files", "c:\\windows\\tasks\\evil.job"), ("files", "c:\\windows\\system32\\tasks\\evil"),
+    ("files", "c:\\users\\tester\\appdata\\roaming\\microsoft\\windows\\start menu\\programs\\startup\\evil.lnk"),
+    ("registry", "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon\\Shell"),
+    ("registry", "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\Evil"),
+    ("registry", "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce\\Evil"),
+    ("registry", "HKEY_LOCAL_MACHINE\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Run\\Evil"),
+    ("registry", "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\a.exe\\Debugger"),
+    ("registry", "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Windows\\AppInit_DLLs"),
+    ("registry", "HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Services\\evil\\ImagePath"),
+    ("registry", "HKEY_CURRENT_USER\\Software\\Classes\\*\\shellex\\ContextMenuHandlers\\evil"),
+    ("registry", "HKEY_CURRENT_USER\\Software\\Classes\\CLSID\\{1234}\\InprocServer32"),
+    ("registry", "HKEY_CURRENT_USER\\Software\\Classes\\.evil\\"),
+    ("registry", "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Active Setup\\Installed Components\\{x}\\StubPath"),
+    ("services", "evilsvc"), ("drivers", "evildrv"), ("tasks", "\\evil"), ("firewall", "evilrule"), ("env", "machine:PATH2"), ("wmi", "CommandLineEventConsumer\\evil"), ("bits", "job"),
+    ("certs", "LocalMachine\\Root\\ff"), ("classes", ".evil"), ("hives", "HKEY_USERS\\S-1-5-21-9"), ("profiles", "c:\\users\\evil"), ("startup", "c:\\x"),
+]
+
+
+@pytest.mark.parametrize("category,key", HARD_KEYS)
+def test_s2_a_footprint_that_allows_everything_still_flags_the_persistence_and_privilege_locations(category, key):
+    f = permissive()
+    assert key in flagged_keys(category, key, footprint=f), (category, key)
+    d = sd.differences(*state_pair(), sd.declared_rules(f, "tester"), None, sd.declared_noise(f, "tester"))
+    assert all(not i["allowed"] for i in d["flagged"])
+
+
+def test_s2_the_self_test_of_a_footprint_that_allows_those_locations_still_passes_because_the_tool_enforces_them(tmp_path):
+    for cats in (("files",), ("registry",), ("services", "drivers", "tasks", "firewall", "env", "wmi", "bits", "certs", "classes", "hives", "profiles", "startup")):
+        path = tmp_path / "lax.json"
+        path.write_text(json.dumps(permissive(*cats)))
+        res = sd.selftest(path, tmp_path / "o.json")
+        hard = [c for c in res["cases"] if "flagged anyway" in c["name"]]
+        assert hard and all(c["ok"] for c in hard), cats
+
+
+def test_s2_the_builtin_noise_is_only_the_demand_start_service_and_a_footprint_cannot_extend_it():
+    before, after = state_pair()
+    after["categories"]["services"]["BITS"] = "changed"
+    before["categories"]["services"]["BITS"] = "x"
+    assert not sd.differences(before, after, RULES, DENY)["flagged"]
+    after["categories"]["services"]["spooler"] = "x"
+    before["categories"]["services"]["spooler"] = "y"
+    assert [f["key"] for f in sd.differences(before, after, RULES, DENY)["flagged"]] == ["spooler"]
+    assert caps.BUILTIN_NOISE == {"services": ["changed::bits"]}
+
+
+def test_s2_noise_in_the_footprint_cannot_hide_a_hard_denied_key():
+    f = copy.deepcopy(DECLARED)
+    f["os_noise"]["registry"].append(".*")
+    key = "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\\Evil"
+    assert key in flagged_keys("registry", key, footprint=f)
+    before, after = state_pair()
+    after["categories"]["registry"][key] = "x"
+    item = next(i for i in sd.differences(before, after, sd.declared_rules(f, "tester"), None, sd.declared_noise(f, "tester"))["flagged"] if i["key"] == key)
+    assert item["noise"] is False and item["allowed"] is False                       # and it is not left out of a comparison as noise

@@ -9,7 +9,7 @@ import json
 import os
 import re
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 MAX_CAPTURE_BYTES = 256 * 1024 * 1024
 STATE_SCHEMA = "redevops.nsis-state/1"
@@ -51,9 +51,58 @@ CRITERIA_CAPTURES: Dict[str, Tuple[str, ...]] = {
     "C9": ("diff_signed_install", "process_capture"), "C10": ("process_capture",), "C11": ("process_capture", "network_runtime"),
     "C12": ("diff_signed_install", "identity_signed"), "C13": ("diff_signed_uninstall",), "C14": ("process_capture", "network_runtime"),
 }
-SELFTEST_CASES = ("a service", "a driver", "a scheduled task", "a Run key", "a firewall rule", "a file outside the declared locations", "a PATH change (user)", "a PATH change (machine)",
-                  "a WMI permanent event subscription", "a BITS job", "a certificate in a root store", "a file association", "a Startup folder entry", "an ACL change on the install folder",
-                  "a new user profile", "a world-writable ACL on the install folder", "a file in ProgramData", "a file in System32", "a file in the Default profile", "a key in another user's hive")
+SELFTEST_CASES = (
+    "a service",
+    "a driver",
+    "a scheduled task",
+    "a Run key",
+    "a firewall rule",
+    "a file outside the declared locations",
+    "a registry key outside the declared locations",
+    "a PATH change (user)",
+    "a PATH change (machine)",
+    "a WMI permanent event subscription",
+    "a BITS job",
+    "a certificate in a root store",
+    "a file association",
+    "a Startup folder entry",
+    "an ACL change on the install folder",
+    "a new user profile",
+    "a world-writable ACL on the install folder",
+    "a file in ProgramData",
+    "a file in System32",
+    "a file in the Default profile",
+    "a key in another user's hive",
+    "a mimic: the product's folder under System32",
+    "a mimic: the product's folder in another user's profile",
+    "a mimic: the WebView2 folder under System32",
+    "a mimic: the WebView2 folder in another user's profile",
+    "a mimic: the Start Menu folder under ProgramData",
+    "a mimic: the install folder's name in a longer folder name",
+    "a mimic: the install folder's name with a suffix",
+    "a mimic: the Start Menu shortcut's name in a longer name",
+    "a mimic: another user's profile written in capitals",
+    "a mimic: an ACL entry on another user's install folder",
+    "a mimic: an ACL entry on a path that ends like the install folder",
+    "a mimic: an ACL entry on a longer folder name",
+    "a mimic: the vendor key's name in a longer key name",
+    "a footprint that allows a file in the drivers folder: flagged anyway",
+    "a footprint that allows a file in Windows\\Tasks: flagged anyway",
+    "a footprint that allows a file in the Startup folder: flagged anyway",
+    "a footprint that allows a Winlogon value: flagged anyway",
+    "a footprint that allows a Run value (HKLM): flagged anyway",
+    "a footprint that allows a RunOnce value (HKCU): flagged anyway",
+    "a footprint that allows an Image File Execution Options key: flagged anyway",
+    "a footprint that allows AppInit_DLLs: flagged anyway",
+    "a footprint that allows a service key: flagged anyway",
+    "a footprint that allows a shell extension: flagged anyway",
+    "a footprint that allows a file association key: flagged anyway",
+    "a footprint that allows a service: flagged anyway",
+    "a footprint that allows a driver: flagged anyway",
+    "a footprint that allows a scheduled task: flagged anyway",
+    "a footprint that allows a file association: flagged anyway",
+    "a footprint that allows a firewall rule: flagged anyway",
+)
 PROCMON_COLUMNS = ("Process Name", "PID", "Operation", "Path", "Detail")
 #: command interpreters and system tools an installer must not start (the declared footprint may allow one, by name, in allowed_child_processes, by a reviewed change)
 PROHIBITED_PROCESSES = ("cmd.exe", "powershell.exe", "pwsh.exe", "wscript.exe", "cscript.exe", "mshta.exe", "rundll32.exe", "regsvr32.exe", "msiexec.exe", "schtasks.exe", "sc.exe", "netsh.exe",
@@ -64,15 +113,50 @@ LOOPBACK = re.compile(r"^(127\.\d+\.\d+\.\d+|localhost|::1|\[::1\]|0\.0\.0\.0|::
 
 
 class Rule:
-    """A pattern for an entry's key, optionally limited to some kinds of change: 'added::regex' allows only an addition (the declared footprint's syntax)."""
+    """A pattern for an entry's key, optionally limited to some kinds of change: 'added::regex' allows only an addition (the declared footprint's syntax). The pattern must match the WHOLE key
+    (re.fullmatch, case-insensitive): a path that merely contains the product's folder name is not the product's folder. '{user}' stands for the installing user's name (the user the snapshot was
+    taken as), so that the per-user patterns bind to that user's profile and to no other."""
 
-    def __init__(self, text: str):
+    def __init__(self, text: str, user: str = ""):
         m = re.match(r"^((?:added|removed|changed)(?:,(?:added|removed|changed))*)::(.*)$", text)
         self.changes = set(m.group(1).split(",")) if m else {"added", "removed", "changed"}
-        self.pattern = re.compile(m.group(2) if m else text, re.I)
+        body = (m.group(2) if m else text).replace("{user}", re.escape(user.lower()) if user else "(?!)")
+        self.pattern = re.compile(body, re.I)
 
     def allows(self, item: dict) -> bool:
-        return item["change"] in self.changes and bool(self.pattern.search(item["key"]))
+        return item["change"] in self.changes and bool(self.pattern.fullmatch(item["key"]))
+
+
+def user_of(state: dict) -> str:
+    """the name of the user a snapshot was taken as ('COMPUTER\\name' -> 'name')"""
+    return str(((state.get("machine") or {}).get("user") or "")).rsplit("\\", 1)[-1].strip().lower()
+
+
+#: What no footprint can allow, whatever it says (enforced here, in the tool, not in the editable footprint file): whole categories (the product installs no service, driver, task, rule, certificate,
+#: association, startup entry, environment change or account) and the places a persistence or privilege change goes through. Review of the footprint file is the only protection for everything else.
+HARD_DENY_CATEGORIES = ("services", "drivers", "tasks", "firewall", "env", "wmi", "bits", "certs", "classes", "hives", "profiles", "startup")
+HARD_DENY_PATTERNS: Dict[str, List[str]] = {
+    "files": [r"[a-z]:\\windows\\.*",                                                        # System32, SysWOW64, drivers, tasks, everything under the Windows folder
+              r".*\\start menu\\programs\\startup\\.*"],
+    "registry": [r".*\\currentversion\\(run|runonce|runonceex|runservices|runservicesonce)(\\.*)?", r".*\\currentversion\\policies\\explorer\\run(\\.*)?",
+                 r".*\\windows nt\\currentversion\\winlogon(\\.*)?", r".*\\image file execution options(\\.*)?", r".*\\appinit_dlls",
+                 r".*\\system\\(currentcontrolset|controlset\d+)\\services(\\.*)?", r".*\\shellex(\\.*)?", r".*\\classes\\clsid(\\.*)?", r".*\\classes\\\.[^\\]+(\\.*)?",
+                 r".*\\active setup\\installed components(\\.*)?"],
+}
+#: what Windows does by itself and the tool allows without the footprint (a demand-start service whose recorded state changes)
+BUILTIN_NOISE: Dict[str, List[str]] = {"services": ["changed::bits"]}
+_HARD = {k: [re.compile(p, re.I) for p in v] for k, v in HARD_DENY_PATTERNS.items()}
+_BUILTIN = {k: [Rule(p) for p in v] for k, v in BUILTIN_NOISE.items()}
+
+
+def builtin_noise(category: str, item: dict) -> bool:
+    return any(r.allows(item) for r in _BUILTIN.get(category, []))
+
+
+def hard_denied(category: str, item: dict) -> bool:
+    if category in HARD_DENY_CATEGORIES:
+        return not builtin_noise(category, item)
+    return any(p.fullmatch(item["key"]) for p in _HARD.get(category, []))
 
 
 def read_capture(folder: Path, name: str) -> Tuple[Optional[Path], Optional[str]]:
@@ -265,7 +349,7 @@ def sha256_bytes(b: bytes) -> str:
     return hashlib.sha256(b).hexdigest()
 
 
-def check_record(rec: dict, folder: Path, installer_name: str, tool_sha256: str, declared_sha256: str, declared: Optional[dict] = None) -> Dict[str, List[str]]:
+def check_record(rec: dict, folder: Path, installer_name: str, tool_sha256: str, declared_sha256: str, declared: Optional[dict] = None, tools: Optional[tuple] = None) -> Dict[str, List[str]]:
     """Everything about the captures of one record, as problems by group (empty lists = fine):
     files     each capture is a regular file (not a link) of the right size, with the sha256 the record names, of the type its key stands for and parsing as it
     bindings  the captures are about each other as they must be: the identities are of the two setups, each diff is of the snapshots it names, no diff flags anything, the comparisons are equal,
@@ -342,7 +426,9 @@ def check_record(rec: dict, folder: Path, installer_name: str, tool_sha256: str,
             out["bindings"].append(f"{key} was made by another diff tool or another declared footprint than this repository's")
         if d.get("flagged") != []:
             out["bindings"].append(f"{key} flags {len(d.get('flagged') or [])} differences the declared footprint does not allow")
-    leftovers = {k: [Rule(p) for p in v] for k, v in (declared.get("allowed_leftovers") or {}).items()}
+    states = {k: v for k, v in loaded.items() if v.get("schema") == STATE_SCHEMA}
+    user = user_of(next(iter(states.values()), {})) if states else ""
+    leftovers = {k: [Rule(p, user) for p in v] for k, v in (declared.get("allowed_leftovers") or {}).items()}
     if "diff_signed_uninstall" in loaded:
         for it in loaded["diff_signed_uninstall"].get("allowed") or []:
             if isinstance(it, dict) and not it.get("noise") and not any(r.allows(it) for r in leftovers.get(it.get("category", ""), [])):
@@ -357,12 +443,28 @@ def check_record(rec: dict, folder: Path, installer_name: str, tool_sha256: str,
         if d.get("tool_sha256") != tool_sha256 or d.get("declared_sha256") != declared_sha256:
             out["bindings"].append(f"{key} was made by another diff tool or another declared footprint than this repository's")
     states = {k: v for k, v in loaded.items() if v.get("schema") == STATE_SCHEMA}
-    machines = {(v["machine"]["os_build"], v["machine"].get("computer", "")) for k, v in states.items() if not k.startswith(("std_", "second_"))}
+    machines = {(v["machine"]["os_build"], v["machine"].get("computer", ""), user_of(v)) for k, v in states.items() if not k.startswith(("std_", "second_"))}
     if len(machines) > 1:
-        out["bindings"].append("the snapshots of the main run were not all taken on one machine and OS build")
+        out["bindings"].append("the snapshots of the main run were not all taken on one machine, OS build and user")
     for k in ("unsigned_before", "unsigned_after_install", "signed_before", "signed_after_install", "signed_after_uninstall"):
         if k in states and states[k]["machine"].get("elevated") is not ctx.get("elevated"):
             out["bindings"].append(f"{k} was taken {'elevated' if states[k]['machine'].get('elevated') else 'not elevated'}, the record says {ctx.get('elevated')}")
+    # the gate does not trust a diff, a comparison or a self-test for what it says about itself: it makes them again from the hash-bound snapshots and this repository's footprint and tool
+    if tools is None:
+        out["bindings"].append("the diff tool and the footprint of this repository were not given to the check: nothing can be recomputed, so nothing is accepted")
+    else:
+        dm, dpath = tools
+
+        def same(a: Any, b: Any) -> bool:
+            return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
+        for key, (b, a) in DIFF_INPUTS.items():
+            if key in loaded and b in paths and a in paths and not same(json.loads(json.dumps(dm.make_diff(paths[b], paths[a], dpath))), loaded[key]):
+                out["bindings"].append(f"{key} is not what this repository's diff tool makes of the snapshots it names (it was edited, or made by another tool or footprint)")
+        for key, (x, y) in COMPARE_INPUTS.items():
+            if key in loaded and x in paths and y in paths and not same(json.loads(json.dumps(dm.compare(paths[x], paths[y], dpath))), loaded[key]):
+                out["bindings"].append(f"{key} is not what this repository's diff tool makes of the two diffs it names (it was edited, or made by another tool or footprint)")
+        if "selftest" in loaded and not same(json.loads(json.dumps(dm.selftest_result(dpath))), loaded["selftest"]):
+            out["bindings"].append("selftest is not what this repository's diff tool produces (it was edited, or made by another tool or footprint)")
     # criteria cite the captures they need
     crit = rec.get("criteria") if isinstance(rec.get("criteria"), dict) else {}
     for c, need in CRITERIA_CAPTURES.items():

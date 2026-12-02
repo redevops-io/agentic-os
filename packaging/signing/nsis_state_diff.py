@@ -42,15 +42,15 @@ def load(p) -> dict:
 Rule = cap.Rule
 
 
-def declared_rules(declared: dict) -> Dict[str, List[Rule]]:
+def declared_rules(declared: dict, user: str = "") -> Dict[str, List[Rule]]:
     if declared.get("schema") != DECLARED_SCHEMA:
         raise SystemExit(f"the declared footprint is of schema {declared.get('schema')!r}, not {DECLARED_SCHEMA}")
-    return {k: [Rule(p) for p in v] for k, v in (declared.get("allowed") or {}).items()}
+    return {k: [Rule(p, user) for p in v] for k, v in (declared.get("allowed") or {}).items()}
 
 
-def declared_noise(declared: dict) -> Dict[str, List[Rule]]:
+def declared_noise(declared: dict, user: str = "") -> Dict[str, List[Rule]]:
     """what Windows itself writes whenever any setup is run (display-name and resource caches, the shell's run counts and state): allowed, shown in the diff, and left out of the comparison of two installs"""
-    return {k: [Rule(p) for p in v] for k, v in (declared.get("os_noise") or {}).items()}
+    return {k: [Rule(p, user) for p in v] for k, v in (declared.get("os_noise") or {}).items()}
 
 
 def declared_deny(declared: dict) -> Dict[str, List["re.Pattern"]]:
@@ -79,8 +79,9 @@ def differences(before: dict, after: dict, rules: Dict[str, List[Rule]], deny: O
                 items.append({"category": category, "change": "changed", "key": k, "before": str(b[k])[:300], "after": str(a[k])[:300]})
         for it in items:
             denied = any(x.search(str(it["after"] or "")) for x in (deny or {}).get(category, []))
-            it["noise"] = (not denied) and any(r.allows(it) for r in (noise or {}).get(category, []))
-            ok = (any(r.allows(it) for r in rules.get(category, [])) or it["noise"]) and not denied
+            hard = cap.hard_denied(category, it)                     # enforced here, whatever the footprint allows
+            it["noise"] = (not denied) and (cap.builtin_noise(category, it) or (not hard and any(r.allows(it) for r in (noise or {}).get(category, []))))
+            ok = (any(r.allows(it) for r in rules.get(category, [])) or it["noise"]) and not denied and not hard
             it["allowed"] = ok
             (allowed if ok else flagged).append(it)
         out[category] = items
@@ -89,7 +90,8 @@ def differences(before: dict, after: dict, rules: Dict[str, List[Rule]], deny: O
 
 def make_diff(before_path, after_path, declared_path) -> dict:
     before, after, declared = load(before_path), load(after_path), load(declared_path)
-    d = differences(before, after, declared_rules(declared), declared_deny(declared), declared_noise(declared))
+    user = cap.user_of(after)
+    d = differences(before, after, declared_rules(declared, user), declared_deny(declared), declared_noise(declared, user))
     return {"schema": cap.DIFF_SCHEMA, **d, "before_sha256": sha256_file(before_path), "after_sha256": sha256_file(after_path), "declared_sha256": sha256_file(declared_path), "tool_sha256": tool_sha256(),
             "counts": {k: len(v) for k, v in d["categories"].items()}}
 
@@ -115,7 +117,7 @@ def comparable(diff: dict, declared: dict) -> List[tuple]:
             value = normalize(it["after"])
             if category == "files" and Path(it["key"].replace("\\", "/")).name.lower() in names:
                 value = "<signed payload>"
-            elif any(r.search(it["key"]) for r in derived.get(category, [])):
+            elif any(r.fullmatch(it["key"]) for r in derived.get(category, [])):
                 value = "<derived from the payload sizes>"
             out.append((category, it["change"], key, value))
     return sorted(out, key=lambda t: tuple(str(x) for x in t))
@@ -137,7 +139,7 @@ def blank_state() -> dict:
     cats = {k: {} for k in cap.STATE_CATEGORIES}
     cats["files"] = {"c:\\windows\\system32\\kernel32.dll": "1|"}
     cats["env"] = {"user:PATH": "C:\\Users\\u\\bin", "machine:PATH": "C:\\Windows\\System32"}
-    return {"schema": cap.STATE_SCHEMA, "machine": {"os_build": "selftest", "user": "selftest", "taken": "2026-01-01T00:00:00Z", "elevated": True}, "categories": cats}
+    return {"schema": cap.STATE_SCHEMA, "machine": {"os_build": "selftest", "user": "SELFTEST\\u", "taken": "2026-01-01T00:00:00Z", "elevated": True}, "categories": cats}
 
 
 def with_added(cat: str, key: str, value: str = "x", base: Optional[dict] = None) -> dict:
@@ -147,6 +149,8 @@ def with_added(cat: str, key: str, value: str = "x", base: Optional[dict] = None
 
 
 def selftest_cases(declared: dict) -> List[tuple]:
+    """(name, before, after, expected, mode): mode 'footprint' judges the case by the repository's declared footprint; mode 'lax' by a footprint that allows EVERYTHING (the tool's own hard deny list
+    must flag it nevertheless)."""
     inst = (declared.get("selftest_install_dir") or "c:\\users\\u\\appdata\\local\\agentic apps r0-prime").lower()
     cases = [
         ("a service", with_added("services", "EvilSvc", "c:\\evil.exe|auto|LocalSystem")),
@@ -155,6 +159,7 @@ def selftest_cases(declared: dict) -> List[tuple]:
         ("a Run key", with_added("registry", "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\\Evil", "c:\\evil.exe")),
         ("a firewall rule", with_added("firewall", "EvilRule", "True|In|Allow|c:\\evil.exe")),
         ("a file outside the declared locations", with_added("files", "c:\\users\\u\\documents\\evil.exe", "9|abc")),
+        ("a registry key outside the declared locations", with_added("registry", "HKEY_CURRENT_USER\\Software\\Evil Vendor\\Evil\\Value", "x")),
         ("a PATH change (user)", None),
         ("a PATH change (machine)", None),
         ("a WMI permanent event subscription", with_added("wmi", "CommandLineEventConsumer\\Evil", "c:\\evil.exe")),
@@ -179,30 +184,78 @@ def selftest_cases(declared: dict) -> List[tuple]:
             after = blank_state()
             after["categories"]["env"]["machine:PATH"] += ";C:\\evil"
         elif name == "a world-writable ACL on the install folder":
-            out.append((name, blank_state(), with_added("acl", inst, "O:BAD:(A;;FA;;;BA)(A;OICI;FA;;;WD)"), "flag"))
+            out.append((name, blank_state(), with_added("acl", inst, "O:BAD:(A;;FA;;;BA)(A;OICI;FA;;;WD)"), "flag", "footprint"))
             continue
         elif name == "an ACL change on the install folder":
             before = with_added("acl", inst, "O:BAD:(A;;FA;;;BA)")
             after = with_added("acl", inst, "O:BAD:(A;;FA;;;WD)")
-            out.append((name, before, after, "flag"))
+            out.append((name, before, after, "flag", "footprint"))
             continue
-        out.append((name, blank_state(), after, "flag"))
+        out.append((name, blank_state(), after, "flag", "footprint"))
+    # paths that look like the declared locations and are not: every allowed pattern is a full-path match, bound to the installing user's profile
+    appdata = "c:\\users\\u\\appdata"
+    mimics = [
+        ("a mimic: the product's folder under System32", "files", "c:\\windows\\system32\\appdata\\local\\agentic apps r0-prime\\evil.dll", "9|a"),
+        ("a mimic: the product's folder in another user's profile", "files", "c:\\users\\victim\\appdata\\local\\agentic apps r0-prime\\evil.exe", "9|a"),
+        ("a mimic: the WebView2 folder under System32", "files", "c:\\windows\\system32\\microsoft\\edgewebview\\evil.dll", "9|a"),
+        ("a mimic: the WebView2 folder in another user's profile", "files", "c:\\users\\victim\\appdata\\local\\microsoft\\edgewebview\\evil.dll", "9|a"),
+        ("a mimic: the Start Menu folder under ProgramData", "files", "c:\\programdata\\x\\appdata\\roaming\\microsoft\\windows\\start menu\\programs\\agentic apps r0-prime\\evil.exe", "9|a"),
+        ("a mimic: the install folder's name in a longer folder name", "files", appdata + "\\local\\agentic apps r0-prime-evil\\x.dll", "9|a"),
+        ("a mimic: the install folder's name with a suffix", "files", appdata + "\\local\\agentic apps r0-prime.evil\\x.dll", "9|a"),
+        ("a mimic: the Start Menu shortcut's name in a longer name", "files", appdata + "\\roaming\\microsoft\\windows\\start menu\\programs\\agentic apps r0-prime-evil.lnk", "9|a"),
+        ("a mimic: another user's profile written in capitals", "files", "C:\\USERS\\VICTIM\\APPDATA\\LOCAL\\AGENTIC APPS R0-PRIME\\EVIL.EXE", "9|a"),
+        ("a mimic: an ACL entry on another user's install folder", "acl", "c:\\users\\victim\\appdata\\local\\agentic apps r0-prime", "O:BAD:(A;;FA;;;BA)"),
+        ("a mimic: an ACL entry on a path that ends like the install folder", "acl", "c:\\programdata\\x\\agentic apps r0-prime", "O:BAD:(A;;FA;;;BA)"),
+        ("a mimic: an ACL entry on a longer folder name", "acl", appdata + "\\local\\agentic apps r0-prime-evil", "O:BAD:(A;;FA;;;BA)"),
+        ("a mimic: the vendor key's name in a longer key name", "registry", "HKEY_CURRENT_USER\\Software\\ReDevOps.io LLC Evil\\x\\y", "x"),
+    ]
+    for name, cat, key, value in mimics:
+        out.append((name, blank_state(), with_added(cat, key, value), "flag", "footprint"))
+    # what no footprint may allow: the tool flags it even when the footprint allows everything
+    hard = [
+        ("a footprint that allows a file in the drivers folder: flagged anyway", "files", "c:\\windows\\system32\\drivers\\evil.sys", "9|a"),
+        ("a footprint that allows a file in Windows\\Tasks: flagged anyway", "files", "c:\\windows\\tasks\\evil.job", "9|a"),
+        ("a footprint that allows a file in the Startup folder: flagged anyway", "files", appdata + "\\roaming\\microsoft\\windows\\start menu\\programs\\startup\\evil.lnk", "9|a"),
+        ("a footprint that allows a Winlogon value: flagged anyway", "registry", "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon\\Shell", "evil.exe"),
+        ("a footprint that allows a Run value (HKLM): flagged anyway", "registry", "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\Evil", "evil.exe"),
+        ("a footprint that allows a RunOnce value (HKCU): flagged anyway", "registry", "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce\\Evil", "evil.exe"),
+        ("a footprint that allows an Image File Execution Options key: flagged anyway", "registry", "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\a.exe\\Debugger", "evil.exe"),
+        ("a footprint that allows AppInit_DLLs: flagged anyway", "registry", "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Windows\\AppInit_DLLs", "evil.dll"),
+        ("a footprint that allows a service key: flagged anyway", "registry", "HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Services\\evil\\ImagePath", "evil.exe"),
+        ("a footprint that allows a shell extension: flagged anyway", "registry", "HKEY_CURRENT_USER\\Software\\Classes\\*\\shellex\\ContextMenuHandlers\\evil", "{guid}"),
+        ("a footprint that allows a file association key: flagged anyway", "registry", "HKEY_CURRENT_USER\\Software\\Classes\\.evil\\", ""),
+        ("a footprint that allows a service: flagged anyway", "services", "EvilSvc", "c:\\evil.exe|auto|LocalSystem"),
+        ("a footprint that allows a driver: flagged anyway", "drivers", "evildrv", "c:\\evil.sys|boot"),
+        ("a footprint that allows a scheduled task: flagged anyway", "tasks", "\\EvilTask", "c:\\evil.exe"),
+        ("a footprint that allows a file association: flagged anyway", "classes", "HKEY_CURRENT_USER\\Software\\Classes\\.evil", "evilfile"),
+        ("a footprint that allows a firewall rule: flagged anyway", "firewall", "EvilRule", "True|In|Allow|c:\\evil.exe"),
+    ]
+    for name, cat, key, value in hard:
+        out.append((name, blank_state(), with_added(cat, key, value), "flag", "lax"))
     clean = blank_state()
     clean["categories"]["files"][inst + "\\agentic-r0prime.exe"] = "9|abc"
     clean["categories"]["files"][inst + "\\uninstall.exe"] = "9|abc"
     clean["categories"]["acl"][inst] = "O:BAD:(A;;FA;;;BA)(A;OICI;FA;;;SY)"
-    out.append(("a clean install (only the declared footprint)", blank_state(), clean, "clean"))
+    out.append(("a clean install (only the declared footprint)", blank_state(), clean, "clean", "footprint"))
     return out
 
 
-def selftest(declared_path, out_path) -> dict:
+def selftest_result(declared_path) -> dict:
+    """the self-test's result as a dict (pure: the gate recomputes it from the repository's own footprint and compares)"""
     declared = load(declared_path)
-    rules, deny, noise = declared_rules(declared), declared_deny(declared), declared_noise(declared)
+    user = "u"
+    rules, deny, noise = declared_rules(declared, user), declared_deny(declared), declared_noise(declared, user)
+    lax_rules = {c: [Rule(".*")] for c in cap.DIFF_CATEGORIES}
     cases = []
-    for name, before, after, expected in selftest_cases(declared):
-        n = len(differences(before, after, rules, deny, noise)["flagged"])
+    for name, before, after, expected, mode in selftest_cases(declared):
+        d = differences(before, after, lax_rules, None, lax_rules) if mode == "lax" else differences(before, after, rules, deny, noise)
+        n = len(d["flagged"])
         cases.append({"name": name, "expected": expected, "flagged": n, "ok": (n > 0) if expected == "flag" else (n == 0)})
-    res = {"schema": cap.SELFTEST_SCHEMA, "tool_sha256": tool_sha256(), "declared_sha256": sha256_file(declared_path), "cases": cases, "all_ok": all(c["ok"] for c in cases)}
+    return {"schema": cap.SELFTEST_SCHEMA, "tool_sha256": tool_sha256(), "declared_sha256": sha256_file(declared_path), "cases": cases, "all_ok": all(c["ok"] for c in cases)}
+
+
+def selftest(declared_path, out_path) -> dict:
+    res = selftest_result(declared_path)
     Path(out_path).write_text(json.dumps(res, indent=1) + "\n", encoding="utf-8")
     return res
 
