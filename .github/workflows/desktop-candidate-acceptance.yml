@@ -237,14 +237,6 @@ jobs:
         env:
           PW_ROOT: ${{ github.workspace }}/uiroot
         run: node packaging/acceptance/pending_ui.mjs "$SIDECAR" pending_ui_result.json pending-ui-evidence
-      - name: What a person sees when a model lies about the application, in a real browser against the installed candidate (the pinned UI, the real Ask Sidekick box)
-        id: model-claims-ui
-        shell: bash
-        timeout-minutes: 10
-        env:
-          PW_ROOT: ${{ github.workspace }}/uiroot
-        run: node packaging/acceptance/model_claims_ui.mjs "$SIDECAR" model_claims_ui_result.json model-claims-ui-evidence
-
       - name: What waits, asked with a configured model in every state it can be in on this machine (none; one that invents state; unreachable; cut off mid-answer), on the installed candidate (the real model is a hand-run gate)
         id: model-pending
         shell: bash
@@ -255,6 +247,13 @@ jobs:
         shell: bash
         timeout-minutes: 10
         run: python packaging/acceptance/model_claims.py --sidecar "$SIDECAR" --out mc-evidence
+      - name: What a person sees when a model lies about the application, in a real browser against the installed candidate (the pinned UI, the real Ask Sidekick box)
+        id: model-claims-ui
+        shell: bash
+        timeout-minutes: 10
+        env:
+          PW_ROOT: ${{ github.workspace }}/uiroot
+        run: node packaging/acceptance/model_claims_ui.mjs "$SIDECAR" model_claims_ui_result.json model-claims-ui-evidence
 
       # continue-on-error only so that the launcher, uninstall and data-retention steps after it still run: the retention job fails the run
       # on this step's outcome and on its result file.
