@@ -378,6 +378,29 @@ mod tests {
             false
         }
 
+        /// Wait (bounded) until no process is left in the group `pgid`. SIGKILLed orphans are
+        /// reaped asynchronously by init, so the group can outlive `stop()` by a moment; a member
+        /// that is still there at the deadline is a real leak and fails the test, naming it.
+        fn wait_group_gone(pgid: u32) {
+            const DEADLINE: Duration = Duration::from_secs(5);
+            let end = Instant::now() + DEADLINE;
+            while !unix::group_gone(pgid) {
+                if Instant::now() >= end {
+                    let ps = Command::new("ps")
+                        .args(["-axo", "pid,ppid,pgid,stat,command"])
+                        .output()
+                        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                        .unwrap_or_default();
+                    let alive: Vec<&str> = ps
+                        .lines()
+                        .filter(|l| l.split_whitespace().nth(2) == Some(pgid.to_string().as_str()))
+                        .collect();
+                    panic!("process group {pgid} still has members {DEADLINE:?} after stop(): {alive:?}");
+                }
+                sleep(Duration::from_millis(10));
+            }
+        }
+
         #[test]
         fn the_child_is_its_own_process_group_leader() {
             let (m, gc) = spawn_tree("sleep 300 & echo $!; wait");
@@ -408,7 +431,11 @@ mod tests {
             assert_eq!(m.stop(Duration::from_millis(400)), StopOutcome::Forced);
             assert!(t0.elapsed() >= Duration::from_millis(400));
             assert!(wait_dead(gc), "the SIGKILL escalation must take the grandchild too");
-            assert!(unix::group_gone(pid as u32));
+            // stop() reaps the leader, but the shell's own `sleep 1` (a third member of the group,
+            // which nothing here waits for) dies of the SIGKILL as an orphan and stays a zombie
+            // until init reaps it, so the group id can outlive stop() by a few milliseconds.
+            // Poll until it is gone; the whole group must still be gone within the deadline.
+            wait_group_gone(pid as u32);
         }
 
         #[test]
