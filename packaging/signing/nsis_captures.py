@@ -86,6 +86,7 @@ SELFTEST_CASES = (
     "a mimic: an ACL entry on a path that ends like the install folder",
     "a mimic: an ACL entry on a longer folder name",
     "a mimic: the vendor key's name in a longer key name",
+    "a mimic: a path that climbs out of the install folder with '..'",
     "a footprint that allows a file in the drivers folder: flagged anyway",
     "a footprint that allows a file in Windows\\Tasks: flagged anyway",
     "a footprint that allows a file in the Startup folder: flagged anyway",
@@ -102,6 +103,22 @@ SELFTEST_CASES = (
     "a footprint that allows a scheduled task: flagged anyway",
     "a footprint that allows a file association: flagged anyway",
     "a footprint that allows a firewall rule: flagged anyway",
+    "a footprint that allows a file under \\\\?\\c:\\windows: flagged anyway",
+    "a footprint that allows a file under c:/windows (forward slashes): flagged anyway",
+    "a footprint that allows a file under c:\\windows. (trailing dot): flagged anyway",
+    "a footprint that allows a file under 'c:\\windows ' (trailing space): flagged anyway",
+    "a footprint that allows a file under c:\\winnt: flagged anyway",
+    "a footprint that allows a path that climbs out of the install folder into Windows: flagged anyway",
+    "a footprint that allows a shell\\open\\command value: flagged anyway",
+    "a footprint that allows a shell\\runas\\command value: flagged anyway",
+    "a footprint that allows a Windows Defender exclusion: flagged anyway",
+    "a footprint that allows a value in HKCU\\Environment: flagged anyway",
+    "a footprint that allows a Command Processor AutoRun value: flagged anyway",
+    "a footprint that allows a BootExecute value: flagged anyway",
+    "a footprint that allows a ShellExecuteHooks value: flagged anyway",
+    "a footprint that allows a Windows NT Windows Load value: flagged anyway",
+    "a footprint that allows a Windows NT Windows Run value: flagged anyway",
+    "a footprint that allows BITS to be pointed at another binary: flagged anyway",
 )
 PROCMON_COLUMNS = ("Process Name", "PID", "Operation", "Path", "Detail")
 #: command interpreters and system tools an installer must not start (the declared footprint may allow one, by name, in allowed_child_processes, by a reviewed change)
@@ -136,27 +153,61 @@ def user_of(state: dict) -> str:
 #: association, startup entry, environment change or account) and the places a persistence or privilege change goes through. Review of the footprint file is the only protection for everything else.
 HARD_DENY_CATEGORIES = ("services", "drivers", "tasks", "firewall", "env", "wmi", "bits", "certs", "classes", "hives", "profiles", "startup")
 HARD_DENY_PATTERNS: Dict[str, List[str]] = {
-    "files": [r"[a-z]:\\windows\\.*",                                                        # System32, SysWOW64, drivers, tasks, everything under the Windows folder
+    "files": [r"[a-z]:\\(windows|winnt)(\\.*)?",                                                        # System32, SysWOW64, drivers, tasks, everything under the Windows folder
               r".*\\start menu\\programs\\startup\\.*"],
     "registry": [r".*\\currentversion\\(run|runonce|runonceex|runservices|runservicesonce)(\\.*)?", r".*\\currentversion\\policies\\explorer\\run(\\.*)?",
                  r".*\\windows nt\\currentversion\\winlogon(\\.*)?", r".*\\image file execution options(\\.*)?", r".*\\appinit_dlls",
                  r".*\\system\\(currentcontrolset|controlset\d+)\\services(\\.*)?", r".*\\shellex(\\.*)?", r".*\\classes\\clsid(\\.*)?", r".*\\classes\\\.[^\\]+(\\.*)?",
-                 r".*\\active setup\\installed components(\\.*)?"],
+                 r".*\\active setup\\installed components(\\.*)?",
+                 r".*\\shell\\(open|runas)\\command(\\.*)?", r".*\\windows defender\\exclusions(\\.*)?", r"(hkcu|hkey_current_user)\\environment(\\.*)?",
+                 r".*\\session manager\\environment(\\.*)?", r".*\\command processor(\\.*)?", r".*\\session manager\\(bootexecute|setupexecute)",
+                 r".*\\shellexecutehooks(\\.*)?", r".*\\windows nt\\currentversion\\windows\\(load|run)"],
 }
-#: what Windows does by itself and the tool allows without the footprint (a demand-start service whose recorded state changes)
-BUILTIN_NOISE: Dict[str, List[str]] = {"services": ["changed::bits"]}
+#: what Windows does by itself and the tool allows without the footprint: the recorded StartMode of the demand-start BITS service changes by itself on some machines. Nothing else about it: a service is
+#: recorded as 'PathName|StartMode|StartName', and only a CHANGE of the entry whose PathName and StartName are identical before and after, and whose StartMode is one of BITS_MODES on both sides, is noise.
+BUILTIN_NOISE: Dict[str, List[str]] = {"services": ["bits"]}
+BITS_MODES = ("manual", "auto", "delayed", "auto delayed", "delayed auto")
 _HARD = {k: [re.compile(p, re.I) for p in v] for k, v in HARD_DENY_PATTERNS.items()}
-_BUILTIN = {k: [Rule(p) for p in v] for k, v in BUILTIN_NOISE.items()}
+
+
+def _service_parts(value: Any) -> Optional[Tuple[str, str, str]]:
+    parts = str(value if value is not None else "").split("|")
+    return (parts[0], parts[1], parts[2]) if len(parts) == 3 else None
 
 
 def builtin_noise(category: str, item: dict) -> bool:
-    return any(r.allows(item) for r in _BUILTIN.get(category, []))
+    if category != "services" or str(item.get("key", "")).lower() not in BUILTIN_NOISE["services"]:
+        return False
+    before, after = _service_parts(item.get("before")), _service_parts(item.get("after"))
+    return bool(before and after and before[0] == after[0] and before[2] == after[2] and before[0] != "" and before[1].strip().lower() in BITS_MODES and after[1].strip().lower() in BITS_MODES)
+
+
+def norm_path(key: str) -> str:
+    """a Windows path as the system resolves it, for the matches that must not be fooled: forward slashes, the \\\\?\\ and \\\\.\\ prefixes, repeated separators, trailing dots and spaces of a name, '.' and '..'"""
+    k = str(key).replace("/", "\\")
+    for prefix in ("\\\\?\\", "\\\\.\\", "\\??\\"):
+        if k.lower().startswith(prefix):
+            k = k[len(prefix):]
+            break
+    out: List[str] = []
+    for seg in k.split("\\"):
+        if seg == "" and out:
+            continue
+        if seg == ".":
+            continue
+        if seg == "..":
+            if len(out) > 1:
+                out.pop()
+            continue
+        out.append(seg.rstrip(". ") if seg not in ("",) else seg)
+    return "\\".join(out).lower()
 
 
 def hard_denied(category: str, item: dict) -> bool:
     if category in HARD_DENY_CATEGORIES:
         return not builtin_noise(category, item)
-    return any(p.fullmatch(item["key"]) for p in _HARD.get(category, []))
+    keys = [item["key"]] + ([norm_path(item["key"])] if category in ("files", "acl") else [])
+    return any(p.fullmatch(k) for p in _HARD.get(category, []) for k in keys)
 
 
 def read_capture(folder: Path, name: str) -> Tuple[Optional[Path], Optional[str]]:

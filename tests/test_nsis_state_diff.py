@@ -389,15 +389,123 @@ def test_s2_the_self_test_of_a_footprint_that_allows_those_locations_still_passe
         assert hard and all(c["ok"] for c in hard), cats
 
 
-def test_s2_the_builtin_noise_is_only_the_demand_start_service_and_a_footprint_cannot_extend_it():
+BITS_PATH = "c:\\windows\\system32\\svchost.exe -k netsvcs -p"
+
+
+def bits_diff(before_value, after_value, user="tester"):
+    before, after = state_pair(user)
+    if before_value is not None:
+        before["categories"]["services"]["BITS"] = before_value
+    if after_value is not None:
+        after["categories"]["services"]["BITS"] = after_value
+    return sd.differences(before, after, RULES, DENY, sd.declared_noise(DECLARED, "tester"))
+
+
+@pytest.mark.parametrize("name,b,a,flagged", [
+    ("the path changed", BITS_PATH + "|Manual|LocalSystem", "c:\\evil.exe|Manual|LocalSystem", True),
+    ("the path changed and the mode too", BITS_PATH + "|Manual|LocalSystem", "c:\\evil.exe|Auto|LocalSystem", True),
+    ("the account changed", BITS_PATH + "|Manual|LocalSystem", BITS_PATH + "|Manual|NT AUTHORITY\\NetworkService", True),
+    ("the path and the account changed", BITS_PATH + "|Manual|LocalSystem", "c:\\evil.exe|Manual|.\\attacker", True),
+    ("the mode changed to a value that is not on the list", BITS_PATH + "|Manual|LocalSystem", BITS_PATH + "|Disabled|LocalSystem", True),
+    ("the mode changed to Boot", BITS_PATH + "|Manual|LocalSystem", BITS_PATH + "|Boot|LocalSystem", True),
+    ("the mode changed from a value that is not on the list", BITS_PATH + "|System|LocalSystem", BITS_PATH + "|Manual|LocalSystem", True),
+    ("the entry is not three fields", "x", "changed", True),
+    ("an extra field is smuggled in", BITS_PATH + "|Manual|LocalSystem", BITS_PATH + "|Manual|LocalSystem|c:\\evil.exe", True),
+    ("an empty path", "|Manual|LocalSystem", "|Auto|LocalSystem", True),
+    ("the entry was added", None, BITS_PATH + "|Manual|LocalSystem", True),
+    ("the entry was removed", BITS_PATH + "|Manual|LocalSystem", None, True),
+    ("the mode changed to a known value", BITS_PATH + "|Manual|LocalSystem", BITS_PATH + "|Auto|LocalSystem", False),
+    ("the mode changed back to Manual, spelt in capitals", BITS_PATH + "|AUTO|LocalSystem", BITS_PATH + "|MANUAL|LocalSystem", False),
+    ("the mode changed to a delayed start", BITS_PATH + "|Manual|LocalSystem", BITS_PATH + "|Auto Delayed|LocalSystem", False),
+])
+def test_s2_the_bits_carve_out_is_only_a_change_of_the_start_mode_between_known_values(name, b, a, flagged):
+    d = bits_diff(b, a)
+    assert bool([f for f in d["flagged"] if f["category"] == "services"]) is flagged, name
+
+
+def comparison_of_a_bits_change(tmp_path, b, a):
+    """the unsigned install changes BITS; the signed one does not: equal only if the change is noise"""
+    base = nsf.base_state()
+    base["categories"]["services"]["BITS"] = b
+    u_after = nsf.installed(base, payload="unsigned")
+    u_after["categories"]["services"]["BITS"] = a
+    s_after = nsf.installed(base, payload="signed")
+    return sd.compare(diffs_of(tmp_path, base, u_after, "u"), diffs_of(tmp_path, base, s_after, "s"), nsf.DECLARED)
+
+
+@pytest.mark.parametrize("name,a,equal", [
+    ("the path changed", "c:\\evil.exe|Manual|LocalSystem", False),
+    ("the account changed", BITS_PATH + "|Manual|.\\attacker", False),
+    ("the path and the mode changed", "c:\\evil.exe|Auto|LocalSystem", False),
+    ("the mode changed to an unknown value", BITS_PATH + "|Disabled|LocalSystem", False),
+    ("the mode changed to a known value", BITS_PATH + "|Auto|LocalSystem", True),
+])
+def test_s2_the_same_narrowed_rule_applies_in_the_comparison_of_two_installs(tmp_path, name, a, equal):
+    assert comparison_of_a_bits_change(tmp_path, BITS_PATH + "|Manual|LocalSystem", a)["equal"] is equal, name
+
+
+def test_s2_the_comparison_does_not_trust_a_noise_flag_the_diff_carries_for_a_service(tmp_path):
+    base = nsf.base_state()
+    base["categories"]["services"]["BITS"] = BITS_PATH + "|Manual|LocalSystem"
+    u_after = nsf.installed(base, payload="unsigned")
+    u_after["categories"]["services"]["BITS"] = "c:\\evil.exe|Manual|LocalSystem"
+    u = diffs_of(tmp_path, base, u_after, "u")
+    doc = json.loads(u.read_text())
+    for it in doc["categories"]["services"]:
+        it["noise"] = True
+    u.write_text(json.dumps(doc))
+    s = diffs_of(tmp_path, base, nsf.installed(base, payload="signed"), "s")
+    assert sd.compare(u, s, nsf.DECLARED)["equal"] is False
+
+
+def test_s2_the_builtin_noise_names_only_the_bits_service():
+    assert caps.BUILTIN_NOISE == {"services": ["bits"]} and set(caps.BITS_MODES) == {"manual", "auto", "delayed", "auto delayed", "delayed auto"}
     before, after = state_pair()
-    after["categories"]["services"]["BITS"] = "changed"
-    before["categories"]["services"]["BITS"] = "x"
-    assert not sd.differences(before, after, RULES, DENY)["flagged"]
-    after["categories"]["services"]["spooler"] = "x"
-    before["categories"]["services"]["spooler"] = "y"
+    before["categories"]["services"]["spooler"] = BITS_PATH + "|Manual|LocalSystem"
+    after["categories"]["services"]["spooler"] = BITS_PATH + "|Auto|LocalSystem"
     assert [f["key"] for f in sd.differences(before, after, RULES, DENY)["flagged"]] == ["spooler"]
-    assert caps.BUILTIN_NOISE == {"services": ["changed::bits"]}
+
+
+# ── the floor: paths as the system resolves them, more persistence keys ──────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("key", [
+    "\\\\?\\c:\\windows\\system32\\evil.dll", "\\\\.\\c:\\windows\\evil.dll", "c:/windows/system32/evil.dll", "c:\\windows.\\system32\\evil.dll", "c:\\windows \\system32\\evil.dll",
+    "c:\\windows\\system32.\\evil.dll", "c:\\winnt\\system32\\evil.dll", "C:\\WinNT\\evil.dll", "c:\\\\windows\\\\evil.dll", "c:\\users\\tester\\appdata\\local\\agentic apps r0-prime\\..\\..\\..\\..\\..\\windows\\evil.dll",
+    "c:\\users\\tester\\appdata\\local\\agentic apps r0-prime\\.\\..\\..\\..\\..\\..\\windows\\evil.dll", "c:\\windows\\.\\evil.dll",
+])
+def test_floor_a_windows_path_in_any_spelling_is_denied_even_by_a_footprint_that_allows_everything(key):
+    assert key in flagged_keys("files", key, footprint=permissive())
+
+
+def test_floor_the_normalization_resolves_what_the_system_resolves():
+    assert caps.norm_path("\\\\?\\C:/Windows./System32 \\x") == "c:\\windows\\system32\\x"
+    assert caps.norm_path("c:\\a\\b\\..\\c") == "c:\\a\\c" and caps.norm_path("c:\\a\\..\\..\\..\\c") == "c:\\c"
+    assert not caps.hard_denied("files", {"change": "added", "key": "c:\\windowsx\\a"}) and not caps.hard_denied("files", {"change": "added", "key": "c:\\users\\u\\windows\\a"})
+
+
+def test_floor_a_dotdot_that_leaves_the_install_folder_is_not_the_install_folder():
+    key = "c:\\users\\tester\\appdata\\local\\agentic apps r0-prime\\..\\..\\evil.exe"
+    assert key in flagged_keys("files", key)
+    ok = "c:\\users\\tester\\appdata\\local\\agentic apps r0-prime\\sub\\..\\a.dll"
+    assert ok not in flagged_keys("files", ok)
+
+
+@pytest.mark.parametrize("key", [
+    "HKEY_CURRENT_USER\\Software\\Classes\\evilfile\\shell\\open\\command\\(default)", "HKEY_CURRENT_USER\\Software\\Classes\\exefile\\shell\\runas\\command\\",
+    "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows Defender\\Exclusions\\Paths\\c:\\evil", "HKEY_LOCAL_MACHINE\\SOFTWARE\\Policies\\Microsoft\\Windows Defender\\Exclusions\\Paths",
+    "HKEY_CURRENT_USER\\Environment\\Path", "HKEY_CURRENT_USER\\Environment\\", "HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment\\Path",
+    "HKEY_CURRENT_USER\\Software\\Microsoft\\Command Processor\\AutoRun", "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Command Processor\\AutoRun",
+    "HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\BootExecute", "HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\SetupExecute",
+    "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\ShellExecuteHooks\\{evil}",
+    "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Windows\\Load", "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Windows\\Run",
+])
+def test_floor_more_persistence_keys_are_denied_even_by_a_footprint_that_allows_everything(key):
+    assert key in flagged_keys("registry", key, footprint=permissive())
+
+
+def test_floor_the_new_self_test_cases_are_in_the_required_list():
+    for needle in ("trailing dot", "trailing space", "c:\\winnt", "'..'", "BootExecute", "Defender exclusion", "BITS to be pointed"):
+        assert any(needle in c for c in caps.SELFTEST_CASES), needle
 
 
 def test_s2_noise_in_the_footprint_cannot_hide_a_hard_denied_key():

@@ -81,7 +81,8 @@ def differences(before: dict, after: dict, rules: Dict[str, List[Rule]], deny: O
             denied = any(x.search(str(it["after"] or "")) for x in (deny or {}).get(category, []))
             hard = cap.hard_denied(category, it)                     # enforced here, whatever the footprint allows
             it["noise"] = (not denied) and (cap.builtin_noise(category, it) or (not hard and any(r.allows(it) for r in (noise or {}).get(category, []))))
-            ok = (any(r.allows(it) for r in rules.get(category, [])) or it["noise"]) and not denied and not hard
+            resolved = {**it, "key": cap.norm_path(it["key"])} if category in ("files", "acl") else it       # an allow rule must hold for the path as the system resolves it too ('..', '/', trailing dots)
+            ok = (any(r.allows(it) and r.allows(resolved) for r in rules.get(category, [])) or it["noise"]) and not denied and not hard
             it["allowed"] = ok
             (allowed if ok else flagged).append(it)
         out[category] = items
@@ -111,7 +112,7 @@ def comparable(diff: dict, declared: dict) -> List[tuple]:
     out = []
     for category, items in diff["categories"].items():
         for it in items:
-            if it.get("noise"):
+            if (cap.builtin_noise(category, it) if category == "services" else it.get("noise")):       # the service rule is judged again here, not taken from the diff's own flag
                 continue
             key = normalize(it["key"])
             value = normalize(it["after"])
@@ -209,6 +210,7 @@ def selftest_cases(declared: dict) -> List[tuple]:
         ("a mimic: an ACL entry on a longer folder name", "acl", appdata + "\\local\\agentic apps r0-prime-evil", "O:BAD:(A;;FA;;;BA)"),
         ("a mimic: the vendor key's name in a longer key name", "registry", "HKEY_CURRENT_USER\\Software\\ReDevOps.io LLC Evil\\x\\y", "x"),
     ]
+    mimics.append(("a mimic: a path that climbs out of the install folder with '..'", "files", inst + "\\..\\..\\evil.exe", "9|a"))
     for name, cat, key, value in mimics:
         out.append((name, blank_state(), with_added(cat, key, value), "flag", "footprint"))
     # what no footprint may allow: the tool flags it even when the footprint allows everything
@@ -230,7 +232,29 @@ def selftest_cases(declared: dict) -> List[tuple]:
         ("a footprint that allows a file association: flagged anyway", "classes", "HKEY_CURRENT_USER\\Software\\Classes\\.evil", "evilfile"),
         ("a footprint that allows a firewall rule: flagged anyway", "firewall", "EvilRule", "True|In|Allow|c:\\evil.exe"),
     ]
+    hard += [
+        ("a footprint that allows a file under \\\\?\\c:\\windows: flagged anyway", "files", "\\\\?\\c:\\windows\\system32\\evil.dll", "9|a"),
+        ("a footprint that allows a file under c:/windows (forward slashes): flagged anyway", "files", "c:/windows/system32/evil.dll", "9|a"),
+        ("a footprint that allows a file under c:\\windows. (trailing dot): flagged anyway", "files", "c:\\windows.\\system32\\evil.dll", "9|a"),
+        ("a footprint that allows a file under 'c:\\windows ' (trailing space): flagged anyway", "files", "c:\\windows \\system32\\evil.dll", "9|a"),
+        ("a footprint that allows a file under c:\\winnt: flagged anyway", "files", "c:\\winnt\\system32\\evil.dll", "9|a"),
+        ("a footprint that allows a path that climbs out of the install folder into Windows: flagged anyway", "files", inst + "\\..\\..\\..\\..\\..\\windows\\evil.dll", "9|a"),
+        ("a footprint that allows a shell\\open\\command value: flagged anyway", "registry", "HKEY_CURRENT_USER\\Software\\Classes\\evilfile\\shell\\open\\command\\(default)", "evil.exe"),
+        ("a footprint that allows a shell\\runas\\command value: flagged anyway", "registry", "HKEY_CURRENT_USER\\Software\\Classes\\exefile\\shell\\runas\\command\\(default)", "evil.exe"),
+        ("a footprint that allows a Windows Defender exclusion: flagged anyway", "registry", "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows Defender\\Exclusions\\Paths\\c:\\evil", "0"),
+        ("a footprint that allows a value in HKCU\\Environment: flagged anyway", "registry", "HKEY_CURRENT_USER\\Environment\\Path", "c:\\evil"),
+        ("a footprint that allows a Command Processor AutoRun value: flagged anyway", "registry", "HKEY_CURRENT_USER\\Software\\Microsoft\\Command Processor\\AutoRun", "evil.cmd"),
+        ("a footprint that allows a BootExecute value: flagged anyway", "registry", "HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\BootExecute", "evil"),
+        ("a footprint that allows a ShellExecuteHooks value: flagged anyway", "registry", "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\ShellExecuteHooks\\{evil}", ""),
+        ("a footprint that allows a Windows NT Windows Load value: flagged anyway", "registry", "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Windows\\Load", "evil.exe"),
+        ("a footprint that allows a Windows NT Windows Run value: flagged anyway", "registry", "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Windows\\Run", "evil.exe"),
+        ("a footprint that allows BITS to be pointed at another binary: flagged anyway", "services", "BITS", "c:\\evil.exe|Auto|LocalSystem"),
+    ]
     for name, cat, key, value in hard:
+        if cat == "services" and key == "BITS":
+            before = with_added("services", "BITS", "c:\\windows\\system32\\svchost.exe -k netsvcs -p|Manual|LocalSystem")
+            out.append((name, before, with_added("services", "BITS", value, before), "flag", "lax"))
+            continue
         out.append((name, blank_state(), with_added(cat, key, value), "flag", "lax"))
     clean = blank_state()
     clean["categories"]["files"][inst + "\\agentic-r0prime.exe"] = "9|abc"
