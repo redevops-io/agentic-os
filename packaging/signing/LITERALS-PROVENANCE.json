@@ -74,6 +74,43 @@
         "type": "file_sha256",
         "file": "r0prime/candidate/evidence-macos-arm64-unsigned-final3/release-manifest.json"
       }
+    },
+    {
+      "value": "9b697f65ecc2d9b0152f5ee96d72dde522a7827690349d9307935dacf40f42ec",
+      "kind": "sha256",
+      "meaning": "7z2606-x64.exe, the 7-Zip 26.06 setup that the credential-free jobs verify-containers and verify-signed install before they open the repackaged archives",
+      "source": "the digest GitHub publishes for the asset 7z2606-x64.exe of the ip7z/7zip release 26.06 (gh api repos/ip7z/7zip/releases/tags/26.06, asset field digest; re-derive: download https://github.com/ip7z/7zip/releases/download/26.06/7z2606-x64.exe and sha256 it); enforced by the Provision 7-Zip steps of windows-signing-r0prime.yml; entered the repository in 25f9752f",
+      "check": {
+        "type": "repo_text_in_files",
+        "files": [
+          ".github/workflows/windows-signing-r0prime.yml"
+        ]
+      }
+    },
+    {
+      "value": "036a00d478ef81f4b4b85fb37b0f934d558341f3f51aa7d36d2a26454740e625",
+      "kind": "sha256",
+      "meaning": "7z2606-arm64.exe, the 7-Zip 26.06 setup that the arm64 credential-free jobs install before they open the repackaged archives",
+      "source": "the digest GitHub publishes for the asset 7z2606-arm64.exe of the ip7z/7zip release 26.06 (gh api repos/ip7z/7zip/releases/tags/26.06, asset field digest; re-derive: download https://github.com/ip7z/7zip/releases/download/26.06/7z2606-arm64.exe and sha256 it); enforced by the Provision 7-Zip steps of windows-signing-r0prime-arm64.yml; entered the repository in 25f9752f",
+      "check": {
+        "type": "repo_text_in_files",
+        "files": [
+          ".github/workflows/windows-signing-r0prime-arm64.yml"
+        ]
+      }
+    },
+    {
+      "value": "dc6db7347907d23743d13af935d3c10e8b3490acdf542115f578838227da0dab",
+      "kind": "sha256",
+      "meaning": "OpenJDK21U-jdk_aarch64_mac_hotspot_21.0.5_11.tar.gz (Temurin 21.0.5+11, macOS aarch64), the JDK of the credentialed signing jobs; the procedure document writes it only as the abbreviation dc6db734...",
+      "source": "the checksum Adoptium publishes next to the asset (https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.5%2B11/OpenJDK21U-jdk_aarch64_mac_hotspot_21.0.5_11.tar.gz.sha256.txt); enforced by the Provision tools - JDK step of both signing workflows; entered the repository in d8a4a0ab",
+      "check": {
+        "type": "repo_text_in_files",
+        "files": [
+          ".github/workflows/windows-signing-r0prime.yml",
+          ".github/workflows/windows-signing-r0prime-arm64.yml"
+        ]
+      }
     }
   ],
   "not_in_these_files": [
