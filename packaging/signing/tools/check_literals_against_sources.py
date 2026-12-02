@@ -7,7 +7,8 @@ Unlike the unit test, which only checks the repository for self-consistency when
 cannot be verified: a source file that is missing counts as a failure, not as a skip. Exit 0 only when every entry was verified by at least one
 check. Exit 2: bad usage or no source root. Standard library plus /usr/bin/ssh-keygen; no network.
 A `check` is an object or a list of objects: repo_file_sha256 (file in the repository), ssh_keygen_fingerprint (a public key file in the
-repository, fingerprint printed by ssh-keygen -lf), file_sha256 / text_in_files (files under SOURCES_ROOT).
+repository, fingerprint printed by ssh-keygen -lf), file_sha256 / text_in_files (files under SOURCES_ROOT),
+repo_text_in_files (files in the repository: a pin that a workflow enforces against a published digest).
 """
 from __future__ import annotations
 
@@ -70,6 +71,15 @@ def verify(entries: list, root: Path, repo: Path) -> list[str]:
                         ok += 1
                     else:
                         problems.append(f"{v[:16]}: not found in {rel}")
+            elif t == "repo_text_in_files":
+                for rel in c["files"]:
+                    f = repo / rel
+                    if not f.is_file():
+                        problems.append(f"{v[:16]}: repository file {rel} is missing")
+                    elif v in f.read_text(errors="replace"):
+                        ok += 1
+                    else:
+                        problems.append(f"{v[:16]}: not found in repository file {rel}")
             else:
                 problems.append(f"{v[:16]}: unknown check type {t!r}")
         if ok == 0 and not any(p.startswith(v[:16]) for p in problems):

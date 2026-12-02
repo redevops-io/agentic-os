@@ -29,10 +29,13 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 NAMESPACE = "redevops-presign@v1"
+#: the owner's signature on the report of the release-scope gate (gate_retention.py --scope release --out): the publication step requires it, bound to the same post-sign record it verifies
+REPORT_NAMESPACE = "redevops-release-gate@v1"
 PRINCIPAL = "redevops-release"
 #: the release key the manifest is signed with (packaging/signing/release-signing-key.pub); the record is signed with the same key under another namespace
 RELEASE_KEY_FINGERPRINT = "SHA256:wUoE8wxKJpmtTH7GqWXMIl9/BW0SH1Isc5/w9HEiwqA"
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
+WINDOWS_LINKED = ("windows-x64 (msi)", "windows-x64 (nsis exe)")
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
 HERE = Path(__file__).resolve().parent
 
@@ -59,7 +62,7 @@ def retention(repo: str):
     return mod, path
 
 
-def check_signature(record: str, sig: str, pubkey: str, fingerprint: str) -> None:
+def check_signature(record: str, sig: str, pubkey: str, fingerprint: str, namespace: str = NAMESPACE) -> None:
     for p in (record, sig, pubkey):
         if not os.path.isfile(p):
             raise Refuse(f"{p} is not a file: a record needs its signature and the public key")
@@ -69,9 +72,9 @@ def check_signature(record: str, sig: str, pubkey: str, fingerprint: str) -> Non
     key = Path(pubkey).read_text(encoding="utf-8").strip().splitlines()[0]
     with tempfile.TemporaryDirectory() as tmp:
         signers = Path(tmp) / "allowed_signers"
-        signers.write_text(f'{PRINCIPAL} namespaces="{NAMESPACE}" {key}\n', encoding="utf-8")
+        signers.write_text(f'{PRINCIPAL} namespaces="{namespace}" {key}\n', encoding="utf-8")
         with open(record, "rb") as f:
-            r = subprocess.run(["ssh-keygen", "-Y", "verify", "-f", str(signers), "-I", PRINCIPAL, "-n", NAMESPACE, "-s", sig], stdin=f, capture_output=True, text=True)
+            r = subprocess.run(["ssh-keygen", "-Y", "verify", "-f", str(signers), "-I", PRINCIPAL, "-n", namespace, "-s", sig], stdin=f, capture_output=True, text=True)
     if r.returncode != 0:
         raise Refuse(f"the signature does not verify (record altered, wrong key or wrong namespace): {(r.stdout + r.stderr).strip()[:160]}")
 
@@ -294,6 +297,54 @@ def windows_link_check(record_path: str, link_path: str, results_path: str) -> L
     return problems
 
 
+def gate_report_problems(report_path: str, sig: str, pubkey: str, fingerprint: str, record_path: str, repo: str, commit: str, require_gate: List[str]) -> List[str]:
+    """The publication step's evidence that the release-scope gate ran on THIS post-sign record: the report of `gate_retention.py --scope release` is signed by the owner (the release key,
+    namespace REPORT_NAMESPACE), was made by this checkout's gate and manifest, names the sha256 of the very record file the publication verified (and says it checked that record's owner
+    signature and its signed links), is of this commit, names the signed installers the record links, holds every release-scope unit as satisfied (or excepted by an exception bound to this
+    candidate and signed by the owner), and holds the gates named by --require-gate."""
+    check_signature(report_path, sig, pubkey, fingerprint, REPORT_NAMESPACE)
+    problems: List[str] = []
+    try:
+        rep = json.loads(Path(report_path).read_text(encoding="utf-8"))
+        rec = json.loads(Path(record_path).read_text(encoding="utf-8"))
+    except ValueError as e:
+        raise Refuse(f"the report or the record is not JSON: {e}")
+    gr, gr_path = retention(repo)
+    manifest = json.loads((Path(repo) / "packaging" / "acceptance" / "required_gates.json").read_text(encoding="utf-8"))
+    need(rep.get("scope") == "release", f"the report is of scope {rep.get('scope')!r}, not release", problems)
+    need(rep.get("verdict") in ("QUALIFIED", "QUALIFIED WITH LISTED EXCEPTIONS") and rep.get("blocking") == [], f"the release-scope verdict is {rep.get('verdict')!r} with blocking findings", problems)
+    need(rep.get("tool_sha256") == sha256_file(str(gr_path)), "the report was made by another version of gate_retention.py than the one in this checkout", problems)
+    need((rep.get("evidence_record") or {}).get("manifest_sha256") == gr.manifest_digest(manifest), "the report was made against another required_gates.json than the one in this checkout", problems)
+    need(rep.get("post_sign_record_sha256") == sha256_file(record_path), "the report was made with another post-sign record than the one this publication verifies", problems)
+    need(rep.get("post_sign_authenticated") is True, "the report does not say that the gate verified the post-sign record's owner signature", problems)
+    need(rep.get("candidate_commit") == commit and (rec.get("candidate") or {}).get("commit") == commit, "the report or the record is of another commit than the one published", problems)
+    links = rec.get("signed_links") or {}
+    ev = rep.get("evidence_record") or {}
+    need(rec.get("stage") == "postsign", "the record is not a post-sign record", problems)
+    for variant in WINDOWS_LINKED:                       # an empty or partial signed_links must not make the installer match below vacuous
+        need(isinstance(links.get(variant), dict) and HEX64.match(str(links[variant].get("signed_sha256"))) is not None, f"the record links no signed {variant}", problems)
+    named_tools = rep.get("nsis_tools_sha256")
+    need(isinstance(named_tools, dict) and bool(named_tools), "the report does not name the sha256 of the NSIS verification's tools (nsis_tools_sha256)", problems)
+    for name in ("nsis_captures.py", "nsis_state_diff.py", "nsis-declared-footprint.json"):
+        here = Path(repo) / "packaging" / "signing" / name
+        need(isinstance(named_tools, dict) and here.is_file() and named_tools.get(name) == sha256_file(str(here)),
+             f"{name}: the report was made with another version than this checkout's (or the file is missing)", problems)
+    for variant, link_ in links.items():
+        need((ev.get("signed_artifacts") or {}).get(variant) == link_.get("signed_sha256") and (ev.get("candidate_artifacts") or {}).get(variant) == link_.get("unsigned_sha256"),
+             f"{variant}: the report names other installers than the post-sign record links", problems)
+    satisfied = {(g.get("gate"), g.get("variant")) for g in rep.get("satisfied_gates", [])}
+    excepted = {(e.get("gate"), e.get("variant")): e for e in rep.get("excepted", [])}
+    for unit in gr.expected_units(manifest, "release"):
+        need(unit in satisfied or unit in excepted, f"release-scope unit not satisfied in the report: {unit[0]} on {unit[1]}", problems)
+    for gate in require_gate:
+        need(any(g == gate for g, _ in satisfied | set(excepted)), f"the gate {gate} is not in the report", problems)
+    for key, e in excepted.items():
+        signed = (links.get(e.get("variant")) or {}).get("signed_sha256") or (ev.get("signed_artifacts") or {}).get(e.get("variant"))
+        need(e.get("candidate_commit") == commit and e.get("installer_sha256") == signed and str(e.get("approver", "")).startswith("release key SHA256:"),
+             f"exception on {key[0]} ({key[1]}) is not bound to this candidate and signed by the owner", problems)
+    return problems
+
+
 def make_arm64(a: argparse.Namespace) -> dict:
     """The separate record of the Windows arm64 (Store track) build: its own commit, installers, payloads and Store-track results. Never the seven-variant record."""
     gr, _ = retention(a.repo)
@@ -366,6 +417,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     wl = sub.add_parser("windows-link-check")
     for n in ("record", "link", "results"):
         wl.add_argument("--" + n, required=True)
+    gc = sub.add_parser("gate-report-check")
+    for n in ("report", "sig", "pubkey", "record", "repo", "commit"):
+        gc.add_argument("--" + n, required=True)
+    gc.add_argument("--fingerprint", default=RELEASE_KEY_FINGERPRINT)
+    gc.add_argument("--require-gate", action="append", default=[])
     mc = sub.add_parser("manifest-check")
     mc.add_argument("--manifest", required=True)
     mc.add_argument("--record", required=True)
@@ -386,6 +442,12 @@ def main(argv: Optional[List[str]] = None) -> int:
             for p in problems:
                 print("WINDOWS SIGNING LINK REFUSED: " + p, file=sys.stderr)
             print("" if problems else "the Windows signing link and the post-signing qualification agree with the post-sign record")
+            return 1 if problems else 0
+        if a.cmd == "gate-report-check":
+            problems = gate_report_problems(a.report, a.sig, a.pubkey, a.fingerprint, a.record, a.repo, a.commit, a.require_gate)
+            for p in problems:
+                print("RELEASE GATE REPORT REFUSED: " + p, file=sys.stderr)
+            print("" if problems else "the release-scope gate ran on this post-sign record: " + sha256_file(a.record))
             return 1 if problems else 0
         if a.cmd == "manifest-check":
             problems = manifest_check(a.manifest, a.record)
