@@ -113,6 +113,20 @@ jobs:
           find dist -type f \( -name '*.deb' -o -name '*.AppImage' -o -name '*.msi' \
             -o -name '*.exe' -o -name '*.dmg' \) -exec cp {} release/ \;
           ls -la release/
+      # The release text is a fixed text, written here, scanned below and published as the body. GitHub is not asked to generate any notes:
+      # generated notes name the pull-request authors, and GitHub adds them AFTER the scan, so they would reach the page unscanned.
+      - name: Release notes (a fixed text; nothing is generated)
+        run: |
+          cat > release-notes.md <<'NOTES'
+          **ReDevOps Agentic Apps — desktop control surface.** Native installers for Linux, Windows and macOS.
+
+          These builds are **not yet code-signed/notarized**:
+          - **macOS**: right-click the app → **Open** (once) to bypass Gatekeeper.
+          - **Windows**: SmartScreen → **More info → Run anyway**.
+
+          The desktop app is the control surface; the Runtime/app services deploy separately (see
+          https://redevops.io/projects/apps-install).
+          NOTES
       - name: Privacy gate - what opens the installers
         run: sudo apt-get update -qq && sudo apt-get install -y -qq 7zip msitools squashfs-tools
       # Nothing is published with a finding (scripts/release/privacy_scan.py; it never prints a matched value). The scanned directory is the
@@ -122,18 +136,30 @@ jobs:
           PRIVACY_DENYLIST: ${{ secrets.PRIVACY_DENYLIST }}
           PRIVACY_PUBLIC_EMAILS: ${{ vars.PRIVACY_PUBLIC_EMAILS }}
         run: python3 -I scripts/release/privacy_scan.py scan --require-open --require-denylist release
+      - name: Privacy gate - no personal or secret data in the release notes about to be published
+        env:
+          PRIVACY_DENYLIST: ${{ secrets.PRIVACY_DENYLIST }}
+          PRIVACY_PUBLIC_EMAILS: ${{ vars.PRIVACY_PUBLIC_EMAILS }}
+        run: python3 -I scripts/release/privacy_scan.py scan --require-denylist release-notes.md
       - name: Publish installers to the GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: release/*
           fail_on_unmatched_files: false
-          generate_release_notes: true
-          body: |
-            **ReDevOps Agentic Apps — desktop control surface.** Native installers for Linux, Windows and macOS.
-
-            These builds are **not yet code-signed/notarized**:
-            - **macOS**: right-click the app → **Open** (once) to bypass Gatekeeper.
-            - **Windows**: SmartScreen → **More info → Run anyway**.
-
-            The desktop app is the control surface; the Runtime/app services deploy separately (see
-            https://redevops.io/projects/apps-install).
+          generate_release_notes: false
+          body_path: release-notes.md
+      # The page is public now; if it is not the text that was scanned, say so loudly (nothing else can be done from here).
+      - name: Verify the published notes are the scanned text
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME" --jq .body > published-notes.txt
+          python3 -I - <<'PY'
+          import sys
+          scanned = open("release-notes.md", encoding="utf-8").read().replace("\r\n", "\n").strip()
+          published = open("published-notes.txt", encoding="utf-8").read().replace("\r\n", "\n").strip()
+          if scanned != published:
+              print("::error::the published release notes are not the text that was scanned; they are public NOW: tell the owner")
+              sys.exit(1)
+          print("the published release notes are the scanned text")
+          PY

@@ -38,6 +38,11 @@ python3 scripts/cut_release.py publish   vX.Y.Z --commit $C --notes NOTES.md # b
 python3 scripts/cut_release.py verify    vX.Y.Z                              # the published assets: run before deploying from a release
 ```
 
+`NOTES.md` is written by hand and is published as the release text, so scan it first, with the private denylist set
+(`PRIVACY_DENYLIST_FILE=<file> python3 scripts/release/privacy_scan.py scan --require-denylist NOTES.md`). That step is a
+procedure: `cut_release.py publish` does not run it. Never use GitHub's generated notes (`--generate-notes`,
+`generate_release_notes`): they name the pull-request authors and are written after any scan.
+
 `publish` makes the release public only after the assets downloaded back from the draft match their checksum, hold what
 the tagged source builds and run in WebAssembly Python. It then builds and signs the images and waits for success. If the
 image run fails after publication, fix the cause and run `images vX.Y.Z` (the build is of the tag).
@@ -92,5 +97,6 @@ or an SBOM is missing or differs. Do not point the download page at a release un
 
 - The GitHub "Latest release" is `v0.3.7`; tags `v0.3.8` through `v0.3.27` have no Release object.
   Creating the next release with `--latest` fixes the badge. Backfilling the intermediate tags is optional
-  (`gh release create vA.B.C --verify-tag --generate-notes --latest=false`).
+  (write a notes file by hand, scan it as above, then `gh release create vA.B.C --verify-tag --notes-file NOTES.md --latest=false`;
+  not `--generate-notes`, which names the pull-request authors).
 - `pyproject.toml` is at `0.2.4`. Releasing the next version per the checklist above brings it in line.
