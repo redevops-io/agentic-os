@@ -1,6 +1,7 @@
 """The Windows prebuild manifest, the Authenticode digest and the payload comparison: each is tested on synthetic PE files, and every control has a negative control."""
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import struct
@@ -352,3 +353,25 @@ def test_the_installed_uninstaller_command_accepts_only_the_qualified_one_signed
     assert wpc.main(args) == 1
     f.write_bytes(b"not an exe")
     assert wpc.main(args) == 1
+
+
+def test_the_names_a_real_build_produces_two_launchers_get_their_own_roles(world, tmp_path):
+    """Found on a Windows runner: the MSI build and the NSIS build each make a launcher, so the payloads are two launchers, a sidecar and an uninstaller."""
+    payloads = tmp_path / "real-payloads"
+    payloads.mkdir()
+    requests = []
+    for kind, code in (("launcher", b"launcher msi"), ("launcher", b"launcher nsis"), ("sidecar", b"sidecar"), ("uninstaller", b"uninstall")):
+        data = make_pe(code, overlay=b"ARCHIVE" * 4)
+        digest = hashlib.sha256(data).hexdigest()
+        name = f"{kind}-{digest}.exe"
+        (payloads / name).write_bytes(data)
+        requests.append(f"{digest}  {name}")
+    (tmp_path / "REQ.sha256").write_text("\n".join(requests) + "\n")
+    ns = type("A", (), {})()
+    ns.arch, ns.repo, ns.commit, ns.tree, ns.run_id, ns.run_attempt, ns.workflow_sha = "x64", str(world.repo), world.commit, world.tree, "9", "1", "f" * 40
+    ns.installers, ns.payloads, ns.requests, ns.state = str(world.installers), str(payloads), str(tmp_path / "REQ.sha256"), str(world.state)
+    m = wpm.build(ns)
+    assert sorted(p["role"] for p in m["payloads"]) == ["launcher-1", "launcher-2", "nsis-uninstaller", "sidecar"]
+    assert len({p["sha256"] for p in m["payloads"]}) == 4
+    again = wpm.build(ns)                                  # the same files give the same roles
+    assert {p["sha256"]: p["role"] for p in again["payloads"]} == {p["sha256"]: p["role"] for p in m["payloads"]}

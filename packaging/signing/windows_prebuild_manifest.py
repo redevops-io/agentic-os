@@ -16,6 +16,7 @@ certificate table at the end (padded to 8 bytes). The digest below is a sha256 o
 have the same digest, and any other change to the file changes it. The padding is normalized by dropping at most 7 trailing zero bytes before the certificate table, on both
 sides. Data appended after the last section (the PyInstaller archive of the sidecar is such an overlay) is part of the digest."""
 import argparse
+import collections
 import hashlib
 import json
 import os
@@ -144,6 +145,14 @@ def build(a: argparse.Namespace) -> dict:
         if has_signature(path):
             raise Refuse(f"payload {name} is already signed: a prebuild makes unsigned files")
         payloads.append({"role": role_of(name), "name": name, "size": os.path.getsize(path), "sha256": digest, "authenticode_digest": authenticode_digest(path)})
+    # the MSI build and the NSIS build each make their own launcher (found on a Windows runner): the same kind twice gets an ordinal, in the
+    # order of the file names, so that every payload has its own role and the roles stay the same for the same set of files
+    kinds = collections.Counter(p["role"] for p in payloads)
+    seen_kind: Dict[str, int] = {}
+    for p in payloads:
+        if kinds[p["role"]] > 1:
+            seen_kind[p["role"]] = seen_kind.get(p["role"], 0) + 1
+            p["role"] = f"{p['role']}-{seen_kind[p['role']]}"
     if len({p["role"] for p in payloads}) != len(payloads):
         raise Refuse("two payloads have the same role")
     installers = {}
