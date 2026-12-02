@@ -9,6 +9,15 @@ No curated changelog is kept. History:
 - Release procedure and known drift between `pyproject.toml`, tags and release objects: [docs/RELEASING.md](docs/RELEASING.md).
 - Downstream pins: `mission-sdk` `COMPATIBILITY.md`.
 
+## Desktop 0.1.10 (the screens follow what waits; failure states are said)
+
+- **Projects UI 0.5.5:** the screens follow what waits for you (Today, Approvals, Attention), failure states are shown instead of an empty screen, approval records from outside are shown as untrusted, and Sidekick quotations say where they come from.
+- **Health and counts:** a real installation shows no invented remediation, health has explicit states, and a count says when it is not known (#980).
+- **Damaged records:** a damaged approval record or capture store is explained and left as it is, an unreadable one is a typed unavailable state, and a saved reminder shows after a restart (#985, #995).
+- **About:** an ARM64 build names `windows-arm64`, not `windows-x64` (#982).
+- **Windows uninstall:** the NSIS uninstaller removes the product's own registry key (`HKCU\Software\ReDevOps.io LLC\Agentic Apps R0-prime`), and the vendor key when nothing else is under it (#1005). Files that an older version installed can remain after an upgrade followed by an uninstall; candidate acceptance lists them.
+- Carried from 0.1.9 (unchanged): the Windows setup and the macOS and Linux packages, the model-address authorization, your context and your documents.
+
 ## Desktop 0.1.9 (what waits for you is said truthfully)
 
 - **Fixed:** with an agent proposal waiting in Approvals, Sidekick's "What needs me today?", the Today headline and the Attention view said "Nothing needs you right now" (found by an independent retest of the published 0.1.8 and 0.1.7). One reader of what waits for the person (`agentic_os/projects/pending.py`; states ok, unavailable, stale, forbidden) now serves `/api/approvals`, Sidekick, Today, Attention, the Portfolio and Missions dashboards and the tray tooltip. When it cannot be read, the app says "I cannot tell right now" with the reason, never "nothing"; only the local owner's items are counted; the proposals of a disconnected agent can only be dismissed.
