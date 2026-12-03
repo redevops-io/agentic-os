@@ -87,6 +87,13 @@ def build_write_registry(*, crm: Optional[CrmWritePort] = None,
     """Register the write capabilities whose backend is provided, onto a new or given registry."""
     reg = registry or CapabilityRegistry()
     if crm is not None:
+        # ``crm.request_outreach_send`` is the first-generation send seam: a port of the integrator's own sends it, with none of the consent, provider-policy,
+        # connection, grant or outbox checks of the outbound boundary (``comms.send``, agent_gateway/outbound_capabilities.py). In the production profile a port
+        # must say it is itself behind that boundary; the supported way to send is ``comms.send``.
+        from agentic_os.mission.profile import ProfileError, is_production   # noqa: PLC0415
+        if is_production() and not getattr(crm, "governed_by_outbound_boundary", False):
+            raise ProfileError("the production profile does not register crm.request_outreach_send over a port that is not behind the outbound boundary: "
+                               "use comms.send (agent_gateway/outbound_capabilities.py)")
         reg.register(CRM_PREPARE_OUTREACH,
                      lambda req, env: _guard(lambda: crm.prepare_outreach(dict(req.arguments)), req))
         reg.register(CRM_REQUEST_OUTREACH_SEND,

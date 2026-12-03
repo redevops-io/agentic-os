@@ -254,3 +254,16 @@ Corresponding Source) is untouched and stays OPEN. Known, accepted regression: t
 "Partly sample" chip, the fixed-wording connect/propose/remove-source flows) — none of that work is on the public repository, so none of it ships until it is redone and, this time, actually pushed. The superseded local-only chain's artifacts
 are kept in the repository as history (`packaging/projects_ui.lock.json`'s `previous_pin`).
 Tests: `tests/test_projects_ui_pin.py`, `tests/test_ui_bundle_source_record.py`, `tests/test_fetch_projects_ui.py`.
+
+## runtime-contracts v0.3.18 and discovery-runtime v0.1.22 (integration foundation, 2026-11-30)
+
+Applies to the integration-foundation branches (`feat/int-i3-context-on-0.6.0`, `feat/int-i4-w1-lead-followup`) and nothing that ships in 0.6.0 or the desktop release.
+`pyproject.toml`, `uv.lock`, `integrations/voice-pipecat/uv.lock`, `packaging/git-pins.json`, `.github/workflows/native-core.yml`, `tests/test_packaging_pins.py`, `scripts/build_component_licence_inventory.py` (and the inventory
+it generates) and the Schedule C line of `LICENSING.md` move runtime-contracts from **v0.3.17** to **v0.3.18** (tag object `3ad63bb0`, commit `fa5f31a1`, tree `8565e1f6`; no committed `build/` or `dist/`, so
+`committed_build_dirs` stays empty; the only dependency is `pyyaml`) and discovery-runtime from **v0.1.21** to **v0.1.22** (tag object `3edf41c1`, commit `0f4d75a9`; v0.1.21 with only `pyproject.toml`
+(version, pin, comment), `__version__` and `CHANGELOG.md` changed; the suite, 73 tests, passes against runtime-contracts v0.3.18). discovery-runtime requires its runtime-contracts exactly, so the two move together.
+v0.3.18 adds the opt-in `runtime_contracts.graph`, `.integration` and `.business` modules, which `agentic_os.integration` and `agentic_os.integrations.business` import; nothing else this repository imports changed in kind.
+
+Two facts for whoever builds from these pins. The discovery-runtime tag v0.1.22 was created in a local clone on 2026-11-30 and must be pushed to `github.com/redevops-io/discovery-runtime` before `build_git_wheels.py`
+or `pip install` can resolve it. The lock entries were edited by hand to exactly the lines uv writes (uv cannot resolve a tag that is not published); run `uv lock --check` once the tag exists.
+The wheelhouse, SBOM and notices are not regenerated here.

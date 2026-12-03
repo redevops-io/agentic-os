@@ -43,17 +43,22 @@ OPEN_BY_DESIGN = {
         "exchanges a code with its PKCE verifier, or rotates a refresh token: the secret presented is the credential",
     ("agent_gateway/oauth_http.py", "POST /oauth/revoke", "revoke"):
         "RFC 7009: ends only a token the caller both holds and was issued; the answer says nothing about whether it existed",
+    ("integration/webhook_route.py", "POST /api/webhooks/{provider}", "_webhook_post"):
+        "a provider's event delivery: the provider holds no bearer token, the request is accepted only with a valid per-provider "
+        "signature (checked before any other work), and all it can do is append an observation to the inbox; opt-in "
+        "(AGENTIC_OS_WEBHOOKS=1), mounted nowhere otherwise (tests/test_integration_webhooks.py)",
     ("projects/approval_pages.py", "POST /approvals/signin", "_signin"):
         "the sign-in itself: it verifies a configured credential, is refused cross-origin and over plain HTTP, and rate limits "
         "failures (tests/test_approval_pages.py)",
 }
 
 
-def test_the_open_by_design_routes_exist_and_are_exactly_the_clients_oauth_routes_and_the_sign_in():
+def test_the_open_by_design_routes_exist_and_are_exactly_the_clients_oauth_routes_the_sign_in_and_the_signed_webhook():
     from agentic_os.agent_gateway.oauth_http import OPEN_ROUTES
     from agentic_os.projects.approval_pages import OPEN_ROUTES as SIGN_IN
+    from agentic_os.integration.webhook_route import OPEN_ROUTES as WEBHOOK
     assert {r["route"] for r in inv.kernel_routes() if (r["file"], r["route"], r["handler"]) in OPEN_BY_DESIGN} == {
-        f"{method} {path}" for method, path in OPEN_ROUTES | SIGN_IN if method == "POST"} == {k[1] for k in OPEN_BY_DESIGN}
+        f"{method} {path}" for method, path in OPEN_ROUTES | SIGN_IN | WEBHOOK if method == "POST"} == {k[1] for k in OPEN_BY_DESIGN}
 
 
 def test_kernel_unauthenticated_write_routes_are_pinned_and_only_shrink():

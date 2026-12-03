@@ -1,0 +1,70 @@
+# Integration status by provider and aspect: how far each claim has actually been tested.
+#
+# Classes (a claim is promoted only by recorded evidence of that class; never on mocks):
+#   fixture-tested         tested against fixtures, simulators or canned responses in this repository
+#   real-service-tested    exercised in a recorded run against a real service (a self-hosted core, a provider API) with synthetic data
+#   provider-sandbox-tested exercised in a recorded run against the provider's own sandbox or test environment
+#   production-verified    recorded evidence of real production use
+#
+# Everything below was added with integration phase I-1 and is fixture-tested: signatures are produced by the test with the
+# provider's documented scheme and checked by our code; no provider was contacted. This file does not re-grade older evidence
+# (for example the recorded Twenty and Chatwoot runs of their REST clients); it covers the webhook, consent, outbox and policy
+# aspects added here. Phase I-2 added the business-contract and identity items at the end, on the same terms (fixtures only).
+# tests/test_integration_foundation.py checks the vocabulary and that each item's evidence file exists.
+contract_version: integration-status/v1
+classes: [fixture-tested, real-service-tested, provider-sandbox-tested, production-verified]
+items:
+
+  # ── webhook ingress: verifier, durable inbox, route ──
+  - {provider: meta, aspect: webhook.ingress, class: fixture-tested, evidence: [tests/test_integration_webhooks.py], note: "X-Hub-Signature-256 over the raw body and the hub.challenge handshake; serves whatsapp, messenger, instagram, facebook"}
+  - {provider: telegram, aspect: webhook.ingress, class: fixture-tested, evidence: [tests/test_integration_webhooks.py], note: "secret-token header; update_id dedup; the scheme is not a MAC over the body"}
+  - {provider: stripe, aspect: webhook.ingress, class: fixture-tested, evidence: [tests/test_integration_webhooks.py], note: "timestamp + v1 HMAC, 5 minute tolerance, several v1 for secret rolling"}
+  - {provider: generic, aspect: webhook.ingress, class: fixture-tested, evidence: [tests/test_integration_webhooks.py], note: "HMAC-SHA256 over the raw body"}
+  - {provider: chatwoot, aspect: webhook.ingress, class: fixture-tested, evidence: [tests/test_integration_webhooks.py], note: "scheme taken from a prior reading of the provider source and not checked against a live Chatwoot here"}
+  - {provider: twenty, aspect: webhook.ingress, class: fixture-tested, evidence: [tests/test_integration_webhooks.py], note: "scheme taken from a prior reading of the provider source and not checked against a live Twenty here"}
+  - {provider: frappe, aspect: webhook.ingress, class: fixture-tested, evidence: [tests/test_integration_webhooks.py], note: "Frappe/ERPNext Webhook doctype: authenticity only, no timestamp; serves erpnext"}
+
+  # ── provider policy table: window, template class, quota, cost, data use ──
+  - {provider: whatsapp_business, aspect: provider_policy, class: fixture-tested, evidence: [tests/test_integration_foundation.py], note: "24 h window, template classes, throughput and pair quotas; per-message price not carried"}
+  - {provider: messenger, aspect: provider_policy, class: fixture-tested, evidence: [tests/test_integration_foundation.py], note: "24 h window; outside it nothing is sent (the Human Agent tag is not modelled)"}
+  - {provider: instagram, aspect: provider_policy, class: fixture-tested, evidence: [tests/test_integration_foundation.py], note: "24 h window"}
+  - {provider: telegram, aspect: provider_policy, class: fixture-tested, evidence: [tests/test_integration_foundation.py], note: "per-chat and bulk send rates"}
+  - {provider: gmail, aspect: provider_policy, class: fixture-tested, evidence: [tests/test_integration_foundation.py], note: "send rate; the user-data policy was not read from an official page, so the provider is treated as restricted"}
+  - {provider: stripe, aspect: provider_policy, class: fixture-tested, evidence: [tests/test_integration_foundation.py], note: "global request rate; the sandbox limit differs"}
+  - {provider: hubspot, aspect: provider_policy, class: fixture-tested, evidence: [tests/test_integration_foundation.py], note: "private-app burst limit"}
+  - {provider: twenty, aspect: provider_policy, class: fixture-tested, evidence: [tests/test_integration_foundation.py], note: "the customer's own CRM (cloud workspace or self-hosted): a conservative local rate bound, no data-use terms; Twenty's published limit was not read"}
+
+  # ── provider-neutral foundation ──
+  - {provider: "*", aspect: durable_inbox, class: fixture-tested, evidence: [tests/test_integration_durable_inbox.py, tests/test_integration_webhooks.py], note: "crash recovery, lease fencing, concurrent workers and processes, DLQ, replay window"}
+  - {provider: "*", aspect: consent_store, class: fixture-tested, evidence: [tests/test_integration_foundation.py], note: "append-only, tenant-scoped, purpose and channel specific; adapters for the three older suppression mechanisms"}
+  - {provider: "*", aspect: effect_outbox, class: fixture-tested, evidence: [tests/test_integration_foundation.py], note: "unknown outcome is never retried automatically; reconcile asks the provider once per call"}
+  - {provider: "*", aspect: idempotency_store, class: fixture-tested, evidence: [tests/test_integration_foundation.py], note: "survives a restart; a write claim with an unknown outcome is never released by time"}
+  - {provider: "*", aspect: bindings_and_grants, class: fixture-tested, evidence: [tests/test_integration_foundation.py], note: "no mode privileged; a changed binding voids grants and consent grants; no automatic fallback"}
+  - {provider: "*", aspect: tier_mapping, class: fixture-tested, evidence: [tests/test_integration_foundation.py], note: "connector tier 0..4 to gateway RiskTier 0..3, one place"}
+
+  # ── I-3: standing authorization, approval cards, provider status, context keys ──
+  - {provider: "*", aspect: standing_authorization, class: fixture-tested, evidence: [tests/test_integration_standing_authorization.py], note: "an owner-written policy compiled into an AuthorityEnvelope grant bound to the binding fingerprint; consent, provider policy and the binding checked independently at execution; revocation, kill switch, expiry, spend exhaustion, concurrent use, shadow mode; never-automatic classes and mandatory-tier operations refused"}
+  - {provider: "*", aspect: approval_card, class: fixture-tested, evidence: [tests/test_integration_approval_card.py], note: "cost estimate, window and template status, consent status, connection (mode, provider) and standing coverage as data; template status at the provider is shown as unknown unless the caller verified it"}
+  - {provider: "*", aspect: provider_status, class: fixture-tested, evidence: [tests/test_integration_provider_status.py], note: "credentials present (never the value), check result and what it ran against, scopes, approvals, setup-needed states, every connectivity mode; no automatic fallback to metered connectivity; connectivity checks are in-test fakes and none is registered by default"}
+  - {provider: "*", aspect: context_keys, class: fixture-tested, evidence: [tests/test_integration_context_keys.py, tests/test_integration_context_resolver.py], note: "keys declared through ContextSupport; handlers apply them with provenance; the resolver tests need agentic_os.user_context (release/0.6.0) and skip without it"}
+
+  # ── business contracts and identity (phase I-2) ──
+  - {provider: "*", aspect: business_contracts.promotion, class: fixture-tested, evidence: [tests/test_integration_business_promote.py], note: "adapters from the four legacy copies to runtime_contracts.business with round-trip and refusal tests; legacy classes untouched and marked deprecated"}
+  - {provider: "*", aspect: business_contracts.migration, class: fixture-tested, evidence: [tests/test_integration_business_promote.py], note: "persisted legacy to_dict() records converted with digest checking; each rejection reported with its reason; no producer migrated yet"}
+  - {provider: "*", aspect: message_model, class: fixture-tested, evidence: [tests/test_integration_business_promote.py], note: "legacy Message to and from InteractionEvent; channel, direction, sender, recipients and evidence preserved"}
+  - {provider: "*", aspect: identity_graph, class: fixture-tested, evidence: [tests/test_integration_identity_graph.py], note: "persisted, tenant-scoped; contact-point keys; the resolve_entity ladder decides attachment; nothing merges without a named person; lineage; works without the graph package"}
+  - {provider: "*", aspect: identity_graph.erasure, class: fixture-tested, evidence: [tests/test_integration_identity_graph.py], note: "subject erased with a remnants check over tables and files; file deletion, not a wipe of the medium"}
+
+  # ── phase I-4 part 1: the outbound boundary and workflow W1 (all against simulators) ──
+  - {provider: "*", aspect: outbound_boundary, class: fixture-tested, evidence: [tests/test_outbound_bypass.py, tests/test_outbound_smoke.py], note: "registered outbound capabilities run only through the guard (consent, provider policy, binding, authority, atomic reservation, outbox); adapters send only with a dispatch ticket; bypass detection by behaviour, structure (AST scan) and classification; legacy governed writes are NOT behind it"}
+  - {provider: "*", aspect: entry_points, class: fixture-tested, evidence: [tests/test_outbound_entry_points.py], note: "REST, MCP, local and background agent principals, Sidekick apply, scheduler, webhook worker and mission operator reach the same decision, receipt, card and audit; a connected local agent cannot be granted comms.send in the product"}
+  - {provider: "*", aspect: outbound_reliability, class: fixture-tested, evidence: [tests/test_outbound_reliability.py], note: "real SIGKILL at five points, threads and processes against a spend limit, timeouts, ambiguous outcomes never retried until reconciled, release for retry by a person; a simulator whose state outlives the process"}
+  - {provider: "*", aspect: revocation_at_dispatch, class: fixture-tested, evidence: [tests/test_outbound_revocation.py], note: "approval, grant, kill switch, expiry, opt-out, suppression and credential re-read at dispatch, including between the reservation and the provider call; a message already accepted by a provider cannot be recalled (stop, mark, reconcile, audit)"}
+  - {provider: "*", aspect: connectivity_interchangeability, class: fixture-tested, evidence: [tests/test_w1_connectivity.py], note: "the same workflow against a direct, a self-hosted and a managed connection; the definition names capabilities and roles; no commercial connectivity service is named or required"}
+  - {provider: "*", aspect: binding_switch, class: fixture-tested, evidence: [tests/test_w1_connectivity.py], note: "switching a route keeps the definition, the leads and the person's context and voids queued approvals, standing policies, terms grants and consent (until an explicit carry-over)"}
+  - {provider: "*", aspect: reserved_context_roots, class: fixture-tested, evidence: [tests/test_integration_reserved_roots.py], note: "INTEGRATION_RESERVED_ROOTS is the single source; a permanent test fails when user_context exists and lacks a root and runs the user_context-absent branch on every line"}
+  - {provider: "*", aspect: w1.lead_to_conversion, class: fixture-tested, evidence: [tests/test_w1_workflow.py, tests/test_w1_service.py], note: "signed lead, identity, CRM person and opportunity, qualification citing the person's criteria, follow-up by approval or standing policy, conversion with a receipt; negative cases for forged, replayed, ambiguous, suppressed and unconsented"}
+  - {provider: "*", aspect: w1.ui_demonstration, class: fixture-tested, evidence: [packaging/acceptance/w1_demo/w1_demo.mjs], note: "the pinned Projects UI 0.5.2 in Chromium against the real sidecar with simulators on loopback: 15 of 15 steps; cards on the Approvals screen, state in the Applications screen; evidence kept in the qualification workspace, outside this repository; UI gaps recorded"}
+  - {provider: twenty, aspect: crm_adapter, class: fixture-tested, evidence: [tests/test_outbound_http.py], note: "person upsert by email, opportunity create and stage change over the REST shapes TwentyWriter uses, against a simulator; no Twenty instance was run"}
+  - {provider: gmail, aspect: message_send_adapter, class: fixture-tested, evidence: [tests/test_outbound_http.py, tests/test_outbound_reliability.py], note: "a message endpoint simulator with an idempotency token and a lookup by it; Gmail itself was not called"}
+

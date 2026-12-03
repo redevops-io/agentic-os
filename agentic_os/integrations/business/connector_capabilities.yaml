@@ -48,6 +48,14 @@ providers:
       crm.contact.upsert:  {status: VERIFIED, tier: 2, write: true,  verification: contract}
       crm.note.create:     {status: VERIFIED, tier: 2, write: true,  verification: contract}
 
+  twenty:
+    auth: api_key
+    capabilities:
+      crm.person.read:               {status: VERIFIED, tier: 1, write: false, verification: contract}
+      crm.person.upsert:             {status: VERIFIED, tier: 2, write: true,  verification: contract}
+      crm.opportunity.create:        {status: VERIFIED, tier: 2, write: true,  verification: contract}
+      crm.opportunity.update_stage:  {status: VERIFIED, tier: 2, write: true,  verification: contract}
+
   stripe:
     auth: api_key
     capabilities:
@@ -126,3 +134,199 @@ unsupported_priority_providers:
   - twilio
   - docusign
   - google_contacts
+
+# ── Provider policy table (integration I-1) ──────────────────────────────────────────────────────────────────────
+# What each provider permits, limits and costs, and what we may do with its data. Loaded into runtime_contracts
+# `ProviderPolicy` records by agentic_os/integration/provider_policy_table.py and enforced twice: before an action is
+# put to a person for approval (so the card can show window, class and cost) and again immediately before the send.
+#
+# These are the provider's rules as read from its public documentation on the date in `terms_ref`; they are not a
+# statement that a live account was exercised (see integration_status.yaml). A provider rule that is not published as a
+# number is not invented here: e.g. WhatsApp per-message prices depend on category and recipient country, so the table
+# marks the provider as metering (`metered_by: provider`) and carries no rate.
+#
+# Fields: policy_version, restricted (the provider's terms limit use of platform data), environments, supported_operations,
+# window {hours, outside_window: template_only|refused|free_form, opt_in_required}, template_classes {name: cost_minor},
+# quotas [{name, limit, period_seconds, scope: credential|recipient|provider, operation?}], cost {currency, metered_by,
+# default_cost_minor}, data_use (optional per-class overrides; the default allows neither learning nor training for any
+# class). `mode` (direct|self_hosted|managed) may be set on a second entry for the same provider to add that mode's limits
+# and fees; an entry without a mode applies to every mode and no mode is preferred.
+provider_policies:
+
+  whatsapp_business:
+    policy_version: "2026-11-30"
+    restricted: true                        # Business terms s4.7: platform data may not be used to train or improve AI systems
+    # What may be done with the provider's data, per class: stored under the tenant's own retention policy (retention_days unset), never
+    # used for learning or training. Stated here for the restricted providers so a reviewer sees it; an unstated class gets the same default.
+    data_use: &restricted_data_use
+      raw_messages:          {learning_allowed: false, training_allowed: false}
+      derived_relationships: {learning_allowed: false, training_allowed: false}
+      embeddings:            {learning_allowed: false, training_allowed: false}
+      caches:                {learning_allowed: false, training_allowed: false}
+      execution_traces:      {learning_allowed: false, training_allowed: false}
+      runtime_learning:      {learning_allowed: false, training_allowed: false}
+    terms_ref: "WhatsApp Business Platform terms, last modified 2026-09-23; pricing and messaging-limits pages read 2026-11-30"
+    environments: [sandbox, production]
+    supported_operations: [chat.message.send]
+    window:
+      hours: 24                             # free-form replies only within 24 h of the person's last message
+      outside_window: template_only
+      opt_in_required: true
+    template_classes:                       # per-message price depends on category and recipient country: not carried here
+      utility: 0
+      marketing: 0
+      authentication: 0
+      service: 0
+    quotas:
+      - {name: throughput_per_number, limit: 80, period_seconds: 1, scope: credential}
+      - {name: pair_rate_per_recipient, limit: 1, period_seconds: 6, scope: recipient}
+    cost: {currency: USD, metered_by: provider, default_cost_minor: 0}
+
+  messenger:
+    policy_version: "2026-11-30"
+    restricted: true                        # Meta Platform Terms: platform data and what is derived from it are covered
+    data_use: *restricted_data_use
+    terms_ref: "Meta Messenger Platform policy and Platform Terms (updated 2026-02-03), read 2026-11-30"
+    environments: [sandbox, production]
+    supported_operations: [chat.message.send]
+    window:
+      hours: 24                             # the Human Agent tag (7 days) is for manual replies by a person and is not modelled
+      outside_window: refused
+      opt_in_required: true
+    quotas:
+      - {name: send_api_per_page, limit: 300, period_seconds: 1, scope: credential}
+    cost: {currency: USD, metered_by: none, default_cost_minor: 0}
+
+  instagram:
+    policy_version: "2026-11-30"
+    restricted: true
+    data_use: *restricted_data_use
+    terms_ref: "Meta Instagram messaging policy and Platform Terms (updated 2026-02-03), read 2026-11-30"
+    environments: [sandbox, production]
+    supported_operations: [chat.message.send]
+    window:
+      hours: 24
+      outside_window: refused
+      opt_in_required: true
+    cost: {currency: USD, metered_by: none, default_cost_minor: 0}
+
+  telegram:
+    policy_version: "2026-11-30"
+    restricted: false
+    terms_ref: "Telegram Bot API documentation (Bot API 10.5), read 2026-11-30; Bot TOS not read"
+    environments: [sandbox, production]     # a separate test environment exists
+    supported_operations: [chat.message.send]
+    quotas:
+      - {name: per_chat, limit: 1, period_seconds: 1, scope: recipient}
+      - {name: bulk, limit: 30, period_seconds: 1, scope: credential}
+    cost: {currency: USD, metered_by: none, default_cost_minor: 0}
+
+  gmail:
+    policy_version: "2026-11-30"
+    restricted: true                        # treated as restricted until the Google API Services user-data policy is read and says otherwise
+    data_use: *restricted_data_use
+    terms_ref: "Gmail API usage limits read 2026-11-30; the user-data policy and the restricted-scope assessment were NOT read from an official page (secondary source only)"
+    environments: [sandbox, production]     # a dedicated test account
+    supported_operations: [email.message.send, email.message.read]
+    quotas:
+      - {name: user_rate_sends, limit: 60, period_seconds: 60, scope: credential, operation: email.message.send}   # 6,000 units/min/user at 100 units per send
+    cost: {currency: USD, metered_by: none, default_cost_minor: 0}
+
+  stripe:
+    policy_version: "2026-11-30"
+    restricted: false
+    terms_ref: "Stripe rate limits and webhooks documentation, read 2026-11-30"
+    environments: [sandbox, production]
+    supported_operations: [billing.charge.find, billing.refund.execute]
+    quotas:
+      - {name: live_global, limit: 100, period_seconds: 1, scope: credential}       # the sandbox limit is 25/s: configure the binding's environment
+    cost: {currency: USD, metered_by: none, default_cost_minor: 0}
+
+  twenty:
+    policy_version: "2026-11-30"
+    restricted: false                       # the customer's own CRM (their cloud workspace or a self-hosted instance): no platform data-use terms apply to their own records
+    terms_ref: "the customer's own Twenty workspace or self-hosted instance; Twenty's published API rate limit was NOT read, the quota below is a conservative local bound"
+    environments: [sandbox, production]
+    supported_operations: [crm.person.upsert, crm.opportunity.create, crm.opportunity.update_stage]
+    quotas:
+      - {name: local_api_rate, limit: 60, period_seconds: 60, scope: credential}
+    cost: {currency: USD, metered_by: none, default_cost_minor: 0}
+
+  hubspot:
+    policy_version: "2026-11-30"
+    restricted: false
+    terms_ref: "HubSpot API usage guidelines, read 2026-11-30 (API terms not read)"
+    environments: [sandbox, production]     # free developer test accounts
+    supported_operations: [crm.contact.upsert, crm.note.create]
+    quotas:
+      - {name: private_app_burst, limit: 100, period_seconds: 10, scope: credential}   # 100/10 s on the lowest tier
+    cost: {currency: USD, metered_by: none, default_cost_minor: 0}
+
+# ── provider onboarding: what an account needs before the product can use it ──────────────────────────────────────────────────────
+# Read by the provider status API (agentic_os/integration/provider_status.py). It states what each provider requires of the ACCOUNT
+# (scopes, reviews, a payment method, a sandbox); what a particular connection has is observed or attested, never assumed. Every entry cites
+# the official page or says it could not be verified; an item marked unverified is shown to the person as unverified. `blocks` names the
+# environments (sandbox, production) in which a missing item stops sends.
+provider_onboarding:
+
+  whatsapp_business:
+    display_name: "WhatsApp Business Platform (Cloud API)"
+    required_scopes: []                     # the permission names were not confirmed on an official page in the 2026-11-30 reading: not invented here
+    scopes_note: "permission names not verified against the provider's page; granted scopes are shown only when a connection check reports them"
+    approvals:
+      - {id: business_verification, label: "Meta Business Verification", blocks: [production], note: "lifts the messaging tier (official page read 2026-11-30); advanced access to Meta permissions also needs it"}
+      - {id: template_approval, label: "Message template approval", blocks: [], note: "needed for any send outside the 24 h window; review takes up to 24 h and quality can pause a template. Per template, not per account: shown on the approval card"}
+      - {id: payment_method, label: "Payment method on file", blocks: [production], note: "messages are charged per delivered message; a payment method is required (pricing page read 2026-11-30)"}
+    sandbox: {available: true, note: "a test WhatsApp Business Account and test number are created on first setup, with relaxed limits and a small recipient list (list size not verified)"}
+
+  messenger:
+    display_name: "Facebook Messenger"
+    required_scopes: [pages_messaging]
+    scopes_note: "pages_messaging depends on business_management (official page read 2026-11-30)"
+    approvals:
+      - {id: app_review, label: "App Review for Advanced Access", blocks: [], note: "only for Pages you do not own or manage; not needed for your own Page"}
+    sandbox: {available: true, note: "an app in Development mode: only people with a role on the app or Page can interact"}
+
+  instagram:
+    display_name: "Instagram Messaging"
+    required_scopes: [instagram_business_basic, instagram_business_manage_messages]
+    scopes_note: "official page read 2026-11-30"
+    approvals:
+      - {id: advanced_access, label: "Advanced Access (App Review)", blocks: [], note: "only for accounts you do not own or manage; Standard Access works for your own"}
+    sandbox: {available: true, note: "testers with a role on the app; messaging only to them"}
+
+  telegram:
+    display_name: "Telegram Bot API"
+    required_scopes: []
+    scopes_note: "a bot token has no scopes"
+    approvals: []
+    sandbox: {available: true, note: "a separate test environment exists; using your own bot with your own chat is also free of cost"}
+
+  gmail:
+    display_name: "Gmail API"
+    required_scopes: ["https://www.googleapis.com/auth/gmail.send"]
+    scopes_note: "gmail.send is a sensitive scope; read, modify and compose scopes are restricted (secondary source, not verified on an official page)"
+    approvals:
+      - {id: oauth_verification, label: "Google OAuth app verification", blocks: [production], note: "unverified apps are limited to 100 users (secondary source); restricted scopes need an annual third-party security assessment if data reaches your servers"}
+    sandbox: {available: true, note: "a dedicated test Google account or Workspace test user"}
+
+  stripe:
+    display_name: "Stripe"
+    required_scopes: []
+    scopes_note: "a restricted API key's permissions are set on the key; the product does not read them"
+    approvals: []
+    sandbox: {available: true, note: "sandboxes and test keys; no funds move; the sandbox rate limit is lower than live"}
+
+  twenty:
+    display_name: "Twenty CRM (the customer's own workspace or a self-hosted instance)"
+    required_scopes: []
+    scopes_note: "a Twenty API key carries the workspace role it was made with; the product does not read it"
+    approvals: []
+    sandbox: {available: true, note: "a throwaway self-hosted instance (local container) with synthetic records"}
+
+  hubspot:
+    display_name: "HubSpot"
+    required_scopes: []
+    scopes_note: "private-app scopes are chosen on the app; not read by the product yet"
+    approvals: []
+    sandbox: {available: true, note: "free developer test accounts (up to 10); they expire after 90 days without API calls"}
