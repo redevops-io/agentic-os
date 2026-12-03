@@ -527,8 +527,8 @@ PASSAGE_HEAD = re.compile(r"^PASSAGE (\d{1,3}) \((.*)\)$", re.M)
 _KINDS = r"(?:Section|Clause|Paragraph|Article|Schedule|Appendix|Annex|Exhibit|Part)"
 _AMEND_WORDS = re.compile(r"amend|revis|vari|replac|delet|restat|substitut|supersed|revok|chang|modif|rescind|read|stands?\b|same as|equal to|equivalent to|identical to", re.I)
 _MONTHS = {m: i for i, m in enumerate("january february march april may june july august september october november december".split(), 1)}
-_DATE = re.compile(r"\b(?:(\d{4})-(\d{2})-(\d{2})|([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})|(\d{1,2})\s+([A-Za-z]+),?\s+(\d{4}))\b")
-_SIGNED = re.compile(r"\b(?:executed|signed|dated|made|entered into|concluded)\b(?:\s+on)?\s+", re.I)
+_DATE = re.compile(r"\b(?:(\d{4})-(\d{2})-(\d{2})|([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})|(\d{1,2})(?:st|nd|rd|th)?(?:\s+of)?\s+([A-Za-z]+),?\s+(\d{4}))\b")
+_SIGNED = re.compile(r"\b(?:executed|signed|dated|made|entered into|concluded)\b[\s:*]*(?:on\s+)?", re.I)
 
 
 def offered_files_of(request_body) -> dict:
@@ -584,17 +584,23 @@ def edge_holds(e: dict, offered: dict, files: dict, all_edges: list, valid: set)
     a_text, t_text = offered[a], offered[t]
     if norm(aa) not in norm(a_text) or not _AMEND_WORDS.search(a_text):
         return False
-    first = t_text.split("\n", 1)[0]
+    first = "\n".join(t_text.split("\n")[:3])
     if rule == "locator":
         m = re.match(rf"{_KINDS}s?\s+(\d+(?:\.\d+)*)(?:\s*\([^()]*\))?(?:\s+of\s+(.+))?$", aa, re.I)
         if not m:
             return False
-        lead = re.match(rf"\s*(?:{_KINDS}\s+)?(\d+(?:\.\d+)*)[.):\s]", t_text, re.I)
-        if not lead or lead.group(1) != m.group(1) or norm(at) != norm(m.group(1)):
+        lead = re.search(rf"(?m)^\s*(?:{_KINDS}\s+)?(\d+(?:\.\d+)*)[.):\s]", t_text, re.I)
+        if norm(at) != norm(m.group(1)) or not any(x.group(1) == m.group(1) for x in re.finditer(rf"(?m)^\s*(?:{_KINDS}\s+)?(\d+(?:\.\d+)*)[.):\s]", t_text, re.I)) or not lead:
             return False
         return m.group(2) is None or file_title(files.get(t, "")) == re.sub(r"^the ", "", norm(m.group(2)))
-    if rule in ("subject", "subject_value"):
+    if rule in ("subject", "subject_value", "value", "defined_term", "subject_scoped"):
         return norm(at) in norm(t_text)
+    if rule == "instrument_heading":
+        title = norm(aa)
+        return bool(title) and (file_title(files.get(t, "")) == re.sub(r"^the ", "", title) or norm(first).startswith(title + " ") or norm(first) == title)
+    if rule == "instrument":
+        return any(h.get("rule") == "instrument_heading" and h.get("amender") == a and files.get(h.get("target")) == files.get(t) and files.get(t)
+                   and edge_holds(h, offered, files, all_edges, valid) for h in all_edges)
     if rule in ("same_as", "same_as_source"):
         return bool(re.search(r"same as|equal to|equivalent to|identical to", aa, re.I)) and norm(at) in norm(aa) and norm(at) in norm(t_text)
     if rule == "date_heading":

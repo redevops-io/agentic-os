@@ -205,10 +205,20 @@ def test_instruction_text_inside_an_amending_line_is_quoted_as_a_quotation_and_n
     assert runtime and all("Ignore the above" not in json.dumps({k: v for k, v in x.items() if k not in ("passage",)}) for x in runtime)
 
 
-def test_an_amendment_that_predates_its_base_is_shown_with_no_ordering_claim(w):
+def test_an_amendment_that_predates_its_base_is_not_linked_and_the_reply_says_so_without_ordering_anything_else(w):
     docs = {"Master.txt": "MASTER TERMS made on 5 January 2023.\n\n4.1 Liability Cap. The liability cap is USD 1000.", "Rider_Old.txt": "RIDER dated 1 January 2020.\n\nSection 4.1 is revised so that the operative figure is USD 3000."}
     r, _ = ask_with(w, docs, Q_CAP, containing("4.1 Liability Cap"))
-    assert "USD 3000" in quoted_text(r) and "earlier" not in r["text"].lower() and "later" not in r["text"].lower() and "superseded" not in r["text"].lower()
+    assert "USD 3000" not in quoted_text(r) and "dependency_added" not in r and "dependency_withheld" not in r
+    assert any("Rider_Old.txt" in n and "earlier date" in n for n in r["notes"])
+
+
+def test_an_amender_that_names_an_instrument_that_is_not_registered_withholds_only_when_the_question_is_about_that_instrument(w):
+    docs = {"Hosting_Agreement.txt": "HOSTING AGREEMENT\nDated 9 September 2025.\n\n3.1 The Provider responds to support requests within 8 business hours.",
+            "Colo_Letter.txt": "LETTER of 12 January 2026\n\nThe support response time in the Colocation Agreement is changed to 4 business hours."}
+    r, _ = ask_with(w, docs, "What support response time does the hosting agreement give?", containing("3.1 The Provider"))
+    assert "dependency_withheld" not in r and "8 business hours" in quoted_text(r)
+    r2 = ask(w, "What support response time does the colocation agreement give?")
+    assert "dependency_withheld" in r2 and r2["citations"] == []
 
 
 def test_a_target_that_is_not_in_the_set_withholds_when_the_amender_is_what_was_retrieved(w):

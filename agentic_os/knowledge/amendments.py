@@ -21,6 +21,12 @@ deleted / restated / superseded / revoked / changed / modified" (or that the par
 * ``date``: ``the change made by the instrument signed on <date>``: the one instrument whose own heading says it was signed on that date; its amending lines
   are the targets;
 * ``same_as``: ``The <A> shall be the same as the <B>``: the lines captioned A and B.
+* ``value`` / scoped: when the sentence (or the line it is in) names a registered instrument by its title or by its signing date, what it changes is looked for inside that instrument only: the figure it replaces
+  ("replaces the 25 in the seats summary"), or the line with all the words of the subject. ``instrument``: "Amendment 1 is revoked" links the heading of that instrument and its amending lines.
+* ``defined_term``: a subject that is defined in quotation marks ("Security Sum" means ...) resolves to the one line that defines it.
+
+An amender whose own signing date (heading, first three lines) is earlier than the one of the line it would amend is not linked to it: it is returned in ``Analysis.predating``. An amender that names an
+instrument (two words or more) that is not registered is ``foreign``: unresolved, and about that instrument only.
 
 A word such as "amended" with none of these is NOT an amender (so "Except as expressly modified by this instrument" and "as varied from time to time" are
 not). An amender that matches no line, or more than one, is returned as ``unresolved`` with the candidates it had.
@@ -75,6 +81,7 @@ class Unresolved:
     candidates: Tuple[Ref, ...] = ()
     terms: FrozenSet[str] = frozenset()      # stems of the words that say what it changes (not generic ones)
     status: str = UNRESOLVED
+    foreign: bool = False                    # it names an instrument (by a title of two words or more, or with a number) that is not among the documents: it concerns that instrument, not any registered one
 
 
 @dataclass(frozen=True)
@@ -82,6 +89,7 @@ class Analysis:
     edges: Tuple[Edge, ...] = ()
     unresolved: Tuple[Unresolved, ...] = ()
     amenders: FrozenSet[Ref] = frozenset()   # every line recognised as amending, resolved or not
+    predating: Tuple[Edge, ...] = ()         # links that the words support but that were not made: the amending instrument states an earlier signing date than the one it would amend
 
 
 # ── closure: the same two functions as context_runtime.context_planning.closure (conformance is tested when that file is present) ────────────────────────
@@ -182,7 +190,9 @@ def content_stems(text: str) -> FrozenSet[str]:
 # ── dates ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 _MONTHS = {m: i for i, m in enumerate("january february march april may june july august september october november december".split(), 1)}
 _MON = "(?:" + "|".join(m.capitalize() for m in _MONTHS) + ")"
-_DATE = re.compile(rf"\b(?:(?P<y1>\d{{4}})-(?P<m1>\d{{2}})-(?P<d1>\d{{2}})|(?P<mon2>{_MON})\s+(?P<d2>\d{{1,2}}),?\s+(?P<y2>\d{{4}})|(?P<d3>\d{{1,2}})\s+(?P<mon3>{_MON}),?\s+(?P<y3>\d{{4}}))\b")
+_DATE = re.compile(rf"\b(?:(?P<y1>\d{{4}})-(?P<m1>\d{{2}})-(?P<d1>\d{{2}})|(?P<mon2>{_MON})\s+(?P<d2>\d{{1,2}}),?\s+(?P<y2>\d{{4}})|(?P<d3>\d{{1,2}})(?:st|nd|rd|th)?(?:\s+of)?\s+(?P<mon3>{_MON}),?\s+(?P<y3>\d{{4}}))\b")
+_PARTIAL = re.compile(rf"\b(?P<d>\d{{1,2}})(?:st|nd|rd|th)?(?:\s+of)?\s+(?P<mon>{_MON})\b(?!,?\s+\d{{4}})")
+_SIGNING_REF = re.compile(r"\b(?:signed|executed|dated|made|entered\s+into)\b[\s:*]*(?:on\s+)?", re.I)
 
 
 def dates_in(text: str) -> List[Tuple[int, int, str]]:
@@ -200,12 +210,17 @@ def dates_in(text: str) -> List[Tuple[int, int, str]]:
     return out
 
 
-_SIGNED = re.compile(r"\b(?:executed|signed|dated|made|entered into|concluded)\b(?:\s+on)?\s+", re.I)
+def partial_dates_in(text: str) -> List[Tuple[int, str]]:
+    """(start, 'MM-DD') of every day and month written without a year ("9 March")."""
+    return [(m.start(), f"{_MONTHS[m.group('mon').lower()]:02d}-{int(m.group('d')):02d}") for m in _PARTIAL.finditer(text or "") if 1 <= int(m.group("d")) <= 31]
 
 
-def signing_date(document_first_line: str) -> Optional[str]:
-    """The date the instrument says it was signed, from its own first line only (the heading): the first date after executed/signed/dated/made."""
-    line = document_first_line or ""
+_SIGNED = re.compile(r"\b(?:executed|signed|dated|made|entered into|concluded)\b[\s:*]*(?:on\s+)?", re.I)
+
+
+def signing_date(document_head: str) -> Optional[str]:
+    """The date the instrument says it was signed, from its own heading only (its first three lines): the first date written straight after executed/signed/dated/made."""
+    line = document_head or ""
     for m in _SIGNED.finditer(line):
         for s, e, iso in dates_in(line[m.end():m.end() + 40]):
             if s == 0:
@@ -214,10 +229,16 @@ def signing_date(document_first_line: str) -> Optional[str]:
 
 
 # ── what a sentence says ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-_V = r"(?:amended|revised|varied|replaced|deleted|restated|substituted|superseded|revoked|changed|modified|rescinded|withdrawn|omitted)"
+_V = r"(?:amended|revised|varied|replaced|deleted|restated|substituted|superseded|revoked|changed|modified|rescinded|withdrawn|omitted|increased|reduced|raised|lowered|decreased|overridden)"
 _BE = r"(?:is|are|shall\s+be|will\s+be|be|has\s+been|have\s+been)(?:\s+(?:hereby|further|now|each))*"
 _ACT = r"(?:amend|vary|revise|replace|delete|restate|substitute|supersede|revoke|modify|rescind)(?:s|d)?"
-_PASSIVE = re.compile(rf"\b{_BE}\s+(?:\w+\s+){{0,2}}?{_V}\b|\b(?:now\s+reads?|shall\s+read|stands?\s+for|now\s+stands?)\b", re.I)
+_REPLACE = re.compile(r"\bin\s+place\s+of\b|\binstead\s+of\b|\b(?:is|are)\s+now\s+(?:[A-Z]{2,3}\s*)?[£$€]?\s*\d|\b(?:replaces|overrides|supersedes)\b", re.I)
+_MONEY = r"(?:[A-Z]{2,3}\s*)?[£$€]?\s*\d[\d,]*(?:\.\d+)?(?:\s*(?:%|days?|months?|years?|weeks?|hours?|seats?|users?|licen[cs]es?|per\s+\w+))?"
+_NUMBERS = re.compile(_MONEY)
+_OLD = re.compile(r"\b(?:in\s+place\s+of|instead\s+of|replaces?|replacing|overrides?|supersedes?)\s+(?:the\s+)?(?P<old>[^,;.]*?\d[^,;.]*?)(?=\s+(?:in|of|under|with|from)\b|\s*[,;.]|$)", re.I)
+_CHANGE_TO = re.compile(r"\b(?:(?:increased|reduced|raised|lowered|decreased|changed|amended|varied|revised|set|extended|shortened)\s+to|is\s+now|are\s+now|shall\s+be|will\s+be)\s+(?P<new>" + _MONEY + r")", re.I)
+_INSTRUMENT = re.compile(r"^(?:Re:\s*)?(?P<t>(?:[A-Z][A-Za-z]*\s+){1,4}(?:No\.?\s*\d+|\d+|[A-Z]\b))\s+(?:is|are)\s+(?:hereby\s+)?(?:amended|revoked|withdrawn|superseded|replaced|restated|varied|cancelled|terminated)\b")
+_PASSIVE = re.compile(rf"\b(?:in\s+place\s+of|instead\s+of)\b|\b{_BE}\s+(?:\w+\s+){{0,2}}?{_V}\b|\b(?:now\s+reads?|shall\s+read|stands?\s+for|now\s+stands?)\b", re.I)
 _ACTIVE = re.compile(rf"\b(?:the\s+parties|parties|supplier|customer)\s+(?:hereby\s+|each\s+)?(?:agree\s+(?:to|that)\s+)?{_ACT}\b|\b(?:hereby)\s+{_ACT}\b", re.I)
 _SENTENCE = re.compile(r"(?<=[a-z\)\"”’%])\.\s+(?=[A-Z\"“(])|;\s+")
 _KINDS = r"(?:Section|Clause|Paragraph|Article|Schedule|Appendix|Annex|Exhibit|Part)"
@@ -226,7 +247,7 @@ _REFER = re.compile(r"\b(?:pursuant\s+to|subject\s+to|in\s+accordance\s+with|as\
 _TITLE_AFTER = re.compile(r"^\s*(?:,\s*)?of\s+(?:the\s+)?(?P<t>[A-Z][A-Za-z0-9&'’./\- ]*?(?:\s*\([^)]{1,30}\))?)(?=\s+(?:is|are|shall|will|be|hereby|now|has|have|and|as|so|by|to)\b|\s*[,;:]|\s*$)")
 _FROMTO = re.compile(r"\bfrom\s+(?!time\s+to\s+time)(?P<old>[^,;]+?)\s+to\s+(?P<new>[^,;]+?)(?=\s*(?:[,;]|\.\s|\.$|$)|\s+(?:in|under|with)\b)", re.I)
 _REPLACING = re.compile(r"\breplacing\s+[\"“](?P<old>[^\"”]+)[\"”]\s+with\s+[\"“](?P<new>[^\"”]+)[\"”]", re.I)
-_SUBJECT = re.compile(rf"^(?:(?:The|Each|Every)\s+)?(?P<s>[A-Za-z][A-Za-z'’\- ]{{2,70}}?)\s+(?:{_BE}\s+(?:\w+\s+){{0,2}}?{_V}|now\s+reads?|shall\s+read|stands?\s+for)\b(?P<rest>.*)$", re.I | re.S)
+_SUBJECT = re.compile(rf"^(?:(?:The|Each|Every)\s+)?(?P<s>[A-Za-z][A-Za-z'’\- ]{{2,70}}?)\s+(?:{_BE}\s+(?:\w+\s+){{0,2}}?{_V}|now\s+reads?|shall\s+read|stands?\s+for|(?:shall\s+be|is|are|will\s+be)\s+now\b|(?:shall\s+be|is|are|will\s+be)\s+(?=[A-Z]{{2,3}}\s*[£$€]?\s*\d|[£$€]\s*\d))(?P<rest>.*)$", re.I | re.S)
 _SAME_AS = re.compile(r"^(?:(?:The|Each)\s+)?(?P<s>[A-Za-z][A-Za-z'’\- ]{2,50}?)\s+(?:shall\s+be|is|are|will\s+be)\s+(?:the\s+same\s+as|equal\s+to|equivalent\s+to|identical\s+to)\s+(?:the\s+)?(?P<y>[A-Za-z][A-Za-z'’\- ]{2,50}?)\s*[.;,]?\s*$", re.I)
 _MODAL = re.compile(r"\b(?:may|might|must|can|could|should|would|also|only|not|never|unless|if|that|which|who|whose)\b", re.I)
 _TAIL = re.compile(r"\b(?:so\s+that|as\s+follows|by\s+(?:replacing|deleting|substituting|inserting|adding|striking|omitting|restating|the\s+following)|in\s+place\s+of|instead\s+of)\b|:", re.I)
@@ -234,10 +255,24 @@ _NOT_SUBJECT = re.compile(r"^(?:this|these|the\s+parties|each\s+party|either\s+p
 _DATEREF = re.compile(r"\b(?:instrument|agreement|letter|order|notice|amendment|variation|addendum|deed|document|change\s+order|contract)\b[^.;]{0,40}?\b(?:signed|executed|dated|made|entered\s+into)\b(?:\s+on)?\s+(?P<d>[^.;]{6,30})", re.I)
 _LEAD_NUMBER = re.compile(rf"^\s*(?P<kind>{_KINDS})?\s*(?P<n>\d+(?:\.\d+)*)\.?(?=[\s:(])")
 _CAPTION = re.compile(r"^\s*(?:" + _KINDS + r"\s+)?\d+(?:\.\d+)*\.?\s*[\(\[]?(?P<c>[A-Za-z][A-Za-z '’\-/]{2,60}?)[\)\]]?\s*[:.–—\-]")
-_RECITAL = re.compile(r"\bthe\s+(?P<t>[A-Z][A-Za-z]+(?:\s+[A-Z][A-Za-z]+){0,5})\s+(?:made|dated|of|entered|concluded)\b")
+_RECITAL = re.compile(r"\b(?:the|THE)\s+(?P<t>[A-Z][A-Za-z]+(?:\s+[A-Z][A-Za-z]+){0,5})(?=\s+(?:made|dated|of|entered|concluded)\b|\s*[,.;:(]|[ \t]*(?:\r?\n|$))")
 _NUMBERING = re.compile(r"^\s*(?:\d+\.\s+)")
 
 _DOC_PREFIX = re.compile(r"^DOC-[0-9A-Fa-f]+[_\- ]")
+
+
+def title_words(lines: Sequence[DocLine]) -> FrozenSet[str]:
+    """The distinctive words that name the instruments themselves (in file names and headings): they say which document a sentence is about, not what it is about."""
+    out: Set[str] = set()
+    seen: Set[str] = set()
+    for l in lines:
+        if l.doc not in seen:
+            seen.add(l.doc)
+            out |= content_stems(doc_title(l.doc))
+            head = l.text.split("\n", 1)[0]
+            if len(head.split()) <= 6:                                  # a heading that is a title ("LEASE OF UNIT 7, CINDER LANE"), not a sentence about something
+                out |= content_stems(head)
+    return frozenset(out)
 
 
 def doc_title(doc: str) -> str:
@@ -260,10 +295,26 @@ class _Claim:
     new: str = ""
     date: str = ""                      # date: ISO
     caption: str = ""                   # locator: a caption written after the number: "Section 5.1 (Warranty Period)"
+    sentence: str = ""                  # the sentence it was read from (the titles of other instruments it mentions scope what it can mean)
+    numbers: Tuple[str, ...] = ()       # value: the figures the sentence states
+    context: str = ""                   # the whole line the sentence is in ("Re: the agreement signed on 9 March." is a sentence before it)
 
 
 def sentences(text: str) -> List[str]:
-    return [s.strip() for s in _SENTENCE.split(text or "") if s and s.strip()]
+    """The sentences of a line: a physical line that ends with . ; : ? or ! ends one (a clause per line, a message per line), and so does a SHORT line (a heading, a date line); a long line that stops mid-sentence is wrapped text and joins the next."""
+    out: List[str] = []
+    for part in re.split(r"(?<=[.;:?!])[ \t]*\r?\n", text or ""):
+        pieces: List[str] = []
+        for ln in re.split(r"\r?\n", part):
+            if pieces and len(pieces[-1].strip()) >= 50 and not pieces[-1].rstrip().endswith(("-", ",")):
+                pieces[-1] += " " + ln.strip()                      # the previous line ran to the margin: wrapped text
+            elif pieces:
+                pieces.append(ln.strip())                           # a short line is a heading, a date line, a one-line clause: it stands alone
+            else:
+                pieces.append(ln.strip())
+        for piece in pieces:
+            out += [x.strip() for x in _SENTENCE.split(piece) if x and x.strip()]
+    return out
 
 
 def _values(sentence: str) -> Tuple[str, str]:
@@ -273,9 +324,16 @@ def _values(sentence: str) -> Tuple[str, str]:
     m = _FROMTO.search(sentence)
     if m:
         return m.group("old").strip(), m.group("new").strip()
+    old = ""
+    mo = _OLD.search(sentence)
+    if mo:
+        old = mo.group("old").strip()
     m = re.search(r"\b(?:to\s+read|now\s+reads?|shall\s+read|stands\s+for|operative\s+figure\s+is)\s+(?P<new>[^.;]+)", sentence, re.I)
     new = m.group("new").strip() if m else ""
-    return ("", new if re.search(r"\d|[\"\u201c]", new) else "")          # a value (a figure, a quotation), not "the manual"
+    if not new:
+        mc = _CHANGE_TO.search(sentence)
+        new = mc.group("new").strip() if mc else ""
+    return (old if re.search(r"\d", old) else "", new if re.search(r"\d|[\"\u201c]", new) else "")          # a value (a figure, a quotation), not "the manual"
 
 
 def claims_of(text: str) -> List[_Claim]:
@@ -285,9 +343,13 @@ def claims_of(text: str) -> List[_Claim]:
         s = _NUMBERING.sub("", raw, count=1)
         m_same = _SAME_AS.match(s)
         if m_same and not _NOT_SUBJECT.match(m_same.group("s")):
-            out.append(_Claim("same_as", s, subject=norm(m_same.group("s")), other=norm(m_same.group("y"))))
+            out.append(_Claim("same_as", s, subject=norm(m_same.group("s")), other=norm(m_same.group("y")), sentence=s))
             continue
-        if not (_PASSIVE.search(s) or _ACTIVE.search(s)):
+        m_inst = _INSTRUMENT.match(s)
+        if m_inst:
+            out.append(_Claim("instrument", m_inst.group("t"), title=m_inst.group("t"), sentence=s))
+            continue
+        if not (_PASSIVE.search(s) or _ACTIVE.search(s) or _REPLACE.search(s)):
             continue
         old, new = _values(s)
         locs = [m for m in _LOC.finditer(s) if not _REFER.search(s[max(0, m.start() - 24):m.start()])]
@@ -299,19 +361,27 @@ def claims_of(text: str) -> List[_Claim]:
                 if not title_text and i > 0 and out and out[-1].kind == "locator":
                     title_text = out[-1].title                       # "Section 6.3 and Section 5.1 of the Master Agreement": the title belongs to both
                 out.append(_Claim("locator", m.group(0) + (" of " + title_text if title_text else ""), n=m.group("n"), loc_kind=m.group("kind").capitalize(),
-                                  title=title_text, old=old, new=new, caption=m.group("cap") or ""))
+                                  title=title_text, old=old, new=new, caption=m.group("cap") or "", sentence=s))
             continue
         dr = _DATEREF.search(s)
         if dr:
             ds = dates_in(dr.group("d"))
             if ds and ds[0][0] == 0:
-                out.append(_Claim("date", s[dr.start():dr.start("d") + ds[0][1]].strip(), date=ds[0][2], old=old, new=new))
+                out.append(_Claim("date", s[dr.start():dr.start("d") + ds[0][1]].strip(), date=ds[0][2], old=old, new=new, sentence=s))
                 continue
         sm = _SUBJECT.match(s)
+        if sm is None and "," in s[:90]:
+            sm = _SUBJECT.match(s.split(",", 1)[1].strip())            # "Following our conversation, the notice period is amended to 90 days"
         said = bool(old or new or _TAIL.search(sm.group("rest") if sm else ""))      # an amendment says what it becomes (a value, "so that", "by", "with", "as follows", a colon): "is amended yearly" does not
         if sm and said and not _NOT_SUBJECT.match(sm.group("s")) and not _MODAL.search(sm.group("s")) and not any(c.isdigit() for c in sm.group("s")):
-            subj = sm.group("s")
-            out.append(_Claim("subject", s[:sm.end("s")], subject=norm(subj), old=old, new=new))
+            parts = re.split(r"\s+(?:in|under|of)\s+(?:the\s+|your\s+|our\s+|this\s+|that\s+)", sm.group("s"), maxsplit=1)        # "the notice period in your tenancy agreement": what changes, then where
+            subj = parts[0]
+            where = re.match(r"(?P<t>[A-Z][A-Za-z]*(?:\s+[A-Z][A-Za-z]*){1,4})\b", parts[1].strip()) if len(parts) > 1 else None
+            out.append(_Claim("subject", subj, subject=norm(subj), old=old, new=new, sentence=s, title=where.group("t") if where else ""))
+            continue
+        nums = tuple(dict.fromkeys(x.strip() for x in _NUMBERS.findall(s) if re.search(r"\d", x)))
+        if nums and (old or _REPLACE.search(s)) and not _NOT_SUBJECT.match(s) and not re.search(r"\b(?:may|might|must|can|could|should|would)\s+(?:\w+\s+){0,2}be\b", s, re.I):
+            out.append(_Claim("value", old or nums[0], old=old, new=new, sentence=s, numbers=nums))      # no name for what changes, only figures: meaningful only next to the title of an instrument
     return out
 
 
@@ -330,7 +400,7 @@ class _Corpus:
         for d, refs in self.docs.items():
             first = self.lines[refs[0]].text.split("\n", 1)[0]
             self.heading[d] = norm(first)
-            self.signed[d] = signing_date(first)
+            self.signed[d] = signing_date("\n".join(self.lines[refs[0]].text.split("\n")[:3]))
         self.by_number: Dict[Tuple[str, str], List[Ref]] = defaultdict(list)
         self.caption: Dict[Ref, str] = {}
         self.by_caption: Dict[str, List[Ref]] = defaultdict(list)
@@ -390,9 +460,42 @@ class _Corpus:
         exact = [d for d, h in self.heading.items() if h == t]
         if exact:
             return exact
-        if len(t.split()) >= 2:
-            return [d for d, h in self.heading.items() if h.startswith(t + " ")]
+        return [d for d, h in self.heading.items() if h.startswith(t + " ")]
+
+    def by_date(self, text: str, own: str) -> List[str]:
+        """The documents whose signing date is written in this text after a signing word ("the agreement signed on 9 March 2025", "signed on 9 March": any year)."""
+        found: List[str] = []
+        for m in _SIGNING_REF.finditer(text or ""):
+            tail = (text or "")[m.end():m.end() + 40]
+            exact = [iso for st, e_, iso in dates_in(tail) if st == 0]
+            partial = [md for st, md in partial_dates_in(tail) if st == 0]
+            for d, iso in self.signed.items():
+                if d != own and iso and ((exact and iso in exact) or (not exact and partial and iso[5:] in partial)) and d not in found:
+                    found.append(d)
+        return found
+
+    def scope(self, c: "_Claim", own: str) -> List[str]:
+        """The documents a claim is about, when it says so: a title in the sentence, a signing date in the sentence, or either in the line it is in."""
+        for text in (c.sentence, c.context):
+            found = self.titles_in(text, own) or self.by_date(text, own)
+            if found:
+                return found
         return []
+
+    def titles_in(self, sentence: str, own: str) -> List[str]:
+        """The documents whose own title (file name, or a short heading) is written in this sentence, as whole words: "in Addendum A", "the licence summary". The longest titles win ("Lease of Unit 4" over "Lease")."""
+        hay = " " + norm(sentence) + " "
+        found: Dict[str, int] = {}
+        for d in self.docs:
+            if d == own:
+                continue
+            for t in {self.stem_title[d], self.heading[d] if len(self.heading[d].split()) <= 8 else ""}:
+                if t and (len(t.split()) >= 2 or any(c.isdigit() for c in t)) and (" " + t + " ") in hay:
+                    found[d] = max(found.get(d, 0), len(t.split()))
+        if not found:
+            return []
+        best = max(found.values())
+        return [d for d, n in found.items() if n == best]
 
     def recital_docs(self, doc: str) -> Optional[List[str]]:
         """The documents the amending document's own recital names as its base ("the Master Services Agreement of ..."), when they exist among the documents; None when it names none."""
@@ -407,11 +510,10 @@ class _Corpus:
         for r in refs:
             for m in _RECITAL.finditer(self.lines[r].text):
                 names.append(m.group("t"))
+        found: List[str] = []
         for name in names:
-            found = [d for d in self.docs_titled(name) if d != doc]
-            if found:
-                return found
-        return None
+            found += [d for d in self.docs_titled(name) if d != doc and d not in found]
+        return found or None
 
     def states(self, r: Ref, value: str, amender_new: Optional[str]) -> bool:
         """Does this line state ``value`` as its current value? A line that is itself an amendment states its NEW value, not the one it replaced."""
@@ -422,6 +524,21 @@ class _Corpus:
             n = norm(amender_new)
             return bool(n) and (v == n or (" " + v + " ") in (" " + n + " "))
         return (" " + v + " ") in self.norm_of(r)
+
+
+def _defines(text: str, subject: str) -> bool:
+    for m in re.finditer(r"[\u201c\"']\s*([^\u201c\"'\u201d]{2,60}?)\s*[\u201d\"']\s*(?:means|shall\s+mean|has\s+the\s+meaning)", text or "", re.I):
+        if norm(m.group(1)) == subject:
+            return True
+    return False
+
+
+def _word_of(line: str, stems: FrozenSet[str]) -> str:
+    """The first word of ``line`` (verbatim) whose stem is one of ``stems``."""
+    for w in _WORD.findall(line or ""):
+        if stem(w) in stems:
+            return w
+    return ""
 
 
 def _anchor(line: str, needle: str) -> str:
@@ -447,10 +564,12 @@ def analyse(lines: Sequence[DocLine], budget_seconds: Optional[float] = None) ->
     for n, (r, l) in enumerate(corpus.lines.items()):
         if n % 2000 == 0:
             tick()
-        if len(l.text) < 12 or not re.search(r"amend|revis|vari|replac|delet|restat|substitut|supersed|revok|chang|modif|rescind|withdr|omit|read|stands?\b|same\s+as|equal|identical|equivalent", l.text, re.I):
+        if len(l.text) < 12 or not re.search(r"amend|revis|vari|replac|delet|restat|substitut|supersed|revok|chang|modif|rescind|withdr|omit|read|stands?\b|same\s+as|equal|identical|equivalent|increas|reduc|rais|lower|decreas|overrid|\bnow\b|place\s+of|instead\s+of|cancel|terminat", l.text, re.I):
             continue
         cl = claims_of(l.text)
         if cl:
+            for c_ in cl:
+                c_.context = l.text
             claims[r] = cl
     new_value: Dict[Ref, str] = {}
     for r, cl in claims.items():
@@ -462,9 +581,15 @@ def analyse(lines: Sequence[DocLine], budget_seconds: Optional[float] = None) ->
     unresolved: List[Unresolved] = []
     seen_edges: Set[Tuple[Ref, Ref]] = set()
 
+    predating: List[Edge] = []
+
     def add(e: Edge) -> None:
         if (e.amender, e.target) not in seen_edges and e.amender != e.target:
             seen_edges.add((e.amender, e.target))
+            da, dt = corpus.signed.get(e.amender[0]), corpus.signed.get(e.target[0])
+            if da and dt and da < dt and e.target[0] != e.amender[0] and e.rule not in ("date_heading", "instrument_heading"):
+                predating.append(e)                      # a written date is taken at face value; the words support the link but the dates do not: it is reported, not made
+                return
             edges.append(e)
 
     def settle(r: Ref, c: _Claim, cands: List[Ref], rule: str, anchor_t) -> None:
@@ -482,14 +607,20 @@ def analyse(lines: Sequence[DocLine], budget_seconds: Optional[float] = None) ->
             if c.kind == "locator":
                 key = ("Schedule" if c.loc_kind == "Schedule" else c.loc_kind if c.loc_kind in ("Appendix", "Annex", "Exhibit") else "", c.n)
                 pool = [x for x in corpus.by_number.get(key, ()) if x[0] != doc]
+                scope = corpus.scope(c, doc) if not c.title else []
                 if c.title:
                     titled = corpus.docs_titled(c.title)
                     pool = [x for x in pool if x[0] in titled]
+                elif scope:
+                    pool = [x for x in pool if x[0] in scope]
                 else:
                     pool = [x for x in pool if x not in amenders]          # "Section 3.1 is revised..." starts with 3.1 too: an untitled reference is to the provision, not to another amendment of it
                     base = corpus.recital_docs(doc)
                     if base is not None:
                         pool = [x for x in pool if x[0] in base]
+                if c.title and not corpus.docs_titled(c.title) and len(c.title.split()) >= 2:
+                    unresolved.append(Unresolved(r, "locator", "no_candidate", c.anchor, (), content_stems(" ".join((c.title, c.caption))), foreign=True))
+                    continue
                 settle(r, c, pool, "locator", lambda t, c=c: _anchor(corpus.lines[t].text, c.n) or c.n)
             elif c.kind == "same_as":
                 for which, name in (("same_as", c.subject), ("same_as_source", c.other)):
@@ -503,22 +634,63 @@ def analyse(lines: Sequence[DocLine], budget_seconds: Optional[float] = None) ->
                         unresolved.append(Unresolved(r, "same_as", "ambiguous" if cands else "no_candidate", c.anchor, tuple(sorted(cands)), content_stems(name)))
             elif c.kind == "subject":
                 stems = content_stems(c.subject)
-                tier1 = list(dict.fromkeys([x for x in corpus.by_caption.get(c.subject, ()) if x[0] != doc] + [x for x in corpus.containing(c.subject) if x[0] != doc]))
+                scope = corpus.scope(c, doc)
+                if c.title:
+                    named = [d for d in corpus.docs_titled(c.title) if d != doc]
+                    if not named:
+                        unresolved.append(Unresolved(r, "subject", "no_candidate", c.anchor, (), content_stems(c.title), foreign=True))
+                        continue
+                    scope = named
+                inside = (lambda x: x[0] != doc and (not scope or x[0] in scope))
+                tier1 = list(dict.fromkeys([x for x in corpus.by_caption.get(c.subject, ()) if inside(x)] + [x for x in corpus.containing(c.subject) if inside(x)]))
                 tier1 = [x for x in tier1 if corpus.states(x, c.old, new_value.get(x) if x in amenders else None)] if c.old else tier1
                 rule = "subject"
+                defined = [x for x in tier1 if _defines(corpus.lines[x].text, c.subject)]
+                if len(defined) == 1:
+                    tier1, rule = defined, "defined_term"                 # the one line that defines the term ("Security Sum" means ...) is what an amendment of the term is about
+                if not tier1 and scope and stems:
+                    tier1 = [x for d in scope for x in corpus.docs[d] if x not in amenders and (x[1] != corpus.docs[d][0][1] or len(corpus.docs[d]) == 1) and stems <= corpus.words_of(x)]
+                    rule = "subject_scoped"                               # inside the one instrument it names, the line that has all the words of the subject
                 if tier1:
                     cands = tier1
                 elif c.old and stems:
-                    cands = [x for x in corpus.containing(norm(c.old)) + [x for x in amenders if norm(c.old) in norm(new_value.get(x, ""))] if x[0] != doc and (corpus.words_of(x) & stems)
+                    cands = [x for x in corpus.containing(norm(c.old)) + [x for x in amenders if norm(c.old) in norm(new_value.get(x, ""))] if inside(x) and (corpus.words_of(x) & stems)
                              and corpus.states(x, c.old, new_value.get(x) if x in amenders else None)]
                     rule = "subject_value"
                 else:
                     cands = []
                 cands = list(dict.fromkeys(cands))
                 if len(cands) == 1:
-                    add(Edge(r, cands[0], rule, c.anchor, _anchor(corpus.lines[cands[0]].text, c.old or c.subject) or c.subject))
+                    add(Edge(r, cands[0], rule, c.anchor, _anchor(corpus.lines[cands[0]].text, c.old or c.subject) or _word_of(corpus.lines[cands[0]].text, stems) or c.subject))
                 else:
                     unresolved.append(Unresolved(r, "subject", "ambiguous" if cands else "no_candidate", c.anchor, tuple(sorted(cands)), stems))
+            elif c.kind == "value":
+                scope = corpus.scope(c, doc)
+                if scope:
+                    found = [x for d in scope for x in corpus.docs[d] if any((" " + norm(n) + " ") in corpus.norm_of(x) for n in ((c.old,) if c.old else c.numbers))]
+                    if not found and not c.old:
+                        found = [x for d in scope for x in corpus.docs[d] if any(t in corpus.norm_of(x).split() for n in c.numbers for t in norm(n).split() if t.isdigit())]
+                    found = list(dict.fromkeys(found))
+                    if len(found) == 1:
+                        add(Edge(r, found[0], "value", c.old or c.numbers[0], _anchor(corpus.lines[found[0]].text, c.old or c.numbers[0]) or (c.old or c.numbers[0])))
+                    else:
+                        unresolved.append(Unresolved(r, "value", "ambiguous" if found else "no_candidate", c.old or c.numbers[0], tuple(sorted(found)), content_stems(" ".join(corpus.stem_title[d] for d in scope))))
+                elif c.old and len(norm(c.old).split()) >= 2:                  # no title named: a whole phrase with a figure in it ("GBP 2,075") that exactly one other line states as its current value
+                    found = [x for x in corpus.containing(norm(c.old)) + [a_ for a_ in amenders if norm(c.old) in norm(new_value.get(a_, ""))]
+                             if x[0] != doc and corpus.states(x, c.old, new_value.get(x) if x in amenders else None)]
+                    found = list(dict.fromkeys(found))
+                    if len(found) == 1:
+                        add(Edge(r, found[0], "value", c.old, _anchor(corpus.lines[found[0]].text, c.old) or c.old))
+            elif c.kind == "instrument":
+                insts = [d for d in corpus.docs_titled(c.title) if d != doc]
+                if len(insts) != 1:
+                    unresolved.append(Unresolved(r, "instrument", "ambiguous" if insts else "no_candidate", c.anchor, (), content_stems(c.title), foreign=not insts))
+                    continue
+                head = corpus.docs[insts[0]][0]
+                add(Edge(r, head, "instrument_heading", c.anchor, corpus.lines[head].text.split("\n", 1)[0][:80]))
+                for t in corpus.docs[insts[0]]:
+                    if t in amenders:
+                        add(Edge(r, t, "instrument", c.anchor, corpus.lines[t].text.split("\n", 1)[0][:60]))
             elif c.kind == "date":
                 insts = [d for d, iso in corpus.signed.items() if iso == c.date and d != doc]
                 if len(insts) != 1:
@@ -529,9 +701,17 @@ def analyse(lines: Sequence[DocLine], budget_seconds: Optional[float] = None) ->
                     unresolved.append(Unresolved(r, "date", "no_candidate", c.anchor, (), frozenset()))
                     continue
                 head = corpus.docs[insts[0]][0]
-                head_line = corpus.lines[head].text.split("\n", 1)[0]
+                head_line = "\n".join(corpus.lines[head].text.split("\n")[:3])
                 written = next((head_line[x:y] for x, y, iso in dates_in(head_line) if iso == c.date), c.date)
                 add(Edge(r, head, "date_heading", c.anchor, written))
                 for t in theirs:
                     add(Edge(r, t, "date", c.anchor, corpus.lines[t].text.split("\n", 1)[0][:60]))
-    return Analysis(tuple(edges), tuple(unresolved), amenders)
+    still: List[Unresolved] = []
+    for u in unresolved:
+        base = corpus.recital_docs(u.amender[0]) if u.reason == "no_candidate" and not u.foreign else None
+        da = corpus.signed.get(u.amender[0])
+        if base and da and all(corpus.signed.get(b) and da < corpus.signed[b] for b in base):
+            predating.append(Edge(u.amender, corpus.docs[base[0]][0], "unlinked", u.anchor, ""))
+        else:
+            still.append(u)
+    return Analysis(tuple(edges), tuple(still), amenders, tuple(predating))

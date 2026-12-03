@@ -189,10 +189,16 @@ def test_two_amendments_of_one_line_are_both_edges_and_nothing_orders_them():
     assert {x.target for x in a.edges} == {base} and len(a.edges) == 2                    # both are reported; which one applies is not decided anywhere in this module
 
 
-def test_an_amendment_dated_before_the_document_it_amends_is_still_only_a_matter_of_its_words():
-    docs = {"Base.txt": "BASE made on 1 January 2023.\n\n5.1 Charge. The charge is 10.", "Memo.txt": "MEMO dated 1 January 2020.\n\nSection 5.1 is revised so that the charge is 12."}
+def test_an_amendment_signed_before_the_document_it_would_amend_is_reported_and_not_linked():
+    docs = {"Base.txt": "MASTER TERMS made on 1 January 2023.\n\n5.1 Charge. The charge is 10.", "Memo.txt": "MEMO dated 1 January 2020.\n\nSection 5.1 is revised so that the charge is 12."}
     a, _ = edges(docs)
-    assert len(a.edges) == 1 and not hasattr(a.edges[0], "date")                          # no ordering by date is made or claimed
+    assert a.edges == () and a.unresolved == () and len(a.predating) == 1 and a.predating[0].target == at(docs, "Base.txt", "5.1 Charge")
+    docs["Memo.txt"] = docs["Memo.txt"].replace("1 January 2020", "1 January 2024")
+    a, _ = edges(docs)
+    assert len(a.edges) == 1 and a.predating == ()                                       # the same words, dated after: linked. Nothing else is ever ordered by date.
+    docs["Memo.txt"] = docs["Memo.txt"].replace("MEMO dated 1 January 2024.", "MEMO with no date at all.")
+    a, _ = edges(docs)
+    assert len(a.edges) == 1                                                             # an undated instrument is not judged by its date
 
 
 def test_instruction_text_in_a_document_is_not_an_amendment_and_not_obeyed():
@@ -290,3 +296,45 @@ def test_the_public_amendment_folders_resolve_what_they_state_and_leave_the_rest
     a, e = edges(docs)
     targets = [x.target for x in a.edges]
     assert len(targets) != len(set(targets))                                                # two amendments of one line (the conflicting-amendment shape)
+
+
+# ── other ways the same things are written ─────────────────────────────────────────────────────────────────────────────────────────────────────
+def test_a_figure_that_is_increased_or_is_now_something_else_is_an_amendment_of_the_line_that_states_it():
+    docs = {"Tenancy.txt": "TENANCY made on 1 June 2026.\n\n1.1 \"Security Sum\" means GBP 6,000, held for the term.\n\n1.2 \"Rent\" means GBP 2,400 per month.",
+            "Note.txt": "NOTE of 20 November 2026.\n\nThe Security Sum is increased to GBP 7,500 with effect from 1 December 2026."}
+    a, _ = edges(docs)
+    assert [(e.rule, e.target) for e in a.edges] == [("defined_term", at(docs, "Tenancy.txt", "Security Sum"))]        # the line that defines the term, not the later line that merely uses it
+    docs["Note.txt"] = "NOTE of 20 November 2026.\n\nFollowing our call, the monthly Rent is now GBP 2,600."
+    a, _ = edges(docs)
+    assert a.edges == () and [u.reason for u in a.unresolved] == ["no_candidate"]       # "monthly Rent" is not a name in the lease: unresolved, not guessed
+
+
+def test_a_lead_in_clause_does_not_hide_the_subject_and_a_where_is_not_part_of_it():
+    docs = {"Lease.txt": "LEASE made on 1 June 2026.\n\n5.2 Notice Period. The tenant may end the lease on 60 days notice.",
+            "Letter.txt": "LETTER of 1 August 2026.\n\nFollowing our conversation, the notice period in your tenancy agreement is amended to 90 days with immediate effect."}
+    a, _ = edges(docs)
+    assert [(e.rule, e.target) for e in a.edges] == [("subject", at(docs, "Lease.txt", "5.2"))]
+
+
+def test_an_instrument_named_by_title_alone_links_its_heading_and_its_amending_lines_and_an_unregistered_one_is_foreign():
+    docs = {"Amendment_1.txt": "AMENDMENT 1 TO THE CLEANING AGREEMENT\nDated 1 June 2026\n\nClause 2.1 is amended so that there are two visits per week.", "Amendment_2.txt": "AMENDMENT 2 TO THE CLEANING AGREEMENT\nDated 1 October 2026\n\nAmendment 1 is revoked in full.",
+            "Cleaning_Agreement.txt": "CLEANING AGREEMENT\nDated 2 March 2026\n\n2.1 The Contractor makes three visits per week."}
+    a, e = edges(docs)
+    assert {x.rule for x in a.edges if x.amender == at(docs, "Amendment_2.txt", "revoked")} == {"instrument_heading", "instrument"}
+    docs = {"Amendment_2.txt": docs["Amendment_2.txt"].replace("Amendment 1", "Order Form No. 7")}
+    a, _ = edges(docs)
+    assert [(u.kind, u.foreign) for u in a.unresolved] == [("instrument", True)]
+
+
+def test_a_sentence_that_names_a_registered_instrument_scopes_the_figure_it_replaces():
+    docs = {"Seats_Summary.md": "# Seats summary\n\n- Seats: you may have 25 named users on the licence.\n- Support: email.", "Addendum_A.md": "# Addendum A (signed 2 February 2026)\n\nWe are adding people. The number of seats is now 40. This replaces the 25 in the seats summary."}
+    a, _ = edges(docs)
+    assert [e.target for e in a.edges] == [at(docs, "Seats_Summary.md", "Seats: you may have 25")] and a.edges[0].rule in ("value", "subject_value", "subject_scoped")
+
+
+def test_a_multi_line_heading_gives_the_signing_date_and_a_physical_line_that_ends_a_sentence_ends_it():
+    docs = {"Variation.txt": "VARIATION NOTICE\nDated 3 March 2026\n\nClause 6.1 of the Lease is varied: the charge is GBP 4,100.", "Lease.txt": "LEASE OF UNIT 7\nDated 10 April 2026\n\n6.1 The Tenant pays a service charge of GBP 3,600."}
+    a, _ = edges(docs)
+    assert a.edges == () and len(a.predating) == 1                                       # dated 3 March, before the lease of 10 April
+    long_a, long_b = "x" * 60, "y" * 10
+    assert am.sentences(f"{long_a}\n{long_b}.\ne f g;\nh") == [f"{long_a} {long_b}.", "e f g;", "h"] and am.sentences("HEADING\nDated 3 March 2026\nA clause.") == ["HEADING", "Dated 3 March 2026", "A clause."]

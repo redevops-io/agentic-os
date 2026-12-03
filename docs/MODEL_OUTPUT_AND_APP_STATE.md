@@ -86,14 +86,15 @@ Not guaranteed, and said so:
 A contract folder holds instruments that amend each other, and the passage that a question finds is often the base clause, not the amendment. Three modules handle this; none of them uses a model.
 
 * `agentic_os/knowledge/amendments.py` (pure: lines in, edges and unresolved amenders out; it imports nothing of the application). An edge `(amender, target)` is verified only when exactly one line
-  matches what the amending sentence names: a clause number (with an instrument title when it gives one), a subject with its old value, a signing date that is the date in one other instrument's
-  heading, or a term it makes "the same as" another. Zero or several candidates make the amender unresolved. `all_dependencies` and `verify_dependencies` are the functions of Context Runtime's
+  matches what the amending sentence names: a clause number (with an instrument title when it gives one), a subject with its old value, a signing date (with or without the year) that is the date in one other instrument's heading, a term it makes "the same as" another, the instrument it names by its title, or a figure it replaces inside an instrument it names. A line that
+  defines the term in quotation marks is what an amendment of the term is about. An amender whose heading states an earlier signing date than the line it would amend is not linked to it (the reply says so in a note). Zero or several candidates make the amender unresolved. `all_dependencies` and `verify_dependencies` are the functions of Context Runtime's
   `context_planning.closure` (a test pins equality when a checkout is given in `CONTEXT_RUNTIME_CLOSURE`), so its closure can replace this half later.
 * `agentic_os/knowledge/search.py` `scan_as_person` and `RagIndexer.scan_units`: every unit (paragraph, or clause when a file lays one clause per line) of the person's registered sources, read under
   the same lease and revocation checks as retrieval, asked again between batches; a registration that ends during the scan discards what was read.
 * `agentic_os/knowledge/dependencies.py` decides what the app does with the edges.
   1. **Relevance.** An unresolved amender is relevant when it is itself an offered or closure line, when a line it might amend is one, when the words that say what it changes share a word with the
-     question and with the offered lines, or when its own text shares two non-generic words with the question. A marker word alone is never an amender.
+     question and with the offered lines, or when its own text shares a non-generic word with the question (words that only name the instruments, such as "lease", do not count). An amender that
+     names an instrument that is not registered ("the Colocation Agreement", "Order Form No. 7") is relevant only if the words of that title are in the question. A marker word alone is never an amender.
   2. **Withhold.** A relevant unresolved amender (or a scan ended by a revocation) makes the reply quote nothing (`dependency_withheld`, reason `dependency_unresolved` or `dependency_scan_interrupted`).
      A model that was authorized is still asked and what it picks is discarded. With nothing relevant detected the reply is what it was.
   3. **Expand.** Lines connected to the offered ones by verified edges (up to three steps) that are not already offered are added to the offer as lines of their own passages: at most

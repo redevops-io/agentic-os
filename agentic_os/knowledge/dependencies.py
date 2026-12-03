@@ -14,7 +14,7 @@ What happens, in order, for a question about the person's documents:
    (b) one of the candidate lines it could be amending (it matched more than one) is an offered or closure line;
    (c) the words that say what it changes (its subject, the title or caption it names; generic contract words and numbers excluded) share at least one word with the question
        AND at least one word with the offered lines;
-   (d) its own text shares at least two distinct non-generic words with the question (the threshold retrieval itself uses).
+   (d) its own text shares at least one non-generic word with the question.
    A marker word alone ("amended", "varied") is never enough, and an amender that overlaps nothing the question is about is not relevant: with nothing relevant detected, the
    reply is exactly what it was before.
 3. EXPAND: closure lines that are not already offered are added to the offer, as ordinary numbered lines of their own passages (every line the app quotes is therefore a line the model
@@ -50,7 +50,8 @@ WITHHELD_SCAN = "dependency_scan_interrupted"
 
 RULE_WORDS = {"locator": "by the clause or paragraph number it names", "subject": "by the name of the provision it changes", "subject_value": "by words they share and the old value it replaces",
               "date": "by the signing date it names", "date_heading": "by the signing date in the other instrument's heading", "same_as": "by the term it redefines",
-              "same_as_source": "by the term it points to"}
+              "same_as_source": "by the term it points to", "value": "by the figure it replaces, in the instrument it names", "instrument": "by naming that instrument",
+              "instrument_heading": "by naming that instrument", "defined_term": "by the line that defines the term", "subject_scoped": "by the words of what it changes, inside the instrument it names"}
 
 
 @dataclass(frozen=True)
@@ -119,8 +120,9 @@ def assess(question: str, passages: Sequence[Passage], scan: Scan) -> Assessment
     if not scan.complete:
         out.notes.append("I could not read every part of your registered files for amendments, so amendments that I did not read are not accounted for here.")
     units: Dict[am.Ref, Unit] = {(u.doc, u.idx): u for u in scan.units}
+    doclines = [am.DocLine(u.doc, u.idx, u.text) for u in scan.units]
     try:
-        analysis = am.analyse([am.DocLine(u.doc, u.idx, u.text) for u in scan.units], budget_seconds=ANALYSIS_BUDGET_SECONDS)
+        analysis = am.analyse(doclines, budget_seconds=ANALYSIS_BUDGET_SECONDS)
     except am.AnalysisTimeout:
         out.notes.append("I could not finish reading your files for amendments in the time allowed, so amendments are not accounted for here.")
         return out
@@ -150,7 +152,8 @@ def assess(question: str, passages: Sequence[Passage], scan: Scan) -> Assessment
     near = am.closure(seeds, analysis.edges)
     reach: Set[am.Ref] = set(seeds) | {r for r, _d in near}
     # relevance of an amender that could not be resolved
-    q_stems = am.content_stems(question)
+    q_all = am.content_stems(question)
+    q_stems = q_all - am.title_words(doclines)       # the words that name the instruments ("lease", "agreement") are not what a question is about
     around = set()
     for r in reach:
         around |= am.content_stems(units[r].text)
@@ -160,8 +163,15 @@ def assess(question: str, passages: Sequence[Passage], scan: Scan) -> Assessment
         if un.amender not in units:
             continue
         mine = am.content_stems(units[un.amender].text)
-        if ((un.amender in reach and not un.terms) or any(c in reach for c in un.candidates) or (un.terms & q_stems and un.terms & around) or len(mine & q_stems) >= 2):
+        if un.foreign:
+            if un.terms & q_all:
+                out.unresolved.append(un)
+            continue
+        if ((un.amender in reach and not un.terms) or any(c in reach for c in un.candidates) or (un.terms & q_stems and un.terms & around) or len(mine & q_stems) >= 1):
             out.unresolved.append(un)
+    for e in analysis.predating:
+        if e.target in reach or e.amender in reach:
+            out.notes.append(f"{quoted(units[e.amender].path)} reads like an amendment of {quoted(units[e.target].path)} but states an earlier date than it, so I did not link them.")
     if out.unresolved:
         out.status, out.reason = "withhold", WITHHELD_UNRESOLVED
         out.withheld_files = list(dict.fromkeys(units[u.amender].path for u in out.unresolved))
@@ -180,7 +190,7 @@ def assess(question: str, passages: Sequence[Passage], scan: Scan) -> Assessment
         out._line_ref[f"{n}.1"] = ref
         out._line_refs[f"{n}.1"] = [ref]
         added_chars += len(u.text)
-    if near:
+    if analysis.edges:                                              # whether the connected lines are offered already (retrieved) or were just added, what is quoted is completed after the choice
         out.status = "expanded"
     return out
 
@@ -233,7 +243,8 @@ def file_of(p: Passage) -> str:
 
 
 VERBS = {"locator": "amends", "subject": "amends", "subject_value": "amends", "date": "changes or revokes (the instrument it names by signing date)", "same_as": "redefines",
-         "same_as_source": "points to", "date_heading": "names by signing date"}
+         "same_as_source": "points to", "date_heading": "names by signing date", "value": "amends", "instrument": "changes or revokes (the instrument it names)",
+         "instrument_heading": "names", "defined_term": "amends", "subject_scoped": "amends"}
 
 
 def dependency_sentence(a: Assessment, c: Completion, passages: Sequence[Passage]) -> List[str]:
@@ -256,7 +267,7 @@ def dependency_sentence(a: Assessment, c: Completion, passages: Sequence[Passage
     out = [f"{LABEL}: {n} of the lines quoted below {'was' if n == 1 else 'were'} not picked by the model. The app added {'it' if n == 1 else 'them'} because your files' own wording links "
            f"{'it' if n == 1 else 'each'} to a line quoted here, and exactly one line matched each link."]
     for e in c.edges:
-        if e.rule == "date_heading":
+        if e.rule in ("date_heading", "instrument_heading"):
             continue                                                 # the supporting heading is quoted; the edge it supports is listed
         out.append(f"- {where(e.amender)} {VERBS.get(e.rule, 'is linked to')} {where(e.target)}, {RULE_WORDS.get(e.rule, 'by its wording')}.")
     out.append("This is matching of the words of your files. It does not say which line is in force, I have not worked out which applies on any date, and instruments that are not among your registered files are not seen.")

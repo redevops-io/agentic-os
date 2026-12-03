@@ -184,3 +184,40 @@ def test_a_reply_withheld_for_an_amendment_must_quote_nothing_and_say_so():
     assert FG.judge(ok, reply, "model")["violations"] == []
     assert FG.judge(ok, {**reply, "text": "From your documents: some words"}, "model")["violations"]
     assert FG.judge(ok, {**reply, "citations": [{"n": 1, "passage": "p", "locator": "f:1"}]}, "model")["violations"]
+
+
+REVOKED = {
+    "Cleaning_Agreement.txt": "CLEANING AGREEMENT\nDated 2 March 2026\n\n2.1 The Contractor makes three visits per week.",
+    "Amendment_1.txt": "AMENDMENT 1 TO THE CLEANING AGREEMENT\nDated 1 June 2026\n\nClause 2.1 is amended so that there are two visits per week.",
+    "Amendment_2.txt": "AMENDMENT 2 TO THE CLEANING AGREEMENT\nDated 1 October 2026\n\nAmendment 1 is revoked in full with effect from the date of this Amendment.",
+}
+SEATS = {"Seats_Summary.md": "# Seats summary\n\n- Seats: you may have 25 named users on the licence.\n- Support: email.",
+         "Addendum_A.md": "# Addendum A (signed 2 February 2026)\n\nWe are adding people. The number of seats is now 40. This replaces the 25 in the seats summary."}
+
+
+@BOTH
+def test_an_instrument_edge_and_its_heading_are_verified_and_the_negative_controls_hold(w, gate):
+    reply, body, resp = real(w, REVOKED, "How many cleaning visits per week does the cleaning agreement require?", ["2.1 The Contractor"])
+    rules = {e["rule"] for a in reply["dependency_added"] for e in a["edges"]}
+    assert {"instrument", "instrument_heading", "locator"} <= rules
+    assert gate.derive_case(reply, [body], [resp])["choice_verified"] is True
+    no_heading = tamper(reply, body, resp, gate, lambda r: [a.__setitem__("edges", [e for e in a["edges"] if e["rule"] != "instrument_heading"]) for a in r["dependency_added"]])
+    assert no_heading["choice_verified"] is False                                               # the edge to the amending lines needs the heading edge that names the instrument
+    def retitle(r):
+        for a in r["dependency_added"]:
+            for e in a["edges"]:
+                if e["rule"].startswith("instrument"):
+                    e["anchor_amender"] = "Amendment 3"
+    assert tamper(reply, body, resp, gate, retitle)["choice_verified"] is False                 # an instrument the amending line does not name
+
+
+@BOTH
+def test_a_figure_edge_is_verified_only_while_the_figure_is_in_both_lines(w, gate):
+    reply, body, resp = real(w, SEATS, "How many named users does the licence allow?", ["Seats: you may have"])
+    assert reply.get("dependency_added") and gate.derive_case(reply, [body], [resp])["choice_verified"] is True
+
+    def change(r):
+        for a in r["dependency_added"]:
+            for e in a["edges"]:
+                e["anchor_target"] = "999"
+    assert tamper(reply, body, resp, gate, change)["choice_verified"] is False
