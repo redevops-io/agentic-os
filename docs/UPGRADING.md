@@ -1,0 +1,220 @@
+# Upgrading
+
+This page covers moving to the code now on `main`, version `0.7.0.dev0`, from:
+
+| You run | Called below |
+|---|---|
+| kernel `v0.4.34`, or a clone of `main` at `f2d1b9b7` | **0.4** |
+| tags and container images `v0.6.1`, `v0.6.2` | **0.6** |
+| desktop `r0prime-v0.1.8` | **desktop** |
+
+`0.7.0.dev0` is a development version, not a release: there is no tag and nothing is published under it. The desktop app keeps its own
+version number.
+
+Statements are from runs with synthetic data on macOS (arm64) and local Docker, with each build's locked dependencies, from source
+exports of the exact commits. Runs of the mission log and authority store, the install paths, the Projects server, the control plane,
+the access rules and the container paths were made with commit `ebe68e01`; the remaining ones with `c078ffa2`, the same line before
+the changes this page ships with. Anything not run is marked **(not tested)** or **(read from code)**.
+
+Not covered by any run: Windows and Linux hosts, the signed desktop installers, the published image digests (images were built locally
+from each tree), Kubernetes and Helm, the DuckDB event backend, real model providers and real connected applications.
+
+## Do these first
+
+1. **Decide or cancel waiting mission approvals on the control plane before upgrading.** After a restart, a mission restored from the log
+   cannot be approved or rejected through the shipped control plane (section 4). The control plane has one route for this, approve or
+   reject; rejecting is how a waiting request is cancelled.
+2. **Decide or cancel everything else that is waiting** with the build you run now, including agent proposals on a Projects server.
+3. **Back up** (section 1).
+
+## 1. Back up first
+
+Stop every process that uses the data, then copy all of it. Take the copy **before the new build starts for the first time**: the new
+build adds records and files that an older build does not maintain.
+
+| What | Where |
+|---|---|
+| Mission event log | the file in `MISSION_EVENT_LOG` (or `MISSION_EVENT_PATH`) and its `.anchor` if present; with Postgres, a database dump |
+| Authority store | `AGENTIC_OS_AUTHORITY_DB`, plus `<db>.usage`, `<db>.chain`, and any `-wal` files |
+| Used approvals | `AGENTIC_OS_REPLAY_DB` |
+| Governed writes and applications | the whole `AGENTIC_OS_WRITES_DIR` |
+| Permissions | the whole permissions folder **and** its key (`PERMISSIONS_KEY` or the key file; keep the key apart from the data) |
+| Fleet approvals and profile | `AGENTIC_OS_HOME` (default `.agentic-os`) |
+| Other files you configured | capture notes, dashboards, reconcile jobs, child agents, mission leases, audit logs, `agents.json` |
+| Containers | every named volume (for the root compose file: `agentic_os_data`) |
+| Desktop, macOS | `~/Library/Application Support/io.redevops.agentic-apps` |
+| Desktop, Windows / Linux | `%LOCALAPPDATA%\io.redevops.agentic-apps` / `~/.local/state/io.redevops.agentic-apps` (read from code) |
+
+Restoring such a copy and starting the older build on it was tested with the library-level stores. Restoring a Postgres dump or a Docker
+volume backup was **not tested**.
+
+## 2. Before you upgrade
+
+1. **Decide or cancel everything that is waiting**, with the build you run now. After the upgrade several kinds of waiting item behave
+   differently (section 4).
+2. **Reconcile actions with an unknown outcome**, if you can.
+3. **If you have an authority database** (`AGENTIC_OS_AUTHORITY_DB`) written by **0.4**: check it for selectors the new grammar refuses
+   (`**`, leading or trailing white space, a `..` path segment, control characters, an unclosed `[`, an empty pattern, more than 512
+   characters). The new build opens such a database, but **an envelope whose current version has one of these grants nothing**: every
+   decision for it is `authority_malformed` until a new version is issued (for an agent: reconnect it or issue it a new token). It can
+   still be revoked, and no earlier version is used in its place. Other envelopes are not affected. A stored version that does not match
+   its recorded digest is still refused as tampered, and then the whole database does not open. Stores written by **0.6** or the desktop
+   build already refuse such selectors when they are written.
+
+   Run this with the **new** build's Python, against a **copy** of the database, to see which envelopes are concerned:
+
+   ```python
+   import json, sqlite3, sys
+   from agentic_os.mission.authority import AuthorityEnvelope
+
+   db = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+   rows = db.execute("SELECT mission_id, version, body FROM envelopes ORDER BY mission_id, version").fetchall()
+   latest = {mission: version for mission, version, _ in rows}
+   current = 0
+   for mission, version, body in rows:
+       try:
+           AuthorityEnvelope.from_dict(json.loads(body))
+       except Exception as e:
+           is_current = latest[mission] == version
+           current += is_current
+           print(f"{mission} v{version} ({'current: grants nothing after the upgrade' if is_current else 'superseded: no effect'}): {e}")
+   print(f"{current} envelope(s) will grant nothing until a new version is issued")
+   sys.exit(1 if current else 0)
+   ```
+
+## 3. Installing the new code
+
+| Path | Command | Result |
+|---|---|---|
+| clone + uv | update the checkout, then `uv sync` | works from **0.4** and **0.6** (tested by replacing the tree in place, not with `git pull`) |
+| `pip install 'agentic-os[...] @ git+...'` from **0.4** or **0.6** | the same command with the new commit, with or without `--upgrade` | the new code replaces the old, and the installed version reads `0.7.0.dev0` |
+
+Dependencies move from **0.4**: `runtime-contracts` v0.3.14 to v0.3.17, `discovery-runtime` v0.1.19 to v0.1.21,
+`knowledge-frontier` v0.2.0 to v0.2.1, `redevops-connectors` v0.1.0 to v0.1.1.
+
+The names of the `agentic-os` CLI commands are unchanged. A permissions store opens in both directions, and a grant revoked by the new
+build stays revoked in the old one. A **0.6** permissions store holds fewer grants than a new one; tools added since then have no grant
+until you add one (read from code).
+
+## 4. What changes, and what you must do
+
+### Mission service and control plane (`/missions`)
+
+* **A mission restored from the log after a restart cannot be approved or rejected through the shipped control plane.** The answer is
+  `403 mission was reconstructed from the log; resuming it needs a resume authorization`. The shipped control plane has no setting,
+  route or command that grants that authorization.
+  * Tested over HTTP: missions waiting when you upgrade (from **0.4** and from the desktop line's code), and a mission created by the
+    new build and still waiting at its next restart. So it also applies after every later restart: **decide or cancel waiting mission
+    approvals on the control plane before upgrading, and before restarting afterwards.**
+  * A mission created and decided within the same running process is not affected.
+  * An authenticated way to grant the resume again is planned. It is not part of this code.
+  * If you run your own launcher, `agentic_os.mission.service.mount(app, runtime=..., service_resume=ServiceResume(...))` allows a
+    resume (read from code).
+  * From **0.4** only: going back to the old build lets you decide them.
+* Nothing is written to the log by starting the new build. Waiting missions stay waiting. All built-in templates and the constraint,
+  budget, tenant, principal and named-policy variants rebuilt without plan divergence. A changed operator registry can still cause a
+  refused or quarantined mission (not tested).
+
+### Python embedders of `MissionRuntime`
+
+* A rebuilt mission needs `grant_resume(...)` before `approve`, `run` or `resume`.
+* `approve`, `reject`, `suspend`, `resume`, `reconcile_node` and `compensate` take an authenticated `principal`. A free-text `actor` is
+  refused (`PrincipalRequired`) unless the runtime declares a test policy that allows anonymous operators. The `approve` case was run;
+  the others are read from code.
+* A side-effecting step needs an authority envelope, or outside production an explicit `AuthorityTestPolicy`. **From 0.4, in a runtime
+  with neither, approving an old waiting request records the approval and then fails the mission** (`ExecutionAuthorityRefused`). The
+  approved action does not run and the request cannot be decided again.
+* **From 0.4:** an approval that was recorded but whose action had not yet started is not honoured. The mission records
+  `ApprovalNotHonoured` and asks again.
+* An action that was dispatched and never answered is not sent again. After a resume grant it parks for reconciliation.
+* The Postgres event backend works across upgrade and downgrade. It has no tail anchor or start-up integrity check.
+
+### HTTP operators (`POST /invoke`), from 0.4
+
+* With a control token alone, a side-effecting capability now answers `403 execution authorization required`. Read-only capabilities are
+  unchanged.
+* `AGENTIC_OS_OPERATOR_ALLOW_ANONYMOUS=1` reaches read-only capabilities only; a side-effecting call answers 401.
+* `AGENTIC_OS_ALLOW_UNAPPROVED_INVOKE` is ignored.
+
+See [SECURITY_MODEL.md](SECURITY_MODEL.md) for the identity, authority and approval a call now needs.
+
+### Self-hosted Projects server (`agentic-os-projects`), from 0.4
+
+* **Every API route, including health and the agent gateway, answers 401** until a browser session is opened with the one-time link that
+  is printed at start. Existing bearer tokens and scripts stop working.
+* For a hosted server behind your own authentication, set `AGENTIC_OS_LOCAL_CAPABILITY=off`. With the gate off the server states nothing
+  about what is in front of it, and the access rules of the write routes are enforced. Set `AGENTIC_OS_BEHIND_PROXY=1` (or
+  `FORWARDED_ALLOW_IPS`) when a proxy or tunnel forwards to it. `AGENTIC_OS_BEHIND_PROXY=0` states that nothing forwards to it; on a
+  loopback bind outside the production profile that makes the rules advisory, so set it only if it is true. With the gate off, the
+  access rules matched `v0.4.34` for the requests tried.
+* **Agent proposals still waiting from 0.4 are refused** with `503 ... approval records are damaged or cannot be used:
+  events.jsonl.anchor is missing`. **Decide or reject them before you upgrade.** If you did not: nothing is lost, nothing changes and a
+  restart does not help; in our run it cleared after the new build had recorded one more proposal, and the waiting request could then
+  be decided once. Waiting requests can also still be decided by going back to the old build.
+* Installed applications, their records and per-agent tokens carry over. At a later start the server may add one `RequestListed` record
+  per waiting request.
+
+### Containers
+
+* **`AGENTIC_OS_PROFILE` is required** by the images built from the new tree (`Dockerfile` and `Dockerfile.projects`); they exit at start
+  without it. Images built from **0.6** did not ask.
+* The root `docker-compose.yml` takes it from you and has no default: every `docker compose` command on that file stops until it is
+  set in `.env`, in your env file (`--env-file`) or in the shell. Use `production` for anything that acts on real systems, with
+  `AGENTIC_OS_AUTHORITY_DB=/data/authority.db` and `AGENTIC_OS_REPLAY_DB=/data/replay.db`; or `development` for an evaluation. Both
+  were started from an empty volume. If you added the profile with an override file before, keep or drop it, but set the variable.
+* `deploy/docker-compose.yml` (the stand-in fleet demo) does not pass the profile through; add it with an override file (read from
+  code).
+* The new image runs as uid 10001. A volume written by a **0.4** (root) container fails with `PermissionError ... grants.enc`. Re-own it
+  once, with the stack stopped:
+
+  ```sh
+  docker compose run --rm --no-deps --user 0 control-plane chown -R 10001:10001 /data
+  ```
+
+  After that, grants and fleet approvals were intact and a waiting fleet approval could be decided once (`development` profile).
+* The root compose file now publishes on `127.0.0.1` only; set `AOS_BIND_ADDR` to expose it (read from the compose file).
+* `deploy/apps/compose.yml` now uses compose profiles. **A plain `docker compose up -d` manages only `caddy`, `projects` and
+  `projects-console`.** Use `docker compose --profile '*' up -d` (or name your profiles), and the same for `down`, or containers from the
+  old file may keep running unchanged (listing tested; the running stack was not).
+* `deploy/apps` and `deploy/sidekick-devops` no longer have default passwords: follow "Upgrading an existing install" in
+  [deploy/apps/README.md](../deploy/apps/README.md) (**not tested**).
+
+### Desktop, from `r0prime-v0.1.8`
+
+Tested from source with the packaged entry point, not with an installer.
+
+* Waiting approvals stay waiting and are decided once. Applications, records, notes, saved dashboard views and connected agents carry over.
+* The first start adds one `RequestListed` record for each waiting request.
+* **A model address set by configuration no longer receives what you type** until you authorize that address in the app.
+* Folders registered in the old build are not known to the new one; register them again.
+
+### Files the new build adds
+
+`<event log>.anchor` (from the first append), `<authority db>.chain` and an `authority_log` table (when the authority store is first
+opened), and new tables in the governed-writes database. A log written without an anchor opens as "unanchored".
+
+## 5. Going back
+
+**Restoring the backup from section 1 is the only way back that returns you to the old state.** Anything done after the upgrade is then
+lost; check external systems for actions already performed so they are not repeated.
+
+Running the older build on data the new build has used:
+
+| Data | From 0.4 | From 0.6 / desktop |
+|---|---|---|
+| Mission log (JSONL, Postgres): read, decide waiting items once, including ones the new build created | works | works, but the desktop line's code itself cannot decide restored missions over HTTP |
+| Governed writes, applications, records | works | desktop: works |
+| Permissions store | works | works |
+| Envelopes, revocations and used approvals written by the new build are honoured | yes | yes |
+| New-build-only data (Your context) | not tested | desktop: ignored, and still there after upgrading again |
+| Container volume | works with the root image; re-own it again before the next upgrade (**not tested**) | not tested |
+
+**Not supported**
+
+* **0.4: downgrade, change authority, upgrade again.** If the old build writes an envelope, a revocation or a tenant-wide revocation to an
+  authority database that the new build has opened, the new build **refuses the whole store** afterwards. All three were reproduced.
+  Issuing or revoking agent authority and creating child agents are such writes (read from code). Restore the backup instead.
+* Relying on the new protections after going back. The older builds do not check the tail anchor or the authority chain, **0.4** does not
+  require a resume authorization or an authenticated principal, and desktop `r0prime-v0.1.8` **sends questions to a configured model
+  address again without asking**.
+* Running an old and a new build on the same data at the same time (**not tested**).
