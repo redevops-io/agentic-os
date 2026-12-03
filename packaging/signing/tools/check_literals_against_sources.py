@@ -5,10 +5,11 @@ usage: check_literals_against_sources.py SOURCES_ROOT [--provenance FILE] [--rep
 
 Unlike the unit test, which only checks the repository for self-consistency when no source root is given, this tool FAILS (exit 1) when any entry
 cannot be verified: a source file that is missing counts as a failure, not as a skip. Exit 0 only when every entry was verified by at least one
-check. Exit 2: bad usage or no source root. Standard library plus /usr/bin/ssh-keygen; no network.
+check. Exit 2: bad usage or no source root. Standard library plus /usr/bin/ssh-keygen and /usr/bin/git; no network.
 A `check` is an object or a list of objects: repo_file_sha256 (file in the repository), ssh_keygen_fingerprint (a public key file in the
 repository, fingerprint printed by ssh-keygen -lf), file_sha256 / text_in_files (files under SOURCES_ROOT),
-repo_text_in_files (files in the repository: a pin that a workflow enforces against a published digest).
+repo_text_in_files (files in the repository: a pin that a workflow enforces against a published digest),
+git_commit_tree (the repository's git objects: `commit` is a commit of the repository and `tree` is its tree; the value is one of the two).
 """
 from __future__ import annotations
 
@@ -80,6 +81,19 @@ def verify(entries: list, root: Path, repo: Path) -> list[str]:
                         ok += 1
                     else:
                         problems.append(f"{v[:16]}: not found in repository file {rel}")
+            elif t == "git_commit_tree":
+                got = []
+                for rev in (f"{c['commit']}^{{commit}}", f"{c['commit']}^{{tree}}"):
+                    r = subprocess.run(["/usr/bin/git", "-C", str(repo), "rev-parse", "--verify", rev], capture_output=True, text=True)
+                    got.append(r.stdout.strip() if r.returncode == 0 else None)
+                if v not in (c["commit"], c["tree"]):
+                    problems.append(f"{v[:16]}: the check names neither this commit nor this tree")
+                elif got[0] != c["commit"]:
+                    problems.append(f"{v[:16]}: {c['commit'][:12]} is not a commit of this repository")
+                elif got[1] != c["tree"]:
+                    problems.append(f"{v[:16]}: the tree of {c['commit'][:12]} is {str(got[1])[:12]}, not {c['tree'][:12]}")
+                else:
+                    ok += 1
             else:
                 problems.append(f"{v[:16]}: unknown check type {t!r}")
         if ok == 0 and not any(p.startswith(v[:16]) for p in problems):
