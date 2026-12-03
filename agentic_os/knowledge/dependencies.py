@@ -40,6 +40,7 @@ from .search import Passage, Scan, Unit
 
 MAX_DEPENDENCY_LINES = 6            # at most this many lines are added to the offer for the closure (the model's own choice stays capped at answer.MAX_LINES)
 DEPENDENCY_BUDGET_CHARS = 3600      # and at most this many characters (a third of what four retrieved chunks can hold)
+ANALYSIS_BUDGET_SECONDS = 4.0       # reading every unit for amendments stops here; the reply is then what it was, with a note that amendments were not accounted for
 MAX_UNIT_CHARS = 1000               # a unit longer than a chunk is only ever offered in slices: it cannot be added whole
 
 LABEL = "RUNTIME-SELECTED"
@@ -118,7 +119,11 @@ def assess(question: str, passages: Sequence[Passage], scan: Scan) -> Assessment
     if not scan.complete:
         out.notes.append("I could not read every part of your registered files for amendments, so amendments that I did not read are not accounted for here.")
     units: Dict[am.Ref, Unit] = {(u.doc, u.idx): u for u in scan.units}
-    analysis = am.analyse([am.DocLine(u.doc, u.idx, u.text) for u in scan.units])
+    try:
+        analysis = am.analyse([am.DocLine(u.doc, u.idx, u.text) for u in scan.units], budget_seconds=ANALYSIS_BUDGET_SECONDS)
+    except am.AnalysisTimeout:
+        out.notes.append("I could not finish reading your files for amendments in the time allowed, so amendments are not accounted for here.")
+        return out
     out._edges, out._units = analysis.edges, units
     by_file: Dict[Tuple[str, str], List[am.Ref]] = {}
     for ref, u in units.items():

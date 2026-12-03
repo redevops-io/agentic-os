@@ -294,9 +294,29 @@ def test_other_public_folders_that_state_no_amendment_are_unchanged(w, name):
 PRIVATE = Path(os.environ.get("AOS_QUAL_PACKS", "/nonexistent"))
 
 
-@pytest.mark.skipif(not (PRIVATE / "pack2" / "docs" / "L108").is_dir(), reason="the private qualification packs are not present (AOS_QUAL_PACKS)")
-def test_L108_and_L205_the_date_referenced_chains_are_closed(w):
-    docs = {Path(p).name: Path(p).read_text(encoding="utf-8") for p in sorted(glob.glob(str(PRIVATE / "pack2" / "docs" / "L108" / "*")))}
-    r, _ = ask_with(w, docs, "As of 2023-05-08, what Payment Period applies under the Master Services Agreement and the amendments in this folder?", containing("Supplemental Agreement (Second)", "Payment Period"))
+def private(pack: str, name: str) -> dict:
+    return {Path(p).name: Path(p).read_text(encoding="utf-8") for p in sorted(glob.glob(str(PRIVATE / pack / "docs" / name / "*")))}
+
+
+needs_private = pytest.mark.skipif(not (PRIVATE / "pack2" / "docs" / "L108").is_dir(), reason="the private qualification packs are not present (set AOS_QUAL_PACKS to .../functional-gate)")
+
+
+@needs_private
+def test_L108_the_four_step_chain_is_closed(w):
+    r, _ = ask_with(w, private("pack2", "L108"), "As of 2023-05-08, what Payment Period applies under the Master Services Agreement and the amendments in this folder?",
+                    containing("Supplemental Agreement (Second)", "Payment Period"))
     q = quoted_text(r)
-    assert all(x in q for x in ("75 days", "15 days", "90 days"))
+    assert all(x in q for x in ("75 days", "15 days", "90 days")) and "dependency_withheld" not in r
+
+
+@needs_private
+def test_L205_the_revocation_named_only_by_a_signing_date_brings_in_what_it_revokes_and_the_base(w):
+    r, _ = ask_with(w, private("pack3", "L205"), "As of 2023-02-02, what Warranty Period applies under the Master Services Agreement and the instruments in this folder?", containing("Side Letter", "revoked"))
+    q = quoted_text(r)
+    assert "Warranty Period). Supplier warrants" in q and "are revised so that they read 5 days and 6 months" in q and "revoked" in q
+
+
+@needs_private
+def test_L104_a_synonym_that_cannot_be_resolved_and_concerns_the_question_withholds(w):
+    r, _ = ask_with(w, private("pack2", "L104"), "As of 2023-02-08, what Monthly Fee applies under the Master Services Agreement and the instruments in this folder?", containing("Monthly Fee"))
+    assert "dependency_withheld" in r and r["citations"] == []

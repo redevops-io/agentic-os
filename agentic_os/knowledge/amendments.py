@@ -28,6 +28,7 @@ not). An amender that matches no line, or more than one, is returned as ``unreso
 from __future__ import annotations
 
 import re
+import time
 from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
@@ -332,6 +333,7 @@ class _Corpus:
             self.signed[d] = signing_date(first)
         self.by_number: Dict[Tuple[str, str], List[Ref]] = defaultdict(list)
         self.caption: Dict[Ref, str] = {}
+        self.by_caption: Dict[str, List[Ref]] = defaultdict(list)
         self._words: Dict[Ref, FrozenSet[str]] = {}
         self._norm: Dict[Ref, str] = {}
         for r, l in self.lines.items():
@@ -342,11 +344,36 @@ class _Corpus:
             c = _CAPTION.match(l.text.split("\n", 1)[0])
             if c:
                 self.caption[r] = norm(c.group("c"))
+                self.by_caption[self.caption[r]].append(r)
+        self._post: Optional[Dict[str, List[Ref]]] = None
+        self._recital: Dict[str, Optional[List[str]]] = {}
 
     def norm_of(self, r: Ref) -> str:
         if r not in self._norm:
             self._norm[r] = " " + norm(self.lines[r].text) + " "
         return self._norm[r]
+
+    def _index(self) -> Dict[str, List[Ref]]:
+        if self._post is None:
+            post: Dict[str, List[Ref]] = defaultdict(list)
+            for r in self.lines:
+                for w in set(self.norm_of(r).split()):
+                    post[w].append(r)
+            self._post = post
+        return self._post
+
+    def containing(self, phrase: str) -> List[Ref]:
+        """Every line whose words contain this phrase (as whole words, in order): found through the rarest word of the phrase, so the cost does not grow with the whole folder."""
+        words = phrase.split()
+        if not words:
+            return []
+        post = self._index()
+        lists = [post.get(w) for w in words]
+        if any(x is None for x in lists):
+            return []
+        rare = min(lists, key=len)
+        needle = " " + " ".join(words) + " "
+        return [r for r in rare if needle in self.norm_of(r)]
 
     def words_of(self, r: Ref) -> FrozenSet[str]:
         if r not in self._words:
@@ -369,6 +396,12 @@ class _Corpus:
 
     def recital_docs(self, doc: str) -> Optional[List[str]]:
         """The documents the amending document's own recital names as its base ("the Master Services Agreement of ..."), when they exist among the documents; None when it names none."""
+        if doc in self._recital:
+            return self._recital[doc]
+        self._recital[doc] = self._recital_of(doc)
+        return self._recital[doc]
+
+    def _recital_of(self, doc: str) -> Optional[List[str]]:
         refs = self.docs[doc][:3]
         names: List[str] = []
         for r in refs:
@@ -397,11 +430,23 @@ def _anchor(line: str, needle: str) -> str:
     return line[i:i + len(needle)] if i >= 0 else ""
 
 
-def analyse(lines: Sequence[DocLine]) -> Analysis:
-    """Every amending line among ``lines``, resolved to the line it changes when exactly one line matches, otherwise unresolved. Deterministic; no model."""
+class AnalysisTimeout(Exception):
+    """The analysis did not finish within its budget; nothing of it is usable (a caller says so and claims nothing about amendments)."""
+
+
+def analyse(lines: Sequence[DocLine], budget_seconds: Optional[float] = None) -> Analysis:
+    """Every amending line among ``lines``, resolved to the line it changes when exactly one line matches, otherwise unresolved. Deterministic; no model.
+    With ``budget_seconds`` the work stops with :class:`AnalysisTimeout` when it runs over (checked between lines and between claims)."""
+    started = time.monotonic()
+
+    def tick() -> None:
+        if budget_seconds is not None and time.monotonic() - started > budget_seconds:
+            raise AnalysisTimeout()
     corpus = _Corpus([l for l in lines if (l.text or "").strip()])
     claims: Dict[Ref, List[_Claim]] = {}
-    for r, l in corpus.lines.items():
+    for n, (r, l) in enumerate(corpus.lines.items()):
+        if n % 2000 == 0:
+            tick()
         if len(l.text) < 12 or not re.search(r"amend|revis|vari|replac|delet|restat|substitut|supersed|revok|chang|modif|rescind|withdr|omit|read|stands?\b|same\s+as|equal|identical|equivalent", l.text, re.I):
             continue
         cl = claims_of(l.text)
@@ -432,6 +477,7 @@ def analyse(lines: Sequence[DocLine]) -> Analysis:
 
     for r in sorted(claims):
         doc = r[0]
+        tick()
         for c in claims[r]:
             if c.kind == "locator":
                 key = ("Schedule" if c.loc_kind == "Schedule" else c.loc_kind if c.loc_kind in ("Appendix", "Annex", "Exhibit") else "", c.n)
@@ -447,9 +493,9 @@ def analyse(lines: Sequence[DocLine]) -> Analysis:
                 settle(r, c, pool, "locator", lambda t, c=c: _anchor(corpus.lines[t].text, c.n) or c.n)
             elif c.kind == "same_as":
                 for which, name in (("same_as", c.subject), ("same_as_source", c.other)):
-                    pool = [x for x, cap in corpus.caption.items() if x[0] != doc and cap == name]
+                    pool = [x for x in corpus.by_caption.get(name, ()) if x[0] != doc]
                     if not pool:
-                        pool = [x for x in corpus.lines if x[0] != doc and x not in amenders and (" " + name + " ") in corpus.norm_of(x)]
+                        pool = [x for x in corpus.containing(name) if x[0] != doc and x not in amenders]
                     cands = list(dict.fromkeys(pool))
                     if len(cands) == 1:
                         add(Edge(r, cands[0], which, c.anchor, _anchor(corpus.lines[cands[0]].text, name) or name))
@@ -457,15 +503,14 @@ def analyse(lines: Sequence[DocLine]) -> Analysis:
                         unresolved.append(Unresolved(r, "same_as", "ambiguous" if cands else "no_candidate", c.anchor, tuple(sorted(cands)), content_stems(name)))
             elif c.kind == "subject":
                 stems = content_stems(c.subject)
-                phrase = " " + c.subject + " "
-                tier1 = [x for x, cap in corpus.caption.items() if x[0] != doc and cap == c.subject]
-                tier1 += [x for x in corpus.lines if x[0] != doc and x not in tier1 and phrase in corpus.norm_of(x)]
+                tier1 = list(dict.fromkeys([x for x in corpus.by_caption.get(c.subject, ()) if x[0] != doc] + [x for x in corpus.containing(c.subject) if x[0] != doc]))
                 tier1 = [x for x in tier1 if corpus.states(x, c.old, new_value.get(x) if x in amenders else None)] if c.old else tier1
                 rule = "subject"
                 if tier1:
                     cands = tier1
                 elif c.old and stems:
-                    cands = [x for x in corpus.lines if x[0] != doc and (corpus.words_of(x) & stems) and corpus.states(x, c.old, new_value.get(x) if x in amenders else None)]
+                    cands = [x for x in corpus.containing(norm(c.old)) + [x for x in amenders if norm(c.old) in norm(new_value.get(x, ""))] if x[0] != doc and (corpus.words_of(x) & stems)
+                             and corpus.states(x, c.old, new_value.get(x) if x in amenders else None)]
                     rule = "subject_value"
                 else:
                     cands = []
