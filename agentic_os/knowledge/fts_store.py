@@ -38,6 +38,7 @@ from .chunk import chunk_spans, line_range
 from .extract import ExtractResult, Limits, TEXT_EXTS, extract_text, skipped
 from .extraction_guard import default_child_timeout
 from .isolated import DEFAULT_MAX_KILLS, KillBudget, extract_isolated
+from .units import split_units
 
 ISOLATED_EXTS = frozenset({".pdf", ".docx"})
 SUPPORTED_EXTS = TEXT_EXTS | ISOLATED_EXTS | {".doc"}          # .doc is listed so it is reported as legacy_doc_unsupported
@@ -146,13 +147,15 @@ class FtsStore:
     def _create(self) -> None:
         self._db.executescript(
             "CREATE TABLE IF NOT EXISTS chunks(id INTEGER PRIMARY KEY, filename TEXT, path TEXT, idx INTEGER, page INTEGER,"
-            " line_start INTEGER, line_end INTEGER, text TEXT);")
+            " line_start INTEGER, line_end INTEGER, text TEXT);"
+            "CREATE TABLE IF NOT EXISTS units(id INTEGER PRIMARY KEY, path TEXT, filename TEXT, idx INTEGER, page INTEGER, line_start INTEGER, line_end INTEGER, text TEXT);")
         if self.engine == "fts5":
             self._db.execute("CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(text, content='chunks', content_rowid='id',"
                              " tokenize='unicode61 remove_diacritics 2')")
 
     def _reset(self) -> None:
         self._db.execute("DELETE FROM chunks")
+        self._db.execute("DELETE FROM units")
         if self.engine == "fts5":
             self._db.execute("INSERT INTO fts(fts) VALUES('delete-all')")
         self._inv, self._len = None, {}
@@ -286,6 +289,14 @@ class FtsStore:
         else:
             segments = [(res.text, None)]
         n = 0
+        if ext not in (".csv", ".tsv"):
+            k = 0                                         # the units amendments are read in (units.py), with their exact lines for a text file: a unit is never cut by a chunk boundary
+            for seg, page in segments:
+                for u in split_units(seg):
+                    exact = ext in TEXT_EXTS
+                    self._db.execute("INSERT INTO units(path, filename, idx, page, line_start, line_end, text) VALUES(?,?,?,?,?,?,?)",
+                                     (rel, filename, k, page, u.first if exact else None, u.last if exact else None, u.text))
+                    k += 1
         for seg, page in segments:
             for c in chunk_spans(seg):
                 line_start = line_end = None
@@ -371,6 +382,15 @@ class FtsStore:
             if row:
                 out.append(self._hit(row, sc))
         return out
+
+    # ── every unit of the source, in batches (the caller asks its lease between batches) ──────────────────────────────────────────────────
+    def units(self, after: int = 0, limit: int = 2000) -> List[Dict[str, Any]]:
+        """The next ``limit`` units after row ``after`` (in file order), each ``{id, path, filename, idx, page, line_start, line_end, text}``. Empty when there are no more. Not a search: it reads what indexing stored."""
+        limit = max(0, min(int(limit), 20000))
+        with self._lock:
+            self._live()
+            rows = self._db.execute("SELECT id, path, filename, idx, page, line_start, line_end, text FROM units WHERE id > ? ORDER BY id LIMIT ?", (int(after), limit)).fetchall()
+        return [{"id": r[0], "path": r[1], "filename": r[2], "idx": r[3], "page": r[4], "line_start": r[5], "line_end": r[6], "text": r[7]} for r in rows]
 
     # ── lifecycle ──────────────────────────────────────────────────────────────────────────────────────────
     def close(self) -> None:

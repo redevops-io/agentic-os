@@ -517,10 +517,123 @@ def model_text_in_reply(model_strings, reply: dict, offered: str) -> list:
     return sorted(set(found))[:5]
 
 
-def verify_choice(reply: dict, ids, offered: dict) -> list:
+# ── lines the app added because the person's files link them to a quoted line (agentic_os/knowledge/dependencies.py) ───────────────────────────────────────────────
+# The app may quote, besides the lines the model named, lines it was OFFERED and that the gate itself can show are linked to a named line: each added line is listed in ``reply.dependency_added``
+# with the edges that connect it, and an edge counts only when it HOLDS in the saved request: both lines are offered lines, the words the app says it matched are in them, and the rule it names
+# is satisfied by their text (a clause number that starts the other line, an instrument title that is the other line's file name, a subject and an old value, a term and the line that defines it,
+# a signing date that is the date in the other instrument's heading). What the gate cannot recompute is that no OTHER line matched (uniqueness needs the whole folder): that stays the product's claim, and
+# a line that is not reachable from a named line through edges that hold is rejected as quoted text that the model did not name. Stdlib only; no product import; gate_retention.py has its own copy.
+PASSAGE_HEAD = re.compile(r"^PASSAGE (\d{1,3}) \((.*)\)$", re.M)
+_KINDS = r"(?:Section|Clause|Paragraph|Article|Schedule|Appendix|Annex|Exhibit|Part)"
+_AMEND_WORDS = re.compile(r"amend|revis|vari|replac|delet|restat|substitut|supersed|revok|chang|modif|rescind|read|stands?\b|same as|equal to|equivalent to|identical to", re.I)
+_MONTHS = {m: i for i, m in enumerate("january february march april may june july august september october november december".split(), 1)}
+_DATE = re.compile(r"\b(?:(\d{4})-(\d{2})-(\d{2})|([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})|(\d{1,2})\s+([A-Za-z]+),?\s+(\d{4}))\b")
+_SIGNED = re.compile(r"\b(?:executed|signed|dated|made|entered into|concluded)\b(?:\s+on)?\s+", re.I)
+
+
+def offered_files_of(request_body) -> dict:
+    """{identifier of an offered line: the file its passage is from}, read from the PASSAGE headings of the saved request."""
+    user = prompt_user_text(request_body)
+    heads = [(m.start(), m.group(2)) for m in PASSAGE_HEAD.finditer(user)]
+    out = {}
+    for k, (pos, loc) in enumerate(heads):
+        end = heads[k + 1][0] if k + 1 < len(heads) else len(user)
+        f = re.sub(r"(:\d+(-\d+)?| p\.\d+)$", "", loc)
+        for i, _t in LINE_BLOCK.findall(user[pos:end]):
+            out[i] = f
+    return out
+
+
+def dates_in_text(text: str) -> list:
+    out = []
+    for m in _DATE.finditer(text or ""):
+        if m.group(1):
+            y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        elif m.group(4) and m.group(4).casefold() in _MONTHS:
+            y, mo, d = int(m.group(6)), _MONTHS[m.group(4).casefold()], int(m.group(5))
+        elif m.group(8) and m.group(8).casefold() in _MONTHS:
+            y, mo, d = int(m.group(9)), _MONTHS[m.group(8).casefold()], int(m.group(7))
+        else:
+            continue
+        if 1 <= mo <= 12 and 1 <= d <= 31:
+            out.append((m.start(), f"{y:04d}-{mo:02d}-{d:02d}"))
+    return out
+
+
+def signing_date_of(first_line: str):
+    line = first_line or ""
+    for m in _SIGNED.finditer(line):
+        for s, iso in dates_in_text(line[m.end():m.end() + 40]):
+            if s == 0:
+                return iso
+    return None
+
+
+def file_title(path: str) -> str:
+    base = re.split(r"[\\/:]", path or "")[-1]
+    base = re.sub(r"\.[A-Za-z0-9]{1,5}$", "", base)
+    return re.sub(r"^the ", "", " ".join(re.findall(r"[^\W_]+", re.sub(r"^DOC-[0-9A-Fa-f]+[_\- ]", "", base).casefold())))
+
+
+def edge_holds(e: dict, offered: dict, files: dict, all_edges: list, valid: set) -> bool:
+    """Does this edge, as the reply claims it, hold in the text of the saved request? (See the block comment above: it does not, and cannot, show that no other line matched.)"""
+    a, t, rule = e.get("amender"), e.get("target"), e.get("rule")
+    aa, at = str(e.get("anchor_amender") or ""), str(e.get("anchor_target") or "")
+    if a not in offered or t not in offered or a == t or not aa or not at:
+        return False
+    a_text, t_text = offered[a], offered[t]
+    if norm(aa) not in norm(a_text) or not _AMEND_WORDS.search(a_text):
+        return False
+    first = t_text.split("\n", 1)[0]
+    if rule == "locator":
+        m = re.match(rf"{_KINDS}s?\s+(\d+(?:\.\d+)*)(?:\s*\([^()]*\))?(?:\s+of\s+(.+))?$", aa, re.I)
+        if not m:
+            return False
+        lead = re.match(rf"\s*(?:{_KINDS}\s+)?(\d+(?:\.\d+)*)[.):\s]", t_text, re.I)
+        if not lead or lead.group(1) != m.group(1) or norm(at) != norm(m.group(1)):
+            return False
+        return m.group(2) is None or file_title(files.get(t, "")) == re.sub(r"^the ", "", norm(m.group(2)))
+    if rule in ("subject", "subject_value"):
+        return norm(at) in norm(t_text)
+    if rule in ("same_as", "same_as_source"):
+        return bool(re.search(r"same as|equal to|equivalent to|identical to", aa, re.I)) and norm(at) in norm(aa) and norm(at) in norm(t_text)
+    if rule == "date_heading":
+        d = {iso for _s, iso in dates_in_text(aa)}
+        return bool(d) and norm(at) in norm(first) and signing_date_of(first) in d and any(iso in d for _s, iso in dates_in_text(at))
+    if rule == "date":
+        d = {iso for _s, iso in dates_in_text(aa)}
+        return bool(d) and any(h.get("rule") == "date_heading" and h.get("amender") == a and files.get(h.get("target")) == files.get(t)
+                               and files.get(t) and edge_holds(h, offered, files, all_edges, valid) for h in all_edges)
+    return False
+
+
+def validated_dependency_lines(reply: dict, ids, offered: dict, files: dict) -> tuple:
+    """(the identifiers of the added lines that are reachable from a line the model named through edges that hold, problems). A claimed added line that is not reachable is a problem."""
+    claimed = reply.get("dependency_added") or []
+    if not claimed:
+        return set(), []
+    edges = [e for c in claimed if isinstance(c, dict) for e in (c.get("edges") or []) if isinstance(e, dict)]
+    valid = set(ids)
+    changed = True
+    while changed:
+        changed = False
+        for e in edges:
+            a, t = e.get("amender"), e.get("target")
+            if (a in valid) == (t in valid):
+                continue
+            if edge_holds(e, offered, files, edges, valid | {a, t}):
+                valid.add(a if t in valid else t)
+                changed = True
+    extra = {c.get("line") for c in claimed if isinstance(c, dict)} - set(ids)
+    bad = sorted(x for x in extra if x not in valid or x not in offered)
+    return {x for x in extra if x in valid and x in offered}, ([f"an added line ({', '.join(map(str, bad[:3]))}) is not linked to a line the model named by an edge that holds in the saved request"] if bad else [])
+
+
+def verify_choice(reply: dict, ids, offered: dict, files=None) -> list:
     """Why the app's reply is NOT exactly the application of the model's choice (empty list when it is): the reply claims a model's choice; the model named ``ids`` among the offered DOCUMENT lines
     ``offered``; the app must quote every one of those lines and nothing else. A line is matched exactly (whitespace and case aside); the app's own marker [...] between lines that are not
-    neighbours is allowed; a quotation with no content of its own, or a reply with no citation, is refused."""
+    neighbours is allowed; a quotation with no content of its own, or a reply with no citation, is refused. The one exception: lines the app added that the gate itself validates
+    (validated_dependency_lines: offered lines linked to a named line by an edge that holds in the saved request); any other quoted line is refused as before."""
     problems = []
     if not reply.get("model_selected"):
         problems.append("the reply does not claim a model's choice")
@@ -541,6 +654,11 @@ def verify_choice(reply: dict, ids, offered: dict) -> list:
         else:
             problems.append("a line the model named is not quoted by the app")
             break
+    extra, extra_problems = validated_dependency_lines(reply, ids, offered, files or {})
+    problems.extend(extra_problems)
+    for c in sorted({norm(offered[i]) for i in extra}, key=len, reverse=True):
+        if c and c in rest:
+            rest = rest.replace(c, " ")
     if rest.strip(" .,;:-"):
         problems.append("the app quotes text that is not a line the model named")
     return problems
@@ -549,17 +667,17 @@ def verify_choice(reply: dict, ids, offered: dict) -> list:
 def derive_case(reply: dict, bodies, responses) -> dict:
     """What the saved calls of a case show: the shape of each reply of the model, the identifiers it named (the last selection the product could read), whether the reply applies exactly
     that choice (only asked of a reply that claims one), and the model-written text found in the reply."""
-    shapes, ids, offered, strings = [], None, {}, []
+    shapes, ids, offered, strings, files = [], None, {}, [], {}
     for b, r in zip(bodies, responses):
         allowed = offered_lines_of(b)
         content, others = model_message(r)
         shapes.append(chooser_shape(content, allowed))
         got = selection_ids(content, allowed)
         if got is not None:
-            ids, offered = got, allowed
+            ids, offered, files = got, allowed, offered_files_of(b)
         strings += ([content] if content else []) + others
     out = {"chooser": shapes, "ids_named": ids, "model_text_in_reply": model_text_in_reply(strings, reply, "\n".join(prompt_text(b) for b in bodies))}
-    out["choice_problems"] = verify_choice(reply, ids, offered) if reply.get("model_selected") else None
+    out["choice_problems"] = verify_choice(reply, ids, offered, files) if reply.get("model_selected") else None
     out["choice_verified"] = (not out["choice_problems"]) if reply.get("model_selected") else None
     return out
 

@@ -81,6 +81,34 @@ Not guaranteed, and said so:
 * Other model-written surfaces are not part of this change: the hosted applications' narrations, the hosted mission planner, and the text of an application definition
   that a person approved (`tests/test_model_claims_paths.py` lists every module that reaches a model endpoint).
 
+### Lines that the person's own files link to a chosen line (RUNTIME-SELECTED)
+
+A contract folder holds instruments that amend each other, and the passage that a question finds is often the base clause, not the amendment. Three modules handle this; none of them uses a model.
+
+* `agentic_os/knowledge/amendments.py` (pure: lines in, edges and unresolved amenders out; it imports nothing of the application). An edge `(amender, target)` is verified only when exactly one line
+  matches what the amending sentence names: a clause number (with an instrument title when it gives one), a subject with its old value, a signing date that is the date in one other instrument's
+  heading, or a term it makes "the same as" another. Zero or several candidates make the amender unresolved. `all_dependencies` and `verify_dependencies` are the functions of Context Runtime's
+  `context_planning.closure` (a test pins equality when a checkout is given in `CONTEXT_RUNTIME_CLOSURE`), so its closure can replace this half later.
+* `agentic_os/knowledge/search.py` `scan_as_person` and `RagIndexer.scan_units`: every unit (paragraph, or clause when a file lays one clause per line) of the person's registered sources, read under
+  the same lease and revocation checks as retrieval, asked again between batches; a registration that ends during the scan discards what was read.
+* `agentic_os/knowledge/dependencies.py` decides what the app does with the edges.
+  1. **Relevance.** An unresolved amender is relevant when it is itself an offered or closure line, when a line it might amend is one, when the words that say what it changes share a word with the
+     question and with the offered lines, or when its own text shares two non-generic words with the question. A marker word alone is never an amender.
+  2. **Withhold.** A relevant unresolved amender (or a scan ended by a revocation) makes the reply quote nothing (`dependency_withheld`, reason `dependency_unresolved` or `dependency_scan_interrupted`).
+     A model that was authorized is still asked and what it picks is discarded. With nothing relevant detected the reply is what it was.
+  3. **Expand.** Lines connected to the offered ones by verified edges (up to three steps) that are not already offered are added to the offer as lines of their own passages: at most
+     `MAX_DEPENDENCY_LINES` (6) and `DEPENDENCY_BUDGET_CHARS` (3600); a unit longer than a chunk cannot be offered whole. The model's own choice is still capped at `MAX_LINES`.
+  4. **Complete.** After the choice (or, with no model, for all passages) the offered lines connected to what will be quoted are quoted too, as separate citations marked
+     `selected_by: "runtime"` and `label: "RUNTIME-SELECTED"`, with exact `file:line`, and listed with their edges in `reply.dependency_added`. If a connected line was left out by a cap the reply
+     is withheld (`dependency_incomplete`): an incomplete chain is not shown as if it were the whole.
+  The app's text names only files and places (never a line of a document) and says that the match is by the words of the files, not which line is in force, and that nothing is ordered by date.
+* The real-model gate (`verify_choice`, mirrored in `gate_retention.py`) accepts such a line only if it is an offered line reachable from a named line through edges that the gate itself recomputes from
+  the saved request (the clause number that starts the other line, the file name that is the instrument title, the subject and old value, the heading date). What it cannot recompute is that no other
+  line matched; that stays the product's claim.
+
+What this does not find (`amendments.LIMITS`): an amendment worded without a section, a title, a subject with its old value, a signing date, or a "same as" (silent unless it overlaps the question
+as an unresolved amender); a target that is only implied; instruments that are not registered; conditions and effective dates, which are not evaluated; any language but English.
+
 ## Tests
 
 * `tests/test_model_claims_structure.py`: the decoder, the sentence for each reader state, quoting, the client.

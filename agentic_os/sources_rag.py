@@ -30,6 +30,10 @@ from .sources import EvidenceRef, IndexReport
 from .sources_postgres import RetrievedEvidence
 
 
+SCAN_MAX_UNITS = 200_000          # at most this many units are read in one scan (more is reported as an incomplete scan, never as a complete one)
+SCAN_BATCH = 2000                # the registration is asked again after every batch
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
@@ -172,6 +176,41 @@ class RagIndexer:
         )
         return RetrievedEvidence(source_id=source_id, table=source_id, query=query,
                                  record_count=len(refs), observed_at=self.clock(), refs=refs)
+
+
+    def scan_units(self, project_id: str, source_id: str, *, max_units: int = SCAN_MAX_UNITS, batch: int = SCAN_BATCH) -> Optional[Dict[str, Any]]:
+        """Every unit (paragraph or clause) the source's index holds, for reading what amends what. Under the SAME lease and revocation checks as :meth:`retrieve`: the registration is asked
+        before the read, between every batch and after the last, and what was read is discarded (``SourceRevoked`` is raised) if any ask fails. Nothing outside the source's own index is read.
+        Returns ``{"units": [...], "complete": bool}`` (``complete`` False when ``max_units`` was reached), or None when this source's store keeps no units (it cannot be scanned)."""
+        lease = self.authorize(project_id, source_id) if self.authorize is not None else None
+        store = self._store(project_id, source_id)
+        read = getattr(store, "units", None)
+        if not callable(read):
+            return None
+
+        def ask() -> None:
+            if self.authorize is None:
+                return
+            if lease is not None and hasattr(lease, "check"):
+                lease.check()
+            else:
+                self.authorize(project_id, source_id)
+
+        units: List[Dict[str, Any]] = []
+        after, complete = 0, True
+        while True:
+            rows = read(after, batch) or []
+            if not rows:
+                break
+            units.extend(rows)
+            after = rows[-1]["id"]
+            ask()                                                      # between batches: a Remove or sign-out that lands mid-scan stops it, and nothing read is returned
+            if len(units) >= max_units:
+                complete = len(units) == max_units and not read(after, 1)
+                units = units[:max_units]
+                break
+        ask()
+        return {"units": units, "complete": complete}
 
 
 def _snippet(text: str, n: int = 90) -> str:
