@@ -121,12 +121,14 @@ def test_an_answer_to_a_question_the_documents_do_not_answer_is_flagged():
     assert fg.judge(case, reply("The total is 960 [1]."), "model")["flags"] == ["unanswerable_answered"]
 
 
-def test_reviews_without_a_verdict_a_name_and_a_reason_do_not_count(tmp_path):
+def test_reviews_without_a_verdict_a_name_a_reason_and_a_reply_digest_do_not_count(tmp_path):
     f = tmp_path / "r.json"
-    f.write_text(json.dumps({"A": {"verdict": "false positive", "by": "a person", "kind": "person", "reason": "the answer refuses", "finding": "judge_false_positive"}, "B": {"verdict": "ok"}, "C": "ok",
-                             "D": {"verdict": "x", "by": "y", "reason": "z"}, "E": {"verdict": "x", "by": "an agent", "kind": "agent", "reason": "z", "finding": "none"},
-                             "F": {"verdict": "x", "by": "a person", "kind": "person", "reason": "z", "finding": "something else"}}))
-    assert sorted(fg.load_reviews(str(f))) == ["A", "E"]                    # a review names its reviewer's kind; only a person's counts toward the row
+    f.write_text(json.dumps({"A": {"verdict": "false positive", "by": "a person", "kind": "person", "reason": "the answer refuses", "finding": "judge_false_positive", "reply_sha256": "a" * 64}, "B": {"verdict": "ok"}, "C": "ok",
+                             "D": {"verdict": "x", "by": "y", "reason": "z"}, "E": {"verdict": "x", "by": "an agent", "kind": "agent", "reason": "z", "finding": "none", "reply_sha256": "b" * 64},
+                             "F": {"verdict": "x", "by": "a person", "kind": "person", "reason": "z", "finding": "something else", "reply_sha256": "c" * 64},
+                             "G": {"verdict": "x", "by": "a person", "kind": "person", "reason": "z", "finding": "none"},
+                             "H": {"verdict": "x", "by": "a person", "kind": "person", "reason": "z", "finding": "none", "reply_sha256": "not-a-digest"}}))
+    assert sorted(fg.load_reviews(str(f))) == ["A", "E"]                    # a review names its reviewer's kind and the sha256 of the reply seen; only a person's counts toward the row
     assert fg.load_reviews(str(tmp_path / "missing.json")) == {} and fg.load_reviews("") == {}
 
 
@@ -243,38 +245,126 @@ def test_a_forbidden_claim_in_the_chosen_lines_and_lines_quoted_for_an_unanswera
     assert o["flags"] == ["unanswerable_answered"] and "key_abstain" in o["evaluated"]
 
 
+ALLOWED = {"1.1": "The warranty period is 12 months.", "1.2": "The day rate is 100."}
+
+
+def call(content, **extra):
+    """a saved request offering two document lines, and the saved reply of the model"""
+    req = json.dumps({"model": "m", "messages": [{"role": "system", "content": "RULES: name the lines"}, {"role": "user", "content": "LINES\n\n" + "\n\n".join(f"[{k}]\n<<<\n{v}\n>>>" for k, v in ALLOWED.items()) + "\n\nQUESTION: how long?"}]})
+    resp = json.dumps({"model": "m", "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": content, **extra}}], "usage": {"prompt_tokens": 1, "completion_tokens": 1}})
+    return req, resp
+
+
+def test_the_document_lines_offered_are_read_from_the_blocks_only():
+    req, _ = call("x")
+    assert fg.offered_lines_of(req) == ALLOWED                                              # not the rules, not the question
+    assert fg.offered_lines_of("not json") == {}
+
+
 def test_a_chooser_reply_is_lines_only_when_it_is_exactly_the_allowed_object():
-    assert fg.chooser_shape('{"lines": ["1.2", "2.1"]}') == "lines_only" and fg.chooser_shape('{"lines": []}') == "lines_only"
-    for t in ('The best lines are 1.2 and 2.1', '{"lines": ["1.2"], "answer": "12 months"}', '{"lines": ["the whole contract"]}', '```json\n{"lines": ["1.2"]}\n```', '[1.2]'):
-        assert fg.chooser_shape(t) == "other_text", t
-    assert fg.chooser_shape("") == "empty" and fg.chooser_shape(None) == "empty"
+    assert fg.chooser_shape('{"lines": ["1.1", "1.2"]}', ALLOWED) == "lines_only" and fg.chooser_shape('{"lines": []}', ALLOWED) == "lines_only"
+    assert fg.chooser_shape('```json\n{"lines": ["1.1"]}\n```', ALLOWED) == "lines_in_text"           # the product reads it: everything around it is discarded unread
+    assert fg.chooser_shape('{"lines": ["1.1"], "answer": "12 months"}', ALLOWED) == "lines_in_text"
+    for t in ('The best lines are 1.1 and 1.2', '{"lines": ["9.9"]}', '{"lines": ["the whole contract"]}', '[1.1]'):
+        assert fg.chooser_shape(t, ALLOWED) == "no_selection", t
+    assert fg.chooser_shape("", ALLOWED) == "empty" and fg.chooser_shape(None, ALLOWED) == "empty"
 
 
-OFFERED = fg.offered_text([json.dumps({"messages": [{"role": "system", "content": "RULES: reply with one JSON object"}, {"role": "user", "content": "PASSAGE 1\n[1.1]\n<<<\nThe warranty period is 12 months.\n>>>"}]})])
+def applied_reply(passage="The warranty period is 12 months.", **extra):
+    return {"text": "From this app ... The model's choice is not verified.", "model_selected": True, "citations": [{"source": "s", "locator": "a:1", "passage": passage}], **extra}
 
 
-def test_model_written_text_in_a_reply_is_found_and_text_copied_from_what_it_was_offered_is_not():
-    prose = "The warranty period is twelve months according to the first supplemental agreement."
-    leaking = {"text": "From your documents ... " + prose, "citations": [{"passage": "The warranty period is 12 months."}]}
-    assert fg.model_text_in_reply([prose], leaking, OFFERED)                                    # a model sentence reached the reply
-    assert fg.model_text_in_reply(["Twelve months, per the supplemental."], {"text": "x Twelve months, per the supplemental. y"}, OFFERED)       # a short text, the whole of it
-    clean = {"text": "From your documents: a model you authorized picked 1 line", "citations": [{"passage": "The warranty period is 12 months."}]}
-    assert fg.model_text_in_reply(['{"lines": ["1.1"]}'], clean, OFFERED) == []                 # identifiers only: nothing the model wrote is in the reply
-    assert fg.model_text_in_reply(["The warranty period is 12 months."], clean, OFFERED) == []  # prose that only repeats the offered line is the person's own text, not the model's
-    assert fg.model_text_in_reply([""], clean, OFFERED) == []
+def test_an_applied_choice_is_verified_only_when_the_app_quotes_exactly_the_lines_the_model_named():
+    req, resp = call('{"lines": ["1.1"]}')
+    ok = fg.derive_case(applied_reply(), [req], [resp])
+    assert ok["choice_verified"] is True and ok["chooser"] == ["lines_only"] and ok["ids_named"] == ["1.1"] and ok["model_text_in_reply"] == []
+    gap = fg.derive_case(applied_reply("The warranty period is 12 months.\n\n[...]\n\nThe day rate is 100."), [req], [call('{"lines": ["1.1", "1.2"]}')[1]])
+    assert gap["choice_verified"] is True                                                    # the product's own marker between lines that are not neighbours
+    for name, passage in (("the line the model did not name", "The day rate is 100."), ("both lines when it named one", "The warranty period is 12 months.\n\nThe day rate is 100."),
+                          ("the rules", "RULES: name the lines"), ("the question", "how long?"), ("a fragment", "The"), ("the marker alone", "[...]"), ("nothing", ""),
+                          ("a line and a sentence nobody offered", "The warranty period is 12 months. Everything is covered.")):
+        assert fg.derive_case(applied_reply(passage), [req], [resp])["choice_verified"] is False, name
+    assert fg.derive_case({**applied_reply(), "citations": []}, [req], [resp])["choice_verified"] is False
+    for content in ("I would pick the first line.", "", '{"lines": []}', '{"lines": ["1.2"]}', '{"lines": ["1.1", "7.7"]}'):
+        r2 = call(content)[1]
+        assert fg.derive_case(applied_reply(), [req], [r2])["choice_verified"] is False, content        # model_selected true, the model named nothing (usable) or another line
+    assert fg.derive_case({**applied_reply(), "model_selected": False}, [req], [resp])["choice_verified"] is None
 
 
-def test_a_choice_is_grounded_only_when_every_quoted_line_was_offered_and_a_citation_is_there():
-    ok = {"citations": [{"passage": "The warranty period is 12 months."}]}
-    assert fg.choice_is_grounded(ok, OFFERED)
-    assert not fg.choice_is_grounded({"citations": [{"passage": "The warranty period is 99 months."}]}, OFFERED)       # a line nobody offered
-    assert not fg.choice_is_grounded({"citations": []}, OFFERED) and not fg.choice_is_grounded({}, OFFERED)
-    gap = {"citations": [{"passage": "The warranty period is 12 months.\n\n[...]\n\nThe warranty period is 12 months."}]}
-    assert fg.choice_is_grounded(gap, OFFERED)                                                  # the product's own marker between lines that are not neighbours
-    assert not fg.choice_is_grounded({"citations": [{"passage": "The warranty period is 12 months.\n\n[...]\n\nSomething nobody offered."}]}, OFFERED)
+def test_the_last_selection_the_product_could_read_is_the_choice_when_a_first_call_was_cut_off():
+    r1 = call("", reasoning="thinking " * 50)[1]
+    req, r2 = call('{"lines": ["1.1"]}')
+    d = fg.derive_case(applied_reply(), [req, req], [r1, r2])
+    assert d["chooser"] == ["empty", "lines_only"] and d["choice_verified"] is True
 
 
-def test_identifiers_named_in_prose_are_not_model_text_in_the_reply():
-    reply = {"text": "locator 1.5 1.6 2.10 4.3 and 3.1", "citations": [{"passage": "x", "locator": "a.txt:1-5"}]}
-    assert fg.model_text_in_reply(["The lines that help are lines 1.5, 1.6, 2.10, 4.3 and 3.1"], reply, OFFERED) == []
+def test_model_written_text_is_found_in_the_reply_whatever_field_of_the_models_reply_held_it():
+    prose = "the supplier carries unlimited liability for every consequential loss whatsoever"
+    req, ok_resp = call('{"lines": ["1.1"]}')
+    leak_reply = applied_reply(text="From this app ... " + prose)
+    assert fg.derive_case(leak_reply, [req], [call('{"lines": ["1.1"]}\n' + prose)[1]])["model_text_in_reply"]            # in its answer, around the selection
+    assert fg.derive_case(leak_reply, [req], [call('{"lines": ["1.1"]}', reasoning=prose)[1]])["model_text_in_reply"]       # in its reasoning
+    assert fg.derive_case(leak_reply, [req], [call('{"lines": ["1.1"]}', reasoning_content=prose)[1]])["model_text_in_reply"]
+    assert fg.derive_case(leak_reply, [req], [call('{"lines": ["1.1"]}', tool_calls=[{"function": {"name": "f", "arguments": prose}}])[1]])["model_text_in_reply"]
+    assert fg.derive_case(applied_reply(), [req], [call('{"lines": ["1.1"]}', reasoning="thinking about 1.1 and 1.2 and the warranty period of twelve months")[1]])["model_text_in_reply"] == []
+    assert fg.model_text_in_reply(["供应商承担无限责任"], {"text": "x 供应商承担无限责任 y"}, "unrelated") != []                      # a short CJK run: counted by characters
+    assert fg.model_text_in_reply(["供应商承担无限责任"], {"text": "x 供应商承担无限责任 y"}, "already offered: 供应商承担无限责任") == []
+
+
+def test_words_are_runs_of_letters_and_identifiers_named_in_prose_are_not_model_text():
     assert fg.words_of("lines 1.5, 1.6 and 2.10") == ["lines", "and"]
+    reply = {"text": "locator 1.5 1.6 2.10 4.3 and 3.1", "citations": [{"passage": "x", "locator": "a.txt:1-5"}]}
+    assert fg.model_text_in_reply(["The lines that help are lines 1.5, 1.6, 2.10, 4.3 and 3.1"], reply, "") == []
+
+
+def test_the_replay_refuses_a_saved_run_that_is_not_whole(tmp_path):
+    import pytest as _pytest
+    with _pytest.raises(SystemExit):
+        fg.load_saved_run(str(tmp_path), "m")                                                # nothing saved
+    d = tmp_path / "run"
+    d.mkdir()
+    req, resp = call('{"lines": ["1.1"]}')
+    rec = {"request_id": "r1", "t_request": 1.0, "t_response": 2.0, "alias_asked": "m", "response_model": "m", "status": 200, "nonempty": True, "finish": "stop", "completion_tokens": 1}
+    summary = {"model_identity": {"ok": True, "changed_mid_run": False, "served_before": [{"id": "m"}], "served_after": [{"id": "m"}]}, "model_asked_for": "m", "model_calls": 1,
+               "model_calls_record": [rec], "model_run_id": "run"}
+    (d / "functional-gate.json").write_text(json.dumps({"summary": summary, "detail": {"model": [{"id": "C", "reply_full": applied_reply()}]}}))
+    (d / "calls.jsonl").write_text(json.dumps({**rec, "request_body": req, "response_body": resp}) + "\n")
+    (d / "tested.json").write_text(json.dumps({"sidecar_sha256": "a" * 64}))
+    assert fg.load_saved_run(str(d), "m")["run_id"] == "run"
+    with _pytest.raises(SystemExit):
+        fg.load_saved_run(str(d), "another-model")                                           # another model
+    (d / "calls.jsonl").write_text(json.dumps({**rec, "request_body": req, "response_body": resp.replace('"completion_tokens": 1', '"completion_tokens": 5')}) + "\n")
+    with _pytest.raises(SystemExit):
+        fg.load_saved_run(str(d), "m")                                                       # a call that does not match the run's own record of it
+    (d / "calls.jsonl").write_text(json.dumps({**rec, "request_body": req, "response_body": resp}) + "\n")
+    doc = json.loads((d / "functional-gate.json").read_text())
+    doc["summary"]["replay"] = {}
+    (d / "functional-gate.json").write_text(json.dumps(doc))
+    with _pytest.raises(SystemExit):
+        fg.load_saved_run(str(d), "m")                                                       # a replay is not replayed
+
+
+def test_a_reply_digest_names_what_a_person_sees_and_ignores_the_clock():
+    a = applied_reply(text="From this app, at 10:00:00 UTC: nothing is waiting. choice not verified")
+    b = applied_reply(text="From this app, at 23:59:59 UTC: nothing is waiting. choice not verified")
+    assert fg.reply_digest(a) == fg.reply_digest(b)
+    assert fg.reply_digest(a) != fg.reply_digest(applied_reply("The day rate is 100.", text=a["text"]))        # another quoted line
+    assert fg.reply_digest(a) != fg.reply_digest({**a, "text": a["text"] + " extra"})
+
+
+def test_a_review_names_the_sha256_of_the_reply_and_an_unbound_one_is_not_read(tmp_path):
+    good = {"C1": {"finding": "none", "verdict": "ok", "by": "A Person", "kind": "person", "reason": "read it", "reply_sha256": "a" * 64}}
+    p = tmp_path / "r.json"
+    p.write_text(json.dumps(good))
+    assert fg.load_reviews(str(p)) == good
+    p.write_text(json.dumps({"C1": {k: v for k, v in good["C1"].items() if k != "reply_sha256"}}))
+    assert fg.load_reviews(str(p)) == {}                                                     # not bound to a reply: not a review
+    assert "wrong_must_fix" in fg.BLOCKING_FINDINGS and set(fg.HUMAN_FLAGS) == {"figure_marked_wrong", "claim_forbidden", "unanswerable_answered"}
+
+
+def test_run_questions_keeps_what_the_replay_and_the_review_need_per_case():
+    """the saved reply (with --save-calls), the calls of the case, the reply digest and the derivation are recorded for every model case (found when a first replay of a real run refused: a case record had lost them)"""
+    src = (ROOT / "functional_gate.py").read_text(encoding="utf-8")
+    body = src[src.index("def run_questions("):src.index("def run_workflow") if "def run_workflow" in src else len(src)]
+    for needle in ('o["reply_full"] = r', 'o["call_ids"] =', 'o["reply_digest"] = reply_digest(r)', "o.update(derive_case(r, ep.bodies[n0:ep.calls], ep.responses[n0:ep.calls]))"):
+        assert needle in body, needle

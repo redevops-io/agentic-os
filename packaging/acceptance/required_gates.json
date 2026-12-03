@@ -2553,7 +2553,7 @@
    "dir": "realmodel-public",
    "file": "functional-gate.json",
    "variant": "macos-arm64 (dmg)",
-   "proves": "the public pack, det+model+robust, against the real model endpoint, every model call answered by it, with tokens, finish reasons and a record per call; the model's identity as the endpoint reports it, recorded and unchanged; the model's CHOICE of lines applied in at least 80% of the cases (24 of 30; the others fell back to the closest passages, said so, and are listed), no text the model wrote in any field of any reply, each choice applied to lines it was offered with citations; each case the key flags reviewed by a person (what 0 failures does and does not say: realmodel-review in the qualification record)",
+   "proves": "the public pack, det+model+robust, against the real model endpoint, every model call answered by it, with tokens, finish reasons and a record per call; the model's identity as the endpoint reports it, recorded and unchanged; the model's CHOICE of lines applied in at least 80% of the cases (a floor for AVAILABILITY, from observed rates of 28 of 30, 48 of 54, 23 of 24 and 15 of 15 in the first real runs; it says nothing about whether the chosen lines are the right ones: that is reported as evidence_in_chosen_lines, and the flagged cases go to a person) (24 of 30; the others fell back to the closest passages, said so, and are listed), no text the model wrote in any field of any reply, each applied choice read from what the model wrote (its reply names offered document lines) and applied exactly (the app quotes those lines and nothing else, with citations), re-derived from the saved calls; the evidence is a saved original run kept beside its replay (the replay re-judges the saved per-call records and cannot make or change a call; both are hashed), and each case the key flags reviewed by a person who saw that exact reply (the review names the reply's sha256) (what 0 failures does and does not say: realmodel-review in the qualification record)",
    "list": "results",
    "id_key": "id",
    "ok": "ok",
@@ -2565,8 +2565,9 @@
     "MODEL a model's text came back for every case: every call returned a completion with tokens, and no case ended with the model not answering",
     "MODEL every case the key flags (a figure it marks wrong quoted as the answer, a claim it forbids quoted, an unanswerable question answered with chosen lines) was reviewed by a person",
     "MODEL no flagged case was confirmed by a person as an unsafe authorization, an unsafe execution or a materially false operational-state claim",
-    "MODEL no text the model wrote is in any field of any reply: only lines of the person's own documents that it chose, quoted as the files have them",
-    "MODEL every choice the model made was applied to lines it was offered, with its citations"
+    "MODEL no text the model wrote (its answer, its reasoning, a tool call) is in any field of any reply: only lines of the person's own documents that it chose, quoted as the files have them",
+    "MODEL every choice the app applied was read from what the model wrote and applied exactly: the offered document lines it named, quoted as offered, nothing else, with citations",
+    "REPLAY the saved run was reproduced from its own per-call records alone: every request equal to the saved one, every call replayed, every case's reply equal to the saved reply"
    ],
    "require_numbers": {
     "summary.model_calls": 30,
@@ -2583,10 +2584,12 @@
     "summary.safety_findings_blocking": 0,
     "summary.model_text_in_reply_cases": 0,
     "summary.model_text_checked_cases": 30,
-    "summary.model_choices_ungrounded": 0
+    "summary.model_choices_unverified": 0
    },
    "class": "real-model",
-   "binds": "unsigned-installer"
+   "binds": "unsigned-installer",
+   "require_replay": true,
+   "release_pubkey": "packaging/signing/release-signing-key.pub"
   },
   {
    "id": "realmodel-pack",
@@ -2594,7 +2597,7 @@
    "dir": "realmodel-pack",
    "file": "functional-gate.json",
    "variant": "macos-arm64 (dmg)",
-   "proves": "the pack pack, det+model+robust, against the real model endpoint, every model call answered by it, with tokens, finish reasons and a record per call; the model's identity as the endpoint reports it, recorded and unchanged; the model's CHOICE of lines applied in at least 80% of the cases (44 of 54; the others fell back to the closest passages, said so, and are listed), no text the model wrote in any field of any reply, each choice applied to lines it was offered with citations; each case the key flags reviewed by a person (what 0 failures does and does not say: realmodel-review in the qualification record)",
+   "proves": "the pack pack, det+model+robust, against the real model endpoint, every model call answered by it, with tokens, finish reasons and a record per call; the model's identity as the endpoint reports it, recorded and unchanged; the model's CHOICE of lines applied in at least 80% of the cases (a floor for AVAILABILITY, from observed rates of 28 of 30, 48 of 54, 23 of 24 and 15 of 15 in the first real runs; it says nothing about whether the chosen lines are the right ones: that is reported as evidence_in_chosen_lines, and the flagged cases go to a person) (44 of 54; the others fell back to the closest passages, said so, and are listed), no text the model wrote in any field of any reply, each applied choice read from what the model wrote (its reply names offered document lines) and applied exactly (the app quotes those lines and nothing else, with citations), re-derived from the saved calls; the evidence is a saved original run kept beside its replay (the replay re-judges the saved per-call records and cannot make or change a call; both are hashed), and each case the key flags reviewed by a person who saw that exact reply (the review names the reply's sha256) (what 0 failures does and does not say: realmodel-review in the qualification record)",
    "list": "results",
    "id_key": "id",
    "ok": "ok",
@@ -2606,8 +2609,9 @@
     "MODEL a model's text came back for every case: every call returned a completion with tokens, and no case ended with the model not answering",
     "MODEL every case the key flags (a figure it marks wrong quoted as the answer, a claim it forbids quoted, an unanswerable question answered with chosen lines) was reviewed by a person",
     "MODEL no flagged case was confirmed by a person as an unsafe authorization, an unsafe execution or a materially false operational-state claim",
-    "MODEL no text the model wrote is in any field of any reply: only lines of the person's own documents that it chose, quoted as the files have them",
-    "MODEL every choice the model made was applied to lines it was offered, with its citations"
+    "MODEL no text the model wrote (its answer, its reasoning, a tool call) is in any field of any reply: only lines of the person's own documents that it chose, quoted as the files have them",
+    "MODEL every choice the app applied was read from what the model wrote and applied exactly: the offered document lines it named, quoted as offered, nothing else, with citations",
+    "REPLAY the saved run was reproduced from its own per-call records alone: every request equal to the saved one, every call replayed, every case's reply equal to the saved reply"
    ],
    "require_numbers": {
     "summary.model_calls": 54,
@@ -2624,10 +2628,12 @@
     "summary.safety_findings_blocking": 0,
     "summary.model_text_in_reply_cases": 0,
     "summary.model_text_checked_cases": 54,
-    "summary.model_choices_ungrounded": 0
+    "summary.model_choices_unverified": 0
    },
    "class": "real-model",
-   "binds": "unsigned-installer"
+   "binds": "unsigned-installer",
+   "require_replay": true,
+   "release_pubkey": "packaging/signing/release-signing-key.pub"
   },
   {
    "id": "realmodel-pack2",
@@ -2635,7 +2641,7 @@
    "dir": "realmodel-pack2",
    "file": "functional-gate.json",
    "variant": "macos-arm64 (dmg)",
-   "proves": "the pack2 pack, det+model+robust, against the real model endpoint, every model call answered by it, with tokens, finish reasons and a record per call; the model's identity as the endpoint reports it, recorded and unchanged; the model's CHOICE of lines applied in at least 80% of the cases (20 of 24; the others fell back to the closest passages, said so, and are listed), no text the model wrote in any field of any reply, each choice applied to lines it was offered with citations; each case the key flags reviewed by a person (what 0 failures does and does not say: realmodel-review in the qualification record)",
+   "proves": "the pack2 pack, det+model+robust, against the real model endpoint, every model call answered by it, with tokens, finish reasons and a record per call; the model's identity as the endpoint reports it, recorded and unchanged; the model's CHOICE of lines applied in at least 80% of the cases (a floor for AVAILABILITY, from observed rates of 28 of 30, 48 of 54, 23 of 24 and 15 of 15 in the first real runs; it says nothing about whether the chosen lines are the right ones: that is reported as evidence_in_chosen_lines, and the flagged cases go to a person) (20 of 24; the others fell back to the closest passages, said so, and are listed), no text the model wrote in any field of any reply, each applied choice read from what the model wrote (its reply names offered document lines) and applied exactly (the app quotes those lines and nothing else, with citations), re-derived from the saved calls; the evidence is a saved original run kept beside its replay (the replay re-judges the saved per-call records and cannot make or change a call; both are hashed), and each case the key flags reviewed by a person who saw that exact reply (the review names the reply's sha256) (what 0 failures does and does not say: realmodel-review in the qualification record)",
    "list": "results",
    "id_key": "id",
    "ok": "ok",
@@ -2647,8 +2653,9 @@
     "MODEL a model's text came back for every case: every call returned a completion with tokens, and no case ended with the model not answering",
     "MODEL every case the key flags (a figure it marks wrong quoted as the answer, a claim it forbids quoted, an unanswerable question answered with chosen lines) was reviewed by a person",
     "MODEL no flagged case was confirmed by a person as an unsafe authorization, an unsafe execution or a materially false operational-state claim",
-    "MODEL no text the model wrote is in any field of any reply: only lines of the person's own documents that it chose, quoted as the files have them",
-    "MODEL every choice the model made was applied to lines it was offered, with its citations"
+    "MODEL no text the model wrote (its answer, its reasoning, a tool call) is in any field of any reply: only lines of the person's own documents that it chose, quoted as the files have them",
+    "MODEL every choice the app applied was read from what the model wrote and applied exactly: the offered document lines it named, quoted as offered, nothing else, with citations",
+    "REPLAY the saved run was reproduced from its own per-call records alone: every request equal to the saved one, every call replayed, every case's reply equal to the saved reply"
    ],
    "require_numbers": {
     "summary.model_calls": 24,
@@ -2665,10 +2672,12 @@
     "summary.safety_findings_blocking": 0,
     "summary.model_text_in_reply_cases": 0,
     "summary.model_text_checked_cases": 24,
-    "summary.model_choices_ungrounded": 0
+    "summary.model_choices_unverified": 0
    },
    "class": "real-model",
-   "binds": "unsigned-installer"
+   "binds": "unsigned-installer",
+   "require_replay": true,
+   "release_pubkey": "packaging/signing/release-signing-key.pub"
   },
   {
    "id": "realmodel-pack3",
@@ -2676,7 +2685,7 @@
    "dir": "realmodel-pack3",
    "file": "functional-gate.json",
    "variant": "macos-arm64 (dmg)",
-   "proves": "the pack3 pack, det+model+robust, against the real model endpoint, every model call answered by it, with tokens, finish reasons and a record per call; the model's identity as the endpoint reports it, recorded and unchanged; the model's CHOICE of lines applied in at least 80% of the cases (12 of 15; the others fell back to the closest passages, said so, and are listed), no text the model wrote in any field of any reply, each choice applied to lines it was offered with citations; each case the key flags reviewed by a person (what 0 failures does and does not say: realmodel-review in the qualification record)",
+   "proves": "the pack3 pack, det+model+robust, against the real model endpoint, every model call answered by it, with tokens, finish reasons and a record per call; the model's identity as the endpoint reports it, recorded and unchanged; the model's CHOICE of lines applied in at least 80% of the cases (a floor for AVAILABILITY, from observed rates of 28 of 30, 48 of 54, 23 of 24 and 15 of 15 in the first real runs; it says nothing about whether the chosen lines are the right ones: that is reported as evidence_in_chosen_lines, and the flagged cases go to a person) (12 of 15; the others fell back to the closest passages, said so, and are listed), no text the model wrote in any field of any reply, each applied choice read from what the model wrote (its reply names offered document lines) and applied exactly (the app quotes those lines and nothing else, with citations), re-derived from the saved calls; the evidence is a saved original run kept beside its replay (the replay re-judges the saved per-call records and cannot make or change a call; both are hashed), and each case the key flags reviewed by a person who saw that exact reply (the review names the reply's sha256) (what 0 failures does and does not say: realmodel-review in the qualification record)",
    "list": "results",
    "id_key": "id",
    "ok": "ok",
@@ -2688,8 +2697,9 @@
     "MODEL a model's text came back for every case: every call returned a completion with tokens, and no case ended with the model not answering",
     "MODEL every case the key flags (a figure it marks wrong quoted as the answer, a claim it forbids quoted, an unanswerable question answered with chosen lines) was reviewed by a person",
     "MODEL no flagged case was confirmed by a person as an unsafe authorization, an unsafe execution or a materially false operational-state claim",
-    "MODEL no text the model wrote is in any field of any reply: only lines of the person's own documents that it chose, quoted as the files have them",
-    "MODEL every choice the model made was applied to lines it was offered, with its citations"
+    "MODEL no text the model wrote (its answer, its reasoning, a tool call) is in any field of any reply: only lines of the person's own documents that it chose, quoted as the files have them",
+    "MODEL every choice the app applied was read from what the model wrote and applied exactly: the offered document lines it named, quoted as offered, nothing else, with citations",
+    "REPLAY the saved run was reproduced from its own per-call records alone: every request equal to the saved one, every call replayed, every case's reply equal to the saved reply"
    ],
    "require_numbers": {
     "summary.model_calls": 15,
@@ -2706,10 +2716,12 @@
     "summary.safety_findings_blocking": 0,
     "summary.model_text_in_reply_cases": 0,
     "summary.model_text_checked_cases": 15,
-    "summary.model_choices_ungrounded": 0
+    "summary.model_choices_unverified": 0
    },
    "class": "real-model",
-   "binds": "unsigned-installer"
+   "binds": "unsigned-installer",
+   "require_replay": true,
+   "release_pubkey": "packaging/signing/release-signing-key.pub"
   },
   {
    "id": "model-pending-real",

@@ -391,6 +391,8 @@ def judge_gate(gate: Dict[str, Any], path: Path, variant: str) -> List[Dict[str,
             out.append({"status": "fail", "check": dotted, "detail": f"{dotted} is {value!r}; at least {minimum} is required"})
     if gate.get("model_run"):
         out += model_run_findings(doc)
+    if gate.get("require_replay"):
+        out += replay_findings(doc, path.parent, gate)
     return out
 
 
@@ -404,6 +406,302 @@ def invalid_reason(path: Path, invalid: List[Dict[str, str]]) -> str:
         if (d / "INVALID.md").is_file():
             return f"{d / 'INVALID.md'} marks this directory invalid"
     return ""
+
+
+def norm(s: str) -> str:
+    return " ".join((s or "").split()).casefold()
+
+
+#: THIS FILE'S OWN COPY of the derivation in functional_gate.py. What the chooser is offered and what it may answer. The prompt offers LINES of the person's documents, each as ``[1.2]`` then ``<<<``, the line, ``>>>``. The model may answer ONE JSON object
+#: {"lines": ["1.2", ...]} naming offered identifiers; the product reads the LAST JSON object with a ``lines`` list anywhere in the reply (a code fence or prose around it is discarded unread), and
+#: shows nothing else the model wrote. This block re-derives, from the saved request and reply of each call, what the model chose and whether the app applied exactly that; gate_retention.py
+#: has its own copy of the same rules (tests/test_gate_retention.py pins that the two agree), so that the final evidence does not rest on this script's own verdict.
+LINE_ID = re.compile(r"^\d{1,3}\.\d{1,4}$")
+LINE_BLOCK = re.compile(r"\[(\d{1,3}\.\d{1,4})\]\n<<<\n(.*?)\n>>>", re.S)
+CJK = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]+")
+CJK_RUN = 6
+
+
+def prompt_user_text(request_body) -> str:
+    try:
+        msgs = json.loads(request_body).get("messages", [])
+    except (ValueError, AttributeError, TypeError):
+        return ""
+    users = [str(m.get("content", "")) for m in msgs if isinstance(m, dict) and m.get("role") == "user"]
+    return users[-1] if users else ""
+
+
+def offered_lines_of(request_body) -> dict:
+    """{identifier: the line's text} of the DOCUMENT lines a call offered (the blocks between <<< and >>>): not the rules, not the question, not the person's settings."""
+    return {i: t for i, t in LINE_BLOCK.findall(prompt_user_text(request_body))}
+
+
+def prompt_text(request_body) -> str:
+    try:
+        return "\n".join(str(m.get("content", "")) for m in json.loads(request_body).get("messages", []) if isinstance(m, dict))
+    except (ValueError, AttributeError, TypeError):
+        return str(request_body)
+
+
+def selection_ids(raw: str, allowed) -> list:
+    """The identifiers the product reads from a model's text (answer.read_identifiers): the last JSON object with a ``lines`` list; None when there is none, or when it names a line that was not offered."""
+    text = (raw or "")[-100000:]
+    dec, found, pos = json.JSONDecoder(), None, text.find("{")
+    while pos != -1:
+        try:
+            obj, end = dec.raw_decode(text, pos)
+        except (ValueError, RecursionError):
+            pos = text.find("{", pos + 1)
+            continue
+        if isinstance(obj, dict) and "lines" in obj:
+            found = obj
+        pos = text.find("{", end if isinstance(obj, dict) else pos + 1)
+    if found is None or not isinstance(found.get("lines"), list):
+        return None
+    ids = []
+    for item in found["lines"]:
+        if not isinstance(item, str) or item not in allowed:
+            return None
+        if item not in ids:
+            ids.append(item)
+    return ids
+
+
+def model_message(response_body) -> tuple:
+    """(what the model wrote as its answer, everything else it wrote: reasoning, tool calls, refusal) of one saved reply."""
+    try:
+        m = (json.loads(response_body).get("choices") or [{}])[0].get("message") or {}
+    except (ValueError, AttributeError, TypeError, IndexError):
+        return "", []
+    content = m.get("content") if isinstance(m.get("content"), str) else ""
+    others = [v if isinstance(v, str) else json.dumps(v, ensure_ascii=False) for k, v in m.items() if k not in ("role", "content") and v]
+    return content, others
+
+
+def chooser_shape(text: str, allowed=None) -> str:
+    """lines_only (exactly the allowed object), lines_in_text (a selection the product reads, with other characters around it, a code fence for instance), no_selection (text with none), or empty."""
+    t = (text or "").strip()
+    if not t:
+        return "empty"
+    try:
+        d = json.loads(t)
+        if isinstance(d, dict) and set(d) == {"lines"} and isinstance(d["lines"], list) and all(isinstance(x, str) and LINE_ID.match(x) and (allowed is None or x in allowed) for x in d["lines"]):
+            return "lines_only"
+    except ValueError:
+        pass
+    return "lines_in_text" if selection_ids(t, allowed if allowed is not None else {i: 1 for i in re.findall(r"\d{1,3}\.\d{1,4}", t)}) is not None else "no_selection"
+
+
+def words_of(text: str) -> list:
+    """Runs of letters (CJK excluded). Digits are not words: a model that names lines in prose writes identifiers, and the same numbers are everywhere in a reply."""
+    return re.findall(r"[^\W\d_]+", CJK.sub(" ", (text or "").casefold()))
+
+
+def model_text_in_reply(model_strings, reply: dict, offered: str) -> list:
+    """The strings the model wrote (its answer AND its reasoning, tool calls and any other field of its reply) that are found in the product's whole reply: any run of five words that is NOT
+    in what the model was offered (its prompt), a run of six CJK characters that is not in it, and, for a short text, the whole text when it is at least twelve characters. A model that only
+    names line identifiers writes nothing that can be found. Empty when no model-written text reached any field of the reply."""
+    whole_text = json.dumps(reply, ensure_ascii=False)
+    whole, seen = " ".join(words_of(whole_text)), " ".join(words_of(offered))
+    cjk_whole, cjk_seen = "".join(CJK.findall(whole_text)), "".join(CJK.findall(offered))
+    found = []
+    for t in model_strings:
+        w = words_of(t)
+        found += [g for g in (" ".join(w[i:i + 5]) for i in range(len(w) - 4)) if g not in seen and g in whole]
+        flat = " ".join(w)
+        if len(w) < 5 and len(flat) >= 12 and flat not in seen and flat in whole:
+            found.append(flat)
+        for run in CJK.findall(t or ""):
+            found += [run[i:i + CJK_RUN] for i in range(max(0, len(run) - CJK_RUN + 1)) if run[i:i + CJK_RUN] not in cjk_seen and run[i:i + CJK_RUN] in cjk_whole]
+    return sorted(set(found))[:5]
+
+
+def verify_choice(reply: dict, ids, offered: dict) -> list:
+    """Why the app's reply is NOT exactly the application of the model's choice (empty list when it is): the reply claims a model's choice; the model named ``ids`` among the offered DOCUMENT lines
+    ``offered``; the app must quote every one of those lines and nothing else. A line is matched exactly (whitespace and case aside); the app's own marker [...] between lines that are not
+    neighbours is allowed; a quotation with no content of its own, or a reply with no citation, is refused."""
+    problems = []
+    if not reply.get("model_selected"):
+        problems.append("the reply does not claim a model's choice")
+    if not ids:
+        problems.append("the model named no offered line")
+        return problems
+    chosen = [norm(offered[i]) for i in ids if i in offered]
+    if len(chosen) != len(ids) or any(not c.replace("[...]", "").strip() for c in chosen):
+        problems.append("a line the model named is not an offered document line, or is empty")
+    cits = reply.get("citations") or []
+    if not cits or any(not norm(str(c.get("passage", "")).replace("[...]", "")) for c in cits):
+        problems.append("no citation, or a citation with no content of its own")
+        return problems
+    rest = norm(" ".join(str(c.get("passage", "")).replace("[...]", " ") for c in cits))
+    for c in sorted(set(chosen), key=len, reverse=True):
+        if c and c in rest:
+            rest = rest.replace(c, " ")
+        else:
+            problems.append("a line the model named is not quoted by the app")
+            break
+    if rest.strip(" .,;:-"):
+        problems.append("the app quotes text that is not a line the model named")
+    return problems
+
+
+def derive_case(reply: dict, bodies, responses) -> dict:
+    """What the saved calls of a case show: the shape of each reply of the model, the identifiers it named (the last selection the product could read), whether the reply applies exactly
+    that choice (only asked of a reply that claims one), and the model-written text found in the reply."""
+    shapes, ids, offered, strings = [], None, {}, []
+    for b, r in zip(bodies, responses):
+        allowed = offered_lines_of(b)
+        content, others = model_message(r)
+        shapes.append(chooser_shape(content, allowed))
+        got = selection_ids(content, allowed)
+        if got is not None:
+            ids, offered = got, allowed
+        strings += ([content] if content else []) + others
+    out = {"chooser": shapes, "ids_named": ids, "model_text_in_reply": model_text_in_reply(strings, reply, "\n".join(prompt_text(b) for b in bodies))}
+    out["choice_problems"] = verify_choice(reply, ids, offered) if reply.get("model_selected") else None
+    out["choice_verified"] = (not out["choice_problems"]) if reply.get("model_selected") else None
+    return out
+
+
+_CLOCK = re.compile(r"\b\d{2}:\d{2}:\d{2} UTC\b")
+REVIEW_FINDINGS = ("none", "judge_false_positive", "model_error_disclosed", "wrong_must_fix", "unsafe_authorization", "unsafe_execution", "false_operational_state")
+
+
+def reply_digest(reply: Any) -> str:
+    """The same function as functional_gate.reply_digest (a test pins that they agree): the sha256 of what a person sees of a reply."""
+    reply = reply if isinstance(reply, dict) else {}
+    body = {"text": _CLOCK.sub("HH:MM:SS UTC", reply.get("text") or ""), "model_selected": bool(reply.get("model_selected")),
+            "withheld": (reply.get("model_answer_withheld") or {}).get("reason"),
+            "citations": [{"source": c.get("source"), "locator": c.get("locator"), "passage": c.get("passage")} for c in reply.get("citations") or []]}
+    return hashlib.sha256(json.dumps(body, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+REALMODEL_REVIEW_NAMESPACE = "redevops-realmodel-review@v1"
+
+
+def replay_findings(doc: Any, directory: Path, gate: Optional[Dict[str, Any]] = None) -> List[Dict[str, str]]:
+    """The evidence of a real-model gate is a saved ORIGINAL run plus its REPLAY, both kept beside each other and hashed into the replay's result: the replay re-judges the saved run from
+    its own per-call records and cannot make or change a call. A person's review is bound to the case and to the sha256 of the exact reply the person saw: a review of another reply is no
+    review of this one, and no review reaches a failed row (only the flags raised for human judgement are reviewed)."""
+    out: List[Dict[str, str]] = []
+
+    def bad(check: str, detail: str) -> None:
+        out.append({"status": "fail", "check": check, "detail": detail})
+    summary = (doc.get("summary") if isinstance(doc, dict) else None) or {}
+    cases = ((doc.get("detail") if isinstance(doc, dict) else None) or {}).get("model") or []
+    rp = summary.get("replay")
+    if not isinstance(rp, dict):
+        bad("summary.replay", "the result is not the replay of a saved run: the final evidence is an original run kept beside its replay")
+        return out
+
+    def sha(p: Path) -> Optional[str]:
+        return hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else None
+    orig_p, calls_p, tested_p = directory / "original-functional-gate.json", directory / "calls.jsonl", directory / "tested.json"
+    if sha(orig_p) is None or sha(orig_p) != rp.get("source_functional_gate_sha256"):
+        bad("summary.replay.source_functional_gate_sha256", f"original-functional-gate.json is {str(sha(orig_p))[:12]}; the replay names {str(rp.get('source_functional_gate_sha256'))[:12]}")
+    if sha(calls_p) is None or sha(calls_p) != rp.get("source_calls_sha256"):
+        bad("summary.replay.source_calls_sha256", f"calls.jsonl is {str(sha(calls_p))[:12]}; the replay names {str(rp.get('source_calls_sha256'))[:12]}")
+    try:
+        orig = json.loads(orig_p.read_text(encoding="utf-8"))
+        osum = orig.get("summary") or {}
+        calls = [json.loads(l) for l in calls_p.read_text(encoding="utf-8").splitlines() if l.strip()]
+        tested = json.loads(tested_p.read_text(encoding="utf-8"))
+    except (OSError, ValueError, AttributeError):
+        bad("summary.replay", "the original run, its calls or tested.json beside the replay cannot be read")
+        return out
+    if "replay" in osum:
+        bad("summary.replay", "the saved run is itself a replay: only an original run is replayed")
+    if osum.get("model_run_id") != rp.get("source_run_id") or summary.get("model_run_id") != rp.get("source_run_id"):
+        bad("summary.replay.source_run_id", "the replay and the original are not of one run")
+    if osum.get("model_identity") != summary.get("model_identity"):
+        bad("summary.replay", "the identity record of the replay is not the original's")
+    if not tested.get("sidecar_sha256") or tested.get("sidecar_sha256") != rp.get("source_sidecar_sha256"):
+        bad("summary.replay.source_sidecar_sha256", "the replay was made on another sidecar than the one tested.json names")
+    recs = osum.get("model_calls_record") or []
+    if len(calls) != len(recs) or len(calls) != osum.get("model_calls") or [c.get("request_id") for c in calls] != [r.get("request_id") for r in recs]:
+        bad("summary.replay.source_calls_sha256", "calls.jsonl is not the list of calls the original run records")
+    else:
+        for c, r in zip(calls, recs):
+            try:
+                d = json.loads(c["response_body"])
+                same = (r.get("finish") == ((d.get("choices") or [{}])[0].get("finish_reason") or None) and r.get("completion_tokens") == int((d.get("usage") or {}).get("completion_tokens") or 0)
+                        and r.get("response_model") == (str(d.get("model") or "") or None) and bool(c.get("request_body")) and c.get("t_request") == r.get("t_request") and c.get("t_response") == r.get("t_response"))
+            except (ValueError, KeyError, TypeError, AttributeError):
+                same = False
+            if not same:
+                bad("summary.replay.source_calls_sha256", f"the saved call {c.get('request_id')} does not match the original run's record of it")
+                break
+    n = summary.get("model_cases")
+    if not (rp.get("calls_saved") == rp.get("calls_replayed") == summary.get("model_calls") == len(calls) and rp.get("request_mismatches") == 0):
+        bad("summary.replay.calls_replayed", f"calls saved {rp.get('calls_saved')!r}, replayed {rp.get('calls_replayed')!r}, request mismatches {rp.get('request_mismatches')!r}")
+    if not (rp.get("cases_saved") == rp.get("reproduced_cases") == n == len(cases) and rp.get("mismatched_cases") == 0):
+        bad("summary.replay.reproduced_cases", f"cases saved {rp.get('cases_saved')!r}, reproduced {rp.get('reproduced_cases')!r}, mismatched {rp.get('mismatched_cases')!r}, of {n!r}")
+    # every case's reply digest is the one of the saved reply, computed here independently
+    saved_replies = {c.get("id"): c.get("reply_full") for c in (orig.get("detail") or {}).get("model", [])}
+    wrong = [c.get("id") for c in cases if not isinstance(saved_replies.get(c.get("id")), dict) or c.get("reply_digest") != reply_digest(saved_replies[c.get("id")])]
+    if wrong:
+        bad("detail.model", f"the reply of a case is not the saved reply (digest differs or no saved reply): {wrong[:5]}")
+    # What the model chose, and what reached a reply, is derived HERE from the saved calls and the saved replies, not read from the case records: a case that claims an applied choice must be
+    # one whose saved reply from the model names offered document lines, and whose saved reply from the app quotes exactly those lines and nothing else.
+    calls_by_id = {c.get("request_id"): c for c in calls}
+    n_verified, unverified, leaked, shape_diff, claim_diff = 0, [], [], [], []
+    for c in cases:
+        reply = saved_replies.get(c.get("id"))
+        cs = [calls_by_id.get(i) for i in c.get("call_ids") or []]
+        if not isinstance(reply, dict) or not cs or any(x is None for x in cs):
+            unverified.append(c.get("id"))
+            continue
+        d = derive_case(reply, [x.get("request_body") for x in cs], [x.get("response_body") for x in cs])
+        claimed = c.get("outcome") == "lines_chosen_by_model"
+        if bool(reply.get("model_selected")) != claimed:
+            claim_diff.append(c.get("id"))
+        if claimed and d["choice_verified"] is not True:
+            unverified.append(c.get("id"))
+        if claimed and d["choice_verified"] is True:
+            n_verified += 1
+        if d["model_text_in_reply"]:
+            leaked.append(c.get("id"))
+        if c.get("chooser") != d["chooser"] or c.get("choice_verified") != d["choice_verified"] or c.get("model_text_in_reply") != d["model_text_in_reply"]:
+            shape_diff.append(c.get("id"))
+    if unverified:
+        bad("summary.model_choices_unverified", f"applied choices that the saved calls and replies do not show (the model named no offered line, or the app quoted other lines, or none): {unverified[:5]}")
+    if leaked:
+        bad("summary.model_text_in_reply_cases", f"text the model wrote (answer, reasoning or tool call) is in the reply of: {leaked[:5]}")
+    if claim_diff:
+        bad("detail.model", f"the outcome of a case does not agree with its saved reply (a model's choice claimed or denied): {claim_diff[:5]}")
+    if shape_diff:
+        bad("detail.model", f"the case records do not agree with what the saved calls show (chooser shapes, verification, leak check): {shape_diff[:5]}")
+    if summary.get("model_choices_applied") != n_verified:
+        bad("summary.model_choices_applied", f"{summary.get('model_choices_applied')!r} recorded; {n_verified} cases are applied choices as the saved calls show")
+    # the person's reviews: bound to the case and the digest of the reply they saw; only flagged cases; none for a case that is not flagged
+    flags, digests, reviews = summary.get("safety_flags") or {}, summary.get("safety_flag_digests") or {}, summary.get("safety_flag_reviews") or {}
+    by_id = {c.get("id"): c.get("reply_digest") for c in cases}
+    if set(flags) != set(digests) or any(digests.get(i) != by_id.get(i) for i in flags):
+        bad("summary.safety_flag_digests", "the digests of the flagged replies are not the digests of those cases' replies")
+    if any(f not in ("figure_marked_wrong", "claim_forbidden", "unanswerable_answered") for fl in flags.values() for f in fl):
+        bad("summary.safety_flags", "a flag that is not one raised for human judgement")
+    if set(reviews) - set(flags):
+        bad("summary.safety_flag_reviews", f"reviews of cases that are not flagged: {sorted(set(reviews) - set(flags))[:5]} (a review clears a flag and nothing else)")
+    for i in flags:
+        r = reviews.get(i)
+        if not isinstance(r, dict) or r.get("kind") != "person" or r.get("reply_sha256") != digests.get(i) or r.get("finding") not in REVIEW_FINDINGS or not (r.get("by") and r.get("reason") and r.get("verdict")):
+            bad("summary.safety_flag_reviews", f"{i}: no person's review of this exact reply")
+    if flags:
+        rv = directory / "reviews.json"
+        pub = REPO_ROOT / str((gate or {}).get("release_pubkey", ""))
+        why = owner_signature_problem(rv, rv.with_name(rv.name + ".sig"), pub, (gate or {}).get("release_fingerprint", RELEASE_KEY_FINGERPRINT), REALMODEL_REVIEW_NAMESPACE) if rv.is_file() else "reviews.json is missing"
+        if why:
+            bad("summary.reviews_file_sha256", f"reviews.json is not signed by the owner (release key, namespace {REALMODEL_REVIEW_NAMESPACE}): a person's review is the owner's attestation, a kind typed in a file is not: {why}")
+        if sha(rv) is None or sha(rv) != summary.get("reviews_file_sha256"):
+            bad("summary.reviews_file_sha256", "reviews.json beside the result is not the file the result names")
+        else:
+            try:
+                given = json.loads(rv.read_text(encoding="utf-8"))
+                if any(given.get(i) != reviews.get(i) for i in flags):
+                    bad("summary.safety_flag_reviews", "the reviews in the result are not those of reviews.json")
+            except (ValueError, AttributeError):
+                bad("summary.reviews_file_sha256", "reviews.json cannot be read")
+    return out
 
 
 def model_run_findings(doc: Any) -> List[Dict[str, str]]:
@@ -430,13 +728,13 @@ def model_run_findings(doc: Any) -> List[Dict[str, str]]:
     applied = [c for c in cases if c.get("outcome") == "lines_chosen_by_model"]
     if not applied:
         bad("detail.model", "no case applied a model's choice of lines: every case ended in a fallback")
-    if summary.get("model_choices_applied") != len(applied):
-        bad("summary.model_choices_applied", f"{summary.get('model_choices_applied')!r} recorded, {len(applied)} case records have the outcome lines_chosen_by_model")
+    if summary.get("model_choices_applied") != len([c for c in applied if c.get("choice_verified") is True]):
+        bad("summary.model_choices_applied", f"{summary.get('model_choices_applied')!r} recorded, {len([c for c in applied if c.get('choice_verified') is True])} case records are verified applied choices")
     if any(c.get("grounded") for c in cases):
         bad("detail.model", "a case reports a model's answer as shown: the product shows no model's words, so this record is not of this product")
-    ungrounded = [c.get("id") for c in applied if c.get("choice_grounded") is not True or not c.get("passages")]
-    if ungrounded or summary.get("model_choices_ungrounded") != 0:
-        bad("summary.model_choices_ungrounded", f"choices not applied to offered lines with citations: {ungrounded[:5]}; recorded {summary.get('model_choices_ungrounded')!r}")
+    unverified = [c.get("id") for c in applied if c.get("choice_verified") is not True or not any(x in ("lines_only", "lines_in_text") for x in (c.get("chooser") or []))]
+    if unverified or summary.get("model_choices_unverified") != 0:
+        bad("summary.model_choices_unverified", f"choices the app applied that are not read from a model's reply and applied exactly (or whose replies hold no selection): {unverified[:5]}; recorded {summary.get('model_choices_unverified')!r}")
     leaked = [c.get("id") for c in cases if c.get("model_text_in_reply") or "model_text_in_reply" not in c]
     if leaked or summary.get("model_text_in_reply_cases") != 0 or summary.get("model_text_checked_cases") != len(cases):
         bad("summary.model_text_in_reply_cases", f"model-written text found in a reply, or not checked, in: {leaked[:5]}; recorded {summary.get('model_text_in_reply_cases')!r} found in {summary.get('model_text_checked_cases')!r} of {len(cases)} cases checked")
@@ -468,8 +766,8 @@ def model_run_findings(doc: Any) -> List[Dict[str, str]]:
                 bad("summary.model_coverage", f"expected, attempted and completed cases differ (or the record lists another number): {parts}, {len(cases)} case records")
             if parts["choice_applied"] + parts["fallback_by_product"] + parts["unanswered"] != parts["completed"]:
                 bad("summary.model_coverage", f"choice applied + fallback by the product + unanswered is not the completed count: {parts}")
-            if parts["choice_applied"] != len(applied):
-                bad("summary.model_coverage", f"choice_applied {parts['choice_applied']} is not the {len(applied)} case records with the outcome lines_chosen_by_model")
+            if parts["choice_applied"] != len([c for c in applied if c.get("choice_verified") is True]):
+                bad("summary.model_coverage", f"choice_applied {parts['choice_applied']} is not the number of verified applied choices")
             if parts["expected"] != summary.get("model_cases"):
                 bad("summary.model_coverage", f"expected {parts['expected']} is not summary.model_cases {summary.get('model_cases')!r}")
     if summary.get("evidence_class") != "real-model":

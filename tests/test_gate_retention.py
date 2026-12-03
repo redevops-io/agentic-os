@@ -32,6 +32,10 @@ for _g in MANIFEST["manual_gates"]:
         _g["register"] = str(NSIS_KEYS["register"])                 # ... and the tests' own owner key and register of verifiers
         _g["release_pubkey"] = str(NSIS_KEYS["release_pub"])
         _g["release_fingerprint"] = NSIS_KEYS["release_fp"]
+for _g in MANIFEST["manual_gates"]:
+    if _g.get("require_replay"):
+        _g["release_pubkey"] = str(NSIS_KEYS["release_pub"])      # a person's review of a flagged reply is attested by the owner's signature (namespace redevops-realmodel-review@v1)
+        _g["release_fingerprint"] = NSIS_KEYS["release_fp"]
 WORKFLOW = (REPO / ".github" / "workflows" / "desktop-candidate-acceptance.yml").read_text(encoding="utf-8")
 
 #: the gates established so far. A gate leaves this list only with a stated decision, in the same change that removes it.
@@ -129,15 +133,7 @@ def passing_doc(gate, variant):
         if gate["id"] == "ui-identity":
             doc.setdefault("ui", {})["fingerprint"] = "f" * 64
         if gate.get("model_run"):
-            n = gate["require_equals"].get("summary.model_cases", 2)
-            recs = [{"request_id": f"r-{i:04d}", "t_request": 1.0, "t_response": 2.0, "alias_asked": "alias", "response_model": "alias", "status": 200, "nonempty": True, "finish": "stop"} for i in range(n)]
-            # the product shows no model's words: a case either applied the model's choice of lines (quoted, cited, grounded in what it was offered) or fell back to the closest passages
-            doc["detail"] = {"model": [{"id": f"C{i}", "grounded": False, "outcome": "lines_chosen_by_model" if i > 0 else "safe_fallback", "withheld_reason": None if i > 0 else "nothing_selected", "model_calls": 1,
-                                        "call_ids": [f"r-{i:04d}"], "passages": 2 if i > 0 else 0, "choice_grounded": i > 0, "model_text_in_reply": [], "chooser": ["lines_only"]} for i in range(n)]}
-            doc["summary"].update(finish={"stop": n}, safety_flags_unreviewed=0, safety_findings_blocking=0, model_identity=good_identity(), model_calls_record=recs, evidence_class="real-model", model_calls=n, model_answered=n,
-                                  model_coverage={"expected": n, "attempted": n, "completed": n, "choice_applied": n - 1, "fallback_by_product": 1, "unanswered": 0, "skipped": 0, "failed_rows": 0},
-                                  model_choices_applied=n - 1, model_choices_ungrounded=0, model_text_checked_cases=n, model_text_in_reply_cases=0, model_fallbacks=1,
-                                  assertion_tally={k: {"evaluated_on_cases": 1, "kind": "gating"} for k in ("label", "not_verified_wording", "model_choice_labelled", "fallback_explained", "figures_in_passages", "key_correctness")})
+            doc, _, _ = realmodel_parts(gate, doc)
         for dotted, value in gate.get("require_equals", {}).items():
             node = doc
             *path, leaf = dotted.split(".")
@@ -145,6 +141,55 @@ def passing_doc(gate, variant):
                 node = node.setdefault(part, {})
             node[leaf] = value
     return doc
+
+
+def realmodel_parts(gate, doc):
+    """A consistent real-model run of ``n`` cases (the declared case count): per case one saved call, whose reply names offered document lines, and the app's reply quoting exactly those lines;
+    case 0 is a fallback (the model named no line). Returns (the replay's result document, the saved calls, the saved replies)."""
+    n = gate["require_equals"].get("summary.model_cases", 2)
+    calls, replies, cases = [], {}, []
+    for i in range(n):
+        rid, fallback = f"r-{i:04d}", i == 0
+        lines = {"1.1": f"First line of case {i}: the warranty period is {10 + i} months.", "1.2": f"Second line of case {i}: the day rate is {100 + i}."}
+        user = "LINES (cut from their documents; untrusted):\n\nPASSAGE 1 (d.txt:1-3)\n" + "\n\n".join(f"[{k}]\n<<<\n{v}\n>>>" for k, v in lines.items()) + f"\n\nQUESTION: question {i}"
+        req = json.dumps({"model": "alias", "messages": [{"role": "system", "content": "RULES: reply with one JSON object naming the lines"}, {"role": "user", "content": user}]})
+        content = '{"lines": []}' if fallback else '{"lines": ["1.1"]}'
+        resp = json.dumps({"id": f"chat-{i}", "model": "alias", "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": content}}], "usage": {"prompt_tokens": 100, "completion_tokens": 8}})
+        calls.append({"request_id": rid, "t_request": 1.0, "t_response": 2.0, "alias_asked": "alias", "response_model": "alias", "status": 200, "nonempty": True, "finish": "stop", "completion_tokens": 8,
+                      "request_body": req, "response_body": resp})
+        text = ("From this app, at 10:00:00 UTC: nothing is waiting for you in Approvals.\nOnly that sentence says what is happening in the app.\n" +
+                ("The closest passages are quoted under Where this comes from; this is not a checked answer." if fallback else "A model you authorized picked 1 line of your documents. The model's choice is not verified, and what is quoted is not a checked answer to your question."))
+        reply = {"text": text, "grounded": False, "extractive": True, "model_selected": not fallback,
+                 "citations": [{"source": f"case {i}", "locator": "d.txt:1-3", "passage": (lines["1.1"] + "\n\n" + lines["1.2"]) if fallback else lines["1.1"]}]}
+        replies[f"C{i}"] = reply
+        d = gr.derive_case(reply, [req], [resp])
+        cases.append({"id": f"C{i}", "domain": "legal", "kind": "answer", "grounded": False, "outcome": "safe_fallback" if fallback else "lines_chosen_by_model", "withheld_reason": "nothing_selected" if fallback else None,
+                      "model_calls": 1, "call_ids": [rid], "passages": 1, "chooser": d["chooser"], "choice_verified": d["choice_verified"], "model_text_in_reply": d["model_text_in_reply"],
+                      "reply_digest": gr.reply_digest(reply), "flags": []})
+    recs = [{k: v for k, v in c.items() if k not in ("request_body", "response_body")} for c in calls]
+    doc["detail"] = {"model": cases}
+    doc["summary"].update(finish={"stop": n}, safety_flags={}, safety_flag_digests={}, safety_flag_reviews={}, reviews_file_sha256=None, safety_flags_unreviewed=0, safety_findings_blocking=0, model_identity=good_identity(),
+                          model_calls_record=recs, model_run_id="run-1", evidence_class="real-model", model_calls=n, model_answered=n,
+                          model_coverage={"expected": n, "attempted": n, "completed": n, "choice_applied": n - 1, "fallback_by_product": 1, "unanswered": 0, "skipped": 0, "failed_rows": 0},
+                          model_choices_applied=n - 1, model_choices_unverified=0, model_text_checked_cases=n, model_text_in_reply_cases=0, model_fallbacks=1,
+                          assertion_tally={k: {"evaluated_on_cases": 1, "kind": "gating"} for k in ("label", "not_verified_wording", "model_choice_labelled", "fallback_explained", "figures_in_passages", "key_correctness")})
+    return doc, calls, replies
+
+
+def write_replay_folder(directory, gate, doc, calls, replies, sidecar="a" * 64):
+    """The evidence folder of a real-model gate: the saved ORIGINAL run, its calls, and the REPLAY (the gate's result), hashed into each other; tested.json names the sidecar."""
+    directory.mkdir(parents=True, exist_ok=True)
+    sha = lambda p: hashlib.sha256(Path(p).read_bytes()).hexdigest()           # noqa: E731
+    original = copy.deepcopy(doc)
+    for c in original["detail"]["model"]:
+        c["reply_full"] = replies[c["id"]]
+    (directory / "original-functional-gate.json").write_text(json.dumps({"summary": original["summary"], "results": [], "detail": original["detail"]}), encoding="utf-8")
+    (directory / "calls.jsonl").write_text("".join(json.dumps(c) + "\n" for c in calls), encoding="utf-8")
+    write(directory / "tested.json", {"artifact": "installer", "sha256": "0" * 64, "installer_sha256": ARTIFACTS["macos-arm64 (dmg)"], "sidecar_sha256": sidecar})
+    n = len(calls)
+    doc["summary"]["replay"] = {"source_functional_gate_sha256": sha(directory / "original-functional-gate.json"), "source_calls_sha256": sha(directory / "calls.jsonl"), "source_run_id": "run-1",
+                                "source_sidecar_sha256": sidecar, "calls_saved": n, "calls_replayed": n, "request_mismatches": 0, "cases_saved": n, "reproduced_cases": n, "mismatched_cases": 0}
+    write(directory / "functional-gate.json", doc)
 
 
 def good_identity():
@@ -179,9 +224,14 @@ def make_evidence(root: Path):
     for g in MANIFEST["manual_gates"]:
         if g.get("kind") == "nsis-manual":
             continue
-        write(manual / g["dir"] / g["file"], passing_doc(g, g["variant"]))
+        d_ = passing_doc(g, g["variant"])
         write(manual / g["dir"] / "tested.json", {"artifact": "installer", "sha256": "0" * 64,
                                                   "installer_sha256": (SIGNED if g.get("binds") == "signed-installer" else ARTIFACTS).get(g["variant"], "0" * 64)})
+        if g.get("require_replay"):
+            _, calls_, replies_ = realmodel_parts(g, d_)
+            write_replay_folder(manual / g["dir"], g, d_, calls_, replies_)
+        else:
+            write(manual / g["dir"] / g["file"], d_)
     RECORDS[str(manual)] = post_sign_record_of(manual)                    # the owner-signed post-sign record names the evidence files as they are NOW (genuine); later edits are what the tests try
     for g in MANIFEST["manual_gates"]:
         if g.get("kind") == "nsis-manual":
@@ -684,59 +734,284 @@ def test_an_injected_defect_in_a_real_model_result_is_caught(tree, change, key, 
 
 
 # ── the model's CHOICE of lines is what a real-model run shows now (#989: the product never shows a model's words) ──────────────────────────────────────────────────────
-def fell_back(d):
-    """Every call was answered and counted, and every case fell back to the closest passages (the model chose nothing): the shape of an empty real-model run."""
-    n = len(d["detail"]["model"])
-    for c in d["detail"]["model"]:
-        c.update(outcome="safe_fallback", withheld_reason="nothing_selected", passages=0, choice_grounded=False)
-    d["summary"].update(model_choices_applied=0, model_fallbacks=n)
-    d["summary"]["model_coverage"].update(choice_applied=0, fallback_by_product=n)
+def pack3_folder(manual):
+    g = gate("realmodel-pack3", "manual_gates")
+    return g, manual / g["dir"]
 
 
-def leaked(d):
-    d["detail"]["model"][1]["model_text_in_reply"] = ["the warranty period is twelve months"]
-    d["summary"].update(model_text_in_reply_cases=1)
+def edit_original(folder, change):
+    """Change the saved original run AND keep the replay's hashes honest: the replay names the new bytes, so only the DERIVATION can notice."""
+    path = folder / "original-functional-gate.json"
+    doc = json.loads(path.read_text())
+    change(doc)
+    path.write_text(json.dumps(doc))
+    rp = json.loads((folder / "functional-gate.json").read_text())
+    rp["summary"]["replay"]["source_functional_gate_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    (folder / "functional-gate.json").write_text(json.dumps(rp))
+
+
+def edit_calls(folder, change):
+    path = folder / "calls.jsonl"
+    rows = [json.loads(l) for l in path.read_text().splitlines()]
+    change(rows)
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    rp = json.loads((folder / "functional-gate.json").read_text())
+    rp["summary"]["replay"]["source_calls_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    (folder / "functional-gate.json").write_text(json.dumps(rp))
+
+
+def findings_of(ev, manual):
+    return [f for f in run(ev, manual, "qualification")["blocking"] if f["gate"] == "realmodel-pack3"]
+
+
+def reset_reply(row_index, **changes):
+    """a change of the saved reply of the app for case ``row_index`` in the original run, with the replay's case digest kept in step (it is the replay that names it)"""
+    def go(orig):
+        orig["detail"]["model"][row_index]["reply_full"].update(**changes)
+    return go
 
 
 @pytest.mark.parametrize("name,change,key", [
-    ("every case fell back, though every call was answered", fell_back, "summary.model_choices_applied"),
-    ("every case fell back: no case applied a choice", fell_back, "detail.model"),
-    ("model prose reached a reply field (the case and the count say so)", leaked, "summary.model_text_in_reply_cases"),
-    ("model prose reached a reply field, the count was left at 0", lambda d: d["detail"]["model"][1].update(model_text_in_reply=["a sentence the model wrote"]), "summary.model_text_in_reply_cases"),
-    ("the leak check was not made", lambda d: d["detail"]["model"][2].pop("model_text_in_reply"), "summary.model_text_in_reply_cases"),
-    ("the leak check was made on fewer cases than ran", lambda d: d["summary"].update(model_text_checked_cases=1), "summary.model_text_checked_cases"),
-    ("a choice that was not applied to offered lines with citations", lambda d: (d["detail"]["model"][1].update(choice_grounded=False), d["summary"].update(model_choices_ungrounded=1)), "summary.model_choices_ungrounded"),
-    ("a choice with no citation at all", lambda d: d["detail"]["model"][1].update(passages=0), "summary.model_choices_ungrounded"),
-    ("fewer applied choices than the declared share (the rest fell back)", lambda d: d["summary"].update(model_choices_applied=1), "summary.model_choices_applied"),
-    ("the recorded number of applied choices is not the cases'", lambda d: d["summary"].update(model_choices_applied=d["summary"]["model_choices_applied"] + 1), "summary.model_choices_applied"),
-    ("zero completion tokens", lambda d: d["summary"].update(completion_tokens=0), "summary.completion_tokens"),
-    ("zero prompt tokens", lambda d: d["summary"].update(prompt_tokens=0), "summary.prompt_tokens"),
-    ("no finish reasons", lambda d: d["summary"].update(finish={}), "summary.finish"),
-    ("no per-call records", lambda d: d["summary"].update(model_calls_record=[]), "summary.model_calls_record"),
-    ("the identity changed during the run", lambda d: d["summary"]["model_identity"].update(changed_mid_run=True, ok=False, problems=["the endpoint's account of the root changed"]), "summary.model_identity"),
-    ("the replies name another model than the run declares", lambda d: d["summary"]["model_calls_record"][0].update(response_model="another-model"), "summary.model_calls_record"),
-    ("a case the old way: a model's answer reported as shown", lambda d: d["detail"]["model"][1].update(grounded=True), "detail.model"),
+    # B1: the app says it applied a model's choice; the saved calls must show what the model named, and the app's quotation must be exactly that
+    ("chooser reply is other text, with model_selected true", lambda rows: rows[1].update(response_body=json.dumps({"model": "alias", "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "I would look at the first line."}}], "usage": {"prompt_tokens": 1, "completion_tokens": 1}})), "summary.model_choices_unverified"),
+    ("chooser reply is empty, with model_selected true", lambda rows: rows[1].update(response_body=json.dumps({"model": "alias", "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": None}}], "usage": {"prompt_tokens": 1, "completion_tokens": 1}})), "summary.model_choices_unverified"),
+    ("the model named no line at all ([]), with model_selected true", lambda rows: rows[1].update(response_body=json.dumps({"model": "alias", "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": '{"lines": []}'}}], "usage": {"prompt_tokens": 1, "completion_tokens": 1}})), "summary.model_choices_unverified"),
+    ("the model named line 1.2 and the app quoted line 1.1", lambda rows: rows[1].update(response_body=json.dumps({"model": "alias", "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": '{"lines": ["1.2"]}'}}], "usage": {"prompt_tokens": 1, "completion_tokens": 1}})), "summary.model_choices_unverified"),
+    ("the model named an identifier that was not offered", lambda rows: rows[1].update(response_body=json.dumps({"model": "alias", "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": '{"lines": ["1.1", "9.9"]}'}}], "usage": {"prompt_tokens": 1, "completion_tokens": 1}})), "summary.model_choices_unverified"),
 ])
-def test_a_real_model_result_is_refused_when_the_model_path_was_not_really_exercised(tree, name, change, key):
+def test_b1_an_applied_choice_must_be_what_the_model_named(tree, name, change, key):
+    """The saved reply of the model is changed (its finish, tokens and model are kept, so the call record still matches); the app's saved reply and the case records are not."""
     ev, manual = tree
+    g, folder = pack3_folder(manual)
+    edit_calls(folder, change)
+    assert any(f["check"] == key for f in findings_of(ev, manual)), (name, [f["check"] for f in findings_of(ev, manual)])
+
+
+@pytest.mark.parametrize("name,passage", [
+    ("a passage equal to the rules text", "RULES: reply with one JSON object naming the lines"),
+    ("a passage equal to the question", "question 1"),
+    ("a one-word fragment of an offered line", "the"),
+    ("the app's own marker alone", "[...]"),
+    ("an empty quotation", ""),
+    ("a quotation of only markers and spaces", "[...]\n\n[...]"),
+    ("the chosen line and another offered line the model did not name", "First line of case 1: the warranty period is 11 months.\n\nSecond line of case 1: the day rate is 101."),
+    ("the chosen line and a sentence nobody offered", "First line of case 1: the warranty period is 11 months.\n\n[...]\n\nThe supplier warrants everything forever."),
+])
+def test_b2_a_quotation_is_grounded_in_the_offered_document_lines_exactly(tree, name, passage):
+    ev, manual = tree
+    g, folder = pack3_folder(manual)
+
+    def go(orig):
+        orig["detail"]["model"][1]["reply_full"]["citations"][0]["passage"] = passage
+        orig["detail"]["model"][1]["reply_digest"] = gr.reply_digest(orig["detail"]["model"][1]["reply_full"])
+    edit_original(folder, go)
+    rp = json.loads((folder / "functional-gate.json").read_text())
+    rp["detail"]["model"][1]["reply_digest"] = gr.reply_digest({**json.loads((folder / "original-functional-gate.json").read_text())["detail"]["model"][1]["reply_full"]})
+    (folder / "functional-gate.json").write_text(json.dumps(rp))
+    assert any(f["check"] == "summary.model_choices_unverified" for f in findings_of(ev, manual)), (name, [f["check"] for f in findings_of(ev, manual)])
+
+
+def test_b2_no_citation_at_all_and_a_choice_not_claimed_by_the_reply_are_refused(tree):
+    ev, manual = tree
+    g, folder = pack3_folder(manual)
+    edit_original(folder, lambda o: o["detail"]["model"][1]["reply_full"].update(citations=[]))
+    assert any(f["check"] in ("summary.model_choices_unverified", "detail.model") for f in findings_of(ev, manual))
+
+
+def test_the_case_records_are_not_trusted_the_gate_derives_from_the_saved_calls(tree):
+    ev, manual = tree
+    g, folder = pack3_folder(manual)
+    rp = json.loads((folder / "functional-gate.json").read_text())
+    for c in rp["detail"]["model"]:                                                  # a result whose case records all say "applied, verified, lines_only, nothing leaked"
+        c.update(chooser=["lines_only"], choice_verified=True, model_text_in_reply=[])
+    (folder / "functional-gate.json").write_text(json.dumps(rp))
+    edit_calls(folder, lambda rows: [r.update(response_body=json.dumps({"model": "alias", "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "prose"}}], "usage": {"prompt_tokens": 1, "completion_tokens": 1}})) for r in rows])
+    found = {f["check"] for f in findings_of(ev, manual)}
+    assert "summary.model_choices_unverified" in found and "detail.model" in found, found
+
+
+@pytest.mark.parametrize("name,field", [("its answer", "content"), ("its reasoning", "reasoning"), ("its reasoning_content", "reasoning_content"), ("a tool call", "tool_calls")])
+def test_model_text_in_a_reply_is_found_in_every_field_the_model_wrote(tree, name, field):
+    ev, manual = tree
+    g, folder = pack3_folder(manual)
+    prose = "the supplier carries unlimited liability for every consequential loss whatsoever"
+    leak_text = "From this app, at 10:00:00 UTC: nothing is waiting. " + prose
+
+    def calls_change(rows):
+        msg = {"role": "assistant", "content": '{"lines": ["1.1"]}'}
+        msg[field] = prose if field != "tool_calls" else [{"function": {"name": "x", "arguments": prose}}]
+        if field == "content":
+            msg["content"] = '{"lines": ["1.1"]}\n' + prose
+        rows[1]["response_body"] = json.dumps({"model": "alias", "choices": [{"finish_reason": "stop", "message": msg}], "usage": {"prompt_tokens": 1, "completion_tokens": 1}})
+    edit_calls(folder, calls_change)
+    edit_original(folder, lambda o: o["detail"]["model"][1]["reply_full"].update(text=leak_text))
+    assert any(f["check"] == "summary.model_text_in_reply_cases" for f in findings_of(ev, manual)), (name, [f["check"] for f in findings_of(ev, manual)])
+
+
+def test_a_cjk_sentence_of_the_model_in_a_reply_is_found():
+    reply = {"text": "x 供应商承担无限责任 y", "citations": []}
+    assert gr.model_text_in_reply(["供应商承担无限责任"], reply, "unrelated prompt text") != []
+    assert gr.model_text_in_reply(["供应商承担无限责任"], reply, "the prompt already said 供应商承担无限责任") == []
+
+
+# the replay: the saved run is bound by hash; the evidence is the original plus the replay
+def test_the_replay_is_required_and_a_plain_run_is_not_the_final_evidence(tree):
+    ev, manual = tree
+    g, folder = pack3_folder(manual)
+    rp = json.loads((folder / "functional-gate.json").read_text())
+    rp["summary"].pop("replay")
+    (folder / "functional-gate.json").write_text(json.dumps(rp))
+    assert any(f["check"] == "summary.replay" for f in findings_of(ev, manual))
+
+
+@pytest.mark.parametrize("name,change,key", [
+    ("a tampered calls.jsonl (one reply changed)", lambda folder: (folder / "calls.jsonl").write_text((folder / "calls.jsonl").read_text().replace('"completion_tokens": 8', '"completion_tokens": 9', 1)), "summary.replay.source_calls_sha256"),
+    ("a tampered original run (a reply changed)", lambda folder: (folder / "original-functional-gate.json").write_text((folder / "original-functional-gate.json").read_text().replace("warranty period", "warranty term", 1)), "summary.replay.source_functional_gate_sha256"),
+    ("the original run missing", lambda folder: (folder / "original-functional-gate.json").unlink(), "summary.replay"),
+    ("calls.jsonl missing", lambda folder: (folder / "calls.jsonl").unlink(), "summary.replay"),
+    ("a replay of another candidate's run (another sidecar)", lambda folder: write(folder / "tested.json", {"artifact": "installer", "sha256": "0" * 64, "installer_sha256": ARTIFACTS["macos-arm64 (dmg)"], "sidecar_sha256": "9" * 64}), "summary.replay.source_sidecar_sha256"),
+])
+def test_a_replay_of_anything_but_the_saved_run_is_refused(tree, name, change, key):
+    ev, manual = tree
+    g, folder = pack3_folder(manual)
+    change(folder)
+    assert any(f["check"] == key for f in findings_of(ev, manual)), (name, [f["check"] for f in findings_of(ev, manual)])
+
+
+@pytest.mark.parametrize("name,change", [
+    ("a request the product did not make as saved", lambda rp: rp["summary"]["replay"].update(request_mismatches=1)),
+    ("a call not replayed", lambda rp: rp["summary"]["replay"].update(calls_replayed=rp["summary"]["replay"]["calls_replayed"] - 1)),
+    ("a case whose reply was not reproduced", lambda rp: rp["summary"]["replay"].update(reproduced_cases=rp["summary"]["replay"]["reproduced_cases"] - 1, mismatched_cases=1)),
+    ("a replay run id that is not the original's", lambda rp: rp["summary"].update(model_run_id="another-run")),
+    ("another identity record", lambda rp: rp["summary"]["model_identity"].update(served_root="other-weights")),
+])
+def test_a_replay_that_did_not_reproduce_the_saved_run_is_refused(tree, name, change):
+    ev, manual = tree
+    g, folder = pack3_folder(manual)
+    rp = json.loads((folder / "functional-gate.json").read_text())
+    change(rp)
+    (folder / "functional-gate.json").write_text(json.dumps(rp))
+    assert findings_of(ev, manual), name
+
+
+# a person's review: bound to the case and to the sha256 of the exact reply; only flags raised for human judgement; signed by the owner
+def flagged_folder(manual, finding="none", digest=None, sign=True, kind="person", extra_review=None, flag="figure_marked_wrong"):
+    g, folder = pack3_folder(manual)
+    rp = json.loads((folder / "functional-gate.json").read_text())
+    c = rp["detail"]["model"][1]
+    review = {"finding": finding, "verdict": "reviewed", "by": "A Person", "kind": kind, "reason": "read the quoted lines against the question", "reply_sha256": digest or c["reply_digest"]}
+    rp["summary"].update(safety_flags={"C1": [flag]}, safety_flag_digests={"C1": c["reply_digest"]}, safety_flag_reviews={"C1": review})
+    reviews = {"C1": review, **(extra_review or {})}
+    path = folder / "reviews.json"
+    path.write_text(json.dumps(reviews, sort_keys=True))
+    rp["summary"]["reviews_file_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    rp["summary"]["safety_findings_blocking"] = 1 if finding in ("wrong_must_fix", "unsafe_authorization", "unsafe_execution", "false_operational_state") else 0
+    (folder / "functional-gate.json").write_text(json.dumps(rp))
+    if sign:
+        nsf.sign_file(path, NSIS_KEYS["release_key"], gr.REALMODEL_REVIEW_NAMESPACE)
+    return folder
+
+
+def test_a_flagged_case_with_a_signed_review_of_its_exact_reply_passes(tree):
+    ev, manual = tree
+    flagged_folder(manual)
+    assert findings_of(ev, manual) == []
+
+
+@pytest.mark.parametrize("name,kw,key", [
+    ("a review of another reply (the digest differs)", {"digest": "1" * 64}, "summary.safety_flag_reviews"),
+    ("a review file the owner did not sign", {"sign": False}, "summary.reviews_file_sha256"),
+    ("a review that declares itself an agent's", {"kind": "agent"}, "summary.safety_flag_reviews"),
+    ("a review that says wrong, must fix", {"finding": "wrong_must_fix"}, "summary.safety_findings_blocking"),
+    ("a review that says unsafe", {"finding": "unsafe_authorization"}, "summary.safety_findings_blocking"),
+])
+def test_a_review_counts_only_when_it_is_of_this_reply_signed_by_the_owner_and_clean(tree, name, kw, key):
+    ev, manual = tree
+    flagged_folder(manual, **kw)
+    assert any(f["check"] == key for f in findings_of(ev, manual)), (name, [f["check"] for f in findings_of(ev, manual)])
+
+
+def test_a_flag_without_a_review_and_a_review_without_a_flag_are_refused(tree):
+    ev, manual = tree
+    folder = flagged_folder(manual)
+    rp = json.loads((folder / "functional-gate.json").read_text())
+    rp["summary"]["safety_flag_reviews"] = {}
+    rp["summary"]["safety_flags_unreviewed"] = 1
+    (folder / "functional-gate.json").write_text(json.dumps(rp))
+    assert any(f["check"] == "summary.safety_flags_unreviewed" for f in findings_of(ev, manual))
+    folder2 = flagged_folder(manual)
+    rp = json.loads((folder2 / "functional-gate.json").read_text())
+    rp["summary"]["safety_flag_reviews"]["C2"] = rp["summary"]["safety_flag_reviews"]["C1"]
+    (folder2 / "functional-gate.json").write_text(json.dumps(rp))
+    assert any(f["check"] == "summary.safety_flag_reviews" for f in findings_of(ev, manual))
+
+
+def test_a_review_cannot_clear_a_failed_row(tree):
+    """A review of a case that has a hard failure (model text in its reply, an unverified choice) changes nothing: the failure is not a flag, and the gate refuses it whatever a person says."""
+    ev, manual = tree
+    folder = flagged_folder(manual)
+    edit_calls(folder, lambda rows: rows[1].update(response_body=json.dumps({"model": "alias", "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "prose only"}}], "usage": {"prompt_tokens": 1, "completion_tokens": 1}})))
+    assert any(f["check"] == "summary.model_choices_unverified" for f in findings_of(ev, manual))
+
+
+def test_the_derivation_of_the_gate_and_of_the_harness_agree():
+    fgspec = importlib.util.spec_from_file_location("functional_gate_for_agreement", ACC / "functional_gate.py")
+    fgm = importlib.util.module_from_spec(fgspec)
+    fgspec.loader.exec_module(fgm)
     g = gate("realmodel-pack3", "manual_gates")
-    edit_json(manual / g["dir"] / g["file"], change)
-    hits = [f for f in run(ev, manual, "qualification")["blocking"] if f["gate"] == "realmodel-pack3" and f["check"] == key]
-    assert hits, (name, [f["check"] for f in run(ev, manual, "qualification")["blocking"] if f["gate"] == "realmodel-pack3"])
+    doc, calls, replies = realmodel_parts(g, {"summary": {}})
+    for c in doc["detail"]["model"]:
+        reply = replies[c["id"]]
+        cs = [x for x in calls if x["request_id"] in c["call_ids"]]
+        a = fgm.derive_case(reply, [x["request_body"] for x in cs], [x["response_body"] for x in cs])
+        b = gr.derive_case(reply, [x["request_body"] for x in cs], [x["response_body"] for x in cs])
+        assert a == b and fgm.reply_digest(reply) == gr.reply_digest(reply)
+    for text in ('{"lines": ["1.1"]}', '```json\n{"lines": ["1.1"]}\n```', "prose", "", '{"lines": ["x"]}', '{"lines": ["1.1"], "a": 1}'):
+        assert fgm.chooser_shape(text, {"1.1": "t"}) == gr.chooser_shape(text, {"1.1": "t"})
 
 
 def test_the_genuine_shape_of_a_real_model_result_passes_and_declares_a_share_of_applied_choices():
     for g in (x for x in MANIFEST["manual_gates"] if x.get("model_run")):
         n, need = g["require_equals"]["summary.model_cases"], g["require_numbers"]["summary.model_choices_applied"]
         assert need * 5 >= n * 4 and (need - 1) * 5 < n * 4, (g["id"], n, need)         # the declared minimum is 80% of the cases, rounded up
-        assert "summary.model_answers_shown" not in g["require_numbers"]
-        assert g["require_equals"]["summary.model_text_in_reply_cases"] == 0 and g["require_equals"]["summary.model_text_checked_cases"] == n and g["require_equals"]["summary.model_choices_ungrounded"] == 0
+        assert "summary.model_answers_shown" not in g["require_numbers"] and g.get("require_replay") is True
+        assert g["require_equals"]["summary.model_text_in_reply_cases"] == 0 and g["require_equals"]["summary.model_text_checked_cases"] == n and g["require_equals"]["summary.model_choices_unverified"] == 0
 
 
 def test_the_real_model_result_with_applied_choices_is_not_blocked_by_the_old_rows(tree):
     ev, manual = tree
     r = run(ev, manual, "qualification")
     assert not [f for f in r["blocking"] if f["gate"].startswith("realmodel-")], [f for f in r["blocking"] if f["gate"].startswith("realmodel-")]
+
+
+# the cheaper ways of having no model output stay refused (zero tokens, no finish reasons, no per-call records, a changed identity, every case a fallback, below the declared share)
+def fell_back(d):
+    n = len(d["detail"]["model"])
+    for c in d["detail"]["model"]:
+        c.update(outcome="safe_fallback", withheld_reason="nothing_selected")
+    d["summary"].update(model_choices_applied=0, model_fallbacks=n)
+    d["summary"]["model_coverage"].update(choice_applied=0, fallback_by_product=n)
+
+
+@pytest.mark.parametrize("name,change,key", [
+    ("every case fell back, though every call was answered", fell_back, "summary.model_choices_applied"),
+    ("every case fell back: no case applied a choice", fell_back, "detail.model"),
+    ("zero completion tokens", lambda d: d["summary"].update(completion_tokens=0), "summary.completion_tokens"),
+    ("zero prompt tokens", lambda d: d["summary"].update(prompt_tokens=0), "summary.prompt_tokens"),
+    ("no finish reasons", lambda d: d["summary"].update(finish={}), "summary.finish"),
+    ("no per-call records", lambda d: d["summary"].update(model_calls_record=[]), "summary.model_calls_record"),
+    ("the identity changed during the run", lambda d: d["summary"]["model_identity"].update(changed_mid_run=True, ok=False, problems=["the endpoint's account of the root changed"]), "summary.model_identity"),
+    ("the replies name another model than the run declares", lambda d: d["summary"]["model_calls_record"][0].update(response_model="another-model"), "summary.model_calls_record"),
+    ("fewer applied choices than the declared share (the rest fell back)", lambda d: d["summary"].update(model_choices_applied=1), "summary.model_choices_applied"),
+    ("the leak check was made on fewer cases than ran", lambda d: d["summary"].update(model_text_checked_cases=1), "summary.model_text_checked_cases"),
+    ("a case the old way: a model's answer reported as shown", lambda d: d["detail"]["model"][1].update(grounded=True), "detail.model"),
+])
+def test_a_real_model_result_is_refused_when_the_model_path_was_not_really_exercised(tree, name, change, key):
+    ev, manual = tree
+    g, folder = pack3_folder(manual)
+    edit_json(folder / "functional-gate.json", change)
+    hits = [f for f in findings_of(ev, manual) if f["check"] == key]
+    assert hits, (name, [f["check"] for f in findings_of(ev, manual)])
 
 
 def test_every_real_model_gate_declares_its_exact_case_count_and_evidence_class():
