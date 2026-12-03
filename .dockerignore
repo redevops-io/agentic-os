@@ -21,3 +21,12 @@ build
 **/*.pfx
 **/id_rsa*
 **/id_ed25519*
+# repository-host metadata is not part of the product: CODEOWNERS and the other files under .github name reviewers and maintainers, and
+# Dockerfile.projects copies the whole context (COPY . /app), so they would land in an image layer. The privacy gate refuses such an image.
+# Not .gitignore / .gitattributes: they name no one and the wheel build may read them.
+.github
+**/CODEOWNERS*
+.mailmap
+**/AUTHORS
+**/CONTRIBUTORS
+**/MAINTAINERS
