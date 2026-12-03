@@ -149,9 +149,9 @@ See [SECURITY_MODEL.md](SECURITY_MODEL.md) for the identity, authority and appro
   loopback bind outside the production profile that makes the rules advisory, so set it only if it is true. With
   `AGENTIC_OS_BEHIND_PROXY=1`, the access rules matched `v0.4.34` for the requests tried.
 * **Agent proposals still waiting from 0.4 are refused** with `503 ... approval records are damaged or cannot be used:
-  events.jsonl.anchor is missing`. **Decide or reject them before you upgrade.** If you did not: nothing is lost, nothing changes and a
-  restart does not help; in our run it cleared after the new build had recorded one more proposal, and the waiting request could then
-  be decided once. Waiting requests can also still be decided by going back to the old build.
+  events.jsonl.anchor is missing`. **Decide or reject them before you upgrade.** If you did not: nothing is lost and nothing changes;
+  they stay refused until a supported operator recovery command is available. Waiting requests can also still be decided by going back
+  to the old build.
 * Installed applications, their records and per-agent tokens carry over. At a later start the server may add one `RequestListed` record
   per waiting request.
 
