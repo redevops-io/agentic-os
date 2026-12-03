@@ -815,6 +815,10 @@ class MissionRuntime:
         if not any(e.get("type") == "SchedulerConfigured" for e in self.repo.timeline(mission_id)):
             self.store.append("SchedulerConfigured", m.id, self.scheduler_config())
         self._settle_recorded(m)
+        from .compensation_runner import record_unrecorded  # noqa: PLC0415
+        if record_unrecorded(self, m, plan):                     # a saga stopped around a call: a person decides, nothing runs on
+            self._fail(m, plan, reason="a compensating action has no recorded result")
+            return m
         handled: set = set()                      # dispatched-without-outcome nodes this call already dealt with
 
         while True:
@@ -2401,22 +2405,36 @@ class MissionRuntime:
             raise ValueError("invalid permission scope")
         return f"mission.{scope}.compensate"
 
-    def _compensation_authority(self, m: Mission, node, authorizer=None):
+    def _compensation_authority(self, m: Mission, node, authorizer=None, *, approved: bool = False):
         """-> (Decision, basis): may the undo of this applied node run RIGHT NOW? The forward step's authorization is not consulted.
-        An explicit operator action supplies its own ``authorizer``; otherwise the owner's ``compensate:<capability>`` grant decides
-        (revocation and expiry included) or, outside production and with no envelope, the explicit test policy's ``compensate`` list."""
-        from .authority import Decision, Verdict  # noqa: PLC0415
+
+        CURRENT authority decides, whoever asks: the owner's ``compensate:<capability>`` grant (revocation and expiry included) or,
+        outside production and with no envelope, the explicit test policy's ``compensate`` list. An explicit operator action
+        (``authorizer``) is an ADDITIONAL condition and never replaces it. ``approved`` (a recorded ``CompensationApproved``) satisfies
+        an ESCALATE of the matching grant, never a DENY."""
+        from .authority import Verdict  # noqa: PLC0415
         if authorizer is not None:
-            return authorizer.decide(self, m, node)
+            asked, who = authorizer.decide(self, m, node)
+            if not asked.allowed or node is None:
+                return asked, who
+        res, basis = self._current_compensation_authority(m, node)
+        if approved and res.verdict is Verdict.ESCALATE:
+            res = replace(res, verdict=Verdict.ALLOW)
+        return res, basis
+
+    def _compensation_args(self, m: Mission, node) -> dict:
+        try:
+            return {k: v for k, v in self._resolve_inputs(m, self._world(m.id), node).items() if not str(k).startswith("_")}
+        except Exception:  # noqa: BLE001 - selectors then have nothing to match: the check fails closed
+            return {}
+
+    def _current_compensation_authority(self, m: Mission, node):
+        from .authority import Decision, Verdict  # noqa: PLC0415
         guard = self.authority
         if guard is not None and m.tenant:
             key = self._authority_key(m)
             if key:
-                try:
-                    args = {k: v for k, v in self._resolve_inputs(m, self._world(m.id), node).items() if not str(k).startswith("_")}
-                except Exception:  # noqa: BLE001 - selectors then have nothing to match: the check fails closed
-                    args = {}
-                res = guard.check_compensation(key, m.tenant, node.capability, args)
+                res = guard.check_compensation(key, m.tenant, node.capability, self._compensation_args(m, node))
                 if res.rule != "no_authority":
                     return res, "envelope"
         if self._production():
@@ -2430,12 +2448,36 @@ class MissionRuntime:
         return Decision(Verdict.DENY, "no_authority",
                         "no authority envelope covers this mission and no explicit test policy lists this capability under compensate"), ""
 
+    def _reserve_compensation(self, m: Mission, node, attempt: int, *, approved: bool = False) -> tuple:
+        """Take the ledger reservation for the undo about to be sent. Returns ``(lease_id, refusal)``: a reservation id; or ``""``
+        when no ledger applies (no guard, or outside production no envelope: the test policy keeps no counters); or the refusing
+        Decision, in which case nothing may be sent."""
+        guard = self.authority
+        key = self._authority_key(m) if guard is not None and m.tenant else ""
+        if not key:
+            return "", None
+        lease_id = f"{m.id}:{node.id}:undo:a{attempt}"
+        spec = self.registry.get(node.undo) if node.undo else None
+        cost = getattr(spec, "cost", None)
+        res = guard.authorize_compensation(
+            key, m.tenant, node.capability, self._compensation_args(m, node), lease_id=lease_id, approved=approved,
+            cost_usd=float(getattr(cost, "usd", 0.0) or 0.0), tokens=int(getattr(cost, "tokens", 0) or 0),
+            lease_meta={"kind": "compensation", "mission_id": str(m.id), "node_id": node.id, "attempt": attempt,
+                        "capability": node.undo, "forward_capability": node.capability, "side_effecting": True,
+                        "idempotency_key": f"{node.idempotency_key}:undo:{attempt}", "tenant": m.tenant})
+        if res.allowed:
+            return lease_id, None
+        if res.rule == "no_authority" and not self._production():
+            return "", None                      # no envelope covers the mission: ``_compensation_authority`` asked the test policy
+        return "", res
+
     def compensate(self, mission_id: str, *, principal, ceiling, reason: str, scope: "str | None" = None,
                    node_id: "str | None" = None) -> Mission:
         """EXPLICIT operator compensation of steps the mission already applied (all of them, newest first, or one ``node_id``).
 
-        This is the one way to undo applied steps when no automatic authority covers it (a denied or revoked envelope, a
-        PRESERVE_ONLY policy, a succeeded mission). It needs (1) an authenticated principal for this mission's tenant, (2) the
+        This is how applied steps are undone when the mission's failure policy would not (PRESERVE_ONLY, a succeeded mission), or
+        after an earlier denial that the owner has since lifted. It does NOT override current authority: a denied, revoked or exhausted
+        envelope refuses it like any other undo. It needs (1) an authenticated principal for this mission's tenant, (2) the
         permission ``mission.<scope>.compensate`` on ``ceiling`` (default scope: the mission's tenant, else ``default``), checked
         here and again before each step's undo, and (3) a stated reason. Each step still goes through the compensation runner:
         its own request, authorization, execution, read-back and receipt. A mission rebuilt from the log needs ``grant_resume`` first.
@@ -2467,8 +2509,12 @@ class MissionRuntime:
             self.store.append("CompensationOperatorRequested", mission_id, {
                 "principal": ident["principal"], "scope": sc, "reason": str(reason).strip()[:500], "node_id": node_id, "state": m.state.value})
             plan = self._plans[mission_id]
+            seen = len(self.store.for_mission(mission_id))
             run_saga(self, m, plan, authorizer, FailurePolicy.COMPENSATE_DECLARED, node_id)
+            sent = any(e.type == "CompensationAuthorized" for e in self.store.for_mission(mission_id)[seen:])
             out = dict(m.outcome or {})
+            if not sent and m.state not in (MissionState.FAILED, MissionState.COMPENSATION_FAILED):
+                return m                        # nothing was undone: the mission is not recorded as cancelled by a compensation
             if m.state in (MissionState.FAILED, MissionState.COMPENSATION_FAILED):
                 self._set_state(m, MissionState.COMPENSATION_FAILED if out.get("compensation_incomplete") else MissionState.FAILED)
             elif m.state is not MissionState.CANCELLED:

@@ -165,14 +165,22 @@ with `_node = {node}:undo` so a signed token is bound to the compensation, never
   A denied undo is not executed; it is recorded as `CompensationDenied` (`rule`, `reason`, `effect_remains`), repeated denials of the
   same reason are not repeated in the log, the step becomes a retained effect with reason `compensation_not_authorized`, and
   the mission ends `COMPENSATION_FAILED` with `compensation_incomplete`. `retry` (the authenticated route) runs the saga again
-  under the caller's principal; `acknowledge` accepts that the effect remains.
+  against current authority: the caller's principal is recorded and is never a substitute for it. `acknowledge` accepts that the
+  effect remains.
 * **Explicit operator compensation.** `MissionRuntime.compensate(mission_id, principal=, ceiling=, reason=, scope=None, node_id=None)`
-  undoes steps the mission already applied (newest first, or one `node_id`) when no automatic authority covers it. It needs an
+  undoes steps the mission already applied (newest first, or one `node_id`) that the failure policy left, or that were denied before
+  authority allowed them. It does not override current authority. It needs an
   authenticated principal for the mission's tenant, the permission `mission.<scope>.compensate` on `ceiling` (checked on entry and again
   before each step), and a reason of at least a few words; a mission rebuilt from the log needs `grant_resume` first. The failure
-  policy does not limit it. Each step still has its own request, authorization (`CompensationAuthorized.authority_basis` =
-  `operator:<id>`), execution, read-back and receipt. Records: `CompensationOperatorRequested` / `CompensationOperatorRefused`.
-  A succeeded or parked mission ends `CANCELLED`; a failed one stays `FAILED` (or `COMPENSATION_FAILED` if anything remains).
+  policy does not limit it. Each step still has its own request, authorization (`CompensationAuthorized` with `authority_basis`
+  = `envelope` or the test policy, and `operator` = `operator:<id>`), execution, read-back and receipt. Records: `CompensationOperatorRequested` / `CompensationOperatorRefused`.
+  A succeeded or parked mission whose compensation sent something ends `CANCELLED` (one where nothing was sent is left as it was);
+  a failed one stays `FAILED` (or `COMPENSATION_FAILED` if anything remains).
+* **Reservation.** With an authority envelope, each undo takes a ledger reservation at dispatch under its `compensate:` grant
+  (`CompensationAuthorized.lease_id`), counted against the envelope's action, spend, token, call, amount and rate limits like a
+  forward step; a full limit refuses it. A recorded `CompensationApproved` satisfies a per-action `ESCALATE` of that grant; nothing
+  satisfies a `DENY`. A revoked envelope cannot be un-revoked, so after a revocation the effect is removed outside the runtime and
+  recorded with `acknowledge` or `verify_manually`.
 
 ## 5. Verification
 
