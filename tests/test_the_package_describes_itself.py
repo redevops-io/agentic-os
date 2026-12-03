@@ -14,6 +14,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from packaging.version import Version
+
 import agentic_os
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -26,6 +28,25 @@ def declared() -> str:
 
 def test_the_module_version_matches_the_package_version():
     assert agentic_os.__version__ == declared()
+
+
+def test_the_locks_name_the_same_version_of_this_package():
+    for lock in ("uv.lock", "integrations/voice-pipecat/uv.lock"):
+        found = re.findall(r'^name = "agentic-os"\nversion = "([^"]+)"', (ROOT / lock).read_text(), re.M)
+        assert found == [declared()], lock
+
+
+def test_the_tree_is_newer_than_every_published_kernel_release():
+    """pip leaves an installed package alone when the version it is asked to install is the one it has: a tree that still carries a
+    published version number upgrades the dependencies and keeps the old code."""
+    published = [Version(v) for v in re.findall(r"^## v(\d+\.\d+\.\d+)\b", (ROOT / "CHANGELOG.md").read_text(), re.M)]
+    assert published and Version(declared()) > max(published), f"{declared()} is not newer than {max(published)}"
+
+
+def test_the_about_record_accepts_the_version_the_package_declares():
+    """A build records this version in its About record; a development version (``.devN``) must pass its own validator."""
+    from agentic_os import about_record
+    assert about_record._VERSION.match(declared())
 
 
 def test_direct_references_are_permitted_by_the_build_backend():
