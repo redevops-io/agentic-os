@@ -341,6 +341,44 @@ def test_the_maintenance_guard_check_notices_each_removed_guard(change):
     assert maintenance_guard_problems(yaml.safe_dump(doc, sort_keys=False)), "a weakened maintenance publisher went unnoticed"
 
 
+# -- the Snap listing publisher ---------------------------------------------------------------------------------------------------------
+# It pushes the Store listing text from whatever tree it is dispatched on, with the repository's store credential. snap/snapcraft.yaml is
+# what it needs from that tree, so wherever that file is, only the ref check in its first step keeps it to the release branch.
+SNAP_LISTING = "snap-railsapps-metadata.yml"
+SNAP_LISTING_PHRASE = "UPDATE STORE LISTING TEXT FOR railsapps"
+
+
+@pytest.mark.parametrize("ref,confirm,passes", [
+    ("refs/heads/release/0.6.0", SNAP_LISTING_PHRASE, True),
+    ("refs/heads/main", SNAP_LISTING_PHRASE, False),
+    ("refs/heads/some-branch", SNAP_LISTING_PHRASE, False),
+    ("refs/heads/release/0.6.0-copy", SNAP_LISTING_PHRASE, False),
+    ("refs/heads/backup/release-0.6.0", SNAP_LISTING_PHRASE, False),
+    ("refs/tags/v0.6.0", SNAP_LISTING_PHRASE, False),
+    ("", SNAP_LISTING_PHRASE, False),
+    ("refs/heads/release/0.6.0", "UPDATE STORE LISTING TEXT", False),
+])
+def test_the_snap_listing_publishers_first_step_accepts_the_release_branch_only(ref, confirm, passes):
+    """The step's own script, run."""
+    doc = yaml.safe_load((ROOT / ".github/workflows" / SNAP_LISTING).read_text(encoding="utf-8"))
+    script = doc["jobs"]["push-metadata"]["steps"][0]["run"]
+    env = {"PATH": "/usr/bin:/bin", "GITHUB_REF": ref, "CONFIRM": confirm}
+    q = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, text=True)
+    assert (q.returncode == 0) is passes, (q.returncode, q.stdout)
+
+
+def test_the_snap_listing_publishers_ref_check_cannot_be_skipped():
+    doc = yaml.safe_load((ROOT / ".github/workflows" / SNAP_LISTING).read_text(encoding="utf-8"))
+    assert list(doc["jobs"]) == ["push-metadata"]                       # a second job would not pass through the check
+    job = doc["jobs"]["push-metadata"]
+    first = job["steps"][0]
+    assert "refs/heads/release/0.6.0" in first["run"] and not {"if", "continue-on-error", "env", "uses"} & set(first)
+    assert not job.get("if") and not job.get("continue-on-error")
+    assert job["env"] == {"CONFIRM": "${{ inputs.confirm }}"}
+    # no later step runs after a failed one
+    assert not any(re.search(r"always\(\)|failure\(\)|cancelled\(\)", str(s.get("if", ""))) for s in job["steps"])
+
+
 @pytest.mark.parametrize("name,added", [
     ("report-qa-jobs.yml", 'run: gh api -X POST "repos/x/y/releases" -f tag_name=v1'),
     ("report-qa-jobs.yml", "token: ${{ secrets.RELEASE_TOKEN }}"),
