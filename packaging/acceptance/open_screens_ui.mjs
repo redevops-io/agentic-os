@@ -641,7 +641,8 @@ const expiries = async (agent) => {
   // the request's own time limit (a day) is moved to the past in the THROWAWAY profile's store: the app itself then expires it
   const { DatabaseSync } = await import('node:sqlite');
   const file = findStore(home); assert(fs.realpathSync(file).startsWith(fs.realpathSync(home)), 'store outside the throwaway profile');
-  const db = new DatabaseSync(file); const changed = db.prepare('UPDATE requests SET expires = ? WHERE id = ?').run(Date.now() / 1000 - 1, c.id).changes; db.close();
+  const { writeRetrying } = await import('./sqlite_busy.mjs');   // the app has the store open: wait for its lock, never fail on it by chance
+  const changed = await writeRetrying(DatabaseSync, file, (db) => db.prepare('UPDATE requests SET expires = ? WHERE id = ?').run(Date.now() / 1000 - 1, c.id).changes);
   const at = Date.now(); assert(Number(changed) === 1, 'the request was not found in the store');
   await stage('E2 proposal expired without a decision', { waiting: [], decided: [W.title] }, undefined, at);
   await detail('E2 proposal expired without a decision', 'expired', at);
