@@ -1357,3 +1357,89 @@ def test_every_evidence_folder_the_acceptance_workflow_writes_is_declared_to_the
     written = set(re.findall(r"^\s+(\S+-evidence)/\*\.png\s*$", wf, re.M))                    # the folders of screenshots the candidate job uploads
     assert {"failure-states-evidence", "approval-records-evidence", "approval-records-webkit-evidence", "capture-evidence", "pending-ui-evidence"} <= written
     assert written <= declared, sorted(written - declared)
+
+
+# ── the cap of the product, and the agreement of the two copies of the rules with it ───────────────────────────────────────────────────────────────────────────────────
+def two_copies():
+    fgspec = importlib.util.spec_from_file_location("functional_gate_for_cap", ACC / "functional_gate.py")
+    fgm = importlib.util.module_from_spec(fgspec)
+    fgspec.loader.exec_module(fgm)
+    return fgm, gr
+
+
+def test_the_cap_of_lines_is_the_products_in_both_copies():
+    from agentic_os.knowledge.answer import MAX_LINES
+    fgm, gm = two_copies()
+    assert fgm.MAX_LINES == gm.MAX_LINES == MAX_LINES == 6
+
+
+def eight_lines():
+    lines = {f"1.{i}": f"Line {i} of the contract says the figure is {i}00." for i in range(1, 9)}
+    user = "LINES\n\n" + "\n\n".join(f"[{k}]\n<<<\n{v}\n>>>" for k, v in lines.items()) + "\n\nQUESTION: q"
+    req = json.dumps({"model": "m", "messages": [{"role": "system", "content": "RULES"}, {"role": "user", "content": user}]})
+
+    def resp(content):
+        return json.dumps({"model": "m", "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": content}}], "usage": {"prompt_tokens": 1, "completion_tokens": 1}})
+    return lines, req, resp
+
+
+@pytest.mark.parametrize("which", [0, 1])
+def test_a_model_naming_more_lines_than_the_product_takes_is_judged_as_the_product_judges_it(which):
+    m = two_copies()[which]
+    lines, req, resp = eight_lines()
+    named = json.dumps({"lines": [f"1.{i}" for i in range(1, 9)]})                      # eight named: the product takes the first six and ignores the rest
+    first_six = "\n\n".join(lines[f"1.{i}"] for i in range(1, 7))
+    reply = lambda passage: {"text": "t", "model_selected": True, "citations": [{"source": "s", "locator": "a:1", "passage": passage}]}       # noqa: E731
+    assert m.derive_case(reply(first_six), [req], [resp(named)])["choice_verified"] is True
+    assert m.derive_case(reply(first_six), [req], [resp(named)])["ids_named"] == [f"1.{i}" for i in range(1, 7)]
+    all_eight = "\n\n".join(lines[f"1.{i}"] for i in range(1, 9))
+    assert m.derive_case(reply(all_eight), [req], [resp(named)])["choice_verified"] is False                     # the app quoted what the product would never take from this choice
+    five = "\n\n".join(lines[f"1.{i}"] for i in range(1, 6))
+    assert m.derive_case(reply(five), [req], [resp(named)])["choice_verified"] is False                          # and quoting fewer than the first six is not applying the choice
+    seventh = "\n\n".join(lines[f"1.{i}"] for i in (1, 2, 3, 4, 5, 7))
+    assert m.derive_case(reply(seventh), [req], [resp(named)])["choice_verified"] is False                       # the cap takes the FIRST six, not any six
+    dup = json.dumps({"lines": ["1.1", "1.1", "1.2", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7"]})                  # duplicates do not use up the cap
+    assert m.derive_case(reply("\n\n".join(lines[f"1.{i}"] for i in range(1, 7))), [req], [resp(dup)])["choice_verified"] is True
+    bad_tail = json.dumps({"lines": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "9.9"]})                          # an unoffered identifier beyond the cap still refuses the whole choice
+    assert m.derive_case(reply(first_six), [req], [resp(bad_tail)])["choice_verified"] is False
+    assert m.derive_case(reply(first_six), [req], [resp(bad_tail)])["ids_named"] is None
+
+
+def test_the_two_copies_read_identifiers_as_the_product_does():
+    from agentic_os.knowledge.answer import MAX_LINES, read_identifiers
+    fgm, gm = two_copies()
+    allowed = {f"{a}.{b}": object() for a in (1, 2) for b in range(1, 9)}
+    raws = ['{"lines": ["1.1", "2.3"]}', '```json\n{"lines": ["1.1", "1.1", "1.2"]}\n```', '{"lines": []}', 'prose {"lines": ["1.1"]} more {"lines": ["2.2", "2.3"]}', '{"lines": ["1.1", "9.9"]}',
+            '{"lines": [1]}', '{"other": ["1.1"]}', "no json", "", '{"lines": ["1.1","1.2","1.3","1.4","1.5","1.6","1.7","1.8"]}', '{"lines": "1.1"}', '{"lines": ["2.8", "1.8", "1.7", "1.6", "1.5", "1.4", "1.3"]}']
+    for raw in raws:
+        product, why = read_identifiers(raw, allowed, MAX_LINES)
+        assert fgm.selection_ids(raw, allowed) == product == gm.selection_ids(raw, allowed), raw
+
+
+# ── the gate report is signed by the owner: it must name, with their sha256, every file a manual gate was judged on ───────────────────────────────────────────────────
+def test_the_report_names_every_file_a_manual_gate_was_judged_on_with_its_sha256(tree):
+    ev, manual = tree
+    r = run(ev, manual, "qualification")
+    files = r["evidence_files"]
+    for g in MANIFEST["manual_gates"]:
+        if g.get("kind") == "nsis-manual" or gr.RANK[g["scope"]] > gr.RANK["qualification"] or not (manual / g["dir"] / g["file"]).is_file():
+            continue                                                                      # only the gates judged at this scope are named
+        assert f"manual/{g['dir']}/{g['file']}" in files and f"manual/{g['dir']}/tested.json" in files, g["id"]
+        if g.get("require_replay"):
+            for extra in ("original-functional-gate.json", "calls.jsonl"):
+                assert f"manual/{g['dir']}/{extra}" in files, (g["id"], extra)
+    for name, digest in files.items():
+        if name.startswith("manual/"):
+            assert digest == hashlib.sha256((manual / name[len("manual/"):]).read_bytes()).hexdigest(), name
+
+
+def test_the_reviews_and_their_signature_are_named_in_the_report_when_a_case_was_flagged(tree):
+    ev, manual = tree
+    folder = flagged_folder(manual)
+    files = run(ev, manual, "qualification")["evidence_files"]
+    g, _ = pack3_folder(manual)
+    for extra in ("reviews.json", "reviews.json.sig", "functional-gate.json", "original-functional-gate.json", "calls.jsonl", "tested.json"):
+        assert f"manual/{g['dir']}/{extra}" in files, extra
+    assert files[f"manual/{g['dir']}/reviews.json"] == hashlib.sha256((folder / "reviews.json").read_bytes()).hexdigest()
+    (folder / "calls.jsonl").write_text((folder / "calls.jsonl").read_text() + "\n")                      # one byte more after the report was made: the hashes of the report are not those of the folder
+    assert run(ev, manual, "qualification")["evidence_files"][f"manual/{g['dir']}/calls.jsonl"] != files[f"manual/{g['dir']}/calls.jsonl"]

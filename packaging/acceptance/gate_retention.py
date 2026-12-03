@@ -417,6 +417,7 @@ def norm(s: str) -> str:
 #: shows nothing else the model wrote. This block re-derives, from the saved request and reply of each call, what the model chose and whether the app applied exactly that; gate_retention.py
 #: has its own copy of the same rules (tests/test_gate_retention.py pins that the two agree), so that the final evidence does not rest on this script's own verdict.
 LINE_ID = re.compile(r"^\d{1,3}\.\d{1,4}$")
+MAX_LINES = 6                      # the most lines the product takes from one choice (agentic_os/knowledge/answer.py MAX_LINES; a test pins the equality): the first six named, the rest ignored
 LINE_BLOCK = re.compile(r"\[(\d{1,3}\.\d{1,4})\]\n<<<\n(.*?)\n>>>", re.S)
 CJK = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]+")
 CJK_RUN = 6
@@ -444,7 +445,7 @@ def prompt_text(request_body) -> str:
 
 
 def selection_ids(raw: str, allowed) -> list:
-    """The identifiers the product reads from a model's text (answer.read_identifiers): the last JSON object with a ``lines`` list; None when there is none, or when it names a line that was not offered."""
+    """The identifiers the product reads from a model's text (answer.read_identifiers): the last JSON object with a ``lines`` list, deduplicated, the first MAX_LINES; None when there is none, or when ANY item names a line that was not offered (the whole choice is then refused, as the product refuses it)."""
     text = (raw or "")[-100000:]
     dec, found, pos = json.JSONDecoder(), None, text.find("{")
     while pos != -1:
@@ -464,7 +465,7 @@ def selection_ids(raw: str, allowed) -> list:
             return None
         if item not in ids:
             ids.append(item)
-    return ids
+    return ids[:MAX_LINES]
 
 
 def model_message(response_body) -> tuple:
@@ -1159,6 +1160,11 @@ def evaluate(manifest: Dict[str, Any], scope: str, evidence: Optional[Path], man
         variant = gate["variant"]
         rows = judge(gate, directory / gate["file"], variant) if directory else [{"status": "missing", "check": "", "detail": "no --manual evidence"}]
         if directory and (directory / gate["file"]).is_file():
+            # The owner's signature on the gate report covers what the report names: every file this gate was judged on is named with its sha256 (the result, tested.json, and for a real-model gate
+            # the original run, its calls, the reviews and their signature), so that changing one of them after the report is signed shows.
+            for extra in ("tested.json",) + (("original-functional-gate.json", "calls.jsonl", "reviews.json", "reviews.json.sig") if gate.get("require_replay") else ()):
+                if (directory / extra).is_file():
+                    touched["manual/" + str((directory / extra).relative_to(manual))] = hashlib.sha256((directory / extra).read_bytes()).hexdigest()
             try:
                 tested = json.loads((directory / "tested.json").read_text(encoding="utf-8"))
                 assert tested.get("artifact") and re.fullmatch(r"[0-9a-f]{64}", str(tested.get("sha256", "")))
