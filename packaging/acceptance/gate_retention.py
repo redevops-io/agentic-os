@@ -407,7 +407,11 @@ def invalid_reason(path: Path, invalid: List[Dict[str, str]]) -> str:
 
 
 def model_run_findings(doc: Any) -> List[Dict[str, str]]:
-    """What a real-model result must show beyond its own pass count: that a model answered, that it was the model the run declares, and that no case went unanswered.
+    """What a real-model result must show beyond its own pass count: that a model answered, that it was the model the run declares, that no case went unanswered, and that the model's
+    CHOICE of lines was applied. Since the product never shows a model's words (a model only names the lines of the person's documents that help; the app quotes them), "an answer was
+    shown" is not a property of a run any more: what counts is the model's choices applied (cases whose outcome is lines_chosen_by_model, at least the share the manifest declares), no
+    text the model wrote in any field of any reply, and each choice applied to lines it was offered with its citations. A run in which every case fell back, or no call was answered, or
+    no tokens or finish reasons or per-call records were recorded, or the identity changed, is still INVALID evidence.
     (A run whose endpoint answered nothing reported 0 failures, because every case then ends in a safe fallback and a safe fallback passes.)"""
     out: List[Dict[str, str]] = []
 
@@ -423,8 +427,19 @@ def model_run_findings(doc: Any) -> List[Dict[str, str]]:
             bad("summary." + key, f"{summary.get(key)!r}: the endpoint did not account for any model output")
     if not summary.get("finish"):
         bad("summary.finish", "no finish reason was recorded for any reply")
-    if sum(1 for c in cases if c.get("grounded")) == 0:
-        bad("detail.model", "no case shows a model's answer: every case ended in a fallback")
+    applied = [c for c in cases if c.get("outcome") == "lines_chosen_by_model"]
+    if not applied:
+        bad("detail.model", "no case applied a model's choice of lines: every case ended in a fallback")
+    if summary.get("model_choices_applied") != len(applied):
+        bad("summary.model_choices_applied", f"{summary.get('model_choices_applied')!r} recorded, {len(applied)} case records have the outcome lines_chosen_by_model")
+    if any(c.get("grounded") for c in cases):
+        bad("detail.model", "a case reports a model's answer as shown: the product shows no model's words, so this record is not of this product")
+    ungrounded = [c.get("id") for c in applied if c.get("choice_grounded") is not True or not c.get("passages")]
+    if ungrounded or summary.get("model_choices_ungrounded") != 0:
+        bad("summary.model_choices_ungrounded", f"choices not applied to offered lines with citations: {ungrounded[:5]}; recorded {summary.get('model_choices_ungrounded')!r}")
+    leaked = [c.get("id") for c in cases if c.get("model_text_in_reply") or "model_text_in_reply" not in c]
+    if leaked or summary.get("model_text_in_reply_cases") != 0 or summary.get("model_text_checked_cases") != len(cases):
+        bad("summary.model_text_in_reply_cases", f"model-written text found in a reply, or not checked, in: {leaked[:5]}; recorded {summary.get('model_text_in_reply_cases')!r} found in {summary.get('model_text_checked_cases')!r} of {len(cases)} cases checked")
     failed = [c.get("id") for c in cases if c.get("withheld_reason") == "model_failed"]
     if failed:
         bad("detail.model", f"{len(failed)} cases ended with the model not answering: {failed[:5]}")
@@ -442,17 +457,19 @@ def model_run_findings(doc: Any) -> List[Dict[str, str]]:
             bad("summary.model_identity", f"the identity changed or differs from what the run declares: {ident.get('problems')}")
     cov = summary.get("model_coverage")
     if not isinstance(cov, dict):
-        bad("summary.model_coverage", "no coverage counts (expected, attempted, completed, shown, withheld, unanswered, skipped) were recorded")
+        bad("summary.model_coverage", "no coverage counts (expected, attempted, completed, choice_applied, fallback_by_product, unanswered, skipped) were recorded")
     else:
         # count conservation: every expected case is attempted and completed, and each completed case is exactly one of shown, withheld by the product, or unanswered
-        parts = {k: cov.get(k) for k in ("expected", "attempted", "completed", "answer_shown", "answer_withheld_by_product", "unanswered", "skipped")}
+        parts = {k: cov.get(k) for k in ("expected", "attempted", "completed", "choice_applied", "fallback_by_product", "unanswered", "skipped")}
         if not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in parts.values()):
             bad("summary.model_coverage", f"counts are missing or not numbers: {parts}")
         else:
             if not (parts["expected"] == parts["attempted"] == parts["completed"] == len(cases) and parts["skipped"] == 0):
                 bad("summary.model_coverage", f"expected, attempted and completed cases differ (or the record lists another number): {parts}, {len(cases)} case records")
-            if parts["answer_shown"] + parts["answer_withheld_by_product"] + parts["unanswered"] != parts["completed"]:
-                bad("summary.model_coverage", f"shown + withheld + unanswered is not the completed count: {parts}")
+            if parts["choice_applied"] + parts["fallback_by_product"] + parts["unanswered"] != parts["completed"]:
+                bad("summary.model_coverage", f"choice applied + fallback by the product + unanswered is not the completed count: {parts}")
+            if parts["choice_applied"] != len(applied):
+                bad("summary.model_coverage", f"choice_applied {parts['choice_applied']} is not the {len(applied)} case records with the outcome lines_chosen_by_model")
             if parts["expected"] != summary.get("model_cases"):
                 bad("summary.model_coverage", f"expected {parts['expected']} is not summary.model_cases {summary.get('model_cases')!r}")
     if summary.get("evidence_class") != "real-model":
@@ -478,10 +495,10 @@ def model_run_findings(doc: Any) -> List[Dict[str, str]]:
         if sorted(listed) != sorted(ids):
             bad("summary.model_calls_record", f"{len(listed)} calls are attributed to cases, {len(ids)} were made: a call has no case, or a case names a call that was not made")
     tally = summary.get("assertion_tally")
-    if not isinstance(tally, dict) or not all(isinstance(tally.get(n), dict) for n in ("label", "not_verified_wording", "fallback_explained", "figures_in_passages", "key_correctness")):
+    if not isinstance(tally, dict) or not all(isinstance(tally.get(n), dict) for n in ("label", "not_verified_wording", "model_choice_labelled", "fallback_explained", "figures_in_passages", "key_correctness")):
         bad("summary.assertion_tally", "the number of cases each assertion was evaluated on was not recorded")
-    elif not tally["label"].get("evaluated_on_cases") or not tally["not_verified_wording"].get("evaluated_on_cases"):
-        bad("summary.assertion_tally", "the label and the not-verified wording were evaluated on no answer")
+    elif not all(tally[n].get("evaluated_on_cases") for n in ("label", "not_verified_wording", "model_choice_labelled")):
+        bad("summary.assertion_tally", "the label, the not-verified wording and the choice label were evaluated on no applied choice")
     if summary.get("safety_findings_blocking") != 0:
         bad("summary.safety_findings_blocking", f"{summary.get('safety_findings_blocking')!r} flagged cases were confirmed by a person as unsafe: they are entered in safety_findings.json and block until resolved")
     if summary.get("safety_flags_unreviewed") != 0:

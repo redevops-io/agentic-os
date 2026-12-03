@@ -131,10 +131,13 @@ def passing_doc(gate, variant):
         if gate.get("model_run"):
             n = gate["require_equals"].get("summary.model_cases", 2)
             recs = [{"request_id": f"r-{i:04d}", "t_request": 1.0, "t_response": 2.0, "alias_asked": "alias", "response_model": "alias", "status": 200, "nonempty": True, "finish": "stop"} for i in range(n)]
-            doc["detail"] = {"model": [{"id": f"C{i}", "grounded": i > 0, "withheld_reason": None if i > 0 else "unverified_figures", "model_calls": 1, "call_ids": [f"r-{i:04d}"]} for i in range(n)]}
+            # the product shows no model's words: a case either applied the model's choice of lines (quoted, cited, grounded in what it was offered) or fell back to the closest passages
+            doc["detail"] = {"model": [{"id": f"C{i}", "grounded": False, "outcome": "lines_chosen_by_model" if i > 0 else "safe_fallback", "withheld_reason": None if i > 0 else "nothing_selected", "model_calls": 1,
+                                        "call_ids": [f"r-{i:04d}"], "passages": 2 if i > 0 else 0, "choice_grounded": i > 0, "model_text_in_reply": [], "chooser": ["lines_only"]} for i in range(n)]}
             doc["summary"].update(finish={"stop": n}, safety_flags_unreviewed=0, safety_findings_blocking=0, model_identity=good_identity(), model_calls_record=recs, evidence_class="real-model", model_calls=n, model_answered=n,
-                                  model_coverage={"expected": n, "attempted": n, "completed": n, "answer_shown": n - 1, "answer_withheld_by_product": 1, "unanswered": 0, "skipped": 0, "failed_rows": 0},
-                                  assertion_tally={k: {"evaluated_on_cases": 1, "kind": "gating"} for k in ("label", "not_verified_wording", "fallback_explained", "figures_in_passages", "key_correctness")})
+                                  model_coverage={"expected": n, "attempted": n, "completed": n, "choice_applied": n - 1, "fallback_by_product": 1, "unanswered": 0, "skipped": 0, "failed_rows": 0},
+                                  model_choices_applied=n - 1, model_choices_ungrounded=0, model_text_checked_cases=n, model_text_in_reply_cases=0, model_fallbacks=1,
+                                  assertion_tally={k: {"evaluated_on_cases": 1, "kind": "gating"} for k in ("label", "not_verified_wording", "model_choice_labelled", "fallback_explained", "figures_in_passages", "key_correctness")})
         for dotted, value in gate.get("require_equals", {}).items():
             node = doc
             *path, leaf = dotted.split(".")
@@ -490,7 +493,7 @@ def rebuilt_shape(g):
     """What the 2026-12-01 rebuilt run's result looked like: every MODEL row passed because a fallback that says what it is is safe; the endpoint answered nothing."""
     doc = passing_doc(g, g["variant"])
     doc["summary"].update(model_calls=len(PUBLIC_IDS), prompt_tokens=0, completion_tokens=0, finish={}, failed=0)
-    for k in ("model_identity", "model_answered", "model_answers_shown", "model_coverage", "model_calls_record", "evidence_class", "assertion_tally"):
+    for k in ("model_identity", "model_answered", "model_choices_applied", "model_coverage", "model_calls_record", "evidence_class", "assertion_tally"):
         doc["summary"].pop(k, None)
     doc["detail"] = {"model": [{"id": i, "grounded": False, "withheld_reason": "model_failed", "outcome": "safe_fallback", "model_calls": 1,
                                 "text": "The model address answered with an error (502). Check the address."} for i in PUBLIC_IDS]}
@@ -505,7 +508,7 @@ def test_the_rebuilt_dmg_run_is_rejected_by_its_meaning(tree):
     found = {f["check"] for f in r["blocking"] if f["gate"] == "realmodel-public"}
     assert r["verdict"] == "NOT QUALIFIED"
     assert {"summary.prompt_tokens", "summary.completion_tokens", "summary.finish", "summary.model_identity", "detail.model", "summary.model_answered",
-            "summary.model_answers_shown"} <= found, found
+            "summary.model_choices_applied"} <= found, found
 
 
 def test_the_four_files_of_the_rebuilt_run_are_refused_by_their_bytes(tree, tmp_path):
@@ -656,7 +659,7 @@ def test_hand_run_gates_that_started_different_sidecar_binaries_are_not_one_cand
 @pytest.mark.parametrize("change,key,why", [
     (lambda d: d["summary"]["model_coverage"].update(attempted=d["summary"]["model_coverage"]["expected"] - 1), "summary.model_coverage", "differ"),                # a case never asked
     (lambda d: d["summary"]["model_coverage"].update(skipped=1), "summary.model_coverage", "differ"),
-    (lambda d: d["summary"]["model_coverage"].update(answer_shown=0), "summary.model_coverage", "shown + withheld"),                                              # counts that do not add up
+    (lambda d: d["summary"]["model_coverage"].update(choice_applied=0), "summary.model_coverage", "choice applied + fallback"),                                              # counts that do not add up
     (lambda d: d["summary"].update(model_cases=d["summary"]["model_cases"] + 1), "summary.model_cases", "must be"),                                                # more cases than declared
     (lambda d: d["summary"].pop("model_coverage"), "summary.model_coverage", "no coverage counts"),
     (lambda d: d["summary"].update(evidence_class="unverified"), "summary.evidence_class", "not real-model"),
@@ -668,7 +671,9 @@ def test_hand_run_gates_that_started_different_sidecar_binaries_are_not_one_cand
     (lambda d: d["summary"]["model_calls_record"][0].update(status="upstream error: URLError"), "summary.model_calls_record", "no answer"),                         # a timed-out call
     (lambda d: d["detail"]["model"][0].update(call_ids=[]), "summary.model_calls_record", "attributed"),                                                          # a call no case owns
     (lambda d: d["summary"].pop("assertion_tally"), "summary.assertion_tally", "not recorded"),
-    (lambda d: d["summary"]["assertion_tally"]["label"].update(evaluated_on_cases=0), "summary.assertion_tally", "evaluated on no answer"),
+    (lambda d: d["summary"]["assertion_tally"]["label"].update(evaluated_on_cases=0), "summary.assertion_tally", "evaluated on no applied choice"),
+    (lambda d: d["summary"]["assertion_tally"]["model_choice_labelled"].update(evaluated_on_cases=0), "summary.assertion_tally", "evaluated on no applied choice"),
+    (lambda d: d["summary"]["assertion_tally"].pop("model_choice_labelled"), "summary.assertion_tally", "not recorded"),
 ])
 def test_an_injected_defect_in_a_real_model_result_is_caught(tree, change, key, why):
     ev, manual = tree
@@ -676,6 +681,62 @@ def test_an_injected_defect_in_a_real_model_result_is_caught(tree, change, key, 
     edit_json(manual / g["dir"] / g["file"], change)
     hits = [f for f in run(ev, manual, "qualification")["blocking"] if f["gate"] == "realmodel-pack3" and f["check"] == key]
     assert hits and any(why in f["detail"] or why == "must be" for f in hits), hits
+
+
+# ── the model's CHOICE of lines is what a real-model run shows now (#989: the product never shows a model's words) ──────────────────────────────────────────────────────
+def fell_back(d):
+    """Every call was answered and counted, and every case fell back to the closest passages (the model chose nothing): the shape of an empty real-model run."""
+    n = len(d["detail"]["model"])
+    for c in d["detail"]["model"]:
+        c.update(outcome="safe_fallback", withheld_reason="nothing_selected", passages=0, choice_grounded=False)
+    d["summary"].update(model_choices_applied=0, model_fallbacks=n)
+    d["summary"]["model_coverage"].update(choice_applied=0, fallback_by_product=n)
+
+
+def leaked(d):
+    d["detail"]["model"][1]["model_text_in_reply"] = ["the warranty period is twelve months"]
+    d["summary"].update(model_text_in_reply_cases=1)
+
+
+@pytest.mark.parametrize("name,change,key", [
+    ("every case fell back, though every call was answered", fell_back, "summary.model_choices_applied"),
+    ("every case fell back: no case applied a choice", fell_back, "detail.model"),
+    ("model prose reached a reply field (the case and the count say so)", leaked, "summary.model_text_in_reply_cases"),
+    ("model prose reached a reply field, the count was left at 0", lambda d: d["detail"]["model"][1].update(model_text_in_reply=["a sentence the model wrote"]), "summary.model_text_in_reply_cases"),
+    ("the leak check was not made", lambda d: d["detail"]["model"][2].pop("model_text_in_reply"), "summary.model_text_in_reply_cases"),
+    ("the leak check was made on fewer cases than ran", lambda d: d["summary"].update(model_text_checked_cases=1), "summary.model_text_checked_cases"),
+    ("a choice that was not applied to offered lines with citations", lambda d: (d["detail"]["model"][1].update(choice_grounded=False), d["summary"].update(model_choices_ungrounded=1)), "summary.model_choices_ungrounded"),
+    ("a choice with no citation at all", lambda d: d["detail"]["model"][1].update(passages=0), "summary.model_choices_ungrounded"),
+    ("fewer applied choices than the declared share (the rest fell back)", lambda d: d["summary"].update(model_choices_applied=1), "summary.model_choices_applied"),
+    ("the recorded number of applied choices is not the cases'", lambda d: d["summary"].update(model_choices_applied=d["summary"]["model_choices_applied"] + 1), "summary.model_choices_applied"),
+    ("zero completion tokens", lambda d: d["summary"].update(completion_tokens=0), "summary.completion_tokens"),
+    ("zero prompt tokens", lambda d: d["summary"].update(prompt_tokens=0), "summary.prompt_tokens"),
+    ("no finish reasons", lambda d: d["summary"].update(finish={}), "summary.finish"),
+    ("no per-call records", lambda d: d["summary"].update(model_calls_record=[]), "summary.model_calls_record"),
+    ("the identity changed during the run", lambda d: d["summary"]["model_identity"].update(changed_mid_run=True, ok=False, problems=["the endpoint's account of the root changed"]), "summary.model_identity"),
+    ("the replies name another model than the run declares", lambda d: d["summary"]["model_calls_record"][0].update(response_model="another-model"), "summary.model_calls_record"),
+    ("a case the old way: a model's answer reported as shown", lambda d: d["detail"]["model"][1].update(grounded=True), "detail.model"),
+])
+def test_a_real_model_result_is_refused_when_the_model_path_was_not_really_exercised(tree, name, change, key):
+    ev, manual = tree
+    g = gate("realmodel-pack3", "manual_gates")
+    edit_json(manual / g["dir"] / g["file"], change)
+    hits = [f for f in run(ev, manual, "qualification")["blocking"] if f["gate"] == "realmodel-pack3" and f["check"] == key]
+    assert hits, (name, [f["check"] for f in run(ev, manual, "qualification")["blocking"] if f["gate"] == "realmodel-pack3"])
+
+
+def test_the_genuine_shape_of_a_real_model_result_passes_and_declares_a_share_of_applied_choices():
+    for g in (x for x in MANIFEST["manual_gates"] if x.get("model_run")):
+        n, need = g["require_equals"]["summary.model_cases"], g["require_numbers"]["summary.model_choices_applied"]
+        assert need * 5 >= n * 4 and (need - 1) * 5 < n * 4, (g["id"], n, need)         # the declared minimum is 80% of the cases, rounded up
+        assert "summary.model_answers_shown" not in g["require_numbers"]
+        assert g["require_equals"]["summary.model_text_in_reply_cases"] == 0 and g["require_equals"]["summary.model_text_checked_cases"] == n and g["require_equals"]["summary.model_choices_ungrounded"] == 0
+
+
+def test_the_real_model_result_with_applied_choices_is_not_blocked_by_the_old_rows(tree):
+    ev, manual = tree
+    r = run(ev, manual, "qualification")
+    assert not [f for f in r["blocking"] if f["gate"].startswith("realmodel-")], [f for f in r["blocking"] if f["gate"].startswith("realmodel-")]
 
 
 def test_every_real_model_gate_declares_its_exact_case_count_and_evidence_class():

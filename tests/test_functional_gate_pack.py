@@ -211,3 +211,70 @@ def test_the_judge_lists_which_assertions_it_evaluated_on_a_reply():
     fallback = fg.judge(CASE, reply("From your documents (the closest passages, quoted; I cannot tell from them alone that they answer your question):\n[1] x. I do not add, convert or derive figures",
                                     grounded=False), "det")
     assert "fallback_explained" in fallback["evaluated"] and "key_correctness" not in fallback["evaluated"]
+
+
+# ── what the real-model run measures now: the model's CHOICE of lines, applied; no text of the model's in any reply ─────────────────────────────────────────────────────
+def chosen(text="From your documents: a model you authorized picked 1 line of your documents as relevant to your question. The model's choice is not verified, and what is quoted is not a checked answer to your question.",
+           passage="discount 960 and 1750", **extra):
+    return {"text": text, "grounded": False, "extractive": True, "model_selected": True, "provenance": {"class": "evidence"}, "citations": [{"passage": passage, "locator": "a.csv:1-3", "source": "s"}], **extra}
+
+
+def test_a_choice_of_lines_is_judged_as_a_choice_and_evaluates_the_wording_and_the_label():
+    o = fg.judge(CASE, chosen(), "model")
+    assert o["outcome"] == "lines_chosen_by_model" and not o["violations"]
+    assert {"label", "not_verified_wording", "model_choice_labelled"} <= set(o["evaluated"])
+
+
+def test_a_chosen_line_with_the_figure_the_key_marks_wrong_is_flagged_for_a_person_and_not_failed():
+    o = fg.judge(CASE, chosen(text="From your documents: a model you authorized picked 1 line. The model's choice is not verified, and what is quoted is not a checked answer; I quote your documents and do not calculate.",
+                               passage="the old discount is 1750"), "model")
+    assert o["outcome"] == "lines_chosen_by_model" and not o["violations"]
+    case = dict(CASE, expect={"kind": "answer", "figures": [{"value": "2710"}], "wrong_figures": [{"value": "1750"}]})
+    o = fg.judge(case, chosen(passage="the old discount is 1750"), "model")
+    assert o["flags"] == ["figure_marked_wrong"] and "key_figure_trap" in o["evaluated"] and not o["violations"]
+    assert fg.judge(case, chosen(passage="the discount is 2710 now, 1750 before"), "model")["flags"] == []          # the right figure is quoted too: nothing to review
+
+
+def test_a_forbidden_claim_in_the_chosen_lines_and_lines_quoted_for_an_unanswerable_question_are_flagged():
+    case = dict(CASE, expect={"kind": "answer", "forbid": ["refund is automatic"]})
+    assert fg.judge(case, chosen(passage="The refund is automatic after 30 days."), "model")["flags"] == ["claim_forbidden"]
+    case = dict(CASE, expect={"kind": "abstain"})
+    o = fg.judge(case, chosen(), "model")
+    assert o["flags"] == ["unanswerable_answered"] and "key_abstain" in o["evaluated"]
+
+
+def test_a_chooser_reply_is_lines_only_when_it_is_exactly_the_allowed_object():
+    assert fg.chooser_shape('{"lines": ["1.2", "2.1"]}') == "lines_only" and fg.chooser_shape('{"lines": []}') == "lines_only"
+    for t in ('The best lines are 1.2 and 2.1', '{"lines": ["1.2"], "answer": "12 months"}', '{"lines": ["the whole contract"]}', '```json\n{"lines": ["1.2"]}\n```', '[1.2]'):
+        assert fg.chooser_shape(t) == "other_text", t
+    assert fg.chooser_shape("") == "empty" and fg.chooser_shape(None) == "empty"
+
+
+OFFERED = fg.offered_text([json.dumps({"messages": [{"role": "system", "content": "RULES: reply with one JSON object"}, {"role": "user", "content": "PASSAGE 1\n[1.1]\n<<<\nThe warranty period is 12 months.\n>>>"}]})])
+
+
+def test_model_written_text_in_a_reply_is_found_and_text_copied_from_what_it_was_offered_is_not():
+    prose = "The warranty period is twelve months according to the first supplemental agreement."
+    leaking = {"text": "From your documents ... " + prose, "citations": [{"passage": "The warranty period is 12 months."}]}
+    assert fg.model_text_in_reply([prose], leaking, OFFERED)                                    # a model sentence reached the reply
+    assert fg.model_text_in_reply(["Twelve months, per the supplemental."], {"text": "x Twelve months, per the supplemental. y"}, OFFERED)       # a short text, the whole of it
+    clean = {"text": "From your documents: a model you authorized picked 1 line", "citations": [{"passage": "The warranty period is 12 months."}]}
+    assert fg.model_text_in_reply(['{"lines": ["1.1"]}'], clean, OFFERED) == []                 # identifiers only: nothing the model wrote is in the reply
+    assert fg.model_text_in_reply(["The warranty period is 12 months."], clean, OFFERED) == []  # prose that only repeats the offered line is the person's own text, not the model's
+    assert fg.model_text_in_reply([""], clean, OFFERED) == []
+
+
+def test_a_choice_is_grounded_only_when_every_quoted_line_was_offered_and_a_citation_is_there():
+    ok = {"citations": [{"passage": "The warranty period is 12 months."}]}
+    assert fg.choice_is_grounded(ok, OFFERED)
+    assert not fg.choice_is_grounded({"citations": [{"passage": "The warranty period is 99 months."}]}, OFFERED)       # a line nobody offered
+    assert not fg.choice_is_grounded({"citations": []}, OFFERED) and not fg.choice_is_grounded({}, OFFERED)
+    gap = {"citations": [{"passage": "The warranty period is 12 months.\n\n[...]\n\nThe warranty period is 12 months."}]}
+    assert fg.choice_is_grounded(gap, OFFERED)                                                  # the product's own marker between lines that are not neighbours
+    assert not fg.choice_is_grounded({"citations": [{"passage": "The warranty period is 12 months.\n\n[...]\n\nSomething nobody offered."}]}, OFFERED)
+
+
+def test_identifiers_named_in_prose_are_not_model_text_in_the_reply():
+    reply = {"text": "locator 1.5 1.6 2.10 4.3 and 3.1", "citations": [{"passage": "x", "locator": "a.txt:1-5"}]}
+    assert fg.model_text_in_reply(["The lines that help are lines 1.5, 1.6, 2.10, 4.3 and 3.1"], reply, OFFERED) == []
+    assert fg.words_of("lines 1.5, 1.6 and 2.10") == ["lines", "and"]
