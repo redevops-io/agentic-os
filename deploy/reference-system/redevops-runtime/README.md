@@ -36,7 +36,11 @@ endpoint. AMD standardizes deployment reuse; ReDevOps standardizes execution reu
 `v6` run the control plane without authentication and as root; the chart refuses them (tags and known digests), and it
 refuses `latest` and every other floating tag. Until a fixed image is published and verified you must supply the
 reference yourself, preferably by digest (an immutable reference), and the render fails with a `required` message when
-neither `runtime.image.digest` nor `runtime.image.tag` is set. For a private package (for example a `staged-*` package on
+neither `runtime.image.digest` nor `runtime.image.tag` is set.
+
+**There is no default security profile.** State `runtime.profile`, or the render fails: `production` for anything that acts
+on real systems (the authority and used-approval databases are then kept on the ledger volume, which must be persistent),
+or `development` for an evaluation where the production requirements are not enforced. For a private package (for example a `staged-*` package on
 GHCR) create an image pull secret and pass it with `imagePullSecrets`.
 
 ```bash
@@ -47,6 +51,7 @@ agentic-os permissions key --env-file permissions.env --k8s-secret redevops-perm
 # minimal install: the image by digest, the control token and the key from Secrets
 helm install rr ./deploy/reference-system/redevops-runtime \
   --set runtime.image.digest=sha256:<DIGEST OF THE VERIFIED IMAGE> \
+  --set runtime.profile=production \
   --set runtime.controlTokenSecret=redevops-control \
   --set permissions.keySecret=redevops-permissions-key
 
@@ -123,12 +128,13 @@ when it runs as root).
 * `NetworkPolicy` is on (see above). New values: `runtime.controlTokenSecret`, `runtime.service.type`,
   `runtime.podSecurityContext`, `runtime.securityContext`, `runtime.probes`, `runtime.scratch`, `networkPolicy.*`,
   `retriever.pgvector.dsnSecret`, `serviceAccount.automountServiceAccountToken`, `*.image.digest`.
+* `runtime.profile` is required (`production` or `development`); renders without it fail.
 * Chart `version` is `0.4.0-pre.1` and there is no `appVersion`.
 
 Not verified: no cluster install, no admission-controller run; `helm lint`, `helm template` (v3 and v4), `kubeconform` and
 `trivy config` on the rendered manifests are the evidence (see the criteria document).
 
-See `values.yaml` for the full surface. `helm lint` + `helm template` (with `runtime.image.digest` set) validate the render offline; the
+See `values.yaml` for the full surface. `helm lint` + `helm template` (with `runtime.image.digest` and `runtime.profile` set) validate the render offline; the
 post-install hook is what proves the *deployment*, and the runtime's own `verify`/`replay` prove every
 *mission* thereafter.
 

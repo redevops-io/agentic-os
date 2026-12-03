@@ -17,7 +17,8 @@ the access rules and the container paths were made with commit `ebe68e01`; the r
 the changes this page ships with. Anything not run is marked **(not tested)** or **(read from code)**.
 
 Not covered by any run: Windows and Linux hosts, the signed desktop installers, the published image digests (images were built locally
-from each tree), Kubernetes and Helm, the DuckDB event backend, real model providers and real connected applications.
+from each tree), Kubernetes other than a local kind cluster, upgrading an installed Helm release in place, the DuckDB event backend,
+real model providers and real connected applications.
 
 ## Do these first
 
@@ -178,6 +179,20 @@ See [SECURITY_MODEL.md](SECURITY_MODEL.md) for the identity, authority and appro
   old file may keep running unchanged (listing tested; the running stack was not).
 * `deploy/apps` and `deploy/sidekick-devops` no longer have default passwords: follow "Upgrading an existing install" in
   [deploy/apps/README.md](../deploy/apps/README.md) (**not tested**).
+
+### Kubernetes (Helm)
+
+Both charts take the security profile from you, with no default: without it the chart does not render. Each was installed from this
+tree into a local kind cluster with locally built images; **upgrading an installed release was not tested**.
+
+* **Runtime chart** (`deploy/reference-system/redevops-runtime`): set `runtime.profile`. `production` also sets
+  `AGENTIC_OS_AUTHORITY_DB` and `AGENTIC_OS_REPLAY_DB` to files on the ledger volume, so `runtime.mission.ledger.persistent` must stay
+  `true`; `development` is an evaluation without the production requirements. Both started and answered `/health`.
+* **Sidekick chart** (`deploy/sidekick-devops/helm`): set `profile=development`. `production` is refused: this server wires no
+  authority store, so it does not start under that profile, with the chart or with its compose file.
+* If you set `AGENTIC_OS_PROFILE` on a deployment by hand (`kubectl set env`), set the chart value instead.
+* Coming from chart 0.3.x there are further breaking changes: see "Upgrading from chart 0.3.x" in the
+  [chart README](../deploy/reference-system/redevops-runtime/README.md).
 
 ### Desktop, from `r0prime-v0.1.8`
 
