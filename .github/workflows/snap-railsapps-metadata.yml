@@ -13,6 +13,9 @@
 #
 # Credentials: SNAPCRAFT_STORE_CREDENTIALS, same secret and same owner-authenticated-export origin as
 # snap-railsapps.yml. Skipped entirely if it is not set.
+#
+# Manual dispatch from release/0.6.0 only, like snap-railsapps.yml: any other ref is refused in the first step, before
+# anything else runs.
 name: snap-railsapps-metadata
 on:
   workflow_dispatch:
@@ -32,9 +35,10 @@ jobs:
     env:
       CONFIRM: ${{ inputs.confirm }}
     steps:
-      - name: Check the confirmation
+      - name: Check the confirmation and the branch
         run: |
           [ "$CONFIRM" = "UPDATE STORE LISTING TEXT FOR railsapps" ] || { echo "confirmation does not match: type UPDATE STORE LISTING TEXT FOR railsapps"; exit 1; }
+          [ "$GITHUB_REF" = "refs/heads/release/0.6.0" ] || { echo "dispatch from the protected branch release/0.6.0 only (got $GITHUB_REF)"; exit 1; }
 
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
         with:
