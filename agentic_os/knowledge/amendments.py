@@ -473,7 +473,7 @@ def analyse(lines: Sequence[DocLine], budget_seconds: Optional[float] = None) ->
             add(Edge(r, cands[0], rule, c.anchor, anchor_t(cands[0])))
         else:
             unresolved.append(Unresolved(r, c.kind, "ambiguous" if cands else "no_candidate", c.anchor, tuple(sorted(cands)),
-                                         content_stems(c.subject or c.title or c.caption or "")))
+                                         content_stems(" ".join((c.subject, c.title, c.caption)))))
 
     for r in sorted(claims):
         doc = r[0]

@@ -212,7 +212,7 @@ def test_an_amendment_that_predates_its_base_is_shown_with_no_ordering_claim(w):
 
 
 def test_a_target_that_is_not_in_the_set_withholds_when_the_amender_is_what_was_retrieved(w):
-    docs = {"Side_Letter.txt": "SIDE LETTER signed 7 July 2023 concerning the liability cap.\n\nClause 12.4 of the Master Hire Agreement is varied from USD 1000 to USD 2000."}
+    docs = {"Side_Letter.txt": "SIDE LETTER signed 7 July 2023 concerning the liability cap.\n\nClause 12.4 (liability cap) of the Master Hire Agreement is varied from USD 1000 to USD 2000."}
     r, _ = ask_with(w, docs, "What is the liability cap under the side letter?", containing("Clause 12.4"))
     assert "dependency_withheld" in r and r["citations"] == []
 

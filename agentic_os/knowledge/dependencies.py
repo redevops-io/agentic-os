@@ -10,7 +10,7 @@ What happens, in order, for a question about the person's documents:
    the CLOSURE.
 2. WITHHOLD (nothing is quoted; a model that was authorized is still asked, as it is for every question about the documents, and what it picks is discarded): when an amending line is RELEVANT and could not be resolved to exactly one line (or the scan was interrupted by a revocation).
    Relevance, defined: an unresolved amender is relevant when ANY of
-   (a) the amender line is itself one of the offered or closure lines;
+   (a) the amender line is itself one of the offered or closure lines and says nothing about what it changes that could be compared (a signing date, a bare "the rule is changed");
    (b) one of the candidate lines it could be amending (it matched more than one) is an offered or closure line;
    (c) the words that say what it changes (its subject, the title or caption it names; generic contract words and numbers excluded) share at least one word with the question
        AND at least one word with the offered lines;
@@ -160,15 +160,7 @@ def assess(question: str, passages: Sequence[Passage], scan: Scan) -> Assessment
         if un.amender not in units:
             continue
         mine = am.content_stems(units[un.amender].text)
-        others: Set[str] = set()
-        for r in reach:
-            if r != un.amender:
-                others |= am.content_stems(units[r].text)
-        for p in passages:
-            if _norm(p.text) != _norm(units[un.amender].text):
-                others |= am.content_stems(p.text)
-        if ((un.amender in reach and (not un.terms or un.terms & (q_stems | others))) or any(c in reach for c in un.candidates)
-                or (un.terms & q_stems and un.terms & around) or len(mine & q_stems) >= 2):
+        if ((un.amender in reach and not un.terms) or any(c in reach for c in un.candidates) or (un.terms & q_stems and un.terms & around) or len(mine & q_stems) >= 2):
             out.unresolved.append(un)
     if out.unresolved:
         out.status, out.reason = "withhold", WITHHELD_UNRESOLVED
