@@ -18,10 +18,10 @@ from typing import Any, Dict, List, Optional, Tuple
 from agentic_os.desktop_sources import SourceRevoked, acting_as, current_session
 
 from .fts_store import query_terms
+from .units import matches_enough as _matches_enough
 
 MAX_PASSAGES = 4
 MAX_QUERY_CHARS = 500
-_WORD = re.compile(r"[^\W_]+", re.UNICODE)
 
 
 @dataclass(frozen=True)
@@ -43,14 +43,6 @@ class Passage:
         if self.file_chunks:
             d["file_sections"] = self.file_chunks
         return d
-
-
-def _matches_enough(terms: List[str], text: str) -> bool:
-    if not terms:
-        return False
-    have = {w.casefold() for w in _WORD.findall(text)}
-    hit = sum(1 for t in terms if t.casefold() in have)
-    return hit >= min(2, len(terms))
 
 
 def _read(indexer: Any, session: Any, project_id: str, projection: Dict[str, Any], query: str, terms: List[str]) -> List[Dict[str, str]]:
@@ -139,6 +131,7 @@ class Scan:
     available: bool = True        # False: no registered source could be scanned (a store that keeps no units), so nothing is known about amendments
     complete: bool = True         # False: not every unit of every source was read (a cap, or a source that stopped being registered during the scan)
     revoked: bool = False         # a registration ended while the scan ran: what it had read of that source was discarded
+    unread: int = 0               # documents that were meant to be read and were not
 
 
 def scan_as_person(authority: Any, project_id: str) -> Scan:
@@ -150,7 +143,7 @@ def scan_as_person(authority: Any, project_id: str) -> Scan:
     if scan is None:
         return Scan(available=False)
     units: List[Unit] = []
-    available, complete, revoked = False, True, False
+    available, complete, revoked, unread = False, True, False, 0
     for proj in authority.live_projections_for(sess, project_id):
         try:
             with acting_as(sess):
@@ -163,9 +156,11 @@ def scan_as_person(authority: Any, project_id: str) -> Scan:
             continue
         available = True
         complete = complete and bool(got.get("complete", True))
+        stats = proj.get("stats") if isinstance(proj.get("stats"), dict) else {}
+        unread += int(got.get("unread", 0) or 0) + int(stats.get("not_read_documents", 0) or 0)
         sid, name = str(proj["source_id"]), str(proj.get("name", ""))
         units.extend(Unit(sid, name, str(u["path"]), int(u["idx"]), u.get("line_start"), u.get("line_end"), u.get("page"), str(u["text"])) for u in got["units"])
-    return Scan(tuple(units), available, complete and not revoked, revoked)
+    return Scan(tuple(units), available, complete and not revoked, revoked, unread)
 
 
 def has_sources(authority: Any, project_id: str) -> bool:

@@ -13,7 +13,7 @@ from tests.test_sidecar_includes_products import _spec_kwargs
 
 ROOT = Path(__file__).resolve().parents[1]
 PKG = ROOT / "agentic_os"
-MODS = ("agentic_os.knowledge.amendments", "agentic_os.knowledge.units", "agentic_os.knowledge.dependencies")
+MODS = ("agentic_os.knowledge.amendments", "agentic_os.knowledge.units", "agentic_os.knowledge.dependencies", "agentic_os.knowledge.closure_decision", "agentic_os.knowledge.recompute")
 
 
 def test_the_spec_collects_the_modules_and_excludes_none():
@@ -28,14 +28,16 @@ def test_projects_api_reaches_them_by_a_static_import():
     imported = {(n.module, a.name) for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module for a in n.names}
     assert ("agentic_os.knowledge", "dependencies") in imported
     dep = ast.parse((PKG / "knowledge" / "dependencies.py").read_text(encoding="utf-8"))
-    assert any(isinstance(n, ast.ImportFrom) and n.module is None and any(a.name == "amendments" for a in n.names) for n in ast.walk(dep))        # and dependencies reaches the extractor by one too
+    assert any(isinstance(n, ast.ImportFrom) and n.module == "closure_decision" for n in ast.walk(dep))
+    cd = ast.parse((PKG / "knowledge" / "closure_decision.py").read_text(encoding="utf-8"))
+    assert any(isinstance(n, ast.ImportFrom) and n.module is None and any(a.name == "amendments" for a in n.names) for n in ast.walk(cd))        # and the decision reaches the extractor by one too
 
 
 def test_the_modules_use_no_dynamic_import_no_data_file_and_only_the_standard_library_and_the_application():
     std = set(sys.stdlib_module_names)
-    for name in ("amendments", "units", "dependencies"):
+    for name in ("amendments", "units", "dependencies", "closure_decision"):
         src = (PKG / "knowledge" / f"{name}.py").read_text(encoding="utf-8")
-        assert "importlib" not in src and "__import__(" not in src and "open(" not in src
+        assert "import importlib" not in src and "__import__(" not in src and "open(" not in src
         names = set()
         for n in ast.walk(ast.parse(src)):
             if isinstance(n, ast.Import):

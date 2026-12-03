@@ -38,12 +38,13 @@ from .chunk import chunk_spans, line_range
 from .extract import ExtractResult, Limits, TEXT_EXTS, extract_text, skipped
 from .extraction_guard import default_child_timeout
 from .isolated import DEFAULT_MAX_KILLS, KillBudget, extract_isolated
-from .units import split_units
+from .units import TABULAR, split_units
 
 ISOLATED_EXTS = frozenset({".pdf", ".docx"})
 SUPPORTED_EXTS = TEXT_EXTS | ISOLATED_EXTS | {".doc"}          # .doc is listed so it is reported as legacy_doc_unsupported
 EXCLUDED_NAMES = (".env", ".env.*", "*.pem", "*.key", "id_rsa*", "id_ed25519*", ".DS_Store", "*.sqlite", "*.db")
 EXCLUDED_DIRS = frozenset({".git", "node_modules", "__pycache__"})
+NOT_CONTENT = frozenset({"excluded", "symlink", "unsupported_type"})      # left out by rule, not documents that were meant to be read and were not (those are reported to a scan)
 MAX_SKIPPED_LISTED = 500                                         # the list is bounded; the counts are not
 STOPWORDS = frozenset("a an and are as at be by for from has have in is it its of on or that the this to was were will with not "
                       "you your we our i my me do does did can could should would".split())
@@ -148,7 +149,8 @@ class FtsStore:
         self._db.executescript(
             "CREATE TABLE IF NOT EXISTS chunks(id INTEGER PRIMARY KEY, filename TEXT, path TEXT, idx INTEGER, page INTEGER,"
             " line_start INTEGER, line_end INTEGER, text TEXT);"
-            "CREATE TABLE IF NOT EXISTS units(id INTEGER PRIMARY KEY, path TEXT, filename TEXT, idx INTEGER, page INTEGER, line_start INTEGER, line_end INTEGER, text TEXT);")
+            "CREATE TABLE IF NOT EXISTS units(id INTEGER PRIMARY KEY, path TEXT, filename TEXT, idx INTEGER, page INTEGER, line_start INTEGER, line_end INTEGER, text TEXT);"
+            "CREATE TABLE IF NOT EXISTS unread(path TEXT, reason TEXT);")
         if self.engine == "fts5":
             self._db.execute("CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(text, content='chunks', content_rowid='id',"
                              " tokenize='unicode61 remove_diacritics 2')")
@@ -156,6 +158,7 @@ class FtsStore:
     def _reset(self) -> None:
         self._db.execute("DELETE FROM chunks")
         self._db.execute("DELETE FROM units")
+        self._db.execute("DELETE FROM unread")
         if self.engine == "fts5":
             self._db.execute("INSERT INTO fts(fts) VALUES('delete-all')")
         self._inv, self._len = None, {}
@@ -267,6 +270,12 @@ class FtsStore:
                         skips.add(rel, "limit_exceeded")
                         continue
                     files, chunks, chars = files + 1, chunks + self._add(rel, ext, res), chars + len(res.text)
+                for item in skips.items:
+                    if item["reason"] not in NOT_CONTENT:
+                        self._db.execute("INSERT INTO unread(path, reason) VALUES(?, ?)", (item["file"], item["reason"]))
+                hidden = sum(n for reason, n in skips.counts.items() if reason not in NOT_CONTENT) - self._db.execute("SELECT COUNT(*) FROM unread").fetchone()[0]
+                if hidden > 0:
+                    self._db.execute("INSERT INTO unread(path, reason) VALUES(?, ?)", (f"({hidden} more)", "limit_exceeded"))
                 self._db.execute("COMMIT")
             except BaseException:
                 self._db.execute("ROLLBACK")
@@ -289,14 +298,13 @@ class FtsStore:
         else:
             segments = [(res.text, None)]
         n = 0
-        if ext not in (".csv", ".tsv"):
-            k = 0                                         # the units amendments are read in (units.py), with their exact lines for a text file: a unit is never cut by a chunk boundary
-            for seg, page in segments:
-                for u in split_units(seg):
-                    exact = ext in TEXT_EXTS
-                    self._db.execute("INSERT INTO units(path, filename, idx, page, line_start, line_end, text) VALUES(?,?,?,?,?,?,?)",
-                                     (rel, filename, k, page, u.first if exact else None, u.last if exact else None, u.text))
-                    k += 1
+        k = 0                                             # the units amendments are read in (units.py), with their exact lines for a text file: a unit is never cut by a chunk boundary
+        for seg, page in segments:
+            for u in split_units(seg, rows=ext in TABULAR):
+                exact = ext in TEXT_EXTS
+                self._db.execute("INSERT INTO units(path, filename, idx, page, line_start, line_end, text) VALUES(?,?,?,?,?,?,?)",
+                                 (rel, filename, k, page, u.first if exact else None, u.last if exact else None, u.text))
+                k += 1
         for seg, page in segments:
             for c in chunk_spans(seg):
                 line_start = line_end = None
@@ -391,6 +399,12 @@ class FtsStore:
             self._live()
             rows = self._db.execute("SELECT id, path, filename, idx, page, line_start, line_end, text FROM units WHERE id > ? ORDER BY id LIMIT ?", (int(after), limit)).fetchall()
         return [{"id": r[0], "path": r[1], "filename": r[2], "idx": r[3], "page": r[4], "line_start": r[5], "line_end": r[6], "text": r[7]} for r in rows]
+
+    def unread(self) -> List[Tuple[str, str]]:
+        """(file, reason) of every document that was meant to be read and was not (too large, unreadable, a PDF without text, ...)."""
+        with self._lock:
+            self._live()
+            return [(r[0], r[1]) for r in self._db.execute("SELECT path, reason FROM unread").fetchall()]
 
     # ── lifecycle ──────────────────────────────────────────────────────────────────────────────────────────
     def close(self) -> None:

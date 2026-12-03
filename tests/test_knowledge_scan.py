@@ -33,7 +33,7 @@ def test_units_are_paragraphs_with_their_exact_lines_and_clauses_one_per_physica
         by.setdefault(r["path"], []).append((r["idx"], r["line_start"], r["line_end"], r["text"]))
     assert by["a.txt"] == [(0, 1, 1, "TITLE"), (1, 3, 3, "1.1 First. One."), (2, 7, 7, "1.2 Second. Two.")]            # blank lines are not counted away: line 7 is line 7 of the file
     assert by["b.md"] == [(0, 1, 1, "one"), (1, 2, 2, "2. Alpha."), (2, 3, 5, "3. Beta.\nwrapped\nline")]              # a clause per line; a wrapped clause stays whole
-    assert "c.csv" not in by                                                                                           # tabular files have rows, not clauses
+    assert by["c.csv"] == [(0, 1, 1, "id,v"), (1, 2, 2, "1,2")]                                                        # a table is read a row at a time: every document that is taken is read
 
 
 def test_units_come_in_batches_in_file_order_and_nothing_twice(store):
@@ -139,3 +139,18 @@ def test_units_split_like_the_offered_lines_where_the_layout_is_ordinary():
     assert [(u.first, u.last) for u in split_units("a\n\nb\nc\n\n\nd")] == [(1, 1), (3, 4), (7, 7)]
     assert [u.text for u in split_units("1. x\n2. y\n(a) z")] == ["1. x", "2. y", "(a) z"]
     assert split_units("") == [] and split_units("\n\n \n") == []
+
+
+def test_a_document_that_was_meant_to_be_read_and_was_not_is_reported_to_a_scan(tmp_path):
+    d = tmp_path / "d"
+    d.mkdir()
+    (d / "good.md").write_text("words", encoding="utf-8")
+    (d / "bad.doc").write_bytes(b"\xd0\xcf\x11\xe0")
+    (d / "bin.txt").write_bytes(b"a\x00b")
+    (d / "pic.png").write_bytes(b"\x89PNG")
+    (d / ".env").write_text("K=1", encoding="utf-8")
+    s = FtsStore(str(tmp_path / "i.sqlite"))
+    s.index(str(d))
+    assert sorted(p for p, _r in s.unread()) == ["bad.doc", "bin.txt"]               # a picture and a secrets file are left out by rule, not "not read"
+    assert RagIndexer(db_dir=str(tmp_path), rag_factory=lambda p: s).scan_units("p", "s")["unread"] == 2
+    s.close()

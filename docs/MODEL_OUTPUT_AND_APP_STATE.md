@@ -83,32 +83,54 @@ Not guaranteed, and said so:
 
 ### Lines that the person's own files link to a chosen line (RUNTIME-SELECTED)
 
-A contract folder holds instruments that amend each other, and the passage that a question finds is often the base clause, not the amendment. Three modules handle this; none of them uses a model.
+A contract folder holds instruments that amend each other, and the passage that a question finds is often the base clause, not the amendment. The application either offers and quotes what the files'
+own wording connects to that passage, or it quotes nothing. It does not decide which provision is in force. No model takes part in any of this.
 
-* `agentic_os/knowledge/amendments.py` (pure: lines in, edges and unresolved amenders out; it imports nothing of the application). An edge `(amender, target)` is verified only when exactly one line
-  matches what the amending sentence names: a clause number (with an instrument title when it gives one), a subject with its old value, a signing date (with or without the year) that is the date in one other instrument's heading, a term it makes "the same as" another, the instrument it names by its title, or a figure it replaces inside an instrument it names. A line that
-  defines the term in quotation marks is what an amendment of the term is about. An amender whose heading states an earlier signing date than the line it would amend is not linked to it (the reply says so in a note). Zero or several candidates make the amender unresolved. `all_dependencies` and `verify_dependencies` are the functions of Context Runtime's
-  `context_planning.closure` (a test pins equality when a checkout is given in `CONTEXT_RUNTIME_CLOSURE`), so its closure can replace this half later.
-* `agentic_os/knowledge/search.py` `scan_as_person` and `RagIndexer.scan_units`: every unit (paragraph, or clause when a file lays one clause per line) of the person's registered sources, read under
-  the same lease and revocation checks as retrieval, asked again between batches; a registration that ends during the scan discards what was read.
-* `agentic_os/knowledge/dependencies.py` decides what the app does with the edges.
-  1. **Relevance.** An unresolved amender is relevant when it is itself an offered or closure line, when a line it might amend is one, when the words that say what it changes share a word with the
-     question and with the offered lines, or when its own text shares a non-generic word with the question (words that only name the instruments, such as "lease", do not count). An amender that
-     names an instrument that is not registered ("the Colocation Agreement", "Order Form No. 7") is relevant only if the words of that title are in the question. A marker word alone is never an amender.
-  2. **Withhold.** A relevant unresolved amender (or a scan ended by a revocation) makes the reply quote nothing (`dependency_withheld`, reason `dependency_unresolved` or `dependency_scan_interrupted`).
-     A model that was authorized is still asked and what it picks is discarded. With nothing relevant detected the reply is what it was.
-  3. **Expand.** Lines connected to the offered ones by verified edges (up to three steps) that are not already offered are added to the offer as lines of their own passages: at most
-     `MAX_DEPENDENCY_LINES` (6) and `DEPENDENCY_BUDGET_CHARS` (3600); a unit longer than a chunk cannot be offered whole. The model's own choice is still capped at `MAX_LINES`.
-  4. **Complete.** After the choice (or, with no model, for all passages) the offered lines connected to what will be quoted are quoted too, as separate citations marked
-     `selected_by: "runtime"` and `label: "RUNTIME-SELECTED"`, with exact `file:line`, and listed with their edges in `reply.dependency_added`. If a connected line was left out by a cap the reply
-     is withheld (`dependency_incomplete`): an incomplete chain is not shown as if it were the whole.
-  The app's text names only files and places (never a line of a document) and says that the match is by the words of the files, not which line is in force, and that nothing is ordered by date.
-* The real-model gate (`verify_choice`, mirrored in `gate_retention.py`) accepts such a line only if it is an offered line reachable from a named line through edges that the gate itself recomputes from
-  the saved request (the clause number that starts the other line, the file name that is the instrument title, the subject and old value, the heading date). What it cannot recompute is that no other
-  line matched; that stays the product's claim.
+| Part | Where |
+|------|-------|
+| Edges and unresolved statements, by text matching (pure) | `agentic_os/knowledge/amendments.py` |
+| What must be offered, or that nothing may be quoted (pure) | `agentic_os/knowledge/closure_decision.py` |
+| The app's words, labels and citations | `agentic_os/knowledge/dependencies.py` |
+| Reading every unit of the registered sources under the lease | `agentic_os/knowledge/search.py` (`scan_as_person`), `agentic_os/sources_rag.py` (`scan_units`) |
+| The same decision recomputed from a folder and a question | `agentic_os/knowledge/recompute.py` |
 
-What this does not find (`amendments.LIMITS`): an amendment worded without a section, a title, a subject with its old value, a signing date, or a "same as" (silent unless it overlaps the question
-as an unresolved amender); a target that is only implied; instruments that are not registered; conditions and effective dates, which are not evaluated; any language but English.
+**An edge** is verified only when exactly one line matches what the amending sentence names, in one of these forms: a numbered clause with the instrument's title, or without a title inside the one
+instrument that the amending document's recital names; a subject with the old value it replaces, or the one line whose caption is that subject; a term that one line defines in quotation marks; "the A
+shall be the same as the B"; "the instrument signed on" a full date; "`<Title>` is revoked". Statements of when an amending instrument takes effect or ends, and what satisfies or withdraws a condition
+of it, are connected to it as supporting lines. Two instruments that change one line, neither amending the other, are a conflict. Every other sentence that reads like a change is unresolved.
+
+**Nothing is quoted, and no model is asked**, in these cases (`dependency_withheld.reason`):
+
+| Reason | When |
+|--------|------|
+| `dependency_scan_interrupted` | a registration ended while the files were read |
+| `dependency_incomplete` | the files cannot be scanned; a scan cap was reached; a document that was meant to be read was not; the analysis passed its time budget or failed; an offered line is in no unit read; a line or sentence too long to read could bear on the question; a connected line does not fit the offer (6 lines, 3600 characters, 1000 per line) |
+| `dependency_conflict` | a conflict that is connected to what is offered |
+| `dependency_unresolved` | an unresolved statement that is relevant |
+
+**Relevant** is defined in the docstring of `closure_decision.py`: the statement's line or a line it might change is offered or connected; its sentence shares a distinctive word with the question; the
+subject, old value, clause number or caption it speaks of is in an offered line; or what it changes cannot be told and its instrument has offered lines. A statement about an instrument that is not
+registered counts only when the question names it. With nothing relevant detected, retrieval and the reply are what they were.
+
+**Otherwise** every line connected to anything offered is offered too, whole, before the model is asked, so that whatever the model picks can be completed. The model's own choice stays capped at
+`answer.MAX_LINES`. After the choice (or, with no usable choice, over all passages) the connected lines are quoted as separate citations marked `selected_by: "runtime"`, listed with their edges in
+`reply.dependency_added`.
+
+**What the pinned screen shows.** It renders the reply text without line breaks, and for each citation its number, `locator` and passage. So the label is written into the locator
+(`file:line · RUNTIME-SELECTED (added by the app, not picked by the model)`), runtime citations have their own numbers, and the text says in sentences how many lines the app added and which file and
+line links to which. It does not rely on `label`, `selected_by` or `notes`, which that screen does not show.
+
+**The real-model gate.** A case the app withheld is counted apart from the cases a model was asked about, never towards a floor of model calls or applied choices. The gate recomputes the decision from
+the saved documents and question with the product's two pure modules, requires that no call was made and nothing was quoted, and fails a case that was quoted although that logic withholds it. For an
+added line it also re-checks each claimed edge against the text of the saved request with its own code. Because the recomputation uses the product's logic, it shows that a run did what that logic says,
+not that the logic is right; and the text check cannot show that no other line matched.
+
+**What this does not find** (`amendments.LIMITS`): a change written with none of the words of change the extractor looks for (a new figure or a restated table that simply states new values); a subject
+named by a synonym that shares no word with the question or an offered line; instruments that are not registered; whether a condition has happened or which provision applies on a date; any language
+other than English. In those cases a superseded line can be quoted as it stands in its file.
+
+**What it costs.** It abstains often where amendments are worded in forms it does not read. The analysis reads every unit for every question and has a 4 second budget, so a very large registered set
+is withheld as incomplete rather than answered. A sentence in any registered document that reads like a change can cause an abstention.
 
 ## Tests
 
@@ -118,3 +140,5 @@ as an unresolved amender); a target that is only implied; instruments that are n
 * `tests/test_model_claims_paths.py`: the map of every module that asks a model.
 * `packaging/acceptance/model_claims.py` (an installed sidecar over its socket, optionally a real model with every call metered) and
   `packaging/acceptance/model_claims_ui.mjs` (what a browser shows with the pinned UI).
+* `tests/test_knowledge_amendments.py`, `tests/test_knowledge_dependencies.py`, `tests/test_gate_dependency_lines.py`: the edge forms, every path on which nothing is quoted and no model is asked, every
+  possible choice among offered lines, and the gate's recomputation and accounting.

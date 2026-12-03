@@ -1440,35 +1440,32 @@ def _knowledge_reply(context: Any, text: str, ctx: Dict[str, Any], provider: Any
             return {"text": "I looked in the documents you registered and found nothing about that. Nothing was guessed.", "topic": "Your documents", "citations": []}
         return None
     from agentic_os.knowledge import dependencies
-    # What the person's own files say amends what (agentic_os/knowledge/dependencies.py): the registered files are read under the same lease as the search; an amendment the app cannot match to
-    # exactly one provision, when it concerns these passages, withholds everything (no model is asked, nothing is quoted); amendments it can match are added to what the model is offered.
+    # What the person's own files say amends what (agentic_os/knowledge/dependencies.py): the registered files are read under the same lease as the search. When anything could make a quoted line read as
+    # current when it is not, nothing is quoted and NO MODEL IS ASKED; otherwise the connected lines are added to what the model is offered. A failure to decide is a withhold, never a pass.
     try:
-        scan = search.scan_as_person(authority, pid)
-        assessment = dependencies.assess(text, passages, scan)
-    except Exception:  # noqa: BLE001  (a scan that fails must never break the reply: nothing is claimed about amendments)
-        assessment = dependencies.Assessment(passages=list(passages), retrieved=len(passages), notes=["I could not read your files for amendments, so amendments are not accounted for here."])
-    if assessment.status == "withhold" and assessment.reason == dependencies.WITHHELD_SCAN:      # a registration ended while its files were read: nothing more is sent anywhere
+        assessment = dependencies.assess(text, passages, search.scan_as_person(authority, pid))
+    except Exception:  # noqa: BLE001
+        assessment = dependencies.failed(passages, "the analysis failed")
+    if assessment.status == "withhold":
         sentence, state = app_state.statement(provider)
-        return _dependency_withheld_reply(assessment, [sentence], state, assessment.reason)
+        return _dependency_withheld_reply(assessment, sentence, state)
     offered = assessment.passages
     model, lines = context.knowledge_model()
-    notes = [*answer.notes_for(text, offered), *assessment.notes]
+    notes = answer.notes_for(text, offered)
     # A model only CHOOSES lines of the person's passages (it answers with their numbers; nothing else it writes is read or shown). What the app says about
     # approvals is read AFTER the model has answered, so a change during a slow answer is what the person sees, and it is the app's own sentence from the one
     # reader of what waits. No document text and no model text is in ``text``: the quotations are only in ``citations``, where a screen shows them as quotations.
     chosen = answer.select_lines(model, text, offered, lines) if model is not None else None
     sentence, state = app_state.statement(provider)
     lead = [sentence, app_state.ONE_VOICE]
-    if assessment.status == "withhold":          # an amendment concerning these passages could not be matched to one provision: whatever the model picked is discarded, nothing is quoted
-        return _dependency_withheld_reply(assessment, [sentence], state, assessment.reason)
     withheld, picked = None, bool(chosen is not None and chosen.lines)
     shown_ids = list(chosen.ids) if picked else [ln.id for p in passages for ln in answer.lines_of(p)]
     completion = dependencies.complete(assessment, shown_ids)
-    if completion.missing:
-        assessment.reason, assessment.status = dependencies.WITHHELD_INCOMPLETE, "withhold"
-        return _dependency_withheld_reply(assessment, [sentence], state, dependencies.WITHHELD_INCOMPLETE)
+    if completion.missing:                                  # cannot happen (every offered line's closure was offered); if it ever did, nothing is quoted
+        assessment.reason = dependencies.WITHHELD_INCOMPLETE
+        return _dependency_withheld_reply(assessment, sentence, state, asked=chosen is not None)
     dep_words = dependencies.dependency_sentence(assessment, completion, offered)
-    extra_cites = dependencies.runtime_citations(offered, completion.extra_ids, assessment) if completion.extra_ids else []
+    extra_cites = dependencies.runtime_citations(offered, completion.extra_ids, assessment, max(p.n for p in offered) + 1) if completion.extra_ids else []
     if picked:
         body, cites, kind = answer.selected_text(chosen, offered, text, lead, dependency=dep_words), answer.selected_citations(offered, chosen.lines), "model_selection"
         if extra_cites:
@@ -1486,22 +1483,20 @@ def _knowledge_reply(context: Any, text: str, ctx: Dict[str, Any], provider: Any
     if picked:
         reply["model_selection"] = {"offered": chosen.offered, "lines": chosen.ids}
     if completion.extra_ids:
-        reply["dependency_added"] = dependencies.added_record(offered, completion)
-        if completion.conflicts:
-            reply["dependency_conflicts"] = completion.conflicts
+        reply["dependency_added"] = dependencies.added_record(assessment, offered, completion)
     if withheld:
         reply["model_answer_withheld"] = withheld
     return reply
 
 
-def _dependency_withheld_reply(assessment: Any, lead: Any, state: Any, reason: str) -> Dict[str, Any]:
-    """Nothing of the person's documents is quoted: an amendment concerning the passages could not be matched to exactly one provision (or the files could not be read to the end)."""
+def _dependency_withheld_reply(assessment: Any, sentence: str, state: Any, asked: bool = False) -> Dict[str, Any]:
+    """Nothing of the person's documents is quoted. ``asked``: a model had been asked before (a defensive path only; every decided abstention is made before any model is asked)."""
     from agentic_os.knowledge import answer, dependencies
-    words = dependencies.withheld_text(assessment)
-    return {"text": answer.document_text([lead[0]], "From your documents: " + " ".join(words), []), "topic": "Your documents", "grounded": False, "extractive": True, "model_selected": False,
+    words = dependencies.withheld_text(assessment, asked)
+    return {"text": answer.document_text([sentence], "From your documents: " + " ".join(words), []), "topic": "Your documents", "grounded": False, "extractive": True, "model_selected": False,
             "citations": [], "notes": [], "provenance": answer.provenance("withheld"), "app_state": state,
-            "model_answer_withheld": {"reason": reason, "note": words[0], "figures": []},
-            "dependency_withheld": {"reason": reason, "files": list(assessment.withheld_files[:6])}}
+            "model_answer_withheld": {"reason": assessment.reason, "note": words[0], "figures": []},
+            "dependency_withheld": {"reason": assessment.reason, "files": list(assessment.withheld_files[:6]), "model_asked": asked}}
 
 
 def resolve_terms(entries: Any) -> Dict[str, str]:

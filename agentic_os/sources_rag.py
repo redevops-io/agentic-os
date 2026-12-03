@@ -210,7 +210,10 @@ class RagIndexer:
                 units = units[:max_units]
                 break
         ask()
-        return {"units": units, "complete": complete}
+        not_read = getattr(store, "unread", None)
+        unread = len(not_read()) if callable(not_read) else 0
+        ask()
+        return {"units": units, "complete": complete, "unread": unread}
 
 
 def _snippet(text: str, n: int = 90) -> str:

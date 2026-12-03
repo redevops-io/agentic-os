@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -528,6 +529,7 @@ _KINDS = r"(?:Section|Clause|Paragraph|Article|Schedule|Appendix|Annex|Exhibit|P
 _AMEND_WORDS = re.compile(r"amend|revis|vari|replac|delet|restat|substitut|supersed|revok|chang|modif|rescind|read|stands?\b|same as|equal to|equivalent to|identical to", re.I)
 _MONTHS = {m: i for i, m in enumerate("january february march april may june july august september october november december".split(), 1)}
 _DATE = re.compile(r"\b(?:(\d{4})-(\d{2})-(\d{2})|([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})|(\d{1,2})(?:st|nd|rd|th)?(?:\s+of)?\s+([A-Za-z]+),?\s+(\d{4}))\b")
+_EFFECT_WORDS = re.compile(r"effective|with effect|takes? effect|into force|come[s]? into|appl(?:y|ies) (?:from|until|only|again)|ceases? to|expir|until|lapse|condition|satisf|retrospective|revive|commenc|valid (?:from|until)", re.I)
 _SIGNED = re.compile(r"\b(?:executed|signed|dated|made|entered into|concluded)\b[\s:*]*(?:on\s+)?", re.I)
 
 
@@ -599,6 +601,18 @@ def edge_holds(e: dict, offered: dict, files: dict, all_edges: list, valid: set)
     a_text, t_text = offered[a], offered[t]
     if norm(aa) not in norm(a_text) or not _AMEND_WORDS.search(a_text):
         return False
+    if rule == "effect":                                       # the amending instrument's own statement of effect: same file, and words of effect that are there
+        return files.get(a) == files.get(t) and bool(files.get(a)) and norm(at) in norm(t_text) and bool(_EFFECT_WORDS.search(t_text))
+    if rule == "condition":                                    # a line of ANOTHER instrument: it names the amending one, or is named by it, or heads such a file
+        if not files.get(a) or not files.get(t) or files.get(a) == files.get(t) or norm(at) not in norm(t_text):
+            return False
+        def names(text: str, title: str) -> bool:
+            words = title.split()
+            return len(words) >= 2 and (" " + title + " ") in (" " + " ".join(re.findall(r"[^\W_]+", text.casefold())) + " ")
+        mine, theirs = file_title(files[a]), file_title(files[t])
+        referred = any(files.get(i) == files[a] and _EFFECT_WORDS.search(x) and (names(x, theirs) or names(x, " ".join(theirs.split()[:2]))) for i, x in offered.items())
+        speaks = any(files.get(i) == files[t] and (names(x, mine) or names(x, " ".join(mine.split()[:2]))) for i, x in offered.items())
+        return referred or speaks
     first = "\n".join(t_text.split("\n")[:3])
     if rule == "locator":
         m = re.match(rf"{_KINDS}s?\s+(\d+(?:\.\d+)*)(?:\s*\([^()]*\))?(?:\s+of\s+(.+))?$", aa, re.I)
@@ -608,8 +622,9 @@ def edge_holds(e: dict, offered: dict, files: dict, all_edges: list, valid: set)
         if norm(at) != norm(m.group(1)) or not any(x.group(1) == m.group(1) for x in re.finditer(rf"(?m)^\s*(?:{_KINDS}\s+)?(\d+(?:\.\d+)*)[.):\s]", t_text, re.I)) or not lead:
             return False
         return m.group(2) is None or file_title(files.get(t, "")) == re.sub(r"^the ", "", norm(m.group(2)))
-    if rule in ("subject", "subject_value", "value", "defined_term", "subject_scoped"):
-        return norm(at) in norm(t_text) and says_too(a_text, at)
+    if rule in ("subject", "defined_term"):                    # (and where the app says it matched the OLD value, that value is in both lines)
+        was = str(e.get("anchor_old") or "")
+        return norm(at) in norm(t_text) and says_too(a_text, at) and (not was or (norm(was) in norm(t_text) and says_too(a_text, was)))
     if rule == "instrument_heading":
         title = norm(aa)
         return bool(title) and (file_title(files.get(t, "")) == re.sub(r"^the ", "", title) or norm(first).startswith(title + " ") or norm(first) == title)
@@ -683,6 +698,30 @@ def verify_choice(reply: dict, ids, offered: dict, files=None) -> list:
     if rest.strip(" .,;:-"):
         problems.append("the app quotes text that is not a line the model named")
     return problems
+
+
+def recompute_module():
+    """packaging/acceptance/runtime_recompute.py, loaded by path (this file is run as a script and loaded by tests)."""
+    name = "aos_runtime_recompute"
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(name, os.path.join(os.path.dirname(os.path.abspath(__file__)), "runtime_recompute.py"))
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+        spec.loader.exec_module(mod)
+    return sys.modules[name]
+
+
+def apply_recompute(derived: dict, reply: dict, inputs, bodies) -> dict:
+    """For a reply with added lines: every claimed edge must also be one the runtime's own logic makes from the case's saved documents (that is what shows the match was unique)."""
+    if not reply.get("dependency_added") or not reply.get("model_selected") or not bodies:
+        return derived
+    if not isinstance(inputs, dict):
+        problems = ["lines were added and the case's documents were not saved, so the edges cannot be recomputed"]
+    else:
+        problems = recompute_module().edge_problems(reply, inputs, offered_lines_of(bodies[-1]), offered_files_of(bodies[-1]))
+    if problems:
+        derived = dict(derived, choice_problems=list(derived.get("choice_problems") or []) + problems, choice_verified=False)
+    return derived
 
 
 def derive_case(reply: dict, bodies, responses) -> dict:
@@ -785,13 +824,25 @@ def replay_findings(doc: Any, directory: Path, gate: Optional[Dict[str, Any]] = 
     # one whose saved reply from the model names offered document lines, and whose saved reply from the app quotes exactly those lines and nothing else.
     calls_by_id = {c.get("request_id"): c for c in calls}
     n_verified, unverified, leaked, shape_diff, claim_diff = 0, [], [], [], []
+    saved_cases = {c.get("id"): c for c in (orig.get("detail") or {}).get("model", [])}
+    not_abstentions = []
     for c in cases:
         reply = saved_replies.get(c.get("id"))
         cs = [calls_by_id.get(i) for i in c.get("call_ids") or []]
+        first = saved_cases.get(c.get("id")) or {}
+        if c.get("runtime_withheld") or first.get("runtime_withheld") or c.get("outcome") == "withheld_by_runtime" or "dependency_withheld" in (reply or {}):
+            # A case the app withheld before asking a model: not taken from the report. The saved reply must say so and quote nothing, no call may be attributed to it, and the runtime's decision is made
+            # again here from the documents and question saved with the case.
+            why = ("the reply was not saved" if not isinstance(reply, dict) else "a model call is attributed to it" if cs or c.get("model_calls") else
+                   "its records do not agree" if not (c.get("runtime_withheld") == first.get("runtime_withheld") and c.get("outcome") == "withheld_by_runtime") else
+                   recompute_module().withheld_problem(reply, c.get("runtime_withheld"), first.get("runtime_inputs")))
+            if why:
+                not_abstentions.append(f"{c.get('id')}: {why}")
+            continue
         if not isinstance(reply, dict) or not cs or any(x is None for x in cs):
             unverified.append(c.get("id"))
             continue
-        d = derive_case(reply, [x.get("request_body") for x in cs], [x.get("response_body") for x in cs])
+        d = apply_recompute(derive_case(reply, [x.get("request_body") for x in cs], [x.get("response_body") for x in cs]), reply, first.get("runtime_inputs"), [x.get("request_body") for x in cs])
         claimed = c.get("outcome") == "lines_chosen_by_model"
         if bool(reply.get("model_selected")) != claimed:
             claim_diff.append(c.get("id"))
@@ -803,6 +854,8 @@ def replay_findings(doc: Any, directory: Path, gate: Optional[Dict[str, Any]] = 
             leaked.append(c.get("id"))
         if c.get("chooser") != d["chooser"] or c.get("choice_verified") != d["choice_verified"] or c.get("model_text_in_reply") != d["model_text_in_reply"]:
             shape_diff.append(c.get("id"))
+    if not_abstentions:
+        bad("summary.model_cases_withheld_by_runtime", f"cases recorded as withheld by the runtime that are not shown to be: {not_abstentions[:5]}")
     if unverified:
         bad("summary.model_choices_unverified", f"applied choices that the saved calls and replies do not show (the model named no offered line, or the app quoted other lines, or none): {unverified[:5]}")
     if leaked:
@@ -881,7 +934,12 @@ def model_run_findings(doc: Any) -> List[Dict[str, str]]:
     failed = [c.get("id") for c in cases if c.get("withheld_reason") == "model_failed"]
     if failed:
         bad("detail.model", f"{len(failed)} cases ended with the model not answering: {failed[:5]}")
-    silent = [c.get("id") for c in cases if not c.get("model_calls")]
+    withheld = [c for c in cases if c.get("outcome") == "withheld_by_runtime" or c.get("runtime_withheld")]
+    if any(not (c.get("outcome") == "withheld_by_runtime" and c.get("runtime_withheld") and not c.get("model_calls") and not c.get("call_ids")) for c in withheld):
+        bad("detail.model", "a case recorded as withheld by the runtime has a model call, or its records do not agree")
+    if summary.get("model_cases_withheld_by_runtime", 0) != len(withheld):
+        bad("summary.model_cases_withheld_by_runtime", f"{summary.get('model_cases_withheld_by_runtime')!r} recorded; {len(withheld)} case records are withheld by the runtime")
+    silent = [c.get("id") for c in cases if not c.get("model_calls") and c not in withheld]
     if silent:
         bad("detail.model", f"{len(silent)} cases made no model call: {silent[:5]}")
     ident = summary.get("model_identity")
@@ -897,14 +955,15 @@ def model_run_findings(doc: Any) -> List[Dict[str, str]]:
     if not isinstance(cov, dict):
         bad("summary.model_coverage", "no coverage counts (expected, attempted, completed, choice_applied, fallback_by_product, unanswered, skipped) were recorded")
     else:
-        # count conservation: every expected case is attempted and completed, and each completed case is exactly one of shown, withheld by the product, or unanswered
+        # count conservation: every expected case is completed; it was either asked of the model (attempted) or withheld by the runtime before it, and each asked case is exactly one of shown, fallen back, or unanswered
         parts = {k: cov.get(k) for k in ("expected", "attempted", "completed", "choice_applied", "fallback_by_product", "unanswered", "skipped")}
+        parts["withheld_by_runtime"] = cov.get("withheld_by_runtime", 0)
         if not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in parts.values()):
             bad("summary.model_coverage", f"counts are missing or not numbers: {parts}")
         else:
-            if not (parts["expected"] == parts["attempted"] == parts["completed"] == len(cases) and parts["skipped"] == 0):
+            if not (parts["expected"] == parts["attempted"] + parts["withheld_by_runtime"] == parts["completed"] == len(cases) and parts["skipped"] == 0 and parts["withheld_by_runtime"] == len(withheld)):
                 bad("summary.model_coverage", f"expected, attempted and completed cases differ (or the record lists another number): {parts}, {len(cases)} case records")
-            if parts["choice_applied"] + parts["fallback_by_product"] + parts["unanswered"] != parts["completed"]:
+            if parts["choice_applied"] + parts["fallback_by_product"] + parts["unanswered"] != parts["attempted"]:
                 bad("summary.model_coverage", f"choice applied + fallback by the product + unanswered is not the completed count: {parts}")
             if parts["choice_applied"] != len([c for c in applied if c.get("choice_verified") is True]):
                 bad("summary.model_coverage", f"choice_applied {parts['choice_applied']} is not the number of verified applied choices")
