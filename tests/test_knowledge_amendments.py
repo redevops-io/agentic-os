@@ -291,7 +291,8 @@ def test_a_line_or_a_sentence_too_long_to_read_that_uses_words_of_change_is_repo
 
 
 @pytest.mark.parametrize("text", ["Section 1 " * 3000 + "is amended", "The fee is now" + " " * 30000 + "x", "The fee is amended " + "from 1 " * 3000, "This replaces " + "the thing and " * 3000 + "end",
-                                  "Section 1 of " + "A" * 20000 + " is amended", "the " + "Aaaa " * 8000, "x is replaced " * 1400, "signed " * 5000 + "is amended"])
+                                  "Section 1 of " + "A" * 20000 + " is amended", "the " + "Aaaa " * 8000, "x is replaced " * 1400, "signed " * 5000 + "is amended",
+                                  "The fee is increased by" + "\n" * 30000 + "x", "The fee is amended to" + " \t" * 15000 + "x"])
 def test_a_hostile_line_is_bounded_in_time(text):
     t = time.perf_counter()
     am.analyse([am.DocLine("a.txt", 0, "HEADING"), am.DocLine("a.txt", 1, text), am.DocLine("b.txt", 0, text[:3000])])

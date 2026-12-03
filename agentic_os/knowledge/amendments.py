@@ -588,7 +588,8 @@ def analyse(lines: Sequence[DocLine], budget_seconds: Optional[float] = None) ->
         if len(text) < 8:
             continue
         if len(text) > MAX_ANALYSED_CHARS:
-            if _SIGNAL.search(text[:MAX_SIGNAL_SCAN_CHARS]) or len(text) > MAX_SIGNAL_SCAN_CHARS:
+            # (runs of white space are collapsed first: a pattern that allows space on both sides of a figure is quadratic in a long run of it)
+            if _SIGNAL.search(" ".join(text[:MAX_SIGNAL_SCAN_CHARS].split())) or len(text) > MAX_SIGNAL_SCAN_CHARS:
                 un(r, "unread", "unread", "a very long paragraph", text[:MAX_SENTENCE_CHARS], terms=text[:MAX_SIGNAL_SCAN_CHARS])
             continue
         found: List[_Claim] = []
