@@ -324,6 +324,12 @@ resolves paths sees what the gate matched, so a capability that does either must
 `*` matches any run of characters, `?` one character, `[abc]` and `[!abc]` a class; every other character matches itself. A resource
 selector needs an argument name and at least one pattern; a missing argument never matches.
 
+**A stored envelope written before this grammar** (0.4.x) does not stop the authority database from opening, as long as every stored
+version still matches its recorded digest; a version that does not match is refused as tampered, whatever its selectors are. An envelope
+whose current version has a refused selector grants nothing: every decision for it is `authority_malformed`, nothing can be delegated
+from it, and no earlier version is used instead. It can be revoked, and issuing a new version replaces it. The versions concerned are
+named in a warning when the database is first opened.
+
 **A value** is matched against a pattern only when it is a string of at most 4,096 characters with no control character and no `..` path
 segment, and, if it contains `,` or `;`, only against a pattern that itself contains that character. So `*@customer.com` admits
 `ann@customer.com` but neither `x@evil.io,ann@customer.com` nor an address with a newline in it, and `/data/acme/*` admits
