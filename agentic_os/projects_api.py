@@ -1439,30 +1439,64 @@ def _knowledge_reply(context: Any, text: str, ctx: Dict[str, Any], provider: Any
         if _ASKS_ABOUT_THEIR_CONTENT.search(text or ""):
             return {"text": "I looked in the documents you registered and found nothing about that. Nothing was guessed.", "topic": "Your documents", "citations": []}
         return None
+    from agentic_os.knowledge import dependencies
+    # What the person's own files say amends what (agentic_os/knowledge/dependencies.py): the registered files are read under the same lease as the search. When anything could make a quoted line read as
+    # current when it is not, nothing is quoted and NO MODEL IS ASKED; otherwise the connected lines are added to what the model is offered. A failure to decide is a withhold, never a pass.
+    try:
+        assessment = dependencies.assess(text, passages, search.scan_as_person(authority, pid))
+    except Exception:  # noqa: BLE001
+        assessment = dependencies.failed(passages, "the analysis failed")
+    if assessment.status == "withhold":
+        sentence, state = app_state.statement(provider)
+        return _dependency_withheld_reply(assessment, sentence, state)
+    offered = assessment.passages
     model, lines = context.knowledge_model()
-    notes = answer.notes_for(text, passages)
+    notes = answer.notes_for(text, offered)
     # A model only CHOOSES lines of the person's passages (it answers with their numbers; nothing else it writes is read or shown). What the app says about
     # approvals is read AFTER the model has answered, so a change during a slow answer is what the person sees, and it is the app's own sentence from the one
     # reader of what waits. No document text and no model text is in ``text``: the quotations are only in ``citations``, where a screen shows them as quotations.
-    chosen = answer.select_lines(model, text, passages, lines) if model is not None else None
+    chosen = answer.select_lines(model, text, offered, lines) if model is not None else None
     sentence, state = app_state.statement(provider)
     lead = [sentence, app_state.ONE_VOICE]
     withheld, picked = None, bool(chosen is not None and chosen.lines)
+    shown_ids = list(chosen.ids) if picked else [ln.id for p in passages for ln in answer.lines_of(p)]
+    completion = dependencies.complete(assessment, shown_ids)
+    if completion.missing:                                  # cannot happen (every offered line's closure was offered); if it ever did, nothing is quoted
+        assessment.reason = dependencies.WITHHELD_INCOMPLETE
+        return _dependency_withheld_reply(assessment, sentence, state, asked=chosen is not None)
+    dep_words = dependencies.dependency_sentence(assessment, completion, offered)
+    extra_cites = dependencies.runtime_citations(offered, completion.extra_ids, assessment, max(p.n for p in offered) + 1) if completion.extra_ids else []
     if picked:
-        body, cites, kind = answer.selected_text(chosen, passages, text, lead), answer.selected_citations(passages, chosen.lines), "model_selection"
+        body, cites, kind = answer.selected_text(chosen, offered, text, lead, dependency=dep_words), answer.selected_citations(offered, chosen.lines), "model_selection"
+        if extra_cites:
+            cites, kind = dependencies.combine_citations(cites, extra_cites), "model_selection_dependencies"
     else:
         extra = [chosen.note] if chosen is not None else []
         if chosen is not None:
             withheld = {"reason": chosen.reason, "note": chosen.note, "figures": []}
-        body, cites, kind = answer.extractive_text(passages, text, extra=extra, lead=lead), [p.public() for p in passages], "evidence"
+        body, cites, kind = answer.extractive_text(offered, text, extra=extra, lead=lead, dependency=dep_words), [p.public() for p in passages], "evidence"
+        if extra_cites:
+            cites, kind = dependencies.combine_citations(cites, extra_cites), "evidence_dependencies"
     reply = {"text": body, "topic": "Your documents", "grounded": False, "extractive": True, "model_selected": picked, "citations": cites, "notes": notes,
              "provenance": answer.provenance(kind), "app_state": state,
              "actions": [{"label": "Where this came from", "kind": "explain", "ref": passages[0].locator or passages[0].source_name}]}
     if picked:
         reply["model_selection"] = {"offered": chosen.offered, "lines": chosen.ids}
+    if completion.extra_ids:
+        reply["dependency_added"] = dependencies.added_record(assessment, offered, completion)
     if withheld:
         reply["model_answer_withheld"] = withheld
     return reply
+
+
+def _dependency_withheld_reply(assessment: Any, sentence: str, state: Any, asked: bool = False) -> Dict[str, Any]:
+    """Nothing of the person's documents is quoted. ``asked``: a model had been asked before (a defensive path only; every decided abstention is made before any model is asked)."""
+    from agentic_os.knowledge import answer, dependencies
+    words = dependencies.withheld_text(assessment, asked)
+    return {"text": answer.document_text([sentence], "From your documents: " + " ".join(words), []), "topic": "Your documents", "grounded": False, "extractive": True, "model_selected": False,
+            "citations": [], "notes": [], "provenance": answer.provenance("withheld"), "app_state": state,
+            "model_answer_withheld": {"reason": assessment.reason, "note": words[0], "figures": []},
+            "dependency_withheld": {"reason": assessment.reason, "files": list(assessment.withheld_files[:6]), "model_asked": asked}}
 
 
 def resolve_terms(entries: Any) -> Dict[str, str]:
@@ -1483,7 +1517,7 @@ def sidekick_reply(ctx: Dict[str, Any], text: str,
     # ("licence", "token") is answered from the contract, with its source. The explainers still answer when no passage of theirs matches. The same holds for the
     # follow-up workflow unless the person named it (a specific phrase, or their own word for it): "follow up on the record within 5 days" is a contract clause.
     kn_first = _knowledge_reply(context, text, ctx, provider) if context is not None else None
-    docs_hit = kn_first is not None and bool(kn_first.get("citations"))
+    docs_hit = kn_first is not None and (bool(kn_first.get("citations")) or "dependency_withheld" in kn_first)
     named = False
     if context is not None and docs_hit:
         from agentic_os.sidekick import followup as _fu

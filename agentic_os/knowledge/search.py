@@ -13,15 +13,15 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from agentic_os.desktop_sources import SourceRevoked, acting_as, current_session
 
 from .fts_store import query_terms
+from .units import matches_enough as _matches_enough
 
 MAX_PASSAGES = 4
 MAX_QUERY_CHARS = 500
-_WORD = re.compile(r"[^\W_]+", re.UNICODE)
 
 
 @dataclass(frozen=True)
@@ -43,14 +43,6 @@ class Passage:
         if self.file_chunks:
             d["file_sections"] = self.file_chunks
         return d
-
-
-def _matches_enough(terms: List[str], text: str) -> bool:
-    if not terms:
-        return False
-    have = {w.casefold() for w in _WORD.findall(text)}
-    hit = sum(1 for t in terms if t.casefold() in have)
-    return hit >= min(2, len(terms))
 
 
 def _read(indexer: Any, session: Any, project_id: str, projection: Dict[str, Any], query: str, terms: List[str]) -> List[Dict[str, str]]:
@@ -106,6 +98,69 @@ def search_as_agent(authority: Any, project_id: str, query: str, agent_id: str, 
         return []
     per = [_read(authority.indexer, sess, project_id, proj, q, terms) for sess, proj in authority.agent_registrations(project_id, agent_id)]
     return _merge(per, min(k, MAX_PASSAGES))
+
+
+@dataclass(frozen=True)
+class Unit:
+    """One paragraph or clause of a registered file, as the index holds it, with where it is (the passage's own provenance)."""
+    source_id: str
+    source_name: str
+    path: str
+    idx: int
+    line_start: Optional[int]
+    line_end: Optional[int]
+    page: Optional[int]
+    text: str
+
+    @property
+    def doc(self) -> str:
+        return f"{self.source_id}\x00{self.path}"
+
+    @property
+    def locator(self) -> str:
+        if self.page:
+            return f"{self.path} p.{self.page}"
+        if self.line_start:
+            return f"{self.path}:{self.line_start}" if self.line_end in (None, self.line_start) else f"{self.path}:{self.line_start}-{self.line_end}"
+        return self.path
+
+
+@dataclass(frozen=True)
+class Scan:
+    units: Tuple[Unit, ...] = ()
+    available: bool = True        # False: no registered source could be scanned (a store that keeps no units), so nothing is known about amendments
+    complete: bool = True         # False: not every unit of every source was read (a cap, or a source that stopped being registered during the scan)
+    revoked: bool = False         # a registration ended while the scan ran: what it had read of that source was discarded
+    unread: int = 0               # documents that were meant to be read and were not
+
+
+def scan_as_person(authority: Any, project_id: str) -> Scan:
+    """Every unit of the CURRENT request's own registrations, read under the same lease and revocation checks as :func:`search_as_person` (``RagIndexer.scan_units``). No session, no sources, no scan."""
+    sess = current_session.get()
+    if sess is None:
+        return Scan(available=False)
+    scan = getattr(authority.indexer, "scan_units", None)
+    if scan is None:
+        return Scan(available=False)
+    units: List[Unit] = []
+    available, complete, revoked, unread = False, True, False, 0
+    for proj in authority.live_projections_for(sess, project_id):
+        try:
+            with acting_as(sess):
+                got = scan(project_id, proj["source_id"])
+        except SourceRevoked:
+            revoked, complete = True, False
+            continue
+        if got is None:
+            complete = False
+            continue
+        available = True
+        complete = complete and bool(got.get("complete", True))
+        stats = proj.get("stats") if isinstance(proj.get("stats"), dict) else {}
+        unread += int(got.get("unread", 0) or 0) + int(stats.get("not_read_documents", 0) or 0)
+        sid, name = str(proj["source_id"]), str(proj.get("name", ""))
+        units.extend(Unit(sid, name, str(u["path"]), int(u["idx"]), u.get("line_start"), u.get("line_end"), u.get("page"), str(u["text"])) for u in got["units"])
+    return Scan(tuple(units), available, complete and not revoked, revoked, unread)
 
 
 def has_sources(authority: Any, project_id: str) -> bool:

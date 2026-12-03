@@ -72,6 +72,7 @@ _EXT_TYPE: Dict[str, str] = {
     ".png": "images", ".jpg": "images", ".jpeg": "images", ".gif": "images", ".webp": "images",
     ".mp3": "audio_video", ".wav": "audio_video", ".mp4": "audio_video", ".mov": "audio_video",
 }
+_UNREAD_DOCUMENT_EXTS = frozenset({".rtf", ".odt", ".ods", ".odp", ".html", ".htm", ".xhtml", ".mht", ".eml", ".msg", ".pages", ".wpd", ".xls", ".xlsx", ".xlsm", ".ppt", ".pptx", ".tif", ".tiff"})
 _DEFAULT_CONTENT_TYPES: Tuple[str, ...] = ("pdf", "docx", "markdown", "text", "csv")
 
 
@@ -390,8 +391,10 @@ class LocalFilesConnector:
         skipped = 0
         seen: List[Tuple[str, int]] = []
         real_root = os.path.realpath(root)
-        for dirpath, _dirs, files in os.walk(root, followlinks=False):
-            for name in files:
+        not_read = 0                                            # documents by their kind that are not taken (a .rtf, .html, .xlsx, .eml): nothing can say what they change
+        for dirpath, dirs, files in os.walk(root, followlinks=False):
+            dirs.sort()                                         # a fixed order, so the same folder is indexed the same way everywhere
+            for name in sorted(files):
                 discovered += 1
                 if discovered > self.max_files:
                     break
@@ -415,17 +418,22 @@ class LocalFilesConnector:
                     seen.append((os.path.relpath(full, root), size))
                 else:
                     skipped += 1
+                    if os.path.splitext(name)[1].lower() in _UNREAD_DOCUMENT_EXTS or (ctype and ctype in ("pdf", "docx", "markdown", "text", "csv")):
+                        not_read += 1
             if discovered > self.max_files:
+                not_read += 1
                 break
 
         extra: Dict[str, object] = {}
+        if not_read:
+            extra["not_read_documents"] = not_read
         report_fn = getattr(self.indexer, "index_report", None)
         if spec.indexing_policy != IndexingPolicy.AUTOMATIC:
             indexed = 0
         elif callable(report_fn):                                  # a real indexer says what it indexed and what it could not read
             rep = report_fn(project_id, source_id, eligible)
             indexed, skipped = rep.files, skipped + rep.skipped
-            extra = {"chunks": rep.chunks, "index_skipped": dict(rep.skipped_reasons)}
+            extra.update(chunks=rep.chunks, index_skipped=dict(rep.skipped_reasons))
             if rep.skipped_detail:
                 extra["index_skipped_detail"] = dict(rep.skipped_detail)
             if rep.skipped_documents:

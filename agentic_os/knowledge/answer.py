@@ -23,9 +23,9 @@ from agentic_os.quoting import quoted
 
 from .fts_store import query_terms, tokenize
 from .search import Passage
+from .units import split_lines
 
 MAX_LINES = 6                      # how many lines a model may choose
-_TABULAR = (".csv", ".tsv")
 _ID = re.compile(r"^\d{1,3}\.\d{1,4}$")
 
 SYSTEM = (
@@ -56,11 +56,7 @@ class Line:
 
 def lines_of(p: Passage) -> List[Line]:
     """The lines of one passage: a paragraph each, or a row each for a table (a .csv or .tsv file). Text is not altered; only blank lines between units are dropped."""
-    if (p.file or "").lower().endswith(_TABULAR):
-        units = p.text.split("\n")
-    else:
-        units = re.split(r"\n[ \t]*\n", p.text)
-    return [Line(p.n, i, u.strip("\r\n")) for i, u in enumerate((u for u in units if u.strip()), 1)]
+    return [Line(p.n, i, u) for i, u in enumerate(split_lines(p.file, p.text), 1)]
 
 
 def offered_lines(passages: Sequence[Passage]) -> Dict[str, Line]:
@@ -117,15 +113,15 @@ def document_text(lead: Sequence[str], body: str, notes: Sequence[str] = ()) -> 
     return "\n".join([*[x for x in lead if x], "", body, *notes]).strip()
 
 
-def extractive_text(passages: Sequence[Passage], question: str = "", extra: Sequence[str] = (), lead: Sequence[str] = ()) -> str:
-    return document_text(lead, "From your documents: " + FOUND, [*extra, *notes_for(question, passages)])
+def extractive_text(passages: Sequence[Passage], question: str = "", extra: Sequence[str] = (), lead: Sequence[str] = (), dependency: Sequence[str] = ()) -> str:
+    return document_text(lead, "From your documents: " + FOUND, [*extra, *dependency, *notes_for(question, passages)])
 
 
-def selected_text(selection: "Selection", passages: Sequence[Passage], question: str = "", lead: Sequence[str] = ()) -> str:
+def selected_text(selection: "Selection", passages: Sequence[Passage], question: str = "", lead: Sequence[str] = (), dependency: Sequence[str] = ()) -> str:
     k = len(selection.lines)
     one = k == 1
     body = "From your documents: " + PICKED.format(k=k, s="" if one else "s", they="It is" if one else "They are")
-    return document_text(lead, body, notes_for(question, passages))
+    return document_text(lead, body, [*dependency, *notes_for(question, passages)])
 
 
 def selected_citations(passages: Sequence[Passage], lines: Sequence["Line"]) -> List[Dict[str, Any]]:
@@ -163,6 +159,15 @@ PROVENANCE = {
     "model_selection": {"class": "evidence", "label": "Quoted from your documents. A model you authorized picked which lines; not verified",
                         "checked": ["every line is exactly as your file has it", "the file and place of every line"],
                         "not_checked": ["that the lines answer your question", "that the model's choice is fair"]},
+    # a model chose some lines and the app added lines whose own wording links them to those (agentic_os/knowledge/dependencies.py): still evidence, and still not a checked answer
+    "model_selection_dependencies": {"class": "evidence", "label": "Quoted from your documents. A model you authorized picked some lines; the app, not the model, added the lines marked RUNTIME-SELECTED; not verified",
+                                     "checked": ["every line is exactly as your file has it", "the file and place of every line", "each added line matched exactly one line through the words of your files"],
+                                     "not_checked": ["that the lines answer your question", "that the model's choice is fair", "which line is in force", "that no other amendment exists"]},
+    "evidence_dependencies": {"class": "evidence", "label": "Quoted from your documents; the app added the lines marked RUNTIME-SELECTED",
+                              "checked": ["the file and place of every passage", "each added line matched exactly one line through the words of your files"],
+                              "not_checked": ["that the passages answer your question", "which line is in force", "that no other amendment exists"]},
+    # nothing is quoted: the app found an amendment it could not match to exactly one provision, or could not finish reading your files
+    "withheld": {"class": "evidence", "label": "Nothing is quoted from your documents", "checked": [], "not_checked": ["that your documents answer your question"]},
     "deterministic": {"class": "deterministic", "label": "Worked out by the app from your records and your rules",
                       "checked": ["amounts, limits and thresholds come from the records and your entries"], "not_checked": []},
     "app_help": {"class": "app_help", "label": "From this app's built-in help. A model you authorized picked which entry; not verified",
