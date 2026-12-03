@@ -9,6 +9,12 @@
 # Consumers:
 #   git clone https://github.com/redevops-io/agentic-os.git && cd agentic-os/deploy/combined
 #   ./bundle-bootstrap.sh          # generates every credential, pulls ghcr.io/redevops-io/redevops-ts:<tag>, wires it up
+#
+# The bundle artifact is signed and attested by digest. Signed bundles start with the next version published by this
+# workflow. Verify before installing (the whole procedure is in deploy/combined/README.md):
+#   cosign verify ghcr.io/redevops-io/redevops-ts@sha256:<digest> \
+#     --certificate-identity 'https://github.com/redevops-io/agentic-os/.github/workflows/oci-redevops-ts.yml@refs/heads/main' \
+#     --certificate-oidc-issuer https://token.actions.githubusercontent.com
 name: oci-redevops-ts
 on:
   workflow_dispatch:
@@ -169,6 +175,38 @@ jobs:
         run: |
           docker compose -f compose.bundle.yml publish --app --resolve-image-digests -y "ghcr.io/redevops-io/redevops-ts:${TAG}"
 
+      # The digest is read from the tag ONCE, here; the signature, its verification, the attestation and the release record all name that
+      # digest. The manifest behind it must be a compose application whose compose.bundle.yml layer is byte for byte the checked-out file,
+      # so a tag that names something else is not signed. scripts/release/bundle_sign_rehearsal.py runs these steps, as written here,
+      # against a local registry on every pull request that touches them.
+      - name: Resolve the published bundle artifact's digest
+        id: bundle
+        run: |
+          DIGEST="$(docker buildx imagetools inspect "ghcr.io/redevops-io/redevops-ts:${TAG}" --format '{{.Manifest.Digest}}')"
+          printf '%s\n' "$DIGEST" | grep -Eqx 'sha256:[0-9a-f]{64}' || { echo "could not read back the published digest"; exit 1; }
+          docker buildx imagetools inspect --raw "ghcr.io/redevops-io/redevops-ts@${DIGEST}" | python3 -I -c '
+          import hashlib, json, sys
+          manifest = json.load(sys.stdin)
+          built = "sha256:" + hashlib.sha256(open("deploy/combined/compose.bundle.yml", "rb").read()).hexdigest()
+          named = [l["digest"] for l in manifest["layers"] if l.get("annotations", {}).get("com.docker.compose.file") == "compose.bundle.yml"]
+          if manifest.get("artifactType") != "application/vnd.docker.compose.project" or named != [built]:
+              sys.exit("the tag does not name the compose application built from this checkout; nothing is signed")
+          '
+          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
+      - name: Sign the bundle artifact by digest
+        run: cosign sign --yes --recursive "ghcr.io/redevops-io/redevops-ts@${{ steps.bundle.outputs.digest }}"
+      - name: Verify the bundle artifact's signature (exact workflow identity and issuer; a failure fails the run)
+        run: |
+          cosign verify "ghcr.io/redevops-io/redevops-ts@${{ steps.bundle.outputs.digest }}" \
+            --certificate-identity 'https://github.com/redevops-io/agentic-os/.github/workflows/oci-redevops-ts.yml@refs/heads/main' \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
+      - name: Attest the bundle artifact's build provenance
+        uses: actions/attest-build-provenance@0f67c3f4856b2e3261c31976d6725780e5e4c373  # v4.1.1
+        with:
+          subject-name: ghcr.io/redevops-io/redevops-ts
+          subject-digest: ${{ steps.bundle.outputs.digest }}
+          push-to-registry: true
+
       - name: Smoke test — pull the JUST-published artifact fresh and run the real consumer path (bundle-bootstrap.sh)
         working-directory: deploy/combined
         run: |
@@ -183,6 +221,7 @@ jobs:
           {
             echo "### redevops-ts ${TAG}"
             echo "- Projects image digest: \`${{ steps.build.outputs.digest }}\`"
+            echo "- bundle artifact, signed: \`ghcr.io/redevops-io/redevops-ts@${{ steps.bundle.outputs.digest }}\`"
             echo "- source: \`${{ steps.vars.outputs.commit }}\`"
             echo "- pull: \`docker compose -f oci://ghcr.io/redevops-io/redevops-ts:${TAG} --project-directory . --env-file .env.bundle up -d -y\`"
           } >> "$GITHUB_STEP_SUMMARY"
