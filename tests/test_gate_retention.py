@@ -1007,3 +1007,17 @@ def test_the_registry_checks_are_not_asked_of_the_other_variants(tree, variant):
     doc = json.loads((ev / slug(f"upgrade {variant} {source}") / g["file"]).read_text())
     assert not [r for r in doc["results"] if r["check"] in REGISTRY_CHECKS]
     assert not any(f["variant"] == variant and f["check"] in REGISTRY_CHECKS for f in run(ev)["blocking"])
+
+
+def test_every_evidence_folder_the_acceptance_workflow_writes_is_declared_to_the_retention_check():
+    """Found in the first 0.1.10 candidate acceptance: four folders of screenshots (failure states, approval records in Chromium and WebKit, capture) were written by the
+    workflow and declared nowhere, so the retention check refused every variant as 'evidence that no gate declares an expectation for'."""
+    import json
+    import re
+    root = Path(__file__).resolve().parent.parent
+    wf = (root / ".github" / "workflows" / "desktop-candidate-acceptance.yml").read_text(encoding="utf-8")
+    manifest = json.loads((root / "packaging" / "acceptance" / "required_gates.json").read_text(encoding="utf-8"))
+    declared = {g["file"].split("/")[0] for g in manifest["candidate_gates"] + manifest["upgrade_gates"] if g.get("file")} | set(manifest["evidence_inputs"])
+    written = set(re.findall(r"^\s+(\S+-evidence)/\*\.png\s*$", wf, re.M))                    # the folders of screenshots the candidate job uploads
+    assert {"failure-states-evidence", "approval-records-evidence", "approval-records-webkit-evidence", "capture-evidence", "pending-ui-evidence"} <= written
+    assert written <= declared, sorted(written - declared)

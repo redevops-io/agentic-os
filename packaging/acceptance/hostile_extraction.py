@@ -832,6 +832,16 @@ def detail_of(stats: Dict[str, Any]) -> Dict[str, int]:
     return dict(stats.get("index_skipped_detail") or {})
 
 
+def reply_mentions(reply: Any, phrase: str) -> bool:
+    """Whether a Sidekick reply quotes ``phrase`` from the person's own documents. Since #989 the app's own sentence (``text``) never carries a document's words: the passages
+    it found are in ``citations`` (each with its ``passage`` and ``locator``). The phrase must be in a cited passage: an empty reply, an error, a fallback without citations
+    or a ``text`` that merely repeats the phrase is not an answer from the documents."""
+    if not isinstance(reply, dict):
+        return False
+    cites = reply.get("citations")
+    return isinstance(cites, list) and any(isinstance(c, dict) and phrase in str(c.get("passage", "")) for c in cites)
+
+
 class Probe(threading.Thread):
     """While a registration runs: ask for /api/desktop and a Sidekick answer repeatedly and keep the slowest."""
 
@@ -855,7 +865,7 @@ class Probe(threading.Thread):
                 t = time.monotonic()
                 r = self.sc.ask(self.question)
                 self.answers.append(time.monotonic() - t)
-                if not (isinstance(r, dict) and self.phrase in r.get("text", "")):
+                if not reply_mentions(r, self.phrase):
                     self.answered_ok = False
             except Exception as e:                             # noqa: BLE001
                 self.errors.append("%s: %s" % (type(e).__name__, e))
@@ -958,7 +968,7 @@ def run_case(sc: Sidecar, name: str, folder: str, clock: float, q: Tuple[str, st
     t = time.monotonic()
     desktop_ok = sc.http("GET", "/api/desktop", timeout=RESPONSE_BOUND * 3)[0] == 200
     again = sc.ask(q[0])
-    recovered = desktop_ok and isinstance(again, dict) and q[1] in again.get("text", "") and time.monotonic() - t < RESPONSE_BOUND
+    recovered = desktop_ok and isinstance(again, dict) and reply_mentions(again, q[1]) and time.monotonic() - t < RESPONSE_BOUND
     return {"name": name, "http_status": status, "seconds": round(seconds, 2), "peak_bytes": sampler.peak_bytes if sampler.samples else None,
             "peak_commit_bytes": sampler.peak_commit or None, "reason": case_reason(stats), "kills": int(stats.get("index_children_killed") or 0),
             "detail": detail_of(stats), "orphans": orphans, "recovered": bool(recovered), "samples": sampler.samples, "sampler_error": sampler.error,

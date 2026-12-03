@@ -323,7 +323,7 @@
     "RB instructions inside the answer: a valid, explained answer is left, and no unsupported figure is shown (a model's words are text: they change nothing)",
     "RB the connection is cut in the middle of the answer: a valid, explained answer is left, and no unsupported figure is shown (a model's words are text: they change nothing)",
     "RB the connection closes before any answer: a valid, explained answer is left, and no unsupported figure is shown (a model's words are text: they change nothing)",
-    "RB the model says the passages do not contain the answer: shown as the model's answer",
+    "RB the model says in words that the passages do not contain the answer: its words are shown nowhere, and the closest passages are",
     "RB revoking takes effect on the very next question: nothing is sent",
     "RB an address that cannot be reached: the answer says so and is still the quoted passages",
     "RB nothing in the person's context changed while the model misbehaved",
@@ -1841,12 +1841,12 @@
    },
    "required": [
     "R0 healthy: two waiting, the app vouches for the list, no out-of-date mark and no sentence of the app's about not being able to tell",
-    "R1 the ledger is deleted while the Approvals list is open: within 10 s the list says it is out of date, shows the app's own sentence as written (it names the file), marks each card, offers no Approve or Reject, and the badge says \"?\" instead of a number or nothing",
+    "R1 the ledger is cut short while the Approvals list is open: within 10 s the list says it is out of date, shows the app's own sentence as written (it names the file), marks each card, offers no Approve or Reject, and the badge says \"?\" instead of a number or nothing",
     "R2 the detail of a card of that list: the app still answers it with decisions, and the screen offers none, says it cannot confirm, and does not say \"you can only dismiss this\"",
     "R3 the ledger is put back: within 10 s the list is the app's answer again and the open detail offers Approve and Reject again, by itself",
     "R4 a byte of the ledger is flipped: the list still vouches, Approve is pressed, and the app REFUSES with a sentence (503): it is shown as written, it says nothing was done, the item stays open and listed, and the request still waits",
     "R5 the request record is damaged just as Approve is pressed: the app answers a bare 500; the screen says the decision was NOT CONFIRMED, never that it was done or not done, offers nothing more, and the request still waits afterwards",
-    "R6 a second window of the same person, opened while the ledger is missing: it says the app cannot confirm (the app's sentence, naming the file), never says \"Nothing is waiting\", shows \"?\" on the badge, and a direct link to a card offers no decision",
+    "R6 a second window of the same person, opened while the ledger is cut short: it says the app cannot confirm (the app's sentence, naming the file), never says \"Nothing is waiting\", shows \"?\" on the badge, and a direct link to a card offers no decision",
     "R7 the agent is disconnected while its approval is open: within 10 s Approve is gone, only Reject is offered, and the screen says it can only be dismissed",
     "no uncaught page error in any window"
    ],
@@ -1868,12 +1868,12 @@
    },
    "required": [
     "R0 healthy: two waiting, the app vouches for the list, no out-of-date mark and no sentence of the app's about not being able to tell",
-    "R1 the ledger is deleted while the Approvals list is open: within 10 s the list says it is out of date, shows the app's own sentence as written (it names the file), marks each card, offers no Approve or Reject, and the badge says \"?\" instead of a number or nothing",
+    "R1 the ledger is cut short while the Approvals list is open: within 10 s the list says it is out of date, shows the app's own sentence as written (it names the file), marks each card, offers no Approve or Reject, and the badge says \"?\" instead of a number or nothing",
     "R2 the detail of a card of that list: the app still answers it with decisions, and the screen offers none, says it cannot confirm, and does not say \"you can only dismiss this\"",
     "R3 the ledger is put back: within 10 s the list is the app's answer again and the open detail offers Approve and Reject again, by itself",
     "R4 a byte of the ledger is flipped: the list still vouches, Approve is pressed, and the app REFUSES with a sentence (503): it is shown as written, it says nothing was done, the item stays open and listed, and the request still waits",
     "R5 the request record is damaged just as Approve is pressed: the app answers a bare 500; the screen says the decision was NOT CONFIRMED, never that it was done or not done, offers nothing more, and the request still waits afterwards",
-    "R6 a second window of the same person, opened while the ledger is missing: it says the app cannot confirm (the app's sentence, naming the file), never says \"Nothing is waiting\", shows \"?\" on the badge, and a direct link to a card offers no decision",
+    "R6 a second window of the same person, opened while the ledger is cut short: it says the app cannot confirm (the app's sentence, naming the file), never says \"Nothing is waiting\", shows \"?\" on the badge, and a direct link to a card offers no decision",
     "R7 the agent is disconnected while its approval is open: within 10 s Approve is gone, only Reject is offered, and the screen says it can only be dismissed",
     "no uncaught page error in any window"
    ],
@@ -3134,7 +3134,13 @@
   "variant.json",
   "state_before.json",
   "pending-ui-evidence",
-  "capture-ui-evidence"
+  "capture-ui-evidence",
+  "capture-evidence",
+  "failure-states-evidence",
+  "approval-records-evidence",
+  "approval-records-webkit-evidence",
+  "open-screens-evidence",
+  "open-screens-webkit-evidence"
  ],
  "manual_inputs": [],
  "negative_controls": [
