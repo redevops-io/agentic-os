@@ -227,3 +227,31 @@ def test_a_figure_edge_is_verified_only_while_the_figure_is_in_both_lines(w, gat
             for e in a["edges"]:
                 e["anchor_target"] = "999"
     assert tamper(reply, body, resp, gate, change)["choice_verified"] is False
+
+
+@BOTH
+@pytest.mark.parametrize("matched", ["the", "Gadgets", "EUR 12", "agreement", "cost"])
+def test_NEGATIVE_a_fabricated_link_between_an_amending_line_and_an_unrelated_line_is_refused(w, gate, matched):
+    """The attack the words-in-both-lines rule must stop: an extra line is claimed to be what an amender changes, by words that happen to be in that line but that the amender never wrote (or by words every line has)."""
+    reply, body, resp = real(w, LICENCE, Q_SUPPORT, ["8.1 Support Term"])
+    offered = gate.offered_lines_of(body)
+    gadget = next(i for i, text in offered.items() if "Gadgets" in text) if any("Gadgets" in x for x in offered.values()) else None
+    extra_line = gadget or "4.9"
+    if gadget is None:
+        body = body.replace("QUESTION:", "PASSAGE 4 (Reseller_Price_List.txt:3)\\n[4.9]\\n<<<\\n1. The Gadgets cost EUR 12 each under the agreement.\\n>>>\\n\\nQUESTION:")
+        offered = gate.offered_lines_of(body)
+    amender = next(i for i, text in offered.items() if "Section 8.1 is revised" in text)
+    r = copy.deepcopy(reply)
+    r["dependency_added"].append({"line": extra_line, "file": "Reseller_Price_List.txt", "locator": "x", "edges": [{"amender": amender, "target": extra_line, "rule": "subject_value", "anchor_amender": "Section 8.1", "anchor_target": matched}]})
+    r["citations"].append({"n": 4, "passage": offered[extra_line], "lines": [extra_line]})
+    got = gate.derive_case(r, [body], [resp])
+    assert got["choice_verified"] is False and any("not linked" in p for p in got["choice_problems"]), got
+
+
+def test_what_counts_as_something_the_amending_line_says():
+    for gate in (FG, GR):
+        assert gate.says_too("The Notice Period is varied from 90 days to 60 days.", "90 days")
+        assert gate.says_too("We review each month.", "monthly") and gate.says_too("The monthly service charge is amended.", "month")          # one word, the same beginning
+        assert not gate.says_too("The service charge is amended.", "month")
+        assert gate.says_too("This replaces the 25 in the summary.", "25") and not gate.says_too("This replaces the 250 in the summary.", "25")
+        assert not gate.says_too("The fee is revised.", "the") and not gate.says_too("The agreement is revised.", "agreement") and not gate.says_too("The fee is revised.", "Gadgets")

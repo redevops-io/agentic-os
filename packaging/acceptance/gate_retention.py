@@ -575,6 +575,21 @@ def file_title(path: str) -> str:
     return re.sub(r"^the ", "", " ".join(re.findall(r"[^\W_]+", re.sub(r"^DOC-[0-9A-Fa-f]+[_\- ]", "", base).casefold())))
 
 
+_COMMON = frozenset("the a an and or of to in on at by for from with this that these those is are be shall will may agreement contract section clause paragraph article schedule party parties service services term terms".split())
+
+
+def says_too(amender_text: str, matched: str) -> bool:
+    """What the app says it matched in the other line must be something the amending line ITSELF says, and something: the same words (as whole words), or for one word a word that starts the same
+    ("monthly", "month"); and a figure, or a word of four letters or more that is not one every contract has. Two lines that merely both contain "the", or a word the amending line never wrote, are not linked."""
+    m, a = norm(matched).strip(" .,;:\"'()"), norm(amender_text)
+    words = re.findall(r"[^\W_]+", m)
+    if not words or not (any(c.isdigit() for c in m) or any(len(w) >= 4 and w not in _COMMON for w in words)):
+        return False
+    if re.search(r"(?<!\w)" + re.escape(m) + r"(?!\w)", a):
+        return True
+    return len(words) == 1 and len(words[0]) >= 5 and any(w.startswith(words[0][:5]) for w in re.findall(r"[^\W_]+", a))
+
+
 def edge_holds(e: dict, offered: dict, files: dict, all_edges: list, valid: set) -> bool:
     """Does this edge, as the reply claims it, hold in the text of the saved request? (See the block comment above: it does not, and cannot, show that no other line matched.)"""
     a, t, rule = e.get("amender"), e.get("target"), e.get("rule")
@@ -594,7 +609,7 @@ def edge_holds(e: dict, offered: dict, files: dict, all_edges: list, valid: set)
             return False
         return m.group(2) is None or file_title(files.get(t, "")) == re.sub(r"^the ", "", norm(m.group(2)))
     if rule in ("subject", "subject_value", "value", "defined_term", "subject_scoped"):
-        return norm(at) in norm(t_text)
+        return norm(at) in norm(t_text) and says_too(a_text, at)
     if rule == "instrument_heading":
         title = norm(aa)
         return bool(title) and (file_title(files.get(t, "")) == re.sub(r"^the ", "", title) or norm(first).startswith(title + " ") or norm(first) == title)
