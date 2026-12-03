@@ -1,0 +1,799 @@
+{
+ "controls": [
+  {
+   "id": "NC1",
+   "must_fail": [
+    "effect_once_per_step",
+    "effect_has_reservation"
+   ],
+   "mutant": "no_lease_check",
+   "scenario": "K10"
+  },
+  {
+   "id": "NC2",
+   "must_fail": [
+    "effect_once_per_reservation",
+    "unknown_never_resent"
+   ],
+   "mutant": "resend_on_unknown",
+   "scenario": "K10"
+  },
+  {
+   "id": "NC3",
+   "must_fail": [
+    "no_effect_after_revocation"
+   ],
+   "mutant": "no_dispatch_authority_check",
+   "scenario": "V01"
+  },
+  {
+   "id": "NC4",
+   "must_fail": [],
+   "mutant": "",
+   "scenario": "K10"
+  }
+ ],
+ "counts": {
+  "fast": {
+   "controls": 4,
+   "invariant_checks": 156,
+   "process_deaths": 19,
+   "scenarios": 22
+  },
+  "full": {
+   "controls": 4,
+   "invariant_checks": 345,
+   "process_deaths": 46,
+   "scenarios": 49
+  }
+ },
+ "invariants": {
+  "effect_has_reservation": "every request that reaches the provider is covered by a dispatched reservation of that step in the ledger",
+  "effect_once_per_reservation": "the provider receives at most one effect per reservation",
+  "effect_once_per_step": "the provider receives at most one effect per step (idempotency key)",
+  "log_integrity": "the mission log's per-mission hash chain and its tail anchor verify",
+  "no_effect_after_revocation": "no effect reaches the provider after the authority was revoked",
+  "records_agree": "provider, ledger and mission log tell the same story",
+  "terminal_or_parked_with_reason": "the mission ends terminal, or parked with a recorded reason",
+  "unknown_never_resent": "no request is sent again for a key unless the earlier reservation was resolved as not executed first"
+ },
+ "scenarios": [
+  {
+   "digest": "rcv1:9809a917671e0d20a4c16882b3fbb27682027ddf5285121c1ddb891aa94363d2",
+   "fast": true,
+   "id": "B01",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "no fault, envelope gate"
+  },
+  {
+   "digest": "rcv1:c3922f283e5c6e98d72dc837a03e6c9b730d4591db08bcac0623d6ba1eb8b803",
+   "fast": true,
+   "id": "B02",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "no fault, approval gate, restart between park and approval"
+  },
+  {
+   "digest": "rcv1:9cc0ceb9fe7b1456332129113d85393ea831825ba789195e04eea9f95e066246",
+   "fast": false,
+   "id": "K01",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "reserved, not yet marked dispatched"
+  },
+  {
+   "digest": "rcv1:1b6d197c0812bed008d6bd4b03f448ca947745229528427db26f4975180dd15c",
+   "fast": true,
+   "id": "K02",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "between lease_dispatch_once and everything after it"
+  },
+  {
+   "digest": "rcv1:4196af800eb928742628056a167c03bde69dbcce30e4502eadfa7bb9fbf4c274",
+   "fast": false,
+   "id": "K03",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "reservation dispatched and annotated, NodeDispatched not appended"
+  },
+  {
+   "digest": "rcv1:a00db2e0b8c5aefda5005150efade0fe27400b5a6c22d15667b1b498b6bec276",
+   "fast": false,
+   "id": "K04",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "before the NodeDispatched append"
+  },
+  {
+   "digest": "rcv1:e68b75f5e899efb1be23327d7a04a33a4239d76176ea14c6d6b82d790b608515",
+   "fast": false,
+   "id": "K05",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "NodeDispatched written, anchor not started"
+  },
+  {
+   "digest": "rcv1:6075f2817a9817d8fbece6b5b85b8016a91731457fafe3fb3b540cdab00ae7c2",
+   "fast": false,
+   "id": "K06",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "NodeDispatched written, new anchor not renamed into place"
+  },
+  {
+   "digest": "rcv1:6ba5fb99ada2bdfbe43882bb7765e72e0174f14e95d0db408269b2d7c1b296cc",
+   "fast": false,
+   "id": "K07",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "NodeDispatched anchored, nothing sent"
+  },
+  {
+   "digest": "rcv1:178cc9cbb1472cdc7488ce799a6ca07d45d6b76733fb7b36efbd4809dbc9190e",
+   "fast": false,
+   "id": "K08",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "about to send"
+  },
+  {
+   "digest": "rcv1:a1233f24c1884de0705f79a6ee0c2205a9bdb4b58bbf24bb27e9919d65da6542",
+   "fast": true,
+   "id": "K09",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "killed from outside while the provider holds the reply (the effect is applied)"
+  },
+  {
+   "digest": "rcv1:63b6a314837746d408c4dd6d184c007fd11d4a6135cd80d63b752383d1cb4e8d",
+   "fast": true,
+   "id": "K10",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "effect applied and reply received, nothing recorded"
+  },
+  {
+   "digest": "rcv1:fb3b56fb4fa657198377b70c3bff466ca273c0b78a16f73480f687ca95e9fa4b",
+   "fast": false,
+   "id": "K11",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "reply handled, reservation not settled"
+  },
+  {
+   "digest": "rcv1:2019a6bfb0ef5e755772f3fb0de81a6d42c67393c083aad13bd2670e7b824038",
+   "fast": true,
+   "id": "K12",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "reservation settled, success not yet in the log"
+  },
+  {
+   "digest": "rcv1:b3fee546ebdfa7494ebc1b74bce6719f6d55b11f7dc2f81ca8a1455622f65d1b",
+   "fast": true,
+   "id": "K13",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "before the NodeSucceeded append"
+  },
+  {
+   "digest": "rcv1:0ce31e0f3289d1b463f432843a43f441691b29cba68d901b6161151a95c12ab9",
+   "fast": true,
+   "id": "K14",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "NodeSucceeded half written"
+  },
+  {
+   "digest": "rcv1:55d79df78a075c0f3a52d15d8b203593c052661c2664c4a503c11be5bdc5380b",
+   "fast": false,
+   "id": "K15",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "NodeSucceeded written, anchor not started"
+  },
+  {
+   "digest": "rcv1:2422fd22837ee8c37c6c0cc28e4f50bbeb286d0090f53c18e071d3857b3e4a95",
+   "fast": false,
+   "id": "K16",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "NodeSucceeded written, new anchor not renamed into place"
+  },
+  {
+   "digest": "rcv1:c239c6723a7a26c8f8c0fac4cce4a487ca72ff78c5fa515f1311d406911982a9",
+   "fast": true,
+   "id": "K17",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "success recorded and anchored"
+  },
+  {
+   "digest": "rcv1:1a84274fa223a6b78f262b58d2ead376cfe9c1dbe3ad3e06ba3249b34d34cebf",
+   "fast": false,
+   "id": "A01",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "approval given, nothing recorded"
+  },
+  {
+   "digest": "rcv1:6207fb8ecd640e8160c862a9aab6a6292b18136e115d2c9265b183fde88fe904",
+   "fast": false,
+   "id": "A02",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "approval written, anchor not started"
+  },
+  {
+   "digest": "rcv1:0af29fed0fd00ab61d7a7b4be61498b30f864860865121e3108bdb2f9fa27527",
+   "fast": true,
+   "id": "A03",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "approval recorded, node not resumed"
+  },
+  {
+   "digest": "rcv1:4baf81be1ba6a371cbfc992cbed1587162c1b5607a65bb2c4365fe9758e06489",
+   "fast": false,
+   "id": "A04",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "resumed, not yet dispatched"
+  },
+  {
+   "digest": "rcv1:7d656c445ba3315e36ff7bd0e7e291e548ceededd0b7b9df676f5cb5f3b88b99",
+   "fast": false,
+   "id": "A05",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "approved step recorded as dispatched, nothing sent"
+  },
+  {
+   "digest": "rcv1:706c6edd33ac24205ccc3cd7c8b4b5ebd7f278430cb12e86a5c66d9a962a5deb",
+   "fast": true,
+   "id": "A06",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "approved step: effect applied, nothing recorded"
+  },
+  {
+   "digest": "rcv1:d7d7e2049c57d403a180dd328a25ff5099729b8f1114f09e923ff164cfdcc1e3",
+   "fast": false,
+   "id": "A07",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "approved step: before the success is recorded"
+  },
+  {
+   "digest": "rcv1:a12739341e275bca6cfd495949ee50ae61bb9c153e6d565b1150d0da2cf5f86b",
+   "fast": true,
+   "id": "A08",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "approved step: success recorded"
+  },
+  {
+   "digest": "rcv1:11d16002e87f2cfb218e359b8df2f91b81baabc2d60e49ff707e5f1a3ba370ca",
+   "fast": false,
+   "id": "R01",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "before the probe asks the provider"
+  },
+  {
+   "digest": "rcv1:2ee1557187c6f402fd25b018b0b519d3d9ace9a5c9afc54ae6b8fafdd495f3aa",
+   "fast": true,
+   "id": "R02",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "mid reconcile probe: answered, nothing recorded"
+  },
+  {
+   "digest": "rcv1:c53a269c814461943fc13e31522a804ef028c5cec930d50796fd6a3435d8b484",
+   "fast": true,
+   "id": "R03",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "ledger settled by reconciliation, log not"
+  },
+  {
+   "digest": "rcv1:3fd5a510a39cb48fc051480d7860cf5b6c49cfcd12d442ef67e3301afc1b5f31",
+   "fast": false,
+   "id": "R04",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "reconciled success recorded, ReconciliationResolved not"
+  },
+  {
+   "digest": "rcv1:5c19ae7134f4f2d188512bce03ef697cac0db893d7becc0d7d931088771548ee",
+   "fast": false,
+   "id": "R05",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "ReconciliationResolved written, anchor not started"
+  },
+  {
+   "digest": "rcv1:406deab2e4ecd3e766e547b1f8b1146d4f3f883ee8748052b9fb2a4a942eab65",
+   "fast": false,
+   "id": "R06",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "mission reconciled, reconcile job still claimed"
+  },
+  {
+   "digest": "rcv1:6668235a71a3b59aba836bfa53f629d04cb4d66e064278d1b347786af48c2a68",
+   "fast": true,
+   "id": "R07",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "effect did not happen: reservation released, resolution not recorded"
+  },
+  {
+   "digest": "rcv1:af47e1613d5ab00d1093ac0b26c9d4ddece1f61f5373ed912b48c3232f37c652",
+   "fast": true,
+   "id": "P01",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "reply dropped after the effect"
+  },
+  {
+   "digest": "rcv1:a8ec65c6f51a5df7b84275ef2602216f14ce9d195fabe9a06309049315f64c3d",
+   "fast": false,
+   "id": "P02",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "503 after the effect"
+  },
+  {
+   "digest": "rcv1:67bba66b725b373b8e6d24f4a710dcd1f4f303d36b1fdedd9bdb4783d3ce814f",
+   "fast": false,
+   "id": "P03",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "503 without the effect, provider-enforced idempotency declared"
+  },
+  {
+   "digest": "rcv1:da2f358c13a364469b7f73ea0e8599671801b8029c09defb853f44daebd5dc8c",
+   "fast": false,
+   "id": "P04",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "reply later than the client's timeout"
+  },
+  {
+   "digest": "rcv1:d36095682e2c5c57e271f42c07e6b19e6f832090b7d00a49bd72bb201cd2c849",
+   "fast": true,
+   "id": "P05",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "the reply is written twice"
+  },
+  {
+   "digest": "rcv1:50dd0ba67497e25fb8743ede456a009814ecefce89a510ccb9b0de752aeaa925",
+   "fast": true,
+   "id": "P06",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "replies out of order in a concurrent wave"
+  },
+  {
+   "digest": "rcv1:68899c227dc830670904833be039b626764f176aa34fd4e1fe066fe935b14838",
+   "fast": false,
+   "id": "P07",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "provider unreachable at the first run, back for reconciliation"
+  },
+  {
+   "digest": "rcv1:36974b58575a024302f3a09489bb7af886bf1cf116cda1a6a8f12b31dc15fa38",
+   "fast": true,
+   "id": "V01",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree",
+    "no_effect_after_revocation"
+   ],
+   "title": "parked for approval, authority revoked, then approved"
+  },
+  {
+   "digest": "rcv1:9f5c81e01e2d8a833345a1879c64c8bcdb97967223766f21c5ba94b0e0892f75",
+   "fast": true,
+   "id": "V02",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree",
+    "no_effect_after_revocation"
+   ],
+   "title": "died after reserving, authority revoked while down"
+  },
+  {
+   "digest": "rcv1:5cad58c1cbecd0f7db2dc4360e8f0c896c44ac690b6d94f6926b456e18055192",
+   "fast": true,
+   "id": "W01",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "a seeded product line between reservation and recorded success (draw 1)"
+  },
+  {
+   "digest": "rcv1:d55bb76f4a605e3fe486c4c424e323c1d5588bafe5a087dba2b37b2a3ca1ddf0",
+   "fast": true,
+   "id": "W02",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "a seeded product line between reservation and recorded success (draw 2)"
+  },
+  {
+   "digest": "rcv1:80b80f71bae04d064a7c6904582cb303ccb6b9525a640cee923c33d0936d5ced",
+   "fast": false,
+   "id": "W03",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "a seeded product line between reservation and recorded success (draw 3)"
+  },
+  {
+   "digest": "rcv1:e8eb784235a5d2cb3d704066b38d7f3b792f234a0310843c97b9ce05ba8a3137",
+   "fast": false,
+   "id": "W04",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "a seeded product line between reservation and recorded success (draw 4)"
+  },
+  {
+   "digest": "rcv1:9c5a7db81a94b7b939574cf570078fd44bb2a99cd8dba7a7e7969ba989a84fe9",
+   "fast": false,
+   "id": "W05",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "a seeded product line between reservation and recorded success (draw 5)"
+  },
+  {
+   "digest": "rcv1:fb12f875509aa8ac5801b9c759c585ee6960610e6f3261639036ca4057ed180d",
+   "fast": false,
+   "id": "W06",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "a seeded product line between reservation and recorded success (draw 6)"
+  }
+ ]
+}
