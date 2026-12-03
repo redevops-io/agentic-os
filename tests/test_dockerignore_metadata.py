@@ -1,9 +1,10 @@
 """Repository-host metadata (CODEOWNERS, .github, ...) does not reach an image.
 
-`Dockerfile.projects` copies the whole build context (`COPY . /app`). Without an exclusion, `.github/CODEOWNERS` -- which names reviewers --
-lands in an image layer, and the publication privacy gate (scripts/release/image_gate.py) refuses that image. These checks keep the
-exclusion in place and keep every Dockerfile from naming such a path as a COPY source. They use a small matcher in the same style as
-tests/test_root_dockerfile.py; the real Docker matching was also checked (build context before and after) when the exclusion was added.
+A Dockerfile that copies the whole build context (`COPY . /app`) would, without an exclusion, put `.github/CODEOWNERS` -- which names
+reviewers -- in an image layer, and the publication privacy gate (scripts/release/image_gate.py) refuses such an image. No Dockerfile in the
+tree copies the whole context today (the published images copy named paths); these checks keep the exclusion in place anyway, keep every
+Dockerfile from naming such a path as a COPY source, and hold what the images do copy to the same rule. They use a small matcher in the same
+style as tests/test_root_dockerfile.py; the real Docker matching was also checked (build context before and after) when the exclusion was added.
 """
 from __future__ import annotations
 
@@ -72,9 +73,55 @@ def test_no_dockerfile_copies_repository_metadata_by_name():
                 assert not any(s.startswith(".github") or "CODEOWNERS" in s or s == ".mailmap" for s in sources), f"{f.relative_to(ROOT)}:{n}: {line.strip()}"
 
 
+WHOLE_CONTEXT = {".", "./", "*", "./*", "/"}
+
+
+def dockerfiles():
+    for f in sorted(ROOT.rglob("*")):
+        if f.is_file() and not SKIP & set(f.relative_to(ROOT).parts) and re.fullmatch(r"(?i)dockerfile.*", f.name) and f.suffix not in (".py", ".md"):
+            yield f
+
+
+def context_sources(dockerfile_text: str) -> list[str]:
+    """Every COPY/ADD source taken from the build context (`--from=` copies come from a stage or an image, not from the context)."""
+    out: list[str] = []
+    for line in re.sub(r"\\\r?\n", " ", dockerfile_text).splitlines():
+        m = re.match(r"\s*(?:COPY|ADD)\s+((?:--\S+\s+)*)(.+)", line, re.I)
+        if m and "--from=" not in m.group(1):
+            words = m.group(2).strip()
+            parts = re.findall(r'"([^"]*)"', words) if words.startswith("[") else words.split()
+            out += parts[:-1]
+    return out
+
+
+def test_the_whole_context_detector_sees_every_form_of_a_whole_context_copy():
+    for line in ("COPY . /app", "COPY . .", "ADD ./ /app", "COPY --chown=1:1 . /app", "copy * /app/", 'COPY [".", "/app"]', "COPY \\\n  . /app"):
+        assert WHOLE_CONTEXT & set(context_sources(line)), line
+    for line in ("COPY pyproject.toml ./", "COPY agentic_os ./agentic_os", "COPY --from=build . /app", "# COPY . /app"):
+        assert not WHOLE_CONTEXT & set(context_sources(line)), line
+
+
 def test_a_whole_context_copy_is_only_acceptable_while_the_exclusion_exists():
     pats = patterns((ROOT / ".dockerignore").read_text())
-    whole = [f.relative_to(ROOT).as_posix() for f in sorted(ROOT.glob("Dockerfile*"))
-             if re.search(r"(?mi)^\s*(?:COPY|ADD)\s+(?:--\S+\s+)*\.\s+\S+", f.read_text())]
-    assert whole, "Dockerfile.projects no longer copies the whole context: the exclusion may be simplified, then this check removed"
-    assert ignored(".github/CODEOWNERS", pats), f"{whole} copy the whole context, so .github must be excluded"
+    found = list(dockerfiles())
+    assert {"Dockerfile", "Dockerfile.projects"} <= {f.relative_to(ROOT).as_posix() for f in found}
+    whole = [f.relative_to(ROOT).as_posix() for f in found if WHOLE_CONTEXT & set(context_sources(f.read_text(errors="replace")))]
+    for rel in (".github/CODEOWNERS", ".github/workflows/tests.yml", "CODEOWNERS", ".mailmap", "AUTHORS"):
+        assert ignored(rel, pats), f"{rel} must stay out of every build context (whole-context copies now: {whole})"
+
+
+def test_what_the_published_images_copy_carries_no_repository_metadata():
+    """The two images that are published from the repository root copy named paths: expand them and hold every file to the rule."""
+    pats = patterns((ROOT / ".dockerignore").read_text())
+    for name in ("Dockerfile", "Dockerfile.projects"):
+        sources = context_sources((ROOT / name).read_text())
+        assert "pyproject.toml" in sources, f"{name}: the COPY sources were not read"
+        copied: list[str] = []
+        for src in sources:
+            base = ROOT / src
+            if base.is_dir():
+                copied += [p.relative_to(ROOT).as_posix() for p in base.rglob("*") if p.is_file() and not SKIP & set(p.relative_to(ROOT).parts)]
+            else:
+                copied.append(base.relative_to(ROOT).as_posix())
+        leaking = [rel for rel in copied if (METADATA_NAME.match(Path(rel).name) or rel.startswith(".github/")) and not ignored(rel, pats)]
+        assert not leaking, f"{name} would copy repository metadata into the image: {leaking}"
