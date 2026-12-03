@@ -114,7 +114,6 @@ OIDC_SIGNING_WORKFLOWS = {
 PUBLISH_ALLOWED_WORKFLOWS = {
     "oci-edge-sentinel.yml": "signed GHCR publish of the Edge Sentinel standalone image",
     "oci-maintenance-release.yml": "signed GHCR publish of a patch of already published runtime and Projects images, dispatched from main only and approved in the maintenance-release environment; never installers",
-    "oci-redevops-ts-bundle.yml": "signed GHCR publish of the combined bundle (Projects+Sidekick, redevops-qa, Edge Sentinel) OCI artifact",
     "oci-redevops-ts.yml": "signed GHCR publish of the single-pull bundle, from main only; container images and a compose artifact, never installers",
     "oci-release.yml": "signed GHCR publish of the runtime and Projects images, built from a release tag contained in main; never installers",
     "oci-redevops-projects.yml": "signed GHCR publish of the Projects UI standalone image (redevops-projects), gated on the UI source actually being published",
@@ -163,6 +162,17 @@ def test_the_bundle_publisher_runs_from_main_only_signs_by_digest_and_overwrites
     assert '[ "$GITHUB_REF" = "refs/heads/main" ]' in text and '[ "$CONFIRM" = "PUBLISH $TAG" ]' in text
     assert re.search(r'cosign sign --yes --recursive "ghcr\.io/redevops-io/redevops-projects@\$\{\{ steps\.build\.outputs\.digest \}\}"', text)
     assert "Refuse to overwrite an existing" in text and "contents: write" not in text
+
+
+def test_one_workflow_publishes_the_bundle_and_the_retired_one_is_gone_and_allowed_nowhere():
+    """oci-redevops-ts-bundle.yml published the same package from another branch, without verifying its signature or staging first. Retired
+    2026-12-03: the file is gone, no list lets it publish, and no other workflow publishes a compose application or names the package to push."""
+    retired = "oci-redevops-ts-bundle.yml"
+    assert not any(p.name == retired for p in workflows())
+    assert retired not in {**PUBLISH_ALLOWED_WORKFLOWS, **OIDC_SIGNING_WORKFLOWS, **READ_ONLY_SECRET_WORKFLOWS}
+    code = {p.name: "\n".join(l for l in p.read_text(encoding="utf-8").splitlines() if not l.lstrip().startswith("#")) for p in workflows()}
+    assert [n for n, c in code.items() if re.search(r"compose\b[^\n]*\bpublish\b[^\n]*--app", c)] == ["oci-redevops-ts.yml"]
+    assert not [n for n, c in code.items() if re.search(r"\b(uses|workflow run)\b[^\n]*oci-redevops-ts-bundle", c)]
 
 
 def test_the_release_image_publisher_builds_only_a_tag_contained_in_main_signs_it_and_overwrites_nothing():

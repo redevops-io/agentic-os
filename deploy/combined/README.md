@@ -58,6 +58,11 @@ BUNDLE_COMPOSE="docker compose -f oci://ghcr.io/redevops-io/redevops-ts@${DIGEST
 The signature covers the compose application, including the digest it pins for every image. It does not
 check those images' own signatures.
 
+**Only version tags are releases.** The publishing run pushes under a `staging-` tag first and puts the version
+tag on that same digest after it has signed and verified it. A `staging-` tag is not a release, even where its
+signature verifies; neither are the `sha256-` tags, which hold signatures and attestations. Install by a version
+tag, verified as above.
+
 redevops-qa and Edge Sentinel are the **same published images** as their own standalone installs
 (`ghcr.io/redevops-io/redevops-qa`, `ghcr.io/redevops-io/edge-sentinel`) — this bundle only adds Projects/Sidekick
 and the wiring between all three; it does not rebuild or replace either. Projects ships under its own

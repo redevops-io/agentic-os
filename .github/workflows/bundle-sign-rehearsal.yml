@@ -1,6 +1,7 @@
-# Runs the bundle publisher's own publish, sign and verify steps (.github/workflows/oci-redevops-ts.yml, read from the pull request) against a
-# registry on the runner's loopback interface, with a throwaway key and negative controls. No secret, no registry login and a read-only
-# token: it cannot publish. What it does not cover (keyless signing, the attestation, GHCR) is listed in scripts/release/bundle_sign_rehearsal.py.
+# Runs the bundle publisher's own job (.github/workflows/oci-redevops-ts.yml, read from the pull request: stage, privacy gate, sign, verify,
+# promote) against a registry on the runner's loopback interface, with a throwaway key and negative controls. No secret, no registry login
+# and a read-only token: it cannot publish. What it does not cover (keyless signing, the attestation, GHCR) is listed in
+# scripts/release/bundle_sign_rehearsal.py.
 name: bundle-sign-rehearsal
 on:
   pull_request:
@@ -9,13 +10,15 @@ on:
       - .github/workflows/oci-redevops-ts.yml
       - deploy/combined/compose.bundle.yml
       - scripts/release/bundle_sign_rehearsal.py
+      - scripts/release/bundle_tags.py
+      - scripts/release/privacy_scan.py
 permissions:
   contents: read
 jobs:
   rehearsal:
     name: local-registry rehearsal of the bundle signing
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
         with:
@@ -31,6 +34,16 @@ jobs:
             https://github.com/docker/compose/releases/download/v5.7.0/docker-compose-linux-x86_64
           chmod +x ~/.docker/cli-plugins/docker-compose
           docker compose version
+      - name: Install crane pinned to v0.22.1
+        env:
+          CRANE_SHA256: 0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/crane.tar.gz" \
+            https://github.com/google/go-containerregistry/releases/download/v0.22.1/go-containerregistry_Linux_x86_64.tar.gz
+          echo "${CRANE_SHA256}  $RUNNER_TEMP/crane.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/crane"
+          tar -xzf "$RUNNER_TEMP/crane.tar.gz" -C "$RUNNER_TEMP/crane" crane
+          echo "$RUNNER_TEMP/crane" >> "$GITHUB_PATH"
       # the same installer commit as the publisher, so the same cosign release
       - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6  # v4.1.2
       - name: Rehearse against a loopback registry

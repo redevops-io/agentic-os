@@ -1,12 +1,13 @@
 # Publishes the standalone image ghcr.io/redevops-io/redevops-projects, built from Dockerfile.projects on the
 # protected branch release/0.6.0. Manual dispatch only: a person types the confirmation.
-# Why this exists (2026-11-19): oci-redevops-ts-bundle.yml never rebuilds the three component images, it only
-# re-packages a Compose bundle around EXISTING ones; and the only prior publisher of this image, main's own
+# Why this exists (2026-11-19): the bundle publisher of the time (oci-redevops-ts-bundle.yml, since retired in
+# favour of oci-redevops-ts.yml) never rebuilt the three component images, it only
+# re-packaged a Compose bundle around EXISTING ones; and the only prior publisher of this image, main's own
 # oci-release.yml, builds from main's own (older, divergent) packaging/projects_ui.lock.json, never from
 # release/0.6.0's. There was no working path to publish a redevops-projects image that actually reflects this
 # branch's Projects UI pin (see packaging/PINS.md's 2026-11-19 entry) until this file.
 # Same shape as oci-edge-sentinel.yml (pinned actions, keyless signing, provenance, no overwrite, a smoke test
-# before signing), adapted to dispatch from release/0.6.0 directly (like oci-redevops-ts-bundle.yml) since this
+# before signing), adapted to dispatch from release/0.6.0 directly since this
 # product has no release-tag convention on this branch yet, and to validate the tag against pyproject.toml's own
 # version instead of a git tag.
 # Consumers verify with:
