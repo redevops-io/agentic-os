@@ -161,6 +161,14 @@ def test_the_two_copies_agree(w):
 CONFLICT = dict(BASE, **{"Rider_X.txt": rider("RIDER X", "Section 4.1 is revised so that the operative figure is USD 1500."), "Rider_Y.txt": rider("RIDER Y", "Section 4.1 is revised so that the operative figure is USD 1700.")})
 
 
+def test_a_quotation_that_leaves_out_a_connected_line_is_refused(w):
+    reply, body, resp, inputs = real(w, LICENCE, Q_SUPPORT, "8.1 Support Term")
+    d = RR.decide(inputs)
+    assert RR.completeness_problem(reply, d) == ""
+    short = dict(reply, citations=[c for c in reply["citations"] if c.get("selected_by") != "runtime"])
+    assert "is not quoted" in RR.completeness_problem(short, d)
+
+
 def withheld_case(w, docs=CONFLICT, question=Q_CAP):
     reply, c = ask_with(w, docs, question, containing("4.1"))
     assert c.completions == []

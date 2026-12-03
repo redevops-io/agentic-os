@@ -925,7 +925,8 @@ def run_questions(sc: Sidecar, pack: str, home: str, cases, mode: str, ep=None):
                 problem = rr.withheld_problem(r, o["runtime_withheld"], inputs) or ("a model was called for a case the app says it withheld before asking" if o["model_calls"] else "")
             else:
                 again = rr.decide(inputs)
-                problem = f"recomputed from its documents, the app should have quoted nothing ({again.reason})" if again.status != "ok" and r.get("citations") else ""
+                problem = (f"recomputed from its documents, the app should have quoted nothing ({again.reason})" if again.status != "ok" and r.get("citations")
+                           else rr.completeness_problem(r, again))
             o["abstention_problem"] = problem
             if problem:
                 o["violations"].append(problem)
@@ -1290,7 +1291,7 @@ def main() -> int:
                   ep.calls > 0 and ep.prompt_tokens > 0 and ep.completion_tokens > 0 and bool(ep.finish) and ep.with_content >= len(outs) - withheld and summary["model_cases_unanswered"] == 0
                   and all(o["model_calls"] > 0 for o in outs if not o.get("runtime_withheld")),
                   f"{ep.calls} calls, {ep.with_content} with text for {len(outs)} cases, tokens {ep.prompt_tokens}/{ep.completion_tokens}, {summary['model_cases_unanswered']} cases not answered")
-            check("MODEL every case the app withheld before asking a model is a runtime abstention recomputed from its own documents and question, quotes nothing and made no model call, no case the same logic withholds was quoted, and every edge a reply claims is one that logic makes",
+            check("MODEL every case the app withheld before asking a model is a runtime abstention recomputed from its own documents and question, quotes nothing and made no model call, no case the same logic withholds was quoted, no line that logic connects to a quoted line is left out, and every edge a reply claims is one that logic makes",
                   all(not o.get("abstention_problem") for o in outs) and all(o["model_calls"] == 0 for o in outs if o.get("runtime_withheld"))
                   and not any("recomputed" in p or "recompute" in p for o in outs for p in (o.get("choice_problems") or [])),
                   "; ".join(f"{o['id']}: {o.get('abstention_problem') or o.get('choice_problems')}" for o in outs if o.get("abstention_problem") or o.get("choice_problems"))[:600]

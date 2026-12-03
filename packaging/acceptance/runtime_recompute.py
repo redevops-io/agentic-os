@@ -51,6 +51,28 @@ def squash(text: str) -> str:
     return " ".join((text or "").split()).casefold()
 
 
+MIN_TRIGGER_CHARS = 40       # a shorter unit (a bare heading) can appear inside other text by name: it is required when connected, but does not by itself require others
+
+
+def completeness_problem(reply: dict, d) -> str:
+    """Why the quotations are not complete ("" when they are): every unit the runtime's logic connects to a unit that is quoted whole must be quoted whole as well."""
+    shown = [" ".join(str(c.get("passage") or "").split()) for c in reply.get("citations") or [] if isinstance(c, dict)]
+    if d.status != "ok" or not shown:
+        return ""
+
+    def text(ref) -> str:
+        return " ".join(d.units[ref].text.split())
+
+    def quoted(ref) -> bool:
+        return any(text(ref) in p for p in shown)
+    for ref, near in _module("amendments").neighbours(d.edges).items():
+        if len(text(ref)) >= MIN_TRIGGER_CHARS and quoted(ref):
+            for other in near:
+                if not quoted(other):
+                    return f"a line connected to a quoted line is not quoted (from {d.units[ref].path} to {d.units[other].path})"
+    return ""
+
+
 def edge_problems(reply: dict, inputs: dict, offered: dict, files: dict) -> list:
     """Why the edges a reply claims for its added lines are not edges the runtime's own logic makes from these documents: each must be, by rule and by the text and file of both lines, one of the recomputed
     verified edges (uniqueness over the whole folder included, which the text of the offer alone cannot show). ``offered``: identifier -> the line's text; ``files``: identifier -> its file."""
@@ -74,7 +96,9 @@ def edge_problems(reply: dict, inputs: dict, offered: dict, files: dict) -> list
         at, tt = squash(offered.get(a, "")), squash(offered.get(t, ""))
         if not at or not tt or not any((x in at or at in x) and (y in tt or tt in y) for x, y in pairs):
             bad.append(f"{a}->{t} ({e.get('rule')})")
-    return [f"edges that the runtime's logic does not make from these documents: {bad[:3]}"] if bad else []
+    out = [f"edges that the runtime's logic does not make from these documents: {bad[:3]}"] if bad else []
+    short = completeness_problem(reply, d)
+    return out + [short] if short else out
 
 
 def withheld_problem(reply: dict, claimed_reason: str, inputs) -> str:
