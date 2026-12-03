@@ -17,6 +17,10 @@ Because the runtime is event-sourced, this is also the durable **log/audit stora
 separate logging system. Both drivers are optional extras (``agentic-os[duckdb]`` /
 ``agentic-os[postgres]``); importing a backend without its driver raises a clear message.
 
+**Neither backend keeps a hash chain or a tail anchor**, so neither can prove its log is complete and unmodified, and neither offers
+``check_integrity``. The mission runtime records into them and reads from them, but REFUSES to replay, resume or dispatch a side
+effect from them (``mission.integrity.require_integrity``). To run missions, use the JSONL ``EventStore`` (chain and anchor).
+
 Use :func:`open_event_store` (honours ``MISSION_EVENT_BACKEND``) to select one; the default
 stays the zero-dependency in-memory/JSONL store, so existing deployments are unchanged.
 """
@@ -54,6 +58,9 @@ class _SubscriberMixin:
 
 class DuckDBEventStore(_SubscriberMixin):
     """Append-only ledger in an embedded DuckDB database (a file, or ``:memory:``)."""
+
+    INTEGRITY_UNAVAILABLE = ("the DuckDB backend keeps no hash chain or tail anchor; missions can be recorded and read here but not "
+                             "replayed, resumed or dispatched (use the JSONL EventStore)")
 
     def __init__(self, path: str = ":memory:"):
         try:
@@ -109,6 +116,9 @@ class DuckDBEventStore(_SubscriberMixin):
 
 class PostgresEventStore(_SubscriberMixin):
     """Append-only ledger in Postgres, with a DB-assigned sequence so many instances can share it."""
+
+    INTEGRITY_UNAVAILABLE = ("the Postgres backend keeps no hash chain or tail anchor; missions can be recorded and read here but not "
+                             "replayed, resumed or dispatched (use the JSONL EventStore)")
 
     def __init__(self, dsn: str):
         try:
@@ -210,7 +220,8 @@ def build_durable_event_store(store_path: str | None = None, dsn: str | None = N
     """Select a DURABLE event-store backend for a production assembler — **fail closed** if none is configured.
 
     Production reproducibility demands an EXPLICIT choice: ``MISSION_EVENT_BACKEND`` must be ``duckdb``
-    (recommended single-node) or ``postgres`` (shared / HA). We deliberately never pick a backend from
+    (single-node) or ``postgres`` (shared). Neither can prove its log's integrity today, so a runtime on either refuses to replay,
+    resume or dispatch (module docstring); a runtime that must act is given ``store=EventStore(path)``. We deliberately never pick a backend from
     whichever driver happens to be importable — *same code + different installed extras must not mean
     different persistence semantics*, which would defeat deterministic replay. ``memory`` / ``jsonl`` are
     development-only and are rejected here; inject an explicit ``store=`` for a test/embedded runtime.
@@ -221,6 +232,7 @@ def build_durable_event_store(store_path: str | None = None, dsn: str | None = N
         got = repr(raw) if raw else "unset"
         raise RuntimeError(
             "a production runtime needs an explicit durable event-store backend: set "
-            "MISSION_EVENT_BACKEND=duckdb (recommended single-node) or MISSION_EVENT_BACKEND=postgres "
-            f"(shared / HA) [got {got}]. memory/jsonl are development-only; pass store= to inject one.")
+            "MISSION_EVENT_BACKEND=duckdb or postgres, or pass store= to inject one "
+            f"[got {got}]. memory/jsonl are not selectable this way. duckdb and postgres cannot prove log integrity, so a "
+            "runtime on them refuses to replay or dispatch: pass store=EventStore(path) for a runtime that acts.")
     return open_event_store(backend, path=store_path, dsn=dsn)

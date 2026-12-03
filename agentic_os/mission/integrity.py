@@ -11,7 +11,8 @@ What this detects, and what it does not:
   re-chained edit; an anchor that is unreadable, malformed or (with a key configured) fails its MAC;
 * not an error: a log AHEAD of its anchor (the process stopped between appending and anchoring): the anchor is refreshed by the
   next append;
-* not detected: a log with no anchor yet (an anchor is created by the first append: trust on first use); and a writer who can
+* not detected: a log with no anchor yet (an anchor is created by the first append: trust on first use; a log sealed with a format
+  epoch, ``EventStore.seal_epoch``, is the exception and is refused without its anchor); and a writer who can
   write BOTH the log and its anchor, who can rewrite both consistently. With ``AGENTIC_OS_ANCHOR_KEY`` set the anchor carries an
   HMAC-SHA256, so that writer must also hold the key. The anchor is only as strong as its distance from the log's writer:
   keep it on another file system or host, on append-only or write-once storage, or copy its head into a system the log's writer
@@ -19,6 +20,11 @@ What this detects, and what it does not:
   writer.
 
 Nothing here requires a secret: without a key the anchor is a plain checkpoint.
+
+**The check is mandatory** (``require_integrity``): a mission is replayed or resumed, and a side effect dispatched on the strength of
+the log, only when the store can PROVE the log's integrity and the proof succeeds. A store with no ``check_integrity`` (including a
+wrapper that does not forward it), a file log opened without its anchor, a check that raises or answers with anything but an
+``IntegrityReport``: all are refusals, in every execution profile. Reading a log is not refused.
 """
 from __future__ import annotations
 
@@ -43,13 +49,55 @@ class LogIntegrityError(IntegrityError):
     """The event log is shorter than, or disagrees with, its anchor, or the anchor itself is invalid."""
 
 
+class LogUnverifiedError(LogIntegrityError):
+    """Replay, resume or dispatch was refused: the event log's integrity could not be proven, or its check failed."""
+
+    status = ""                 # the refusing report's status; "unavailable" = the store offers no proof at all
+
+
 @dataclass(frozen=True)
 class IntegrityReport:
     ok: bool
-    status: str                 # unanchored | ok | lagging | truncated | mismatch | invalid | chain
+    status: str                 # unanchored | ok | lagging | truncated | mismatch | invalid | chain (| unavailable: no proof at all)
     reason: str = ""
     count: int = 0              # records in the log
     anchored: int = 0           # records the anchor vouches for (0 when there is no anchor)
+    truncation_detectable: bool = True      # False: a durable log read without an anchor, so a cut-off end cannot be noticed
+
+
+def prove_integrity(store, mission_id: "str | None" = None) -> IntegrityReport:
+    """What ``store`` can PROVE about its log right now. ``ok`` is True only for a positive proof: the store has a
+    ``check_integrity``, it ran, it answered with an ``IntegrityReport`` that passed, and the log is one whose truncation it can
+    notice. Everything else is a report with ``ok`` False and a readable reason; nothing is skipped and nothing raises."""
+    name = type(store).__name__
+    try:
+        check = getattr(store, "check_integrity", None)
+        if not callable(check):
+            why = getattr(store, "INTEGRITY_UNAVAILABLE", "") or ("it has no check_integrity (a wrapper around an event store must "
+                                                                   "forward the wrapped store's check_integrity)")
+            return IntegrityReport(False, "unavailable", f"{name} cannot prove the log's integrity: {why}")
+        rep = check(mission_id)
+    except Exception as e:  # noqa: BLE001 - a check that cannot run is a failed check
+        return IntegrityReport(False, "invalid", f"the integrity check of {name} could not run: {type(e).__name__}: {e}")
+    if not isinstance(rep, IntegrityReport):
+        return IntegrityReport(False, "unavailable", f"{name}.check_integrity did not answer with an IntegrityReport")
+    if rep.ok is not True:
+        return rep if rep.ok is False else IntegrityReport(False, "invalid", f"{name}.check_integrity gave no clear verdict")
+    if rep.truncation_detectable is not True:
+        return IntegrityReport(False, "unavailable", f"{name} was opened without a tail anchor, so records cut off the end of the log "
+                                                     "cannot be detected", rep.count, rep.anchored, False)
+    return rep
+
+
+def require_integrity(store, mission_id: "str | None", action: str, *, error: "type[Exception]" = LogUnverifiedError) -> IntegrityReport:
+    """Raise ``error`` unless ``prove_integrity`` succeeds. Call it BEFORE anything is written or sent."""
+    rep = prove_integrity(store, mission_id)
+    if not rep.ok:
+        refusal = error(f"{mission_id or 'event log'}: {action} refused: the event log failed its integrity check "
+                        f"({rep.status}): {rep.reason}")
+        refusal.status = rep.status
+        raise refusal
+    return rep
 
 
 def anchor_key_from_env(env=None) -> "bytes | None":

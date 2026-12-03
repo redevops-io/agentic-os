@@ -52,7 +52,7 @@ from .types import (
 from .context_view import epoch_from_refs, plan_fingerprint
 from .policy import MissionPolicy
 from .authority_policy import AuthorityTestPolicy
-from .integrity import IntegrityError
+from .integrity import IntegrityError, LogUnverifiedError, require_integrity
 from .principal import ALL_TENANTS, AuthenticatedPrincipal, PrincipalError, PrincipalRequired, default_issuer
 
 import hashlib as _hashlib
@@ -179,6 +179,10 @@ class ReplayError(Exception):
     the rebuilt ContextEpoch does not match what was sealed at execution time (e.g. templates/registry
     drifted). Fail closed: replay must reproduce the original, or say it cannot. Re-planning against
     changed inputs is the separate, explicit ``re_evaluate`` operation, never a silent fallback here."""
+
+
+class ReplayRefusedUnverified(ReplayError, LogUnverifiedError):
+    """Replay, resume or dispatch was refused because the event log's integrity could not be proven or its check failed."""
 
 
 def _evidence_refs(evidence: Any) -> list[str]:
@@ -318,7 +322,12 @@ class MissionRuntime:
         self.max_concurrency = max(1, int(_os.getenv("AGENTIC_OS_MISSION_CONCURRENCY") or max_concurrency))
         # below this fused-belief confidence (or on conflict) an input is disambiguated, not trusted
         self.disambiguation_confidence = disambiguation_confidence
-        self.store = store or EventStore()
+        self.store = EventStore() if store is None else store        # `or` would swap an empty-looking store for a blank one
+        if not callable(getattr(self.store, "check_integrity", None)):
+            import logging as _logging
+            _logging.getLogger(__name__).warning(
+                "%s has no check_integrity: this runtime can record and read missions but will REFUSE to replay, resume or "
+                "dispatch them", type(self.store).__name__)
         self.planner = planner or TemplatePlanner()
         self.scheduler = scheduler or TopoScheduler()
         self.policy = policy or SchedulePolicy()
@@ -350,6 +359,7 @@ class MissionRuntime:
         self._missions: dict[str, Mission] = {}
         self._run_locks: dict[str, threading.RLock] = {}
         self.quarantined: dict[str, str] = {}      # in-flight missions that could not be restored on start
+        self.unverified: dict[str, str] = {}       # the subset held back because the log's integrity could not be proven
         self._run_locks_guard = threading.Lock()
         #: Node ids whose approval predates capability scoping. Surfaced by
         #: `approval_scope` so replay evidence does not imply an old event
@@ -377,6 +387,12 @@ class MissionRuntime:
             from .fork_join import ForkJoinController  # noqa: PLC0415 - lazy: forks are opt-in
             fc = self._forks = ForkJoinController(self)
         return fc
+
+    # ── log integrity (mandatory) ─────────────────────────────────────────────
+    def _require_log_integrity(self, mission_id: str, action: str) -> None:
+        """Refuse ``action`` unless the store PROVES the log's integrity right now (``integrity.require_integrity``). Called before
+        anything is written or sent: at replay, at every resume path, and again immediately before each dispatch."""
+        require_integrity(self.store, mission_id, action, error=ReplayRefusedUnverified)
 
     # ── world state ──────────────────────────────────────────────────────────
     def _world(self, mission_id: str) -> WorldState:
@@ -794,6 +810,7 @@ class MissionRuntime:
         if m.state in (MissionState.FAILED, MissionState.COMPENSATION_FAILED,
                        MissionState.SUCCEEDED, MissionState.CANCELLED):
             return m
+        self._require_log_integrity(mission_id, "running the mission")
         if self.repo.pending_reconciliation(mission_id) and not self._independent_work(mission_id, self._plans[mission_id]):
             # A dispatched node's outcome is unknown and nothing independent of it can run: wait. Derived from the log (not from
             # `m.state`), so a restart, a suspend/resume or any state overwrite cannot skip it, and it writes nothing while waiting.
@@ -1268,6 +1285,7 @@ class MissionRuntime:
         with self._run_lock(mission_id):
             m = self._missions[mission_id]
             plan = self._plans[mission_id]
+            self._require_log_integrity(mission_id, "reconciling a step")        # before the ledger moves
             if ":fork:" in node_id and self.forks.owns(mission_id, node_id):
                 # a fork branch is reconciled under the same contract; the fork controller applies it to the branch and resumes the fork
                 return self.forks.reconcile_branch(m, mission_id, node_id, executed=executed, evidence=ev, actor=actor,
@@ -1514,6 +1532,7 @@ class MissionRuntime:
         if refused is not None:
             self._block_authority(m, node, refused)
             return False
+        self._require_log_integrity(m.id, f"dispatching {node.capability}")     # before the reservation and the dispatch record
         # The reservation is taken BEFORE the dispatch is recorded: a refused re-dispatch must not look like another attempt, or the
         # attempt count (restored from these events on restart) would drift and the next re-gate could miss the unresolved reservation.
         claims = self._lease_dispatched(m, node, inputs)
@@ -1683,6 +1702,8 @@ class MissionRuntime:
         # Concurrent path: resolve inputs from the current (stable) world snapshot and emit the dispatch
         # events in node order, then invoke operators concurrently, then commit results in node order.
         import concurrent.futures as _cf
+        # once for the wave, before the first dispatch record: refusing halfway would leave earlier nodes marked sent but never sent
+        self._require_log_integrity(m.id, "dispatching a wave")
         prepared = []
         for node in nodes:
             if self._inputs_unavailable(m, plan, node):
@@ -1999,6 +2020,7 @@ class MissionRuntime:
     def _approve_locked(self, mission_id: str, node_id: str, decision: str = "approve",
                         edit: dict | None = None, actor: str = "", principal=None) -> Mission:
         self._require_execution_authority(mission_id)     # replay boundary (top of the locked body: forks and direct callers pass here too)
+        self._require_log_integrity(mission_id, "deciding an approval")
         m = self._missions[mission_id]
         ident = self._operator_identity(mission_id, principal, actor, "approve")
         # fork-branch approvals are handled (and fail closed) by the fork controller, before the generic guards
@@ -2151,6 +2173,7 @@ class MissionRuntime:
             raise ValueError("compensation needs a stated reason of at least a few words")
         with self._run_lock(mission_id):
             self._require_execution_authority(mission_id, principal=principal)
+            self._require_log_integrity(mission_id, "compensation")
             ident = self._operator_identity(mission_id, principal, "", "compensate")
             if principal is None:
                 self.store.append("PrincipalRefused", mission_id, {"action": "compensate", "reason": "unauthenticated", "claimed_id": ""})
@@ -2188,6 +2211,7 @@ class MissionRuntime:
         Raises compensation_runner.InterventionError (-> 409) on a wrong state or nothing to do."""
         from .compensation_runner import InterventionError, intervene  # noqa: PLC0415
         m = self._missions[mission_id]
+        self._require_log_integrity(mission_id, "a compensation intervention")
         ident = self._operator_identity(mission_id, principal, actor, f"compensation.{action}")
         if m.state not in (MissionState.COMPENSATION_FAILED, MissionState.FAILED):
             raise InterventionError(f"mission is {m.state.value}; compensation interventions apply to a failed mission")
@@ -2243,8 +2267,11 @@ class MissionRuntime:
     # ── cockpit views (P6: the human-facing shell) ─────────────────────────────
     def missions(self) -> list[dict]:
         """All missions + state, flagged if a human task is waiting (the cockpit list)."""
-        rows = [r for r in self.repo.list_missions() if r["id"] not in self.quarantined]
+        # a mission held back because the log could not be proven stays listed, with the reason: it must never just vanish
+        rows = [r for r in self.repo.list_missions() if r["id"] not in self.quarantined or r["id"] in self.unverified]
         for r in rows:
+            if r["id"] in self.unverified:
+                r["unavailable"] = self.unverified[r["id"]]
             r["awaiting_human"] = self.repo.pending_human(r["id"]) is not None
             r["awaiting_reconciliation"] = bool(self.repo.pending_reconciliation(r["id"]))
         return rows
@@ -2338,6 +2365,7 @@ class MissionRuntime:
 
     def resume(self, mission_id: str, *, actor: str = "", principal=None) -> Mission:
         self._require_execution_authority(mission_id, principal=principal)
+        self._require_log_integrity(mission_id, "resuming")
         ident = self._operator_identity(mission_id, principal, actor, "resume")
         m = self._missions[mission_id]
         if m.state != MissionState.PAUSED:
@@ -2523,13 +2551,12 @@ class MissionRuntime:
         manufacturing an unrecorded one — one keeps a narrow permission alive,
         the other invents a broad one.
         """
-        check = getattr(self.store, "check_integrity", None)
-        if check is not None:                              # a log cut off at the end, or rewritten behind its anchor, is not replayed
-            rep = check(mission_id)
-            if not rep.ok:
-                raise ReplayError(f"{mission_id}: the event log failed its integrity check ({rep.status}): {rep.reason}")
+        # a log that cannot be proven whole and unmodified is not replayed: no check and a failed check both refuse
+        self._require_log_integrity(mission_id, "replay")
         goal = self.repo.goal(mission_id)
-        created = next(e for e in self.store.for_mission(mission_id) if e.type == "MissionCreated")
+        created = next((e for e in self.store.for_mission(mission_id) if e.type == "MissionCreated"), None)
+        if created is None:
+            raise ReplayError(f"{mission_id}: the log holds no MissionCreated record for this mission; there is nothing to replay")
         recorded = created.payload.get("policy_refs")
         if policy_refs is None and recorded is None:
             raise UnrecoverableAuthority(
@@ -2733,6 +2760,7 @@ class MissionRuntime:
         itself execute; the new plan runs through the normal ``run()`` gates."""
         m = self._missions.get(mission_id) or self.rehydrate(mission_id)
         self._require_execution_authority(mission_id, need="reexecute")   # a new program needs the re-execute grant
+        self._require_log_integrity(mission_id, "re-planning")
         before = self._last_plan_meta(mission_id) or {}
         old_fp, old_epoch = before.get("plan_fingerprint", ""), m.context_epoch_id
         # adopt the current evidence identity (re-sealed intent = Discovery re-ran against new evidence)
@@ -2894,6 +2922,7 @@ class MissionRuntime:
             raise ValueError("action must be resume or reexecute")
         if mission_id not in self._missions:
             raise KeyError(mission_id)
+        self._require_log_integrity(mission_id, "authorizing a resume")
         who = getattr(principal, "id", "") or ""
         if not self.principal_verifier().verify(principal):
             self.store.append("ReplayRefused", mission_id, {"actor": who, "scope": str(scope)[:64], "action": action,

@@ -43,12 +43,28 @@ def _mission_index(store) -> "dict[str, list[Event]]":
         return idx
 
 
+# ── log format and epoch marker ──
+# Format 1 is a log with no marker. Format 2 is a log that carries a marker record, written once by ``EventStore.seal_epoch`` (for
+# example at the end of a data migration). The record names an EPOCH, and its line deliberately has none of the ``type`` /
+# ``mission_id`` / ``payload`` keys that earlier readers require, so a kernel that predates markers fails to load the log instead
+# of reading or appending to it. This kernel and later ones refuse a format they do not know, and a sealed log whose epoch the
+# opener did not name.
+LOG_FORMAT = 2
+MARKER_KEY = "log_marker"
+MARKER_TYPE = "LogFormatMarker"         # the in-memory event type of a marker record; ``append`` refuses it
+
+
 @runtime_checkable
 class EventStoreProtocol(Protocol):
     """The append-only event-log interface the kernel depends on. Implementations are interchangeable so long
     as append/fold semantics match: ``EventStore`` (a.k.a. ``JsonlEventStore``) for a durable log (in-memory +
     optional JSONL sink, Postgres in production), ``MemoryEventStore`` for fast, isolated in-memory replay in
-    tests. Runtime actors type their dependency as this Protocol, never a concrete backend."""
+    tests. Runtime actors type their dependency as this Protocol, never a concrete backend.
+
+    **Integrity is not one of these five methods but is required to ACT on a log**: a store must also offer
+    ``check_integrity(mission_id=None) -> IntegrityReport``, or the runtime refuses to replay, resume or dispatch from it
+    (``mission.integrity.require_integrity``). A wrapper around a store must forward it. A store that keeps no hash chain or anchor
+    must not offer it."""
 
     def append(self, type: str, mission_id: str, payload: dict[str, Any]) -> "Event": ...
     def subscribe(self, cb: Callable[["Event"], None]) -> None: ...
@@ -115,13 +131,16 @@ class EventStore:
     startup so a restart can rebuild every mission's state (the durability guarantee)."""
 
     def __init__(self, path: str | None = None, *, anchor: bool = True, anchor_path: str | None = None,
-                 anchor_key: "bytes | None" = None, strict: bool = True):
+                 anchor_key: "bytes | None" = None, strict: bool = True, expected_epoch: "str | None" = None):
         """``anchor``: keep a tail anchor next to the log (``<path>.anchor``, or ``anchor_path``): after every append the record
         count, last sequence and running head hash are replaced atomically, so records cut off the END of the log are detected when
         it is opened (see mission/integrity.py for what that does and does not protect against). ``anchor_key`` (default
         ``$AGENTIC_OS_ANCHOR_KEY``, optional) adds an HMAC. ``strict``: opening a log that disagrees with its anchor raises
         ``LogIntegrityError``; non-strict opens it for inspection, refuses every append, and ``reanchor()`` is the explicit way to
-        accept it as it is."""
+        accept it as it is.
+
+        ``expected_epoch``: the log epoch this opener was written for (see ``seal_epoch``). A sealed log opens for use only when its
+        epoch is named here, and a log that does not carry the named epoch (an unsealed or restored older copy) is refused."""
         self._events: list[Event] = []
         self._seq = 0
         self._lock = threading.Lock()
@@ -134,6 +153,13 @@ class EventStore:
                         if (path and anchor) else None)
         self._anchor_warned = False
         self._shrunk = False                  # set when the file is found shorter than what was already read (see _read_tail)
+        self._expected_epoch = expected_epoch
+        self.log_format = 1                   # 2 once a format marker has been read or written
+        self.log_epoch = ""                   # the epoch of the last format marker
+        self._marker_problem = ""             # a marker record that is malformed or does not hash to itself
+        self._opened_epoch: "str | None" = None      # the epoch found at open: another writer sealing afterwards stops this one
+        self._sealed_here = False             # this very store sealed the log
+        self._anchor_seen = False             # this store has read or written an anchor, so a missing one is not "first use"
         self.integrity = IntegrityReport(True, "unanchored", "no anchor configured" if self._anchor is None else "")
         rec, bad = None, None
         if self._anchor is not None:
@@ -146,15 +172,47 @@ class EventStore:
         if path and os.path.exists(path):
             with self._lock:
                 self._read_tail()
+        self._opened_epoch = self.log_epoch
         if self._anchor is not None:
             self.integrity = self._check_anchor(rec, bad)
-            if not self.integrity.ok and strict:
-                raise LogIntegrityError(f"{path}: {self.integrity.reason}")
+        self.integrity = self._boundary_report() or self.integrity
+        if not self.integrity.ok and strict:
+            raise LogIntegrityError(f"{path}: {self.integrity.reason}")
+
+    def _boundary_report(self) -> "IntegrityReport | None":
+        """The format and epoch rules: a refusal report, or None when they allow this opener to use the log."""
+        why, status = "", "invalid"
+        if self._marker_problem:
+            why = self._marker_problem
+        elif self.log_format > LOG_FORMAT:
+            why = (f"this log is in format {self.log_format}, which this kernel does not know (it reads up to {LOG_FORMAT}): "
+                   "use a later kernel")
+        elif self._opened_epoch is not None and self.log_epoch != self._opened_epoch:
+            why, status = (f"the log was sealed under epoch {self.log_epoch!r} by another writer after this store opened it: "
+                           "reopen it naming that epoch"), "mismatch"
+        elif self._expected_epoch is not None and self.log_epoch != self._expected_epoch:
+            why, status = (f"this opener expects log epoch {self._expected_epoch!r} but the log "
+                           + (f"carries {self.log_epoch!r}" if self.log_epoch else "carries no epoch marker")), "mismatch"
+        elif self.log_epoch:
+            if self._expected_epoch is None and not self._sealed_here:
+                why, status = (f"the log is sealed under epoch {self.log_epoch!r} and this opener did not name it "
+                               "(expected_epoch=)"), "mismatch"
+            elif self._anchor is None or not os.path.exists(self._anchor.path):
+                why = "the log is sealed, and a sealed log is not usable without its anchor"
+        if not why:
+            return None
+        return IntegrityReport(False, status, why, len(self._events), 0)
 
     def _read_tail(self) -> int:
         """Fold records written past ``_offset`` (by any process) into memory. A final line without a newline is
         accepted when it is a complete record, and left alone when it is a torn write. Caller holds ``_lock``."""
-        if not self._path or not os.path.exists(self._path):
+        if not self._path:
+            return 0
+        if not os.path.exists(self._path):
+            if self._offset:                        # deleted behind this store: as much a truncation as a shorter file
+                self._shrunk = True
+                self.integrity = IntegrityReport(False, "truncated", "the log file is gone: it was deleted or moved",
+                                                 len(self._events), len(self._events))
             return 0
         added = 0
         with open(self._path, "rb") as fh:
@@ -182,16 +240,38 @@ class EventStore:
             if not line:
                 continue
             d = json.loads(line.decode("utf-8"))
-            ev = Event(type=d["type"], mission_id=d["mission_id"], payload=d["payload"],
-                       seq=d["seq"], ts=d["ts"], prev=d.get("prev", ""), hash=d.get("hash", ""))
+            if self.log_epoch and (not d.get("hash") or d.get("seq", 0) <= self._seq):
+                # every writer of a sealed log hashes its records and continues its numbering: this one did not see the marker
+                self._marker_problem = (f"a record written after the log was sealed does not follow it (seq {d.get('seq')}): a writer "
+                                        "that never saw the marker appended to this log")
+            if MARKER_KEY in d:
+                ev = self._read_marker(d)
+            else:
+                ev = Event(type=d["type"], mission_id=d["mission_id"], payload=d["payload"],
+                           seq=d["seq"], ts=d["ts"], prev=d.get("prev", ""), hash=d.get("hash", ""))
             self._events.append(ev)
             self._extend_head(ev)
-            if d.get("hash"):
-                self._heads[d["mission_id"]] = d["hash"]
-            self._seq = max(self._seq, d["seq"])
+            if ev.hash:
+                self._heads[ev.mission_id] = ev.hash
+            self._seq = max(self._seq, ev.seq)
             added += 1
         self._offset += consumed
         return added
+
+    def _read_marker(self, d: dict) -> "Event":
+        """A format marker record as an event, applying its format and epoch to this store."""
+        body = d[MARKER_KEY]
+        ev = Event(type=MARKER_TYPE, mission_id="", payload=body, seq=d["seq"], ts=d["ts"], prev=d.get("prev", ""),
+                   hash=d.get("hash", ""))
+        fmt = body.get("format") if isinstance(body, dict) else None
+        epoch = body.get("epoch") if isinstance(body, dict) else None
+        if not isinstance(fmt, int) or isinstance(fmt, bool) or fmt < 2 or not isinstance(epoch, str) or not epoch:
+            self._marker_problem = f"the format marker at seq {ev.seq} is malformed"
+        elif ev.hash != entry_hash(ev.prev, ev.seq, ev.ts, ev.type, ev.mission_id, ev.payload):
+            self._marker_problem = f"the format marker at seq {ev.seq} was modified"
+        else:
+            self.log_format, self.log_epoch = max(self.log_format, fmt), epoch
+        return ev
 
     def _extend_head(self, ev: "Event") -> None:
         """Fold one event into the running head over the whole log (its chain hash, or a hash of its content if it predates chaining)."""
@@ -211,7 +291,10 @@ class EventStore:
         if bad is not None:
             return IntegrityReport(False, "invalid", str(bad), n, 0)
         if rec is None:
+            if self._anchor_seen:
+                return IntegrityReport(False, "invalid", "the log's anchor has disappeared since this store used it", n, 0)
             return IntegrityReport(True, "unanchored", "no anchor yet: the first append creates one", n, 0)
+        self._anchor_seen = True
         k = rec["count"]
         if n < k:
             return IntegrityReport(False, "truncated", f"the log was truncated: it has {n} record(s) but its anchor vouches for {k} "
@@ -237,8 +320,11 @@ class EventStore:
             self._read_tail()
             if self._shrunk:
                 return self.integrity
+            boundary = self._boundary_report()
+            if boundary is not None:
+                return boundary
             if self._anchor is None:
-                return IntegrityReport(True, "unanchored", "no anchor configured", len(self._events), 0)
+                return IntegrityReport(True, "unanchored", "no anchor configured", len(self._events), 0, not self._path)
             return self._check_anchor(rec, bad)
 
     def check_integrity(self, mission_id: str | None = None) -> IntegrityReport:
@@ -252,18 +338,22 @@ class EventStore:
                 bad = e
         with self._lock:
             self._read_tail()
+            if self._shrunk:
+                return self.integrity
+            boundary = self._boundary_report()
+            if boundary is not None:
+                return boundary
             if self._anchor is not None:
                 rep = self._check_anchor(rec, bad)
                 if not rep.ok:
                     return rep
-            elif self._shrunk:
-                return self.integrity
-            else:
-                rep = IntegrityReport(True, "unanchored", "no anchor configured", len(self._events), 0)
+            else:        # a file log read without its anchor cannot notice a cut-off end; an in-memory log has no file to cut
+                rep = IntegrityReport(True, "unanchored", "no anchor configured", len(self._events), 0, not self._path)
             events = [e for e in self._events if mission_id is None or e.mission_id == mission_id]
             chain = verify_chain(events)
         if not chain.ok:
-            return IntegrityReport(False, "chain", f"{chain.reason} (seq {chain.first_bad_seq})", rep.count, rep.anchored)
+            return IntegrityReport(False, "chain", f"{chain.reason} (seq {chain.first_bad_seq})", rep.count, rep.anchored,
+                                   rep.truncation_detectable)
         return rep
 
     def _write_anchor(self) -> None:
@@ -279,6 +369,7 @@ class EventStore:
                 logging.getLogger(__name__).warning("event log anchor %s could not be written (%s): tail truncation of %s is not detectable",
                                                     self._anchor.path, e, self._path)
             return
+        self._anchor_seen = True
         self.integrity = IntegrityReport(True, "ok", "", n, n)
 
     def reanchor(self) -> None:
@@ -291,7 +382,9 @@ class EventStore:
             n = len(self._events)
             self._anchor.write({"count": n, "last_seq": self._events[-1].seq if n else 0,
                                 "head": self._log_heads[-1] if n else GENESIS}, fsync=_fsync_enabled())
+            self._anchor_seen = True
             self.integrity = IntegrityReport(True, "ok", "", n, n)
+            self.integrity = self._boundary_report() or self.integrity      # an anchor never overrides the format/epoch rules
 
     def _load(self) -> None:
         with self._lock:
@@ -304,17 +397,46 @@ class EventStore:
             return self._read_tail()
 
     def append(self, type: str, mission_id: str, payload: dict[str, Any]) -> Event:
+        if type == MARKER_TYPE:
+            raise ValueError(f"{MARKER_TYPE} is written only by seal_epoch()")
+        return self._append(type, mission_id, payload)
+
+    def seal_epoch(self, epoch: str) -> Event:
+        """Write the format marker that opens a new EPOCH of this log: an explicit step (the end of a data migration). From then on
+        a kernel that predates markers cannot load the log, and this one uses it only for an opener that names the epoch
+        (``expected_epoch=``). The log must be a verified, anchored file log; a log that has records but no anchor is not sealed
+        until someone has accepted it with ``reanchor()``. Stop every other writer first."""
+        if not isinstance(epoch, str) or not epoch.strip() or len(epoch) > 128:
+            raise ValueError("an epoch is a non-empty string of at most 128 characters")
+        if not self._path or self._anchor is None:
+            raise IntegrityError("only a file log with an anchor can be sealed")
+        rep = self.check_integrity()
+        if not rep.ok:
+            raise LogIntegrityError(f"{self._path}: not sealed: {rep.reason}")
+        if rep.status == "unanchored":
+            if rep.count:
+                raise LogIntegrityError(f"{self._path}: not sealed: the log has records but no anchor; accept it with reanchor() first")
+            self.reanchor()
+        return self._append(MARKER_TYPE, "", {"format": LOG_FORMAT, "epoch": epoch}, marker=True)
+
+    def _refuse_write(self) -> None:
+        """Raise when this log may not be written to. Caller holds ``_lock``."""
+        rep = self.integrity if not self.integrity.ok else self._boundary_report()
+        if rep is None:
+            return
+        hint = " (reanchor() accepts the log as it is)" if rep.status in ("truncated", "mismatch") and not self.log_epoch else ""
+        raise LogIntegrityError(f"{self._path}: {rep.reason}; nothing was written{hint}")
+
+    def _append(self, type: str, mission_id: str, payload: dict[str, Any], *, marker: bool = False) -> Event:
         with self._lock:
-            if not self.integrity.ok:
-                raise LogIntegrityError(f"{self._path}: {self.integrity.reason}; nothing was written (reanchor() accepts the log as it is)")
+            self._refuse_write()
             if self._path:
                 # The exclusive inter-process lock is taken on the log file itself (no sidecar file), so
                 # read-only parent directories and single-file bind mounts work.
                 _files.touch_private(self._path)           # Windows: the log is created private, never under the parent's ACL
                 with open(self._path, "ab") as fh, _locks.locked(fh):     # flock on POSIX, LockFileEx on Windows; no lock means no append
                     self._read_tail()                      # see other writers' events first, so seq is global
-                    if not self.integrity.ok:              # the file was cut behind us just now: nothing is written at the old offset
-                        raise LogIntegrityError(f"{self._path}: {self.integrity.reason}; nothing was written")
+                    self._refuse_write()                   # cut or sealed behind us just now: nothing is written
                     size = os.fstat(fh.fileno()).st_size
                     prefix = b""
                     if size > self._offset:                # a torn partial record from a crashed writer
@@ -324,9 +446,9 @@ class EventStore:
                     ev = Event(type=type, mission_id=mission_id, payload=to_jsonable(payload), seq=self._seq + 1)
                     ev.prev = self._heads.get(mission_id, "")
                     ev.hash = entry_hash(ev.prev, ev.seq, ev.ts, ev.type, ev.mission_id, ev.payload)
-                    line = prefix + (json.dumps({"seq": ev.seq, "ts": ev.ts, "type": ev.type,
-                                                 "mission_id": ev.mission_id, "payload": ev.payload,
-                                                 "prev": ev.prev, "hash": ev.hash}) + "\n").encode("utf-8")
+                    body = ({"seq": ev.seq, "ts": ev.ts, MARKER_KEY: ev.payload} if marker else
+                            {"seq": ev.seq, "ts": ev.ts, "type": ev.type, "mission_id": ev.mission_id, "payload": ev.payload})
+                    line = prefix + (json.dumps({**body, "prev": ev.prev, "hash": ev.hash}) + "\n").encode("utf-8")
                     fh.write(line)                         # a failed write leaves memory untouched
                     fh.flush()
                     if _fsync_enabled():
@@ -336,6 +458,9 @@ class EventStore:
                     self._heads[mission_id] = ev.hash
                     self._events.append(ev)
                     self._extend_head(ev)
+                    if marker:                             # this store sealed it, so it knows the epoch it is writing
+                        self.log_format, self.log_epoch = LOG_FORMAT, ev.payload["epoch"]
+                        self._opened_epoch, self._expected_epoch, self._sealed_here = self.log_epoch, None, True
                     if self._anchor is not None:
                         self._write_anchor()               # after the event is durable, inside the cross-process lock
             else:

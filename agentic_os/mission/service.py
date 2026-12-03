@@ -9,6 +9,7 @@ from __future__ import annotations
 from .api import build_router, build_capabilities_router, build_cockpit_router
 from .executor import Executor
 from .factory import default_planner
+from .integrity import LogIntegrityError, LogUnverifiedError
 from .operator_sdk import LocalOperatorClient
 from .planner import Planner
 from .runtime import MissionRuntime
@@ -39,6 +40,9 @@ def rehydrate_in_flight(rt: MissionRuntime, strict: bool | None = None) -> list[
     plan that no longer reproduces) is logged and quarantined (``rt.quarantined[id] = reason`` plus one
     ``MissionQuarantined`` event) and never granted authority it cannot prove; every other mission is restored.
     ``strict=True`` (or ``AGENTIC_OS_REHYDRATE_STRICT=1``) raises ``RehydrateFailed`` instead.
+
+    A mission refused because the store CANNOT prove its log's integrity at all (no ``check_integrity``) is also recorded in
+    ``rt.unverified``: it stays listed with the reason, is logged as an error, and no event is written.
     """
     import logging
     import os
@@ -65,12 +69,28 @@ def rehydrate_in_flight(rt: MissionRuntime, strict: bool | None = None) -> list[
             reason = f"{type(e).__name__}: {e}"
             failed.append(f"{mid}: {reason}")
             quarantined[mid] = reason
+            if isinstance(e, LogUnverifiedError) and e.status == "unavailable":
+                rt.unverified[mid] = reason
+                log.error("mission %s not restored: %s", mid, e)
+                continue
             log.warning("mission %s quarantined on restart: %s", mid, reason)
             if not any(ev.type == "MissionQuarantined" for ev in rt.store.for_mission(mid)):
-                rt.store.append("MissionQuarantined", mid, {"reason": reason[:300]})
+                try:
+                    rt.store.append("MissionQuarantined", mid, {"reason": reason[:300]})
+                except LogIntegrityError as refused:          # the log refuses writes: the quarantine stands, in memory and in the log line above
+                    log.error("mission %s: the quarantine could not be recorded: %s", mid, refused)
     if failed and strict:
         raise RehydrateFailed("; ".join(failed))
     return restored
+
+
+def install_integrity_handler(app) -> None:
+    """A refusal because the log cannot be proven answers 409 with the reason, not a bare 500."""
+    from fastapi.responses import JSONResponse  # noqa: PLC0415
+
+    async def refused(_request, exc):
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
+    app.add_exception_handler(LogIntegrityError, refused)
 
 
 def mount(app, runtime: MissionRuntime | None = None, service_resume=None) -> MissionRuntime:
@@ -78,6 +98,7 @@ def mount(app, runtime: MissionRuntime | None = None, service_resume=None) -> Mi
     validate_config()                      # fail at startup on duplicate / colliding tokens
     rt = runtime or build_pilot_runtime(service_resume=service_resume)
     rehydrate_in_flight(rt)                # in-flight missions survive a restart (approve / GET work again)
+    install_integrity_handler(app)
     app.include_router(build_router(rt))
     app.include_router(build_capabilities_router(rt))
     app.include_router(build_cockpit_router(rt))   # P6: /inbox + /cockpit

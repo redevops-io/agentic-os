@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from typing import List, Optional, Protocol, Tuple
 
 from .inference_posture import InferencePosture, Mode
+from .integrity import require_integrity
 from .pair import PairStatus, detect_pair
 from .types import new_id
 
@@ -156,7 +157,9 @@ def execute_pair_install(store, install_id: str, proposal: PairInstallProposal, 
                          runner: PairRunner) -> PairStatus:
     """Run the approved install as a saga: install pair → install ollama → ensure model →
     start services → health. On any failure, roll back (runner.uninstall) and record ROLLED_BACK.
-    ReDevOps owns this ordering/approval/rollback; the runner only performs the physical steps."""
+    ReDevOps owns this ordering/approval/rollback; the runner only performs the physical steps.
+    Refuses (``LogUnverifiedError``) when the store cannot prove the log's integrity."""
+    require_integrity(store, install_id, "executing a local-AI install")
     status = pair_install_status(store, install_id)
     if status == S_COMPLETED:
         raise PairInstallNotApproved(f"{install_id} already completed")

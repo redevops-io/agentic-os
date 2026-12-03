@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from typing import Callable, Optional
 
 from .installer import Deployer, InstallReceipt, default_has_credential, install
+from .integrity import require_integrity
 from .provisioning import InstallPlan
 from .types import new_id
 from .util import Fetch
@@ -110,7 +111,9 @@ def execute_install(store, install_id: str, plan: InstallPlan, *, deployer: Depl
                     provisioners: Optional[dict] = None, secret_dir: Optional[str] = None,
                     verify_timeout: float = 8.0) -> InstallReceipt:
     """Run the approved install as a saga. Refuses if not approved; tears down + records
-    ROLLED_BACK if it does not fully succeed; idempotent once COMPLETED."""
+    ROLLED_BACK if it does not fully succeed; idempotent once COMPLETED. Refuses (``LogUnverifiedError``) when the store cannot
+    prove the log's integrity: the approval and the "already done" guard are both read from it."""
+    require_integrity(store, install_id, "executing an install")
     status = install_status(store, install_id)
     if status == S_COMPLETED:
         raise InstallAlreadyDone(install_id)     # caller should read the recorded receipt

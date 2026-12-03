@@ -29,6 +29,7 @@ Invariants this module exists to hold:
 from __future__ import annotations
 
 import hashlib
+import logging
 import json
 import threading
 import time
@@ -37,6 +38,7 @@ from typing import Any, Callable, Iterable, Optional, Protocol
 
 from .ownership import FencedEventStore, MissionLeases
 from .reconcile import ReconciliationError, validate_evidence
+from .integrity import LogUnverifiedError, require_integrity
 from .runtime import ResumeNotAuthorized
 from .types import MissionState, NodeState
 
@@ -364,6 +366,9 @@ class GoalLoop:
                 out[lid] = self.run(lid).status
             except LoopBusy:
                 out[lid] = "busy"
+            except LogUnverifiedError as e:              # refused and said so; the other loops are still ticked
+                logging.getLogger(__name__).error("%s", e)
+                out[lid] = "refused_unverified_log"
         return out
 
     # ── owner decisions ──
@@ -426,6 +431,8 @@ class GoalLoop:
                 return st
             if st.cancel_requested is not None:
                 return self._finish_cancel(loop_id)
+            # the loop's own log decides whether another iteration (and its side effects) is due: it must be provably whole
+            require_integrity(self._raw, loop_id, "driving the loop")
             it = st.open_iteration
             if it is None:
                 block = self._hard_limit(st, None)

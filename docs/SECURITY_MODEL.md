@@ -974,6 +974,18 @@ refused until they pass one, or, outside production, until their runtime has a t
   hash to the anchored head (a re-chained edit), raises `LogIntegrityError` (or opens read-only with `strict=False`); `rehydrate` refuses to rebuild
   a mission from a log that fails `check_integrity()`. A log ahead of its anchor (a stop between append and anchor) is accepted and caught up.
   Tests: `tests/test_event_log_anchor.py`.
+* **The check is mandatory** (`integrity.require_integrity`). The mission runtime replays, resumes, approves, reconciles, compensates and
+  dispatches only from a store that proves its log's integrity at that moment; the goal loop, the governed installs, and an uninstall that reads
+  what to remove from the log, do the same before they act. Refused, in every execution profile and with the reason: a store with no `check_integrity` (including a wrapper that does
+  not forward it), a file log opened without its anchor, a failed check, or a check that cannot run. There is no opt-out. Reading a log
+  (lists, timelines, drill-down) is not refused. **The DuckDB and Postgres event backends keep no chain or anchor, so a runtime on either
+  one records and reads but does not run missions**; use the JSONL `EventStore`. Tests: `tests/test_log_integrity_mandatory.py`.
+* **Log format and epoch marker** (`EventStore.seal_epoch`, `expected_epoch=`). Sealing writes one marker record that names an epoch, for
+  example at the end of a data migration. A sealed log is usable only by an opener that names its epoch, and only with its anchor; an opener
+  that names an epoch the log does not carry (an older copy put back) is refused; an unknown later format is refused. The marker line lacks
+  the fields that kernels without markers require, so they fail to load the log. This does not stop a program that does not use those fields
+  to parse the file, a writer that appends without having read the marker, or anyone who can write the file: stop old writers and remove
+  their write access when migrating.
 * **Authority store** (`SqliteEnvelopeStore`): every put, revoke and revoke_all is also written to a hash-chained `authority_log` in the same
   transaction, with the head in `<db>.chain`. The chain, the anchor and every envelope version, revocation and epoch are verified against
   each other when the store is opened, and `get` / `is_revoked` / `epoch` run an incremental check before they answer. A deleted revocation
@@ -982,7 +994,8 @@ refused until they pass one, or, outside production, until their runtime has a t
 * **What these do not detect:** a log or database with no anchor yet is trusted on first use; a writer who can rewrite both the log (or database)
   and its anchor, and with a key also holds the key, can make them agree again. The anchor is only as far from the writer as where it is kept
   (another file system or host, write-once storage, or a head copied into a system the log's writer cannot edit). The in-memory, DuckDB and
-  Postgres event backends and the usage ledger/leases have no anchor. The tests include a case for each limit.
+  Postgres event backends and the usage ledger/leases have no anchor. A running store checks the records it has loaded and the anchor, not
+  bytes rewritten in place under it since it loaded them (reopening does). The tests include a case for each limit.
 
 ### Uncertain outcomes: superseded executors and automatic retries
 
