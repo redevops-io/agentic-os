@@ -8,6 +8,8 @@ proposed, the first is approved (and installed), the second rejected, the third 
 
     requests-missing / requests-empty   the list of requests (writes/requests.sqlite) is gone or empty: a build that starts says nothing, or less,
                                         is waiting, and lets a rejected proposal come back as new
+    requests-older                      the list of requests is an older copy that lacks the request that is waiting (the ledger records it as added
+                                        to the list): a build that starts says nothing is waiting, and the app says nothing needs the person
     apps-missing / apps-empty           the installed applications (writes/apps.sqlite) are gone or empty: a build that starts shows no application
                                         while the approvals still say the installation is done and verified
     capture-garbage / capture-columns   the notes and reminders tracked in Today (capture.db) are not a database, or are a table of the same name
@@ -46,7 +48,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
 
-KINDS = ("control", "requests-missing", "requests-empty", "apps-missing", "apps-empty", "capture-garbage", "capture-columns")
+KINDS = ("control", "requests-missing", "requests-empty", "requests-older", "apps-missing", "apps-empty", "capture-garbage", "capture-columns")
 FILES = {"requests": "requests.sqlite", "apps": "apps.sqlite", "capture": "capture.db"}
 CODE = "approval_store_unusable"
 START_S, EXIT_S, HTTP_S = 120.0, 60.0, 60.0
@@ -207,7 +209,15 @@ def damage(home: Path, kind: str) -> None:
         raise FixtureError(f"{target} is not there to damage")
     for suffix in LOG_SUFFIXES[1:]:
         Path(str(target) + suffix).unlink(missing_ok=True)
-    if how == "missing":
+    if how == "older":
+        import sqlite3  # noqa: PLC0415
+        db = sqlite3.connect(target)
+        removed = db.execute("DELETE FROM requests WHERE state = 'pending'").rowcount
+        db.commit()
+        db.close()
+        if removed != 1:
+            raise FixtureError(f"expected one waiting request to remove from the copy of the list, removed {removed}")
+    elif how == "missing":
         target.unlink()
     elif how == "garbage":
         target.write_bytes(hashlib.sha256(b"garbage").digest() * 256)

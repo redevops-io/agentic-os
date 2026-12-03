@@ -147,6 +147,10 @@ class GovernedWrites:
         self.runtime.authority_key = lambda mission: self._authority_key_of(str(getattr(mission, "principal", "") or ""))
         # which files these are now, so that one deleted and made again while the service runs is not taken for the same record
         self._opened = approval_stores.identities([p for p in (str(db), *self._guard_paths(), *self._target_paths()) if p])
+        try:                    # requests already waiting, made by a build that did not record that their rows exist (adopt_waiting says what this is)
+            self.adopt_waiting()
+        except Exception:  # noqa: BLE001  (a protection added at the start never stops the start)
+            pass
 
     def _target_paths(self) -> "tuple[str, ...]":
         """The file the installed applications are written to, when this service writes to one."""
@@ -348,11 +352,60 @@ class GovernedWrites:
                 (mission.id, tenant, requester, action, spec.app, idempotency_key, digest, intent, json.dumps(args),
                  ((evidence or {}).get("summary") or spec.preview(args))[:300], now, now + self.ttl_s, PENDING,
                  None if evidence is None else json.dumps(evidence)))
+            self._record_listed(mission.id, parked["node_id"])
         # outside the lock: a covered long action starts a job, and its worker needs the lock to finish
         self._try_preauthorized(mission.id, tenant=tenant, requester=requester, action=action, args=args, evidence=evidence,
                                 digest=digest)
         with self._lock:
             return {**self._view(self._row(mission.id)), "replayed": False}
+
+    def _record_listed(self, mid: str, node_id: str, *, adopted: bool = False) -> bool:
+        """The row is committed: say so in the ledger (``approval_stores.LISTED``), so that a list that later lacks it is noticed at the next
+        start. Written AFTER the row, never before, so the record cannot exist without it. A failure loses nothing but this protection (the
+        request is as usable as before), and the next start's ``adopt_waiting`` tries again for a request that is still waiting."""
+        try:
+            self.runtime.store.append(approval_stores.LISTED, mid, {"node_id": node_id, **({"adopted": True} if adopted else {})})
+            return True
+        except Exception:  # noqa: BLE001  (a ledger that cannot be written fails the decision, with its own refusal)
+            return False
+
+    def adopt_waiting(self) -> int:
+        """Record, for each request that is still waiting in the list and has no ``LISTED`` record (it was made by a build that wrote none, or
+        its record could not be written), that its row exists. It returns how many records it wrote.
+
+        This confers no authorization and decides nothing. It reads the list and the ledger and writes only ledger records of one kind, which
+        say that a row existed: it never creates, changes or removes a row, never touches a decision, never marks anything approved, and a
+        request it adopts stays waiting exactly as it was. It writes nothing unless the records are usable (the same check as before a
+        decision, ledger included) AND the list and the ledger agree on every request (the comparisons of the start check), so it is never
+        written on top of damage; and then only for a request whose row is in state ``pending``, whose mission is in the ledger with its
+        approval gate still open and no decision recorded. Idempotent: a request with a record is not given a second one by a later run, and
+        what a run did not reach (a stop, a ledger that could not be written) is reached by the next. Two services starting at the same
+        moment on one folder can each write one: a second record for a request is harmless, the check reads only that one exists."""
+        with self._lock:
+            store = self.runtime.store
+            try:
+                store.refresh()
+                if not int(getattr(store, "_offset", 0)) or self.records_problem(verify_ledger=True):
+                    return 0
+                held = {str(r["id"]): str(r["state"]) for r in self._db.execute("SELECT id, state FROM requests").fetchall()}
+                events = store.all()
+                if approval_stores.list_problem(held, events):          # the list and the ledger must agree on every request, not only this one
+                    return 0
+            except Exception:  # noqa: BLE001  (records that cannot be read are not ones to write to)
+                return 0
+            listed = {e.mission_id for e in events if e.type == approval_stores.LISTED}
+            decided = {e.mission_id for e in events if e.type in ("ApprovalGranted", "ApprovalRejected")}
+            written = 0
+            for mid in (r for r, state in held.items() if state == PENDING):
+                if mid in listed or mid in decided or not store.for_mission(mid):
+                    continue
+                parked = self.runtime.repo.pending_human(mid)
+                if not parked:
+                    continue
+                if not self._record_listed(mid, parked["node_id"], adopted=True):
+                    break                                           # the ledger cannot be written: nothing more will be
+                written += 1
+            return written
 
     def _try_preauthorized(self, mid: str, *, tenant: str, requester: str, action: str, args: Mapping[str, Any],
                            evidence: Optional[Mapping[str, Any]], digest: str) -> None:

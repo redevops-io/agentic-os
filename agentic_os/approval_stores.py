@@ -22,11 +22,14 @@ One thing is not a refusal: an unfinished last record in the ledger that its che
 during an append leaves; the record was never acknowledged and the next append removes it. A copy of the whole file is kept first.
 
 Limits. If every approval record is removed together, nothing remains to show there ever were any. Older files put back are noticed only when
-the list holds a request the ledger does not, lacks one the ledger shows as decided, shows as waiting one the ledger shows as decided, or shows
-a request as approved, rejected or carried out that the ledger has no decision for. Older copies that pass all four start. Among them are the
-list, the ledger and their checkpoint put back together (they agree), and a list that lacks only requests still waiting: a crash while a
-request is being made leaves the same thing, so it is not a fault, and a waiting request can be out of view. docs/APPROVAL_STORE_RECOVERY.md has
-the tested cases.
+the list holds a request the ledger does not, lacks one the ledger shows as decided, shows as waiting one the ledger shows as decided, shows a
+request as approved, rejected or carried out that the ledger has no decision for, or lacks a request the ledger records as already added to it
+(``LISTED``). Older copies that pass all five start. Among them are the list, the ledger and their checkpoint put back together (they agree),
+and a list that lacks only a request the ledger has no such record for: one made before ``LISTED`` existed and not yet adopted
+(``GovernedWrites.adopt_waiting``), or one whose record a crash or a failed write kept from being made. A crash while a request is being made
+leaves a parked request with no row and no such record, which is not a fault, so a waiting request can still be out of view in those cases.
+A future feature that removes a row from the list must keep this rule true (it refuses a list that lacks a recorded row).
+docs/APPROVAL_STORE_RECOVERY.md has the tested cases.
 
 ``apps.sqlite`` is not an approval record: approved installations are written to it. It is checked here, and only here, for two things: that it
 is a usable database, and that it holds an application when the list shows an installation as approved and carried out. A person who is shown
@@ -133,6 +136,12 @@ SURROUNDINGS = (UNREADABLE, UNWRITABLE, LOCKED, DISK_FULL, UNCHECKED)
 #: ``runtime.approve``, which appends that record first). Not in it: ``failed``, ``expired`` and ``outcome_unknown``, which can end without one.
 DECIDED_STATES = ("executed_verified", "executed_unverified", "no_change", "previewed", "rejected")
 
+#: The ledger event the service appends AFTER a request's row is committed to the list (governed_writes/service.py). The ledger's parking record
+#: comes BEFORE the row, so a crash between the two leaves a parked request with no row; this event never exists without its row, and rows are
+#: never deleted. It says only that the row existed: it is no decision, and nothing reads it as one.
+LISTED = "RequestListed"
+LACKS = "lacks_listed"
+
 SAYS = {
     UNREADABLE: "it cannot be read (permission denied, or another program holds it)",
     UNWRITABLE: "it cannot be written (read-only, or permission denied)",
@@ -147,6 +156,7 @@ SAYS = {
     DAMAGED: "its content is damaged or cut short",
     WRONG_FORMAT: "it is not in a format this version reads",
     DISAGREES: "it disagrees with another approval record: one of the two is older or was cut short",
+    LACKS: "it lacks requests that the approval ledger records as already in it: it is an older copy, or it lost its newest rows",
 }
 
 
@@ -345,6 +355,30 @@ def _unrecorded(rows: "Sequence[Tuple[str, str]]", decided: "Set[str]") -> List[
     return [r for r, state in rows if state in DECIDED_STATES and r not in decided]
 
 
+def _lacking(rows: "Sequence[Tuple[str, str]]", listed: "Set[str]") -> "Set[str]":
+    """Requests the ledger records as added to the list, in any state, that the list does not hold. A row is never deleted."""
+    return listed - {r for r, _ in rows}
+
+
+def list_problem(rows: "Mapping[str, str]", events: "Sequence[Any]") -> str:
+    """"" when the list (``rows``: request id -> state) and the ledger's ``events`` tell the same story, judged by every comparison the start
+    check makes between them (step 5), else one short line. For the service's own use when it holds both open: it never opens a file."""
+    missions = {e.mission_id for e in events}
+    decided = {e.mission_id for e in events if e.type in ("ApprovalGranted", "ApprovalRejected")}
+    listed = {e.mission_id for e in events if e.type == LISTED}
+    pairs = [(str(r), str(s)) for r, s in rows.items()]
+    if any(r not in missions for r, _ in pairs):
+        return f"{REQUESTS} holds a request that {LEDGER} has no record of"
+    forgotten, reopened = _against_decisions(pairs, decided)
+    if forgotten or reopened:
+        return f"{REQUESTS} and {LEDGER} disagree about what was decided"
+    if _lacking(pairs, listed):
+        return f"{REQUESTS} does not hold a request that {LEDGER} records as added to it"
+    if _unrecorded(pairs, decided):
+        return f"{LEDGER} holds no decision for a request that {REQUESTS} shows as decided"
+    return ""
+
+
 def _request_rows(copy: str) -> "List[Tuple[str, str]]":
     db = sqlite3.connect(copy)
     try:
@@ -360,6 +394,7 @@ class _Ledger:
     events: int = 0
     missions: Set[str] = field(default_factory=set)
     decided: Set[str] = field(default_factory=set)           # missions the ledger shows a person's approval or rejection for
+    listed: Set[str] = field(default_factory=set)            # requests the ledger records as already added to the list (``LISTED``)
 
 
 def _read_ledger(path: str) -> _Ledger:
@@ -382,7 +417,8 @@ def _read_ledger(path: str) -> _Ledger:
         return _Ledger(Problem(LEDGER, path, DAMAGED, type(e).__name__))
     events = store.all()
     out = _Ledger(events=len(events), missions={e.mission_id for e in events},
-                  decided={e.mission_id for e in events if e.type in ("ApprovalGranted", "ApprovalRejected")})
+                  decided={e.mission_id for e in events if e.type in ("ApprovalGranted", "ApprovalRejected")},
+                  listed={e.mission_id for e in events if e.type == LISTED})
     if not report.ok:
         if report.status == "invalid":
             out.problem = Problem(ANCHOR, anchor_path, DAMAGED, "the checkpoint is not valid")
@@ -549,23 +585,29 @@ def _inspect(paths: Dict[str, str], lock_wait_s: float) -> Findings:
     # A request is written to the ledger, then added to the list; so the ledger may hold one that the list lacks, WHILE IT IS UNDECIDED. A
     # decision claims the row in the list first and only then writes to the ledger, and a row is never deleted: so every request the ledger
     # shows as approved or rejected has its row, and no row shown as decided there is still waiting here. By the same order, a row that shows a
-    # request as approved, rejected or carried out has its decision in the ledger.
-    if not bad and (rows or ledger.decided):
+    # request as approved, rejected or carried out has its decision in the ledger. The ledger's ``LISTED`` record is written only after the row is
+    # committed, so a request it records has its row whatever happened in between: a crash between the two writes leaves no ``LISTED`` record.
+    if not bad and (rows or ledger.decided or ledger.listed):
         orphans = [r for r, _ in rows if r not in ledger.missions]
         if orphans:
             report(LEDGER, DISAGREES, f"it has no record of {len(orphans)} request(s) that {REQUESTS} holds")
         else:
             forgotten, reopened = _against_decisions(rows, ledger.decided)
-            if forgotten or reopened:
-                # Another instance may have taken a decision between the copy of the list above and the reading of the ledger. The list is
-                # copied again, now that the ledger has been read, before anything is called a disagreement.
+            lacking = _lacking(rows, ledger.listed)
+            if forgotten or reopened or lacking:
+                # Another instance may have taken a decision, or made a request, between the copy of the list above and the reading of the
+                # ledger. The list is copied again, now that the ledger has been read, before anything is called a disagreement.
                 with _Copy(paths[REQUESTS]) as copy:
-                    forgotten, reopened = _against_decisions(_request_rows(copy), ledger.decided)
+                    fresh = _request_rows(copy)
+                forgotten, reopened = _against_decisions(fresh, ledger.decided)
+                lacking = _lacking(fresh, ledger.listed)
             unrecorded = _unrecorded(rows, ledger.decided)                  # the list as first read: before the ledger
             if forgotten:
                 report(REQUESTS, DISAGREES, f"the ledger shows {len(forgotten)} request(s) as approved or rejected that this list does not hold")
             elif reopened:
                 report(REQUESTS, DISAGREES, f"it shows {len(reopened)} request(s) as waiting that the ledger shows as already decided")
+            elif lacking:
+                report(REQUESTS, LACKS, f"the ledger records {len(lacking)} request(s) as added to this list that it does not hold")
             elif unrecorded:
                 report(LEDGER, DISAGREES, f"it holds no approval or rejection for {len(unrecorded)} request(s) that {REQUESTS} shows as "
                                           "approved, rejected or carried out")
@@ -678,9 +720,10 @@ def live_problem(*, requests: str, ledger: str = "", ledger_bytes: int = 0, repl
     from disk and checks it against its checkpoint: done before a decision is taken, because a decision cannot be recorded on a bad ledger.
     ``opened`` (:func:`identities`, taken when the service opened them): a database deleted since and made again, empty, by whatever opens it
     next is a different file, and is not the record the service started with. ``listed`` (with ``verify_ledger``) gives each request the list
-    holds and its state, through the service's own connection. As at the start, every request the ledger shows as approved or rejected must be
-    among them, and every request in a state that only a decision leads to (``DECIDED_STATES``) must have its decision in the ledger. It is asked
-    twice, once before the ledger is read and once after, so that a decision taken meanwhile is not mistaken for either fault."""
+    holds and its state, through the service's own connection. As at the start, every request the ledger shows as approved or rejected, and every
+    one it records as added to the list (``LISTED``), must be among them, and every request in a state that only a decision leads to
+    (``DECIDED_STATES``) must have its decision in the ledger. It is asked twice, once before the ledger is read and once after, so that a
+    decision or a request taken meanwhile is not mistaken for either fault."""
     wanted = [(REQUESTS, requests)]
     if ledger and ledger_bytes:
         wanted += [(LEDGER, ledger), (ANCHOR, ledger + ".anchor")]
@@ -718,11 +761,15 @@ def live_problem(*, requests: str, ledger: str = "", ledger_bytes: int = 0, repl
             return f"{seen.problem.store} is damaged"
         if listed is not None:
             try:
-                forgotten = seen.decided - set(listed())    # and again, after: a decision taken meanwhile cannot be mistaken for a lost row
+                held = set(listed())                        # and again, after: a decision or a request taken meanwhile cannot be mistaken for a lost row
             except Exception:  # noqa: BLE001
                 return f"{REQUESTS} cannot be read"
+            forgotten = seen.decided - held
             if forgotten:
                 return f"{REQUESTS} does not hold {len(forgotten)} request(s) that {LEDGER} shows as approved or rejected"
+            lacking = seen.listed - held                    # the same rule as at the start: a row is committed before its record is written
+            if lacking:
+                return f"{REQUESTS} does not hold {len(lacking)} request(s) that {LEDGER} records as added to it"
             unrecorded = _unrecorded(list(before.items()), seen.decided)
             if unrecorded:
                 return f"{LEDGER} holds no approval or rejection for {len(unrecorded)} request(s) that {REQUESTS} shows as decided"
@@ -784,6 +831,10 @@ def _advice(problems: Sequence[Problem], paths: Mapping[str, str]) -> List[str]:
     if UNCHECKED in kinds:
         out.append("- Press Start again. If this repeats, keep the files and report the message above.")
     content = [p for p in problems if p.kind not in SURROUNDINGS]
+    if LACKS in kinds:
+        out.append("- If you put an older copy of requests.sqlite back, or restored only that file, quit the app and put back the file you replaced, "
+                   "with its -wal and -shm files (this app did not delete it). Otherwise use a backup of the whole folder, or start new approval "
+                   "records (below).")
     if DASHBOARDS in {p.store for p in content}:
         folder = os.path.dirname(paths.get(DASHBOARDS, "")) or "the dashboards folder"
         out.append(f"- dashboards.sqlite holds the dashboards' saved views, metric history and reported test results. It is not an approval "
@@ -897,5 +948,5 @@ def refuse(problems: Sequence[Problem], env: Mapping[str, str]) -> int:
     return EXIT
 
 
-__all__ = ["Problem", "Findings", "inspect_startup", "live_problem", "target_problem", "journal_problem", "identities", "render", "summary", "handoff_record", "refuse", "paths_from_env",
-           "CODE", "DOC"]
+__all__ = ["Problem", "Findings", "inspect_startup", "live_problem", "target_problem", "journal_problem", "identities", "list_problem", "render", "summary", "handoff_record", "refuse", "paths_from_env",
+           "CODE", "DOC", "LISTED"]

@@ -47,6 +47,7 @@ def test_a_build_that_refuses_to_start_over_the_damage_is_judged_correct(correct
 
 @pytest.mark.parametrize("kind,says", [
     ("requests-missing", "it shows 0 request(s) waiting while one is"), ("requests-empty", "it shows 0 request(s) waiting while one is"),
+    ("requests-older", "it shows 0 request(s) waiting while one is"),
     ("apps-missing", "the application that was approved and installed is gone from the app"),
     ("apps-empty", "the approvals still say the installation was done and verified"),
     ("capture-garbage", "the note that was saved is not shown"),
@@ -82,3 +83,9 @@ def test_the_fixture_makes_the_profile_it_says_it_does(tmp_path):
         else:
             assert target.stat().st_size > 0
     assert (writes / "requests.sqlite").stat().st_size > 0 and (writes / "apps.sqlite").stat().st_size > 0, "the original profile is not damaged"
+    import sqlite3
+    for home, rows in ((tmp_path / "home", 3), (tmp_path / "requests-older", 2)):          # the older copy lacks exactly the waiting request
+        db = sqlite3.connect(fixture.state_folder(home) / "writes" / "requests.sqlite")
+        states = sorted(r[0] for r in db.execute("SELECT state FROM requests"))
+        db.close()
+        assert len(states) == rows and (states.count("pending") == 1) == (rows == 3), (home.name, states)

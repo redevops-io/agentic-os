@@ -3,9 +3,10 @@
 Purpose: what the desktop app does when a saved approval record cannot be used, and how a person recovers.
 
 Implementation: `agentic_os/approval_stores.py` (the checks and the diagnostic), `agentic_os/projects_entry.py` (the check runs before any
-record is opened), `agentic_os/governed_writes/service.py` (`records_problem`, the check before a decision),
+record is opened), `agentic_os/governed_writes/service.py` (`records_problem`, the check before a decision; `request`, which records that a
+row is in the list; `adopt_waiting`, which does the same at start for requests that were already waiting),
 `agentic_os/projects/pending.py` (the pending reader's health check), `deploy/launcher/src-tauri` (the launcher shows the report).
-Tests: `tests/test_approval_store_damage.py`, and `real_sidecar_with_a_damaged_approval_record_says_why_in_the_window` in the launcher.
+Tests: `tests/test_approval_store_damage.py`, `tests/test_request_listed.py`, and `real_sidecar_with_a_damaged_approval_record_says_why_in_the_window` in the launcher.
 
 ## The records
 
@@ -68,8 +69,8 @@ request stays waiting. Before this, such an approval was used up: the request en
 needs neither file. A read-only or empty `corrections.sqlite` is not refused.
 
 **What this cannot promise.** The checks find damage, and records that disagree with each other. Records that were all put back from an earlier
-moment, or a list that lacks only requests that were still waiting, agree with themselves, and the app then shows what its records hold, which can
-be out of date or incomplete without any mark that says so. Those cases are listed in [Older files put back](#older-files-put-back) and
+moment, or a list that lacks only a request the ledger never recorded as listed (see below), agree with themselves, and the app then shows what
+its records hold, which can be out of date or incomplete without any mark that says so. Those cases are listed in [Older files put back](#older-files-put-back) and
 [Limits](#limits).
 
 ## What you can do
@@ -156,12 +157,13 @@ On the desktop it holds nothing, because no payment correction can be granted th
 
 ## Older files put back
 
-The checks compare the list and the ledger in four ways: every request in the list must be in the ledger; every request the ledger shows as
-approved or rejected must be in the list; no request may show as waiting that the ledger shows as already decided; and every request the list
+The checks compare the list and the ledger in five ways: every request in the list must be in the ledger; every request the ledger shows as
+approved or rejected must be in the list; no request may show as waiting that the ledger shows as already decided; every request the list
 shows as approved, rejected or carried out (`executed_verified`, `executed_unverified`, `no_change`, `previewed`, `rejected`) must have its
-approval or rejection in the ledger. A request that ended as `failed`, `expired` or `outcome_unknown` may lack one, and is not checked. The second
-and fourth are also made at the moment you decide something: if the list has lost a request the ledger shows as decided, or shows one as decided
-that the ledger has no decision for, nothing is decided and the screen says the record is unavailable. These cases were tested with application
+approval or rejection in the ledger; and every request the ledger records as listed (`RequestListed`, below) must be in the list. A request that
+ended as `failed`, `expired` or `outcome_unknown` may lack a decision, and is not checked for one. The second, fourth and fifth are also made at the
+moment you decide something: if the list has lost a request the ledger shows as decided or as listed, or shows one as decided that the ledger has no
+decision for, nothing is decided and the screen says the record is unavailable. These cases were tested with application
 installs, by putting older files back while the app was closed. Nothing ran without a new approval in any of them.
 
 | What was put back | What this version does |
@@ -169,17 +171,24 @@ installs, by putting older files back while the app was closed. Nothing ran with
 | An older list that shows as waiting requests decided since | **Noticed.** The app does not start |
 | An older list from before later requests were made, when one of those was decided since | **Noticed.** The app does not start |
 | An older ledger and checkpoint beside the current list, when the list shows a request as decided that the ledger does not | **Noticed.** The app does not start |
-| An older list that lacks only requests that are still waiting | Not noticed. The waiting requests are gone from the list, and the screens show what the list holds: **if nothing else is waiting, the app says that nothing needs you** |
+| An older list that lacks a request that is still waiting, made or adopted by this version (`RequestListed` is in the ledger) | **Noticed.** The app does not start, and says the list lacks requests the ledger records as already in it |
+| An older list that lacks only a request that is still waiting and has no `RequestListed` record: one made by an earlier version and not yet adopted, or one whose record could not be written | Not noticed. The waiting request is gone from the list, and the screens show what the list holds: **if nothing else is waiting, the app says that nothing needs you** |
 | The list, ledger, checkpoint and proposals record, together, from an earlier moment | Not noticed. Requests decided since show as waiting. Approving an install rejected since ran it. Approving one approved since ended as `failed`, because that version was still installed |
 | The whole `authority` folder from an earlier moment | Not noticed. Requests decided since show as waiting, and approving them ran them, the approved one for a second time (the restore had also undone its install) |
 | An older ledger and checkpoint beside a list that shows nothing as decided | Not noticed: there is nothing to compare |
 
-In the fifth and sixth rows the list and the ledger agree with each other, so there is nothing to compare. The check cannot be made stricter
-without refusing a profile that is only unfinished. The service writes a request to the ledger before it adds it to the list, so a crash between
-the two leaves a request that was never shown to anyone, and that is the same thing as the fourth row. The same crash cannot lose a request that
-was decided, because a request is added to the list before it can be decided and is never removed, and a decision is written to the ledger
-before the request is marked as decided. That is why the checks apply only to requests shown as decided. Do not read "nothing needs you" as proof
-that nothing is waiting after a restore from a backup.
+In the "Not noticed" rows the list and the ledger agree with each other, so there is nothing to compare. The service writes a request to the ledger before it adds it to the list, so a crash between the two leaves a request that
+was never shown to anyone, and a check that only looked at the ledger would stop a healthy profile at every start. That is why `RequestListed`
+exists: the service appends it to the ledger only after the row is in the list, so it never exists without its row, a crash or a failed write
+between the two leaves none, and rows are never removed. A request that was decided cannot be lost by the same crash, because it is added to the
+list before it can be decided and a decision is written to the ledger before the request is marked as decided.
+
+**Requests that were already waiting when this version was installed** have no `RequestListed`. At the next start the service gives one to each
+request that is still waiting (`adopt_waiting`), and only when the list and the ledger agree on every request, so it never adds a record on
+top of damage. It writes ledger records of that one kind and nothing else: it creates, changes and removes no row, decides nothing, and leaves
+the request waiting; a request that is approved, rejected, expired or failed gets none. Starting again adds nothing. A stop in the middle leaves
+the profile usable, and the next start finishes. Until a request has its record, the "no `RequestListed` record" row above applies to it. Do not read "nothing needs you" as
+proof that nothing is waiting after a restore from a backup.
 
 An unlikely case: after a power loss on a system that does not flush to the platter on a plain sync (macOS), the end of the ledger can be lost
 while the list, which was written after it, survives. The fourth check would then stop the app although nothing was restored. The files are
@@ -197,7 +206,16 @@ These are known, tested where the test is named, and not changed by this check.
 - An earlier version that found `requests.sqlite` missing started a new, empty list without saying so. If requests were decided before the loss
   and the profile was used afterwards, this version stops with the second check above, because the ledger shows decisions that the new list
   does not hold. This is a lock-out of that profile until the recovery above is done. The files are preserved.
-- If all approval records are removed together, nothing remains to show there were any, and the app starts as new.
+- If all approval records are removed together, nothing remains to show there were any, and the app starts as new. The ledger alone (with or
+  without its checkpoint) deleted while the list holds requests is not that case: the app does not start ("the file is missing, although other
+  records show it was in use"), makes no ledger of its own, and starts again once the file is put back. This is tested for both cases.
+- A request's `RequestListed` record is lost, or never written, when the ledger could not be written at that moment (a full disk, a crash after
+  the row and before the record). The request works as before and is protected from the next start on, by adoption, if it is still waiting.
+- Anything that removes a row from the list must keep the `RequestListed` check true. Nothing does today (`_erase_old` only clears a finished request's
+  stored inputs).
+- After a power loss on a system that does not flush on a plain sync (macOS), a `RequestListed` record can survive while the row, written just
+  before it, does not. The app then stops and says the list lacks a request the ledger records. That is a real loss of a waiting request, reported
+  as one. This was not tested.
 - A corrupt `-wal` file can make SQLite ignore its latest writes, as after a crash. This is only noticed when it makes two records
   contradict each other.
 - The "reopened" check (a request waiting that the ledger shows as decided) could in theory stop the app after a power loss, if the claim of a

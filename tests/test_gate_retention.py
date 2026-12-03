@@ -1443,3 +1443,23 @@ def test_the_reviews_and_their_signature_are_named_in_the_report_when_a_case_was
     assert files[f"manual/{g['dir']}/reviews.json"] == hashlib.sha256((folder / "reviews.json").read_bytes()).hexdigest()
     (folder / "calls.jsonl").write_text((folder / "calls.jsonl").read_text() + "\n")                      # one byte more after the report was made: the hashes of the report are not those of the folder
     assert run(ev, manual, "qualification")["evidence_files"][f"manual/{g['dir']}/calls.jsonl"] != files[f"manual/{g['dir']}/calls.jsonl"]
+
+
+# ── the damaged-approval-store gate names every row its script can produce ───────────────────────────────────────────────────────────────────────────────────────────
+def test_the_damaged_store_gate_requires_every_row_its_script_produces_and_the_older_list_is_one_of_them():
+    """The rows come from the script's own case list, so that a case added there without a required row (or a required row of a case the script no
+    longer has) is a failure here. The older-copy case is the one added for black-box finding B06: four rows, and one for putting the file back."""
+    spec = importlib.util.spec_from_file_location("damaged_store_gate_script", ACC / "damaged_store.py")
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    g = gate("damaged-approval-store")
+    expected = ["control: an untouched copy of the profile starts and shows the same request waiting"]
+    for name, _relative, _damage, undo in script.CASES:
+        expected += [f"{name}: {prop}" for prop in script.PROPERTIES]
+        if undo:
+            expected.append(f"{name}: the same request waits again once the cause is undone")
+    assert sorted(g["required"]) == sorted(expected) and len(set(g["required"])) == len(g["required"])
+    assert g["min_pass"] == len(expected) == 56, "min_pass is the number of rows a run on a system where every case can be made produces"
+    older = "requests.sqlite is an older copy that lacks the waiting request"
+    assert [n for n, *_ in script.CASES].count(older) == 1 and sum(r.startswith(older + ":") for r in g["required"]) == 5
+    assert script.older_copy in [d for _, _, d, _ in script.CASES]
