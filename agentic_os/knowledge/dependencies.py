@@ -169,6 +169,8 @@ def assess(question: str, passages: Sequence[Passage], scan: Scan) -> Assessment
             continue
         if ((un.amender in reach and not un.terms) or any(c in reach for c in un.candidates) or (un.terms & q_stems and un.terms & around) or len(mine & q_stems) >= 1):
             out.unresolved.append(un)
+    if analysis.too_long:
+        out.notes.append("Some very long paragraphs of your registered files were not read for amendments, so amendments in them are not accounted for here.")
     for e in analysis.predating:
         if e.target in reach or e.amender in reach:
             out.notes.append(f"{quoted(units[e.amender].path)} reads like an amendment of {quoted(units[e.target].path)} but states an earlier date than it, so I did not link them.")

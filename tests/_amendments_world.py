@@ -16,12 +16,21 @@ def offered(body: str) -> Dict[str, str]:
     return {i: t for i, t in LINE.findall(user)}
 
 
+OPEN: List["Chooser"] = []          # every fake endpoint started, so a test module can stop them
+
+
+def close_endpoints() -> None:
+    while OPEN:
+        OPEN.pop().close()
+
+
 class Chooser(Capture):
     """A fake model endpoint. ``pick(offered) -> ids`` decides which lines it names; everything else it could say is not read by the app."""
 
     def __init__(self, pick: Callable[[Dict[str, str]], List[str]], prose: str = ""):
         self.pick, self.prose = pick, prose
         super().__init__()
+        OPEN.append(self)
 
     @property
     def answer(self) -> str:                                   # read by Capture's handler after the request is recorded

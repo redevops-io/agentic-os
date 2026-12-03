@@ -338,3 +338,26 @@ def test_a_multi_line_heading_gives_the_signing_date_and_a_physical_line_that_en
     assert a.edges == () and len(a.predating) == 1                                       # dated 3 March, before the lease of 10 April
     long_a, long_b = "x" * 60, "y" * 10
     assert am.sentences(f"{long_a}\n{long_b}.\ne f g;\nh") == [f"{long_a} {long_b}.", "e f g;", "h"] and am.sentences("HEADING\nDated 3 March 2026\nA clause.") == ["HEADING", "Dated 3 March 2026", "A clause."]
+
+
+# ── documents are untrusted: reading them for amendments is bounded ────────────────────────────────────────────────────────────────────────
+@pytest.mark.parametrize("name,text", [
+    ("many references", "Section 1 " * 3000 + "is amended"),
+    ("many blanks", "The fee is now" + " " * 30000 + "x"),
+    ("many 'from'", "The fee is amended " + "from 1 " * 3000),
+    ("a long replacement", "This replaces " + "the thing and " * 3000 + "end"),
+    ("a long title", "Section 1 of " + "A" * 20000 + " is amended"),
+    ("a huge capitalised run", "the " + "Aaaa " * 8000),
+    ("one sentence of 3900 characters", "The fee is amended from " + "a " * 1900 + "to b"),
+])
+def test_a_hostile_line_is_bounded_in_time(name, text):
+    import time
+    t = time.perf_counter()
+    am.analyse([am.DocLine("a.txt", 0, "HEADING"), am.DocLine("a.txt", 1, text), am.DocLine("b.txt", 0, text[:3000])])
+    assert time.perf_counter() - t < 2.0, name
+
+
+def test_a_line_too_long_to_be_read_is_reported_and_not_counted_as_read():
+    long = "Section 3.1 is revised so that the operative figure is USD 5. " + "x " * 3000
+    a = am.analyse([am.DocLine("a.txt", 0, long), am.DocLine("b.txt", 0, "3.1 Fee. USD 4.")])
+    assert a.too_long == (("a.txt", 0),) and a.edges == () and a.amenders == frozenset()

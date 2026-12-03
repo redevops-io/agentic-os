@@ -14,7 +14,7 @@ import pytest
 from agentic_os.desktop_sources import SourceRevoked
 from agentic_os.knowledge import answer, dependencies
 from agentic_os.sources_rag import RagIndexer
-from tests._amendments_world import ask, ask_with, containing, quoted_text
+from tests._amendments_world import ask, ask_with, close_endpoints, containing, quoted_text
 from tests._desktop_world import DesktopWorld
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,7 +23,13 @@ PACK = ROOT / "packaging" / "acceptance" / "functional_pack" / "docs"
 
 @pytest.fixture
 def w(tmp_path, monkeypatch):
-    return DesktopWorld(tmp_path, monkeypatch)
+    yield DesktopWorld(tmp_path, monkeypatch)
+
+
+@pytest.fixture(autouse=True)
+def _endpoints_stop():
+    yield
+    close_endpoints()
 
 
 # Amendments written so that the question below does not retrieve them (they share fewer than two of its words), as in the qualification folders: the base clause is found, its amenders are not.

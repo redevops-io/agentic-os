@@ -41,6 +41,11 @@ from typing import Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence,
 
 VERIFIED = "verified"
 UNRESOLVED = "unresolved"
+#: Documents are untrusted, and several of the patterns below look back and forth inside one sentence: a sentence is only read when it is no longer than this, a line no longer than that, and a line makes at
+#: most so many claims. A longer line is not read for amendments; it is reported in ``Analysis.too_long`` (a caller says so), never silently counted as read.
+MAX_ANALYSED_CHARS = 4000
+MAX_SENTENCE_CHARS = 1200
+MAX_CLAIMS_PER_LINE = 12
 HOPS = 3                      # how far a chain of amendments is followed (an amendment of an amendment of an amendment of a base)
 
 #: What this extractor does not find. Each is a silent miss unless another rule of the caller catches it (dependencies.py documents its own).
@@ -50,6 +55,7 @@ LIMITS = (
     "instruments that are not among the lines it was given",
     "conditions and effective dates ('45 days after the Consent Notice'): they are not evaluated, and nothing is ordered by date",
     "any language other than English",
+    "a line longer than MAX_ANALYSED_CHARS, or a sentence longer than MAX_SENTENCE_CHARS (a long line is reported in Analysis.too_long)",
 )
 
 Ref = Tuple[str, int]         # (document, the place of the line in it)
@@ -90,6 +96,7 @@ class Analysis:
     unresolved: Tuple[Unresolved, ...] = ()
     amenders: FrozenSet[Ref] = frozenset()   # every line recognised as amending, resolved or not
     predating: Tuple[Edge, ...] = ()         # links that the words support but that were not made: the amending instrument states an earlier signing date than the one it would amend
+    too_long: Tuple[Ref, ...] = ()           # lines with words an amendment uses that were too long to be read for amendments
 
 
 # ── closure: the same two functions as context_runtime.context_planning.closure (conformance is tested when that file is present) ────────────────────────
@@ -339,7 +346,13 @@ def _values(sentence: str) -> Tuple[str, str]:
 def claims_of(text: str) -> List[_Claim]:
     """The amendments a line makes, as claims about what it changes (nothing is looked up here)."""
     out: List[_Claim] = []
-    for raw in sentences(text):
+    if len(text or "") > MAX_ANALYSED_CHARS:
+        return out
+    for raw in sentences(re.sub(r"[^\S\n]{2,}", " ", text or "")):
+        if len(out) >= MAX_CLAIMS_PER_LINE:
+            break
+        if len(raw) > MAX_SENTENCE_CHARS:
+            continue
         s = _NUMBERING.sub("", raw, count=1)
         m_same = _SAME_AS.match(s)
         if m_same and not _NOT_SUBJECT.match(m_same.group("s")):
@@ -382,7 +395,7 @@ def claims_of(text: str) -> List[_Claim]:
         nums = tuple(dict.fromkeys(x.strip() for x in _NUMBERS.findall(s) if re.search(r"\d", x)))
         if nums and (old or _REPLACE.search(s)) and not _NOT_SUBJECT.match(s) and not re.search(r"\b(?:may|might|must|can|could|should|would)\s+(?:\w+\s+){0,2}be\b", s, re.I):
             out.append(_Claim("value", old or nums[0], old=old, new=new, sentence=s, numbers=nums))      # no name for what changes, only figures: meaningful only next to the title of an instrument
-    return out
+    return out[:MAX_CLAIMS_PER_LINE]
 
 
 # ── the corpus ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -508,7 +521,7 @@ class _Corpus:
         refs = self.docs[doc][:3]
         names: List[str] = []
         for r in refs:
-            for m in _RECITAL.finditer(self.lines[r].text):
+            for m in _RECITAL.finditer(self.lines[r].text[:MAX_ANALYSED_CHARS]):
                 names.append(m.group("t"))
         found: List[str] = []
         for name in names:
@@ -561,10 +574,14 @@ def analyse(lines: Sequence[DocLine], budget_seconds: Optional[float] = None) ->
             raise AnalysisTimeout()
     corpus = _Corpus([l for l in lines if (l.text or "").strip()])
     claims: Dict[Ref, List[_Claim]] = {}
+    too_long: List[Ref] = []
     for n, (r, l) in enumerate(corpus.lines.items()):
-        if n % 2000 == 0:
+        if n % 200 == 0:
             tick()
         if len(l.text) < 12 or not re.search(r"amend|revis|vari|replac|delet|restat|substitut|supersed|revok|chang|modif|rescind|withdr|omit|read|stands?\b|same\s+as|equal|identical|equivalent|increas|reduc|rais|lower|decreas|overrid|\bnow\b|place\s+of|instead\s+of|cancel|terminat", l.text, re.I):
+            continue
+        if len(l.text) > MAX_ANALYSED_CHARS:
+            too_long.append(r)
             continue
         cl = claims_of(l.text)
         if cl:
@@ -602,8 +619,8 @@ def analyse(lines: Sequence[DocLine], budget_seconds: Optional[float] = None) ->
 
     for r in sorted(claims):
         doc = r[0]
-        tick()
         for c in claims[r]:
+            tick()
             if c.kind == "locator":
                 key = ("Schedule" if c.loc_kind == "Schedule" else c.loc_kind if c.loc_kind in ("Appendix", "Annex", "Exhibit") else "", c.n)
                 pool = [x for x in corpus.by_number.get(key, ()) if x[0] != doc]
@@ -714,4 +731,4 @@ def analyse(lines: Sequence[DocLine], budget_seconds: Optional[float] = None) ->
             predating.append(Edge(u.amender, corpus.docs[base[0]][0], "unlinked", u.anchor, ""))
         else:
             still.append(u)
-    return Analysis(tuple(edges), tuple(still), amenders, tuple(predating))
+    return Analysis(tuple(edges), tuple(still), amenders, tuple(predating), tuple(too_long))

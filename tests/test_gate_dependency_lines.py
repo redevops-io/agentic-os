@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from tests._amendments_world import containing
-from tests._amendments_world import ask_with
+from tests._amendments_world import ask_with, close_endpoints
 from tests._desktop_world import DesktopWorld
 from tests.test_knowledge_dependencies import DATED, LICENCE, Q_CAP, Q_SUPPORT
 
@@ -35,7 +35,13 @@ BOTH = pytest.mark.parametrize("gate", [FG, GR], ids=["functional_gate", "gate_r
 
 @pytest.fixture
 def w(tmp_path, monkeypatch):
-    return DesktopWorld(tmp_path, monkeypatch)
+    yield DesktopWorld(tmp_path, monkeypatch)
+
+
+@pytest.fixture(autouse=True)
+def _endpoints_stop():
+    yield
+    close_endpoints()
 
 
 def completion(ids):
