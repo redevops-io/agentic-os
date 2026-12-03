@@ -1,5 +1,5 @@
 """The Windows prebuild and signing workflows (x64 and arm64): what each stage can reach, that nothing signing-related is compiled, that every stage checks what it is given, and that
-the pins that name the candidate are placeholders in the repository. Each control is a structural test of the workflow text, so removing a control is a visible change of a test."""
+the pins that name the candidate are placeholders before the freeze and one set of values after it. Each control is a structural test of the workflow text, so removing a control is a visible change of a test."""
 from __future__ import annotations
 
 import importlib.util
@@ -117,17 +117,34 @@ def test_every_stage_checks_what_it_is_given_before_it_uses_it(arch):
     assert "windows_post_sign.py" in vs and "verify_signature_v2.py" in vs and "post-sign-qualification" in vs
 
 
+def frozen_values():
+    """The values freeze.json names, or None while the repository holds placeholders (before the freeze)."""
+    fz = json.loads((SIGN_DIR / "freeze.json").read_text(encoding="utf-8"))
+    return None if any(fz.get(k) == "__SET_AT_FREEZE__" for k in ("build_commit", "tree", "tree_prefix", "product_slug", "product_version")) else fz
+
+
+def no_commit_ids(t, allowed=()):
+    """40-hex ids in a workflow text, action pins by sha excepted, minus the allowed ones."""
+    return sorted(set(re.findall(r"\b[0-9a-f]{40}\b", re.sub(r"@[0-9a-f]{40}", "", t))) - set(allowed))
+
+
 @pytest.mark.parametrize("arch", ARCHS)
-def test_the_pins_that_name_the_candidate_are_placeholders_and_no_real_commit_or_phrase_is_written(arch):
+def test_the_pins_that_name_the_candidate_are_placeholders_before_the_freeze_and_one_set_of_values_after_it_and_no_phrase_is_written(arch):
+    fz = frozen_values()
+    want = {"BUILD_COMMIT": fz["build_commit"], "TREE_PREFIX": fz["tree_prefix"], "PRODUCT_SLUG": fz["product_slug"], "PRODUCT_VERSION": fz["product_version"]} if fz else {k: "__SET_AT_FREEZE__" for k in ("BUILD_COMMIT", "TREE_PREFIX", "PRODUCT_SLUG", "PRODUCT_VERSION")}
     for name in ARCHS[arch][:2]:
         t = text(name)
-        pins = dict(re.findall(r"(?m)^  (BUILD_COMMIT|TREE_PREFIX|PRODUCT_SLUG|PRODUCT_VERSION): *(\S.*?) *$", t))
-        assert pins == {k: "__SET_AT_FREEZE__" for k in ("BUILD_COMMIT", "TREE_PREFIX", "PRODUCT_SLUG", "PRODUCT_VERSION")}, name
-        assert not re.search(r"\b[0-9a-f]{40}\b", re.sub(r"@[0-9a-f]{40}", "", t)), name              # no commit id, real or old (action pins by sha excepted)
-        assert not re.search(r"Type EXACTLY: (sign|prebuild)( arm64)? [0-9a-f]{7,}", t), name
+        pins = {k: v.strip('"') for k, v in re.findall(r"(?m)^  (BUILD_COMMIT|TREE_PREFIX|PRODUCT_SLUG|PRODUCT_VERSION): *(\S.*?) *$", t)}
+        assert pins == want, name
+        assert not no_commit_ids(t, [fz["build_commit"]] if fz else []), name                      # no commit id but the frozen one, real or old (action pins by sha excepted)
+        assert not re.search(r"Type EXACTLY: (sign|prebuild)( arm64)? [0-9a-f]{7,}", t), name     # the confirmation phrases are derived at run time
         assert "026e03b4" not in t and "dc2b1544" not in t and "0.1.9" not in t.replace("windows-signing", ""), name
     rp = text("release-publish.yml")
-    assert re.search(r"(?m)^ +BUILD_COMMIT: __SET_AT_FREEZE__$", rp) and not re.search(r"\b[0-9a-f]{40}\b", re.sub(r"@[0-9a-f]{40}", "", rp))
+    want_rp = fz["build_commit"] if fz else "__SET_AT_FREEZE__"
+    assert re.search(rf"(?m)^ +BUILD_COMMIT: {want_rp}$", rp) and not no_commit_ids(rp, [fz["build_commit"]] if fz else [])
+    if fz:   # after the freeze the version the pins name is the version of this tree
+        ident = json.loads((REPO / "packaging" / "identity.json").read_text(encoding="utf-8"))["r0prime"]
+        assert fz["product_version"] == ident["version"] and fz["product_slug"] == f"{ident['product_name']}_{ident['version']}" and fz["tree"].startswith(fz["tree_prefix"])
 
 
 def test_the_arm64_store_track_is_separate_from_the_seven_variants():
@@ -169,9 +186,12 @@ def load_freeze():
 def frozen_repo(tmp_path):
     (tmp_path / ".github" / "workflows").mkdir(parents=True)
     (tmp_path / "packaging" / "signing").mkdir(parents=True)
-    for name in PIN_WORKFLOWS:
-        shutil.copy(WF / name, tmp_path / ".github" / "workflows" / name)
+    for name in PIN_WORKFLOWS:   # the pins are put back to placeholders: these tests are about the mechanism, not about the values the repository holds after its freeze
+        t = re.sub(r"(?m)^( +(?:BUILD_COMMIT|TREE_PREFIX|PRODUCT_SLUG|PRODUCT_VERSION)): .*$", r"\1: __SET_AT_FREEZE__", text(name))
+        (tmp_path / ".github" / "workflows" / name).write_text(t, encoding="utf-8")
     shutil.copy(SIGN_DIR / "freeze.json", tmp_path / "packaging" / "signing" / "freeze.json")
+    fj = tmp_path / "packaging" / "signing" / "freeze.json"
+    fj.write_text(json.dumps({k: ("__SET_AT_FREEZE__" if k != "_comment" else v) for k, v in json.loads(fj.read_text(encoding="utf-8")).items()}), encoding="utf-8")
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     subprocess.run(["git", "-C", str(tmp_path), "-c", "user.email=t@example.invalid", "-c", "user.name=t", "add", "-A"], check=True)
     subprocess.run(["git", "-C", str(tmp_path), "-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "-m", "c"], check=True)
