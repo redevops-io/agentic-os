@@ -258,6 +258,7 @@ _SUBJECT = re.compile(rf"^(?:(?:The|Each|Every)\s+)?(?P<s>[A-Za-z][A-Za-z'’\- 
 _SAME_AS = re.compile(r"^(?:(?:The|Each)\s+)?(?P<s>[A-Za-z][A-Za-z'’\- ]{2,50}?)\s+(?:shall\s+be|is|are|will\s+be)\s+(?:the\s+same\s+as|equal\s+to|equivalent\s+to|identical\s+to)\s+(?:the\s+)?(?P<y>[A-Za-z][A-Za-z'’\- ]{2,50}?)\s*[.;,]?\s*$", re.I)
 _MODAL = re.compile(r"\b(?:may|might|must|can|could|should|would|also|only|not|never|unless|if|that|which|who|whose)\b", re.I)
 _TAIL = re.compile(r"\b(?:so\s+that|as\s+follows|by\s+(?:replacing|deleting|substituting|inserting|adding|striking|omitting|restating|the\s+following)|in\s+place\s+of|instead\s+of)\b|:", re.I)
+_REPORTING = re.compile(r"\b(?:requires?|provides?|states?|says|specifies|establishes|directs|that|which|where|if|when)\b", re.I)
 _NOT_SUBJECT = re.compile(r"^(?:this|these|the\s+parties|each\s+party|either\s+party|any\s+|all\s+|except|as\s+|where\s+|if\s+|subject\s+to|nothing|no\s+)", re.I)
 _DATEREF = re.compile(r"\b(?:instrument|agreement|letter|order|notice|amendment|variation|addendum|deed|document|change\s+order|contract)\b[^.;]{0,40}?\b(?:signed|executed|dated|made|entered\s+into)\b(?:\s+on)?\s+(?P<d>[^.;]{6,30})", re.I)
 _LEAD_NUMBER = re.compile(rf"^\s*(?P<kind>{_KINDS})?\s*(?P<n>\d+(?:\.\d+)*)\.?(?=[\s:(])")
@@ -343,6 +344,12 @@ def _values(sentence: str) -> Tuple[str, str]:
     return (old if re.search(r"\d", old) else "", new if re.search(r"\d|[\"\u201c]", new) else "")          # a value (a figure, a quotation), not "the manual"
 
 
+def _only_reported(sentence: str, after: int) -> bool:
+    """A provision that is only CITED: between it and the next amending verb the sentence reports ("Section 4 of the Act requires that the rates are increased"): the verb is about something else."""
+    verb = _PASSIVE.search(sentence, after)
+    return bool(verb) and bool(_REPORTING.search(sentence[after:verb.start()]))
+
+
 def claims_of(text: str) -> List[_Claim]:
     """The amendments a line makes, as claims about what it changes (nothing is looked up here)."""
     out: List[_Claim] = []
@@ -365,7 +372,7 @@ def claims_of(text: str) -> List[_Claim]:
         if not (_PASSIVE.search(s) or _ACTIVE.search(s) or _REPLACE.search(s)):
             continue
         old, new = _values(s)
-        locs = [m for m in _LOC.finditer(s) if not _REFER.search(s[max(0, m.start() - 24):m.start()])]
+        locs = [m for m in _LOC.finditer(s) if not _REFER.search(s[max(0, m.start() - 24):m.start()]) and not s.startswith("(", m.end()) and not _only_reported(s, m.end())]
         if locs:
             for i, m in enumerate(locs):
                 tail = s[m.end():locs[i + 1].start()] if i + 1 < len(locs) else s[m.end():]

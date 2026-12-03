@@ -361,3 +361,15 @@ def test_a_line_too_long_to_be_read_is_reported_and_not_counted_as_read():
     long = "Section 3.1 is revised so that the operative figure is USD 5. " + "x " * 3000
     a = am.analyse([am.DocLine("a.txt", 0, long), am.DocLine("b.txt", 0, "3.1 Fee. USD 4.")])
     assert a.too_long == (("a.txt", 0),) and a.edges == () and a.amenders == frozenset()
+
+
+# ── a provision that is only cited is not amended (statute citations in ordinary non-contract documents) ──────────────────────────────────
+@pytest.mark.parametrize("text", [
+    "Section 1834(o)(2)(B)(ii) of the Act, as added by the later Act, requires that the payment rates are increased each year by a market basket.",
+    "Section 7(a) of the Statute is amended from time to time by the legislature.",
+    "Section 12 of the Code provides that fees are changed to 5 dollars when a licence lapses.",
+    "Clause 4 states that the schedule is revised so that rates follow the index.",
+])
+def test_a_cited_provision_with_a_subsection_or_a_reporting_clause_is_not_an_amender(text):
+    a, _ = edges({"Bulletin.txt": "BULLETIN.\n\n" + text, "Other.txt": "OTHER.\n\n4. Something.\n\n7. More.\n\n12. Last."})
+    assert a.edges == () and a.unresolved == () and a.amenders == frozenset(), a
