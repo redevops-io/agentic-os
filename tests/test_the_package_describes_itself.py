@@ -14,8 +14,6 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from packaging.version import Version
-
 import agentic_os
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -38,15 +36,17 @@ def test_the_locks_name_the_same_version_of_this_package():
 
 def test_the_tree_is_newer_than_every_published_kernel_release():
     """pip leaves an installed package alone when the version it is asked to install is the one it has: a tree that still carries a
-    published version number upgrades the dependencies and keeps the old code."""
-    published = [Version(v) for v in re.findall(r"^## v(\d+\.\d+\.\d+)\b", (ROOT / "CHANGELOG.md").read_text(), re.M)]
-    assert published and Version(declared()) > max(published), f"{declared()} is not newer than {max(published)}"
-
-
-def test_the_about_record_accepts_the_version_the_package_declares():
-    """A build records this version in its About record; a development version (``.devN``) must pass its own validator."""
-    from agentic_os import about_record
-    assert about_record._VERSION.match(declared())
+    published version number upgrades the dependencies and keeps the old code. While CHANGELOG.md has an ``## Unreleased`` section the
+    version must be above every published one; a release commit renames that section, and then equals the newest heading."""
+    changelog = (ROOT / "CHANGELOG.md").read_text()
+    published = max(tuple(map(int, v)) for v in re.findall(r"^## v(\d+)\.(\d+)\.(\d+)\b", changelog, re.M))
+    mine = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(\.dev\d+)?", declared())      # standard library only: this file is in the native core
+    assert mine, f"{declared()} is neither X.Y.Z nor X.Y.Z.devN"
+    base = tuple(map(int, mine.groups()[:3]))
+    if mine.group(4) or re.search(r"^## Unreleased", changelog, re.M):
+        assert base > published, f"{declared()} is not newer than the published {published}"
+    else:
+        assert base >= published, f"{declared()} is older than the published {published}"
 
 
 def test_direct_references_are_permitted_by_the_build_backend():

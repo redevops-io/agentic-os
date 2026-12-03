@@ -122,13 +122,13 @@ class TestComposeStopsWithoutAKey:
 
     @pytest.mark.parametrize("f", COMPOSE)
     def test_no_key_stops_compose_with_the_fix(self, f):
-        r = self._config(f)
+        r = self._config(f, AGENTIC_OS_PROFILE="development")        # stated, so that the one thing missing is the key
         assert r.returncode != 0 and "required variable PERMISSIONS_KEY is missing" in r.stderr
         assert "make permissions-key" in r.stderr and "--env-file permissions.env" in r.stderr
 
     @pytest.mark.parametrize("f", COMPOSE)
     def test_an_empty_key_is_not_a_key(self, f):
-        assert self._config(f, PERMISSIONS_KEY="").returncode != 0
+        assert self._config(f, PERMISSIONS_KEY="", AGENTIC_OS_PROFILE="development").returncode != 0
 
     @pytest.mark.parametrize("f", COMPOSE)
     def test_with_the_key_compose_is_valid_and_the_key_reaches_only_the_environment(self, f):
