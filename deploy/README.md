@@ -5,7 +5,7 @@ This brings up the **control plane** plus a stand-in service for nine of the
 without depending on any individual module repo's own Dockerfile.
 
 > This is the **legacy compose fleet dashboard** (`:8080`). The current end-user UI is the
-> **Projects + Sidekick** app — `pip install 'agentic-os[projects]'` then `agentic-os-projects`
+> **Projects + Sidekick** app — `pip install 'agentic-os[projects] @ git+https://github.com/redevops-io/agentic-os@v0.4.34'` then `agentic-os-projects`
 > (served at `demo.redevops.io/projects`). See the repo [README](../README.md).
 
 ## Run
