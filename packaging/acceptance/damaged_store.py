@@ -12,6 +12,9 @@ of damage, on a fresh copy of that profile, the service is started twice. Each s
   * every file under the profile's state folder byte for byte as it was before the start (nothing repaired, made again or removed; SQLite's
     rebuildable -shm index is not compared).
 Controls: the untouched copy starts and shows the same waiting request; for damage that can be undone, so does the same copy afterwards.
+The list that is an older copy (it lacks the request that is waiting, which the ledger records as added to it) is made with the standard library's sqlite3
+on the copy: that request's row is removed, and put back as it was afterwards. It is the black-box finding B06 (an older requests.sqlite was accepted and the
+app said nothing needed the person).
 
 Damage that cannot be produced here is recorded UNSUPPORTED with the reason (it is never counted as a pass): permissions as root."""
 from __future__ import annotations
@@ -283,6 +286,32 @@ def unreadable(path: str):
             os.chmod(path, mode)
 
 
+@contextlib.contextmanager
+def older_copy(path: str):
+    """An older ``requests.sqlite``: the one from before the waiting request was made, which the ledger still records as added to the list. Made by
+    removing that request's row from the copy (the seed leaves exactly one waiting). The file is put back byte for byte afterwards."""
+    saved = {}
+    for suffix in ("", "-wal", "-journal"):
+        if os.path.exists(path + suffix):
+            with open(path + suffix, "rb") as fh:
+                saved[suffix] = fh.read()
+    db = sqlite3.connect(path)
+    try:
+        removed = db.execute("DELETE FROM requests WHERE state = 'pending'").rowcount
+        db.commit()
+    finally:
+        db.close()
+    if removed != 1:
+        raise RuntimeError(f"expected exactly one waiting request to remove from the copy, removed {removed}")
+    try:
+        yield
+    finally:
+        drop_logs(path)
+        for suffix, data in saved.items():
+            with open(path + suffix, "wb") as fh:
+                fh.write(data)
+
+
 HOLD = ("import sqlite3, sys\n"
         "db = sqlite3.connect(sys.argv[1], isolation_level=None)\n"
         "db.execute('PRAGMA locking_mode=EXCLUSIVE'); db.execute('BEGIN EXCLUSIVE'); db.execute('SELECT COUNT(*) FROM sqlite_master').fetchone()\n"
@@ -310,6 +339,7 @@ CASES = [
     ("requests.sqlite is empty", "writes/requests.sqlite", empty, False),
     ("requests.sqlite is missing", "writes/requests.sqlite", missing, False),
     ("requests.sqlite is a folder", "writes/requests.sqlite", a_folder, False),
+    ("requests.sqlite is an older copy that lacks the waiting request", "writes/requests.sqlite", older_copy, True),
     ("apps.sqlite is empty", "writes/apps.sqlite", empty, False),
     ("apps.sqlite is missing", "writes/apps.sqlite", missing, False),
     ("the ledger's last record is cut", "writes/events.jsonl", cut_ledger, False),
@@ -384,7 +414,7 @@ def main(argv=None) -> int:
                     check(f"{name}: the record this case damages exists in the installed profile", False, relative)
                     continue
                 pristine = None
-                if damage in (unreadable, locked):               # a cause around the file: its content must be what it was before, seen once it is undone
+                if damage in (unreadable, locked, older_copy):   # a cause around the file: its content must be what it was before, seen once it is undone
                     pristine = snapshot(root)
                     holder = damage(target)
                 else:

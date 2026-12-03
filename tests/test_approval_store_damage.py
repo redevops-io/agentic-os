@@ -470,6 +470,26 @@ def test_a_cut_ledger_without_its_checkpoint_is_still_noticed(profile):
     assert "events.jsonl.anchor" in report and snapshot(profile) == before
 
 
+@pytest.mark.parametrize("with_checkpoint", [False, True], ids=["ledger-deleted", "ledger-and-checkpoint-deleted"])
+def test_a_deleted_ledger_while_requests_exist_is_refused_nothing_is_made_again_and_putting_it_back_starts(profile, seed, with_checkpoint):
+    """Regression coverage for removal, not only for cutting: the ledger (and, in the second case, its checkpoint) is deleted while the list still
+    holds requests. The service does not start and does not make a ledger of its own, which would look like a first start; the files put back
+    as they were, the same request waits."""
+    writes = records_root(profile) / "writes"
+    kept = {name: (writes / name).read_bytes() for name in ("events.jsonl", "events.jsonl.anchor")}
+    (writes / "events.jsonl").unlink()
+    if with_checkpoint:
+        (writes / "events.jsonl.anchor").unlink()
+    before = snapshot(profile)
+    for _start in (1, 2):
+        report, _ = refused(profile)
+        assert_diagnostic(report, writes / "events.jsonl", "the file is missing, although other records show it was in use")
+        assert not (writes / "events.jsonl").exists() and snapshot(profile) == before
+    for name, data in kept.items():
+        (writes / name).write_bytes(data)
+    assert waiting(profile) == ([seed.pending], "ok")
+
+
 def test_an_unfinished_last_record_is_kept_byte_for_byte_and_the_request_still_waits(profile, seed):
     """What a crash during an append leaves. The record was never acknowledged, so the service starts, as before; the bytes are kept first,
     because the next append removes them."""
@@ -613,11 +633,65 @@ def test_a_list_that_lacks_a_decided_request_is_refused(later_profile, later):
     assert waiting(later_profile) == ([later.waiting], "ok")
 
 
-def test_a_list_that_lacks_only_a_waiting_request_starts_because_a_crash_leaves_the_same(later_profile, later):
-    """A LIMIT, pinned so that the recovery document stays true: the list from before the third request. It starts, and the waiting request is
-    out of view. Refusing here would lock a person out after a crash while a request was being made (the sweep below)."""
-    put_back(records_root(later_profile) / "writes" / "requests.sqlite", later.after_second)
-    assert waiting(later_profile) == ([], "ok")
+def test_a_list_that_lacks_a_waiting_request_the_ledger_records_as_listed_is_refused(later_profile, later):
+    """Black-box finding B06: the list from before the third request, which is still waiting, put back alone. The ledger records that its row was
+    added to the list, so the older list is refused at the start: before, it started and said nothing was waiting."""
+    target = records_root(later_profile) / "writes" / "requests.sqlite"
+    current = target.read_bytes()
+    put_back(target, later.after_second)
+    before = snapshot(later_profile)
+    for _start in (1, 2):
+        report, _ = refused(later_profile)
+        assert_diagnostic(report, target, "it lacks requests that the approval ledger records as already in it")
+        assert "the ledger records 1 request(s) as added to this list that it does not hold" in report
+        assert "put back the file you replaced" in report and snapshot(later_profile) == before
+    put_back(target, current)
+    assert waiting(later_profile) == ([later.waiting], "ok")
+
+
+def without_listed_records(ledger: Path) -> None:
+    """The ledger as a build from before ``RequestListed`` wrote it: every other record, in order, with the checkpoint made again."""
+    from agentic_os.approval_stores import LISTED
+    from agentic_os.mission.store import EventStore
+    events = EventStore(str(ledger), strict=False).all()
+    anchor = Path(str(ledger) + ".anchor")
+    ledger.unlink()
+    anchor.unlink(missing_ok=True)
+    fresh = EventStore(str(ledger))
+    for e in events:
+        if e.type != LISTED:
+            fresh.append(e.type, e.mission_id, e.payload)
+
+
+def listed_in(home: Path) -> "list[dict]":
+    from agentic_os.approval_stores import LISTED
+    from agentic_os.mission.store import EventStore
+    return [{"mission": e.mission_id, **e.payload} for e in EventStore(str(records_root(home) / "writes" / "events.jsonl"), strict=False).all()
+            if e.type == LISTED]
+
+
+def test_a_request_waiting_since_before_the_record_existed_is_adopted_at_the_next_start_and_then_the_older_list_is_refused(later_profile, later):
+    """The upgrade case, end to end on the packaged service. The profile is made to look as a build without ``RequestListed`` left it. The
+    older list lacking the waiting request starts (the documented limit); one ordinary start adopts the request that is waiting, and only that
+    one; after that the same older list is refused."""
+    target = records_root(later_profile) / "writes" / "requests.sqlite"
+    ledger = records_root(later_profile) / "writes" / "events.jsonl"
+    without_listed_records(ledger)
+    assert listed_in(later_profile) == []
+    current = target.read_bytes()
+    put_back(target, later.after_second)
+    assert waiting(later_profile) == ([], "ok"), "the limit: nothing was recorded for the waiting request, so its absence is not noticed"
+    put_back(target, current)
+    assert waiting(later_profile) == ([later.waiting], "ok")
+    assert [r["mission"] for r in listed_in(later_profile)] == [later.waiting] and listed_in(later_profile)[0]["adopted"] is True
+    settled = snapshot(later_profile)
+    assert waiting(later_profile) == ([later.waiting], "ok")
+    assert snapshot(later_profile) == settled, "a second start writes nothing: adoption is done"
+    put_back(target, later.after_second)
+    report, _ = refused(later_profile)
+    assert_diagnostic(report, target, "it lacks requests that the approval ledger records as already in it")
+    put_back(target, current)
+    assert waiting(later_profile) == ([later.waiting], "ok")
 
 
 def test_a_decision_taken_while_the_start_check_runs_is_not_called_a_disagreement(later_profile, later, monkeypatch):
@@ -685,8 +759,9 @@ def run_until_it_dies(home: Path, seed: Seed, operation: str, target: str, at: s
         s.stop()
 
 
-def what_the_crash_left(home: Path) -> "tuple[dict, set, set]":
-    """(rows of the list as {id: state}, requests in the ledger, requests the ledger shows as decided), read independently of the check."""
+def what_the_crash_left(home: Path) -> "tuple[dict, set, set, set]":
+    """(rows of the list as {id: state}, requests in the ledger, requests the ledger shows as decided, requests the ledger records as added to
+    the list), read independently of the check."""
     writes = records_root(home) / "writes"
     events = []
     for line in (writes / "events.jsonl").read_bytes().split(b"\n"):
@@ -698,7 +773,8 @@ def what_the_crash_left(home: Path) -> "tuple[dict, set, set]":
     rows = dict(db.execute("SELECT id, state FROM requests").fetchall())
     db.close()
     copy.unlink()
-    return rows, {e["mission_id"] for e in events}, {e["mission_id"] for e in events if e["type"] in ("ApprovalGranted", "ApprovalRejected")}
+    return (rows, {e["mission_id"] for e in events}, {e["mission_id"] for e in events if e["type"] in ("ApprovalGranted", "ApprovalRejected")},
+            {e["mission_id"] for e in events if e["type"] == "RequestListed"})
 
 
 @pytest.mark.parametrize("operation", ["create", "approve", "reject"])
@@ -720,14 +796,17 @@ def test_a_service_killed_at_any_step_starts_again_and_still_decides(seed, crash
         home = tmp_path / f"p{index}" / "home"
         shutil.copytree(base, home)
         run_until_it_dies(home, seed, operation, target, at)
-        rows, in_ledger, decided = what_the_crash_left(home)
+        rows, in_ledger, decided, marked = what_the_crash_left(home)
         assert decided <= set(rows), f"{label}: a crash left a DECIDED request that the list lacks: the check would lock the person out"
+        assert marked <= set(rows), f"{label}: a crash left a request recorded as listed that the list lacks: the check would lock the person out"
         assert {r for r, state in rows.items() if state in approval_stores.DECIDED_STATES} <= decided, \
             f"{label}: a crash left a request in a decided state that the ledger has no decision for: the check would lock the person out"
         if rows.get(target) in approval_stores.DECIDED_STATES:
             seen.add("finished")
         if in_ledger - set(rows):
             seen.add("in the ledger, not in the list")
+        if set(rows) - marked:
+            seen.add("row committed, record of it not written")
         if target in decided and rows.get(target) == "deciding":
             seen.add("decision in the ledger, list not finished")
         if rows.get(target) == "deciding" and target not in decided:
@@ -749,8 +828,12 @@ def test_a_service_killed_at_any_step_starts_again_and_still_decides(seed, crash
         again = approval_stores.inspect_startup(in_process_env(home), lock_wait_s=0.5).problems
         if again:
             refusals.append((label, "refused at the next start", [p.says() for p in again]))
+        after, _, _, now_marked = what_the_crash_left(home)
+        waiting_now = {r for r, state in after.items() if state == "pending"}
+        if not waiting_now <= now_marked:
+            refusals.append((label, "a request still waiting has no record that its row exists, after a start", sorted(waiting_now - now_marked)))
     assert not refusals, f"{len(refusals)} of {len(points)} crash points over-refused: {refusals[:4]}"
-    expected = {"create": {"in the ledger, not in the list"},
+    expected = {"create": {"in the ledger, not in the list", "row committed, record of it not written"},
                 "approve": {"decision in the ledger, list not finished", "claimed in the list, decision not in the ledger", "finished"},
                 "reject": {"decision in the ledger, list not finished", "claimed in the list, decision not in the ledger", "finished"}}[operation]
     assert expected <= seen, f"the sweep did not reach {expected - seen}: {steps}"
@@ -894,9 +977,9 @@ def test_a_record_that_goes_bad_while_running_decides_nothing_and_the_request_st
             path.chmod(mode | stat.S_IWRITE)
 
 
-def test_a_list_that_loses_a_decided_request_while_running_takes_no_decision(world):
-    """The same file, rewritten in place (what writing older content into it does), so only the comparison with the ledger can tell. A row that
-    was still waiting is not noticed, as at the start."""
+def test_a_list_that_loses_a_decided_or_a_recorded_request_while_running_takes_no_decision(world):
+    """The same file, rewritten in place (what writing older content into it does), so only the comparison with the ledger can tell. A row the
+    ledger shows as decided, and one it records as added to the list, are noticed before a decision; the request stays waiting."""
     from tests.test_pending_decisions_matrix import connect, propose
     _, agent = connect(world)
     rejected, kept, only_waiting = (propose(world, agent)["request_id"] for _ in range(3))
@@ -906,22 +989,38 @@ def test_a_list_that_loses_a_decided_request_while_running_takes_no_decision(wor
         c = cards[request_id]
         return world.post(f"/api/approvals/{c['source']}/{c['id']}/decision", {"decision": decision, "digest": c["digest"]})
 
-    def drop_row(request_id: str) -> None:
+    def drop_row(request_id: str):
+        """Removes the row; returns the function that puts it back as it was."""
         db = sqlite3.connect(world.tmp / "writes" / "requests.sqlite")
+        cursor = db.execute("SELECT * FROM requests WHERE id=?", (request_id,))
+        names, row = [d[0] for d in cursor.description], cursor.fetchone()
         db.execute("DELETE FROM requests WHERE id=?", (request_id,))
         db.commit()
         db.close()
+
+        def put_back() -> None:
+            again = sqlite3.connect(world.tmp / "writes" / "requests.sqlite")
+            again.execute(f"INSERT INTO requests({','.join(names)}) VALUES({','.join('?' for _ in names)})", row)
+            again.commit()
+            again.close()
+        return put_back
     assert decide(rejected, "reject").status_code == 200
-    drop_row(only_waiting)
-    fourth = propose(world, agent)["request_id"]
-    cards.update({c["id"]: c for c in world.get("/api/approvals").json()["waiting"]})
-    assert decide(fourth, "reject").status_code == 200, "a list that lacks only a waiting request is not refused"
-    drop_row(rejected)
+    restore = drop_row(only_waiting)                         # a request the ledger records as listed, and still waiting
     r = decide(kept, "approve")
     assert r.status_code == 503, r.text
-    assert "requests.sqlite does not hold 1 request(s) that events.jsonl shows as approved or rejected" in r.json()["detail"]["detail"]
+    assert "requests.sqlite does not hold 1 request(s) that events.jsonl records as added to it" in r.json()["detail"]["detail"]
     row = world.app.state.governed_writes._row(kept)
     assert (row["state"], row["approver"]) == ("pending", None) and world.app_store.installed("local") == []
+    restore()
+    assert decide(kept, "approve").status_code == 200, "put back, the same decision is taken"
+    drop_row(rejected)
+    fourth = propose(world, agent)["request_id"]
+    cards.update({c["id"]: c for c in world.get("/api/approvals").json()["waiting"]})
+    r = decide(fourth, "approve")
+    assert r.status_code == 503, r.text
+    assert "requests.sqlite does not hold 1 request(s) that events.jsonl shows as approved or rejected" in r.json()["detail"]["detail"]
+    row = world.app.state.governed_writes._row(fourth)
+    assert (row["state"], row["approver"]) == ("pending", None)
 
 
 def test_a_full_disk_at_the_moment_of_a_decision_leaves_the_request_waiting(world, monkeypatch):
