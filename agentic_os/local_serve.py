@@ -11,7 +11,9 @@ Two ways the capability reaches the browser, chosen by environment:
 Other environment: ``PROJECTS_HOST`` (default 127.0.0.1), ``PROJECTS_PORT`` (default 8787, ``0`` picks a
 free port), ``PROJECTS_BASE_PATH``, ``PROJECTS_ALLOWED_HOSTS`` (extra exact ``Host`` values, comma
 separated, for a deliberate non-loopback deployment), ``AGENTIC_OS_LOCAL_CAPABILITY=off`` (explicit
-opt-out for a server-hosted deployment that has its own edge controls; refused in launcher mode).
+opt-out for a server-hosted deployment that has its own edge controls; refused in launcher mode). With the
+gate off, route policies are enforced unless the operator states ``AGENTIC_OS_BEHIND_PROXY=0`` on a
+loopback bind (docs/SECURITY_MODEL.md, "Route-policy enforcement does not wait for the profile").
 """
 from __future__ import annotations
 
@@ -104,17 +106,17 @@ def serve(env: Optional[Dict[str, str]] = None) -> None:
 
     env = dict(os.environ if env is None else env)
     host = env.get("PROJECTS_HOST", "127.0.0.1").strip() or "127.0.0.1"
-    # This is the direct, unproxied local-capability server (route_authz.enforces(), agentic_os/app_kit/
-    # route_authz.py): nothing in this module puts a reverse proxy in front of it, so its real bind host and
-    # "nothing forwards to me" are both true statements to make here, once, rather than leaving every request
-    # to a loopback bind enforce for lack of a declaration. setdefault: a caller that already declared
-    # something (e.g. because it IS fronted by a proxy for some reason) keeps that choice.
+    # What route_authz.enforces() (agentic_os/app_kit/route_authz.py) is told about this server. The real bind host is
+    # always true. "Nothing forwards to me" is declared only with the local capability gate on, where this is the direct,
+    # unproxied local server. With the gate off the operator runs it behind their own front, which this module cannot know,
+    # so the front stays undeclared and route policies are enforced. setdefault: the operator's own statement always wins.
+    off = env.get(ENV_OFF, "").strip().lower() == "off"
     os.environ.setdefault("AGENTIC_OS_BIND_HOST", host)
-    os.environ.setdefault("AGENTIC_OS_BEHIND_PROXY", "0")
+    if not off:
+        os.environ.setdefault("AGENTIC_OS_BEHIND_PROXY", "0")
     port = int(env.get("PROJECTS_PORT", "8787"))
     base = env.get("PROJECTS_BASE_PATH", "").rstrip("/")
     handoff_spec = env.get(ENV_HANDOFF, "").strip().lower()
-    off = env.get(ENV_OFF, "").strip().lower() == "off"
     served = "UI + API" if _ui_dir() is not None else "API only (no UI bundle found)"
 
     write = close = None

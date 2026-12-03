@@ -150,7 +150,9 @@ a typo in a security variable is not a licence to stop enforcing.
 - `AGENTIC_OS_BEHIND_PROXY=1` / `FORWARDED_ALLOW_IPS=127.0.0.1` — something forwards other callers' requests to this
   process (uvicorn's own switch, the address of the proxy whose `X-Forwarded-For` is trusted).
 - `AGENTIC_OS_BEHIND_PROXY=0` — nothing forwards here; a loopback peer really is a client on this machine. This is
-  the **only** route to the advisory posture, and it is a claim about topology, not a default.
+  the **only** route to the advisory posture, and it is a claim about topology, not a default. `agentic-os-projects`
+  makes it for you only while its local capability gate is on; with `AGENTIC_OS_LOCAL_CAPABILITY=off` nothing is declared
+  unless you declare it.
 - `AGENTIC_OS_BIND_HOST=0.0.0.0` (or `::`, or a named address) — other machines can reach this process, which
   outranks the front statement and enforces everything.
 

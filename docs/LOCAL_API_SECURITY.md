@@ -290,6 +290,9 @@ Environment: `PROJECTS_HOST`, `PROJECTS_PORT` (`0` for a free port), `PROJECTS_B
 `PROJECTS_ALLOWED_HOSTS` (extra exact `Host` values for a deliberate non-loopback or proxied deployment),
 `AGENTIC_OS_LOCAL_CAPABILITY=off` (explicit opt-out for a server-hosted deployment with its own edge
 controls; prints a warning; refused with `AGENTIC_OS_HANDOFF`; the wildcard CORS stays removed).
+With the gate off the server declares nothing about its front, so route policies are enforced; state
+`AGENTIC_OS_BEHIND_PROXY=1` (something forwards to it) or `=0` (nothing does) yourself
+(`docs/SECURITY_MODEL.md`, "Route-policy enforcement does not wait for the profile").
 
 ## 6. What was and was not changed in the vendored UI
 
