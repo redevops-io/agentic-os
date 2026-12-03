@@ -10,7 +10,7 @@ until you approve a gated action — nothing mutates without passing an approval
 ## Quick start (docker compose)
 
 ```bash
-cp .env.example .env          # set MODEL_ENDPOINT + KUBECONFIG_HOST
+cp .env.example .env          # set MODEL_ENDPOINT, KUBECONFIG_HOST and GRAFANA_ADMIN_PASSWORD
 docker compose up             # builds Sidekick, starts Prometheus + Grafana + Loki + Promtail
 ```
 
@@ -79,7 +79,13 @@ See [`helm/`](helm/) for a Helm chart that runs Sidekick **in** your Kubernetes 
 **read-only** ServiceAccount (pods + metrics `get`/`list`) baked in — no kubeconfig to mount.
 
 ```bash
-helm install sidekick ./helm --set model.endpoint=http://my-llm:8000/v1
+# no image is published for this chart: build it and push it to a registry your cluster can pull
+docker build -f Dockerfile -t YOUR_REGISTRY/sidekick-devops:TAG ../..
+docker push YOUR_REGISTRY/sidekick-devops:TAG
+helm install sidekick ./helm --set image.repository=YOUR_REGISTRY/sidekick-devops --set image.tag=TAG \
+     --set model.endpoint=http://my-llm:8000/v1
+# the chart does not set a profile and the image needs one; development = evaluation, authority is not enforced
+kubectl set env deployment/sidekick-sidekick AGENTIC_OS_PROFILE=development
 ```
 
 ## Notes
