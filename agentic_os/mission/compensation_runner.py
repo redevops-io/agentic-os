@@ -200,6 +200,17 @@ def _compensate_node(rt, m, node, policy, forward_caps, authorizer=None) -> None
     if C.is_preserved(spec):
         return                                               # PER-ACTION: this effect survives a failed workflow
     pending_approval = bool(st and st["status"] == "approval_required")
+    if st and st["status"] == "authorized":
+        # The undo was authorized and nothing says what became of it (the process stopped around the call): it may have run.
+        # It is not sent again on its own; it is recorded as uncertain and waits for a person (retry, or acknowledge).
+        reason = "outcome_unknown: the compensating action may have been sent and no result was recorded"
+        base = {"node_id": node.id, "capability": node.capability, "undo": node.undo, "attempt": st["attempt"],
+                "idempotency_key": f"{node.idempotency_key}:undo:{st['attempt']}"}
+        store.append(C.EV_FAILED, m.id, {**base, "reason": reason, "result": None, "uncertain": True})
+        store.append("NodeCompensationFailed", m.id, {"node_id": node.id, "undo": node.undo, "reason": reason, "result": None})
+        return
+    if st and st.get("uncertain") and not _retry_asked(store.for_mission(m.id), node.id):
+        return                                               # only a person's explicit retry sends an uncertain undo again
     if st and st["status"] in ("failed", "skipped") and st["attempts"] >= C.max_attempts():
         return                                               # exhausted: only a human acknowledge clears it
     if pending_approval and not st.get("approval"):
@@ -287,6 +298,20 @@ def _compensate_node(rt, m, node, policy, forward_caps, authorizer=None) -> None
     # legacy event kept: explain()/needs-you/old consumers read it
     store.append("NodeCompensationFailed", m.id, {"node_id": node.id, "undo": node.undo, "reason": reason,
                                                   "result": out})
+
+
+def _retry_asked(events, node_id: str) -> bool:
+    """Did a person ask for this node's undo again AFTER it was last recorded uncertain?"""
+    asked = False
+    for e in events:
+        p = e.payload
+        if e.type == C.EV_FAILED and p.get("node_id") == node_id and p.get("uncertain"):
+            asked = False
+        elif e.type == "CompensationRetryRequested" and node_id in (p.get("node_ids") or []):
+            asked = True
+        elif e.type == "CompensationOperatorRequested" and p.get("node_id") in (None, node_id):
+            asked = True
+    return asked
 
 
 # ── outcome: ONE function used live (settle) and on rehydrate, so replay equals the live outcome ─────────────
