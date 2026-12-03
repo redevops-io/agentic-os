@@ -327,7 +327,7 @@ class MissionRuntime:
             import logging as _logging
             _logging.getLogger(__name__).warning(
                 "%s has no check_integrity: this runtime can record and read missions but will REFUSE to replay, resume or "
-                "dispatch them", type(self.store).__name__)
+                "dispatch them. %s", type(self.store).__name__, getattr(self.store, "INTEGRITY_UNAVAILABLE", ""))
         self.planner = planner or TemplatePlanner()
         self.scheduler = scheduler or TopoScheduler()
         self.policy = policy or SchedulePolicy()

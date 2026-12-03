@@ -1,8 +1,8 @@
 """Governed install — the install executed as a saga over the mission event ledger.
 
 P0.4's :func:`~.installer.install` stands modules up; this wraps it in the governance the rest
-of the runtime guarantees, recorded in the same append-only event store (so it inherits the
-DuckDB/Postgres durability from P0.5 and folds back on restart):
+of the runtime guarantees, recorded in the same append-only event store (it folds back on restart; EXECUTING
+needs a store that proves its log's integrity, which today is the JSONL ``EventStore``):
 
 * **HITL approval** — if the plan has capabilities the device only permits under REVIEW
   (``plan.needs_approval``), the install parks at ``AWAITING_APPROVAL`` and does nothing until

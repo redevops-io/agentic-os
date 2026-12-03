@@ -13,10 +13,11 @@ import types
 import pytest
 
 from agentic_os.mission.demo import DEMO_POLICY, build_fleet
-from agentic_os.mission.event_backends import DuckDBEventStore, PostgresEventStore
+from agentic_os.mission.event_backends import DuckDBEventStore, PostgresEventStore, build_durable_event_store, build_event_store
 from agentic_os.mission.executor import Executor
 from agentic_os.mission.integrity import IntegrityError, IntegrityReport, LogIntegrityError, LogUnverifiedError, prove_integrity
 from agentic_os.mission.ownership import FencedEventStore, MissionLeases
+from agentic_os.mission.production import build_production_runtime
 from agentic_os.mission.runtime import MissionRuntime, ReplayError, ReplayRefusedUnverified
 from agentic_os.mission.store import LOG_FORMAT, MARKER_KEY, MARKER_TYPE, EventStore, MemoryEventStore, entry_hash
 from agentic_os.mission.types import MissionState
@@ -136,8 +137,12 @@ def test_the_database_backends_say_why_in_the_production_profile(backend, tmp_pa
     monkeypatch.setenv("AGENTIC_OS_PROFILE", "production")
     reg, client = build_fleet()
     rt = MissionRuntime(reg, Executor(client), store=store, authority=types.SimpleNamespace(durable=True))
-    with pytest.raises(LogUnverifiedError, match="keeps no hash chain or tail anchor"):
+    with pytest.raises(LogUnverifiedError, match="keeps no hash chain and no tail anchor") as refused:
         rt.rehydrate(store.mission_ids()[0])
+    said = str(refused.value)                       # exactly why, what to use instead, and that nothing is lost
+    assert "MISSION_EVENT_BACKEND=jsonl" in said and "MISSION_EVENT_PATH" in said
+    assert "Nothing here is deleted or converted" in said and "UPGRADING.md" in said
+    assert ("until this backend has a hash chain" in said) is (backend == "postgres")
 
 
 def test_a_forwarding_wrapper_is_accepted_and_still_reports_the_wrapped_log(tmp_path):
@@ -308,7 +313,7 @@ def test_restart_keeps_an_unverifiable_mission_listed_with_the_reason_and_writes
     assert rehydrate_in_flight(rt) == []
     assert len(store.all()) == before and client.calls == []
     row = next(r for r in rt.missions() if r["id"] == m.id)
-    assert "keeps no hash chain" in row["unavailable"] and m.id in rt.unverified
+    assert "keeps no hash chain and no tail anchor" in row["unavailable"] and m.id in rt.unverified
     with pytest.raises(RehydrateFailed, match="cannot prove"):
         rehydrate_in_flight(rt, strict=True)
 
@@ -362,6 +367,122 @@ def test_the_goal_loop_does_not_drive_from_an_unverifiable_loop_log():
     with pytest.raises(LogUnverifiedError, match="driving the loop refused"):
         loop.run(loop_id)
     assert loop.tick() == {loop_id: "refused_unverified_log"} and started == []
+
+
+# ── the production assembler configured from the environment ────────────────────────────────────────────────────────
+def jsonl_env(monkeypatch, path):
+    for name in ("MISSION_EVENT_PATH", "MISSION_EVENT_LOG"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("MISSION_EVENT_BACKEND", "jsonl")
+    if path is not None:
+        monkeypatch.setenv("MISSION_EVENT_PATH", str(path))
+
+
+def test_jsonl_from_the_environment_runs_missions_and_is_anchored_from_the_start(tmp_path, monkeypatch):
+    path = tmp_path / "events.jsonl"
+    jsonl_env(monkeypatch, path)
+    rt = build_production_runtime({})
+    assert type(rt.store) is EventStore and rt.store._path == str(path)
+    assert os.path.exists(str(path) + ".anchor")             # before the first record
+    assert prove_integrity(build_durable_event_store()).ok
+
+    reg, client = build_fleet()
+    counting = Counting(client)
+    acting = MissionRuntime(reg, Executor(counting), store=build_durable_event_store(), test_policy=DEMO_POLICY)
+    m = new_mission(acting)
+    acting.run(m.id)
+    assert counting.calls and m.state is MissionState.WAITING_HUMAN
+    assert build_durable_event_store().mission_ids() == [m.id]                         # and it survives a restart
+
+
+@pytest.mark.parametrize("variable", ["MISSION_EVENT_LOG", None])
+def test_jsonl_takes_the_legacy_variable_or_a_store_path(variable, tmp_path, monkeypatch):
+    path = str(tmp_path / "events.jsonl")
+    jsonl_env(monkeypatch, None)
+    if variable:
+        monkeypatch.setenv(variable, path)
+    assert build_durable_event_store(None if variable else path)._path == path
+
+
+def test_jsonl_without_a_file_is_refused_rather_than_held_in_memory(monkeypatch):
+    jsonl_env(monkeypatch, None)
+    with pytest.raises(RuntimeError, match="set MISSION_EVENT_PATH"):
+        build_production_runtime({})
+
+
+def test_a_missing_log_directory_is_refused_and_not_created(tmp_path, monkeypatch):
+    jsonl_env(monkeypatch, tmp_path / "absent" / "events.jsonl")
+    with pytest.raises(RuntimeError, match="does not exist"):
+        build_production_runtime({})
+    assert not (tmp_path / "absent").exists()
+
+
+def test_an_unwritable_log_directory_is_refused(tmp_path, monkeypatch):
+    from agentic_os.mission import event_backends
+
+    def denied(*a, **kw):                     # the same answer on every system, and when the suite runs as root
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(event_backends._files, "create_private_temp", denied)
+    jsonl_env(monkeypatch, tmp_path / "events.jsonl")
+    with pytest.raises(RuntimeError, match="is not writable"):
+        build_production_runtime({})
+    assert not (tmp_path / "events.jsonl").exists()
+
+
+def test_a_log_path_that_is_not_a_file_is_refused(tmp_path, monkeypatch):
+    jsonl_env(monkeypatch, tmp_path)
+    with pytest.raises(RuntimeError, match="not a readable and writable file"):
+        build_production_runtime({})
+
+
+def test_a_log_with_records_and_no_anchor_is_refused_until_an_operator_accepts_it(tmp_path, monkeypatch):
+    path = str(tmp_path / "events.jsonl")
+    s = EventStore(path)
+    s.append("Tick", "m", {})
+    os.unlink(path + ".anchor")
+    jsonl_env(monkeypatch, path)
+    with pytest.raises(RuntimeError, match="has no anchor.*reanchor"):
+        build_production_runtime({})
+    assert not os.path.exists(path + ".anchor")              # refusing did not accept it
+    EventStore(path, strict=False).reanchor()
+    assert build_production_runtime({}).store.mission_ids() == ["m"]
+
+
+def test_a_truncated_log_stops_startup(tmp_path, monkeypatch):
+    path, _, _, _ = parked(tmp_path)
+    write_lines(path, lines(path)[:-2])
+    jsonl_env(monkeypatch, path)
+    with pytest.raises(LogIntegrityError, match="truncated"):
+        build_production_runtime({})
+
+
+def test_an_injected_log_without_its_anchor_is_refused_by_the_assembler(tmp_path):
+    with pytest.raises(RuntimeError, match="anchor=False"):
+        build_production_runtime({}, store=EventStore(str(tmp_path / "events.jsonl"), anchor=False))
+
+
+@pytest.mark.parametrize("content", [b"\x91\x07DUCK\x00\x00 no newline at the end", b"\x00\x01binary\nmore\n"])
+def test_the_jsonl_backend_does_not_open_or_change_a_file_that_is_not_a_log(content, tmp_path, monkeypatch):
+    path = tmp_path / "events.duckdb"
+    path.write_bytes(content)
+    jsonl_env(monkeypatch, path)
+    for build in (lambda: build_production_runtime({}), build_event_store):
+        with pytest.raises(RuntimeError, match="not a JSONL event log"):
+            build()
+    assert path.read_bytes() == content and not os.path.exists(str(path) + ".anchor")
+
+
+def test_switching_a_duckdb_ledger_to_jsonl_on_the_same_path_leaves_the_ledger_as_it_was(tmp_path, monkeypatch):
+    path = str(tmp_path / "events.duckdb")
+    store = DuckDBEventStore(path)
+    m = new_mission(runtime(store)[0])
+    store.close()
+    jsonl_env(monkeypatch, path)
+    with pytest.raises(RuntimeError, match="not a JSONL event log"):
+        build_production_runtime({})
+    again = DuckDBEventStore(path)
+    assert again.mission_ids() == [m.id]
 
 
 # ── the log epoch marker ────────────────────────────────────────────────────────────────────────────────────────────

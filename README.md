@@ -65,7 +65,10 @@ surface, not a fourth runtime. Full glossary: [docs/GLOSSARY.md](docs/GLOSSARY.m
 
 [STATUS](STATUS.md) · [ARCHITECTURE](ARCHITECTURE.md) · [GLOSSARY](docs/GLOSSARY.md) · [docs/](docs/) ·
 [CONTROL_PLANE_SECURITY](docs/SECURITY_MODEL.md#control-plane-auth-idempotency-cache-and-multi-replica-limits) · [SECURITY](SECURITY.md) · [CONTRIBUTING](CONTRIBUTING.md) ·
-[CHANGELOG](CHANGELOG.md) · [LICENSE.md](LICENSE.md)
+[CHANGELOG](CHANGELOG.md) · [UPGRADING](UPGRADING.md) · [LICENSE.md](LICENSE.md)
+
+**Before upgrading, if you run missions on the DuckDB or Postgres event backend:** from the next release they record and read but no
+longer run missions. Nothing is deleted or converted. Read [UPGRADING](UPGRADING.md) first.
 
 ---
 
