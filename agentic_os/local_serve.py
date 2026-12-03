@@ -27,6 +27,7 @@ ENV_ALLOWED_HOSTS = "PROJECTS_ALLOWED_HOSTS"
 ENV_HANDOFF_CODE = "AGENTIC_OS_HANDOFF_LAUNCH_CODE"   # "1": also put a first launch code in the record
 STANDALONE_CODE_TTL = 300.0       # a person copies the URL by hand; the launcher path uses 60 s
 LAUNCHER_CODE_TTL = 60.0
+WARM_CAP_S = 20.0            # F-2: the first load of the document libraries may delay the sign-in line by at most this long (the launcher waits 90 s)
 GRACEFUL_SHUTDOWN_S = 2      # in-flight requests are cancelled after this long on shutdown
 KEEP_ALIVE_S = 5
 WANTED_NOFILE = 4096
@@ -56,6 +57,24 @@ def _raise_nofile() -> None:
             resource.setrlimit(resource.RLIMIT_NOFILE, (want, hard))
     except (ImportError, ValueError, OSError):
         pass                                     # Windows has no resource module; keep the defaults
+
+
+def _start_warm():
+    """Begin the first load of the knowledge package in a thread (best effort): on a freshly extracted Windows build it took ~16 s at the person's first
+    "Your context" request (F-2). It overlaps building the app; `_wait_warm` bounds the wait before the service says it is ready."""
+    try:
+        from .knowledge.capabilities import start_warm
+        return start_warm()
+    except Exception as e:  # noqa: BLE001 -- the first request does the same work, as before
+        _err(f"knowledge warm-up not started ({type(e).__name__}); the first request will load it")
+        return None
+
+
+def _wait_warm(warmer, cap_s: float = WARM_CAP_S) -> None:
+    """Join the warm-up for at most `cap_s` seconds. Past the cap the service is ready anyway: the load keeps running, and a request that needs it
+    waits for the real answer (nothing is reported from a default while it is pending)."""
+    if warmer is not None and not warmer.wait(cap_s):
+        _err(f"knowledge warm-up still running after {cap_s:g} s; starting anyway (the first request that needs it waits for it)")
 
 
 def _handoff_writer(spec: str):
@@ -143,6 +162,7 @@ def serve(env: Optional[Dict[str, str]] = None) -> None:
         _err(f"cannot bind {host}:{port}: {e}")
         raise SystemExit(1)
     real_port = sock.getsockname()[1]
+    warmer = _start_warm()
 
     if off:
         # the hosted path of origin/main's `agentic-os-projects`: generate missing platform secrets once (non-fatal, docs/SECRETS.md)
@@ -151,11 +171,13 @@ def serve(env: Optional[Dict[str, str]] = None) -> None:
         _err("WARNING: AGENTIC_OS_LOCAL_CAPABILITY=off: the API is served WITHOUT the local capability "
              "gate. Only do this behind your own authentication; never on a desktop.")
         app = mounted_app(base)
+        _wait_warm(warmer)
     else:
         extra = [h for h in env.get(ENV_ALLOWED_HOSTS, "").split(",") if h.strip()]
         cap = LocalCapability(port=real_port, extra_hosts=extra,
                               launch_code_ttl=LAUNCHER_CODE_TTL if write else STANDALONE_CODE_TTL)
         app = mounted_app(base, capability=cap)
+        _wait_warm(warmer)            # before the hand-off line / sign-in link: "ready" then means the first context request is not the one that loads the libraries
         if write is not None:
             with_code = env.get(ENV_HANDOFF_CODE, "").strip() == "1"
             write(json.dumps(cap.launcher_handoff(host, real_port, base, include_launch_code=with_code),
