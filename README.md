@@ -34,9 +34,8 @@ uv sync                               # or: pip install -e .
 uv run agentic-os modules             # lists the 21 modules in modules.yaml (no network, no key)
 ```
 
-Next steps (need Docker and your own model endpoints): `cp .env.example .env`, `docker compose up -d`, then
-`curl localhost:8080/health`. Details in [Quickstart](#quickstart) below. The 21-module output above was
-observed on 2026-10-15; the compose path was **not** run for this documentation change.
+Next steps (need Docker and your own model endpoints): the container path in [Quickstart](#quickstart) below, which
+asks you to state the security profile. The 21-module output above was observed on 2026-10-15.
 
 ## Evidence
 
@@ -183,9 +182,17 @@ agentic-os approvals          # review anything waiting on you
 Or run the whole control plane in a container:
 
 ```bash
-docker compose up -d          # control plane on :8080
+cp config.example.yaml config.yaml   # your model endpoints; compose mounts this file
+[ -f .env ] || cp .env.example .env
+make permissions-key                 # once: writes PERMISSIONS_KEY outside the repository
+AGENTIC_OS_PROFILE=development docker compose --env-file .env --env-file ~/.config/agentic-os/permissions.env up -d   # control plane on :8080
 curl localhost:8080/health
 ```
+
+`AGENTIC_OS_PROFILE` is required and has no default: compose stops until you state it. `development` is an evaluation
+without the production requirements. For anything that acts on real systems use `production` and set
+`AGENTIC_OS_AUTHORITY_DB=/data/authority.db` and `AGENTIC_OS_REPLAY_DB=/data/replay.db`
+([docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md)). Upgrading an existing install: [docs/UPGRADING.md](docs/UPGRADING.md).
 
 Or self-host just the **Projects + Sidekick** app (UI + API on one origin — needs Python 3.11+ and Git):
 
