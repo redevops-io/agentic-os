@@ -113,6 +113,7 @@ OIDC_SIGNING_WORKFLOWS = {
 # accident": every OTHER file in the tree is still held to the full, zero-exception check below.
 PUBLISH_ALLOWED_WORKFLOWS = {
     "oci-edge-sentinel.yml": "signed GHCR publish of the Edge Sentinel standalone image",
+    "oci-maintenance-release.yml": "signed GHCR publish of a patch of already published runtime and Projects images, dispatched from main only and approved in the maintenance-release environment; never installers",
     "oci-redevops-ts-bundle.yml": "signed GHCR publish of the combined bundle (Projects+Sidekick, redevops-qa, Edge Sentinel) OCI artifact",
     "oci-redevops-ts.yml": "signed GHCR publish of the single-pull bundle, from main only; container images and a compose artifact, never installers",
     "oci-release.yml": "signed GHCR publish of the runtime and Projects images, built from a release tag contained in main; never installers",
@@ -170,6 +171,174 @@ def test_the_release_image_publisher_builds_only_a_tag_contained_in_main_signs_i
     assert 'git merge-base --is-ancestor "$COMMIT" origin/main' in text and "Refuse to overwrite an existing tag" in text
     assert 'cosign sign --yes --recursive "ghcr.io/redevops-io/${NAME}@${{ steps.build.outputs.digest }}"' in text
     assert "contents: write" not in text
+
+
+# -- the maintenance publisher ----------------------------------------------------------------------------------------------------------
+# Its entry in PUBLISH_ALLOWED_WORKFLOWS lifts EVERY finding of violations() for the file, so what holds it back is pinned here, guard by
+# guard. One guard is a repository setting that no file can pin: the Environment `maintenance-release` requires a reviewer.
+MAINTENANCE = "oci-maintenance-release.yml"
+MAINTENANCE_INPUT_ENV = {"BASE_TAG": "${{ inputs.base_tag }}", "REF": "${{ inputs.ref }}", "CONFIRM": "${{ inputs.confirm }}"}
+MAINTENANCE_IMAGE_PERMS = {"contents": "read", "packages": "write", "id-token": "write", "attestations": "write"}
+GUARDED_NAMES = set(MAINTENANCE_INPUT_ENV) | {"GITHUB_REF"}
+
+
+def maintenance_guard_problems(text: str) -> list[str]:
+    """Every way the maintenance publisher has stopped being what its allow-list entry says it is. Empty: all guards are there."""
+    doc = yaml.safe_load(text)
+    out: list[str] = []
+    triggers = doc.get(True, doc.get("on")) or {}
+    if set(triggers) != {"workflow_dispatch"}:
+        return [f"triggers are {sorted(triggers)}, not workflow_dispatch only"]
+    inputs = (triggers["workflow_dispatch"] or {}).get("inputs") or {}
+    if not all((inputs.get(k) or {}).get("required") for k in ("base_tag", "ref", "confirm")):
+        out.append("base_tag, ref and confirm are not all required inputs")
+    if doc.get("permissions") != {"contents": "read"}:
+        out.append("the workflow token is not read-only by default")
+    if doc.get("env") != MAINTENANCE_INPUT_ENV:
+        out.append("the values the guards compare do not come straight from the inputs")
+    jobs = doc.get("jobs") or {}
+    if list(jobs) != ["guards", "authorize", "images"]:
+        return out + [f"the jobs are {list(jobs)}, not guards, authorize, images"]
+    guards, authorize, images = jobs["guards"], jobs["authorize"], jobs["images"]
+
+    # the chain: guards, then a person's approval, then publication, with nothing that lets a job run when the one before it did not succeed
+    if authorize.get("needs") != "guards":
+        out.append("authorize does not need guards")
+    if authorize.get("environment") != "maintenance-release":
+        out.append("authorize does not run in the environment maintenance-release")
+    if images.get("needs") != "authorize":
+        out.append("the publishing job does not need authorize")
+    for name, job in jobs.items():
+        if "if" in job or "continue-on-error" in job or "uses" in job:
+            out.append(f"job {name}: if / continue-on-error / reusable workflow")
+        if set(job.get("env") or {}) & GUARDED_NAMES:
+            out.append(f"job {name}: overrides a guarded value")
+        for step in job.get("steps") or []:
+            if "if" in step:
+                out.append(f"job {name}: a conditional step")
+            if set(step.get("env") or {}) & GUARDED_NAMES:
+                out.append(f"job {name}: a step overrides a guarded value")
+            if step.get("continue-on-error") and not str(step.get("name", "")).startswith("Vulnerability scan report"):
+                out.append(f"job {name}: a step that may fail silently")
+
+    # permissions: only the publishing job writes, and never to the repository
+    if any(j.get("permissions") not in (None, {"contents": "read"}) for j in (guards, authorize)):
+        out.append("a job before the approval has more than a read token")
+    if images.get("permissions") != MAINTENANCE_IMAGE_PERMS:
+        out.append("the publishing job's permissions changed")
+    code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
+    if re.search(r"contents[\"']?\s*:\s*[\"']?write|write-all", code):
+        out.append("contents: write (or write-all)")
+    if re.search(r"gh\s+release|gh\s+api|gh\s+workflow|git\s+push|git\s+tag", code):
+        out.append("a command that writes to the repository, a release or another workflow")
+    if set(re.findall(r"secrets\.([A-Za-z0-9_]+)", code)) != {"GITHUB_TOKEN", "PRIVACY_DENYLIST"} or re.search(r"secrets\s*:\s*inherit", code):
+        out.append("the secrets it names changed")
+
+    # the refusals: the first thing that happens is the ref check and the typed phrase
+    first = str((guards.get("steps") or [{}])[0].get("run", ""))
+    if '[ "$GITHUB_REF" = "refs/heads/main" ] || {' not in first:
+        out.append("a dispatch from a ref other than main is not refused first")
+    if '[ "$CONFIRM" = "PUBLISH $REF FROM $BASE_TAG" ] || {' not in first:
+        out.append("the confirmation phrase is not checked first")
+    for name in ("guards", "images"):
+        if not any("trusted/scripts/release/maintenance_release_checks.py scope" in str(s.get("run", "")) for s in jobs[name].get("steps") or []):
+            out.append(f"job {name}: no scope guard from the trusted checkout")
+
+    # the trusted code is the dispatched ref's (main); the tag's tree is data and is never executed
+    for name, job in jobs.items():
+        for step in job.get("steps") or []:
+            uses, with_ = str(step.get("uses", "")), step.get("with") or {}
+            if uses.startswith("actions/checkout@") and with_.get("path") != ("src" if "ref" in with_ else "trusted"):
+                out.append(f"job {name}: a checkout of another ref outside src/, or of the dispatched ref outside trusted/")
+            if any(uses.startswith(a) for a in PUBLISH_ACTIONS if a != "docker/build-push-action"):
+                out.append(f"job {name}: publishing action {uses}")
+            if re.search(r"(?m)(?:^|[;&|]\s*)\s*(?:\./|(?:bash|sh|source|python3?(?:\s+-I)?)\s+)src/", str(step.get("run", ""))):
+                out.append(f"job {name}: executes a file of the tag's tree")
+
+    # exactly one step pushes, after every check; signing comes after the pushed image was compared with the scanned one
+    for name in ("guards", "authorize"):
+        if any(str(s.get("uses", "")).startswith("docker/") for s in jobs[name].get("steps") or []):
+            out.append(f"job {name}: docker actions before the approval")
+    steps = images.get("steps") or []
+    pushers = [i for i, s in enumerate(steps)
+               if "push=true" in str((s.get("with") or {}).get("outputs", "")) or str((s.get("with") or {}).get("push", "")).lower() == "true"
+               or re.search(r"docker\s+(?:buildx\s+)?(?:image\s+)?push|--push\b", str(s.get("run", "")))]
+    if len(pushers) != 1:
+        return out + [f"{len(pushers)} steps push"]
+    before = "\n".join(str(s.get("run", "")) for s in steps[:pushers[0]])
+    after = "\n".join(str(s.get("run", "")) for s in steps[pushers[0] + 1:])
+    for needle in ("already exists; tags are never moved", "cosign verify ", "maintenance_release_checks.py equivalence", "image_gate.py scan-layout"):
+        if needle not in before:
+            out.append(f"not checked before the push: {needle!r}")
+    if not ("image_gate.py verify-pushed" in after and "cosign sign " in after and after.index("image_gate.py verify-pushed") < after.index("cosign sign ")):
+        out.append("the pushed image is not verified before it is signed")
+    return out
+
+
+def _maintenance_text() -> str:
+    return (ROOT / ".github/workflows" / MAINTENANCE).read_text(encoding="utf-8")
+
+
+def test_the_maintenance_publisher_keeps_every_guard_its_allow_list_entry_relies_on():
+    assert MAINTENANCE in PUBLISH_ALLOWED_WORKFLOWS
+    text = _maintenance_text()
+    assert maintenance_guard_problems(text) == []
+    assert maintenance_guard_problems(yaml.safe_dump(yaml.safe_load(text), sort_keys=False)) == []      # the form the changes below are made in
+
+
+@pytest.mark.parametrize("ref,confirm,passes", [
+    ("refs/heads/main", "PUBLISH v1.2.4 FROM v1.2.3", True),
+    ("refs/heads/release/0.6.0", "PUBLISH v1.2.4 FROM v1.2.3", False),
+    ("refs/heads/some-branch", "PUBLISH v1.2.4 FROM v1.2.3", False),
+    ("refs/tags/v1.2.4", "PUBLISH v1.2.4 FROM v1.2.3", False),
+    ("refs/heads/main", "PUBLISH v1.2.4", False),
+    ("refs/heads/main", "", False),
+])
+def test_the_maintenance_publishers_first_step_really_refuses(ref, confirm, passes):
+    """The step's own script, run: only a dispatch from main with the exact phrase gets past it."""
+    script = yaml.safe_load(_maintenance_text())["jobs"]["guards"]["steps"][0]["run"]
+    env = {"PATH": "/usr/bin:/bin", "GITHUB_REF": ref, "CONFIRM": confirm, "REF": "v1.2.4", "BASE_TAG": "v1.2.3"}
+    q = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, text=True)
+    assert (q.returncode == 0) is passes, (q.returncode, q.stdout)
+
+
+def _drop_from_first_step(doc, needle):
+    step = doc["jobs"]["guards"]["steps"][0]
+    assert needle in step["run"]
+    step["run"] = "\n".join(l for l in step["run"].splitlines() if needle not in l)
+
+
+def _add_image_step(doc, step):
+    doc["jobs"]["images"]["steps"].append(step)
+
+
+@pytest.mark.parametrize("change", [
+    lambda d: d[True].update({"push": {"tags": ["v*"]}}),
+    lambda d: d[True].update({"schedule": [{"cron": "0 0 * * *"}]}),
+    lambda d: d[True]["workflow_dispatch"]["inputs"]["confirm"].update({"required": False}),
+    lambda d: _drop_from_first_step(d, "refs/heads/main"),
+    lambda d: _drop_from_first_step(d, '"$CONFIRM"'),
+    lambda d: d["jobs"]["authorize"].pop("environment"),
+    lambda d: d["jobs"]["authorize"].update({"environment": "other"}),
+    lambda d: d["jobs"]["authorize"].pop("needs"),
+    lambda d: d["jobs"]["images"].update({"needs": "guards"}),
+    lambda d: d["jobs"]["images"].pop("needs"),
+    lambda d: d["jobs"]["images"].update({"if": "always()"}),
+    lambda d: d["jobs"]["guards"]["steps"][-1].update({"continue-on-error": True}),
+    lambda d: d["jobs"]["images"]["permissions"].update({"contents": "write"}),
+    lambda d: d.update({"permissions": {"contents": "write"}}),
+    lambda d: d["jobs"].update({"extra": {"runs-on": "ubuntu-latest", "steps": [{"run": "echo"}]}}),
+    lambda d: _add_image_step(d, {"run": "gh release create v1 x"}),
+    lambda d: _add_image_step(d, {"uses": "softprops/action-gh-release@v2"}),
+    lambda d: _add_image_step(d, {"run": "echo", "env": {"T": "${{ secrets.OTHER }}"}}),
+    lambda d: _add_image_step(d, {"run": "bash src/scripts/release/oci_prepare.sh"}),
+    lambda d: _add_image_step(d, {"run": "docker push ghcr.io/x/y:z"}),
+    lambda d: d["jobs"]["guards"].update({"env": {"CONFIRM": "PUBLISH x FROM y"}}),
+])
+def test_the_maintenance_guard_check_notices_each_removed_guard(change):
+    doc = yaml.safe_load(_maintenance_text())
+    change(doc)
+    assert maintenance_guard_problems(yaml.safe_dump(doc, sort_keys=False)), "a weakened maintenance publisher went unnoticed"
 
 
 @pytest.mark.parametrize("name,added", [
