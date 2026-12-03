@@ -145,8 +145,8 @@ See [SECURITY_MODEL.md](SECURITY_MODEL.md) for the identity, authority and appro
 * For a hosted server behind your own authentication, set `AGENTIC_OS_LOCAL_CAPABILITY=off`. With the gate off the server states nothing
   about what is in front of it, and the access rules of the write routes are enforced. Set `AGENTIC_OS_BEHIND_PROXY=1` (or
   `FORWARDED_ALLOW_IPS`) when a proxy or tunnel forwards to it. `AGENTIC_OS_BEHIND_PROXY=0` states that nothing forwards to it; on a
-  loopback bind outside the production profile that makes the rules advisory, so set it only if it is true. With the gate off, the
-  access rules matched `v0.4.34` for the requests tried.
+  loopback bind outside the production profile that makes the rules advisory, so set it only if it is true. With
+  `AGENTIC_OS_BEHIND_PROXY=1`, the access rules matched `v0.4.34` for the requests tried.
 * **Agent proposals still waiting from 0.4 are refused** with `503 ... approval records are damaged or cannot be used:
   events.jsonl.anchor is missing`. **Decide or reject them before you upgrade.** If you did not: nothing is lost, nothing changes and a
   restart does not help; in our run it cleared after the new build had recorded one more proposal, and the waiting request could then
