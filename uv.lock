@@ -80,7 +80,7 @@ requires-dist = [
     { name = "discovery-runtime", git = "https://github.com/redevops-io/discovery-runtime.git?rev=v0.1.21" },
     { name = "duckdb", marker = "extra == 'dev'", specifier = "==1.5.5" },
     { name = "duckdb", marker = "extra == 'duckdb'", specifier = "==1.5.5" },
-    { name = "fastapi", specifier = ">=0.110" },
+    { name = "fastapi", specifier = ">=0.110,<0.142" },
     { name = "fastmcp", marker = "extra == 'mcp'", specifier = ">=4.0" },
     { name = "google-auth", marker = "extra == 'gsc'", specifier = ">=2.0" },
     { name = "httpx", specifier = ">=0.27" },

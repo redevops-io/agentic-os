@@ -4,7 +4,7 @@
 # redevops-connectors) and agentic-os itself are built from source into the wheelhouse and are pinned
 # by packaging/git-pins.json, not here.
 pyyaml>=6.0
-fastapi>=0.110
+fastapi>=0.110,<0.142
 uvicorn>=0.29
 pydantic>=2.6
 httpx>=0.27

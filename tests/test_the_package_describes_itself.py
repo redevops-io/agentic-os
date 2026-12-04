@@ -40,8 +40,8 @@ def test_the_tree_is_newer_than_every_published_kernel_release():
     version must be above every published one; a release commit renames that section, and then equals the newest heading."""
     changelog = (ROOT / "CHANGELOG.md").read_text()
     published = max(tuple(map(int, v)) for v in re.findall(r"^## v(\d+)\.(\d+)\.(\d+)\b", changelog, re.M))
-    mine = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(\.dev\d+)?", declared())      # standard library only: this file is in the native core
-    assert mine, f"{declared()} is neither X.Y.Z nor X.Y.Z.devN"
+    mine = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(\.dev\d+|rc\d+)?", declared())      # standard library only: this file is in the native core
+    assert mine, f"{declared()} is none of X.Y.Z, X.Y.ZrcN and X.Y.Z.devN"
     base = tuple(map(int, mine.groups()[:3]))
     if mine.group(4) or re.search(r"^## Unreleased", changelog, re.M):
         assert base > published, f"{declared()} is not newer than the published {published}"
