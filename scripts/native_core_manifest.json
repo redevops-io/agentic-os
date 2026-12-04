@@ -51,6 +51,7 @@
  ],
  "modules": [
   "agentic_os",
+  "agentic_os._otel_compat",
   "agentic_os._platform",
   "agentic_os._platform._acl",
   "agentic_os._platform._win32",

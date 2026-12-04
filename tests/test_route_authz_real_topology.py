@@ -279,6 +279,7 @@ def test_uvicorn_over_a_unix_socket_reports_the_shape_this_gate_depends_on(monke
 
     src = textwrap.dedent("""
         import sys, uvicorn
+        import agentic_os                    # as every service does: FastAPI needs it with opentelemetry-api 1.46 (_otel_compat)
         from fastapi import FastAPI
         app = FastAPI()
         seen = {}

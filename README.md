@@ -195,7 +195,7 @@ docker compose --env-file .env --env-file ~/.config/agentic-os/permissions.env u
 curl localhost:8080/health
 ```
 
-Those steps are for the pinned tag. On `main` (`0.7.0.dev0`, not released) the root compose file takes the profile from
+Those steps are for the pinned tag. From `v0.7.0rc1` on, the root compose file takes the profile from
 you and has no default, so compose stops until you state `AGENTIC_OS_PROFILE` in place of the override file, for example
 `AGENTIC_OS_PROFILE=development docker compose --env-file .env --env-file ~/.config/agentic-os/permissions.env up -d`.
 `development` is an evaluation without the production requirements. For anything that acts on real systems use

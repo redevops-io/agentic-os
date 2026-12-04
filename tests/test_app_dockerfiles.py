@@ -214,10 +214,10 @@ def test_compliance_dockerfile_copies_every_file_the_app_reads_at_runtime():
 
 # ---- image hygiene: pinned base, non-root, healthcheck, kernel tag matches the repo ---------------------
 def _pinned_kernel_tag():
-    """The tag the app images install. A release version pins its own tag. A development version (``X.Y.Z.devN``, which is never tagged)
-    keeps the newest published one, the first ``## vX.Y.Z`` heading of CHANGELOG.md."""
-    m = re.search(r'^version\s*=\s*"(\d+\.\d+\.\d+)(\.dev\d+)?"', (REPO / "pyproject.toml").read_text(), re.M)
-    assert m, "pyproject.toml version is neither X.Y.Z nor X.Y.Z.devN"
+    """The tag the app images install. A release version pins its own tag. A development version (``X.Y.Z.devN``) or a release candidate
+    (``X.Y.ZrcN``) keeps the newest final release, the first ``## vX.Y.Z`` heading of CHANGELOG.md."""
+    m = re.search(r'^version\s*=\s*"(\d+\.\d+\.\d+)(\.dev\d+|rc\d+)?"', (REPO / "pyproject.toml").read_text(), re.M)
+    assert m, "pyproject.toml version is none of X.Y.Z, X.Y.ZrcN and X.Y.Z.devN"
     if not m.group(2):
         return "v" + m.group(1)
     published = re.findall(r"^## v(\d+\.\d+\.\d+)\b", (REPO / "CHANGELOG.md").read_text(), re.M)
