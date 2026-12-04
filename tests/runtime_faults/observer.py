@@ -28,6 +28,7 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from socketserver import TCPServer
 from urllib.parse import parse_qs, urlsplit
 
 GENESIS = "genesis"
@@ -180,6 +181,10 @@ def make_provider_handler(provider):
 class Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+
+    def server_bind(self):                                 # HTTPServer's looks up the host name of 127.0.0.1, which can take half a minute
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
     def handle_error(self, request, client_address):       # a caller killed mid-request is expected here
         pass
