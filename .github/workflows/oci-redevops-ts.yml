@@ -9,6 +9,25 @@
 # Consumers:
 #   git clone https://github.com/redevops-io/agentic-os.git && cd agentic-os/deploy/combined
 #   ./bundle-bootstrap.sh          # generates every credential, pulls ghcr.io/redevops-io/redevops-ts:<tag>, wires it up
+#
+# The bundle artifact is signed and attested by digest. Signed bundles start with the next version published by this
+# workflow. Verify before installing (the whole procedure is in deploy/combined/README.md):
+#   cosign verify ghcr.io/redevops-io/redevops-ts@sha256:<digest> \
+#     --certificate-identity 'https://github.com/redevops-io/agentic-os/.github/workflows/oci-redevops-ts.yml@refs/heads/main' \
+#     --certificate-oidc-issuer https://token.actions.githubusercontent.com
+#
+# STAGE, VERIFY, PROMOTE. The Projects image and the bundle artifact are first pushed under
+# staging-<version>-run<run id>-<attempt>. A version tag (redevops-projects:bundle-<version>-<commit>,
+# redevops-projects:bundle-<version>, redevops-ts:<version>, in that order) is put on a digest only after that digest was
+# signed, the signature verified, the provenance attested and the staged bundle smoke-tested by digest
+# (scripts/release/bundle_tags.py; the digest does not change).
+#   * A run that fails before promotion leaves no version tag; the same version can be dispatched again.
+#   * A run interrupted during promotion leaves some version tags, each on a verified digest, and never redevops-ts:<version>
+#     without the others. The same version is then refused: publish the next one. Tags are not moved by hand.
+#   * Staging tags are not releases and are documented as none. A signature on a staged digest does not make it a release.
+#     This workflow deletes nothing and asks for no permission to: GitHub deletes whole package versions, not single tags,
+#     and requires admin access to the package for it. What a failed run staged can be deleted by such a person; after a
+#     promotion the staging tag is the same package version as the release, so deleting it would delete the release.
 name: oci-redevops-ts
 on:
   workflow_dispatch:
@@ -55,6 +74,8 @@ jobs:
           echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
           echo "short=${COMMIT:0:12}" >> "$GITHUB_OUTPUT"
           echo "sde=$(git log -1 --format=%ct -- Dockerfile.projects pyproject.toml agentic_os deploy/combined)" >> "$GITHUB_OUTPUT"
+          # not a release: what is pushed carries only this tag until it has been signed and verified
+          echo "staging=staging-${TAG}-run${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
       # compose publish/-f oci:// behavior was verified against this exact version; the runner's preinstalled
       # plugin is not pinned and may be older or newer.
       - name: Install the Compose CLI plugin pinned to v5.7.0
@@ -71,13 +92,23 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      # `crane tag` is how a verified digest gets its version tag: the same manifest under another name, so the digest cannot change.
+      - name: Install crane pinned to v0.22.1
+        env:
+          CRANE_SHA256: 0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/crane.tar.gz" \
+            https://github.com/google/go-containerregistry/releases/download/v0.22.1/go-containerregistry_Linux_x86_64.tar.gz
+          echo "${CRANE_SHA256}  $RUNNER_TEMP/crane.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/crane"
+          tar -xzf "$RUNNER_TEMP/crane.tar.gz" -C "$RUNNER_TEMP/crane" crane
+          echo "$RUNNER_TEMP/crane" >> "$GITHUB_PATH"
       - name: Refuse to overwrite an existing Projects bundle tag or bundle artifact tag
         run: |
-          for ref in "ghcr.io/redevops-io/redevops-projects:bundle-${TAG}" "ghcr.io/redevops-io/redevops-ts:${TAG}"; do
-            if docker buildx imagetools inspect "$ref" >/dev/null 2>&1; then
-              echo "$ref already exists; tags are never moved"; exit 1
-            fi
-          done
+          python3 -I scripts/release/bundle_tags.py absent \
+            "ghcr.io/redevops-io/redevops-projects:bundle-${TAG}-${{ steps.vars.outputs.short }}" \
+            "ghcr.io/redevops-io/redevops-projects:bundle-${TAG}" \
+            "ghcr.io/redevops-io/redevops-ts:${TAG}"
       - name: Privacy gate 1 of 3 - build the image locally from the same inputs; nothing is pushed
         uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a  # v7.3.0
         with:
@@ -86,8 +117,7 @@ jobs:
           platforms: linux/amd64,linux/arm64
           build-args: SOURCE_DATE_EPOCH=${{ steps.vars.outputs.sde }}
           tags: |
-            ghcr.io/redevops-io/redevops-projects:bundle-${{ env.TAG }}
-            ghcr.io/redevops-io/redevops-projects:bundle-${{ env.TAG }}-${{ steps.vars.outputs.short }}
+            ghcr.io/redevops-io/redevops-projects:${{ steps.vars.outputs.staging }}
           labels: |
             org.opencontainers.image.source=https://github.com/redevops-io/agentic-os
             org.opencontainers.image.revision=${{ steps.vars.outputs.commit }}
@@ -116,8 +146,7 @@ jobs:
           platforms: linux/amd64,linux/arm64
           build-args: SOURCE_DATE_EPOCH=${{ steps.vars.outputs.sde }}
           tags: |
-            ghcr.io/redevops-io/redevops-projects:bundle-${{ env.TAG }}
-            ghcr.io/redevops-io/redevops-projects:bundle-${{ env.TAG }}-${{ steps.vars.outputs.short }}
+            ghcr.io/redevops-io/redevops-projects:${{ steps.vars.outputs.staging }}
           labels: |
             org.opencontainers.image.source=https://github.com/redevops-io/agentic-os
             org.opencontainers.image.revision=${{ steps.vars.outputs.commit }}
@@ -135,6 +164,11 @@ jobs:
       - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6  # v4.1.2
       - name: Sign the Projects image by digest (index and every per-architecture manifest)
         run: cosign sign --yes --recursive "ghcr.io/redevops-io/redevops-projects@${{ steps.build.outputs.digest }}"
+      - name: Verify the Projects image's signature (exact workflow identity and issuer; a failure fails the run)
+        run: |
+          cosign verify "ghcr.io/redevops-io/redevops-projects@${{ steps.build.outputs.digest }}" \
+            --certificate-identity 'https://github.com/redevops-io/agentic-os/.github/workflows/oci-redevops-ts.yml@refs/heads/main' \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
       - uses: actions/attest-build-provenance@0f67c3f4856b2e3261c31976d6725780e5e4c373  # v4.1.1
         with:
           subject-name: ghcr.io/redevops-io/redevops-projects
@@ -146,13 +180,39 @@ jobs:
           docker run --rm -v "$PWD:/out" aquasec/trivy:0.76.2 image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
             --format json --output "/out/trivy-redevops-projects.json" "ghcr.io/redevops-io/redevops-projects@${{ steps.build.outputs.digest }}" || true
 
+      # What the artifact publish ships is two files: compose.bundle.yml as it is in the checkout, and an override Compose writes to pin
+      # every image by digest. `config --lock-image-digests` writes that override byte for byte, so both can be scanned BEFORE anything is
+      # published, and the resolve step below proves the staged artifact holds exactly the two scanned files. The Projects image is named
+      # by the digest just verified; its version tag does not exist yet. Same variables as the publish step.
+      - name: Render the image-digests override exactly as the publish will write it
+        working-directory: deploy/combined
+        env:
+          PROJECTS_IMAGE: ghcr.io/redevops-io/redevops-projects
+          PROJECTS_IMAGE_TAG: bundle-${{ env.TAG }}-${{ steps.vars.outputs.short }}@${{ steps.build.outputs.digest }}
+          OPERATOR_BASIC_AUTH: publish-time-placeholder
+          SENTINEL_BASIC_AUTH_PASS: publish-time-placeholder
+          CROWDSEC_BOUNCER_KEY: publish-time-placeholder
+          CROWDSEC_MACHINE_PASSWORD: publish-time-placeholder
+          EDGE_SENTINEL_SERVICE_TOKEN: publish-time-placeholder
+          QA_SERVICE_TOKEN: publish-time-placeholder
+          QA_BOOTSTRAP_ADMIN_PASSWORD: publish-time-placeholder
+          APPROVAL_SECRET: publish-time-placeholder
+        run: |
+          mkdir -p "$RUNNER_TEMP/bundle-gate"
+          docker compose -f compose.bundle.yml --profile '*' config --lock-image-digests > "$RUNNER_TEMP/bundle-gate/image-digests.yaml"
+      - name: Privacy gate - no personal or secret data in the compose application about to be published
+        env:
+          PRIVACY_DENYLIST: ${{ secrets.PRIVACY_DENYLIST }}
+          PRIVACY_PUBLIC_EMAILS: ${{ vars.PRIVACY_PUBLIC_EMAILS }}
+        run: python3 -I scripts/release/privacy_scan.py scan --require-denylist deploy/combined/compose.bundle.yml "$RUNNER_TEMP/bundle-gate/image-digests.yaml"
+
       # Only unresolved "${VAR}" placeholders and resolved image digests go into the published artifact; nothing
       # below is a real credential (see deploy/combined/compose.bundle.yml's header comment for why).
       - name: Publish the bundle (docker compose publish --app)
         working-directory: deploy/combined
         env:
           PROJECTS_IMAGE: ghcr.io/redevops-io/redevops-projects
-          PROJECTS_IMAGE_TAG: bundle-${{ env.TAG }}-${{ steps.vars.outputs.short }}
+          PROJECTS_IMAGE_TAG: bundle-${{ env.TAG }}-${{ steps.vars.outputs.short }}@${{ steps.build.outputs.digest }}
           # placeholders only: docker compose publish embeds the RAW, unresolved "${VAR:?...}" text for every one
           # of these — never the value below — so any non-empty string satisfies compose's "is this var set"
           # check at publish time without ever reaching the published artifact. Verified against the compose
@@ -167,23 +227,88 @@ jobs:
           QA_BOOTSTRAP_ADMIN_PASSWORD: publish-time-placeholder
           APPROVAL_SECRET: publish-time-placeholder
         run: |
-          docker compose -f compose.bundle.yml publish --app --resolve-image-digests -y "ghcr.io/redevops-io/redevops-ts:${TAG}"
+          docker compose -f compose.bundle.yml publish --app --resolve-image-digests -y "ghcr.io/redevops-io/redevops-ts:${{ steps.vars.outputs.staging }}"
 
-      - name: Smoke test — pull the JUST-published artifact fresh and run the real consumer path (bundle-bootstrap.sh)
-        working-directory: deploy/combined
+      # The digest is read from the staging tag ONCE, here; the signature, its verification, the attestation, the promotion and the release
+      # record all name that digest. The manifest behind it must be a compose application holding exactly the two files the privacy gate
+      # scanned, so a tag that names something else is not signed. scripts/release/bundle_sign_rehearsal.py runs these steps, as written
+      # here, against a local registry on every pull request that touches them.
+      - name: Resolve the published bundle artifact's digest
+        id: bundle
+        env:
+          STAGING_REF: ghcr.io/redevops-io/redevops-ts:${{ steps.vars.outputs.staging }}
         run: |
-          sed "s/^PROJECTS_IMAGE_TAG=.*/PROJECTS_IMAGE_TAG=bundle-${TAG}-${{ steps.vars.outputs.short }}/; s/^BUNDLE_TAG=.*/BUNDLE_TAG=${TAG}/" \
+          DIGEST="$(docker buildx imagetools inspect "$STAGING_REF" --format '{{.Manifest.Digest}}')"
+          printf '%s\n' "$DIGEST" | grep -Eqx 'sha256:[0-9a-f]{64}' || { echo "could not read back the published digest"; exit 1; }
+          docker buildx imagetools inspect --raw "ghcr.io/redevops-io/redevops-ts@${DIGEST}" | python3 -I -c '
+          import hashlib, json, os, sys
+          manifest = json.load(sys.stdin)
+          def sha(path):
+              return "sha256:" + hashlib.sha256(open(path, "rb").read()).hexdigest()
+          scanned = [("compose.bundle.yml", sha("deploy/combined/compose.bundle.yml")),
+                     ("image-digests.yaml", sha(os.environ["RUNNER_TEMP"] + "/bundle-gate/image-digests.yaml"))]
+          holds = sorted((l.get("annotations", {}).get("com.docker.compose.file", ""), l["digest"]) for l in manifest["layers"])
+          if manifest.get("artifactType") != "application/vnd.docker.compose.project" or holds != scanned:
+              sys.exit("the staged artifact is not exactly the compose files the privacy gate scanned; nothing is signed")
+          '
+          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
+      - name: Sign the bundle artifact by digest
+        run: cosign sign --yes --recursive "ghcr.io/redevops-io/redevops-ts@${{ steps.bundle.outputs.digest }}"
+      - name: Verify the bundle artifact's signature (exact workflow identity and issuer; a failure fails the run)
+        run: |
+          cosign verify "ghcr.io/redevops-io/redevops-ts@${{ steps.bundle.outputs.digest }}" \
+            --certificate-identity 'https://github.com/redevops-io/agentic-os/.github/workflows/oci-redevops-ts.yml@refs/heads/main' \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
+      - name: Attest the bundle artifact's build provenance
+        uses: actions/attest-build-provenance@0f67c3f4856b2e3261c31976d6725780e5e4c373  # v4.1.1
+        with:
+          subject-name: ghcr.io/redevops-io/redevops-ts
+          subject-digest: ${{ steps.bundle.outputs.digest }}
+          push-to-registry: true
+
+      # BEFORE any version tag exists: the staged bundle, named by the digest just verified, through the real consumer path. A failure here ends
+      # the run with nothing but staging tags, and the same version can be dispatched again. BUNDLE_COMPOSE makes bundle-bootstrap.sh use that
+      # digest for every compose call; BUNDLE_TAG only names the version in its messages.
+      - name: Smoke test the staged bundle by digest (bundle-bootstrap.sh), before any version tag exists
+        working-directory: deploy/combined
+        env:
+          STAGED: oci://ghcr.io/redevops-io/redevops-ts@${{ steps.bundle.outputs.digest }}
+        run: |
+          sed "s/^PROJECTS_IMAGE_TAG=.*/PROJECTS_IMAGE_TAG=bundle-${TAG}-${{ steps.vars.outputs.short }}@${{ steps.build.outputs.digest }}/; s/^BUNDLE_TAG=.*/BUNDLE_TAG=${TAG}/" \
             .env.bundle.example > .env.bundle
           echo "PROJECTS_IMAGE=ghcr.io/redevops-io/redevops-projects" >> .env.bundle
-          ./bundle-bootstrap.sh
-          docker compose -f "oci://ghcr.io/redevops-io/redevops-ts:${TAG}" --project-directory . --env-file .env.bundle down -v
+          BUNDLE_COMPOSE="docker compose -f ${STAGED} --project-directory . --env-file .env.bundle" ./bundle-bootstrap.sh
+          docker compose -f "${STAGED}" --project-directory . --env-file .env.bundle down -v
+
+      # Only here do version tags appear, on digests that were signed, verified and smoke-tested above. All three targets are looked at again
+      # before the first one is written; the bundle's own version tag is last.
+      - name: Refuse to overwrite, then promote the verified digests to the version tags
+        run: |
+          python3 -I scripts/release/bundle_tags.py promote \
+            "ghcr.io/redevops-io/redevops-projects@${{ steps.build.outputs.digest }}=ghcr.io/redevops-io/redevops-projects:bundle-${TAG}-${{ steps.vars.outputs.short }}" \
+            "ghcr.io/redevops-io/redevops-projects@${{ steps.build.outputs.digest }}=ghcr.io/redevops-io/redevops-projects:bundle-${TAG}" \
+            "ghcr.io/redevops-io/redevops-ts@${{ steps.bundle.outputs.digest }}=ghcr.io/redevops-io/redevops-ts:${TAG}"
+      - name: Verify the version tags resolve to the signed digests, and the signatures again
+        run: |
+          python3 -I scripts/release/bundle_tags.py check \
+            "ghcr.io/redevops-io/redevops-projects@${{ steps.build.outputs.digest }}=ghcr.io/redevops-io/redevops-projects:bundle-${TAG}-${{ steps.vars.outputs.short }}" \
+            "ghcr.io/redevops-io/redevops-projects@${{ steps.build.outputs.digest }}=ghcr.io/redevops-io/redevops-projects:bundle-${TAG}" \
+            "ghcr.io/redevops-io/redevops-ts@${{ steps.bundle.outputs.digest }}=ghcr.io/redevops-io/redevops-ts:${TAG}"
+          cosign verify "ghcr.io/redevops-io/redevops-projects@${{ steps.build.outputs.digest }}" \
+            --certificate-identity 'https://github.com/redevops-io/agentic-os/.github/workflows/oci-redevops-ts.yml@refs/heads/main' \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
+          cosign verify "ghcr.io/redevops-io/redevops-ts@${{ steps.bundle.outputs.digest }}" \
+            --certificate-identity 'https://github.com/redevops-io/agentic-os/.github/workflows/oci-redevops-ts.yml@refs/heads/main' \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
 
       - name: Release record
         run: |
           {
             echo "### redevops-ts ${TAG}"
             echo "- Projects image digest: \`${{ steps.build.outputs.digest }}\`"
+            echo "- bundle artifact, signed: \`ghcr.io/redevops-io/redevops-ts@${{ steps.bundle.outputs.digest }}\`"
             echo "- source: \`${{ steps.vars.outputs.commit }}\`"
+            echo "- staging tags of this run, not releases: \`${{ steps.vars.outputs.staging }}\` (redevops-projects, redevops-ts)"
             echo "- pull: \`docker compose -f oci://ghcr.io/redevops-io/redevops-ts:${TAG} --project-directory . --env-file .env.bundle up -d -y\`"
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4

@@ -630,7 +630,8 @@ def test_a_pull_request_never_gets_the_denylist():
 def test_every_publishing_workflow_requires_the_denylist_before_it_publishes():
     publishes = {"release-publish.yml": "gh release create", "snap-railsapps.yml": 'snapcraft upload "$f"',
                  "snap-railsapps-metadata.yml": "snapcraft upload-metadata metadata-carrier.snap",
-                 "oci-redevops-ts-bundle.yml": "compose.bundle.yml publish --app", "native-packaging.yml": None}
+                 "oci-redevops-ts.yml": "compose.bundle.yml publish --app", "native-packaging.yml": None}
+    checked = set()
     for wf, command in publishes.items():
         if command is None or not (ROOT / ".github/workflows" / wf).is_file():
             continue
@@ -644,6 +645,8 @@ def test_every_publishing_workflow_requires_the_denylist_before_it_publishes():
             gate = job["steps"][gates[0]]
             assert not gate.get("continue-on-error") and gate.get("if") == job["steps"][publish[0]].get("if") and "|| true" not in runs[gates[0]], wf
             assert gate["env"]["PRIVACY_DENYLIST"] == "${{ secrets.PRIVACY_DENYLIST }}", wf
+            checked.add(wf)
+    assert "oci-redevops-ts.yml" in checked, "the bundle publisher's publish step was not found, so its gate was not checked"
 
 
 def test_release_publish_proves_that_what_became_public_is_what_was_scanned():

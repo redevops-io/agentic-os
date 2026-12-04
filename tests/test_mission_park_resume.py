@@ -174,6 +174,9 @@ def test_three_way_comparison_no_guard_fix_and_negative_control(tmp_path, monkey
     (tmp_path / "c").mkdir()
     w, mid, rt = crash_then_restart(tmp_path / "c", monkeypatch, guard=True)
     rt._lease_of = lambda m, nid: None                                              # "the runtime forgot the reservation"
+    # two further layers stand behind it (the log check, and no side effect without a reservation): remove those too
+    rt._unresolved_dispatch = lambda mission_id, node_id: None
+    rt._dispatch_reservation = lambda *a, **k: ("unaccounted", None)
     out = rt.run(mid)
     assert w.provider.calls == ["second", "third"]                                  # the duplicate is visible to the harness
 

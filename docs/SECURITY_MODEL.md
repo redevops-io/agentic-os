@@ -71,7 +71,9 @@ Invalid config fails closed: a token shared by two tenants, a tenant/approver to
 Same-origin only by default (the bundled UI is served by the API itself). Opt in to cross-origin callers with `PROJECTS_CORS_ORIGINS=https://a.example,https://b.example`.
 
 ### Operator idempotency cache
-`Operator.invoke` dedupes on `(capability, inputs, Idempotency-Key)` (exactly-once for successful side effects).
+`Operator.invoke` dedupes on `(capability, inputs, Idempotency-Key)`: while that operator process is up, a repeat of a call that succeeded is
+answered from the cache instead of running the handler again. This is not an exactly-once guarantee: the cache is in memory, bounded and
+per process, and it is empty after a restart. What the mission runtime itself guarantees about repeats is in "Dispatch safety" below.
 * Failure-shaped results (`mission.verify.result_failed`) and raised exceptions are **not** cached, so a retry after the backend recovers re-executes. A side-effect-free staged `pending_approval` result is cached; the approved retry carries `_approval` and so has a different key.
 * Bounded LRU: `AGENTIC_OS_IDEMPOTENCY_MAX` (default 10000).
 * **Per-process.** Not shared between replicas.
@@ -293,7 +295,8 @@ POST /missions/{id}/reconcile
  "reason": "...", "result": {...only when later steps read what this node produced...}}
 ```
 
-`not_executed` releases the reservation and the same mission re-runs the node once; `executed` settles it and marks the node done from the evidence. Completed work is never
+`not_executed` releases the reservation and the same mission re-runs the node once; `executed` settles it and marks the node done from the evidence. A reservation that is
+already settled (an operator that shares the ledger confirmed it ran) can only be reconciled as `executed`. Completed work is never
 rerun; a requester credential can never reconcile; the actor is the credential; the evidence and reason are on the mission log. See `audit/autonomy-authority-audit.md` step 8.
 
 ### The reconciliation supervisor
@@ -306,9 +309,43 @@ non-authoritative "not found" is not observed, not confirmed absent. Independent
 ### Hard limits and reconciliation
 
 The serial mission loop enforces `deadline`, `wall_clock_s` (active run time of one driver segment), `usd` and `tokens`: a reached ceiling stops the mission with a
-`HardLimitReached` event and a reason. A reservation that may already have produced an effect is never sent again: the runtime refuses a second dispatch in every
-profile, and `mission/reconcile.py` settles or releases it only when an independent probe proves the outcome, otherwise it stays counted and is flagged for a person
-(`python -m agentic_os.mission.reconcile list|run|resolve`). No provider probes ship yet, so today unknown outcomes need a person.
+`HardLimitReached` event and a reason. `mission/reconcile.py` settles or releases a dispatched or unknown reservation only when an independent probe proves the
+outcome, otherwise it stays counted and is flagged for a person (`python -m agentic_os.mission.reconcile list|run|resolve`). No provider probes ship yet, so today
+unknown outcomes need a person.
+
+### Dispatch safety: what is and is not guaranteed
+
+These hold for mission plan nodes (serial and concurrent waves) and fork branches, in a runtime with an authority guard (the production profile requires a durable
+one). Tests: `tests/test_dispatch_safety.py`.
+
+* **A reservation behind every side effect.** Whatever cleared the step (the envelope, a standing grant, a person's approval, a mission rebuilt from the log), a
+  reservation is held in the authority ledger before the request is sent, and current authority is checked at that moment. Without one the step is not sent
+  (`no_reservation`). One exception, outside production only: a mission that has no envelope and runs under an explicit `AuthorityTestPolicy` has no reservation,
+  because that policy keeps no counters.
+* **An approval is not a budget.** It satisfies an `ESCALATE` of the matching grant for that one action (an amount or tier past it). It never satisfies a `DENY`, a
+  mission-policy `DENY` that applies at dispatch, or a cumulative limit (`max_actions`, `usd`, `tokens`, `max_calls`, `max_total_amount`, rate). When a limit is
+  full, nothing is sent, the approval is invalidated and the step asks again (`escalation_parks`), or the mission stops. Values an approval's `edit` changes are
+  checked by the grant's selectors and limits together with the planned ones.
+* **Recorded first, settled second.** The runtime settles a reservation only after the step's outcome is in the mission log.
+* **No outcome, no resend.** A side-effecting step that the log shows as dispatched with no recorded outcome is not dispatched again by the runtime. A recorded
+  success is settled from the log. A result held for verification waits for a person, and accepting it commits that result without a second call. A released
+  reservation (the call is known not to have run) allows a new attempt. In every other case, whether the reservation is dispatched, unknown, settled or missing,
+  the mission parks in `WAITING_RECONCILIATION`. A reservation released only by a ledger-level probe pass (`Reconciler.run_once`), with nothing recorded in the
+  mission log, counts as "not yet confirmed": the step parks and a person reconciles it. A new plan revision (`re_evaluate`) is refused while a step or fork
+  branch of the mission has no recorded outcome or is waiting for reconciliation (`ReplanRefused`), because a revision gives its steps new ids.
+
+What is **not** guaranteed:
+
+* **Not exactly-once.** A step can park although nothing was sent (the process stopped between marking the reservation and sending). A person who reconciles
+  `not_executed` causes a second request, and if the first one did reach the provider, it is a second effect. Operators and providers should honour the
+  `Idempotency-Key`.
+* **A new plan revision is a new program.** Once nothing is unresolved, `re_evaluate` plans again and its steps run as new steps, including ones the earlier
+  revision completed.
+* **No guard, no ledger** (development and test profiles only). After a restart a step with no recorded success is dispatched again with the same idempotency key.
+  A result held for verification is still not requested again. Covering the rest would need a reconciliation path that does not depend on a ledger.
+* **Compensation (undo) is not covered by these statements.** It keeps its own authorization (`compensate:` grants), takes no reservation and moves no counter, and a retried undo can be sent again.
+* **Agent gateway direct calls** keep completed results in memory: after a gateway restart, a repeat of a completed call is treated as a new call.
+* The ledger and the mission log must be durable and shared by every runtime that drives a mission. Loss of power or of either store is outside these statements.
 
 ## Authority selectors and amounts
 
@@ -834,13 +871,14 @@ spawner.close(child.child_id)          # or revoke(child_id, actor=..., reason=.
 
 ```python
 pin = ScopePin.from_envelope(envelope)                 # goal, acceptance, constraints, forbidden, capabilities + digest
-msgs = [pin.message(), *conversation]                  # tag tool/web/email results: tag(msg, "external", "tool:crm.lookup")
+msgs = [pin.message(), *conversation]                  # tag your own instructions "system", tool/web/email results "external"
 res = compact_with_integrity(msgs, CompactionPolicy(enabled=True), summarize, pin, on_event=feed.context_sink)
 res.messages                                            # pin first and byte-identical; history unchanged if the summarizer failed
 ```
 
 * The pin is never summarized and never shown to the summarizer; a missing, edited or planted copy is repaired and reported (`SCOPE_REINJECTED`, `SCOPE_TAMPERED`).
-* Only `owner` and `system` content is trusted; an unlabelled message is untrusted. A summary containing any untrusted item is `derived_untrusted`, fenced and given the `user` role, never `system`.
+* Only `owner` and `system` content is trusted. `agent`, `derived`, `external`, an unlabelled message and a label the module does not know are all untrusted, and an untrusted message found in the system role is moved to `user`. Label your own system prompt with `tag(msg, "system", ...)`, or it is moved too.
+* A summary or memory note is never given the system role. It takes the lowest trust of what went into it: `derived` when that was only `owner`, `system` or `derived`, otherwise `derived_untrusted`, which is also fenced. Labels are assigned by the caller; the module cannot check them.
 * A summarizer that fails, returns nothing or returns something not smaller leaves the history as it was. Each compaction records what was dropped (trust, source, digest; not the content).
 * This is not prompt-injection detection: it stops injected text from speaking with the owner's or the system's authority and from displacing the scope.
 
@@ -936,12 +974,13 @@ rest on can be checked. This section describes what the code does; the tests nam
   `tests/conftest.py`; the demos and the pilot runtime declare their own by name. Tests: `tests/test_authority_fail_closed.py`.
 * **At dispatch** (`MissionRuntime._execution_refusal`): immediately before each side effect, after the gate and any approval, on the serial,
   concurrent-wave and fork-branch paths, the runtime asks the authority again with no counter touched (`AuthorityGuard.check`: revocation,
-  expiry, delegation chain, scope; or the test policy). A human approval can satisfy an `ESCALATE` (a limit or tier the owner may extend)
-  and never a `DENY`. A refusal is recorded as `ExecutionAuthorityRefused` (rule, reason, whether the node was approved), the reservation
+  expiry, delegation chain, scope; or the test policy). A human approval can satisfy an `ESCALATE` of the matching grant (an amount or tier
+  past it) for that action, never a cumulative limit (those are reserved at dispatch, see "Dispatch safety") and never a `DENY`. A refusal is recorded as `ExecutionAuthorityRefused` (rule, reason, whether the node was approved), the reservation
   taken at the gate is released, and the mission stops with `outcome.blocked = authority_denied`. A mission rebuilt from the log is still
   read-only until `grant_resume` ([EVIDENCE_REPLAY_BOUNDARY.md](EVIDENCE_REPLAY_BOUNDARY.md)); this check is in addition. Tests:
   `tests/test_execution_authority.py`.
-* **Options.** `MissionRuntime.escalation_parks` (default `True`): an action past a grant's limit or tier parks as an ordinary human gate;
+* **Options.** `MissionRuntime.escalation_parks` (default `True`): an action past a grant's limit or tier parks as an ordinary human gate
+  (and parks again if the approval is given while a cumulative limit is still full);
   `False` refuses it (`authority_denied`), for a runtime whose human decision is made elsewhere. A mission stopped by an authority refusal lists
   `outcome.effects_remaining` (the side effects that ran and stay) and says no compensation was performed. Tests:
   `tests/test_authority_gate_options.py`.

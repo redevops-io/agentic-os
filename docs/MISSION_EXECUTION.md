@@ -215,13 +215,15 @@ publishes nothing, and the successful work remains visible (not deleted, not com
 
 `run_fork` is idempotent: given the same spec it folds the log and resumes. Closed fork -> returns the stored
 result without calling any operator. Branch with `BranchSucceeded|Failed|Cancelled` -> never re-executed.
-Branch started without an outcome (crashed in flight) -> re-dispatched with the **same attempt and
-idempotency key** (`BranchStarted{resumed:true}`), which operators must honour (dedupe on key, as
-`InMemoryOperatorClient` and the HTTP operator contract already do). The join is re-evaluated from persisted
+Branch started without an outcome (crashed in flight): with an authority guard, a side-effecting branch is
+re-dispatched only when its reservation shows it was never sent; otherwise it waits for reconciliation
+(`docs/SECURITY_MODEL.md`, "Dispatch safety"). A read-only branch, and any branch of a runtime with no guard,
+is re-dispatched with the **same attempt and idempotency key** (`BranchStarted{resumed:true}`), which operators
+must honour (dedupe on key, as `InMemoryOperatorClient` and the HTTP operator contract do while they stay up). The join is re-evaluated from persisted
 outcomes. The test-suite simulates a crash before and after every appended event.
 
-Recovery details: (a) a branch that was in flight when the process died is re-dispatched (same key) even when
-the join was already decided as failed, so its outcome is drained and recorded rather than left unknown; when
+Recovery details: (a) a branch that was in flight when the process died and may be re-dispatched (same key, see
+above) is re-dispatched even when the join was already decided as failed, so its outcome is drained and recorded rather than left unknown; when
 the join was satisfied with `cancel_losers` it is cancelled and its effect state is unknown (flagged
 `was_running`), exactly as a live cancel of an uncooperative call; (b) `run_fork` on a closed fork re-applies
 only the idempotent mission effects (world publication keyed by `source_ref=node_id`, mission `_fail`), so a
