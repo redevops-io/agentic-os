@@ -339,7 +339,9 @@ independently of the implementation language.
   dispatched, or the operator reports `not_applied`, nothing was sent: its reservation is returned and the next saga may retry. A retry of an
   undo that failed without a clear answer, by a person or an approver or admin credential (never a requester), returns that attempt's
   reservation, but the sends actually made are counted apart (`g<i>:sends`), never refunded and held to the owner's call limit. A live send is
-  never recovered by another process (a durable `send_claim` with a heartbeat on its reservation). A stop that left an undo authorized or requested is resolved by the next run, retry or
+  never recovered by another process (a durable `send_claim` with a heartbeat on its reservation). The claim cannot see a frozen or suspended
+  sender, a clock step or skew, or a sender whose pid it cannot observe (another host, boot or PID namespace): in those cases a person's retry can send
+  the undo twice (see COMPENSATION.md, section 4). A stop that left an undo authorized or requested is resolved by the next run, retry or
   `compensate()`. A refusal is not an attempt.
 
 What is **not** guaranteed:

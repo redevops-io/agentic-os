@@ -31,6 +31,36 @@ OUTCOME_KEYS = ("compensation_incomplete", "compensation_remaining", "compensate
 APPROVAL_TTL_S = 3600
 
 SEND_CLAIM_S = 30.0
+
+
+def _boot_id() -> str:
+    """Identifies this boot of the machine: a pid means nothing across a reboot. Linux: the kernel's boot id; macOS: the boot time."""
+    global _BOOT
+    if _BOOT is None:
+        out = ""
+        try:
+            with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as fh:
+                out = fh.read().strip()
+        except OSError:
+            try:
+                import subprocess  # noqa: PLC0415
+                out = subprocess.run(["/usr/sbin/sysctl", "-n", "kern.boottime"], capture_output=True, text=True, timeout=5).stdout.strip()
+            except Exception:  # noqa: BLE001
+                out = ""
+        _BOOT = out
+    return _BOOT
+
+
+def _pid_namespace() -> str:
+    """Identifies the PID namespace (a container has its own, and often the same hostname as another): a pid is only observable within it."""
+    try:
+        import os  # noqa: PLC0415
+        return os.readlink("/proc/self/ns/pid")
+    except OSError:
+        return ""
+
+
+_BOOT: "str | None" = None
 LIVE_SENDS: set = set()          # send claims whose sender is running in THIS process
 
 
@@ -50,7 +80,7 @@ class SendClaim:
         LIVE_SENDS.add(self.owner)
 
     def _body(self, expires: float) -> dict:
-        return {"owner": self.owner, "host": self.host, "pid": self.pid, "expires_at": expires}
+        return {"owner": self.owner, "host": self.host, "pid": self.pid, "boot": _boot_id(), "pidns": _pid_namespace(), "expires_at": expires}
 
     @property
     def meta(self) -> dict:
@@ -97,9 +127,36 @@ def sender_alive(rt, lease_id: str) -> bool:
         return True
     if float(claim.get("expires_at", 0)) <= time.time():
         return False
-    if claim.get("host") == _HOST:
+    same_machine = claim.get("host") == _HOST and claim.get("boot", "") == _boot_id() and claim.get("pidns", "") == _pid_namespace()
+    if same_machine:
         return claim.get("pid") != os.getpid() and _pid_alive(int(claim.get("pid", -1)))
-    return True
+    return True                    # another host, boot or PID namespace: its pid cannot be observed from here, so it lives until its claim expires
+
+
+def sends_refusal(rt, lease_id: str) -> str:
+    """Would counting this undo's send pass the call limit of the grant that allows it? A CHECK that changes nothing, made before the
+    authorization is recorded, so that a refusal is not an attempt (the owner who raises the limit can retry). ``""`` when it would not.
+    ``begin_send`` makes the same test atomically with the count."""
+    guard = rt.authority
+    rec = guard.lease(lease_id) or {}
+    calls = {n: d for n, d in (rec.get("deltas") or {}).items() if n.endswith(":calls")}
+    if not calls:
+        return ""
+    try:
+        env = guard.envelopes.get(rec["key"])
+        used = guard.ledger.used(rec["key"])
+        for n, d in calls.items():
+            name = f"{n.split(':')[0]}:sends"
+            limit = env.grants[int(n.split(":")[0][1:])].max_calls
+            if limit is not None and not (used.get(name, 0.0) + d <= limit + 1e-9):
+                return "grant_limit"
+    except Exception:  # noqa: BLE001
+        return "authority_unreadable"
+    return ""
+
+
+_SEND_REFUSALS = {"grant_limit": "the sends already made, which are never refunded, have reached the grant's call limit",
+                  "authority_unreadable": "the authority that sizes this undo's call limit could not be read, so nothing was sent"}
 
 
 def begin_send(rt, lease_id: str) -> str:
@@ -116,8 +173,9 @@ def begin_send(rt, lease_id: str) -> str:
             env = guard.envelopes.get(rec["key"])
             deltas = {f"{n.split(':')[0]}:sends": d for n, d in calls.items()}
             limits = {f"{n.split(':')[0]}:sends": env.grants[int(n.split(":")[0][1:])].max_calls for n in calls}
-        except Exception:  # noqa: BLE001 - an unreadable envelope: count without a limit rather than send uncounted
-            deltas, limits = {f"{n.split(':')[0]}:sends": d for n, d in calls.items()}, {}
+        except Exception:  # noqa: BLE001 - the limit cannot be read: nothing is sent (fail closed)
+            guard.reconcile(lease_id, executed=False)
+            return "authority_unreadable"
         if guard.ledger.reserve(rec["key"], deltas, limits) is not None:
             guard.reconcile(lease_id, executed=False)
             return "grant_limit"
@@ -386,6 +444,12 @@ def _compensate_node_body(rt, m, node, policy, forward_caps, authorizer, claim) 
                 _deny(store, m, node, C.fold_compensation(store.for_mission(m.id)).get(node.id), refusal)
                 return
             claim.attach(lease_id)
+            refused = sends_refusal(rt, lease_id) if lease_id else ""
+            if refused:                                      # a check before anything is authorized: nothing is held, and no attempt is used
+                from .authority import Decision, Verdict  # noqa: PLC0415
+                _release_unsent(rt, lease_id)
+                _deny(store, m, node, C.fold_compensation(store.for_mission(m.id)).get(node.id), Decision(Verdict.DENY, refused, _SEND_REFUSALS[refused]))
+                return
             store.append(C.EV_AUTHORIZED, m.id, {
                 **base, "basis": "own_human_approval" if requires else "evidence_bound_marker",
                 "authority_basis": basis, "forward_executed": True, "forward_approved": bool(ev.get("approved")),
@@ -401,7 +465,7 @@ def _compensate_node_body(rt, m, node, policy, forward_caps, authorizer, claim) 
             if began:
                 from .authority import Decision, Verdict  # noqa: PLC0415
                 _deny(store, m, node, C.fold_compensation(store.for_mission(m.id)).get(node.id), Decision(
-                    Verdict.DENY, began, "the sends already made, which are never refunded, have reached the grant's call limit"))
+                    Verdict.DENY, began, _SEND_REFUSALS[began]))
                 return
         elif rt.authority is not None and ev.get("executed") and registered == node.undo:
             return                                           # an approval-gated undo without its approval is not sent
@@ -452,8 +516,8 @@ def _close_reservation(rt, lease_id: str, outcome: str) -> None:
     if outcome == "executed":
         guard.settle(lease_id)
     elif outcome == "not_sent":
-        guard.reconcile(lease_id, executed=False)
-        _uncount_send(rt, rec)            # the operator says nothing was applied (or it staged / skipped): that call is not an actual send
+        if guard.reconcile(lease_id, executed=False):
+            _uncount_send(rt, rec)            # the operator says nothing was applied (or it staged / skipped): that call is not an actual send
     else:
         guard.unknown(lease_id)
 

@@ -459,11 +459,16 @@ def test_two_real_processes_send_the_undo_once(tmp_path):
 
 
 def test_a_claim_of_a_dead_or_expired_sender_is_recovered(tmp_path):
+    from agentic_os.mission.compensation_runner import _boot_id, _pid_namespace
     from agentic_os.mission.fork_join import _HOST
+    here = {"host": _HOST, "boot": _boot_id(), "pidns": _pid_namespace()}
     for name, claim, recovered in (
-            ("dead-pid", {"owner": "x", "host": _HOST, "pid": 2 ** 22 + 7, "expires_at": time.time() + 999}, True),
+            ("dead-pid", {"owner": "x", **here, "pid": 2 ** 22 + 7, "expires_at": time.time() + 999}, True),
             ("expired-elsewhere", {"owner": "x", "host": "elsewhere", "pid": 1, "expires_at": time.time() - 5}, True),
-            ("live-elsewhere", {"owner": "x", "host": "elsewhere", "pid": 1, "expires_at": time.time() + 999}, False)):
+            ("live-elsewhere", {"owner": "x", "host": "elsewhere", "pid": 1, "expires_at": time.time() + 999}, False),
+            # the same hostname after another boot, or in another PID namespace (a container): its pid cannot be observed from here
+            ("other-boot", {"owner": "x", **{**here, "boot": here["boot"] + "-earlier"}, "pid": 2 ** 22 + 7, "expires_at": time.time() + 999}, False),
+            ("other-pid-namespace", {"owner": "x", **{**here, "pidns": here["pidns"] + "-other"}, "pid": 2 ** 22 + 7, "expires_at": time.time() + 999}, False)):
         (tmp_path / name).mkdir()
         w = failed_mission(tmp_path / name)
         stop_at_undo_dispatch(w)
@@ -547,3 +552,86 @@ def test_a_reservation_another_process_dispatched_meanwhile_is_not_recorded_as_u
     failed = w.events("CompensationFailed")
     assert failed and failed[-1].get("uncertain") is True and "not_sent" not in failed[-1]["reason"]
     assert w.guard.lease(lease_id)["state"] in ("dispatched", "unknown")
+
+
+def test_a_claim_records_the_boot_and_the_pid_namespace_next_to_host_and_pid(tmp_path):
+    from agentic_os.mission.compensation_runner import SendClaim
+    c = SendClaim(World(tmp_path, grants=ONE_CALL).rt)
+    try:
+        meta = c.meta
+    finally:
+        c.end()
+    assert {"owner", "host", "pid", "boot", "pidns", "expires_at"} <= set(meta)
+
+
+# ── a refusal by the send count is not an attempt (M1) ──────────────────────────────────────────────────────────────
+def test_a_refusal_by_the_send_count_does_not_use_up_attempts_and_the_owners_extension_works(tmp_path):
+    w = lost_reply_world(tmp_path, calls=1)                 # one call sized, and it was spent on a reply that never came
+    for _ in range(5):
+        w.retry()                                           # an approver says it did not take effect: refused by the send count each time
+    assert w.undone == [] and {d["rule"] for d in w.events("CompensationDenied")} == {"grant_limit"}
+    assert w.ledger.used(KEY)["g1:sends"] == 1.0 and w.lease(1)["state"] == "released"
+    w.envelope((Grant("*"), Grant("compensate:*", max_calls=3)))      # the owner raises the limit
+    w.retry()
+    assert w.undone == ["a"] and w.m.state is not MissionState.COMPENSATION_FAILED
+
+
+def test_a_stop_after_the_send_was_counted_and_before_the_call_does_not_wedge_the_owners_extension(tmp_path):
+    w = failed_mission(tmp_path, calls=1)
+    calls = []
+
+    class Stopping:
+        def compensate(self, *a, **k):
+            calls.append(1)
+            raise Stop("counted, not yet sent")
+    real = w.rt._executor_for
+    w.rt._executor_for = lambda m: Stopping()
+    with pytest.raises(Stop):
+        w.retry()
+    w.rt._executor_for = real
+    assert w.ledger.used(KEY)["g1:sends"] == 1.0 and w.undone == []
+    w.retry()                                               # recovered as uncertain; the limit of 1 holds: refused, and that is no attempt
+    w.retry()
+    w.envelope((Grant("*"), Grant("compensate:*", max_calls=3)))
+    w.retry()
+    assert w.undone == ["a"]
+
+
+# ── begin_send fails closed; the uncount follows a successful release ───────────────────────────────────────────────
+def reserved_lease(w):
+    node = w.node
+    lease_id, refusal = w.rt._reserve_compensation(w.m, node, 1)
+    assert refusal is None and lease_id
+    return lease_id
+
+
+def test_begin_send_sends_nothing_when_the_limit_cannot_be_read(tmp_path):
+    from agentic_os.mission.compensation_runner import begin_send
+    w = failed_mission(tmp_path, calls=1)
+    lease_id = reserved_lease(w)
+    real = w.envelopes.get
+
+    def unreadable(key):
+        raise OSError("store unreadable")
+    w.envelopes.get = unreadable
+    try:
+        assert begin_send(w.rt, lease_id) == "authority_unreadable"
+    finally:
+        w.envelopes.get = real
+    assert w.guard.lease(lease_id)["state"] == "released" and w.ledger.used(KEY).get("g1:sends", 0.0) == 0.0
+
+
+def test_a_send_is_taken_back_from_the_count_only_when_its_reservation_was_released(tmp_path):
+    from agentic_os.mission.compensation_runner import _close_reservation, begin_send
+    w = failed_mission(tmp_path, calls=2)
+    lease_id = reserved_lease(w)
+    assert begin_send(w.rt, lease_id) == "" and w.ledger.used(KEY)["g1:sends"] == 1.0
+    real = w.guard.reconcile
+    w.guard.reconcile = lambda *a, **k: False               # the reservation was settled by someone else meanwhile
+    try:
+        _close_reservation(w.rt, lease_id, "not_sent")
+    finally:
+        w.guard.reconcile = real
+    assert w.ledger.used(KEY)["g1:sends"] == 1.0
+    _close_reservation(w.rt, lease_id, "not_sent")
+    assert w.ledger.used(KEY)["g1:sends"] == 0.0

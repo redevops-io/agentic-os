@@ -20,7 +20,7 @@ import time
 
 from agentic_os.mission import compensation as C
 from agentic_os.mission.authority import Action, AuthorityEnvelope, AutonomyBudget, Grant
-from agentic_os.mission.compensation_runner import SendClaim, begin_send
+from agentic_os.mission.compensation_runner import _SEND_REFUSALS, SendClaim, begin_send, sends_refusal
 from agentic_os.mission.executor import Executor
 from agentic_os.mission.principal import SYSTEM_PROBE_METHOD
 from agentic_os.mission.reconcile import ReconciliationError
@@ -323,6 +323,10 @@ class AosddMissionRuntime(MissionRuntime):
             finally:
                 claim.end()
 
+    def _release_unsent_lease(self, lease_id: str) -> None:
+        from agentic_os.mission.compensation_runner import _release_unsent  # noqa: PLC0415
+        _release_unsent(self, lease_id)
+
     def _undo_one(self, m, node, row, base, key, undo, attempt, _basis, claim) -> None:
         if True:
             self.store.append(C.EV_REQUESTED, m.id, {**base, "policy": "COMPENSATE_DECLARED", "reversibility": "REVERSIBLE_EXPLICIT", "uncommitted": True,
@@ -333,6 +337,12 @@ class AosddMissionRuntime(MissionRuntime):
                                                       "phase": "compensate", "effect_remains": True, "envelope_digest": refusal.envelope_digest, "uncommitted": True})
                 return
             claim.attach(lease_id)
+            refused = sends_refusal(self, lease_id) if lease_id else ""
+            if refused:                                       # a check before anything is authorized: no attempt is used
+                self._release_unsent_lease(lease_id)
+                self.store.append(C.EV_DENIED, m.id, {"node_id": node.id, "capability": node.capability, "undo": undo, "rule": refused,
+                                                      "reason": _SEND_REFUSALS[refused], "phase": "compensate", "effect_remains": True, "uncommitted": True})
+                return
             # recorded before it is sent, and again before the reservation is closed: a stop at any point leaves the log saying what may have happened
             self.store.append(C.EV_AUTHORIZED, m.id, {**base, "basis": "evidence_bound_marker", "authority_basis": _basis, "forward_executed": True, "uncommitted": True,
                                                       **({"lease_id": lease_id} if lease_id else {})})
@@ -342,7 +352,7 @@ class AosddMissionRuntime(MissionRuntime):
                 return
             if began:
                 self.store.append(C.EV_DENIED, m.id, {"node_id": node.id, "capability": node.capability, "undo": undo, "rule": began,
-                                                      "reason": "the sends already made, which are never refunded, have reached the grant's call limit",
+                                                      "reason": _SEND_REFUSALS[began],
                                                       "phase": "compensate", "effect_remains": True, "uncommitted": True})
                 return
             out = self.client.invoke(node.operator, undo, {"result": row["result"], "_mission": m.id}, key)

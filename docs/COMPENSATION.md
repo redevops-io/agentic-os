@@ -180,8 +180,9 @@ with `_node = {node}:undo` so a signed token is bound to the compensation, never
   (`CompensationAuthorized.lease_id`), counted against the envelope's action, spend, token, call, amount and rate limits like a
   forward step; a full limit refuses it. A recorded `CompensationApproved` satisfies a per-action `ESCALATE` of that grant; nothing
   satisfies a `DENY`. The reservation is returned (released) when nothing was sent: the process stopped before the undo was dispatched,
-  or the operator reports `not_applied`. A refusal is not an attempt: an undo refused by a full limit does not use up one of the
-  attempts a person can retry with. An undo that may have been sent and has no recorded result is recorded as uncertain and keeps its
+  or the operator reports `not_applied`. A refusal is not an attempt: an undo refused by a full limit, or by the send count, is checked before it is authorized and does not use up
+  one of the attempts a person can retry with, so an owner who raises the limit can retry at once. If the limit that sizes the undo cannot be
+  read, nothing is sent. An undo that may have been sent and has no recorded result is recorded as uncertain and keeps its
   reservation counted. A `retry` of an undo that failed without a clear answer (no record, or an error that does not say whether it took
   effect) by **a person (a signed-in session) or an approver or admin credential** says it did not take effect: that attempt's reservation is
   returned (budget, spend and the `calls` counter), and the next attempt is sent. A requester credential's retry returns nothing. The earlier
@@ -194,7 +195,17 @@ with `_node = {node}:undo` so a signed token is bound to the compensation, never
   **A live send is never recovered.** An undo being sent holds a durable claim on its reservation (`send_claim`: owner, host, pid, expiry,
   renewed by a heartbeat until the send ends; the same rule as the fork driver's claim). Recovery in another process acts on an undo only when
   that sender is provably gone (same host and the process is not alive, or the claim has expired); an undo whose sender is alive is neither
-  recorded as uncertain nor returned nor retryable. A reservation written by earlier code has no claim and is recovered as before. A stop that left an undo `authorized` or `requested` is
+  recorded as uncertain nor returned nor retryable. A reservation written by earlier code has no claim and is recovered as before.
+  The claim carries the host, the pid, the boot of the machine (`boot`) and the PID namespace (`pidns`); a pid is observed only when all of
+  host, boot and namespace are this process's own, otherwise the sender is treated as alive until its claim expires (30 s, renewed every 10 s).
+  **What the claim cannot see, stated plainly.** (1) A sender that is frozen or suspended (a stopped container or VM, a laptop asleep, a long
+  pause of the whole process) stops renewing: when the claim expires, recovery treats it as gone, and when the sender wakes it completes its
+  call. (2) A step of the clock on the checking side, or skew between hosts larger than the time left on a claim, reads a live claim as expired
+  (or a dead one as alive for the skew). (3) A sender whose pid cannot be observed from the checker (another host, another PID namespace, a
+  pid that was reused by another program) is trusted only through its claim's expiry. (4) A heartbeat that stops while the send continues has
+  the same effect as (1). In each of these a person's retry of that undo can send it a second time: the second send has a new idempotency key
+  (`:undo:<attempt>`), so a provider does not absorb it, and the sends counter (`g<i>:sends`) shows both. The owner's `max_calls` bounds how
+  many such sends can happen. Before retrying an undo whose sender may only be paused, check the provider first. A stop that left an undo `authorized` or `requested` is
   resolved at the start of a run, of a person's `retry`/`approve`/`acknowledge`/`verify_manually`, and of `compensate()`: it is recorded as
   uncertain (it may have been sent) or as a failure that sent nothing (reservation returned), and the needs-you list shows it
   (`compensation_interrupted`). A `retry` or `approve` on a rebuilt mission needs its resume grant first, before anything is reserved. `acknowledge` and `verify_manually` leave the reservation as it
