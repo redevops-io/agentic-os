@@ -82,11 +82,13 @@ See [`helm/`](helm/) for a Helm chart that runs Sidekick **in** your Kubernetes 
 # no image is published for this chart: build it and push it to a registry your cluster can pull
 docker build -f Dockerfile -t YOUR_REGISTRY/sidekick-devops:TAG ../..
 docker push YOUR_REGISTRY/sidekick-devops:TAG
-helm install sidekick ./helm --set image.repository=YOUR_REGISTRY/sidekick-devops --set image.tag=TAG \
-     --set model.endpoint=http://my-llm:8000/v1
-# the chart does not set a profile and the image needs one; development = evaluation, authority is not enforced
-kubectl set env deployment/sidekick-sidekick AGENTIC_OS_PROFILE=development
+# profile is required and has no default; development = evaluation, authority is not enforced
+helm install sidekick ./helm --set profile=development \
+     --set image.repository=YOUR_REGISTRY/sidekick-devops --set image.tag=TAG --set model.endpoint=http://my-llm:8000/v1
 ```
+
+This server wires no authority store, so it does not start under `AGENTIC_OS_PROFILE=production` (neither with this chart
+nor with compose); the chart refuses that value.
 
 ## Notes
 

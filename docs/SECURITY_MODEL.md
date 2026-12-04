@@ -152,7 +152,9 @@ a typo in a security variable is not a licence to stop enforcing.
 - `AGENTIC_OS_BEHIND_PROXY=1` / `FORWARDED_ALLOW_IPS=127.0.0.1` — something forwards other callers' requests to this
   process (uvicorn's own switch, the address of the proxy whose `X-Forwarded-For` is trusted).
 - `AGENTIC_OS_BEHIND_PROXY=0` — nothing forwards here; a loopback peer really is a client on this machine. This is
-  the **only** route to the advisory posture, and it is a claim about topology, not a default.
+  the **only** route to the advisory posture, and it is a claim about topology, not a default. `agentic-os-projects`
+  makes it for you only while its local capability gate is on; with `AGENTIC_OS_LOCAL_CAPABILITY=off` nothing is declared
+  unless you declare it.
 - `AGENTIC_OS_BIND_HOST=0.0.0.0` (or `::`, or a named address) — other machines can reach this process, which
   outranks the front statement and enforces everything.
 
@@ -360,6 +362,12 @@ resolves paths sees what the gate matched, so a capability that does either must
 
 `*` matches any run of characters, `?` one character, `[abc]` and `[!abc]` a class; every other character matches itself. A resource
 selector needs an argument name and at least one pattern; a missing argument never matches.
+
+**A stored envelope written before this grammar** (0.4.x) does not stop the authority database from opening, as long as every stored
+version still matches its recorded digest; a version that does not match is refused as tampered, whatever its selectors are. An envelope
+whose current version has a refused selector grants nothing: every decision for it is `authority_malformed`, nothing can be delegated
+from it, and no earlier version is used instead. It can be revoked, and issuing a new version replaces it. The versions concerned are
+named in a warning when the database is first opened.
 
 **A value** is matched against a pattern only when it is a string of at most 4,096 characters with no control character and no `..` path
 segment, and, if it contains `,` or `;`, only against a pattern that itself contains that character. So `*@customer.com` admits
@@ -864,13 +872,14 @@ spawner.close(child.child_id)          # or revoke(child_id, actor=..., reason=.
 
 ```python
 pin = ScopePin.from_envelope(envelope)                 # goal, acceptance, constraints, forbidden, capabilities + digest
-msgs = [pin.message(), *conversation]                  # tag tool/web/email results: tag(msg, "external", "tool:crm.lookup")
+msgs = [pin.message(), *conversation]                  # tag your own instructions "system", tool/web/email results "external"
 res = compact_with_integrity(msgs, CompactionPolicy(enabled=True), summarize, pin, on_event=feed.context_sink)
 res.messages                                            # pin first and byte-identical; history unchanged if the summarizer failed
 ```
 
 * The pin is never summarized and never shown to the summarizer; a missing, edited or planted copy is repaired and reported (`SCOPE_REINJECTED`, `SCOPE_TAMPERED`).
-* Only `owner` and `system` content is trusted; an unlabelled message is untrusted. A summary containing any untrusted item is `derived_untrusted`, fenced and given the `user` role, never `system`.
+* Only `owner` and `system` content is trusted. `agent`, `derived`, `external`, an unlabelled message and a label the module does not know are all untrusted, and an untrusted message found in the system role is moved to `user`. Label your own system prompt with `tag(msg, "system", ...)`, or it is moved too.
+* A summary or memory note is never given the system role. It takes the lowest trust of what went into it: `derived` when that was only `owner`, `system` or `derived`, otherwise `derived_untrusted`, which is also fenced. Labels are assigned by the caller; the module cannot check them.
 * A summarizer that fails, returns nothing or returns something not smaller leaves the history as it was. Each compaction records what was dropped (trust, source, digest; not the content).
 * This is not prompt-injection detection: it stops injected text from speaking with the owner's or the system's authority and from displacing the scope.
 

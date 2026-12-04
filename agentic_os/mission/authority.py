@@ -89,6 +89,24 @@ def validate_selector(pattern: Any, *, what: str = "selector") -> str:
     return pattern
 
 
+def _digest_outside_grammar(body: str) -> str:
+    """The digest of a stored envelope body, computed exactly as :meth:`AuthorityEnvelope.digest` computes it except that the selector
+    grammar is not applied, or "" when the body is not an envelope. For integrity checks only, on a body whose selectors the grammar
+    refuses (written by a release that did not validate them): it builds no envelope anything could be granted from."""
+    try:
+        d = json.loads(body)
+        grants = list(d.get("grants", ()))
+        # every other field goes through the same construction and normalisation as always; only the selectors are stood in for
+        shape = AuthorityEnvelope.from_dict(dict(d, grants=[dict(g, capability="x", resources=[]) for g in grants])).to_dict()
+        for out, g in zip(shape["grants"], grants):
+            out["capability"] = g["capability"]
+            out["resources"] = [[k, list(v)] for k, v in (g.get("resources") or [])]
+        canonical = json.dumps(shape, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        return "sha256:" + sha256(canonical.encode()).hexdigest()
+    except Exception:  # noqa: BLE001 - anything unreadable does not verify
+        return ""
+
+
 def _safe_value(value: str, pattern: str) -> bool:
     """May ``value`` be matched against ``pattern`` at all? (See the grammar above.)"""
     if len(value) > MAX_VALUE_LEN or _CONTROL.search(value):
@@ -826,6 +844,8 @@ class SqliteEnvelopeStore:
     def _adopt_legacy(self) -> None:
         """A database written before the log existed: record what it holds, once, so it is covered from now on. If an anchor already
         vouches for records the log no longer has, that is not a legacy database: it is a cut chain, and it is refused."""
+        ungranting: list = []
+
         def go(c):
             if c.execute("SELECT COUNT(*) FROM authority_log").fetchone()[0]:
                 return None
@@ -839,6 +859,10 @@ class SqliteEnvelopeStore:
             for mid, ver, digest, body, created in c.execute("SELECT mission_id, version, digest, body, created FROM envelopes ORDER BY mission_id, version").fetchall():
                 try:
                     real = AuthorityEnvelope.from_dict(json.loads(body)).digest()
+                except SelectorError as e:
+                    # a selector an earlier release accepted: the content must still verify; the version then grants nothing (get() refuses it)
+                    real = _digest_outside_grammar(body)
+                    ungranting.append(f"{mid} v{ver} ({e})")
                 except Exception:  # noqa: BLE001
                     real = ""
                 if real != digest:
@@ -854,6 +878,11 @@ class SqliteEnvelopeStore:
         last = self._tx(go)
         if last is not None:
             self._publish(*last)
+        if ungranting:
+            import logging  # noqa: PLC0415
+            logging.getLogger(__name__).warning(
+                "%s: %d stored envelope version(s) have a selector this version does not accept. A mission whose latest version is one of "
+                "them is granted nothing until a new version is issued: %s", self.path, len(ungranting), "; ".join(ungranting[:20]))
 
     def _walk(self, rows, prev: str, expect: int):
         """Check that `rows` (consecutive, ascending) continue a chain whose last hash is `prev` and whose next seq is `expect`."""
@@ -937,9 +966,9 @@ class SqliteEnvelopeStore:
         try:
             real = AuthorityEnvelope.from_dict(json.loads(body)).digest()
         except SelectorError:
-            # A selector outside the grammar (stored by a release that did not validate): the stored bytes must still be exactly what the log
+            # A selector outside the grammar (stored by a release that did not validate): the stored content must still be exactly what the log
             # recorded, so this is not tampering; the envelope is unreadable, and the caller turns that into an `authority_malformed` denial.
-            if digest != want_digest or sha256(body.encode()).hexdigest() != want_body:
+            if digest != want_digest or sha256(body.encode()).hexdigest() != want_body or _digest_outside_grammar(body) != want_digest:
                 raise AuthorityIntegrityError(f"{self.path}: envelope {mid} v{ver} does not match the authority log (edited)") from None
             raise
         except Exception:  # noqa: BLE001
@@ -985,7 +1014,10 @@ class SqliteEnvelopeStore:
             d = json.loads(logged[0])
             if r is None or r[0] != d["version"]:
                 raise AuthorityIntegrityError(f"{self.path}: envelope {mission_id} does not match the authority log (latest version missing or replaced)")
-            self._check_envelope(mission_id, r[0], r[1], r[2], (d["digest"], d["body_sha256"]))
+            try:
+                self._check_envelope(mission_id, r[0], r[1], r[2], (d["digest"], d["body_sha256"]))
+            except SelectorError as e:
+                raise SelectorError(f"envelope {mission_id} v{r[0]} grants nothing: {e}; issue a new version to replace it") from None
             return AuthorityEnvelope.from_dict(json.loads(r[2]))
         finally:
             try:
@@ -1431,6 +1463,8 @@ def _delegation(guard: "AuthorityGuard", mission_id: str, tenant: str) -> tuple[
         return _delegation_checked(guard, mission_id, tenant)
     except IntegrityError as e:
         return Decision(Verdict.DENY, "authority_integrity", f"the authority store failed its integrity check: {e}"), None
+    except SelectorError as e:
+        return Decision(Verdict.DENY, "authority_malformed", f"the stored authority has a malformed selector: {e}"), None
 
 
 def _delegation_checked(guard: "AuthorityGuard", mission_id: str, tenant: str) -> tuple[Decision, "AuthorityEnvelope | None"]:

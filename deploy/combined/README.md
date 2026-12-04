@@ -34,6 +34,35 @@ git clone --branch v0.4.34 https://github.com/redevops-io/agentic-os.git && cd a
 ./bundle-remediation.sh    # the same loop with a real remediation: an edge block approved and executed through Projects, re-tested against the live Edge Sentinel
 ```
 
+**Verify the bundle before installing it.** Signed bundles start with the next version published by the
+`oci-redevops-ts` workflow; the commands below apply from that version on. With
+[cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 3 and the GitHub CLI, resolve the tag
+to a digest once, then verify that digest:
+
+```sh
+BUNDLE_TAG=0.0.0   # replace with the version you are installing
+DIGEST="$(docker buildx imagetools inspect "ghcr.io/redevops-io/redevops-ts:${BUNDLE_TAG}" --format '{{.Manifest.Digest}}')"
+cosign verify "ghcr.io/redevops-io/redevops-ts@${DIGEST}" \
+  --certificate-identity 'https://github.com/redevops-io/agentic-os/.github/workflows/oci-redevops-ts.yml@refs/heads/main' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+gh attestation verify "oci://ghcr.io/redevops-io/redevops-ts@${DIGEST}" --repo redevops-io/agentic-os \
+  --signer-workflow redevops-io/agentic-os/.github/workflows/oci-redevops-ts.yml
+```
+
+Stop if either command fails. To install exactly what you verified, name the digest instead of the tag:
+
+```sh
+BUNDLE_COMPOSE="docker compose -f oci://ghcr.io/redevops-io/redevops-ts@${DIGEST} --project-directory . --env-file .env.bundle" ./bundle-bootstrap.sh
+```
+
+The signature covers the compose application, including the digest it pins for every image. It does not
+check those images' own signatures.
+
+**Only version tags are releases.** The publishing run pushes under a `staging-` tag first and puts the version
+tag on that same digest after it has signed, verified and smoke-tested it. A `staging-` tag is not a release, even where its
+signature verifies; neither are the `sha256-` tags, which hold signatures and attestations. Install by a version
+tag, verified as above.
+
 redevops-qa and Edge Sentinel are the **same published images** as their own standalone installs
 (`ghcr.io/redevops-io/redevops-qa`, `ghcr.io/redevops-io/edge-sentinel`) — this bundle only adds Projects/Sidekick
 and the wiring between all three; it does not rebuild or replace either. Projects ships under its own
