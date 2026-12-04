@@ -13,7 +13,7 @@ import types
 import pytest
 
 from agentic_os.mission.demo import DEMO_POLICY, build_fleet
-from agentic_os.mission.event_backends import DuckDBEventStore, PostgresEventStore, build_durable_event_store, build_event_store
+from agentic_os.mission.event_backends import DuckDBEventStore, build_durable_event_store, build_event_store
 from agentic_os.mission.executor import Executor
 from agentic_os.mission.integrity import IntegrityError, IntegrityReport, LogIntegrityError, LogUnverifiedError, prove_integrity
 from agentic_os.mission.ownership import FencedEventStore, MissionLeases
@@ -81,40 +81,11 @@ class NoCheck:
         return self._inner.mission_ids()
 
 
-class _FakePg:
-    """Just enough of a psycopg connection for PostgresEventStore, so the refusal is tested without a server."""
-
-    def __init__(self):
-        self.rows = []                                           # (seq, ts, type, mission_id, payload)
-
-    def execute(self, sql, args=None):
-        out = []
-        if sql.startswith("INSERT"):
-            type_, mid, body = args
-            self.rows.append((len(self.rows) + 1, 1.0, type_, mid, body))
-            out = [(len(self.rows), 1.0)]
-        elif sql.startswith("SELECT mission_id"):
-            out = [(m,) for m in dict.fromkeys(r[3] for r in self.rows) if m]
-        elif sql.startswith("SELECT seq"):
-            out = [r for r in self.rows if not args or r[3] == args[0]]
-        return types.SimpleNamespace(fetchone=lambda: out[0], fetchall=lambda: out)
-
-    def close(self):
-        pass
-
-
-def postgres_store(monkeypatch):
-    monkeypatch.setitem(sys.modules, "psycopg", types.SimpleNamespace(connect=lambda dsn, **kw: _FakePg()))
-    return PostgresEventStore("postgresql://unused")
-
-
 # ── a store that cannot prove integrity ─────────────────────────────────────────────────────────────────────────────
-@pytest.mark.parametrize("kind", ["nocheck", "wrapper_hiding_check", "duckdb", "postgres"])
-def test_a_store_that_cannot_prove_integrity_records_and_reads_but_never_dispatches(kind, tmp_path, monkeypatch):
+@pytest.mark.parametrize("kind", ["nocheck", "wrapper_hiding_check"])
+def test_a_store_that_cannot_prove_integrity_records_and_reads_but_never_dispatches(kind, tmp_path):
     store = {"nocheck": NoCheck,
-             "wrapper_hiding_check": lambda: NoCheck(EventStore(str(tmp_path / "w.jsonl"))),
-             "duckdb": lambda: DuckDBEventStore(str(tmp_path / "e.duckdb")),
-             "postgres": lambda: postgres_store(monkeypatch)}[kind]()
+             "wrapper_hiding_check": lambda: NoCheck(EventStore(str(tmp_path / "w.jsonl")))}[kind]()
     assert not hasattr(store, "check_integrity")                 # none of these claims a check it does not provide
     rt, client = runtime(store)
     m = new_mission(rt)
@@ -128,21 +99,6 @@ def test_a_store_that_cannot_prove_integrity_records_and_reads_but_never_dispatc
     with pytest.raises(ReplayError, match="cannot prove"):
         rt2.rehydrate(m.id)
     assert m.id not in rt2._missions and client2.calls == []
-
-
-@pytest.mark.parametrize("backend", ["duckdb", "postgres"])
-def test_the_database_backends_say_why_in_the_production_profile(backend, tmp_path, monkeypatch):
-    store = DuckDBEventStore(str(tmp_path / "e.duckdb")) if backend == "duckdb" else postgres_store(monkeypatch)
-    new_mission(runtime(store)[0])
-    monkeypatch.setenv("AGENTIC_OS_PROFILE", "production")
-    reg, client = build_fleet()
-    rt = MissionRuntime(reg, Executor(client), store=store, authority=types.SimpleNamespace(durable=True))
-    with pytest.raises(LogUnverifiedError, match="keeps no hash chain and no tail anchor") as refused:
-        rt.rehydrate(store.mission_ids()[0])
-    said = str(refused.value)                       # exactly why, what to use instead, and that nothing is lost
-    assert "MISSION_EVENT_BACKEND=jsonl" in said and "MISSION_EVENT_PATH" in said
-    assert "Nothing here is deleted or converted" in said and "docs/UPGRADING.md" in said
-    assert ("until this backend has a hash chain" in said) is (backend == "postgres")
 
 
 def test_a_forwarding_wrapper_is_accepted_and_still_reports_the_wrapped_log(tmp_path):
@@ -303,17 +259,17 @@ def test_a_failure_in_the_middle_of_a_run_stops_the_next_dispatch(tmp_path):
 
 
 # ── restart, API and the other things that act on a log ─────────────────────────────────────────────────────────────
-def test_restart_keeps_an_unverifiable_mission_listed_with_the_reason_and_writes_nothing(tmp_path):
+def test_restart_keeps_an_unverifiable_mission_listed_with_the_reason_and_writes_nothing():
     from agentic_os.mission.service import RehydrateFailed, rehydrate_in_flight
 
-    store = DuckDBEventStore(str(tmp_path / "e.duckdb"))
+    store = NoCheck()
     m = new_mission(runtime(store)[0])
     rt, client = runtime(store)
     before = len(store.all())
     assert rehydrate_in_flight(rt) == []
     assert len(store.all()) == before and client.calls == []
     row = next(r for r in rt.missions() if r["id"] == m.id)
-    assert "keeps no hash chain and no tail anchor" in row["unavailable"] and m.id in rt.unverified
+    assert "has no check_integrity" in row["unavailable"] and m.id in rt.unverified
     with pytest.raises(RehydrateFailed, match="cannot prove"):
         rehydrate_in_flight(rt, strict=True)
 

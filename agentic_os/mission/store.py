@@ -155,6 +155,43 @@ class _ChainState:
             heads[ev.mission_id] = ev.hash
         self._vcount = i
 
+    def _extend_head(self, ev: "Event") -> None:
+        """Fold one event into the running head over the whole log (its chain hash, or a hash of its content if it predates chaining)."""
+        h = ev.hash or entry_hash("", ev.seq, ev.ts, ev.type, ev.mission_id, ev.payload)
+        self._log_heads.append(chain_step(self._log_heads[-1] if self._log_heads else GENESIS, h))
+
+    def _check_anchor(self, rec: "dict | None", bad: "IntegrityError | None" = None) -> IntegrityReport:
+        """Compare the in-memory log with an anchor record that was read BEFORE the log was (see ``EventStore.__init__``) or together with it."""
+        n = len(self._events)
+        if self._shrunk:
+            return self.integrity
+        if bad is not None:
+            return IntegrityReport(False, "invalid", str(bad), n, 0)
+        if rec is None:
+            if self._anchor_seen:
+                return IntegrityReport(False, "invalid", "the log's anchor has disappeared since this store used it", n, 0)
+            if self._require_anchor and n >= 1:
+                return IntegrityReport(False, "unanchored", f"the log holds {n} record(s) and has no anchor, so records cut off its end "
+                                                            "could not be detected and nothing is written to it. If you have checked this "
+                                                            "log, stop every service that uses it, keep a copy, and accept it once, on "
+                                                            f"purpose: {self._adoption_command()} (docs/UPGRADING.md)", n, 0, False)
+            return IntegrityReport(True, "unanchored", "no anchor yet: the first append creates one", n, 0, n == 0)
+        self._anchor_seen = True
+        k = rec["count"]
+        if n < k:
+            return IntegrityReport(False, "truncated", f"the log was truncated: it has {n} record(s) but its anchor vouches for {k} "
+                                                      f"({k - n} cut off the end)", n, k)
+        head = self._log_heads[k - 1] if k else GENESIS
+        if head != rec["head"]:
+            return IntegrityReport(False, "mismatch", f"the first {k} record(s) of the log do not hash to the anchored head: "
+                                                     "the log was rewritten behind its anchor", n, k)
+        if n > k:
+            return IntegrityReport(True, "lagging", f"the log is {n - k} record(s) ahead of its anchor (refreshed by the next append)", n, k)
+        return IntegrityReport(True, "ok", "", n, k)
+
+    def _adoption_command(self) -> str:
+        return adoption_command(self._path)
+
 
 class EventStore(_ChainState):
     """Append-only log. In-memory list, optionally persisted to a JSONL file and reloaded on
@@ -345,44 +382,10 @@ class EventStore(_ChainState):
             self.log_format, self.log_epoch = max(self.log_format, fmt), epoch
         return ev
 
-    def _extend_head(self, ev: "Event") -> None:
-        """Fold one event into the running head over the whole log (its chain hash, or a hash of its content if it predates chaining)."""
-        h = ev.hash or entry_hash("", ev.seq, ev.ts, ev.type, ev.mission_id, ev.payload)
-        self._log_heads.append(chain_step(self._log_heads[-1] if self._log_heads else GENESIS, h))
-
     def log_head(self) -> str:
         """Running head over every event in the log, in order (what the anchor records). Caller need not hold the lock."""
         with self._lock:
             return self._log_heads[-1] if self._log_heads else GENESIS
-
-    def _check_anchor(self, rec: "dict | None", bad: "IntegrityError | None" = None) -> IntegrityReport:
-        """Compare the in-memory log with an anchor record that was read BEFORE the log was (see ``__init__``)."""
-        n = len(self._events)
-        if self._shrunk:
-            return self.integrity
-        if bad is not None:
-            return IntegrityReport(False, "invalid", str(bad), n, 0)
-        if rec is None:
-            if self._anchor_seen:
-                return IntegrityReport(False, "invalid", "the log's anchor has disappeared since this store used it", n, 0)
-            if self._require_anchor and n >= 1:
-                return IntegrityReport(False, "unanchored", f"the log holds {n} record(s) and has no anchor, so records cut off its end "
-                                                            "could not be detected and nothing is written to it. If you have checked this "
-                                                            "log, stop every service that uses it, keep a copy, and accept it once, on "
-                                                            f"purpose: {adoption_command(self._path)} (docs/UPGRADING.md)", n, 0, False)
-            return IntegrityReport(True, "unanchored", "no anchor yet: the first append creates one", n, 0, n == 0)
-        self._anchor_seen = True
-        k = rec["count"]
-        if n < k:
-            return IntegrityReport(False, "truncated", f"the log was truncated: it has {n} record(s) but its anchor vouches for {k} "
-                                                      f"({k - n} cut off the end)", n, k)
-        head = self._log_heads[k - 1] if k else GENESIS
-        if head != rec["head"]:
-            return IntegrityReport(False, "mismatch", f"the first {k} record(s) of the log do not hash to the anchored head: "
-                                                     "the log was rewritten behind its anchor", n, k)
-        if n > k:
-            return IntegrityReport(True, "lagging", f"the log is {n - k} record(s) ahead of its anchor (refreshed by the next append)", n, k)
-        return IntegrityReport(True, "ok", "", n, k)
 
     def check_anchor(self) -> IntegrityReport:
         """The tail-anchor check ALONE (no hash chain), against the log as it is NOW: what ``check_integrity`` reports before it looks at
