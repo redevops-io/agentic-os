@@ -1267,12 +1267,13 @@ class ForkJoinController:
 
     def _after_reconcile(self, m: Mission, mission_id: str, fork_id: str, resume: bool) -> Mission:
         """Continue the SAME fork from its log if its spec is known to this process; otherwise leave the mission paused for the
-        owner to `register_spec` + `run_fork` (the spec's inputs are not in the log)."""
+        owner to `register_spec` + `run_fork` (the spec's inputs are not in the log). A mission rebuilt from the log without a
+        current resume authorization is left paused too."""
         terminal = (MissionState.SUCCEEDED, MissionState.FAILED, MissionState.CANCELLED, MissionState.COMPENSATION_FAILED)
         if m.state in terminal or self.state(mission_id, fork_id).closed:
             return m
         spec = self._specs.get((mission_id, fork_id))
-        if not resume or spec is None or (mission_id, fork_id) in self._driving:
+        if not resume or spec is None or (mission_id, fork_id) in self._driving or not self.rt._may_dispatch(mission_id):
             if m.state is MissionState.WAITING_RECONCILIATION and not self.rt.repo.pending_reconciliation(mission_id):
                 self.rt._set_state(m, MissionState.PAUSED)
             return m
