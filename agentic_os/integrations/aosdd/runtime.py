@@ -20,6 +20,7 @@ import time
 
 from agentic_os.mission import compensation as C
 from agentic_os.mission.authority import Action, AuthorityEnvelope, AutonomyBudget, Grant
+from agentic_os.mission.compensation_runner import SendClaim, begin_send
 from agentic_os.mission.executor import Executor
 from agentic_os.mission.principal import SYSTEM_PROBE_METHOD
 from agentic_os.mission.reconcile import ReconciliationError
@@ -302,7 +303,7 @@ class AosddMissionRuntime(MissionRuntime):
             undo = UNDO[node.capability]
             prior = C.fold_compensation(self.store.for_mission(m.id)).get(node.id) or {}
             from ...mission.compensation_runner import _retry_asked  # noqa: PLC0415
-            if prior.get("status") in ("authorized", "executed_unverified", "compensated", "acknowledged") \
+            if prior.get("status") in ("requested", "authorized", "executed_unverified", "compensated", "acknowledged") \
                     or (prior.get("uncertain") and not _retry_asked(self.store.for_mission(m.id), node.id)):
                 continue                      # an undo that may have been sent, or that is already recorded, is sent again only on a person's retry
             attempt = int(prior.get("attempts") or 0) + 1
@@ -314,19 +315,34 @@ class AosddMissionRuntime(MissionRuntime):
                     self.store.append(C.EV_DENIED, m.id, {"node_id": node.id, "capability": node.capability, "undo": undo, "rule": decision.rule, "reason": decision.reason,
                                                           "phase": "compensate", "effect_remains": True, "envelope_digest": decision.envelope_digest, "uncommitted": True})
                 continue
+            claim = SendClaim(self)
+            try:
+                self._undo_one(m, node, row, base, key, undo, attempt, _basis, claim)
+            finally:
+                claim.end()
+
+    def _undo_one(self, m, node, row, base, key, undo, attempt, _basis, claim) -> None:
+        if True:
             self.store.append(C.EV_REQUESTED, m.id, {**base, "policy": "COMPENSATE_DECLARED", "reversibility": "REVERSIBLE_EXPLICIT", "uncommitted": True,
-                                                     "why": "the effect exists but the independent read-back did not verify it"})
-            lease_id, refusal = self._reserve_compensation(m, node, attempt)          # current authority and a reservation at dispatch
+                                                     "sequenced": True, "why": "the effect exists but the independent read-back did not verify it"})
+            lease_id, refusal = self._reserve_compensation(m, node, attempt, claim=claim.meta)     # current authority and a reservation at dispatch
             if refusal is not None:
                 self.store.append(C.EV_DENIED, m.id, {"node_id": node.id, "capability": node.capability, "undo": undo, "rule": refusal.rule, "reason": refusal.reason,
                                                       "phase": "compensate", "effect_remains": True, "envelope_digest": refusal.envelope_digest, "uncommitted": True})
-                continue
+                return
+            claim.attach(lease_id)
             # recorded before it is sent, and again before the reservation is closed: a stop at any point leaves the log saying what may have happened
             self.store.append(C.EV_AUTHORIZED, m.id, {**base, "basis": "evidence_bound_marker", "authority_basis": _basis, "forward_executed": True, "uncommitted": True,
                                                       **({"lease_id": lease_id} if lease_id else {})})
-            if lease_id and not self.authority.dispatch_once(lease_id):
+            began = begin_send(self, lease_id) if lease_id else ""
+            if began == "lost":
                 self.store.append(C.EV_FAILED, m.id, {**base, "reason": "outcome_unknown: this attempt of the compensating action was already dispatched", "result": None, "uncertain": True})
-                continue
+                return
+            if began:
+                self.store.append(C.EV_DENIED, m.id, {"node_id": node.id, "capability": node.capability, "undo": undo, "rule": began,
+                                                      "reason": "the sends already made, which are never refunded, have reached the grant's call limit",
+                                                      "phase": "compensate", "effect_remains": True, "uncommitted": True})
+                return
             out = self.client.invoke(node.operator, undo, {"result": row["result"], "_mission": m.id}, key)
             failed = bool(out.get("undo_error") or not out.get("undone"))
             if failed:
@@ -336,7 +352,7 @@ class AosddMissionRuntime(MissionRuntime):
             if lease_id:
                 (self.authority.unknown if failed else self.authority.settle)(lease_id)
             if failed:
-                continue
+                return
             ver = self.client.invoke(node.operator, VERIFY[node.capability], {"result": row["result"], "_mission": m.id}, key + ":verify")
             if ver.get("verified") is True:
                 self.store.append(C.EV_VERIFIED, m.id, {**base, "method": "readback"})

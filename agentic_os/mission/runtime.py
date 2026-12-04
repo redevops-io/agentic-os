@@ -2485,7 +2485,7 @@ class MissionRuntime:
         return Decision(Verdict.DENY, "no_authority",
                         "no authority envelope covers this mission and no explicit test policy lists this capability under compensate"), ""
 
-    def _reserve_compensation(self, m: Mission, node, attempt: int, *, approved: bool = False) -> tuple:
+    def _reserve_compensation(self, m: Mission, node, attempt: int, *, approved: bool = False, claim: "dict | None" = None) -> tuple:
         """Take the ledger reservation for the undo about to be sent. Returns ``(lease_id, refusal)``: a reservation id; or ``""``
         when no ledger applies (no guard, or outside production no envelope: the test policy keeps no counters); or the refusing
         Decision, in which case nothing may be sent."""
@@ -2503,7 +2503,8 @@ class MissionRuntime:
                 cost_usd=float(getattr(cost, "usd", 0.0) or 0.0), tokens=int(getattr(cost, "tokens", 0) or 0),
                 lease_meta={"kind": "compensation", "mission_id": str(m.id), "node_id": node.id, "attempt": attempt,
                             "capability": node.undo, "forward_capability": node.capability, "side_effecting": True,
-                            "idempotency_key": f"{node.idempotency_key}:undo:{attempt}", "tenant": m.tenant, "authority_key": k})
+                            "idempotency_key": f"{node.idempotency_key}:undo:{attempt}", "tenant": m.tenant, "authority_key": k,
+                            **({"send_claim": claim} if claim else {})})
         res = take(key)
         if not res.allowed and self._lapse_standin(key, res, m, node):
             ukey = self._undo_key_for(m, node)
@@ -2731,7 +2732,9 @@ class MissionRuntime:
         recover_unfinished(self, m, self._plans[mission_id])      # an undo a stopped process left authorized or requested is resolved first
         # the route that called this authenticated the credential and applied its role rules: that is the operator's authority for a retry
         authorizer = _OperatorCompensation(principal, None, str(m.tenant or "default")) if principal is not None else None
-        intervene(self, m, action, actor=ident.get("approver", ""), reason=reason, node_id=node_id, identity=ident, authorizer=authorizer)
+        from .principal import may_refund_retry  # noqa: PLC0415
+        intervene(self, m, action, actor=ident.get("approver", ""), reason=reason, node_id=node_id, identity=ident, authorizer=authorizer,
+                  may_refund=may_refund_retry(principal))
         self._set_state(m, MissionState.COMPENSATION_FAILED if (m.outcome or {}).get("compensation_incomplete")
                         else MissionState.FAILED)
         return m

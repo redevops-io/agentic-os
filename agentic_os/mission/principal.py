@@ -107,6 +107,17 @@ def is_person(principal) -> bool:
             and "requester" not in tuple(getattr(principal, "roles", ()) or ()))
 
 
+def may_refund_retry(principal) -> bool:
+    """May this caller decide that an undo which failed without a clear answer did not take effect, so that its reservation is returned? A
+    person, or an approver or admin credential; never a requester, and never nobody."""
+    if principal is None or getattr(principal, "kind", "") != "user":
+        return False
+    roles = tuple(getattr(principal, "roles", ()) or ())
+    if "requester" in roles:
+        return False
+    return is_person(principal) or (getattr(principal, "method", "") == "control-token" and any(r in ("approver", "admin") for r in roles))
+
+
 def principal_of_caller(caller) -> AuthenticatedPrincipal:
     """The principal behind an authenticated ``control_auth.Caller``: ``admin`` (all tenants), ``approver:<tenant>`` or
     ``requester:<tenant>``. Only call this with the result of ``resolve_caller`` (i.e. after the token was checked)."""

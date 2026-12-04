@@ -94,7 +94,11 @@ class World:
         return self.guard.lease(f"{self.m.id}:{self.node.id}:undo:a{attempt}")
 
     def retry(self, who="ops"):
-        return self.rt.compensation_intervention(self.m.id, "retry", reason="try the undo again", principal=authn(who, tenant="acme"))
+        return self.rt.compensation_intervention(self.m.id, "retry", reason="try the undo again", principal=self.decider(who))
+
+    @staticmethod
+    def decider(who="ops"):
+        return authn(who, tenant="acme", roles=("approver",), method="control-token")      # an approver credential: may decide that an unanswered undo did not take effect
 
 
 @pytest.fixture(autouse=True)

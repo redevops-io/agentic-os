@@ -336,8 +336,10 @@ independently of the implementation language.
   branch of the mission has no recorded outcome or is waiting for reconciliation (`ReplanRefused`), because a revision gives its steps new ids.
 * **Undo.** An undo that was authorized and has no recorded result is recorded as uncertain (`outcome_unknown`) and is not sent again on its own: the
   next `run()` records it and ends the mission `COMPENSATION_FAILED`, where a person retries or acknowledges it. When the ledger shows it was never
-  dispatched, or the operator reports `not_applied`, nothing was sent: its reservation is returned and the next saga may retry. A person's `retry` of an
-  undo that failed without a clear answer returns that attempt's reservation. A stop that left an undo authorized or requested is resolved by the next run, retry or
+  dispatched, or the operator reports `not_applied`, nothing was sent: its reservation is returned and the next saga may retry. A retry of an
+  undo that failed without a clear answer, by a person or an approver or admin credential (never a requester), returns that attempt's
+  reservation, but the sends actually made are counted apart (`g<i>:sends`), never refunded and held to the owner's call limit. A live send is
+  never recovered by another process (a durable `send_claim` with a heartbeat on its reservation). A stop that left an undo authorized or requested is resolved by the next run, retry or
   `compensate()`. A refusal is not an attempt.
 
 What is **not** guaranteed:

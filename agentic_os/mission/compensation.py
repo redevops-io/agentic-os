@@ -478,7 +478,8 @@ def fold_compensation(events: Iterable[Any]) -> dict[str, dict]:
                 cur["_seen"].add(dk)
             cur.pop("uncertain", None)
             cur.update(status="requested", undo=p.get("undo"), reason="", approval=None, method=None,
-                       attempt=int(p.get("attempt") or cur["attempts"] + 1))
+                       attempt=int(p.get("attempt") or cur["attempts"] + 1),
+                       sequenced=bool(p.get("sequenced")), uncommitted=bool(p.get("uncommitted")))
             cur["attempts"] += 1
         elif t == EV_APPROVAL_REQUIRED:
             cur.update(status="approval_required", reason="awaiting_compensation_approval",

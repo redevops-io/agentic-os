@@ -182,10 +182,19 @@ with `_node = {node}:undo` so a signed token is bound to the compensation, never
   satisfies a `DENY`. The reservation is returned (released) when nothing was sent: the process stopped before the undo was dispatched,
   or the operator reports `not_applied`. A refusal is not an attempt: an undo refused by a full limit does not use up one of the
   attempts a person can retry with. An undo that may have been sent and has no recorded result is recorded as uncertain and keeps its
-  reservation counted; a person's `retry` of an undo that failed without a clear answer (no record, or an error that does not say whether it
-  took effect) says it did not take effect: that attempt's reservation is returned, so the retry fits the limit the owner sized, and the next
-  attempt is sent. The earlier attempt stays on the record (its failure, the `released_reservations` of the `CompensationRetryRequested`
-  event, and `reconcile_status: released_by_person_retry` on the reservation). A stop that left an undo `authorized` or `requested` is
+  reservation counted. A `retry` of an undo that failed without a clear answer (no record, or an error that does not say whether it took
+  effect) by **a person (a signed-in session) or an approver or admin credential** says it did not take effect: that attempt's reservation is
+  returned (budget, spend and the `calls` counter), and the next attempt is sent. A requester credential's retry returns nothing. The earlier
+  attempt stays on the record (its failure, the `released_reservations` of the `CompensationRetryRequested` event, and
+  `reconcile_status: released_by_person_retry` on the reservation). **The sends are counted apart and never refunded**: each undo that is
+  dispatched adds one to `g<i>:sends` on the authority key (visible with `ledger.used(key)`), and a send that would pass the `max_calls` of the
+  grant that allows it is refused (`grant_limit`, nothing sent). So an owner's call limit bounds the undos actually sent, however the
+  reservations were returned: an owner who wants a retry after an unanswered undo sizes `max_calls` for it. A call the operator reports as
+  `not_applied` (or that was staged or skipped) is not a send and is not counted.
+  **A live send is never recovered.** An undo being sent holds a durable claim on its reservation (`send_claim`: owner, host, pid, expiry,
+  renewed by a heartbeat until the send ends; the same rule as the fork driver's claim). Recovery in another process acts on an undo only when
+  that sender is provably gone (same host and the process is not alive, or the claim has expired); an undo whose sender is alive is neither
+  recorded as uncertain nor returned nor retryable. A reservation written by earlier code has no claim and is recovered as before. A stop that left an undo `authorized` or `requested` is
   resolved at the start of a run, of a person's `retry`/`approve`/`acknowledge`/`verify_manually`, and of `compensate()`: it is recorded as
   uncertain (it may have been sent) or as a failure that sent nothing (reservation returned), and the needs-you list shows it
   (`compensation_interrupted`). A `retry` or `approve` on a rebuilt mission needs its resume grant first, before anything is reserved. `acknowledge` and `verify_manually` leave the reservation as it
@@ -194,7 +203,10 @@ with `_node = {node}:undo` so a signed token is bound to the compensation, never
   approval or a newer version does makes an undo run under it. The one other source of undo authority is the owner's explicit **undo
   authorization**, `MissionRuntime.authorize_undo(mission_id, principal=, ceiling=, reason=, ttl_s=)`: issued by a verified person, for
   this mission's tenant, who holds `mission.<scope>.authorize_undo` on `ceiling`. A person is a principal of kind `user` that signed in
-  interactively (`method` `projects-sign-in`, see `principal.PERSON_METHODS`) and does not hold the `requester` role. A bearer token never
+  interactively (`method` `projects-sign-in`, see `principal.PERSON_METHODS`) and does not hold the `requester` role. The Projects approval pages and
+  the desktop app give that label to a person resolved from a live session; the governed-writes decision route labels the principal by how the
+  request was identified (`products.principal.current_identification`): a session is `projects-sign-in`, a bearer token `control-token`, HTTP
+  Basic `basic-auth`, a declared single owner `single-owner`. Deciding a governed write does not depend on the label. A bearer token never
   counts: the control tokens (`admin`, `approver:<tenant>`, `requester:<tenant>`), owner tokens and preauthorizations can be held by an
   agent or a service, so a principal authenticated by one is refused (`not_a_person`). What remains: the kernel tells a session from a token,
   not a person from a program driving that person's own signed-in session; and the `ceiling` is only as good as the caller that passes it. It is an envelope of its

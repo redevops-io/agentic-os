@@ -74,6 +74,31 @@ def current_principal(single_owner: str = "") -> Optional[str]:
     return single_owner or None
 
 
+def current_identification(single_owner: str = "") -> str:
+    """HOW the caller of this request was identified, which :func:`current_principal` (it returns only a name) does not say: ``session`` (the
+    local gate's or a sign-in's live session), ``basic`` (HTTP Basic operator), ``bearer`` (a control token), ``single-owner`` (a declared single
+    owner, no credential at all) or ``""`` (nobody). Only a session is a signed-in person; a bearer token and HTTP Basic are credentials that a
+    program can hold."""
+    scope = _SCOPE.get()
+    if scope is not None:
+        if scope.get(SESSION_SCOPE_KEY) is not None:
+            return "session"
+        auth = _header(scope, b"authorization")
+        if auth.startswith("Basic "):
+            from agentic_os.app_kit.route_authz import _basic_operator  # noqa: PLC0415
+            return "basic" if _basic_operator(auth) else ""
+        if auth:
+            from agentic_os.mission.control_auth import ConfigError, bearer_of, resolve_caller  # noqa: PLC0415
+            from fastapi import HTTPException  # noqa: PLC0415
+            if bearer_of(auth):
+                try:
+                    resolve_caller(auth)
+                except (HTTPException, ConfigError):
+                    return ""
+                return "bearer"
+    return "single-owner" if single_owner else ""
+
+
 SEPARATED = ("your tenant has an approver credential, so a requester credential does not decide (separation of duties): "
              "sign in as the approver")
 
@@ -96,4 +121,4 @@ def current_actor_label(single_owner: str = "") -> str:
     return f"projects:{p}" if p else "projects:anonymous"
 
 
-__all__ = ["PrincipalMiddleware", "current_principal", "current_actor_label", "may_decide", "SEPARATED", "SESSION_SCOPE_KEY", "LOCAL_OWNER"]
+__all__ = ["PrincipalMiddleware", "current_principal", "current_identification", "current_actor_label", "may_decide", "SEPARATED", "SESSION_SCOPE_KEY", "LOCAL_OWNER"]

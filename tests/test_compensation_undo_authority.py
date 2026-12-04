@@ -148,7 +148,7 @@ def stop_at_undo_dispatch(w):
 
 @pytest.mark.parametrize("point", ["dispatch_once", "send"])
 def test_a_stop_around_the_undo_is_resolved_by_a_retry_without_a_stuck_reservation(tmp_path, point):
-    w = World(tmp_path, grants=ONE_UNDO, revoke_on_failure=False)
+    w = World(tmp_path, grants=(Grant("*"), Grant("compensate:*", max_calls=2 if point == "send" else 1)), revoke_on_failure=False)
     if point == "dispatch_once":
         stop_at_undo_dispatch(w)
     else:
@@ -197,11 +197,11 @@ DENIED = (Grant("*"), Grant("compensate:*", max_calls=0))          # the saga is
 ONE_CALL = (Grant("*"), Grant("compensate:*", max_calls=1))
 
 
-def failed_mission(tmp_path):
+def failed_mission(tmp_path, calls=1):
     w = World(tmp_path, grants=DENIED)
     w.run()
     assert w.m.state is MissionState.COMPENSATION_FAILED and w.lease(1) is None
-    w.envelope(ONE_CALL)                                           # the owner sizes exactly one undo
+    w.envelope((Grant("*"), Grant("compensate:*", max_calls=calls)))      # the owner sizes the undo: a call, or room for a retry after an unanswered one
     return w
 
 
@@ -240,7 +240,7 @@ def working(w):
 def test_a_stop_during_a_persons_retry_after_the_send_can_be_retried_or_acknowledged(tmp_path):
     for how in ("retry", "acknowledge"):
         (tmp_path / how).mkdir()
-        w = failed_mission(tmp_path / how)
+        w = failed_mission(tmp_path / how, calls=2)
 
         w.client._handlers["res.undo_a"] = stopping_after_send(w)
         with pytest.raises(Stop):
@@ -281,8 +281,8 @@ def test_an_operator_compensate_also_resolves_an_interrupted_undo(tmp_path):
     assert w.undone == ["a"] and w.guard.outstanding(KEY) == []
 
 
-def test_an_ambiguous_failure_does_not_wedge_a_one_call_limit(tmp_path):
-    w = World(tmp_path, grants=ONE_CALL)
+def test_an_ambiguous_failure_does_not_wedge_a_limit_sized_for_a_retry(tmp_path):
+    w = World(tmp_path, grants=(Grant("*"), Grant("compensate:*", max_calls=2)))
 
     def lost(_):
         raise ConnectionError("reply lost")
@@ -393,3 +393,157 @@ def test_a_stored_envelope_that_is_not_the_recorded_one_is_not_used(tmp_path):
     w.envelopes.put(replace(swapped, grants=(Grant("compensate:*"), Grant("compensate:res.*", max_calls=99))))     # changed after it was issued
     w.retry()
     assert w.undone == []
+
+
+# ── a live send is never recovered (N1) ─────────────────────────────────────────────────────────────────────────────
+def test_a_second_process_does_not_recover_or_resend_an_undo_that_is_being_sent(tmp_path, monkeypatch):
+    import threading
+    from agentic_os.mission import compensation_runner
+    from agentic_os.mission.compensation_runner import InterventionError
+    w = failed_mission(tmp_path, calls=2)
+    # the two server processes do not share their per-node locks
+    monkeypatch.setattr(compensation_runner, "_lock", lambda *a: threading.Lock())
+    sending, release = threading.Event(), threading.Event()
+
+    def slow(_):
+        w.undone.append("a")
+        sending.set()
+        assert release.wait(10)
+        return {"undone": True, "executed": True}
+    w.client._handlers["res.undo_a"] = slow
+    first = threading.Thread(target=w.retry)
+    first.start()
+    assert sending.wait(10)
+    rt_b = w.boot()                                                    # the other process: its own runtime over the same files
+    rt_b.rehydrate(w.m.id)
+    rt_b.grant_resume(w.m.id, principal=authn("owner", tenant="acme"), ceiling=StaticCeiling({"evidence.acme"}), scope="acme")
+    with pytest.raises(InterventionError):
+        rt_b.compensation_intervention(w.m.id, "retry", reason="try the undo again", principal=w.decider("b"))
+    assert w.undone == ["a"] and w.lease(1)["state"] == "dispatched" and not w.events("CompensationFailed")     # nothing was recorded over it
+    release.set()
+    first.join(10)
+    assert w.undone == ["a"] and w.lease(1)["state"] == "settled" and w.events("CompensationVerified")
+
+
+def test_two_real_processes_send_the_undo_once(tmp_path):
+    import os
+    import subprocess
+    import sys
+    from agentic_os.mission.compensation_runner import InterventionError
+    w = failed_mission(tmp_path, calls=2)
+    markers = tmp_path / "markers"
+    markers.mkdir()
+    (markers / "delay").write_text("4")
+    counted = lambda i: (markers / "calls").open("a").write("undo\n") or {"undone": True, "executed": True}      # noqa: E731
+    w.client._handlers["res.undo_a"] = counted                                     # this process, should it ever send
+    child = subprocess.Popen([sys.executable, "-m", "tests._undo_child", str(tmp_path), w.m.id, str(markers)],
+                             cwd=str(__import__("pathlib").Path(__file__).resolve().parents[1]), env=dict(os.environ))
+    try:
+        deadline = time.time() + 60
+        while not (markers / "sending").exists():
+            assert child.poll() is None and time.time() < deadline, "the other process did not start sending"
+            time.sleep(0.05)
+        rt = w.boot()
+        rt.rehydrate(w.m.id)
+        rt.grant_resume(w.m.id, principal=authn("owner", tenant="acme"), ceiling=StaticCeiling({"evidence.acme"}), scope="acme")
+        for action in ("retry", "approve"):
+            with pytest.raises(InterventionError):
+                rt.compensation_intervention(w.m.id, action, reason="try the undo again", node_id=w.node.id, principal=w.decider("parent"))
+        assert w.lease(1)["state"] == "dispatched" and w.lease(1)["meta"]["send_claim"]["pid"] == child.pid
+        assert (markers / "calls").read_text().count("undo") == 1                       # the live send was neither recovered nor resent
+        assert child.wait(60) == 0
+    finally:
+        if child.poll() is None:
+            child.kill()
+    assert (markers / "calls").read_text().count("undo") == 1 and w.lease(1)["state"] == "settled"
+
+
+def test_a_claim_of_a_dead_or_expired_sender_is_recovered(tmp_path):
+    from agentic_os.mission.fork_join import _HOST
+    for name, claim, recovered in (
+            ("dead-pid", {"owner": "x", "host": _HOST, "pid": 2 ** 22 + 7, "expires_at": time.time() + 999}, True),
+            ("expired-elsewhere", {"owner": "x", "host": "elsewhere", "pid": 1, "expires_at": time.time() - 5}, True),
+            ("live-elsewhere", {"owner": "x", "host": "elsewhere", "pid": 1, "expires_at": time.time() + 999}, False)):
+        (tmp_path / name).mkdir()
+        w = failed_mission(tmp_path / name)
+        stop_at_undo_dispatch(w)
+        with pytest.raises(Stop):
+            w.retry()
+        w.guard.annotate(w.lease(1)["lease_id"], send_claim=claim)                      # what a sender that died (or lives elsewhere) left
+        if recovered:
+            w.rt.compensation_intervention(w.m.id, "acknowledge", reason="removed by hand", principal=w.decider("ops"))
+        else:
+            with pytest.raises(Exception, match="nothing to acknowledge"):                  # the sender lives: there is nothing to acknowledge yet
+                w.rt.compensation_intervention(w.m.id, "acknowledge", reason="removed by hand", principal=w.decider("ops"))
+        assert bool(w.events("CompensationFailed")) is recovered, name
+        if not recovered:
+            assert interrupted_items(w) == ["compensation_interrupted"] and w.lease(1)["state"] == "reserved"
+
+
+# ── returning a reservation is a decision (N2) ──────────────────────────────────────────────────────────────────────
+def lost_reply_world(tmp_path, calls):
+    w = World(tmp_path, grants=(Grant("*"), Grant("compensate:*", max_calls=calls)))
+
+    def lost(_):
+        raise ConnectionError("reply lost")
+    w.client._handlers["res.undo_a"] = lost
+    w.run()
+    w.client._handlers["res.undo_a"] = working(w)
+    return w
+
+
+def test_a_requester_credential_cannot_return_the_reservation_of_an_unanswered_undo(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    w = lost_reply_world(tmp_path / "a", calls=3)
+    requester = authn("agent", tenant="acme", roles=("requester",), method="control-token")
+    w.rt.compensation_intervention(w.m.id, "retry", reason="try the undo again", principal=requester)
+    assert w.lease(1)["state"] == "unknown" and "released_reservations" not in w.events("CompensationRetryRequested")[-1]
+    w2 = lost_reply_world(tmp_path / "b", calls=3)
+    w2.rt.compensation_intervention(w2.m.id, "retry", reason="try the undo again", principal=w2.decider("ops"))
+    assert w2.lease(1)["state"] == "released"                                                 # an approver credential decides
+    (tmp_path / "c").mkdir()
+    w3 = lost_reply_world(tmp_path / "c", calls=3)
+    person = authn("owner", tenant="acme", method="projects-sign-in")
+    w3.rt.compensation_intervention(w3.m.id, "retry", reason="try the undo again", principal=person)
+    assert w3.lease(1)["state"] == "released"                                                 # so does a signed-in person
+
+
+def test_the_sends_that_may_have_taken_effect_are_counted_and_never_refunded(tmp_path):
+    w = lost_reply_world(tmp_path, calls=1)
+    used = lambda: w.ledger.used(KEY)                                                      # noqa: E731
+    assert used()["g1:sends"] == 1.0 and used()["g1:calls"] == 1.0
+    w.retry()                                                                              # an approver says it did not take effect: the call is returned ...
+    assert w.lease(1)["state"] == "released" and used()["g1:calls"] == 0.0
+    assert used()["g1:sends"] == 1.0                                                       # ... the send stays counted, and the owner's limit of 1 holds
+    assert w.undone == [] and [d["rule"] for d in w.events("CompensationDenied")][-1] == "grant_limit"
+    w.envelope((Grant("*"), Grant("compensate:*", max_calls=2)))                           # only the owner raises it
+    w.retry()
+    assert w.undone == ["a"] and used()["g1:sends"] == 2.0
+
+
+def test_a_call_the_operator_says_changed_nothing_is_not_a_send(tmp_path):
+    w = World(tmp_path, grants=(Grant("*"), Grant("compensate:*", max_calls=1)))
+    w.client._handlers["res.undo_a"] = lambda i: (_ for _ in ()).throw(NotApplied("nothing was applied"))
+    w.run()
+    assert w.ledger.used(KEY).get("g1:sends", 0.0) == 0.0 and w.ledger.used(KEY).get("g1:calls", 0.0) == 0.0
+
+
+# ── the result of a release is checked (N3) ─────────────────────────────────────────────────────────────────────────
+def test_a_reservation_another_process_dispatched_meanwhile_is_not_recorded_as_unsent(tmp_path):
+    w = failed_mission(tmp_path)
+    stop_at_undo_dispatch(w)
+    with pytest.raises(Stop):
+        w.retry()
+    lease_id = w.lease(1)["lease_id"]
+    real = w.guard.release
+
+    def race(lid):
+        w.guard.dispatch_once(lid)                                                          # the other process wins between the read and the release
+        return real(lid)
+    w.guard.release = race
+    w.rt.compensation_intervention(w.m.id, "acknowledge", reason="removed by hand", principal=w.decider("ops"))
+    w.guard.release = real
+    failed = w.events("CompensationFailed")
+    assert failed and failed[-1].get("uncertain") is True and "not_sent" not in failed[-1]["reason"]
+    assert w.guard.lease(lease_id)["state"] in ("dispatched", "unknown")

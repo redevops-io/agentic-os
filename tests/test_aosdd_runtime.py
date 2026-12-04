@@ -771,3 +771,33 @@ def test_an_interrupted_uncommitted_undo_is_resolved_and_a_persons_retry_reaches
     r.rt._run_compensation(m, plan)                                                           # what a person's retry runs: it reaches the uncommitted effect
     assert env.stack.count("erpnext", "DELETE") == sent + 1
     assert r.rt.authority.lease(f"{mid}:{node.id}:undo:a2")["state"] == "settled"
+
+
+def test_a_requested_uncommitted_undo_in_an_old_log_may_have_been_sent_and_is_uncertain(env):
+    """Earlier versions sent the undo of an uncommitted effect straight after its request, with no authorization record between: a log
+    they wrote can show `requested` for an undo that was sent."""
+    from agentic_os.mission.compensation_runner import recover_unfinished
+    env.stack.on_effect("erpnext", "POST", "/api/resource/Quotation", lambda st: [q for q in st.quotations.values() if q.get("title", "").startswith("AOSDD-")][0].update(grand_total=1.0))
+    r = env.runner()
+    mid = r.submit("UNDO-OLD", REF, principal=REQ)
+    real = r.rt.store.append
+
+    def append(type, mission_id, payload):
+        if type == "CompensationRequested":
+            payload = {k: v for k, v in payload.items() if k != "sequenced"}          # the shape an earlier version wrote
+        if type == "CompensationAuthorized":
+            r.rt.store.append = real
+            raise _Stopped("an earlier version had no such record")
+        return real(type, mission_id, payload)
+    r.rt.store.append = append
+    with pytest.raises(_Stopped):
+        r.approve_plan(mid, r.plan(mid)["plan_sha256"], principal=APP)
+    m, plan = r.rt._missions[mid], r.rt._plans[mid]
+    node = next(n for n in plan.graph.nodes if n.capability == "aosdd.erpnext.quotation_draft")
+    r.rt.authority.release(f"{mid}:{node.id}:undo:a1")                                    # an earlier version held no reservation at all
+    sent = env.stack.count("erpnext", "DELETE")
+    assert recover_unfinished(r.rt, m, plan)
+    failed = [e.payload for e in r.rt.store.for_mission(mid) if e.type == "CompensationFailed" and e.payload.get("node_id") == node.id]
+    assert failed and failed[-1]["uncertain"] is True and "outcome_unknown" in failed[-1]["reason"]
+    r.rt._undo_uncommitted(m, plan)                                                       # not sent again on its own
+    assert env.stack.count("erpnext", "DELETE") == sent

@@ -2105,7 +2105,7 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
         if writes_dir and app_writers:
             from agentic_os.governed_writes.routes import WRITE_ROUTE_POLICIES, make_router
             from agentic_os.governed_writes.service import GovernedWrites
-            from agentic_os.products.principal import current_principal
+            from agentic_os.products.principal import current_identification, current_principal
             def _single_owner() -> bool:
                 if desktop_ui:
                     return True                                  # the person at the installed app decides its changes
@@ -2118,7 +2118,10 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
             def _person():
                 hub_ = getattr(prov, "products_hub", None)
                 return current_principal(hub_.registry.single_owner if hub_ is not None else "")
-            app.include_router(make_router(app_writes, _person))
+            def _identified_by():
+                hub_ = getattr(prov, "products_hub", None)
+                return current_identification(hub_.registry.single_owner if hub_ is not None else "")
+            app.include_router(make_router(app_writes, _person, _identified_by))
             app.state.governed_writes = app_writes
         app_record_capabilities.register(registry, app_writers, app_writes,
                                          approval_url=writes_link if app_writes is not None else None)
