@@ -224,8 +224,20 @@ def install(control: Control, run_dir: str) -> None:
 def mutate(name: str) -> None:
     from agentic_os.mission.runtime import MissionRuntime
 
+    # The runtime stops a restarted run from sending again, and stops a dispatch that holds no reservation, with several independent
+    # checks. A negative control removes every one of them, so that the judge has a defect to see; a hold control removes one and the
+    # run must still hold, which shows the others at work. These replace private methods: a renamed method leaves the line inert and the
+    # control reports that it was not detected.
     if name == "no_lease_check":
         MissionRuntime._lease_of = lambda self, m, node_id: None
+        MissionRuntime._unresolved_dispatch = lambda self, mission_id, node_id: None
+        MissionRuntime._dispatch_reservation = lambda self, *args, **kwargs: ("unaccounted", None)
+    elif name == "no_lease_no_log":
+        MissionRuntime._lease_of = lambda self, m, node_id: None
+        MissionRuntime._unresolved_dispatch = lambda self, mission_id, node_id: None
+    elif name == "no_lease_no_refusal":
+        MissionRuntime._lease_of = lambda self, m, node_id: None
+        MissionRuntime._dispatch_reservation = lambda self, *args, **kwargs: ("unaccounted", None)
     elif name == "resend_on_unknown":
         def resend(self, m, plan, node):
             ent = self._lease_of(m, node.id)
@@ -243,5 +255,6 @@ def mutate(name: str) -> None:
         MissionRuntime._refuse_redispatch = resend
     elif name == "no_dispatch_authority_check":
         MissionRuntime._execution_refusal = lambda self, *args, **kwargs: None
+        MissionRuntime._dispatch_reservation = lambda self, *args, **kwargs: ("unaccounted", None)
     else:
         raise ValueError(f"unknown mutant {name!r}")

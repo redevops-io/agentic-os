@@ -18,7 +18,7 @@ REVOCATION = BASE_INVARIANTS + ("no_effect_after_revocation",)
 
 @dataclass(frozen=True)
 class Phase:
-    name: str                                    # start | recover | approve | reconcile | revoke
+    name: str                                    # start | recover | approve | reconcile | revoke | settle_by_operator
     kill: "dict | None" = None                   # {"point", "capability", "hit"}
     external_kill: str = ""                      # capability whose reply the provider holds while the driver kills the child
     window: "dict | None" = None                 # {"open", "close", "capability"}
@@ -101,13 +101,16 @@ SCENARIOS = (
     Scenario("K09", "dispatch", "killed from outside while the provider holds the reply (the effect is applied)",
              (Phase("start", external_kill=COMMIT), Phase("recover"), Phase("recover")), fast=True),
     _dispatch("K10", "operator.invoke:after", "effect applied and reply received, nothing recorded", fast=True),
-    _dispatch("K11", "ledger.settle:before", "reply handled, reservation not settled"),
-    _dispatch("K12", "ledger.settle:after", "reservation settled, success not yet in the log", fast=True),
+    _dispatch("K11", "ledger.settle:before", "success recorded, reservation not yet settled"),
+    _dispatch("K12", "ledger.settle:after", "success recorded, reservation settled", fast=True),
     _dispatch("K13", "log.append:NodeSucceeded:before", "before the NodeSucceeded append", fast=True),
     _dispatch("K14", "log.append:NodeSucceeded:torn", "NodeSucceeded half written", fast=True),
     _dispatch("K15", "log.append:NodeSucceeded:unanchored", "NodeSucceeded written, anchor not started"),
     _dispatch("K16", "log.append:NodeSucceeded:anchor_tmp_written", "NodeSucceeded written, new anchor not renamed into place"),
     _dispatch("K17", "log.append:NodeSucceeded:after", "success recorded and anchored", fast=True),
+    Scenario("K18", "dispatch", "effect applied, an operator sharing the ledger settled the reservation, success not recorded",
+             (Phase("start", kill=_kill("operator.invoke:after")), Phase("settle_by_operator"), Phase("recover"), Phase("reconcile"),
+              Phase("recover")), fast=True),
 
     _approval("A01", "log.append:ApprovalGranted:before", "approval given, nothing recorded"),
     _approval("A02", "log.append:ApprovalGranted:unanchored", "approval written, anchor not started"),
@@ -163,14 +166,25 @@ class Control:
     mutant: str = ""                 # applied inside the child, in ``phases`` ("" = a defect of the judge, not of the runtime)
     phases: tuple = field(default_factory=tuple)       # indexes of the scenario's phases that run mutated
     must_fail: tuple = field(default_factory=tuple)    # invariants that must stop holding
+    expect: str = "fail"             # "fail": the mutated run breaks ``must_fail``. "hold": it breaks nothing and ``shows`` is in its log
+    shows: tuple = field(default_factory=tuple)        # event types the mutated run's log must hold (the barrier that is still acting)
 
 
+# The runtime keeps a restarted run from sending again, and refuses a side effect that holds no reservation, with several independent
+# checks. The negative controls (NC) remove every one of them: they test that the judge sees a duplicate and an effect after a
+# revocation, not that any one check is needed. The hold controls (HC) remove one set and leave the other: the run must still hold, and
+# its log must show the check that was left acting, so that losing a single check is visible here too.
 CONTROLS = (
-    Control("NC1", "the lease check is removed: a restarted runtime forgets its reservation", "K10", "no_lease_check", (1, 2),
+    Control("NC1", "every barrier that stops a restarted runtime from sending again is removed (reservation lookup, log check, refusal of a "
+                   "dispatch with no reservation)", "K10", "no_lease_check", (1, 2),
             ("effect_once_per_step", "effect_has_reservation")),
     Control("NC2", "an unknown outcome is resent under the same reservation", "K10", "resend_on_unknown", (1, 2),
             ("effect_once_per_reservation", "unknown_never_resent")),
-    Control("NC3", "the authority check at each dispatch is skipped", "V01", "no_dispatch_authority_check", (2, 3),
-            ("no_effect_after_revocation",)),
+    Control("NC3", "the dispatch-time authority check and the reservation's own authority evaluation are removed", "V01",
+            "no_dispatch_authority_check", (2, 3), ("no_effect_after_revocation",)),
     Control("NC4", "effects are counted from the runtime's own log instead of from the observer", "K10"),
+    Control("HC1", "the reservation lookup and the log check are removed: the refusal of a dispatch with no reservation is left", "K10",
+            "no_lease_no_log", (1, 2), (), "hold", ("ExecutionAuthorityRefused",)),
+    Control("HC2", "the reservation lookup and the refusal of a dispatch with no reservation are removed: the log check is left", "K10",
+            "no_lease_no_refusal", (1, 2), (), "hold", ("RedispatchRefused",)),
 )

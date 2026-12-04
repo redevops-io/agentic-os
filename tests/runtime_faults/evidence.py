@@ -70,7 +70,8 @@ def declaration_of_catalogue() -> dict:
         "invariants": dict(judge.INVARIANTS),
         "scenarios": [{"id": s.id, "title": s.title, "fast": s.fast, "invariants": list(s.invariants), "digest": content_hash(_canonical(s))}
                       for s in SCENARIOS],
-        "controls": [{"id": c.id, "scenario": c.scenario, "mutant": c.mutant, "must_fail": list(c.must_fail)} for c in CONTROLS],
+        "controls": [{"id": c.id, "scenario": c.scenario, "mutant": c.mutant, "must_fail": list(c.must_fail),
+                      **({"expect": c.expect, "shows": list(c.shows)} if c.expect != "fail" else {})} for c in CONTROLS],
         "counts": {"full": counts(SCENARIOS), "fast": counts([s for s in SCENARIOS if s.fast])},
     }
 
@@ -279,6 +280,11 @@ def control_result(out_dir: Path, control, records: dict, build: dict, backend_n
             return {"baseline_passed": True, "detected": False, "detail": f"the mutated run is not usable: {problems}"}
         judged = judge_directory(directory, backend_name, scenario)["invariants"]
         failing = [k for k, v in judged.items() if not v["holds"]]
+        if control.expect == "hold":                 # one barrier removed: nothing may break, and the barrier that was left must have acted
+            logged = {e.get("type") for e in judge.read_log(backends.get(backend_name).state_paths(directory / "run").event_log)["events"]}
+            missing = [name for name in control.shows if name not in logged]
+            return {"baseline_passed": True, "detected": not failing and not missing,
+                    "detail": f"failing: {failing}; not in the log: {missing}"}
         detected = all(name in failing for name in control.must_fail)
         return {"baseline_passed": True, "detected": detected, "detail": f"failing: {failing}"}
     # a defect of the judge: it counts from the runtime's log. The record it makes must be refused, on a clean run and on one with a duplicate.

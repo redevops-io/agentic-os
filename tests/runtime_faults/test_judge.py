@@ -83,7 +83,7 @@ def test_the_committed_declaration_is_the_catalogue_with_exact_counts():
         counts = declared["counts"][subset]
         assert counts["scenarios"] == len(ids) > 0
         assert counts["invariant_checks"] == sum(len(catalogue.by_id()[i].invariants) for i in ids)
-        assert counts["controls"] == len(declared["controls"]) == 4
+        assert counts["controls"] == len(declared["controls"]) == 6
     assert {c.scenario for c in catalogue.CONTROLS} <= set(evidence.declared_ids(declared, "fast"))
 
 

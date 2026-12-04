@@ -31,20 +31,40 @@
    "must_fail": [],
    "mutant": "",
    "scenario": "K10"
+  },
+  {
+   "expect": "hold",
+   "id": "HC1",
+   "must_fail": [],
+   "mutant": "no_lease_no_log",
+   "scenario": "K10",
+   "shows": [
+    "ExecutionAuthorityRefused"
+   ]
+  },
+  {
+   "expect": "hold",
+   "id": "HC2",
+   "must_fail": [],
+   "mutant": "no_lease_no_refusal",
+   "scenario": "K10",
+   "shows": [
+    "RedispatchRefused"
+   ]
   }
  ],
  "counts": {
   "fast": {
-   "controls": 4,
-   "invariant_checks": 156,
-   "process_deaths": 19,
-   "scenarios": 22
+   "controls": 6,
+   "invariant_checks": 163,
+   "process_deaths": 20,
+   "scenarios": 23
   },
   "full": {
-   "controls": 4,
-   "invariant_checks": 345,
-   "process_deaths": 46,
-   "scenarios": 49
+   "controls": 6,
+   "invariant_checks": 352,
+   "process_deaths": 47,
+   "scenarios": 50
   }
  },
  "invariants": {
@@ -239,7 +259,7 @@
    "title": "effect applied and reply received, nothing recorded"
   },
   {
-   "digest": "rcv1:fb3b56fb4fa657198377b70c3bff466ca273c0b78a16f73480f687ca95e9fa4b",
+   "digest": "rcv1:6e4968b40701ce378a79e2663cf5ff5df2b4a862e2f5a326f4a7386687895cc7",
    "fast": false,
    "id": "K11",
    "invariants": [
@@ -251,10 +271,10 @@
     "terminal_or_parked_with_reason",
     "records_agree"
    ],
-   "title": "reply handled, reservation not settled"
+   "title": "success recorded, reservation not yet settled"
   },
   {
-   "digest": "rcv1:2019a6bfb0ef5e755772f3fb0de81a6d42c67393c083aad13bd2670e7b824038",
+   "digest": "rcv1:13973cf34519093cb7576a1b20e42ab87eb5bf9a1a3a1bd6a276139dc751add8",
    "fast": true,
    "id": "K12",
    "invariants": [
@@ -266,7 +286,7 @@
     "terminal_or_parked_with_reason",
     "records_agree"
    ],
-   "title": "reservation settled, success not yet in the log"
+   "title": "success recorded, reservation settled"
   },
   {
    "digest": "rcv1:b3fee546ebdfa7494ebc1b74bce6719f6d55b11f7dc2f81ca8a1455622f65d1b",
@@ -342,6 +362,21 @@
     "records_agree"
    ],
    "title": "success recorded and anchored"
+  },
+  {
+   "digest": "rcv1:8a1052241c73c061b52d27d1194fd07fce336eb523ba719c923f6e4c942ed7af",
+   "fast": true,
+   "id": "K18",
+   "invariants": [
+    "effect_once_per_reservation",
+    "effect_once_per_step",
+    "unknown_never_resent",
+    "effect_has_reservation",
+    "log_integrity",
+    "terminal_or_parked_with_reason",
+    "records_agree"
+   ],
+   "title": "effect applied, an operator sharing the ledger settled the reservation, success not recorded"
   },
   {
    "digest": "rcv1:1a84274fa223a6b78f262b58d2ead376cfe9c1dbe3ad3e06ba3249b34d34cebf",

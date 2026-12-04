@@ -7,6 +7,7 @@ The spec is the JSON file named by ``W0_SPEC``. Phases:
   approve    boot recovery, then an authenticated person approves the open gate
   reconcile  boot recovery, then ticks of the product's ``ReconciliationSupervisor`` with a read-only probe of the provider
   revoke     the owner's authority is revoked in the durable envelope store
+  settle_by_operator  an operator that shares the ledger confirms the effect: the commit step's dispatched reservation is settled
 
 The runtime is assembled as a production-profile service would be: durable envelope store and ledger, the JSONL event log with its anchor,
 the product's HTTP operator client. The provider is the observer; this process knows its URL and nothing about its journal.
@@ -182,6 +183,11 @@ def phase(rt, out):
     elif name == "revoke":
         rt.authority.envelopes.revoke(ENVELOPE)
         out["revoked_at"] = time.time()
+    elif name == "settle_by_operator":
+        settled = [lease["lease_id"] for lease in rt.authority.outstanding(ENVELOPE, detail=True)
+                   if (lease.get("meta") or {}).get("capability") == "w0.commit" and lease["state"] == "dispatched"
+                   and rt.authority.settle(lease["lease_id"])]
+        out["settled"] = settled
     else:
         raise ValueError(f"unknown phase {name!r}")
 

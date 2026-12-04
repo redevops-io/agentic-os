@@ -70,8 +70,9 @@ def run(out: Path, *, subset: str = "full", seed: int = DEFAULT_SEED, jobs: int 
     if only:
         echo("development run (--only): not evidence")
         return 1 if any(r["problems"] for r in records.values()) else 0
+    by_control = {c.id: c for c in CONTROLS}
     for c in controls:
-        verdict = "DETECTED" if c["detected"] else "NOT DETECTED"
+        verdict = ("DETECTED" if by_control[c["id"]].expect == "fail" else "HELD") if c["detected"] else "NOT DETECTED"
         echo(f"  {c['id']} {verdict:12} {c['defect']}" + ("" if c["detected"] else f"  ({c['detail']})"))
     refusals = evidence.validate(out, build=evidence.build_info(), write=True)
     if refusals:
@@ -81,7 +82,7 @@ def run(out: Path, *, subset: str = "full", seed: int = DEFAULT_SEED, jobs: int 
         return 1
     counts = declaration["counts"][subset]
     echo(f"VALID: {counts['scenarios']}/{counts['scenarios']} scenarios, {counts['invariant_checks']} invariant checks evaluated, "
-         f"{sum(c['detected'] for c in controls)}/{counts['controls']} negative controls detected")
+         f"{sum(c['detected'] for c in controls)}/{counts['controls']} controls behaved as declared")
     if not quiet_findings:
         found = sum(bool(r["failed_invariants"]) for r in records.values())
         echo(f"findings: {found} of {len(records)} scenarios have a failing invariant")
