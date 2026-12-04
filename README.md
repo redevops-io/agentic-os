@@ -192,6 +192,13 @@ docker compose --env-file .env --env-file ~/.config/agentic-os/permissions.env u
 curl localhost:8080/health
 ```
 
+Those steps are for the pinned tag. On `main` (`0.7.0.dev0`, not released) the root compose file takes the profile from
+you and has no default, so compose stops until you state `AGENTIC_OS_PROFILE` in place of the override file, for example
+`AGENTIC_OS_PROFILE=development docker compose --env-file .env --env-file ~/.config/agentic-os/permissions.env up -d`.
+`development` is an evaluation without the production requirements. For anything that acts on real systems use
+`production` and set `AGENTIC_OS_AUTHORITY_DB=/data/authority.db` and `AGENTIC_OS_REPLAY_DB=/data/replay.db`
+([docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md)). Upgrading an existing install: [docs/UPGRADING.md](docs/UPGRADING.md).
+
 Or self-host just the **Projects + Sidekick** app (UI + API on one origin — needs Python 3.11+ and Git):
 
 ```bash

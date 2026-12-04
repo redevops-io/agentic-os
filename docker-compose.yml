@@ -10,6 +10,12 @@ services:
     environment:
       - AGENTIC_OS_CONFIG=/app/config.yaml
       - AGENTIC_OS_HOME=/data
+      # The security profile, which the image never assumes and this file has NO default for: `development` (an evaluation, without
+      # the production requirements) or `production` (anything that acts on real systems; also set the two databases below).
+      - "AGENTIC_OS_PROFILE=${AGENTIC_OS_PROFILE:?AGENTIC_OS_PROFILE is required - set it to development (evaluation) or production (also set AGENTIC_OS_AUTHORITY_DB and AGENTIC_OS_REPLAY_DB under /data) in .env, in the env file or in the shell}"
+      # Required by the production profile; empty by default. Keep them on the named volume, for example /data/authority.db.
+      - AGENTIC_OS_AUTHORITY_DB=${AGENTIC_OS_AUTHORITY_DB:-}
+      - AGENTIC_OS_REPLAY_DB=${AGENTIC_OS_REPLAY_DB:-}
       # What fronts this service, stated rather than assumed (docs/SECURITY_MODEL.md, "Route-policy
       # enforcement does not wait for the profile"). Tracks the same AOS_BIND_ADDR that controls the actual
       # published port above (line 9), so the declaration stays true as an operator changes it: the default

@@ -16,6 +16,8 @@ The compose files publish the control plane on **loopback only** by default: `"$
 AOS_BIND_ADDR=0.0.0.0 docker compose up -d     # WARNING: reachable from every network the host is on
 ```
 
+The root file also needs `PERMISSIONS_KEY` and `AGENTIC_OS_PROFILE` (no default for either): see the README's Quickstart.
+
 Warning: `0.0.0.0` exposes the control plane to every network the host is attached to. Before doing it, set
 `AGENTIC_OS_CONTROL_TOKEN`, put the service behind a TLS terminating reverse proxy you control, and restrict the source addresses
 at the host firewall. Routes that are open by design (`/health`, the HTML shells, `/modules`, `/status`, `/m/<name>/api/*`,

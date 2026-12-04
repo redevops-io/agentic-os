@@ -49,7 +49,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
 from .approval import _b64, _secret_bytes, _unb64, canonical
-from .authority import AuthorityEnvelope, AuthorityError, AutonomyBudget, Grant, Verdict
+from .authority import AuthorityEnvelope, AuthorityError, AutonomyBudget, Grant, SelectorError, Verdict
 from .integrity import IntegrityError
 
 KIND = "child_cred/v1"
@@ -400,6 +400,8 @@ class ChildSpawner:
             parent = g.envelopes.get(parent_key)
         except IntegrityError as e:                  # a store that fails its integrity check authorises nothing: refuse, do not raise through
             self._refuse(parent_key, role, "authority_integrity", f"the authority store failed its integrity check: {type(e).__name__}")
+        except SelectorError as e:                   # the parent's envelope grants nothing, so nothing can be delegated from it
+            self._refuse(parent_key, role, "authority_malformed", f"the stored authority has a malformed selector: {e}")
         # 1. may the parent delegate at all (revoked, expired, chain, may_delegate, quota)? Reserves one unit of the child quota.
         dec, _ = g.authorize_delegation(parent_key, tenant)
         if not dec.allowed:
@@ -479,6 +481,8 @@ class ChildSpawner:
             env = self.guard.envelopes.get(child_id)
         except IntegrityError as e:
             raise SpawnRefused("authority_integrity", f"the authority store failed its integrity check: {type(e).__name__}")
+        except SelectorError as e:
+            raise SpawnRefused("authority_malformed", f"the stored authority has a malformed selector: {e}")
         now = self.clock()
         if row is None or row["status"] != ACTIVE or env is None or not now < env.expires_at:
             raise SpawnRefused("not_active", "this child is not active")
@@ -506,7 +510,7 @@ class ChildSpawner:
                 return False
             if self.guard.chain_denial(env, now) is not None:
                 return False
-        except IntegrityError:                       # a store that fails its integrity check keeps nothing alive
+        except (IntegrityError, SelectorError):      # a store that fails its integrity check, or an unreadable envelope, keeps nothing alive
             return False
         return self.registry.touch(child_id, now + self.lease_ttl_s)
 
