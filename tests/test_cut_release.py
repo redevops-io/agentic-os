@@ -107,7 +107,7 @@ def publishing(monkeypatch, tmp_path):
         return ""
     notes = tmp_path / "notes.md"
     notes.write_text("what changed")
-    return {"go": lambda: R.publish("v9.9.9", notes, "", runner), "commands": commands, "steps": steps, "fails": fails}
+    return {"go": lambda tag="v9.9.9": R.publish(tag, notes, "", runner), "commands": commands, "steps": steps, "fails": fails}
 
 
 def test_publishing_goes_draft_then_downloaded_check_then_public_then_images(publishing):
@@ -117,6 +117,25 @@ def test_publishing_goes_draft_then_downloaded_check_then_public_then_images(pub
     public = next(i for i, c in enumerate(said) if "--draft=false" in c)
     assert "--draft" in said[create].split() and create < public
     assert publishing["steps"] == ["check", "export", "build", "probe", "download", "check_assets", "verify", "images"]
+
+
+def test_a_release_candidate_is_a_prerelease_and_never_becomes_latest(publishing):
+    publishing["go"]("v9.9.9rc1")
+    create, public = [c.split() for c in publishing["commands"] if c.startswith(("gh release create", "gh release edit"))]
+    assert "--prerelease" in create and "--draft" in create
+    assert "--prerelease" in public and "--latest=false" in public and "--latest" not in public
+
+
+def test_a_release_becomes_latest(publishing):
+    publishing["go"]()
+    create, public = [c.split() for c in publishing["commands"] if c.startswith(("gh release create", "gh release edit"))]
+    assert "--latest" in public and "--prerelease" not in public and "--prerelease" not in create
+
+
+@pytest.mark.parametrize("tag", ["v1.2.3rc", "v1.2.3rc0", "v1.2.3-rc1", "v1.2.3.dev0", "v1.2", "1.2.3rc1"])
+def test_other_tag_shapes_are_refused(tag):
+    with pytest.raises(R.ReleaseError):
+        R.version_of(tag)
 
 
 @pytest.mark.parametrize("broken,never", [
