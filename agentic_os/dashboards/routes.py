@@ -17,7 +17,7 @@ from __future__ import annotations
 import hmac
 import re
 from fnmatch import fnmatchcase
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Body, Header, HTTPException, Request
 
@@ -59,6 +59,14 @@ def _owner(acc: Access, request: Request, x_demo_session: Optional[str]) -> str:
     return f"user:{acc.principal}" if acc.principal else f"demo:{_session(request, x_demo_session)}"
 
 
+def _owners(acc: Access, request: Request, x_demo_session: Optional[str]) -> List[str]:
+    """Whose saved views the caller has: their own, and for the person behind the local gate also the operator's. The gate admits that
+    one person in the operator's place, so a server that gains the gate keeps the views its operator saved."""
+    from agentic_os.products.principal import LOCAL_OWNER, current_identification  # noqa: PLC0415
+    gated = acc.principal == LOCAL_OWNER and current_identification() == "session"
+    return [_owner(acc, request, x_demo_session)] + (["user:operator"] if gated else [])
+
+
 def _authorize(svc: DashboardService, request: Request, x_demo_session: Optional[str]) -> "tuple[Access, str]":
     """The caller of a write route: its access and the owner key its views are stored under. A caller who has been
     granted no dashboard source at all (an ``access`` section or a tenant grant that leaves it nothing) is refused here,
@@ -97,7 +105,7 @@ def make_router(svc: DashboardService) -> APIRouter:
     @r.get("/api/dashboards/views")
     def _views(request: Request, dashboard: str = "", x_demo_session: Optional[str] = Header(default=None)) -> Dict[str, Any]:
         acc = caller_access(svc)
-        return {"views": svc.store.views(_owner(acc, request, x_demo_session), dashboard[:80]), "durable": svc.store.durable}
+        return {"views": [v for o in _owners(acc, request, x_demo_session) for v in svc.store.views(o, dashboard[:80])], "durable": svc.store.durable}
 
     @r.put("/api/dashboards/views")
     def _save_view(request: Request, body: Dict[str, Any] = Body(default={}), x_demo_session: Optional[str] = Header(default=None)) -> Dict[str, Any]:
@@ -108,6 +116,7 @@ def make_router(svc: DashboardService) -> APIRouter:
         if extra or dash not in BY_ID or not isinstance(body.get("filters", {}), dict) or not isinstance(body.get("layout", {}), dict) \
                 or not isinstance(body.get("is_default", False), bool) or (vid and not (isinstance(vid, str) and _VIEW.match(vid))):
             raise HTTPException(422, {"error": "invalid", "detail": "body must be {name, dashboard, filters?, layout?, is_default?, id?}"})
+        owner = next((o for o in _owners(acc, request, x_demo_session) if vid and any(v["id"] == vid for v in svc.store.views(o))), owner)
         f = body.get("filters") or {}
         if f.get("project") and not acc.project(str(f["project"])):
             raise HTTPException(403, {"error": "forbidden", "detail": "you do not have access to that project"})
@@ -117,8 +126,8 @@ def make_router(svc: DashboardService) -> APIRouter:
 
     @r.delete("/api/dashboards/views/{view_id}")
     def _delete_view(view_id: str, request: Request, x_demo_session: Optional[str] = Header(default=None)) -> Dict[str, Any]:
-        _acc, owner = _authorize(svc, request, x_demo_session)
-        if not _VIEW.match(view_id) or not svc.store.delete_view(owner, view_id):
+        acc, _ = _authorize(svc, request, x_demo_session)
+        if not _VIEW.match(view_id) or not any(svc.store.delete_view(o, view_id) for o in _owners(acc, request, x_demo_session)):
             raise HTTPException(404, {"error": "not_found", "detail": "no such view"})
         return {"deleted": view_id}
 

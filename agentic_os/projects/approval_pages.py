@@ -153,6 +153,12 @@ class ApprovalPages:
             return False
         return self.sessions.get(_cookie_of(cookie_header)) is not None
 
+    def principal_of(self, scope: Any) -> Optional[str]:
+        """Who this request's browser is signed in as on these pages, or None."""
+        cookies = [v for k, v in scope.get("headers", []) if k.lower() == b"cookie"]
+        session = self.sessions.get(_cookie_of(cookies[0].decode("latin-1"))) if len(cookies) == 1 else None
+        return session.principal if session is not None else None
+
     # ── helpers ──────────────────────────────────────────────────────────────────
     @staticmethod
     def _base(request: Request) -> str:

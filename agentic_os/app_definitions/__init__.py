@@ -318,6 +318,11 @@ class AppStore:
             row = self._db.execute("SELECT * FROM apps WHERE tenant=? AND id=? ORDER BY version DESC LIMIT 1", (tenant, app_id)).fetchone()
         return None if row is None else self._row(row)
 
+    def first_installed(self, tenant: str, app_id: str) -> Optional[float]:
+        """When this tenant first installed it; None when it has no such application."""
+        with self._lock:
+            return self._db.execute("SELECT min(installed) FROM apps WHERE tenant=? AND id=?", (tenant, app_id)).fetchone()[0]
+
     def installed(self, tenant: str) -> List[Dict[str, Any]]:
         with self._lock:
             ids = [r["id"] for r in self._db.execute("SELECT DISTINCT id FROM apps WHERE tenant=? ORDER BY id", (tenant,)).fetchall()]

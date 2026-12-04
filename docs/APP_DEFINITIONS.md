@@ -21,6 +21,9 @@ No code, no HTML, no credential, no vendor or artifact format.
 
 Turn on with `AGENTIC_OS_APPS=1` and `AGENTIC_OS_WRITES_DIR`; the tenant needs `app:apps`.
 
+An application belongs to one tenant. On a server behind the one-time link, the signed-in person and the agents they connect have the applications of `local`
+(what those agents install) and of the deployment's own tenant (`PROJECTS_TENANT`, else `default`), and of no other.
+
 | Capability | Grant |
 |---|---|
 | `apps.list`, `apps.get` (open: what exists and what each one is) | `apps.use` |

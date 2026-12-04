@@ -11,7 +11,7 @@ The answer is a :class:`Pending` with one of five states, so that "nothing" can 
 * ``unavailable`` it could not be read, or a product that holds approvals did not answer. Nobody knows. ``reason`` says why.
 * ``stale``       it could not be read now; ``last_known`` is what the last good read of THIS person's session showed, at ``as_of``.
 * ``forbidden``   the caller is not the person these approvals belong to. They are not counted for, or shown to, anyone else.
-* ``unsupported`` this deployment has no pending reader (a hosted or non-desktop provider): nobody has looked, so nothing can be said.
+* ``unsupported`` this deployment has no pending reader, or a hosted one cannot name the caller: nobody has looked, so nothing can be said.
 
 The type has no way to read a list out of a state that is not an answer: ``cards``, ``waiting``, ``dismissals``, ``recent`` and ``count`` raise
 :class:`NotAnswered` unless the state is ``ok``, and ``last_known`` exists only for ``stale``. A consumer says "nothing needs you" for
@@ -127,18 +127,20 @@ class Pending:
                 "dismissals": len([c for c in self.held if c.requires_dismissal]) if self.state in (OK, STALE) else None}
 
 
-def unsupported() -> Pending:
-    """What a deployment with no pending reader answers: nobody has looked, so nobody can say that nothing waits."""
-    return Pending(UNSUPPORTED, reason=NO_READER)
+def unsupported(reason: str = NO_READER) -> Pending:
+    """What a deployment with no pending reader answers (or one that cannot name the caller): nobody has looked, so nobody can say
+    that nothing waits."""
+    return Pending(UNSUPPORTED, reason=reason)
 
 
 class PendingDecisions:
     """The single reader of the approval center for the person at the app."""
 
     def __init__(self, center: ApprovalCenter, *, clock: Callable[[], float] = time.time, epoch: Callable[[], str] = lambda: "",
-                 health: Callable[[], str] = lambda: "") -> None:
+                 health: Callable[[], str] = lambda: "", keep: bool = True) -> None:
         self.center, self.clock, self.epoch = center, clock, epoch
         self.health = health        # "" while the approval records are usable, else why not: a list read from a bad record is not an answer
+        self.keep = keep            # False where a caller has no session to keep a last good read for: such a reader never answers ``stale``
         self._lock = threading.Lock()
         # the last read that had no problem, per (person, session): (session, epoch, when, cards). The session object is held so a
         # reused ``id`` can never be mistaken for it.
@@ -168,7 +170,7 @@ class PendingDecisions:
         done = tuple(listing["recent"])
         if problems and not cards:
             return self._lapse(person, session, now_epoch, "; ".join(problems), done)
-        if not problems:
+        if not problems and self.keep:
             with self._lock:
                 self._last[(person.principal, id(session))] = (session, now_epoch, self.clock(), cards)
         return Pending(OK, cards, done, notes=problems)

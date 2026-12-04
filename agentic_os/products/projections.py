@@ -367,7 +367,12 @@ class ProductProjectionsMixin:
 
     def attention(self, project_id: str) -> List[dict]:
         base = super().attention(project_id) if self._keep() else []   # type: ignore[misc]
-        return list(base) + product_attention(self.products_hub)
+        # an approval the product holds is one thing: its own row here, and the card the approvals list it as, are told as one
+        listed = {str(r.get("id")) for r in base}
+        rows = [{**r, "dedupe_key": f"approval:{r['id']}", "source_refs": [*r["source_refs"], f"approval:{r['id']}"]}
+                if f"approval:{r['id']}" in listed else r for r in product_attention(self.products_hub)]
+        mine = {r.get("dedupe_key") for r in rows}
+        return [r for r in base if r.get("id") not in mine] + rows
 
     def activity(self, project_id: str) -> List[dict]:
         base = super().activity(project_id) if self._keep() else []   # type: ignore[misc]
@@ -394,9 +399,10 @@ class ProductProjectionsMixin:
     def today(self, pid: str, session: str = "") -> dict:
         feed = super().today(pid, session)   # type: ignore[misc]
         hub = self.products_hub
-        from agentic_os.today import STATES, stable_id   # noqa: PLC0415
+        from agentic_os.today import STATES, _headline, stable_id   # noqa: PLC0415
         now = feed.get("generated_at") or time.time()
-        by_id = {it["id"]: i for i, it in enumerate(feed.get("items", []))}
+        cases: Dict[str, dict] = {}
+        told = set()                                    # the same approvals as the approvals list names them: each is one item, the product's
         for spec in hub.specs():
             if spec.kind != "security" or not hub.status(spec.id)["ready"]:
                 continue
@@ -409,12 +415,11 @@ class ProductProjectionsMixin:
                     continue
                 att = f"{spec.id}:{a.get('request_id')}"
                 tid = stable_id(_TENANT, pid, f"attention:{att}")
-                case = today_case(spec, a, pid, att, now)
+                cases[tid] = today_case(spec, a, pid, att, now)
+                told.add(f"approval:{att}")
                 self._remember(tid, spec.id, str(a.get("request_id")), att)
-                if tid in by_id:
-                    feed["items"][by_id[tid]] = case
-                else:
-                    feed["items"].append(case)
+        rest = [it for it in feed.get("items", []) if it["id"] in cases or not told & set(it.get("source_refs") or ())]
+        feed["items"] = [cases.pop(it["id"], it) for it in rest] + list(cases.values())
         if not feed.get("simulated_actions") and any(i.get("kind") == "case" and i.get("domain") == "security" for i in feed["items"]):
             feed["basis"] = "live"             # real product records; the "sample data" banner would be false
         counts = {s: 0 for s in STATES}
@@ -422,8 +427,7 @@ class ProductProjectionsMixin:
             counts[it["state"]] += 1
         feed["counts"] = counts
         n = counts["needs_action"]
-        feed["headline"] = (f"{n} thing{'s' if n != 1 else ''} need{'s' if n == 1 else ''} your decision." if n
-                            else "Nothing needs you right now.")
+        feed["headline"] = _headline(n, {"pending": feed.get("pending")}, feed.get("captures"))
         return feed
 
     def _product_for_item(self, item_id: str):

@@ -46,6 +46,11 @@ class PrincipalMiddleware:
             _SCOPE.reset(token)
 
 
+def current_request() -> Optional[Dict[str, Any]]:
+    """The ASGI scope of the request being served; None outside one."""
+    return _SCOPE.get()
+
+
 def _header(scope: Dict[str, Any], name: bytes) -> str:
     vals = [v for k, v in scope.get("headers", []) if k.lower() == name]
     return vals[0].decode("latin-1") if len(vals) == 1 else ""      # a repeated header is a smuggling signal: ignore it
@@ -121,4 +126,4 @@ def current_actor_label(single_owner: str = "") -> str:
     return f"projects:{p}" if p else "projects:anonymous"
 
 
-__all__ = ["PrincipalMiddleware", "current_principal", "current_identification", "current_actor_label", "may_decide", "SEPARATED", "SESSION_SCOPE_KEY", "LOCAL_OWNER"]
+__all__ = ["PrincipalMiddleware", "current_principal", "current_request", "current_identification", "current_actor_label", "may_decide", "SEPARATED", "SESSION_SCOPE_KEY", "LOCAL_OWNER"]

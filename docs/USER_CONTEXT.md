@@ -95,7 +95,7 @@ received how many bytes (and a digest), never what was in them.
 
 | What | Where |
 |---|---|
-| Your context file and its audit | macOS `~/Library/Application Support/io.redevops.agentic-apps/context`; Windows `%LOCALAPPDATA%\io.redevops.agentic-apps\context`; Linux `~/.local/share/io.redevops.agentic-apps/context` |
+| Your context file and its audit | macOS `~/Library/Application Support/io.redevops.agentic-apps/context`; Windows `%LOCALAPPDATA%\io.redevops.agentic-apps\context`; Linux `~/.local/share/io.redevops.agentic-apps/context`; Projects container image: `context` beside the authority database (`/state/context`) |
 | Model endpoint authorizations and their log | the same folder |
 | Search indexes | a private temporary folder, deleted with the registration |
 
