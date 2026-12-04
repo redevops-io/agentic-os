@@ -58,6 +58,9 @@ python3 scripts/cut_release.py publish   vX.Y.Z --commit $C --notes NOTES.md # b
 python3 scripts/cut_release.py verify    vX.Y.Z                              # the published assets: run before deploying from a release
 ```
 
+A release candidate uses the tag `vX.Y.ZrcN` and the package version `X.Y.ZrcN`. The script publishes it as a pre-release and
+leaves "Latest" where it is. `KERNEL_REF` and `apps/infra/requirements.txt` keep the last published final release.
+
 `NOTES.md` is written by hand and is published as the release text, so scan it first, with the private denylist set
 (`PRIVACY_DENYLIST_FILE=<file> python3 scripts/release/privacy_scan.py scan --require-denylist NOTES.md`). That step is a
 procedure: `cut_release.py publish` does not run it. Never use GitHub's generated notes (`--generate-notes`,
