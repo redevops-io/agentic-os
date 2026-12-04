@@ -141,6 +141,7 @@ def test_the_approver_recorded_in_the_log_cannot_be_swapped_without_being_notice
         out.append(json.dumps(d))
     forged = tmp_path / "forged.jsonl"
     forged.write_text("\n".join(_rechain(out)) + "\n")       # the chain is valid again; the approval's own binding is not
+    EventStore(path=str(forged), strict=False).reanchor()      # (whoever can rewrite the log can also write its anchor: the binding is what holds)
     # the mission is rebuilt from the edited log, gets a resume grant, and the edited approval is not honoured
     reg, client = build_fleet()
     rt2 = MissionRuntime(reg, Executor(client), store=EventStore(path=str(forged)), test_policy=NAMED)

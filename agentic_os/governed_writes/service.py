@@ -40,7 +40,7 @@ from agentic_os.mission.principal import principal_of_signed_in
 from agentic_os.evidence_query.authz import StaticCeiling, perm
 from agentic_os.mission.registry import CapabilityRegistry
 from agentic_os.mission.runtime import ApprovalError, MissionRuntime
-from agentic_os.mission.integrity import LogIntegrityError
+from agentic_os.mission.integrity import LogIntegrityError, Presence, prove_integrity
 from agentic_os.mission.store import EventStore
 from agentic_os.mission.types import MissionState
 from agentic_os.schema_check import SchemaError, validate
@@ -150,10 +150,24 @@ class GovernedWrites:
         self.runtime.authority_key = lambda mission: self._authority_key_of(str(getattr(mission, "principal", "") or ""))
         # which files these are now, so that one deleted and made again while the service runs is not taken for the same record
         self._opened = approval_stores.identities([p for p in (str(db), *self._guard_paths(), *self._target_paths()) if p])
+        self._presence = None                  # announces to an operator's adopt-checkpoint that this process uses the ledger
+        try:
+            self._presence = Presence(str(root / "events.jsonl"))
+        except Exception:  # noqa: BLE001 - no lock on this platform or no temporary folder: the command then cannot tell
+            pass
         try:                    # requests already waiting, made by a build that did not record that their rows exist (adopt_waiting says what this is)
             self.adopt_waiting()
         except Exception:  # noqa: BLE001  (a protection added at the start never stops the start)
             pass
+
+    def close(self) -> None:
+        """Stop announcing (the ledger is not held open between operations)."""
+        p, self._presence = getattr(self, "_presence", None), None
+        if p is not None:
+            p.release()
+        store = getattr(getattr(self, "runtime", None), "store", None)
+        if store is not None and hasattr(store, "close"):
+            store.close()
 
     def _target_paths(self) -> "tuple[str, ...]":
         """The file the installed applications are written to, when this service writes to one."""
@@ -563,6 +577,9 @@ class GovernedWrites:
             # last, before the request is claimed: a decision that cannot be recorded (a ledger damaged, cut, gone or read-only since the
             # start) would end the waiting request as "failed", or run it with no trustworthy record. It stays waiting instead.
             wrong = self.records_problem(verify_ledger=True)
+            if not wrong:                          # the file passes; the running service's own proof is what the runtime will use
+                proof = prove_integrity(self.runtime.store)
+                wrong = "" if proof.ok else f"events.jsonl is refused by this running service ({proof.reason.split(';')[0][:160]})"
             if wrong:
                 raise WriteError("unavailable", f"the approval records are damaged or cannot be used: {wrong}. Nothing was decided or changed; "
                                                 "the request is still waiting. Quit the app and start it again to see what to do")

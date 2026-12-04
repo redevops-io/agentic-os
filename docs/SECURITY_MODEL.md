@@ -985,6 +985,17 @@ refused until they pass one, or, outside production, until their runtime has a t
   refused. The approval ledger of governed writes also requires its anchor from the start; a ledger that never had one is adopted only by the
   explicit `agentic-os ledger adopt-checkpoint` ([approval store recovery](APPROVAL_STORE_RECOVERY.md#a-ledger-that-never-had-a-checkpoint)).
   Tests: `tests/test_event_log_anchor.py`, `tests/test_ledger_checkpoint.py`.
+* **A log with records and no anchor is not proven** (every opener). Trust on first use is gone: the first write used to make an anchor
+  over a log as it stood, so a cut log and a deleted anchor could not be seen. A file log with records and no anchor opens for reading,
+  proves nothing and takes no write; a new log gets an empty anchor before its first record, so a crash at any step leaves a log that opens;
+  an anchor that fails to be written is retried before the next record, and that record is refused if it still fails. Only
+  `agentic-os ledger adopt-checkpoint` (atomic, refuses while a running service has announced the log, never run by the product) or
+  `reanchor()` accept such a log. Tests: `tests/test_log_integrity_review.py`.
+* **The proof covers the whole log**, not one mission: a record's hash includes its mission id, so a per-mission check passes after only the
+  mission id of trailing records was edited. Each record is verified once when first looked at and later checks cost what was added
+  (about 0.04 ms against 0.26 s for a recomputation on a 100,000-record log). A running store judges the records it has read; bytes rewritten in
+  place under it are seen when the log is opened again. Records written before chaining are not covered by any hash and nothing detects an
+  edit to them beyond the anchor.
 * **The check is mandatory** (`integrity.require_integrity`). The mission runtime replays, resumes, approves, reconciles, compensates and
   dispatches only from a store that proves its log's integrity at that moment; the goal loop, the governed installs, and an uninstall that reads
   what to remove from the log, do the same before they act. Refused, in every execution profile and with the reason: a store with no `check_integrity` (including a wrapper that does

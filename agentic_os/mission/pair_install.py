@@ -137,6 +137,7 @@ def request_pair_install(store, proposal: PairInstallProposal, *, install_id: Op
 
 
 def approve_pair_install(store, install_id: str, *, decision: str = "approve", actor: str = "") -> str:
+    require_integrity(store, install_id, "recording a local-AI install decision")
     if decision == "approve":
         store.append(APPROVED, install_id, {"actor": actor})
         return S_APPROVED

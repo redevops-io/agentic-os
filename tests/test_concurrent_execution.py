@@ -180,9 +180,15 @@ def test_log_in_read_only_directory_is_appendable(tmp_path):
     try:
         if os.access(d, os.W_OK):
             pytest.skip("directory permissions are not enforced for this user")
-        s = EventStore(str(p))
+        # the log itself needs no writable directory (the lock is on the file), but its ANCHOR is replaced beside it after every append:
+        # with nowhere to write one the log is refused (it could not be proven), and with the anchor kept elsewhere it works
+        with pytest.raises(Exception, match="checkpoint cannot be written"):
+            EventStore(str(p)).append("X", "m", {})
+        anchors = tmp_path / "anchors"
+        anchors.mkdir()
+        s = EventStore(str(p), anchor_path=str(anchors / "e.anchor"))
         s.append("X", "m", {})
-        assert len(EventStore(str(p)).all()) == 1
+        assert len(EventStore(str(p), anchor_path=str(anchors / "e.anchor")).all()) == 1
         assert not any(n.endswith(".lock") for n in os.listdir(d))
     finally:
         d.chmod(0o755)

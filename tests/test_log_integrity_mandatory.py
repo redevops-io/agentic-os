@@ -442,7 +442,7 @@ def test_a_log_with_records_and_no_anchor_is_refused_until_an_operator_accepts_i
     s.append("Tick", "m", {})
     os.unlink(path + ".anchor")
     jsonl_env(monkeypatch, path)
-    with pytest.raises(RuntimeError, match="has no anchor.*reanchor"):
+    with pytest.raises(RuntimeError, match="no anchor.*adopt-checkpoint"):
         build_production_runtime({})
     assert not os.path.exists(path + ".anchor")              # refusing did not accept it
     EventStore(path, strict=False).reanchor()
@@ -591,8 +591,9 @@ def test_an_edited_marker_and_a_later_format_are_refused_and_reanchor_does_not_o
     os.unlink(path + ".anchor")
     s = EventStore(path, strict=False, expected_epoch=EPOCH)
     assert "does not know" in s.integrity.reason
-    s.reanchor()
-    assert not s.integrity.ok and not s.check_integrity().ok
+    with pytest.raises(LogIntegrityError, match="no anchor was written"):      # the boundary rule comes before an anchor, never after
+        s.reanchor()
+    assert not os.path.exists(path + ".anchor") and not s.integrity.ok and not s.check_integrity().ok
     with pytest.raises(LogIntegrityError, match="does not know"):
         s.append("Tick", "m", {})
 
@@ -607,7 +608,7 @@ def test_only_seal_epoch_writes_a_marker_and_only_on_a_verified_log(tmp_path):
     with pytest.raises(IntegrityError, match="only a file log"):
         EventStore().seal_epoch(EPOCH)                          # in memory: nothing to seal
     EventStore(str(tmp_path / "old.jsonl"), anchor=False).append("Tick", "m", {})
-    with pytest.raises(LogIntegrityError, match="reanchor"):     # records but no anchor: not accepted silently
+    with pytest.raises(LogIntegrityError, match="no anchor"):    # records but no anchor: not accepted silently
         EventStore(str(tmp_path / "old.jsonl")).seal_epoch(EPOCH)
     store.seal_epoch(EPOCH)                                      # a new, empty log can be sealed straight away
     store.append("Tick", "m", {})

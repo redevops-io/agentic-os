@@ -260,13 +260,9 @@ def _production_log(store_path: "str | None") -> EventStore:
         raise RuntimeError(f"the event log {path!r} is not a readable and writable file")
     store = open_event_store("jsonl", path=path)      # strict: a log that disagrees with its anchor raises LogIntegrityError
     rep = store.check_anchor()
-    if not rep.ok:
+    if not rep.ok:                    # includes a log with records and no anchor: it is adopted only by the explicit command
         raise RuntimeError(f"the event log {path!r} failed its anchor check ({rep.status}): {rep.reason}")
     if rep.status == "unanchored":
-        if rep.count:
-            raise RuntimeError(f"the event log {path!r} holds {rep.count} record(s) and has no anchor ({path}.anchor), so records "
-                               "cut off its end could not be detected. If you have checked the log, accept it once: "
-                               f"EventStore({path!r}, strict=False).reanchor()")
         store.reanchor()              # a new log: its anchor exists, and is proven writable, before the first record
     return store
 

@@ -14,7 +14,8 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Protocol, runtime_checkable
 
 from .._platform import files as _files, locks as _locks
-from .integrity import (AnchorFile, GENESIS, IntegrityError, IntegrityReport, LogIntegrityError, anchor_key_from_env, chain_step)
+from .integrity import (AdoptionIncomplete, AnchorFile, GENESIS, IntegrityError, IntegrityReport, LogIntegrityError, Presence,
+                        anchor_key_from_env, chain_step)
 from .types import (
     Mission, MissionState, ExecutionPlan, ExecutionGraph, Node, NodeState,
     Belief, HumanTask, now, new_id, to_jsonable,
@@ -126,13 +127,42 @@ def verify_chain(events: "list[Event]") -> ChainReport:
     return ChainReport(True, checked, unchained)
 
 
-class EventStore:
+class _ChainState:
+    """Verifies the hash chain of EVERY record once, as the record enters memory, and remembers the result: ``check_integrity`` is then
+    a proof about the whole log (what a record's hash covers includes its mission id, so a per-mission check misses a relabelled tail)
+    that costs only the records added since the last look. It recomputes each record's hash exactly as ``verify_chain`` does."""
+
+    def _init_chain(self) -> None:
+        self._vcount = 0                      # events verified so far (a prefix of ``_events``)
+        self._vheads: dict[str, str] = {}     # mission_id -> hash of its last verified event
+        self._chain_bad: "tuple[int, str] | None" = None      # (seq, why) of the first record that fails; sticky
+
+    def _advance_chain(self) -> None:
+        """Verify ``_events[_vcount:]``. Caller holds the store's lock."""
+        if self._chain_bad is not None:
+            return
+        evs, heads, i = self._events, self._vheads, self._vcount
+        for ev in evs[i:]:
+            i += 1
+            if not getattr(ev, "hash", ""):
+                continue                      # written before chaining: not covered (counted by ``verify``)
+            if getattr(ev, "prev", "") != heads.get(ev.mission_id, ""):
+                self._chain_bad = (ev.seq, "an event is missing, reordered or replaced")
+                break
+            if entry_hash(ev.prev, ev.seq, ev.ts, ev.type, ev.mission_id, ev.payload) != ev.hash:
+                self._chain_bad = (ev.seq, "an event was modified")
+                break
+            heads[ev.mission_id] = ev.hash
+        self._vcount = i
+
+
+class EventStore(_ChainState):
     """Append-only log. In-memory list, optionally persisted to a JSONL file and reloaded on
     startup so a restart can rebuild every mission's state (the durability guarantee)."""
 
     def __init__(self, path: str | None = None, *, anchor: bool = True, anchor_path: str | None = None,
                  anchor_key: "bytes | None" = None, strict: bool = True, expected_epoch: "str | None" = None,
-                 require_anchor: bool = False):
+                 require_anchor: "bool | None" = None):
         """``anchor``: keep a tail anchor next to the log (``<path>.anchor``, or ``anchor_path``): after every append the record
         count, last sequence and running head hash are replaced atomically, so records cut off the END of the log are detected when
         it is opened (see mission/integrity.py for what that does and does not protect against). ``anchor_key`` (default
@@ -144,13 +174,20 @@ class EventStore:
         epoch is named here, and a log that does not carry the named epoch (an unsealed or restored older copy) is refused.
 
         An anchor this store has used and no longer finds, or one that no longer agrees with the log, stops every later append: it
-        is never made again by writing. ``require_anchor``: also refuse, from the start, a log that already holds records (more than
-        the one a crash before the first anchor leaves) and has no anchor. Such a log opens for reading; ``check_integrity`` fails and
-        appends are refused until the anchor is back (``adopt_anchor`` and ``reanchor`` are the explicit ways)."""
+        is never made again by writing. ``require_anchor`` (default: yes for a file log with an anchor): a log that already holds
+        records and has no anchor is not trusted. It opens for reading; ``check_integrity`` fails and appends are refused until
+        someone has accepted the log on purpose (``adopt_anchor``, ``reanchor``; ``agentic-os ledger adopt-checkpoint``). A NEW log gets
+        an empty anchor before its first record, so a crash at any step leaves a log that opens. ``require_anchor=False`` is for a
+        reader that must report such a log as it is."""
+        if require_anchor is None:
+            require_anchor = bool(path and anchor)
         if require_anchor and not (path and anchor):
             raise ValueError("require_anchor needs a file log with its anchor")
+        self._init_chain()
         self._require_anchor = require_anchor
         self._anchor_missing = False          # opened with require_anchor and no anchor: judged again at each write
+        self._anchor_stale = False            # the last anchor write failed: the next append retries it first
+        self._presence: "Presence | None" = None
         self._events: list[Event] = []
         self._seq = 0
         self._lock = threading.Lock()
@@ -189,8 +226,30 @@ class EventStore:
         boundary = self._boundary_report()
         if boundary is not None:
             self.integrity, self._anchor_missing = boundary, False
+        if self._anchor_missing:
+            self._announce()
         if not self.integrity.ok and strict and not self._anchor_missing:
             raise LogIntegrityError(f"{path}: {self.integrity.reason}")
+
+    def _announce(self) -> None:
+        """This store is stuck on a missing anchor: let an operator's adoption command see that a process uses the log."""
+        if self._presence is None and self._path:
+            try:
+                self._presence = Presence(self._path)
+            except Exception:  # noqa: BLE001 - no lock on this platform, no temporary folder: the command then cannot tell
+                pass
+
+    def close(self) -> None:
+        """End what this store announced (nothing else is held open)."""
+        p, self._presence = self._presence, None
+        if p is not None:
+            p.release()
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:  # noqa: BLE001
+            pass
 
     def _boundary_report(self) -> "IntegrityReport | None":
         """The format and epoch rules: a refusal report, or None when they allow this opener to use the log."""
@@ -306,10 +365,13 @@ class EventStore:
         if rec is None:
             if self._anchor_seen:
                 return IntegrityReport(False, "invalid", "the log's anchor has disappeared since this store used it", n, 0)
-            if self._require_anchor and n > 1:
-                return IntegrityReport(False, "invalid", f"the log holds {n} records and has no anchor, so records cut off its end "
-                                                         "could not be detected", n, 0)
-            return IntegrityReport(True, "unanchored", "no anchor yet: the first append creates one", n, 0)
+            if self._require_anchor and n >= 1:
+                return IntegrityReport(False, "unanchored", f"the log holds {n} record(s) and has no anchor, so records cut off its end "
+                                                            "could not be detected and nothing is written to it. If you have checked this "
+                                                            "log, accept it once, on purpose: agentic-os ledger adopt-checkpoint "
+                                                            "(--log <this file>, or --writes-dir for the approval records; "
+                                                            "docs/UPGRADING.md)", n, 0, False)
+            return IntegrityReport(True, "unanchored", "no anchor yet: the first append creates one", n, 0, n == 0)
         self._anchor_seen = True
         k = rec["count"]
         if n < k:
@@ -326,13 +388,10 @@ class EventStore:
     def check_anchor(self) -> IntegrityReport:
         """The tail-anchor check ALONE (no hash chain), against the log as it is NOW: what ``check_integrity`` reports before it looks at
         the chain. Lets a reader say which of the two checks failed."""
-        rec, bad = None, None
-        if self._anchor is not None:
-            try:
-                rec = self._anchor.read()                  # before the log is read: see __init__
-            except IntegrityError as e:
-                bad = e
         with self._lock:
+            # read inside the lock, before the log: a thread that appends meanwhile (first record and its anchor) cannot make the anchor
+            # look gone, and another process that appends meanwhile cannot make it look ahead (it writes the log first and the anchor second)
+            rec, bad = self._read_anchor()
             self._read_tail()
             if self._shrunk:
                 return self.integrity
@@ -343,16 +402,22 @@ class EventStore:
                 return IntegrityReport(True, "unanchored", "no anchor configured", len(self._events), 0, not self._path)
             return self._check_anchor(rec, bad)
 
+    def _read_anchor(self) -> "tuple[dict | None, IntegrityError | None]":
+        if self._anchor is None:
+            return None, None
+        try:
+            return self._anchor.read(), None
+        except IntegrityError as e:
+            return None, e
+
     def check_integrity(self, mission_id: str | None = None) -> IntegrityReport:
-        """The anchor check against the log as it is NOW, plus the hash chain (one mission's, or all). Used before a mission is
-        rebuilt from the log; ``ok`` is False if either fails."""
-        rec, bad = None, None
-        if self._anchor is not None:
-            try:
-                rec = self._anchor.read()                  # before the log is read: see __init__
-            except IntegrityError as e:
-                bad = e
+        """The anchor check against the log as it is NOW, plus the hash chain of EVERY record. ``mission_id`` is accepted for
+        compatibility and ignored: the proof is always about the whole log (a record's mission id is covered by its hash, so a proof of
+        one mission's records passes after the id of its trailing records was changed). Each record is verified once, when it is first
+        looked at, so a check costs what was added since the last one. Used before a mission is rebuilt from the log or a step is
+        sent; ``ok`` is False if either check fails."""
         with self._lock:
+            rec, bad = self._read_anchor()                 # inside the lock, before the log is read: see ``check_anchor``
             self._read_tail()
             if self._shrunk:
                 return self.integrity
@@ -365,11 +430,10 @@ class EventStore:
                     return rep
             else:        # a file log read without its anchor cannot notice a cut-off end; an in-memory log has no file to cut
                 rep = IntegrityReport(True, "unanchored", "no anchor configured", len(self._events), 0, not self._path)
-            events = [e for e in self._events if mission_id is None or e.mission_id == mission_id]
-            chain = verify_chain(events)
-        if not chain.ok:
-            return IntegrityReport(False, "chain", f"{chain.reason} (seq {chain.first_bad_seq})", rep.count, rep.anchored,
-                                   rep.truncation_detectable)
+            self._advance_chain()
+            bad_at = self._chain_bad
+        if bad_at is not None:
+            return IntegrityReport(False, "chain", f"{bad_at[1]} (seq {bad_at[0]})", rep.count, rep.anchored, rep.truncation_detectable)
         return rep
 
     def _write_anchor(self) -> None:
@@ -378,14 +442,15 @@ class EventStore:
         rec = {"count": n, "last_seq": self._events[-1].seq if n else 0, "head": self._log_heads[-1] if n else GENESIS}
         try:
             self._anchor.write(rec, fsync=_fsync_enabled())
-        except OSError as e:                      # the log is already durable; a read-only anchor location must not lose the event
+        except OSError as e:                      # the log is already durable: this event is kept, and the NEXT append retries first
+            self._anchor_stale = True
             if not self._anchor_warned:
                 self._anchor_warned = True
                 import logging  # noqa: PLC0415
                 logging.getLogger(__name__).warning("event log anchor %s could not be written (%s): tail truncation of %s is not detectable",
                                                     self._anchor.path, e, self._path)
             return
-        self._anchor_seen = True
+        self._anchor_seen, self._anchor_stale = True, False
         self.integrity = IntegrityReport(True, "ok", "", n, n)
 
     def reanchor(self) -> None:
@@ -395,12 +460,14 @@ class EventStore:
             raise IntegrityError("this store has no anchor")
         with self._lock:
             self._read_tail()
+            boundary = self._boundary_report()
+            if boundary is not None:               # the format and epoch rules come BEFORE an anchor is written, never after
+                raise LogIntegrityError(f"{self._path}: {boundary.reason}; no anchor was written")
             n = len(self._events)
             self._anchor.write({"count": n, "last_seq": self._events[-1].seq if n else 0,
                                 "head": self._log_heads[-1] if n else GENESIS}, fsync=_fsync_enabled())
-            self._anchor_seen = True
+            self._anchor_seen, self._anchor_stale, self._anchor_missing = True, False, False
             self.integrity = IntegrityReport(True, "ok", "", n, n)
-            self.integrity = self._boundary_report() or self.integrity      # an anchor never overrides the format/epoch rules
 
     def _load(self) -> None:
         with self._lock:
@@ -429,9 +496,7 @@ class EventStore:
         rep = self.check_integrity()
         if not rep.ok:
             raise LogIntegrityError(f"{self._path}: not sealed: {rep.reason}")
-        if rep.status == "unanchored":
-            if rep.count:
-                raise LogIntegrityError(f"{self._path}: not sealed: the log has records but no anchor; accept it with reanchor() first")
+        if rep.status == "unanchored" and not rep.count:
             self.reanchor()
         return self._append(MARKER_TYPE, "", {"format": LOG_FORMAT, "epoch": epoch}, marker=True)
 
@@ -442,6 +507,23 @@ class EventStore:
         if not self._path or self._anchor is None:
             raise IntegrityError("only a file log with an anchor can adopt one")
         return self._append(type, "", payload, adopt=expected_sha256)
+
+    def finish_adoption(self, expected_sha256: str) -> None:
+        """An earlier ``adopt_anchor`` appended its record and then could not write the checkpoint: write the checkpoint for the log as it
+        is, append nothing. ``expected_sha256`` names the log the caller verified."""
+        if not self._path or self._anchor is None:
+            raise IntegrityError("only a file log with an anchor can adopt one")
+        with self._lock:
+            self._read_tail()
+            self._refuse_adoption(expected_sha256)
+            n = len(self._events)
+            try:
+                self._anchor.write({"count": n, "last_seq": self._events[-1].seq if n else 0, "head": self._log_heads[-1] if n else GENESIS},
+                                   fsync=_fsync_enabled())
+            except OSError as e:
+                raise AdoptionIncomplete(f"{self._path}: the checkpoint could not be written ({type(e).__name__}); the log is unchanged") from None
+            self._anchor_seen, self._anchor_stale, self._anchor_missing = True, False, False
+            self.integrity = IntegrityReport(True, "ok", "", n, n)
 
     def _refuse_write(self) -> None:
         """Raise when this log may not be written to. Caller holds ``_lock``."""
@@ -464,7 +546,24 @@ class EventStore:
             bad = e
         rep = self._check_anchor(rec, bad)
         if not rep.ok:
+            if rep.status in ("unanchored", "invalid") and rec is None and bad is None:
+                self._announce()                               # stuck on a missing anchor: show an operator that this process uses the log
             raise LogIntegrityError(f"{self._path}: {rep.reason}; nothing was written")
+
+    def _anchor_ready(self) -> None:
+        """Before a record is written: a NEW log gets its (empty) anchor first, and an anchor that could not be written last time is
+        written now; if that fails too nothing is appended. So the log is never more than one record ahead of an anchor that cannot be
+        written, and no crash leaves a log with records and no anchor. Caller holds ``_lock`` and the file lock."""
+        if self._anchor is None:
+            return
+        if self._anchor_stale or (not self._events and not self._anchor_seen and not os.path.lexists(self._anchor.path)):
+            n = len(self._events)
+            try:
+                self._anchor.write({"count": n, "last_seq": self._events[-1].seq if n else 0,
+                                    "head": self._log_heads[-1] if n else GENESIS}, fsync=_fsync_enabled())
+            except OSError as e:
+                raise LogIntegrityError(f"{self._path}: the checkpoint cannot be written ({type(e).__name__}); nothing was written") from None
+            self._anchor_seen, self._anchor_stale = True, False
 
     def _refuse_adoption(self, expected_sha256: str) -> None:
         import hashlib  # noqa: PLC0415
@@ -495,6 +594,7 @@ class EventStore:
                     if adopt is None:
                         self._refuse_write()               # cut or sealed behind us just now: nothing is written
                         self._refuse_without_anchor()
+                        self._anchor_ready()
                     else:
                         self._refuse_adoption(adopt)
                     size = os.fstat(fh.fileno()).st_size
@@ -509,10 +609,25 @@ class EventStore:
                     body = ({"seq": ev.seq, "ts": ev.ts, MARKER_KEY: ev.payload} if marker else
                             {"seq": ev.seq, "ts": ev.ts, "type": ev.type, "mission_id": ev.mission_id, "payload": ev.payload})
                     line = prefix + (json.dumps({**body, "prev": ev.prev, "hash": ev.hash}) + "\n").encode("utf-8")
-                    fh.write(line)                         # a failed write leaves memory untouched
-                    fh.flush()
-                    if _fsync_enabled():
-                        os.fsync(fh.fileno())
+                    pending = None
+                    if adopt is not None:
+                        # the checkpoint is made ready BEFORE the record is written: if it cannot be, nothing has changed
+                        h = ev.hash or entry_hash("", ev.seq, ev.ts, ev.type, ev.mission_id, ev.payload)
+                        try:
+                            pending = self._anchor.prepare({"count": len(self._events) + 1, "last_seq": ev.seq,
+                                                            "head": chain_step(self._log_heads[-1] if self._log_heads else GENESIS, h)},
+                                                           fsync=_fsync_enabled())
+                        except OSError as e:
+                            raise LogIntegrityError(f"{self._path}: the checkpoint cannot be written ({e.__class__.__name__}); nothing was changed") from None
+                    try:
+                        fh.write(line)                     # a failed write leaves memory untouched
+                        fh.flush()
+                        if _fsync_enabled():
+                            os.fsync(fh.fileno())
+                    except BaseException:
+                        if pending is not None:
+                            self._anchor.discard(pending)
+                        raise
                     self._offset += len(line)
                     self._seq = ev.seq
                     self._heads[mission_id] = ev.hash
@@ -521,10 +636,16 @@ class EventStore:
                     if marker:                             # this store sealed it, so it knows the epoch it is writing
                         self.log_format, self.log_epoch = LOG_FORMAT, ev.payload["epoch"]
                         self._opened_epoch, self._expected_epoch, self._sealed_here = self.log_epoch, None, True
-                    if self._anchor is not None:
+                    if pending is not None:
+                        try:
+                            self._anchor.commit(pending, fsync=_fsync_enabled())
+                        except OSError as e:
+                            raise AdoptionIncomplete(f"{self._path}: the adoption was recorded in the log but the checkpoint could not be "
+                                                     f"written ({e.__class__.__name__}); run the command again to write it (nothing more is appended)") from None
+                        self._anchor_seen, self._anchor_stale, self._anchor_missing = True, False, False
+                        self.integrity = IntegrityReport(True, "ok", "", len(self._events), len(self._events))
+                    elif self._anchor is not None:
                         self._write_anchor()               # after the event is durable, inside the cross-process lock
-                    if adopt is not None and not os.path.exists(self._anchor.path):
-                        raise LogIntegrityError(f"{self._path}: the anchor could not be written")
             else:
                 self._seq += 1
                 ev = Event(type=type, mission_id=mission_id, payload=to_jsonable(payload), seq=self._seq)
@@ -572,11 +693,12 @@ class EventStore:
 JsonlEventStore = EventStore
 
 
-class MemoryEventStore:
+class MemoryEventStore(_ChainState):
     """In-memory EventStore with identical append/fold semantics to the durable store but no persistence sink —
     for fast, isolated replay in tests and ephemeral runs. Same event sequence → same folded state + order."""
 
     def __init__(self) -> None:
+        self._init_chain()
         self._events: list[Event] = []
         self._seq = 0
         self._heads: dict[str, str] = {}
@@ -597,12 +719,12 @@ class MemoryEventStore:
             return IntegrityReport(True, "unanchored", "in-memory store: no anchor", len(self._events), 0)
 
     def check_integrity(self, mission_id: str | None = None) -> IntegrityReport:
-        """The hash chain (nothing durable to anchor in memory)."""
+        """The hash chain of every record (``mission_id`` is ignored: see ``EventStore.check_integrity``); nothing durable to anchor."""
         with self._lock:
-            chain = verify_chain([e for e in self._events if mission_id is None or e.mission_id == mission_id])
-            n = len(self._events)
-        return IntegrityReport(True, "unanchored", "in-memory store: no anchor", n, 0) if chain.ok else \
-            IntegrityReport(False, "chain", f"{chain.reason} (seq {chain.first_bad_seq})", n, 0)
+            self._advance_chain()
+            bad, n = self._chain_bad, len(self._events)
+        return IntegrityReport(True, "unanchored", "in-memory store: no anchor", n, 0) if bad is None else \
+            IntegrityReport(False, "chain", f"{bad[1]} (seq {bad[0]})", n, 0)
 
     def append(self, type: str, mission_id: str, payload: dict[str, Any]) -> Event:
         with self._lock:

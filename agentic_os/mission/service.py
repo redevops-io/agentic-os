@@ -41,8 +41,8 @@ def rehydrate_in_flight(rt: MissionRuntime, strict: bool | None = None) -> list[
     ``MissionQuarantined`` event) and never granted authority it cannot prove; every other mission is restored.
     ``strict=True`` (or ``AGENTIC_OS_REHYDRATE_STRICT=1``) raises ``RehydrateFailed`` instead.
 
-    A mission refused because the store CANNOT prove its log's integrity at all (no ``check_integrity``) is also recorded in
-    ``rt.unverified``: it stays listed with the reason, is logged as an error, and no event is written.
+    A mission refused because the store CANNOT prove its log's integrity at all (no ``check_integrity``), or because the log has records and no
+    anchor, is also recorded in ``rt.unverified``: it stays listed with the reason, is logged as an error, and no event is written.
     """
     import logging
     import os
@@ -69,7 +69,7 @@ def rehydrate_in_flight(rt: MissionRuntime, strict: bool | None = None) -> list[
             reason = f"{type(e).__name__}: {e}"
             failed.append(f"{mid}: {reason}")
             quarantined[mid] = reason
-            if isinstance(e, LogUnverifiedError) and e.status == "unavailable":
+            if isinstance(e, LogUnverifiedError) and e.status in ("unavailable", "unanchored"):
                 rt.unverified[mid] = reason
                 log.error("mission %s not restored: %s", mid, e)
                 continue

@@ -73,7 +73,8 @@ def request_install(store, plan: InstallPlan, *, install_id: Optional[str] = Non
 
 
 def approve_install(store, install_id: str, *, decision: str = "approve", actor: str = "") -> str:
-    """Record a human decision on a parked install. ``decision`` != "approve" rejects it."""
+    """Record a human decision on a parked install. ``decision`` != "approve" rejects it. Refused on a store that cannot prove its log."""
+    require_integrity(store, install_id, "recording an install decision")
     if decision == "approve":
         store.append(APPROVED, install_id, {"actor": actor, "reason": "approved"})
         return S_APPROVED

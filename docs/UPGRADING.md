@@ -167,9 +167,54 @@ MISSION_EVENT_PATH=/var/lib/agentic-os/events.jsonl   # a NEW file, in a directo
 
 Also refused now: your own event store, or a wrapper around one, without `check_integrity` (a wrapper must forward the wrapped store's
 check); a file log opened with `EventStore(..., anchor=False)`; and governed install, local-AI install, an uninstall that reads what to
-remove from the log, and the goal loop, on any of these stores.
+remove from the log, and the goal loop, on any of these stores. A **decision** is not recorded on such a store either: install and
+local-AI install approvals, the goal loop's escalation decisions and limit raises, and a policy change that grants more. What is still
+recorded without proof: requests for an install, suspending or cancelling a mission, and revoking or tightening a policy (stopping
+something is never refused for lack of proof).
 
-A missing, damaged or disagreeing `<log>.anchor` is no longer written over by a later append: the append is refused.
+### Event logs without a checkpoint (anchor)
+
+A file event log (`<log>`) has a small second file, `<log>.anchor`, that says how many records it held and what they hashed to, so that
+records cut off its end are noticed. **A log that holds records and has no anchor is no longer trusted.** Before, the first write to it
+made an anchor over the log as it stood, which made a cut-off log and a deleted anchor invisible. Now such a log opens for reading,
+proves nothing, and takes no write (the reason says so, and how to accept it). This holds for every opener: the control plane
+(`MISSION_EVENT_LOG`, the pilot service), `MISSION_EVENT_BACKEND=jsonl`, AOS-DD, the revenue and billing mission logs, the agent gateway
+and operator-invoke audit logs, and the approval ledger. A missing, damaged or disagreeing anchor also stops every later write, in the
+process that used it and after a restart.
+
+| You ran | Your event logs | After the upgrade |
+|---|---|---|
+| **0.4** (`v0.4.34` and older) | a hash chain, **no anchor** | **every such file log is refused** until you adopt it (below) |
+| **0.6** (`v0.6.x` tags and images), desktop `r0prime-v0.1.8` | a chain and an anchor, written after every append | not refused. Refused only if the anchor was deleted, or could not be written (a read-only folder, a full disk) |
+
+Refused means: missions in it are listed with the reason and are not restored, nothing is replayed, resumed, approved, reconciled,
+compensated or sent, and no write is made. At start the control plane lists them; the approval ledger refuses decisions and proposals with
+a 503 (the desktop app does not start).
+
+**Adopting a log that never had an anchor.** Run, with everything that uses the log stopped:
+
+```sh
+agentic-os ledger adopt-checkpoint --log /path/to/events.jsonl                       # any event log: shows what would be trusted
+agentic-os ledger adopt-checkpoint --writes-dir "$AGENTIC_OS_WRITES_DIR"            # the approval ledger (also compares it with the list)
+agentic-os ledger adopt-checkpoint ... --confirm <the SHA-256 it showed> --by "Your Name"
+```
+
+It checks the chain, the numbering and (for the approval ledger) the agreement with the list, and changes nothing without `--confirm`.
+**It cannot tell a log that never had an anchor from one whose anchor was deleted, and it cannot tell whether records were cut from the
+end: running it is you vouching for the log.** It refuses if any anchor file exists, if anything disagrees, or if a running service has
+announced that it uses the log. The checkpoint is made ready before the adoption record is written, so if it cannot be written nothing
+changes; if the record is written and the checkpoint is not, it says so, and running it again writes only the checkpoint. Tried on macOS
+with synthetic data, with logs made by the published `v0.4.34` (a control-plane mission log and an approval ledger with a waiting
+request: refused before, adopted once, the mission restored, the request still waiting and carried out when a person approved it) and by
+`v0.6.0` (accepted as it was; refused, then adopted, once its anchor was deleted).
+
+Two deployments need a change besides adopting: a log mounted into a container **as a single file** (or kept in a read-only folder) has
+nowhere to write its anchor, so it is refused. Mount the folder, or give the store an `anchor_path` in a writable place.
+
+**The proof now covers the whole log.** Each record's hash covers its mission id, so a check of one mission's records misses a mission
+whose trailing records were given another id. The check now recomputes every record of the log (once; later checks cost only the records
+added). On a synthetic 100,000-record log (51 MB) the first check in a process takes about 0.25 s, a check after that about 0.04 ms, and
+a full recomputation at every dispatch would cost about 0.26 s each. One damaged mission now stops every mission in that log.
 
 ### HTTP operators (`POST /invoke`), from 0.4
 

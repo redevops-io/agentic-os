@@ -188,19 +188,17 @@ def test_a_deleted_ledger_is_not_replaced_by_an_empty_one(tmp_path):
     assert not path.exists()
 
 
-def test_require_anchor_allows_the_one_record_a_first_crash_can_leave_and_no_more(tmp_path):
+def test_a_log_with_records_and_no_anchor_takes_no_write_whatever_its_length(tmp_path):
     path = str(tmp_path / "log.jsonl")
-    EventStore(path).append("Tick", "m", {})
-    os.unlink(path + ".anchor")
-    store = EventStore(path, require_anchor=True)                # one record: a crash between the first append and its anchor
-    assert store.check_integrity().ok
-    store.append("Tick", "m", {})
-    os.unlink(path + ".anchor")
-    again = EventStore(path, require_anchor=True)                # two: opens for reading, nothing else
-    assert not again.check_integrity().ok and "no anchor" in again.check_integrity().reason and len(again.all()) == 2
-    with pytest.raises(LogIntegrityError, match="no anchor"):
-        again.append("Tick", "m", {})
-    assert not os.path.exists(path + ".anchor")
+    for count in (1, 2):
+        EventStore(path).append("Tick", "m", {})
+        os.unlink(path + ".anchor")
+        again = EventStore(path)                                 # opens for reading, nothing else
+        assert not again.check_integrity().ok and "no anchor" in again.check_integrity().reason and len(again.all()) == count
+        with pytest.raises(LogIntegrityError, match="no anchor"):
+            again.append("Tick", "m", {})
+        assert not os.path.exists(path + ".anchor")
+        again.reanchor()                                         # on purpose
     with pytest.raises(ValueError):
         EventStore(path, anchor=False, require_anchor=True)
 
@@ -223,13 +221,25 @@ def as_an_older_build_left_it(folder: Path) -> None:
     (folder / "events.jsonl.anchor").unlink()
 
 
+def stop(world) -> None:
+    """The service of this world ends (the app object stays; nothing else uses the ledger)."""
+    world.app.state.governed_writes.close()
+
+
 @pytest.fixture
 def legacy(world):
     assert propose(world, "legacy-app")["status"] == "ok"
     waiting = card(world)
+    stop(world)
     as_an_older_build_left_it(world.tmp / "writes")
-    world.restart()
+    world.restart()                                              # a service is running on the legacy ledger
     return world, waiting
+
+
+@pytest.fixture
+def stopped_legacy(legacy):
+    stop(legacy[0])
+    return legacy
 
 
 def command(*args: str) -> int:
@@ -245,19 +255,24 @@ def test_a_ledger_without_a_checkpoint_is_refused_until_adopted_and_adoption_dec
     assert approval_stores.inspect_startup(os.environ).problems and not (folder / "events.jsonl.anchor").exists()
 
     before = files(folder)
+    assert command() == 1 and "announced that they use this log" in capsys.readouterr().out, "refused while the service runs"
+    assert command("--confirm", approval_stores.inspect_adoption(os.environ).sha256, "--by", "Alex") == 1
+    assert capsys.readouterr().out.count("Nothing was changed") == 1 and files(folder) == before
+    stop(world)
     assert command() == 2
     shown = capsys.readouterr().out
     digest = approval_stores.inspect_adoption(os.environ).sha256
     assert files(folder) == before, "looking changes nothing"
     assert digest in shown and waiting["id"] in shown and "pending" in shown and "apps.request_install" in shown
-    assert "Not covered by any hash" in shown and "cannot tell a ledger that never had a checkpoint from one whose checkpoint was deleted" in shown
+    assert "Not covered by any hash" in shown and "cannot tell a log that never had a checkpoint from one whose checkpoint was deleted" in shown
 
     assert command("--confirm", "0" * 64, "--by", "Alex") == 1 and files(folder) == before
     assert command("--confirm", digest) == 1 and files(folder) == before
     assert "--by" in capsys.readouterr().out
 
     assert command("--confirm", digest, "--by", "Alex Operator") == 0
-    assert "Nothing was approved, rejected or run" in capsys.readouterr().out
+    shown = capsys.readouterr().out
+    assert "Nothing was approved, rejected or run" in shown and "recorded in the log" in shown
     after = files(folder)
     assert after["requests.sqlite"] == before["requests.sqlite"], "the list is not written: nothing was decided"
     assert after["events.jsonl"].startswith(before["events.jsonl"]), "the verified records are untouched"
@@ -373,8 +388,8 @@ def ledger_empty(folder):
     edited_record, hashes_stop_partway, record_missing, unfinished, not_a_record, list_shows_a_decision_the_ledger_lacks,
     ledger_shows_a_decision_the_list_does_not, ledger_lost_the_request, list_gone, list_damaged, checkpoint_there_but_garbage,
     sealed_marker, ledger_empty], ids=lambda f: f.__name__)
-def test_adoption_refuses_when_anything_disagrees_and_changes_nothing(legacy, capsys, disagreement):
-    world, _ = legacy
+def test_adoption_refuses_when_anything_disagrees_and_changes_nothing(stopped_legacy, capsys, disagreement):
+    world, _ = stopped_legacy
     folder = world.tmp / "writes"
     if os.name == "nt" and disagreement in (list_gone, list_damaged):
         pytest.skip("Windows does not allow this on a database the test's own service still holds open")
@@ -389,8 +404,8 @@ def test_adoption_refuses_when_anything_disagrees_and_changes_nothing(legacy, ca
     assert files(folder) == before
 
 
-def test_a_ledger_that_changes_between_the_check_and_the_write_is_not_adopted(legacy, monkeypatch):
-    world, _ = legacy
+def test_a_ledger_that_changes_between_the_check_and_the_write_is_not_adopted(stopped_legacy, monkeypatch):
+    world, _ = stopped_legacy
     folder = world.tmp / "writes"
     digest = approval_stores.inspect_adoption(os.environ).sha256
     real = EventStore.adopt_anchor
@@ -406,14 +421,14 @@ def test_a_ledger_that_changes_between_the_check_and_the_write_is_not_adopted(le
     assert approval_stores.ADOPTED not in (folder / "events.jsonl").read_text()
 
 
-def test_the_command_is_reachable_from_both_entry_points_and_nowhere_else(legacy, capsys):
+def test_the_command_is_reachable_from_both_entry_points_and_nowhere_else(stopped_legacy, capsys):
     from agentic_os import cli
     sys.path.insert(0, str(REPO / "packaging"))
     try:
         import sidecar_main
     finally:
         sys.path.pop(0)
-    world, _ = legacy
+    world, _ = stopped_legacy
     assert cli.main(["ledger", "adopt-checkpoint", "--writes-dir", str(world.tmp / "writes")]) == 2
     assert "cannot tell" in capsys.readouterr().out
     assert sidecar_main.parse_args(["records", "adopt-checkpoint", "--by", "x"]) == ("records", ("--by", "x"))

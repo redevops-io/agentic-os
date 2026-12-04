@@ -2304,6 +2304,8 @@ class MissionRuntime:
         side effect relied on is a violation → compensate + fail."""
         if retroactive and revoke:                   # may compensate (execute) - needs the same authority as a run
             self._require_execution_authority(mission_id)
+        if grant or (retroactive and revoke):        # a grant is a decision to allow more, and a retroactive revoke may compensate: the log must be provable.
+            self._require_log_integrity(mission_id, "changing the policy")    # A plain revoke (tightening) is never refused for lack of proof.
         m = self._missions[mission_id]
         prev = self.governance.policy_version(mission_id)
         before = list(m.policy_refs)

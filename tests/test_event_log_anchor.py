@@ -155,13 +155,27 @@ def test_a_log_ahead_of_its_anchor_is_not_an_error_and_the_next_append_catches_u
     assert AnchorFile(path + ".anchor").read()["count"] == 5 and EventStore(path).integrity.status == "ok"
 
 
-def test_a_log_with_no_anchor_is_trusted_on_first_use(tmp_path):
+def test_a_log_with_records_and_no_anchor_is_not_trusted_and_no_anchor_is_made_over_it(tmp_path):
+    """Used to be trust on first use: the next append wrote an anchor over the log as it stood. Now such a log opens for reading, proves
+    nothing and takes no write; only an explicit, deliberate step (``reanchor``, ``adopt-checkpoint``) accepts it."""
     path = str(tmp_path / "log.jsonl")
     fill(EventStore(path, anchor=False), 3)
     s = EventStore(path)
-    assert s.integrity.status == "unanchored" and s.integrity.ok
+    assert not s.integrity.ok and s.integrity.status == "unanchored" and "adopt-checkpoint" in s.integrity.reason
+    with pytest.raises(LogIntegrityError, match="no anchor"):
+        s.append("Tick", "m0", {"i": 1})
+    assert not os.path.exists(path + ".anchor") and len(lines(path)) == 3
+    s.reanchor()                                                           # the operator accepts it, on purpose
     s.append("Tick", "m0", {"i": 1})
     assert AnchorFile(path + ".anchor").read()["count"] == 4
+
+
+def test_a_new_log_has_its_anchor_before_its_first_record(tmp_path):
+    path = str(tmp_path / "log.jsonl")
+    s = EventStore(path)
+    assert not os.path.exists(path + ".anchor") and s.check_integrity().ok
+    s.append("Tick", "m", {})
+    assert AnchorFile(path + ".anchor").read()["count"] == 1
 
 
 def test_an_unreadable_or_malformed_anchor_is_refused(tmp_path):

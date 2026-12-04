@@ -378,6 +378,7 @@ class GoalLoop:
         self._need_actor(actor, reason)
         if decision not in ("continue", "stop"):
             raise LoopError("decision must be 'continue' or 'stop'")
+        require_integrity(self._raw, loop_id, "recording an escalation decision")       # a decision to go on is not recorded on an unproven log
         with self._lock:
             st = self.state(loop_id)
             if st.terminal:
@@ -394,6 +395,7 @@ class GoalLoop:
         """Raise hard ceilings (`max_iterations`, `max_active_s`, `max_usd`, `max_tokens`, `deadline`). Only the owner, named and with a
         reason; a ceiling is never raised by the loop itself."""
         self._need_actor(actor, reason)
+        require_integrity(self._raw, loop_id, "raising a limit")
         allowed = {"max_iterations", "max_active_s", "max_usd", "max_tokens", "deadline"}
         if not limits or set(limits) - allowed:
             raise LoopError(f"give one or more of {sorted(allowed)}")
