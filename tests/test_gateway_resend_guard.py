@@ -397,3 +397,20 @@ def test_negative_control_without_the_guard_the_observer_sees_the_second_send(tm
 
 if __name__ == "__main__":
     child(json.loads(sys.argv[1]))
+
+
+def test_a_custom_ledger_that_cannot_identify_itself_refuses_keyed_writes_and_does_not_stop_the_process(tmp_path):
+    class Custom:
+        durable = True
+
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __getattr__(self, name):
+            if name == "identity":
+                raise AttributeError(name)
+            return getattr(self._inner, name)
+    store, sent = SqliteEnvelopeStore(str(tmp_path / "a.db")), []
+    grant(store, time.time())
+    gw = gateway(AuthorityGuard(store, Custom(SqliteLedger(str(tmp_path / "a.db.usage")))), lambda req, env: sent.append(1) or HandlerResult(ok=True))
+    assert gw.invoke(request()).decision.reason == "authority:ledger_replaced" and not sent

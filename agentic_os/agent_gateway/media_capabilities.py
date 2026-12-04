@@ -28,6 +28,7 @@ from agentic_os.mission.types import IDEMPOTENCY_PROVIDER_ENFORCED
 
 from . import app_record_capabilities as records
 from .contracts import ApprovalPolicy, CapabilityKind, CapabilityManifest, DataClass, RiskTier
+from .idempotency import IdempotencyError, canonical_arguments, normalise_key
 from .registry import CapabilityRegistry, HandlerResult
 
 GRANTS: Dict[str, str] = {
@@ -200,10 +201,16 @@ def register(registry: CapabilityRegistry, operators: Mapping[str, Any], writes:
             out["parents"] = [media.public_id(p) for p in out["parents"]]
         return out
 
-    def key_for(req, tool: str) -> str:
-        """The operator dedupes by key, and has no tenants: the key is bound to the caller, the tool and what was asked."""
+    def key_for(req, tool: str, *, as_written: bool = False) -> str:
+        """The operator dedupes by key, and has no tenants: the key is bound to the caller, the tool and what was asked, compared as the
+        gateway compares a repeat (30 is 30.0, the order of fields does not matter). ``as_written`` is the key of files made before that."""
         given = str(req.arguments.get("idempotency_key") or req.idempotency_key or "")
         asked = repr(sorted((k, repr(v)) for k, v in dict(req.arguments).items()))
+        if not as_written:
+            try:
+                given, asked = normalise_key(given) if given else "", canonical_arguments(req.arguments)
+            except IdempotencyError:
+                pass                     # only a call without an idempotency key gets here: it is never a repeat
         return "aos:" + hashlib.sha256(f"{req.principal.tenant}|{req.principal.principal.id}|{tool}|{given}|{asked}".encode()).hexdigest()
 
     def made(req, tool: str, result: Mapping[str, Any], **entry: Any) -> HandlerResult:
@@ -223,7 +230,8 @@ def register(registry: CapabilityRegistry, operators: Mapping[str, Any], writes:
             no = refused(req, tool, app, needs_approval=needs_approval)
             if no is not None:
                 return no
-            earlier = ledger.made_for(req.principal.tenant, key_for(req, tool)) if req.idempotency_key else None
+            earlier = (ledger.made_for(req.principal.tenant, key_for(req, tool))
+                       or ledger.made_for(req.principal.tenant, key_for(req, tool, as_written=True))) if req.idempotency_key else None
             if earlier is not None:
                 return done({"status": "ok", **shown(earlier), "replayed": True}, evidence_refs=(media.public_id(earlier["asset"]),))
             try:

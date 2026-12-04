@@ -1389,6 +1389,8 @@ class AuthorityGuard:
         store = self.envelopes
         if not (getattr(self.ledger, "durable", False) and hasattr(store, "bind_ledger")):
             return False
+        if not hasattr(self.ledger, "identity"):
+            return True                  # a custom ledger that cannot say which one it is: not known to be the same
         mine = self.ledger.identity()
         return (store.ledger_id() or store.bind_ledger(mine)) != mine
 
