@@ -24,9 +24,11 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 from agentic_os.governed_writes import authorization, media
 from agentic_os.governed_writes.actions import ACTIONS
 from agentic_os.governed_writes.apps import NotApplied, OutcomeUnknown
+from agentic_os.mission.types import IDEMPOTENCY_PROVIDER_ENFORCED
 
 from . import app_record_capabilities as records
 from .contracts import ApprovalPolicy, CapabilityKind, CapabilityManifest, DataClass, RiskTier
+from .idempotency import IdempotencyError, canonical_arguments, normalise_key
 from .registry import CapabilityRegistry, HandlerResult
 
 GRANTS: Dict[str, str] = {
@@ -127,7 +129,9 @@ def manifests() -> Tuple[CapabilityManifest, ...]:
     def write(name, text, grant, schema, provider):
         keyed = {**schema, "properties": {**schema["properties"], "idempotency_key": records._KEY}, "required": [*schema["required"], "idempotency_key"]}
         return CapabilityManifest(name, text, CapabilityKind.DIRECT, permissions=(grant,), risk_tier=RiskTier.BOUNDED_WRITE, side_effecting=True,
-                                  approval_policy=ApprovalPolicy.AUTO, idempotent=True, provider=provider, input_schema=keyed,
+                                  approval_policy=ApprovalPolicy.AUTO, idempotent=True,
+                                  idempotency=IDEMPOTENCY_PROVIDER_ENFORCED,      # the media ledger and governed writes hold the key
+                                  provider=provider, input_schema=keyed,
                                   data_classes=(DataClass.CUSTOMER_CONTENT,))
 
     post, generate = ACTIONS["social.request_post"], ACTIONS["media.request_generate"]
@@ -191,16 +195,22 @@ def register(registry: CapabilityRegistry, operators: Mapping[str, Any], writes:
 
     def shown(entry: Mapping[str, Any]) -> Dict[str, Any]:
         """A ledger record as an agent sees it: ids as UUIDs, no hash (the egress rules mask it; the approver's card has it)."""
-        out = {k: v for k, v in entry.items() if k not in ("by", "sha256")}
+        out = {k: v for k, v in entry.items() if k not in ("by", "sha256", "request_key")}
         out["asset"] = media.public_id(entry["asset"])
         if "parents" in out:
             out["parents"] = [media.public_id(p) for p in out["parents"]]
         return out
 
-    def key_for(req, tool: str) -> str:
-        """The operator dedupes by key, and has no tenants: the key is bound to the caller, the tool and what was asked."""
+    def key_for(req, tool: str, *, as_written: bool = False) -> str:
+        """The operator dedupes by key, and has no tenants: the key is bound to the caller, the tool and what was asked, compared as the
+        gateway compares a repeat (30 is 30.0, the order of fields does not matter). ``as_written`` is the key of files made before that."""
         given = str(req.arguments.get("idempotency_key") or req.idempotency_key or "")
         asked = repr(sorted((k, repr(v)) for k, v in dict(req.arguments).items()))
+        if not as_written:
+            try:
+                given, asked = normalise_key(given) if given else "", canonical_arguments(req.arguments)
+            except IdempotencyError:
+                pass                     # only a call without an idempotency key gets here: it is never a repeat
         return "aos:" + hashlib.sha256(f"{req.principal.tenant}|{req.principal.principal.id}|{tool}|{given}|{asked}".encode()).hexdigest()
 
     def made(req, tool: str, result: Mapping[str, Any], **entry: Any) -> HandlerResult:
@@ -210,7 +220,7 @@ def register(registry: CapabilityRegistry, operators: Mapping[str, Any], writes:
             return HandlerResult(ok=False, error=f"{tool} did not make a file: {result.get('error') or problems or result.get('status')}"[:700])
         ref = dict(arts[0])
         facts = call(req, "visual.inspect", {"asset": ref["asset"]}, f"{key_for(req, tool)}:inspect:{ref['asset']}")
-        record = {**ref, **entry, "by": req.principal.principal.id, "ai_generated": bool(facts.get("ai_generated")),
+        record = {**ref, **entry, "by": req.principal.principal.id, "request_key": key_for(req, tool), "ai_generated": bool(facts.get("ai_generated")),
                   **{k: v for k, v in (facts.get("media") or {}).items() if k in ("duration", "width", "height", "has_audio")}}
         ledger.record(req.principal.tenant, record)
         return done({"status": "ok", **shown(record)}, evidence_refs=(media.public_id(ref["asset"]),))
@@ -220,6 +230,10 @@ def register(registry: CapabilityRegistry, operators: Mapping[str, Any], writes:
             no = refused(req, tool, app, needs_approval=needs_approval)
             if no is not None:
                 return no
+            earlier = (ledger.made_for(req.principal.tenant, key_for(req, tool))
+                       or ledger.made_for(req.principal.tenant, key_for(req, tool, as_written=True))) if req.idempotency_key else None
+            if earlier is not None:
+                return done({"status": "ok", **shown(earlier), "replayed": True}, evidence_refs=(media.public_id(earlier["asset"]),))
             try:
                 return fn(req)
             except ValueError as e:

@@ -1,4 +1,4 @@
-"""A denial stays unexplained, except the one about the caller's own earlier, unresolved call: without a word it reads as
+"""A denial stays unexplained, except the ones about the caller's own earlier call: without a word they read as
 a person's refusal and the caller cannot recover."""
 from __future__ import annotations
 
@@ -27,4 +27,4 @@ def test_a_corrected_retry_under_a_spent_key_is_told_what_happened_and_a_new_key
 def test_every_other_denial_stays_unexplained(rule):
     result = GatewayResult("req_1", GatewayStatus.DENIED, GatewayDecision(allowed=False, reason=rule, risk_tier=RiskTier.READ), error="detail")
     assert result.client_view() == {"status": "denied", "request_id": "req_1"}
-    assert set(DENIAL_ADVICE) == {"authority:outcome_unknown"}
+    assert set(DENIAL_ADVICE) == {"authority:outcome_unknown", "authority:already_executed"}        # both about the caller's own earlier call

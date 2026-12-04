@@ -24,6 +24,7 @@ from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 from agentic_os import app_definitions as D
 from agentic_os.governed_writes import authorization
 from agentic_os.governed_writes.actions import ACTIONS
+from agentic_os.mission.types import IDEMPOTENCY_PROVIDER_ENFORCED
 
 from . import app_record_capabilities as records
 from .contracts import ApprovalPolicy, CapabilityKind, CapabilityManifest, DataClass, RiskTier
@@ -61,7 +62,10 @@ def manifests() -> Tuple[CapabilityManifest, ...]:
     def write(name, text, grant, schema):
         keyed = {**schema, "properties": {**schema["properties"], "idempotency_key": records._KEY}, "required": [*schema["required"], "idempotency_key"]}
         return CapabilityManifest(name, text, CapabilityKind.DIRECT, permissions=(grant,), risk_tier=RiskTier.BOUNDED_WRITE, side_effecting=True,
-                                  approval_policy=ApprovalPolicy.AUTO, idempotent=True, provider=APP, input_schema=keyed,
+                                  approval_policy=ApprovalPolicy.AUTO, idempotent=True,
+                                  # a proposal is held by governed writes under its key, an added record by the id made from it
+                                  idempotency="" if name == "apps.state.update" else IDEMPOTENCY_PROVIDER_ENFORCED,
+                                  provider=APP, input_schema=keyed,
                                   data_classes=(DataClass.INTERNAL,))
 
     install = ACTIONS["apps.request_install"]

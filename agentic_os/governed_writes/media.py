@@ -212,6 +212,12 @@ class Ledger:
             row = self._db.execute("SELECT data FROM assets WHERE tenant=? AND asset=?", (tenant, str(asset))).fetchone()
         return json.loads(row[0]) if row else None
 
+    def made_for(self, tenant: str, request_key: str) -> Optional[Dict[str, Any]]:
+        """The file an earlier identical request made, if any."""
+        with self._lock:
+            row = self._db.execute("SELECT data FROM assets WHERE tenant=? AND instr(data, ?)>0", (tenant, json.dumps(request_key))).fetchone()
+        return json.loads(row[0]) if row else None
+
     def list(self, tenant: str, limit: int = 50) -> List[Dict[str, Any]]:
         with self._lock:
             rows = self._db.execute("SELECT data FROM assets WHERE tenant=? ORDER BY created DESC LIMIT ?", (tenant, limit)).fetchall()

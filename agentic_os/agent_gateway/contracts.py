@@ -106,6 +106,9 @@ class CapabilityManifest:
     idempotent: bool = False
     provider: str = ""                          # app/provider a DIRECT write maps to (for the envelope)
     compensation: str = ""                      # capability that reverses this one (Phase 5 undo window)
+    #: "provider-enforced" (mission/types.py): what the handler calls enforces the idempotency key durably itself, so a repeat returns the
+    #: existing outcome. The gateway then lets a repeat through; for any other write it refuses one that has executed.
+    idempotency: str = ""
 
     def __post_init__(self) -> None:
         if not self.name or " " in self.name:
@@ -201,6 +204,8 @@ DENIAL_ADVICE = {
     "authority:outcome_unknown": "an earlier call of yours with this idempotency_key (or of this same action) did not finish "
                                  "cleanly, so it is not sent again; this is not a person's decision. First check whether that "
                                  "call changed anything; if it did not, call again with a NEW idempotency_key",
+    "authority:already_executed": "this call already ran under this idempotency_key and is not sent again; its result is no longer "
+                                  "held here. Read what it changed instead; for a new action use a NEW idempotency_key",
 }
 
 
@@ -227,8 +232,8 @@ class GatewayResult:
 
     def client_view(self) -> dict:
         """What the external agent receives — deliberately minimal. Denials never say *why* at the
-        capability level and never reveal a hidden capability's existence (plan §18). The one reason given
-        (``DENIAL_ADVICE``) is about the caller's own earlier call of a tool it may see and use: without it the
+        capability level and never reveal a hidden capability's existence (plan §18). The only reasons given
+        (``DENIAL_ADVICE``) are about the caller's own earlier call of a tool it may see and use: without it the
         refusal cannot be told from a person's "no", and the caller cannot recover."""
         if self.status is GatewayStatus.DENIED:
             advice = DENIAL_ADVICE.get(self.decision.reason)

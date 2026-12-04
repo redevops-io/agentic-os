@@ -276,7 +276,7 @@ def test_authority_from_env_returns_a_verified_store(tmp_path, monkeypatch):
     monkeypatch.setenv("AGENTIC_OS_AUTHORITY_DB", path)
     g = authority_from_env()
     g.envelopes.put(env("m-1"))
-    assert os.path.exists(path + ".chain") and authority_from_env().envelopes.verify()["records"] == 1
+    assert os.path.exists(path + ".chain") and authority_from_env().envelopes.verify()["records"] == 2      # the envelope, and the usage ledger it goes with
 
 
 def test_a_commit_by_another_process_between_reading_the_log_and_the_anchor_is_not_truncation(db, monkeypatch):

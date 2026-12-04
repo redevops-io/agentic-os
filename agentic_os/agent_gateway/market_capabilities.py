@@ -22,6 +22,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 from agentic_os.governed_writes import authorization, market
 from agentic_os.governed_writes.actions import ACTIONS
 from agentic_os.governed_writes.apps import NotApplied, OutcomeUnknown
+from agentic_os.mission.types import IDEMPOTENCY_PROVIDER_ENFORCED
 
 from . import app_record_capabilities as records
 from .contracts import ApprovalPolicy, CapabilityKind, CapabilityManifest, DataClass, RiskTier
@@ -53,7 +54,9 @@ def manifests() -> Tuple[CapabilityManifest, ...]:
 
     def write(name, text, grant, schema):
         return CapabilityManifest(name, text, CapabilityKind.DIRECT, permissions=(grant,), risk_tier=RiskTier.BOUNDED_WRITE, side_effecting=True,
-                                  approval_policy=ApprovalPolicy.AUTO, idempotent=True, provider=APP, input_schema=schema,
+                                  approval_policy=ApprovalPolicy.AUTO, idempotent=True,
+                                  idempotency=IDEMPOTENCY_PROVIDER_ENFORCED,      # the research ledger and governed writes hold the key
+                                  provider=APP, input_schema=schema,
                                   data_classes=(DataClass.INTERNAL,))
 
     watch, plan = ACTIONS["market.request_watch"], ACTIONS["market.request_change_plan"]
