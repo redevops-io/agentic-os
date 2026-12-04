@@ -151,3 +151,27 @@ def test_over_http_a_revoked_token_leaves_its_pending_request_unapprovable(tmp_p
     refused = client.post(f"/api/writes/{rid}/decision", headers=ACME, json={"approved": True, "digest": digest})
     assert refused.status_code == 403 and "revoked" in refused.text, (refused.status_code, refused.text)
     assert not apps.posts
+
+
+def _write_reservations(w, rid):
+    return [w.writes.runtime.authority.lease(f"{rid}:{n.id}:a1") for n in w.writes.runtime._plans[rid].graph.nodes]
+
+
+def test_an_approved_write_is_dispatched_under_a_reservation_in_the_requesters_envelope(tmp_path):
+    w = World(tmp_path)
+    rid = w.ask()["request_id"]
+    assert _write_reservations(w, rid) == [None]                                 # nothing is held while it waits for a person
+    assert w.approve(rid)["state"] == "executed_verified"
+    (lease,) = _write_reservations(w, rid)
+    assert lease["state"] == "settled" and lease["key"] == envelope_key("a1")
+
+
+def test_an_approval_does_not_pass_the_requesters_action_budget(tmp_path):
+    w = World(tmp_path, agents=())
+    now = time.time()
+    record_authority(str(tmp_path / "authority.db"), "a1", ["erp.propose"], tenant="acme", issued_at=now, expires_at=now + 600,
+                     max_actions=0)
+    rid = w.ask()["request_id"]
+    done = w.approve(rid)
+    assert done["state"] == "failed" and "action budget" in done["note"] and "nothing was changed" in done["note"], done
+    assert _changes(w.apps) == [] and _write_reservations(w, rid) == [None]

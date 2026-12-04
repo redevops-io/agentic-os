@@ -999,11 +999,18 @@ class ForkJoinController:
                     self._park(m, node, decision, st.fork_id, bs.branch_id)
                     started = True
                     continue
+            elif getattr(rt.context.resolve(ContextIntent(kind=CHECK_POLICY, node=node, world=world, mission=m,
+                                                          graph=plan.graph)).value, "denied", False):
+                self._append_failed(m, st, bs, attempt, "policy_denied", ran=False)   # an approval never lifts a DENY
+                started = True
+                continue
             if not rt._pre_exec_ok(m, plan, node):
                 self._append_failed(m, st, bs, attempt, "admission_refused", ran=False)
                 started = True
                 continue
-            refused = rt._execution_refusal(m, node, self._inputs(m, by_id[bs.branch_id], node, bs))   # current authority, after any approval
+            approved = bs.approval is not None and bs.approval == node.capability
+            refused = rt._execution_refusal(m, node, self._inputs(m, by_id[bs.branch_id], node, bs),   # current authority, after any approval
+                                            approved=approved)
             if refused is not None:
                 self._append_failed(m, st, bs, attempt, "authority_denied", ran=False, error=refused.reason or "authority_denied")
                 started = True
@@ -1027,17 +1034,28 @@ class ForkJoinController:
                             started = True
                             continue
                     self._fence(m, st.fork_id, gen, self._own[(m.id, st.fork_id)])   # no dispatch when stale
+                    node.idempotency_key = idem
+                    inputs = self._inputs(m, b_spec, node, bs)
+                    # every side-effecting branch, an approved one included, holds its reservation before it is recorded started
+                    status, res = rt._dispatch_reservation(m, node, inputs, approved, attempt=attempt)
+                    if status == "refused":
+                        self._refuse_branch(m, st, bs, node, attempt, res, approved)
+                        started = True
+                        continue
                     self._fenced(m, st.fork_id, "BranchStarted", {
                         "fork_id": st.fork_id, "branch_id": bs.branch_id, "node_id": node.id,
                         "attempt": attempt, "idempotency_key": idem, "reserved": reserved,
                         "resumed": resumed, "generation": gen})
-                node.idempotency_key = idem
-                inputs = self._inputs(m, b_spec, node, bs)
                 claims = rt._lease_dispatched(m, node, inputs)  # BranchStarted is durable: the call may now leave
                 if claims is None and rt._lease_of(m, node.id) is not None:
                     # the reservation was already dispatched by an earlier attempt: do not send it again (see runtime._refuse_redispatch)
                     self._park_unknown(m, st, bs, node, attempt,
                                        "already dispatched by an earlier attempt; the outcome is unknown")
+                    started = True
+                    continue
+                if claims is None and rt.authority is not None and node.side_effecting and status != "unaccounted":
+                    self._append_failed(m, st, bs, attempt, "authority_denied", ran=False,
+                                        error="no_reservation: a side effect is dispatched only under a ledger reservation")
                     started = True
                     continue
                 if claims:
@@ -1053,6 +1071,26 @@ class ForkJoinController:
             ops[node.operator] = ops.get(node.operator, 0) + 1
             started = True
         return started
+
+    def _refuse_branch(self, m: Mission, st: ForkState, bs: BranchState, node: Node, attempt: int, res, approved: bool) -> None:
+        """No reservation for this branch (see ``MissionRuntime._refuse_dispatch``): a limit the owner could extend goes back to a
+        person, and the approval that did not extend it is spent; anything else fails the branch. Nothing is sent."""
+        from .authority import Verdict  # noqa: PLC0415
+        from .types import ApprovalRule  # noqa: PLC0415
+        rt = self.rt
+        rt._record_refusal(m, node, res, approved)
+        if res.verdict is not Verdict.ESCALATE or not rt.escalation_parks:
+            self._append_failed(m, st, bs, attempt, "authority_denied", ran=False, error=res.reason or "authority_denied")
+            return
+        if approved:
+            rt.store.append("ApprovalInvalidated", m.id, {"node_id": node.id, "capability": node.capability,
+                                                          "reason": f"authority_limit: {res.rule}", "fork_id": st.fork_id})
+        plan = rt._plans[m.id]
+        decision = rt.context.resolve(ContextIntent(kind=CHECK_POLICY, node=node, world=rt._world(m.id), mission=m,
+                                                    graph=plan.graph)).value
+        decision.required = True
+        decision.rules = list(decision.rules) + [ApprovalRule.AUTHORITY.value]
+        self._park(m, node, decision, st.fork_id, bs.branch_id)
 
     # ── unknown outcomes: the same reconciliation contract as a plan node ──
     def _park_unknown(self, m: Mission, st: ForkState, bs: BranchState, node: Node, attempt: int, reason: str,
@@ -1088,6 +1126,7 @@ class ForkJoinController:
           unknown       a side-effecting call is NEVER sent again: it waits for reconciliation
           settled       the effect is confirmed but this branch recorded no result: it waits for reconciliation (a result is needed)
           released      it did not execute: re-attempt if the branch has attempts left, else it fails cleanly
+          none          a side effect started with no reservation: booked as unknown, waits for reconciliation
         """
         rt = self.rt
         g = rt.authority
@@ -1096,7 +1135,18 @@ class ForkJoinController:
         lid = f"{m.id}:{node.id}:a{attempt}"
         lease = g.lease(lid)
         if lease is None:
-            return False, False
+            if not node.side_effecting:
+                return False, False
+            node.idempotency_key = bs.idempotency_key or node.idempotency_key
+            action = rt._action_for(m, node, rt._world(m.id), {})
+            g.record_unreserved(
+                (rt._authority_key(m) if m.tenant else "") or str(m.id), lid,
+                {"actions": 1.0, "usd": action.cost_usd, "tokens": float(action.tokens)},
+                {**rt._lease_meta(m, node, attempt, action), "capability": node.capability, "tenant": m.tenant,
+                 "side_effecting": True, "dispatched_at": time.time(), "recorded_from": "log: started with no reservation"})
+            self._park_unknown(m, st, bs, node, attempt, "the driver was lost with this call in flight; the outcome is unknown",
+                               lease_id=lid)
+            return True, False
         state = lease["state"]
         if state == "reserved":
             rt._leases()[(str(m.id), node.id)] = (lid, bool(node.side_effecting),
