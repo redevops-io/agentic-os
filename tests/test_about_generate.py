@@ -55,6 +55,12 @@ def test_gate_json_documents_slot_texts():
 
 
 # ------------------------------------------------------------------------------------------- generator: shape
+def test_the_record_accepts_the_version_the_package_declares():
+    """A build records the package version in its About record; a development version (``.devN``) must pass the record's validator."""
+    declared = re.search(r'^version = "([^"]+)"', (ROOT / "pyproject.toml").read_text(encoding="utf-8"), re.M).group(1)
+    assert about_record._VERSION.match(declared), declared
+
+
 def test_generated_record_is_valid_deterministic_ascii_and_free_of_paths(env, monkeypatch):
     root, notices = env
     assert run_generate(root, notices) == 0

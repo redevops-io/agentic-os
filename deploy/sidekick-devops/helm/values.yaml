@@ -1,3 +1,8 @@
+# Security profile: REQUIRED, no default (the image refuses to start without one; the render fails while this is empty).
+# Only "development" is accepted: an evaluation where the production requirements are not enforced. This server does not
+# wire an authority store, so it cannot start under "production".
+profile: ""
+
 image:
   repository: sidekick-devops
   tag: latest

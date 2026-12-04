@@ -46,7 +46,7 @@ COMPONENT_STATUS = ("text-found", "text-not-found", "not-third-party")
 
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
-_VERSION = re.compile(r"^[0-9]+(\.[0-9]+){0,3}([-+][0-9A-Za-z.+-]{1,40})?$")
+_VERSION = re.compile(r"^[0-9]+(\.[0-9]+){0,3}(\.dev[0-9]{1,6})?([-+][0-9A-Za-z.+-]{1,40})?$")      # ``.devN``: the Python package between releases
 _SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 _PINVERSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,39}$")
 UI_PIN_VERIFIED = ("wheel", "directory")

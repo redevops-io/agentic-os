@@ -81,6 +81,9 @@ notes, and rename the section to the version being released.
    In the same PR set `ARG KERNEL_REF=vX.Y.Z` in every `apps/*/Dockerfile` and the pin in
    `apps/infra/requirements.txt` (`tests/test_app_dockerfiles.py` enforces they equal the pyproject version).
    Merge it.
+   Between releases `main` carries the next version as `X.Y.Z.devN` (also in `agentic_os.__version__` and the two
+   `uv.lock` files), never the number of a published release: pip skips an install whose version it already has. A
+   development version is not tagged, and `KERNEL_REF` and `apps/infra/requirements.txt` keep the last published tag.
 4. Release the merge commit with the script above (`candidate`, `check`, `publish`). It tags, creates the release as a
    draft, checks the downloaded assets, publishes and builds the images from the tag. Pushing a `v*` tag also starts
    `.github/workflows/native-packaging.yml`, an unsigned build of the installers kept as workflow artifacts: it creates no

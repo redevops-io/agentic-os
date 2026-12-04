@@ -43,6 +43,16 @@ spec:
               containerPort: {{ .Values.runtime.grpc.port }}
             {{- end }}
           env:
+            # the security profile, stated by the operator (values.runtime.profile; no default)
+            - name: AGENTIC_OS_PROFILE
+              value: {{ include "rr.profile" . | quote }}
+            {{- if eq (include "rr.profile" .) "production" }}
+            # what the production profile needs, on the persistent ledger volume
+            - name: AGENTIC_OS_AUTHORITY_DB
+              value: /var/lib/redevops/ledger/authority.db
+            - name: AGENTIC_OS_REPLAY_DB
+              value: /var/lib/redevops/ledger/replay.db
+            {{- end }}
             # grant-store key from an external Secret; the chart refuses to render without one (no default, no literal)
             - name: PERMISSIONS_KEY
               valueFrom:

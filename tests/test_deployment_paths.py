@@ -9,6 +9,7 @@ fails with the GrantStorageError that names that step. Docker Compose is evaluat
 from __future__ import annotations
 
 import base64
+import json
 import os
 import pathlib
 import re
@@ -121,17 +122,17 @@ class TestComposeStopsWithoutAKey:
 
     @pytest.mark.parametrize("f", COMPOSE)
     def test_no_key_stops_compose_with_the_fix(self, f):
-        r = self._config(f)
+        r = self._config(f, AGENTIC_OS_PROFILE="development")        # stated, so that the one thing missing is the key
         assert r.returncode != 0 and "required variable PERMISSIONS_KEY is missing" in r.stderr
         assert "make permissions-key" in r.stderr and "--env-file permissions.env" in r.stderr
 
     @pytest.mark.parametrize("f", COMPOSE)
     def test_an_empty_key_is_not_a_key(self, f):
-        assert self._config(f, PERMISSIONS_KEY="").returncode != 0
+        assert self._config(f, PERMISSIONS_KEY="", AGENTIC_OS_PROFILE="development").returncode != 0
 
     @pytest.mark.parametrize("f", COMPOSE)
     def test_with_the_key_compose_is_valid_and_the_key_reaches_only_the_environment(self, f):
-        r = self._config(f, PERMISSIONS_KEY=FAKE_KEY)
+        r = self._config(f, PERMISSIONS_KEY=FAKE_KEY, AGENTIC_OS_PROFILE="development")
         assert r.returncode == 0, r.stderr[-300:]
 
     def test_the_env_file_written_by_the_setup_step_satisfies_compose(self, tmp_path):
@@ -139,8 +140,41 @@ class TestComposeStopsWithoutAKey:
         assert _cli("key", "--env-file", str(envf)).returncode == 0
         for f in COMPOSE:
             r = subprocess.run(["docker", "compose", "--env-file", str(envf), "-f", str(ROOT / f), "config", "-q"],
-                               env=_env(), capture_output=True, text=True, timeout=60, cwd=str(ROOT))
+                               env=_env(AGENTIC_OS_PROFILE="development"), capture_output=True, text=True, timeout=60, cwd=str(ROOT))
             assert r.returncode == 0, (f, r.stderr[-300:])
+
+
+# ───────────────────────── the root compose file passes the security profile through, with no default ─────────────────────────
+
+
+def test_the_root_compose_file_requires_the_profile_and_has_no_default():
+    text = (ROOT / "docker-compose.yml").read_text()
+    items = re.findall(r'AGENTIC_OS_PROFILE=\$\{AGENTIC_OS_PROFILE:\?([^}]+)\}', text)
+    assert len(items) == 1 and "development" in items[0] and "production" in items[0]
+    assert not re.search(r"AGENTIC_OS_PROFILE=(development|test|production)|\$\{AGENTIC_OS_PROFILE:?-", text)
+    assert not re.search(r"^AGENTIC_OS_PROFILE=", (ROOT / ".env.example").read_text(), re.M)     # a copied example chooses nothing
+    for name in ("AGENTIC_OS_AUTHORITY_DB", "AGENTIC_OS_REPLAY_DB"):                             # what the production profile needs
+        assert f"- {name}=${{{name}:-}}" in text
+
+
+@needs_compose
+class TestRootComposeAsksForTheProfile:
+    def _config(self, **env):
+        return subprocess.run(["docker", "compose", "--env-file", os.devnull, "-f", str(ROOT / "docker-compose.yml"), "config", "--format", "json"],
+                              env=_env(PERMISSIONS_KEY=FAKE_KEY, **env), capture_output=True, text=True, timeout=60, cwd=str(ROOT))
+
+    @pytest.mark.parametrize("env", [{}, {"AGENTIC_OS_PROFILE": ""}], ids=["unset", "empty"])
+    def test_without_it_compose_stops_and_says_what_to_set(self, env):
+        r = self._config(**env)
+        assert r.returncode != 0 and "AGENTIC_OS_PROFILE is required - set it to development (evaluation) or production" in r.stderr
+
+    @pytest.mark.parametrize("value", ["development", "production"])
+    def test_the_stated_value_reaches_the_container(self, value):
+        r = self._config(AGENTIC_OS_PROFILE=value, AGENTIC_OS_AUTHORITY_DB="/data/authority.db", AGENTIC_OS_REPLAY_DB="/data/replay.db")
+        assert r.returncode == 0, r.stderr[-300:]
+        env = json.loads(r.stdout)["services"]["control-plane"]["environment"]
+        assert env["AGENTIC_OS_PROFILE"] == value
+        assert (env["AGENTIC_OS_AUTHORITY_DB"], env["AGENTIC_OS_REPLAY_DB"]) == ("/data/authority.db", "/data/replay.db")
 
 
 # ───────────────────────── the setup step ─────────────────────────
