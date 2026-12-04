@@ -178,12 +178,15 @@ app.add_middleware(_SecurityHeaders, scope_prefixes=("/permissions", "/api/permi
 fleet = _build()
 
 # Mission Runtime (Whitepaper v5) — mount /missions + /capabilities over the pilot operators.
-# Guarded so the control plane still boots if the mission package is unavailable.
+# Guarded so the control plane still boots if the mission package is unavailable. It is said in the log, and an event backend that was
+# configured and cannot be opened also makes /health answer 503: /missions is then not there at all.
+mission_log_unavailable = False
 try:
     from .mission.service import mount as _mount_missions
     mission_runtime = _mount_missions(app)
-except Exception:  # noqa: BLE001 - mission layer is additive; never block the control plane
-    mission_runtime = None
+except Exception as _e:  # noqa: BLE001 - mission layer is additive; never block the control plane
+    mission_runtime, mission_log_unavailable = None, type(_e).__name__ == "EventLogUnavailable"
+    logging.getLogger("agentic_os.control_plane").error("the mission service is NOT available and /missions answers 404: %s: %s", type(_e).__name__, _e)
 # Hermes 0.17 inbound chatops gateway — daemon thread, started only if a channel
 # is configured (closed by default; honors AGENTIC_OS_GATEWAY_ALLOW / _OPEN).
 _gateway = channels.Gateway(fleet)
@@ -582,11 +585,14 @@ def openapi_schema() -> dict:
 
 
 @app.get("/health")
-def health(x_api_key: str | None = Header(default=None), authorization: str | None = Header(default=None)) -> dict:
+def health(response: Response, x_api_key: str | None = Header(default=None), authorization: str | None = Header(default=None)) -> dict:
     """Liveness for probes (kubelet, load balancers, `curl`): ``{"status": "ok", "modules": N}``, no credential needed. The security posture block (profile,
     durability of authority and replay protection, egress proxy, warnings) tells a caller which protections are absent, so it is added only for a caller
     that presents the fleet credential (the fleet key or the control token; the read-only dashboard token does not open it)."""
     out = {"status": "ok", "modules": len(fleet.registry)}
+    if mission_log_unavailable:
+        response.status_code = 503
+        out.update(status="unhealthy", missions="the mission event log could not be opened; the reason is in the server's log")
     if _fleet_credential_ok(x_api_key, authorization):
         from agentic_os.mission.profile import status as _security_status
         out["security"] = _security_status(getattr(fleet, "authority", None))

@@ -2171,6 +2171,7 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
         audit = EventStoreAuditSink.from_path(audit_path)
     else:
         audit = InMemoryAuditSink()
+    app.state.gateway_audit = audit
     def _is_connection(p) -> bool:
         return (oauth is not None and p.id.startswith(oauth_http.PREFIX)
                 and oauth.server.store.get_connection(p.id[len("agent:"):]) is not None)
@@ -2843,7 +2844,7 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
     prov: ProjectionProvider = provider or select_provider(
         persist_path=(_os_env.environ.get("OUTCOME_STORE_PATH", "").strip() or None))
     from fastapi import Body
-    from fastapi.responses import HTMLResponse
+    from fastapi.responses import HTMLResponse, JSONResponse
     app = FastAPI(title="ReDevOps Projects API", version="0.1.0")
     # Standalone products (Edge Sentinel, redevops-qa): a pure addition, active only when $AGENTIC_OS_PRODUCTS names a
     # registry. It layers real product rows over the provider and adds the product routes (before the UI mount below).
@@ -2879,7 +2880,11 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
         raise ValueError("allow_origins / PROJECTS_CORS_ORIGINS (CORS) cannot be combined with the local capability gate")
 
     @app.get("/healthz")
-    def _healthz() -> dict:
+    def _healthz():
+        try:                                                  # agents' calls are refused while their audit log cannot be written
+            getattr(getattr(app.state, "gateway_audit", None), "ready", lambda: None)()
+        except Exception:  # noqa: BLE001 - the reason is in the server's log
+            return JSONResponse({"status": "unhealthy", "reason": "the agent gateway's audit log cannot be written"}, status_code=503)
         return {"status": "ok"}
 
     @app.get("/api/projects")

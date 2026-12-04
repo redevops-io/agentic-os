@@ -170,6 +170,9 @@ def render() -> str:
     w("\nThe Projects UI bundle is a fifth such component (flag F4). Third-party Python wheels, Rust crates, CPython, OpenSSL, "
       "PyInstaller, the Microsoft runtime files and installer stubs are listed with their texts in `THIRD_PARTY_NOTICES.txt` "
       "(`packaging/notices/components.json`); they are category 3 and out of the schedule of the core.\n")
+    w("The runtime image (`Dockerfile`) also contains, unmodified and under their own licences (category 3), the drivers of its event "
+      "backends: `psycopg` (LGPL-3.0-only), Debian's `libpq5` with its dependencies (texts in `/usr/share/doc`) and `duckdb` (MIT). Each Python "
+      "package keeps its licence text in its `.dist-info` folder. They are not in the desktop distribution, except `duckdb`.\n")
     w("## 3. Flags: what cannot be covered automatically\n")
     for fid, title, text in FLAGS:
         w(f"**{fid}. {title}.** {text}\n")

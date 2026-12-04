@@ -24,6 +24,7 @@ _log = logging.getLogger("agentic_os.agent_gateway")
 PUBLIC_ERROR_CODES = frozenset({
     "capability_error",                 # the default: a handler or port raised and nothing more is said
     "gateway_error",                    # a gateway seam (authority, budget, approvals, egress, audit, authorizer) itself raised
+    "audit_unavailable",                # the audit log cannot be written, so the call was refused before anything was done
     "duration_exceeded",
     "memory_ceiling_unenforceable",
     "execution_class_denied",

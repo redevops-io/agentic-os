@@ -21,9 +21,14 @@ real model providers and real connected applications.
 
 ## Do these first
 
-0. **If your missions are on the Postgres or DuckDB event backend, read
-   [Missions on Postgres or DuckDB](#missions-on-postgres-or-duckdb-accept-the-old-log-once) before anything else.** They do not run after the
-   upgrade until you have accepted the old log, once, with a command.
+0. **From 0.4, every event log has to be accepted once, with a command, before the new build uses it**, also when nothing is waiting:
+
+   | You have | Until you accept the log | Steps |
+   |---|---|---|
+   | a Projects server with governed writes (`AGENTIC_OS_WRITES_DIR`) | the server does not start | [Projects server](#self-hosted-projects-server-agentic-os-projects-from-04) |
+   | a Projects server with an audit log of agents' calls (`AGENT_GATEWAY_AUDIT_PATH`) | the server does not start | the same |
+   | missions in a file (`MISSION_EVENT_LOG`, or `MISSION_EVENT_BACKEND=jsonl`) | the control plane starts; open missions are listed and held | [Missions of the control plane](#missions-of-the-control-plane-accept-the-old-log-once) |
+   | missions on Postgres or DuckDB (from any older version) | the same | the same |
 
 1. **Decide or cancel waiting mission approvals on the control plane before upgrading.** After a restart, a mission restored from the log
    cannot be approved or rejected through the shipped control plane (section 4). The control plane has one route for this, approve or
@@ -49,8 +54,8 @@ build adds records and files that an older build does not maintain.
 | Desktop, macOS | `~/Library/Application Support/io.redevops.agentic-apps` |
 | Desktop, Windows / Linux | `%LOCALAPPDATA%\io.redevops.agentic-apps` / `~/.local/state/io.redevops.agentic-apps` (read from code) |
 
-Restoring such a copy and starting the older build on it was tested with the library-level stores. Restoring a Postgres dump or a Docker
-volume backup was **not tested**.
+Restoring such a copy and starting the older build on it was tested with the library-level stores and with the Docker volume of a Projects
+server. Restoring a Postgres dump was **not tested**.
 
 ## 2. Before you upgrade
 
@@ -133,7 +138,29 @@ until you add one (read from code).
 * An action that was dispatched and never answered is not sent again. After a resume grant it parks for reconciliation.
 * The Postgres event backend keeps its data across upgrade, but **its missions do not run until you accept the log** (next section).
 
-### Missions on Postgres or DuckDB: accept the old log once
+### Missions of the control plane: accept the old log once
+
+With the root compose file and the published images. `LOG` is `--log /data/missions.jsonl` for a file log (the path in `MISSION_EVENT_LOG`), or
+`--postgres` for Postgres (`MISSION_EVENT_DSN` is read from the service's settings). Add your `-f` and `--env-file` options to each command.
+
+```sh
+docker compose stop control-plane                                                      # and everything else that uses the log
+docker compose run --rm --no-deps --user 0 -v "$PWD:/backup" control-plane tar czf /backup/data.tgz -C /data .     # Postgres: also pg_dump
+# set the new image, then:
+docker compose run --rm --no-deps --user 0 control-plane chown -R 10001:10001 /data    # a volume from 0.4 belongs to root
+docker compose run --rm --no-deps control-plane agentic-os ledger adopt-checkpoint $LOG                     # shows the log; no record is changed
+docker compose run --rm --no-deps control-plane agentic-os ledger adopt-checkpoint $LOG --confirm <the SHA-256 it showed> --by "Your Name"
+docker compose up -d control-plane
+```
+
+Run with logs made by `v0.4.34`, one in a file and one on PostgreSQL 16: the waiting mission was held before, and restored with its request
+still waiting afterwards.
+
+The runtime image contains the Postgres and DuckDB drivers (`0.7.0rc1` and older did not: there, `/missions` answered 404). **An event log that cannot be opened**,
+for example a database that is not reachable when the control plane starts, is now in the server's log, and `/health` answers 503 until the
+control plane is restarted with a log it can open.
+
+### Missions on Postgres or DuckDB
 
 A mission is now replayed, resumed, approved, reconciled, compensated or dispatched only from an event store that proves its log is
 complete and unmodified. The JSONL log, the Postgres backend and the DuckDB backend all do. A Postgres table or DuckDB file **written by an
@@ -147,7 +174,7 @@ older version has no hash chain and no anchor**, so it is readable and nothing e
 3. Look at what you would be trusting, then accept it:
 
 ```sh
-MISSION_EVENT_DSN=... agentic-os ledger adopt-checkpoint --postgres          # Postgres: shows the log; no record is changed
+MISSION_EVENT_DSN=... agentic-os ledger adopt-checkpoint --postgres          # Postgres, without containers: shows the log; no record is changed
 agentic-os ledger adopt-checkpoint --log /path/to/events.duckdb              # DuckDB: the same
 agentic-os ledger adopt-checkpoint ... --confirm <the SHA-256 it showed> --by "Your Name"
 ```
@@ -206,7 +233,7 @@ process that used it and after a restart.
 
 Refused means: missions in it are listed with the reason and are not restored, nothing is replayed, resumed, approved, reconciled,
 compensated or sent, and no write is made. At start the control plane lists them; the approval ledger refuses decisions and proposals with
-a 503 (the desktop app does not start). In the control plane's API such a mission is **unavailable, not missing**: `GET /missions`, `GET
+a 503 (the desktop app and the Projects container do not start, nor does a Projects server whose gateway audit log is refused). In the control plane's API such a mission is **unavailable, not missing**: `GET /missions`, `GET
 /missions/<id>` (and `/events`, `/explain`, `/approve`) answer `409` with the reason and the command, and `GET /inbox` lists it with
 `kind: "unavailable"` and the reason, because a person may be waiting on it. A caller restricted to one tenant sees only its own tenant's
 missions, as before.
@@ -286,27 +313,47 @@ See [SECURITY_MODEL.md](SECURITY_MODEL.md) for the identity, authority and appro
 
 ### Self-hosted Projects server (`agentic-os-projects`), from 0.4
 
+**Upgrading a container, in order.** `VOLUME` is the volume that holds the server's state, mounted at `/state`; `IMAGE` is the new image. Use
+the paths your server has in `AGENTIC_OS_WRITES_DIR` and `AGENT_GATEWAY_AUDIT_PATH`; leave out a log you do not have. If you set
+`AGENTIC_OS_ANCHOR_KEY`, pass it to the `adopt-checkpoint` commands too.
+
+```sh
+# 1. decide or reject what is waiting, then stop and remove the old container
+# 2. back up
+docker run --rm --user 0 -v $VOLUME:/state -v "$PWD:/backup" $IMAGE tar czf /backup/projects-state.tgz -C /state .
+# 3. the new image runs as uid 10001; a volume from 0.4 belongs to root
+docker run --rm --user 0 -v $VOLUME:/state $IMAGE chown -R 10001:10001 /state
+# 4. look at each old log: this changes nothing
+docker run --rm -v $VOLUME:/state $IMAGE agentic-os ledger adopt-checkpoint --writes-dir /state/writes
+docker run --rm -v $VOLUME:/state $IMAGE agentic-os ledger adopt-checkpoint --log /state/gateway-audit.jsonl
+# 5. accept each one: the same command with the SHA-256 it showed
+docker run --rm -v $VOLUME:/state $IMAGE agentic-os ledger adopt-checkpoint --writes-dir /state/writes --confirm <SHA-256> --by "Your Name"
+docker run --rm -v $VOLUME:/state $IMAGE agentic-os ledger adopt-checkpoint --log /state/gateway-audit.jsonl --confirm <SHA-256> --by "Your Name"
+# 6. start the new image with your settings and AGENTIC_OS_PROFILE; behind your own sign-in also AGENTIC_OS_LOCAL_CAPABILITY=off (below)
+```
+
+To go back, restore `projects-state.tgz` into an empty volume and start the old image. Both directions were run on a volume written by the
+published `v0.4.34` image, with nothing waiting.
+
+* A server with a log that was not accepted **does not start**, and names every such log and its command. While it runs, an agent's call is
+  refused **before anything is done** if its audit record could not be written (`audit_unavailable`; `/healthz` answers 503). After the log is
+  repaired, the same call with the same idempotency key works.
 * **Every API route, including health and the agent gateway, answers 401** until a browser session is opened with the one-time link that
-  is printed at start. Existing bearer tokens and scripts stop working.
+  is printed at start. Scripts stop working, and so do **agent tokens from `AGENT_GATEWAY_AGENTS_FILE` and the shared `AGENT_GATEWAY_TOKEN`**.
+  With this sign-in gate on, connect each agent again on the Agents screen (needs `AGENTIC_OS_LOCAL_AGENTS_DIR`). With it off, the old tokens
+  keep working. The gate accepts requests only on the port the server listens on: publish that port under the same number (`PROJECTS_PORT`).
 * For a hosted server behind your own authentication, set `AGENTIC_OS_LOCAL_CAPABILITY=off`. With the gate off the server states nothing
   about what is in front of it, and the access rules of the write routes are enforced. Set `AGENTIC_OS_BEHIND_PROXY=1` (or
   `FORWARDED_ALLOW_IPS`) when a proxy or tunnel forwards to it. `AGENTIC_OS_BEHIND_PROXY=0` states that nothing forwards to it; on a
   loopback bind outside the production profile that makes the rules advisory, so set it only if it is true. With
   `AGENTIC_OS_BEHIND_PROXY=1`, the access rules matched `v0.4.34` for the requests tried.
-* **Agent proposals still waiting from 0.4 are refused** with `503 ... approval records are damaged or cannot be used:
-  events.jsonl.anchor is missing`, and **new proposals are refused too**. **Decide or reject what is waiting before you upgrade.** If you
-  did not: nothing is lost and nothing is decided. Either go back to the old build, or, with the server stopped, adopt the old ledger with
-  the explicit command in [A ledger that never had a checkpoint](APPROVAL_STORE_RECOVERY.md#a-ledger-that-never-had-a-checkpoint):
-
-  ```sh
-  agentic-os ledger adopt-checkpoint --writes-dir "$AGENTIC_OS_WRITES_DIR"     # shows what would be trusted; changes nothing
-  ```
-
-  Running it with `--confirm` is you vouching for the ledger: it cannot tell a ledger that never had a checkpoint from one whose
-  checkpoint was deleted. It approves and runs nothing. Tried on macOS with one waiting application install made by `v0.4.34` and
-  synthetic data: refused before, still waiting after adoption, and carried out once a person approved it.
-* Installed applications, their records and per-agent tokens carry over. At a later start the server may add one `RequestListed` record
-  per waiting request.
+* **Decide or reject what is waiting before you upgrade.** If you did not, nothing is lost and nothing is decided: an application install
+  that `v0.4.34` left waiting was still waiting after the ledger was accepted, and was carried out once a person approved it.
+* Accepting a log is you vouching for it: the command cannot tell a log that never had a checkpoint from one whose checkpoint was deleted
+  ([details](APPROVAL_STORE_RECOVERY.md#a-ledger-that-never-had-a-checkpoint)). It approves and runs nothing.
+* Outside a container, run the same `agentic-os` commands as the user the server runs as. A source install that is started without
+  `AGENTIC_OS_PACKAGED=1` starts with an old approval ledger and refuses decisions and new proposals with a 503 until it is accepted.
+* Installed applications and their records carry over. At a later start the server may add one `RequestListed` record per waiting request.
 
 ### Containers
 

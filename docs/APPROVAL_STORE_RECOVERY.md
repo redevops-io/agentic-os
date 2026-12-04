@@ -85,7 +85,7 @@ its records hold, which can be out of date or incomplete without any mark that s
 ### A ledger that never had a checkpoint
 
 Builds from before the checkpoint existed (for example `v0.4.34`) wrote `events.jsonl` alone. With such a ledger this version refuses decisions (503) and new
-proposals, and the desktop app does not start ("the file is missing"). Nothing adopts it automatically, and a ledger two crashes or disk-full failures
+proposals, and the desktop app and the Projects container do not start ("the file is missing"). Nothing adopts it automatically, and a ledger two crashes or disk-full failures
 left with records and no checkpoint is in the same state. There is one explicit command:
 
 ```bash

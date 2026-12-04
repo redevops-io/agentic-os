@@ -15,10 +15,12 @@ COPY deploy/assets ./deploy/assets
 # git is needed to resolve the git-pinned runtime-contracts dependency; install it for the build and
 # purge it in the same layer so the runtime image ships without it. AGENTIC_OS_SKIP_UI_FETCH=1: the hook fetches the Projects UI
 # bundle, which the control plane does not serve, so the build needs no download besides the pinned git dependencies (this RUN only).
+# duckdb, and psycopg with Debian's libpq5 (its licence texts and security updates come with the package; the psycopg-binary wheel bundles its
+# own copies): the drivers of MISSION_EVENT_BACKEND=duckdb and postgres.
 # PIP_NO_CACHE_DIR also reaches the
 # isolated build-environment pip that --no-cache-dir does not (it left /root/.cache/pip in the image).
-RUN apt-get update && apt-get install -y --no-install-recommends git \
- && AGENTIC_OS_SKIP_UI_FETCH=1 PIP_NO_CACHE_DIR=1 pip install --no-cache-dir . \
+RUN apt-get update && apt-get install -y --no-install-recommends git libpq5 \
+ && AGENTIC_OS_SKIP_UI_FETCH=1 PIP_NO_CACHE_DIR=1 pip install --no-cache-dir '.[duckdb]' 'psycopg>=3.1' \
  && apt-get purge -y git && apt-get autoremove -y \
  && rm -rf /var/lib/apt/lists/* /var/log/apt /var/log/dpkg.log /var/log/alternatives.log /var/cache/ldconfig/aux-cache
 # A shipped image is a packaged deployment: it refuses to start until AGENTIC_OS_PROFILE is set explicitly (agentic_os/mission/profile.py).

@@ -56,6 +56,8 @@ These are separate repositories pinned in `packaging/git-pins.json`. Each declar
 
 The Projects UI bundle is a fifth such component (flag F4). Third-party Python wheels, Rust crates, CPython, OpenSSL, PyInstaller, the Microsoft runtime files and installer stubs are listed with their texts in `THIRD_PARTY_NOTICES.txt` (`packaging/notices/components.json`); they are category 3 and out of the schedule of the core.
 
+The runtime image (`Dockerfile`) also contains, unmodified and under their own licences (category 3), the drivers of its event backends: `psycopg` (LGPL-3.0-only), Debian's `libpq5` with its dependencies (texts in `/usr/share/doc`) and `duckdb` (MIT). Each Python package keeps its licence text in its `.dist-info` folder. They are not in the desktop distribution, except `duckdb`.
+
 ## 3. Flags: what cannot be covered automatically
 
 **F1. Authorship by an AI agent.** Four commits of 2026-11-04 (the local-capability gate for the loopback API and `docs/LOCAL_API_SECURITY.md`) have the author `Claude (security agent) <noreply@anthropic.com>`. `LICENSE.md` ("Contribution history") states that all authoring commits are by RedevOps. Whether code produced with an AI agent under the owner's direction is covered by the owner's copyright, and whether that sentence stays accurate as written, is for counsel (N4). Not decided here.
