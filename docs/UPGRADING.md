@@ -22,6 +22,10 @@ real model providers and real connected applications.
 
 ## Do these first
 
+0. **If your missions are on the Postgres or DuckDB event backend, read
+   [Missions on Postgres or DuckDB stop running](#missions-on-postgres-or-duckdb-stop-running) before anything else.** They record and
+   read after the upgrade, but do not run.
+
 1. **Decide or cancel waiting mission approvals on the control plane before upgrading.** After a restart, a mission restored from the log
    cannot be approved or rejected through the shipped control plane (section 4). The control plane has one route for this, approve or
    reject; rejecting is how a waiting request is cancelled.
@@ -128,7 +132,44 @@ until you add one (read from code).
 * **From 0.4:** an approval that was recorded but whose action had not yet started is not honoured. The mission records
   `ApprovalNotHonoured` and asks again.
 * An action that was dispatched and never answered is not sent again. After a resume grant it parks for reconciliation.
-* The Postgres event backend works across upgrade and downgrade. It has no tail anchor or start-up integrity check.
+* The Postgres event backend keeps its data across upgrade and downgrade, but **missions on it no longer run** (next section).
+
+### Missions on Postgres or DuckDB stop running
+
+A mission is now replayed, resumed, approved, reconciled, compensated or dispatched only from an event store that proves its log is
+complete and unmodified. The JSONL event log does that. **The DuckDB and Postgres event backends cannot** (covered by tests with the real
+DuckDB backend and a stand-in for the Postgres connection; no Postgres server was run for this).
+
+This applies if you set `MISSION_EVENT_BACKEND=postgres` or `duckdb`, or construct `PostgresEventStore` or `DuckDBEventStore`.
+
+* **After upgrading, missions on that store do not run.** You can still record new missions there and read lists and timelines.
+  Everything that would act is refused with the reason. For Postgres this lasts until the backend has a hash chain, which is planned and
+  not available; no date is promised. The DuckDB backend has no hash chain either.
+* **Nothing is deleted or converted.** Your table or file stays as it is, and no tool moves its missions into a JSONL log.
+
+Before upgrading, on the version you run now, finish or cancel every open mission, decide or reject every pending approval, and complete
+any pending reconciliation or compensation: after the upgrade none of these can be done on that store. Then either **stay on your current
+version**, or **use the JSONL log for new missions**:
+
+```bash
+MISSION_EVENT_BACKEND=jsonl
+MISSION_EVENT_PATH=/var/lib/agentic-os/events.jsonl   # a NEW file, in a directory that exists and is writable, on durable storage
+```
+
+* The JSONL log is a file on one host. If you use Postgres so that several hosts share one log, this code has no replacement for that:
+  stay on your current version.
+* Do not point `MISSION_EVENT_PATH` at your DuckDB file. A file that is not a JSONL log is refused and left unchanged.
+* The log has a second file beside it, `<log>.anchor`. Keep, move and back up the two together.
+* `build_production_runtime` refuses to start when the path is missing, the directory does not exist or cannot be written, the log
+  disagrees with its anchor, or the log has records but no anchor. For the last case, after checking the log:
+  `EventStore(path, strict=False).reanchor()`.
+* These settings choose the event log only. The requirements of `AGENTIC_OS_PROFILE=production` are unchanged.
+
+Also refused now: your own event store, or a wrapper around one, without `check_integrity` (a wrapper must forward the wrapped store's
+check); a file log opened with `EventStore(..., anchor=False)`; and governed install, local-AI install, an uninstall that reads what to
+remove from the log, and the goal loop, on any of these stores.
+
+A missing, damaged or disagreeing `<log>.anchor` is no longer written over by a later append: the append is refused.
 
 ### HTTP operators (`POST /invoke`), from 0.4
 
@@ -149,9 +190,17 @@ See [SECURITY_MODEL.md](SECURITY_MODEL.md) for the identity, authority and appro
   loopback bind outside the production profile that makes the rules advisory, so set it only if it is true. With
   `AGENTIC_OS_BEHIND_PROXY=1`, the access rules matched `v0.4.34` for the requests tried.
 * **Agent proposals still waiting from 0.4 are refused** with `503 ... approval records are damaged or cannot be used:
-  events.jsonl.anchor is missing`. **Decide or reject them before you upgrade.** If you did not: nothing is lost and nothing changes;
-  they stay refused until a supported operator recovery command is available. Waiting requests can also still be decided by going back
-  to the old build.
+  events.jsonl.anchor is missing`, and **new proposals are refused too**. **Decide or reject what is waiting before you upgrade.** If you
+  did not: nothing is lost and nothing is decided. Either go back to the old build, or, with the server stopped, adopt the old ledger with
+  the explicit command in [A ledger that never had a checkpoint](APPROVAL_STORE_RECOVERY.md#a-ledger-that-never-had-a-checkpoint):
+
+  ```sh
+  agentic-os ledger adopt-checkpoint --writes-dir "$AGENTIC_OS_WRITES_DIR"     # shows what would be trusted; changes nothing
+  ```
+
+  Running it with `--confirm` is you vouching for the ledger: it cannot tell a ledger that never had a checkpoint from one whose
+  checkpoint was deleted. It approves and runs nothing. Tried on macOS with one waiting application install made by `v0.4.34` and
+  synthetic data: refused before, still waiting after adoption, and carried out once a person approved it.
 * Installed applications, their records and per-agent tokens carry over. At a later start the server may add one `RequestListed` record
   per waiting request.
 
@@ -205,7 +254,7 @@ Tested from source with the packaged entry point, not with an installer.
 
 ### Files the new build adds
 
-`<event log>.anchor` (from the first append), `<authority db>.chain` and an `authority_log` table (when the authority store is first
+`<event log>.anchor` (from the first append; the governed-writes approval ledger is not used without one, see above), `<authority db>.chain` and an `authority_log` table (when the authority store is first
 opened), and new tables in the governed-writes database. A log written without an anchor opens as "unanchored".
 
 ## 5. Going back

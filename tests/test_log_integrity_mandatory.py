@@ -141,7 +141,7 @@ def test_the_database_backends_say_why_in_the_production_profile(backend, tmp_pa
         rt.rehydrate(store.mission_ids()[0])
     said = str(refused.value)                       # exactly why, what to use instead, and that nothing is lost
     assert "MISSION_EVENT_BACKEND=jsonl" in said and "MISSION_EVENT_PATH" in said
-    assert "Nothing here is deleted or converted" in said and "UPGRADING.md" in said
+    assert "Nothing here is deleted or converted" in said and "docs/UPGRADING.md" in said
     assert ("until this backend has a hash chain" in said) is (backend == "postgres")
 
 

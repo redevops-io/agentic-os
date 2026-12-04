@@ -70,8 +70,8 @@ The checklist below covers preparing the version (steps 1 to 3); the script repl
 
 ## Checklist
 
-Before the release is announced: if [UPGRADING.md](../UPGRADING.md) has a "Next release" section, put it at the top of the release
-notes, and rename the section to the version being released.
+Before the release is announced: link [UPGRADING.md](UPGRADING.md) at the top of the release notes and copy its "Do these first" list
+there.
 
 1. Start from an up-to-date `main`. `integration-checks` (the Support, Billing and Outreach apps against real, throwaway
    Chatwoot, Lago and Twenty instances; the unit tests use stand-ins and cannot show it) must pass on the commit being

@@ -992,7 +992,7 @@ refused until they pass one, or, outside production, until their runtime has a t
   (lists, timelines, drill-down) is not refused. **The DuckDB and Postgres event backends keep no chain or anchor, so a runtime on either
   one records and reads but does not run missions**; use the JSONL `EventStore` (`MISSION_EVENT_BACKEND=jsonl` with
   `MISSION_EVENT_PATH`; the production assembler requires an existing writable directory and the anchor). See
-  [UPGRADING.md](../UPGRADING.md). Tests: `tests/test_log_integrity_mandatory.py`.
+  [UPGRADING.md](UPGRADING.md). Tests: `tests/test_log_integrity_mandatory.py`.
 * **Log format and epoch marker** (`EventStore.seal_epoch`, `expected_epoch=`). Sealing writes one marker record that names an epoch, for
   example at the end of a data migration. A sealed log is usable only by an opener that names its epoch, and only with its anchor; an opener
   that names an epoch the log does not carry (an older copy put back) is refused; an unknown later format is refused. The marker line lacks

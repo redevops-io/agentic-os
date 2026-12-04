@@ -82,7 +82,7 @@ its records hold, which can be out of date or incomplete without any mark that s
 
 ### A ledger that never had a checkpoint
 
-Builds from before the checkpoint existed wrote `events.jsonl` alone. With such a ledger this version refuses decisions (503) and new
+Builds from before the checkpoint existed (for example `v0.4.34`) wrote `events.jsonl` alone. With such a ledger this version refuses decisions (503) and new
 proposals, and the desktop app does not start ("the file is missing"). Nothing adopts it automatically. There is one explicit command:
 
 ```bash

@@ -21,7 +21,7 @@ separate logging system. Both drivers are optional extras (``agentic-os[duckdb]`
 ``check_integrity``. The mission runtime records into them and reads from them, but REFUSES to replay, resume or dispatch a side
 effect from them (``mission.integrity.require_integrity``). To run missions, use the JSONL ``EventStore`` (chain and anchor):
 ``MISSION_EVENT_BACKEND=jsonl`` with ``MISSION_EVENT_PATH``. Nothing in a DuckDB file or Postgres table is deleted or converted,
-and its missions do not move to a JSONL log (UPGRADING.md).
+and its missions do not move to a JSONL log (docs/UPGRADING.md).
 
 Use :func:`open_event_store` (honours ``MISSION_EVENT_BACKEND``) to select one; the default
 stays the zero-dependency in-memory/JSONL store, so existing deployments are unchanged.
@@ -42,7 +42,7 @@ _CREATE_MARKER = "events"
 #: what a refusal on a backend without a chain tells the operator to do instead
 _USE_JSONL = ("To run missions use the JSONL event log: MISSION_EVENT_BACKEND=jsonl with MISSION_EVENT_PATH set to a NEW file in an "
               "existing writable directory (or pass store=EventStore(path)). Nothing here is deleted or converted, and the missions "
-              "recorded here do not move to that log (see UPGRADING.md)")
+              "recorded here do not move to that log (see docs/UPGRADING.md)")
 
 
 class _SubscriberMixin:
