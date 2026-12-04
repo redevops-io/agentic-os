@@ -1574,7 +1574,9 @@ class MissionRuntime:
         Safety: everything is validated before anything changes; the ledger's atomic transition decides (the first resolver wins, a
         conflicting second one gets `ReconciliationConflict`); the whole operation holds the mission's run lock, so a concurrent run or
         a second reconciliation cannot dispatch the node twice; repeating the same decision is idempotent. Completed nodes are never
-        rerun. `resume=False` leaves the mission PAUSED for the owner to resume."""
+        rerun. `resume=False` leaves the mission PAUSED for the owner to resume. So does a mission rebuilt from the log that has no
+        current resume authorization: the resolution is recorded and nothing is dispatched (it keeps waiting while another step is
+        unresolved); ``grant_resume`` and ``run`` continue it."""
         from .reconcile import ReconciliationConflict, ReconciliationError, validate_evidence  # noqa: PLC0415
         ev = validate_evidence(evidence)
         ident = self._operator_identity(mission_id, principal, actor, "reconcile")
@@ -1603,7 +1605,8 @@ class MissionRuntime:
                 if bool(prior.get("executed")) != bool(executed):
                     raise ReconciliationConflict(f"this node was already reconciled as "
                                                  f"{'executed' if prior.get('executed') else 'not executed'} by {prior.get('actor')}")
-                if resume and m.state not in terminal and not self.repo.pending_reconciliation(mission_id):
+                if (resume and m.state not in terminal and not self.repo.pending_reconciliation(mission_id)
+                        and self._may_dispatch(mission_id)):
                     return self._run_locked(mission_id)          # the same decision again: converge, never re-decide
                 return m
             node = next((n for n in plan.graph.nodes if n.id == node_id), None)
@@ -1641,6 +1644,11 @@ class MissionRuntime:
                 return m                                         # the ledger and the record are settled; nothing to resume
             if not resume:
                 self._set_state(m, MissionState.PAUSED)
+                return m
+            if not self._may_dispatch(mission_id):
+                parked = MissionState.WAITING_RECONCILIATION if self.repo.pending_reconciliation(mission_id) else MissionState.PAUSED
+                if m.state is not parked:
+                    self._set_state(m, parked)
                 return m
             return self._run_locked(mission_id)
 
@@ -3480,6 +3488,14 @@ class MissionRuntime:
             raise ResumeNotAuthorized(f"{mission_id}: the resume authorization was granted to another principal")
         if need == "reexecute" and g["action"] != "reexecute":
             raise ResumeNotAuthorized(f"{mission_id}: re-planning needs the re-execute authorization")
+
+    def _may_dispatch(self, mission_id: str) -> bool:
+        """False for a mission rebuilt from the log that has no current resume authorization."""
+        try:
+            self._require_execution_authority(mission_id)
+        except ResumeNotAuthorized:
+            return False
+        return True
 
     def grant_resume(self, mission_id: str, *, principal, ceiling, scope: str, action: str = "resume") -> dict:
         """Ask the permission plane whether ``principal`` may ``action`` (``resume`` | ``reexecute``) on ``scope`` and,
