@@ -1,0 +1,96 @@
+schema: redevops.integration-qualification/v1
+id: twenty-boundary-real-20261130
+connector: twenty
+component:
+  name: CRM boundary and Twenty adapter
+  kind: product-component
+  paths:
+  - agentic_os/integration/adapters.py
+  - agentic_os/integration/outbound.py
+  - agentic_os/integration/outbox.py
+operations:
+- name: crm.person.read / crm.opportunity.read
+  access: read
+  result: People and opportunities created outside the adapter were found by e-mail in any letter case, by contact and name, and by paging.
+- name: crm.person.upsert
+  access: write
+  result: 'One person per address: a re-delivered lead made no second person, eight concurrent upserts of one new lead ended with one person, with approval
+    per action and under a terms grant.'
+- name: crm.opportunity.create
+  access: write
+  result: Created and read back from Twenty's own REST and database; a bad reference and a missing record are definite failures.
+- name: crm.opportunity.update_stage
+  access: write
+  result: Stage changed to a stock Twenty stage and read back; a stage with no mapping is refused before any request.
+- name: person.created
+  access: webhook
+  result: Twenty delivered the event signed with HMAC-SHA256 over the millisecond timestamp, a colon and the raw body; tampered, wrong-secret and stale
+    deliveries were refused and a re-posted delivery was recognised as a duplicate.
+implementation:
+  commit: a23f5b2889fa40319b31309ae2048a4ac0725d0a
+  ref: qual/int-real-services
+  product: integration-layer
+service:
+  product: twenty
+  version: v2.54.0
+  edition: self-hosted, one workspace, one Admin API key role
+  deployment: self-hosted-throwaway
+  images:
+  - ref: twentycrm/twenty:v2.54.0@sha256:e64479a4daa9211864eb45ffdf15ce7a44a3664850dab06213105027538fce1e
+    digest: sha256:e64479a4daa9211864eb45ffdf15ce7a44a3664850dab06213105027538fce1e
+  - ref: postgres:16@sha256:5db6dac2ef5dcff512f4f00a009c3c332b9f2f28f24277175bf3e4a3d02ef83a
+    digest: sha256:5db6dac2ef5dcff512f4f00a009c3c332b9f2f28f24277175bf3e4a3d02ef83a
+  - ref: redis:7-alpine@sha256:8da19c7399dca900c6822a1cf30f9d2285585e2c4b457ff4095b0f4500054d3f
+    digest: sha256:8da19c7399dca900c6822a1cf30f9d2285585e2c4b457ff4095b0f4500054d3f
+subject: repository-code
+class: real-service-tested
+run:
+  id: '20261130'
+  date: '2026-11-30'
+  where: developer-machine
+  url: null
+  skipped: null
+  scope: one Mac with Docker Desktop, throwaway containers removed at the end, evidence kept by the operator and not published
+  passed: 54
+  failed: 0
+data: synthetic
+evidence:
+- kind: test-code
+  path: packaging/acceptance/real_services/real_twenty.py
+  commit: a23f5b2889fa40319b31309ae2048a4ac0725d0a
+- kind: test-code
+  path: packaging/acceptance/real_services/common.py
+  commit: a23f5b2889fa40319b31309ae2048a4ac0725d0a
+- kind: test-code
+  path: packaging/acceptance/real_services/twenty_setup.py
+  commit: a23f5b2889fa40319b31309ae2048a4ac0725d0a
+- kind: test-code
+  path: packaging/acceptance/real_services/compose.twenty.yml
+  commit: a23f5b2889fa40319b31309ae2048a4ac0725d0a
+- kind: test-code
+  path: packaging/acceptance/real_services/run.sh
+  commit: a23f5b2889fa40319b31309ae2048a4ac0725d0a
+- kind: test-code
+  path: tests/test_real_services_harness.py
+  commit: a23f5b2889fa40319b31309ae2048a4ac0725d0a
+- kind: public-report
+  path: docs/integrations/REAL_SERVICE_TIER.md
+  commit: a23f5b2889fa40319b31309ae2048a4ac0725d0a
+exercised_paths:
+- agentic_os/integration/adapters.py
+- agentic_os/integration/outbound.py
+- agentic_os/integration/outbox.py
+simulated:
+- the message provider (the repository's own simulator)
+limitations:
+- One instance of one Twenty version with one Admin API key role and one workspace.
+- Twenty Cloud, permission-limited roles, other versions, companies, field updates beyond stage and custom stage vocabularies were not tried.
+- A connection cut after Twenty did the work was resolved by looking the record up by its natural key; Twenty ignores idempotency keys.
+- Twenty's retry behaviour was observed once (no retry after a server error).
+- The run evidence is kept by the operator; this record names the public test code that produced it.
+public_text:
+  title: 'Twenty CRM: person and opportunity writes tested against a real Twenty'
+  verified: 'On 2026-11-30 the integration layer''s CRM boundary and Twenty adapter were run on one developer machine against a real self-hosted Twenty
+    v2.54.0 in throwaway containers, with synthetic data: 54 of 54 checks passed. They covered reading people and opportunities, creating or updating a
+    person, creating an opportunity and moving its stage (each both with a person''s approval and under a terms grant, a standing permission), the outcome
+    of a request whose answer was lost, and Twenty''s webhook for a new person. The message provider was simulated.'

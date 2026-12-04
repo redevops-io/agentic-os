@@ -9,14 +9,15 @@ networking, the local registry) removed and every image pulled from GHCR.
 
 | Layer | Services | Registry |
 |---|---|---|
-| **Operating console** | `projects-console` (the `demo.redevops.io/demo` surface) | public (GHCR) |
+| **Operating console** | `projects-console` (the `demo.redevops.io/demo` surface) | private (GHCR, access required) |
 | **Projects and dashboards** | `projects` (signed `redevops-projects` image, pinned by digest) on port 8090 | public (GHCR) |
-| **6 governed domain agents** | revenue · intelligence · finance · customer-success · content · security-compliance | public (GHCR) |
+| **6 governed domain agents** | revenue · intelligence · finance · customer-success · content · security-compliance | private (GHCR, access required) |
 | **OSS cores** | Twenty CRM · Metabase · Postiz (+ their Postgres/Redis) | public (Docker Hub) |
 | **Front door** | Caddy | public |
 
-The domain agents include the **learning + discovery** engine. All images are
-public — no registry login. The runtimes + control plane underneath install
+The domain agents include the **learning + discovery** engine. The console and
+agent images are private: pulling them needs a registry account that has been
+granted read access (`docker login ghcr.io`). The runtimes + control plane underneath install
 separately (see `/projects/core-install`).
 
 ## Prerequisites
@@ -29,17 +30,18 @@ separately (see `/projects/core-install`).
 ## Deploy
 
 ```bash
-git clone https://github.com/redevops-io/agentic-os.git
+git clone --branch v0.4.34 https://github.com/redevops-io/agentic-os.git
 cd agentic-os/deploy/apps
 
 cp .env.example .env
-# edit .env: point REDEVOPS_LLM_BASE_URL at your model, set TENANT.
+# edit .env: point REDEVOPS_LLM_BASE_URL at your model, set TENANT, set APPS_TAG=v0.4.13.
 
 # Platform secrets (TWENTY_APP_SECRET, AGENTIC_OS_APPROVAL_SECRET, OUTREACH_BASIC_AUTH) are generated
 # for you, idempotently, into ~/.config/redevops/secrets.env (Windows: .\bootstrap-secrets.ps1):
 # It also writes this installation's own database passwords and Postiz signing key into .env.
 ./bootstrap-secrets.sh               # or: make secrets
-docker compose --env-file .env --env-file ~/.config/redevops/secrets.env up -d   # public images — no login needed
+docker login ghcr.io                  # the console and agent images are private
+docker compose --env-file .env --env-file ~/.config/redevops/secrets.env up -d
 # (or simply: make up).  See docs/SECRETS.md.
 
 # watch it come up (first boot pulls images + runs DB migrations)

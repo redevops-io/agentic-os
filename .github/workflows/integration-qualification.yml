@@ -1,0 +1,50 @@
+name: integration-qualification
+
+# Checks the integration qualification manifest (qualification/integrations/). Stdlib plus PyYAML, no secrets, nothing published.
+# It needs the whole history and every branch and tag, because a record may only name a commit that is public (an ancestor of a pushed branch or a tag),
+# its evidence has to exist at that commit, and the committed snapshot's release inclusion is derived from git ancestry. See
+# docs/integrations/QUALIFICATION_MANIFEST.md.
+on:
+  pull_request:
+    paths:
+      - qualification/**
+      - docs/integrations/QUALIFICATION_MANIFEST.md
+      - tests/test_integration_qualification_manifest.py
+      - .github/workflows/integration-qualification.yml
+  push:
+    branches: [main]
+    paths:
+      - qualification/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: integration-qualification-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fetch every public branch, tag and pull request head
+        # a pull request's head commit stays public after the branch is deleted (GitHub keeps refs/pull/<n>/head)
+        run: |
+          git fetch --no-tags origin '+refs/heads/*:refs/remotes/origin/*'
+          git fetch --tags origin
+          git fetch --no-tags origin '+refs/pull/*/head:refs/remotes/origin/pull/*'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install pyyaml
+      - name: Records, git rules and the committed snapshot
+        run: python -m qualification.integrations validate --git --check-snapshot
+      - name: A merged record keeps its class, run, service, commit and evidence
+        if: ${{ github.event_name == 'pull_request' }}
+        run: python -m qualification.integrations validate --base "origin/${{ github.base_ref }}"

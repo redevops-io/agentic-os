@@ -46,6 +46,21 @@ postgres://redevops:$(RDO_PGVECTOR_PASSWORD)@{{ include "rr.fullname" . }}-pgvec
 {{- end -}}
 
 {{/*
+rr.profile: the security profile, which the chart never chooses for the operator. The render fails unless it is stated, and
+production fails without the persistent volume that holds its two databases.
+*/}}
+{{- define "rr.profile" -}}
+{{- $profile := .Values.runtime.profile | default "" | toString -}}
+{{- if not (has $profile (list "production" "development")) -}}
+{{- fail (printf "runtime.profile is required and has no default: --set runtime.profile=production (anything that acts on real systems) or --set runtime.profile=development (an evaluation, the production requirements are not enforced). Got %q" $profile) -}}
+{{- end -}}
+{{- if and (eq $profile "production") (not .Values.runtime.mission.ledger.persistent) -}}
+{{- fail "runtime.profile=production needs runtime.mission.ledger.persistent=true: the authority and used-approval databases must survive the pod" -}}
+{{- end -}}
+{{- $profile -}}
+{{- end -}}
+
+{{/*
 rr.imageRef: the ONLY way a container image reference is built in this chart.
   args: dict "image" (map: repository, digest, tag) "what" (value path, for messages)
 There is deliberately NO default image: the previously published tags (0.3.0, 0.3.1, v6) are affected by an

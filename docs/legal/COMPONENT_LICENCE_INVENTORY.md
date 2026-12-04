@@ -33,6 +33,7 @@ The longest matching path prefix decides. The last row covers root files of the 
 | `packaging/` | 1 Core (AGPL-3.0-or-later + Commons Clause) | build, signing, notice and gate tooling and the release records | F2 |
 | `packaging/notices/texts/` | 3 Third-party (own licence) | third-party licence texts, kept verbatim as collected | F3 |
 | `packaging/ui-artifacts/` | 3 Third-party (own licence) | the pinned Projects UI bundle (built output of the separate `redevops-projects` repository, with React, ReactDOM and scheduler, MIT) | F4 |
+| `qualification/` | 1 Core (AGPL-3.0-or-later + Commons Clause) | the integration qualification manifest: records, validator and generated snapshot (repository tooling, not copied into the wheel or the images) | - |
 | `scripts/` | 1 Core (AGPL-3.0-or-later + Commons Clause) | repository scripts | F2 |
 | `snap/` | 1 Core (AGPL-3.0-or-later + Commons Clause) | Snap packaging files (the strict snap is excluded from the first 0.6.0 distribution) | - |
 | `tests/` | 1 Core (AGPL-3.0-or-later + Commons Clause) | the test suite | F2 |

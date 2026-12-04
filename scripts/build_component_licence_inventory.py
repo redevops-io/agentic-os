@@ -56,6 +56,7 @@ RULES: list[tuple[str, str, str, tuple[str, ...]]] = [
     ("tests/fixtures/", NONE, "test fixtures (copies of licence files and generated listings used as test input)", ()),
     ("tests/", CORE, "the test suite", ("F2",)),
     ("conformance/", CORE, "conformance material", ()),
+    ("qualification/", CORE, "the integration qualification manifest: records, validator and generated snapshot (repository tooling, not copied into the wheel or the images)", ()),
     ("audit/", CORE, "audit records", ()),
     ("examples/", CORE, "examples", ()),
     (".github/", CORE, "CI workflows", ()),
