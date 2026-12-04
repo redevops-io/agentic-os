@@ -200,7 +200,7 @@ def verify_state(state: str) -> dict:
     from agentic_os.mission.store import EventStore
     out: dict = {}
     try:
-        st = EventStore(state + "/events.jsonl", strict=False)
+        st = EventStore(state + "/events.jsonl", strict=False, require_anchor=False)
         rep = st.check_integrity()
         out["event_log"] = {**dataclasses.asdict(rep), "chain_ok": st.verify().ok, "anchor_key": "none configured" if not os.environ.get("AGENTIC_OS_ANCHOR_KEY") else "configured"}
         if not rep.ok:

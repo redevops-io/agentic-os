@@ -100,6 +100,8 @@ def _build_app():
     from fastapi.responses import HTMLResponse
 
     app = FastAPI(title="ReDevOps Unified Desktop (P2 slice)")
+    from .service import install_integrity_handler
+    install_integrity_handler(app)
 
     @app.get("/api/connections")
     def connections():

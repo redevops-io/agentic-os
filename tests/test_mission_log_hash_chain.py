@@ -59,7 +59,8 @@ def test_legacy_unchained_records_are_counted_not_failed(tmp_path):
     path = tmp_path / "log.jsonl"
     path.write_text(json.dumps({"seq": 1, "ts": 1.0, "type": "MissionCreated", "mission_id": "m1",
                                 "payload": {}}) + "\n")
-    store = EventStore(str(path))
+    store = EventStore(str(path), strict=False)
+    store.reanchor()                                       # a log from before anchors is accepted on purpose, never by a write
     store.append("NodeDispatched", "m1", {"node_id": "n1"})
     rep = store.verify()
     assert rep.ok and rep.unchained == 1 and rep.checked == 1

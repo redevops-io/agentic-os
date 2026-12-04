@@ -1039,7 +1039,35 @@ refused until they pass one, or, outside production, until their runtime has a t
   optionally an HMAC with `AGENTIC_OS_ANCHOR_KEY`). Opening a log whose records are fewer than the anchor vouches for, or whose prefix does not
   hash to the anchored head (a re-chained edit), raises `LogIntegrityError` (or opens read-only with `strict=False`); `rehydrate` refuses to rebuild
   a mission from a log that fails `check_integrity()`. A log ahead of its anchor (a stop between append and anchor) is accepted and caught up.
-  Tests: `tests/test_event_log_anchor.py`.
+  An anchor that is missing after the store has used it, damaged or in disagreement is never replaced by a later append: the append is
+  refused. The approval ledger of governed writes also requires its anchor from the start; a ledger that never had one is adopted only by the
+  explicit `agentic-os ledger adopt-checkpoint` ([approval store recovery](APPROVAL_STORE_RECOVERY.md#a-ledger-that-never-had-a-checkpoint)).
+  Tests: `tests/test_event_log_anchor.py`, `tests/test_ledger_checkpoint.py`.
+* **A log with records and no anchor is not proven** (every opener). Trust on first use is gone: the first write used to make an anchor
+  over a log as it stood, so a cut log and a deleted anchor could not be seen. A file log with records and no anchor opens for reading,
+  proves nothing and takes no write; a new log gets an empty anchor before its first record, so a crash at any step leaves a log that opens;
+  an anchor that fails to be written is retried before the next record, and that record is refused if it still fails. Only
+  `agentic-os ledger adopt-checkpoint` (atomic, refuses while a running service has announced the log, never run by the product) or
+  `reanchor()` accept such a log. Tests: `tests/test_log_integrity_review.py`.
+* **The proof covers the whole log**, not one mission: a record's hash includes its mission id, so a per-mission check passes after only the
+  mission id of trailing records was edited. Each record is verified once when first looked at and later checks cost what was added
+  (about 0.04 ms against 0.26 s for a recomputation on a 100,000-record log). A running store judges the records it has read; bytes rewritten in
+  place under it are seen when the log is opened again. Records written before chaining are not covered by any hash and nothing detects an
+  edit to them beyond the anchor.
+* **The check is mandatory** (`integrity.require_integrity`). The mission runtime replays, resumes, approves, reconciles, compensates and
+  dispatches only from a store that proves its log's integrity at that moment; the goal loop, the governed installs, and an uninstall that reads
+  what to remove from the log, do the same before they act. Refused, in every execution profile and with the reason: a store with no `check_integrity` (including a wrapper that does
+  not forward it), a file log opened without its anchor, a failed check, or a check that cannot run. There is no opt-out. Reading a log
+  (lists, timelines, drill-down) is not refused. **The DuckDB and Postgres event backends keep no chain or anchor, so a runtime on either
+  one records and reads but does not run missions**; use the JSONL `EventStore` (`MISSION_EVENT_BACKEND=jsonl` with
+  `MISSION_EVENT_PATH`; the production assembler requires an existing writable directory and the anchor). See
+  [UPGRADING.md](UPGRADING.md). Tests: `tests/test_log_integrity_mandatory.py`.
+* **Log format and epoch marker** (`EventStore.seal_epoch`, `expected_epoch=`). Sealing writes one marker record that names an epoch, for
+  example at the end of a data migration. A sealed log is usable only by an opener that names its epoch, and only with its anchor; an opener
+  that names an epoch the log does not carry (an older copy put back) is refused; an unknown later format is refused. The marker line lacks
+  the fields that kernels without markers require, so they fail to load the log. This does not stop a program that does not use those fields
+  to parse the file, a writer that appends without having read the marker, or anyone who can write the file: stop old writers and remove
+  their write access when migrating.
 * **Authority store** (`SqliteEnvelopeStore`): every put, revoke and revoke_all is also written to a hash-chained `authority_log` in the same
   transaction, with the head in `<db>.chain`. The chain, the anchor and every envelope version, revocation and epoch are verified against
   each other when the store is opened, and `get` / `is_revoked` / `epoch` run an incremental check before they answer. A deleted revocation
@@ -1048,7 +1076,8 @@ refused until they pass one, or, outside production, until their runtime has a t
 * **What these do not detect:** a log or database with no anchor yet is trusted on first use; a writer who can rewrite both the log (or database)
   and its anchor, and with a key also holds the key, can make them agree again. The anchor is only as far from the writer as where it is kept
   (another file system or host, write-once storage, or a head copied into a system the log's writer cannot edit). The in-memory, DuckDB and
-  Postgres event backends and the usage ledger/leases have no anchor. The tests include a case for each limit.
+  Postgres event backends and the usage ledger/leases have no anchor. A running store checks the records it has loaded and the anchor, not
+  bytes rewritten in place under it since it loaded them (reopening does). The tests include a case for each limit.
 
 ### Uncertain outcomes: superseded executors and automatic retries
 

@@ -207,7 +207,7 @@ SCANNED = ("agentic_os", "apps", "deploy", "scripts")
 # "file::function" -> (append-shaped sites in that function, why that is safe). Anything else must use files.append_line / files.locked_append.
 ALLOWED_APPENDERS = {
     "agentic_os/_platform/files.py::locked_append": (1, "the helper itself"),
-    "agentic_os/mission/store.py::EventStore.append": (1, "the hash-chained event log: opened append and locked for the whole append (locks.locked)"),
+    "agentic_os/mission/store.py::EventStore._append": (1, "the hash-chained event log: opened append and locked for the whole append (locks.locked)"),
     "agentic_os/outcome_store.py::FileOutcomeStore.append": (1, "O_APPEND inside the store's own lock file (check-then-append under _flock)"),
     "agentic_os/agent_gateway/audit_store.py::EventStoreAuditSink.from_path": (1, "touch only: proves the path is writable; the events go through EventStore"),
     "agentic_os/context.py::Context._append": (1, "not part of this change"),

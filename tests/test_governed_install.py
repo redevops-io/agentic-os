@@ -5,7 +5,6 @@ from agentic_os.mission.types import CapabilitySpec, CapabilityManifest
 from agentic_os.mission.device_posture import DeviceFacts, derive
 from agentic_os.mission.provisioning import resolve
 from agentic_os.mission.store import EventStore
-from agentic_os.mission.event_backends import DuckDBEventStore
 from agentic_os.mission.installer import StubDeployer
 from agentic_os.mission.governed_install import (
     request_install, approve_install, execute_install, install_status,
@@ -90,12 +89,11 @@ def test_completed_install_is_idempotent():
 
 
 def test_state_survives_restart_via_durable_fold(tmp_path):
-    path = str(tmp_path / "ledger.duckdb")
-    s1 = DuckDBEventStore(path)
+    path = str(tmp_path / "ledger.jsonl")             # an install only executes from a log that can prove its integrity
+    s1 = EventStore(path)
     plan = _plan("do alpha")
     req = request_install(s1, plan)
     execute_install(s1, req.install_id, plan, deployer=_stub(), fetch=_ok_fetch,
                     has_credential=lambda n: True)
-    s1.close()
-    s2 = DuckDBEventStore(path)                          # "restart" — reopen the same ledger
+    s2 = EventStore(path)                                # "restart" — reopen the same ledger
     assert install_status(s2, req.install_id) == S_COMPLETED

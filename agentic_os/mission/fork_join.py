@@ -536,6 +536,7 @@ class ForkJoinController:
         refresh = getattr(rt.store, "refresh", None)
         if refresh:
             refresh()
+        rt._require_log_integrity(mission_id, "running a fork")
         done = self.state(mission_id, spec.fork_id)
         if done.closed:                      # already decided: only re-apply the (idempotent) mission effects
             if done.spec_digest != spec.digest():
@@ -1018,6 +1019,7 @@ class ForkJoinController:
                 break
             submitted = False
             try:                                      # the slot is released on EVERY non-submitting exit
+                rt._require_log_integrity(m.id, f"dispatching {node.capability}")   # before BranchStarted and the reservation
                 b_spec = by_id[bs.branch_id]
                 idem = branch_idempotency_key(m.id, st.fork_id, bs.branch_id, attempt)
                 with self._lock:                      # atomic: budget check + reservation + durable start

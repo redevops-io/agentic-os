@@ -17,6 +17,12 @@ Because the runtime is event-sourced, this is also the durable **log/audit stora
 separate logging system. Both drivers are optional extras (``agentic-os[duckdb]`` /
 ``agentic-os[postgres]``); importing a backend without its driver raises a clear message.
 
+**Neither backend keeps a hash chain or a tail anchor**, so neither can prove its log is complete and unmodified, and neither offers
+``check_integrity``. The mission runtime records into them and reads from them, but REFUSES to replay, resume or dispatch a side
+effect from them (``mission.integrity.require_integrity``). To run missions, use the JSONL ``EventStore`` (chain and anchor):
+``MISSION_EVENT_BACKEND=jsonl`` with ``MISSION_EVENT_PATH``. Nothing in a DuckDB file or Postgres table is deleted or converted,
+and its missions do not move to a JSONL log (docs/UPGRADING.md).
+
 Use :func:`open_event_store` (honours ``MISSION_EVENT_BACKEND``) to select one; the default
 stays the zero-dependency in-memory/JSONL store, so existing deployments are unchanged.
 """
@@ -27,10 +33,16 @@ import os
 import threading
 from typing import Any, Callable, List
 
+from .._platform import files as _files
 from .store import Event, EventStore
 from .types import to_jsonable
 
 _CREATE_MARKER = "events"
+
+#: what a refusal on a backend without a chain tells the operator to do instead
+_USE_JSONL = ("To run missions use the JSONL event log: MISSION_EVENT_BACKEND=jsonl with MISSION_EVENT_PATH set to a NEW file in an "
+              "existing writable directory (or pass store=EventStore(path)). Nothing here is deleted or converted, and the missions "
+              "recorded here do not move to that log (see docs/UPGRADING.md)")
 
 
 class _SubscriberMixin:
@@ -54,6 +66,9 @@ class _SubscriberMixin:
 
 class DuckDBEventStore(_SubscriberMixin):
     """Append-only ledger in an embedded DuckDB database (a file, or ``:memory:``)."""
+
+    INTEGRITY_UNAVAILABLE = ("the DuckDB backend keeps no hash chain and no tail anchor, so a truncated or edited log cannot be "
+                             "detected: missions can be recorded and read here, but not replayed, resumed or dispatched. " + _USE_JSONL)
 
     def __init__(self, path: str = ":memory:"):
         try:
@@ -110,6 +125,10 @@ class DuckDBEventStore(_SubscriberMixin):
 class PostgresEventStore(_SubscriberMixin):
     """Append-only ledger in Postgres, with a DB-assigned sequence so many instances can share it."""
 
+    INTEGRITY_UNAVAILABLE = ("the Postgres backend keeps no hash chain and no tail anchor, so a truncated or edited log cannot be "
+                             "detected: missions can be recorded and read here, but not replayed, resumed or dispatched until this "
+                             "backend has a hash chain (planned, not available). " + _USE_JSONL)
+
     def __init__(self, dsn: str):
         try:
             import psycopg
@@ -165,6 +184,18 @@ class PostgresEventStore(_SubscriberMixin):
             self._con.close()
 
 
+def _refuse_foreign_file(path: "str | None") -> None:
+    """Switching ``MISSION_EVENT_BACKEND`` to jsonl while the path still names the DuckDB file (or any other file) must not read it
+    as a log: an unterminated tail would be treated as a torn write and cut off by the next append."""
+    if not path or not os.path.isfile(path) or not os.path.getsize(path):
+        return
+    with open(path, "rb") as fh:
+        head = fh.read(4096).lstrip()
+    if not head.startswith(b"{"):
+        raise RuntimeError(f"{path!r} is not a JSONL event log (is the path still naming a DuckDB or other file?). It was not "
+                           "opened or changed: name a new file for the JSONL log.")
+
+
 def open_event_store(backend: str | None = None, *, path: str | None = None,
                      dsn: str | None = None):
     """Select an event-store backend. Default = the zero-dependency in-memory/JSONL store.
@@ -177,8 +208,9 @@ def open_event_store(backend: str | None = None, *, path: str | None = None,
     if backend == "memory":
         return EventStore()
     if backend == "jsonl":
-        return EventStore(path=path or os.environ.get("MISSION_EVENT_PATH")
-                          or os.environ.get("MISSION_EVENT_LOG"))
+        target = path or os.environ.get("MISSION_EVENT_PATH") or os.environ.get("MISSION_EVENT_LOG")
+        _refuse_foreign_file(target)
+        return EventStore(path=target)
     if backend == "duckdb":
         return DuckDBEventStore(path or os.environ.get("MISSION_EVENT_PATH") or ":memory:")
     if backend == "postgres":
@@ -203,24 +235,57 @@ def build_event_store(store_path: str | None = None):
     return EventStore(path=store_path or os.environ.get("MISSION_EVENT_LOG"))
 
 
-_DURABLE_BACKENDS = ("duckdb", "postgres")
+_DURABLE_BACKENDS = ("jsonl", "duckdb", "postgres")
+
+
+def _production_log(store_path: "str | None") -> EventStore:
+    """The JSONL log for a production assembler: an explicit file, in a directory that exists and can be written (the anchor is
+    replaced there after every append), WITH its anchor. Anything else stops startup with what to do."""
+    path = store_path or os.environ.get("MISSION_EVENT_PATH") or os.environ.get("MISSION_EVENT_LOG")
+    if not path:
+        raise RuntimeError("MISSION_EVENT_BACKEND=jsonl needs the log file: set MISSION_EVENT_PATH (or pass store_path=). Without "
+                           "one the log would be held in memory and lost on restart.")
+    directory = os.path.dirname(os.path.abspath(path))
+    if not os.path.isdir(directory):
+        raise RuntimeError(f"the event log directory {directory!r} does not exist: create it on durable storage (it is not "
+                           "created for you)")
+    try:
+        fd, probe = _files.create_private_temp(directory, ".log-probe.", ".tmp")
+        os.close(fd)
+        os.unlink(probe)
+    except OSError as e:
+        raise RuntimeError(f"the event log directory {directory!r} is not writable ({type(e).__name__}): the log's anchor is "
+                           "replaced there after every append") from None
+    if os.path.exists(path) and (not os.path.isfile(path) or not os.access(path, os.R_OK | os.W_OK)):
+        raise RuntimeError(f"the event log {path!r} is not a readable and writable file")
+    store = open_event_store("jsonl", path=path)      # strict: a log that disagrees with its anchor raises LogIntegrityError
+    rep = store.check_anchor()
+    if not rep.ok:                    # includes a log with records and no anchor: it is adopted only by the explicit command
+        raise RuntimeError(f"the event log {path!r} failed its anchor check ({rep.status}): {rep.reason}")
+    if rep.status == "unanchored":
+        store.reanchor()              # a new log: its anchor exists, and is proven writable, before the first record
+    return store
 
 
 def build_durable_event_store(store_path: str | None = None, dsn: str | None = None):
     """Select a DURABLE event-store backend for a production assembler — **fail closed** if none is configured.
 
-    Production reproducibility demands an EXPLICIT choice: ``MISSION_EVENT_BACKEND`` must be ``duckdb``
-    (recommended single-node) or ``postgres`` (shared / HA). We deliberately never pick a backend from
+    Production reproducibility demands an EXPLICIT choice: ``MISSION_EVENT_BACKEND`` must be ``jsonl``, ``duckdb`` or
+    ``postgres``. **Only ``jsonl`` can run missions**: it needs ``MISSION_EVENT_PATH`` (or ``store_path``) in an existing writable
+    directory and keeps its anchor. ``duckdb`` and ``postgres`` are accepted to record and read, and refuse replay, resume and
+    dispatch (module docstring). We deliberately never pick a backend from
     whichever driver happens to be importable — *same code + different installed extras must not mean
-    different persistence semantics*, which would defeat deterministic replay. ``memory`` / ``jsonl`` are
-    development-only and are rejected here; inject an explicit ``store=`` for a test/embedded runtime.
+    different persistence semantics*, which would defeat deterministic replay. ``memory`` is
+    development-only and is rejected here; inject an explicit ``store=`` for a test/embedded runtime.
     """
     raw = os.environ.get("MISSION_EVENT_BACKEND")
     backend = (raw or "").lower()
     if backend not in _DURABLE_BACKENDS:
         got = repr(raw) if raw else "unset"
         raise RuntimeError(
-            "a production runtime needs an explicit durable event-store backend: set "
-            "MISSION_EVENT_BACKEND=duckdb (recommended single-node) or MISSION_EVENT_BACKEND=postgres "
-            f"(shared / HA) [got {got}]. memory/jsonl are development-only; pass store= to inject one.")
+            "a production runtime needs an explicit durable event-store backend: set MISSION_EVENT_BACKEND=jsonl and "
+            f"MISSION_EVENT_PATH=<file in an existing writable directory> [got {got}]. memory is development-only; pass store= "
+            "to inject one. duckdb and postgres are accepted to record and read, but cannot run missions.")
+    if backend == "jsonl":
+        return _production_log(store_path)
     return open_event_store(backend, path=store_path, dsn=dsn)

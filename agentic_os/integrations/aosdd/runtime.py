@@ -154,6 +154,7 @@ class AosddMissionRuntime(MissionRuntime):
         lock, which the base then takes again (it is re-entrant), so two concurrent re-sends cannot both pass."""
         if mission_id in self._plans:
             with self._run_lock(mission_id):
+                self._require_log_integrity(mission_id, "reconciling a step")        # before the operation ledger or any record changes
                 node = next((n for n in self._plans[mission_id].graph.nodes if n.id == node_id), None)
                 if node is not None and node.capability in WRITE_CAPS and any(p["node_id"] == node.id for p in self.repo.pending_reconciliation(mission_id)):
                     if executed:
@@ -281,6 +282,7 @@ class AosddMissionRuntime(MissionRuntime):
 
     # ---- compensation of an effect that exists but never committed (read-back rejected it) ---------------------------------------------------------
     def _saga(self, m, plan, world, *, authorizer=None) -> None:
+        self._require_log_integrity(m.id, "compensation")       # before an undo is sent for an effect that never committed
         self._undo_uncommitted(m, plan, authorizer)
         super()._saga(m, plan, world, authorizer=authorizer)
 
@@ -470,6 +472,7 @@ class Runner:
         """The approver approves THE HASH THEY REVIEWED. A hash that is not the plan's current hash is refused and nothing is recorded as approved."""
         self._who(principal, "approve")
         self._ensure_live(mission_id, principal)
+        self.rt._require_log_integrity(mission_id, "approving the plan")        # before a token or a write grant is made
         plan = self.plan(mission_id)
         if plan_sha256(plan) != plan["plan_sha256"] or plan["plan_sha256"] != plan_sha256_seen:
             self.svc.emit("AosddApprovalRefused", mission_id, {"principal": principal.record(), "presented": plan_sha256_seen, "actual": plan["plan_sha256"], "reason": "plan_sha256 differs"})
@@ -500,6 +503,7 @@ class Runner:
     def resume(self, mission_id: str, *, principal, reason: str = ""):
         self._who(principal, "resume")
         self._ensure_live(mission_id, principal)
+        self.rt._require_log_integrity(mission_id, "resuming")
         self.svc.emit("AosddResumeRequested", mission_id, {"principal": principal.record(), "reason": reason, "owner": self.svc.owner})
         return self.rt.run(mission_id, principal=principal)
 
@@ -510,6 +514,7 @@ class Runner:
         cannot be read completely the answer is "cannot decide" and nothing changes."""
         self._who(principal, "reconcile")
         self._ensure_live(mission_id, principal)
+        self.rt._require_log_integrity(mission_id, "reconciling a step")        # before the operation ledger or any record changes
         plan = self.plan(mission_id)
         st = step_of(plan, step)
         actor = principal.id
@@ -560,6 +565,7 @@ class Runner:
         that residual risk, on the record."""
         self._who(principal, "redispatch")
         self._ensure_live(mission_id, principal)
+        self.rt._require_log_integrity(mission_id, "re-sending a step")
         st, node = self._pending_uncertain(mission_id, step)
         if auto_retry_allowed(st["idempotency"]):
             raise RunnerError(f"{step} is provider-enforced: use reconcile (a repeat of the same op id is safe)")
@@ -576,6 +582,7 @@ class Runner:
         if len(str(reason).strip()) < 8:
             raise RunnerError("accepting an uncertain outcome needs a stated reason")
         self._ensure_live(mission_id, principal)
+        self.rt._require_log_integrity(mission_id, "accepting an uncertain outcome")      # before the operation ledger changes
         st, node = self._pending_uncertain(mission_id, step)
         self.svc.oplog.accept_uncertain(st["op_id"], f"{principal.id}: {reason}")
         self.svc.emit("AosddUncertainAccepted", mission_id, {"step": step, "op_id": st["op_id"], "principal": principal.record(), "reason": reason,
@@ -588,5 +595,6 @@ class Runner:
         `mission.<tenant>.compensate`, a stated reason, re-checked before every step's undo). Never automatic after a halt."""
         self._who(principal, "compensate")
         self._ensure_live(mission_id, principal)
+        self.rt._require_log_integrity(mission_id, "compensation")
         self.svc.emit("AosddCompensationRequested", mission_id, {"principal": principal.record(), "reason": reason})
         return self.rt.compensate(mission_id, principal=principal, ceiling=identity.RoleCeiling(), reason=reason, scope=self.svc.cfg.tenant)
