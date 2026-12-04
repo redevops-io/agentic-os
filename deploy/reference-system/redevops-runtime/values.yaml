@@ -21,6 +21,11 @@ runtime:
     # After the fixed image is published AND verified (signature + attestations), the default becomes its digest in a
     # follow-up commit (see docs/release/CONTAINER_ACCEPTANCE_CRITERIA.md, section "When the fixed image is public").
     pullPolicy: IfNotPresent
+  # ── security profile: REQUIRED, NO DEFAULT (the image refuses to start without one; the render fails while this is empty) ──
+  #   production   anything that acts on real systems. The authority and used-approval databases are kept on the ledger volume,
+  #                so runtime.mission.ledger.persistent must stay true.
+  #   development  an evaluation: the production requirements are not enforced.
+  profile: ""
   replicas: 1
   # Name of an EXISTING Secret holding the key AGENTIC_OS_CONTROL_TOKEN (a long random value; never put it in values).
   # The runtime's mutating routes answer 503 until it is set, then require `Authorization: Bearer <token>`; /health (the

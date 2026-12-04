@@ -6,6 +6,7 @@ this release failed with it — that is the point.
 
 Runtime service:   {{ include "rr.fullname" . }}:{{ .Values.runtime.http.port }}   (HTTP{{ if .Values.runtime.grpc.enabled }} + gRPC {{ .Values.runtime.grpc.port }}{{ end }}; {{ .Values.runtime.service.type }}, no Ingress)
 Runtime image:     {{ include "rr.runtimeImage" . }}
+Security profile:  {{ include "rr.profile" . }}{{ if eq (include "rr.profile" .) "development" }} (the production requirements are not enforced){{ end }}
 Retrieval:         {{ .Values.retriever.backend }}{{ if and (eq .Values.retriever.backend "pgvector") .Values.retriever.pgvector.bundled.enabled }} (bundled pgvector){{ end }}
 Model endpoint:    {{ include "rr.modelEndpoint" . | default "(none — missions still run; narration/answer arms disabled)" }}
 {{- if .Values.model.server.enabled }}

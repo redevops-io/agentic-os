@@ -20,6 +20,26 @@ git fetch --tags && git tag --sort=-v:refname | head -3
 gh release list --repo redevops-io/agentic-os --limit 5
 ```
 
+## Branches
+
+`main` is the only development branch. **Every change lands on `main` through a pull request**: features, fixes, version
+bumps, freeze pins, and fixes made while a desktop release is in progress.
+
+`release/0.6.0` is the branch the desktop signing and publication workflows run from. **It only ever fast-forwards from
+`main`**, to a commit that is already on `main`. It takes no pull request, no merge, no cherry-pick, no commit of its own and
+no force push. There is no freeze-time exception.
+
+```bash
+git fetch origin
+C="$(git rev-parse origin/main)"                          # or an earlier commit on main
+git merge-base --is-ancestor "$C" origin/main             # it is on main
+git merge-base --is-ancestor origin/release/0.6.0 "$C"    # and this is a fast-forward
+git push origin "$C:refs/heads/release/0.6.0"             # never with --force
+```
+
+A fix needed during a release therefore brings with it everything merged to `main` before it. When that is not acceptable,
+hold other merges to `main` until the release is done.
+
 ## The release script
 
 **Cut and verify kernel releases with `scripts/cut_release.py`**, run with the kernel's Python environment (it also needs
@@ -38,6 +58,11 @@ python3 scripts/cut_release.py publish   vX.Y.Z --commit $C --notes NOTES.md # b
 python3 scripts/cut_release.py verify    vX.Y.Z                              # the published assets: run before deploying from a release
 ```
 
+`NOTES.md` is written by hand and is published as the release text, so scan it first, with the private denylist set
+(`PRIVACY_DENYLIST_FILE=<file> python3 scripts/release/privacy_scan.py scan --require-denylist NOTES.md`). That step is a
+procedure: `cut_release.py publish` does not run it. Never use GitHub's generated notes (`--generate-notes`,
+`generate_release_notes`): they name the pull-request authors and are written after any scan.
+
 `publish` makes the release public only after the assets downloaded back from the draft match their checksum, hold what
 the tagged source builds and run in WebAssembly Python. It then builds and signs the images and waits for success. If the
 image run fails after publication, fix the cause and run `images vX.Y.Z` (the build is of the tag).
@@ -53,9 +78,13 @@ The checklist below covers preparing the version (steps 1 to 3); the script repl
    In the same PR set `ARG KERNEL_REF=vX.Y.Z` in every `apps/*/Dockerfile` and the pin in
    `apps/infra/requirements.txt` (`tests/test_app_dockerfiles.py` enforces they equal the pyproject version).
    Merge it.
+   Between releases `main` carries the next version as `X.Y.Z.devN` (also in `agentic_os.__version__` and the two
+   `uv.lock` files), never the number of a published release: pip skips an install whose version it already has. A
+   development version is not tagged, and `KERNEL_REF` and `apps/infra/requirements.txt` keep the last published tag.
 4. Release the merge commit with the script above (`candidate`, `check`, `publish`). It tags, creates the release as a
-   draft, checks the downloaded assets, publishes and builds the images from the tag. Do not use an `apps-v*` tag: that
-   prefix triggers the desktop-launcher build (`.github/workflows/native-packaging.yml`).
+   draft, checks the downloaded assets, publishes and builds the images from the tag. Pushing a `v*` tag also starts
+   `.github/workflows/native-packaging.yml`, an unsigned build of the installers kept as workflow artifacts: it creates no
+   release and publishes nothing.
 5. If the script stops, fix the cause and run the same command again: an existing tag at that commit is reused, never moved.
 6. `cut_release.py verify vX.Y.Z` before deploying from the release.
 7. Bump the `agentic-os` tag pins in downstream repos separately, via their own PRs.
@@ -92,5 +121,6 @@ or an SBOM is missing or differs. Do not point the download page at a release un
 
 - The GitHub "Latest release" is `v0.3.7`; tags `v0.3.8` through `v0.3.27` have no Release object.
   Creating the next release with `--latest` fixes the badge. Backfilling the intermediate tags is optional
-  (`gh release create vA.B.C --verify-tag --generate-notes --latest=false`).
+  (write a notes file by hand, scan it as above, then `gh release create vA.B.C --verify-tag --notes-file NOTES.md --latest=false`;
+  not `--generate-notes`, which names the pull-request authors).
 - `pyproject.toml` is at `0.2.4`. Releasing the next version per the checklist above brings it in line.

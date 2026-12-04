@@ -1,0 +1,53 @@
+schema: redevops.integration-qualification/v1
+id: chatwoot-w2-adapter-fixture
+connector: chatwoot
+component:
+  name: Chatwoot adapter and workflow W2, omnichannel customer communication
+  kind: product-component
+  paths:
+  - agentic_os/integration/chatwoot_adapter.py
+  - agentic_os/integration/w2.py
+  - agentic_os/integration/w2_receiver.py
+  - agentic_os/integration/w2_service.py
+operations:
+- name: message_created webhook
+  access: webhook
+  result: Deliveries produced by the Chatwoot simulator with the documented signature were verified and turned into interaction events; a duplicate delivery
+    gave one message and one reply.
+- name: private note, reply, assignment and status
+  access: write
+  result: Written through the adapter to the Chatwoot simulator only after a person's approval of exactly that text, or under a standing permission for
+    a routine class.
+implementation:
+  commit: 1ec7d35b159f58d6df7a178dfe18b21060990de0
+  ref: feat/int-w2-chatwoot
+  product: integration-layer
+service: null
+subject: repository-code
+class: fixture-tested
+run: null
+data: synthetic
+evidence:
+- kind: test-code
+  path: tests/test_w2_boundary.py
+  commit: 1ec7d35b159f58d6df7a178dfe18b21060990de0
+- kind: test-code
+  path: tests/test_w2_webhooks.py
+  commit: 1ec7d35b159f58d6df7a178dfe18b21060990de0
+- kind: test-code
+  path: tests/test_w2_workflow.py
+  commit: 1ec7d35b159f58d6df7a178dfe18b21060990de0
+- kind: test-code
+  path: tests/test_w2_entry_points.py
+  commit: 1ec7d35b159f58d6df7a178dfe18b21060990de0
+simulated:
+- Chatwoot (the repository's own simulator)
+- the customer's channel (WhatsApp, Messenger, Instagram, Telegram, e-mail)
+limitations:
+- This adapter has not had its own real-service run, so it is not qualified above fixture-tested.
+- The real-service run of 2026-11-30 against Chatwoot drove an adapter that lives in the test harness, not this one.
+- The webhook signature scheme is implemented as documented; against a real Chatwoot it has been checked only through the verifier in the harness run.
+public_text:
+  title: 'Chatwoot adapter for workflow W2: tested with a simulator, not yet against a real Chatwoot'
+  verified: The product's Chatwoot adapter and workflow W2 pass their tests against a Chatwoot simulator. They have not been run against a real Chatwoot,
+    so they are not qualified as working with the real service.

@@ -36,9 +36,10 @@ What the standalone image does not do, so nothing is promised that is not there:
 ## Install with Docker Compose (one host)
 
 ```bash
-git clone https://github.com/redevops-io/agentic-os.git
+git clone --branch v0.4.34 https://github.com/redevops-io/agentic-os.git
 cd agentic-os/deploy/standalone/edge-sentinel
 ./bootstrap.sh
+chmod 0444 secrets/* && docker compose up -d   # needed at v0.4.34 on Linux: the container user must be able to read the secret files
 ```
 
 `bootstrap.sh` is the one-time bootstrap. It creates `./secrets/operator_password`, `./secrets/crowdsec_bouncer_key` and `./secrets/crowdsec_machine_password` (random, mode 0600, never printed), copies `.env.example` to `.env`, starts CrowdSec, registers the bouncer key and the `edge-sentinel` watcher login in it, and starts Edge Sentinel. It never overwrites an existing secret. Afterwards:

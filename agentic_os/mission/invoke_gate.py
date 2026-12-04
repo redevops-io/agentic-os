@@ -35,7 +35,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Callable, Iterable
 
 from .approval import inputs_hash
-from .authority import Action, Decision, Verdict
+from .authority import Action, Decision, SelectorError, Verdict
 from .authority_policy import AuthorityTestPolicy
 from .integrity import IntegrityError
 from .principal import ALL_TENANTS, AuthenticatedPrincipal, default_issuer, principal_of_caller
@@ -360,6 +360,8 @@ class InvokeGate:
                     env = guard.envelopes.get(key)
                 except IntegrityError as e:
                     return _refuse("authority_integrity", f"the authority store failed its integrity check: {e}", envelope_key=key, mission_id=mission)
+                except SelectorError as e:
+                    return _refuse("authority_malformed", f"the stored authority has a malformed selector: {e}", envelope_key=key, mission_id=mission)
                 if env is None:
                     continue
                 if not self._tenant_ok(principal, env.tenant):

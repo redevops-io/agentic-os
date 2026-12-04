@@ -245,6 +245,28 @@ def test_a_tree_that_is_not_the_frozen_one_and_a_commit_that_is_not_in_the_repos
     assert any("tree_prefix" in x for x in cf.check(repo, True))
 
 
+def test_a_frozen_candidates_commit_and_tree_have_a_provenance_entry_that_git_confirms():
+    """The literal gate lives in tests/test_signing_procedure_r0prime.py, which runs on macOS only, so a freeze that forgot these two entries
+    passed CI. This holds on every system: when freeze.json names a candidate, both literals are listed and the repository's own objects agree."""
+    freeze = json.loads((SIGN_DIR / "freeze.json").read_text(encoding="utf-8"))
+    if freeze["build_commit"] == "__SET_AT_FREEZE__":
+        pytest.skip("not frozen: freeze.json holds placeholders")
+    spec = importlib.util.spec_from_file_location("_literals", SIGN_DIR / "tools" / "check_literals_against_sources.py")
+    chk = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(chk)
+    entries = {e["value"]: e for e in json.loads((SIGN_DIR / "LITERALS-PROVENANCE.json").read_text(encoding="utf-8"))["entries"]}
+    for key in ("build_commit", "tree"):
+        assert freeze[key] in entries, f"freeze.json {key} {freeze[key]} has no entry in LITERALS-PROVENANCE.json"
+    mine = [entries[freeze["build_commit"]], entries[freeze["tree"]]]
+    if not Path("/usr/bin/git").exists():
+        pytest.skip("the source check runs /usr/bin/git, as the signer's gate does")
+    assert chk.verify(mine, SIGN_DIR, REPO) == []
+    wrong = dict(mine[1], value="0" * 40, check={"type": "git_commit_tree", "commit": freeze["build_commit"], "tree": "0" * 40})
+    assert any("the tree of" in p for p in chk.verify([wrong], SIGN_DIR, REPO)), "a wrong tree must be refused"
+    other = dict(mine[0], check={"type": "git_commit_tree", "commit": "0" * 40, "tree": freeze["tree"]})
+    assert chk.verify([other], SIGN_DIR, REPO), "a check about another commit must be refused"
+
+
 def test_every_workflow_that_names_the_candidate_runs_the_freeze_check_first():
     for name in PIN_WORKFLOWS:
         assert "check_freeze.py --require-frozen" in text(name), name

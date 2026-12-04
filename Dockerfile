@@ -1,6 +1,7 @@
 # Base pinned by the index digest (python 3.12.16-slim-trixie, multi-arch: linux/amd64 + linux/arm64).
+# Re-pinned for zlib1g 1:1.3.dfsg+really1.3.1-1+deb13u1 (python:3.12-slim pushed 2026-11-28), the pin of the published 0.6.2 images (commit 9ac2a45b). Previous pin: sha256:4840d514c583a4d3d8cad3940e68dee6f0f6f3635c12fcd0a3d74c21a5b93a54.
 # Bump deliberately: docker buildx imagetools inspect python:3.12-slim
-FROM python:3.12-slim@sha256:4840d514c583a4d3d8cad3940e68dee6f0f6f3635c12fcd0a3d74c21a5b93a54
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 WORKDIR /app
 # Reproducible builds: pass --build-arg SOURCE_DATE_EPOCH=<unix time> (and --output ...,rewrite-timestamp=true).
 # Python then writes checked-hash .pyc files instead of mtime-stamped ones; unset, nothing changes.

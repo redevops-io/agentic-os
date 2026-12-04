@@ -111,6 +111,40 @@
           ".github/workflows/windows-signing-r0prime-arm64.yml"
         ]
       }
+    },
+    {
+      "value": "15b8afb91671c908cdd6434bc4448166e85494fc",
+      "kind": "git-commit",
+      "meaning": "build_commit of the 0.1.10 candidate named at freeze: the merge commit of pull request #1009 into release/0.6.0 (parents 58082c11 and a316bca4); packaging/identity.json at that commit says version 0.1.10",
+      "source": "this repository's git objects; freeze commit 4af9b2d0 set it in freeze.json and as BUILD_COMMIT in the five workflows listed in check_freeze.py; native-packaging run 47001636314 was dispatched on this commit",
+      "check": [
+        {
+          "type": "git_commit_tree",
+          "commit": "15b8afb91671c908cdd6434bc4448166e85494fc",
+          "tree": "32478bcb155d1797a1df9c897a1ae05b87bd35f2"
+        },
+        {
+          "type": "repo_text_in_files",
+          "files": [
+            ".github/workflows/windows-prebuild-r0prime.yml",
+            ".github/workflows/windows-prebuild-r0prime-arm64.yml",
+            ".github/workflows/windows-signing-r0prime.yml",
+            ".github/workflows/windows-signing-r0prime-arm64.yml",
+            ".github/workflows/release-publish.yml"
+          ]
+        }
+      ]
+    },
+    {
+      "value": "32478bcb155d1797a1df9c897a1ae05b87bd35f2",
+      "kind": "git-tree",
+      "meaning": "the tree of build_commit 15b8afb9 (freeze.json tree; the workflows pin its first eight characters as TREE_PREFIX)",
+      "source": "`git rev-parse <build_commit>^{tree}` in this repository; check_freeze.py --require-frozen compares the same two values before any prebuild, signing or publication run",
+      "check": {
+        "type": "git_commit_tree",
+        "commit": "15b8afb91671c908cdd6434bc4448166e85494fc",
+        "tree": "32478bcb155d1797a1df9c897a1ae05b87bd35f2"
+      }
     }
   ],
   "not_in_these_files": [

@@ -213,14 +213,21 @@ def test_compliance_dockerfile_copies_every_file_the_app_reads_at_runtime():
 
 
 # ---- image hygiene: pinned base, non-root, healthcheck, kernel tag matches the repo ---------------------
-def _repo_version():
-    m = re.search(r'^version\s*=\s*"(\d+\.\d+\.\d+)"', (REPO / "pyproject.toml").read_text(), re.M)
-    assert m, "pyproject.toml version not found"
-    return tuple(int(x) for x in m.group(1).split("."))
+def _pinned_kernel_tag():
+    """The tag the app images install. A release version pins its own tag. A development version (``X.Y.Z.devN``, which is never tagged)
+    keeps the newest published one, the first ``## vX.Y.Z`` heading of CHANGELOG.md."""
+    m = re.search(r'^version\s*=\s*"(\d+\.\d+\.\d+)(\.dev\d+)?"', (REPO / "pyproject.toml").read_text(), re.M)
+    assert m, "pyproject.toml version is neither X.Y.Z nor X.Y.Z.devN"
+    if not m.group(2):
+        return "v" + m.group(1)
+    published = re.findall(r"^## v(\d+\.\d+\.\d+)\b", (REPO / "CHANGELOG.md").read_text(), re.M)
+    assert published, "CHANGELOG.md names no published release"
+    newest = max(published, key=lambda v: tuple(int(x) for x in v.split(".")))
+    return "v" + newest
 
 
 def test_kernel_ref_matches_repo_version_tag():
-    want = "v%d.%d.%d" % _repo_version()
+    want = _pinned_kernel_tag()
     refs = _kernel_refs()
     assert set(refs.values()) == {want}, f"KERNEL_REF should be {want} in every app Dockerfile: {refs}. Release procedure: bump pyproject version and every Dockerfile KERNEL_REF (plus apps/infra/requirements.txt) together in the release PR, then tag after merge (docs/RELEASING.md)."
 
@@ -228,7 +235,7 @@ def test_kernel_ref_matches_repo_version_tag():
 def test_infra_requirements_kernel_pin_matches_repo_version_tag():
     req = (APPS / "infra/requirements.txt").read_text()
     m = re.search(r"agentic-os\s*@\s*\S*?/(v\d+\.\d+\.\d+)\.tar\.gz", req)
-    assert m and m.group(1) == "v%d.%d.%d" % _repo_version()
+    assert m and m.group(1) == _pinned_kernel_tag()
 
 
 @pytest.mark.parametrize("df", _all_dockerfiles(), ids=lambda p: p.parent.name)

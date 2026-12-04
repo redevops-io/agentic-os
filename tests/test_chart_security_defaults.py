@@ -185,10 +185,15 @@ class TestStaticDefaults:
 
 
 def _base_sets(extra_values: dict | None = None) -> list[str]:
-    sets = ["runtime.image.digest=" + DIGEST]
+    sets = ["runtime.image.digest=" + DIGEST, "runtime.profile=development"]
     if "permissions" in _values():                       # the main line still requires the grant-store key Secret
         sets.append("permissions.keySecret=perm-key")
     return sets
+
+
+def _without_image() -> list[str]:
+    """Everything the render needs except the image reference."""
+    return [s for s in _base_sets() if not s.startswith("runtime.image.")]
 
 
 def _run(sets=(), *, base=True, release="rel", ns="apps") -> subprocess.CompletedProcess:
@@ -243,17 +248,16 @@ def _effective(spec, c, key):
 @needs_helm
 class TestNoDefaultImage:
     def test_render_fails_without_any_image_reference_with_a_clear_message(self):
-        err = render_fails(base=False, sets=["permissions.keySecret=perm-key"] if "permissions" in _values() else [])
+        err = render_fails(base=False, sets=_without_image())
         assert "runtime.image.digest" in err and "required" in err and "no default" in err.lower()
 
     def test_the_failure_is_the_image_and_not_something_else(self):
-        err = render_fails(base=False, sets=["permissions.keySecret=perm-key"] if "permissions" in _values() else [])
+        err = render_fails(base=False, sets=_without_image())
         assert "runtime.image.tag" in err
 
     @pytest.mark.parametrize("tag", ["latest", "v6", "0.3.1", "0.3.0", "stable", "main", "1", "v1.2.3", ""])
     def test_floating_or_vulnerable_tags_are_refused(self, tag):
-        base = ["permissions.keySecret=perm-key"] if "permissions" in _values() else []
-        err = render_fails(base=False, sets=base + [f"runtime.image.tag={tag}"])
+        err = render_fails(base=False, sets=_without_image() + [f"runtime.image.tag={tag}"])
         assert "runtime.image" in err
 
     @pytest.mark.parametrize("digest", VULN_DIGESTS)
@@ -270,7 +274,7 @@ class TestNoDefaultImage:
         assert c["imagePullPolicy"] == "IfNotPresent"
 
     def test_a_version_tag_is_accepted_and_the_digest_wins_when_both_are_set(self):
-        _, _, c = _runtime(render(base=False, sets=["runtime.image.tag=0.5.0"] + (["permissions.keySecret=k"] if "permissions" in _values() else [])))
+        _, _, c = _runtime(render(base=False, sets=["runtime.image.tag=0.5.0", "runtime.profile=development"] + (["permissions.keySecret=k"] if "permissions" in _values() else [])))
         assert c["image"] == "ghcr.io/redevops-io/redevops-runtime:0.5.0"
         _, _, c = _runtime(render(["runtime.image.tag=0.5.0"]))
         assert c["image"].endswith("@" + DIGEST)

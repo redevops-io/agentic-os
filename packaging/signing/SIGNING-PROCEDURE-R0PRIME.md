@@ -395,6 +395,7 @@ In the repository these are placeholders (`__SET_AT_FREEZE__`). At freeze, set a
 6. The pinned tools that open the repackaged archives (credential-free jobs `verify-containers` and `verify-signed`, both architectures): 7-Zip 26.06, `7z2606-x64.exe` sha256 `9b697f65ecc2d9b0152f5ee96d72dde522a7827690349d9307935dacf40f42ec` and
    `7z2606-arm64.exe` sha256 `036a00d478ef81f4b4b85fb37b0f934d558341f3f51aa7d36d2a26454740e625` (the digests GitHub publishes for the ip7z/7zip release). At a freeze check that the version is still at least 25.00 (see the 7-Zip limit below) and, if it is changed,
    change both hashes in both workflows in one change. The credentialed jobs pin the JDK (sha256 `dc6db734...`) and jsign 7.6; the venv is `signing-venv.lock`.
+7. `packaging/signing/LITERALS-PROVENANCE.json`: one entry for `build_commit` and one for `tree` (check type `git_commit_tree`), replacing the entries of the previous freeze. Verify what the commit is before writing them.
 
 A guard refuses a run if any pin is a placeholder, if the five workflows and `freeze.json` disagree, or if the commit is not in the repository or its tree is not the frozen one (`tests/test_windows_signing_workflows.py`).
 
