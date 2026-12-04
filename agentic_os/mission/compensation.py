@@ -501,6 +501,12 @@ def fold_compensation(events: Iterable[Any]) -> dict[str, dict]:
         elif t == EV_SKIPPED:
             cur.update(status="skipped", reason=p.get("reason", ""))
         elif t == EV_DENIED:
+            if cur["status"] == "requested" and cur["attempts"] and not cur.get("uncertain"):
+                # refused before anything was sent (a limit that is full): the attempt it was recorded for is returned, so a
+                # refusal is never counted against the attempts a person has to retry with
+                cur.get("_seen", set()).discard(("a", cur["attempt"]))
+                cur["attempts"] -= 1
+                cur["attempt"] = cur["attempts"]
             cur.update(status="denied", reason=f"{p.get('rule', '')}: {p.get('reason', '')}".strip(": "))
     for v in out.values():
         v.pop("_seen", None)

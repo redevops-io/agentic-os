@@ -1590,6 +1590,113 @@
     },
     "why": "a restart surfaces it to a person instead of leaving it or sending it"
    }
+  },
+  {
+   "id": "DS-C16",
+   "title": "revoked authority, owner issues an undo authorization, retry",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      },
+      {
+       "capability": "compensate:w.*"
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "forward": "applied",
+    "history": "denied",
+    "revoked_before_request": true,
+    "undo_authorization": true
+   },
+   "request": "retry",
+   "expect": {
+    "decision": "dispatch",
+    "rule": null,
+    "sends": 1,
+    "reservation": {
+     "attempt": 1,
+     "state": "settled"
+    },
+    "why": "the owner's separate, expiring, undo-only authorization allows the undo; the revocation stays in place"
+   }
+  },
+  {
+   "id": "DS-C17",
+   "title": "revoked authority, a newer authority version, retry",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      },
+      {
+       "capability": "compensate:w.*"
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "forward": "applied",
+    "history": "denied",
+    "revoked_before_request": true,
+    "newer_version": true
+   },
+   "request": "retry",
+   "expect": {
+    "decision": "refuse",
+    "rule": "revoked",
+    "sends": 0,
+    "reservation": {
+     "attempt": 1,
+     "state": "none"
+    },
+    "why": "a newer authority version never lifts a revocation"
+   }
+  },
+  {
+   "id": "DS-C18",
+   "title": "the operator reports the undo changed nothing",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      },
+      {
+       "capability": "compensate:w.*"
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "forward": "applied",
+    "history": null,
+    "undo_reports": "not_applied"
+   },
+   "request": "saga",
+   "expect": {
+    "decision": "dispatch",
+    "rule": null,
+    "sends": 1,
+    "reservation": {
+     "attempt": 1,
+     "state": "released"
+    },
+    "why": "nothing was applied, so the undo's reservation is returned"
+   }
   }
  ]
 }

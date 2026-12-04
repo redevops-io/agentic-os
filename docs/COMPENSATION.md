@@ -179,8 +179,23 @@ with `_node = {node}:undo` so a signed token is bound to the compensation, never
 * **Reservation.** With an authority envelope, each undo takes a ledger reservation at dispatch under its `compensate:` grant
   (`CompensationAuthorized.lease_id`), counted against the envelope's action, spend, token, call, amount and rate limits like a
   forward step; a full limit refuses it. A recorded `CompensationApproved` satisfies a per-action `ESCALATE` of that grant; nothing
-  satisfies a `DENY`. A revoked envelope cannot be un-revoked, so after a revocation the effect is removed outside the runtime and
-  recorded with `acknowledge` or `verify_manually`.
+  satisfies a `DENY`. The reservation is returned (released) when nothing was sent: the process stopped before the undo was dispatched,
+  or the operator reports `not_applied`. A refusal is not an attempt: an undo refused by a full limit does not use up one of the
+  attempts a person can retry with. An undo that may have been sent and has no recorded result is recorded as uncertain and keeps its
+  reservation counted; a person's `retry` of it says it did not happen, returns that reservation and sends the next attempt (the
+  `CompensationRetryRequested` record lists `released_reservations`). `acknowledge` and `verify_manually` leave the reservation as it
+  is.
+* **A revocation is not lifted.** A revoked envelope stays revoked, whatever authority version is put after it: nothing a retry, an
+  approval or a newer version does makes an undo run under it. The one other source of undo authority is the owner's explicit **undo
+  authorization**, `MissionRuntime.authorize_undo(mission_id, principal=, ceiling=, reason=, ttl_s=)`: issued by an authenticated person
+  (principal kind `user`) who holds `mission.<scope>.authorize_undo` on `ceiling`, for this mission's tenant. It is an envelope of its
+  own (key `undo:<mission>:<n>`, stored and reserved in the same authority store and ledger) with `compensate:<capability>` grants for the
+  capabilities of the steps the mission has applied and no other grant, so it allows no forward action; it names those steps; it expires
+  (at most 24 hours); it allows each undo as many calls as its attempts. It is checked only when the mission's own authority refuses an
+  undo, it is recorded as `UndoAuthorizationIssued` (issuer, reason, steps, expiry, digest), and `revoke_undo_authorization(...)` (same
+  person and permission) revokes it and records `UndoAuthorizationRevoked`; issuing another is a new authorization with a new key.
+  Refused requests are recorded as `UndoAuthorizationRefused`. It is a Python API; no HTTP route issues it yet. Where no undo
+  authorization exists, a revoked mission's effect is removed outside the runtime and recorded with `acknowledge` or `verify_manually`.
 
 ## 5. Verification
 

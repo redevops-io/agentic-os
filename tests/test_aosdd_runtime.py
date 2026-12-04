@@ -726,3 +726,18 @@ def test_an_approval_forged_into_the_ledger_between_steps_halts_the_mission_befo
     halt = [e.payload for e in r.svc.store.for_mission(mid) if e.type == "AosddMissionHalted"]
     assert halt and halt[0]["rule"] == "plan_not_approved" and "signature" in halt[0]["reason"]
     assert [e for e in r.svc.store.for_mission(mid) if e.type == "AosddStepRefused" and e.payload["side_effects"] == 0]
+
+
+def test_an_uncommitted_effect_is_undone_under_a_reservation_that_is_recorded_before_it_is_closed(env):
+    env.stack.on_effect("erpnext", "POST", "/api/resource/Quotation", lambda st: [q for q in st.quotations.values() if q.get("title", "").startswith("AOSDD-")][0].update(grand_total=1.0))
+    r, mid = go(env, "UNDO-RES")
+    node = next(n for n in r.rt._plans[mid].graph.nodes if n.capability == "aosdd.erpnext.quotation_draft")
+    kinds = [e.type for e in r.svc.store.for_mission(mid) if e.payload.get("node_id") == node.id and e.type.startswith("Compensation")]
+    assert kinds == ["CompensationRequested", "CompensationAuthorized", "CompensationExecuted", "CompensationVerified"]
+    authorized = next(e.payload for e in r.svc.store.for_mission(mid) if e.type == "CompensationAuthorized" and e.payload.get("node_id") == node.id)
+    lease = r.rt.authority.lease(f"{mid}:{node.id}:undo:a1")
+    assert authorized["lease_id"] == lease["lease_id"] and lease["state"] == "settled"
+    # an undo that is already recorded is not sent again by a later saga
+    sent = env.stack.count("erpnext", "DELETE")
+    r.rt._undo_uncommitted(r.rt._missions[mid], r.rt._plans[mid])
+    assert env.stack.count("erpnext", "DELETE") == sent

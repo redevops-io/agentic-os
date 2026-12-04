@@ -68,6 +68,7 @@ class World:
         client = InMemoryOperatorClient({
             "res.a": lambda i: {"executed": True, "a": 1}, "res.undo_a": undo,
             "res.verify": lambda i: {"verified": True, "observed": {"gone": True}}, "crm.finish": finish})
+        self.client = client
         self.rt = MissionRuntime(registry, Executor(client), planner=Plan(), store=EventStore(str(tmp_path / "events.jsonl")),
                                  authority=self.guard, authority_key=lambda m: KEY)
 

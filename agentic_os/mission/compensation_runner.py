@@ -217,7 +217,10 @@ def _compensate_node(rt, m, node, policy, forward_caps, authorizer=None) -> None
     if not decision.allowed:
         _deny(store, m, node, st, decision)
         return
-    attempt = st["attempt"] if pending_approval else (st["attempts"] + 1 if st else 1)
+    resumed = bool(st and st["status"] == "requested")       # requested, then the process stopped before anything was authorized
+    attempt = st["attempt"] if (pending_approval or resumed) else (st["attempts"] + 1 if st else 1)
+    if resumed:
+        _release_unsent(rt, f"{m.id}:{node.id}:undo:a{attempt}")
     key = f"{node.idempotency_key}:undo:{attempt}"
     cs = C.coerce(getattr(spec, "compensation", None)) if spec is not None else None
     base = {"node_id": node.id, "capability": node.capability, "undo": node.undo, "idempotency_key": key,
@@ -229,8 +232,9 @@ def _compensate_node(rt, m, node, policy, forward_caps, authorizer=None) -> None
         pass
     requires = bool(rt._compensation_requires_approval(node.capability)) if cs is not None else False
     if not pending_approval:
-        store.append(C.EV_REQUESTED, m.id, {**base, "policy": policy.value,
-                                            "reversibility": C.Reversibility.REVERSIBLE_EXPLICIT.value})
+        if not resumed:
+            store.append(C.EV_REQUESTED, m.id, {**base, "policy": policy.value,
+                                                "reversibility": C.Reversibility.REVERSIBLE_EXPLICIT.value})
         if rt.registry.get(node.undo) is None:
             store.append(C.EV_UNDECLARED_TARGET, m.id, {
                 **base, "warning": f"declared undo '{node.undo}' is not a registered capability; it will not "
@@ -259,6 +263,7 @@ def _compensate_node(rt, m, node, policy, forward_caps, authorizer=None) -> None
             return
     registered = rt._registered_undo(node.capability)
     lease_id = ""
+    not_applied = False
     if node.undo in forward_caps:
         out, reason = {"compensation_skipped": True, "undo_error": "compensation_target_is_forward_action"}, \
             f"compensation_target_is_forward_action: '{node.undo}' is also a forward action of this plan"
@@ -288,7 +293,8 @@ def _compensate_node(rt, m, node, policy, forward_caps, authorizer=None) -> None
         except Exception as e:  # noqa: BLE001 — best effort; never raise past the caller
             out, reason = {"undo_error": str(e)}, f"undo raised: {e}"
         reason = reason or _fail_reason(out)
-    sent_nothing = isinstance(out, dict) and (bool(out.get("compensation_skipped")) or is_staged(out))
+        not_applied = isinstance(out, dict) and out.get("not_applied") is True     # the operator says the undo changed nothing
+    sent_nothing = not_applied or (isinstance(out, dict) and (bool(out.get("compensation_skipped")) or is_staged(out)))
     if not reason:
         store.append(C.EV_EXECUTED, m.id, {**base, "receipt": C.receipt_for(node.id, node.undo, key, out),
                                            "result": out})
@@ -333,9 +339,28 @@ def _close_reservation(rt, lease_id: str, outcome: str) -> None:
         guard.unknown(lease_id)
 
 
+def _release_unsent(rt, lease_id: str) -> bool:
+    """Return the reservation of an undo that was never dispatched (the ledger's DISPATCHED mark is taken just before the call, so
+    a reservation still RESERVED proves nothing was sent). True when there was one."""
+    guard = rt.authority
+    rec = guard.lease(lease_id) if guard is not None and lease_id else None
+    if rec is None or rec["state"] != "reserved":
+        return False
+    guard.release(lease_id)
+    return True
+
+
 def _record_uncertain(rt, m, node_id: str, capability: str, undo: str, idempotency_key: str, attempt: int) -> None:
     """The undo was authorized and nothing says what became of it (the process stopped around the call): it may have run. It is not
-    sent again on its own; it is recorded as uncertain and waits for a person (retry, or acknowledge)."""
+    sent again on its own; it is recorded as uncertain and waits for a person (retry, or acknowledge). When the ledger shows it was
+    never dispatched, nothing was sent: the reservation is returned and the attempt is recorded as an ordinary failure, which the
+    next saga may retry."""
+    if _release_unsent(rt, f"{m.id}:{node_id}:undo:a{attempt}"):
+        reason = "not_sent: the process stopped before the compensating action was dispatched"
+        rt.store.append(C.EV_FAILED, m.id, {"node_id": node_id, "capability": capability, "undo": undo, "attempt": attempt,
+                                            "idempotency_key": f"{idempotency_key}:undo:{attempt}", "reason": reason, "result": None})
+        rt.store.append("NodeCompensationFailed", m.id, {"node_id": node_id, "undo": undo, "reason": reason, "result": None})
+        return
     reason = "outcome_unknown: the compensating action may have been sent and no result was recorded"
     rt.store.append(C.EV_FAILED, m.id, {"node_id": node_id, "capability": capability, "undo": undo, "attempt": attempt,
                                         "idempotency_key": f"{idempotency_key}:undo:{attempt}", "reason": reason, "result": None,
@@ -723,8 +748,16 @@ def intervene(rt, m, action: str, *, actor: str, reason: str = "", node_id: str 
         if not retryable:
             raise InterventionError("no failed compensation is retryable (none failed, or max attempts reached: "
                                     "acknowledge instead)")
+        released = []
+        for nid in retryable:           # a person who retries an undo that may have run says it did not: its reservation is returned
+            v = folded[nid]
+            lease_id = f"{m.id}:{nid}:undo:a{v['attempt']}"
+            rec = rt.authority.lease(lease_id) if rt.authority is not None else None
+            if v.get("uncertain") and rec is not None and rec["state"] in ("dispatched", "unknown") \
+                    and rt.authority.reconcile(lease_id, executed=False):
+                released.append(lease_id)
         rt.store.append("CompensationRetryRequested", m.id, {"actor": actor, "reason": reason, "node_ids": retryable,
-                                                             "at": now, **who})
+                                                             "at": now, **({"released_reservations": released} if released else {}), **who})
         run_saga(rt, m, plan, authorizer)
     elif action == "approve":
         v = folded.get(node_id or "")

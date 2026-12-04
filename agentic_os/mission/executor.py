@@ -382,7 +382,7 @@ class Executor:
             out = self.client.invoke(node.operator, node.undo, inputs,
                                      f"{node.idempotency_key}:undo:{int(attempt)}")
         except Exception as e:  # noqa: BLE001
-            return {"undo_error": str(e)}
+            return {"undo_error": str(e), **({"not_applied": True} if getattr(e, "not_applied", False) is True else {})}
         from .verify import result_failed, is_staged  # noqa: PLC0415
         if isinstance(out, dict) and not out.get("undo_error") and not is_staged(out) \
                 and not result_failed(out)[0]:

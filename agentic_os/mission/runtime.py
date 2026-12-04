@@ -2459,8 +2459,22 @@ class MissionRuntime:
             key = self._authority_key(m)
             if key:
                 res = guard.check_compensation(key, m.tenant, node.capability, self._compensation_args(m, node))
+                if res.verdict is Verdict.DENY:
+                    # the mission's own authority refuses (revoked, expired, no grant): the one other thing that can allow an undo
+                    # is the owner's explicit undo authorization, which is its own envelope and never lifts anything here
+                    ukey = self._undo_key_for(m, node)
+                    if ukey:
+                        ures = guard.check_compensation(ukey, m.tenant, node.capability, self._compensation_args(m, node))
+                        if ures.allowed:
+                            return ures, f"undo_authorization:{ukey}"
                 if res.rule != "no_authority":
                     return res, "envelope"
+            else:
+                ukey = self._undo_key_for(m, node)
+                if ukey:
+                    ures = guard.check_compensation(ukey, m.tenant, node.capability, self._compensation_args(m, node))
+                    if ures.allowed:
+                        return ures, f"undo_authorization:{ukey}"
         if self._production():
             return Decision(Verdict.DENY, "no_authority", "no authority envelope covers the compensation of this mission"), ""
         tp = self._active_test_policy()
@@ -2483,17 +2497,142 @@ class MissionRuntime:
         lease_id = f"{m.id}:{node.id}:undo:a{attempt}"
         spec = self.registry.get(node.undo) if node.undo else None
         cost = getattr(spec, "cost", None)
-        res = guard.authorize_compensation(
-            key, m.tenant, node.capability, self._compensation_args(m, node), lease_id=lease_id, approved=approved,
-            cost_usd=float(getattr(cost, "usd", 0.0) or 0.0), tokens=int(getattr(cost, "tokens", 0) or 0),
-            lease_meta={"kind": "compensation", "mission_id": str(m.id), "node_id": node.id, "attempt": attempt,
-                        "capability": node.undo, "forward_capability": node.capability, "side_effecting": True,
-                        "idempotency_key": f"{node.idempotency_key}:undo:{attempt}", "tenant": m.tenant})
+
+        def take(k: str):
+            return guard.authorize_compensation(
+                k, m.tenant, node.capability, self._compensation_args(m, node), lease_id=lease_id, approved=approved,
+                cost_usd=float(getattr(cost, "usd", 0.0) or 0.0), tokens=int(getattr(cost, "tokens", 0) or 0),
+                lease_meta={"kind": "compensation", "mission_id": str(m.id), "node_id": node.id, "attempt": attempt,
+                            "capability": node.undo, "forward_capability": node.capability, "side_effecting": True,
+                            "idempotency_key": f"{node.idempotency_key}:undo:{attempt}", "tenant": m.tenant, "authority_key": k})
+        res = take(key)
+        if not res.allowed and res.verdict.value == "deny":
+            ukey = self._undo_key_for(m, node)
+            if ukey:
+                ures = take(ukey)
+                if ures.allowed:
+                    return lease_id, None
         if res.allowed:
             return lease_id, None
         if res.rule == "no_authority" and not self._production():
             return "", None                      # no envelope covers the mission: ``_compensation_authority`` asked the test policy
         return "", res
+
+    # ── the owner's explicit undo authorization ───────────────────────────────────────────────────────────────────────
+    def _undo_permission(self, scope: str) -> str:
+        from ..evidence_query.authz import _SCOPE  # noqa: PLC0415
+        if not isinstance(scope, str) or not _SCOPE.match(scope):
+            raise ValueError("invalid permission scope")
+        return f"mission.{scope}.authorize_undo"
+
+    def _undo_authorization(self, mission_id: str) -> "dict | None":
+        """The latest undo authorization recorded for this mission and not revoked in the log, else None."""
+        found = None
+        for e in self.store.for_mission(mission_id):
+            if e.type == "UndoAuthorizationIssued":
+                found = dict(e.payload)
+            elif e.type == "UndoAuthorizationRevoked" and found is not None and e.payload.get("key") == found.get("key"):
+                found = None
+        return found
+
+    def _undo_key_for(self, m: Mission, node) -> str:
+        """The envelope key of the undo authorization that covers this node's undo, or ''. It covers only effects the mission had
+        applied when it was issued."""
+        auth = self._undo_authorization(m.id)
+        if not auth or node is None or node.id not in (auth.get("node_ids") or []):
+            return ""
+        return str(auth["key"])
+
+    def authorize_undo(self, mission_id: str, *, principal, ceiling, reason: str, ttl_s: float = 3600.0,
+                       scope: "str | None" = None) -> dict:
+        """The owner's explicit authorization to UNDO what this mission already applied, for the case where the mission's own authority
+        no longer allows it (revoked, expired). It is a separate envelope of its own (stored and reserved like any other, key
+        ``undo:<mission>:<n>``): grants ``compensate:<capability>`` for the capabilities of the effects the mission has applied and nothing
+        else, so it allows no forward action; it names those steps; it expires (at most 24 hours); and it is revocable
+        (:meth:`revoke_undo_authorization`). It does not lift a revocation: the mission's own authority stays revoked.
+
+        Issued only by an authenticated person (a principal of kind ``user``) who holds ``mission.<scope>.authorize_undo`` on ``ceiling``,
+        for this mission's tenant, with a stated reason. Recorded in the mission log as ``UndoAuthorizationIssued``."""
+        from .authority import AuthorityEnvelope, AutonomyBudget, COMPENSATE_PREFIX, Grant  # noqa: PLC0415
+        from .compensation import max_attempts  # noqa: PLC0415
+        from ..evidence_query.authz import allowed  # noqa: PLC0415
+        if mission_id not in self._missions:
+            raise KeyError(mission_id)
+        if self.authority is None:
+            raise CompensationNotAuthorized(f"{mission_id}: no authority guard is configured")
+        if len(str(reason).strip()) < 8:
+            raise ValueError("an undo authorization needs a stated reason of at least a few words")
+        if not 0 < float(ttl_s) <= 86400:
+            raise ValueError("an undo authorization lasts at most 24 hours")
+        with self._run_lock(mission_id):
+            ident = self._operator_identity(mission_id, principal, "", "authorize_undo")
+            if principal is None or not ident.get("authenticated"):
+                raise PrincipalRequired("authorize_undo: an authenticated person is required")
+            m = self._missions[mission_id]
+            sc = str(scope if scope is not None else (m.tenant or "default"))
+
+            def refuse(why: str):
+                self.store.append("UndoAuthorizationRefused", mission_id, {"principal": ident["principal"], "scope": sc[:64], "reason": why})
+                return CompensationNotAuthorized(f"{mission_id}: {why}")
+            if not m.tenant or sc != str(m.tenant):
+                raise refuse("scope_tenant_mismatch")
+            if getattr(principal, "kind", "") != "user":
+                raise refuse("not_a_person")
+            if ceiling is None or not allowed(ceiling, principal, self._undo_permission(sc)):
+                raise refuse("not_authorized")
+            plan = self._plans[mission_id]
+            status = self.repo.node_status(mission_id)
+            nodes = [n for n in plan.graph.nodes if status.get(n.id) == NodeState.DONE and n.side_effecting and n.undo]
+            if not nodes:
+                raise refuse("nothing_applied: the mission has no applied step with a declared undo")
+            attempts, now = max_attempts(), _time.time()
+            per_cap: dict = {}
+            usd = tokens = 0.0
+            for n in nodes:
+                per_cap[n.capability] = per_cap.get(n.capability, 0) + 1
+                cost = getattr(self.registry.get(n.undo), "cost", None)
+                usd += attempts * float(getattr(cost, "usd", 0.0) or 0.0)
+                tokens += attempts * float(getattr(cost, "tokens", 0) or 0)
+            serial = sum(1 for e in self.store.for_mission(mission_id) if e.type == "UndoAuthorizationIssued") + 1
+            key = f"undo:{mission_id}:{serial}"
+            env = AuthorityEnvelope(
+                tenant=m.tenant, principal=principal.id, mission_id=key, goal=f"undo of the applied effects of mission {mission_id}",
+                grants=tuple(Grant(COMPENSATE_PREFIX + cap, max_calls=attempts * count, covers_dynamic_risk=True)
+                             for cap, count in sorted(per_cap.items())),
+                budget=AutonomyBudget(usd=usd, tokens=int(tokens), max_actions=attempts * len(nodes)),
+                policy_version="undo-1", issued_at=now, expires_at=now + float(ttl_s))
+            self.authority.envelopes.put(env)
+            rec = {"key": key, "issuer": ident["principal"], "reason": str(reason).strip()[:500], "issued_at": now,
+                   "expires_at": env.expires_at, "node_ids": [n.id for n in nodes], "capabilities": sorted(per_cap),
+                   "envelope_digest": env.digest(), "grants_only": "compensate"}
+            self.store.append("UndoAuthorizationIssued", mission_id, rec)
+            return rec
+
+    def revoke_undo_authorization(self, mission_id: str, *, principal, ceiling, reason: str, scope: "str | None" = None) -> dict:
+        """Withdraw the mission's current undo authorization (the person and permission are the same as for issuing it). The envelope is
+        revoked in the authority store, so it is refused from then on, and the withdrawal is recorded as ``UndoAuthorizationRevoked``."""
+        from ..evidence_query.authz import allowed  # noqa: PLC0415
+        if mission_id not in self._missions:
+            raise KeyError(mission_id)
+        with self._run_lock(mission_id):
+            ident = self._operator_identity(mission_id, principal, "", "revoke_undo_authorization")
+            if principal is None or not ident.get("authenticated"):
+                raise PrincipalRequired("revoke_undo_authorization: an authenticated person is required")
+            m = self._missions[mission_id]
+            sc = str(scope if scope is not None else (m.tenant or "default"))
+            if not m.tenant or sc != str(m.tenant) or getattr(principal, "kind", "") != "user" or ceiling is None \
+                    or not allowed(ceiling, principal, self._undo_permission(sc)):
+                self.store.append("UndoAuthorizationRefused", mission_id, {"principal": ident["principal"], "scope": sc[:64], "reason": "not_authorized",
+                                                                           "action": "revoke"})
+                raise CompensationNotAuthorized(f"{mission_id}: not authorized to revoke the undo authorization")
+            auth = self._undo_authorization(mission_id)
+            if auth is None:
+                raise ValueError("this mission has no undo authorization to revoke")
+            if self.authority is not None:
+                self.authority.envelopes.revoke(auth["key"])
+            rec = {"key": auth["key"], "revoked_by": ident["principal"], "reason": str(reason).strip()[:500], "at": _time.time()}
+            self.store.append("UndoAuthorizationRevoked", mission_id, rec)
+            return rec
 
     def compensate(self, mission_id: str, *, principal, ceiling, reason: str, scope: "str | None" = None,
                    node_id: "str | None" = None) -> Mission:

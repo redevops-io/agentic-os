@@ -295,31 +295,42 @@ class AosddMissionRuntime(MissionRuntime):
             row = self.svc.oplog.get(step["op_id"])
             if not row or row["state"] != "applied":
                 continue
-            key, undo = f"{node.idempotency_key}:undo:1", UNDO[node.capability]
-            base = {"node_id": node.id, "capability": node.capability, "undo": undo, "idempotency_key": key, "attempt": 1}
+            undo = UNDO[node.capability]
+            prior = C.fold_compensation(self.store.for_mission(m.id)).get(node.id) or {}
+            if prior.get("status") in ("authorized", "executed_unverified", "compensated", "acknowledged") or prior.get("uncertain"):
+                continue                      # an undo that may have been sent, or that is already recorded, is not sent again here
+            attempt = int(prior.get("attempts") or 0) + 1
+            key = f"{node.idempotency_key}:undo:{attempt}"
+            base = {"node_id": node.id, "capability": node.capability, "undo": undo, "idempotency_key": key, "attempt": attempt}
             decision, _basis = self._compensation_authority(m, node, authorizer)       # its own authority, read now (the base's rule, same as for a completed step)
             if not decision.allowed:
                 if not any(e.type == C.EV_DENIED and e.payload.get("node_id") == node.id for e in self.store.for_mission(m.id)):
                     self.store.append(C.EV_DENIED, m.id, {"node_id": node.id, "capability": node.capability, "undo": undo, "rule": decision.rule, "reason": decision.reason,
                                                           "phase": "compensate", "effect_remains": True, "envelope_digest": decision.envelope_digest, "uncommitted": True})
                 continue
-            attempt = int((C.fold_compensation(self.store.for_mission(m.id)).get(node.id) or {}).get("attempts") or 0) + 1
+            self.store.append(C.EV_REQUESTED, m.id, {**base, "policy": "COMPENSATE_DECLARED", "reversibility": "REVERSIBLE_EXPLICIT", "uncommitted": True,
+                                                     "why": "the effect exists but the independent read-back did not verify it"})
             lease_id, refusal = self._reserve_compensation(m, node, attempt)          # current authority and a reservation at dispatch
             if refusal is not None:
                 self.store.append(C.EV_DENIED, m.id, {"node_id": node.id, "capability": node.capability, "undo": undo, "rule": refusal.rule, "reason": refusal.reason,
                                                       "phase": "compensate", "effect_remains": True, "envelope_digest": refusal.envelope_digest, "uncommitted": True})
                 continue
-            self.store.append(C.EV_REQUESTED, m.id, {**base, "policy": "COMPENSATE_DECLARED", "reversibility": "REVERSIBLE_EXPLICIT", "uncommitted": True,
-                                                     "why": "the effect exists but the independent read-back did not verify it"})
+            # recorded before it is sent, and again before the reservation is closed: a stop at any point leaves the log saying what may have happened
+            self.store.append(C.EV_AUTHORIZED, m.id, {**base, "basis": "evidence_bound_marker", "authority_basis": _basis, "forward_executed": True, "uncommitted": True,
+                                                      **({"lease_id": lease_id} if lease_id else {})})
             if lease_id and not self.authority.dispatch_once(lease_id):
+                self.store.append(C.EV_FAILED, m.id, {**base, "reason": "outcome_unknown: this attempt of the compensating action was already dispatched", "result": None, "uncertain": True})
                 continue
             out = self.client.invoke(node.operator, undo, {"result": row["result"], "_mission": m.id}, key)
-            if lease_id:
-                (self.authority.unknown if out.get("undo_error") or not out.get("undone") else self.authority.settle)(lease_id)
-            if out.get("undo_error") or not out.get("undone"):
+            failed = bool(out.get("undo_error") or not out.get("undone"))
+            if failed:
                 self.store.append(C.EV_FAILED, m.id, {**base, "reason": out.get("undo_error", "undo did not report undone"), "result": out})
+            else:
+                self.store.append(C.EV_EXECUTED, m.id, {**base, "receipt": C.receipt_for(node.id, undo, key, out), "result": out})
+            if lease_id:
+                (self.authority.unknown if failed else self.authority.settle)(lease_id)
+            if failed:
                 continue
-            self.store.append(C.EV_EXECUTED, m.id, {**base, "receipt": C.receipt_for(node.id, undo, key, out), "result": out})
             ver = self.client.invoke(node.operator, VERIFY[node.capability], {"result": row["result"], "_mission": m.id}, key + ":verify")
             if ver.get("verified") is True:
                 self.store.append(C.EV_VERIFIED, m.id, {**base, "method": "readback"})

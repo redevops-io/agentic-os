@@ -29,7 +29,8 @@ FIXTURE = json.loads((Path(__file__).parent / "dispatch_conformance.json").read_
 CASES = {c["id"]: c for c in FIXTURE["cases"]}
 KEY, TENANT = FIXTURE["model"]["envelope_key"], FIXTURE["model"]["tenant"]
 GIVEN_FIELDS = {"envelope", "log", "ledger", "reached_by", "approval_required", "revoked_before_request", "arguments",
-                "policy_deny_before_request", "forward", "history", "undo_requires_approval"}
+                "policy_deny_before_request", "forward", "history", "undo_requires_approval", "undo_authorization", "newer_version",
+                "undo_reports"}
 FID = "f1"
 
 
@@ -45,6 +46,7 @@ class Provider:
     def __init__(self):
         self.calls: list = []                    # (capability, execution claims)
         self.die_on = ""
+        self.not_applied_on = ""
         self.on_failing_step = lambda: None
 
     def invoke(self, operator, capability, inputs, idempotency_key, **kw):
@@ -52,6 +54,8 @@ class Provider:
         if capability == self.die_on:
             self.die_on = ""
             raise Crash()
+        if capability == self.not_applied_on:
+            raise NotApplied("nothing was applied")
         if capability == "w.after":
             self.on_failing_step()
             raise NotApplied("nothing was applied")
@@ -273,6 +277,8 @@ def drive_compensation(world, case):
         world.envelope({"grants": [g for g in final["grants"] if not g["capability"].startswith("compensate:")], "budget": final["budget"]})
     if history in ("authorized_without_result", "uncertain"):
         world.provider.die_on = "w.undo"
+    if given.get("undo_reports") == "not_applied":
+        world.provider.not_applied_on = "w.undo"
     if history == "executed_not_settled":
         real = rt.store.append
 
@@ -306,6 +312,11 @@ def drive_compensation(world, case):
         world.envelope(final)
     if given.get("revoked_before_request") and history is not None:
         world.envelopes.revoke(KEY)
+    if given.get("newer_version"):
+        world.envelope(final)                                    # a newer authority version, put after the revocation
+    if given.get("undo_authorization"):
+        rt.authorize_undo(m.id, principal=authn("owner", tenant=TENANT), ceiling=StaticCeiling({f"mission.{TENANT}.authorize_undo"}),
+                          reason="the owner authorizes the undo of what was applied")
     if history == "approval_required":
         assert any(e.type == "CompensationApprovalRequired" for e in rt.store.for_mission(m.id))
     before = world.provider.count("w.undo")
