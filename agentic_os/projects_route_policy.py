@@ -24,6 +24,9 @@ PROJECTS_ROUTE_POLICIES = {
     "POST /api/sidekick": P("projects.sidekick", "authority_required"),
     "POST /api/sources/propose": P("projects.propose_sources", "read_only", rationale="proposes sources from text; nothing is connected"),
     "POST /api/sources/confirm": P("projects.confirm_sources", "human_only", rationale="confirming what the system may read is a person's decision"),
+    "POST /api/sources/remove": P("projects.remove_source", "authority_required", rationale="forgets a source registered in this process; it only narrows what the system may read (desktop: the validated launch session, hosted: the control token)"),
+    "POST /api/app-directory/record-link": P("projects.app_directory_record_link", "authority_required", rationale="computes a link from configured routes, filtered by the caller's permission ceiling; nothing is stored, fetched or forwarded (in production it needs an authenticated context, as the directory does)"),
+    "POST /api/app-directory/ref-link": P("projects.app_directory_ref_link", "authority_required", rationale="validates a record reference and computes a link; nothing is stored, fetched or forwarded (in production it needs an authenticated context, as the directory does)"),
     f"POST {PREFIX}/capture": P("projects.capture", "authority_required"),
     f"POST {PREFIX}/capture/{{capture_id}}/resolve": P("projects.capture_resolve", "authority_required"),
     f"POST {PREFIX}/capture/{{capture_id}}/archive": P("projects.capture_archive", "authority_required"),
@@ -44,4 +47,18 @@ PROJECTS_ROUTE_POLICIES = {
     "POST /api/dashboards/qa/results": P("dashboards.ingest_qa", "authority_required", max_body=16_000_000),
     "DELETE /api/dashboards/qa/results": P("dashboards.ingest_qa", "authority_required"),
     f"POST {PREFIX}/today/{{item_id}}/simulate-outcome": P("projects.today_simulate_outcome", "human_only", rationale="a demo-only simulation of an outcome; never an agent's call"),
+}
+
+#: The two POST routes the Governed Agent Gateway adds when ``AGENT_GATEWAY_TOKEN`` is set (see ``mount_agent_gateway``). They are in a
+#: separate table because the routes exist only then: the Projects API merges this table into its policies exactly when the gateway is
+#: mounted, so a policy never outlives its route. Both are `read_only` for the route layer on purpose: the gateway authenticates every call
+#: itself (a static bearer compared in constant time; a missing or wrong bearer is a 401 from the gateway) and wires READ capabilities only,
+#: so the route layer has no state change to authorise. Writes, mission delegation and the sandbox are not exposed on this surface.
+AGENT_GATEWAY_ROUTE_POLICIES = {
+    "POST /api/agent-gateway/capabilities/{name}/invoke": P(
+        "projects.agent_gateway_invoke", "read_only",
+        rationale="invokes a READ capability of the governed agent gateway; the gateway authenticates the call with its own bearer, applies its permission check and egress policy, and audits it. No write capability is registered on this surface"),
+    "POST /api/agent-gateway/mcp": P(
+        "projects.agent_gateway_mcp", "read_only",
+        rationale="the gateway's MCP endpoint: every method goes through the same bearer check, permission check, egress policy and audit as the REST route, and only read capabilities are registered"),
 }

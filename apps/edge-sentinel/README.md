@@ -11,6 +11,8 @@
 
 # edge-sentinel — agent layer + SOC dashboard over a real CrowdSec core
 
+> **Status.** An independent reference application and service. It is not part of the AgenticOS desktop build (no sidecar contains it, and the launcher does not start it) and nothing in the desktop release depends on it. The only coupling is the opt-in, read-only `PROJECTS_INSPECTION_TARGET` client in the Projects API. It has no Host, Origin or CSRF protection of its own, so run it behind an authenticating front end if you expose it beyond loopback.
+
 A sibling of [`apps/billing`](../billing) (the reference vertical slice), same pattern,
 new core. It wraps the running self-hosted **CrowdSec** instance (the open-source
 detection & decision engine) with:

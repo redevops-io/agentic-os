@@ -19,6 +19,7 @@ from agentic_os.agent_gateway.registry import CapabilityRegistry as GatewayRegis
 from agentic_os.app_kit.derive import manifest_from_operator
 from agentic_os.app_kit.registry import AppRegistry, ManifestError
 from agentic_os.mission.approval import mint_approval_token
+from agentic_os.mission.authority_policy import AuthorityTestPolicy
 from agentic_os.mission.executor import Executor
 from agentic_os.mission.operator_sdk import LocalOperatorClient, Operator, capability
 from agentic_os.mission.registry import CapabilityRegistry
@@ -29,6 +30,11 @@ from agentic_os.overlays import Principal
 
 SECRET = _secrets.token_hex(24)
 TOKEN = "control-token"
+
+#: The release line's /invoke gate (invoke_gate.py) runs a side effect only for an authority-checked identity, or under an explicit, named test policy. The suite's default policy waives
+#: every approval; these tests are about the approval, so they declare one that lists the portable capabilities as callable by the test caller and waives NO approval (the same pattern as
+#: tests/test_invoke_approval_required.py).
+LISTS_BUT_DOES_NOT_WAIVE = AuthorityTestPolicy("portable-boundary-tests", "lists portable.* so the approval requirement is what is tested", allow=("portable.*",))
 
 
 class Ran:
@@ -60,6 +66,7 @@ def posture(monkeypatch, tmp_path):
     monkeypatch.setenv("AGENTIC_OS_APPROVAL_SECRET", SECRET)
     monkeypatch.setenv("AGENTIC_OS_CONTROL_TOKEN", TOKEN)
     monkeypatch.setenv("AGENTIC_OS_REPLAY_DB", str(tmp_path / "replay.db"))
+    monkeypatch.setattr(Operator, "test_policy", LISTS_BUT_DOES_NOT_WAIVE)
 
 
 # ── the trust boundary: what an external app must be to register ─────────────────────────────────────────

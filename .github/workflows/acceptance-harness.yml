@@ -1,0 +1,55 @@
+# The acceptance harnesses are trusted only as far as they are tested on the operating system they run on. This runs their tests on the four
+# machines the desktop installers are accepted on, including the negative control that makes a REAL orphaned process and requires the
+# hostile-extraction harness to report it. It builds no installer, signs nothing and publishes nothing.
+name: acceptance-harness
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/acceptance-harness.yml"
+      - "packaging/acceptance/**"
+      - "tests/test_hostile_extraction_harness.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  harness:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
+        with:
+          python-version: "3.12.10"
+          check-latest: false
+
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5
+        with:
+          version: "0.12.16"
+
+      - name: The locked environment, with the test tools
+        shell: bash
+        run: uv sync --frozen --extra dev
+
+      - name: Windows - the registry metadata script parses (PowerShell parser; the candidate run calls it on the installers)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $errs = $null; $toks = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'packaging/acceptance/registry_metadata.ps1').Path, [ref]$toks, [ref]$errs)
+          if ($errs -and $errs.Count) { $errs | ForEach-Object { "line $($_.Extent.StartLineNumber): $($_.Message)" }; throw 'packaging/acceptance/registry_metadata.ps1 does not parse' }
+          'packaging/acceptance/registry_metadata.ps1 parses'
+
+      - name: Harness tests (hostile extraction), including the real-orphan negative control on this operating system
+        shell: bash
+        run: uv run --frozen --extra dev pytest -q -rs -p no:cacheprovider tests/test_hostile_extraction_harness.py

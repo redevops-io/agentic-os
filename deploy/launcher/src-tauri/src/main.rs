@@ -1,281 +1,49 @@
-// ReDevOps desktop shell — a DELIVERY SURFACE, not a control plane. See ../DESKTOP.md.
+// ReDevOps Launcher — native shell (Tauri). Holds NO business logic.
 //
-// What this process does: remember which deployment to use (URL on disk; credential in the OS keychain), show that
-// deployment's own UI in a native window, notice when the runtime is away and say so, and add native affordances (tray,
-// deep links, window restore). What it deliberately does NOT do: approvals, scheduling, case or capture storage,
-// notification state, navigation rules, or agent execution. Those live in the one authoritative backend and the one web
-// UI, so the browser and this window can never disagree.
+// NATIVE-FIRST (decision 2026-09-13): the default one-click runs the bundled, frozen Python
+// sidecar directly — the whole control plane (missions, connectors/OAuth, proactive intelligence,
+// permissions) with NO Docker and NO system Python/Git. Docker is an ADVANCED, opt-in capability
+// (the observability combo + rootless membrane), never required to run.
 //
-// The local runtime (the frozen sidecar) and the optional Docker tier are unchanged from the original launcher.
+// SCAFFOLD — build/test on a machine with the Rust + Tauri toolchain and a GUI (see ../README.md).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod config;
-mod deeplink;
-mod health;
-mod probe;
-mod secret;
+mod about;
+mod capability;
+mod guard;
+mod launch;
+mod lifecycle;
+mod opener;
+#[cfg(unix)]
+mod signals;
 
-use config::Connection;
-use health::{Action, Monitor};
-use probe::{Http, State as Health, Status, UreqHttp};
-use secret::{KeyringStore, Secret, SecretStore, TokenCache};
-use serde::Serialize;
-use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex, RwLock};
-use tauri::{AppHandle, Manager, State, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
-use tauri_plugin_deep_link::DeepLinkExt;
+use launch::Running;
+use lifecycle::StopOutcome;
+use std::collections::HashSet;
+use std::process::Command;
+use std::sync::{Mutex, MutexGuard};
+use tauri::{Manager, State};
 
-const LOCAL_URL: &str = "http://127.0.0.1:8787";
-const WINDOW: &str = "main";
+/// Tracks the running native control-plane process TREE (bootloader + Python child) plus this launch's
+/// secret, so we can open it with a fresh launch code and stop all of it on Stop and on quit. Only a
+/// process this launcher spawned and authenticated is ever tracked.
+struct Server(Mutex<Option<Running>>);
 
-struct Shell {
-    conn_path: PathBuf,
-    /// the app's own page (connection screen); the target of "leave the deployment"
-    home: RwLock<Option<Url>>,
-    /// the configured deployment — the only http(s) origin the window may show
-    allowed: RwLock<Option<Url>>,
-    store: Arc<dyn SecretStore>,
-    /// the token is read from the OS keychain once and held here — see `secret::TokenCache`
-    tokens: TokenCache,
-    http: Arc<dyn Http>,
-    monitor: Mutex<Monitor>,
-    last: Mutex<Status>,
-    server: Mutex<Option<Child>>,
-}
+impl Server {
+    /// Poison-tolerant lock (a panicking command must not stop us from cleaning up on exit).
+    fn lock(&self) -> MutexGuard<'_, Option<Running>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
 
-type Sh<'a> = State<'a, Arc<Shell>>;
-
-// Test-only observability (cargo feature `selftest`; never in a shipped build). It lets a harness seed a connection,
-// then read what the real webview rendered, so "same Today in Chromium and the shell" is measured, not assumed.
-#[cfg(feature = "selftest")]
-macro_rules! st {
-    ($($a:tt)*) => { eprintln!("[selftest] {}", format!($($a)*)); };
-}
-#[cfg(not(feature = "selftest"))]
-macro_rules! st {
-    ($($a:tt)*) => {};
-}
-
-/// Wrap a journey script so its result reaches the harness. The deployment's page (a remote origin, no IPC) posts to the
-/// harness' local listener (fire-and-forget, no-cors); the shell's OWN pages report through IPC, because their CSP
-/// deliberately forbids talking to anything else.
-#[cfg(feature = "selftest")]
-fn selftest_wrap(script: &str, port: &str, tag: &str, ipc: bool) -> String {
-    let send = if ipc {
-        "window.__TAURI__.core.invoke('selftest_report',{payload:JSON.stringify(__m)})".to_string()
-    } else {
-        format!("fetch('http://127.0.0.1:{port}/report',{{method:'POST',mode:'no-cors',headers:{{'Content-Type':'text/plain'}},body:JSON.stringify(__m)}})")
-    };
-    format!(
-        "(async()=>{{let __m;try{{const __r=await ({script});__m={{tag:{tag},at:Date.now(),result:__r}};}}catch(e){{__m={{tag:{tag},error:String(e)}};}}{send};}})();",
-        script = script, tag = serde_json::to_string(tag).unwrap(), send = send
-    )
-}
-
-#[cfg(feature = "selftest")]
-#[tauri::command]
-fn selftest_report(payload: String) {
-    eprintln!("[selftest-report] {}", payload.replace('\n', " "));
-}
-
-fn unknown() -> Status {
-    Status { state: Health::Unavailable, detail: "Not connected yet.".into(), project: None }
-}
-
-// ── helpers ────────────────────────────────────────────────────────────────────────────────────────────────────
-
-fn state_name(s: Health) -> &'static str {
-    match s {
-        Health::Ok => "ok",
-        Health::Unavailable => "unavailable",
-        Health::Unauthenticated => "unauthenticated",
-        Health::Incompatible => "incompatible",
-        Health::Invalid => "invalid",
+    /// Take the tree out of the mutex and stop it (blocking up to the grace period).
+    fn stop(&self) -> Option<StopOutcome> {
+        let taken = self.lock().take();
+        taken.map(|running| running.stop())
     }
 }
 
-/// The keychain account for a deployment. (Selftest builds add a per-run suffix so a test run only ever touches keychain
-/// items created by the very binary under test — a rebuilt, unsigned binary is a different program to the keychain.)
-fn account(u: &Url) -> String {
-    let base = config::account_for(u);
-    #[cfg(feature = "selftest")]
-    if let Ok(s) = std::env::var("RDO_SELFTEST_ACCOUNT_SUFFIX") { return format!("{base}#{s}"); }
-    base
-}
-
-fn load_connection(sh: &Shell) -> Option<(Url, Option<Secret>)> {
-    let c = config::load(&sh.conn_path)?;
-    let url = Url::parse(&c.url).ok()?;
-    let token = sh.tokens.get(&account(&url), sh.store.as_ref());
-    Some((url, token))
-}
-
-/// Probe off the UI thread; the caller (and the window) never waits on the network.
-async fn run_probe(sh: Arc<Shell>) -> Status {
-    let Some((url, token)) = load_connection(&sh) else {
-        return Status { state: Health::Invalid, detail: "No deployment is configured.".into(), project: None };
-    };
-    let http = sh.http.clone();
-    st!("probe credential: {}", if token.is_some() { "present" } else { "absent" });     // a boolean only — never the value
-    tauri::async_runtime::spawn_blocking(move || probe::probe(http.as_ref(), &url, token.as_ref()))
-        .await
-        .unwrap_or_else(|_| Status { state: Health::Unavailable, detail: "The check was interrupted.".into(), project: None })
-}
-
-fn window(app: &AppHandle) -> Option<WebviewWindow> {
-    app.get_webview_window(WINDOW)
-}
-
-fn reveal(app: &AppHandle) {
-    if let Some(w) = window(app) {
-        let _ = w.show();
-        let _ = w.unminimize();
-        let _ = w.set_focus();
-    }
-}
-
-/// Show the app's own page, with a fixed, allowlisted state word (never data from the network).
-fn show_app_page(app: &AppHandle, sh: &Shell, state: &str) {
-    let (Some(w), Some(home)) = (window(app), sh.home.read().unwrap().clone()) else { return };
-    let mut u = home;
-    u.set_query(Some(&format!("state={state}")));
-    let _ = w.navigate(u);
-}
-
-/// Show the deployment's own UI. `hash` (already validated by `deeplink::parse`) is optional.
-fn show_deployment(app: &AppHandle, sh: &Shell, hash: Option<&str>) {
-    let (Some(w), Some(base)) = (window(app), sh.allowed.read().unwrap().clone()) else { return };
-    let target = format!("{}{}", config::base_with_slash(&base), hash.unwrap_or(""));
-    if let Ok(u) = Url::parse(&target) {
-        let on_it = w.url().map(|cur| config::same_origin(&cur, &base)).unwrap_or(false);
-        match (on_it, hash) {
-            // already showing the deployment: change only the hash — the web UI's router reacts, no reload
-            (true, Some(h)) => {
-                let _ = w.eval(&format!("window.location.hash = {};", serde_json::to_string(h).unwrap_or_else(|_| "\"\"".into())));
-            }
-            _ => {
-                let _ = w.navigate(u);
-            }
-        }
-    }
-}
-
-fn open_external(url: &str) {
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return;
-    }
-    let _ = if cfg!(target_os = "windows") {
-        Command::new("explorer").arg(url).spawn()          // no shell: a URL with & or | cannot become a command
-    } else if cfg!(target_os = "macos") {
-        Command::new("open").arg(url).spawn()
-    } else {
-        Command::new("xdg-open").arg(url).spawn()
-    };
-}
-
-fn handle_link(app: &AppHandle, sh: &Shell, link: &str) {
-    match deeplink::parse(link) {
-        Ok(hash) => {
-            reveal(app);
-            let ok = sh.last.lock().map(|s| s.state == Health::Ok).unwrap_or(false);
-            if ok { show_deployment(app, sh, Some(&hash)); } else { show_app_page(app, sh, "connect"); }
-        }
-        Err(_) => {}                                       // a malformed or hostile link is simply ignored
-    }
-}
-
-// ── commands (invoked only by the app's own page; remote pages get no IPC) ──────────────────────────────────────
-
-#[derive(Serialize)]
-struct ConnectionInfo {
-    url: Option<String>,
-    label: String,
-    has_credential: bool,
-    credential_store_available: bool,
-    status: Status,
-}
-
-#[tauri::command]
-fn connection_get(sh: Sh) -> ConnectionInfo {
-    let conn = config::load(&sh.conn_path);
-    let has_credential = conn.as_ref().and_then(|c| Url::parse(&c.url).ok())
-        .map(|u| sh.tokens.get(&account(&u), sh.store.as_ref()).is_some()).unwrap_or(false);
-    ConnectionInfo {
-        url: conn.as_ref().map(|c| c.url.clone()),
-        label: conn.map(|c| c.label).unwrap_or_default(),
-        has_credential,
-        credential_store_available: sh.store.available(),
-        status: sh.last.lock().map(|s| s.clone()).unwrap_or_else(|_| unknown()),
-    }
-}
-
-/// Validate, store the credential (keychain only), persist the address, probe, and — only if the runtime answers —
-/// open it. The token is never returned, logged, or written anywhere but the OS credential store.
-#[tauri::command]
-async fn connection_save(app: AppHandle, sh: Sh<'_>, url: String, token: Option<String>, label: Option<String>) -> Result<Status, String> {
-    let parsed = config::normalize_url(&url, &config::insecure_allowlist()).map_err(|e| e.to_string())?;
-    let account = account(&parsed);
-    if let Some(t) = token.as_deref().filter(|t| !t.trim().is_empty()) {
-        let secret = Secret::new(t.trim()).map_err(|e| e.to_string())?;
-        sh.store.set(&account, &secret).map_err(|e| e.to_string())?;     // refuses on a machine with no credential store
-        sh.tokens.put(&account, Some(&secret));                           // we just wrote it — no need to read it back
-    }
-    let conn = Connection { url: parsed.to_string(), label: label.unwrap_or_default().chars().take(60).collect() };
-    config::save(&sh.conn_path, &conn).map_err(|_| "Couldn't save the connection.".to_string())?;
-    *sh.allowed.write().unwrap() = Some(parsed);
-    sh.monitor.lock().unwrap().reset();
-    let sh_arc: Arc<Shell> = (*sh).clone();
-    let status = run_probe(sh_arc).await;
-    *sh.last.lock().unwrap() = status.clone();
-    if status.state == Health::Ok {
-        sh.monitor.lock().unwrap().observe(&status);
-        show_deployment(&app, &sh, None);
-    }
-    Ok(status)
-}
-
-#[tauri::command]
-fn connection_forget(app: AppHandle, sh: Sh) -> Result<(), String> {
-    if let Some(u) = config::load(&sh.conn_path).and_then(|c| Url::parse(&c.url).ok()) {
-        sh.store.delete(&account(&u)).map_err(|e| e.to_string())?;
-        sh.tokens.clear();
-    }
-    config::forget(&sh.conn_path);
-    *sh.allowed.write().unwrap() = None;
-    sh.monitor.lock().unwrap().reset();
-    *sh.last.lock().unwrap() = unknown();
-    show_app_page(&app, &sh, "connect");
-    Ok(())
-}
-
-#[tauri::command]
-async fn connection_probe(sh: Sh<'_>) -> Result<Status, String> {
-    let sh_arc: Arc<Shell> = (*sh).clone();
-    let s = run_probe(sh_arc).await;
-    *sh.last.lock().unwrap() = s.clone();
-    Ok(s)
-}
-
-#[tauri::command]
-fn connection_open(app: AppHandle, sh: Sh) -> Result<(), String> {
-    if sh.last.lock().map(|s| s.state == Health::Ok).unwrap_or(false) {
-        show_deployment(&app, &sh, None);
-        Ok(())
-    } else {
-        Err("The deployment isn't reachable yet.".into())
-    }
-}
-
-#[tauri::command]
-fn open_in_browser(sh: Sh) -> Result<(), String> {
-    let base = sh.allowed.read().unwrap().clone().ok_or("No deployment is configured.")?;
-    open_external(&config::base_with_slash(&base));
-    Ok(())
-}
-
-// ── the local runtime (unchanged behaviour: the frozen sidecar, no Docker) ─────────────────────────────────────
-
+/// The frozen sidecar binary. Tauri ships it beside the launcher (externalBin); overridable
+/// via RDO_SIDECAR for dev.
 fn sidecar() -> String {
     if let Ok(p) = std::env::var("RDO_SIDECAR") {
         return p;
@@ -293,304 +61,875 @@ fn sidecar() -> String {
 }
 
 fn run_wait(cmd: &mut Command) -> Result<String, String> {
+    lifecycle::hide_console(cmd);
     match cmd.output() {
         Ok(out) => {
             let stdout = String::from_utf8_lossy(&out.stdout).to_string();
             let stderr = String::from_utf8_lossy(&out.stderr).to_string();
-            if out.status.success() { Ok(stdout) } else { Err(format!("exit {}\n{}\n{}", out.status, stdout, stderr)) }
+            if out.status.success() {
+                Ok(stdout)
+            } else {
+                // bootstrap uses a non-zero exit to signal a BLOCKED device — surface both streams.
+                Err(format!("exit {}\n{}\n{}", out.status, stdout, stderr))
+            }
         }
         Err(e) => Err(format!("failed to launch: {e}")),
     }
 }
 
-/// Start the local control plane from the frozen sidecar and return its address (the page then saves it as the
-/// connection like any other deployment — the local runtime is just a deployment on this machine).
+// ── Native default (no Docker) ────────────────────────────────────────────────────────
+
+/// One-click: start the control plane natively from the frozen sidecar, authenticate it, and return its
+/// plain URL (no launch code). Nothing is opened here; `open_ui` mints a fresh launch code per open.
 #[tauri::command]
-fn start_native(sh: Sh) -> Result<String, String> {
-    let mut guard = sh.server.lock().map_err(|e| e.to_string())?;
-    if guard.is_none() {
-        let child = Command::new(sidecar()).arg("serve").stdout(Stdio::null()).stderr(Stdio::null()).spawn()
-            .map_err(|e| format!("failed to start the control plane: {e}"))?;
-        *guard = Some(child);
+async fn start_native(server: State<'_, Server>) -> Result<String, String> {
+    let mut guard = server.lock();
+    if let Some(running) = guard.as_mut() {
+        if running.child.is_running() {
+            return Ok(capability::plain_url(running.port, &running.base_path)); // OUR authenticated child
+        }
+        // It exited on its own (crash): drop the dead handle (wipes its secret) and start fresh.
+        *guard = None;
     }
-    Ok(LOCAL_URL.to_string())
+
+    // The capability handshake (docs/LOCAL_API_SECURITY.md section 4) replaces the old
+    // fixed-port "is something listening" check: the sidecar binds an OS-chosen port, reports it with a one-run secret,
+    // on a pipe only this launcher holds, and must pass an HMAC proof before anything trusts or opens
+    // it. A stale or foreign listener cannot answer, and cannot make us adopt it.
+    // The stdin pipe from ManagedChild::spawn stays open as the exit-on-EOF tether.
+    let mut cmd = Command::new(sidecar());
+    cmd.args(["serve", "--exit-on-stdin-eof"]);
+    let running = launch::start_sidecar(&mut cmd, launch::READY_TIMEOUT).map_err(|e| e.to_string())?;
+    let url = capability::plain_url(running.port, &running.base_path);
+    *guard = Some(running);
+    Ok(url)
 }
 
+/// Stop the native control plane: the whole process tree, gracefully first (also called on quit).
 #[tauri::command]
-fn stop_native(sh: Sh) -> Result<(), String> {
-    if let Some(mut child) = sh.server.lock().map_err(|e| e.to_string())?.take() {
-        let _ = child.kill();
+async fn stop_native(server: State<'_, Server>) -> Result<String, String> {
+    Ok(match server.stop() {
+        Some(StopOutcome::Graceful) => "Stopped.".to_string(),
+        Some(StopOutcome::Forced) => "Stopped (it did not exit in time and was terminated).".to_string(),
+        None => "The control plane was not started by this app.".to_string(),
+    })
+}
+
+/// Open the control plane in the user's browser with a FRESH single-use launch code. The launcher
+/// window stays the control panel; the sidecar origin is never loaded into this webview. Every click
+/// re-proves the sidecar (handshake) and mints a new code (they live 60 s and work once). The code is
+/// never put on a command line: the OS opener is given only the path of a private (0600, in a 0700
+/// per-user directory) redirect page that carries the URL with the code in its fragment, and that file
+/// is deleted after the code's lifetime and on exit (security review SR-01).
+#[tauri::command]
+async fn open_ui(app: tauri::AppHandle, server: State<'_, Server>) -> Result<(), String> {
+    let (port, base_path, secret) = {
+        let mut guard = server.lock();
+        let alive = guard.as_mut().map(|r| r.child.is_running()).unwrap_or(false);
+        match guard.as_ref().filter(|_| alive) {
+            Some(r) => r.open_params(),
+            None => return Err("The control plane is not running. Press \"Start & open\" first.".to_string()),
+        }
+    };
+    let code = match capability::fresh_launch_code(port, &secret) {
+        Ok(c) => c,
+        Err(e @ capability::OpenError::Untrusted(_)) => {
+            // The handshake proof failed: something that does not hold this launch's secret answers on
+            // the port. Final for that process: stop it and do not open.
+            server.stop();
+            return Err(format!(
+                "The control plane could not prove its identity ({e}). It was stopped and the browser was not opened."
+            ));
+        }
+        // Transient or unexpected: never stop the user's sidecar for it (docs/LOCAL_API_SECURITY.md 4.7).
+        Err(capability::OpenError::Busy) => {
+            return Err("The local service is busy. Nothing was opened; try again in a moment.".to_string())
+        }
+        Err(e) => return Err(format!("Could not get a launch code: {e}. Try again, or Stop and Start.")),
+    };
+    let dir = app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| format!("no per-user cache directory: {e}"))?
+        .join("launch");
+    let file = opener::write_redirect(&dir, &capability::launch_url(port, &base_path, &code))
+        .map_err(|e| format!("could not prepare the private launch page: {}", e.kind()))?;
+    opener::remove_after(file.clone(), opener::FILE_LIFETIME);
+    if let Err(e) = open_in_browser(&file) {
+        opener::remove(&file);
+        return Err(e);
     }
     Ok(())
 }
 
+/// Warn (never act) about a leftover v0.3.2 sidecar that still serves an unauthenticated API on the old
+/// fixed port. Best effort, bounded to 300 ms; None when nothing is found.
+#[tauri::command]
+async fn legacy_service_warning() -> Option<String> {
+    launch::legacy_listener_warning(launch::LEGACY_PORT)
+}
+
+/// Hand the redirect page's PATH to the OS opener. The argv holds a file path only: no URL, no code, no
+/// secret (see opener.rs). Windows only: if the user's default browser is a known Chromium build, spawn
+/// it directly with `--no-first-run` instead of going through `cmd /C start`, so a brand-new Windows
+/// profile's first-ever Edge launch doesn't let its First Run Experience take over instead of the
+/// handed-off page (see opener::windows_chromium). Any failure to spawn that way falls back to the
+/// normal cross-platform opener unchanged.
+fn open_in_browser(file: &std::path::Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        if let Some((exe, args)) = opener::windows_chromium::override_command(file) {
+            let mut cmd = Command::new(exe);
+            cmd.args(args);
+            lifecycle::hide_console(&mut cmd);
+            if cmd.spawn().is_ok() {
+                return Ok(());
+            }
+        }
+    }
+    let (prog, args) = opener::opener_command(file);
+    let mut cmd = Command::new(prog);
+    cmd.args(args);
+    lifecycle::hide_console(&mut cmd);
+    cmd.spawn().map(|_| ()).map_err(|e| format!("could not open the browser: {}", e.kind()))
+}
+
+/// "Check this device" — device readiness via the FROZEN brain (posture + default LLM). No system Python.
 #[tauri::command]
 fn device_report() -> Result<String, String> {
     run_wait(Command::new(sidecar()).arg("bootstrap"))
 }
 
+// ── Advanced: Docker capability (opt-in; NOT required to run) ───────────────────────────
+
 fn bundle_dir() -> String {
     std::env::var("RDO_BUNDLE_DIR").unwrap_or_else(|_| "../sidekick-devops".to_string())
 }
 
+/// Whether Docker is present — the UI shows the advanced "local containers" option only if so.
 #[tauri::command]
 fn docker_available() -> bool {
-    Command::new("docker").arg("--version").output().map(|o| o.status.success()).unwrap_or(false)
+    Command::new("docker")
+        .arg("--version")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
 }
+
+/// Advanced: enable the container-backed tiers (observability + rootless membrane).
 #[tauri::command]
 fn advanced_docker_up() -> Result<String, String> {
     run_wait(Command::new("docker").current_dir(bundle_dir()).args(["compose", "up", "-d"]))
 }
+
 #[tauri::command]
 fn advanced_docker_down() -> Result<String, String> {
     run_wait(Command::new("docker").current_dir(bundle_dir()).args(["compose", "down"]))
 }
+
+/// Advanced: full wipe of the container tier (KEEPS native data). Destructive; the UI confirms.
 #[tauri::command]
 fn advanced_docker_purge() -> Result<String, String> {
-    run_wait(Command::new("docker").current_dir(bundle_dir()).args(["compose", "down", "-v", "--remove-orphans"]))
+    run_wait(
+        Command::new("docker")
+            .current_dir(bundle_dir())
+            .args(["compose", "down", "-v", "--remove-orphans"]),
+    )
 }
 
-// ── tray: a count and a way back, read from the server's own content-free summary ──────────────────────────────
+// ── Apps: checkable business-apps suite (opt-in; needs the docker plug + the bundled CLI) ─────
+//
+// Wired to deploy/apps/compose.yml's Compose profiles (one per domain agent; see that file's own
+// "PROFILES" header comment and tests/test_apps_compose_profiles.py for the invariant this relies on).
+// `docker_available()` above already gates whether the UI shows this section at all - the same bundled
+// `docker` binary serves both the pre-existing sidekick-devops buttons and this one.
 
-fn update_tray(app: &AppHandle, count: Option<&probe::Counts>) {
-    let Some(tray) = app.tray_by_id("main") else { return };
-    let tip = match count {
-        Some(c) if c.count > 0 => format!("ReDevOps — {}", c.summary),
-        Some(_) => "ReDevOps — nothing needs you".to_string(),
-        None => "ReDevOps".to_string(),
+/// Static listing for the Apps screen's checkboxes. Labels and "tested against" paths are taken from
+/// deploy/apps/compose.yml's own descriptive comments next to each domain agent, not re-derived here.
+#[derive(serde::Serialize)]
+struct InstallableApp {
+    profile: &'static str,
+    label: &'static str,
+    tested_against: &'static [&'static str],
+}
+
+const INSTALLABLE_APPS: &[InstallableApp] = &[
+    InstallableApp {
+        profile: "revenue",
+        label: "Revenue — prospecting + next-best-action over Twenty CRM",
+        tested_against: &["apps/outreach-engine"],
+    },
+    InstallableApp {
+        profile: "intelligence",
+        label: "Intelligence — growth + BI + market-radar over Metabase",
+        tested_against: &["apps/growth-engine", "apps/market-radar"],
+    },
+    InstallableApp {
+        profile: "content",
+        label: "Content — content engine over Postiz",
+        tested_against: &["apps/social-autopilot"],
+    },
+    InstallableApp {
+        profile: "finance",
+        label: "Finance — billing + books financial-ops loop",
+        tested_against: &["apps/billing", "apps/books"],
+    },
+    InstallableApp {
+        profile: "customer-success",
+        label: "Customer Success — support + guide + lifecycle missions",
+        tested_against: &["apps/support", "apps/guide", "apps/lifecycle"],
+    },
+    InstallableApp {
+        profile: "security-compliance",
+        label: "Security & Compliance — multi-representation KYC + controls",
+        tested_against: &["apps/compliance", "apps/control-tower"],
+    },
+];
+
+fn agent_service_name(profile: &str) -> &'static str {
+    match profile {
+        "revenue" => "revenue-agent",
+        "intelligence" => "intelligence-agent",
+        "content" => "content-agent",
+        "finance" => "finance-agent",
+        "customer-success" => "customer-success",
+        "security-compliance" => "security-compliance",
+        _ => "",
+    }
+}
+
+// ── External agents ────────────────────────────────────────────────────────────────────
+// Every rule lives in the frozen sidecar's own `agent` command (agentic_os/local_agents.py): a credential per agent,
+// read-only grants by default, an expiry, the token written only to a 0600 file and never printed. The launcher
+// validates what it passes on and returns the sidecar's JSON; it can neither widen the grants nor read a token.
+const AGENT_CLIENTS: &[&str] = &["generic", "gemini-cli", "claude-desktop", "local-model"];
+
+fn agent_name_ok(name: &str) -> bool {
+    let n = name.trim();
+    !n.is_empty() && n.chars().count() <= 64 && !n.starts_with('-') && !n.chars().any(|c| c.is_control())
+}
+
+fn agent_id_ok(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && !id.starts_with('-') && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+#[tauri::command]
+fn agents_list() -> Result<String, String> {
+    run_wait(Command::new(sidecar()).args(["agent", "list"]))
+}
+
+#[tauri::command]
+fn agents_connect(name: String, client: String) -> Result<String, String> {
+    if !agent_name_ok(&name) {
+        return Err("Give the agent a name of 1 to 64 characters that does not start with '-'.".to_string());
+    }
+    if !AGENT_CLIENTS.contains(&client.as_str()) {
+        return Err("Unknown client type.".to_string());
+    }
+    run_wait(
+        Command::new(sidecar())
+            .args(["agent", "connect"])
+            .arg(format!("--name={}", name.trim()))
+            .arg(format!("--client={client}")),
+    )
+}
+
+#[tauri::command]
+fn agents_disconnect(id: String) -> Result<String, String> {
+    if !agent_id_ok(&id) {
+        return Err("Not an agent id.".to_string());
+    }
+    run_wait(Command::new(sidecar()).args(["agent", "disconnect", &id]))
+}
+
+#[tauri::command]
+fn list_installable_apps() -> Result<String, String> {
+    serde_json::to_string(INSTALLABLE_APPS).map_err(|e| e.to_string())
+}
+
+/// Resolves to the compose file staged inside the snap ($SNAP/apps/compose.yml); RDO_APPS_COMPOSE overrides
+/// for local dev. This feature is wired for the snap build only today (the user's own scoping decision) - a
+/// clear error here, not a guess, is the right failure mode for the non-snap builds.
+fn apps_compose_path() -> Result<String, String> {
+    if let Ok(p) = std::env::var("RDO_APPS_COMPOSE") {
+        return Ok(p);
+    }
+    if let Ok(snap) = std::env::var("SNAP") {
+        return Ok(format!("{snap}/apps/compose.yml"));
+    }
+    Err("the Apps screen needs RDO_APPS_COMPOSE (dev) or SNAP (the packaged snap build) set".to_string())
+}
+
+/// A writable `.env` for deploy/apps/compose.yml, generated once. The staged `.env.example` is a template with
+/// two required, no-default secrets (TWENTY_APP_SECRET, POSTIZ_JWT_SECRET) that Compose refuses to even
+/// interpolate without - confirmed: this breaks a plain `ps`, not just `up`. There is no terminal here for a
+/// user to `cp .env.example .env && edit`, so this generates them once into $SNAP_USER_COMMON (writable, kept
+/// across snap revisions), the same way bundle-bootstrap.sh generates the combined bundle's own credentials.
+fn apps_env_file() -> Result<String, String> {
+    let common = std::env::var("SNAP_USER_COMMON").map_err(|_| "SNAP_USER_COMMON is not set".to_string())?;
+    let env_path = std::path::Path::new(&common).join("apps").join(".env");
+    if env_path.exists() {
+        return Ok(env_path.to_string_lossy().into_owned());
+    }
+    let snap = std::env::var("SNAP").map_err(|_| "SNAP is not set".to_string())?;
+    let example = std::fs::read_to_string(format!("{snap}/apps/.env.example")).map_err(|e| e.to_string())?;
+    let gen_secret = || -> String {
+        let mut b = [0u8; 32];
+        getrandom::fill(&mut b).expect("system randomness");
+        b.iter().map(|x| format!("{x:02x}")).collect::<String>()
     };
-    let _ = tray.set_tooltip(Some(tip));
-    #[cfg(target_os = "macos")]
-    let _ = tray.set_title(count.filter(|c| c.count > 0).map(|c| c.count.to_string()));
-}
-
-fn build_tray(app: &tauri::App) -> tauri::Result<()> {
-    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
-    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-    let open = MenuItem::with_id(app, "open", "Open Today", true, None::<&str>)?;
-    let settings = MenuItem::with_id(app, "settings", "Connection settings…", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit ReDevOps", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &settings, &PredefinedMenuItem::separator(app)?, &quit])?;
-    let mut b = TrayIconBuilder::with_id("main").tooltip("ReDevOps").menu(&menu).show_menu_on_left_click(false)
-        .on_menu_event(|app, ev| {
-            let sh = app.state::<Arc<Shell>>();
-            match ev.id().as_ref() {
-                "open" => {
-                    reveal(app);
-                    if sh.last.lock().map(|s| s.state == Health::Ok).unwrap_or(false) { show_deployment(app, &sh, None); } else { show_app_page(app, &sh, "connect"); }
-                }
-                "settings" => { reveal(app); show_app_page(app, &sh, "connect"); }
-                "quit" => app.exit(0),
-                _ => {}
-            }
-        })
-        .on_tray_icon_event(|tray, ev| {
-            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = ev {
-                reveal(tray.app_handle());
-            }
-        });
-    if let Some(icon) = app.default_window_icon() {
-        b = b.icon(icon.clone());
-    }
-    b.build(app)?;
-    Ok(())
-}
-
-// ── the monitor: probe, act on the state machine, refresh the tray ─────────────────────────────────────────────
-
-async fn monitor_loop(app: AppHandle, sh: Arc<Shell>) {
-    let mut startup = true;
-    loop {
-        if !startup {
-            let d = sh.monitor.lock().unwrap().next_delay();
-            tokio::time::sleep(d).await;
-        }
-        if config::load(&sh.conn_path).is_none() {
-            startup = false;
-            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-            continue;
-        }
-        let status = run_probe(sh.clone()).await;
-        *sh.last.lock().unwrap() = status.clone();
-        let action = sh.monitor.lock().unwrap().observe(&status);
-        st!("probe: {} -> {:?}{}", state_name(status.state), action, if startup { " (startup)" } else { "" });
-        if startup {
-            // First look after launch: restore the workspace, or say exactly why we can't — don't wait for three failures
-            // to show a page, and make sure a later recovery brings the deployment back.
-            if status.state == Health::Ok {
-                show_deployment(&app, &sh, None);
-            } else {
-                sh.monitor.lock().unwrap().mark_away();
-                show_app_page(&app, &sh, state_name(status.state));
-            }
+    let mut out = String::new();
+    for line in example.lines() {
+        if line.starts_with("TWENTY_APP_SECRET=") {
+            out.push_str(&format!("TWENTY_APP_SECRET={}\n", gen_secret()));
+        } else if line.starts_with("POSTIZ_JWT_SECRET=") {
+            out.push_str(&format!("POSTIZ_JWT_SECRET={}\n", gen_secret()));
         } else {
-            match action {
-                Action::GoOffline => show_app_page(&app, &sh, "unavailable"),
-                Action::GoOnline => show_deployment(&app, &sh, None),
-                Action::NeedsAttention(s) => show_app_page(&app, &sh, state_name(s)),
-                Action::None => {}
-            }
-        }
-        startup = false;
-        if status.state == Health::Ok {
-            if let (Some((url, token)), Some(project)) = (load_connection(&sh), status.project.clone()) {
-                let http = sh.http.clone();
-                let c = tauri::async_runtime::spawn_blocking(move || probe::counts(http.as_ref(), &url, &project, token.as_ref())).await.ok().flatten();
-                update_tray(&app, c.as_ref());
-            }
-        } else {
-            update_tray(&app, None);
+            out.push_str(line);
+            out.push('\n');
         }
     }
+    if let Some(parent) = env_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&env_path, out).map_err(|e| e.to_string())?;
+    Ok(env_path.to_string_lossy().into_owned())
+}
+
+/// The `docker compose` plugin binary is not discovered as a `docker` subcommand inside the snap's confinement
+/// (the CLI's plugin search paths do not include $SNAP's own - confirmed by reproducing the exact failure in a
+/// real confined run: `docker compose ...` fails with "unknown shorthand flag: 'f' in -f" because `compose`
+/// itself is never recognised as a subcommand). Invoke the bundled plugin binary directly instead - it accepts
+/// identical arguments. In dev (no SNAP), fall back to the ordinary `docker compose` dispatch.
+fn compose_cli() -> (String, Vec<String>) {
+    if let Ok(snap) = std::env::var("SNAP") {
+        (format!("{snap}/usr/libexec/docker/cli-plugins/docker-compose"), vec![])
+    } else {
+        ("docker".to_string(), vec!["compose".to_string()])
+    }
+}
+
+/// The (program, base-args) every apps-compose invocation starts from: the compose dispatch (see
+/// `compose_cli`), `--env-file` (see `apps_env_file`) and `-f <compose file>`. Every caller appends its own
+/// subcommand after this.
+fn apps_compose_base() -> Result<(String, Vec<String>), String> {
+    let compose = apps_compose_path()?;
+    let env_file = apps_env_file()?;
+    let (prog, lead) = compose_cli();
+    let mut args = lead;
+    args.extend(["--env-file".to_string(), env_file, "-f".to_string(), compose]);
+    Ok((prog, args))
+}
+
+/// Which profiles are currently up, decided by whether each profile's own domain-agent service is running
+/// (not its shared OSS cores, which may be running for a different, still-active profile).
+#[tauri::command]
+fn apps_status() -> Result<String, String> {
+    let (prog, mut args) = apps_compose_base()?;
+    args.extend(["ps".to_string(), "--services".to_string(), "--status".to_string(), "running".to_string()]);
+    let out = run_wait(Command::new(&prog).args(&args))?;
+    let running: HashSet<&str> = out.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let active: Vec<&str> = INSTALLABLE_APPS
+        .iter()
+        .filter(|a| running.contains(agent_service_name(a.profile)))
+        .map(|a| a.profile)
+        .collect();
+    serde_json::to_string(&active).map_err(|e| e.to_string())
+}
+
+/// Apply the checked set: `docker compose --profile <each selected> up -d` brings up every selected
+/// profile's full dependency set (never a profile that wasn't selected); then, for anything that was
+/// running before and is no longer selected, stop (not remove) just that agent's own container. Shared
+/// OSS cores (e.g. Metabase, used by both `intelligence` and `finance`) are deliberately left running
+/// rather than guessed at - a full teardown of an app's data is a separate, future destructive action
+/// with its own confirmation, not folded into this one.
+#[tauri::command]
+fn apply_selected_apps(profiles: Vec<String>) -> Result<String, String> {
+    let known: Vec<&str> = INSTALLABLE_APPS.iter().map(|a| a.profile).collect();
+    for p in &profiles {
+        if !known.contains(&p.as_str()) {
+            return Err(format!("unknown app profile: {p}"));
+        }
+    }
+    let currently: Vec<String> = serde_json::from_str(&apps_status()?).map_err(|e| e.to_string())?;
+
+    let mut up_out = String::new();
+    if !profiles.is_empty() {
+        let (prog, mut up_args) = apps_compose_base()?;
+        for p in &profiles {
+            up_args.push("--profile".into());
+            up_args.push(p.clone());
+        }
+        up_args.push("up".into());
+        up_args.push("-d".into());
+        up_out = run_wait(Command::new(&prog).args(&up_args))?;
+    }
+
+    let mut stop_out = String::new();
+    for p in &currently {
+        if !profiles.contains(p) {
+            let svc = agent_service_name(p);
+            if !svc.is_empty() {
+                let (prog, mut stop_args) = apps_compose_base()?;
+                stop_args.extend(["stop".to_string(), svc.to_string()]);
+                stop_out += &run_wait(Command::new(&prog).args(&stop_args))?;
+            }
+        }
+    }
+    Ok(format!("{up_out}{stop_out}"))
+}
+
+/// The compiled Tauri context. A function (not inline in `main`) so the tests can inspect exactly
+/// what the build embedded: the configuration and the injected global API script.
+fn context() -> tauri::Context {
+    tauri::generate_context!()
 }
 
 fn main() {
-    let shell_for_nav: Arc<Mutex<Option<Arc<Shell>>>> = Arc::new(Mutex::new(None));
-    let nav_slot = shell_for_nav.clone();
+    let app = tauri::Builder::default()
+        .manage(Server(Mutex::new(None)))
+        .plugin(guard::plugin())
+        .invoke_handler(tauri::generate_handler![
+            start_native,
+            stop_native,
+            open_ui,
+            legacy_service_warning,
+            device_report,
+            docker_available,
+            advanced_docker_up,
+            advanced_docker_down,
+            advanced_docker_purge,
+            list_installable_apps,
+            apps_status,
+            apply_selected_apps,
+            agents_list,
+            agents_connect,
+            agents_disconnect,
+            about::about_info,
+            about::about_text
+        ])
+        .build(context())
+        .expect("error while building the ReDevOps launcher");
 
-    let builder = tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            // a second launch (or a deep link on Windows/Linux, which arrives as an argument) is routed to this one
-            reveal(app);
-            if let Some(link) = args.iter().find(|a| a.starts_with("redevops://")) {
-                let sh = app.state::<Arc<Shell>>();
-                handle_link(app, &sh, link);
-            }
-        }))
-        .plugin(tauri_plugin_deep_link::init())
-        .plugin(tauri_plugin_window_state::Builder::default().build());
-
-    // the one command that exists only in a selftest build reports what a shell-owned page rendered
-    #[cfg(feature = "selftest")]
-    let builder = builder.invoke_handler(tauri::generate_handler![
-        connection_get, connection_save, connection_forget, connection_probe, connection_open, open_in_browser,
-        start_native, stop_native, device_report, docker_available, advanced_docker_up, advanced_docker_down,
-        advanced_docker_purge, selftest_report
-    ]);
-    #[cfg(not(feature = "selftest"))]
-    let builder = builder.invoke_handler(tauri::generate_handler![
-        connection_get, connection_save, connection_forget, connection_probe, connection_open, open_in_browser,
-        start_native, stop_native, device_report, docker_available, advanced_docker_up, advanced_docker_down,
-        advanced_docker_purge
-    ]);
-
-    builder
-        .setup(move |app| {
-            #[allow(unused_mut)]
-            let mut dir = app.path().app_config_dir()?;
-            #[cfg(feature = "selftest")]
-            if let Ok(d) = std::env::var("RDO_CONFIG_DIR") { dir = PathBuf::from(d); }   // never touch the user's real config
-            let sh = Arc::new(Shell {
-                conn_path: dir.join("connection.json"),
-                home: RwLock::new(None),
-                allowed: RwLock::new(None),
-                store: Arc::new(KeyringStore),
-                tokens: TokenCache::new(),
-                http: Arc::new(UreqHttp),
-                monitor: Mutex::new(Monitor::new()),
-                last: Mutex::new(unknown()),
-                server: Mutex::new(None),
-            });
-            #[cfg(feature = "selftest")]
-            if let Ok(u) = std::env::var("RDO_SELFTEST_URL") {          // seed a connection non-interactively
-                if let Ok(parsed) = config::normalize_url(&u, &["127.0.0.1".to_string()]) {
-                    if std::env::var("RDO_SELFTEST_FORGET").is_ok() {    // cleanup: the shell owns its keychain item, so it removes it
-                        let r = sh.store.delete(&account(&parsed));
-                        config::forget(&sh.conn_path);
-                        st!("forgot the test credential: {}", r.is_ok());
-                        std::process::exit(0);
-                    }
-                    if let Ok(tok) = std::env::var("RDO_SELFTEST_TOKEN") {
-                        if let Ok(s) = Secret::new(tok.clone()) {
-                            let wrote = sh.store.set(&account(&parsed), &s).is_ok();
-                            // verify the keychain round-trip FROM INSIDE the app (a different program reading it would prompt)
-                            let back = sh.store.get(&account(&parsed)).ok().flatten().map_or(false, |g| g.expose() == tok);
-                            st!("keychain write ok: {wrote}; readback matches: {back}");
-                        }
-                    }
-                    let _ = config::save(&sh.conn_path, &Connection { url: parsed.to_string(), label: "selftest".into() });
-                }
-            }
-            if let Some(c) = config::load(&sh.conn_path) {
-                *sh.allowed.write().unwrap() = Url::parse(&c.url).ok();
-            }
-            *nav_slot.lock().unwrap() = Some(sh.clone());
-            app.manage(sh.clone());
-
-            // The window is created here (not from config) so navigation can be restricted: only the app's own pages
-            // and the ONE configured deployment may load; any other link opens in the system browser.
-            let nav_sh = sh.clone();
-            let builder = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::App("index.html".into()))
-                .title("ReDevOps")
-                .inner_size(1280.0, 820.0)
-                .min_inner_size(820.0, 560.0)
-                .on_navigation(move |url| {
-                    let allowed = nav_sh.allowed.read().unwrap().clone();
-                    let home = nav_sh.home.read().unwrap().clone();
-                    let app_page = matches!(url.scheme(), "tauri" | "about") || home.as_ref().map_or(false, |h| config::same_origin(url, h));
-                    let deployment = allowed.as_ref().map_or(false, |a| config::same_origin(url, a));
-                    if app_page || deployment { return true; }
-                    if url.scheme() == "http" || url.scheme() == "https" { open_external(url.as_str()); }
-                    false
-                });
-            #[cfg(feature = "selftest")]
-            let builder = {
-                let (dep_script, app_script, port) = (
-                    std::env::var("RDO_SELFTEST_SCRIPT").ok().and_then(|p| std::fs::read_to_string(p).ok()),
-                    std::env::var("RDO_SELFTEST_APP_SCRIPT").ok().and_then(|p| std::fs::read_to_string(p).ok()),
-                    std::env::var("RDO_SELFTEST_REPORT").unwrap_or_default(),
-                );
-                let page_sh = sh.clone();
-                builder.on_page_load(move |wv, payload| {
-                    if !matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) { return; }
-                    let url = payload.url();
-                    let on_dep = page_sh.allowed.read().unwrap().as_ref().map_or(false, |a| config::same_origin(url, a));
-                    st!("page loaded: {} ({})", url.origin().ascii_serialization(), if on_dep { "deployment" } else { "app" });
-                    let script = if on_dep { dep_script.as_ref() } else { app_script.as_ref() };
-                    if let Some(s) = script { let _ = wv.eval(&selftest_wrap(s, &port, if on_dep { "deployment" } else { "app" }, !on_dep)); }
-                })
+    // SIGTERM / SIGINT / SIGHUP become a graceful `exit(0)` request so the Exit hook below runs (stops the control
+    // plane, deletes the redirect pages). A second signal, or an exit that does not happen within 5 s, forces the
+    // same cleanup and ends the process. SIGKILL cannot be handled (documented in signals.rs).
+    #[cfg(unix)]
+    {
+        let handle = app.handle().clone();
+        // If the handlers cannot be installed the OS default action stays (no output: this crate prints nothing).
+        let _ = signals::start(move |sig, n| {
+            let h = handle.clone();
+            let force = move || {
+                h.state::<Server>().stop();
+                opener::cleanup_all();
+                std::process::exit(signals::exit_code_for(sig));
             };
-            let win = builder.build()?;
-            *sh.home.write().unwrap() = win.url().ok().map(|mut u| { u.set_query(None); u.set_fragment(None); u });
+            if n > 1 {
+                force();
+            }
+            handle.exit(0);
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                force();
+            });
+        });
+    }
 
-            // Closing the window keeps the app alive in the tray on macOS/Windows. On Linux many desktops have no tray,
-            // so closing quits — the user can never be left with an invisible app.
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
+    app.run(|app_handle, event| {
+        // Quit (Cmd+Q, last window closed, tray/menu quit): never leave the control plane behind.
+        if let tauri::RunEvent::Exit = event {
+            app_handle.state::<Server>().stop();
+            opener::cleanup_all();
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sha2::{Digest, Sha256};
+
+    /// The agent commands, end to end, through a REAL sidecar (the source entry under a CPython, or the frozen binary in `RDO_SIDECAR`):
+    /// connect makes a private token file whose value is never in what the launcher returns, list shows the agent, disconnect revokes it
+    /// and removes the file, and an argument that could be read as an option never reaches the sidecar.
+    /// `RDO_TEST_PYTHON=<python> cargo test agents_commands -- --ignored --test-threads=1` (or `RDO_SIDECAR=<frozen>`).
+    #[test]
+    #[ignore]
+    fn agents_commands_connect_list_and_disconnect_through_the_real_sidecar() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap();
+        let home = std::env::temp_dir().join(format!("rdo-agents-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        for k in ["HOME", "USERPROFILE"] {
+            std::env::set_var(k, &home);
+        }
+        std::env::set_var("XDG_STATE_HOME", home.join("state"));
+        std::env::set_var("LOCALAPPDATA", home.join("state"));
+        std::env::set_var("PYTHONPATH", &root);
+        if std::env::var("RDO_SIDECAR").is_err() {
+            let py = std::env::var("RDO_TEST_PYTHON").expect("set RDO_SIDECAR or RDO_TEST_PYTHON");
+            let entry = root.join("packaging").join("sidecar_main.py");
+            let (wrapper, body) = if cfg!(windows) {
+                (home.join("sidecar.cmd"), format!("@echo off\r\n\"{}\" \"{}\" %*\r\n", py, entry.display()))
+            } else {
+                (home.join("sidecar.sh"), format!("#!/bin/sh\nexec \"{}\" \"{}\" \"$@\"\n", py, entry.display()))
+            };
+            std::fs::write(&wrapper, body).unwrap();
+            #[cfg(unix)]
             {
-                let w2 = win.clone();
-                win.on_window_event(move |ev| {
-                    if let tauri::WindowEvent::CloseRequested { api, .. } = ev {
-                        api.prevent_close();
-                        let _ = w2.hide();
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            std::env::set_var("RDO_SIDECAR", &wrapper);
+        }
+
+        let listed = |json: &str| -> Vec<serde_json::Value> { serde_json::from_str::<serde_json::Value>(json).unwrap()["agents"].as_array().unwrap().clone() };
+        assert!(listed(&agents_list().expect("list")).is_empty(), "no agent exists until one is connected");
+
+        // an option-looking name or id, an unknown client, never reach the sidecar
+        assert!(agents_connect("--grants=everything".to_string(), "generic".to_string()).is_err());
+        assert!(agents_connect("fine".to_string(), "not-a-client".to_string()).is_err());
+        assert!(agents_disconnect("--all".to_string()).is_err());
+        assert!(listed(&agents_list().unwrap()).is_empty());
+
+        let out = agents_connect("Rust test agent".to_string(), "local-model".to_string()).expect("connect");
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let token_file = std::path::PathBuf::from(v["token_file"].as_str().unwrap());
+        let token = std::fs::read_to_string(&token_file).unwrap().trim().to_string();
+        assert!(token.starts_with("rla_") && !out.contains(&token), "the launcher returns the path of the token, never the token");
+        assert_eq!(v["agent"]["grants"], serde_json::json!(["projects.read", "missions.read", "sources.read"]), "read-only by default; the launcher cannot widen it");
+        assert_eq!(v["expires_in_days"].as_f64().unwrap(), 30.0);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&token_file).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        let bridge = std::path::PathBuf::from(v["mcp_server"]["args"][0].as_str().unwrap());
+        assert!(bridge.is_file(), "the bridge path handed to an MCP client must still exist after the sidecar that printed it has exited: {bridge:?}");
+        assert!(!bridge.to_string_lossy().contains("_MEI"), "it must not point into the sidecar's temporary extraction directory");
+        let agents = listed(&agents_list().unwrap());
+        assert_eq!(agents.len(), 1);
+        assert!(agents[0]["active"].as_bool().unwrap() && !agents_list().unwrap().contains(&token));
+        let id = agents[0]["id"].as_str().unwrap().to_string();
+
+        let gone = agents_disconnect(id.clone()).expect("disconnect");
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&gone).unwrap()["disconnected"], serde_json::json!(true));
+        assert!(!token_file.exists(), "disconnecting removes the credential file");
+        assert!(!listed(&agents_list().unwrap())[0]["active"].as_bool().unwrap());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn agent_arguments_are_checked_before_they_reach_the_sidecar() {
+        assert!(agent_name_ok("Gemini CLI"));
+        assert!(!agent_name_ok("  "));
+        assert!(!agent_name_ok("--grants=everything"));
+        assert!(!agent_name_ok("line\nbreak"));
+        assert!(!agent_name_ok(&"x".repeat(65)));
+        assert!(agent_id_ok("agent_1a2b-3c"));
+        assert!(!agent_id_ok("--all"));
+        assert!(!agent_id_ok("a b"));
+        assert!(!agent_id_ok(""));
+    }
+
+    /// R0-prime defect c: the UI calls `window.__TAURI__.core.invoke`, which only exists when the
+    /// global API script is compiled in (`app.withGlobalTauri`). v0.3.2 shipped without it (0
+    /// `__TAURI_IIFE__` markers in the binary), so every button was dead.
+    #[test]
+    fn the_global_tauri_api_is_compiled_in() {
+        let ctx = context();
+        assert!(ctx.config().app.with_global_tauri, "app.withGlobalTauri must be true");
+        let dump = format!("{ctx:?}");
+        assert!(
+            dump.contains("plugin_global_api_scripts: Some("),
+            "no global API script embedded in the context"
+        );
+        assert!(dump.contains("__TAURI_IIFE__"), "the embedded script is not the global API bundle");
+    }
+
+    /// The launcher webview CSP (RC3). The exact string is pinned here, in tauri.conf.json (compared by
+    /// tests/test_launcher_tauri_config.py) and in the headless-browser test, which serves the page with it.
+    const EXPECTED_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; connect-src ipc: http://ipc.localhost; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'";
+
+    fn text_of(assets: &dyn tauri::Assets<tauri::Wry>, name: &str) -> String {
+        let key: tauri::utils::assets::AssetKey = name.into();
+        String::from_utf8(assets.get(&key).unwrap_or_else(|| panic!("{name} is not embedded")).into_owned()).unwrap()
+    }
+
+    #[test]
+    fn the_launcher_csp_is_compiled_in_exactly_as_configured() {
+        let ctx = context();
+        match &ctx.config().app.security.csp {
+            Some(tauri::utils::config::Csp::Policy(p)) => assert_eq!(p, EXPECTED_CSP),
+            other => panic!("app.security.csp must be the policy string, got {other:?}"),
+        }
+        // dev builds must not run under a different (looser) policy
+        assert!(ctx.config().app.security.dev_csp.is_none(), "no separate devCsp");
+        for forbidden in ["'unsafe-inline'", "'unsafe-eval'", "'wasm-unsafe-eval'", "*", "blob:", "filesystem:", "http:", "https:", "ws:", "wss:", "'strict-dynamic'"] {
+            assert!(!EXPECTED_CSP.split_whitespace().any(|t| t.trim_end_matches(';') == forbidden), "{forbidden}");
+        }
+        for must in ["default-src 'none'", "script-src 'self'", "style-src 'self'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'"] {
+            assert!(EXPECTED_CSP.contains(must), "{must}");
+        }
+    }
+
+    #[test]
+    fn the_other_security_options_are_left_at_their_strict_defaults() {
+        let ctx = context();
+        let sec = &ctx.config().app.security;
+        assert!(matches!(sec.dangerous_disable_asset_csp_modification, tauri::utils::config::DisabledCspModificationKind::Flag(false)));
+        assert!(!sec.asset_protocol.enable, "the asset protocol (file access from the page) stays off");
+        assert!(matches!(sec.pattern, tauri::utils::config::PatternKind::Brownfield));
+        assert!(sec.headers.as_ref().is_some_and(|h| h.x_content_type_options.is_some()));
+    }
+
+    /// The page's scripts are external files served from the app origin (script-src 'self'); there is no
+    /// inline script, inline style, inline handler or script URL for Tauri to hash or for a CSP to need.
+    #[test]
+    fn the_embedded_page_has_only_external_scripts_and_styles_and_nothing_else_ships() {
+        let ctx = context();
+        let mut names: Vec<String> = ctx.assets.iter().map(|(k, _)| k.to_string()).collect();
+        names.sort();
+        assert_eq!(names, ["/app.css", "/app.js", "/index.html"], "the webview may only be able to load these files");
+
+        let html = text_of(&*ctx.assets, "/index.html");
+        assert!(html.contains("<script src=\"app.js\" defer=\"\"></script>"), "{html}");
+        assert!(html.contains("<link rel=\"stylesheet\" href=\"app.css\">"), "{html}");
+        assert_eq!(html.matches("<script").count(), 1, "exactly one script element");
+        assert!(!html.contains("<style"), "no inline <style>");
+        assert!(!html.contains(" style="), "no style attributes");
+        assert!(!html.contains("javascript:") && !html.contains("<iframe") && !html.contains("<form") && !html.contains("<object") && !html.contains("<embed"));
+        assert!(!html.contains("<a "), "the page has no links: nothing that could navigate the webview");
+        let handlers = regex_free_on_attributes(&html);
+        assert!(handlers.is_empty(), "inline event handlers: {handlers:?}");
+        // Tauri adds a 'sha256-...' source to script-src for every .js file it embeds (the only hash source it
+        // can add here, since there is no inline script body); it must be exactly the hash of app.js.
+        let hashes: Vec<String> = ctx.assets.csp_hashes(&"/index.html".into()).map(|h| format!("{h:?}")).collect();
+        let source = format!("'sha256-{}'", b64(&Sha256::digest(text_of(&*ctx.assets, "/app.js").as_bytes())));
+        let want = format!("{:?}", tauri::utils::assets::CspHash::Script(&source));
+        assert_eq!(hashes, [want], "only the hash of app.js is expected on the document");
+
+        let js = text_of(&*ctx.assets, "/app.js");
+        for banned in ["eval(", "new Function", "innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "javascript:", "setTimeout(\"", "setInterval(\"", "http://", "https://", "fetch(", "XMLHttpRequest", "WebSocket", "window.open", "confirm(", "alert(", "prompt(", "location.", "localStorage", "sessionStorage", "import("] {
+            assert!(!js.contains(banned), "app.js must not contain {banned}");
+        }
+        let css = text_of(&*ctx.assets, "/app.css");
+        assert!(!css.contains("@import") && !css.contains("url("), "app.css must not load anything");
+    }
+
+    fn b64(bytes: &[u8]) -> String {
+        const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut s = String::new();
+        for c in bytes.chunks(3) {
+            let n = (u32::from(c[0]) << 16) | (u32::from(*c.get(1).unwrap_or(&0)) << 8) | u32::from(*c.get(2).unwrap_or(&0));
+            for i in 0..4 {
+                if i <= c.len() { s.push(A[((n >> (18 - 6 * i)) & 63) as usize] as char) } else { s.push('=') }
+            }
+        }
+        s
+    }
+
+    /// `on<event>=` attributes in tag text (a CSP would block them; the page must not rely on any).
+    fn regex_free_on_attributes(html: &str) -> Vec<String> {
+        html.split(|c: char| c.is_whitespace() || c == '<')
+            .filter(|w| w.len() > 3 && w.starts_with("on") && w.contains('=') && w[2..].chars().take_while(|c| *c != '=').all(|c| c.is_ascii_lowercase()))
+            .map(str::to_string)
+            .collect()
+    }
+
+    // ---- the compiled default window icon (the rAIls mark; D-LIC-11 history: the "Re" artwork must not return) -------
+
+    /// Minimal zlib/DEFLATE decoder (stored, fixed and dynamic blocks; after RFC 1951 / zlib's puff.c), so the
+    /// test can decode `icons/32x32.png` without adding a dependency to the launcher.
+    fn inflate(zlib: &[u8]) -> Vec<u8> {
+        struct Bits<'a> { d: &'a [u8], pos: usize, bit: u32, cnt: u32 }
+        impl Bits<'_> {
+            fn need(&mut self, n: u32) -> u32 {
+                while self.cnt < n {
+                    self.bit |= (self.d[self.pos] as u32) << self.cnt;
+                    self.pos += 1;
+                    self.cnt += 8;
+                }
+                let v = self.bit & ((1u32 << n) - 1);
+                self.bit >>= n;
+                self.cnt -= n;
+                v
+            }
+        }
+        // canonical Huffman table: (count per length, symbols ordered by code)
+        fn build(lengths: &[u8]) -> ([u16; 16], Vec<u16>) {
+            let mut count = [0u16; 16];
+            for &l in lengths { count[l as usize] += 1; }
+            let mut offs = [0u16; 16];
+            for i in 1..15 { offs[i + 1] = offs[i] + count[i]; }
+            let mut syms = vec![0u16; lengths.len()];
+            for (sym, &l) in lengths.iter().enumerate() {
+                if l != 0 { syms[offs[l as usize] as usize] = sym as u16; offs[l as usize] += 1; }
+            }
+            (count, syms)
+        }
+        fn decode(b: &mut Bits, t: &([u16; 16], Vec<u16>)) -> usize {
+            let (mut code, mut first, mut index) = (0i32, 0i32, 0i32);
+            for len in 1..16 {
+                code |= b.need(1) as i32;
+                let c = t.0[len] as i32;
+                if code - c < first { return t.1[(index + (code - first)) as usize] as usize; }
+                index += c;
+                first += c;
+                first <<= 1;
+                code <<= 1;
+            }
+            panic!("bad huffman code");
+        }
+        const LBASE: [u16; 29] = [3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258];
+        const LEXT: [u8; 29] = [0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0];
+        const DBASE: [u16; 30] = [1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577];
+        const DEXT: [u8; 30] = [0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13];
+        assert_eq!(zlib[0] & 0x0f, 8, "zlib header: deflate");
+        let mut b = Bits { d: zlib, pos: 2, bit: 0, cnt: 0 };
+        let mut out: Vec<u8> = Vec::new();
+        loop {
+            let last = b.need(1);
+            match b.need(2) {
+                0 => {
+                    b.bit = 0;
+                    b.cnt = 0;
+                    let len = u16::from_le_bytes([zlib[b.pos], zlib[b.pos + 1]]) as usize;
+                    out.extend_from_slice(&zlib[b.pos + 4..b.pos + 4 + len]);
+                    b.pos += 4 + len;
+                }
+                kind @ (1 | 2) => {
+                    let (lt, dt) = if kind == 1 {
+                        let mut l = [8u8; 288];
+                        for x in l.iter_mut().take(256).skip(144) { *x = 9; }
+                        for x in l.iter_mut().take(280).skip(256) { *x = 7; }
+                        (build(&l), build(&[5u8; 30]))
+                    } else {
+                        let (nlen, ndist, ncode) = (b.need(5) as usize + 257, b.need(5) as usize + 1, b.need(4) as usize + 4);
+                        const ORDER: [usize; 19] = [16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15];
+                        let mut cl = [0u8; 19];
+                        for &o in ORDER.iter().take(ncode) { cl[o] = b.need(3) as u8; }
+                        let ct = build(&cl);
+                        let mut lens = vec![0u8; nlen + ndist];
+                        let mut i = 0;
+                        while i < nlen + ndist {
+                            let sym = decode(&mut b, &ct);
+                            if sym < 16 { lens[i] = sym as u8; i += 1; continue; }
+                            let (prev, rep) = match sym {
+                                16 => (lens[i - 1], 3 + b.need(2)),
+                                17 => (0, 3 + b.need(3)),
+                                _ => (0, 11 + b.need(7)),
+                            };
+                            for _ in 0..rep { lens[i] = prev; i += 1; }
+                        }
+                        (build(&lens[..nlen]), build(&lens[nlen..]))
+                    };
+                    loop {
+                        let sym = decode(&mut b, &lt);
+                        if sym < 256 { out.push(sym as u8); continue; }
+                        if sym == 256 { break; }
+                        let sym = sym - 257;
+                        let len = LBASE[sym] as usize + b.need(LEXT[sym] as u32) as usize;
+                        let ds = decode(&mut b, &dt);
+                        let dist = DBASE[ds] as usize + b.need(DEXT[ds] as u32) as usize;
+                        for _ in 0..len { out.push(out[out.len() - dist]); }
                     }
+                }
+                _ => panic!("bad deflate block type"),
+            }
+            if last == 1 { break; }
+        }
+        out
+    }
+
+    /// Decode an 8-bit RGBA, non-interlaced PNG into (width, height, rgba) (all five filter types).
+    fn decode_rgba_png(png: &[u8]) -> (u32, u32, Vec<u8>) {
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        let (mut pos, mut idat, mut hdr) = (8usize, Vec::new(), None);
+        while pos < png.len() {
+            let len = u32::from_be_bytes(png[pos..pos + 4].try_into().unwrap()) as usize;
+            let tag = &png[pos + 4..pos + 8];
+            let data = &png[pos + 8..pos + 8 + len];
+            match tag {
+                b"IHDR" => hdr = Some((u32::from_be_bytes(data[0..4].try_into().unwrap()), u32::from_be_bytes(data[4..8].try_into().unwrap()), data[8], data[9], data[12])),
+                b"IDAT" => idat.extend_from_slice(data),
+                _ => {}
+            }
+            pos += 12 + len;
+        }
+        let (w, h, depth, colour, interlace) = hdr.expect("IHDR");
+        assert_eq!((depth, colour, interlace), (8, 6, 0), "the icon must be 8-bit RGBA, not interlaced");
+        let raw = inflate(&idat);
+        let stride = w as usize * 4;
+        assert_eq!(raw.len(), (stride + 1) * h as usize);
+        let mut px = vec![0u8; stride * h as usize];
+        for y in 0..h as usize {
+            let f = raw[y * (stride + 1)];
+            for x in 0..stride {
+                let cur = raw[y * (stride + 1) + 1 + x];
+                let a = if x >= 4 { px[y * stride + x - 4] } else { 0 };
+                let up = if y > 0 { px[(y - 1) * stride + x] } else { 0 };
+                let c = if x >= 4 && y > 0 { px[(y - 1) * stride + x - 4] } else { 0 };
+                px[y * stride + x] = cur.wrapping_add(match f {
+                    0 => 0,
+                    1 => a,
+                    2 => up,
+                    3 => ((a as u16 + up as u16) / 2) as u8,
+                    4 => {
+                        let p = a as i32 + up as i32 - c as i32;
+                        let (pa, pb, pc) = ((p - a as i32).abs(), (p - up as i32).abs(), (p - c as i32).abs());
+                        if pa <= pb && pa <= pc { a } else if pb <= pc { up } else { c }
+                    }
+                    _ => panic!("bad PNG filter"),
                 });
             }
+        }
+        (w, h, px)
+    }
 
-            build_tray(app)?;
+    /// The window icon compiled into the binary (tauri-codegen embeds `bundle.icon`'s first
+    /// `.png` as the default window icon on macOS and Linux) is the rAIls mark's 32x32 icon, decoded
+    /// RGBA for RGBA. A fingerprint of the previous artwork's pixels (taken from its decoded 32x32 RGBA, kept
+    /// as a hash only) must not match.
+    #[test]
+    fn the_compiled_default_window_icon_is_the_rails_mark_32x32() {
+        const OLD_RGBA_SHA256: &str = "c5070069b55e5bf69732713095d04e0f9e8079f13d0ffeec3f4d43acccd8b82c";
+        let ctx = context();
+        let icon = ctx.default_window_icon().expect("a default window icon is compiled in");
+        let file = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/32x32.png")).unwrap();
+        let (w, h, rgba) = decode_rgba_png(&file);
+        assert_eq!((w, h), (32, 32));
+        assert_eq!((icon.width(), icon.height()), (32, 32), "the compiled icon is the 32x32 asset");
+        assert_eq!(icon.rgba(), &rgba[..], "compiled RGBA differs from icons/32x32.png");
+        let digest: String = Sha256::digest(icon.rgba()).iter().map(|b| format!("{b:02x}")).collect();
+        assert_ne!(digest, OLD_RGBA_SHA256, "the compiled icon is still the previous artwork");
+        // plain geometry: the corners are transparent, the centre is opaque
+        assert_eq!(icon.rgba()[3], 0, "top-left pixel is transparent (rounded corner)");
+        let centre = (16 * 32 + 16) * 4;
+        assert_eq!(icon.rgba()[centre + 3], 255);
+        // development builds on macOS also embed the first `.icns` (the Dock icon of an unbundled run): its size is the new file's
+        let icns_len = std::fs::metadata(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/icon.icns")).unwrap().len();
+        let dump = format!("{ctx:?}");
+        if cfg!(target_os = "macos") && dump.contains("app_icon: Some(") {
+            assert!(dump.contains(&format!("app_icon: Some([u8; {icns_len}])")), "the embedded .icns is not icons/icon.icns");
+        }
+    }
 
-            let handle = app.handle().clone();
-            app.deep_link().on_open_url({
-                let h = handle.clone();
-                move |event| {
-                    let sh = h.state::<Arc<Shell>>();
-                    for u in event.urls() { handle_link(&h, &sh, u.as_str()); }
-                }
-            });
-            #[cfg(any(windows, target_os = "linux"))]
-            let _ = app.deep_link().register_all();
-
-            tauri::async_runtime::spawn(monitor_loop(handle, sh));
-            Ok(())
-        })
-        .build(tauri::generate_context!())
-        .expect("error while building the ReDevOps desktop shell")
-        .run(move |_app, event| {
-            if let tauri::RunEvent::Exit = event {
-                if let Some(sh) = shell_for_nav.lock().unwrap().as_ref() {
-                    if let Some(mut child) = sh.server.lock().unwrap().take() {
-                        let _ = child.kill();                      // don't leave the local runtime orphaned
-                    }
-                }
-            }
-        });
+    /// Windows title and page title carry the product name of R0-prime (packaging/identity.json); the old
+    /// "ReDevOps" heading is gone and the page shows no logo.
+    #[test]
+    fn the_window_and_the_page_are_named_agentic_apps_r0_prime_and_carry_no_logo() {
+        let ctx = context();
+        let w = &ctx.config().app.windows[0];
+        assert_eq!(w.title, "Agentic Apps R0-prime");
+        assert_eq!(w.label, "main");
+        let html = text_of(&*ctx.assets, "/index.html");
+        assert!(html.contains("<title>Agentic Apps R0-prime</title>"));
+        assert!(html.contains("<h1>Agentic Apps R0-prime</h1>"));
+        assert!(!html.contains("ReDevOps"), "the old heading must be gone");
+        assert!(html.contains("Private candidate, release line r0-prime."));
+        assert!(!html.contains("<img") && !html.contains("<svg") && !html.contains("icon.") && !html.contains(".png") && !html.contains(".icns"));
+        assert!(html.contains("<link rel=\"icon\" href=\"data:,\">"), "an empty data: favicon so no icon request is made");
+    }
 }

@@ -1,0 +1,522 @@
+#!/usr/bin/env python3
+"""Upgrade from a PUBLISHED version to the candidate with approvals in flight, then what a downgrade does. Any of the seven installer variants.
+
+  upgrade_probe.py --kind dmg|msi|nsis|deb|appimage --previous OLD_INSTALLER --candidate NEW_INSTALLER --work DIR --out result.json
+
+The previous version is installed and used as a person would: a note is saved, an agent is connected, and the agent proposes three installs
+through the gateway. The person approves one, rejects one and leaves the third WAITING. The candidate is then installed over it, and:
+the note, the agent, its permission and token are kept; the approved application is there and the rejected one is not; both decisions are
+recorded as they were; the waiting approval still waits, with the same title and the same digest, is shown by Today, Attention and Sidekick,
+can be decided in the candidate, runs once, and stays decided across a restart.
+
+Downgrade is NOT a documented feature of the desktop app, so what the previous version does with the candidate's data is recorded as an
+OBSERVATION, never as a pass. What IS checked: after going back to the previous version and forward again, nothing the candidate had was lost.
+
+Nothing here signs or publishes. The app runs in a throwaway profile under --work. Installers are installed system-wide on Windows and for
+.deb (needs msiexec rights / sudo), which is why those kinds belong on a throwaway runner."""
+from __future__ import annotations
+
+import argparse
+import glob
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import data_probe as dp  # noqa: E402
+
+RESULTS: list = []
+OBSERVATIONS: list = []
+
+
+def check(name: str, ok: bool, detail: object = "") -> bool:
+    RESULTS.append({"check": name, "status": "pass" if ok else "fail", "detail": "" if ok else str(detail)[:600]})
+    print(("PASS " if ok else "FAIL ") + name + ("" if ok else f"  [{str(detail)[:400]}]"), flush=True)
+    return bool(ok)
+
+
+def observe(name: str, value: object) -> None:
+    OBSERVATIONS.append({"observation": name, "value": value})
+    print("OBSERVED " + name + ": " + json.dumps(value)[:400], flush=True)
+
+
+# ── installing, per kind ────────────────────────────────────────────────────────────────────────────────────────────
+class Installer:
+    """Install an installer file over whatever is there; ``sidecar()`` is the installed service program."""
+
+    def __init__(self, kind: str, work: str):
+        self.kind, self.work, self.side = kind, work, ""
+
+    def run(self, *cmd: str, timeout: int = 900, ok_codes=(0,)) -> "subprocess.CompletedProcess[str]":
+        r = subprocess.run(list(cmd), capture_output=True, text=True, timeout=timeout)
+        if r.returncode not in ok_codes:
+            raise RuntimeError(f"{os.path.basename(cmd[0])} exited {r.returncode}: {(r.stdout + r.stderr)[-500:]}")
+        return r
+
+    def install(self, path: str, downgrade: bool = False) -> str:
+        path = os.path.abspath(path)
+        if self.kind == "dmg":
+            mnt, into = os.path.join(self.work, "mnt"), os.path.join(self.work, "install")
+            os.makedirs(mnt, exist_ok=True)
+            self.run("hdiutil", "attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint", mnt, path)
+            try:
+                app = glob.glob(os.path.join(mnt, "*.app"))[0]
+                target = os.path.join(into, os.path.basename(app))
+                shutil.rmtree(target, ignore_errors=True)
+                os.makedirs(into, exist_ok=True)
+                shutil.copytree(app, target, symlinks=True)
+            finally:
+                self.run("hdiutil", "detach", mnt, "-quiet")
+            self.side = os.path.join(target, "Contents", "MacOS", "redevops-sidecar")
+        elif self.kind in ("msi", "nsis"):
+            if self.kind == "msi":
+                self.run("msiexec", "/i", path, "/qn", "/norestart")
+            else:
+                self.run(path, "/S")
+            self.side = self._windows_sidecar()
+        elif self.kind == "deb":
+            self.run("sudo", "apt-get", "install", "-y", *(["--allow-downgrades"] if downgrade else []), path)
+            self.side = "/usr/bin/redevops-sidecar"
+        elif self.kind == "appimage":
+            into = os.path.join(self.work, "appimage")
+            shutil.rmtree(into, ignore_errors=True)
+            os.makedirs(into)
+            image = os.path.join(into, "app.AppImage")
+            shutil.copy(path, image)
+            os.chmod(image, 0o755)
+            subprocess.run([image, "--appimage-extract"], cwd=into, capture_output=True, timeout=300, check=True)
+            found = [p for p in glob.glob(os.path.join(into, "squashfs-root", "**", "redevops-sidecar"), recursive=True) if os.path.isfile(p)]
+            self.side = found[0] if found else ""
+        else:
+            raise SystemExit("unknown kind " + self.kind)
+        if not self.side or not os.path.isfile(self.side):
+            raise RuntimeError("no installed sidecar after installing " + os.path.basename(path))
+        return self.side
+
+    @staticmethod
+    def _windows_sidecar() -> str:
+        found = []
+        for base in (os.environ.get("ProgramFiles", ""), os.environ.get("LOCALAPPDATA", "")):
+            if base:
+                found += glob.glob(os.path.join(base, "*", "redevops-sidecar.exe")) + glob.glob(os.path.join(base, "Programs", "*", "redevops-sidecar.exe"))
+        found = sorted(set(found))
+        if len(found) != 1:
+            raise RuntimeError(f"expected one installed sidecar, found {len(found)}: {[os.path.basename(os.path.dirname(f)) for f in found]}")
+        return found[0]
+
+    def uninstall(self, path: str) -> None:
+        if self.kind == "msi":
+            self.run("msiexec", "/x", os.path.abspath(path), "/qn", "/norestart")
+        elif self.kind == "nsis":
+            self.run(os.path.join(os.path.dirname(self.side), "uninstall.exe"), "/S")
+            end = time.monotonic() + 120
+            while os.path.exists(self.side):                     # the NSIS uninstaller returns before it has finished
+                if time.monotonic() >= end:
+                    raise RuntimeError("timed out after 120 s waiting for the NSIS uninstaller to remove the sidecar")
+                time.sleep(0.5)
+        elif self.kind == "deb":
+            name = self.run("dpkg-deb", "-f", os.path.abspath(path), "Package").stdout.strip()
+            self.run("sudo", "apt-get", "remove", "-y", name)
+        else:
+            shutil.rmtree(os.path.join(self.work, "install" if self.kind == "dmg" else "appimage"), ignore_errors=True)
+
+
+
+# ── the installation metadata in the registry (Windows msi and nsis) ────────────────────────────────────────────────
+TAURI_CONF = os.path.join(HERE, "..", "..", "deploy", "launcher", "src-tauri", "tauri.conf.json")
+
+
+def registry_identity(conf: str = TAURI_CONF) -> tuple:
+    """(publisher, productName) from tauri.conf.json: the NSIS template writes Software\\<publisher>\\<productName>. Empty is an error, never a default."""
+    with open(conf, encoding="utf-8") as fh:
+        c = json.load(fh)
+    publisher, product = str(c.get("bundle", {}).get("publisher") or ""), str(c.get("productName") or "")
+    if not publisher or not product:
+        raise RuntimeError(f"bundle.publisher or productName is empty in {conf}")
+    return publisher, product
+
+
+def registry_version(conf: str = TAURI_CONF) -> str:
+    """`version` of tauri.conf.json (the version the checkout's installers carry)."""
+    with open(conf, encoding="utf-8") as fh:
+        v = str(json.load(fh).get("version") or "")
+    if not v:
+        raise RuntimeError(f"version is empty in {conf}")
+    return v
+
+
+def installer_version(path: str, fallback: str) -> tuple:
+    """(version, source) the installer FILE says it is (`..._0.1.11_x64-setup.exe`), else the config's version."""
+    m = re.search(r"_(\d+(?:\.\d+){1,3})_", os.path.basename(path or ""))
+    if m:
+        return m.group(1), f"the installer file name {os.path.basename(path)!r}"
+    return fallback, "the version in tauri.conf.json"
+
+
+def normalize_version(v: str) -> str:
+    """Numeric form for comparing a DisplayVersion with the installer's version: components as integers, trailing zero components dropped, so an MSI's 4-part
+    `0.1.11.0` equals `0.1.11`. A version that is not dotted integers is compared as the trimmed string."""
+    try:
+        parts = [int(x) for x in v.strip().split(".")]
+    except ValueError:
+        return v.strip()
+    while len(parts) > 1 and parts[-1] == 0:
+        parts.pop()
+    return ".".join(str(p) for p in parts)
+
+
+def vendor_verdict(exists: bool, subkeys: list, values: list) -> tuple:
+    """The vendor key must be gone unless something else lives under it: (ok, detail)."""
+    if not exists:
+        return True, "gone"
+    if not subkeys and not values:
+        return False, "the vendor key still exists and is empty"
+    return True, f"kept because it is not empty: subkeys {sorted(subkeys)}, values {sorted(values)}"
+
+
+def _read_key(path: str):
+    """None when the key does not exist (FileNotFoundError and nothing else); else (default value, value names, subkey names). Any other OSError propagates."""
+    import winreg
+    try:
+        k = winreg.OpenKey(winreg.HKEY_CURRENT_USER, path)
+    except FileNotFoundError:
+        return None
+    with k:
+        nsub, nval, _ = winreg.QueryInfoKey(k)
+        names = [winreg.EnumValue(k, i)[0] for i in range(nval)]
+        subs = [winreg.EnumKey(k, i) for i in range(nsub)]
+        try:
+            default = winreg.QueryValueEx(k, "")[0]
+        except FileNotFoundError:
+            default = None
+    return default, names, subs
+
+
+def _read_key_retry(path: str, tries: int = 5, delay: float = 0.3):
+    """_read_key, tried again when the read fails: a key that the uninstaller is deleting right now can be 'marked for deletion' for a moment."""
+    last = None
+    for _ in range(tries):
+        try:
+            return _read_key(path)
+        except OSError as e:
+            last = e
+            time.sleep(delay)
+    raise last
+
+
+def _uninstall_entries() -> list:
+    """Every entry under the three Uninstall roots: (path, DisplayName, Publisher, lower-cased InstallLocation|UninstallString|DisplayIcon, DisplayVersion)."""
+    import winreg
+    uninstall = r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
+    out = []
+    for hive, hname, base in ((winreg.HKEY_CURRENT_USER, "HKCU", uninstall), (winreg.HKEY_LOCAL_MACHINE, "HKLM", uninstall),
+                              (winreg.HKEY_LOCAL_MACHINE, "HKLM", r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall")):
+        try:
+            root = winreg.OpenKey(hive, base)
+        except OSError:
+            continue
+        with root:
+            for i in range(winreg.QueryInfoKey(root)[0]):
+                try:
+                    name = winreg.EnumKey(root, i)
+                    with winreg.OpenKey(root, name) as sub:
+                        def val(n, sub=sub):
+                            try:
+                                return str(winreg.QueryValueEx(sub, n)[0])
+                            except OSError:
+                                return ""
+                        out.append((hname + "\\" + base + "\\" + name, val("DisplayName"), val("Publisher"),
+                                    "|".join(val(n) for n in ("InstallLocation", "UninstallString", "DisplayIcon")).lower(), val("DisplayVersion")))
+                except OSError:
+                    continue
+    return out
+
+
+def pick_installed_identity(entries: list, install_dir: str, product_hint: str) -> tuple:
+    """(publisher, product, source, DisplayVersion) of the product installed in install_dir, from its own Uninstall entry; exactly one identity (the same entry under HKCU and
+    HKLM, or under the 32-bit root, counts once) or an error. An MSI entry has no InstallLocation: the product name then decides."""
+    needle = install_dir.rstrip("\\").lower()
+    hits = [e for e in entries if needle and needle in e[3]] or [e for e in entries if product_hint and e[1] == product_hint]
+    ids = sorted({(e[2], e[1]) for e in hits})
+    if len(ids) != 1:
+        raise RuntimeError(f"expected exactly one installed product entry for {install_dir!r} under Uninstall, found {len(ids)}: {[(e[0], e[1], e[2]) for e in hits]}")
+    publisher, product = ids[0]
+    if not publisher or not product:
+        raise RuntimeError(f"the Uninstall entry for {install_dir!r} has an empty Publisher or DisplayName: {ids[0]}")
+    versions = sorted({e[4] for e in hits})
+    if len(versions) != 1:
+        raise RuntimeError(f"the Uninstall entries of {product!r} carry different DisplayVersions: {[(e[0], e[4]) for e in hits]}")
+    return publisher, product, "the installed product's own Uninstall entry " + hits[0][0], versions[0]
+
+
+class Registry:
+    """The install-location key of the installed product, checked on Windows for the msi and nsis kinds (a no-op elsewhere).
+
+    The key names come from the INSTALLED product's own Uninstall entry (Publisher, DisplayName); for the candidate they must also equal tauri.conf.json of the checkout
+    (a mismatch is a failed check that shows both and where each came from); the previous version's identity may be older, so it is used as found."""
+
+    def __init__(self, kind: str):
+        self.on = kind in ("msi", "nsis") and sys.platform == "win32"
+        self.kind, self.seen = kind, False
+        if self.on:
+            self.conf = registry_identity()
+            self.conf_version = registry_version()
+            self._names(*self.conf)
+
+    def _names(self, publisher: str, product: str) -> None:
+        self.publisher, self.product = publisher, product
+        self.vendor = "Software\\" + publisher
+        self.key = self.vendor + "\\" + product
+
+    @staticmethod
+    def _same(a, b) -> bool:
+        return str(a).rstrip("\\").lower() == str(b).rstrip("\\").lower()
+
+    def installed(self, label: str, install_dir: str, previous: bool = False, installer: str = "") -> None:
+        if not self.on:
+            return
+        try:
+            publisher, product, source, display_version = pick_installed_identity(_uninstall_entries(), install_dir, self.conf[1])
+        except RuntimeError as e:
+            check(f"registry ({label}): the installed product's identity can be read from its Uninstall entry", False, e)
+            return
+        observe(f"registry ({label}): identity", {"tauri.conf.json of the checkout": list(self.conf), source: [publisher, product]})
+        expected, expected_from = installer_version(installer, self.conf_version)
+        observe(f"registry ({label}): DisplayVersion", {"installed": display_version, "expected": expected, "expected from": expected_from})
+        if not previous:
+            ok = (publisher, product) == tuple(self.conf)
+            check(f"registry ({label}): the installed product's identity equals tauri.conf.json", ok, f"tauri.conf.json of the checkout: {self.conf}; {source}: {(publisher, product)}")
+            self._names(publisher, product)          # what was installed decides which key is looked at
+            # the identity is the same for the old and the new version: DisplayVersion is what shows the candidate wrote it (an MSI's 4-part 0.1.11.0 equals 0.1.11)
+            check(f"registry ({label}): the Uninstall entry's DisplayVersion is the candidate's version", normalize_version(display_version) == normalize_version(expected),
+                  f"DisplayVersion {display_version!r} ({source}); expected {expected!r} from {expected_from}")
+        key = "Software\\" + publisher + "\\" + product
+        try:
+            got = _read_key_retry(key)
+        except OSError as e:
+            check(f"registry ({label}): the install-location key can be read", False, f"HKCU\\{key}: {e}")
+            return
+        check(f"registry ({label}): the install-location key exists", got is not None, f"HKCU\\{key} is absent")
+        if got is None:
+            return
+        if not previous:
+            self.seen = True
+        observe(f"registry ({label}): HKCU\\{key}", {"(default)": got[0], "values": got[1]})
+        if self.kind == "nsis":
+            check(f"registry ({label}): its (default) value is the install folder", got[0] is not None and self._same(got[0], install_dir), [got[0], install_dir])
+
+    def removed(self, install_dir: str, wait: int = 120) -> None:
+        if not self.on:
+            return
+        check("registry: the product key was seen after an install, so the check after the uninstall is not vacuous", self.seen)
+        end, err, state = time.monotonic() + wait, None, "unread"
+        while True:                                                                  # the NSIS uninstaller removes the key at the very end of its run
+            try:
+                state, err = _read_key_retry(self.key), None
+            except OSError as e:                                                     # still unreadable after the retries: not "gone"
+                state, err = "unreadable", e
+            if state is None or time.monotonic() >= end:
+                break
+            time.sleep(1)
+        check("registry (after the uninstall): the install-location key is gone", state is None, f"HKCU\\{self.key} still exists or is unreadable: {err or state}")
+        try:
+            v = _read_key_retry(self.vendor)
+        except OSError as e:
+            check("registry (after the uninstall): the vendor key can be read", False, f"HKCU\\{self.vendor}: {e}")
+            return
+        ok, detail = vendor_verdict(v is not None, v[2] if v else [], v[1] if v else [])
+        check("registry (after the uninstall): the vendor key is gone unless it holds something else", ok, f"HKCU\\{self.vendor}: {detail}")
+        if ok and v is not None:
+            observe("registry: the vendor key is kept", detail)
+
+    @staticmethod
+    def leftovers(install_dir: str) -> None:
+        """INFO, not a check: what an old version installed and a later one drops is still under the folder after the uninstall."""
+        left = []
+        for root, dirs, files in os.walk(install_dir):
+            left += [os.path.relpath(os.path.join(root, n), install_dir) for n in dirs + files]
+        line = f"left under the install folder after the uninstall ({install_dir}): {len(left)} item(s): {' | '.join(sorted(left))[:3000]}"
+        observe("install folder after the uninstall", {"folder": install_dir, "left": sorted(left)[:200]})
+        summary = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary:
+            with open(summary, "a", encoding="utf-8") as fh:
+                fh.write("INFO " + line + "\n")
+
+
+# ── what the person sees ────────────────────────────────────────────────────────────────────────────────────────────
+APPS = {"approved": ("upgrade-approved", "Upgrade approved"), "rejected": ("upgrade-rejected", "Upgrade rejected"), "waiting": ("upgrade-waiting", "Upgrade waiting")}
+
+
+def definition(key: str) -> dict:
+    app_id, name = APPS[key]
+    return {**dp.definition(), "id": app_id, "name": name}
+
+
+def snapshot(app: "dp.App", ids: dict) -> dict:
+    _, approvals = app.person("/api/approvals")
+    _, apps = app.person("/api/applications")
+    cards = {}
+    for key, rid in ids.items():
+        s, card = app.person(f"/api/approvals/writes/{rid}")
+        cards[key] = {"http": s, "state": card.get("state"), "waiting": card.get("waiting"), "title": card.get("title"), "digest": card.get("digest")}
+    return {"waiting": sorted(c.get("title", "") for c in (approvals.get("waiting") or [])), "cards": cards,
+            "apps": sorted(a.get("app_id", "") for a in (apps.get("applications") or []))}
+
+
+def decide(app: "dp.App", rid: str, decision: str):
+    _, card = app.person(f"/api/approvals/writes/{rid}")
+    return app.person(f"/api/approvals/writes/{rid}/decision", "POST", {"decision": decision, "digest": card.get("digest", "")})
+
+
+def seed(app: "dp.App") -> dict:
+    _, projects = app.person("/api/projects")
+    project = projects[0]["id"]
+    note = "Call the Alvarez account about the renewal (upgrade probe)"
+    s, saved = app.person(f"/api/projects/{project}/capture", "POST", {"content": note})
+    check("previous: a note is saved", s == 200, [s, saved])
+    s, made = app.person("/api/local-agents", "POST", {"name": "upgrade probe agent", "grants": ["projects.read", "apps.use", "apps.install"], "days": 30})
+    if not check("previous: the person connects an agent that may propose installs", s == 200, [s, made]):
+        raise RuntimeError("the previous version cannot connect such an agent")
+    with open(made["token_file"], encoding="utf-8") as fh:
+        token = fh.read().strip()
+    ids = {}
+    for n, key in enumerate(APPS):
+        s, out = app.agent(token, "apps.request_install", definition=definition(key), idempotency_key=f"upgrade-probe-{n:06d}")
+        ids[key] = (out.get("output") or {}).get("request_id", "")
+        check(f"previous: the agent's proposal '{key}' waits and nothing is installed by it", s == 200 and (out.get("output") or {}).get("state") == "pending", [s, out])
+    s, a = decide(app, ids["approved"], "approve")
+    check("previous: the person approves one and it runs", s == 200 and a.get("state") == "executed_verified", [s, a])
+    s, r = decide(app, ids["rejected"], "reject")
+    check("previous: the person rejects one", s == 200 and r.get("state") == "rejected", [s, r])
+    seen = snapshot(app, ids)
+    check("previous: one approval still waits, one application is installed", seen["waiting"] and len(seen["waiting"]) == 1 and seen["apps"] == ["upgrade-approved"], seen)
+    return {"project": project, "note": note, "agent": made.get("agent", {}).get("id"), "token": token, "ids": ids, "before": seen, "files": app.files()}
+
+
+def verify_upgraded(app: "dp.App", old: dict) -> None:
+    ids, before = old["ids"], old["before"]
+    lost = [f for f in old["files"] if f not in app.files() and not f.endswith(("-wal", "-shm", ".log")) and "/launch/" not in f and not f.endswith("gateway.json")]
+    check("upgrade: no file the previous version saved is gone", not lost, lost)
+    _, kept = app.person(f"/api/projects/{old['project']}/capture")
+    check("upgrade: the note is there", isinstance(kept, list) and any(old["note"] in json.dumps(c) for c in kept), kept)
+    _, agents = app.person("/api/local-agents")
+    mine = [a for a in agents.get("agents", []) if a.get("id") == old["agent"]]
+    check("upgrade: the agent is listed, active, with the same permissions", len(mine) == 1 and mine[0].get("active") and sorted(mine[0].get("grants", [])) == ["apps.install", "apps.use", "projects.read"], mine)
+    now = snapshot(app, ids)
+    for key in ("approved", "rejected"):
+        check(f"upgrade: the '{key}' decision is recorded as it was", now["cards"][key]["http"] == 200 and now["cards"][key]["state"] == before["cards"][key]["state"]
+              and not now["cards"][key]["waiting"], [before["cards"][key], now["cards"][key]])
+    check("upgrade: the approved application is installed and the rejected one is not", now["apps"] == before["apps"] == ["upgrade-approved"], now["apps"])
+    w0, w1 = before["cards"]["waiting"], now["cards"]["waiting"]
+    check("upgrade: the waiting approval still waits, with the same title and digest, and only it waits",
+          w1["http"] == 200 and w1["waiting"] is True and w1["title"] == w0["title"] and w1["digest"] == w0["digest"] and now["waiting"] == before["waiting"], [w0, w1, now["waiting"]])
+    _, today = app.person(f"/api/projects/{old['project']}/today")
+    _, attention = app.person(f"/api/projects/{old['project']}/attention")
+    _, said = app.person("/api/sidekick", "POST", {"ctx": {"project": old["project"]}, "text": "what needs me today?"})
+    check("upgrade: Today, Attention and Sidekick report the waiting approval (the API; open screens are tested by their own browser gate)",
+          (today.get("counts") or {}).get("needs_action") == 1 and sum(1 for x in attention if x.get("kind") == "approval") == 1
+          and "waiting for you" in str(said.get("text", "")) and "Nothing needs you" not in str(said.get("text", "")),
+          [today.get("headline"), len(attention) if isinstance(attention, list) else attention, str(said.get("text", ""))[:200]])
+    status, again = app.agent(old["token"], "projects.list")
+    check("upgrade: the agent's token still works", status == 200 and again.get("status") == "ok", [status, again])
+    s, done = decide(app, ids["waiting"], "approve")
+    check("upgrade: the carried-over approval can be decided in the candidate and runs", s == 200 and done.get("state") == "executed_verified", [s, done])
+    s, twice = decide(app, ids["waiting"], "approve")
+    check("upgrade: it cannot run twice", s == 409, [s, twice])
+    s, replay = app.agent(old["token"], "apps.request_install", definition=definition("rejected"), idempotency_key="upgrade-probe-000001")
+    after = snapshot(app, ids)
+    check("upgrade: repeating the rejected proposal under its old idempotency key does not revive or install it",
+          after["apps"] == ["upgrade-approved", "upgrade-waiting"] and after["cards"]["rejected"]["state"] == "rejected" and after["waiting"] == [], [s, replay, after])
+    app.stop()
+    app.start()
+    kept_after = snapshot(app, ids)
+    check("upgrade: after a restart every decision and application is kept", kept_after == after, [after, kept_after])
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--kind", required=True, choices=("dmg", "msi", "nsis", "deb", "appimage"))
+    ap.add_argument("--previous", required=True)
+    ap.add_argument("--candidate", required=True)
+    ap.add_argument("--work", required=True)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--no-downgrade", action="store_true", help="skip the downgrade observation (it is then recorded as not run)")
+    a = ap.parse_args(argv)
+    work = os.path.abspath(a.work)
+    os.makedirs(work, exist_ok=True)
+    home = os.path.join(work, "home")
+    shutil.rmtree(home, ignore_errors=True)
+    inst = Installer(a.kind, work)
+    app = None
+    try:
+        reg = Registry(a.kind)
+        app = dp.App(inst.install(a.previous), home)
+        reg.installed("previous install", os.path.dirname(inst.side), previous=True, installer=a.previous)
+        app.start()
+        old = seed(app)
+        app.stop()
+        app = dp.App(inst.install(a.candidate), home)
+        reg.installed("after the upgrade to the candidate", os.path.dirname(inst.side), installer=a.candidate)
+        app.start()
+        verify_upgraded(app, old)
+        final = snapshot(app, old["ids"])
+        app.stop()
+        if a.no_downgrade:
+            observe("downgrade", "not run (--no-downgrade)")
+        else:
+            went_back = False
+            try:
+                back = dp.App(inst.install(a.previous, downgrade=True), home)
+                went_back = True
+                observe("downgrade: the installer accepts installing the previous version over the candidate", True)
+            except Exception as e:  # noqa: BLE001
+                observe("downgrade: the installer accepts installing the previous version over the candidate", f"no: {e}"[:400])
+            if went_back:
+                try:
+                    back.start()
+                    app = back
+                    observe("downgrade: the previous version starts on the candidate's data", True)
+                    got = snapshot(back, old["ids"])
+                    observe("downgrade: the previous version shows the same approvals, decisions and applications", True if got == final else {"candidate": final, "previous": got})
+                    back.stop()
+                except (Exception, SystemExit) as e:  # noqa: BLE001 - data_probe.App.start exits when the app does not start
+                    observe("downgrade: the previous version starts on the candidate's data", f"no: {e}"[:600])
+                    if back.proc is not None:
+                        back.stop()
+            app = dp.App(inst.install(a.candidate), home)
+            app.start()
+            got = snapshot(app, old["ids"])
+            check("after going back and forward again, every decision and application the candidate had is still there", got == final, [final, got])
+            app.stop()
+        folder = os.path.dirname(inst.side)
+        inst.uninstall(a.candidate)
+        check("uninstall: the installed service program is gone", not os.path.exists(inst.side), inst.side)
+        try:                                                       # a failure here is recorded and the checks after it still run
+            reg.removed(folder)
+            if reg.on:
+                reg.leftovers(folder)
+        except Exception as e:  # noqa: BLE001
+            check("registry: the checks after the uninstall ran", False, f"{type(e).__name__}: {e}")
+        kept = [os.path.basename(f) for _, _, fs in os.walk(home) for f in fs]
+        check("uninstall: the person's approval and application stores are still there", all(n in kept for n in ("requests.sqlite", "apps.sqlite", "capture.db", "agents.json")), sorted(set(kept))[:30])
+    except (Exception, SystemExit) as e:  # noqa: BLE001 - a run that stops is a failed run, recorded
+        check("the run reached its end", False, f"{type(e).__name__}: {e}")
+    finally:
+        if app is not None and app.proc is not None and app.proc.poll() is None:
+            app.stop()
+        failed = sum(r["status"] == "fail" for r in RESULTS)
+        with open(a.out, "w", encoding="utf-8") as fh:
+            json.dump({"platform": platform.platform(), "machine": platform.machine(), "kind": a.kind, "previous": os.path.basename(a.previous), "candidate": os.path.basename(a.candidate),
+                       "results": RESULTS, "observations": OBSERVATIONS, "summary": {"pass": len(RESULTS) - failed, "fail": failed}}, fh, indent=1)
+        print(f"{len(RESULTS) - failed} passed, {failed} failed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

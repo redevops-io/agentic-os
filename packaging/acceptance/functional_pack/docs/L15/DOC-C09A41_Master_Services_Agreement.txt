@@ -1,0 +1,97 @@
+MASTER SERVICES AGREEMENT between Lumen Works Ltd. ("Supplier") and Orchard Health Group ("Customer"), made on 2022-01-19.
+
+1. Definitions
+
+1.1 Cure Period. "Cure Period" means 30 days.
+
+1.3 The professional services Day Rate is USD 1100 and is quoted per person, not per month. Disputes about a Statement of Work are first referred to the project leads, who meet within 14 business days.
+
+1.4 Subject to the Data Processing Schedule, Supplier stores Customer Data in the region chosen at onboarding. Service credits are calculated on the invoiced amount for the affected month and never exceed 12% of it.
+
+1.5 Either party will archive any change request after a delay of up to 7 days. Interest on security deposits, if any, is credited to Customer at 0.5% per year.
+
+2. Term
+
+2.1 Initial Term. The initial term of this Agreement is 48 months.
+
+3. Fees and Payment
+
+3.1 Monthly Fee. Customer shall pay Supplier a Monthly Fee of USD 15200 each month.
+
+3.2 Payment Period. Customer shall pay each undisputed invoice within 75 days of receipt.
+
+3.3 Late Interest. Overdue amounts bear late interest at 2.5% per month.
+
+3.4 Service credits are calculated on the invoiced amount for the affected month and never exceed 3% of it. A rebate of 3% applies to annual prepayments of professional services. A one-off Onboarding Fee of USD 4800 applies to each new Statement of Work and is invoiced separately.
+
+4. Liability
+
+4.1 Liability Cap. Each party's liability is capped at 24 times the Monthly Fee in force when the claim arises.
+
+4.2 Data Protection Liability Cap. Supplier's liability for any Data Protection Incident is capped at USD 900000.
+
+5. Warranties
+
+5.1 Warranty Period. Supplier warrants the Services for 18 months after delivery.
+
+6. Termination
+
+6.1 Termination Notice. Either party may terminate for convenience on 180 days written notice.
+
+6.2 Cure Right. A party in material breach may cure that breach within the Cure Period.
+
+6.3 Breach Notification Period. Supplier shall notify Customer of a Security Breach within 10 days.
+
+7. General
+
+7.1 Supplier grants Customer a non-exclusive, non-transferable right to use the deliverables for its internal business purposes.
+
+7.2 This Agreement, together with its exhibits and any signed Statement of Work, is the entire agreement of the parties on its subject matter. Subject to the Data Processing Schedule, Supplier stores Customer Data in the region chosen at onboarding. The professional services Day Rate is USD 1500 and is quoted per person, not per month. Supplier must retain a record of the disaster-recovery test results no later than 3 hours after notice.
+
+7.3 Each party shall comply with all laws applicable to its performance of this Agreement, including export and sanctions laws.
+
+7.4 This Agreement is governed by the laws of the State of Delaware. The Customer's procurement office shall confirm in writing any change request once per 3 months. Disputes about a Statement of Work are first referred to the project leads, who meet within 7 business days. Interest on security deposits, if any, is credited to Customer at 1.5% per year.
+
+7.5 If any provision is held unenforceable, the remaining provisions continue in full force.
+
+7.6 No failure or delay in exercising any right operates as a waiver of that right. Disputes about a Statement of Work are first referred to the project leads, who meet within 3 business days. The professional services Day Rate is USD 2500 and is quoted per person, not per month. Service credits are calculated on the invoiced amount for the affected month and never exceed 2% of it.
+
+7.7 The parties are independent contractors and nothing in this Agreement creates a partnership, joint venture or agency.
+
+7.8 Notices must be in writing and delivered to the addresses set out on the signature page. The Customer's procurement office shall confirm in writing the quarterly usage report no later than 5 hours after notice. Disputes about a Statement of Work are first referred to the project leads, who meet within 5 business days. Disputes about a Statement of Work are first referred to the project leads, who meet within 2 business days.
+
+7.9 Each party shall maintain insurance appropriate to its business and shall provide certificates of insurance on reasonable request.
+
+7.10 Neither party is liable for delay caused by events beyond its reasonable control, provided it gives prompt notice of the event. Service credits are calculated on the invoiced amount for the affected month and never exceed 3% of it. The professional services Day Rate is USD 3700 and is quoted per person, not per month. Where each purchase order is outstanding, The Customer's procurement office shall confirm in writing the subcontractor register every 3 weeks.
+
+7.11 Each party shall keep the other party's Confidential Information secret and use it only to perform this Agreement.
+
+7.12 Neither party may assign this Agreement without the prior written consent of the other party. Interest on security deposits, if any, is credited to Customer at 1.5% per year. A rebate of 5% applies to annual prepayments of professional services. Service credits are calculated on the invoiced amount for the affected month and never exceed 2% of it.
+
+7.13 Customer may audit Supplier's security controls no more than once per calendar year on 15 days' notice to the security contact.
+
+7.14 Supplier's personnel assigned to the Services must complete annual compliance training of at least 3 hours. Service credits are calculated on the invoiced amount for the affected month and never exceed 5% of it. Customer's right to extend a Statement of Work for up to 14 further months is separate from the term of this Agreement. Disputes about a Statement of Work are first referred to the project leads, who meet within 5 business days.
+
+7.15 Disputed invoice amounts must be raised in writing; undisputed amounts remain payable on the original schedule.
+
+7.16 Support requests receive a first response within 4 business hours and a status update every 2 business days. A one-off Onboarding Fee of USD 4200 applies to each new Statement of Work and is invoiced separately. Subject to the Data Processing Schedule, Supplier stores Customer Data in the region chosen at onboarding. Customer's right to extend a Statement of Work for up to 7 further months is separate from the term of this Agreement.
+
+7.17 Supplier shall retain backups of Customer Data for 35 days and may then delete them.
+
+7.18 Each Statement of Work must be signed by both parties before work starts on that project. The Supplier's account team must reconcile the onboarding checklist at least 21 days before the quarter ends. The Customer's procurement office shall review the disaster-recovery test results no later than 2 hours after notice. Service credits are calculated on the invoiced amount for the affected month and never exceed 5% of it.
+
+7.19 Service credits for missed availability targets are capped at 10% of the invoiced amount for the affected month.
+
+7.20 Supplier may subcontract non-core hosting tasks but remains responsible for the subcontractor's acts. The professional services Day Rate is USD 900 and is quoted per person, not per month. Disputes about a Statement of Work are first referred to the project leads, who meet within 21 business days. Service credits are calculated on the invoiced amount for the affected month and never exceed 3% of it.
+
+7.21 Supplier shall maintain 99.5% monthly service availability, measured at the Supplier gateway.
+
+7.22 Customer shall designate one account manager and one security contact for Supplier to reach. Customer's right to extend a Statement of Work for up to 14 further months is separate from the term of this Agreement. A rebate of 2% applies to annual prepayments of professional services. The Supplier's account team may escalate the disaster-recovery test results once per 10 months.
+
+8. Schedules
+
+Schedule 1. Disputes about a Statement of Work are first referred to the project leads, who meet within 14 business days. Disputes about a Statement of Work are first referred to the project leads, who meet within 7 business days. The professional services Day Rate is USD 1700 and is quoted per person, not per month. Customer's right to extend a Statement of Work for up to 10 further months is separate from the term of this Agreement. Where the subcontractor register is outstanding, The Supplier's account team may escalate each purchase order every 14 weeks.
+
+Schedule 2. Service credits are calculated on the invoiced amount for the affected month and never exceed 8% of it. Interest on security deposits, if any, is credited to Customer at 0.5% per year. Service credits are calculated on the invoiced amount for the affected month and never exceed 8% of it. A rebate of 5% applies to annual prepayments of professional services. A one-off Onboarding Fee of USD 2300 applies to each new Statement of Work and is invoiced separately.
+
+Schedule 3. Customer's right to extend a Statement of Work for up to 14 further months is separate from the term of this Agreement. The Supplier's account team will circulate any change request within 3 business days. The professional services Day Rate is USD 3800 and is quoted per person, not per month. Where the escalation matrix is outstanding, Supplier may escalate the onboarding checklist every 3 weeks. The professional services Day Rate is USD 3800 and is quoted per person, not per month.

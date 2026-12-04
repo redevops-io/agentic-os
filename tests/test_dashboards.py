@@ -1002,3 +1002,19 @@ def test_something_due_today_is_not_overdue_until_tomorrow(monkeypatch, tmp_path
     assert sorted(r["cells"]["days_overdue"] for r in _panel(fin, "overdue")["rows"]) == [1, 31]
     pro = c.get("/api/dashboards/procurement").json()
     assert _metric(pro, "late")["value"] == 1 and [r["cells"]["days_late"] for r in _panel(pro, "late")["rows"]] == [1]
+
+
+def test_how_to_enable_a_source_is_said_only_to_a_caller_who_may_read_it(monkeypatch, tmp_path):
+    """Setting names, the dashboards file path and connection detail are for a caller with access to that source."""
+    c, *_ = _app(monkeypatch, tmp_path, access=ACCESS)
+    admin, acme = ({"Authorization": f"Bearer {t}"} for t in (ADMIN, ACME))
+    full = {d["id"]: d for d in c.get("/api/dashboards", headers=admin).json()["not_connected"]}
+    assert full and all(d.get("needs") and d.get("why") for d in full.values())
+    scoped = c.get("/api/dashboards", headers=acme).json()["not_connected"]
+    assert any("needs" not in d for d in scoped), "the scoped caller is told how to enable every source: the case under test did not occur"
+    for d in scoped:
+        allowed = {n["id"] for n in d.get("needs", [])}
+        assert allowed <= {n["id"] for n in full[d["id"]]["needs"]}
+        assert d["connect"] == full[d["id"]]["connect"]                       # the title and the application names stay
+        if not allowed:
+            assert "why" not in d and "needs" not in d and "dashboards file" not in json.dumps(d)

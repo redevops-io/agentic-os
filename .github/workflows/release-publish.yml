@@ -15,6 +15,8 @@
 #      branch, whose BUILD_COMMIT matches this workflow's own pin - the artifact must be of the commit this
 #      release claims, not an unrelated or stale run.
 #   4. the privacy scan of exactly the files to be published must pass, with every installer container opened.
+# The files added to a release by hand afterwards (the macOS dmg and evidence, the Linux packages, the manifest and SBOMs) go through the same
+# scan with `scripts/release/privacy_scan.py stage` - see "Publishing what was signed" in packaging/signing/SIGNING-PROCEDURE-R0PRIME.md.
 name: release-publish
 on:
   workflow_dispatch:
@@ -47,7 +49,7 @@ jobs:
       TAG: ${{ inputs.release_tag }}
       CONFIRM: ${{ inputs.confirm }}
       RUN_ID: ${{ inputs.signing_run_id }}
-      BUILD_COMMIT: 36bbab35d600d21562d7923a562f85944af8f472
+      BUILD_COMMIT: 15b8afb91671c908cdd6434bc4448166e85494fc
     steps:
       - name: Check the confirmation and the branch
         run: |
@@ -58,6 +60,9 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+
+      - name: The pins that name the candidate are set and agree with freeze.json and the commit
+        run: python3 -I packaging/signing/check_freeze.py --require-frozen
 
       - name: Gate 1 - the distribution gate must pass (every legal decision DECIDED and signed, every About slot filled)
         run: python3 -I packaging/check-distribution-gate.py --platform all --distribution --about-slots
@@ -100,6 +105,29 @@ jobs:
           grep -q "build commit $BUILD_COMMIT" signed/EVIDENCE.txt || { echo "EVIDENCE.txt does not name BUILD_COMMIT=$BUILD_COMMIT"; exit 1; }
           grep -q "RESULT: signify verification PASS" signed/EVIDENCE.txt || { echo "EVIDENCE.txt does not record a PASS verification"; exit 1; }
           cd signed && sha256sum --check --strict SHA256SUMS
+
+      - name: Pre-sign qualification record - each signed installer is linked, by a record signed by the release key, to the qualified unsigned installer of this commit and tree
+        run: |
+          TREE="$(git rev-parse "${BUILD_COMMIT}^{tree}")"
+          MSI=(signed/*_x64_en-US.msi); EXE=(signed/*_x64-setup.exe)
+          [ -f "${MSI[0]}" ] && [ -f "${EXE[0]}" ] || { echo "the signed installers are not where this step expects them"; exit 1; }
+          python3 -I packaging/signing/presign_record.py verify --record packaging/signing/presign/postsign-record.json --sig packaging/signing/presign/postsign-record.json.sig \
+            --pubkey packaging/signing/release-signing-key.pub --repo . --commit "$BUILD_COMMIT" --tree "$TREE" --stage postsign \
+            --file "windows-x64 (msi)=${MSI[0]}" --file "windows-x64 (nsis exe)=${EXE[0]}" \
+            --require-variant "windows-x64 (msi)" --require-variant "windows-x64 (nsis exe)"
+
+      - name: The post-signing qualification of these installers (signatures, the content against the qualified payloads, unsigned to signed to installer) is the one the post-sign record names
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n post-sign-qualification -D post-sign
+          python3 -I packaging/signing/presign_record.py windows-link-check --record packaging/signing/presign/postsign-record.json --link post-sign/signing-link.json --results post-sign/post-sign-results.json
+
+      - name: The release-scope gate ran on THIS post-sign record - its report is signed by the release key, names this record's sha256, this commit and these installers, and holds every release gate (the NSIS manual verification included)
+        run: |
+          python3 -I packaging/signing/presign_record.py gate-report-check --report packaging/signing/presign/release-gate-report.json --sig packaging/signing/presign/release-gate-report.json.sig \
+            --pubkey packaging/signing/release-signing-key.pub --repo . --commit "$BUILD_COMMIT" --record packaging/signing/presign/postsign-record.json \
+            --require-gate windows-nsis-script-person --require-gate windows-signing-link --require-gate windows-signed-qualification
 
       - name: Gate 4 (tools) - what opens the installers
         run: sudo apt-get update -qq && sudo apt-get install -y -qq 7zip msitools squashfs-tools

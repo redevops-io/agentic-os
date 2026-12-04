@@ -3,9 +3,93 @@
  "about": "Which versions belong together. Four things are versioned separately: the desktop app (its own version, published under a release tag with a different number), the kernel (the agentic-os Python package), the self-hosted bundle, and the Projects UI. Read `desktop[].app_version` for what the installed app reports and `desktop[].release_tag` for where its files are published. Checked by scripts/release/compat_check.py.",
  "desktop": [
   {
+   "app_version": "0.1.7",
+   "release_tag": "r0prime-v0.1.8",
+   "status": "current",
+   "product_name": "Agentic Apps R0-prime",
+   "product_line": "0.6.0",
+   "source_branch": "release/0.6.0",
+   "build_commit": "1169e89cb0bc0f8b96fbdf1798d6cb27f919f19e",
+   "release_url": "https://github.com/redevops-io/agentic-os/releases/tag/r0prime-v0.1.8",
+   "manifest_url": "https://github.com/redevops-io/agentic-os/releases/download/r0prime-v0.1.8/release-manifest.json",
+   "manifest_sha256": "917ce6365cb81f278bd0e61aea57ac14d0bca62c77f15948fcb1672f21388515",
+   "kernel": {
+    "package_version": "0.4.34",
+    "line": "release/0.6.0",
+    "note": "The desktop line carries its own kernel branch (release/0.6.0); it is not kernel v0.4.x from main."
+   },
+   "projects_ui": {
+    "version": "v0.4.0+616f5069",
+    "commit": "616f50697504a6fa948accd607b6c7ca3a851a2c",
+    "artifact_sha256": "829e6e4b1b6535c7b3b07473d28943ec19bbbba32ec254b3a72cd47b2c0dde92"
+   },
+   "platforms": [
+    "macos-arm64",
+    "windows-x64",
+    "linux-amd64",
+    "linux-arm64"
+   ]
+  },
+  {
+   "app_version": "0.1.9",
+   "release_tag": "r0prime-v0.1.10",
+   "status": "prerelease",
+   "product_name": "Agentic Apps R0-prime",
+   "product_line": "0.6.0",
+   "source_branch": "release/0.6.0",
+   "build_commit": "026e03b4e644483e2c65b4d2bbf87c42adfb6a1f",
+   "release_url": "https://github.com/redevops-io/agentic-os/releases/tag/r0prime-v0.1.10",
+   "manifest_url": "https://github.com/redevops-io/agentic-os/releases/download/r0prime-v0.1.10/release-manifest.json",
+   "manifest_sha256": "b2869c5eedc608f9ed4ad1b1452a10d05bef16d04255bf445e9531a0c25d33e3",
+   "kernel": {
+    "package_version": "0.4.34",
+    "line": "release/0.6.0",
+    "note": "The desktop line carries its own kernel branch (release/0.6.0); it is not kernel v0.4.x from main."
+   },
+   "projects_ui": {
+    "version": "v0.5.4+11e94dab",
+    "commit": "11e94dab75fcdf6c5a784edaff5836f1ef6db3bf",
+    "artifact_sha256": "e9ba8b0c7bb3128b3a1a8c620f79cdc79cad4682858e8a03edd8c079d0f1eb93"
+   },
+   "platforms": [
+    "macos-arm64",
+    "windows-x64",
+    "linux-amd64",
+    "linux-arm64"
+   ]
+  },
+  {
+   "app_version": "0.1.8",
+   "release_tag": "r0prime-v0.1.9",
+   "status": "prerelease",
+   "product_name": "Agentic Apps R0-prime",
+   "product_line": "0.6.0",
+   "source_branch": "release/0.6.0",
+   "build_commit": "e547e9f30ebb418054e5a72f6bba2cbfdd932adc",
+   "release_url": "https://github.com/redevops-io/agentic-os/releases/tag/r0prime-v0.1.9",
+   "manifest_url": "https://github.com/redevops-io/agentic-os/releases/download/r0prime-v0.1.9/release-manifest.json",
+   "manifest_sha256": "8834ed86a57b55e750242491d035c0a84010b0f0f1627bc682d19edf087a2f34",
+   "kernel": {
+    "package_version": "0.4.34",
+    "line": "release/0.6.0",
+    "note": "The desktop line carries its own kernel branch (release/0.6.0); it is not kernel v0.4.x from main."
+   },
+   "projects_ui": {
+    "version": "v0.5.3+e4a672f6",
+    "commit": "e4a672f6e328b64fe1a33a643f5b66bc84bb3965",
+    "artifact_sha256": "785568fec2f69947e20a0c9781ba50b2f885a204e1d07433391d1d32c22fa368"
+   },
+   "platforms": [
+    "macos-arm64",
+    "windows-x64",
+    "linux-amd64",
+    "linux-arm64"
+   ]
+  },
+  {
    "app_version": "0.1.6",
    "release_tag": "r0prime-v0.1.7",
-   "status": "current",
+   "status": "superseded",
    "product_name": "Agentic Apps R0-prime",
    "product_line": "0.6.0",
    "source_branch": "release/0.6.0",

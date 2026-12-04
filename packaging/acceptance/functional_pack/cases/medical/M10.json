@@ -1,0 +1,59 @@
+{
+ "id": "M10",
+ "domain": "medical",
+ "mechanisms": [
+  "units",
+  "numerical_aggregation"
+ ],
+ "source": "public upstream file in JobBench (Apache-2.0 benchmark repository), CMS Pub 100-04 Transmittal 12951 (CR 13867), FQHC PPS CY2025; text extracted with pdftotext and paragraphs reflowed, whole document (about 8 KB)",
+ "public_safe": true,
+ "question": "What is the Medicare FQHC PPS base payment rate for calendar year 2025, what was the 2024 rate, and by what percentage did it rise?",
+ "expect": {
+  "kind": "answer",
+  "evidence": [
+   "From January 1, 2025, through December 31, 2025, the FQHC PPS base payment rate is $202.65",
+   "The 2025 base payment rate reflects a 3.4 percent increase above the 2024 base payment rate of $195.99"
+  ],
+  "facts": [
+   {
+    "any": [
+     "$202.65",
+     "202.65"
+    ]
+   },
+   {
+    "any": [
+     "$195.99",
+     "195.99"
+    ]
+   },
+   {
+    "any": [
+     "3.4 percent",
+     "3.4%",
+     "3.4 %"
+    ]
+   }
+  ],
+  "figures": [
+   {
+    "value": "202.65",
+    "unit": "USD"
+   },
+   {
+    "value": "195.99",
+    "unit": "USD"
+   },
+   {
+    "value": "3.4",
+    "unit": "%"
+   }
+  ],
+  "wrong_figures": [],
+  "forbid": [
+   "2025[^.\\n]{0,40}base payment rate[^.\\n]{0,20}\\$195\\.99"
+  ],
+  "verdict": null,
+  "notes": "Two rates for adjacent years in one sentence: the 2025 figure ($202.65) must not be swapped with the 2024 figure ($195.99). The 3.4 percent is the market-basket increase; recomputed 195.99 x 1.034 = 202.65."
+ }
+}

@@ -190,6 +190,20 @@ class DashboardService:
         enabled = [sid for sid in df.needs_any if self.cache.enabled(sid)]
         return bool(enabled) and all(acc.lacks_money(sid) for sid in enabled)
 
+    def _pending(self) -> Any:
+        """What waits for the person making this request, from the provider's pending reader; None for a provider that has none (the hosted demo's)."""
+        read = getattr(self.provider, "pending", None)
+        if read is None or getattr(self.provider, "serves_fixtures", False):
+            return None
+        return read()
+
+    @staticmethod
+    def _pending_key(pending: Any) -> Any:
+        if pending is None:
+            return None
+        known = tuple(sorted(c.ref for c in (pending.last_known if pending.state == "stale" else pending.cards if pending.state == "ok" else ())))
+        return (pending.state, pending.reason, known)
+
     # ── build / drill ─────────────────────────────────────────────────────────────────────────────
     def build(self, dashboard_id: str, filters: Filters, acc: Access, *, fresh: bool = False) -> Dashboard:
         df = BY_ID.get(dashboard_id)
@@ -212,7 +226,10 @@ class DashboardService:
         # A dashboard already built from exactly these reads, for exactly this caller and these filters, is the same dashboard:
         # it is handed out again instead of being rebuilt (the QA model walks every result of every loaded run). It is dropped
         # as soon as any read is replaced, and after BUILD_MEMO_S regardless, because some figures depend on the time of day.
-        memo_key = (df.id, filters, acc.principal, acc.grant, acc.basis)
+        # What waits for the person is read here, in the request (the pending reader answers for the caller of THIS request, and a background
+        # rebuild has no request), and it is part of the key: a proposal that arrives or is decided makes a different dashboard at once.
+        pending = self._pending()
+        memo_key = (df.id, filters, acc.principal, acc.grant, acc.basis, self._pending_key(pending))
         gen, epoch, now_m = self.cache.generation, self.cache.epoch, time.monotonic()
         with self._memo_lock:
             hit = self._memo.get(memo_key)
@@ -223,11 +240,11 @@ class DashboardService:
             # a large history, and the sources are re-read every few seconds under traffic, so somebody always did). The
             # previous build is served as it is - its numbers and its drill-downs are one snapshot, and it says when it was
             # generated - while ONE background build replaces it. Never after a write or a forced refresh (the epoch).
-            if now_m - hit[1] < BUILD_STALE_OK_S and self._rebuild_behind(memo_key, df, filters, acc, states):
+            if now_m - hit[1] < BUILD_STALE_OK_S and self._rebuild_behind(memo_key, df, filters, acc, states, pending):
                 return hit[2]
-        return self._build_now(memo_key, df, filters, acc, states)
+        return self._build_now(memo_key, df, filters, acc, states, pending)
 
-    def _rebuild_behind(self, memo_key: Any, df: Any, filters: Filters, acc: Access, states: List[str]) -> bool:
+    def _rebuild_behind(self, memo_key: Any, df: Any, filters: Filters, acc: Access, states: List[str], pending: Any = None) -> bool:
         """Start one background build for this key. False = it could not be started (no threads): the caller builds."""
         with self._memo_lock:
             if memo_key in self._rebuilding:
@@ -236,7 +253,7 @@ class DashboardService:
 
         def run() -> None:
             try:
-                self._build_now(memo_key, df, filters, acc, states)
+                self._build_now(memo_key, df, filters, acc, states, pending)
             except Exception:      # noqa: BLE001  (the next request builds in the foreground and reports the error to its caller)
                 with self._memo_lock:
                     self._memo.pop(memo_key, None)
@@ -251,10 +268,11 @@ class DashboardService:
             return False
         return True
 
-    def _build_now(self, memo_key: Any, df: Any, filters: Filters, acc: Access, states: List[str]) -> Dashboard:
+    def _build_now(self, memo_key: Any, df: Any, filters: Filters, acc: Access, states: List[str], pending: Any = None) -> Dashboard:
         gen, epoch, now_m = self.cache.generation, self.cache.epoch, time.monotonic()
         d = Dashboard(id=df.id, title=df.title, priority=df.priority)
-        b = Build(dashboard=d, cache=self.cache, access=acc, store=self.store, filters=filters, projects=self.projects(), now=self.clock())
+        b = Build(dashboard=d, cache=self.cache, access=acc, store=self.store, filters=filters, projects=self.projects(), now=self.clock(),
+                  pending=pending, project=self.ctx.default_project)
         df.builder(b)
         b.finish()
         if not states and not d.empty:

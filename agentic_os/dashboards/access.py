@@ -5,7 +5,7 @@ The dashboards add no new authority and no new exposure:
 * the PRINCIPAL is the one Projects already resolves for a human decision (``agentic_os.products.principal``): the
   desktop session, the operator's Basic credential, a control-plane bearer (admin / approver:<tenant> /
   requester:<tenant>) or the single owner the operator declared;
-* a tenant bearer sees only what its tenant was granted in ``AGENTIC_OS_TENANT_LIMITS`` (``dashboards:<source>`` or
+* a tenant bearer sees only what its tenant was granted in the tenant limits (``control_auth.ENV_TENANT_LIMITS``; ``dashboards:<source>`` or
   ``dashboards:*`` for sources, ``project:<id>`` or ``project:*`` for projects) — the same grant list every other
   tenant permission comes from;
 * an Enterprise overlay may replace the whole decision by giving the provider a ``dashboard_access(principal)`` method

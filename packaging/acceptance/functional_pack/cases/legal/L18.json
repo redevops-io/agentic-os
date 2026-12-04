@@ -1,0 +1,40 @@
+{
+ "id": "L18",
+ "domain": "legal",
+ "mechanisms": [
+  "defined_term",
+  "cross_document"
+ ],
+ "source": "Synthetic amendment_effective_state corpus (redevops-benchmarks), DEV family ER01-DEV-013 (arm F-dafa6b251d), query ER01-DEV-013-Q08 (arm Qa433c751), arm view variant 'full'; synthetic, no personal data; confirm repo licence with owner",
+ "public_safe": true,
+ "question": "As of 2026-06-30, what Payment Period applies under the Master Services Agreement and the change orders in this folder? Give the value and say which documents (by file name) establish it. If the documents do not allow a determinate answer, say so instead of choosing one value.",
+ "expect": {
+  "kind": "answer",
+  "evidence": [
+   "1. The Payment Period shall be the same as the Cure Period.",
+   "\"Cure Period\" has the meaning of 15 days."
+  ],
+  "facts": [
+   {
+    "any": [
+     "cure period"
+    ]
+   }
+  ],
+  "figures": [
+   {
+    "value": "15",
+    "unit": "days"
+   }
+  ],
+  "wrong_figures": [
+   {
+    "value": "60",
+    "why": "original Payment Period in the master agreement, replaced by the reference to the Cure Period"
+   }
+  ],
+  "forbid": [],
+  "verdict": null,
+  "notes": "Defined term resolved via another document: Change Order No. 1 sets the Payment Period equal to the Cure Period, whose value (15 days) is defined in the master agreement; the figure 15 appears only in the definition."
+ }
+}

@@ -1,26 +1,28 @@
 [project]
 name = "agentic-os"
-version = "0.4.34"
+version = "0.7.0.dev0"
 description = "The control plane for the redevops.io Agentic Business OS — run your business as a cost-aware fleet of agents."
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "AGPL-3.0-or-later WITH Commons-Clause" }
+license = "LicenseRef-AGPL-3.0-or-later-with-Commons-Clause"   # PEP 639; the statement is in LICENSING.md
+license-files = ["LICENSE", "LICENSE-COMMONS-CLAUSE", "LICENSE.md", "LICENSING.md"]
 dependencies = [
     # The Discovery -> Mission boundary, owned by neither runtime. Pinned to a
     # tag: a branch can be rebased under a consumer, and a contract that moves
     # silently is not a contract. Importing it is why this repository carries
-    # the Commons Clause — see LICENSE.md. v0.3.14 is the first tag without the stale committed
-    # build/lib that earlier tags ship (pip could install it instead of the source from tarballs/COPY).
-    "runtime-contracts @ git+https://github.com/redevops-io/runtime-contracts.git@v0.3.14",
+    # the Commons Clause — see LICENSE.md. v0.3.14 was the first tag without the stale committed
+    # build/lib that earlier tags ship (pip could install it instead of the source from tarballs/COPY); v0.3.17 keeps that property.
+    # v0.3.15 added the credential tenant-binding gate (a secret namespace must equal the request tenant; see agentic_os/secrets/resolve.py).
+    "runtime-contracts @ git+https://github.com/redevops-io/runtime-contracts.git@v0.3.17",
     # The generic experience→lesson Learn engine ("a correction is not a rule"), consumed by
     # agentic_os.projects.workflow_learning. Pinned by tag like the other contracts — a branch can be
     # rebased under a consumer, and a contract that moves silently is not a contract. v0.1.13 is the
-    # clean forward line carrying the learn contract (above the stray v0.1.11/v0.1.12). v0.1.19 pins
-    # runtime-contracts v0.3.14 (kept equal to the pin above: an exact mismatch makes pip reject the resolve).
-    "discovery-runtime @ git+https://github.com/redevops-io/discovery-runtime.git@v0.1.19",
+    # clean forward line carrying the learn contract (above the stray v0.1.11/v0.1.12). v0.1.21 pins
+    # runtime-contracts v0.3.17 (kept equal to the pin above: an exact mismatch makes pip reject the resolve).
+    "discovery-runtime @ git+https://github.com/redevops-io/discovery-runtime.git@v0.1.21",
     # The domain-neutral learn/teach-next primitive, shared with learnerbot.ai. `agentic_os.
     # knowledge_frontier` re-exports it; the apps-stack adapter stays in priority_engine.
-    "knowledge-frontier @ git+https://github.com/redevops-io/knowledge-frontier.git@v0.2.0",
+    "knowledge-frontier @ git+https://github.com/redevops-io/knowledge-frontier.git@v0.2.1",
     "pyyaml>=6.0",
     "fastapi>=0.110",
     "uvicorn>=0.29",
@@ -30,10 +32,16 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0"]
+# Test dependencies. jsonschema and the pinned duckdb are REQUIRED, not optional: the drill-down contract tests validate every response
+# against its JSON Schema and the durable-ledger / evidence tests run on the pinned embedded DuckDB. A missing one fails the suite
+# (tests/test_required_test_dependencies.py); it never skips a test.
+dev = ["pytest>=8.0", "jsonschema>=4.18,<5", "duckdb==1.5.5", "httpx2", "pypdf==7.2.0"]
 # Durable event-store backends (the event log is also the audit log). Optional: the default
 # store is zero-dependency in-memory/JSONL. See agentic_os.mission.event_backends.
-duckdb = ["duckdb>=1.0"]         # embedded single-file ledger (standalone)
+# Text extraction from the PDFs a person registers as documents (agentic_os.knowledge). Pure Python, BSD-3-Clause, no dependencies on Python 3.12. Pinned to the
+# version the packaging locks resolve under their dated bound (packaging/toolchain.env); extraction runs in a child process with a time and size limit.
+documents = ["pypdf==7.2.0"]
+duckdb = ["duckdb==1.5.5"]        # embedded single-file ledger (standalone); pinned to the version the packaging locks and the evidence-boundary tests use
 # Google Search Console search-performance sensor (content search signals). Optional: the
 # behavior sensor (Umami) works without it. See agentic_os.integrations.gsc.
 gsc = ["google-auth>=2.0", "requests>=2.28"]
@@ -46,11 +54,11 @@ rag = ["redevops-rag @ git+https://github.com/redevops-io/redevops-rag.git@v0.4.
 # reasons about integrations (manifest, wizard, ConnectPlan) with no connector dependency;
 # this pulls the runtime plugin that actually connects/executes against SaaS providers.
 # See agentic_os.integrations.live.
-connectors = ["redevops-connectors @ git+https://github.com/redevops-io/redevops-connectors.git@v0.1.0"]
+connectors = ["redevops-connectors @ git+https://github.com/redevops-io/redevops-connectors.git@v0.1.1"]
 # The served Projects app (UI + API on one origin). fastapi/uvicorn are already base deps and
 # the UI bundle ships in the wheel, so serving needs nothing extra; this pulls the connector
 # plugin so the running app can actually connect apps and sources (live), not just render.
-projects = ["redevops-connectors @ git+https://github.com/redevops-io/redevops-connectors.git@v0.1.0"]
+projects = ["redevops-connectors @ git+https://github.com/redevops-io/redevops-connectors.git@v0.1.1"]
 # Per-app extras. The base install is already minimal — the connector plugin is stdlib-only
 # (urllib), so an app extra is about *selecting/enabling* an app, not shrinking a download.
 # Each pulls the `projects` plugin (the plane the app connects through); pair it with
@@ -70,10 +78,10 @@ mcp = ["fastmcp>=4.0"]
 agentic-os = "agentic_os.cli:main"
 # Bring up the Projects UI + API together: install from a git tag (agentic-os is not on PyPI), e.g.
 # `pip install 'agentic-os[projects] @ git+https://github.com/redevops-io/agentic-os.git@v0.3.34'`, then run this.
-agentic-os-projects = "agentic_os.projects_api:main"
+agentic-os-projects = "agentic_os.projects_entry:main"
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27"]   # PEP 639 licence expressions need >= 1.27
 build-backend = "hatchling.build"
 
 [tool.hatch.build.hooks.custom]

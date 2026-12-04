@@ -3,17 +3,27 @@ services:
   control-plane:
     build: .
     command: uvicorn agentic_os.control_plane:app --host 0.0.0.0 --port 8080
-    ports: ["8080:8080"]
+    # Published on loopback only. To reach it from another machine set AOS_BIND_ADDR (see docs/CONTROL_PLANE_SECURITY.md,
+    # "Network exposure"): 0.0.0.0 exposes the control plane to every network the host is on.
+    # See docs/release/CONTAINER_ACCEPTANCE_CRITERIA.md for the container acceptance criteria this file is checked against.
+    ports: ["${AOS_BIND_ADDR:-127.0.0.1}:8080:8080"]
     environment:
       - AGENTIC_OS_CONFIG=/app/config.yaml
       - AGENTIC_OS_HOME=/data
+      # The security profile, which the image never assumes and this file has NO default for: `development` (an evaluation, without
+      # the production requirements) or `production` (anything that acts on real systems; also set the two databases below).
+      - "AGENTIC_OS_PROFILE=${AGENTIC_OS_PROFILE:?AGENTIC_OS_PROFILE is required - set it to development (evaluation) or production (also set AGENTIC_OS_AUTHORITY_DB and AGENTIC_OS_REPLAY_DB under /data) in .env, in the env file or in the shell}"
+      # Required by the production profile; empty by default. Keep them on the named volume, for example /data/authority.db.
+      - AGENTIC_OS_AUTHORITY_DB=${AGENTIC_OS_AUTHORITY_DB:-}
+      - AGENTIC_OS_REPLAY_DB=${AGENTIC_OS_REPLAY_DB:-}
       # What fronts this service, stated rather than assumed (docs/SECURITY_MODEL.md, "Route-policy
-      # enforcement does not wait for the profile"). The uvicorn command below binds 0.0.0.0 and the port is
-      # published, so other machines can reach it and every peer address — loopback included — is enforced.
-      # `AGENTIC_OS_BEHIND_PROXY=0` records that nothing forwards to this container as shipped; put a reverse
-      # proxy in front of it and set FORWARDED_ALLOW_IPS=<proxy address> instead, so forwarded requests are
-      # read as forwarded and not as machine-local.
-      - AGENTIC_OS_BIND_HOST=0.0.0.0
+      # enforcement does not wait for the profile"). Tracks the same AOS_BIND_ADDR that controls the actual
+      # published port above (line 9), so the declaration stays true as an operator changes it: the default
+      # 127.0.0.1 is unpublished and advisory-eligible; setting AOS_BIND_ADDR=0.0.0.0 publishes it and this
+      # value follows, forcing enforcement. `AGENTIC_OS_BEHIND_PROXY=0` records that nothing forwards to this
+      # container as shipped; put a reverse proxy in front of it and set FORWARDED_ALLOW_IPS=<proxy address>
+      # instead, so forwarded requests are read as forwarded and not as machine-local.
+      - AGENTIC_OS_BIND_HOST=${AOS_BIND_ADDR:-127.0.0.1}
       - AGENTIC_OS_BEHIND_PROXY=0
       # The fleet routes (dispatch, up/down, approvals, jobs, fleet, status) answer 503 until one of these is set (both empty by default).
       - AGENTIC_OS_CONTROL_TOKEN=${AGENTIC_OS_CONTROL_TOKEN:-}

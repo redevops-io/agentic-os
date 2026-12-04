@@ -20,6 +20,26 @@ git fetch --tags && git tag --sort=-v:refname | head -3
 gh release list --repo redevops-io/agentic-os --limit 5
 ```
 
+## Branches
+
+`main` is the only development branch. **Every change lands on `main` through a pull request**: features, fixes, version
+bumps, freeze pins, and fixes made while a desktop release is in progress.
+
+`release/0.6.0` is the branch the desktop signing and publication workflows run from. **It only ever fast-forwards from
+`main`**, to a commit that is already on `main`. It takes no pull request, no merge, no cherry-pick, no commit of its own and
+no force push. There is no freeze-time exception.
+
+```bash
+git fetch origin
+C="$(git rev-parse origin/main)"                          # or an earlier commit on main
+git merge-base --is-ancestor "$C" origin/main             # it is on main
+git merge-base --is-ancestor origin/release/0.6.0 "$C"    # and this is a fast-forward
+git push origin "$C:refs/heads/release/0.6.0"             # never with --force
+```
+
+A fix needed during a release therefore brings with it everything merged to `main` before it. When that is not acceptable,
+hold other merges to `main` until the release is done.
+
 ## The release script
 
 **Cut and verify kernel releases with `scripts/cut_release.py`**, run with the kernel's Python environment (it also needs
@@ -58,9 +78,13 @@ The checklist below covers preparing the version (steps 1 to 3); the script repl
    In the same PR set `ARG KERNEL_REF=vX.Y.Z` in every `apps/*/Dockerfile` and the pin in
    `apps/infra/requirements.txt` (`tests/test_app_dockerfiles.py` enforces they equal the pyproject version).
    Merge it.
+   Between releases `main` carries the next version as `X.Y.Z.devN` (also in `agentic_os.__version__` and the two
+   `uv.lock` files), never the number of a published release: pip skips an install whose version it already has. A
+   development version is not tagged, and `KERNEL_REF` and `apps/infra/requirements.txt` keep the last published tag.
 4. Release the merge commit with the script above (`candidate`, `check`, `publish`). It tags, creates the release as a
-   draft, checks the downloaded assets, publishes and builds the images from the tag. Do not use an `apps-v*` tag: that
-   prefix triggers the desktop-launcher build (`.github/workflows/native-packaging.yml`).
+   draft, checks the downloaded assets, publishes and builds the images from the tag. Pushing a `v*` tag also starts
+   `.github/workflows/native-packaging.yml`, an unsigned build of the installers kept as workflow artifacts: it creates no
+   release and publishes nothing.
 5. If the script stops, fix the cause and run the same command again: an existing tag at that commit is reused, never moved.
 6. `cut_release.py verify vX.Y.Z` before deploying from the release.
 7. Bump the `agentic-os` tag pins in downstream repos separately, via their own PRs.

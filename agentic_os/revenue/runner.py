@@ -36,11 +36,12 @@ class RevenueMissionRun:
     """A live Revenue Mission: opened, parked at the send gate, awaiting resolution."""
 
     def __init__(self, opp: RevenueOpportunity, *, owner: str,
-                 channel: Optional[AttentionChannel] = None, store: Optional[EventStore] = None):
+                 channel: Optional[AttentionChannel] = None, store: Optional[EventStore] = None,
+                 authority=None, test_policy=None):
         opp.owner = owner or opp.owner
         self.opp = opp
         reg, client = revenue_fleet(opp)
-        self.rt = MissionRuntime(reg, Executor(client), store=store or EventStore())
+        self.rt = MissionRuntime(reg, Executor(client), store=store or EventStore(), authority=authority, test_policy=test_policy)
         self.gateway = OwnerAttentionGateway(channel)
         m = self.rt.create_mission(goal=opp.summary, policy_refs=_POLICY_REFS, template="inbound_lead")
         self.mission_id = m.id
@@ -50,7 +51,7 @@ class RevenueMissionRun:
 
     @classmethod
     def rehydrate(cls, opp: RevenueOpportunity, *, owner: str, store: EventStore,
-                  channel: Optional[AttentionChannel] = None) -> "RevenueMissionRun":
+                  channel: Optional[AttentionChannel] = None, service_resume=None) -> "RevenueMissionRun":
         """Rebuild a live run from a durable event store after a restart — EXACT REPLAY, no re-execution.
 
         The mission's state (parked at the send gate, drafted response, CRM id) is folded back from the
@@ -60,8 +61,8 @@ class RevenueMissionRun:
         opp.owner = owner or opp.owner
         self.opp = opp
         reg, client = revenue_fleet(opp)
-        self.rt = MissionRuntime(reg, Executor(client), store=store)
-        self.rt.rehydrate(opp.mission_id, policy_refs=_POLICY_REFS)
+        self.rt = MissionRuntime(reg, Executor(client), store=store, service_resume=service_resume)
+        self.rt.rehydrate_for_service(opp.mission_id, policy_refs=_POLICY_REFS)
         self.gateway = OwnerAttentionGateway(channel)
         self.mission_id = opp.mission_id
         self._absorb_draft()

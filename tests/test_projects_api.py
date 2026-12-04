@@ -2,6 +2,7 @@
 sample projection provider (no Runtime wiring needed) via FastAPI's TestClient."""
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
 
 from agentic_os.projects_api import SampleProjectionProvider, create_app, sidekick_reply
@@ -87,7 +88,7 @@ def test_outreach_mission_detail_has_the_provider_ui_gate_and_artifacts():
     assert act["status"] == "waiting" and "PROVIDER_UI_REQUIRED" in act["why"]
     # created artifacts surface as context, hero carries an image preview
     hero = next(c for c in d["context_used"] if c["source_id"] == "asset")
-    assert hero["preview"] == "/hero.jpg"
+    assert hero["preview"] is None                      # D-LIC-8 option c: no image ships
 
 
 def test_outreach_template_is_offered():
@@ -135,8 +136,9 @@ def test_serves_the_bundled_projects_ui_at_one_origin():
     assert "assets/" in root.text  # the built SPA shell references its bundle
     # the API still wins for /api/* (mounted before the static catch-all)
     assert client.get("/api/projects").status_code == 200
-    # a bundled asset (the generated hero) is served too
-    assert client.get("/hero.jpg").status_code == 200
+    # the hero image is removed from the product (D-LIC-8 option c): nothing is served at its old path
+    gone = client.get("/hero.jpg")
+    assert gone.status_code == 404 and not gone.headers.get("content-type", "").startswith("image/")
 
 
 def test_template_readiness_reflects_real_connection_state():
@@ -185,6 +187,24 @@ def test_propose_and_confirm_sources_scans_a_real_folder(tmp_path, monkeypatch):
         "sources": [{"kind": "files", "location": str(tmp_path)}],
     }).json()
     assert connected[0]["stats"]["indexed"] == 2 and connected[0]["health"]["state"] == "healthy"
+
+
+def test_confirm_rejects_an_unknown_source_enum_with_422_not_a_500(monkeypatch, tmp_path):
+    """UI-agent finding UIA-05 (release qualification 2026-11-05): POST /api/sources/confirm with a kind / access_mode / indexing_policy
+    that is not one of the enum values raised ValueError inside the handler and answered a bare HTTP 500 'Internal Server Error'
+    (plain text). A caller's malformed value is a 422 with a JSON detail naming the offending value; nothing is connected."""
+    monkeypatch.setenv("PROJECTS_SOURCE_ROOTS", str(tmp_path))          # origin/main's source-root check (tests/test_projects_sources_confirm_auth.py) is not under test here
+    monkeypatch.delenv("AGENTIC_OS_CONTROL_TOKEN", raising=False)
+    c = TestClient(create_app(SampleProjectionProvider()), raise_server_exceptions=False)
+    for field, bad in (("kind", "bogus"), ("access_mode", "write_everything"), ("indexing_policy", "sometimes")):
+        r = c.post("/api/sources/confirm", json={"project_id": "p", "confirmed_by": "alex",
+                                                 "sources": [{"kind": "files", "location": str(tmp_path / "nonexistent-uiagent"), field: bad}]})
+        assert r.status_code == 422, (field, r.status_code, r.text[:80])
+        assert r.headers["content-type"].startswith("application/json")
+        assert bad in str(r.json()["detail"]), r.text[:200]                              # the message names the offending value
+    ok = c.post("/api/sources/confirm", json={"project_id": "p", "confirmed_by": "alex",
+                                              "sources": [{"kind": "files", "location": str(tmp_path / "nonexistent-uiagent")}]})
+    assert ok.status_code == 200 and ok.json()[0]["health"]["state"] == "error"      # a missing folder is still reported, not rejected
 
 
 def test_confirm_routes_database_to_the_postgres_connector():
@@ -290,3 +310,91 @@ def test_new_gateway_cards_degrade_to_honest_empty_state_without_provider_suppor
     c = TestClient(create_app(Bare()))
     assert c.get("/api/projects/x/deployment-inspection").json()["connected"] is False
     assert c.get("/api/projects/x/social-intelligence").json()["observations"] == 0
+
+
+# ---- UIA-07 (release qualification): a confirmed source is listed, for this session only -------------------------------------
+@pytest.fixture(autouse=False)
+def _source_roots(tmp_path_factory, monkeypatch):
+    """origin/main refuses a `files` location outside $PROJECTS_SOURCE_ROOTS without the control token (503 when unset); these tests
+    are about the session listing, not about that check (tests/test_projects_sources_confirm_auth.py owns it), so the pytest base
+    temp directory (parent of every tmp_path) is an allowed root."""
+    monkeypatch.setenv("PROJECTS_SOURCE_ROOTS", str(tmp_path_factory.getbasetemp()))
+    monkeypatch.delenv("AGENTIC_OS_CONTROL_TOKEN", raising=False)
+
+
+def _confirm(c, folder, project="customer-ops"):
+    return c.post("/api/sources/confirm", json={"project_id": project, "confirmed_by": "alex",
+                                                "sources": [{"kind": "files", "location": str(folder)}]})
+
+
+def test_a_confirmed_source_appears_in_the_sources_list_marked_this_session_only(tmp_path, _source_roots):
+    (tmp_path / "a.pdf").write_text("x")
+    c = TestClient(create_app(SampleProjectionProvider()))
+    before = c.get("/api/projects/customer-ops/sources").json()
+    r = _confirm(c, tmp_path)
+    assert r.status_code == 200 and r.json()[0]["stats"]["indexed"] == 1
+    after = c.get("/api/projects/customer-ops/sources").json()
+    assert len(after) == len(before) + 1
+    new = [s for s in after if s["location"] == str(tmp_path)]
+    assert len(new) == 1
+    assert new[0]["name"].endswith("(this session only)") and new[0]["session_only"] is True
+    assert new[0]["health"]["state"] == "healthy" and new[0]["stats"]["indexed"] == 1
+    assert [s for s in after if s["location"] != str(tmp_path)] == before        # the sample sources are unchanged
+    # the confirm response itself is the unchanged projection (no marker added there, nothing else leaked)
+    assert "session_only" not in r.json()[0] and not r.json()[0]["name"].endswith("(this session only)")
+    # confirming the same folder again does not list it twice
+    _confirm(c, tmp_path)
+    assert len([s for s in c.get("/api/projects/customer-ops/sources").json() if s["location"] == str(tmp_path)]) == 1
+
+
+def test_a_confirmed_source_is_kept_in_memory_only_a_new_process_does_not_have_it(tmp_path, monkeypatch, _source_roots):
+    (tmp_path / "a.pdf").write_text("x")
+    work = tmp_path / "cwd"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    files_before = sorted(p.name for p in tmp_path.iterdir())
+    c = TestClient(create_app(SampleProjectionProvider()))
+    _confirm(c, tmp_path)
+    assert any(s["location"] == str(tmp_path) for s in c.get("/api/projects/customer-ops/sources").json())
+    assert list(work.iterdir()) == [] and sorted(p.name for p in tmp_path.iterdir()) == files_before     # nothing written anywhere
+    fresh = TestClient(create_app(SampleProjectionProvider()))                                            # "restart"
+    assert not any(s["location"] == str(tmp_path) for s in fresh.get("/api/projects/customer-ops/sources").json())
+
+
+def test_session_sources_are_per_provider_instance_and_per_project(tmp_path, _source_roots):
+    a = TestClient(create_app(SampleProjectionProvider()))
+    b = TestClient(create_app(SampleProjectionProvider()))
+    _confirm(a, tmp_path, project="other-project")
+    assert not any(s["location"] == str(tmp_path) for s in a.get("/api/projects/customer-ops/sources").json())
+    assert any(s["location"] == str(tmp_path) for s in a.get("/api/projects/other-project/sources").json())
+    assert not any(s["location"] == str(tmp_path) for s in b.get("/api/projects/other-project/sources").json())
+
+
+def test_a_rejected_confirm_adds_nothing_and_a_missing_folder_is_listed_as_an_error(tmp_path, _source_roots):
+    c = TestClient(create_app(SampleProjectionProvider()), raise_server_exceptions=False)
+    n = len(c.get("/api/projects/customer-ops/sources").json())
+    r = c.post("/api/sources/confirm", json={"project_id": "customer-ops", "confirmed_by": "alex",
+                                             "sources": [{"kind": "bogus", "location": str(tmp_path)}]})
+    assert r.status_code == 422 and r.headers["content-type"].startswith("application/json")        # UIA-05 unchanged
+    assert len(c.get("/api/projects/customer-ops/sources").json()) == n
+    gone = tmp_path / "does-not-exist"
+    ok = _confirm(c, gone)
+    assert ok.status_code == 200 and ok.json()[0]["health"]["state"] == "error"
+    listed = [s for s in c.get("/api/projects/customer-ops/sources").json() if s["location"] == str(gone)]
+    assert len(listed) == 1 and listed[0]["health"]["state"] == "error"                              # reported, not hidden
+
+
+# ---- Windows folder paths in the Sidekick "use the files in <folder> as context" interpreter (found on Windows Server 2022, 2026-11-06) ----
+def test_propose_recognises_windows_drive_and_unc_paths_and_does_not_misread_them_as_unix_paths():
+    from agentic_os.projects_api import propose_sources
+    for text, want in [
+        (r"use the files in C:\uisample as context", r"C:\uisample"),
+        (r"use the files in C:\Users\Alex\Documents\policies as context", r"C:\Users\Alex\Documents\policies"),
+        ("use the files in D:/data/pdfs as context", "D:/data/pdfs"),
+        (r"use the files in \\fileserver\share\docs as context", r"\\fileserver\share\docs"),
+    ]:
+        p = propose_sources("customer-ops", text)
+        assert [s.location for s in p.sources] == [want], (text, [s.location for s in p.sources])
+    # the unix-style behaviour is unchanged, and a Windows path does not also yield a bogus "/..." path from its tail
+    assert [s.location for s in propose_sources("customer-ops", "use the files in /tmp/a-b/c.d as context").sources] == ["/tmp/a-b/c.d"]
+    assert [s.location for s in propose_sources("customer-ops", "use ~/docs and C:/x/y as context").sources] == ["~/docs", "C:/x/y"]

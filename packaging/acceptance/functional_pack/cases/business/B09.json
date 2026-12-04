@@ -1,0 +1,247 @@
+{
+ "id": "B09",
+ "domain": "business",
+ "type": "workflow",
+ "title": "the person's own word works only once they have defined it",
+ "mechanisms": [
+  "defined_term"
+ ],
+ "public_safe": true,
+ "source": "agentic_os follow-up tests (deals/onboarding/invoices) and the seeded ERP truth",
+ "apps": [
+  {
+   "schema": "aos.app-definition/v1",
+   "id": "deals",
+   "name": "Deals",
+   "version": 1,
+   "summary": "Deals for the functional gate.",
+   "capabilities": [],
+   "state": {
+    "collections": [
+     {
+      "name": "deals",
+      "max_records": 200,
+      "fields": [
+       {
+        "name": "customer",
+        "type": "text",
+        "required": true
+       },
+       {
+        "name": "amount",
+        "type": "number",
+        "required": false
+       },
+       {
+        "name": "status",
+        "type": "choice",
+        "required": true,
+        "choices": [
+         "open",
+         "won",
+         "lost"
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "views": [
+    {
+     "id": "main",
+     "title": "Deals",
+     "blocks": [
+      {
+       "type": "records",
+       "collection": "deals",
+       "columns": [
+        "customer",
+        "amount",
+        "status"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "schema": "aos.app-definition/v1",
+   "id": "onboarding",
+   "name": "Onboarding",
+   "version": 1,
+   "summary": "Onboarding for the functional gate.",
+   "capabilities": [],
+   "state": {
+    "collections": [
+     {
+      "name": "tasks",
+      "max_records": 200,
+      "fields": [
+       {
+        "name": "title",
+        "type": "text",
+        "required": true
+       },
+       {
+        "name": "owner",
+        "type": "text",
+        "required": false
+       },
+       {
+        "name": "due",
+        "type": "date",
+        "required": false
+       }
+      ]
+     }
+    ]
+   },
+   "views": [
+    {
+     "id": "main",
+     "title": "Onboarding",
+     "blocks": [
+      {
+       "type": "records",
+       "collection": "tasks",
+       "columns": [
+        "title",
+        "owner",
+        "due"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "schema": "aos.app-definition/v1",
+   "id": "invoices",
+   "name": "Invoices",
+   "version": 1,
+   "summary": "Invoices for the functional gate.",
+   "capabilities": [],
+   "state": {
+    "collections": [
+     {
+      "name": "drafts",
+      "max_records": 200,
+      "fields": [
+       {
+        "name": "customer",
+        "type": "text",
+        "required": true
+       },
+       {
+        "name": "amount",
+        "type": "number",
+        "required": false
+       },
+       {
+        "name": "terms",
+        "type": "text",
+        "required": false
+       },
+       {
+        "name": "due",
+        "type": "date",
+        "required": false
+       }
+      ]
+     }
+    ]
+   },
+   "views": [
+    {
+     "id": "main",
+     "title": "Invoices",
+     "blocks": [
+      {
+       "type": "records",
+       "collection": "drafts",
+       "columns": [
+        "customer",
+        "amount",
+        "terms"
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "records": {
+  "deals.deals": [
+   {
+    "customer": "Acme",
+    "amount": 12000,
+    "status": "won"
+   }
+  ]
+ },
+ "actions": [
+  {
+   "do": "entry",
+   "body": {
+    "kind": "convention",
+    "level": "global",
+    "key": "followup.rules",
+    "value": {
+     "id": "won-deal",
+     "title": "When a deal is won",
+     "when": {
+      "app": "deals",
+      "collection": "deals",
+      "field": "status",
+      "equals": "won"
+     },
+     "then": [
+      {
+       "app": "onboarding",
+       "collection": "tasks",
+       "values": {
+        "title": "{prefix}Onboard {customer}",
+        "owner": "{owner}",
+        "due": "{due}"
+       }
+      },
+      {
+       "app": "invoices",
+       "collection": "drafts",
+       "values": {
+        "customer": "{customer}",
+        "amount": "{amount}",
+        "terms": "{terms}",
+        "due": "{due}"
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "do": "ask",
+   "text": "what do I owe after a win?",
+   "followups": false
+  },
+  {
+   "do": "entry",
+   "body": {
+    "kind": "term",
+    "level": "global",
+    "key": "a win",
+    "value": "won deal follow up"
+   }
+  },
+  {
+   "do": "ask",
+   "text": "what do I owe after a win?",
+   "followups": true
+  }
+ ],
+ "label_field": "customer",
+ "question": "",
+ "expect": {
+  "kind": "workflow"
+ }
+}

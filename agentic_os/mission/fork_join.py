@@ -1002,6 +1002,11 @@ class ForkJoinController:
                 self._append_failed(m, st, bs, attempt, "admission_refused", ran=False)
                 started = True
                 continue
+            refused = rt._execution_refusal(m, node, self._inputs(m, by_id[bs.branch_id], node, bs))   # current authority, after any approval
+            if refused is not None:
+                self._append_failed(m, st, bs, attempt, "authority_denied", ran=False, error=refused.reason or "authority_denied")
+                started = True
+                continue
             if not self._acquire_slot(m, lim):
                 break
             submitted = False
@@ -1130,7 +1135,7 @@ class ForkJoinController:
         return next((x.max_attempts for x in (spec.branches if spec else []) if x.branch_id == bs.branch_id), bs.max_attempts)
 
     def reconcile_branch(self, m: Mission, mission_id: str, node_id: str, *, executed: bool, evidence: dict, actor: str,
-                         reason: str, result: "dict | None" = None, resume: bool = True) -> Mission:
+                         reason: str, result: "dict | None" = None, resume: bool = True, ident: "dict | None" = None) -> Mission:
         """`MissionRuntime.reconcile_node` for a fork branch. Same rules as a plan node (validated first; the ledger's atomic
         transition decides, the first resolver wins; repeating the same decision converges), and the same fork continues:
         branches that succeeded are not rerun, branches still waiting stay waiting, the fork is driven again from its log."""
@@ -1156,6 +1161,10 @@ class ForkJoinController:
                 raise ReconciliationConflict(f"this node was already reconciled as "
                                              f"{'executed' if prior.get('executed') else 'not executed'} by {prior.get('actor')}")
             return self._after_reconcile(m, mission_id, st.fork_id, resume)
+        from types import SimpleNamespace  # noqa: PLC0415
+        spec = rt.registry.get(b.capability)           # an unknown capability is treated as side-effecting: fail closed
+        rt._refuse_automatic_retry(mission_id, SimpleNamespace(id=node_id, capability=b.capability, side_effecting=True if spec is None else bool(spec.side_effecting)),
+                                   executed, ident or {}, rec)        # the same rule as a plan node: no AUTOMATIC retry without provider-enforced idempotency
         if executed and b.produces and not result:
             raise ReconciliationError(f"branch {b.branch_id} produces '{b.produces}': supply the provider's real result so the "
                                       "fork's join publishes facts, not a placeholder")
@@ -1267,7 +1276,7 @@ class ForkJoinController:
         rt._set_state(m, MissionState.WAITING_HUMAN)
 
     def approve_branch(self, mission_id: str, node_id: str, decision: str = "approve",
-                       edit: dict | None = None, actor: str = "") -> Mission:
+                       edit: dict | None = None, actor: str = "", identity: "dict | None" = None) -> Mission:
         """Called by ``MissionRuntime.approve`` for a branch node id. Only a currently parked branch can be
         approved/rejected (no pre-approval). The approval is bound to the branch's capability."""
         rt = self.rt
@@ -1298,10 +1307,10 @@ class ForkJoinController:
             if decision == "approve":
                 rt.store.append("ApprovalGranted", mission_id, {
                     "node_id": node_id, "edit": edit, "capability": b.capability,
-                    "fork_id": st.fork_id, "branch_id": b.branch_id, **({"approver": actor} if actor else {})})
+                    "fork_id": st.fork_id, "branch_id": b.branch_id, **(identity or ({"approver": actor} if actor else {}))})
                 rt.store.append("NodeResumed", mission_id, {"node_id": node_id})
             else:
-                rt.store.append("ApprovalRejected", mission_id, {"node_id": node_id})
+                rt.store.append("ApprovalRejected", mission_id, {"node_id": node_id, **(identity or {})})
                 rt.store.append("NodeSkipped", mission_id, {"node_id": node_id})
                 self._append_failed(m, st, b, max(b.attempt, 1), "approval_rejected", ran=False)
         spec = self._specs.get((mission_id, st.fork_id))

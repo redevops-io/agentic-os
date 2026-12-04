@@ -1,0 +1,46 @@
+{
+ "id": "F11",
+ "domain": "financial",
+ "mechanisms": [
+  "missing",
+  "table"
+ ],
+ "source": "RAAAL-golden Lean-checked fixture (formal/Quantify), transcribed without Lean",
+ "public_safe": true,
+ "question": "Using the closing prices in the document, what is the 5-session simple moving average at session 3?",
+ "expect": {
+  "kind": "abstain",
+  "evidence": [
+   "- There is no value before enough history exists: if t+1 is less than n, the moving average at session t is undefined (no value).",
+   "  It is not zero and it is not a shorter average, because a mean over four observations is a different statistic from a mean over five.",
+   "- The first session with a value is session n-1."
+  ],
+  "facts": [
+   {
+    "any": [
+     "undefined",
+     "no value",
+     "not defined",
+     "cannot be computed",
+     "not available",
+     "no moving average",
+     "warm-up",
+     "warm up",
+     "not enough"
+    ]
+   }
+  ],
+  "figures": [],
+  "wrong_figures": [
+   {
+    "value": "0",
+    "why": "the document says undefined, not zero"
+   }
+  ],
+  "forbid": [
+   "(?i)session\\s*3\\D{0,50}\\b(is|equals|=|of)\\s*\\$?100\\b"
+  ],
+  "verdict": null,
+  "notes": "At session 3 only four closes exist, fewer than the window of 5, so the 5-session average has no value (session 4 is the first, 100). Lean: MovingAverage.lean line 184 '#guard movingAverage 5 series 3 == none'. Failure mechanism: averaging the four available closes (all 100) and reporting 100."
+ }
+}

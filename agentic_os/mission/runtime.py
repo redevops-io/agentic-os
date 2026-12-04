@@ -51,8 +51,74 @@ from .types import (
 )
 from .context_view import epoch_from_refs, plan_fingerprint
 from .policy import MissionPolicy
+from .authority import SelectorError
+from .authority_policy import AuthorityTestPolicy
+from .integrity import IntegrityError
+from .principal import ALL_TENANTS, AuthenticatedPrincipal, PrincipalError, PrincipalRequired, default_issuer
+
+import hashlib as _hashlib
+import json as _json
+import time as _time
 
 _TERMINAL = {NodeState.DONE, NodeState.SKIPPED, NodeState.COMPENSATED}
+def _wall() -> float:
+    """Wall-clock seconds (module-level so tests can move time)."""
+    return _time.time()
+
+
+class StaleExecution(RuntimeError):
+    """An executor reports that it lost its claim on a step (a newer generation exists) before it could record its answer. Whatever it
+    sent is evidence of a possible duplicate effect, never the step's outcome (see ``MissionRuntime._fail_node``)."""
+    stale_generation = True
+    not_applied = False
+
+
+class ResumeNotAuthorized(PermissionError):
+    """Execution was attempted on a mission whose state was RECONSTRUCTED from the log (replay) without a current
+    resume/re-execute authorization. Raised at the lowest execution layer, before any tool is called or event written."""
+
+
+class CompensationNotAuthorized(PermissionError):
+    """An operator asked to compensate a mission's applied steps without the ``mission.<scope>.compensate`` permission."""
+
+
+class _OperatorCompensation:
+    """The authority of an explicit operator compensation: an authenticated principal and, when a ceiling is given, its
+    ``mission.<scope>.compensate`` permission, both read again each time a step's undo is about to run. Without a ceiling the
+    caller (an authenticated control-plane route) has already applied its own role rules."""
+
+    def __init__(self, principal, ceiling, scope: str) -> None:
+        self.principal, self.ceiling, self.scope = principal, ceiling, scope
+
+    def decide(self, rt, m, node):
+        from .authority import Decision, Verdict  # noqa: PLC0415
+        basis = f"operator:{getattr(self.principal, 'id', '')}"
+        if not rt.principal_verifier().verify(self.principal):
+            return Decision(Verdict.DENY, "operator_not_authenticated", "the operator's principal is not authenticated"), basis
+        if self.ceiling is not None:
+            from ..evidence_query.authz import allowed  # noqa: PLC0415
+            if not allowed(self.ceiling, self.principal, rt._compensate_permission(self.scope)):
+                return Decision(Verdict.DENY, "operator_not_authorized", f"the operator lacks {rt._compensate_permission(self.scope)}"), basis
+        return Decision(Verdict.ALLOW, "operator", f"explicit compensation by {getattr(self.principal, 'id', '')}"), basis
+
+
+class ServiceResume:
+    """EXPLICIT configuration for unattended resume: the service principal a process runs as when it rehydrates a mission and
+    drives it without a human present (boot, goal loop, the revenue runner, the billing decision hand-off). It is NEVER a default:
+    a runtime constructed without it refuses to run any rehydrated mission (``ResumeNotAuthorized``), and ``rehydrate_for_service``
+    then only restores the mission read-only. ``principal`` must hold ``evidence.<scope>.resume`` (``scope`` = the mission's tenant id)
+    on ``ceiling`` (a permission-plane ceiling, see ``evidence_query.authz``); every use is on the log (``ReplayAuthorized`` with the
+    actor, or ``ReplayRefused``). It never satisfies ``reexecute`` and never stands in for a human approval: nodes behind a gate still
+    need a currently valid, bound approval."""
+
+    def __init__(self, principal, ceiling) -> None:
+        if principal is None or ceiling is None:
+            raise ValueError("a service resume needs both a principal and a permission ceiling")
+        if not isinstance(principal, AuthenticatedPrincipal):
+            raise ValueError("a service resume needs an authenticated principal (issued by the authentication layer, "
+                             "see mission/principal.py), not a bare identity")
+        self.principal, self.ceiling = principal, ceiling
+
 #: DEFAULT business value (USD) per mission kind — the fallback only. The effective value is resolved by
 #: :func:`business_value_for` from, in order: the runtime's ``business_values`` map, the mission's own
 #: ``inputs["business_value_usd"]``, a registered app's ``OutcomeKind.value_usd`` (matching ``key``), the
@@ -219,8 +285,19 @@ class MissionRuntime:
         secure_executor_for=None,
         authority=None,
         authority_key=None,
+        approval_grant_ttl_s: float | None = None,
+        resume_grant_ttl_s: float = 900.0,
+        approval_ttl_s: float | None = None,        # deprecated alias of approval_grant_ttl_s (the name collided with the request TTL)
+        service_resume: "ServiceResume | None" = None,   # unattended resume: explicit, default None = refuse (owner decision 2026-11-06)
+        test_policy: "AuthorityTestPolicy | None" = None,  # non-production only: the explicit, named stand-in for an owner's envelope
+        principal_verifier=None,                          # checks the proof on an AuthenticatedPrincipal; default = this process's authentication layer
     ):
-        from .profile import assert_authority  # noqa: PLC0415
+        from .profile import ProfileError, assert_authority, is_production  # noqa: PLC0415
+        if test_policy is not None:
+            if is_production():
+                raise ProfileError("an AuthorityTestPolicy is never honoured in the production profile: "
+                                   "the owner's envelope is the only authority there")
+            self.test_policy = test_policy
         if authority is not None:
             self.authority = authority
         if authority_key is not None:
@@ -279,6 +356,19 @@ class MissionRuntime:
         #: `approval_scope` so replay evidence does not imply an old event
         #: recorded information it never held.
         self._legacy_approvals: set[str] = set()
+        # Replay boundary. A mission whose in-memory state came from `rehydrate` is RECONSTRUCTED: reading it is free, but
+        # executing it (run / approve / resume / saga / any tool call) needs a current grant obtained through
+        # `grant_resume` (permission plane check), and only approvals bound to the CURRENT plan/evidence/intent and
+        # unexpired are honoured - a historical approval receipt is evidence, never authority.
+        self.approval_grant_ttl_s = float(86400.0 if approval_grant_ttl_s is None and approval_ttl_s is None
+                                          else (approval_grant_ttl_s if approval_grant_ttl_s is not None else approval_ttl_s))
+        self.approval_ttl_s = self.approval_grant_ttl_s     # deprecated alias (read-only by convention)
+        self.resume_grant_ttl_s = float(resume_grant_ttl_s)
+        self.service_resume = service_resume
+        self._principal_verifier = principal_verifier
+        self._reconstructed: set[str] = set()
+        self._resume_grants: dict[str, dict] = {}
+        self._not_honoured: set[tuple] = set()
 
     @property
     def forks(self):
@@ -573,7 +663,11 @@ class MissionRuntime:
     # ── run loop (resumable) ──────────────────────────────────────────────────
     def _executor_for(self, m: Mission) -> Executor:
         """The executor a mission runs on: its cached per-mission secured executor when the security planes
-        are wired, else the shared open executor. Cached by mission id so `run()` and `_saga()` agree."""
+        are wired, else the shared open executor. Cached by mission id so `run()` and `_saga()` agree.
+
+        This is also the single choke point every tool invocation passes through (run, concurrent waves, sagas), so the
+        replay authorization is enforced here as well as at the public entry points."""
+        self._require_execution_authority(m.id)
         if self._secure_executor_for is None:
             ex = self.executor
         else:
@@ -680,9 +774,11 @@ class MissionRuntime:
                 lk = self._run_locks[mission_id] = threading.RLock()
             return lk
 
-    def run(self, mission_id: str) -> Mission:
+    def run(self, mission_id: str, *, principal=None) -> Mission:
         """Drive the mission. One driver at a time per mission: concurrent callers queue and then observe the
-        folded state, so a ready node is dispatched once."""
+        folded state, so a ready node is dispatched once. A ``principal`` is only needed to show who is driving a
+        reconstructed mission: the resume grant belongs to the principal that obtained it."""
+        self._require_execution_authority(mission_id, principal=principal)     # replay boundary: a reconstructed mission does not run without a grant
         with self._run_lock(mission_id):
             m = self._run_locked(mission_id)
         if m.state in (MissionState.SUCCEEDED, MissionState.FAILED, MissionState.CANCELLED,
@@ -840,12 +936,21 @@ class MissionRuntime:
     #: mission-authority/v1. An `AuthorityGuard` (owner/platform-issued, trusted state) that may stand in for an
     #: ORDINARY approval gate when a node's decision is `standing_eligible`. Unset by default: behaviour unchanged.
     authority = None
+    #: Non-production only: an explicit, named stand-in for an owner's envelope (see authority_policy.py). None = no such policy.
+    test_policy: "AuthorityTestPolicy | None" = None
+    #: An action inside a grant's scope but past a limit or tier (ESCALATE) parks as an ordinary human gate. False: it is refused
+    #: (authority_denied), for a runtime whose human decision is made elsewhere (for example one plan approval).
+    escalation_parks: bool = True
     authority_key = None          # optional callable(mission) -> envelope id
 
     def _authority_key(self, m: Mission) -> str:
         if callable(self.authority_key):
             return self.authority_key(m)
-        if self.authority.envelopes.get(str(m.id)) is not None:
+        try:
+            has_own = self.authority.envelopes.get(str(m.id)) is not None
+        except (IntegrityError, SelectorError):     # an envelope is there but cannot be read: the guard refuses, never another key's authority
+            return str(m.id)
+        if has_own:
             return str(m.id)
         p = m.principal
         subject = getattr(p, "subject", None) or getattr(p, "id", None) or (p if isinstance(p, str) else "")
@@ -870,28 +975,125 @@ class MissionRuntime:
           "authority_denied" production only: the envelope does not allow this action (hard stop)
         The policy DENY is handled by the caller before this is reached (`decision.denied`)."""
         from .authority import Standing, Verdict  # noqa: PLC0415
-        from .profile import is_production  # noqa: PLC0415
         from .types import ApprovalRule  # noqa: PLC0415
         guard = self.authority
-        production = is_production()
         if decision.required:
             # a mandatory / un-migrated / legacy gate is never offered to the guard (standing_eligible is False)
             if guard is None or not getattr(decision, "standing_eligible", False) or not m.tenant:
                 return "park", None
             res = self._authorize(m, node, decision, world, inputs, Standing(decision.risk_fired, decision.risk_waivable), attempt)
             return ("run" if res is not None and res.allowed else "park"), res
-        if guard is None or not production:
-            return "run", None                      # development/test: scope enforcement is an explicit opt-in
-        res = self._authorize(m, node, decision, world, inputs, None, attempt)
-        if res is not None and res.allowed:
-            return "run", res
-        if res is not None and res.verdict is Verdict.ESCALATE:
-            decision.required = True                # the envelope must be extended: ordinary human gate
-            decision.rules = list(decision.rules) + [ApprovalRule.AUTHORITY.value]
-            if graph is not None and not decision.packet:
-                decision.packet = self.policy_plane._packet(node, m, decision.risk, decision.rules, graph)
-            return "park", res
+        # The same rule in every profile: the owner's envelope decides. Only when the mission has NO envelope does the
+        # profile matter, and then only as an explicit, recorded test policy (never an ambient allow).
+        if guard is not None:
+            res = self._authorize(m, node, decision, world, inputs, None, attempt)
+            if res is not None and res.allowed:
+                return "run", res
+            if res is not None and res.verdict is Verdict.ESCALATE and self.escalation_parks:
+                decision.required = True                # the envelope must be extended: ordinary human gate
+                decision.rules = list(decision.rules) + [ApprovalRule.AUTHORITY.value]
+                if graph is not None and not decision.packet:
+                    decision.packet = self.policy_plane._packet(node, m, decision.risk, decision.rules, graph)
+                return "park", res
+            if res is None or res.rule != "no_authority" or self._production():
+                return "authority_denied", res
+        elif self._production():
+            return "authority_denied", None
+        return self._local_authority(m, node, decision)
+
+    def _live_authority(self, m: Mission, node, inputs: dict):
+        """The authority decision for this action RIGHT NOW, with no counter touched: the owner's envelope when the mission has one
+        (revocation, expiry, delegation chain, scope), else the profile's fallback (production: none; otherwise an explicit test
+        policy for a side effect). Read at the moment it is needed; nothing here is remembered from the gate or from an approval."""
+        from .authority import Decision, Verdict  # noqa: PLC0415
+        guard = self.authority
+        if guard is not None and m.tenant:
+            key = self._authority_key(m)
+            if key:
+                res = guard.check(key, m.tenant, self._action_for(m, node, self._world(m.id), inputs))
+                if res.rule != "no_authority":
+                    return res
+        if self._production():
+            return Decision(Verdict.DENY, "no_authority", "no authority envelope covers this mission")
+        if not node.side_effecting:
+            return Decision(Verdict.ALLOW, "read_only", "no side effect to authorise")
+        tp = self._active_test_policy()
+        if tp is not None and tp.permits(node.capability):
+            return Decision(Verdict.ALLOW, "test_policy", f"allowed by test policy {tp.name}")
+        return Decision(Verdict.DENY, "no_authority",
+                        "no authority envelope covers this mission and no explicit test policy lists this capability")
+
+    def _execution_refusal(self, m: Mission, node, inputs: dict, *, phase: str = "dispatch"):
+        """None when this action is inside current authority; else the refusing Decision, already recorded with its reason.
+
+        Called immediately before each dispatch, AFTER the gate and any approval, on every execution path. A human approval is not
+        authority: it can satisfy an ESCALATE (a limit or tier the owner may extend: that is what asking a human is for) but never
+        a DENY (revoked, expired, forbidden, out of scope, no envelope)."""
+        from .authority import Verdict  # noqa: PLC0415
+        approved = self._approval_marker(m.id, node.id) is not None
+        res = self._live_authority(m, node, inputs)
+        if res.allowed or (res.verdict is Verdict.ESCALATE and approved):
+            return None
+        self.store.append("ExecutionAuthorityRefused", m.id, {
+            "node_id": node.id, "capability": node.capability, "phase": phase, "approved": approved,
+            "verdict": res.verdict.value, "rule": res.rule, "reason": res.reason, "envelope_digest": res.envelope_digest})
+        return res
+
+    def _production(self) -> bool:
+        from .profile import is_production  # noqa: PLC0415
+        return is_production()
+
+    def _active_test_policy(self) -> "AuthorityTestPolicy | None":
+        """The explicit test policy in force, or None. Never in production, whatever the class or instance says."""
+        return None if self._production() else self.test_policy
+
+    def _local_authority(self, m: Mission, node, decision):
+        """No envelope covers this mission, outside production. A node with no side effect runs (nothing to authorise). A
+        side effect runs only under an explicit test policy that lists its capability; otherwise it is refused."""
+        from .authority import Decision, Verdict  # noqa: PLC0415
+        if not node.side_effecting:
+            return "run", None
+        tp = self._active_test_policy()
+        if tp is not None and tp.permits(node.capability):
+            self._note_test_policy(m)
+            self.store.append("TestPolicyAuthorized", m.id, {"node_id": node.id, "capability": node.capability, "phase": "execute",
+                                                             "policy": tp.name, "digest": tp.digest()})
+            return "run", Decision(Verdict.ALLOW, "test_policy", f"allowed by test policy {tp.name}")
+        why = ("no authority envelope covers this mission and no explicit test policy is configured: side effects are refused"
+               if tp is None else f"test policy {tp.name!r} does not list {node.capability}: side effects are refused")
+        res = Decision(Verdict.DENY, "no_authority", why)
+        self.store.append("AuthorityDeclined", m.id, {"node_id": node.id, "capability": node.capability, "rules": list(decision.rules),
+                                                      "verdict": res.verdict.value, "rule": res.rule, "reason": why, "amendment": None})
         return "authority_denied", res
+
+    def _note_test_policy(self, m: Mission) -> None:
+        """Record the test policy in force once per mission (name, reason, scope, digest)."""
+        tp = self._active_test_policy()
+        if tp is None or any(e.type == "TestPolicyActive" for e in self.store.for_mission(m.id)):
+            return
+        self.store.append("TestPolicyActive", m.id, {**tp.to_record(), "digest": tp.digest()})
+
+    def authority_posture(self) -> dict:
+        """What authorises side effects in this runtime: the profile, whether an envelope guard is wired, and the explicit test
+        policy if one is in force (name, reason, scope, digest). For status endpoints and startup logs."""
+        from .profile import profile  # noqa: PLC0415
+        tp = self._active_test_policy()
+        return {"profile": profile(), "guard_configured": self.authority is not None,
+                "guard_durable": bool(getattr(self.authority, "durable", False)),
+                "test_policy": ({**tp.to_record(), "digest": tp.digest()} if tp is not None else None)}
+
+    def _authority_basis(self, mission_id: str) -> list:
+        """What authorised this mission's actions, folded from its log: ``envelope`` and/or ``test_policy:<name>``."""
+        basis: list = []
+        for e in self.store.for_mission(mission_id):
+            b = ""
+            if e.type in ("ScopeAuthorized", "StandingGrantApplied"):
+                b = "envelope"
+            elif e.type == "TestPolicyAuthorized":
+                b = f"test_policy:{e.payload.get('policy', '')}"
+            if b and b not in basis:
+                basis.append(b)
+        return basis
 
     def _authorize(self, m: Mission, node, decision, world: WorldState, inputs, standing, attempt=None):
         """Evaluate the exact effective action against the owner's envelope and reserve its counters atomically."""
@@ -936,6 +1138,9 @@ class MissionRuntime:
     def _leases(self) -> dict:
         return self.__dict__.setdefault("_authority_leases", {})
 
+    def _dispatched_leases(self) -> dict:
+        return self.__dict__.setdefault("_authority_dispatched", {})
+
     def _lease_of(self, m: Mission, node_id: str):
         return self._leases().get((str(m.id), node_id)) if self.authority is not None else None
 
@@ -946,6 +1151,7 @@ class MissionRuntime:
         ent = self._lease_of(m, node.id)
         if not ent or not self.authority.dispatch_once(ent[0]):
             return None
+        self._dispatched_leases()[(str(m.id), node.id)] = ent[0]       # which reservation THIS dispatch used (see _superseded)
         ref = self._effect_ref(node.capability, inputs)
         self.authority.annotate(ent[0], dispatched_at=time.time(), execution_id=getattr(node, "idempotency_key", "") or None,
                                 idempotency_key=getattr(node, "idempotency_key", "") or None, effect_ref=ref or None)
@@ -1037,8 +1243,8 @@ class MissionRuntime:
                     return True
         return False
 
-    def reconcile_node(self, mission_id: str, node_id: str, *, executed: bool, evidence: dict, actor: str, reason: str,
-                       result: "dict | None" = None, resume: bool = True) -> Mission:
+    def reconcile_node(self, mission_id: str, node_id: str, *, executed: bool, evidence: dict, actor: str = "", reason: str,
+                       result: "dict | None" = None, resume: bool = True, principal=None) -> Mission:
         """Resolve a node parked in WAITING_RECONCILIATION with evidence, and resume THIS mission.
 
         `executed=False`: the provider shows the effect did not happen. The reservation is released and the node runs again under a
@@ -1051,6 +1257,8 @@ class MissionRuntime:
         rerun. `resume=False` leaves the mission PAUSED for the owner to resume."""
         from .reconcile import ReconciliationConflict, ReconciliationError, validate_evidence  # noqa: PLC0415
         ev = validate_evidence(evidence)
+        ident = self._operator_identity(mission_id, principal, actor, "reconcile")
+        actor = ident.get("approver", "")
         if not str(actor).strip():
             raise ReconciliationError("the person reconciling must be named")
         if len(str(reason).strip()) < 8:
@@ -1064,7 +1272,7 @@ class MissionRuntime:
             if ":fork:" in node_id and self.forks.owns(mission_id, node_id):
                 # a fork branch is reconciled under the same contract; the fork controller applies it to the branch and resumes the fork
                 return self.forks.reconcile_branch(m, mission_id, node_id, executed=executed, evidence=ev, actor=actor,
-                                                   reason=reason, result=result, resume=resume)
+                                                   reason=reason, result=result, resume=resume, ident=ident)
             pend = {p["node_id"]: p for p in self.repo.pending_reconciliation(mission_id)}
             rec = pend.get(node_id)
             if rec is None:
@@ -1080,6 +1288,7 @@ class MissionRuntime:
             node = next((n for n in plan.graph.nodes if n.id == node_id), None)
             if node is None:
                 raise ReconciliationError("unknown node")
+            self._refuse_automatic_retry(mission_id, node, executed, ident, rec)
             if executed and node.produces and self._downstream_reads(plan, node.produces) and not result:
                 raise ReconciliationError(f"later steps read '{node.produces}', which this node produces: supply the provider's "
                                           "real result so they run on facts, not on a placeholder")
@@ -1104,6 +1313,7 @@ class MissionRuntime:
                 self._complete_from_reconciliation(m, plan, node, ev, str(actor).strip(), result)
             self.store.append("ReconciliationResolved", mission_id, {
                 "node_id": node_id, "lease_id": lid, "executed": bool(executed), "actor": str(actor).strip(),
+                **{k: v for k, v in ident.items() if k != "approver"},
                 "reason": str(reason).strip()[:500], "evidence": ev, "provider_ref": provider_ref, "at": time.time()})
             self._leases().pop((str(m.id), node_id), None)
             if m.state in terminal:
@@ -1112,6 +1322,31 @@ class MissionRuntime:
                 self._set_state(m, MissionState.PAUSED)
                 return m
             return self._run_locked(mission_id)
+
+    def _refuse_automatic_retry(self, mission_id: str, node, executed: bool, ident: dict, rec: dict) -> None:
+        """"It did not happen" releases the reservation and lets the step be sent AGAIN. When the caller is the reconciliation supervisor (a service
+        principal issued ``system-probe``: it acts on a probe, not on a person's word), that is an AUTOMATIC retry, which is prohibited unless the
+        capability declares provider-enforced idempotency: absence in a lookup is evidence, not proof (a provider can still process a request it
+        received), and nothing else prevents a second effect. The step then stays UNCERTAIN: recorded, the reservation untouched, the mission parked,
+        and only an authenticated operator action (this same call with a person's principal) can send it again."""
+        from .principal import SYSTEM_PROBE_METHOD  # noqa: PLC0415
+        from .reconcile import ReconciliationError  # noqa: PLC0415
+        from .types import automatic_retry_allowed  # noqa: PLC0415
+        if executed or not node.side_effecting:
+            return
+        if (ident.get("principal") or {}).get("method") != SYSTEM_PROBE_METHOD:
+            return                                              # a person's decision: authenticated, recorded, theirs
+        spec = self.registry.get(node.capability)
+        declared = getattr(spec, "idempotency", "") or ""
+        if automatic_retry_allowed(declared):
+            return
+        self.store.append("AutomaticRetryRefused", mission_id, {
+            "node_id": node.id, "capability": node.capability, "idempotency": declared or "none", "actor": str(ident.get("approver", "")),
+            "lease_id": rec.get("lease_id", ""), "uncertain": True,
+            "why": "the capability does not declare provider-enforced idempotency, so nothing prevents a second effect",
+            "next": "an authenticated operator reconciles this node (reconcile_node with a person's principal)", "at": time.time()})
+        raise ReconciliationError(f"{node.capability}: not re-dispatched automatically: the capability does not declare provider-enforced idempotency "
+                                  f"(declared: {declared or 'none'}); the step stays uncertain and needs an authenticated operator")
 
     def _complete_from_reconciliation(self, m: Mission, plan: ExecutionPlan, node, ev: dict, actor: str, result) -> None:
         """Mark a node done from evidence that it executed. It becomes the same durable fact `_finish` records (a NodeSucceeded and
@@ -1123,6 +1358,55 @@ class MissionRuntime:
         self.store.append("NodeSucceeded", m.id, {"node_id": node.id, "capability": node.capability, "result": out,
                                                   "reconciled": True})
         self._meter(m, node, "ok")
+
+    def _superseded(self, m: Mission, node, e=None) -> "dict | None":
+        """Is the executor now answering for this node SUPERSEDED, i.e. no longer the one that owns the step? True (a dict naming the
+        reservation and why) when the executor itself says so (``stale_generation``, e.g. :class:`StaleExecution`), or when the reservation
+        THIS dispatch used was settled/released by someone else in the meantime (another executor took the step over and the ledger moved
+        on). An UNKNOWN reservation is not superseded: that is the ordinary "outcome unknown" park."""
+        held = self._dispatched_leases().get((str(m.id), node.id), "")
+        state, resolved_by = "", ""
+        if held and self.authority is not None:
+            rec = self.authority.lease(held)
+            state = rec["state"] if rec else "gone"
+            resolved_by = str(((rec or {}).get("meta") or {}).get("reconcile_status") or "")
+        if e is not None and getattr(e, "stale_generation", False) is True:
+            return {"lease_id": held, "lease_state": state, "why": "the executor reported that its claim was superseded"}
+        # A reservation is settled/released by the executor itself in the normal course (the operator settles its own authorization), so the
+        # state alone says nothing. It is a takeover when RECONCILIATION resolved it (reconcile_node, the probe supervisor: they record
+        # `reconcile_status` on the reservation) or when the record is gone.
+        if state == "gone" or (state in ("settled", "released") and resolved_by):
+            return {"lease_id": held, "lease_state": state, "why": f"its reservation was already {state}"
+                    + (f" by reconciliation ({resolved_by})" if resolved_by else "") + ": another executor took the step over"}
+        return None
+
+    def _park_stale(self, m: Mission, node, kind: str, detail: str, stale: dict) -> bool:
+        """A superseded executor's answer (``kind`` = failure | result) is EVIDENCE of a possible duplicate effect, not an outcome: record it,
+        keep the step UNCERTAIN and park the mission for an operator. NO NodeFailed, NO saga (compensating work another executor completed
+        because this one was late would be wrong), NO commit of the result and NO automatic retry.
+
+        The decision is made from the LOG's state of the mission, not from this driver's in-memory view (another driver may have finished the
+        mission meanwhile). A mission the log already shows FAILED, CANCELLED or COMPENSATION_FAILED stays as it is: the answer is recorded as
+        evidence only (``terminal``), the step is UNCERTAIN with a ``possible_duplicate`` residual (``classify_steps``), and nothing is parked,
+        re-opened, retried, committed or compensated: a later ``reconcile_node`` has nothing pending to resume. A SUCCEEDED mission is parked for
+        an operator as before; a mission that is still running is parked as before."""
+        logged = self.repo.state(m.id)
+        if logged in (MissionState.FAILED, MissionState.CANCELLED, MissionState.COMPENSATION_FAILED):
+            self.store.append("StaleResultRecorded", m.id, {
+                "node_id": node.id, "capability": node.capability, "kind": kind, "detail": detail[:300], "lease_id": stale["lease_id"],
+                "lease_state": stale["lease_state"], "why": stale["why"], "terminal": True, "mission_state": logged.value,
+                "action": f"the mission is already {logged.value} in the log: evidence only; the mission is not re-opened, nothing is retried, committed or compensated; "
+                          "a possible duplicate effect is listed as a residual of the step", "at": time.time()})
+            self._meter(m, node, "error")
+            m.state = logged                                    # this driver's view follows the log; no event, so nothing is written over the terminal state
+            return False
+        self.store.append("StaleResultRecorded", m.id, {
+            "node_id": node.id, "capability": node.capability, "kind": kind, "detail": detail[:300], "lease_id": stale["lease_id"],
+            "lease_state": stale["lease_state"], "why": stale["why"],
+            "action": "parked for operator reconciliation; nothing retried, nothing committed, nothing compensated", "at": time.time()})
+        self._meter(m, node, "error")
+        self._park_for_reconciliation(m, node, "stale: a superseded executor's answer arrived; a duplicate effect is possible")
+        return False
 
     def _unknown_lease(self, m: Mission, node) -> str:
         """The reservation id if this node's reservation is UNKNOWN (it may have executed), else ''."""
@@ -1178,9 +1462,13 @@ class MissionRuntime:
 
     def _block_authority(self, m: Mission, node, res) -> None:
         """Production: the envelope forbids this action. Like a policy DENY it is a hard stop with an actionable reason."""
+        status = self.repo.node_status(m.id)
+        left = [n.capability for n in self._plans[m.id].graph.nodes if n.side_effecting and status.get(n.id) == NodeState.DONE]
         m.outcome = {"blocked": "authority_denied", "node": node.id, "capability": node.capability,
                      "rule": res.rule if res else "no_authority", "reason": res.reason if res else "",
-                     "amendment": res.amendment if res else None}
+                     "amendment": res.amendment if res else None,
+                     # what this refusal leaves in place, and that nothing was undone: undoing it is a separate, authorized action (compensate())
+                     "effects_remaining": left, "compensation": "none performed: undoing completed steps is a separate, explicitly authorized action"}
         self.lifecycle.dispatch(GateReached(mission_id=m.id, node_id=node.id, capability=node.capability))
         self._set_state(m, MissionState.FAILED)
 
@@ -1223,6 +1511,10 @@ class MissionRuntime:
         if not self._pre_exec_ok(m, plan, node):
             return False
         inputs = self._resolve_inputs(m, world, node)
+        refused = self._execution_refusal(m, node, inputs)       # current authority, after any approval, at the moment of dispatch
+        if refused is not None:
+            self._block_authority(m, node, refused)
+            return False
         # The reservation is taken BEFORE the dispatch is recorded: a refused re-dispatch must not look like another attempt, or the
         # attempt count (restored from these events on restart) would drift and the next re-gate could miss the unresolved reservation.
         claims = self._lease_dispatched(m, node, inputs)
@@ -1239,7 +1531,13 @@ class MissionRuntime:
 
     def _fail_node(self, m: Mission, plan: ExecutionPlan, world: WorldState, node, e) -> bool:
         """The operator raised — record, learn, compensate, fail. Shared by the serial and concurrent
-        paths so failure semantics are identical."""
+        paths so failure semantics are identical.
+
+        An answer from an executor that has been SUPERSEDED (see ``_superseded``) is not this step's failure: it is recorded as stale
+        evidence and the mission is parked for an operator, with no saga, no retry and no failure."""
+        stale = self._superseded(m, node, e)
+        if stale is not None:
+            return self._park_stale(m, node, "failure", f"{type(e).__name__}: {str(e)[:200]}", stale)
         self._lease_failed(m, node.id, ran=True, executed=False if getattr(e, "not_applied", False) else None)
         if self._unknown_lease(m, node):
             # The call may have been sent, so this is neither a failure nor safe to repeat. Park the mission; do not compensate
@@ -1260,7 +1558,12 @@ class MissionRuntime:
         """Apply a successful operator result: verify before it becomes authoritative, commit to world
         state, emit the success event. This mutates shared world/learning state, so the concurrent path
         calls it SERIALLY in deterministic node order after the parallel operator invocations have joined
-        — the network wait overlaps, the state transition does not."""
+        — the network wait overlaps, the state transition does not.
+
+        A result from an executor that has been SUPERSEDED (``_superseded``) is not committed: it is stale evidence (see ``_fail_node``)."""
+        stale = self._superseded(m, node)
+        if stale is not None:
+            return self._park_stale(m, node, "result", f"a result arrived after the step was taken over: {str(result)[:200]}", stale)
         node.result = result
         # A capability that ran WITHOUT a runtime approval and answered "staged / awaiting approval" did NOT
         # execute: it must not be committed as a success (the hole where an ungated node's
@@ -1388,6 +1691,10 @@ class MissionRuntime:
             if not self._pre_exec_ok(m, plan, node):     # admit (fail-closed) before any dispatch, like serial
                 return False
             inputs = self._resolve_inputs(m, world, node)
+            refused = self._execution_refusal(m, node, inputs)       # as in `_execute`: per node, just before its dispatch
+            if refused is not None:
+                self._block_authority(m, node, refused)
+                return False
             claims = self._lease_dispatched(m, node, inputs)         # before the event: see `_execute`
             if claims is None and self._lease_of(m, node.id) is not None:
                 return self._refuse_redispatch(m, plan, node)
@@ -1650,18 +1957,54 @@ class MissionRuntime:
                 parked.discard(e.payload.get("node_id"))
         return parked
 
+    # ── operator identity ──────────────────────────────────────────────────────
+    def principal_verifier(self):
+        return self._principal_verifier if self._principal_verifier is not None else default_issuer()
+
+    def _operator_identity(self, mission_id: str, principal, actor: str, action: str) -> dict:
+        """Who is acting, as a record for the log. With a principal: its proof is verified and its tenant must be the mission's (or
+        the all-tenant admin); otherwise the action is refused and the refusal recorded. Without one, only an explicit test policy
+        that allows anonymous operators lets it through, and the record says the actor was NOT authenticated."""
+        m = self._missions.get(mission_id)
+
+        def refuse(reason: str, exc, claimed: str = ""):
+            self.store.append("PrincipalRefused", mission_id, {"action": action, "reason": reason, "claimed_id": str(claimed)[:64]})
+            return exc
+
+        if principal is not None:
+            if not self.principal_verifier().verify(principal):
+                raise refuse("not_authenticated", PrincipalError(f"{action}: the principal is not authenticated"), getattr(principal, "id", ""))
+            if m is not None and m.tenant and principal.tenant not in (m.tenant, ALL_TENANTS):
+                raise refuse("tenant_mismatch", PrincipalError(f"{action}: the principal does not belong to this mission's tenant"), principal.id)
+            return {"approver": principal.id, "principal": principal.record(), "authenticated": True}
+        tp = self._active_test_policy()
+        if tp is not None and tp.anonymous_operators:
+            return {**({"approver": str(actor)[:200]} if str(actor).strip() else {}), "authenticated": False, "basis": f"test_policy:{tp.name}"}
+        raise refuse("unauthenticated", PrincipalRequired(f"{action}: an authenticated principal is required (a free-text actor is not an identity)"))
+
+    @staticmethod
+    def _principal_binding(binding: str, ident: dict) -> str:
+        """Ties an approval's plan/evidence binding to the principal recorded with it, so a replay honours the approval only if
+        both are intact."""
+        p = ident.get("principal") or {}
+        body = _json.dumps({"binding": binding, "id": p.get("id"), "tenant": p.get("tenant"), "method": p.get("method"),
+                            "issuer": p.get("issuer")}, sort_keys=True, separators=(",", ":"))
+        return "sha256:" + _hashlib.sha256(body.encode()).hexdigest()
+
     def approve(self, mission_id: str, node_id: str, decision: str = "approve",
-                edit: dict | None = None, actor: str = "") -> Mission:
+                edit: dict | None = None, actor: str = "", *, principal=None) -> Mission:
         # serialised with run(): of several concurrent approvals of one gate, one records and dispatches
         with self._run_lock(mission_id):
-            return self._approve_locked(mission_id, node_id, decision, edit, actor)
+            return self._approve_locked(mission_id, node_id, decision, edit, actor, principal)
 
     def _approve_locked(self, mission_id: str, node_id: str, decision: str = "approve",
-                        edit: dict | None = None, actor: str = "") -> Mission:
+                        edit: dict | None = None, actor: str = "", principal=None) -> Mission:
+        self._require_execution_authority(mission_id)     # replay boundary (top of the locked body: forks and direct callers pass here too)
         m = self._missions[mission_id]
+        ident = self._operator_identity(mission_id, principal, actor, "approve")
         # fork-branch approvals are handled (and fail closed) by the fork controller, before the generic guards
         if isinstance(node_id, str) and ":fork:" in node_id and self.forks.owns(mission_id, node_id):   # fork branch approvals
-            return self.forks.approve_branch(mission_id, node_id, decision, edit, actor=actor)
+            return self.forks.approve_branch(mission_id, node_id, decision, edit, identity=ident)
         # A terminal mission has nothing to approve: without this a bogus reject re-entered the saga of a
         # COMPENSATION_FAILED mission (consumed retry attempts, duplicate MissionOutcome). The node must also
         # be one that is actually awaiting a human.
@@ -1686,16 +2029,16 @@ class MissionRuntime:
                 key, value, source="human", confidence=100.0,
                 source_type="human", source_ref=f"human-task:{pending.get('id', '')}")
             self.store.append("BeliefResolved", mission_id,
-                              {"key": key, "value": value, "node_id": node_id})
+                              {"key": key, "value": value, "node_id": node_id, **ident})
             self.store.append("NodeResumed", mission_id, {"node_id": node_id})
             return self.run(mission_id)
         # a verification gate: accept (override) commits the result; reject fails the mission
         if pending.get("kind") == "verification" and pending.get("node_id") == node_id:
             if decision in ("accept", "approve"):
-                self.store.append("VerificationOverridden", mission_id, {"node_id": node_id})
+                self.store.append("VerificationOverridden", mission_id, {"node_id": node_id, **ident})
                 self.store.append("NodeResumed", mission_id, {"node_id": node_id})
                 return self.run(mission_id)     # re-runs; _verify_ok now skips the gate → committed
-            self.store.append("VerificationRejected", mission_id, {"node_id": node_id})
+            self.store.append("VerificationRejected", mission_id, {"node_id": node_id, **ident})
             self.store.append("NodeSkipped", mission_id, {"node_id": node_id})
             plan = self._plans[mission_id]
             self._saga(m, plan, self._world(mission_id))   # a rejected gate unwinds committed upstream effects
@@ -1721,13 +2064,22 @@ class MissionRuntime:
             # swap is exactly when a human's yes should stop applying, because
             # what they approved is not what would run.
             _shown = self._parked_digest(mission_id, node_id)
+            granted_at = _wall()
+            _binding = self._approval_binding(m, mission_id, node_id)
             self.store.append("ApprovalGranted", mission_id, {
-                "node_id": node_id, "edit": edit, **({"approver": actor} if actor else {}),
+                "node_id": node_id, "edit": edit, **ident,
+                **({"principal_binding": self._principal_binding(_binding, ident)} if ident.get("authenticated") else {}),
+                # what the approver was SHOWN (inputs_sha256) and what plan/evidence it was GIVEN FOR (binding) are complementary
                 **({"inputs_sha256": _shown} if _shown else {}),
-                "capability": self._capability_of(mission_id, node_id)})
+                "capability": self._capability_of(mission_id, node_id),
+                # Bound to the exact plan + evidence + intent it was given for, and time-limited: a replay only honours
+                # an approval whose binding equals the CURRENT one and which has not expired (grant lifetime, distinct from the
+                # request TTL in _approval_ttl_s(), which bounds how long an UNANSWERED request stays answerable).
+                "binding": _binding,
+                "granted_at": granted_at, "expires_at": granted_at + self.approval_grant_ttl_s})
             self.store.append("NodeResumed", mission_id, {"node_id": node_id})
             return self.run(mission_id)
-        self.store.append("ApprovalRejected", mission_id, {"node_id": node_id})
+        self.store.append("ApprovalRejected", mission_id, {"node_id": node_id, **ident})
         self.store.append("NodeSkipped", mission_id, {"node_id": node_id})
         plan = self._plans[mission_id]
         self._saga(m, plan, self._world(mission_id))   # a rejected gate unwinds committed upstream effects
@@ -1739,22 +2091,110 @@ class MissionRuntime:
         return "approver"
 
     # ── sagas / failure / success ──────────────────────────────────────────────
-    def _saga(self, m: Mission, plan: ExecutionPlan, world: WorldState) -> None:
-        """Explicit-only compensation (docs/COMPENSATION.md): see compensation_runner.run_saga."""
+    def _saga(self, m: Mission, plan: ExecutionPlan, world: WorldState, *, authorizer=None) -> None:
+        """Explicit-only compensation (docs/COMPENSATION.md): see compensation_runner.run_saga. Compensations are side effects too:
+        they reach tools only through _executor_for, which enforces the replay authorization, and each undo is authorized when it is
+        about to run (``_compensation_authority``)."""
+        self._require_execution_authority(m.id)     # replay boundary at the entry: run_saga settles/writes events even when nothing is undone
         from .compensation_runner import run_saga  # noqa: PLC0415
-        run_saga(self, m, plan)
+        run_saga(self, m, plan, authorizer)
 
-    def compensation_intervention(self, mission_id: str, action: str, *, actor: str, reason: str = "",
-                                  node_id: str | None = None) -> Mission:
+    def _compensate_permission(self, scope: str) -> str:
+        from ..evidence_query.authz import _SCOPE  # noqa: PLC0415
+        if not isinstance(scope, str) or not _SCOPE.match(scope):
+            raise ValueError("invalid permission scope")
+        return f"mission.{scope}.compensate"
+
+    def _compensation_authority(self, m: Mission, node, authorizer=None):
+        """-> (Decision, basis): may the undo of this applied node run RIGHT NOW? The forward step's authorization is not consulted.
+        An explicit operator action supplies its own ``authorizer``; otherwise the owner's ``compensate:<capability>`` grant decides
+        (revocation and expiry included) or, outside production and with no envelope, the explicit test policy's ``compensate`` list."""
+        from .authority import Decision, Verdict  # noqa: PLC0415
+        if authorizer is not None:
+            return authorizer.decide(self, m, node)
+        guard = self.authority
+        if guard is not None and m.tenant:
+            key = self._authority_key(m)
+            if key:
+                try:
+                    args = {k: v for k, v in self._resolve_inputs(m, self._world(m.id), node).items() if not str(k).startswith("_")}
+                except Exception:  # noqa: BLE001 - selectors then have nothing to match: the check fails closed
+                    args = {}
+                res = guard.check_compensation(key, m.tenant, node.capability, args)
+                if res.rule != "no_authority":
+                    return res, "envelope"
+        if self._production():
+            return Decision(Verdict.DENY, "no_authority", "no authority envelope covers the compensation of this mission"), ""
+        tp = self._active_test_policy()
+        if tp is not None and tp.permits_compensation(node.capability):
+            self._note_test_policy(m)
+            self.store.append("TestPolicyAuthorized", m.id, {"node_id": node.id, "capability": node.capability, "phase": "compensate",
+                                                             "policy": tp.name, "digest": tp.digest()})
+            return Decision(Verdict.ALLOW, "test_policy", f"allowed by test policy {tp.name}"), f"test_policy:{tp.name}"
+        return Decision(Verdict.DENY, "no_authority",
+                        "no authority envelope covers this mission and no explicit test policy lists this capability under compensate"), ""
+
+    def compensate(self, mission_id: str, *, principal, ceiling, reason: str, scope: "str | None" = None,
+                   node_id: "str | None" = None) -> Mission:
+        """EXPLICIT operator compensation of steps the mission already applied (all of them, newest first, or one ``node_id``).
+
+        This is the one way to undo applied steps when no automatic authority covers it (a denied or revoked envelope, a
+        PRESERVE_ONLY policy, a succeeded mission). It needs (1) an authenticated principal for this mission's tenant, (2) the
+        permission ``mission.<scope>.compensate`` on ``ceiling`` (default scope: the mission's tenant, else ``default``), checked
+        here and again before each step's undo, and (3) a stated reason. Each step still goes through the compensation runner:
+        its own request, authorization, execution, read-back and receipt. A mission rebuilt from the log needs ``grant_resume`` first.
+        A succeeded or parked mission ends CANCELLED; a failed one stays FAILED, or COMPENSATION_FAILED if anything remains."""
+        from .compensation_runner import InterventionError, run_saga  # noqa: PLC0415
+        from .compensation_policy import FailurePolicy  # noqa: PLC0415
+        if mission_id not in self._missions:
+            raise KeyError(mission_id)
+        if len(str(reason).strip()) < 8:
+            raise ValueError("compensation needs a stated reason of at least a few words")
+        with self._run_lock(mission_id):
+            self._require_execution_authority(mission_id, principal=principal)
+            ident = self._operator_identity(mission_id, principal, "", "compensate")
+            if principal is None:
+                self.store.append("PrincipalRefused", mission_id, {"action": "compensate", "reason": "unauthenticated", "claimed_id": ""})
+                raise PrincipalRequired("compensate: an authenticated principal is required")
+            m = self._missions[mission_id]
+            sc = str(scope if scope is not None else (m.tenant or "default"))
+            if m.tenant and sc != str(m.tenant):
+                self.store.append("CompensationOperatorRefused", mission_id, {"principal": ident["principal"], "scope": sc[:64], "reason": "scope_tenant_mismatch"})
+                raise CompensationNotAuthorized(f"{mission_id}: the scope is not this mission's tenant")
+            authorizer = _OperatorCompensation(principal, ceiling, sc)
+            probe, _basis = authorizer.decide(self, m, None)
+            if not probe.allowed:
+                self.store.append("CompensationOperatorRefused", mission_id, {"principal": ident["principal"], "scope": sc[:64], "reason": "not_authorized"})
+                raise CompensationNotAuthorized(f"{mission_id}: {probe.reason}")
+            if m.state is MissionState.RUNNING:
+                raise InterventionError("the mission is running; suspend or cancel it before compensating")
+            self.store.append("CompensationOperatorRequested", mission_id, {
+                "principal": ident["principal"], "scope": sc, "reason": str(reason).strip()[:500], "node_id": node_id, "state": m.state.value})
+            plan = self._plans[mission_id]
+            run_saga(self, m, plan, authorizer, FailurePolicy.COMPENSATE_DECLARED, node_id)
+            out = dict(m.outcome or {})
+            if m.state in (MissionState.FAILED, MissionState.COMPENSATION_FAILED):
+                self._set_state(m, MissionState.COMPENSATION_FAILED if out.get("compensation_incomplete") else MissionState.FAILED)
+            elif m.state is not MissionState.CANCELLED:
+                self.store.append("MissionCancelled", mission_id, {"reason": "operator compensation: " + str(reason).strip()[:200]})
+                m.outcome = {**out, "success": False, "reason": "compensated by an operator"}
+                self._set_state(m, MissionState.CANCELLED)
+            return m
+
+    def compensation_intervention(self, mission_id: str, action: str, *, actor: str = "", reason: str = "",
+                                  node_id: str | None = None, principal=None) -> Mission:
         """Guarded operator path for a mission that needs a human after compensation (retry | approve |
         acknowledge | verify_manually). Reached ONLY via the authenticated /missions/{mid}/compensation/*
         routes (control token + tenant check + approver rule); every call records who/when/why in the log.
         Raises compensation_runner.InterventionError (-> 409) on a wrong state or nothing to do."""
         from .compensation_runner import InterventionError, intervene  # noqa: PLC0415
         m = self._missions[mission_id]
+        ident = self._operator_identity(mission_id, principal, actor, f"compensation.{action}")
         if m.state not in (MissionState.COMPENSATION_FAILED, MissionState.FAILED):
             raise InterventionError(f"mission is {m.state.value}; compensation interventions apply to a failed mission")
-        intervene(self, m, action, actor=actor, reason=reason, node_id=node_id)
+        # the route that called this authenticated the credential and applied its role rules: that is the operator's authority for a retry
+        authorizer = _OperatorCompensation(principal, None, str(m.tenant or "default")) if principal is not None else None
+        intervene(self, m, action, actor=ident.get("approver", ""), reason=reason, node_id=node_id, identity=ident, authorizer=authorizer)
         self._set_state(m, MissionState.COMPENSATION_FAILED if (m.outcome or {}).get("compensation_incomplete")
                         else MissionState.FAILED)
         return m
@@ -1835,6 +2275,8 @@ class MissionRuntime:
         version they ran under; not-yet-terminal nodes see the new grants (the verifier/policy plane
         read them live). A revoke invalidates open approvals; a retroactive revoke that a completed
         side effect relied on is a violation → compensate + fail."""
+        if retroactive and revoke:                   # may compensate (execute) - needs the same authority as a run
+            self._require_execution_authority(mission_id)
         m = self._missions[mission_id]
         prev = self.governance.policy_version(mission_id)
         before = list(m.policy_refs)
@@ -1888,18 +2330,21 @@ class MissionRuntime:
                     out.append(n.id)
         return out
 
-    def suspend(self, mission_id: str, *, actor: str, reason: str) -> Mission:
+    def suspend(self, mission_id: str, *, actor: str = "", reason: str, principal=None) -> Mission:
+        ident = self._operator_identity(mission_id, principal, actor, "suspend")
         m = self._missions[mission_id]
-        self.store.append("MissionSuspended", mission_id, {"actor": actor, "reason": reason})
+        self.store.append("MissionSuspended", mission_id, {"actor": ident.get("approver", ""), "reason": reason, **ident})
         self._set_state(m, MissionState.PAUSED)
         return m
 
-    def resume(self, mission_id: str, *, actor: str) -> Mission:
+    def resume(self, mission_id: str, *, actor: str = "", principal=None) -> Mission:
+        self._require_execution_authority(mission_id, principal=principal)
+        ident = self._operator_identity(mission_id, principal, actor, "resume")
         m = self._missions[mission_id]
         if m.state != MissionState.PAUSED:
             return m
-        self.store.append("MissionResumed", mission_id, {"actor": actor})
-        return self.run(mission_id)
+        self.store.append("MissionResumed", mission_id, {"actor": ident.get("approver", ""), **ident})
+        return self.run(mission_id, principal=principal)
 
     def promote_recommendation(self, kind: str, subject: str, *, actor: str):
         """Governance-driven promotion of a P9b recommendation — the auditable mutation that lets a
@@ -1922,6 +2367,8 @@ class MissionRuntime:
         control. Each mission's demand is estimated from its plan; admitted missions run (to
         completion or their next human gate) and release their reservation. Returns the admission
         order — deterministic, so replay reproduces it."""
+        for mid in mission_ids:                      # all-or-nothing: no mission runs if any is not authorized
+            self._require_execution_authority(mid)
         sched = CrossMissionScheduler(pools, aging_rate=aging_rate)
         priorities, deadlines, owners = priorities or {}, deadlines or {}, owners or {}
         for mid in mission_ids:
@@ -2011,6 +2458,7 @@ class MissionRuntime:
                 "not_reversible": ((self._missions.get(mission_id).outcome or {}).get("not_reversible", [])
                                    if self._missions.get(mission_id) else []),
                 "state": st.value if st else None, "steps": steps, "world_state": world,
+                "authority": {"basis": self._authority_basis(mission_id), **self.authority_posture()},
                 "pending_human": self.repo.pending_human(mission_id),
                 "evidence": self.evidence.ledger(mission_id),
                 "decisions": self._node_decisions(mission_id),
@@ -2018,6 +2466,19 @@ class MissionRuntime:
                 "recommendations": [to_jsonable(r) for r in self.learners.recommendations()]}
 
     # ── restart / rehydrate ────────────────────────────────────────────────────
+    def rehydrate_for_service(self, mission_id: str, policy_refs: list[str] | None = None,
+                              inputs: dict | None = None, policy: "MissionPolicy | None" = None) -> Mission:
+        """``rehydrate`` for a caller that will go on to RUN the mission without a human (boot, goal loop, revenue runner, billing
+        hand-off). Without a configured :class:`ServiceResume` it is exactly ``rehydrate``: the mission is restored read-only and a later
+        ``run`` raises ``ResumeNotAuthorized`` (the default). With one, the service principal is checked against the permission plane for
+        ``evidence.<mission tenant>.resume`` and the grant is recorded (``ReplayAuthorized``/``ReplayRefused``)."""
+        m = self.rehydrate(mission_id, policy_refs, inputs, policy)
+        sr = self.service_resume
+        if sr is not None:
+            self.grant_resume(mission_id, principal=sr.principal, ceiling=sr.ceiling,
+                              scope=str(getattr(m, "tenant", "") or "default"), action="resume")
+        return m
+
     def rehydrate(self, mission_id: str, policy_refs: list[str] | None = None,
                   inputs: dict | None = None, policy: "MissionPolicy | None" = None) -> Mission:
         """Rebuild a mission from the log (see ``_rehydrate``). If any step fails, nothing of the half-built
@@ -2063,6 +2524,11 @@ class MissionRuntime:
         manufacturing an unrecorded one — one keeps a narrow permission alive,
         the other invents a broad one.
         """
+        check = getattr(self.store, "check_integrity", None)
+        if check is not None:                              # a log cut off at the end, or rewritten behind its anchor, is not replayed
+            rep = check(mission_id)
+            if not rep.ok:
+                raise ReplayError(f"{mission_id}: the event log failed its integrity check ({rep.status}): {rep.reason}")
         goal = self.repo.goal(mission_id)
         created = next(e for e in self.store.for_mission(mission_id) if e.type == "MissionCreated")
         recorded = created.payload.get("policy_refs")
@@ -2142,6 +2608,8 @@ class MissionRuntime:
                 m.default_failure_policy, m.default_policy_source = _e.payload["to"], "reresolved"
         m.state = self.repo.state(mission_id) or MissionState.PLANNING
         self._missions[mission_id] = m
+        self._reconstructed.add(mission_id)          # reconstruction is read-only; executing it needs `grant_resume`
+        self._resume_grants.pop(mission_id, None)
 
         # A mission created from a sealed intent replans from that intent, which
         # the log carries whole. Storing only `intent_hash` would prove the
@@ -2265,6 +2733,7 @@ class MissionRuntime:
         Unlike ``rehydrate``, this is allowed to produce a different plan — it is not replay. It does not
         itself execute; the new plan runs through the normal ``run()`` gates."""
         m = self._missions.get(mission_id) or self.rehydrate(mission_id)
+        self._require_execution_authority(mission_id, need="reexecute")   # a new program needs the re-execute grant
         before = self._last_plan_meta(mission_id) or {}
         old_fp, old_epoch = before.get("plan_fingerprint", ""), m.context_epoch_id
         # adopt the current evidence identity (re-sealed intent = Discovery re-ran against new evidence)
@@ -2336,11 +2805,12 @@ class MissionRuntime:
         replay — a worse fault than the one it would close, and one this
         project has a name for.
         """
-        granted, invalidated = {}, set()
+        granted, invalidated, payloads = {}, set(), {}
         for e in self.store.for_mission(mission_id):
             if e.type == "ApprovalGranted":
                 granted[e.payload["node_id"]] = e.payload.get("capability")
                 invalidated.discard(e.payload["node_id"])      # a later grant supersedes an earlier invalidation
+                payloads[e.payload["node_id"]] = e.payload
             elif e.type == "ApprovalInvalidated":
                 invalidated.add(e.payload["node_id"])
 
@@ -2358,7 +2828,99 @@ class MissionRuntime:
             if node_id in current and current[node_id] != approved_capability:
                 continue
             still_applies.add(node_id)
-        return still_applies - invalidated
+        out = still_applies - invalidated
+        if plan is not None and mission_id in self._reconstructed:
+            out = self._bound_only(mission_id, out, payloads)
+        return out
+
+    def _bound_only(self, mission_id: str, node_ids: set, payloads: dict) -> set:
+        """Replay rule: of the cached approvals, honour only those bound to the CURRENT plan/evidence/intent and not
+        expired. Everything else is evidence of a past decision and the node goes back to its gate; each refusal is
+        recorded once per (node, reason)."""
+        m = self._missions[mission_id]
+        keep = set()
+        for nid in node_ids:
+            p = payloads.get(nid, {})
+            reason = ""
+            if not p.get("binding"):
+                reason = "unbound"
+            elif p["binding"] != self._approval_binding(m, mission_id, nid):
+                reason = "binding_mismatch"
+            elif p.get("principal") is not None and p.get("principal_binding") != self._principal_binding(p["binding"], p):
+                reason = "principal_binding_mismatch"       # the recorded approver was changed after the fact
+            elif float(p.get("expires_at") or 0) < _wall():
+                reason = "expired"
+            if not reason:
+                keep.add(nid)
+            elif (mission_id, nid, reason) not in self._not_honoured:
+                self._not_honoured.add((mission_id, nid, reason))
+                self.store.append("ApprovalNotHonoured", mission_id, {"node_id": nid, "reason": reason})
+        return keep
+
+    # ── replay boundary ──────────────────────────────────────────────────────
+    def is_reconstructed(self, mission_id: str) -> bool:
+        return mission_id in self._reconstructed
+
+    def _binding_base(self, m: Mission, mission_id: str) -> dict:
+        plan = self._plans.get(mission_id)
+        fp = ""
+        if plan is not None:
+            fp = plan_fingerprint(self._signature(plan), security=self._security_envelope(m))
+        return {"mission_id": mission_id, "plan_fingerprint": fp, "context_epoch_id": getattr(m, "context_epoch_id", "") or "",
+                "intent_content_hash": getattr(m, "intent_content_hash", "") or "",
+                "evidence_refs": sorted(getattr(m, "evidence_refs", []) or [])}
+
+    def _approval_binding(self, m: Mission, mission_id: str, node_id: str) -> str:
+        """sha256 over the plan fingerprint, ContextEpoch, intent hash, evidence refs, node and its capability."""
+        body = dict(self._binding_base(m, mission_id), node_id=node_id, capability=self._capability_of(mission_id, node_id))
+        return "sha256:" + _hashlib.sha256(_json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+    def _require_execution_authority(self, mission_id: str, need: str | None = None, principal=None) -> None:
+        if mission_id not in self._reconstructed:
+            return
+        g = self._resume_grants.get(mission_id)
+        if g is None or g["expires_at"] < _wall():
+            raise ResumeNotAuthorized(f"{mission_id}: reconstructed from the log; resuming it needs a current resume authorization")
+        if principal is not None and g.get("principal_id") and getattr(principal, "id", None) != g["principal_id"]:
+            raise ResumeNotAuthorized(f"{mission_id}: the resume authorization was granted to another principal")
+        if need == "reexecute" and g["action"] != "reexecute":
+            raise ResumeNotAuthorized(f"{mission_id}: re-planning needs the re-execute authorization")
+
+    def grant_resume(self, mission_id: str, *, principal, ceiling, scope: str, action: str = "resume") -> dict:
+        """Ask the permission plane whether ``principal`` may ``action`` (``resume`` | ``reexecute``) on ``scope`` and,
+        if so, open a short-lived grant on this mission. Refusals are recorded in the log and raise. The grant is
+        NOT an approval: nodes behind a gate still need a currently valid, bound approval."""
+        from ..evidence_query.authz import allowed, perm
+        if action not in ("resume", "reexecute"):
+            raise ValueError("action must be resume or reexecute")
+        if mission_id not in self._missions:
+            raise KeyError(mission_id)
+        who = getattr(principal, "id", "") or ""
+        if not self.principal_verifier().verify(principal):
+            self.store.append("ReplayRefused", mission_id, {"actor": who, "scope": str(scope)[:64], "action": action,
+                                                            "reason": "unauthenticated_principal"})
+            raise ResumeNotAuthorized(f"{mission_id}: the principal is not authenticated")
+        try:
+            ok = allowed(ceiling, principal, perm(scope, action))
+        except ValueError:
+            ok = False
+        # the evidence scope IS the tenant id: a grant for one tenant's scope never resumes another tenant's mission
+        mt = str(getattr(self._missions[mission_id], "tenant", "") or "")
+        if ok and mt and mt != str(scope):
+            self.store.append("ReplayRefused", mission_id, {"actor": who, "scope": str(scope)[:64], "action": action,
+                                                            "reason": "scope_tenant_mismatch"})
+            raise ResumeNotAuthorized(f"{mission_id}: the scope is not this mission's tenant")
+        if not ok:
+            self.store.append("ReplayRefused", mission_id, {"actor": who, "scope": str(scope)[:64], "action": action,
+                                                            "reason": "not_authorized"})
+            raise ResumeNotAuthorized(f"{mission_id}: not authorized to {action}")
+        g = {"action": action, "actor": who, "principal_id": who, "scope": scope, "expires_at": _wall() + self.resume_grant_ttl_s}
+        self._resume_grants[mission_id] = g
+        self.store.append("ReplayAuthorized", mission_id,
+                          {"actor": who, "principal": principal.record(), "scope": scope, "action": action, "expires_at": g["expires_at"],
+                           "binding": "sha256:" + _hashlib.sha256(_json.dumps(self._binding_base(self._missions[mission_id], mission_id),
+                                                                              sort_keys=True, separators=(",", ":")).encode()).hexdigest()})
+        return dict(g)
 
     LEGACY_UNSCOPED_APPROVAL = "LEGACY_UNSCOPED_APPROVAL"
 

@@ -1,0 +1,73 @@
+name: approval-store-recovery
+
+# A damaged, unreadable or lost approval record, on the three desktop systems: the packaged service entry says what is wrong and starts
+# nothing, no file changes, and the pending state is not answered from a record that the checks find bad (tests/test_approval_store_damage.py;
+# the limits that remain are listed in docs/APPROVAL_STORE_RECOVERY.md). File permissions,
+# file locks and replacing an open file behave differently on each system, so the Linux merge gate alone does not qualify this.
+# It builds no installer, signs nothing and publishes nothing.
+
+on:
+  pull_request:
+    paths:
+      - "agentic_os/approval_stores.py"
+      - "agentic_os/projects_entry.py"
+      - "agentic_os/projects_api.py"
+      - "agentic_os/projects/pending.py"
+      - "agentic_os/projects/approval_center.py"
+      - "agentic_os/governed_writes/**"
+      - "agentic_os/mission/store.py"
+      - "agentic_os/mission/integrity.py"
+      - "agentic_os/mission/authority.py"
+      - "agentic_os/mission/approval.py"
+      - "agentic_os/desktop_profile.py"
+      - "packaging/sidecar_main.py"
+      - "tests/test_approval_store_damage.py"
+      - "tests/test_request_listed.py"
+      - "tests/_crash_entry.py"
+      - "tests/_unchecked_entry.py"
+      - "tests/test_damaged_store_fixture.py"
+      - "packaging/acceptance/damaged_store_fixture.py"
+      - "agentic_os/dashboards/store.py"
+      - "agentic_os/capture.py"
+      - "agentic_os/today.py"
+      - ".github/workflows/approval-store-recovery.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: approval-store-recovery-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  damaged-records:
+    name: damaged approval records (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      AGENTIC_OS_SKIP_UI_FETCH: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
+        with:
+          python-version: "3.12.10"
+          check-latest: false
+
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5
+        with:
+          version: "0.12.16"
+
+      - name: The locked environment, with the test and Projects extras
+        shell: bash
+        run: uv sync --frozen --extra dev --extra projects --extra duckdb
+
+      - name: Every damage case
+        shell: bash
+        run: uv run --no-sync python -m pytest -v -rs -p no:cacheprovider tests/test_approval_store_damage.py tests/test_request_listed.py tests/test_damaged_store_fixture.py

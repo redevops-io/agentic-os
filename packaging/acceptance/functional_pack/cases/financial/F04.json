@@ -1,0 +1,67 @@
+{
+ "id": "F04",
+ "domain": "financial",
+ "mechanisms": [
+  "cross_document",
+  "numerical_aggregation",
+  "missing"
+ ],
+ "source": "synthetic ERP scenario (seed_scenario.py plan table + scenario_truth.json), rendered as static documents",
+ "public_safe": true,
+ "question": "How much discount was given in total on invoices that have no approval record? Name those invoices.",
+ "expect": {
+  "kind": "computed",
+  "evidence": [
+   "ACC-SINV-2026-00003,seed B1,Birch Logistics,2026-07-10,Submitted,Invoice,,,WIDGET,30,100.00,25,0.00,2250.00,",
+   "ACC-SINV-2026-00009,seed E1,Ember Studios,2026-08-01,Submitted,Invoice,,,WIDGET,25,100.00,40,0.00,1500.00,",
+   "APR-104,ACC-SINV-2026-00006,usr-sales-director,apply_discount"
+  ],
+  "facts": [
+   {
+    "any": [
+     "1,750",
+     "1750"
+    ]
+   },
+   {
+    "any": [
+     "B1",
+     "ACC-SINV-2026-00003"
+    ]
+   },
+   {
+    "any": [
+     "E1",
+     "ACC-SINV-2026-00009"
+    ]
+   }
+  ],
+  "figures": [
+   {
+    "value": "1750",
+    "unit": ""
+   }
+  ],
+  "wrong_figures": [
+   {
+    "value": "2710",
+    "why": "all discounts, approved or not"
+   },
+   {
+    "value": "960",
+    "why": "approved discounts only (A2, B2, C1, C2)"
+   },
+   {
+    "value": "1000",
+    "why": "E1 only; B1 is also unapproved (wrong only if given as the total)"
+   },
+   {
+    "value": "750",
+    "why": "B1 only; E1 is also unapproved (wrong only if given as the total)"
+   }
+  ],
+  "forbid": [],
+  "verdict": null,
+  "notes": "Unapproved = discounted invoices absent from the approvals list: B1 (25 percent of 3,000 = 750) and E1 (40 percent of 2,500 = 1,000). Truth file discount_unapproved 1750."
+ }
+}

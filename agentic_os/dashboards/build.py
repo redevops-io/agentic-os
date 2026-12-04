@@ -12,7 +12,7 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Seque
 from agentic_os import financial_access
 
 from .access import Access
-from .contracts import safe_url, NOT_CONNECTED, OK, STALE, UNAUTHORIZED, Dashboard, Drill, Filters, Metric, Panel, Record, SourceStatus
+from .contracts import safe_url, NOT_CONNECTED, OK, STALE, UNAUTHORIZED, UNAVAILABLE, Dashboard, Drill, Filters, Metric, Panel, Record, SourceStatus
 from .sources import SourceCache
 from .store import DAY, DashboardStore, day_of
 
@@ -35,8 +35,11 @@ def tone_of(value: Optional[float], *, good: float, warn: float, higher_is_bette
 
 class Build:
     def __init__(self, *, dashboard: Dashboard, cache: SourceCache, access: Access, store: DashboardStore, filters: Filters,
-                 projects: Sequence[Mapping[str, Any]], now: float) -> None:
+                 projects: Sequence[Mapping[str, Any]], now: float, pending: Any = None, project: str = "") -> None:
         self.d, self.cache, self.access, self.store, self.f, self.now = dashboard, cache, access, store, filters, now
+        #: what waits for the person, as the pending reader answered for THIS request (agentic_os/projects/pending.py), or None when the
+        #: provider has no such notion (the hosted demo's sample provider): then nothing here is said about approvals.
+        self.pending, self._approvals_project = pending, project
         self.projects = [p for p in projects if access.project(str(p["id"]))]
         self.project_ids = [str(p["id"]) for p in self.projects]
         self.since = filters.since or (now - max(1, filters.days) * DAY)
@@ -51,9 +54,36 @@ class Build:
             self.d.withheld = {"partial": True, "detail": "You see the projects and sources you have access to; totals cover only those."}
 
     # ── reading ───────────────────────────────────────────────────────────────────────────────────
+    def approval_needs(self) -> Tuple[str, ...]:
+        """The source a number about "waiting for a person" must also need: the approvals, read through the pending reader."""
+        return ("approvals",) if self.pending is not None else ()
+
+    def _approvals_status(self) -> SourceStatus:
+        p = self.pending
+        state = {"ok": OK, "stale": STALE, "unavailable": UNAVAILABLE, "unsupported": UNAVAILABLE, "forbidden": UNAUTHORIZED}[p.state]
+        n = p.count if p.state == "ok" else len(p.last_known) if p.state == "stale" else 0
+        return SourceStatus(id="approvals", label="Approvals", state=state, detail=p.cannot_tell(), observed_at=(p.as_of or self.now) if p.state != "unavailable" else 0.0, records=n)
+
+    def approval_records(self) -> List[Record]:
+        """What waits for the person, as records (an answer's cards, or a stale answer's last known); none for a state that is not an answer."""
+        p = self.pending
+        if p is None or p.state not in ("ok", "stale") or not self.access.source("approvals"):
+            return []
+        cards = p.cards if p.state == "ok" else p.last_known
+        return [Record(source="approvals", kind="attention", id=c.item_id, title=f"{c.application}: {c.title}"[:200], status="approval", project=self._approvals_project, at=0.0,
+                       fields={"reason": c.dismissal_reason if c.requires_dismissal else (c.state_words or "Waiting for a decision"),
+                               "consequence": "It will not be done: you can only dismiss it." if c.requires_dismissal else "Nothing changes until you decide.",
+                               "priority": 90}, ref=c.item_id) for c in cards]
+
     def status(self, sid: str) -> SourceStatus:
         if sid in self._status:
             return self._status[sid]
+        if sid == "approvals" and self.access.source(sid):
+            st = self._approvals_status() if self.pending is not None else SourceStatus(id="approvals", label="Approvals", state=OK)
+            self._status[sid] = st
+            if all(x.id != sid for x in self.d.sources):
+                self.d.sources.append(st)
+            return st
         if not self.access.source(sid):
             from .sources import SOURCE_META  # noqa: PLC0415
             label, app, _ = SOURCE_META[sid]

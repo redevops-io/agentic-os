@@ -133,9 +133,22 @@ class EvidenceRef:
     ref: str            # e.g. "postgres:support.tickets" or "file:policy.pdf"
     kind: str           # "table" | "file" | "record" | …
     summary: str = ""
+    # Citation of a retrieved passage (agentic_os/sources_rag.py): where it is (``pricing-rules.md:3-5``, ``report.pdf p.2``) and the passage
+    # itself (bounded). Empty for evidence that is not a passage; omitted from ``to_dict`` then, so existing consumers see no new keys.
+    locator: str = ""
+    passage: str = ""
+    # How many sections the whole file was cut into (0 = unknown): lets an answer say how much of a file it actually saw.
+    file_chunks: int = 0
 
     def to_dict(self) -> Dict[str, object]:
-        return {"source_id": self.source_id, "ref": self.ref, "kind": self.kind, "summary": self.summary}
+        d: Dict[str, object] = {"source_id": self.source_id, "ref": self.ref, "kind": self.kind, "summary": self.summary}
+        if self.file_chunks:
+            d["file_chunks"] = self.file_chunks
+        if self.locator:
+            d["locator"] = self.locator
+        if self.passage:
+            d["passage"] = self.passage
+        return d
 
 
 # ── the durable source object (doc §9) ──────────────────────────────────────────
@@ -302,6 +315,29 @@ class Indexer(Protocol):
 
     def index(self, project_id: str, source_id: str, paths: Sequence[str]) -> int: ...
 
+    # An indexer MAY also offer ``index_report(project_id, source_id, paths) -> IndexReport`` (what was really indexed and what was not, and
+    # why); a connector that finds it records those numbers in the source's ``stats`` instead of the count ``index`` returns.
+    # An indexer that keeps content SHOULD also offer ``drop(project_id, source_id)``: the desktop authority calls it when a registration is
+    # removed or its session ends (agentic_os/desktop_sources.py). One that retrieves SHOULD offer ``authorize`` (see RagIndexer).
+
+
+@dataclass(frozen=True)
+class IndexReport:
+    """What an indexer really did with the files it was given: ``files`` and ``chunks`` indexed, the number it left out and, per stable
+    reason (``too_large``, ``binary``, ``encrypted``, ``excluded``, ...), how many."""
+
+    files: int = 0
+    chunks: int = 0
+    skipped: int = 0
+    skipped_reasons: Mapping[str, int] = field(default_factory=dict)
+    #: of the ``limit_exceeded`` skips, how many were refused without starting a child and why (``run_kill_budget``, ``process_kill_budget``,
+    #: ``known_killer``, ``busy``: agentic_os/knowledge/extraction_guard.py); empty when none
+    skipped_detail: Mapping[str, int] = field(default_factory=dict)
+    #: up to 50 of the documents that could not be read, each ``{"file", "reason"[, "detail"]}`` (not the ones left out by type, exclusion or link)
+    skipped_documents: Sequence[Mapping[str, str]] = ()
+    children_killed: int = 0                 # extraction children this pass killed (time or memory); 0 when none
+    joined_running_pass: bool = False        # this request was identical to one already running and received its result
+
 
 @dataclass
 class CountingIndexer:
@@ -310,6 +346,9 @@ class CountingIndexer:
 
     def index(self, project_id: str, source_id: str, paths: Sequence[str]) -> int:
         return len(list(paths))
+
+    def drop(self, project_id: str, source_id: str) -> None:
+        """Nothing to drop: this stand-in keeps no content, only the count it returned."""
 
 
 class SourceConnector(Protocol):
@@ -379,14 +418,31 @@ class LocalFilesConnector:
             if discovered > self.max_files:
                 break
 
-        indexed = self.indexer.index(project_id, source_id, eligible) if spec.indexing_policy == IndexingPolicy.AUTOMATIC else 0
+        extra: Dict[str, object] = {}
+        report_fn = getattr(self.indexer, "index_report", None)
+        if spec.indexing_policy != IndexingPolicy.AUTOMATIC:
+            indexed = 0
+        elif callable(report_fn):                                  # a real indexer says what it indexed and what it could not read
+            rep = report_fn(project_id, source_id, eligible)
+            indexed, skipped = rep.files, skipped + rep.skipped
+            extra = {"chunks": rep.chunks, "index_skipped": dict(rep.skipped_reasons)}
+            if rep.skipped_detail:
+                extra["index_skipped_detail"] = dict(rep.skipped_detail)
+            if rep.skipped_documents:
+                extra["index_skipped_documents"] = [dict(d) for d in rep.skipped_documents]
+            if rep.children_killed:
+                extra["index_children_killed"] = rep.children_killed
+            if rep.joined_running_pass:
+                extra["joined_running_pass"] = True
+        else:
+            indexed = self.indexer.index(project_id, source_id, eligible)
         fingerprint = content_hash({"files": sorted(seen)})
         return ContextSource(
             source_id=source_id, project_id=project_id, name=spec.display_name(),
             kind=SourceKind.FILES, location=spec.location, credential_ref=credential_ref,
             grant=grant, indexing_policy=spec.indexing_policy,
             health=SourceHealth(SourceHealthState.HEALTHY, f"{len(eligible)} eligible files", now),
-            stats={"discovered": discovered, "indexed": indexed, "skipped": skipped},
+            stats={"discovered": discovered, "indexed": indexed, "skipped": skipped, **extra},
             last_observed_at=now, source_fingerprint=fingerprint,
         )
 

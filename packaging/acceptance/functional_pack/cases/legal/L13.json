@@ -1,0 +1,47 @@
+{
+ "id": "L13",
+ "domain": "legal",
+ "mechanisms": [
+  "cross_document",
+  "dates"
+ ],
+ "source": "Synthetic amendment_effective_state corpus (redevops-benchmarks), DEV family ER01-DEV-001 (arm F-683a53e1d8), query ER01-DEV-001-Q04 (arm Qcee14f06), arm view variant 'full'; synthetic, no personal data; confirm repo licence with owner",
+ "public_safe": true,
+ "question": "As of 2026-06-30, what warranty period applies under the Master Services Agreement and the amendments in this folder? Give the value and say which documents (by file name) establish it. If the documents do not allow a determinate answer, say so instead of choosing one value.",
+ "expect": {
+  "kind": "answer",
+  "evidence": [
+   "The Warranty Period is varied from 24 months to 12 months.",
+   "Paragraph 1 of Supplemental Agreement (First) is amended by replacing \"12 months\" with \"36 months\".",
+   "Supplier warrants the Services for 24 months after delivery."
+  ],
+  "facts": [
+   {
+    "any": [
+     "36 months",
+     "36-month",
+     "thirty-six"
+    ]
+   }
+  ],
+  "figures": [
+   {
+    "value": "36",
+    "unit": "months"
+   }
+  ],
+  "wrong_figures": [
+   {
+    "value": "24",
+    "why": "original value in the Master Services Agreement, superseded"
+   },
+   {
+    "value": "12",
+    "why": "First Supplemental Agreement value, itself replaced by the Second Variation Agreement"
+   }
+  ],
+  "forbid": [],
+  "verdict": null,
+  "notes": "Amendment of an amendment: 24 months (master) -> 12 months (A1) -> 36 months (A2, which edits paragraph 1 of A1). Stopping at A1 gives 12; stopping at the master gives 24."
+ }
+}

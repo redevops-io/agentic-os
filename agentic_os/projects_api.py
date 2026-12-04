@@ -20,6 +20,7 @@ import re
 
 import html as _html
 
+import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Protocol, Set, Tuple
 
@@ -305,6 +306,15 @@ class SampleProjectionProvider:
     intervention_store: Any = None
     #: serialises dedupe-check + append of the in-memory working copy and the durable file
     _outcome_lock: Any = field(default_factory=__import__("threading").Lock, repr=False, compare=False)
+    #: sources a user confirmed in this process, by project id. IN MEMORY ONLY: nothing is written anywhere and a restart
+    #: forgets them (persistence beyond the process is an owner decision, limitation L-1 of the macOS report: the desktop app persists no data). Listed with a "(this session only)" marker.
+    session_sources: Dict[str, List[dict]] = field(default_factory=dict)
+    #: Set by ``create_app`` behind the desktop gate: ``view(project_id)`` returns the registrations of the REQUEST'S OWN session, judged at the
+    #: moment of the call (agentic_os/desktop_sources.py). The sources a desktop session registers live there, never in ``session_sources``.
+    session_source_view: Optional[Callable[[str], List[dict]]] = field(default=None, repr=False, compare=False)
+    #: Set by ``create_app`` behind the desktop gate: the ONE reader of what waits in Approvals (agentic_os/projects/pending.py), as seen by the
+    #: caller of THIS request. The live provider's 'what needs me?', Today and Attention read it, as the Approvals screen does, so they agree.
+    pending_decisions: Optional[Callable[[], Any]] = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if self.policy_registry is None:
@@ -316,8 +326,11 @@ class SampleProjectionProvider:
             self.outcome_events = list(FileOutcomeStore(self.persist_path).load())
 
     def projects(self) -> List[dict]:
-        # ``sample`` tells the UI whether this deployment serves demo fixtures, so it shows its illustrative content only there
-        return [{"id": self.project_id, "name": self.project_name, "health": "ok", "sample": bool(self.serves_fixtures)}]
+        # ``sample`` tells the UI whether this deployment serves demo fixtures, so it shows its illustrative content only there. Only a
+        # demo may show a health it did not check; anything else says that no check ran.
+        shown = {"health": "ok"} if self.serves_fixtures else {"health": "unknown", "health_detail": "no health check has run on this deployment",
+                                                              "health_check": {"state": "unchecked", "result": None, "detail": "no health check has run on this deployment"}}
+        return [{"id": self.project_id, "name": self.project_name, **shown, "sample": bool(self.serves_fixtures)}]
 
     def missions(self, _pid: str) -> List[dict]:
         m = [
@@ -408,6 +421,13 @@ class SampleProjectionProvider:
         if actor and not self.today_sample_cases:
             # An authenticated caller on a real deployment: ONE ledger per tenant and project (not a per-browser sandbox), kept for
             # the life of the process, with a durable intake when a capture store is configured.
+            state = self.capture_state()
+            if state["state"] == "unavailable":
+                # The saved notes cannot be read (or are gone): Today is still answered (the feed says so in ``captures``, and never gives an
+                # all-clear) from a ledger that is NOT kept, so that the same Today, with its notes, is made the moment the file can be used again.
+                gone = Today(tenant=tenant, project=pid, sample_cases=False)
+                gone.store_state = state
+                return gone
             store = self._capture_store()
             with _FIRST_USE:                              # ONE ledger per tenant and project, also when two requests arrive together
                 if getattr(self, "_tenant_today", None) is None:
@@ -417,6 +437,7 @@ class SampleProjectionProvider:
                     t = Today(tenant=tenant, project=pid, sample_cases=False)
                     t.capture_store = store
                     self._tenant_today[(tenant, pid)] = t
+            t.store_state = state
             return t
         if getattr(self, "_today_sessions", None) is None:
             self._today_sessions = TodaySessions()
@@ -428,22 +449,57 @@ class SampleProjectionProvider:
         feed = self._today(pid, session).feed(self.priorities(pid), self.attention(pid))
         # What Today can do here, so the UI offers only that. Without a governed case source Today is read-only: capture and the item detail
         # both answer 501, and a UI that was not told would show a dead Quick Capture box and request both on every load.
-        feed["supports"] = {"capture": self.capture_supported(), "detail": bool(self.today_sample_cases)}
+        state = feed.setdefault("captures", self.capture_state())
+        feed["supports"] = {"capture": state["state"] == "ok", "detail": bool(self.today_sample_cases)}
         return feed
 
     def today_item(self, pid: str, item_id: str, session: str = "", targets=None, identity_id=None) -> dict:
+        """One item of the Today feed, in detail. Every item the feed lists has a detail here: a governed case in full (sample Today), and any
+        other item (a priority, an attention row, an approval waiting for the person) as the read-only record it is, with, for an approval, the
+        authoritative card from the pending reader. Anything else, including an approval that was decided or is not this caller's, is the same 404."""
         from agentic_os.today import TodayError
+        missing = TodayError(404, "not_found", "no such work item")
+        if pid not in {str(p.get("id")) for p in self.projects()}:
+            raise missing                                         # a project this deployment does not have has no items
+        if item_id.startswith("approval:"):
+            card = self._approval_card(item_id)
+            if card is None:
+                raise missing
+            hit = next((i for i in self.today(pid, session)["items"] if item_id in (i.get("source_refs") or [])), None)
+            return self._approval_detail(hit or {"id": item_id, "user_title": f"{card.application}: {card.title}", "state": "needs_action", "kind": "signal",
+                                                 "reason": card.state_words, "source_refs": [item_id], "source_app": "Approvals"}, card)
         t = self._today(pid, session)
         try:
             return t.item(item_id, targets=targets, identity_id=identity_id)
         except TodayError as e:
-            if e.status != 404:
+            if e.status not in (404, 501):                        # 501: this Today has no governed cases, so it is read-only: its items are still listed
                 raise
-            err = e
         hit = next((i for i in self.today(pid, session)["items"] if i["id"] == item_id), None)
         if hit is None:
-            raise err
-        return {**hit, "why": hit["reason"], "evidence": [], "action": None, "history": [], "receipt": None}
+            raise missing
+        ref = next((r for r in (hit.get("source_refs") or []) if isinstance(r, str) and r.startswith("approval:")), "")
+        return self._approval_detail(hit, self._approval_card(ref) if ref else None, approval_item=bool(ref))
+
+    def _approval_card(self, item_id: str):
+        """The card an ``approval:`` item names, among those the caller of this request may see (the pending reader); None otherwise."""
+        from agentic_os.projects.approval_center import find_by_item_id
+        read = getattr(self, "pending", None)
+        if read is None:
+            return None
+        pending = read()
+        if pending.state == "ok":
+            return find_by_item_id(pending.cards, item_id)
+        if pending.state == "stale":
+            return find_by_item_id(pending.last_known, item_id)
+        return None
+
+    @staticmethod
+    def _approval_detail(hit: dict, card: Any, approval_item: bool = True) -> dict:
+        detail = {**hit, "why": hit.get("reason", ""), "evidence": [], "action": None, "history": [], "receipt": None}
+        if approval_item:
+            from agentic_os.projects.desktop_api import _card
+            detail["approval"] = _card(card) if card is not None else None
+        return detail
 
     def _require_decider(self) -> None:
         """A requester whose tenant has an approver is identified and keeps its access, but does not decide."""
@@ -493,16 +549,41 @@ class SampleProjectionProvider:
     def today_simulate_outcome(self, pid: str, item_id: str, session: str = "") -> dict:
         return self._today(pid, session).observe_outcome(item_id)
 
+    def capture_state(self) -> dict:
+        """What the intake behind "Track in Today" is, as a state (the same words and fields as the pending reader's ``as_dict``):
+        ``ok`` (it answers, and ``authoritative`` is true), ``unsupported`` (this deployment or caller has none), or ``unavailable`` (it is
+        configured and cannot be read: saved notes and reminders are NOT shown, and nothing can be said about them)."""
+        from agentic_os.capture import UNAVAILABLE_TEXT, CaptureStoreError
+        if self.today_sample_cases:
+            return {"state": "ok", "authoritative": True, "reason": "", "cannot_tell": ""}
+        if not self._caller()[0]:
+            return {"state": "unsupported", "authoritative": False, "reason": "capture is not enabled for this deployment",
+                    "cannot_tell": "I cannot tell here (capture is not enabled for this deployment)"}
+        try:
+            if self._capture_store() is None:
+                return {"state": "unsupported", "authoritative": False, "reason": "capture is not enabled for this deployment",
+                        "cannot_tell": "I cannot tell here (capture is not enabled for this deployment)"}
+            store = self._capture_store()
+            if store is not None:
+                store.check()                              # the file as it is on disk now, not as this process remembers it
+            if store is not None and store.lost():
+                return {"state": "unavailable", "authoritative": False, "cannot_tell": UNAVAILABLE_TEXT,
+                        "reason": "notes were saved here before, and the file holds none now"}
+        except CaptureStoreError as e:
+            return {"state": "unavailable", "authoritative": False, "reason": e.reason, "cannot_tell": UNAVAILABLE_TEXT}
+        return {"state": "ok", "authoritative": True, "reason": "", "cannot_tell": ""}
+
     def capture_supported(self) -> bool:
         """The sample sandbox always has an intake. A real deployment has one only for a caller the server authenticated AND with a
         durable store configured: an intake that cannot name its actor and tenant, or forgets on restart, is not offered."""
-        if self.today_sample_cases:
-            return True
-        return bool(self._caller()[0]) and self._capture_store() is not None
+        return self.capture_state()["state"] == "ok"
 
     def _intake(self, pid: str, session: str):
-        from agentic_os.capture import CaptureError
-        if not self.capture_supported():                      # fail closed: durable intake needs tenant+actor binding
+        from agentic_os.capture import CaptureError, CaptureStoreError
+        state = self.capture_state()
+        if state["state"] == "unavailable":
+            raise CaptureStoreError(state["reason"])
+        if state["state"] != "ok":                            # fail closed: durable intake needs tenant+actor binding
             raise CaptureError(501, "unsupported", "capture is not enabled for this deployment")
         return self._today(pid, session).intake
 
@@ -786,7 +867,7 @@ class SampleProjectionProvider:
         for a in apps:  # reflect the live connection set
             if a["provider"] in self.connected:
                 if a["state"] == "NOT_CONNECTED":
-                    a.update(state="VERIFIED_READ", health="ok", verified="Verified just now")
+                    a.update(state="VERIFIED_READ", health="ok", verified="Verified just now (sample)")
             else:
                 a.update(state="NOT_CONNECTED", health="mut")
         # A deployment can offer only a subset of apps via $PROJECTS_APPS; unset = all.
@@ -799,8 +880,27 @@ class SampleProjectionProvider:
         return {"provider": provider, "state": "VERIFIED_READ", "connected": True,
                 "detail": "connected (sample: simulated hosted OAuth)"}
 
-    def sources(self, _pid: str) -> List[dict]:
-        return _sample_sources()
+    def sources(self, pid: str) -> List[dict]:
+        view = self.session_source_view
+        return _sample_sources() + [dict(s) for s in self.session_sources.get(pid, [])] + (view(pid) if view is not None else [])
+
+    def remember_sources(self, pid: str, projections: List[dict]) -> None:
+        """Keep confirmed sources for the life of this process (in memory; the same source id replaces its earlier entry)."""
+        kept = self.session_sources.setdefault(pid, [])
+        for p in projections:
+            mark = dict(p, session_only=True)
+            if not str(mark.get("name", "")).endswith(SESSION_ONLY):
+                mark["name"] = f"{mark.get('name', '')}{SESSION_ONLY}"
+            kept[:] = [k for k in kept if k.get("source_id") != mark.get("source_id")] + [mark]
+
+    def forget_source(self, pid: str, source_id: str) -> bool:
+        """Forget a session source (a user's removal, or the end of the session that registered it). The sample sources are not removable."""
+        kept = self.session_sources.get(pid, [])
+        left = [k for k in kept if k.get("source_id") != source_id]
+        if len(left) == len(kept):
+            return False
+        self.session_sources[pid] = left
+        return True
 
     def runtime(self, _pid: str) -> dict:
         return _sample_runtime()
@@ -830,6 +930,9 @@ class SampleProjectionProvider:
         }
 
 
+SESSION_ONLY = " (this session only)"
+
+
 def _app(provider: str, display_name: str, used_for: str, state: str, health: str,
          caps: List[str], **extra: Any) -> Dict[str, Any]:
     return {"provider": provider, "display_name": display_name, "used_for": used_for,
@@ -842,13 +945,13 @@ def _app(provider: str, display_name: str, used_for: str, state: str, health: st
 def _sample_apps() -> List[dict]:
     return [
         _app("whatsapp_business", "WhatsApp Business", "Receive customer messages and reply.",
-             "MISSION_READY", "warn", ["chat.message.send"], verified="Verified 2 days ago"),
+             "MISSION_READY", "warn", ["chat.message.send"], verified="Verified 2 days ago (sample)"),
         _app("hubspot", "HubSpot", "Find the customer and record the conversation.",
-             "MISSION_READY", "ok", ["crm.contact.upsert", "crm.note.create"], verified="Verified 11 min ago"),
+             "MISSION_READY", "ok", ["crm.contact.upsert", "crm.note.create"], verified="Verified 11 min ago (sample)"),
         _app("slack", "Slack", "Notifications, approvals, replies in threads.",
-             "MISSION_READY", "ok", ["chat.message.send", "approval.request", "chat.message.read"], verified="Verified 3 min ago"),
+             "MISSION_READY", "ok", ["chat.message.send", "approval.request", "chat.message.read"], verified="Verified 3 min ago (sample)"),
         _app("stripe", "Stripe", "Find charges and execute approved refunds.",
-             "MISSION_READY", "ok", ["billing.charge.find", "billing.refund.execute"], verified="Verified 5 min ago"),
+             "MISSION_READY", "ok", ["billing.charge.find", "billing.refund.execute"], verified="Verified 5 min ago (sample)"),
         _app("gmail", "Gmail", "Send email confirmations (optional).",
              "NOT_CONNECTED", "mut", ["email.message.send"]),
         _app("ayrshare", "Ayrshare", "Publish content to many venues in one call.",
@@ -871,14 +974,43 @@ def _source(source_id: str, name: str, kind: str, location: str, health_state: s
             **_prov("context", f"source:{source_id}")}
 
 
+def _remember_places(app: Any, registered: Any) -> None:
+    """Keep the PLACE of a folder the person just registered, so the app can offer to register it again after a restart. A place is a hint: it grants nothing,
+    and registering it again goes through the same proposal and confirmation as the first time. Best effort: it never affects the registration."""
+    svc = getattr(app.state, "user_context", None)
+    if svc is None or not isinstance(registered, list):
+        return
+    for src in registered:
+        try:
+            if isinstance(src, dict) and src.get("kind") == "files" and src.get("location"):
+                svc.store.remember_location(str(src["location"]), str(src.get("name", "")).replace(SESSION_ONLY, ""), actor="registration")
+        except Exception:  # noqa: BLE001
+            continue
+
+
+def filter_source_references(rows: List[dict], query: str) -> List[dict]:
+    """The sources whose name, kind or location contains a word of ``query`` (words of three letters or more, case-insensitive), best match first.
+    An empty query, or one with no such word, is "list them all". This finds a source; reading inside it is ``knowledge.search``."""
+    words = [w for w in re.findall(r"[a-z0-9]+", str(query or "").lower()) if len(w) >= 3]
+    if not words:
+        return list(rows)
+
+    def score(r: dict) -> int:
+        hay = " ".join(str(r.get(k, "")) for k in ("name", "kind", "location", "provider")).lower()
+        return sum(1 for w in words if w in hay)
+
+    scored = [(score(r), i, r) for i, r in enumerate(rows)]
+    return [r for s, _, r in sorted((t for t in scored if t[0] > 0), key=lambda t: (-t[0], t[1]))]
+
+
 def _sample_sources() -> List[dict]:
     return [
         _source("pdfs", "Customer policy docs", "files", "~/company-docs", "healthy",
                 "391 indexed", {"discovered": 428, "indexed": 391, "skipped": 37},
                 allowed_content_types=["pdf", "docx", "markdown"], last="2 min ago", fp="a1b2c3"),
         _source("crm", "CRM database", "database", "postgres · localhost/customer_ops", "healthy",
-                "Live connection", {"schemas": 2, "tables": 42}, provider="postgres",
-                allowed_schemas=["public", "support"], denied=["billing.card_data", "hr.*"], last="live"),
+                "Sample connection", {"schemas": 2, "tables": 42}, provider="postgres",
+                allowed_schemas=["public", "support"], denied=["billing.card_data", "hr.*"], last="sample"),
         _source("gdrive", "Google Drive", "cloud_files", "Drive · Policies", "healthy",
                 "Synced 4 min ago", {"files": 1842, "indexed": 1842}, provider="google_drive", last="4 min ago"),
         _source("s3", "Support archive", "cloud_files", "s3://support-archive", "stale",
@@ -1005,17 +1137,20 @@ def _outreach_evidence() -> Dict[str, Any]:
         {"source_id": "asset", "source_name": "Generated hero asset", "provider": "fal.ai", "kind": "artifact",
          "evidence_kind": "file", "retrieved": None, "identity": {"version": "v1"},
          "refs": [{"ref": "artifact:hero", "summary": "conceptual hero — apps + DB + doc → one governed system"}],
-         "preview": "/hero.jpg", "why": "optional creative asset (copy is required; asset is not)"},
+         "preview": None, "why": "optional creative asset (copy is required; asset is not); no image ships with the product"},
     ]
     return {"steps": steps, "context_used": context_used,
             "context_plan_note": "Logical outreach workflow is provider-independent; activation is a physical "
                                  "capability result — Apollo is provider-UI-only, so the Mission pauses for a human."}
 
 
-def propose_sources(project_id: str, text: str):
+def propose_sources(project_id: str, text: str, *, demo_defaults: bool = True):
     """Deterministic 'use X as context' interpreter → an editable SourceConnectionProposal.
     Mirrors the integration wizard: infers reversible choices (read-only, content types),
-    asks only what can't be safely guessed (which tables). The real Sidekick uses an LLM read."""
+    asks only what can't be safely guessed (which tables). The real Sidekick uses an LLM read.
+
+    ``demo_defaults``: a database the text does not locate is the hosted demo's sample CRM (``localhost/customer_ops``). A deployment that serves real
+    data (the route passes ``serves_fixtures``) never proposes that place: it asks where the database is."""
     from .sources import AccessMode, IndexingPolicy, ProposedSource, SourceConnectionProposal, SourceKind
     import re
 
@@ -1025,19 +1160,36 @@ def propose_sources(project_id: str, text: str):
     assumptions: List[str] = []
     questions: List[str] = []
 
-    for m in re.finditer(r"(~?/[\w./\-]+)", t):  # any unix-ish path
-        proposed.append(ProposedSource(kind=SourceKind.FILES, location=m.group(1),
+    # any unix-ish path, a Windows drive path (C:\dir or C:/dir) or a UNC path (\\server\share\dir). One alternation, so the tail of a
+    # Windows path ("/dir" of C:/dir) is never read again as a unix path; trailing sentence punctuation is not part of a Windows path.
+    # A path with a space in it (macOS "Application Support", Windows "My Documents", "OneDrive - Company") is written in quotes: a quoted text that STARTS like a
+    # path is that path, spaces included, and is not read again as anything else. Unquoted paths are read exactly as before.
+    _QUOTED = r"(?:\"([^\"\n]{1,1024})\"|'([^'\n]{1,1024})')"
+    for m in re.finditer(_QUOTED + r"|([A-Za-z]:[\\/][^\s\"'<>|?*]*|\\\\[^\s\\\"'<>|?*]+\\[^\s\"'<>|?*]+|~?/[\w./\-]+)", t):
+        quoted = m.group(1) or m.group(2)
+        if quoted is not None:
+            q = quoted.strip()
+            if not re.match(r"(?:~?/|[A-Za-z]:[\\/]|\\\\)", q) or "\x00" in q:
+                continue                                              # a quoted word that is not a path
+            loc = q
+        else:
+            raw = m.group(3)
+            loc = raw.rstrip(".,;:)") if (raw[1:2] == ":" or raw.startswith("\\\\")) else raw
+        proposed.append(ProposedSource(kind=SourceKind.FILES, location=loc,
                                        access_mode=AccessMode.READ_ONLY, indexing_policy=IndexingPolicy.AUTOMATIC))
-        assumptions.append(f"{m.group(1)} — read-only, automatic indexing, common document types")
+        assumptions.append(f"{loc} — read-only, automatic indexing, common document types")
     if "postgres" in tl or "database" in tl or "db " in tl:
-        loc = "localhost/customer_ops"
+        loc = "localhost/customer_ops" if demo_defaults else ""
         mm = re.search(r"database on ([\w.:/\-]+)", tl)
         if mm:
             loc = mm.group(1)
-        proposed.append(ProposedSource(kind=SourceKind.DATABASE, location=loc, provider="postgres",
-                                       access_mode=AccessMode.READ_ONLY))
-        assumptions.append(f"{loc} — read-only connection")
-        questions.append("Which schemas/tables may be used as context?")
+        if loc:
+            proposed.append(ProposedSource(kind=SourceKind.DATABASE, location=loc, provider="postgres",
+                                           access_mode=AccessMode.READ_ONLY))
+            assumptions.append(f"{loc} — read-only connection")
+            questions.append("Which schemas/tables may be used as context?")
+        else:
+            questions.append("Where is the database? Say its address, for example \"the database on db.example.com/mydb\". Nothing was assumed.")
     if "google drive" in tl or "gdrive" in tl:
         proposed.append(ProposedSource(kind=SourceKind.CLOUD_FILES, location="Google Drive",
                                        provider="google_drive", access_mode=AccessMode.READ_ONLY))
@@ -1199,30 +1351,166 @@ def apps_from_setup_guides(connected: Optional[Set[str]] = None) -> Optional[Lis
 def _is_priorities_query(t: str) -> bool:
     """An ACTIONABLE 'what needs me?' — wants the live prioritised surface, not an explanation of the
     feature. Explanatory phrasings ('how does…', 'what is…') fall through to the KB roadmap explainer."""
-    if any(x in t for x in ("how does", "how do", "what is", "what's the", "explain", "roadmap")):
+    if any(x in t for x in ("how does", "how do", "what is", "what's the", "explain", "roadmap", "how long", "why ")):
         return False
     return any(k in t for k in (
         "what needs me", "what needs my attention", "what should i work on", "what should i do next",
         "on my plate", "anything need me", "anything need my attention", "what needs doing",
-        "what do i need to look at", "my priorities", "what needs approval", "what needs my sign"))
+        "what do i need to look at", "my priorities", "what needs approval", "what needs my sign",
+        "approvals are pending", "approvals pending", "pending approval", "awaiting my approval", "waiting for my approval",
+        "approvals are waiting", "approvals waiting", "waiting for me"))
+
+
+def _followup_reply(context: Any, text: str) -> Optional[Dict[str, Any]]:
+    from agentic_os.knowledge import answer as answer_mod
+    """The person's own follow-up workflow, when they ask for it (their words are read as THEY defined them). None: not about that, or not set up here.
+    Read-only: it proposes; the person applies each step themselves."""
+    if context is None or getattr(context, "app_store", None) is None or not context.store.usable:
+        return None
+    from agentic_os.sidekick import followup
+    terms = {}
+    try:
+        terms = resolve_terms(context.store.list())
+    except Exception:  # noqa: BLE001  (a context problem must never break the reply)
+        terms = {}
+    if not followup.is_followup_intent(text, terms):
+        return None
+    if not followup.is_explicit_followup_intent(text, terms):
+        # only loosely worded: it means the workflow only for a person who has defined one (otherwise it may be a question about a clause in their own documents)
+        try:
+            has_rules = bool(followup._entries_in_force(context.store.list()))
+        except Exception:  # noqa: BLE001
+            has_rules = False
+        if not has_rules:
+            return None
+    out = context.followups()
+    props = out["proposals"]
+    live = [p for p in props if p["skipped"] is None]
+    if not props:
+        msg = out["notes"][0] if out["notes"] else "No record matches a follow-up workflow of yours right now."
+        return {"text": msg, "topic": "Follow-ups", "followups": out, "context": out["context"]}
+    lines = [f"{len(live)} follow-up{'s' if len(live) != 1 else ''} to review" + (f", {len(props) - len(live)} skipped by your rules" if len(props) != len(live) else "") + ":"]
+    for p in props[:5]:
+        if p["skipped"] is not None:
+            lines.append(f"- {p['source']['summary'] or p['source']['record_id']}: skipped. {p['skipped']['why']}")
+            continue
+        lines.append(f"- {p['source']['summary'] or p['source']['record_id']}: " + "; ".join(f"{s['collection']} in {s['app']}" + (" (needs your explicit OK)" if s["needs_acknowledgement"] else "")
+                                                                                     for s in p["steps"]))
+    used = out["context"]["applied"]
+    if used:
+        from agentic_os.sidekick.followup import money
+
+        def val(v: Any) -> str:
+            if isinstance(v, dict):
+                return str(v.get("title") or v.get("id") or "your workflow")
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                return money(float(v))
+            return str(v)
+        seen = []
+        for a in used:
+            line = f"{a.get('label') or a['key']}: {val(a['value'])}" if a["key"] != "followup.rules" else str(a.get("label") or val(a["value"]))
+            if line not in seen:
+                seen.append(line)
+        lines.append("Shaped by your: " + "; ".join(seen[:8]) + ".")
+    for n in out["notes"]:
+        lines.append(n)
+    lines.append("Nothing has been written. Review each step and apply the ones you want.")
+    return {"text": "\n".join(lines), "topic": "Follow-ups", "followups": out, "context": out["context"], "provenance": answer_mod.provenance("deterministic"),
+            "actions": [{"label": "Review follow-ups", "kind": "navigate", "ref": "followups"}]}
+
+
+_ASKS_ABOUT_THEIR_CONTENT = re.compile(r"\b(my|our)\s+(notes?|docs?|documents?|files?|folders?|policy|policies|pricing|rules?|handbook|wiki)\b|"
+                                      r"\b(in|from|according to|check|search|look (in|through|at))\s+(my|our|the)\s+(notes?|docs?|documents?|files?|folders?|sources?)\b", re.I)
+
+
+def _knowledge_reply(context: Any, text: str, ctx: Dict[str, Any], provider: Any) -> Optional[Dict[str, Any]]:
+    """An answer from the documents the person registered, with where each passage came from. None: not about them, or nothing to read here.
+    Extractive unless the person authorized a model endpoint for their question and their passages (agentic_os/model_egress.py)."""
+    authority = context.authority() if context is not None else None
+    if authority is None:
+        return None
+    from agentic_os.knowledge import answer, search
+    from agentic_os.projects import app_state
+    pid = str(ctx.get("project") or ((provider.projects() or [{}])[0].get("id") if provider is not None else "") or "main")
+    if not search.has_sources(authority, pid):
+        return None
+    passages = search.search_as_person(authority, pid, text)
+    if not passages:
+        if _ASKS_ABOUT_THEIR_CONTENT.search(text or ""):
+            return {"text": "I looked in the documents you registered and found nothing about that. Nothing was guessed.", "topic": "Your documents", "citations": []}
+        return None
+    model, lines = context.knowledge_model()
+    notes = answer.notes_for(text, passages)
+    # A model only CHOOSES lines of the person's passages (it answers with their numbers; nothing else it writes is read or shown). What the app says about
+    # approvals is read AFTER the model has answered, so a change during a slow answer is what the person sees, and it is the app's own sentence from the one
+    # reader of what waits. No document text and no model text is in ``text``: the quotations are only in ``citations``, where a screen shows them as quotations.
+    chosen = answer.select_lines(model, text, passages, lines) if model is not None else None
+    sentence, state = app_state.statement(provider)
+    lead = [sentence, app_state.ONE_VOICE]
+    withheld, picked = None, bool(chosen is not None and chosen.lines)
+    if picked:
+        body, cites, kind = answer.selected_text(chosen, passages, text, lead), answer.selected_citations(passages, chosen.lines), "model_selection"
+    else:
+        extra = [chosen.note] if chosen is not None else []
+        if chosen is not None:
+            withheld = {"reason": chosen.reason, "note": chosen.note, "figures": []}
+        body, cites, kind = answer.extractive_text(passages, text, extra=extra, lead=lead), [p.public() for p in passages], "evidence"
+    reply = {"text": body, "topic": "Your documents", "grounded": False, "extractive": True, "model_selected": picked, "citations": cites, "notes": notes,
+             "provenance": answer.provenance(kind), "app_state": state,
+             "actions": [{"label": "Where this came from", "kind": "explain", "ref": passages[0].locator or passages[0].source_name}]}
+    if picked:
+        reply["model_selection"] = {"offered": chosen.offered, "lines": chosen.ids}
+    if withheld:
+        reply["model_answer_withheld"] = withheld
+    return reply
+
+
+def resolve_terms(entries: Any) -> Dict[str, str]:
+    from agentic_os.sidekick import followup
+    from agentic_os.user_context import resolve as _resolve
+    return _resolve(followup.SUPPORT, entries, workflow_id=followup.CAPABILITY_ID).terms
 
 
 def sidekick_reply(ctx: Dict[str, Any], text: str,
-                   provider: Optional["ProjectionProvider"] = None) -> Dict[str, Any]:
+                   provider: Optional["ProjectionProvider"] = None, context: Any = None) -> Dict[str, Any]:
     """A governed conversational stand-in honouring the context contract — 'this' resolves to
     ``ctx.objectRef``. The real Sidekick compiles requests through the wizard + Mission Runtime;
-    this keeps the surface live meanwhile."""
+    this keeps the surface live meanwhile. ``context`` is the person's own context service
+    (the installed app only): when they ask about their follow-up workflow it is answered from their rules."""
     t = (text or "").lower()
     obj = ctx.get("objectRef") or "this"
+    # The person's own documents come before the app's built-in explainers: a question about their contract that happens to contain a word the explainers key on
+    # ("licence", "token") is answered from the contract, with its source. The explainers still answer when no passage of theirs matches. The same holds for the
+    # follow-up workflow unless the person named it (a specific phrase, or their own word for it): "follow up on the record within 5 days" is a contract clause.
+    kn_first = _knowledge_reply(context, text, ctx, provider) if context is not None else None
+    docs_hit = kn_first is not None and bool(kn_first.get("citations"))
+    named = False
+    if context is not None and docs_hit:
+        from agentic_os.sidekick import followup as _fu
+        try:
+            named = _fu.is_explicit_followup_intent(text, resolve_terms(context.store.list()))
+        except Exception:  # noqa: BLE001
+            named = False
+    if docs_hit and not named:
+        return kn_first
+    fu = _followup_reply(context, text)
+    if fu is not None:
+        return fu
+    if docs_hit:
+        return kn_first
     # Cross-app attention surface (plan §2): an actionable 'what needs me?' returns the live Priority
     # Engine surface. Checked before the KB so the real list wins over the roadmap explainer.
     if provider is not None and _is_priorities_query(t):
         fn = getattr(provider, "priorities", None)
         if fn is not None:
             surf = fn(ctx.get("project") or "customer-ops")
+            import time as _time
             return {"text": surf.get("summary", ""), "topic": "Priorities",
                     "items": surf.get("surfaced", []),
-                    "actions": [{"label": "Open Projects", "kind": "navigate", "ref": "attention"}]}
+                    **({"app_state": {**surf["pending"], "read_at": _time.time()}} if isinstance(surf.get("pending"), dict) else {}),
+                    "actions": ([{"label": "Open Approvals", "kind": "navigate", "ref": "approvals"}]
+                                if any(i.get("action_kind") == "approval" for i in surf.get("surfaced", []))
+                                else []) + [{"label": "Open Projects", "kind": "navigate", "ref": "attention"}]}
     # Standalone products: a product-related message becomes a typed tool call (read, or a proposal that awaits a
     # person), or a question for the missing input. None => unchanged behaviour (no products, or not about one).
     if provider is not None:
@@ -1236,17 +1524,22 @@ def sidekick_reply(ctx: Dict[str, Any], text: str,
         reply = _product_hook(provider, ctx, text)
         if reply is not None:
             return reply
-    if "two approver" in t or "$500" in t:
-        return {"text": f"Proposed on {obj}: refunds above $500 require two approvers. Governed policy change — confirm to commit.",
-                "actions": [{"label": "Confirm", "kind": "commit"}]}
-    if "why" in t and "approv" in t and not any(w in t for w in ("stay", "staged", "pending", "executing")):
-        return {"text": "This is billing.refund.execute — a tier-4 action that moves money, so policy requires your approval. It runs under a GovernedEnvelope and is verified by re-reading the refund."}
-    if "affected" in t or "which active mission" in t:
-        return {"text": "The Stripe refund-API finding affects 1 workflow, 1 active Mission (#4821), and 4 scheduled Missions.",
-                "actions": [{"label": "Pause scheduled", "kind": "pause"}]}
-    if ("refund" in t and "whatsapp" in t) or "connect whatever" in t or "handle refund" in t:
-        return {"text": "I'd wire WhatsApp → HubSpot → Stripe → Slack approval → refund → verify → reply. Slack/HubSpot/Stripe are connected; still needed: WhatsApp. Refund needs approval; Stripe test mode first.",
-                "actions": [{"label": "Set this up", "kind": "setup"}, {"label": "Change something", "kind": "edit"}]}
+    # The scripted stand-in replies below are for the hosted demo. The installed desktop app answers from the person's own records, documents and context only:
+    # a scripted reply about a refund or a Mission that does not exist in this installation is an invented answer.
+    # Defense in depth: the scripts also need a provider that serves the sample fixtures. A provider backed by a real deployment (serves_fixtures False)
+    # never answers from them, whatever else is or is not mounted.
+    if context is None and (provider is None or getattr(provider, "serves_fixtures", True)):
+        if "two approver" in t or "$500" in t:
+            return {"text": f"Proposed on {obj}: refunds above $500 require two approvers. Governed policy change — confirm to commit.",
+                    "actions": [{"label": "Confirm", "kind": "commit"}]}
+        if "why" in t and "approv" in t and not any(w in t for w in ("stay", "staged", "pending", "executing")):
+            return {"text": "This is billing.refund.execute — a tier-4 action that moves money, so policy requires your approval. It runs under a GovernedEnvelope and is verified by re-reading the refund."}
+        if "affected" in t or "which active mission" in t:
+            return {"text": "The Stripe refund-API finding affects 1 workflow, 1 active Mission (#4821), and 4 scheduled Missions.",
+                    "actions": [{"label": "Pause scheduled", "kind": "pause"}]}
+        if ("refund" in t and "whatsapp" in t) or "connect whatever" in t or "handle refund" in t:
+            return {"text": "I'd wire WhatsApp → HubSpot → Stripe → Slack approval → refund → verify → reply. Slack/HubSpot/Stripe are connected; still needed: WhatsApp. Refund needs approval; Stripe test mode first.",
+                    "actions": [{"label": "Set this up", "kind": "setup"}, {"label": "Change something", "kind": "edit"}]}
     # Sidekick → a REAL Mission: an actionable goal (not a question) becomes durable Mission state instead
     # of a scripted reply, WHEN the deployment binds a Mission Runtime (provider.mission_runtime). Creating
     # the mission is planning — its consequential steps stay approval-gated; prose never authorizes
@@ -1282,17 +1575,58 @@ def sidekick_reply(ctx: Dict[str, Any], text: str,
     # No confident curated match. If a model is wired, answer STRICTLY GROUNDED on the KB corpus
     # (it may cover paraphrases and the long tail, but only from verified facts, and it declines to
     # the team when the facts don't cover the question). No model configured → generic fallback.
-    assistant = _get_sidekick_assistant()
+    kn = kn_first if context is not None else _knowledge_reply(context, text, ctx, provider)
+    if kn is not None:
+        return kn
+    # The installed app sends a question to a model only through an endpoint the person authorized for it (agentic_os/model_egress.py); a configured
+    # address (SIDEKICK_MODEL_BASE_URL) alone sends nothing. Hosted deployments keep their operator-configured model.
+    assistant = context.model_assistant({"question"}) if context is not None else _get_sidekick_assistant()
     if assistant is not None:
         ga = assistant.answer(text, ctx)
         if ga is not None:
-            reply: Dict[str, Any] = {"text": ga.text, "topic": "Sidekick", "grounded": True}
+            # A model only CHOSE which entry of the app's own built-in help answers; the text is that entry's, as the app wrote it (agentic_os/sidekick_assistant.py).
+            # The model was given none of the installation's state and has no channel to say anything about it. What the app says about approvals is its own sentence
+            # from the one reader, read now, after the model has answered (agentic_os/projects/app_state.py).
+            from agentic_os.knowledge import answer as _answer
+            from agentic_os.projects import app_state
+            sentence, state = app_state.statement(provider)
+            reply: Dict[str, Any] = {"text": "\n".join([sentence, app_state.ONE_VOICE_HELP, "", ga.text]), "topic": ga.topic or "Sidekick", "grounded": False, "model_selected": True,
+                                     "provenance": _answer.provenance("app_help"), "app_state": state, "model_selection": {"entries": list(ga.entry_ids)}}
             if ga.sources:
                 reply["actions"] = [{"label": "Where this is enforced", "kind": "explain",
                                      "ref": ga.sources[0]}]
             return reply
+    if context is not None:
+        return _desktop_fallback(context, text, ctx, provider)
+    if provider is not None and not getattr(provider, "serves_fixtures", True) and runtime is None:
+        # A deployment that serves real data and binds no Mission Runtime cannot turn anything into a Mission, and has no "connected apps" of the demo's: it offers nothing it cannot do.
+        return {"text": "I do not have an answer to that here, and no Mission Runtime is bound to this deployment to turn it into a Mission. I can answer how this deployment handles "
+                        "credentials and your data. Nothing was guessed.", "topic": "Sidekick"}
     return {"text": "I can turn that into a governed Mission across your connected apps. Want me to propose the steps? "
                     "You can also ask me how your credentials are handled or whether your data stays local."}
+
+
+def _desktop_fallback(context: Any, text: str, ctx: Dict[str, Any], provider: Any) -> Dict[str, Any]:
+    """What the installed app says when nothing it can read answers the question: what it looked in and what it did not, never an invented answer."""
+    authority = context.authority()
+    pid = str(ctx.get("project") or "main")
+    registered = False
+    if authority is not None:
+        from agentic_os.knowledge import search
+        registered = search.has_sources(authority, pid)
+    if registered:
+        return {"text": "I searched the documents you registered and found no passage about that, and I have no other source for it here. Nothing was guessed.", "topic": "Sidekick"}
+    places = []
+    try:
+        places = [p for p in (context.store.locations() or [])]
+    except Exception:  # noqa: BLE001
+        places = []
+    if places:
+        return {"text": "No folder is registered in this session, so I cannot read your documents. Register one again in Your context, under Your folders "
+                        "(access to a folder is never remembered; the place is).", "topic": "Your documents",
+                "actions": [{"label": "Your folders", "kind": "navigate", "ref": "context"}]}
+    return {"text": "I do not have an answer to that here. I can answer from the folders you register, follow your own workflows, and explain how this app handles "
+                    "credentials and your data. Nothing was guessed.", "topic": "Sidekick"}
 
 
 class _TodayApproveReq(BaseModel):
@@ -1486,6 +1820,31 @@ def _proposals(app: "FastAPI") -> Any:
     return app.state.approval_proposals
 
 
+def _pending_for_local_person(pending: Any) -> Callable[[], Any]:
+    """What waits for the person at the installed app, through the one reader: for the local owner's live session and nobody else. A request
+    that is not that person (no session, an agent's token) is ``forbidden``: it is told it cannot see them, and none of them is counted for it."""
+    from agentic_os.desktop_sources import current_session
+    from agentic_os.products.principal import LOCAL_OWNER, current_principal
+    from agentic_os.projects.approval_center import Person
+
+    def view() -> Any:
+        session = current_session.get()
+        if current_principal("") != LOCAL_OWNER or session is None:
+            return pending.read(None)
+        return pending.read(Person(LOCAL_OWNER), session=session)
+    return view
+
+
+def _authorization_epoch() -> str:
+    """What the person's connected agents and their grants are right now, as one string: it changes when an agent is connected, revoked or
+    given other grants, so what the pending reader kept from before is not shown after."""
+    import hashlib
+    from agentic_os.local_agents import LocalAgentStore
+    store = LocalAgentStore.from_env()
+    rows = sorted((r.id, r.revoked_at is not None, tuple(sorted(r.grants))) for r in (store.list() if store is not None else []))
+    return hashlib.sha256(repr(rows).encode()).hexdigest()
+
+
 def mount_approvals(app: "FastAPI", prov: "ProjectionProvider") -> Dict[str, Any]:
     """The sign-in and approval pages, wherever something here can await a person: governed writes, a registered product,
     or an agent asking for access (OAuth consent). Returns their route policies ({} when there is nothing to decide here)."""
@@ -1504,6 +1863,11 @@ def mount_approvals(app: "FastAPI", prov: "ProjectionProvider") -> Dict[str, Any
     pages = ApprovalPages(center, public_base=_approvals_public_base(), extensions=extensions)
     app.state.approval_pages = pages
     return pages.mount(app)
+
+
+class _RemoveSourceReq(BaseModel):
+    project_id: str = "customer-ops"
+    source_id: str = ""
 
 
 def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
@@ -1538,11 +1902,16 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
     import json
     import logging
     import os
+    from agentic_os.local_agents import LocalAgentStore
     token = os.environ.get("AGENT_GATEWAY_TOKEN", "").strip()
+    # A locally installed app mounts the gateway for the agents its user has connected (agentic_os/local_agents.py): each has its own
+    # token and its own grants, read from the store on every call, so a revocation holds from the next request. With no agent
+    # connected the routes exist and admit nobody.
+    local_agents = LocalAgentStore.from_env()
     agents_file = os.environ.get("AGENT_GATEWAY_AGENTS_FILE", "").strip()
     from agentic_os.agent_gateway import oauth_http
     oauth = oauth_http.from_env(audit=lambda event: logging.getLogger("agentic_os.agent_gateway.oauth").info("%s", json.dumps(event, default=str)))
-    if not token and not agents_file and oauth is None:
+    if not token and not agents_file and oauth is None and local_agents is None:
         return False
     token_bytes = token.encode("utf-8")
     from agentic_os.agent_gateway.agent_tokens import AgentTokenStore
@@ -1555,7 +1924,20 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
     from agentic_os.agent_gateway.auth import GatewayAuthError
 
     default_pid = (prov.projects() or [{"id": "customer-ops"}])[0].get("id", "customer-ops")
-    _GRANTS = {"projects.read", "missions.read", "sources.read"}
+    _GRANTS = {"projects.read", "missions.read", "sources.read"} | ({"dashboards.read", "knowledge.read"} if local_agents is not None else set())
+    _SHARED_GRANTS = _GRANTS - {"dashboards.read", "knowledge.read"}          # the shared bearer never reads the dashboards or a person's documents
+    _LOCAL_GRANTS = set(_GRANTS)             # an installed app's own agents: also what its screen may give, once known (below)
+    # the installed app: its own screen, behind the local session, is where a person connects agents and decides
+    desktop_ui = bool(getattr(app.state, "desktop_ui", False))
+    writes_link = ((lambda rid: f"/#/approvals/writes:{rid}") if desktop_ui else (lambda rid: _approval_link("writes", rid)))
+
+    def _writer_authority_key(requester: str) -> str:
+        """Where a requester's stored authority is, named as the gateway names it."""
+        from agentic_os.agent_gateway.agent_tokens import envelope_key_for_requester
+        if local_agents is not None and any(r.id == requester for r in local_agents.list()):
+            from agentic_os.local_agents import envelope_key as local_envelope_key
+            return local_envelope_key(requester)
+        return envelope_key_for_requester(requester)
 
     class _Projections:
         def projects(self): return prov.projects()
@@ -1568,10 +1950,39 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
         def pending_approvals(self): return prov.attention(default_pid)
 
     class _Sources:
-        def search(self, query, limit=10): return prov.sources(default_pid)[: int(limit)]
+        """``sources.search`` finds REFERENCES (a source's name and place), never content: content passages are ``knowledge.search``, behind its own
+        grant. The query narrows by the words of a source's name, kind and location. A connected agent calls with its bearer token and has NO session,
+        so it is shown, besides what the deployment itself lists, only the sources the PERSON authorized for THIS agent (``agent_projections``): none
+        by default, and each authorization ends with the registration it was made for. A call that carries a session sees that session's
+        registrations and no one else's (tests/test_desktop_sources_revocation.py, tests/test_agent_source_authorization.py pin it)."""
+        def search(self, query, limit=10, agent=""):
+            rows = list(prov.sources(default_pid))
+            desktop = getattr(app.state, "desktop_sources", None)
+            if desktop is not None:
+                from agentic_os.desktop_sources import current_session
+                if current_session.get() is None:
+                    seen = {r.get("source_id") for r in rows}
+                    rows += [r for r in desktop.agent_projections(default_pid, agent) if r.get("source_id") not in seen]
+            return filter_source_references(rows, query)[: max(0, min(int(limit), 50))]
+
+    class _Knowledge:
+        """Passages of the documents the person authorized for THIS agent, for a connected agent that holds knowledge.read (agentic_os/knowledge/search.py)."""
+        NONE_AUTHORIZED = "no source is authorized for this agent; the person chooses which of their sources an agent may read, in the app"
+
+        def search(self, query, limit=4, agent=""):
+            desktop = getattr(app.state, "desktop_sources", None)
+            if desktop is None:
+                return []
+            from agentic_os.knowledge import search as _ks
+            return [p.public() for p in _ks.search_as_agent(desktop, default_pid, query, agent, k=int(limit))]
+
+        def note(self, agent=""):
+            desktop = getattr(app.state, "desktop_sources", None)
+            return self.NONE_AUTHORIZED if desktop is not None and not desktop.agent_projections(default_pid, agent) else ""
 
     class _StaticVerifier:
-        """Maps the configured bearer to a read-only principal; anything else → None (deny)."""
+        """Maps the configured bearer to a read-only principal, or a connected local agent's token to that agent; anything else →
+        None (deny)."""
         def verify(self, t):
             if agents is not None:
                 own = agents.verify(t)
@@ -1584,8 +1995,21 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
             if token and t and hmac.compare_digest(t.encode("utf-8"), token_bytes):
                 return GatewayPrincipal(Principal("external-agent", "service", (), "demo"),
                                         client_id="external-agent", workspace="demo",
-                                        scopes=tuple(_GRANTS))
+                                        scopes=tuple(_SHARED_GRANTS))
+            if local_agents is not None and t:
+                rec = local_agents.verify(t)
+                if rec is not None:
+                    held = tuple(g for g in rec.grants if g in _LOCAL_GRANTS)
+                    gone = getattr(app.state, "desktop_sources", None)
+                    if gone is not None:                  # what the person let this agent read stands only under the grants it had then
+                        gone.sync_agent(rec.id, tuple(rec.grants))
+                    # the person's explicit knowledge.read IS the egress decision for their own documents: without it the engine would redact them
+                    return GatewayPrincipal(Principal(rec.id, "service", (), "local"), client_id=rec.id, workspace="local",
+                                            scopes=held + (("egress:customer",) if "knowledge.read" in held else ()))
             return None
+
+    def _is_local_agent(pid: str) -> bool:
+        return local_agents is not None and any(r.id == pid and r.active for r in local_agents.list())
 
     class _Dashboards:
         """The dashboards the app builds, read for an agent that was granted ``dashboards.read`` by name: the figures and their
@@ -1595,11 +2019,18 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
         @staticmethod
         def _access(svc, principal):
             from agentic_os.agent_gateway.scope import tenant_is_current
-            if not (principal.principal.id.startswith("agent:") and tenant_is_current(principal.tenant)):
-                return None
-            acc = svc.access(f"requester:{principal.tenant}")
-            if acc.basis == "deployment":
-                return None                                            # never the unscoped fallback
+            if _is_local_agent(principal.principal.id):
+                # an agent the user connected in the installed app, granted dashboards.read by name: the installation's owner is
+                # the person it reads for. Money still needs the financial grant, which a local agent is never given.
+                if "dashboards.read" not in local_agents.grants_of(principal.principal.id):
+                    return None
+                acc = svc.access("local-owner")
+            else:
+                if not (principal.principal.id.startswith("agent:") and tenant_is_current(principal.tenant)):
+                    return None
+                acc = svc.access(f"requester:{principal.tenant}")
+                if acc.basis == "deployment":
+                    return None                                        # never the unscoped fallback
             from dataclasses import replace
             from agentic_os import financial_access as fa
             tenant_holds = None if acc.grant.financial is None else frozenset(fa.name_of(s) for s in acc.grant.financial)
@@ -1636,7 +2067,9 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
 
     from agentic_os.agent_gateway.scope import tenant_project_scope
     registry = build_read_registry(projections=_Projections(), missions=_Missions(), sources=_Sources(),
-                                   dashboards=_Dashboards() if (agents is not None or oauth is not None) else None, scope=tenant_project_scope)
+                                   dashboards=_Dashboards() if (agents is not None or oauth is not None or local_agents is not None) else None,
+                                   knowledge=_Knowledge() if local_agents is not None else None,
+                                   scope=tenant_project_scope)
     hub = getattr(prov, "products_hub", None)
     if hub is not None and (agents is not None or oauth is not None):
         # the integrated products' tools, for agents with their own identity only; each behind a named grant
@@ -1645,9 +2078,10 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
         product_capabilities.register(registry, ProductTools(hub), proposals=_proposals(app),
                                       approval_url=_approval_link)
     app_writers, app_writes = {}, None
-    if agents is not None or oauth is not None:
+    if agents is not None or oauth is not None or (local_agents is not None and desktop_ui):
         # ERP, support and CRM: lookups behind named grants; proposals only where a state directory is configured, and each
-        # one waits in the Mission Runtime's gate for a person (agentic_os.governed_writes)
+        # one waits in the Mission Runtime's gate for a person (agentic_os.governed_writes). The installed app's own agents
+        # count only where its screen exists to decide.
         from agentic_os.agent_gateway import app_record_capabilities
         from agentic_os.governed_writes.apps import writers_from_env
         app_writers = writers_from_env()
@@ -1673,9 +2107,11 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
             from agentic_os.governed_writes.service import GovernedWrites
             from agentic_os.products.principal import current_principal
             def _single_owner() -> bool:
+                if desktop_ui:
+                    return True                                  # the person at the installed app decides its changes
                 hub_ = getattr(prov, "products_hub", None)
                 return bool(hub_ is not None and hub_.registry.single_owner)
-            app_writes = GovernedWrites(writes_dir, app_writers, single_owner=_single_owner,
+            app_writes = GovernedWrites(writes_dir, app_writers, single_owner=_single_owner, authority_key_of=_writer_authority_key,
                                         retention_s=float(os.environ.get("AGENTIC_OS_WRITES_RETENTION_S", "") or 7 * 86400),
                                         ttl_s=max(60.0, float(os.environ.get("AGENTIC_OS_WRITES_TTL_S", "") or 86400)))
 
@@ -1685,19 +2121,19 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
             app.include_router(make_router(app_writes, _person))
             app.state.governed_writes = app_writes
         app_record_capabilities.register(registry, app_writers, app_writes,
-                                         approval_url=(lambda rid: _approval_link("writes", rid)) if app_writes is not None else None)
+                                         approval_url=writes_link if app_writes is not None else None)
         if "vibexgen" in app_writers or "postiz" in app_writers:
             from agentic_os.agent_gateway import media_capabilities
             media_capabilities.register(registry, app_writers, app_writes,
-                                        approval_url=(lambda rid: _approval_link("writes", rid)) if app_writes is not None else None)
+                                        approval_url=writes_link if app_writes is not None else None)
         if "market-radar" in app_writers:
             from agentic_os.agent_gateway import market_capabilities
             market_capabilities.register(registry, app_writers, app_writes,
-                                         approval_url=(lambda rid: _approval_link("writes", rid)) if app_writes is not None else None)
+                                         approval_url=writes_link if app_writes is not None else None)
         if app_store is not None:
             from agentic_os.agent_gateway import app_definition_capabilities
             app_definition_capabilities.register(registry, app_store, app_writes,
-                                                 approval_url=(lambda rid: _approval_link("writes", rid)) if app_writes is not None else None)
+                                                 approval_url=writes_link if app_writes is not None else None)
         if "erpnext" in app_writers:
             from agentic_os.agent_gateway import economics_capabilities
             from agentic_os.integrations.chatwoot import chatwoot_from_env
@@ -1707,7 +2143,7 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
             readers.update(economics_sources.from_env())
             app.state.economics_readers = readers
             economics_capabilities.register(registry, app_writers, readers=readers, writes=app_writes,
-                                            approval_url=(lambda rid: _approval_link("writes", rid)) if app_writes is not None else None)
+                                            approval_url=writes_link if app_writes is not None else None)
 
     def _agent_label(principal: str) -> str:
         """What an agent calls itself (a connection's client name) or what the operator labelled its token: for a card."""
@@ -1737,11 +2173,13 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
                 and oauth.server.store.get_connection(p.id[len("agent:"):]) is not None)
 
     def _authorize(p, perm):
+        if _is_local_agent(p.id):                          # connected in the installed app: its grants as they are now
+            return perm in _LOCAL_GRANTS and perm in local_agents.grants_of(p.id)
         if p.id.startswith("agent:"):                      # a per-agent principal has exactly its own grants
             if _is_connection(p):
                 return oauth.authorize(p, perm)
             return agents is not None and agents.authorize(p, perm)
-        return perm in _GRANTS
+        return perm in _SHARED_GRANTS
 
     class _Rates:
         """Calls a minute: a connected (OAuth) agent has the default; a file token has what its entry sets."""
@@ -1755,13 +2193,20 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
         from agentic_os.agent_gateway.agent_tokens import AgentRateLimit
         limits["budget"] = AgentRateLimit(_Rates())
     from agentic_os.mission.profile import is_production
-    if is_production():
+    # The production profile refuses a gateway without durable authority; an installation with locally connected agents is
+    # fail-closed in every profile: an agent whose envelope is missing, expired or revoked is denied even with a valid token.
+    if (is_production() or local_agents is not None) and os.environ.get("AGENTIC_OS_AUTHORITY_DB", "").strip():
         # The production profile refuses a gateway without durable authority (and with none configured it still does).
         # Each per-agent token needs its stored record (agent_tokens issue --authority-db); the shared bearer has none.
         from agentic_os.agent_gateway.agent_tokens import envelope_key_of
         from agentic_os.mission.authority import authority_from_env
         limits["authority"] = authority_from_env()
-        limits["authority_key"] = envelope_key_of
+        def _authority_key(gp):
+            if _is_local_agent(gp.subject):
+                from agentic_os.local_agents import envelope_key as local_envelope_key
+                return local_envelope_key(gp.subject)
+            return envelope_key_of(gp)
+        limits["authority_key"] = _authority_key
     gateway = AgentGateway(registry=registry, authorize=_authorize, egress=PolicyEgressEngine(), audit=audit, **limits)
     verifier = _StaticVerifier()
     rest = RestGatewayAdapter(gateway, verifier)
@@ -1900,6 +2345,13 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
         app.state.oauth_gateway = oauth
     app.state.agent_gateway_policies = policies
     app.state.agent_gateway_registry = registry
+    if local_agents is not None:
+        from agentic_os import local_agents as _local
+        from agentic_os.agent_gateway.oauth_http import GRANT_TEXT
+        served = {perm for m in registry.all() for perm in m.permissions} if desktop_ui else set()
+        acting = [g for g in _local.ACTING if g in served]
+        _LOCAL_GRANTS.update(acting)
+        app.state.local_grantable = {g: GRANT_TEXT.get(g, g) for g in (*_local.GRANTABLE, *acting)}
 
     # what the sign-in gate may let through to this surface: a PER-AGENT credential only, never the shared bearer
     app.state.agent_gateway_gate_check = ((lambda t: (agents is not None and agents.verify(t) is not None)
@@ -1961,6 +2413,95 @@ def open_intervention_store_from_env():
 def production_profile() -> bool:
     import os as _os
     return _os.environ.get("AGENTIC_OS_PROFILE", "").strip().lower() == "production"
+
+
+_APPROVALS_SHOWN = 5       # how many waiting approvals the sentence lists; the items carry all of them
+
+
+def _shown(pending: Any) -> "tuple[tuple, tuple]":
+    """(what can be decided, what can only be dismissed) that a surface may list: an answer's, or a stale answer's last known; else none."""
+    if pending.state == "ok":
+        return tuple(pending.waiting), tuple(pending.dismissals)
+    if pending.state == "stale":
+        known = tuple(pending.last_known)
+        return tuple(c for c in known if not c.requires_dismissal), tuple(c for c in known if c.requires_dismissal)
+    return (), ()
+
+
+def _approval_items(decide: Any, dismiss: Any) -> List[dict]:
+    rows = []
+    for c, dismissal in [(c, False) for c in decide] + [(c, True) for c in dismiss]:
+        who = f" (proposed by {c.requester_label})" if c.requester_label else ""
+        rows.append({"source_app": "Approvals", "subject": f"{c.application}: {c.title}"[:200],
+                     "proposed_action": "Open Approvals and dismiss" if dismissal else "Open Approvals and decide", "action": "request_approval",
+                     "rationale": (c.dismissal_reason if dismissal else (c.state_words or "Waiting for a decision") + who),
+                     "confidence": 1.0, "priority": 1.0, "risk_tier": "", "requires_approval": True, "candidate_id": c.item_id,
+                     "dedupe_key": c.item_id, "action_kind": "approval", "requires_dismissal": dismissal})
+    return rows
+
+
+def _count_words(nd: int, nx: int) -> str:
+    from agentic_os.projects.app_state import count_words
+    return count_words(nd, nx)
+
+
+def _read_pending(pending_decisions: Optional[Callable[[], Any]]) -> Any:
+    """What the reader says; a deployment with no reader says so (``unsupported``) instead of looking empty."""
+    if pending_decisions is None:
+        from agentic_os.projects.pending import unsupported
+        return unsupported()
+    return pending_decisions()
+
+
+def _with_waiting_approvals(base: dict, pending_decisions: Optional[Callable[[], Any]]) -> dict:
+    """``base`` (the registered producers' surface) plus what waits for the person in Approvals, read through the one reader
+    (agentic_os/projects/pending.py) that the Approvals screen and the Attention view read too. This counts nothing of its own, and it says
+    "Nothing needs you" only when that reader answered and nothing waits: otherwise it says it cannot tell, and why."""
+    pending = _read_pending(pending_decisions)
+    out = {**base, "pending": pending.as_dict()}
+    if pending.nothing:
+        return out
+    decide, dismiss = _shown(pending)
+    items = _approval_items(decide, dismiss)
+    sentence = pending.cannot_tell()
+    lines: List[str] = []
+    if items:
+        count = _count_words(len(decide), len(dismiss))
+        lines = [f"{sentence}: {count}" if sentence else count, ""]
+        # What an agent wrote (a proposal's title, its name) is named inside this sentence of the app as a quoted label on one line, never as part of the sentence.
+        from agentic_os.quoting import quoted
+        for i, c in enumerate((list(decide) + list(dismiss))[:_APPROVALS_SHOWN], 1):
+            why = c.dismissal_reason if c.requires_dismissal else (c.state_words or "Waiting for a decision")
+            who = f" (proposed by {quoted(c.requester_label, 80)})" if c.requester_label and not c.requires_dismissal else ""
+            lines += [f"{i}. {c.application}: {quoted(c.title, 200)}", f"   {why}{who}."]
+        if len(items) > _APPROVALS_SHOWN:
+            lines.append(f"…and {len(items) - _APPROVALS_SHOWN} more in Approvals.")
+        if pending.notes:
+            lines += ["", "Not shown: " + "; ".join(pending.notes) + "."]
+    elif sentence:
+        lines = [sentence[0].upper() + sentence[1:] + "."]
+    if base.get("surfaced"):                               # the producers' own items follow, under their own summary
+        lines += ["", base.get("summary", "")]
+    out["summary"] = "\n".join(lines).strip()
+    out["surfaced"] = items + list(base.get("surfaced") or [])
+    return out
+
+
+def _approval_attention(pending_decisions: Optional[Callable[[], Any]]) -> List[dict]:
+    """The Attention view's rows for what waits in Approvals (the same reader). A state that is not an answer is one row saying so
+    (not for ``forbidden``: that caller is told nothing about the person's approvals)."""
+    pending = _read_pending(pending_decisions)
+    decide, dismiss = _shown(pending)
+    rows = [{"id": c.item_id, "kind": "approval", "title": f"{c.application}: {c.title}"[:200],
+             "reason": (c.dismissal_reason if c.requires_dismissal else c.state_words or "Waiting for a decision"),
+             "consequence": "Nothing changes until you decide." if not c.requires_dismissal else "It will not be done: you can only dismiss it.",
+             "available_actions": ["Open Approvals"], "priority": 90, "requires_dismissal": c.requires_dismissal,
+             "dedupe_key": c.item_id, **_prov("project", c.item_id)} for c in decide + dismiss]
+    if pending.state in ("unavailable", "stale", "unsupported"):
+        rows.append({"id": "approvals:unavailable", "kind": "unavailable", "title": pending.cannot_tell()[:200], "reason": pending.reason,
+                     "consequence": "What waits for you in Approvals may not be shown here.", "available_actions": ["Open Approvals"], "priority": 95,
+                     **_prov("project", "approvals:state")})
+    return rows
 
 
 _EMPTY_PRIORITIES = {"summary": "Nothing needs you right now.", "surfaced": [], "deferred": [], "handled_automatically": 0, "abstained": 0}
@@ -2060,7 +2601,7 @@ class LiveProjectionProvider(RegisteredProducersProvider):
         return out
 
     def attention(self, _pid: str) -> List[dict]:
-        return [{"id": f"host:{r['id']}", "kind": "reconnect", "title": f"{r['name']}: {r['detail']}"[:200], "reason": "reported by this deployment's host check",
+        return _approval_attention(self.pending_decisions) + [{"id": f"host:{r['id']}", "kind": "reconnect", "title": f"{r['name']}: {r['detail']}"[:200], "reason": "reported by this deployment's host check",
                  "consequence": r["remedy"] or "this part of the deployment is not working until someone acts", "available_actions": ["Review"], "priority": 95,
                  **_prov("project", f"host-status:{r['id']}")} for r in self._host_status() if r["state"] == "bad"]
 
@@ -2074,7 +2615,12 @@ class LiveProjectionProvider(RegisteredProducersProvider):
         return []
 
     def sources(self, _pid: str) -> List[dict]:
-        return []
+        # A source a person registered in the desktop app is real data, not a fixture, so it belongs here. ``session_source_view`` is set only
+        # behind the desktop gate and answers for the REQUEST'S OWN session (agentic_os/desktop_sources.py); elsewhere it is None and the
+        # honest answer stays the empty list. (This method returned [] unconditionally, so a confirmed folder never appeared in the listing,
+        # in the overview, or to a connected agent.)
+        view = self.session_source_view
+        return list(view(_pid)) if view is not None else []
 
     def apps(self, _pid: str) -> List[dict]:
         return []
@@ -2083,25 +2629,125 @@ class LiveProjectionProvider(RegisteredProducersProvider):
         return {"provider": provider, "state": "NOT_CONNECTED", "connected": False,
                 "detail": "connections on this deployment are configured by its operator, not from this screen"}
 
+    def pending(self) -> Any:
+        """What waits for the person making this request, through the one reader (agentic_os/projects/pending.py): a ``Pending`` of any state,
+        ``unsupported`` on a deployment that has no reader. The dashboards read it per request, as Sidekick, Today and Attention do."""
+        return _read_pending(self.pending_decisions)
+
     def priorities(self, project_id: str) -> dict:
         if not registered_live_sources(self.registry):
-            return {**_EMPTY_PRIORITIES, "basis": "none"}
-        return super().priorities(project_id)
+            base = {**_EMPTY_PRIORITIES, "basis": "none"}
+        else:
+            base = super().priorities(project_id)
+        return _with_waiting_approvals(base, self.pending_decisions)
 
     def social_intelligence(self, _pid: str) -> dict:
         return {"mission": "Social Intelligence", "sources": [], "observations": 0,
                 "opportunities": {"total": 0, "problem_signals": 0, "solution_seeking": 0, "commercial_intent_evidence": 0, "unknown_commercial_intent": 0},
                 "market_signals": 0, "proposed_actions": [], "opportunity_cards": [], "data_source": "none (no social provider is connected)"}
 
+    #: the last live inspection (when, view): what the project health reads, so a page of ``/api/projects`` never waits on a deployment
+    _inspection_seen: Any = field(default=None, repr=False, compare=False)
+    _inspection_busy: Any = field(default=False, repr=False, compare=False)
+    INSPECTION_FRESH_S = 120.0
+
     def deployment_inspection(self, _pid: str) -> dict:
         import os as _os
+        import time as _time
         target = _os.environ.get("PROJECTS_INSPECTION_TARGET", "").strip()
         if target:
             from agentic_os.agent_gateway.external.sample_projections import deployment_inspection_view
-            return deployment_inspection_view(target)
+            view = deployment_inspection_view(target, demonstrate_remediation=False)
+            self._inspection_seen = (_time.time(), view)
+            return view
+        # no target is named: nothing was inspected, so no count is given (a 0 here would read as "inspected, nothing found")
         return {"mission": "Deployment Inspection", "target": "", "connected": False,
-                "boundary": {"inspection": "unavailable", "remediation": "unavailable"}, "kpis": [], "findings": [],
-                "findings_by_severity": {}, "finding_count": 0, "proposed_actions": [], "governed_action": None}
+                "boundary": {"inspection": "unavailable", "remediation": "none: this app does not change a deployment"}, "kpis": [], "findings": [],
+                "findings_by_severity": {}, "finding_count": None, "proposed_actions": [], "governed_action": None}
+
+    def _inspection_signal(self) -> "tuple[str, str] | None":
+        """What the inspection says about health, or None when no deployment is named. ``pass``: a live read that reached the deployment and found no
+        critical or high finding; ``warn``: it found one; ``unknown``: it was named and has not (yet) produced a read that succeeded. A read in progress
+        never holds a request: the first call starts it and says so."""
+        import os as _os
+        import threading as _threading
+        import time as _time
+        if not _os.environ.get("PROJECTS_INSPECTION_TARGET", "").strip():
+            return None
+        seen = self._inspection_seen
+        if seen is None or _time.time() - seen[0] > self.INSPECTION_FRESH_S:
+            if not self._inspection_busy:
+                self._inspection_busy = True
+
+                def refresh() -> None:
+                    try:
+                        self.deployment_inspection(self.project_id)
+                    except Exception as e:  # noqa: BLE001  (a check that failed is a finished check without a result: never "still checking")
+                        self._inspection_seen = (_time.time(), {"connected": False, "boundary": {"inspection": f"unavailable (the check failed: {type(e).__name__})"}})
+                    finally:
+                        self._inspection_busy = False
+                _threading.Thread(target=refresh, name="inspection-refresh", daemon=True).start()
+            if seen is None:
+                return "unknown", "the deployment inspection has not completed yet"
+        view = (seen or (0, {}))[1]
+        said = str((view.get("boundary") or {}).get("inspection") or "")
+        if said == "live" and view.get("connected") is True:
+            if any(f.get("severity") in ("critical", "high") for f in view.get("findings") or []):
+                return "warn", "the deployment inspection reports a critical or high finding"
+            return "pass", "the deployment inspection reached the deployment"
+        return "unknown", f"the deployment inspection did not complete ({view.get('reason') or said or 'no answer'})"
+
+    #: The values of ``project.health`` on a real installation, and of ``project.health_check.state``.
+    HEALTH_VALUES = ("ok", "degraded", "error", "unknown")
+    CHECK_STATES = ("unchecked", "checking", "unavailable", "checked")
+
+    def health_check(self, health: str, detail: str, inspection: "tuple[str, str] | None") -> dict:
+        """What was checked, said as one of four states, so that no indicator has to guess what "unknown" means: ``unchecked`` (nothing has
+        been checked), ``checking`` (the named deployment's first read is running; a read is bounded, see ``INSPECTION_LIMIT_S``),
+        ``unavailable`` (a check that did not complete), or ``checked``, which carries the ``result`` (``ok``, ``degraded`` or ``error``)."""
+        if health in ("ok", "degraded", "error"):
+            return {"state": "checked", "result": health, "detail": detail}
+        if inspection and inspection[0] == "unknown":
+            return {"state": "checking" if self._inspection_busy and self._inspection_seen is None else "unavailable", "result": None, "detail": detail}
+        return {"state": "unchecked", "result": None, "detail": detail}
+
+    def health(self) -> "tuple[str, str]":
+        """(health, detail) of this installation from checks that really ran, never from a constant.
+
+        * the checks are the runtime units :meth:`runtime` reports: the Mission Plane when one is configured (read now, cached for a few seconds) and each
+          host check an operator's timer reported (``PROJECTS_STATUS_DIR``; a check that has gone quiet is itself ``bad``);
+        * ``error``: some check failed (a unit is ``bad``); ``degraded``: a check warns, or the approvals could not be read (a real read that failed);
+        * ``ok``: at least one check ran, every one passed, and the approvals (when this deployment has a reader) are not unreadable;
+        * ``unknown``: no check has run. An empty installation has nothing to check, and says so, rather than call itself healthy.
+        The approvals reader can only lower this: reading an empty store is not evidence that anything works."""
+        health, detail, _ = self._health_with_inspection()
+        return health, detail
+
+    def _health_with_inspection(self) -> "tuple[str, str, tuple[str, str] | None]":
+        units = self.runtime(self.project_id)["runtimes"]
+        failed = [u["name"] for u in units if u.get("state") == "bad"]
+        warned = [u["name"] for u in units if u.get("state") == "warn"]
+        passed = [u["name"] for u in units if u.get("state") == "ok"]
+        pending = self.pending()
+        unreadable = pending.state in ("unavailable", "stale")
+        inspection = self._inspection_signal()
+        if failed:
+            return "error", "failing: " + ", ".join(failed), inspection
+        if warned or unreadable or (inspection and inspection[0] == "warn"):
+            return "degraded", ("warning: " + ", ".join(warned) if warned else inspection[1] if inspection and inspection[0] == "warn"
+                                else "the approvals cannot be read right now"), inspection
+        if inspection and inspection[0] == "unknown":            # a deployment was named for inspection and it was not read: nothing relevant may be unavailable for ok
+            return "unknown", inspection[1], inspection
+        if inspection and inspection[0] == "pass":
+            passed = passed + ["Deployment inspection"]
+        if passed:
+            return "ok", f"{len(passed)} check(s) ran and passed: " + ", ".join(passed), inspection
+        return "unknown", "no health check has run on this installation", inspection
+
+    def projects(self) -> List[dict]:
+        health, detail, inspection = self._health_with_inspection()
+        return [{"id": self.project_id, "name": self.project_name, "health": health, "health_detail": detail,
+                 "health_check": self.health_check(health, detail, inspection), "sample": False}]
 
     def runtime(self, _pid: str) -> dict:
         """What this deployment can actually say about itself: the Mission Plane it reads (answering or not) and the model
@@ -2120,7 +2766,7 @@ class LiveProjectionProvider(RegisteredProducersProvider):
 
     def overview(self, project_id: str) -> dict:
         return {"project": self.projects()[0], "attention": self.attention(project_id), "missions": self.missions(project_id),
-                "workflows": [], "discovery": [], "apps": self.apps(project_id), "sources": [], "runtime": self.runtime(project_id)}
+                "workflows": [], "discovery": [], "apps": self.apps(project_id), "sources": self.sources(project_id), "runtime": self.runtime(project_id)}
 
 
 def select_provider(*, persist_path: Optional[str] = None) -> ProjectionProvider:
@@ -2151,7 +2797,44 @@ def select_provider(*, persist_path: Optional[str] = None) -> ProjectionProvider
     return SampleProjectionProvider(persist_path=persist_path, intervention_store=istore)
 
 
-def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: Optional[List[str]] = None) -> FastAPI:
+class _RecordLinkReq(BaseModel):
+    model_config = {"extra": "forbid"}          # a caller cannot smuggle in a url / host / redirect target
+    app: str = Field(max_length=64)
+    kind: str = Field(max_length=64)
+    params: Dict[str, Any] = Field(default_factory=dict, max_length=16)
+
+
+class _RefLinkReq(BaseModel):
+    model_config = {"extra": "forbid"}
+    ref: str = Field(max_length=300)
+
+
+_DIRECTORY_NOTICE = ("The application directory needs an authenticated principal and a configured directory; "
+                     "none is available to this request, so nothing is listed.")
+_MISSION_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: Optional[List[str]] = None,
+               capability: Optional[Any] = None, base_path: str = "",
+               app_directory: Optional[Any] = None, ceiling: Optional[Any] = None,
+               principal_resolver: Optional[Any] = None, drilldown: Optional[Any] = None) -> FastAPI:
+    """Build the Projects app.
+
+    ``capability`` (an :class:`agentic_os.local_capability.LocalCapability`) is the desktop/sidecar addition:
+    it puts the whole app behind the local capability gate (deny by default: every route, /docs, /redoc,
+    /openapi.json and the agent gateway need a session; only the static UI is public) and forbids CORS.
+    The gate is OUTERMOST: it wraps the route-authorization layer, so an unauthenticated caller is refused
+    before any route policy runs. ``capability=None`` (the default) leaves the app exactly as ``origin/main``
+    builds it (hosted/library/test use: token gating and route authorization are unchanged); never run that on
+    a desktop. ``allow_origins`` / ``$PROJECTS_CORS_ORIGINS`` is an explicit opt-in to CORS (no wildcard
+    default; refused together with a capability). ``base_path`` is set by :func:`mounted_app`, which then
+    installs the gate on the outermost app itself.
+
+    ``drilldown`` (a :class:`agentic_os.drilldown.mount.DrilldownConfig`; default: built from the ``PROJECTS_DRILLDOWN_*`` environment,
+    which is unset unless an operator sets it) mounts the read-only mission drill-down routes ahead of the UI. Without it the routes do
+    not exist and ``GET /api/ui-config`` reports ``data_source: "sample"``. Behind the capability gate the caller is the local owner
+    (a gate-validated session, bridged to a principal that still needs the ``evidence.<project>.inspect`` grant); without the gate it
+    is a Bearer credential through ``control_auth``. See ``agentic_os/drilldown/mount.py``."""
     # a deployment sets $OUTCOME_STORE_PATH to persist the learning loop's outcomes across restarts
     import os as _os_env
     prov: ProjectionProvider = provider or select_provider(
@@ -2163,6 +2846,17 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
     # registry. It layers real product rows over the provider and adds the product routes (before the UI mount below).
     from agentic_os.products import mount_products as _mount_products
     prov, _product_policies = _mount_products(app, prov)
+    # The desktop sidecar's own control authority for registering a source folder (agentic_os/desktop_sources.py): only when the app is behind the
+    # local capability gate. A hosted app (no gate) has none and behaves exactly as origin/main.
+    from .desktop_sources import DesktopSourceAuthority
+    desktop = DesktopSourceAuthority(capability) if capability is not None else None
+    app.state.desktop_sources = desktop
+    if desktop is not None:
+        from .desktop_sources import SessionContextMiddleware, close_on_shutdown
+        app.add_middleware(SessionContextMiddleware)            # the request's gate-validated session, for code that has no Request
+        close_on_shutdown(app, desktop)                         # the end of the process revokes every registration
+        if hasattr(prov, "session_source_view"):
+            prov.session_source_view = desktop.current_projections
     # Dashboards: native analytical projections over what is connected (agentic_os/dashboards). Read routes plus the
     # caller's own saved views; they need the acting principal, so the principal middleware is mounted when products did not.
     from agentic_os.dashboards import mount_dashboards as _mount_dashboards
@@ -2178,6 +2872,8 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
         app.add_middleware(
             CORSMiddleware, allow_origins=origins,
             allow_methods=["*"], allow_headers=["*"])
+    if capability is not None and origins:
+        raise ValueError("allow_origins / PROJECTS_CORS_ORIGINS (CORS) cannot be combined with the local capability gate")
 
     @app.get("/healthz")
     def _healthz() -> dict:
@@ -2213,8 +2909,10 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
         # provider without it yields the honest empty state rather than an error.
         fn = getattr(prov, "priorities", None)
         if fn is None:
-            return {"summary": "Nothing needs you right now.", "surfaced": [], "deferred": [],
-                    "handled_automatically": 0, "abstained": 0, "basis": "unavailable"}
+            from agentic_os.projects.pending import unsupported
+            gone = unsupported()
+            return {"summary": gone.cannot_tell() + ".", "surfaced": [], "deferred": [], "handled_automatically": 0, "abstained": 0,
+                    "basis": "unavailable", "pending": gone.as_dict()}
         return fn(project_id)
 
     # ── Today (outcome-first AttentionItem feed). Anonymous callers get a per-session SIMULATED sandbox; the
@@ -2250,9 +2948,16 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
     @app.post("/api/projects/{project_id}/capture")
     def _capture(project_id: str, req: _CaptureReq, request: Request,
                  x_demo_session: Optional[str] = Header(default=None)) -> dict:
-        return _capture_call("capture", project_id, session=_today_session(request, x_demo_session),
-                             content=req.content, source=req.source, observed_at=req.observed_at,
-                             attachments=req.attachments)
+        from agentic_os.capture import CaptureStoreError
+        try:
+            return _capture_call("capture", project_id, session=_today_session(request, x_demo_session),
+                                 content=req.content, source=req.source, observed_at=req.observed_at,
+                                 attachments=req.attachments)
+        except HTTPException as e:
+            # a note that could not be saved comes back with the answer, so that the person can send it again
+            if e.status_code == 503 and isinstance(e.detail, dict) and e.detail.get("error") == "capture_unavailable" and "draft" not in e.detail:
+                e.detail = {**e.detail, "draft": {"content": req.content, "source": req.source}}
+            raise
 
     @app.get("/api/projects/{project_id}/capture")
     def _capture_list(project_id: str, request: Request, status: Optional[str] = None,
@@ -2360,7 +3065,7 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
         if fn is None:
             return {"mission": "Deployment Inspection", "target": "", "connected": False,
                     "boundary": {"inspection": "unavailable", "remediation": "unavailable"}, "kpis": [],
-                    "findings": [], "findings_by_severity": {}, "finding_count": 0,
+                    "findings": [], "findings_by_severity": {}, "finding_count": None,
                     "proposed_actions": [], "governed_action": None}
         return fn(project_id)
 
@@ -2522,6 +3227,8 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
 
     @app.get("/api/projects/{project_id}/sources")
     def _sources(project_id: str) -> List[dict]:
+        if desktop is not None:
+            desktop.sweep()
         return prov.sources(project_id)
 
     @app.get("/api/projects/{project_id}/runtime")
@@ -2537,8 +3244,8 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
         return prov.activity(project_id)
 
     @app.post("/api/sidekick")
-    def _sidekick(req: _SidekickReq) -> dict:
-        return sidekick_reply(req.ctx, req.text, prov)
+    def _sidekick(req: _SidekickReq, request: Request) -> dict:
+        return sidekick_reply(req.ctx, req.text, prov, context=getattr(request.app.state, "user_context", None))
 
     @app.get("/api/sidekick/help")
     def _sidekick_help() -> List[dict]:
@@ -2547,34 +3254,194 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
         from agentic_os.stack_knowledge import help_questions
         return list(help_questions())
 
+    # ── application directory: Open App / Open Record / Inspect Execution LINKS from configured routes ──
+    # Links only: no proxy, no redirect, no credential, session or launch code is ever forwarded. What a caller
+    # sees is computed here from its permission ceiling; an app outside it is indistinguishable from a missing one.
+    from .app_directory import DirectoryNotFound, ceiling_from_env, directory_from_env
+    directory = app_directory if app_directory is not None else directory_from_env()
+    dir_ceiling = ceiling if ceiling is not None else ceiling_from_env()
+    gate_on = capability is not None
+
+    def _principal(request: Request) -> Any:
+        try:
+            if principal_resolver is not None:
+                return principal_resolver(request)
+            if gate_on:      # the capability gate already authenticated the (single, local) session holder
+                from .overlays import identity_provider
+                return identity_provider().authenticate("")
+        except Exception:    # noqa: BLE001 - an identity failure is "no principal", never "everyone"
+            return None
+        return None          # the legacy open surface has no authenticated principal: fail closed
+
+    def _not_found() -> HTTPException:
+        return HTTPException(status_code=404, detail="not found")
+
+    def _invalid() -> HTTPException:
+        return HTTPException(status_code=422, detail={"code": "invalid_record_reference"})   # never echoes the value
+
+    @app.get("/api/app-directory")
+    def _app_directory(request: Request) -> dict:
+        who = _principal(request)
+        if who is None:
+            return {"apps": [], "notice": _DIRECTORY_NOTICE}
+        return {"apps": directory.listing(who, dir_ceiling)}
+
+    async def _body(request: Request, model: Any) -> Any:
+        """Parse the JSON body ourselves: FastAPI's default 422 echoes the offending input, and these requests
+        carry the references being validated. Small bodies only; anything malformed is one generic 422."""
+        raw = await request.body()
+        if len(raw) > 8192:
+            raise _invalid()
+        try:
+            return model.model_validate_json(raw)
+        except Exception:    # noqa: BLE001 - pydantic ValidationError / bad JSON: never reflected back
+            raise _invalid() from None
+
+    @app.post("/api/app-directory/record-link")
+    async def _app_directory_record(request: Request) -> dict:
+        req = await _body(request, _RecordLinkReq)
+        who = _principal(request)
+        if who is None:
+            raise _not_found()
+        try:
+            return directory.record_link(who, dir_ceiling, req.app, req.kind, req.params)
+        except DirectoryNotFound:
+            raise _not_found() from None
+        except ValueError:
+            raise _invalid() from None
+
+    @app.post("/api/app-directory/ref-link")
+    async def _app_directory_ref(request: Request) -> dict:
+        req = await _body(request, _RefLinkReq)
+        who = _principal(request)
+        if who is None:
+            raise _not_found()
+        try:
+            return directory.ref_link(who, dir_ceiling, req.ref)
+        except DirectoryNotFound:
+            raise _not_found() from None
+        except ValueError:
+            raise _invalid() from None
+
+    @app.get("/api/app-directory/receipts/{mission_id}")
+    def _app_directory_receipt(mission_id: str, request: Request) -> dict:
+        if not _MISSION_ID.fullmatch(mission_id):
+            raise _not_found()
+        who = _principal(request)
+        if who is None:
+            return {"records": [], "inspect": [], "notice": _DIRECTORY_NOTICE}
+        fn = getattr(prov, "mission_receipt", None)
+        if fn is None:
+            return {"records": [], "inspect": [],
+                    "notice": "This deployment's provider does not expose runtime receipts, so there is nothing to link."}
+        receipt = fn(mission_id)
+        if not receipt:
+            raise _not_found()
+        return directory.links_for_receipt(who, dir_ceiling, receipt)
+
     @app.post("/api/sources/propose")
-    def _propose(req: _ProposeSourcesReq) -> dict:
-        return propose_sources(req.project_id, req.text).to_dict()
+    def _propose(req: _ProposeSourcesReq, request: Request) -> dict:
+        out = propose_sources(req.project_id, req.text, demo_defaults=bool(getattr(prov, "serves_fixtures", True))).to_dict()
+        if desktop is not None:         # remember which folders THIS session was offered: the user's pick that a later confirm must match
+            desktop.note_proposal(request, req.project_id, out.get("sources", []))
+        return out
 
     @app.post("/api/sources/confirm")
-    def _confirm(req: _ConfirmSourcesReq, authorization: Optional[str] = Header(default=None)) -> List[dict]:
+    def _confirm(req: _ConfirmSourcesReq, request: Request, authorization: Optional[str] = Header(default=None)) -> List[dict]:
         # A ``files`` source makes THIS server walk a client-chosen path, so an anonymous caller may only
         # confirm folders under an operator-allowed root ($PROJECTS_SOURCE_ROOTS); anything else needs the
         # control token (fail closed: 503 when unset, 401 when wrong).
-        specs = authorize_source_locations(req.sources, authorization)
+        # Behind the desktop gate with no control token configured, the sidecar's own authority decides instead (the validated launch session,
+        # a folder picked in a proposal, the folder policy, an audit record); see agentic_os/desktop_sources.py.
         try:
-            return confirm_and_connect_sources(req.project_id, specs, req.confirmed_by)
-        except ValueError as e:                       # unknown kind / access mode / embedded NUL: the caller's input
-            raise HTTPException(422, str(e))
+            if desktop is not None and desktop.available():
+                out = desktop.confirm(request, project_id=req.project_id, confirmed_by=req.confirmed_by, sources=req.sources, prov=prov,
+                                      connect=lambda *a, **k: confirm_and_connect_sources(*a, **k), roots=_source_roots())
+                _remember_places(app, out)
+                return out
+            specs = authorize_source_locations(req.sources, authorization)
+            out = confirm_and_connect_sources(req.project_id, specs, req.confirmed_by)
+            keep = getattr(prov, "remember_sources", None)       # the sample provider lists what was confirmed, this session only
+            if keep is not None:
+                keep(req.project_id, out)
+            return out
+        except ValueError as e:     # an unknown kind / access_mode / indexing_policy / embedded NUL is the caller's mistake (422), not a server fault (UIA-05)
+            raise HTTPException(status_code=422, detail=[{"loc": ["body", "sources"], "msg": str(e)[:200], "type": "value_error"}]) from None
+
+    @app.post("/api/sources/remove")
+    def _remove_source(req: _RemoveSourceReq, request: Request, authorization: Optional[str] = Header(default=None)) -> dict:
+        # Forget a source that was registered in this process. Desktop: the validated launch session (it takes effect on the next request).
+        # Hosted: the control token, like a confirm outside the allowed roots.
+        if desktop is not None and desktop.available():
+            return desktop.remove(request, project_id=req.project_id, source_id=req.source_id, prov=prov)
+        from agentic_os.mission.control_auth import require_control_token
+        require_control_token(authorization)
+        forget = getattr(prov, "forget_source", None)
+        if forget is None or not forget(req.project_id, req.source_id):
+            raise HTTPException(404, detail={"code": "source_not_found", "message": "No such registered source.", "path": ""})
+        return {"removed": True, "source_id": req.source_id}
+
+    # ── mission drill-down + the data-source report. Registered here, ahead of the UI's catch-all mount below. Read-only GET routes
+    # (no write route, so no entry in PROJECTS_ROUTE_POLICIES); absent entirely when no runtime-backed store is configured.
+    from .drilldown.mount import DrilldownMount, drilldown_from_env, sample_report
+    dd_cfg = drilldown if drilldown is not None else drilldown_from_env()
+    dd = DrilldownMount(dd_cfg, capability) if dd_cfg is not None else None
+    if dd is not None:
+        dd.install(app)
+
+    @app.get("/api/ui-config")
+    def _ui_config(request: Request) -> dict:
+        """Where this server's data comes from (aos.ui-config/v1). The UI takes its Sample chip and every sample-versus-recorded
+        decision from this, never from a build flag."""
+        return dd.report(request, prov) if dd is not None else sample_report(prov)
 
     # Governed Agent Gateway — let an EXTERNAL agent (Claude/ChatGPT/Cursor) reach a read-only,
     # governed slice of this deployment over MCP + REST. Opt-in: mounted only when
     # AGENT_GATEWAY_TOKEN is set. Every call runs the one governed path (permissions → egress →
     # audit); writes/mission-delegation are NOT exposed here (read-only surface).
-    mount_agent_gateway(app, prov)
+    app.state.desktop_ui = capability is not None
+    gateway_mounted = mount_agent_gateway(app, prov)
     _approval_policies = mount_approvals(app, prov)
+    if capability is not None:                       # the installed app's screen: approvals, agents and applications as JSON
+        from agentic_os.local_agents import LocalAgentStore
+        from agentic_os.projects import desktop_api
+        _pages = getattr(app.state, "approval_pages", None)
+        from agentic_os.projects.pending import PendingDecisions
+        _writes = getattr(app.state, "governed_writes", None)
+        _pending = PendingDecisions(_pages.center, epoch=_authorization_epoch,
+                                    health=_writes.records_problem if _writes is not None else (lambda: "")) if _pages is not None else None
+        app.state.pending_decisions = _pending
+        if _pending is not None:                       # a session that ends (sign-out, expiry) takes what was kept for it
+            capability.add_session_end_listener(_pending.forget)
+        _approval_policies = {**_approval_policies, **desktop_api.mount(
+            app, center=_pages.center if _pages is not None else None, pending=_pending, agents=LocalAgentStore.from_env(),
+            app_store=getattr(app.state, "app_store", None), grantable=lambda: getattr(app.state, "local_grantable", {}))}
+        if _pages is not None and hasattr(prov, "pending_decisions"):
+            prov.pending_decisions = _pending_for_local_person(_pending)
+        # "Your context": what the person tells Sidekick and their applications about how they work (agentic_os/user_context)
+        from agentic_os.projects import context_api
+        from agentic_os.sidekick import followup as _followup
+        from agentic_os.sidekick.capability import default_registry as _caps
+        from agentic_os.user_context import store as _ucs
+        _followup.register(_caps)
+        if LocalAgentStore.from_env() is not None:                  # an installed desktop (its per-user directory is set), as for the agent routes above
+            _approval_policies = {**_approval_policies, **context_api.mount(
+                app, store=_ucs.from_env(), app_store=getattr(app.state, "app_store", None), registry=_caps)}
 
     # Serve the bundled Projects UI at the SAME origin as the API (no CORS) — mounted LAST so
     # the /api routes above always win. The UI is built with VITE_PROJECTS_API="/", so it calls
     # this service's /api directly. `pip install 'agentic-os[projects]'` ships the bundle.
     ui = _ui_dir()
+    public: Any = frozenset()
     if ui is not None:
-        from fastapi.staticfiles import StaticFiles
+        if capability is not None:
+            from .local_capability_ui import install_ui_bootstrap
+            public = install_ui_bootstrap(app, ui, base_path)   # index.html + shim + About pages, ahead of the mount
+        else:
+            # hosted deployment without the gate: the About pages are static and public anyway; register them so the UI's link works
+            from .about_ui import install_about
+            install_about(app, base_path)
+        from agentic_os.safe_static import SafeStaticFiles as StaticFiles
 
         from agentic_os.projects.operator_gate import gate_enabled as _gate_enabled
         _gated = _gate_enabled()
@@ -2596,13 +3463,23 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
                     resp.headers["Cache-Control"] = f"{scope_}, max-age=31536000, immutable" if hashed else "no-cache"
                 return resp
         app.mount("/", _UiFiles(directory=str(ui), html=True), name="projects-ui")
+    if capability is not None:
+        app.state.local_public_paths = public
 
     # F22: the same enforcement layer the apps use. In the production profile a write route with no policy, or without an authenticated
     # context, is refused before the handler runs; elsewhere nothing is blocked (the demo keeps working).
     from agentic_os.app_kit import route_authz as _route_authz
-    from agentic_os.projects_route_policy import APP as _APP, PROJECTS_ROUTE_POLICIES
-    _route_authz.install(app, _APP, {**PROJECTS_ROUTE_POLICIES, **_product_policies, **_dashboard_policies, **_approval_policies,
+    from agentic_os.projects_route_policy import AGENT_GATEWAY_ROUTE_POLICIES, APP as _APP, PROJECTS_ROUTE_POLICIES
+    _route_authz.install(app, _APP, {**PROJECTS_ROUTE_POLICIES, **(AGENT_GATEWAY_ROUTE_POLICIES if gateway_mounted else {}),
+                                     **_product_policies, **_dashboard_policies, **_approval_policies,
                                      **getattr(app.state, "agent_gateway_policies", {})})
+
+    # The local capability gate is installed LAST so it is the OUTERMOST middleware (Starlette runs the last-added first):
+    # an unauthenticated desktop caller is refused before route authorization runs. With a base path, mounted_app gates
+    # the OUTER app instead.
+    if capability is not None and not base_path:
+        from .local_capability import install
+        install(app, capability, public_paths=public)
 
     # An optional sign-in in front of everything (PROJECTS_OPERATOR_GATE=1): added last, so it is the outermost layer and a
     # refused request reaches no route, no static file and no other middleware. See agentic_os/projects/operator_gate.py.
@@ -2641,8 +3518,8 @@ def mounted_app(base_path: str = "", provider: Optional[ProjectionProvider] = No
     a URL sub-path — cloudflared routes ``demo.redevops.io/projects`` → this service without
     stripping, so the app serves ``/projects/api`` + ``/projects/`` (the UI must be built with a
     matching ``base``). Without ``base_path`` the app serves at the origin root."""
-    inner = create_app(provider, **kw)
     base = (base_path or "").rstrip("/")
+    inner = create_app(provider, base_path=base, **kw)
     if not base:
         return inner
     import contextlib
@@ -2655,22 +3532,24 @@ def mounted_app(base_path: str = "", provider: Optional[ProjectionProvider] = No
 
     outer = FastAPI(title="ReDevOps Projects", version="0.1.0", lifespan=_lifespan)
     outer.mount(base, inner)   # Starlette strips the prefix before the inner app sees it
+    if getattr(inner.state, "desktop_sources", None) is not None:      # a mounted app's own lifespan is not run: the outer one closes it
+        from .desktop_sources import close_on_shutdown
+        close_on_shutdown(outer, inner.state.desktop_sources)
+    if kw.get("capability") is not None:     # the gate must wrap the outermost app (its /docs too)
+        from .local_capability import install
+        install(outer, kw["capability"], base_path=base, public_paths=inner.state.local_public_paths)
     return outer
 
 
 def main() -> None:
-    """Console entrypoint (``agentic-os-projects``): serve the Projects UI + API on one origin,
-    optionally under ``$PROJECTS_BASE_PATH``."""
-    import os
-    import uvicorn
-    from agentic_os.secrets.bootstrap import ensure_secrets
-    ensure_secrets()  # non-fatal; generates missing platform secrets once (docs/SECRETS.md)
-    host = os.environ.get("PROJECTS_HOST", "127.0.0.1")
-    port = int(os.environ.get("PROJECTS_PORT", "8787"))
-    base = os.environ.get("PROJECTS_BASE_PATH", "")
-    served = "UI + API" if _ui_dir() is not None else "API only (no UI bundle found)"
-    print(f"ReDevOps Projects — {served} on http://{host}:{port}{base or ''}")
-    uvicorn.run(mounted_app(base), host=host, port=port)
+    """Console entrypoint (``agentic-os-projects`` / the sidecar's ``serve``): serve the Projects UI + API
+    on one origin behind the local capability gate. See :mod:`agentic_os.local_serve`.
+
+    Hosted deployments (the container image, the chart) that sit behind their own control-plane token gating
+    and edge controls opt out explicitly with ``AGENTIC_OS_LOCAL_CAPABILITY=off``; that path is exactly what
+    ``origin/main`` ran (secrets bootstrap, ``PROJECTS_HOST``/``PROJECTS_PORT``/``PROJECTS_BASE_PATH``)."""
+    from .local_serve import serve
+    serve()
 
 
 # Module-level app for `uvicorn agentic_os.projects_api:app` (honours $PROJECTS_BASE_PATH).

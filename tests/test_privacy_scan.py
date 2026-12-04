@@ -1,4 +1,4 @@
-"""The publication privacy gate (scripts/release/privacy_scan.py) and the places on this branch that run it.
+"""The publication privacy gate (scripts/release/privacy_scan.py), the source redaction in the signing scripts, and the places that run them.
 
 Every name here is made up. Tokens and key blocks are assembled at run time, so no secret-shaped text is stored in this file.
 """
@@ -26,7 +26,9 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts" / "release"))
 import privacy_scan as ps  # noqa: E402
+import verify_signed as vs  # noqa: E402
 
+SIGN = ROOT / "packaging" / "signing"
 USER = "synthuser"                       # a made-up operator account
 DIGITS = "a1B2c3D4e5F6g7H8i9J0" * 4
 
@@ -102,6 +104,65 @@ def test_the_redacted_form_passes_and_keeps_the_legitimate_values(tmp_path):
     assert rules(s) == {} and ps.print_report(s) == 0
     for keep in ("Q8A92DM4T7", "ReDevOps.io LLC", "00000000-1111-2222-3333-444444444444", "ab" * 32):
         assert keep in clean
+
+
+# ------------------------------------------------------------------------------------------------ redaction at the source
+def shell_redact(text: str, home: str, account: str, assert_file: Path | None = None):
+    script = f'die() {{ echo "ERROR: $*" >&2; exit 1; }}; . "{SIGN}/signing-common.sh"; r0p_account() {{ printf "%s\\n" "{account}"; }}; '
+    script += f'r0p_privacy_assert "{assert_file}"' if assert_file else "r0p_privacy_redact"
+    return subprocess.run(["/bin/bash", "-c", script], input=text, capture_output=True, text=True,
+                          env={"PATH": "/usr/bin:/bin", "HOME": home, "LC_ALL": "C"})
+
+
+needs_perl = pytest.mark.skipif(not (Path("/usr/bin/perl").exists() and Path("/bin/bash").exists()), reason="needs /usr/bin/perl and bash")
+
+
+@needs_perl
+def test_source_redaction_produces_exactly_the_redacted_form(tmp_path):
+    q = shell_redact(leaked_evidence(f"/Users/{USER}", USER), f"/Users/{USER}", USER)
+    assert q.returncode == 0, q.stderr
+    assert q.stdout == leaked_evidence("<home>", "<user>")                      # only the identity changed; every other byte is the same
+    assert rules(scan(tmp_path, q.stdout, account=USER, home=f"/Users/{USER}")) == {}
+
+
+@needs_perl
+@pytest.mark.parametrize("line", [
+    "path=/Users/otherperson/x", "path=/home/otherperson/x", r"path=C:\Users\otherperson\x", "path=C:/Users/otherperson/x",
+    "-rw-r--r--  1 otherperson  staff  10 Jan  1 00:00 f", "tmp /private/tmp/t-501/-Users-otherperson-repo/x", f"signed by {USER} here",
+])
+def test_source_redaction_removes_other_shapes_too(tmp_path, line):
+    q = shell_redact(line + "\n", f"/Users/{USER}", USER)
+    assert q.returncode == 0 and "otherperson" not in q.stdout and USER not in q.stdout, q.stdout
+
+
+@needs_perl
+def test_source_redaction_leaves_runner_paths_and_ordinary_text_alone():
+    text = ("/Users/runner/work/a /home/runner/b C:\\Users\\runneradmin\\c /usr/bin/codesign\n"
+            "-rw-r--r--  1 root  wheel  10 Jan  1 00:00 f\nsha256=" + "0f" * 32 + "\n")
+    assert shell_redact(text, "/Users/runner", "runner").stdout == text
+
+
+@needs_perl
+def test_an_evidence_file_that_still_holds_an_identity_stops_the_signing_script(tmp_path):
+    f = tmp_path / "EVIDENCE.txt"
+    f.write_text(f"ledger: /Users/{USER}/ledger\n")
+    q = shell_redact("", f"/Users/{USER}", USER, assert_file=f)
+    assert q.returncode != 0 and "must not be published" in q.stderr and USER not in q.stderr
+    f.write_text("ledger: <home>/ledger\n")
+    assert shell_redact("", f"/Users/{USER}", USER, assert_file=f).returncode == 0
+    f.write_text("")
+    assert shell_redact("", f"/Users/{USER}", USER, assert_file=f).returncode != 0
+
+
+def test_every_write_into_the_signing_evidence_is_redacted():
+    mac = (SIGN / "sign_and_notarize_r0prime_macos_v3.sh").read_text()
+    writes = [ln for ln in mac.splitlines() if re.search(r'>>\s*"\$EVIDENCE"', ln)]
+    assert len(writes) == 3 and all("r0p_privacy_redact" in ln for ln in writes), writes
+    assert mac.index('r0p_privacy_assert "$EVIDENCE"') < mac.index("\nFINISHED=1\n")
+    win = (SIGN / "sign_windows_r0prime_v3.sh").read_text()
+    assert '} 2>&1 | scrub | r0p_privacy_redact > "$EVID_TMP"' in win
+    assert win.index('r0p_privacy_assert "$EVID_TMP"') < win.index('mv "$EVID_TMP" "$OUTDIR/EVIDENCE.txt"')
+    assert not re.search(r'>>\s*"\$EVID_TMP"|>>\s*"\$OUTDIR/EVIDENCE\.txt"', win)
 
 
 # ------------------------------------------------------------------------------------------------ home path shapes and the allowlist
@@ -468,6 +529,20 @@ def test_staging_copies_nothing_when_any_file_has_a_finding(tmp_path):
     assert sorted(p.name for p in (tmp_path / "upload").iterdir()) == ["EVIDENCE-macos.txt", "Example.App_1.0.dmg.sha256", "SHA256SUMS"]
 
 
+def test_the_release_manifest_step_refuses_a_set_with_a_finding(tmp_path):
+    f = tmp_path / "EVIDENCE.txt"
+    f.write_bytes(LEAK)
+    with pytest.raises(vs.sp.Refused, match="privacy gate") as e:
+        vs.privacy_gate([f])
+    assert "jdoe" not in str(e.value)
+    f.write_text("clean\n")
+    vs.privacy_gate([f])
+    source = (ROOT / "scripts/release/verify_signed.py").read_text()
+    body = source.split("def release_manifest(")[1].split("\ndef main")[0]
+    assert "privacy_gate([" in body and body.index("privacy_gate([") < body.index("return text")
+    assert "scripts/release/privacy_scan.py" in vs.sp.PIN_FILES
+
+
 def test_the_gate_uses_only_the_standard_library():
     text = (ROOT / "scripts/release/privacy_scan.py").read_text()
     found = {m.group(1).split(".")[0] for m in re.finditer(r"^\s*(?:from|import) ([A-Za-z_][\w.]*)", text, re.M)}
@@ -507,7 +582,7 @@ def test_every_job_that_requires_opened_installers_installs_what_opens_them():
 def test_the_published_release_acceptance_scans_every_live_asset_and_cannot_skip_it():
     job = workflow("published-artifacts-acceptance.yml")["jobs"]["privacy"]
     text = "\n".join(str(s.get("run", "")) for s in job["steps"])
-    assert 'gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D published/assets\n' in text      # no -p: the whole release
+    assert 'bash packaging/acceptance/gh_release_download.sh "$TAG" -R "$GITHUB_REPOSITORY" -D published/assets\n' in text      # no -p: the whole release; retried only on a GitHub 5xx
     assert "privacy_scan.py scan --require-open ${REQUIRE_DENYLIST} --json privacy_scan.json published" in text
     assert "||" not in text and not job.get("if") and not any(s.get("continue-on-error") for s in job["steps"])
     assert not re.search(r"gh release (?!download)|gh api[^\n]*(-X|--method|-f |-F )", text)          # read only
@@ -644,15 +719,3 @@ def test_the_image_gate_reads_a_layout_and_refuses_a_hit_without_writing_a_recor
     assert q.returncode == 1 and not (tmp_path / "r2.json").exists() and "zqsynthetic" not in q.stdout + q.stderr
     q = run("scan-layout", str(layout({"app/ok.txt": b"clean\n"})), "--record", str(tmp_path / "r3.json"), "--require-denylist")
     assert q.returncode == 1 and "denylist" in q.stderr
-
-
-def test_the_installer_release_job_scans_the_directory_it_publishes_first():
-    job = workflow("native-packaging.yml")["jobs"]["release"]
-    steps = job["steps"]
-    runs = [str(s.get("run", "")) for s in steps]
-    gate = next(i for i, r in enumerate(runs) if "privacy_scan.py scan" in r)
-    publish = next(i for i, s in enumerate(steps) if str(s.get("uses", "")).startswith("softprops/action-gh-release"))
-    assert gate < publish and runs[gate] == "python3 -I scripts/release/privacy_scan.py scan --require-open --require-denylist release"
-    assert steps[publish]["with"]["files"] == "release/*"
-    assert str(steps[0].get("uses", "")).startswith("actions/checkout")          # before the download: a checkout clears the workspace
-    assert not any(s.get("continue-on-error") or s.get("if") for s in steps)

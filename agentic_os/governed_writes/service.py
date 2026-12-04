@@ -26,7 +26,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional
 
-from agentic_os import app_gate
+from agentic_os import app_gate, approval_stores
 from agentic_os.agent_gateway.agent_tokens import envelope_key_for_requester
 from agentic_os.governed_writes import authorization
 from agentic_os.governed_writes.actions import ACTIONS, APP_GRANTS, Outcome, reserved_marker
@@ -36,6 +36,8 @@ from agentic_os.mission.approval import canonical
 from agentic_os.mission.authority import Action, Verdict
 from agentic_os.mission.executor import Executor
 from agentic_os.mission.operator_sdk import LocalOperatorClient, Operator, capability, pending_approval
+from agentic_os.mission.principal import principal_of_signed_in
+from agentic_os.evidence_query.authz import StaticCeiling, perm
 from agentic_os.mission.registry import CapabilityRegistry
 from agentic_os.mission.runtime import ApprovalError, MissionRuntime
 from agentic_os.mission.store import EventStore
@@ -90,7 +92,9 @@ class WriteError(Exception):
 class GovernedWrites:
     def __init__(self, state_dir: "str | Path", writers: Mapping[str, Any], *, ttl_s: float = 86400.0,
                  clock: Callable[[], float] = time.time, authority: Any = None, retention_s: float = 7 * 86400.0,
-                 single_owner: Optional[Callable[[], bool]] = None, inline_wait_s: float = 2.0) -> None:
+                 single_owner: Optional[Callable[[], bool]] = None, inline_wait_s: float = 2.0,
+                 authority_key_of: Callable[[str], str] = envelope_key_for_requester) -> None:
+        self._authority_key_of = authority_key_of       # where the requester's stored authority is: as the gateway names it
         self.inline_wait_s = max(0.0, float(inline_wait_s))
         self._jobs: Dict[str, threading.Thread] = {}
         self.mentions: Optional[Callable[[str, str], List[str]]] = None   # set by whoever can read the tenant's messages
@@ -118,6 +122,9 @@ class GovernedWrites:
         for column, kind in (("evidence", "TEXT"), ("attested", "TEXT"), ("heartbeat", "REAL")):   # added after the first release
             if column not in columns:
                 self._db.execute(f"ALTER TABLE requests ADD COLUMN {column} {kind}")
+        self._db.execute("""CREATE TABLE IF NOT EXISTS refusals(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, request_id TEXT NOT NULL, approver TEXT NOT NULL, decision TEXT NOT NULL,
+            reason TEXT NOT NULL, at REAL NOT NULL)""")                        # a decision that was attempted and refused leaves a row
         self._journal: Any = None
         self._journal_dir = root
         self.preauthorizations = Preauthorizations(self._db, self.clock)
@@ -137,7 +144,35 @@ class GovernedWrites:
         self.runtime = MissionRuntime(registry, Executor(LocalOperatorClient({OPERATOR: operator})),
                                       store=EventStore(str(root / "events.jsonl")), authority=authority)
         # a write runs in the authority of the agent that asked for it: its stored envelope, never one made here
-        self.runtime.authority_key = lambda mission: envelope_key_for_requester(str(getattr(mission, "principal", "") or ""))
+        self.runtime.authority_key = lambda mission: self._authority_key_of(str(getattr(mission, "principal", "") or ""))
+        # which files these are now, so that one deleted and made again while the service runs is not taken for the same record
+        self._opened = approval_stores.identities([p for p in (str(db), *self._guard_paths(), *self._target_paths()) if p])
+        try:                    # requests already waiting, made by a build that did not record that their rows exist (adopt_waiting says what this is)
+            self.adopt_waiting()
+        except Exception:  # noqa: BLE001  (a protection added at the start never stops the start)
+            pass
+
+    def _target_paths(self) -> "tuple[str, ...]":
+        """The file the installed applications are written to, when this service writes to one."""
+        return (str(self._journal_dir / approval_stores.APPS),) if "apps" in self.writers else ()
+
+    def _targets_problem(self, action: str, app: str) -> str:
+        """"" while what approving this request writes to is usable, else one short line. Asked before the request is claimed: a target that
+        fails after it would end the request as ``outcome_unknown`` and use up the approval, with nothing run."""
+        if app == "apps" and "apps" in self.writers:
+            wrong = approval_stores.target_problem(approval_stores.APPS, str(self._journal_dir / approval_stores.APPS), self._opened,
+                                                   nonempty=True)
+            if wrong:
+                return wrong
+        if ACTIONS[action].prepare is not None:                  # its context opens the journal of payment corrections
+            return approval_stores.journal_problem(str(self._journal_dir / approval_stores.CORRECTIONS), self._opened,
+                                                   held=self._journal is not None)
+        return ""
+
+    def _guard_paths(self) -> "tuple[str, str]":
+        """The file of used single-use authorizations and the agents' authority store ("" for one that is not a file)."""
+        envelopes = getattr(self.runtime.authority, "envelopes", None)
+        return str(getattr(self.operator.replay_guard, "path", "") or ""), str(getattr(envelopes, "path", "") or "")
 
     @staticmethod
     def _fact(action: str) -> str:
@@ -159,7 +194,7 @@ class GovernedWrites:
             return ("this deployment keeps no authority records, so no agent can hold authority to change anything: set "
                     "AGENTIC_OS_AUTHORITY_DB, then connect the agent again (or issue its token with --authority-db)")
         try:
-            found = guard.check(envelope_key_for_requester(requester), tenant, Action(
+            found = guard.check(self._authority_key_of(requester), tenant, Action(
                 capability=action, arguments=dict(inputs or {}), risk_tier=1, side_effecting=True))
         except Exception as e:  # noqa: BLE001 - an authority store that cannot be read refuses
             return f"the authority records cannot be read ({type(e).__name__})"
@@ -185,6 +220,16 @@ class GovernedWrites:
         why = self.authority_refusal(action, requester=requester, tenant=tenant, inputs=inputs)
         return authorization.Authorization(authorization.Verdict.DENIED, "no_authority", why[:400]) if why else verdict
 
+    def records_problem(self, *, verify_ledger: bool = False) -> str:
+        """"" while the records this service decides from are usable, else one short line naming the file (``approval_stores.live_problem``).
+        ``verify_ledger`` also reads the whole ledger from disk and checks it."""
+        replay, authority = self._guard_paths()
+        return approval_stores.live_problem(
+            requests=str(self._journal_dir / approval_stores.REQUESTS), ledger=str(self._journal_dir / approval_stores.LEDGER),
+            ledger_bytes=int(getattr(self.runtime.store, "_offset", 0)), replay=replay, authority=authority,
+            verify_ledger=verify_ledger, opened=self._opened,
+            listed=lambda: {str(r["id"]): str(r["state"]) for r in self._db.execute("SELECT id, state FROM requests").fetchall()})
+
     @property
     def state_dir(self) -> Path:
         return self._journal_dir
@@ -199,6 +244,7 @@ class GovernedWrites:
         with self._lock:
             if self._journal is None:
                 self._journal = payment_correction.Journal(self._journal_dir, self.clock)
+                self._opened.update(approval_stores.identities([str(self._journal_dir / approval_stores.CORRECTIONS)]))
         return payment_correction.Context(tenant=tenant, journal=self._journal, approver=approver, evidence=evidence, mentions=self.mentions,
                                           requester=requester, state_dir=self._journal_dir, operators=self.writers)
 
@@ -306,11 +352,60 @@ class GovernedWrites:
                 (mission.id, tenant, requester, action, spec.app, idempotency_key, digest, intent, json.dumps(args),
                  ((evidence or {}).get("summary") or spec.preview(args))[:300], now, now + self.ttl_s, PENDING,
                  None if evidence is None else json.dumps(evidence)))
+            self._record_listed(mission.id, parked["node_id"])
         # outside the lock: a covered long action starts a job, and its worker needs the lock to finish
         self._try_preauthorized(mission.id, tenant=tenant, requester=requester, action=action, args=args, evidence=evidence,
                                 digest=digest)
         with self._lock:
             return {**self._view(self._row(mission.id)), "replayed": False}
+
+    def _record_listed(self, mid: str, node_id: str, *, adopted: bool = False) -> bool:
+        """The row is committed: say so in the ledger (``approval_stores.LISTED``), so that a list that later lacks it is noticed at the next
+        start. Written AFTER the row, never before, so the record cannot exist without it. A failure loses nothing but this protection (the
+        request is as usable as before), and the next start's ``adopt_waiting`` tries again for a request that is still waiting."""
+        try:
+            self.runtime.store.append(approval_stores.LISTED, mid, {"node_id": node_id, **({"adopted": True} if adopted else {})})
+            return True
+        except Exception:  # noqa: BLE001  (a ledger that cannot be written fails the decision, with its own refusal)
+            return False
+
+    def adopt_waiting(self) -> int:
+        """Record, for each request that is still waiting in the list and has no ``LISTED`` record (it was made by a build that wrote none, or
+        its record could not be written), that its row exists. It returns how many records it wrote.
+
+        This confers no authorization and decides nothing. It reads the list and the ledger and writes only ledger records of one kind, which
+        say that a row existed: it never creates, changes or removes a row, never touches a decision, never marks anything approved, and a
+        request it adopts stays waiting exactly as it was. It writes nothing unless the records are usable (the same check as before a
+        decision, ledger included) AND the list and the ledger agree on every request (the comparisons of the start check), so it is never
+        written on top of damage; and then only for a request whose row is in state ``pending``, whose mission is in the ledger with its
+        approval gate still open and no decision recorded. Idempotent: a request with a record is not given a second one by a later run, and
+        what a run did not reach (a stop, a ledger that could not be written) is reached by the next. Two services starting at the same
+        moment on one folder can each write one: a second record for a request is harmless, the check reads only that one exists."""
+        with self._lock:
+            store = self.runtime.store
+            try:
+                store.refresh()
+                if not int(getattr(store, "_offset", 0)) or self.records_problem(verify_ledger=True):
+                    return 0
+                held = {str(r["id"]): str(r["state"]) for r in self._db.execute("SELECT id, state FROM requests").fetchall()}
+                events = store.all()
+                if approval_stores.list_problem(held, events):          # the list and the ledger must agree on every request, not only this one
+                    return 0
+            except Exception:  # noqa: BLE001  (records that cannot be read are not ones to write to)
+                return 0
+            listed = {e.mission_id for e in events if e.type == approval_stores.LISTED}
+            decided = {e.mission_id for e in events if e.type in ("ApprovalGranted", "ApprovalRejected")}
+            written = 0
+            for mid in (r for r, state in held.items() if state == PENDING):
+                if mid in listed or mid in decided or not store.for_mission(mid):
+                    continue
+                parked = self.runtime.repo.pending_human(mid)
+                if not parked:
+                    continue
+                if not self._record_listed(mid, parked["node_id"], adopted=True):
+                    break                                           # the ledger cannot be written: nothing more will be
+                written += 1
+            return written
 
     def _try_preauthorized(self, mid: str, *, tenant: str, requester: str, action: str, args: Mapping[str, Any],
                            evidence: Optional[Mapping[str, Any]], digest: str) -> None:
@@ -324,7 +419,9 @@ class GovernedWrites:
             return
         who = f"preauthorization:{grant['id']} (granted by {grant['granted_by']})"
         try:
-            done = self.decide(mid, approve=True, digest=digest, approver=who, tenant=tenant)
+            # the standing decision of the signed-in person who made this preauthorization, within its limits
+            done = self.decide(mid, approve=True, digest=digest, approver=who, tenant=tenant,
+                               principal=principal_of_signed_in(who, tenant, method="preauthorization"))
         except WriteError as e:
             with self._lock:
                 self.preauthorizations.record(grant["id"], mid, f"not decided: {e.code}: {e.detail}", give_back=grant["charged"])
@@ -410,9 +507,21 @@ class GovernedWrites:
             rows = [self._fresh(r) for r in self._db.execute(sql + " ORDER BY created DESC LIMIT 500", args).fetchall()]
             return [self._view(r, for_approver=for_approver) for r in rows if not state or r["state"] == state][: max(1, min(limit, 200))]
 
+    def record_refusal(self, request_id: str, *, approver: str, decision: str, reason: str) -> None:
+        """Keep a row for a decision that was attempted and refused (the request is untouched: nothing was claimed, nothing ran)."""
+        with self._lock:
+            self._db.execute("INSERT INTO refusals(request_id,approver,decision,reason,at) VALUES(?,?,?,?,?)",
+                             (str(request_id)[:80], str(approver)[:120], str(decision)[:20], str(reason)[:400], self.clock()))
+
+    def refusals(self, request_id: str) -> List[Dict[str, Any]]:
+        with self._lock:
+            return [dict(r) for r in self._db.execute("SELECT * FROM refusals WHERE request_id=? ORDER BY id", (request_id,)).fetchall()]
+
     # ── deciding: a person, never the requester ──────────────────────────────────
     def decide(self, request_id: str, *, approve: bool, digest: str, approver: str, tenant: Optional[str] = None,
-               attested: bool = False) -> Dict[str, Any]:
+               attested: bool = False, principal: Any = None) -> Dict[str, Any]:
+        """``principal`` is the verified identity the entry point authenticated (``mission.principal``); ``approver`` is its
+        name. A name alone decides nothing: without a verified principal of that name the request is left waiting."""
         if not approver:
             raise WriteError("refused", "a decision needs an identified person")
         with self._lock:
@@ -439,20 +548,34 @@ class GovernedWrites:
                 own = app_gate.operator_denial(OPERATOR, row["action"], self.operator)
                 if own:
                     raise WriteError("denied", f"not_authorized (permission_denied): you may not have this performed: {own}"[:400])
+            # after every other refusal (so each keeps its own reason) and before the request is claimed
+            if principal is None or not self.runtime.principal_verifier().verify(principal) or getattr(principal, "id", "") != approver:
+                raise WriteError("refused", "a decision needs a verified sign-in of the person deciding")
+            # last, before the request is claimed: a decision that cannot be recorded (a ledger damaged, cut, gone or read-only since the
+            # start) would end the waiting request as "failed", or run it with no trustworthy record. It stays waiting instead.
+            wrong = self.records_problem(verify_ledger=True)
+            if wrong:
+                raise WriteError("unavailable", f"the approval records are damaged or cannot be used: {wrong}. Nothing was decided or changed; "
+                                                "the request is still waiting. Quit the app and start it again to see what to do")
+            if approve:
+                unusable = self._targets_problem(row["action"], row["app"])
+                if unusable:
+                    raise WriteError("unavailable", f"{unusable}. Nothing was decided or changed; the request is still waiting. Keep the file "
+                                                    f"and see {approval_stores.DOC}")
             taken = self._db.execute("UPDATE requests SET state=?, approver=?, decided=?, attested=? WHERE id=? AND state=?",
                                      (DECIDING, approver, self.clock(), statement if approve else None, request_id, PENDING)).rowcount
             if taken != 1:
                 raise WriteError("conflict", "someone else is deciding this request")
             if not (approve and ACTIONS[row["action"]].background):
-                self._perform(request_id, json.loads(row["inputs"]), approve=approve, approver=approver)
+                self._perform(request_id, json.loads(row["inputs"]), approve=approve, principal=principal)
                 return self._view(self._row(request_id))
-            job = self._start_job(request_id, json.loads(row["inputs"]), approver=approver)
+            job = self._start_job(request_id, json.loads(row["inputs"]), principal=principal)
         job.join(self.inline_wait_s)                          # outside the lock: others read and propose while it runs
         with self._lock:
             return self._view(self._row(request_id))
 
     # ── long actions ─────────────────────────────────────────────────────────────
-    def _start_job(self, request_id: str, args: dict, *, approver: str) -> threading.Thread:
+    def _start_job(self, request_id: str, args: dict, *, principal: Any) -> threading.Thread:
         """Perform a claimed request on a worker, beating while it lives. Called with the lock held."""
         self._db.execute("UPDATE requests SET heartbeat=? WHERE id=?", (self.clock(), request_id))
         ended = threading.Event()
@@ -464,7 +587,7 @@ class GovernedWrites:
 
         def work() -> None:
             try:
-                self._perform(request_id, args, approve=True, approver=approver)
+                self._perform(request_id, args, approve=True, principal=principal)
             except BaseException as e:  # noqa: BLE001 - a worker must never leave its job looking alive
                 self._finish(request_id, "outcome_unknown", note=f"the worker stopped ({type(e).__name__}); check the application")
                 raise
@@ -485,10 +608,16 @@ class GovernedWrites:
             worker.join(timeout)
         return worker is None or not worker.is_alive()
 
-    def _perform(self, mid: str, args: dict, *, approve: bool, approver: str) -> None:
+    def _perform(self, mid: str, args: dict, *, approve: bool, principal: Any) -> None:
         try:
             if mid not in self.runtime._missions:                # after a restart: the ledger, plus the inputs checked against its digest
                 self.runtime.rehydrate(mid, inputs=args)
+            if mid in self.runtime._reconstructed:
+                # resuming a mission rebuilt from the ledger takes its own short-lived grant: the person deciding this request
+                # (already checked to be allowed to decide it, for this tenant) may resume this tenant's request, and nothing else
+                scope = str(self.runtime._missions[mid].tenant or "")
+                self.runtime.grant_resume(mid, principal=principal, ceiling=StaticCeiling({perm(scope, "resume")}), scope=scope,
+                                          action="resume")
             parked = self.runtime.repo.pending_human(mid)
         except Exception as e:  # noqa: BLE001
             self._finish(mid, "failed", note=f"the request could not be restored ({type(e).__name__}); nothing was changed by this decision")
@@ -497,7 +626,7 @@ class GovernedWrites:
             self._finish(mid, "outcome_unknown", note="the ledger shows an earlier decision on this request; check the application")
             return
         try:
-            self.runtime.approve(mid, parked["node_id"], "approve" if approve else "reject", actor=approver)
+            self.runtime.approve(mid, parked["node_id"], "approve" if approve else "reject", principal=principal)
         except ApprovalError:
             self._finish(mid, "expired", note="the runtime refused the approval as out of date; nothing was changed")
             return
@@ -510,7 +639,9 @@ class GovernedWrites:
             return
         ran = self._ran.pop(mid, None)
         if ran is None:
-            self._finish(mid, "failed", note="the runtime did not perform it (see the mission's events); nothing was changed")
+            why = next((str(e.payload.get("reason") or "") for e in reversed(self.runtime.store.for_mission(mid))
+                        if e.type == "ExecutionAuthorityRefused"), "")
+            self._finish(mid, "failed", note=f"the runtime did not perform it ({why or 'see the mission events'}); nothing was changed")
         elif ran[0] != "done":
             self._finish(mid, ran[0], note=ran[1])
         else:

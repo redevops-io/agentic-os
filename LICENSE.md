@@ -11,6 +11,10 @@ Copyright (c) 2025-2026 RedevOps.
 
     SPDX-License-Identifier: LicenseRef-AGPL-3.0-or-later-with-Commons-Clause
 
+This statement is the licence of the ReDevOps core platform. The 21 applications under `apps/` are licensed separately, under
+**AGPL-3.0-only** without the Commons Clause (see "The applications under `apps/`" below), and bundled third-party components keep their own
+licences (see `LICENSING.md`). It is not a statement about those.
+
 There is no registered SPDX identifier for this combination — Commons Clause is
 a licence *condition*, not an SPDX exception — so a `LicenseRef-` name is used.
 Tooling expecting a standard identifier will report this project as
@@ -88,7 +92,9 @@ instead.
 
 Descriptions of the *third-party* cores each module is built on — Lago,
 Chatwoot, Umami, Listmonk, changedetection.io — are unchanged. Those really are
-open source, and it is their licence being described, not this one.
+open source, and it is their licence being described, not this one. Bundled
+third-party components keep their original licences; the terms in this file do
+not replace or override them.
 
 ## What this means for anything depending on `agentic-os`
 
@@ -98,22 +104,21 @@ AGPL's network obligation and the Commons Clause's restriction on selling. A
 third party wanting the semantics without the terms has to write their own
 implementation.
 
-### The applications under `apps/` are an exception — AGPL-3.0-only
+### The applications under `apps/` — AGPL-3.0-only
 
-The reference applications in `apps/` are deliberately licensed **AGPL-3.0-only,
-WITHOUT the Commons Clause** — each carries its own `apps/<name>/LICENSE` (the
-standard GNU AGPLv3 text), so each app is declared AGPL-3.0-only in this file
-(its own LICENSE file is the standard AGPLv3 text and does not itself limit the
-version) and is not intended to carry the Commons Clause that the kernel carries.
-This file does not call the apps open source: that description waits for the
-additional permission below to be final and to have had legal review. The
-paragraph above would otherwise extend the Commons Clause onto them
-because they import the Commons-Clause kernel. Reconciling the two requires an
-AGPL §7 **additional permission** granting the apps the right to import the
-kernel without inheriting the Commons Clause; that legal text is being finalized
-separately and will be added here. Until then, each app's own `AGPL-3.0-only`
-LICENSE is authoritative for that app, and the kernel's Commons Clause is not
-intended to attach to the `apps/` tree.
+The 21 applications in `apps/` are licensed under the **GNU Affero General Public
+License, version 3.0 only (`AGPL-3.0-only`), WITHOUT the Commons Clause and without
+any other commercial restriction**. Each carries its own `apps/<name>/LICENSE`
+(the standard GNU AGPLv3 text, which does not itself limit the version); this
+file and `LICENSING.md` declare the version as 3.0 only.
+
+The paragraph above ("What this means for anything depending on `agentic-os`")
+states the position for the core platform and for software built on it. It is
+not intended to attach the Commons Clause to the `apps/` tree. Whether the two
+can be combined as intended, and whether an AGPL §7 additional permission is
+needed, is under legal review (`[OWNER DECISION D-LIC-3]` in `LICENSING.md`);
+no text here says that question is settled. If counsel requires an additional
+permission, its text will be added here after the review.
 
 `runtime-contracts/LICENSE.md` records the one case still open: `mission-sdk`
 is Apache-2.0 deliberately, and becomes a work based on a Commons-Clause
@@ -121,6 +126,27 @@ package the moment it adapts the canonical `MissionProgram`. That question is
 unchanged by this file, and is still a design question — whether `mission-sdk`
 *owns* runtime semantics or merely *translates* them — before it is a legal
 one.
+
+## Scope of the Commons Clause condition ("the Software")
+
+`LICENSE-COMMONS-CLAUSE` is the standard Commons Clause License Condition v1.0 with its three fill-in lines (Software: `agentic-os`;
+License: AGPL-3.0-or-later; Licensor: RedevOps). It is kept exactly as it is. This section states what the Licensor means by
+"the Software" there, so that the one-word name is not read wider or narrower than intended. It is drafted for counsel (question N2);
+until counsel has reviewed it, it records the Licensor's intent and is not a legal conclusion.
+
+* **The Software is the ReDevOps core platform** as listed in Schedule A of `LICENSING.md`: the first-party work in this repository outside
+  `apps/` (the `agentic_os` control plane and Projects API, the sidecar, the launcher and desktop shell, the Projects UI as shipped, the
+  packaging, tooling and documentation), and the desktop distribution built from it. `docs/legal/COMPONENT_LICENCE_INVENTORY.md` maps
+  every path of the repository to a category.
+* **The Software does not include** the 21 applications under `apps/`, which are licensed under AGPL-3.0-only without the Commons Clause
+  (Schedule B of `LICENSING.md`), nor any third-party component, which keeps its own licence. The condition is not a condition on rights
+  that a person holds in those under their own licences.
+* **Other packages of the family** (`runtime-contracts`, `discovery-runtime`, `redevops-connectors`, `knowledge-frontier`) are separate
+  repositories. Each carries its own licence statement and, where it uses the Commons Clause, its own definition of its Software; this
+  repository's statement does not replace or extend theirs (Schedule C of `LICENSING.md`).
+* **Not answered here.** Whether the Commons Clause may sit beside AGPL-3.0, which forbids "further restrictions" (sections 7 and 10),
+  and how the condition applies to an application that imports the core, are open questions for counsel (`[OWNER DECISION D-LIC-3]`
+  in `LICENSING.md`). Neither this section nor any other documentation change resolves them.
 
 ## Contribution history
 
@@ -130,6 +156,7 @@ git identities). The remaining commits are GitHub merge commits produced by the
 introduce no third-party authorship. On that basis RedevOps holds the copyright
 needed to relicense. Recorded here because relicensing over outside
 contributions without a CLA is the usual way this goes wrong, and the check
-should be visible rather than assumed.
+should be visible rather than assumed. Contributor terms for outside
+contributions are an open decision (see `CONTRIBUTING.md`).
 
 This file states the terms and the reasoning. It is not legal advice.

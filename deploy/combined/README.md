@@ -27,7 +27,7 @@ logic reproduced by hand) for the one-time CrowdSec credential registration and 
 link, which no compose file can express:
 
 ```sh
-git clone https://github.com/redevops-io/agentic-os.git && cd agentic-os/deploy/combined
+git clone --branch v0.4.34 https://github.com/redevops-io/agentic-os.git && cd agentic-os/deploy/combined
 ./bundle-bootstrap.sh      # generates every credential into .env.bundle, pulls the bundle, wires and verifies it
 ./bundle-smoke.sh          # checks it end to end, including a QA run approved through Projects
 ./bundle-loop.sh           # the finding loop: a failed QA run -> an Edge Sentinel case -> decision and re-test in Projects -> case closed on a verified pass

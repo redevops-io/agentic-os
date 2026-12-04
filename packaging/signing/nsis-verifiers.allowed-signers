@@ -1,0 +1,5 @@
+# The public keys of the people who may attest the manual verification of the NSIS setup (gate windows-nsis-script-person; NSIS-MANUAL-VERIFICATION.md).
+# One line per person, in the ssh allowed_signers format, for exactly the namespace the gate checks:
+#   <principal> namespaces="redevops-nsis-manual@v1" <key type> <public key>
+# The list is EMPTY on purpose: the owner adds a person's key by a reviewed change, and the gate refuses every record until then. A key listed here must not be the release signing key
+# (the gate refuses a record signed with it), and the person must not be the author of the build.

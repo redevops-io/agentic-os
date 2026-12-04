@@ -11,6 +11,7 @@ and the products do not all record it.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -34,9 +35,9 @@ _PUBLIC_URL = {"erpnext": "ERPNEXT_PUBLIC_URL", "chatwoot": "CHATWOOT_PUBLIC_URL
 
 
 class DecisionRefused(Exception):
-    def __init__(self, status: int, detail: str) -> None:
+    def __init__(self, status: int, detail: str, code: str = "") -> None:
         super().__init__(detail)
-        self.status, self.detail = status, detail
+        self.status, self.detail, self.code = status, detail, code
 
 
 @dataclass(frozen=True)
@@ -94,10 +95,34 @@ class Card:
     native_note: str = ""
     technical: str = ""                              # the exact thing being approved, shown folded under the explanation
     running: bool = False                            # approved and being performed as a job: the view refreshes until it ends
+    requires_dismissal: bool = False                 # nobody can approve it (its agent was disconnected, or its authority ended): reject is all there is
+    dismissal_reason: str = ""                       # said plainly, for the person
 
     @property
     def ref(self) -> str:
         return f"{self.source}/{self.id}"
+
+    @property
+    def item_id(self) -> str:
+        """This approval's identifier on every surface that lists it as an item (Today, Attention, the priorities, the dashboards) and in a URL:
+        ONE path segment with nothing a path treats specially, ``approval:<source>:<id>`` (the UI's own ``source:id`` form behind a prefix).
+        ``ref`` (``source/id``) is for the approval pages' routes; it holds a ``/``, which a client sends as ``%2F`` and a server decodes before it
+        routes, so it can never be one segment. It is derived from the source and the id alone, so it is the same after a restart, and two approvals
+        never share it. A source or id with a character outside ``[A-Za-z0-9._-]`` (none today) gets ``approval:x<digest>`` instead, still one segment."""
+        if _SAFE_PART.fullmatch(self.source) and _SAFE_PART.fullmatch(self.id):
+            return f"approval:{self.source}:{self.id}"
+        return "approval:x" + hashlib.sha256(f"{self.source}\0{self.id}".encode("utf-8")).hexdigest()[:32]
+
+
+_SAFE_PART = re.compile(r"[A-Za-z0-9._-]{1,120}")
+
+
+def find_by_item_id(cards: Any, item_id: str) -> Optional[Card]:
+    """The card an item identifier names, among the cards the caller may see: the one inverse of ``Card.item_id``. None for anything else,
+    whether it never existed, was decided, or is not this caller's: the answer is the same."""
+    if not isinstance(item_id, str) or not item_id.startswith("approval:"):
+        return None
+    return next((c for c in cards if c.item_id == item_id), None)
 
 
 class Proposals:
@@ -200,6 +225,11 @@ class ApprovalCenter:
             why = person.refusal(WRITE_PERMISSION) or ("a requester does not decide changes" if person.role == "requester" else "")
             if authorization.get("verdict") == "denied":
                 card.decisions, card.blocked = ([] if why else ["reject"]), why or f"It cannot be approved: {authorization.get('reason', '')}"
+                if card.decisions:
+                    gone = str(authorization.get("reason", ""))
+                    card.requires_dismissal = True
+                    card.dismissal_reason = ("this agent was disconnected; you can only dismiss this" if "revoked" in gone
+                                             else f"{gone.rstrip('.')}; you can only dismiss this" if gone else "it cannot be approved; you can only dismiss this")
             else:
                 card.decisions, card.blocked = ([] if why else ["approve", "reject"]), why
         else:
@@ -386,15 +416,21 @@ class ApprovalCenter:
     def decide(self, person: Person, source: str, record_id: str, *, decision: str, digest: str, attested: bool = False) -> Card:
         card = self.card(person, source, record_id)                 # read fresh: another tenant's does not exist
         if decision not in card.decisions:
+            if card.waiting and source == WRITES and getattr(self.writes, "record_refusal", None) is not None:
+                self.writes.record_refusal(record_id, approver=person.principal, decision=decision,
+                                           reason=card.dismissal_reason or card.blocked or "not offered")        # the attempt leaves a row
             raise DecisionRefused(403 if card.waiting else 409,
-                                  card.blocked or (f"this cannot be decided that way now: it is {card.state_words.lower()}"))
+                                  card.blocked or (f"this cannot be decided that way now: it is {card.state_words.lower()}"),
+                                  "requires_dismissal" if card.requires_dismissal else "")
         if not digest or digest != card.digest:
             raise DecisionRefused(409, "it changed since you reviewed it; review it again")
         if source == WRITES:
             from agentic_os.governed_writes.service import WriteError  # noqa: PLC0415
             try:
+                from agentic_os.mission.principal import principal_of_signed_in  # noqa: PLC0415
+                # ``person`` was resolved from this request's signed-in session by the approval pages
                 self.writes.decide(record_id, approve=decision == "approve", digest=digest, approver=person.principal, tenant=person.tenant,
-                                   attested=attested)
+                                   attested=attested, principal=principal_of_signed_in(person.principal, person.tenant, method="projects-sign-in"))
             except WriteError as e:
                 raise DecisionRefused({"not_found": 404, "conflict": 409, "unavailable": 503}.get(e.code, 403), e.detail) from None
         else:

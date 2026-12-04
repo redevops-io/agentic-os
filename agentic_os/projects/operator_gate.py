@@ -39,7 +39,8 @@ def _configured() -> bool:
     user, pw = operator_credential()
     if user and pw:
         return True
-    return any(os.environ.get(k, "").strip() for k in ("AGENTIC_OS_CONTROL_TOKEN", "AGENTIC_OS_TENANT_TOKENS", "AGENTIC_OS_APPROVER_TOKENS"))
+    from agentic_os.mission import control_auth as _ca  # noqa: PLC0415  (the variable names live with the code that reads them)
+    return any(os.environ.get(k, "").strip() for k in (_ca.ENV_TOKEN, _ca.ENV_TENANT_TOKENS, _ca.ENV_APPROVER_TOKENS))
 
 
 def _valid(auth: str) -> bool:

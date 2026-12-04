@@ -8,9 +8,7 @@ import json
 import re
 
 import pytest
-
-pytest.importorskip("fastapi")
-from fastapi.testclient import TestClient  # noqa: E402
+from fastapi.testclient import TestClient
 
 from agentic_os import app_definitions as D  # noqa: E402
 from agentic_os.agent_gateway.capabilities import CapabilityKind, CapabilityManifest  # noqa: E402

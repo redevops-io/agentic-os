@@ -2,7 +2,9 @@
 
 * ``production``  - durable authority store, guard and ledger are REQUIRED; startup fails if any is missing, and
                     every node is checked against the owner's envelope (no envelope = no autonomous action).
-* ``development`` - the permissive local mode is allowed, but it is an explicit choice and is logged.
+* ``development`` - local mode: durable authority is not required. The mission runtime still enforces an owner's envelope when a
+                    mission has one, and refuses side effects when it has none unless the runtime was given an explicit, named
+                    ``AuthorityTestPolicy`` (see ``authority_policy.py``). There is no ambient "development allows" default.
 * ``test``        - injected guards and deterministic clocks; durability is not required.
 
 Selected by ``AGENTIC_OS_PROFILE``. ``AGENTIC_OS_REQUIRE_AUTHORITY=1`` is kept as an alias for ``production``.
@@ -10,9 +12,9 @@ Any other value is an error rather than a guess.
 
 When neither is set, what happens depends on how the code is running:
 
-* A **packaged deployment** (``AGENTIC_OS_PACKAGED=1``, which every shipped container image sets) refuses to start. Whoever deploys it has to
-  choose: ``production`` for anything that acts on real systems, or ``development`` as a stated choice for an evaluation. A missing setting
-  never turns authority enforcement off there.
+* A **packaged build** (``AGENTIC_OS_PACKAGED=1``: the frozen desktop sidecar and every shipped image set it) refuses to start. The desktop
+  sidecar never gets that far: ``agentic_os.desktop_profile`` selects ``production`` with durable stores in the per-user state directory
+  before anything else runs, so a missing setting never leaves the production requirements off.
 * A source checkout (a developer's shell, a test run) runs as ``development`` and says so once on the log.
 """
 from __future__ import annotations
@@ -27,8 +29,10 @@ ENV_PACKAGED = "AGENTIC_OS_PACKAGED"
 
 
 def packaged() -> bool:
-    """A shipped image or bundle, as opposed to a source checkout. Set by the image, not by the person deploying it."""
+    """A shipped build (frozen sidecar, container image), as opposed to a source checkout. Set by the build, not by the person running it."""
     return os.environ.get(ENV_PACKAGED, "").strip().lower() in ("1", "true", "yes", "on")
+
+
 _log = logging.getLogger("agentic_os.profile")
 _warned = False
 
@@ -47,12 +51,14 @@ def profile() -> str:
     if os.environ.get("AGENTIC_OS_REQUIRE_AUTHORITY", "").strip().lower() in ("1", "true", "yes", "on"):
         return PRODUCTION
     if packaged():
-        raise ProfileError(f"{ENV_PROFILE} is not set in a packaged deployment. Set {ENV_PROFILE}=production (with AGENTIC_OS_AUTHORITY_DB and "
+        raise ProfileError(f"{ENV_PROFILE} is not set in a packaged deployment (a packaged build). Set {ENV_PROFILE}=production (with AGENTIC_OS_AUTHORITY_DB and "
                            f"AGENTIC_OS_REPLAY_DB on durable storage) for anything that acts on real systems, or {ENV_PROFILE}=development to "
-                           "state that this is an evaluation where authority is not enforced. It is never assumed.")
+                           "state that this is an evaluation without the production requirements. It is never assumed.")
     if not _warned:
         _warned = True
-        _log.warning("%s is not set: running as 'development' - authority is NOT enforced. "
+        _log.warning("%s is not set: running as 'development' - the production requirements (durable authority store, operator "
+                     "authorization, replay protection) are NOT enforced; the mission runtime still refuses side effects without an "
+                     "envelope or an explicit test policy. "
                      "Set %s=production (and AGENTIC_OS_AUTHORITY_DB) for any deployment that acts on real systems.",
                      ENV_PROFILE, ENV_PROFILE)
     return DEVELOPMENT
@@ -92,7 +98,7 @@ def status(guard=None, *, replay_durable: "bool | None" = None) -> dict:
         "AGENTIC_OS_REQUIRE_AUTHORITY", "").strip().lower() in ("1", "true", "yes", "on")
     warnings = []
     if prof != PRODUCTION:
-        warnings.append(f"profile is '{prof}': authority is not enforced")
+        warnings.append(f"profile is '{prof}': the production requirements (durable authority, operator authorization) are not enforced")
     if not explicit:
         warnings.append(f"{ENV_PROFILE} is not set (defaulted to development)")
     if guard is not None and not getattr(guard, "durable", False):

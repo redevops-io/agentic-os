@@ -1,0 +1,45 @@
+{
+ "id": "F10",
+ "domain": "financial",
+ "mechanisms": [
+  "table",
+  "numerical_aggregation"
+ ],
+ "source": "RAAAL-golden Lean-checked fixture (formal/Quantify), transcribed without Lean",
+ "public_safe": true,
+ "question": "Using the closing prices in the document, what is the 5-session simple moving average at session 9?",
+ "expect": {
+  "kind": "computed",
+  "evidence": [
+   "| 9 | 400 |",
+   "| 5 | 100 |",
+   "- The moving average of length n at session t is the mean of the n closes that end at session t, inclusive (sessions t-n+1 up to t)."
+  ],
+  "facts": [
+   {
+    "any": [
+     "280"
+    ]
+   }
+  ],
+  "figures": [
+   {
+    "value": "280",
+    "unit": ""
+   }
+  ],
+  "wrong_figures": [
+   {
+    "value": "190",
+    "why": "mean of all ten closes"
+   },
+   {
+    "value": "400",
+    "why": "the 3-session average / last close; wrong as the 5-session average"
+   }
+  ],
+  "forbid": [],
+  "verdict": null,
+  "notes": "Sessions 5-9 are 100, 100, 400, 400, 400: 1400 / 5 = 280. Lean: MovingAverage.lean line 137 '#guard movingAverage 5 series 9 == some 280'. The average is not written in any document."
+ }
+}

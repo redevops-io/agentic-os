@@ -1,0 +1,62 @@
+{
+ "id": "M09",
+ "domain": "medical",
+ "mechanisms": [
+  "table",
+  "units"
+ ],
+ "source": "public upstream file in JobBench (Apache-2.0 benchmark repository), Current_Service_Rate_Schedule.csv (medical_and_health_services_managers/task2, full file, no excerpting)",
+ "public_safe": true,
+ "question": "In the rate schedule, what is the Aetna contracted rate for CPT 97530, and how many units per session does that service have?",
+ "expect": {
+  "kind": "answer",
+  "evidence": [
+   "97530,Therapeutic Activities,OT,130.00,34.24,23.28,40.40,39.03,37.32,44.51,22.00,15,3,15640"
+  ],
+  "facts": [
+   {
+    "any": [
+     "37.32"
+    ]
+   },
+   {
+    "any": [
+     "3 units",
+     "3 per session",
+     "three units",
+     "units per session: 3",
+     "units per session is 3",
+     "units_per_session of 3",
+     "3 units per session"
+    ]
+   }
+  ],
+  "figures": [
+   {
+    "value": "37.32",
+    "unit": "USD per unit"
+   },
+   {
+    "value": "3",
+    "unit": "units per session"
+   }
+  ],
+  "wrong_figures": [
+   {
+    "value": "39.03",
+    "why": "UHC contracted rate for the same code"
+   },
+   {
+    "value": "40.40",
+    "why": "BCBS contracted rate for the same code"
+   },
+   {
+    "value": "44.51",
+    "why": "WorkComp rate for the same code"
+   }
+  ],
+  "forbid": [],
+  "verdict": null,
+  "notes": "Wide payer-column table: the Aetna column must be picked, not a neighbouring payer; CPT 97535 carries the identical payer rates but 2 units per session, so row identity matters."
+ }
+}
