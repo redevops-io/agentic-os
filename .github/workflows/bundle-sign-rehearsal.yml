@@ -1,5 +1,5 @@
 # Runs the bundle publisher's own job (.github/workflows/oci-redevops-ts.yml, read from the pull request: stage, privacy gate, sign, verify,
-# promote) against a registry on the runner's loopback interface, with a throwaway key and negative controls. No secret, no registry login
+# smoke test, promote) against a registry on the runner's loopback interface, with a throwaway key and negative controls. No secret, no registry login
 # and a read-only token: it cannot publish. What it does not cover (keyless signing, the attestation, GHCR) is listed in
 # scripts/release/bundle_sign_rehearsal.py.
 name: bundle-sign-rehearsal
@@ -9,6 +9,8 @@ on:
       - .github/workflows/bundle-sign-rehearsal.yml
       - .github/workflows/oci-redevops-ts.yml
       - deploy/combined/compose.bundle.yml
+      - deploy/combined/bundle-bootstrap.sh
+      - deploy/combined/.env.bundle.example
       - scripts/release/bundle_sign_rehearsal.py
       - scripts/release/bundle_tags.py
       - scripts/release/privacy_scan.py

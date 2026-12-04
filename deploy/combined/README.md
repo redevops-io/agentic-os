@@ -59,7 +59,7 @@ The signature covers the compose application, including the digest it pins for e
 check those images' own signatures.
 
 **Only version tags are releases.** The publishing run pushes under a `staging-` tag first and puts the version
-tag on that same digest after it has signed and verified it. A `staging-` tag is not a release, even where its
+tag on that same digest after it has signed, verified and smoke-tested it. A `staging-` tag is not a release, even where its
 signature verifies; neither are the `sha256-` tags, which hold signatures and attestations. Install by a version
 tag, verified as above.
 

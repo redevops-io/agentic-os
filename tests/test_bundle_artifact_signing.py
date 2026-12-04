@@ -151,6 +151,31 @@ def test_crane_is_installed_from_a_pinned_release_with_its_checksum():
     assert STEPS.index(install) < position(rehearsal.OVERWRITE)
 
 
+# -- the smoke test of the staged bundle -------------------------------------------------------------------------------------------------
+def test_the_staged_bundle_is_smoke_tested_by_digest_before_any_version_tag_exists():
+    attests = [i for i, s in enumerate(STEPS) if str(s.get("uses", "")).startswith("actions/attest-build-provenance@")]
+    assert max(position(rehearsal.VERIFY), *attests) < position(rehearsal.SMOKE) < position(rehearsal.PROMOTE)
+    assert [s.get("name") for s in STEPS if "bundle-bootstrap.sh" in str(s.get("run", ""))] == [rehearsal.SMOKE]
+    smoke = step(rehearsal.SMOKE)
+    assert smoke["env"] == {"STAGED": f"oci://{ARTIFACT}@{BUNDLE_DIGEST}"} and smoke["working-directory"] == "deploy/combined"
+    assert not {"if", "continue-on-error", "shell"} & set(smoke) and not re.search(r"\|\||set \+e|&\s*$", smoke["run"], re.M)
+    run = commands(smoke["run"])
+    assert run[-2:] == ['BUNDLE_COMPOSE="docker compose -f ${STAGED} --project-directory . --env-file .env.bundle" ./bundle-bootstrap.sh',
+                        'docker compose -f "${STAGED}" --project-directory . --env-file .env.bundle down -v']
+    assert "oci://" not in smoke["run"], "no reference but the verified digest"
+    assert f"PROJECTS_IMAGE_TAG=bundle-${{TAG}}-{SHORT}@{IMAGE_DIGEST}/" in smoke["run"]
+
+
+def test_the_bootstrap_script_uses_the_compose_command_it_is_given_for_everything():
+    """The smoke step relies on it: a compose call that bypassed BUNDLE_COMPOSE would load the version tag, which does not exist yet."""
+    text = (ROOT / "deploy/combined/bundle-bootstrap.sh").read_text(encoding="utf-8")
+    code = [line.strip() for line in text.splitlines() if line.strip() and not line.strip().startswith("#")]
+    assert 'COMPOSE="${BUNDLE_COMPOSE:-docker compose -f oci://${BUNDLE_REF} --project-directory . --env-file .env.bundle}"' in code
+    direct = [line for line in code if "docker compose" in line and not line.startswith(('COMPOSE="${BUNDLE_COMPOSE', "echo "))]
+    assert all(line.count("docker compose") == line.count("docker compose version") for line in direct), direct
+    assert [line for line in code if line.startswith("$COMPOSE up")], "the stack is started through $COMPOSE"
+
+
 # -- the privacy gate ----------------------------------------------------------------------------------------------------------------------
 def test_both_published_files_are_scanned_before_the_publish_and_proven_to_be_what_was_published():
     assert position(rehearsal.RENDER) < position(rehearsal.PRIVACY) < position(rehearsal.PUBLISH)
@@ -282,7 +307,8 @@ def test_the_rehearsal_runs_on_pull_requests_and_cannot_publish():
     triggers = doc.get(True, doc.get("on"))
     assert set(triggers) == {"pull_request"}
     assert {".github/workflows/oci-redevops-ts.yml", "deploy/combined/compose.bundle.yml", "scripts/release/bundle_sign_rehearsal.py",
-            "scripts/release/bundle_tags.py", "scripts/release/privacy_scan.py"} <= set(triggers["pull_request"]["paths"])
+            "scripts/release/bundle_tags.py", "scripts/release/privacy_scan.py", "deploy/combined/bundle-bootstrap.sh",
+            "deploy/combined/.env.bundle.example"} <= set(triggers["pull_request"]["paths"])
     assert doc["permissions"] == {"contents": "read"} and all("permissions" not in j for j in doc["jobs"].values())
     code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
     assert not re.search(r"secrets\.|github\.token|docker/login-action|ghcr\.io|:\s*write", code)

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Rehearses the publish job of .github/workflows/oci-redevops-ts.yml (stage, sign, verify, promote) against a throwaway registry on
-loopback. Nothing is published anywhere else.
+"""Rehearses the publish job of .github/workflows/oci-redevops-ts.yml (stage, sign, verify, smoke test, promote) against a throwaway
+registry on loopback. Nothing is published anywhere else, and no container of the bundle is created or removed.
 
 The job's steps are read from the workflow file and run in its order, `run:` blocks as written with `bash -e` as GitHub runs them,
 stopping at the first failure. What differs:
@@ -10,10 +10,15 @@ stopping at the first failure. What differs:
 * `git` answers the "Build inputs" step with fixed values; `docker compose publish` gets the hidden --insecure-registry flag;
 * `cosign` signs and verifies with a THROWAWAY key pair and no transparency log. The shim accepts a verify command only if it names
   --certificate-identity and --certificate-oidc-issuer, and replaces exactly those two with --key;
-* the privacy gate gets a synthetic denylist. Failures are injected only through the shims.
+* the privacy gate gets a synthetic denylist;
+* stub images cannot run, so a STAND-IN for bundle-bootstrap.sh loads the staged artifact the smoke step names (real Compose, by digest)
+  and lists its images. The docker shim passes only `buildx` and `compose publish|config|version` to Docker: `compose down` is checked by
+  loading the same files and is then NOT run, and every other command is refused, so a stack on this machine cannot be touched.
+Failures are injected only through the shims and the stand-in.
 
 NOT covered: keyless signing (GitHub OIDC token, Fulcio certificate, Rekor entry), the identity match in `cosign verify`,
-actions/attest-build-provenance, GHCR's own behaviour and credentials, the image build and its privacy gate, the smoke test.
+actions/attest-build-provenance, GHCR's own behaviour and credentials, the image build and its privacy gate, and what the smoke test
+checks: bundle-bootstrap.sh starting the products.
 
 The steps run with an empty HOME and Docker configuration and an allow-listed environment, so no credential reaches them.
 
@@ -68,13 +73,15 @@ RESOLVE = "Resolve the published bundle artifact's digest"
 SIGN = "Sign the bundle artifact by digest"
 VERIFY = "Verify the bundle artifact's signature (exact workflow identity and issuer; a failure fails the run)"
 PROMOTE = "Refuse to overwrite, then promote the verified digests to the version tags"
+SMOKE = "Smoke test the staged bundle by digest (bundle-bootstrap.sh), before any version tag exists"
 POST = "Verify the version tags resolve to the signed digests, and the signatures again"
 RECORD = "Release record"
-STEPS = (GUARD, OVERWRITE, BUILD, SIGN_IMAGE, VERIFY_IMAGE, RENDER, PRIVACY, PUBLISH, RESOLVE, SIGN, VERIFY, PROMOTE, POST, RECORD)
+STEPS = (GUARD, OVERWRITE, BUILD, SIGN_IMAGE, VERIFY_IMAGE, RENDER, PRIVACY, PUBLISH, RESOLVE, SIGN, VERIFY, SMOKE, PROMOTE, POST,
+         RECORD)
 
 #: steps of the job that are not run here, by the start of their name, and actions that are not run here
 NOT_REHEARSED = ("Install the Compose CLI plugin", "Install crane", "Privacy gate 2 of 3", "Privacy gate 3 of 3",
-                 "Vulnerability scan report", "Smoke test")
+                 "Vulnerability scan report")
 SKIPPED_ACTIONS = ("actions/checkout@", "docker/setup-qemu-action@", "docker/setup-buildx-action@", "docker/login-action@",
                    "sigstore/cosign-installer@", "actions/attest-build-provenance@", "actions/upload-artifact@")
 
@@ -88,10 +95,29 @@ elif args[:3] == ["log", "-1", "--format=%ct"]:
 else:
     sys.exit("rehearsal: unexpected git command")
 ''',
-    "docker": '''import os, sys
+    "docker": '''import os, subprocess, sys
 args = sys.argv[1:]
-if args[:1] == ["compose"] and "publish" in args:
-    args.insert(args.index("publish") + 1, "--insecure-registry")
+if args[:1] == ["buildx"]:
+    os.execv({docker!r}, [{docker!r}] + args)
+if args[:1] != ["compose"]:
+    sys.exit("rehearsal: refusing to run against the local Docker daemon: docker " + " ".join(args[:2]))
+at, takes_value = 1, ("-f", "--project-directory", "--env-file", "--profile")
+while at < len(args) and args[at].startswith("-"):
+    at += 2 if args[at] in takes_value else 1
+command = args[at] if at < len(args) else ""
+remote = [a for a in args[:at] if a.startswith("oci://")]
+if remote:                                                       # the loopback registry speaks plain HTTP
+    args[1:1] = ["--insecure-registry", remote[0][len("oci://"):].split("/")[0]]
+    at += 2
+if command == "publish":
+    args.insert(at + 1, "--insecure-registry")
+elif command == "down":
+    loads = subprocess.call([{docker!r}] + args[:at] + ["config", "--quiet"])
+    with open({downs!r}, "a") as log:
+        log.write(" ".join(sys.argv[1:]) + "\\n")
+    sys.exit(loads)                                              # nothing was started, and nothing is removed
+elif command not in ("config", "version"):
+    sys.exit("rehearsal: refusing to run against the local Docker daemon: compose " + command)
 os.execv({docker!r}, [{docker!r}] + args)
 ''',
     "cosign": '''import json, os, sys
@@ -133,6 +159,21 @@ if fail and args[:1] == ["tag"]:
 os.execv({crane!r}, [{crane!r}] + args)
 ''',
 }
+
+
+#: what runs in place of deploy/combined/bundle-bootstrap.sh: stub images cannot start
+STAND_IN = '''#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+[ -n "${BUNDLE_COMPOSE:-}" ] || { echo "rehearsal: the smoke step does not name the compose command to use"; exit 1; }
+# as the real script does before its first compose call: every empty credential gets a value
+sed 's/^\\([A-Z_]*\\)=$/\\1=rehearsal-placeholder/' .env.bundle > .env.bundle.new && mv .env.bundle.new .env.bundle
+{ echo "$BUNDLE_COMPOSE"; $BUNDLE_COMPOSE config --images; } > "$REHEARSAL_SMOKE_RECORD"
+if [ -n "${REHEARSAL_SMOKE_FAIL:-}" ]; then
+  echo "FAIL  products did not all become ready (rehearsal: injected smoke failure)" >&2
+  exit 1
+fi
+'''
 
 
 class Failed(Exception):
@@ -246,6 +287,11 @@ class Job:
         for directory in (self.workspace / "deploy/combined", self.workspace / "scripts/release", self.temp):
             directory.mkdir(parents=True)
         (self.workspace / COMPOSE).write_text(harness.compose, encoding="utf-8")
+        shutil.copyfile(ROOT / "deploy/combined/.env.bundle.example", self.workspace / "deploy/combined/.env.bundle.example")
+        bootstrap = self.workspace / "deploy/combined/bundle-bootstrap.sh"
+        bootstrap.write_text(STAND_IN, encoding="utf-8")
+        bootstrap.chmod(0o755)
+        self.smoke_record = self.directory / "smoke-record"
         for script in SCRIPTS:
             shutil.copyfile(ROOT / script, self.workspace / script)
         self.outputs: dict[str, dict[str, str]] = {}
@@ -285,7 +331,7 @@ class Job:
     def environment(self, step: dict) -> dict:
         env = dict(self.harness.env)
         env.update({"GITHUB_REF": "refs/heads/main", "GITHUB_RUN_ID": self.run_id, "GITHUB_RUN_ATTEMPT": self.attempt,
-                    "GITHUB_ACTIONS": "true", "RUNNER_TEMP": str(self.temp)})
+                    "GITHUB_ACTIONS": "true", "RUNNER_TEMP": str(self.temp), "REHEARSAL_SMOKE_RECORD": str(self.smoke_record)})
         for key, value in self.harness.workflow.job_env.items():
             env[key] = self.render(value, env)
         # the images compose.bundle.yml would otherwise take from the public registry
@@ -366,6 +412,7 @@ class Harness:
     def __init__(self, workflow: Workflow, work: Path, env: dict, registry: Registry, compose: str, keys: Path, log: Path):
         self.workflow, self.work, self.env, self.registry, self.compose = workflow, work, env, registry, compose
         self.keys, self.log, self.jobs = keys, log, 0
+        self.downs = work / "compose-down.log"
 
     def job(self, version: str, attempt: int = 1) -> Job:
         return Job(self, version, attempt)
@@ -414,8 +461,18 @@ def scenarios(h: Harness) -> None:
     h.refuses("guard: a dispatch from another branch is refused", job.one(GUARD, {"GITHUB_REF": "refs/heads/other"}), "main only")
 
     # the whole job
-    h.succeeds("happy path: nothing but staging tags exists right before promotion", job, until=PROMOTE)
+    h.succeeds("happy path: signed and verified, up to the smoke test", job, until=SMOKE)
+    check(job.held() == [None, None, None] and not job.smoke_record.exists(), "happy path: no version tag when the smoke test starts")
+    h.succeeds("happy path: the smoke test passes, right before promotion", job, until=PROMOTE)
     check(job.held() == [None, None, None], "happy path: no version tag before promotion")
+    by_digest = f"{registry.address}/{BUNDLE}@{job.outputs['bundle']['digest']}"
+    used, *listed = job.smoke_record.read_text().splitlines()
+    check(used == f"docker compose -f oci://{by_digest} --project-directory . --env-file .env.bundle",
+          "the smoke test's compose command names the staged bundle by the verified digest", used)
+    check(f"{registry.address}/{PROJECTS}@{job.outputs['build']['digest']}" in listed,
+          "what it loaded pins the Projects image digest that was signed", "\n".join(listed))
+    check(h.downs.read_text().splitlines()[-1] == f"compose -f oci://{by_digest} --project-directory . --env-file .env.bundle down -v",
+          "its teardown names the same digest (and was not run here)", h.downs.read_text())
     staged = (registry.digest(PROJECTS, job.staging()), registry.digest(BUNDLE, job.staging()))
     h.succeeds("happy path: promotion, the check after it and the release record", job)
     check(job.held() == job.signed(), "promotion kept the digests: every version tag holds the digest that was signed")
@@ -480,6 +537,17 @@ def scenarios(h: Harness) -> None:
     job.faults["REHEARSAL_WRONG_KEY_FOR"] = f"{PROJECTS}@"
     h.stops("negative: the image's signature does not verify (another key)", job, VERIFY_IMAGE, "accepted signatures do not match")
     check(job.held() == [None, None, None] and job.staging() not in h.tags(BUNDLE), "failed image verification: no version tag, no artifact")
+
+    # the smoke test fails on a bundle that is signed and verified
+    job = h.job("0.0.12")
+    job.faults["REHEARSAL_SMOKE_FAIL"] = "1"
+    h.stops("negative: the smoke test of the staged bundle fails", job, SMOKE, "injected smoke failure")
+    check(job.held() == [None, None, None], "failed smoke test: no version tag exists")
+    check(job.staging() in h.tags(BUNDLE) and job.staging() in h.tags(PROJECTS) and not job.summary.exists(),
+          "failed smoke test: only the staging tags exist, and no release record")
+    retry = h.job("0.0.12", attempt=2)
+    h.succeeds("retry: the same version is dispatched again after a failed smoke test", retry)
+    check(retry.held() == retry.signed(), "retry after a failed smoke test: version tags on the retry's own signed digests")
 
     # the privacy gate
     def refused_by_the_gate(job: Job, what: str, because: str) -> None:
@@ -590,7 +658,9 @@ def rehearse(args: argparse.Namespace, work: Path) -> None:
     if buildx:
         (home / "docker-config/cli-plugins/docker-buildx").symlink_to(buildx)
     env = {"PATH": f"{bin_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}", "HOME": str(home), "DOCKER_CONFIG": str(home / "docker-config"),
-           "DOCKER_HOST": docker_host(docker), "COSIGN_PASSWORD": secrets.token_hex(16), "LANG": "C.UTF-8"}
+           "DOCKER_HOST": docker_host(docker), "COSIGN_PASSWORD": secrets.token_hex(16), "LANG": "C.UTF-8",
+           # a second guard beside the docker shim: never the bundle's own default project name
+           "COMPOSE_PROJECT_NAME": f"aos-rehearsal-{secrets.token_hex(6)}"}
 
     def tool(*command: str, cwd: Path = work) -> str:
         done = subprocess.run(command, cwd=cwd, env=env, capture_output=True, text=True, timeout=600)
@@ -606,7 +676,8 @@ def rehearse(args: argparse.Namespace, work: Path) -> None:
     check(signer.startswith("v3."), f"cosign {signer} has the major version the workflow's installer installs (v3)")
 
     log = work / "cosign.log"
-    values = {"commit": COMMIT, "docker": docker, "cosign": cosign, "crane": crane, "keys": str(keys), "log": str(log)}
+    values = {"commit": COMMIT, "docker": docker, "cosign": cosign, "crane": crane, "keys": str(keys), "log": str(log),
+              "downs": str(work / "compose-down.log")}
     for name, body in SHIMS.items():
         for key, value in values.items():
             body = body.replace("{%s!r}" % key, repr(value))

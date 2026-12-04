@@ -19,7 +19,8 @@
 # STAGE, VERIFY, PROMOTE. The Projects image and the bundle artifact are first pushed under
 # staging-<version>-run<run id>-<attempt>. A version tag (redevops-projects:bundle-<version>-<commit>,
 # redevops-projects:bundle-<version>, redevops-ts:<version>, in that order) is put on a digest only after that digest was
-# signed, the signature verified and the provenance attested (scripts/release/bundle_tags.py; the digest does not change).
+# signed, the signature verified, the provenance attested and the staged bundle smoke-tested by digest
+# (scripts/release/bundle_tags.py; the digest does not change).
 #   * A run that fails before promotion leaves no version tag; the same version can be dispatched again.
 #   * A run interrupted during promotion leaves some version tags, each on a verified digest, and never redevops-ts:<version>
 #     without the others. The same version is then refused: publish the next one. Tags are not moved by hand.
@@ -265,8 +266,22 @@ jobs:
           subject-digest: ${{ steps.bundle.outputs.digest }}
           push-to-registry: true
 
-      # Only here do version tags appear, on digests that were signed and verified above. All three targets are looked at again before the
-      # first one is written; the bundle's own version tag is last.
+      # BEFORE any version tag exists: the staged bundle, named by the digest just verified, through the real consumer path. A failure here ends
+      # the run with nothing but staging tags, and the same version can be dispatched again. BUNDLE_COMPOSE makes bundle-bootstrap.sh use that
+      # digest for every compose call; BUNDLE_TAG only names the version in its messages.
+      - name: Smoke test the staged bundle by digest (bundle-bootstrap.sh), before any version tag exists
+        working-directory: deploy/combined
+        env:
+          STAGED: oci://ghcr.io/redevops-io/redevops-ts@${{ steps.bundle.outputs.digest }}
+        run: |
+          sed "s/^PROJECTS_IMAGE_TAG=.*/PROJECTS_IMAGE_TAG=bundle-${TAG}-${{ steps.vars.outputs.short }}@${{ steps.build.outputs.digest }}/; s/^BUNDLE_TAG=.*/BUNDLE_TAG=${TAG}/" \
+            .env.bundle.example > .env.bundle
+          echo "PROJECTS_IMAGE=ghcr.io/redevops-io/redevops-projects" >> .env.bundle
+          BUNDLE_COMPOSE="docker compose -f ${STAGED} --project-directory . --env-file .env.bundle" ./bundle-bootstrap.sh
+          docker compose -f "${STAGED}" --project-directory . --env-file .env.bundle down -v
+
+      # Only here do version tags appear, on digests that were signed, verified and smoke-tested above. All three targets are looked at again
+      # before the first one is written; the bundle's own version tag is last.
       - name: Refuse to overwrite, then promote the verified digests to the version tags
         run: |
           python3 -I scripts/release/bundle_tags.py promote \
@@ -285,15 +300,6 @@ jobs:
           cosign verify "ghcr.io/redevops-io/redevops-ts@${{ steps.bundle.outputs.digest }}" \
             --certificate-identity 'https://github.com/redevops-io/agentic-os/.github/workflows/oci-redevops-ts.yml@refs/heads/main' \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com
-
-      - name: Smoke test — pull the JUST-published artifact fresh and run the real consumer path (bundle-bootstrap.sh)
-        working-directory: deploy/combined
-        run: |
-          sed "s/^PROJECTS_IMAGE_TAG=.*/PROJECTS_IMAGE_TAG=bundle-${TAG}-${{ steps.vars.outputs.short }}/; s/^BUNDLE_TAG=.*/BUNDLE_TAG=${TAG}/" \
-            .env.bundle.example > .env.bundle
-          echo "PROJECTS_IMAGE=ghcr.io/redevops-io/redevops-projects" >> .env.bundle
-          ./bundle-bootstrap.sh
-          docker compose -f "oci://ghcr.io/redevops-io/redevops-ts:${TAG}" --project-directory . --env-file .env.bundle down -v
 
       - name: Release record
         run: |
