@@ -369,27 +369,48 @@ def _record_uncertain(rt, m, node_id: str, capability: str, undo: str, idempoten
     rt.store.append("NodeCompensationFailed", m.id, {"node_id": node_id, "undo": undo, "reason": reason, "result": None})
 
 
-def record_unrecorded(rt, m, plan) -> bool:
-    """At the start of a run: undos a stopped process authorized and never recorded a result for are recorded uncertain, so a
-    person sees them. One that is being sent right now (its lock is held) is left alone. True when any was recorded."""
+def recover_unfinished(rt, m, plan) -> bool:
+    """What a stopped process left of an undo, resolved so that a person can act on it. Called at the start of a run, of a person's
+    intervention and of an operator ``compensate()``:
+
+    * authorized, no result: recorded uncertain (it may have been sent), or, when the ledger shows it was never dispatched, as a failure
+      that sent nothing, with its reservation returned;
+    * requested, never authorized: nothing was sent; recorded as a failure that sent nothing, its reservation (if one was taken) returned;
+    * executed and recorded, reservation still open: settled.
+
+    One that is being sent right now (its lock is held) is left alone. True when anything was recorded as undecided."""
     found = False
     nodes = {n.id: n for n in plan.graph.nodes}
     for node_id, st in C.fold_compensation(rt.store.for_mission(m.id)).items():
-        if st["status"] != "authorized":
+        if st["status"] in ("compensated", "executed_unverified"):
+            _close_reservation(rt, f"{m.id}:{node_id}:undo:a{st['attempt']}", "executed")      # recorded, then stopped before the settle
+            continue
+        if st["status"] not in ("authorized", "requested"):
             continue
         lock = _lock(m.id, node_id)
         if not lock.acquire(blocking=False):
             continue
         try:
             node = nodes.get(node_id)
-            _record_uncertain(rt, m, node_id, st.get("capability") or "", st.get("undo") or "",
-                              getattr(node, "idempotency_key", "") or "", st["attempt"])
+            key = getattr(node, "idempotency_key", "") or ""
+            if st["status"] == "authorized":
+                _record_uncertain(rt, m, node_id, st.get("capability") or "", st.get("undo") or "", key, st["attempt"])
+            else:
+                _release_unsent(rt, f"{m.id}:{node_id}:undo:a{st['attempt']}")
+                reason = "not_sent: the process stopped before the compensating action was authorized"
+                rt.store.append(C.EV_FAILED, m.id, {"node_id": node_id, "capability": st.get("capability") or "", "undo": st.get("undo") or "",
+                                                    "attempt": st["attempt"], "idempotency_key": f"{key}:undo:{st['attempt']}",
+                                                    "reason": reason, "result": None})
+                rt.store.append("NodeCompensationFailed", m.id, {"node_id": node_id, "undo": st.get("undo") or "", "reason": reason, "result": None})
             found = True
         finally:
             lock.release()
     if found:
         settle(rt, m, plan)
     return found
+
+
+record_unrecorded = recover_unfinished
 
 
 def _retry_asked(events, node_id: str) -> bool:
@@ -749,16 +770,19 @@ def intervene(rt, m, action: str, *, actor: str, reason: str = "", node_id: str 
             raise InterventionError("no failed compensation is retryable (none failed, or max attempts reached: "
                                     "acknowledge instead)")
         released = []
-        for nid in retryable:           # a person who retries an undo that may have run says it did not: its reservation is returned
+        for nid in retryable:
+            # A person who retries an undo that failed without a clear answer (no record, or an error that does not say whether it took
+            # effect) says it did not take effect: its reservation is returned so the retry fits the limit the owner sized. The earlier
+            # attempt stays on the record: its failure, this list and an annotation on the reservation say what was released and by whom.
             v = folded[nid]
             lease_id = f"{m.id}:{nid}:undo:a{v['attempt']}"
             rec = rt.authority.lease(lease_id) if rt.authority is not None else None
-            if v.get("uncertain") and rec is not None and rec["state"] in ("dispatched", "unknown") \
-                    and rt.authority.reconcile(lease_id, executed=False):
+            if rec is not None and rec["state"] in ("dispatched", "unknown") and rt.authority.reconcile(lease_id, executed=False):
+                rt.authority.annotate(lease_id, reconcile_status="released_by_person_retry", released_by=actor, released_reason=reason[:200])
                 released.append(lease_id)
         rt.store.append("CompensationRetryRequested", m.id, {"actor": actor, "reason": reason, "node_ids": retryable,
                                                              "at": now, **({"released_reservations": released} if released else {}), **who})
-        run_saga(rt, m, plan, authorizer)
+        rt._run_compensation(m, plan, authorizer)
     elif action == "approve":
         v = folded.get(node_id or "")
         if not v or v["status"] != "approval_required":
@@ -781,9 +805,9 @@ def intervene(rt, m, action: str, *, actor: str, reason: str = "", node_id: str 
         rt.store.append(C.EV_APPROVED, m.id, {
             "node_id": node_id, "mission_id": m.id, "undo": node.undo, "attempt": v["attempt"],
             "inputs_sha256": digest, "approver": actor, "reason": reason, "at": now, "exp": now + APPROVAL_TTL_S, **who})
-        run_saga(rt, m, plan, authorizer)
+        rt._run_compensation(m, plan, authorizer)
     elif action in ("acknowledge", "verify_manually"):
-        want = ("failed", "approval_required", "executed_unverified", "skipped", "denied") if action == "acknowledge" \
+        want = ("failed", "approval_required", "executed_unverified", "skipped", "denied", "authorized", "requested") if action == "acknowledge" \
             else ("executed_unverified",)
         targets = [n for n, v in folded.items() if v["status"] in want and (node_id is None or n == node_id)]
         if not targets:
@@ -820,6 +844,10 @@ def attention_items(rt, mission_id: str) -> list[dict]:
                                  + f"run '{v.get('undo')}' (attempt {v['attempt']}) with exactly these inputs",
                           "undo": v.get("undo"), "inputs": p.get("undo_inputs"),
                           "inputs_sha256": p.get("inputs_sha256"), "decisions": ["approve_compensation", "acknowledge"]})
+        elif v["status"] in ("authorized", "requested"):
+            items.append({**base, "kind": "compensation_interrupted", "title": f"Compensation was interrupted: {v.get('undo')}",
+                          "why": "the process stopped around the undo; a retry or an acknowledge records what happened first",
+                          "decisions": ["retry_compensation", "acknowledge"]})
         elif v["status"] == "failed":
             exhausted = v["attempts"] >= C.max_attempts()
             items.append({**base, "kind": "compensation_failed", "title": f"Compensation failed: {v.get('undo')}",

@@ -821,8 +821,8 @@ class MissionRuntime:
         if not any(e.get("type") == "SchedulerConfigured" for e in self.repo.timeline(mission_id)):
             self.store.append("SchedulerConfigured", m.id, self.scheduler_config())
         self._settle_recorded(m)
-        from .compensation_runner import record_unrecorded  # noqa: PLC0415
-        if record_unrecorded(self, m, plan):                     # a saga stopped around a call: a person decides, nothing runs on
+        from .compensation_runner import recover_unfinished  # noqa: PLC0415
+        if recover_unfinished(self, m, plan):                     # a saga stopped around a call: a person decides, nothing runs on
             self._fail(m, plan, reason="a compensating action has no recorded result")
             return m
         handled: set = set()                      # dispatched-without-outcome nodes this call already dealt with
@@ -2423,6 +2423,11 @@ class MissionRuntime:
         from .compensation_runner import run_saga  # noqa: PLC0415
         run_saga(self, m, plan, authorizer)
 
+    def _run_compensation(self, m: Mission, plan: ExecutionPlan, authorizer=None) -> None:
+        """What a person's retry or approval of a compensation runs. The AOS-DD runtime adds the undo of an uncommitted effect."""
+        from .compensation_runner import run_saga  # noqa: PLC0415
+        run_saga(self, m, plan, authorizer)
+
     def _compensate_permission(self, scope: str) -> str:
         from ..evidence_query.authz import _SCOPE  # noqa: PLC0415
         if not isinstance(scope, str) or not _SCOPE.match(scope):
@@ -2459,9 +2464,9 @@ class MissionRuntime:
             key = self._authority_key(m)
             if key:
                 res = guard.check_compensation(key, m.tenant, node.capability, self._compensation_args(m, node))
-                if res.verdict is Verdict.DENY:
-                    # the mission's own authority refuses (revoked, expired, no grant): the one other thing that can allow an undo
-                    # is the owner's explicit undo authorization, which is its own envelope and never lifts anything here
+                if self._lapse_standin(key, res, m, node):
+                    # the mission's own authority has lapsed (revoked or expired) and nothing else of it refuses this undo: the owner's
+                    # explicit undo authorization, its own envelope, may stand in. It lifts nothing.
                     ukey = self._undo_key_for(m, node)
                     if ukey:
                         ures = guard.check_compensation(ukey, m.tenant, node.capability, self._compensation_args(m, node))
@@ -2469,12 +2474,6 @@ class MissionRuntime:
                             return ures, f"undo_authorization:{ukey}"
                 if res.rule != "no_authority":
                     return res, "envelope"
-            else:
-                ukey = self._undo_key_for(m, node)
-                if ukey:
-                    ures = guard.check_compensation(ukey, m.tenant, node.capability, self._compensation_args(m, node))
-                    if ures.allowed:
-                        return ures, f"undo_authorization:{ukey}"
         if self._production():
             return Decision(Verdict.DENY, "no_authority", "no authority envelope covers the compensation of this mission"), ""
         tp = self._active_test_policy()
@@ -2506,7 +2505,7 @@ class MissionRuntime:
                             "capability": node.undo, "forward_capability": node.capability, "side_effecting": True,
                             "idempotency_key": f"{node.idempotency_key}:undo:{attempt}", "tenant": m.tenant, "authority_key": k})
         res = take(key)
-        if not res.allowed and res.verdict.value == "deny":
+        if not res.allowed and self._lapse_standin(key, res, m, node):
             ukey = self._undo_key_for(m, node)
             if ukey:
                 ures = take(ukey)
@@ -2535,13 +2534,33 @@ class MissionRuntime:
                 found = None
         return found
 
+    def _lapse_standin(self, key: str, res, m: Mission, node) -> bool:
+        """May the undo authorization stand in for the mission's own authority, which refused with ``res``? Only when that authority lapsed
+        (revoked or expired) and would otherwise allow this undo: never for a ``forbidden`` entry, a missing grant, a resource scope or
+        any other refusal."""
+        from .authority import LAPSE_RULES  # noqa: PLC0415
+        return (res.verdict.value == "deny" and res.rule in LAPSE_RULES and node is not None
+                and self.authority.lapse_only(key, m.tenant, node.capability, self._compensation_args(m, node)))
+
     def _undo_key_for(self, m: Mission, node) -> str:
         """The envelope key of the undo authorization that covers this node's undo, or ''. It covers only effects the mission had
-        applied when it was issued."""
+        applied when it was issued. The log is not trusted for the key: it must be this mission's own (``undo:<mission>:<n>``), and the
+        stored envelope must be the one recorded (digest) and issued by the recorded person."""
         auth = self._undo_authorization(m.id)
         if not auth or node is None or node.id not in (auth.get("node_ids") or []):
             return ""
-        return str(auth["key"])
+        key = str(auth.get("key") or "")
+        prefix = f"undo:{m.id}:"
+        if not (key.startswith(prefix) and key[len(prefix):].isdigit()) or self.authority is None:
+            return ""
+        try:
+            env = self.authority.envelopes.get(key)
+        except Exception:  # noqa: BLE001 - an unreadable envelope is no authorization
+            return ""
+        if env is None or env.tenant != m.tenant or env.digest() != auth.get("envelope_digest") \
+                or env.principal != (auth.get("issuer") or {}).get("id"):
+            return ""
+        return key
 
     def authorize_undo(self, mission_id: str, *, principal, ceiling, reason: str, ttl_s: float = 3600.0,
                        scope: "str | None" = None) -> dict:
@@ -2555,6 +2574,7 @@ class MissionRuntime:
         for this mission's tenant, with a stated reason. Recorded in the mission log as ``UndoAuthorizationIssued``."""
         from .authority import AuthorityEnvelope, AutonomyBudget, COMPENSATE_PREFIX, Grant  # noqa: PLC0415
         from .compensation import max_attempts  # noqa: PLC0415
+        from .principal import is_person  # noqa: PLC0415
         from ..evidence_query.authz import allowed  # noqa: PLC0415
         if mission_id not in self._missions:
             raise KeyError(mission_id)
@@ -2565,6 +2585,7 @@ class MissionRuntime:
         if not 0 < float(ttl_s) <= 86400:
             raise ValueError("an undo authorization lasts at most 24 hours")
         with self._run_lock(mission_id):
+            self._require_execution_authority(mission_id, principal=principal)       # a rebuilt mission needs its resume grant first
             ident = self._operator_identity(mission_id, principal, "", "authorize_undo")
             if principal is None or not ident.get("authenticated"):
                 raise PrincipalRequired("authorize_undo: an authenticated person is required")
@@ -2576,7 +2597,7 @@ class MissionRuntime:
                 return CompensationNotAuthorized(f"{mission_id}: {why}")
             if not m.tenant or sc != str(m.tenant):
                 raise refuse("scope_tenant_mismatch")
-            if getattr(principal, "kind", "") != "user":
+            if not is_person(principal):
                 raise refuse("not_a_person")
             if ceiling is None or not allowed(ceiling, principal, self._undo_permission(sc)):
                 raise refuse("not_authorized")
@@ -2594,13 +2615,16 @@ class MissionRuntime:
                 usd += attempts * float(getattr(cost, "usd", 0.0) or 0.0)
                 tokens += attempts * float(getattr(cost, "tokens", 0) or 0)
             serial = sum(1 for e in self.store.for_mission(mission_id) if e.type == "UndoAuthorizationIssued") + 1
+            while self.authority.envelopes.get(f"undo:{mission_id}:{serial}") is not None:     # never replace an envelope another process put
+                serial += 1
             key = f"undo:{mission_id}:{serial}"
             env = AuthorityEnvelope(
                 tenant=m.tenant, principal=principal.id, mission_id=key, goal=f"undo of the applied effects of mission {mission_id}",
                 grants=tuple(Grant(COMPENSATE_PREFIX + cap, max_calls=attempts * count, covers_dynamic_risk=True)
                              for cap, count in sorted(per_cap.items())),
                 budget=AutonomyBudget(usd=usd, tokens=int(tokens), max_actions=attempts * len(nodes)),
-                policy_version="undo-1", issued_at=now, expires_at=now + float(ttl_s))
+                policy_version="undo-1", issued_at=now, expires_at=now + float(ttl_s),
+                revocation_epoch=self.authority.envelopes.epoch(m.tenant))      # current for the tenant, or a tenant-wide revocation would void it at birth
             self.authority.envelopes.put(env)
             rec = {"key": key, "issuer": ident["principal"], "reason": str(reason).strip()[:500], "issued_at": now,
                    "expires_at": env.expires_at, "node_ids": [n.id for n in nodes], "capabilities": sorted(per_cap),
@@ -2611,16 +2635,18 @@ class MissionRuntime:
     def revoke_undo_authorization(self, mission_id: str, *, principal, ceiling, reason: str, scope: "str | None" = None) -> dict:
         """Withdraw the mission's current undo authorization (the person and permission are the same as for issuing it). The envelope is
         revoked in the authority store, so it is refused from then on, and the withdrawal is recorded as ``UndoAuthorizationRevoked``."""
+        from .principal import is_person  # noqa: PLC0415
         from ..evidence_query.authz import allowed  # noqa: PLC0415
         if mission_id not in self._missions:
             raise KeyError(mission_id)
         with self._run_lock(mission_id):
+            self._require_execution_authority(mission_id, principal=principal)
             ident = self._operator_identity(mission_id, principal, "", "revoke_undo_authorization")
             if principal is None or not ident.get("authenticated"):
                 raise PrincipalRequired("revoke_undo_authorization: an authenticated person is required")
             m = self._missions[mission_id]
             sc = str(scope if scope is not None else (m.tenant or "default"))
-            if not m.tenant or sc != str(m.tenant) or getattr(principal, "kind", "") != "user" or ceiling is None \
+            if not m.tenant or sc != str(m.tenant) or not is_person(principal) or ceiling is None \
                     or not allowed(ceiling, principal, self._undo_permission(sc)):
                 self.store.append("UndoAuthorizationRefused", mission_id, {"principal": ident["principal"], "scope": sc[:64], "reason": "not_authorized",
                                                                            "action": "revoke"})
@@ -2672,6 +2698,8 @@ class MissionRuntime:
             self.store.append("CompensationOperatorRequested", mission_id, {
                 "principal": ident["principal"], "scope": sc, "reason": str(reason).strip()[:500], "node_id": node_id, "state": m.state.value})
             plan = self._plans[mission_id]
+            from .compensation_runner import recover_unfinished  # noqa: PLC0415
+            recover_unfinished(self, m, plan)
             seen = len(self.store.for_mission(mission_id))
             run_saga(self, m, plan, authorizer, FailurePolicy.COMPENSATE_DECLARED, node_id)
             sent = any(e.type == "CompensationAuthorized" for e in self.store.for_mission(mission_id)[seen:])
@@ -2697,6 +2725,10 @@ class MissionRuntime:
         ident = self._operator_identity(mission_id, principal, actor, f"compensation.{action}")
         if m.state not in (MissionState.COMPENSATION_FAILED, MissionState.FAILED):
             raise InterventionError(f"mission is {m.state.value}; compensation interventions apply to a failed mission")
+        if action in ("retry", "approve"):                  # these send: the replay boundary is checked before anything is reserved
+            self._require_execution_authority(mission_id)
+        from .compensation_runner import recover_unfinished  # noqa: PLC0415
+        recover_unfinished(self, m, self._plans[mission_id])      # an undo a stopped process left authorized or requested is resolved first
         # the route that called this authenticated the credential and applied its role rules: that is the operator's authority for a retry
         authorizer = _OperatorCompensation(principal, None, str(m.tenant or "default")) if principal is not None else None
         intervene(self, m, action, actor=ident.get("approver", ""), reason=reason, node_id=node_id, identity=ident, authorizer=authorizer)

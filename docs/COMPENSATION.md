@@ -182,19 +182,34 @@ with `_node = {node}:undo` so a signed token is bound to the compensation, never
   satisfies a `DENY`. The reservation is returned (released) when nothing was sent: the process stopped before the undo was dispatched,
   or the operator reports `not_applied`. A refusal is not an attempt: an undo refused by a full limit does not use up one of the
   attempts a person can retry with. An undo that may have been sent and has no recorded result is recorded as uncertain and keeps its
-  reservation counted; a person's `retry` of it says it did not happen, returns that reservation and sends the next attempt (the
-  `CompensationRetryRequested` record lists `released_reservations`). `acknowledge` and `verify_manually` leave the reservation as it
+  reservation counted; a person's `retry` of an undo that failed without a clear answer (no record, or an error that does not say whether it
+  took effect) says it did not take effect: that attempt's reservation is returned, so the retry fits the limit the owner sized, and the next
+  attempt is sent. The earlier attempt stays on the record (its failure, the `released_reservations` of the `CompensationRetryRequested`
+  event, and `reconcile_status: released_by_person_retry` on the reservation). A stop that left an undo `authorized` or `requested` is
+  resolved at the start of a run, of a person's `retry`/`approve`/`acknowledge`/`verify_manually`, and of `compensate()`: it is recorded as
+  uncertain (it may have been sent) or as a failure that sent nothing (reservation returned), and the needs-you list shows it
+  (`compensation_interrupted`). A `retry` or `approve` on a rebuilt mission needs its resume grant first, before anything is reserved. `acknowledge` and `verify_manually` leave the reservation as it
   is.
 * **A revocation is not lifted.** A revoked envelope stays revoked, whatever authority version is put after it: nothing a retry, an
   approval or a newer version does makes an undo run under it. The one other source of undo authority is the owner's explicit **undo
-  authorization**, `MissionRuntime.authorize_undo(mission_id, principal=, ceiling=, reason=, ttl_s=)`: issued by an authenticated person
-  (principal kind `user`) who holds `mission.<scope>.authorize_undo` on `ceiling`, for this mission's tenant. It is an envelope of its
+  authorization**, `MissionRuntime.authorize_undo(mission_id, principal=, ceiling=, reason=, ttl_s=)`: issued by a verified person, for
+  this mission's tenant, who holds `mission.<scope>.authorize_undo` on `ceiling`. A person is a principal of kind `user` that signed in
+  interactively (`method` `projects-sign-in`, see `principal.PERSON_METHODS`) and does not hold the `requester` role. A bearer token never
+  counts: the control tokens (`admin`, `approver:<tenant>`, `requester:<tenant>`), owner tokens and preauthorizations can be held by an
+  agent or a service, so a principal authenticated by one is refused (`not_a_person`). What remains: the kernel tells a session from a token,
+  not a person from a program driving that person's own signed-in session; and the `ceiling` is only as good as the caller that passes it. It is an envelope of its
   own (key `undo:<mission>:<n>`, stored and reserved in the same authority store and ledger) with `compensate:<capability>` grants for the
   capabilities of the steps the mission has applied and no other grant, so it allows no forward action; it names those steps; it expires
-  (at most 24 hours); it allows each undo as many calls as its attempts. It is checked only when the mission's own authority refuses an
-  undo, it is recorded as `UndoAuthorizationIssued` (issuer, reason, steps, expiry, digest), and `revoke_undo_authorization(...)` (same
+  (at most 24 hours); it allows each undo as many calls as its attempts. It is checked only when the mission's own authority has
+  **lapsed** (revoked, including a tenant-wide revocation, or expired, including an ancestor's) and would otherwise allow that undo: it never
+  stands in for a `forbidden` entry, a missing `compensate:` grant, a resource scope or any other refusal. It is issued with the tenant's
+  current revocation epoch, so a tenant-wide revocation made earlier does not void it. The log is not trusted for its key: the recorded key
+  must be `undo:<this mission>:<n>`, the stored envelope must have the recorded digest and be issued by the recorded person. Issuing and
+  revoking it need the same replay authority as `compensate()` on a rebuilt mission. Record: it is recorded as `UndoAuthorizationIssued` (issuer, reason, steps, expiry, digest), and `revoke_undo_authorization(...)` (same
   person and permission) revokes it and records `UndoAuthorizationRevoked`; issuing another is a new authorization with a new key.
-  Refused requests are recorded as `UndoAuthorizationRefused`. It covers plan steps the mission had applied; the effects of fork
+  Refused requests are recorded as `UndoAuthorizationRefused` (one record per refused call; nothing limits those yet).
+  A revocation of the authorization between an undo's reservation and its send does not stop that send, the same window the mission's own
+  authority has. Two processes issuing at once cannot take the same key (the next free serial is used) but are not otherwise serialized. It covers plan steps the mission had applied; the effects of fork
   branches are not covered. The `ceiling` argument is the permission plane's answer for the caller, as for `compensate()`: the code
   that calls `authorize_undo` (a control-plane route, once there is one) is responsible for passing the real one. It is a Python API;
   no HTTP route issues it yet. Where no undo

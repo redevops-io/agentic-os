@@ -283,6 +283,10 @@ class AosddMissionRuntime(MissionRuntime):
         self._undo_uncommitted(m, plan, authorizer)
         super()._saga(m, plan, world, authorizer=authorizer)
 
+    def _run_compensation(self, m, plan, authorizer=None) -> None:
+        self._undo_uncommitted(m, plan, authorizer)             # a person's retry reaches the uncommitted effect too
+        super()._run_compensation(m, plan, authorizer)
+
     def _undo_uncommitted(self, m, plan, authorizer=None) -> None:
         status = self.repo.node_status(m.id)
         plan_d = self.svc.plan_for(m.id)
@@ -297,8 +301,10 @@ class AosddMissionRuntime(MissionRuntime):
                 continue
             undo = UNDO[node.capability]
             prior = C.fold_compensation(self.store.for_mission(m.id)).get(node.id) or {}
-            if prior.get("status") in ("authorized", "executed_unverified", "compensated", "acknowledged") or prior.get("uncertain"):
-                continue                      # an undo that may have been sent, or that is already recorded, is not sent again here
+            from ...mission.compensation_runner import _retry_asked  # noqa: PLC0415
+            if prior.get("status") in ("authorized", "executed_unverified", "compensated", "acknowledged") \
+                    or (prior.get("uncertain") and not _retry_asked(self.store.for_mission(m.id), node.id)):
+                continue                      # an undo that may have been sent, or that is already recorded, is sent again only on a person's retry
             attempt = int(prior.get("attempts") or 0) + 1
             key = f"{node.idempotency_key}:undo:{attempt}"
             base = {"node_id": node.id, "capability": node.capability, "undo": undo, "idempotency_key": key, "attempt": attempt}

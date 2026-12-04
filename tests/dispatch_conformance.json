@@ -1611,7 +1611,7 @@
      }
     },
     "forward": "applied",
-    "history": "denied",
+    "history": null,
     "revoked_before_request": true,
     "undo_authorization": true
    },
@@ -1647,7 +1647,7 @@
      }
     },
     "forward": "applied",
-    "history": "denied",
+    "history": null,
     "revoked_before_request": true,
     "newer_version": true
    },
@@ -1696,6 +1696,81 @@
      "state": "released"
     },
     "why": "nothing was applied, so the undo's reservation is returned"
+   }
+  },
+  {
+   "id": "DS-C19",
+   "title": "revoked authority that also forbids the undo, owner issues an undo authorization, retry",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      },
+      {
+       "capability": "compensate:w.*"
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     },
+     "forbidden": [
+      "compensate:w.*"
+     ]
+    },
+    "forward": "applied",
+    "history": null,
+    "revoked_before_request": true,
+    "undo_authorization": true
+   },
+   "request": "retry",
+   "expect": {
+    "decision": "refuse",
+    "rule": "revoked",
+    "sends": 0,
+    "reservation": {
+     "attempt": 1,
+     "state": "none"
+    },
+    "why": "the undo authorization stands in for a revoked or expired authority only, never for a forbidden undo"
+   }
+  },
+  {
+   "id": "DS-C20",
+   "title": "expired authority, owner issues an undo authorization, retry",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      },
+      {
+       "capability": "compensate:w.*"
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "forward": "applied",
+    "history": null,
+    "expired_before_request": true,
+    "undo_authorization": true
+   },
+   "request": "retry",
+   "expect": {
+    "decision": "dispatch",
+    "rule": null,
+    "sends": 1,
+    "reservation": {
+     "attempt": 1,
+     "state": "settled"
+    },
+    "why": "an expired authority is the other lapse the undo authorization may stand in for"
    }
   }
  ]

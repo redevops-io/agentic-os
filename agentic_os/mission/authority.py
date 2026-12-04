@@ -40,6 +40,9 @@ CONTRACT_VERSION = "mission-authority/v1"
 #: Compensation (an undo) is authorised by its own grants: ``compensate:<forward capability>``. A forward grant, even a bare
 #: ``*``, does not cover it (see ``AuthorityGuard.check_compensation``).
 COMPENSATE_PREFIX = "compensate:"
+#: the only refusals the owner's undo authorization may stand in for: the authority lapsed (revoked or expired). Never a ``forbidden`` entry,
+#: a missing grant, a resource scope or any other refusal.
+LAPSE_RULES = frozenset({"revoked", "expired", "ancestor_revoked", "ancestor_expired"})
 
 
 # ── selector grammar ────────────────────────────────────────────────────────────────────────────────
@@ -1298,6 +1301,22 @@ class AuthorityGuard:
             return Decision(Verdict.DENY, "wall_clock_exhausted", "the mission's time allowance is used up",
                             {"extend_budget": {"wall_clock_s": True}}, dec.envelope_digest)
         return dec
+
+    def lapse_only(self, mission_id: str, tenant: str, capability: str, arguments: "Mapping[str, Any] | None" = None) -> bool:
+        """Would this authority allow the undo of ``capability`` were it not revoked or expired? False when its own scope refuses it (a
+        ``forbidden`` entry, no grant, a resource outside the granted ones) or it cannot be read. Nothing is reserved."""
+        try:
+            env = self.envelopes.get(mission_id)
+            if env is None or env.tenant != tenant:
+                return False
+            now = self.clock()
+            epoch = self.envelopes.epoch(env.tenant)
+            view = replace(env, grants=tuple(g for g in env.grants if g.capability.startswith(COMPENSATE_PREFIX)),
+                           expires_at=now + 60.0, revocation_epoch=epoch)
+            action = Action(capability=COMPENSATE_PREFIX + capability, arguments=dict(arguments or {}), risk_tier=1, side_effecting=True)
+            return evaluate(view, action, now=now, current_epoch=epoch).verdict is not Verdict.DENY
+        except (IntegrityError, SelectorError):
+            return False
 
     def check_compensation(self, mission_id: str, tenant: str, capability: str, arguments: "Mapping[str, Any] | None" = None) -> Decision:
         """May the undo of ``capability`` run RIGHT NOW? Only grants whose capability starts with ``compensate:`` are considered (so a

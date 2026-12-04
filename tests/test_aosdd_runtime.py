@@ -741,3 +741,33 @@ def test_an_uncommitted_effect_is_undone_under_a_reservation_that_is_recorded_be
     sent = env.stack.count("erpnext", "DELETE")
     r.rt._undo_uncommitted(r.rt._missions[mid], r.rt._plans[mid])
     assert env.stack.count("erpnext", "DELETE") == sent
+
+
+class _Stopped(BaseException):
+    """The process is gone."""
+
+
+def test_an_interrupted_uncommitted_undo_is_resolved_and_a_persons_retry_reaches_it(env):
+    from agentic_os.mission.compensation_runner import recover_unfinished
+    env.stack.on_effect("erpnext", "POST", "/api/resource/Quotation", lambda st: [q for q in st.quotations.values() if q.get("title", "").startswith("AOSDD-")][0].update(grand_total=1.0))
+    r = env.runner()
+    mid = r.submit("UNDO-STOP", REF, principal=REQ)
+    real = r.rt.store.append
+
+    def append(type, mission_id, payload):
+        if type == "CompensationAuthorized":
+            r.rt.store.append = real
+            raise _Stopped("reserved, not yet authorized")
+        return real(type, mission_id, payload)
+    r.rt.store.append = append
+    with pytest.raises(_Stopped):
+        r.approve_plan(mid, r.plan(mid)["plan_sha256"], principal=APP)
+    m, plan = r.rt._missions[mid], r.rt._plans[mid]
+    node = next(n for n in plan.graph.nodes if n.capability == "aosdd.erpnext.quotation_draft")
+    assert r.rt.authority.lease(f"{mid}:{node.id}:undo:a1")["state"] == "reserved"          # the reservation a stop left
+    sent = env.stack.count("erpnext", "DELETE")
+    assert recover_unfinished(r.rt, m, plan)                                                  # recorded as a failure that sent nothing, reservation returned
+    assert r.rt.authority.lease(f"{mid}:{node.id}:undo:a1")["state"] == "released" and env.stack.count("erpnext", "DELETE") == sent
+    r.rt._run_compensation(m, plan)                                                           # what a person's retry runs: it reaches the uncommitted effect
+    assert env.stack.count("erpnext", "DELETE") == sent + 1
+    assert r.rt.authority.lease(f"{mid}:{node.id}:undo:a2")["state"] == "settled"

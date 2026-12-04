@@ -337,7 +337,8 @@ independently of the implementation language.
 * **Undo.** An undo that was authorized and has no recorded result is recorded as uncertain (`outcome_unknown`) and is not sent again on its own: the
   next `run()` records it and ends the mission `COMPENSATION_FAILED`, where a person retries or acknowledges it. When the ledger shows it was never
   dispatched, or the operator reports `not_applied`, nothing was sent: its reservation is returned and the next saga may retry. A person's `retry` of an
-  undo that may have been sent returns that attempt's reservation. A refusal is not an attempt.
+  undo that failed without a clear answer returns that attempt's reservation. A stop that left an undo authorized or requested is resolved by the next run, retry or
+  `compensate()`. A refusal is not an attempt.
 
 What is **not** guaranteed:
 
@@ -1005,9 +1006,11 @@ dispatch; a person's credential or approval adds a condition and never replaces 
 operator action for steps a mission already applied (it does not override a denied, revoked or exhausted envelope): an authenticated principal for the mission's tenant, the permission
 `mission.<scope>.compensate` on a ceiling (checked on entry and before each step), a stated reason, and `grant_resume` for a rebuilt
 mission. A revocation is not lifted by a newer authority version, a retry or an approval. The only other source of undo authority is the
-owner's explicit **undo authorization** (`MissionRuntime.authorize_undo`): a separate envelope issued by an authenticated person holding
-`mission.<scope>.authorize_undo`, for one mission and the steps it had applied, with `compensate:` grants only (it allows no forward
-action), expiring within 24 hours, reserved in the same ledger, recorded in the mission log and revocable. See
+owner's explicit **undo authorization** (`MissionRuntime.authorize_undo`): a separate envelope issued by a verified person (an interactive
+sign-in, not a bearer token that an agent can hold) holding `mission.<scope>.authorize_undo`, for one mission and the steps it had applied,
+with `compensate:` grants only (it allows no forward action), expiring within 24 hours, reserved in the same ledger, recorded in the
+mission log and revocable. It stands in only for an authority that was revoked or has expired, never for a `forbidden` entry, a missing
+grant or any other refusal. See
 [COMPENSATION.md](COMPENSATION.md) sections 4 and 11. Tests: `tests/test_compensation_authority.py`,
 `tests/test_compensation_dispatch.py`, `tests/test_compensation_undo_authority.py`.
 
