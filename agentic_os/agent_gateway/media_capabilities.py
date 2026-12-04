@@ -24,6 +24,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 from agentic_os.governed_writes import authorization, media
 from agentic_os.governed_writes.actions import ACTIONS
 from agentic_os.governed_writes.apps import NotApplied, OutcomeUnknown
+from agentic_os.mission.types import IDEMPOTENCY_PROVIDER_ENFORCED
 
 from . import app_record_capabilities as records
 from .contracts import ApprovalPolicy, CapabilityKind, CapabilityManifest, DataClass, RiskTier
@@ -127,7 +128,9 @@ def manifests() -> Tuple[CapabilityManifest, ...]:
     def write(name, text, grant, schema, provider):
         keyed = {**schema, "properties": {**schema["properties"], "idempotency_key": records._KEY}, "required": [*schema["required"], "idempotency_key"]}
         return CapabilityManifest(name, text, CapabilityKind.DIRECT, permissions=(grant,), risk_tier=RiskTier.BOUNDED_WRITE, side_effecting=True,
-                                  approval_policy=ApprovalPolicy.AUTO, idempotent=True, provider=provider, input_schema=keyed,
+                                  approval_policy=ApprovalPolicy.AUTO, idempotent=True,
+                                  idempotency=IDEMPOTENCY_PROVIDER_ENFORCED if name in ACTIONS else "",      # a proposal: governed writes holds its key
+                                  provider=provider, input_schema=keyed,
                                   data_classes=(DataClass.CUSTOMER_CONTENT,))
 
     post, generate = ACTIONS["social.request_post"], ACTIONS["media.request_generate"]

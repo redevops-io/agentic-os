@@ -22,6 +22,7 @@ from agentic_os import financial_access
 from agentic_os.governed_writes import authorization
 from agentic_os.governed_writes.actions import ACTIONS, APP_GRANTS
 from agentic_os.governed_writes.apps import ERP_DOCTYPES, NotApplied, OutcomeUnknown
+from agentic_os.mission.types import IDEMPOTENCY_PROVIDER_ENFORCED
 
 from .contracts import ApprovalPolicy, CapabilityKind, CapabilityManifest, DataClass, GatewayPrincipal, RiskTier
 from .registry import CapabilityRegistry, HandlerResult
@@ -100,7 +101,7 @@ def manifests() -> Tuple[CapabilityManifest, ...]:
                          f"follow it with {status_tool(action.app)}",
             CapabilityKind.DIRECT, permissions=(APP_GRANTS[action.app],), risk_tier=RiskTier.BOUNDED_WRITE, side_effecting=True,
             # the gateway adds no second approval: the person's decision is the Mission Runtime's gate on the request itself
-            approval_policy=ApprovalPolicy.AUTO, idempotent=True, provider=action.app, input_schema=schema,
+            approval_policy=ApprovalPolicy.AUTO, idempotent=True, idempotency=IDEMPOTENCY_PROVIDER_ENFORCED, provider=action.app, input_schema=schema,
             data_classes=(DataClass.INTERNAL,)))
     return tuple(out)
 

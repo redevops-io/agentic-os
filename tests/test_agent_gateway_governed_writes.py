@@ -232,3 +232,12 @@ def test_the_agents_tenant_must_hold_the_financial_grant_too(world, monkeypatch)
     limits["acme"]["policy_refs"].append("egress:financial:erpnext")
     monkeypatch.setenv("AGENTIC_OS_TENANT_LIMITS", json.dumps(limits))
     assert invoke(c, agent(["erp.read", "egress:financial"]), "erp.get_record", **INVOICE)["status"] == "ok"
+
+
+def test_only_proposals_held_by_governed_writes_are_declared_so():
+    from agentic_os.agent_gateway import (
+        app_definition_capabilities, app_record_capabilities, economics_capabilities, market_capabilities, media_capabilities)
+    from agentic_os.governed_writes.actions import ACTIONS
+    found = [m for mod in (app_definition_capabilities, app_record_capabilities, economics_capabilities, market_capabilities, media_capabilities)
+             for m in mod.manifests() if m.side_effecting]
+    assert {m.name for m in found if m.idempotency} == {m.name for m in found if m.name in ACTIONS} != set()

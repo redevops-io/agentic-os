@@ -33,6 +33,7 @@ from agentic_os.economics.contracts import Extraction
 from agentic_os.economics.erpnext_events import extract
 from agentic_os.governed_writes import authorization, payment_correction
 from agentic_os.governed_writes.actions import ACTIONS
+from agentic_os.mission.types import IDEMPOTENCY_PROVIDER_ENFORCED
 
 from . import app_record_capabilities as records
 from .contracts import ApprovalPolicy, CapabilityKind, CapabilityManifest, DataClass, GatewayPrincipal, RiskTier
@@ -74,7 +75,7 @@ def manifests() -> Tuple[CapabilityManifest, ...]:
         CapabilityManifest(CORRECTION, f"{action.description}. This only PROPOSES it: a person must approve before anything changes; "
                                        "follow it with economics.request_status",
                            CapabilityKind.DIRECT, permissions=(PROPOSE,), risk_tier=RiskTier.BOUNDED_WRITE, side_effecting=True,
-                           approval_policy=ApprovalPolicy.AUTO, idempotent=True, provider="erpnext",
+                           approval_policy=ApprovalPolicy.AUTO, idempotent=True, idempotency=IDEMPOTENCY_PROVIDER_ENFORCED, provider="erpnext",
                            input_schema={**action.input_schema, "properties": {**action.input_schema["properties"], "idempotency_key": records._KEY},
                                          "required": [*action.input_schema["required"], "idempotency_key"]},
                            data_classes=(DataClass.INTERNAL,)),

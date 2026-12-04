@@ -33,10 +33,10 @@ def grant(store, now):
                                 budget=AutonomyBudget(usd=5, max_actions=50)))
 
 
-def gateway(guard, handler, **kw):
+def gateway(guard, handler, declares="", **kw):
     reg = CapabilityRegistry()
     reg.register(CapabilityManifest("billing.refund", "refund", CapabilityKind.DIRECT, permissions=("billing.refund",),
-                                    risk_tier=RiskTier.BOUNDED_WRITE, side_effecting=True, provider="p"), handler)
+                                    risk_tier=RiskTier.BOUNDED_WRITE, side_effecting=True, idempotency=declares, provider="p"), handler)
 
     class Approved:
         def is_satisfied(self, request, manifest):
@@ -96,6 +96,13 @@ def test_different_arguments_under_the_same_key_are_a_conflict_after_a_restart(w
     w.start()[0].invoke(request())
     r = w.start()[0].invoke(request(amount=41))
     assert r.status is GatewayStatus.ERROR and r.error == "idempotency_conflict" and len(w.sends) == 1
+
+
+def test_a_capability_whose_own_store_enforces_the_key_is_asked_again(w):
+    assert w.start(declares="provider-enforced")[0].invoke(request()).ok
+    assert w.start(declares="provider-enforced")[0].invoke(request()).ok and len(w.sends) == 2      # it answers with what it already has
+    assert w.start(declares="marker-reconciled")[0].invoke(request("k2")).ok                        # nothing else is exempt
+    assert w.start(declares="marker-reconciled")[0].invoke(request("k2")).decision.reason == "authority:already_executed"
 
 
 def test_another_key_is_another_action(w):

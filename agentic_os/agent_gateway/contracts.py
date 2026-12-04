@@ -106,6 +106,9 @@ class CapabilityManifest:
     idempotent: bool = False
     provider: str = ""                          # app/provider a DIRECT write maps to (for the envelope)
     compensation: str = ""                      # capability that reverses this one (Phase 5 undo window)
+    #: "provider-enforced" (mission/types.py): what the handler calls enforces the idempotency key durably itself, so a repeat returns the
+    #: existing outcome. The gateway then lets a repeat through; for any other write it refuses one that has executed.
+    idempotency: str = ""
 
     def __post_init__(self) -> None:
         if not self.name or " " in self.name:

@@ -264,8 +264,10 @@ class AgentGateway:
             ordinary = manifest.effective_approval_policy is ApprovalPolicy.REQUIRED
             # A keyed write is reserved as an attempt of that call, so once it has executed it is refused here: after a restart, from
             # another process on the same ledger, and after the idempotency store has forgotten its result.
-            once = (normalise_key(request.idempotency_key)
-                    if request.idempotency_key and manifest.side_effecting and manifest.kind is CapabilityKind.DIRECT else "")
+            # Not where the capability's own store enforces the key: there a repeat returns the existing outcome.
+            from agentic_os.mission.types import automatic_retry_allowed   # noqa: PLC0415
+            once = (normalise_key(request.idempotency_key) if request.idempotency_key and manifest.side_effecting
+                    and manifest.kind is CapabilityKind.DIRECT and not automatic_retry_allowed(manifest.idempotency) else "")
             adec = self.authority.authorize(key, gp.tenant, Action(
                 capability=request.capability, arguments=dict(request.arguments), risk_tier=int(tier),
                 side_effecting=bool(manifest.side_effecting)), Standing() if ordinary else None,
