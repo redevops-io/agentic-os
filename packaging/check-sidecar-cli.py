@@ -25,6 +25,7 @@ CASES = [  # (args, expected exit, which stream holds the usage)
     (["serve", "--bogus"], 2, "stderr"), (["serve", "extra"], 2, "stderr"), (["bootstrap", "--x"], 2, "stderr"),
     (["SERVE"], 2, "stderr"), ([""], 2, "stderr"), (["--exit-on-stdin-eof"], 2, "stderr"),
     (["extract-text"], 2, "stderr"), (["extract-text", "--help"], 0, "stdout"),
+    (["records"], 2, "stderr"), (["records", "--help"], 0, "stdout"), (["records", "frobnicate"], 2, "stderr"),
 ]
 
 

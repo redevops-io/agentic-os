@@ -973,7 +973,10 @@ refused until they pass one, or, outside production, until their runtime has a t
   optionally an HMAC with `AGENTIC_OS_ANCHOR_KEY`). Opening a log whose records are fewer than the anchor vouches for, or whose prefix does not
   hash to the anchored head (a re-chained edit), raises `LogIntegrityError` (or opens read-only with `strict=False`); `rehydrate` refuses to rebuild
   a mission from a log that fails `check_integrity()`. A log ahead of its anchor (a stop between append and anchor) is accepted and caught up.
-  Tests: `tests/test_event_log_anchor.py`.
+  An anchor that is missing after the store has used it, damaged or in disagreement is never replaced by a later append: the append is
+  refused. The approval ledger of governed writes also requires its anchor from the start; a ledger that never had one is adopted only by the
+  explicit `agentic-os ledger adopt-checkpoint` ([approval store recovery](APPROVAL_STORE_RECOVERY.md#a-ledger-that-never-had-a-checkpoint)).
+  Tests: `tests/test_event_log_anchor.py`, `tests/test_ledger_checkpoint.py`.
 * **The check is mandatory** (`integrity.require_integrity`). The mission runtime replays, resumes, approves, reconciles, compensates and
   dispatches only from a store that proves its log's integrity at that moment; the goal loop, the governed installs, and an uninstall that reads
   what to remove from the log, do the same before they act. Refused, in every execution profile and with the reason: a store with no `check_integrity` (including a wrapper that does

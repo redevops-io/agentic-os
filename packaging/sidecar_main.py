@@ -7,6 +7,9 @@ Commands (fail closed: anything else prints the usage on stderr and exits 2 WITH
                `--exit-on-stdin-eof`: shut down cleanly when stdin reaches EOF (the launcher
                keeps the write end of that pipe open for as long as it lives)
     bootstrap  device-readiness / one-click install brain (posture + LLM + install)
+    records adopt-checkpoint [--confirm SHA256 --by NAME]
+               operator recovery for an approval ledger that has no checkpoint (docs/APPROVAL_STORE_RECOVERY.md): shows what would
+               be trusted, adopts only with --confirm; starts no server and decides nothing
     extract-text PATH [--max-bytes N]
                print one JSON object (the text extracted from one file, or why not) and exit; starts no server. The knowledge
                indexer re-executes the sidecar with this command to parse PDF and DOCX files in a disposable child process
@@ -73,6 +76,9 @@ commands:
   agent connect|list|disconnect|status
                                 connect an external agent (Claude Desktop, Gemini CLI, a local model) to this installation with
                                 its own scoped, expiring credential; list or revoke them (agent --help for the options)
+  records adopt-checkpoint [--confirm SHA256 --by NAME]
+                                recovery for an approval ledger that has no checkpoint: shows what would be trusted and changes
+                                nothing until --confirm (records adopt-checkpoint --help)
   extract-text PATH [--max-bytes N]
                                 print the text extracted from one file as a JSON object (used internally to parse documents in a
                                 disposable child process; starts nothing)
@@ -85,7 +91,7 @@ SERVE_FLAGS = ("--exit-on-stdin-eof",)
 
 
 def parse_args(argv):
-    """Pure parser. Returns (action, flags): action is one of "serve", "bootstrap", "agent", "extract-text", "help" (usage on stdout, exit 0) or
+    """Pure parser. Returns (action, flags): action is one of "serve", "bootstrap", "agent", "records", "extract-text", "help" (usage on stdout, exit 0) or
     "error" (usage on stderr, exit 2). Nothing here touches the filesystem, a socket or any stream."""
     if not argv:
         return "error", ()
@@ -100,6 +106,11 @@ def parse_args(argv):
         # connect, list or disconnect an external agent (agentic_os/local_agents.py). Its own arguments are parsed there; like the
         # other commands it starts no server and prints no launch code.
         return "agent", tuple(rest)
+    elif cmd == "records":
+        # one operator action on the saved records; its options are parsed by agentic_os/approval_stores.py. It starts no server.
+        if rest[:1] != ["adopt-checkpoint"]:
+            return ("help", ()) if rest[:1] and rest[0] in HELP_FLAGS else ("error", ())
+        return "records", tuple(rest[1:])
     elif cmd == "extract-text":
         # one file in, one JSON object out (agentic_os/knowledge/extract_worker.py parses and validates its own arguments).
         if any(a in HELP_FLAGS for a in rest[:1]):
@@ -147,6 +158,9 @@ def main(argv=None) -> int:
     if action == "agent":
         from agentic_os.local_agents import cli as _agent_cli
         return _agent_cli(list(flags))
+    if action == "records":
+        from agentic_os import approval_stores
+        return approval_stores.adopt_cli(list(flags))
     if action == "bootstrap":
         sys.argv = ["agentic_os.mission.bootstrap"]
         runpy.run_module("agentic_os.mission.bootstrap", run_name="__main__")

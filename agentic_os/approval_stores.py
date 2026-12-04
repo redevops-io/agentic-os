@@ -811,6 +811,178 @@ def journal_problem(path: str, opened: "Optional[Mapping[str, Tuple[int, int]]]"
     return f"{CORRECTIONS} is not a database" if head and head != b"SQLite format 3\x00" else ""
 
 
+# ── adopting a ledger that never had a checkpoint: an explicit operator action, never automatic ──────────────────
+#: the ledger record of an adoption. It is not about any request: its mission id is empty.
+ADOPTED = "CheckpointAdopted"
+
+CANNOT_TELL = ("This command cannot tell a ledger that never had a checkpoint from one whose checkpoint was deleted, and it cannot tell "
+               "whether records were removed from the end of either. Running it with --confirm is you vouching for this ledger.")
+
+
+@dataclass
+class Adoption:
+    ledger: str
+    refused: List[str] = field(default_factory=list)       # why nothing can be adopted; empty when it can
+    records: int = 0
+    unchained: int = 0                                      # records no hash covers: nothing shows they are unaltered
+    sha256: str = ""                                        # of the ledger as verified: what --confirm names
+    first: float = 0.0
+    last: float = 0.0
+    requests: List[Dict[str, Any]] = field(default_factory=list)
+    adopted: bool = False
+
+
+def _verify_ledger_for_adoption(path: str, found: Adoption) -> "List[Any]":
+    from .mission.store import MARKER_KEY, Event, verify_chain  # noqa: PLC0415
+    with open(path, "rb") as fh:
+        data = fh.read()
+    found.sha256 = hashlib.sha256(data).hexdigest()
+    if not data.endswith(b"\n"):
+        found.refused.append(f"{LEDGER} ends with an unfinished record")
+        return []
+    events, hashed_seen = [], False
+    for number, line in enumerate(data.splitlines(), 1):
+        try:
+            d = json.loads(line.decode("utf-8"))
+            if MARKER_KEY in d:
+                found.refused.append(f"{LEDGER} carries a format marker (line {number}): a sealed log is not adopted")
+                return []
+            e = Event(type=str(d["type"]), mission_id=str(d["mission_id"]), payload=d["payload"], seq=int(d["seq"]), ts=float(d["ts"]),
+                      prev=str(d.get("prev", "")), hash=str(d.get("hash", "")))
+        except (ValueError, KeyError, TypeError, AttributeError):
+            found.refused.append(f"{LEDGER} line {number} is not a complete ledger record")
+            return []
+        if e.seq != number:
+            found.refused.append(f"{LEDGER} line {number} is numbered {e.seq}: a record is missing, repeated or out of order")
+            return []
+        if hashed_seen and not e.hash:
+            found.refused.append(f"{LEDGER} line {number} has no hash although earlier records have one")
+            return []
+        hashed_seen = hashed_seen or bool(e.hash)
+        events.append(e)
+    chain = verify_chain(events)
+    if not chain.ok:
+        found.refused.append(f"{LEDGER}: {chain.reason} (record {chain.first_bad_seq})")
+        return []
+    found.records, found.unchained = len(events), chain.unchained
+    found.first, found.last = (events[0].ts, events[-1].ts) if events else (0.0, 0.0)
+    return events
+
+
+def inspect_adoption(env: Mapping[str, str]) -> Adoption:
+    """Whether the ledger of these settings can be given its first checkpoint, and what would be trusted. Changes nothing."""
+    paths = paths_from_env(env)
+    if not paths:
+        return Adoption("", [f"no approval records are configured: set {ENV_WRITES_DIR} or pass --writes-dir"])
+    ledger, anchor = paths[LEDGER], paths[ANCHOR]
+    found = Adoption(ledger)
+    if os.path.lexists(anchor):
+        found.refused.append(f"{ANCHOR} exists. This command never replaces a checkpoint, whatever state it is in")
+        return found
+    if _stat(ledger)[0] != "file" or not _stat(ledger)[1]:
+        found.refused.append(f"{LEDGER} is missing, empty or not a file: there is nothing to adopt")
+        return found
+    try:
+        events = _verify_ledger_for_adoption(ledger, found)
+    except OSError as e:
+        found.refused.append(f"{LEDGER} cannot be read ({type(e).__name__})")
+        return found
+    if found.refused:
+        return found
+    # everything the start check says, except the one thing this command is for
+    for p in inspect_startup(env).problems:
+        if not (p.store == ANCHOR and p.kind == MISSING):
+            found.refused.append(f"{p.store}: {p.says()}")
+    if found.refused:
+        return found
+    try:
+        with _Copy(paths[REQUESTS]) as copy:
+            db = sqlite3.connect(copy)
+            try:
+                db.row_factory = sqlite3.Row
+                found.requests = [dict(r) for r in db.execute("SELECT id, state, action, requester, created FROM requests ORDER BY created")]
+            finally:
+                db.close()
+    except (OSError, sqlite3.Error) as e:
+        found.refused.append(f"{REQUESTS} cannot be read ({type(e).__name__})")
+        return found
+    wrong = list_problem({r["id"]: r["state"] for r in found.requests}, events)
+    if wrong:
+        found.refused.append(wrong)
+    return found
+
+
+def adopt_checkpoint(env: Mapping[str, str], *, confirm: str, by: str) -> Adoption:
+    """Give a ledger that has no checkpoint its first one. ``confirm`` is the SHA-256 that :func:`inspect_adoption` showed, ``by`` the
+    person vouching. Verifies again, records the adoption in the ledger, writes the checkpoint. It reads the list and writes nothing
+    to it: nothing is approved, rejected, decided or run. Never called by the service."""
+    from .mission.store import EventStore  # noqa: PLC0415
+    found = inspect_adoption(env)
+    if found.refused:
+        return found
+    if not by.strip():
+        found.refused.append("name the person who vouches for this ledger (--by)")
+        return found
+    if confirm != found.sha256:
+        found.refused.append("--confirm does not name the ledger as it is now: look at it again and confirm what is shown")
+        return found
+    try:
+        store = EventStore(found.ledger, require_anchor=True)
+        store.adopt_anchor(confirm, ADOPTED, {
+            "by": by.strip()[:200], "at": time.time(), "records": found.records, "unchained_records": found.unchained,
+            "ledger_sha256": found.sha256, "waiting_requests": [r["id"] for r in found.requests if r["state"] == "pending"],
+            "statement": "an operator vouched for a ledger that had no checkpoint"})
+    except (OSError, IntegrityError) as e:
+        found.refused.append(f"nothing was adopted: {e}")
+        return found
+    found.adopted = True
+    return found
+
+
+def add_adoption_arguments(parser: Any) -> None:
+    parser.add_argument("--writes-dir", default=None, help=f"the folder that holds the approval records (default: ${ENV_WRITES_DIR})")
+    parser.add_argument("--confirm", default="", metavar="SHA256", help="adopt: the ledger digest this command showed you")
+    parser.add_argument("--by", default="", metavar="NAME", help="adopt: who vouches for the ledger (recorded in it)")
+
+
+def run_adoption(args: Any, env: "Optional[Mapping[str, str]]" = None) -> int:
+    """The ``adopt-checkpoint`` command. 0 adopted; 2 shown, nothing changed (no --confirm); 1 refused, nothing changed."""
+    env = dict(os.environ if env is None else env)
+    if args.writes_dir:
+        env[ENV_WRITES_DIR] = os.path.abspath(args.writes_dir)
+    found = adopt_checkpoint(env, confirm=args.confirm, by=args.by) if args.confirm else inspect_adoption(env)
+    out = sys.stdout.write
+    if found.refused:
+        out("Refused. Nothing was changed.\n")
+        for why in found.refused:
+            out(f"  - {why}\n")
+        out(f"See {DOC}.\n")
+        return 1
+    day = lambda t: time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(t))      # noqa: E731
+    out(f"Ledger:   {found.ledger}\n")
+    out(f"Records:  {found.records}, {day(found.first)} to {day(found.last)}\n")
+    out(f"Not covered by any hash: {found.unchained} record(s): nothing shows that these are unaltered.\n")
+    out(f"SHA-256:  {found.sha256}\n")
+    out(f"Requests in the list: {len(found.requests)}\n")
+    for r in found.requests:
+        out(f"  {r['id']}  {r['state']:<18} {r['action']}  asked by {r['requester']}\n")
+    out("The ledger's chain and its agreement with the list were checked. " + CANNOT_TELL + "\n")
+    if not found.adopted:
+        out(f"Nothing was changed. To adopt, with the app or service stopped and a copy of the folder kept:\n"
+            f"  ... adopt-checkpoint --confirm {found.sha256} --by YOUR-NAME\n")
+        return 2
+    out("Adopted: the adoption is recorded in the ledger and its checkpoint is written. Nothing was approved, rejected or run.\n")
+    return 0
+
+
+def adopt_cli(argv: "Sequence[str]") -> int:
+    """``redevops-sidecar records adopt-checkpoint``: the same command as ``agentic-os ledger adopt-checkpoint``."""
+    import argparse  # noqa: PLC0415
+    parser = argparse.ArgumentParser(prog="redevops-sidecar records adopt-checkpoint", description=CANNOT_TELL)
+    add_adoption_arguments(parser)
+    return run_adoption(parser.parse_args(list(argv)))
+
+
 # ── saying it ────────────────────────────────────────────────────────────────────────────────────────────────
 TITLE = "Agentic Apps did not start: the saved approval records are damaged or cannot be used."
 TITLE_DATA = "Agentic Apps did not start: a saved data file is damaged or cannot be used."

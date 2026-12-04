@@ -131,7 +131,8 @@ class EventStore:
     startup so a restart can rebuild every mission's state (the durability guarantee)."""
 
     def __init__(self, path: str | None = None, *, anchor: bool = True, anchor_path: str | None = None,
-                 anchor_key: "bytes | None" = None, strict: bool = True, expected_epoch: "str | None" = None):
+                 anchor_key: "bytes | None" = None, strict: bool = True, expected_epoch: "str | None" = None,
+                 require_anchor: bool = False):
         """``anchor``: keep a tail anchor next to the log (``<path>.anchor``, or ``anchor_path``): after every append the record
         count, last sequence and running head hash are replaced atomically, so records cut off the END of the log are detected when
         it is opened (see mission/integrity.py for what that does and does not protect against). ``anchor_key`` (default
@@ -140,7 +141,16 @@ class EventStore:
         accept it as it is.
 
         ``expected_epoch``: the log epoch this opener was written for (see ``seal_epoch``). A sealed log opens for use only when its
-        epoch is named here, and a log that does not carry the named epoch (an unsealed or restored older copy) is refused."""
+        epoch is named here, and a log that does not carry the named epoch (an unsealed or restored older copy) is refused.
+
+        An anchor this store has used and no longer finds, or one that no longer agrees with the log, stops every later append: it
+        is never made again by writing. ``require_anchor``: also refuse, from the start, a log that already holds records (more than
+        the one a crash before the first anchor leaves) and has no anchor. Such a log opens for reading; ``check_integrity`` fails and
+        appends are refused until the anchor is back (``adopt_anchor`` and ``reanchor`` are the explicit ways)."""
+        if require_anchor and not (path and anchor):
+            raise ValueError("require_anchor needs a file log with its anchor")
+        self._require_anchor = require_anchor
+        self._anchor_missing = False          # opened with require_anchor and no anchor: judged again at each write
         self._events: list[Event] = []
         self._seq = 0
         self._lock = threading.Lock()
@@ -175,8 +185,11 @@ class EventStore:
         self._opened_epoch = self.log_epoch
         if self._anchor is not None:
             self.integrity = self._check_anchor(rec, bad)
-        self.integrity = self._boundary_report() or self.integrity
-        if not self.integrity.ok and strict:
+        self._anchor_missing = (require_anchor and rec is None and bad is None and not self._shrunk and not self.integrity.ok)
+        boundary = self._boundary_report()
+        if boundary is not None:
+            self.integrity, self._anchor_missing = boundary, False
+        if not self.integrity.ok and strict and not self._anchor_missing:
             raise LogIntegrityError(f"{path}: {self.integrity.reason}")
 
     def _boundary_report(self) -> "IntegrityReport | None":
@@ -293,6 +306,9 @@ class EventStore:
         if rec is None:
             if self._anchor_seen:
                 return IntegrityReport(False, "invalid", "the log's anchor has disappeared since this store used it", n, 0)
+            if self._require_anchor and n > 1:
+                return IntegrityReport(False, "invalid", f"the log holds {n} records and has no anchor, so records cut off its end "
+                                                         "could not be detected", n, 0)
             return IntegrityReport(True, "unanchored", "no anchor yet: the first append creates one", n, 0)
         self._anchor_seen = True
         k = rec["count"]
@@ -419,24 +435,68 @@ class EventStore:
             self.reanchor()
         return self._append(MARKER_TYPE, "", {"format": LOG_FORMAT, "epoch": epoch}, marker=True)
 
+    def adopt_anchor(self, expected_sha256: str, type: str, payload: dict[str, Any]) -> Event:
+        """Write the FIRST anchor of a log that has none, over exactly the bytes whose SHA-256 the caller verified, and record that
+        in the log. It never replaces an anchor. This trusts the log as it is: only an explicit operator action may call it, because
+        a log that never had an anchor cannot be told apart from one whose anchor was removed."""
+        if not self._path or self._anchor is None:
+            raise IntegrityError("only a file log with an anchor can adopt one")
+        return self._append(type, "", payload, adopt=expected_sha256)
+
     def _refuse_write(self) -> None:
         """Raise when this log may not be written to. Caller holds ``_lock``."""
-        rep = self.integrity if not self.integrity.ok else self._boundary_report()
+        sticky = not self.integrity.ok and (self._shrunk or not self._anchor_missing)
+        rep = self.integrity if sticky else self._boundary_report()
         if rep is None:
             return
         hint = " (reanchor() accepts the log as it is)" if rep.status in ("truncated", "mismatch") and not self.log_epoch else ""
         raise LogIntegrityError(f"{self._path}: {rep.reason}; nothing was written{hint}")
 
-    def _append(self, type: str, mission_id: str, payload: dict[str, Any], *, marker: bool = False) -> Event:
+    def _refuse_without_anchor(self) -> None:
+        """Before a write: the anchor on disk must still be there (once used or required) and agree with the log. Writing would
+        otherwise make a new one over the log as it stands. Caller holds ``_lock`` and the file lock, and has read the tail."""
+        if self._anchor is None:
+            return
+        rec, bad = None, None
+        try:
+            rec = self._anchor.read()
+        except IntegrityError as e:
+            bad = e
+        rep = self._check_anchor(rec, bad)
+        if not rep.ok:
+            raise LogIntegrityError(f"{self._path}: {rep.reason}; nothing was written")
+
+    def _refuse_adoption(self, expected_sha256: str) -> None:
+        import hashlib  # noqa: PLC0415
+        if os.path.lexists(self._anchor.path):
+            raise LogIntegrityError(f"{self._path}: it has an anchor; adoption never replaces one")
+        boundary = self._boundary_report()
+        if self._shrunk or boundary is not None:
+            raise LogIntegrityError(f"{self._path}: {(boundary or self.integrity).reason}; nothing was written")
+        with open(self._path, "rb") as fh:
+            data = fh.read()
+        if hashlib.sha256(data).hexdigest() != expected_sha256:
+            raise LogIntegrityError(f"{self._path}: the log is not the one that was verified (it changed); nothing was written")
+
+    def _append(self, type: str, mission_id: str, payload: dict[str, Any], *, marker: bool = False,
+                adopt: "str | None" = None) -> Event:
         with self._lock:
-            self._refuse_write()
+            if adopt is None:
+                self._refuse_write()
+                if self._path and self._offset and not os.path.exists(self._path):
+                    self._read_tail()                  # reports the deletion
+                    self._refuse_write()               # and no empty log is made in its place
             if self._path:
                 # The exclusive inter-process lock is taken on the log file itself (no sidecar file), so
                 # read-only parent directories and single-file bind mounts work.
                 _files.touch_private(self._path)           # Windows: the log is created private, never under the parent's ACL
                 with open(self._path, "ab") as fh, _locks.locked(fh):     # flock on POSIX, LockFileEx on Windows; no lock means no append
                     self._read_tail()                      # see other writers' events first, so seq is global
-                    self._refuse_write()                   # cut or sealed behind us just now: nothing is written
+                    if adopt is None:
+                        self._refuse_write()               # cut or sealed behind us just now: nothing is written
+                        self._refuse_without_anchor()
+                    else:
+                        self._refuse_adoption(adopt)
                     size = os.fstat(fh.fileno()).st_size
                     prefix = b""
                     if size > self._offset:                # a torn partial record from a crashed writer
@@ -463,6 +523,8 @@ class EventStore:
                         self._opened_epoch, self._expected_epoch, self._sealed_here = self.log_epoch, None, True
                     if self._anchor is not None:
                         self._write_anchor()               # after the event is durable, inside the cross-process lock
+                    if adopt is not None and not os.path.exists(self._anchor.path):
+                        raise LogIntegrityError(f"{self._path}: the anchor could not be written")
             else:
                 self._seq += 1
                 ev = Event(type=type, mission_id=mission_id, payload=to_jsonable(payload), seq=self._seq)

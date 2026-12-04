@@ -23,6 +23,7 @@ on:
       - "packaging/sidecar_main.py"
       - "tests/test_approval_store_damage.py"
       - "tests/test_request_listed.py"
+      - "tests/test_ledger_checkpoint.py"
       - "tests/_crash_entry.py"
       - "tests/_unchecked_entry.py"
       - "tests/test_damaged_store_fixture.py"
@@ -70,4 +71,4 @@ jobs:
 
       - name: Every damage case
         shell: bash
-        run: uv run --no-sync python -m pytest -v -rs -p no:cacheprovider tests/test_approval_store_damage.py tests/test_request_listed.py tests/test_damaged_store_fixture.py
+        run: uv run --no-sync python -m pytest -v -rs -p no:cacheprovider tests/test_approval_store_damage.py tests/test_request_listed.py tests/test_ledger_checkpoint.py tests/test_damaged_store_fixture.py

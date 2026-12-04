@@ -51,10 +51,20 @@ MISSION_EVENT_PATH=/var/lib/agentic-os/events.jsonl   # a NEW file, in a directo
 Reinstall the earlier version and restore your earlier settings. The Postgres table or DuckDB file is unchanged apart from any
 records the newer version appended to it. Missions created in a JSONL log stay in that log.
 
+### Approval records without a checkpoint
+
+If your approval ledger (`events.jsonl`) was made by a build that wrote no checkpoint beside it (`events.jsonl.anchor`), decisions and new
+proposals are refused, and the desktop app does not start. Nothing adopts such a ledger automatically. Decide what is waiting **before**
+upgrading, or use the explicit command in
+[A ledger that never had a checkpoint](docs/APPROVAL_STORE_RECOVERY.md#a-ledger-that-never-had-a-checkpoint). Running it is you vouching for
+the ledger: it cannot tell a ledger that never had a checkpoint from one whose checkpoint was deleted.
+
+A checkpoint that goes missing is no longer made again by a later write, for any event log.
+
 ### Other setups that are now refused
 
 - Your own event store, or a wrapper around one, without `check_integrity`. A wrapper must forward the wrapped store's check.
 - A file log opened with `EventStore(..., anchor=False)`.
 - Governed install, local-AI install, an uninstall that reads what to remove from the log, and the goal loop, on any store above.
 
-If you use the default settings (JSONL or in-memory event log), there is nothing to do.
+Apart from the approval records above, if you use the default settings (JSONL or in-memory event log), there is nothing to do.

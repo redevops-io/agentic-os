@@ -6,7 +6,7 @@ Implementation: `agentic_os/approval_stores.py` (the checks and the diagnostic),
 record is opened), `agentic_os/governed_writes/service.py` (`records_problem`, the check before a decision; `request`, which records that a
 row is in the list; `adopt_waiting`, which does the same at start for requests that were already waiting),
 `agentic_os/projects/pending.py` (the pending reader's health check), `deploy/launcher/src-tauri` (the launcher shows the report).
-Tests: `tests/test_approval_store_damage.py`, `tests/test_request_listed.py`, and `real_sidecar_with_a_damaged_approval_record_says_why_in_the_window` in the launcher.
+Tests: `tests/test_approval_store_damage.py`, `tests/test_request_listed.py`, `tests/test_ledger_checkpoint.py`, and `real_sidecar_with_a_damaged_approval_record_says_why_in_the_window` in the launcher.
 
 ## The records
 
@@ -58,6 +58,11 @@ as unavailable (or as the last known list, marked out of date). Before every dec
 change inside it that keeps its size is found then. The decision is refused before the request is claimed, and the request stays waiting. Quit
 and start the app to see the full report.
 
+**A checkpoint that goes missing is not made again.** While `events.jsonl.anchor` is missing, damaged or disagrees with the ledger, nothing is
+appended to the ledger: decisions are refused, new proposals are refused as unavailable, and this holds after a restart too. Put the file back
+(restore the whole folder as one set) to continue. One ledger record with no checkpoint is accepted, because a crash during the very first write
+leaves exactly that.
+
 `dashboards/dashboards.sqlite` is checked so that a damaged one is explained and kept, in place of a traceback: it must be a database this user can
 read and write, that is not locked, and any of its tables that are there must have the columns this version reads. See
 [dashboards.sqlite](#dashboardssqlite) for why only that. `capture.db` is checked the same way: see [capture.db](#capturedb).
@@ -74,6 +79,40 @@ its records hold, which can be out of date or incomplete without any mark that s
 [Limits](#limits).
 
 ## What you can do
+
+### A ledger that never had a checkpoint
+
+Builds from before the checkpoint existed wrote `events.jsonl` alone. With such a ledger this version refuses decisions (503) and new
+proposals, and the desktop app does not start ("the file is missing"). Nothing adopts it automatically. There is one explicit command:
+
+```bash
+# desktop app: the sidecar program of the installed app
+redevops-sidecar records adopt-checkpoint
+# server or source installation
+agentic-os ledger adopt-checkpoint --writes-dir "$WRITES_DIR"   # the folder with events.jsonl and requests.sqlite
+```
+
+**This command cannot tell a ledger that never had a checkpoint from one whose checkpoint was deleted**, and it cannot tell whether records
+were removed from the end of either. Running it with `--confirm` is you, the operator, vouching for this ledger. If your ledger had a checkpoint
+and it is gone, restore from a backup or start new approval records (below) instead.
+
+1. Stop the app or service, and copy the whole `authority` folder somewhere safe. Run the command with the same settings as the service (the
+   record paths and, if you set one, `AGENTIC_OS_ANCHOR_KEY`), or the checkpoint it writes will not be accepted.
+2. Run the command without `--confirm`. It changes nothing. It shows the ledger's path, how many records it holds and from when, how many no
+   hash covers (nothing shows those are unaltered), its SHA-256, and every request in the list with its state. Check these against what you
+   know, and against your connected applications.
+3. To adopt, run it again with `--confirm <the SHA-256 shown> --by <your name>`.
+
+It refuses, and changes nothing, if a checkpoint file exists (whatever its state), a ledger record is incomplete, unreadable, out of sequence
+or does not match its hash, hashes stop partway through the ledger, the list and the ledger disagree about any request, another approval record
+fails the start check, or the ledger changed since it was shown.
+
+When it adopts, it appends one `CheckpointAdopted` record (who, when, the digest, the number of records no hash covers, the requests that were
+waiting) and writes the checkpoint. It does not write to the list: **nothing is approved, rejected or run**, and each waiting request still
+needs a person's decision.
+
+The checks are the list and ledger comparisons of [Older files put back](#older-files-put-back); what that section says they cannot notice,
+this command cannot notice either.
 
 ### The cause is outside the file
 
