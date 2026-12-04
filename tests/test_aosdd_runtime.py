@@ -223,11 +223,12 @@ def test_revoking_the_grant_mid_mission_stops_the_remaining_steps_immediately(en
     assert any(e["type"] == "AosddGrantRevoked" for e in rec["grants"])
     # nothing was undone automatically ...
     assert env.stack.count("erpnext", "DELETE") == 0
-    # ... undoing is an explicit, attributed operator action, verified by read-back
+    # ... and an operator cannot undo under a revoked grant either: nothing is sent, and the effects stay on the record
     r.compensate(mid, "grant revoked by owner", principal=APP)
     rec = reconstruct(env.events_path, mid)
-    assert [s["classification"] for s in rec["steps"][:2]] == [COMPENSATED, COMPENSATED]
-    assert env.stack.quotations.keys() == {"SAL-QTN-2026-00001"} and env.stack.lago_metadata == []
+    assert [s["classification"] for s in rec["steps"][:2]] == [UNCERTAIN, UNCERTAIN]
+    assert env.stack.count("erpnext", "DELETE") == 0 and len(env.stack.lago_metadata) == 1
+    assert {e.payload["rule"] for e in r.svc.store.for_mission(mid) if e.type == "CompensationDenied"} == {"revoked"}
 
 
 def test_a_revoked_grant_before_approval_sends_nothing(env):
@@ -674,10 +675,14 @@ def test_compensation_without_its_own_scope_is_denied_and_the_effects_stay_on_th
     assert len(env.stack.quotations) == 2 and len(env.stack.lago_metadata) == 1 and env.stack.count("erpnext", "DELETE") == 0       # nothing was undone
     rec = reconstruct(env.events_path, mid)
     assert [s["classification"] for s in rec["steps"][:2]] == [UNCERTAIN, UNCERTAIN]
-    # the explicit operator action is its own authority: a requester may not, an approver may, and each undo is verified
+    # the explicit operator action needs its own permission AND current authority: a requester may not; an approver may not while the
+    # grant still has no compensation scope; once the owner issues it, each undo runs and is verified
     with pytest.raises(RunnerError, match="may not compensate"):
         r.compensate(mid, "undo after a denied automatic rollback", principal=REQ)
     assert len(env.stack.quotations) == 2
+    r.compensate(mid, "undo after a denied automatic rollback", principal=APP)
+    assert len(env.stack.quotations) == 2 and len(env.stack.lago_metadata) == 1                         # no scope yet: nothing sent
+    r.issue_write_grant(mid, r.plan(mid), APP)                                                         # the owner grants the undos
     r.compensate(mid, "undo after a denied automatic rollback", principal=APP)
     assert env.stack.quotations.keys() == {"SAL-QTN-2026-00001"} and env.stack.lago_metadata == []
     rec = reconstruct(env.events_path, mid)

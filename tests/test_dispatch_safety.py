@@ -376,6 +376,28 @@ def test_a_death_while_rejecting_a_result_finishes_the_rejection_without_sending
     assert w.provider.count(COMMIT) == 1 and rt2._missions[m.id].state is MissionState.FAILED
 
 
+def test_an_undo_that_may_have_been_sent_waits_for_an_explicit_retry(tmp_path):
+    w = World(tmp_path, grants=(grant("w.*"), Grant("compensate:w.commit")))
+    rt = w.boot()
+    m = w.mission(rt, failure_policy="COMPENSATE_DECLARED")
+    rt.run(m.id)
+    assert m.state is MissionState.SUCCEEDED
+    plan = rt._plans[m.id]
+    from agentic_os.mission.compensation_runner import run_saga
+    die_after_effect(w, "w.undo")
+    with pytest.raises(Crash):
+        run_saga(rt, m, plan)
+    assert w.provider.count("w.undo") == 1
+    run_saga(rt, m, plan)                                                    # a later saga: the undo may already have happened
+    run_saga(rt, m, plan)
+    assert w.provider.count("w.undo") == 1
+    failed = events(rt, m.id, "CompensationFailed")
+    assert failed and failed[-1]["uncertain"] is True and "outcome_unknown" in failed[-1]["reason"]
+    rt._set_state(m, MissionState.FAILED)
+    rt.compensation_intervention(m.id, "retry", reason="checked: not undone", principal=authn("alice", tenant="acme"))
+    assert w.provider.count("w.undo") == 2                                   # a person's explicit retry
+
+
 # ── a new plan revision, and a ledger-only release, do not turn a sent step into one to send again ───────────────────
 def test_a_new_plan_revision_is_refused_while_a_step_has_no_recorded_outcome(tmp_path):
     w = World(tmp_path)

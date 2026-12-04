@@ -316,7 +316,8 @@ unknown outcomes need a person.
 ### Dispatch safety: what is and is not guaranteed
 
 These hold for mission plan nodes (serial and concurrent waves) and fork branches, in a runtime with an authority guard (the production profile requires a durable
-one). Tests: `tests/test_dispatch_safety.py`.
+one). Tests: `tests/test_dispatch_safety.py`, `tests/test_compensation_dispatch.py`; the cases in `tests/dispatch_conformance.json` state them
+independently of the implementation language.
 
 * **A reservation behind every side effect.** Whatever cleared the step (the envelope, a standing grant, a person's approval, a mission rebuilt from the log), a
   reservation is held in the authority ledger before the request is sent, and current authority is checked at that moment. Without one the step is not sent
@@ -333,17 +334,20 @@ one). Tests: `tests/test_dispatch_safety.py`.
   the mission parks in `WAITING_RECONCILIATION`. A reservation released only by a ledger-level probe pass (`Reconciler.run_once`), with nothing recorded in the
   mission log, counts as "not yet confirmed": the step parks and a person reconciles it. A new plan revision (`re_evaluate`) is refused while a step or fork
   branch of the mission has no recorded outcome or is waiting for reconciliation (`ReplanRefused`), because a revision gives its steps new ids.
+* **Undo.** An undo that was authorized and has no recorded result is recorded as uncertain (`outcome_unknown`) and is not sent again on its own: the
+  next `run()` records it and ends the mission `COMPENSATION_FAILED`, where a person retries or acknowledges it.
 
 What is **not** guaranteed:
 
 * **Not exactly-once.** A step can park although nothing was sent (the process stopped between marking the reservation and sending). A person who reconciles
   `not_executed` causes a second request, and if the first one did reach the provider, it is a second effect. Operators and providers should honour the
-  `Idempotency-Key`.
+  `Idempotency-Key`. An explicit retry of an uncertain undo uses the next attempt's key, which a provider deduplicating by key does not absorb.
 * **A new plan revision is a new program.** Once nothing is unresolved, `re_evaluate` plans again and its steps run as new steps, including ones the earlier
   revision completed.
 * **No guard, no ledger** (development and test profiles only). After a restart a step with no recorded success is dispatched again with the same idempotency key.
   A result held for verification is still not requested again. Covering the rest would need a reconciliation path that does not depend on a ledger.
-* **Compensation (undo) is not covered by these statements.** It keeps its own authorization (`compensate:` grants), takes no reservation and moves no counter, and a retried undo can be sent again.
+* **Compensation reservations** apply where an envelope covers the mission; outside production, under the explicit test policy, there is
+  none. A compensation read-back or precondition check is a read and takes none.
 * **Agent gateway direct calls** keep completed results in memory: after a gateway restart, a repeat of a completed call is treated as a new call.
 * The ledger and the mission log must be durable and shared by every runtime that drives a mission. Loss of power or of either store is outside these statements.
 
@@ -494,8 +498,9 @@ authorises undoing one that did not. Double compensation is idempotent (also acr
 `NodeCompensated`). Client-supplied `_approval*` is never consulted.
 
 Limits operators/humans must know:
-- Multi-replica runtimes, or a crash between the undo call and `NodeCompensated` being persisted, can call the
-  undo twice: operators MUST honour the attempt-scoped `{idempotency_key}:undo:{attempt}` key.
+- Multi-replica runtimes can call the undo twice, and so can an explicit retry of an undo whose result was never
+  recorded: operators MUST honour the attempt-scoped `{idempotency_key}:undo:{attempt}` key. A saga does not on its
+  own repeat an undo that was authorized and has no recorded result (see "Dispatch safety").
 - A forward success that crashes before `NodeSucceeded` is persisted gets NO undo and NO marker (fail-closed);
   the effect is left behind and must be reconciled by an operator/human.
 - The in-memory ledger is a best-effort fallback for executors without a probe, bounded (LRU 4096): after
@@ -991,9 +996,11 @@ rest on can be checked. This section describes what the code does; the tests nam
 An undo is a side effect and has its own authority, read when the undo is about to run: the envelope must hold a grant on
 `compensate:<capability>` (`AuthorityGuard.check_compensation` considers only grants with that prefix, so a forward grant, even `*`, does
 not imply it), or outside production and with no envelope the test policy must list the capability under `compensate`. A denied undo runs
-nothing, is recorded as `CompensationDenied`, and leaves the step a retained effect (`compensation_not_authorized`); the outcome says
+nothing, is recorded as `CompensationDenied`, and leaves the step a retained effect (`compensation_not_authorized`). Every undo, whether a
+saga's, a `retry`, an approved compensation or `compensate()`, passes this current check and, with an envelope, takes a ledger reservation at
+dispatch; a person's credential or approval adds a condition and never replaces it. The outcome says
 `compensation_state` (`none | complete | partial | denied | incomplete`) and `rolled_back` stays false. `MissionRuntime.compensate()` is the explicit
-operator action for steps a mission already applied: an authenticated principal for the mission's tenant, the permission
+operator action for steps a mission already applied (it does not override a denied, revoked or exhausted envelope): an authenticated principal for the mission's tenant, the permission
 `mission.<scope>.compensate` on a ceiling (checked on entry and before each step), a stated reason, and `grant_resume` for a rebuilt
 mission. See [COMPENSATION.md](COMPENSATION.md) sections 4 and 11. Tests: `tests/test_compensation_authority.py`.
 

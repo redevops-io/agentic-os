@@ -195,24 +195,27 @@ def _compensate_node(rt, m, node, policy, forward_caps, authorizer=None) -> None
     store = rt.store
     st = C.fold_compensation(store.for_mission(m.id)).get(node.id)
     if st and st["status"] in ("compensated", "executed_unverified", "acknowledged"):
+        _close_reservation(rt, f"{m.id}:{node.id}:undo:a{st['attempt']}", "executed")     # recorded, then stopped before the settle
         return                                               # compensate once: never a second time
     spec = rt.registry.get(node.capability)
     if C.is_preserved(spec):
         return                                               # PER-ACTION: this effect survives a failed workflow
     pending_approval = bool(st and st["status"] == "approval_required")
+    if st and st["status"] == "authorized":
+        _record_uncertain(rt, m, node.id, node.capability, node.undo, node.idempotency_key, st["attempt"])
+        return
+    if st and st.get("uncertain") and not _retry_asked(store.for_mission(m.id), node.id):
+        return                                               # only a person's explicit retry sends an uncertain undo again
     if st and st["status"] in ("failed", "skipped") and st["attempts"] >= C.max_attempts():
         return                                               # exhausted: only a human acknowledge clears it
     if pending_approval and not st.get("approval"):
         return                                               # parked, still waiting for the human
     # Compensation is its own authority, read NOW (not inherited from the forward step): denied means nothing runs, and the
-    # denial and the effect that therefore remains are on the record.
-    decision, basis = rt._compensation_authority(m, node, authorizer)
+    # denial and the effect that therefore remains are on the record. Nobody's retry or approval replaces it.
+    approved = bool(pending_approval and st.get("approval"))
+    decision, basis = rt._compensation_authority(m, node, authorizer, approved=approved)
     if not decision.allowed:
-        why = f"{decision.rule}: {decision.reason}".strip(": ")
-        if not (st and st["status"] == "denied" and st.get("reason") == why):          # a repeated saga does not repeat the record
-            store.append(C.EV_DENIED, m.id, {"node_id": node.id, "capability": node.capability, "undo": node.undo,
-                                             "rule": decision.rule, "reason": decision.reason, "phase": "compensate",
-                                             "effect_remains": True, "envelope_digest": decision.envelope_digest})
+        _deny(store, m, node, st, decision)
         return
     attempt = st["attempt"] if pending_approval else (st["attempts"] + 1 if st else 1)
     key = f"{node.idempotency_key}:undo:{attempt}"
@@ -255,25 +258,41 @@ def _compensate_node(rt, m, node, policy, forward_caps, authorizer=None) -> None
             store.append(C.EV_SKIPPED, m.id, {**base, "reason": why})
             return
     registered = rt._registered_undo(node.capability)
+    lease_id = ""
     if node.undo in forward_caps:
         out, reason = {"compensation_skipped": True, "undo_error": "compensation_target_is_forward_action"}, \
             f"compensation_target_is_forward_action: '{node.undo}' is also a forward action of this plan"
     else:
         if ev.get("executed") and registered == node.undo and (not requires or approval):
+            # at dispatch: current authority again, and a reservation of the counters, as for a forward step
+            lease_id, refusal = rt._reserve_compensation(m, node, attempt, approved=bool(approval))
+            if refusal is not None:
+                _deny(store, m, node, C.fold_compensation(store.for_mission(m.id)).get(node.id), refusal)
+                return
             store.append(C.EV_AUTHORIZED, m.id, {
                 **base, "basis": "own_human_approval" if requires else "evidence_bound_marker",
                 "authority_basis": basis, "forward_executed": True, "forward_approved": bool(ev.get("approved")),
                 "requires_approval": requires, "registered_undo": registered,
-                "approved_by": (approval or {}).get("approver")})
+                "approved_by": (approval or {}).get("approver"), **({"lease_id": lease_id} if lease_id else {}),
+                **({"operator": f"operator:{authorizer.principal.id}"} if getattr(authorizer, "principal", None) is not None else {})})
+            if lease_id and not rt.authority.dispatch_once(lease_id):
+                reason = "outcome_unknown: this attempt of the compensating action was already dispatched"
+                store.append(C.EV_FAILED, m.id, {**base, "reason": reason, "result": None, "uncertain": True})
+                store.append("NodeCompensationFailed", m.id, {"node_id": node.id, "undo": node.undo, "reason": reason, "result": None})
+                return
+        elif rt.authority is not None and ev.get("executed") and registered == node.undo:
+            return                                           # an approval-gated undo without its approval is not sent
         reason, out = "", None
         try:
             out = rt._executor_for(m).compensate(node, mission_id=m.id, attempt=attempt, approval=approval)
         except Exception as e:  # noqa: BLE001 — best effort; never raise past the caller
             out, reason = {"undo_error": str(e)}, f"undo raised: {e}"
         reason = reason or _fail_reason(out)
+    sent_nothing = isinstance(out, dict) and (bool(out.get("compensation_skipped")) or is_staged(out))
     if not reason:
         store.append(C.EV_EXECUTED, m.id, {**base, "receipt": C.receipt_for(node.id, node.undo, key, out),
                                            "result": out})
+        _close_reservation(rt, lease_id, "executed")          # recorded first, settled second
         verified, method, detail = _verify(rt, m, node, spec, ev.get("result"), out, attempt)
         if verified is True:
             store.append(C.EV_VERIFIED, m.id, {**base, "method": method})
@@ -284,9 +303,82 @@ def _compensate_node(rt, m, node, policy, forward_caps, authorizer=None) -> None
             return                                           # executed, UNVERIFIED: not reported as compensated
         reason = f"verification_failed: {detail}"
     store.append(C.EV_FAILED, m.id, {**base, "reason": reason, "result": out})
+    _close_reservation(rt, lease_id, "not_sent" if sent_nothing else "unknown")      # no-op once settled
     # legacy event kept: explain()/needs-you/old consumers read it
     store.append("NodeCompensationFailed", m.id, {"node_id": node.id, "undo": node.undo, "reason": reason,
                                                   "result": out})
+
+
+def _deny(store, m, node, st, decision) -> None:
+    why = f"{decision.rule}: {decision.reason}".strip(": ")
+    if not (st and st["status"] == "denied" and st.get("reason") == why):          # a repeated saga does not repeat the record
+        store.append(C.EV_DENIED, m.id, {"node_id": node.id, "capability": node.capability, "undo": node.undo,
+                                         "rule": decision.rule, "reason": decision.reason, "phase": "compensate",
+                                         "effect_remains": True, "envelope_digest": decision.envelope_digest})
+
+
+def _close_reservation(rt, lease_id: str, outcome: str) -> None:
+    """An undo's reservation after its call: ``executed`` settles it, ``not_sent`` returns it, anything else keeps it counted."""
+    guard = rt.authority
+    if guard is None or not lease_id:
+        return
+    rec = guard.lease(lease_id)
+    if rec is None or rec["state"] not in ("dispatched", "unknown"):
+        return
+    if outcome == "executed":
+        guard.settle(lease_id)
+    elif outcome == "not_sent":
+        guard.reconcile(lease_id, executed=False)
+    else:
+        guard.unknown(lease_id)
+
+
+def _record_uncertain(rt, m, node_id: str, capability: str, undo: str, idempotency_key: str, attempt: int) -> None:
+    """The undo was authorized and nothing says what became of it (the process stopped around the call): it may have run. It is not
+    sent again on its own; it is recorded as uncertain and waits for a person (retry, or acknowledge)."""
+    reason = "outcome_unknown: the compensating action may have been sent and no result was recorded"
+    rt.store.append(C.EV_FAILED, m.id, {"node_id": node_id, "capability": capability, "undo": undo, "attempt": attempt,
+                                        "idempotency_key": f"{idempotency_key}:undo:{attempt}", "reason": reason, "result": None,
+                                        "uncertain": True})
+    _close_reservation(rt, f"{m.id}:{node_id}:undo:a{attempt}", "unknown")
+    rt.store.append("NodeCompensationFailed", m.id, {"node_id": node_id, "undo": undo, "reason": reason, "result": None})
+
+
+def record_unrecorded(rt, m, plan) -> bool:
+    """At the start of a run: undos a stopped process authorized and never recorded a result for are recorded uncertain, so a
+    person sees them. One that is being sent right now (its lock is held) is left alone. True when any was recorded."""
+    found = False
+    nodes = {n.id: n for n in plan.graph.nodes}
+    for node_id, st in C.fold_compensation(rt.store.for_mission(m.id)).items():
+        if st["status"] != "authorized":
+            continue
+        lock = _lock(m.id, node_id)
+        if not lock.acquire(blocking=False):
+            continue
+        try:
+            node = nodes.get(node_id)
+            _record_uncertain(rt, m, node_id, st.get("capability") or "", st.get("undo") or "",
+                              getattr(node, "idempotency_key", "") or "", st["attempt"])
+            found = True
+        finally:
+            lock.release()
+    if found:
+        settle(rt, m, plan)
+    return found
+
+
+def _retry_asked(events, node_id: str) -> bool:
+    """Did a person ask for this node's undo again AFTER it was last recorded uncertain?"""
+    asked = False
+    for e in events:
+        p = e.payload
+        if e.type == C.EV_FAILED and p.get("node_id") == node_id and p.get("uncertain"):
+            asked = False
+        elif e.type == "CompensationRetryRequested" and node_id in (p.get("node_ids") or []):
+            asked = True
+        elif e.type == "CompensationOperatorRequested" and p.get("node_id") in (None, node_id):
+            asked = True
+    return asked
 
 
 # ── outcome: ONE function used live (settle) and on rehydrate, so replay equals the live outcome ─────────────

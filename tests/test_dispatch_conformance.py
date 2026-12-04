@@ -15,11 +15,12 @@ from agentic_os.evidence_query.authz import StaticCeiling
 from agentic_os.mission import fork_join
 from agentic_os.mission.authority import (Action, AuthorityEnvelope, AuthorityGuard, AutonomyBudget, Grant, SqliteEnvelopeStore,
                                           SqliteLedger)
+from agentic_os.mission.compensation_runner import run_saga
 from agentic_os.mission.executor import Executor
 from agentic_os.mission.fork_join import BranchSpec, ForkSpec, JoinSpec, branch_node_id
 from agentic_os.mission.policy import Effect, MissionPolicy, PolicyRule
 from agentic_os.mission.registry import CapabilityRegistry
-from agentic_os.mission.runtime import MissionRuntime
+from agentic_os.mission.runtime import CompensationNotAuthorized, MissionRuntime
 from agentic_os.mission.store import EventStore
 from agentic_os.mission.types import CapabilityManifest, CapabilitySpec, ExecutionIntent, IntentStep, MissionState
 from tests._principals import authn
@@ -28,31 +29,56 @@ FIXTURE = json.loads((Path(__file__).parent / "dispatch_conformance.json").read_
 CASES = {c["id"]: c for c in FIXTURE["cases"]}
 KEY, TENANT = FIXTURE["model"]["envelope_key"], FIXTURE["model"]["tenant"]
 GIVEN_FIELDS = {"envelope", "log", "ledger", "reached_by", "approval_required", "revoked_before_request", "arguments",
-                "policy_deny_before_request"}
+                "policy_deny_before_request", "forward", "history", "undo_requires_approval"}
 FID = "f1"
+
+
+class Crash(BaseException):
+    pass
+
+
+class NotApplied(RuntimeError):
+    not_applied = True
 
 
 class Provider:
     def __init__(self):
         self.calls: list = []                    # (capability, execution claims)
+        self.die_on = ""
+        self.on_failing_step = lambda: None
 
     def invoke(self, operator, capability, inputs, idempotency_key, **kw):
         self.calls.append((capability, dict(inputs.get("_exec_auth") or {})))
-        return {"ok": True, "executed": True}
+        if capability == self.die_on:
+            self.die_on = ""
+            raise Crash()
+        if capability == "w.after":
+            self.on_failing_step()
+            raise NotApplied("nothing was applied")
+        if capability == "w.verify":
+            return {"verified": True, "observed": {"gone": True}}
+        return {"ok": True, "executed": True, "undone": True}
 
     def count(self, capability):
         return sum(1 for c, _ in self.calls if c == capability)
 
 
 class Plan:
+    def __init__(self, compensation):
+        self.compensation = compensation
+
     def plan(self, mission_id, goal, context):
-        return ExecutionIntent(mission_id=mission_id, steps=[IntentStep(outcome="acted", need="act")])
+        steps = [IntentStep(outcome="acted", need="act")]
+        if self.compensation:
+            steps.append(IntentStep(outcome="finished", need="after", inputs_from=["acted"]))
+        return ExecutionIntent(mission_id=mission_id, steps=steps)
 
 
 class World:
     def __init__(self, tmp_path, given):
         assert not set(given) - GIVEN_FIELDS, f"the driver does not know {set(given) - GIVEN_FIELDS}"
         self.tmp, self.given, self.provider = tmp_path, given, Provider()
+        self.compensation = given.get("forward") == "applied"
         self.envelopes = SqliteEnvelopeStore(str(tmp_path / "authority.db"))
         self.ledger = SqliteLedger(str(tmp_path / "usage.db"))
         self.guard = AuthorityGuard(self.envelopes, self.ledger)
@@ -66,17 +92,23 @@ class World:
                                              grants=grants, budget=AutonomyBudget(**declared["budget"])))
 
     def boot(self):
+        undo = {"supported": True, "capability": "w.undo", "verify": "w.verify",
+                **({"requires_approval": True} if self.given.get("undo_requires_approval") else {})}
         reg = CapabilityRegistry()
         reg.register(CapabilityManifest("w", [
             CapabilitySpec("w.act", "w", provides=["acted"], side_effecting=True,
-                           approval_required=bool(self.given.get("approval_required")))]))
+                           approval_required=bool(self.given.get("approval_required")),
+                           **({"compensation": undo} if self.compensation else {})),
+            CapabilitySpec("w.undo", "w", side_effecting=True), CapabilitySpec("w.verify", "w"),
+            CapabilitySpec("w.after", "w", provides=["finished"], side_effecting=True, irreversible=True, irreversible_note="fixture")]))
         rt = MissionRuntime(reg, Executor(self.provider), store=EventStore(str(self.tmp / "events.jsonl")),
-                            planner=Plan(), authority=self.guard, authority_key=lambda m: KEY)
+                            planner=Plan(self.compensation), authority=self.guard, authority_key=lambda m: KEY)
         rt.forks.poll_s = 0.002
         return rt
 
     def mission(self, rt):
-        m = rt.create_mission("conformance", policy_refs=["*"], tenant=TENANT, principal="owner")
+        m = rt.create_mission("conformance", policy_refs=["*"], tenant=TENANT, principal="owner",
+                              failure_policy="COMPENSATE_DECLARED" if self.compensation else "")
         node = next(n for n in rt._plans[m.id].graph.nodes if n.capability == "w.act")
         node.inputs.update(self.given.get("arguments") or {})
         return m, node
@@ -142,7 +174,7 @@ def observe(world, rt, mid, capability, attempt_id, before, *, extra_rule=None):
     lease = world.guard.lease(attempt_id)
     events = rt.store.for_mission(mid)
     refused = [e.payload.get("rule") for e in events
-               if e.type in ("ExecutionAuthorityRefused", "AuthorityDeclined", "StandingGrantDeclined")]
+               if e.type in ("ExecutionAuthorityRefused", "CompensationDenied", "AuthorityDeclined", "StandingGrantDeclined")]
     pending = rt.repo.pending_human(mid)
     state = rt.repo.state(mid)
     rule = extra_rule or (refused[-1] if refused else None)
@@ -233,6 +265,92 @@ def drive_branch(world, case):
     return "refuse", failed[-1] if failed else None, 0, lease
 
 
+def drive_compensation(world, case):
+    given, request, history = world.given, case["request"], world.given.get("history")
+    rt = world.boot()
+    final = given["envelope"]
+    if history in ("denied", "denied_then_granted"):
+        world.envelope({"grants": [g for g in final["grants"] if not g["capability"].startswith("compensate:")], "budget": final["budget"]})
+    if history in ("authorized_without_result", "uncertain"):
+        world.provider.die_on = "w.undo"
+    if history == "executed_not_settled":
+        real = rt.store.append
+
+        def append(type, mission_id, payload):
+            out = real(type, mission_id, payload)
+            if type == "CompensationExecuted":
+                raise Crash()
+            return out
+        rt.store.append = append
+    if given.get("revoked_before_request") and history is None:
+        # the forward step has run; the owner revokes while the later step is failing, before the saga
+        world.provider.on_failing_step = lambda: world.envelopes.revoke(KEY)
+    m, node = world.mission(rt)
+    attempt_id = f"{m.id}:{node.id}:undo:a{case['expect']['reservation']['attempt']}"
+    interrupted = history in ("authorized_without_result", "uncertain", "executed_not_settled")
+    if request in ("saga", "run") and history is None:
+        rt.run(m.id)                                             # the later step fails: the saga is the request
+        return observe_undo(world, rt, m, attempt_id, 0)
+    if interrupted:
+        with pytest.raises(Crash):
+            rt.run(m.id)
+        assert world.guard.lease(f"{m.id}:{node.id}:undo:a1")["state"] == "dispatched"
+        if history == "uncertain":
+            rt.run(m.id)                                          # the next run records it uncertain and stops for a person
+            assert rt.repo.state(m.id) is MissionState.COMPENSATION_FAILED
+    else:
+        rt.run(m.id)
+    if request == "compensate" and history is None:
+        pass                                                     # the saga was denied; now a person asks
+    if history == "denied_then_granted":
+        world.envelope(final)
+    if given.get("revoked_before_request") and history is not None:
+        world.envelopes.revoke(KEY)
+    if history == "approval_required":
+        assert any(e.type == "CompensationApprovalRequired" for e in rt.store.for_mission(m.id))
+    before = world.provider.count("w.undo")
+    who = authn("ops", tenant=TENANT)
+    mark = len(rt.store.for_mission(m.id))
+    extra = None
+    if request == "saga":
+        run_saga(rt, m, rt._plans[m.id])
+    elif request == "run":
+        rt.run(m.id)
+    elif request == "retry":
+        rt.compensation_intervention(m.id, "retry", reason="try the undo again", principal=who)
+    elif request == "approve_compensation":
+        rt.compensation_intervention(m.id, "approve", node_id=node.id, reason="approve the undo", principal=who)
+    elif request in ("compensate", "compensate_without_permission"):
+        permitted = {f"mission.{TENANT}.compensate"} if request == "compensate" else {"mission.other.inspect"}
+        try:
+            rt.compensate(m.id, principal=who, ceiling=StaticCeiling(permitted), reason="a person asks for the undo")
+        except CompensationNotAuthorized:
+            extra = [e.payload["reason"] for e in rt.store.for_mission(m.id)[mark:] if e.type == "CompensationOperatorRefused"][-1]
+    else:
+        raise AssertionError(f"unknown request {request!r}")
+    return observe_undo(world, rt, m, attempt_id, before, extra_rule=extra)
+
+
+def observe_undo(world, rt, m, attempt_id, before, *, extra_rule=None):
+    sends = world.provider.count("w.undo") - before
+    lease = (world.guard.lease(attempt_id) or {}).get("state", "none")
+    events = rt.store.for_mission(m.id)
+    status = None
+    from agentic_os.mission.compensation import fold_compensation
+    for st in fold_compensation(events).values():
+        status = st
+    if sends:
+        return "dispatch", None, sends, lease
+    if extra_rule:
+        return "refuse", extra_rule, 0, lease
+    if status and status.get("uncertain"):
+        return "park_reconciliation", None, 0, lease
+    if status and status["status"] in ("compensated", "executed_unverified"):
+        return "record_without_dispatch", None, 0, lease
+    denied = [e.payload["rule"] for e in events if e.type == "CompensationDenied"]
+    return "refuse", denied[-1] if denied else None, 0, lease
+
+
 def test_the_fixture_is_well_formed():
     assert FIXTURE["schema"] == "agentic-os.dispatch-conformance/v1" and len(CASES) == len(FIXTURE["cases"])
     decisions = set(FIXTURE["model"]["decisions"])
@@ -241,7 +359,7 @@ def test_the_fixture_is_well_formed():
         assert set(case["expect"]) == {"decision", "rule", "sends", "reservation", "why"}
         assert (case["expect"]["sends"] > 0) == (case["expect"]["decision"] == "dispatch")
     # both sides of every area: what is sent and what is not
-    for area in ("DS-R", "DS-B", "DS-Q"):
+    for area in ("DS-R", "DS-B", "DS-Q", "DS-C"):
         seen = {c["expect"]["decision"] == "dispatch" for i, c in CASES.items() if i.startswith(area)}
         assert seen == {True, False}, area
 
@@ -250,7 +368,7 @@ def test_the_fixture_is_well_formed():
 def test_conformance(case_id, tmp_path):
     case = CASES[case_id]
     world = World(tmp_path, case["given"])
-    drive = drive_branch if case["request"] == "run_fork" else drive_step
+    drive = drive_compensation if world.compensation else drive_branch if case["request"] == "run_fork" else drive_step
     decision, rule, sends, reservation = drive(world, case)
     want = case["expect"]
     assert (decision, sends, reservation) == (want["decision"], want["sends"], want["reservation"]["state"]), want["why"]
