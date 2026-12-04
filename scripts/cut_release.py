@@ -6,6 +6,8 @@
     python3 scripts/cut_release.py publish   vX.Y.Z --commit SHA --notes NOTES.md [--title T]
     python3 scripts/cut_release.py verify    vX.Y.Z                     the PUBLISHED release and its assets
 
+``vX.Y.ZrcN`` is a release candidate: the same steps, published as a pre-release, and "Latest" stays where it is.
+
 A release is of ONE COMMIT contained in main (default: origin/main as it is when the command starts). Everything after the
 tag is built from the tag, which does not move, so nobody has to hold merges while a release is cut.
 
@@ -59,9 +61,14 @@ Runner = Callable[..., object]
 
 
 def version_of(tag: str) -> str:
-    if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
-        raise ReleaseError(f"a release tag looks like v1.2.3, not {tag!r}")
+    if not re.fullmatch(r"v\d+\.\d+\.\d+(rc[1-9]\d*)?", tag):
+        raise ReleaseError(f"a release tag looks like v1.2.3 (or v1.2.3rc1 for a release candidate), not {tag!r}")
     return tag[1:]
+
+
+def visibility(tag: str) -> List[str]:
+    """How the release is marked when it becomes public. A release candidate never becomes GitHub's "Latest"."""
+    return ["--prerelease", "--latest=false"] if "rc" in version_of(tag) else ["--latest"]
 
 
 def run_problems(runs: List[Dict], required: Sequence[str] = REQUIRED_RUNS) -> List[str]:
@@ -211,12 +218,12 @@ def publish(tag: str, notes: pathlib.Path, title: str, runner: Runner = run, com
             runner(["git", "tag", "-a", tag, "-m", tag, commit])
             runner(["git", "push", "--quiet", "origin", f"refs/tags/{tag}"])
         runner(["gh", "release", "create", tag, "--repo", REPO, "--verify-tag", "--draft", "--title", title or tag,
-                "--notes-file", str(notes), str(built / ASSET), str(built / CHECKSUM)])
+                "--notes-file", str(notes), *(["--prerelease"] if "rc" in tag else []), str(built / ASSET), str(built / CHECKSUM)])
         got = download(tag, root / "downloaded", runner)
         if check_assets(got, source, root / "work", runner) != sha256(built / ASSET):
             raise ReleaseError("GitHub holds a different archive from the one built here")
         print("ok   the draft's assets, downloaded back, pass")
-        runner(["gh", "release", "edit", tag, "--repo", REPO, "--draft=false", "--latest"])
+        runner(["gh", "release", "edit", tag, "--repo", REPO, "--draft=false", *visibility(tag)])
     verify(tag, runner)
     images(tag, commit, runner)
 
