@@ -216,7 +216,8 @@ def s(tmp_path):
 
 def lose(s, how):
     if how == "without its table":
-        SqliteLedger(s.db + ".usage")._conn().execute("DROP TABLE leases")
+        with SqliteLedger(s.db + ".usage")._conn() as c:
+            c.execute("DROP TABLE leases")
         return
     for end in ("", "-wal", "-shm"):
         Path(s.db + ".usage" + end).unlink(missing_ok=True)
@@ -224,7 +225,6 @@ def lose(s, how):
         Path(s.db + ".usage").touch()
     elif how == "from another installation":
         SqliteLedger(s.db + ".other")
-        SqliteLedger(s.db + ".other")._conn().execute("PRAGMA wal_checkpoint(TRUNCATE)")
         Path(s.db + ".other").rename(s.db + ".usage")
 
 

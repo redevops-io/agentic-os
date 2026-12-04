@@ -145,6 +145,15 @@ def _attempt_id(action: str, n: int) -> str:
     return f"{action}:a{n:09d}"                 # padded, so ids sort in attempt order
 
 
+class _Connection(sqlite3.Connection):
+    """Closed when its ``with`` block ends. Otherwise the file stays open until a garbage collection, and on Windows cannot be replaced."""
+    def __exit__(self, *exc):
+        try:
+            return super().__exit__(*exc)
+        finally:
+            self.close()
+
+
 def _over(after_settled: bool) -> "tuple[str, ...]":
     """The states of an attempt that another one may follow."""
     return (Lease.RELEASED.value, Lease.SETTLED.value) if after_settled else (Lease.RELEASED.value,)
@@ -613,7 +622,7 @@ class SqliteLedger:
             return c.execute("SELECT id FROM ledger").fetchone()[0]
 
     def _conn(self) -> sqlite3.Connection:
-        c = sqlite3.connect(self.path, timeout=30, isolation_level=None)
+        c = sqlite3.connect(self.path, timeout=30, isolation_level=None, factory=_Connection)
         c.execute("PRAGMA journal_mode=WAL")
         return c
 
@@ -904,7 +913,7 @@ class SqliteEnvelopeStore:
             self.verify()
 
     def _conn(self) -> sqlite3.Connection:
-        c = sqlite3.connect(self.path, timeout=30, isolation_level=None)
+        c = sqlite3.connect(self.path, timeout=30, isolation_level=None, factory=_Connection)
         c.execute("PRAGMA journal_mode=WAL")
         return c
 
