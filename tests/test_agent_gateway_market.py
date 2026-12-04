@@ -138,7 +138,7 @@ def world(monkeypatch, tmp_path):
                            json={"approved": approved, "digest": card(asked)["digest"]}).json()
 
     return type("W", (), {"client": client, "web": web, "seen": seen, "agent": staticmethod(agent), "call": staticmethod(call),
-                          "ok": staticmethod(ok), "card": staticmethod(card), "decide": staticmethod(decide), "dir": tmp_path})
+                          "ok": staticmethod(ok), "card": staticmethod(card), "decide": staticmethod(decide), "dir": tmp_path, "who": who})
 
 
 def research(w):
@@ -282,3 +282,15 @@ def test_each_tool_needs_its_grant_and_the_tenants_application(world):
     assert names(w.agent(["projects.read"])) == set()
     out = w.call("market.sites", as_=w.agent(tenant="nomarket"))
     assert out["status"] == "error" and "tenant_not_granted" in out["error"], out
+
+
+def test_a_repeated_key_after_a_restart_returns_the_same_research_without_running_it_again(world):
+    w = world
+    first = w.ok("market.research", site=SITE, idempotency_key="same-research-1")
+    calls = len(w.web.calls)
+
+    restarted = TestClient(create_app(SampleProjectionProvider()), raise_server_exceptions=False)       # nothing remembered in memory
+
+    out = restarted.post(f"{BASE}/market.research/invoke", headers=w.who, json={"site": SITE, "idempotency_key": "same-research-1"}).json()
+    assert out["status"] == "ok" and out["output"]["research_id"] == first["research_id"] and out["output"]["replayed"] is True, out
+    assert len(w.web.calls) == calls

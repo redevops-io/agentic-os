@@ -384,3 +384,31 @@ def test_a_tenant_with_no_approver_may_edit_but_not_propose_a_post(world):
 def test_the_step_list_is_closed_and_has_no_export_or_model_step():
     assert "export" not in MC.STEPS and not {"t2i", "i2i_edit", "t2v", "i2v", "fl2v", "ref2v", "auto_subtitles"} & set(MC.STEPS)
     assert all(not {"ai_label", "target"} & {*refs, *scalars} for refs, scalars, _ in MC.STEPS.values())
+
+
+def test_a_repeat_after_a_restart_gives_the_file_already_made_and_the_proposal_already_waiting(world):
+    w = world
+    src = w.ok("media.import", item="film", idempotency_key="import-0001")["asset"]
+    steps = [{"id": "s1", "tool": "trim", "params": {"input": "$film", "start": 0, "end": 30}}]
+    cut = w.ok("media.compose", inputs={"film": src}, steps=steps, idempotency_key="compose-0001")["asset"]
+    calls = [("media.import", dict(item="film", idempotency_key="import-0001")),
+             ("media.compose", dict(inputs={"film": src}, steps=steps, idempotency_key="compose-0001")),
+             ("media.export", dict(asset=cut, target="instagram_reel", idempotency_key="export-0001"))]
+    made = [w.ok(tool, **args)["asset"] for tool, args in calls]
+    post = dict(channel_id="li1", caption="Notes", when="draft", idempotency_key="post-00001")
+    asked = w.ok("social.request_post", **post)["request_id"]
+
+    restarted = TestClient(create_app(SampleProjectionProvider()), raise_server_exceptions=False)       # nothing remembered in memory
+
+    w.studio.keys.clear()                                                                                # the media service forgot too
+    sent = len(w.studio.calls)
+
+    def again(tool, args):
+        out = restarted.post(f"{BASE}/{tool}/invoke", headers=w.who, json=args).json()
+        assert out["status"] == "ok", (tool, out)
+        return out["output"]
+    for (tool, args), asset in zip(calls, made):
+        out = again(tool, args)
+        assert out["asset"] == asset and out["replayed"] is True and "request_key" not in out
+    assert len(w.studio.calls) == sent
+    assert again("social.request_post", post)["request_id"] == asked

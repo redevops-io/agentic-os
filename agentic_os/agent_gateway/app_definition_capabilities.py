@@ -63,7 +63,8 @@ def manifests() -> Tuple[CapabilityManifest, ...]:
         keyed = {**schema, "properties": {**schema["properties"], "idempotency_key": records._KEY}, "required": [*schema["required"], "idempotency_key"]}
         return CapabilityManifest(name, text, CapabilityKind.DIRECT, permissions=(grant,), risk_tier=RiskTier.BOUNDED_WRITE, side_effecting=True,
                                   approval_policy=ApprovalPolicy.AUTO, idempotent=True,
-                                  idempotency=IDEMPOTENCY_PROVIDER_ENFORCED if name in ACTIONS else "",      # a proposal: governed writes holds its key
+                                  # a proposal is held by governed writes under its key, an added record by the id made from it
+                                  idempotency="" if name == "apps.state.update" else IDEMPOTENCY_PROVIDER_ENFORCED,
                                   provider=APP, input_schema=keyed,
                                   data_classes=(DataClass.INTERNAL,))
 

@@ -91,7 +91,7 @@ def test_the_database_opens_and_the_legacy_envelope_grants_nothing(tmp_path, bad
         assert d.verdict is Verdict.DENY and d.rule == "authority_malformed", d
         assert "envelope legacy v1 grants nothing" in d.reason and "issue a new version" in d.reason
     assert g.ledger.used("legacy") == {}
-    assert SqliteEnvelopeStore(path).verify()["records"] == 2                      # adopted once, and it keeps opening
+    assert SqliteEnvelopeStore(path).verify()["records"] == 3                      # adopted once (and the usage ledger bound), and it keeps opening
 
 
 def test_superseded_and_revoked_legacy_versions_do_not_stop_the_store_opening(tmp_path):

@@ -333,3 +333,21 @@ def test_the_definition_is_portable_plain_data(world):
     w.install()
     got = w.ok("apps.get", app_id="collections-desk")["definition"]
     assert json.loads(json.dumps(got)) == CRM and D.digest_of(got) == D.digest_of(CRM)
+
+
+def test_a_repeat_after_a_restart_returns_the_record_already_added_and_the_request_already_made(world):
+    a = world()
+    a.install()
+    add = dict(app_id="collections-desk", collection="chases", values={"invoice": "SINV-1", "status": "new"}, idempotency_key="same-key-0001")
+    ask = dict(doctype="Sales Invoice", name="SINV-1", text="hello", idempotency_key="prop-key-0001")
+    record, request = a.ok("apps.state.add", **add), a.ok("erp.request_comment", **ask)
+    b = world()                                                                                          # nothing remembered in memory
+    again = b.call("apps.state.add", as_=a.who, **add)
+    assert again["status"] == "ok" and again["output"]["id"] == record["id"] and again["output"]["replayed"] is True, again
+    assert b.call("erp.request_comment", as_=a.who, **ask)["output"]["request_id"] == request["request_id"]
+    assert len(b.call("apps.state.list", as_=a.who, app_id="collections-desk", collection="chases")["output"]["records"]) == 1
+    # an update is guarded by the revision it names, not by its key: the repeat is refused instead of reported as an error
+    change = dict(app_id="collections-desk", collection="chases", record_id=record["id"], revision=1,
+                  values={"invoice": "SINV-1", "status": "paid"}, idempotency_key="same-key-0002")
+    assert b.call("apps.state.update", as_=a.who, **change)["status"] == "ok"
+    assert "already ran" in world().call("apps.state.update", as_=a.who, **change)["reason"]

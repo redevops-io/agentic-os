@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import time
@@ -99,8 +100,13 @@ def test_different_arguments_under_the_same_key_are_a_conflict_after_a_restart(w
 
 
 def test_a_capability_whose_own_store_enforces_the_key_is_asked_again(w):
-    assert w.start(declares="provider-enforced")[0].invoke(request()).ok
-    assert w.start(declares="provider-enforced")[0].invoke(request()).ok and len(w.sends) == 2      # it answers with what it already has
+    for n in (1, 2, 3):
+        assert w.start(declares="provider-enforced")[0].invoke(request()).ok and len(w.sends) == n      # it answers with what it already has
+    assert w.start(declares="provider-enforced")[0].invoke(request(amount=41)).error == "idempotency_conflict"
+    w.fail = True
+    w.start(declares="provider-enforced")[0].invoke(request())
+    w.fail = False
+    assert w.start(declares="provider-enforced")[0].invoke(request()).decision.reason == "authority:outcome_unknown" and len(w.sends) == 4
     assert w.start(declares="marker-reconciled")[0].invoke(request("k2")).ok                        # nothing else is exempt
     assert w.start(declares="marker-reconciled")[0].invoke(request("k2")).decision.reason == "authority:already_executed"
 
@@ -161,6 +167,116 @@ def test_a_call_settled_under_a_request_id_by_an_earlier_release_is_recognised(w
     gw2, _ = w.start()
     assert gw2.invoke(request()).decision.reason == "authority:already_executed"
     assert gw2.invoke(request(amount=41)).error == "idempotency_conflict" and len(w.sends) == 1
+
+
+def earlier_release(guard):
+    real = guard.authorize
+    guard.authorize = lambda *a, once="", repeatable=False, **kw: real(*a, **kw)
+    return guard
+
+
+@pytest.mark.parametrize("key", ["cafe\u0301", 7])
+def test_a_key_the_earlier_release_recorded_as_given_is_recognised(w, key):
+    gw, guard = w.start()
+    earlier_release(guard)
+    assert gw.invoke(request(key)).ok
+    assert w.start()[0].invoke(request(key)).decision.reason == "authority:already_executed" and len(w.sends) == 1
+
+
+def test_a_write_made_by_the_earlier_release_after_a_downgrade_is_recognised(w):
+    class NoBudget:
+        def check(self, principal, manifest):
+            return False, "rate", ()
+    w.start(budget=NoBudget())[0].invoke(request())                                              # leaves a released attempt
+    gw, guard = w.start()
+    earlier_release(guard)
+    assert gw.invoke(request()).ok
+    assert w.start()[0].invoke(request()).decision.reason == "authority:already_executed" and len(w.sends) == 1
+
+
+def test_a_write_already_being_sent_under_the_same_request_is_not_sent_again(w):
+    gw, _ = w.start()
+    inner = []
+
+    def handler(req, env):
+        w.sends.append(1)
+        if len(w.sends) == 1:
+            inner.append(gw.invoke(request(None, request_id="r-1")))
+        return HandlerResult(ok=True, output={})
+    gw.registry._handlers["billing.refund"] = handler
+    assert gw.invoke(request(None, request_id="r-1")).ok
+    assert inner[0].decision.reason == "authority:outcome_unknown" and len(w.sends) == 1
+
+
+# ── the ledger itself ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+@pytest.fixture
+def s(tmp_path):
+    return World("sqlite", tmp_path)
+
+
+def lose(s, how):
+    if how == "without its table":
+        SqliteLedger(s.db + ".usage")._conn().execute("DROP TABLE leases")
+        return
+    for end in ("", "-wal", "-shm"):
+        Path(s.db + ".usage" + end).unlink(missing_ok=True)
+    if how == "emptied":
+        Path(s.db + ".usage").touch()
+    elif how == "from another installation":
+        SqliteLedger(s.db + ".other")
+        SqliteLedger(s.db + ".other")._conn().execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        Path(s.db + ".other").rename(s.db + ".usage")
+
+
+@pytest.mark.parametrize("how", ["missing", "emptied", "without its table", "from another installation"])
+def test_without_the_ledger_it_was_used_with_keyed_writes_are_refused_until_an_operator_accepts_the_loss(s, how, caplog):
+    def accept(reason):                                                                          # the documented command
+        return subprocess.run([sys.executable, "-m", "agentic_os.mission.reconcile", "--db", s.db, "accept-ledger", "--by", "ops@acme",
+                               "--reason", reason], env={**os.environ, "PYTHONPATH": str(ROOT)}, cwd=ROOT, capture_output=True).returncode
+    assert s.start()[0].invoke(request()).ok
+    lose(s, how)
+    for key in ("k1", "k2"):                                                                     # for as long as it takes, across restarts
+        gw, guard = s.start()
+        assert gw.invoke(request(key)).decision.reason == "authority:ledger_replaced" and len(s.sends) == 1
+    assert "accept-ledger" in caplog.text
+    assert accept("x") == 2 and s.start()[0].invoke(request("k2")).decision.reason == "authority:ledger_replaced"
+    assert accept("the volume was lost, effects checked") == 0 and accept("the volume was lost, effects checked") == 1
+    assert gw.invoke(request("k2")).ok and len(s.sends) == 2                                     # also in the process that was refused
+    assert s.start()[0].invoke(request("k2")).decision.reason == "authority:already_executed"
+    assert SqliteEnvelopeStore(s.db).verify()["status"] == "ok"
+
+
+def test_the_ledger_lost_under_a_running_gateway(s):
+    gw, _ = s.start()
+    assert gw.invoke(request()).ok
+    gw2, _ = s.start()
+    lose(s, "missing")
+    assert gw2.invoke(request()).error == "gateway_error"
+    assert s.start()[0].invoke(request()).decision.reason == "authority:ledger_replaced" and len(s.sends) == 1
+
+
+def test_processes_that_start_a_new_installation_together_share_one_ledger(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    for n in range(10):
+        db = str(tmp_path / f"{n}.db")
+        SqliteEnvelopeStore(db)
+        sqlite3.connect(db + ".usage").execute("PRAGMA journal_mode=WAL")          # SQLite can refuse to switch a new file for two at once
+        with ThreadPoolExecutor(8) as pool:
+            guards = list(pool.map(lambda _: AuthorityGuard(SqliteEnvelopeStore(db), SqliteLedger(db + ".usage")), range(8)))
+        assert not any(g.ledger_replaced() for g in guards)
+
+
+def test_data_from_an_earlier_release_is_taken_over_without_a_manual_step(s):
+    gw, guard = s.start()
+    earlier_release(guard)
+    assert gw.invoke(request()).ok
+    with sqlite3.connect(s.db + ".usage") as c:                                                  # as an earlier release leaves it
+        c.execute("DROP TABLE ledger")
+    with sqlite3.connect(s.db) as c:
+        c.execute("DELETE FROM authority_log WHERE kind='ledger'")
+    Path(s.db + ".chain").unlink()
+    assert s.start()[0].invoke(request()).decision.reason == "authority:already_executed"
+    assert s.start()[0].invoke(request("k2")).ok and len(s.sends) == 2
 
 
 def test_a_refusal_before_dispatch_leaves_the_key_usable(w):

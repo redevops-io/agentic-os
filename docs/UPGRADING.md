@@ -235,6 +235,29 @@ whose trailing records were given another id. The check now recomputes every rec
 added). On a synthetic 100,000-record log (51 MB) the first check in a process takes about 0.25 s, a check after that about 0.04 ms, and
 a full recomputation at every dispatch would cost about 0.26 s each. One damaged mission now stops every mission in that log.
 
+### The authority usage ledger (`<AGENTIC_OS_AUTHORITY_DB>.usage`)
+
+A write an agent makes through the gateway with an idempotency key is now refused once it has executed, also after a restart and from
+another process. What was executed is recorded in the usage ledger, the file beside the authority database. **Keep, move, back up and
+restore the two together.**
+
+* Nothing to do for a new installation or an upgrade. The first start records in the authority database which ledger belongs to it, and
+  writes made before the upgrade are recognised. **The ledger must be in place at that first start**: one that is missing then cannot be
+  told from one that never existed.
+* If the ledger is later missing, empty, or another installation's, writes with an idempotency key are refused
+  (`authority:ledger_replaced`; the log says so at start). Reads still work. Stop the service and restore the file.
+* If it cannot be restored, check in the connected applications what was already done, then accept the loss:
+
+  ```sh
+  python -m agentic_os.mission.reconcile --db "$AGENTIC_OS_AUTHORITY_DB" accept-ledger --by "Your Name" --reason "why it was lost"
+  ```
+
+  Who and why are recorded in the authority log. **Writes the lost ledger recorded can then be sent again**, and used-up limits start from zero.
+* An **older copy** of the same ledger, or one that rows were deleted from, is not noticed: writes it no longer records can be sent again.
+* The check covers writes through the agent gateway. Missions have their own log and are not stopped by it.
+* Going back to an older build removes the protection while that build runs. Writes it completes are recognised after upgrading again. An old
+  and a new build running at the same time can both send the same write.
+
 ### HTTP operators (`POST /invoke`), from 0.4
 
 * With a control token alone, a side-effecting capability now answers `403 execution authorization required`. Read-only capabilities are

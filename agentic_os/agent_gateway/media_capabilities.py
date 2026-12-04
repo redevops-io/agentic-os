@@ -129,7 +129,7 @@ def manifests() -> Tuple[CapabilityManifest, ...]:
         keyed = {**schema, "properties": {**schema["properties"], "idempotency_key": records._KEY}, "required": [*schema["required"], "idempotency_key"]}
         return CapabilityManifest(name, text, CapabilityKind.DIRECT, permissions=(grant,), risk_tier=RiskTier.BOUNDED_WRITE, side_effecting=True,
                                   approval_policy=ApprovalPolicy.AUTO, idempotent=True,
-                                  idempotency=IDEMPOTENCY_PROVIDER_ENFORCED if name in ACTIONS else "",      # a proposal: governed writes holds its key
+                                  idempotency=IDEMPOTENCY_PROVIDER_ENFORCED,      # the media ledger and governed writes hold the key
                                   provider=provider, input_schema=keyed,
                                   data_classes=(DataClass.CUSTOMER_CONTENT,))
 
@@ -194,7 +194,7 @@ def register(registry: CapabilityRegistry, operators: Mapping[str, Any], writes:
 
     def shown(entry: Mapping[str, Any]) -> Dict[str, Any]:
         """A ledger record as an agent sees it: ids as UUIDs, no hash (the egress rules mask it; the approver's card has it)."""
-        out = {k: v for k, v in entry.items() if k not in ("by", "sha256")}
+        out = {k: v for k, v in entry.items() if k not in ("by", "sha256", "request_key")}
         out["asset"] = media.public_id(entry["asset"])
         if "parents" in out:
             out["parents"] = [media.public_id(p) for p in out["parents"]]
@@ -213,7 +213,7 @@ def register(registry: CapabilityRegistry, operators: Mapping[str, Any], writes:
             return HandlerResult(ok=False, error=f"{tool} did not make a file: {result.get('error') or problems or result.get('status')}"[:700])
         ref = dict(arts[0])
         facts = call(req, "visual.inspect", {"asset": ref["asset"]}, f"{key_for(req, tool)}:inspect:{ref['asset']}")
-        record = {**ref, **entry, "by": req.principal.principal.id, "ai_generated": bool(facts.get("ai_generated")),
+        record = {**ref, **entry, "by": req.principal.principal.id, "request_key": key_for(req, tool), "ai_generated": bool(facts.get("ai_generated")),
                   **{k: v for k, v in (facts.get("media") or {}).items() if k in ("duration", "width", "height", "has_audio")}}
         ledger.record(req.principal.tenant, record)
         return done({"status": "ok", **shown(record)}, evidence_refs=(media.public_id(ref["asset"]),))
@@ -223,6 +223,9 @@ def register(registry: CapabilityRegistry, operators: Mapping[str, Any], writes:
             no = refused(req, tool, app, needs_approval=needs_approval)
             if no is not None:
                 return no
+            earlier = ledger.made_for(req.principal.tenant, key_for(req, tool)) if req.idempotency_key else None
+            if earlier is not None:
+                return done({"status": "ok", **shown(earlier), "replayed": True}, evidence_refs=(media.public_id(earlier["asset"]),))
             try:
                 return fn(req)
             except ValueError as e:

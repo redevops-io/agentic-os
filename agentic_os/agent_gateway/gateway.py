@@ -264,14 +264,14 @@ class AgentGateway:
             ordinary = manifest.effective_approval_policy is ApprovalPolicy.REQUIRED
             # A keyed write is reserved as an attempt of that call, so once it has executed it is refused here: after a restart, from
             # another process on the same ledger, and after the idempotency store has forgotten its result.
-            # Not where the capability's own store enforces the key: there a repeat returns the existing outcome.
+            # Where the capability's own store enforces the key, a repeat is let through and returns the existing outcome.
             from agentic_os.mission.types import automatic_retry_allowed   # noqa: PLC0415
-            once = (normalise_key(request.idempotency_key) if request.idempotency_key and manifest.side_effecting
-                    and manifest.kind is CapabilityKind.DIRECT and not automatic_retry_allowed(manifest.idempotency) else "")
+            once = (normalise_key(request.idempotency_key)
+                    if request.idempotency_key and manifest.side_effecting and manifest.kind is CapabilityKind.DIRECT else "")
             adec = self.authority.authorize(key, gp.tenant, Action(
                 capability=request.capability, arguments=dict(request.arguments), risk_tier=int(tier),
                 side_effecting=bool(manifest.side_effecting)), Standing() if ordinary else None,
-                lease_id=request.request_id, **({"once": once} if once else {}),
+                lease_id=request.request_id, **({"once": once, "repeatable": automatic_retry_allowed(manifest.idempotency)} if once else {}),
                 lease_meta={"kind": "gateway", "request_id": request.request_id, "subject": gp.subject,
                             "idempotency_key": request.idempotency_key or "", **({"request_fp": track["fp"]} if track.get("fp") else {}),
                             **agent_meta,

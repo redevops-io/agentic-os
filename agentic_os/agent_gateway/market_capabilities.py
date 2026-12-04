@@ -55,7 +55,7 @@ def manifests() -> Tuple[CapabilityManifest, ...]:
     def write(name, text, grant, schema):
         return CapabilityManifest(name, text, CapabilityKind.DIRECT, permissions=(grant,), risk_tier=RiskTier.BOUNDED_WRITE, side_effecting=True,
                                   approval_policy=ApprovalPolicy.AUTO, idempotent=True,
-                                  idempotency=IDEMPOTENCY_PROVIDER_ENFORCED if name in ACTIONS else "",      # a proposal: governed writes holds its key
+                                  idempotency=IDEMPOTENCY_PROVIDER_ENFORCED,      # the research ledger and governed writes hold the key
                                   provider=APP, input_schema=schema,
                                   data_classes=(DataClass.INTERNAL,))
 

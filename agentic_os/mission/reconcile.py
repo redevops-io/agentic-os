@@ -226,8 +226,9 @@ def resolve_manually(guard: AuthorityGuard, lease_id: str, *, executed: bool, by
 
 
 def main(argv=None) -> int:
-    """`python -m agentic_os.mission.reconcile list|run|resolve --db <AGENTIC_OS_AUTHORITY_DB>`: see what is outstanding, run the
-    reconciler with the probes you registered in your own wiring (none by default), or record a manual resolution."""
+    """`python -m agentic_os.mission.reconcile --db <AGENTIC_OS_AUTHORITY_DB> list|run|resolve|accept-ledger`: see what is outstanding, run
+    the reconciler with the probes you registered in your own wiring (none by default), record a manual resolution, or accept a new usage
+    ledger in place of a lost one."""
     import argparse
     import json
     import os
@@ -245,11 +246,25 @@ def main(argv=None) -> int:
     r.add_argument("--by", required=True)
     r.add_argument("--reason", required=True)
     r.add_argument("--provider-ref", default="")
+    acc = sub.add_parser("accept-ledger", help="the usage ledger was lost: use the present one. Calls the lost one recorded can then be sent again")
+    acc.add_argument("--by", required=True)
+    acc.add_argument("--reason", required=True)
     a = ap.parse_args(argv)
     if not a.db:
         print("--db (or AGENTIC_OS_AUTHORITY_DB) is required")
         return 2
     guard = AuthorityGuard(SqliteEnvelopeStore(a.db), SqliteLedger(a.db + ".usage"))
+    if a.cmd == "accept-ledger":
+        if not guard.ledger_replaced():
+            print("nothing to accept: this is the ledger the authority database was used with")
+            return 1
+        try:
+            guard.accept_ledger(by=a.by, reason=a.reason)
+        except ValueError as e:
+            print(str(e))
+            return 2
+        print("accepted: writes with an idempotency key are possible again. Calls the lost ledger recorded can be sent again")
+        return 0
     if a.cmd == "list":
         print(json.dumps(guard.outstanding(detail=True), indent=2, default=str))
         return 0
