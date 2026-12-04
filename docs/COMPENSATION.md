@@ -194,7 +194,10 @@ with `_node = {node}:undo` so a signed token is bound to the compensation, never
   (at most 24 hours); it allows each undo as many calls as its attempts. It is checked only when the mission's own authority refuses an
   undo, it is recorded as `UndoAuthorizationIssued` (issuer, reason, steps, expiry, digest), and `revoke_undo_authorization(...)` (same
   person and permission) revokes it and records `UndoAuthorizationRevoked`; issuing another is a new authorization with a new key.
-  Refused requests are recorded as `UndoAuthorizationRefused`. It is a Python API; no HTTP route issues it yet. Where no undo
+  Refused requests are recorded as `UndoAuthorizationRefused`. It covers plan steps the mission had applied; the effects of fork
+  branches are not covered. The `ceiling` argument is the permission plane's answer for the caller, as for `compensate()`: the code
+  that calls `authorize_undo` (a control-plane route, once there is one) is responsible for passing the real one. It is a Python API;
+  no HTTP route issues it yet. Where no undo
   authorization exists, a revoked mission's effect is removed outside the runtime and recorded with `acknowledge` or `verify_manually`.
 
 ## 5. Verification
