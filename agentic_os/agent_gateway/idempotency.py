@@ -126,8 +126,8 @@ class InMemoryIdempotencyStore:
     evictable: the completed entry of a write (``begin(..., write=True)``, and any reconciled result) is kept until its TTL ends, because evicting it
     would let a retry send the write again. An in-flight claim is never evicted either. If nothing can be evicted a new claim, read or write, is refused
     (:class:`IdempotencyStoreFull`, which the gateway reports as ``gateway_error``) rather than the bound exceeded. The
-    bound counts entries, not bytes. After its TTL or eviction a key is simply unknown: a retry executes again, which is why an unknown outcome is
-    held by the authority ledger (``outcome_unknown``) and not here. An in-flight claim has no timeout. Not shared between processes."""
+    bound counts entries, not bytes. After its TTL or eviction a key is simply unknown here: whether a write was sent is
+    held by the authority ledger (``outcome_unknown``, ``already_executed``); without one a retry executes again. An in-flight claim has no timeout. Not shared between processes."""
 
     ttl_s: float = DEFAULT_TTL_S
     max_entries: int = DEFAULT_MAX_ENTRIES

@@ -262,10 +262,14 @@ class AgentGateway:
             # An ORDINARY approval policy (REQUIRED) may be satisfied in advance by an explicit grant the owner
             # raised to this tier; MANDATORY never is, and IF_POLICY is unchanged.
             ordinary = manifest.effective_approval_policy is ApprovalPolicy.REQUIRED
+            # A keyed write is reserved as an attempt of that call, so once it has executed it is refused here: after a restart, from
+            # another process on the same ledger, and after the idempotency store has forgotten its result.
+            once = (normalise_key(request.idempotency_key)
+                    if request.idempotency_key and manifest.side_effecting and manifest.kind is CapabilityKind.DIRECT else "")
             adec = self.authority.authorize(key, gp.tenant, Action(
                 capability=request.capability, arguments=dict(request.arguments), risk_tier=int(tier),
                 side_effecting=bool(manifest.side_effecting)), Standing() if ordinary else None,
-                lease_id=request.request_id,
+                lease_id=request.request_id, **({"once": once} if once else {}),
                 lease_meta={"kind": "gateway", "request_id": request.request_id, "subject": gp.subject,
                             "idempotency_key": request.idempotency_key or "", **({"request_fp": track["fp"]} if track.get("fp") else {}),
                             **agent_meta,
@@ -280,7 +284,7 @@ class AgentGateway:
                 except Exception:  # noqa: BLE001 - an observer must never change the decision
                     pass
             if adec.verdict is Verdict.DENY:
-                return self._finalize(request, start, self._deny(f"authority:{adec.rule}", tier), exposed_reason="permitted")
+                return self._finalize(request, start, self._refused(adec.rule, tier), exposed_reason="permitted")
             if adec.verdict is Verdict.ESCALATE:
                 d = GatewayDecision(allowed=True, reason=f"authority:{adec.rule}", risk_tier=tier, approval_required=True,
                                     policy_rule_ids=(f"authority:{adec.rule}",))
@@ -329,7 +333,13 @@ class AgentGateway:
 
         # 5. invoke — one of the two governed paths.
         if track["lease"]:
-            self.authority.dispatched(track["lease"])    # from here the effect may exist: only settle/reconcile apply
+            # from here the effect may exist: only settle/reconcile apply. A reservation lets a side effect be sent once.
+            if not track["side_effecting"]:
+                self.authority.dispatched(track["lease"])
+            elif not self.authority.dispatch_once(track["lease"]):
+                from agentic_os.mission.authority import repeat_rule   # noqa: PLC0415
+                rule, _ = repeat_rule(self.authority.lease(track["lease"]) or {}, track.get("fp"))
+                return self._finalize(request, start, self._refused(rule, tier), exposed_reason="permitted")
             track["dispatched"] = True
             self.authority.annotate(track["lease"], dispatched_at=time.time(), execution_id=request.request_id)
         try:
@@ -496,6 +506,13 @@ class AgentGateway:
         return [l for l in self.authority.outstanding(key, detail=True)
                 if l.get("state") in ("dispatched", "unknown") and (l.get("meta") or {}).get("kind") == "gateway"]
 
+    def reservation(self, request_id: str) -> "dict | None":
+        """The authority reservation made for a request, or None. (For a keyed write the reservation id is not the request id.)"""
+        if self.authority is None or not request_id:
+            return None
+        return self.authority.lease(request_id) or next(
+            iter(self.authority.ledger.leases_matching(kind="gateway", request_id=request_id)), None)
+
     def reconcile_call(self, lease_id: str, *, executed: bool, evidence: dict, actor: str, reason: str, result: "dict | None" = None) -> dict:
         """Resolve a direct call with an unknown outcome, with evidence and a named person (the same rules as a mission node). `executed=True`:
         the effect happened: the reservation is settled and, if `result` is given, a retry with the same idempotency key gets that result instead
@@ -548,6 +565,12 @@ class AgentGateway:
     def _deny(self, reason: str, tier: RiskTier = RiskTier.READ) -> GatewayResult:
         return GatewayResult("", GatewayStatus.DENIED,
                              GatewayDecision(allowed=False, reason=reason, risk_tier=tier))
+
+    def _refused(self, rule: str, tier: RiskTier) -> GatewayResult:
+        """A refusal by the authority step. The two about the idempotency key itself read the same as from the idempotency store."""
+        if rule in ("idempotency_conflict", "idempotency_in_progress"):
+            return GatewayResult("", GatewayStatus.ERROR, GatewayDecision(allowed=False, reason=rule, risk_tier=tier), error=rule)
+        return self._deny(f"authority:{rule}", tier)
 
     def _error(self, decision: GatewayDecision, msg: str) -> GatewayResult:
         return GatewayResult("", GatewayStatus.ERROR, decision, error=msg)

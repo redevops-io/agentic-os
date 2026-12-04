@@ -129,6 +129,20 @@ class Lease(str, Enum):
     UNKNOWN = "unknown"            # outcome ambiguous: retained until reconciled
 
 
+#: A keyed call that reserved but never dispatched (its process stopped in between) holds its key this long. Returning the reservation is
+#: always safe: a caller that comes back to it finds it released and may not dispatch.
+UNSENT_ATTEMPT_S = 60.0
+
+
+def action_id(authority_key: str, capability: str, idempotency_key: str) -> str:
+    """The identity under which the ledger counts the attempts of one keyed call."""
+    return "call:" + sha256(json.dumps([authority_key, capability, idempotency_key]).encode()).hexdigest()
+
+
+def _attempt_id(action: str, n: int) -> str:
+    return f"{action}:a{n:09d}"                 # padded, so ids sort in attempt order
+
+
 _OPEN = (Lease.RESERVED.value, Lease.DISPATCHED.value, Lease.UNKNOWN.value)
 
 
@@ -339,6 +353,12 @@ class UsageLedger(Protocol):
     def reserve_lease(self, lease_id: str, key: str, deltas: Mapping[str, float], limits: Mapping[str, float | None],
                       rate: tuple[str, int, float] | None = None, now: float | None = None,
                       meta: Mapping[str, Any] | None = None) -> str | None: ...
+    def reserve_attempt(self, action_id: str, key: str, deltas: Mapping[str, float], limits: Mapping[str, float | None],
+                        rate: tuple[str, int, float] | None = None, now: float | None = None,
+                        meta: Mapping[str, Any] | None = None) -> "tuple[str | None, str, dict | None]":
+        """Atomically reserve the next attempt of an action that must not be sent twice. Returns (refused counter, reservation id,
+        earlier attempt): the third is set, and nothing is reserved, unless every earlier attempt was released."""
+    def leases_matching(self, key: "str | None" = None, state: "str | None" = None, **meta: str) -> list: ...   # full records, by recorded fields
     def lease_annotate(self, lease_id: str, **fields: Any) -> bool: ...        # merge identity/evidence fields into the record
     def lease_get(self, lease_id: str) -> dict | None: ...                    # the full durable record
     def lease_state(self, lease_id: str) -> str | None: ...
@@ -403,27 +423,43 @@ class MemoryLedger:
         if (bad := _bad_delta(deltas)) is not None:
             return bad
         with self._lock:
-            row = self._leases().get(lease_id)
-            if row and row["state"] != Lease.RELEASED.value:
-                return None                                   # idempotent: already counted, never twice
-            cur = self._c[key]
-            for name, d in deltas.items():
-                lim = limits.get(name)
-                if lim is not None and not (cur.get(name, 0.0) + d <= lim + 1e-9):
-                    return name
-            if rate:
-                rname, n, win = rate
-                q = self._w[(key, rname)]
-                while q and now - q[0] >= win:
-                    q.popleft()
-                if len(q) >= n:
-                    return rname
-                q.append(now)
-            for name, d in deltas.items():
-                cur[name] += d
-            self._leases()[lease_id] = {"key": key, "deltas": dict(deltas), "state": Lease.RESERVED.value, "updated": now,
-                                        "rate": (rate[0], now) if rate else None, "meta": dict(meta or {}), "created": now}
-            return None
+            return self._reserve_locked(lease_id, key, deltas, limits, rate, now, meta)
+
+    def reserve_attempt(self, action_id, key, deltas, limits, rate=None, now=None, meta=None):
+        now = time.time() if now is None else now
+        if (bad := _bad_delta(deltas)) is not None:
+            return bad, "", None
+        with self._lock:
+            n = 1
+            while (row := self._leases().get(_attempt_id(action_id, n))) is not None:
+                if row["state"] != Lease.RELEASED.value:
+                    return None, "", self._record(_attempt_id(action_id, n), row)
+                n += 1
+            lease_id = _attempt_id(action_id, n)
+            return self._reserve_locked(lease_id, key, deltas, limits, rate, now, meta), lease_id, None
+
+    def _reserve_locked(self, lease_id, key, deltas, limits, rate, now, meta):
+        row = self._leases().get(lease_id)
+        if row and row["state"] != Lease.RELEASED.value:
+            return None                                   # idempotent: already counted, never twice
+        cur = self._c[key]
+        for name, d in deltas.items():
+            lim = limits.get(name)
+            if lim is not None and not (cur.get(name, 0.0) + d <= lim + 1e-9):
+                return name
+        if rate:
+            rname, n, win = rate
+            q = self._w[(key, rname)]
+            while q and now - q[0] >= win:
+                q.popleft()
+            if len(q) >= n:
+                return rname
+            q.append(now)
+        for name, d in deltas.items():
+            cur[name] += d
+        self._leases()[lease_id] = {"key": key, "deltas": dict(deltas), "state": Lease.RESERVED.value, "updated": now,
+                                    "rate": (rate[0], now) if rate else None, "meta": dict(meta or {}), "created": now}
+        return None
 
     def lease_annotate(self, lease_id, **fields):
         with self._lock:
@@ -436,9 +472,17 @@ class MemoryLedger:
     def lease_get(self, lease_id):
         with self._lock:
             r = self._leases().get(lease_id)
-            return None if r is None else {"lease_id": lease_id, "key": r["key"], "state": r["state"],
-                                           "deltas": dict(r["deltas"]), "meta": dict(r["meta"]),
-                                           "created": r.get("created", r["updated"]), "updated": r["updated"]}
+            return None if r is None else self._record(lease_id, r)
+
+    @staticmethod
+    def _record(lease_id, r):
+        return {"lease_id": lease_id, "key": r["key"], "state": r["state"], "deltas": dict(r["deltas"]), "meta": dict(r["meta"]),
+                "created": r.get("created", r["updated"]), "updated": r["updated"]}
+
+    def leases_matching(self, key=None, state=None, **meta):
+        with self._lock:
+            return [self._record(i, r) for i, r in self._leases().items() if (key is None or r["key"] == key)
+                    and (state is None or r["state"] == state) and all(r["meta"].get(k) == v for k, v in meta.items())]
 
     def lease_state(self, lease_id):
         with self._lock:
@@ -598,31 +642,48 @@ class SqliteLedger:
         now = time.time() if now is None else now
         if (bad := _bad_delta(deltas)) is not None:
             return bad
+        return self._tx(lambda c: self._reserve_in(c, lease_id, key, deltas, limits, rate, now, meta))
+
+    def reserve_attempt(self, action_id, key, deltas, limits, rate=None, now=None, meta=None):
+        now = time.time() if now is None else now
+        if (bad := _bad_delta(deltas)) is not None:
+            return bad, "", None
 
         def go(c):
-            row = c.execute("SELECT state FROM leases WHERE lease_id=?", (lease_id,)).fetchone()
-            if row and row[0] != Lease.RELEASED.value:
-                return None
-            cur = {n: v for n, v in c.execute("SELECT name, v FROM usage WHERE k=?", (key,))}
-            for name, d in deltas.items():
-                lim = limits.get(name)
-                if lim is not None and not (cur.get(name, 0.0) + d <= lim + 1e-9):
-                    return name
-            if rate:
-                rname, n, win = rate
-                c.execute("DELETE FROM hits WHERE k=? AND name=? AND ts<=?", (key, rname, now - win))
-                if c.execute("SELECT COUNT(*) FROM hits WHERE k=? AND name=?", (key, rname)).fetchone()[0] >= n:
-                    return rname
-                c.execute("INSERT INTO hits (k, name, ts) VALUES (?,?,?)", (key, rname, now))
-            for name, d in deltas.items():
-                c.execute("INSERT INTO usage (k,name,v) VALUES (?,?,?) ON CONFLICT(k,name) DO UPDATE SET v=v+excluded.v", (key, name, d))
-            c.execute("INSERT OR REPLACE INTO leases (lease_id,k,deltas,state,rate_name,rate_ts,updated,meta,created) "
-                      "VALUES (?,?,?,?,?,?,?,?,?)",
-                      (lease_id, key, json.dumps(dict(deltas), sort_keys=True), Lease.RESERVED.value,
-                       rate[0] if rate else None, now if rate else None, now,
-                       json.dumps(dict(meta or {}), sort_keys=True, default=str), now))
+            last = c.execute("SELECT lease_id, state FROM leases WHERE lease_id>? AND lease_id<? ORDER BY lease_id DESC LIMIT 1",
+                             (action_id + ":a", action_id + ":b")).fetchone()
+            if last and last[1] != Lease.RELEASED.value:
+                return None, "", last[0]
+            lease_id = _attempt_id(action_id, int(last[0].rsplit(":a", 1)[1]) + 1 if last else 1)
+            return self._reserve_in(c, lease_id, key, deltas, limits, rate, now, meta), lease_id, None
+        refused, lease_id, held = self._tx(go)
+        return refused, lease_id, self.lease_get(held) if held else None
+
+    @staticmethod
+    def _reserve_in(c, lease_id, key, deltas, limits, rate, now, meta):
+        """Reserve inside the caller's transaction."""
+        row = c.execute("SELECT state FROM leases WHERE lease_id=?", (lease_id,)).fetchone()
+        if row and row[0] != Lease.RELEASED.value:
             return None
-        return self._tx(go)
+        cur = {n: v for n, v in c.execute("SELECT name, v FROM usage WHERE k=?", (key,))}
+        for name, d in deltas.items():
+            lim = limits.get(name)
+            if lim is not None and not (cur.get(name, 0.0) + d <= lim + 1e-9):
+                return name
+        if rate:
+            rname, n, win = rate
+            c.execute("DELETE FROM hits WHERE k=? AND name=? AND ts<=?", (key, rname, now - win))
+            if c.execute("SELECT COUNT(*) FROM hits WHERE k=? AND name=?", (key, rname)).fetchone()[0] >= n:
+                return rname
+            c.execute("INSERT INTO hits (k, name, ts) VALUES (?,?,?)", (key, rname, now))
+        for name, d in deltas.items():
+            c.execute("INSERT INTO usage (k,name,v) VALUES (?,?,?) ON CONFLICT(k,name) DO UPDATE SET v=v+excluded.v", (key, name, d))
+        c.execute("INSERT OR REPLACE INTO leases (lease_id,k,deltas,state,rate_name,rate_ts,updated,meta,created) "
+                  "VALUES (?,?,?,?,?,?,?,?,?)",
+                  (lease_id, key, json.dumps(dict(deltas), sort_keys=True), Lease.RESERVED.value,
+                   rate[0] if rate else None, now if rate else None, now,
+                   json.dumps(dict(meta or {}), sort_keys=True, default=str), now))
+        return None
 
     def lease_annotate(self, lease_id, **fields):
         def go(c):
@@ -642,6 +703,17 @@ class SqliteLedger:
             return None
         return {"lease_id": lease_id, "key": r[0], "state": r[1], "deltas": json.loads(r[2]), "meta": json.loads(r[3] or "{}"),
                 "created": r[4] if r[4] is not None else r[5], "updated": r[5]}
+
+    def leases_matching(self, key=None, state=None, **meta):
+        q, a = "SELECT lease_id, meta FROM leases WHERE 1=1", []
+        for cond, v in (("k=?", key), ("state=?", state)):
+            if v is not None:
+                q, a = f"{q} AND {cond}", a + [v]
+        for k, v in meta.items():                             # narrows the rows to parse; the parsed record decides
+            q, a = q + " AND instr(meta, ?)>0", a + [f"{json.dumps(k)}: {json.dumps(v)}"]
+        with self._conn() as c:
+            rows = c.execute(q, a).fetchall()
+        return [self.lease_get(i) for i, m in rows if all(json.loads(m).get(k) == v for k, v in meta.items())]
 
     def lease_state(self, lease_id):
         with self._conn() as c:
@@ -1342,14 +1414,18 @@ class AuthorityGuard:
 
     def authorize(self, mission_id: str, tenant: str, action: Action, standing: "Standing | None" = None,
                   lease_id: str = "", lease_meta: "Mapping[str, Any] | None" = None, *, approved: bool = False,
-                  grant_prefix: str = "") -> Decision:
+                  grant_prefix: str = "", once: str = "") -> Decision:
         """`standing` is set when the owner's grant is being asked to stand in for an ordinary approval gate:
         the grant must then be explicit (no bare wildcard) and, if a score-based risk gate also fired, must
         opt in to covering it. Without it this is a plain scope + limits check.
 
         `approved`: a person approved this action. That satisfies a per-action ESCALATE of the matching grant (an amount or
         tier past it), so the action is then reserved under that grant. It never satisfies a DENY, and never a cumulative
-        limit: the counters are reserved as for any action and a full one refuses."""
+        limit: the counters are reserved as for any action and a full one refuses.
+
+        `once`: the idempotency key of a call that must not be sent twice. The ledger then names the reservation (the id is in the
+        decision), and the call is refused, however old the earlier one is, unless every earlier attempt under this authority, capability
+        and key was released. The rules are those of :func:`repeat_rule`."""
         env, now, dec = self._scope(mission_id, tenant, action, grant_prefix)
         if dec.verdict is not Verdict.ALLOW and not (approved and dec.verdict is Verdict.ESCALATE and dec.grant_index >= 0):
             return dec
@@ -1385,9 +1461,14 @@ class AuthorityGuard:
             return Decision(Verdict.DENY, "wall_clock_exhausted", "the mission's time allowance is used up",
                             {"extend_budget": {"wall_clock_s": True}}, dec.envelope_digest)
         rate = (f"g{gi}:rate", int(g.rate_calls), g.rate_window_s) if g.rate_calls is not None else None
-        if lease_id:                     # idempotent per lease: a retried gate never counts twice
-            meta = {"capability": action.capability, "tenant": tenant, "side_effecting": action.side_effecting,
-                    "tier": action.risk_tier, "envelope_digest": dec.envelope_digest, **dict(lease_meta or {})}
+        meta = {"capability": action.capability, "tenant": tenant, "side_effecting": action.side_effecting,
+                "tier": action.risk_tier, "envelope_digest": dec.envelope_digest, **dict(lease_meta or {})}
+        if once:
+            refused, lease_id, held = self._reserve_once(env.mission_id, action.capability, once, deltas, limits, rate, now, meta)
+            if held is not None:
+                rule, reason = repeat_rule(held, meta.get("request_fp"))
+                return Decision(Verdict.DENY, rule, reason, None, dec.envelope_digest, -1, held["lease_id"])
+        elif lease_id:                   # idempotent per lease: a retried gate never counts twice
             refused = self.ledger.reserve_lease(lease_id, env.mission_id, deltas, limits, rate, now, meta)
         else:
             refused = self.ledger.reserve(env.mission_id, deltas, limits, rate, now)
@@ -1397,6 +1478,19 @@ class AuthorityGuard:
             return Decision(Verdict.ESCALATE, rule, f"{rule.replace('_', ' ')} reached ({refused})",
                             {"extend_budget": {refused: True}}, dec.envelope_digest)
         return replace(dec, verdict=Verdict.ALLOW, lease_id=lease_id)
+
+    def _reserve_once(self, key, capability, once, deltas, limits, rate, now, meta):
+        act = action_id(key, capability, once)
+        if self.ledger.lease_get(_attempt_id(act, 1)) is None:
+            # completed by an earlier release, which did not name reservations this way: found by the key recorded with it
+            for rec in self.ledger.leases_matching(key, Lease.SETTLED.value, kind="gateway", capability=capability, idempotency_key=once):
+                return None, "", rec
+        out = self.ledger.reserve_attempt(act, key, deltas, limits, rate, now, meta)
+        held = out[2]
+        if (held is not None and held["state"] == Lease.RESERVED.value and now - held["updated"] >= UNSENT_ATTEMPT_S
+                and self.ledger.lease_release(held["lease_id"])):
+            out = self.ledger.reserve_attempt(act, key, deltas, limits, rate, now, meta)
+        return out
 
     # ── reservation lifecycle (delegates to the ledger; all transitions are atomic and idempotent) ──
     def record_unreserved(self, key: str, lease_id: str, deltas: Mapping[str, float], meta: Mapping[str, Any]) -> bool:
@@ -1443,6 +1537,18 @@ class AuthorityGuard:
     def sweep_undispatched(self, older_than_s: float) -> int:
         """Operator action: release RESERVED leases older than the bound. Never touches DISPATCHED or UNKNOWN."""
         return self.ledger.lease_sweep(older_than_s, self.clock())
+
+
+def repeat_rule(held: Mapping[str, Any], request_fp: Any) -> "tuple[str, str]":
+    """Why a call is not sent, from the reservation (``held``) an earlier attempt of it left. Returns (rule, reason)."""
+    state = held.get("state")
+    if state in (Lease.DISPATCHED.value, Lease.UNKNOWN.value):
+        return "outcome_unknown", "an earlier attempt of this action has an unknown outcome"
+    if state == Lease.SETTLED.value:
+        if (held.get("meta") or {}).get("request_fp") != request_fp:
+            return "idempotency_conflict", "this idempotency key was used for a different call"
+        return "already_executed", "this call has already been executed"
+    return "idempotency_in_progress", "another attempt of this call has not finished"
 
 
 def provider_ref_of(result: Any) -> str:
