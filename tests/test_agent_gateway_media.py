@@ -410,10 +410,21 @@ def test_a_repeat_after_a_restart_gives_the_file_already_made_and_the_proposal_a
     for (tool, args), asset in zip(calls, made):
         out = again(tool, args)
         assert out["asset"] == asset and out["replayed"] is True and "request_key" not in out
-    same = [{"params": {"end": 30.0, "start": 0.0, "input": "$film"}, "tool": "trim", "id": "s1"}]           # the same call, written differently
-    assert again("media.compose", dict(inputs={"film": src}, steps=same, idempotency_key="compose-0001"))["asset"] == cut
     assert len(w.studio.calls) == sent
     assert again("social.request_post", post)["request_id"] == asked
+
+
+def test_a_repeat_after_a_restart_is_recognised_however_it_is_written(world):
+    w = world
+    src = w.ok("media.import", item="film", idempotency_key="import-0001")["asset"]
+    steps = [{"id": "s1", "tool": "trim", "params": {"input": "$film", "start": 0, "end": 30}}]
+    cut = w.ok("media.compose", inputs={"film": src}, steps=steps, idempotency_key="compose-0001")["asset"]
+    restarted = TestClient(create_app(SampleProjectionProvider()), raise_server_exceptions=False)
+    w.studio.keys.clear()
+    sent = len(w.studio.calls)
+    same = [{"params": {"end": 30.0, "start": 0.0, "input": "$film"}, "tool": "trim", "id": "s1"}]
+    out = restarted.post(f"{BASE}/media.compose/invoke", headers=w.who, json=dict(inputs={"film": src}, steps=same, idempotency_key="compose-0001")).json()
+    assert out["status"] == "ok" and out["output"]["asset"] == cut and len(w.studio.calls) == sent, out
 
 
 def test_a_file_recorded_before_calls_were_compared_by_value_is_still_found(world, monkeypatch):
