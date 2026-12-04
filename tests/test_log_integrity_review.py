@@ -452,3 +452,27 @@ def test_decisions_are_not_recorded_on_a_store_that_cannot_prove_its_log(tmp_pat
         rt.change_policy(m.id, actor="ops", reason="widen", grant=["x:write"])
     assert rt.change_policy(m.id, actor="ops", reason="tighten", revoke=["billing:write"]).id == m.id      # tightening is never refused
     assert [e.type for e in store.all()].count("PolicyChanged") == 1
+
+
+# ── #1022 (dispatch safety): the proof comes BEFORE the reservation ───────────────────────────────────────────────────
+@pytest.mark.parametrize("concurrency", [1, 4])
+def test_the_proof_is_checked_before_any_reservation_is_taken(concurrency):
+    from agentic_os.mission.integrity import IntegrityReport
+
+    class FailsAtDispatch(NoCheck):
+        proofs = 0
+
+        def check_integrity(self, mission_id=None):
+            FailsAtDispatch.proofs += 1                      # 1: run(), 2: the first dispatch (or the wave)
+            ok = FailsAtDispatch.proofs < 2
+            return IntegrityReport(ok, "ok" if ok else "mismatch", "" if ok else "rewritten", 0, 0, True)
+
+    FailsAtDispatch.proofs = 0
+    rt, client = runtime(FailsAtDispatch(), max_concurrency=concurrency)
+    reserved = []
+    real = rt._dispatch_reservation
+    rt._dispatch_reservation = lambda *a, **k: (reserved.append(a[1].id), real(*a, **k))[1]
+    m = new_mission(rt)
+    with pytest.raises(ReplayRefusedUnverified, match="mismatch"):
+        rt.run(m.id)
+    assert reserved == [] and client.calls == [] and "NodeDispatched" not in [e.type for e in rt.store.all()]
