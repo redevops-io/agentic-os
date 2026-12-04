@@ -303,19 +303,9 @@ class AosddMissionRuntime(MissionRuntime):
                     self.store.append(C.EV_DENIED, m.id, {"node_id": node.id, "capability": node.capability, "undo": undo, "rule": decision.rule, "reason": decision.reason,
                                                           "phase": "compensate", "effect_remains": True, "envelope_digest": decision.envelope_digest, "uncommitted": True})
                 continue
-            attempt = int((C.fold_compensation(self.store.for_mission(m.id)).get(node.id) or {}).get("attempts") or 0) + 1
-            lease_id, refusal = self._reserve_compensation(m, node, attempt)          # current authority and a reservation at dispatch
-            if refusal is not None:
-                self.store.append(C.EV_DENIED, m.id, {"node_id": node.id, "capability": node.capability, "undo": undo, "rule": refusal.rule, "reason": refusal.reason,
-                                                      "phase": "compensate", "effect_remains": True, "envelope_digest": refusal.envelope_digest, "uncommitted": True})
-                continue
             self.store.append(C.EV_REQUESTED, m.id, {**base, "policy": "COMPENSATE_DECLARED", "reversibility": "REVERSIBLE_EXPLICIT", "uncommitted": True,
                                                      "why": "the effect exists but the independent read-back did not verify it"})
-            if lease_id and not self.authority.dispatch_once(lease_id):
-                continue
             out = self.client.invoke(node.operator, undo, {"result": row["result"], "_mission": m.id}, key)
-            if lease_id:
-                (self.authority.unknown if out.get("undo_error") or not out.get("undone") else self.authority.settle)(lease_id)
             if out.get("undo_error") or not out.get("undone"):
                 self.store.append(C.EV_FAILED, m.id, {**base, "reason": out.get("undo_error", "undo did not report undone"), "result": out})
                 continue
@@ -387,8 +377,7 @@ class Runner:
     def issue_write_grant(self, mission_id: str, plan: dict, principal, ttl_s: "float | None" = None, *, with_compensation: bool = True) -> AuthorityEnvelope:
         """The owner's grant for exactly this plan: each write on its exact target (max one call), and the matching compensation scope
         (`compensate:<capability>`, same target) so an automatic rollback after a later failure is authorized. Revoking the envelope
-        withdraws both: after a revocation no compensation is sent, by the runtime or by an operator (`Runner.compensate` needs current
-        authority like every other undo)."""
+        withdraws both; a compensation after a revocation is then an explicit operator action (`Runner.compensate`)."""
         grants = [Grant(c, max_tier=0) for c in READ_CAPS + (GATE_CAP,)]       # a human approval is not authority: the gate node needs a grant too
         for s in plan["steps"]:
             sel = ((RESOURCE_ARG[s["step"]], (_lit_resource(s),)),)

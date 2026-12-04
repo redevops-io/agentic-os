@@ -3,8 +3,8 @@
 An undo is a side effect. The forward grant does not imply it: the owner's envelope must hold a grant on ``compensate:<capability>``
 (a bare ``*`` forward grant does not cover it), or, outside production, the explicit test policy must list the capability under
 ``compensate``. When compensation is denied, or done for some steps only, the log and the outcome say so, name every effect that
-remains, and ``rolled_back`` stays false. An explicit, authenticated operator action (``MissionRuntime.compensate``, permission
-``mission.<scope>.compensate``) can undo applied steps the failure policy left, but never what current authority refuses."""
+remains, and ``rolled_back`` stays false. Already-applied steps can still be compensated by an explicit, authenticated operator
+action (``MissionRuntime.compensate``) that needs its own permission, ``mission.<scope>.compensate``."""
 from __future__ import annotations
 
 import pytest
@@ -170,30 +170,19 @@ def test_a_repeated_saga_records_the_same_denial_once():
     assert len(ev(rt, m.id, "CompensationDenied")) == n
 
 
-# ── an explicit operator action: an additional permission, never a substitute for current authority ──────────────────────
+# ── an explicit, authorized operator action can still compensate what was applied ─────────────────────────────────────
 CEILING = StaticCeiling({"mission.default.compensate"})
-#: the owner's later decision: the same test policy, now listing the undos
-LIFTED = AuthorityTestPolicy("undo-allowed", "the owner now authorizes the undos", allow=("*",), compensate=("res.*",), anonymous_operators=True)
 
 
-def test_an_operator_cannot_undo_what_current_authority_refuses():
-    rt, m, w = build(policy=FWD_ONLY)
-    rt.compensate(m.id, principal=authn("ops", tenant="*"), ceiling=CEILING, scope="default", reason="owner approved the undo")
-    assert w.undone == [] and {d["rule"] for d in ev(rt, m.id, "CompensationDenied")} == {"no_authority"}
-    assert m.state is MissionState.COMPENSATION_FAILED and m.outcome["rolled_back"] is False
-
-
-def test_an_operator_with_the_compensate_permission_can_undo_applied_steps_once_authority_allows_it():
+def test_an_operator_with_the_compensate_permission_can_undo_applied_steps_after_a_denial():
     rt, m, w = build(policy=FWD_ONLY)
     assert w.undone == []
-    rt.test_policy = LIFTED
     rt.compensate(m.id, principal=authn("ops", tenant="*"), ceiling=CEILING, scope="default", reason="owner approved the undo")
     assert sorted(w.undone) == ["a", "b"]
     req = ev(rt, m.id, "CompensationOperatorRequested")[0]
     assert req["principal"]["id"] == "ops" and req["reason"] == "owner approved the undo" and req["scope"] == "default"
-    sent = ev(rt, m.id, "CompensationAuthorized")
-    assert {(p["authority_basis"], p["operator"]) for p in sent} == {("test_policy:undo-allowed", "operator:ops")}
-    assert m.outcome["rolled_back"] is True and not m.outcome.get("compensation_denied") and m.state is MissionState.FAILED
+    assert {p["authority_basis"] for p in ev(rt, m.id, "CompensationAuthorized")} == {"operator:ops"}
+    assert m.outcome["rolled_back"] is True and m.outcome["compensation_denied"] == [] and m.state is MissionState.FAILED
 
 
 def test_an_operator_without_the_permission_is_refused_and_nothing_runs():
@@ -233,7 +222,6 @@ def test_the_operator_permission_is_checked_again_for_each_step_when_it_runs():
             return self.calls <= 2 and super().allows(principal, permission)       # granted for the entry check and the first step only
 
     rt, m, w = build(policy=FWD_ONLY)
-    rt.test_policy = LIFTED
     rt.compensate(m.id, principal=authn("ops", tenant="*"), ceiling=Flaky(), scope="default", reason="owner approved the undo")
     assert len(w.undone) == 1 and len(m.outcome["compensation_denied"]) == 1 and m.outcome["rolled_back"] is False
 
@@ -251,7 +239,6 @@ def test_a_mission_rebuilt_from_the_log_is_still_read_only_for_compensation(tmp_
         rt2.compensate(m.id, principal=authn("ops", tenant="*"), ceiling=CEILING, scope="default", reason="owner approved the undo")
     assert w2.undone == []
     rt2.grant_resume(m.id, principal=authn("ops", tenant="*"), ceiling=StaticCeiling({"evidence.default.resume"}), scope="default")
-    rt2.test_policy = LIFTED
     rt2.compensate(m.id, principal=authn("ops", tenant="*"), ceiling=CEILING, scope="default", reason="owner approved the undo")
     assert sorted(w2.undone) == ["a", "b"]
 
@@ -264,9 +251,6 @@ def test_compensating_a_succeeded_mission_marks_it_cancelled_not_succeeded():
             return h
     rt, m, w = build(policy=FWD_ONLY, world=OK())
     assert m.state is MissionState.SUCCEEDED and w.undone == []
-    rt.compensate(m.id, principal=authn("ops", tenant="*"), ceiling=CEILING, scope="default", reason="the customer cancelled the order")
-    assert w.undone == [] and m.state is MissionState.SUCCEEDED                      # refused: nothing undone, nothing recorded as cancelled
-    rt.test_policy = LIFTED
     rt.compensate(m.id, principal=authn("ops", tenant="*"), ceiling=CEILING, scope="default", reason="the customer cancelled the order")
     assert sorted(w.undone) == ["a", "b"]                                           # both reversible steps are undone; the irreversible finish stays
     assert m.state is MissionState.CANCELLED and ev(rt, m.id, "MissionCancelled")[-1]["reason"].startswith("operator compensation")
