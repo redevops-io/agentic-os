@@ -114,8 +114,7 @@ def build_production_runtime(operators: dict[str, str], *, fetch: DiscoverFetch 
 
     Persistence **fails closed**: production requires an explicit durable event-store backend
     (``MISSION_EVENT_BACKEND=jsonl|duckdb|postgres``) — never an opportunistic default — so a deployment's
-    persistence semantics are reproducible from its configuration alone. Only ``jsonl`` (with
-    ``MISSION_EVENT_PATH``) can run missions; see ``build_durable_event_store``. Pass ``store=`` to inject a
+    persistence semantics are reproducible from its configuration alone. See ``build_durable_event_store``. Pass ``store=`` to inject a
     pre-built store explicitly (tests / embedded); a file log opened with ``anchor=False`` is refused."""
     if isinstance(store, EventStore) and store._path and store._anchor is None:
         raise RuntimeError("a production runtime needs the event log's anchor: open the log without anchor=False")
