@@ -9,6 +9,7 @@ makes a schema of its own and drops it); without the variable those cases are sk
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -237,6 +238,46 @@ def test_records_removed_under_a_running_store_stop_it_at_once(db):
     store.close()
 
 
+def test_damage_found_under_a_running_store_stays_found(db):
+    """A record removed from the middle: the append that follows looks only at the end, and must not make the log look whole again."""
+    store = db.open()
+    for i in range(4):
+        store.append("A", "m1", {"n": i})
+    sql = "DELETE FROM events WHERE seq = 2"
+    store._con.execute(sql) if db.name == "duckdb" else db.sql(sql)
+    assert prove_integrity(store).status == "truncated"
+    for _ in range(2):
+        with pytest.raises(LogIntegrityError, match="nothing was written"):
+            store.append("A", "m1", {"n": 9})
+        assert not store.integrity.ok and prove_integrity(store).status == "truncated"
+    assert len(db.sql("SELECT seq FROM events") if db.name == "postgres" else store._con.execute("SELECT seq FROM events").fetchall()) == 3
+    store.close()
+    assert not reopened(db).ok
+
+
+@pytest.mark.parametrize("hash_", ["f" * 64, "valid"])
+def test_a_forged_record_is_never_returned_by_a_store_that_checked_the_log(hash_, db):
+    from agentic_os.mission.store import entry_hash
+    if db.name == "duckdb" and hash_ == "valid":
+        pytest.skip("one chained record beyond the anchor is what an interrupted DuckDB write leaves")
+    store = db.open()
+    for i in range(3):
+        store.append("A", "m1", {"n": i})
+    assert prove_integrity(store).ok
+    prev = store.head("m1")
+    h = entry_hash(prev, 4, 1.5, "Forged", "m1", {}) if hash_ == "valid" else hash_       # "valid": it chains, and the anchor does not know it
+    cols, vals = ("seq, ts, type, mission_id, payload, prev, hash", f"4, 1.5, 'Forged', 'm1', '{{}}', '{prev}', '{h}'")
+    if db.name == "duckdb":
+        store._con.execute(f"INSERT INTO events ({cols}, chained) VALUES ({vals}, true)")
+    else:
+        db.sql(f"INSERT INTO events ({cols}) VALUES ({vals})")
+    assert [e.type for e in store.for_mission("m1")] == ["A"] * 3 == [e.type for e in store.all()] and store.head("m1") == prev
+    assert not prove_integrity(store).ok
+    with pytest.raises(LogIntegrityError, match="nothing was written"):
+        store.append("A", "m1", {})
+    store.close()
+
+
 # ── the anchor is never made again by accident ──────────────────────────────────────────────────────────────────────
 def test_a_deleted_anchor_is_not_made_again_by_a_restart_or_a_write(db):
     filled(db)
@@ -326,7 +367,7 @@ def test_an_older_version_cannot_add_rows_to_a_chained_log(db):
 def test_rows_added_by_something_that_does_not_chain_are_found(db):
     """Someone removed what stops an older version from writing."""
     filled(db)
-    db.sql("ALTER TABLE events ALTER COLUMN hash DROP DEFAULT" if db.name == "duckdb" else
+    db.sql("ALTER TABLE events ALTER COLUMN chained DROP DEFAULT" if db.name == "duckdb" else
            "ALTER TABLE events DROP CONSTRAINT events_row_has_no_hash_upgrade_agentic_os")
     db.old_write(1)
     assert reopened(db).status in ("chain", "mismatch")
@@ -414,6 +455,79 @@ def test_postgres_processes_started_together_on_a_new_database_share_one_valid_c
         assert [e.payload["i"] for e in evs if e.payload["who"] == str(w)] == list(range(50))
     store.close()
     db.close()
+
+
+# ── a process that is killed ────────────────────────────────────────────────────────────────────────────────────────
+KILL = "import os, signal; os.kill(os.getpid(), getattr(signal, 'SIGKILL', signal.SIGTERM))"
+
+
+def killed(db, code):
+    """Run ``code`` with ``open_()`` in a process that ends by killing itself: nothing is closed or flushed."""
+    cls, target = ("DuckDBEventStore", db.path) if db.name == "duckdb" else ("PostgresEventStore", db.dsn)
+    script = f"import sys\nimport agentic_os.mission.event_backends as b\nopen_ = lambda: b.{cls}(sys.argv[1])\n{code}\n{KILL}\n"
+    p = subprocess.run([sys.executable, "-c", script, target], cwd=ROOT, capture_output=True, text=True)
+    assert p.stderr == "" and p.returncode == (-signal.SIGKILL if hasattr(signal, "SIGKILL") else signal.SIGTERM), p.stderr
+
+
+def usable(db, count):
+    store = db.open()
+    assert (prove_integrity(store).ok, len(store.all())) == (True, count)
+    store.append("B", "m1", {})
+    assert prove_integrity(store).status == "ok"
+    store.close()
+    with pytest.raises(Exception, match="older agentic-os cannot write|upgrade_agentic_os"):
+        db.old_write(1)                                           # what refuses an older version survived the kill too
+    assert (reopened(db).status, reopened(db).count) == ("ok", count + 1)
+
+
+@pytest.mark.parametrize("records", [1, 2, 600])
+def test_a_log_opens_after_its_writer_was_killed(records, db):
+    killed(db, f"s = open_()\nfor i in range({records}): s.append('A', 'm1', {{'i': i}})")
+    usable(db, records)
+
+
+def test_a_log_opens_after_a_kill_before_the_first_record(db):
+    killed(db, "s = open_()")
+    store = db.open()
+    store.append("A", "m1", {})
+    store.close()
+    assert reopened(db).status == "ok"
+
+
+def test_a_log_opens_after_a_kill_between_the_record_and_the_anchor(db):
+    killed(db, f"s = open_()\ns.append('A', 'm1', {{}})\ndef stop(*a):\n    {KILL}\ntype(s)._committed = stop\ns.append('A', 'm1', {{}})")
+    usable(db, 2)
+
+
+@pytest.mark.parametrize("when", ["the record is committed", "the anchor is written"])
+def test_a_log_opens_after_its_adoption_was_killed(when, db, capsys):
+    db.old_write(3)
+    stop = f"def stop(*a):\n    {KILL}\ntype(s)._committed = stop\n" if when == "the record is committed" else ""
+    killed(db, f"s = open_()\n{stop}_, events, d = s.inspect_adoption()\ns.adopt_anchor(d, 'CheckpointAdopted', {{'ledger_sha256': d, 'by': 'Ann'}})")
+    if db.name == "duckdb" and stop:                              # the record is in the log, its anchor is not: the next run writes only that
+        assert reopened(db).status == "unanchored"
+        assert cli(["ledger", "adopt-checkpoint", *db.args]) == 2
+        digest = capsys.readouterr().out.split("SHA-256:")[1].split()[0]
+        assert cli(["ledger", "adopt-checkpoint", *db.args, "--confirm", digest, "--by", "Ann"]) == 0
+    usable(db, 4)
+
+
+def test_adoption_creates_nothing_in_a_database_that_is_not_an_event_log(db, capsys):
+    db.sql("CREATE TABLE other (x INT)")
+    assert cli(["ledger", "adopt-checkpoint", *db.args]) == 1 and "holds no event log" in capsys.readouterr().out
+    assert db.sql("SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema()") == [("other",)]
+
+
+def test_a_duckdb_anchor_that_vouches_for_too_little_is_refused(tmp_path):
+    db = Duck(tmp_path)
+    store = db.open()
+    store.append("A", "m1", {})
+    early = db.anchor()
+    for _ in range(4):
+        store.append("A", "m1", {})
+    store.close()
+    Path(db.path + ".anchor").write_text(early)
+    assert reopened(db).status == "mismatch"
 
 
 # ── a write that does not complete ──────────────────────────────────────────────────────────────────────────────────

@@ -74,8 +74,8 @@ class _SqlEventStore(_SubscriberMixin, _ChainState):
 
     _where = "the event log"
     _path: "str | None" = None
-    #: the anchor is committed with the record, so records beyond it were written by something that does not keep it
-    _atomic_anchor = True
+    #: how many records an interrupted write can leave beyond the anchor (none: the two are one transaction)
+    _max_lag = 0
 
     def _init_log(self) -> None:
         self._init_subs()
@@ -102,29 +102,53 @@ class _SqlEventStore(_SubscriberMixin, _ChainState):
         self._extend_head(ev)
 
     def _sync(self, full: bool = False) -> bool:
-        """Fold in what is new in the database and judge the log against its anchor (``self.integrity``). The last known record is read
-        again each time, so a cut-off end is noticed at once; ``full`` also counts the rows. Returns whether the database refuses
-        unchained rows."""
+        """Fold in what is new in the database, verify it and judge the log against its anchor (``self.integrity``). The last known record
+        is read again each time, so a cut-off end is noticed at once; ``full`` also counts the rows. Returns whether the database refuses
+        unchained rows.
+
+        Damage found under a running store stays found: nothing more is read in or written until the log is opened again. Records that
+        fail their check are not folded in; only a log that is damaged when it is first read can be read as it is."""
         total, rec, bad, sealed, rows = self._fetch(self._events[-1].seq if self._events else _BEFORE_ALL, full or not self._anchor_seen)
+        if self._shrunk:
+            return sealed
         gone = False
         if self._events:
             last = self._events[-1]
             gone = not rows or (rows[0].seq, rows[0].hash) != (last.seq, last.hash)
             rows = rows[1:]
-        gone = gone or (total is not None and total != len(self._events) + len(rows))
+        n = len(self._events)
+        gone = gone or (total is not None and total != n + len(rows))
         if gone and not self._anchor_seen:
             self._reset()                            # an unchained log has no order of arrival to rely on: read it again
             return self._sync(full)
-        n = len(self._events)
-        self._shrunk = gone
         if gone:
-            self.integrity = IntegrityReport(False, "truncated", "records this process had already read are no longer in the database: they "
-                                                                 "were removed or replaced", n if total is None else total, n)
+            self._stop("truncated", "records this process had already read are no longer in the database: they were removed or replaced",
+                       n if total is None else total)
             return sealed
+        self._advance_chain()                        # our own appends since the last look
+        trusted = bool(n) and self._anchor_seen and self._chain_bad is None
+        heads = {ev.mission_id: (self._heads.get(ev.mission_id), self._vheads.get(ev.mission_id)) for ev in rows} if trusted else {}
         for ev in rows:
             self._take(ev)
+        self._advance_chain()
         self.integrity = self._judge(rec, bad, sealed)
+        if trusted and rows and (self._chain_bad is not None or not self.integrity.ok):
+            status, why = (self.integrity.status, self.integrity.reason) if self._chain_bad is None else \
+                ("chain", f"{self._chain_bad[1]} (seq {self._chain_bad[0]})")
+            del self._events[n:], self._log_heads[n:]
+            self._vcount = n
+            for mission_id, was in heads.items():
+                for known, h in zip((self._heads, self._vheads), was):
+                    known.pop(mission_id, None)
+                    if h is not None:
+                        known[mission_id] = h
+            self._stop(status, why, n + len(rows))
         return sealed
+
+    def _stop(self, status: str, reason: str, count: int) -> None:
+        self._shrunk = True
+        self.integrity = IntegrityReport(False, status, f"{reason}. Restore the log if it was damaged, and restart this process", count,
+                                         len(self._events))
 
     def _judge(self, rec: "dict | None", bad: "IntegrityError | None", sealed: bool) -> IntegrityReport:
         n = len(self._events)
@@ -132,14 +156,16 @@ class _SqlEventStore(_SubscriberMixin, _ChainState):
             return IntegrityReport(False, "invalid", "this log was in use and is now empty, and its anchor is gone: restore the database from a "
                                                      "backup, or start a new log in a new database", 0, 0, False)
         rep = self._check_anchor(rec, bad)
-        if rep.status == "lagging" and self._atomic_anchor:
-            return IntegrityReport(False, "mismatch", f"{n - rep.anchored} record(s) were added without the anchor: they were not written by "
-                                                      "this version of the event store", n, rep.anchored)
+        if rep.status == "lagging" and n - rep.anchored > self._max_lag:
+            return IntegrityReport(False, "mismatch", f"the anchor vouches for {rep.anchored} of {n} records: records were added without it, or an "
+                                                      "older anchor was put back", n, rep.anchored)
         return rep
 
     def _write(self, type: str, mission_id: str, payload: dict[str, Any], adopt: "str | None" = None) -> "Event | None":
         """Append one record and move the anchor. ``adopt``: the digest of an unanchored log an operator accepts with this record."""
         body = json.dumps(to_jsonable(payload))
+        if not self._events:
+            self._sync()                             # the first read of a long log is not done while other writers wait
         with self._tx():
             seq, ts, text = self._reserve(body)      # waits for any other writer
             sealed = self._sync(full=adopt is not None)
@@ -165,8 +191,9 @@ class _SqlEventStore(_SubscriberMixin, _ChainState):
         return ev
 
     def _refuse(self) -> None:
-        if not self.integrity.ok:
-            raise LogIntegrityError(f"{self._where}: {self.integrity.reason}; nothing was written")
+        why = self.integrity.reason if not self.integrity.ok else f"{self._chain_bad[1]} (seq {self._chain_bad[0]})" if self._chain_bad else ""
+        if why:
+            raise LogIntegrityError(f"{self._where}: {why}; nothing was written")
 
     def _extent(self, ev: "Event | None" = None) -> dict:
         """The anchor record for the log as it is, or as it will be once ``ev`` is in it."""
@@ -227,12 +254,8 @@ class _SqlEventStore(_SubscriberMixin, _ChainState):
         next opened."""
         with self._lock:
             self._sync(full=True)
-            rep = self.integrity
-            if not rep.ok:
-                return rep
-            self._advance_chain()
-            bad = self._chain_bad
-        return rep if bad is None else IntegrityReport(False, "chain", f"{bad[1]} (seq {bad[0]})", rep.count, rep.anchored)
+            rep, bad = self.integrity, self._chain_bad
+        return rep if bad is None or not rep.ok else IntegrityReport(False, "chain", f"{bad[1]} (seq {bad[0]})", rep.count, rep.anchored)
 
     # ── adoption: an explicit operator action (agentic-os ledger adopt-checkpoint) ──
     def inspect_adoption(self) -> "tuple[str, list[Event], str]":
@@ -259,7 +282,6 @@ class _SqlEventStore(_SubscriberMixin, _ChainState):
             return ("it has an anchor, and adoption never replaces one" if self.integrity.ok else self.integrity.reason)
         if not self._events:
             return "it holds no records: there is nothing to adopt"
-        self._advance_chain()
         if self._chain_bad is not None:
             return f"{self._chain_bad[1]} (seq {self._chain_bad[0]}). Restore the log from a backup taken before the damage"
         return ""
@@ -281,10 +303,10 @@ class DuckDBEventStore(_SqlEventStore):
     """Append-only ledger in an embedded DuckDB database (a file, or ``:memory:``). One process at a time can open the file (DuckDB's own
     lock). The anchor is ``<path>.anchor``: keep, move and back up the two together."""
 
-    _atomic_anchor = False
+    _max_lag = 1
     _SEALED = "this event log is hash-chained: an older agentic-os cannot write to it"
 
-    def __init__(self, path: str = ":memory:"):
+    def __init__(self, path: str = ":memory:", *, create: bool = True):
         try:
             import duckdb
         except ImportError as e:  # pragma: no cover - exercised only without the extra
@@ -292,7 +314,7 @@ class DuckDBEventStore(_SqlEventStore):
                 "DuckDBEventStore needs the 'duckdb' extra: pip install agentic-os[duckdb]") from e
         self._init_log()
         self._path = self._where = path
-        self._stale = self._warned = self._sealed = False
+        self._warned = self._sealed = False
         self._pending: "str | None" = None
         self._anchor: "AnchorFile | None" = None
         if path and not path.startswith(":memory:"):
@@ -302,13 +324,16 @@ class DuckDBEventStore(_SqlEventStore):
         self._require_anchor = self._anchor is not None
         self._con = duckdb.connect(path)
         with self._lock:
+            have = {r[0] for r in self._con.execute("SELECT column_name FROM duckdb_columns() WHERE table_name = 'events'").fetchall()}
+            if not create and not {"seq", "ts", "type", "mission_id", "payload"} <= have:
+                self._con.close()
+                raise LogIntegrityError(f"{path} holds no event log")
             self._con.execute(
                 "CREATE TABLE IF NOT EXISTS events ("
-                "seq BIGINT PRIMARY KEY, ts DOUBLE, type VARCHAR, mission_id VARCHAR, payload JSON, prev VARCHAR, hash VARCHAR)")
-            have = {r[0] for r in self._con.execute("SELECT column_name FROM duckdb_columns() WHERE table_name = 'events'").fetchall()}
-            for col in ("prev", "hash"):
-                if col not in have:                  # a file from before the chain: its rows keep NULL here, and are never rewritten
-                    self._con.execute(f"ALTER TABLE events ADD COLUMN IF NOT EXISTS {col} VARCHAR")
+                "seq BIGINT PRIMARY KEY, ts DOUBLE, type VARCHAR, mission_id VARCHAR, payload JSON, prev VARCHAR, hash VARCHAR, chained BOOLEAN)")
+            for col, kind in (("prev", "VARCHAR"), ("hash", "VARCHAR"), ("chained", "BOOLEAN")):
+                if have and col not in have:         # a file from before the chain: its rows keep NULL here, and are never rewritten
+                    self._con.execute(f"ALTER TABLE events ADD COLUMN IF NOT EXISTS {col} {kind}")
             self._con.execute("CREATE SEQUENCE IF NOT EXISTS event_seq START 1")
 
     @contextlib.contextmanager
@@ -333,7 +358,7 @@ class DuckDBEventStore(_SqlEventStore):
             except IntegrityError as e:
                 bad = e
         if not self._sealed:
-            self._sealed = bool(self._con.execute("SELECT 1 FROM duckdb_columns() WHERE table_name = 'events' AND column_name = 'hash' "
+            self._sealed = bool(self._con.execute("SELECT 1 FROM duckdb_columns() WHERE table_name = 'events' AND column_name = 'chained' "
                                                   "AND column_default LIKE '%hash-chained%'").fetchone())
         total = self._con.execute("SELECT count(*) FROM events").fetchone()[0] if count else None
         rows = self._con.execute("SELECT seq, ts, type, mission_id, payload, prev, hash FROM events WHERE seq >= ? ORDER BY seq",
@@ -354,8 +379,10 @@ class DuckDBEventStore(_SqlEventStore):
                 self._anchor.write(self._extent(), fsync=_fsync_enabled())
             except OSError as e:
                 raise self._unwritable(e) from None
-        # DuckDB cannot add a constraint to a table: a default that raises has the same effect on an INSERT that does not name the column
-        self._con.execute(f"ALTER TABLE events ALTER COLUMN hash SET DEFAULT error('{self._SEALED}')")
+        # DuckDB cannot add a constraint to a table. A text default on a BOOLEAN column has the same effect on an INSERT that does not name the
+        # column: it cannot be converted. Not a function call: DuckDB cannot replay one from its write-ahead log, so a killed process would
+        # leave a file that does not open.
+        self._con.execute(f"ALTER TABLE events ALTER COLUMN chained SET DEFAULT '{self._SEALED}'")
 
     def _unwritable(self, e: OSError) -> LogIntegrityError:
         return LogIntegrityError(f"{self._where}: the anchor cannot be written ({type(e).__name__}); nothing was written")
@@ -363,13 +390,12 @@ class DuckDBEventStore(_SqlEventStore):
     def _insert(self, ev: Event, text: str, anchor: dict) -> None:
         if self._anchor is not None:
             try:
-                if self._stale:                      # never more than one record ahead of an anchor that cannot be written
+                if self.integrity.status == "lagging":       # never more than one record ahead of an anchor that cannot be written
                     self._anchor.write(self._extent(), fsync=_fsync_enabled())
-                    self._stale = False
                 self._pending = self._anchor.prepare(anchor, fsync=_fsync_enabled())
             except OSError as e:
                 raise self._unwritable(e) from None
-        self._con.execute("INSERT INTO events (seq, ts, type, mission_id, payload, prev, hash) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        self._con.execute("INSERT INTO events (seq, ts, type, mission_id, payload, prev, hash, chained) VALUES (?, ?, ?, ?, ?, ?, ?, true)",
                           [ev.seq, ev.ts, ev.type, ev.mission_id, text, ev.prev, ev.hash])
 
     def _committed(self, adopting: bool) -> None:
@@ -383,7 +409,6 @@ class DuckDBEventStore(_SqlEventStore):
                 self._anchor_seen = False
                 raise AdoptionIncomplete(f"{self._where}: the adoption was recorded in the log but the anchor could not be written "
                                          f"({type(e).__name__}); run the command again to write it (nothing more is appended)") from None
-            self._stale = True
             if not self._warned:
                 self._warned = True
                 import logging  # noqa: PLC0415
@@ -415,7 +440,7 @@ class PostgresEventStore(_SqlEventStore):
     _SEALED = "events_row_has_no_hash_upgrade_agentic_os"      # the name is what an older version's failed INSERT shows
     _where = "the Postgres event log"
 
-    def __init__(self, dsn: str):
+    def __init__(self, dsn: str, *, create: bool = True):
         try:
             import psycopg
         except ImportError as e:  # pragma: no cover
@@ -425,6 +450,9 @@ class PostgresEventStore(_SqlEventStore):
         self._dsn = dsn
         self._key = anchor_key_from_env()
         self._con = psycopg.connect(dsn, autocommit=True, fallback_application_name=self.APPLICATION)
+        if not create and not self._con.execute("SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('events') AND attname = 'mission_id'").fetchone():
+            self._con.close()
+            raise LogIntegrityError("the database that MISSION_EVENT_DSN names holds no event log")
         self._con.isolation_level = psycopg.IsolationLevel.READ_COMMITTED      # a writer must see what was committed while it waited its turn
         with self._con.transaction():
             self._con.execute("SELECT pg_advisory_xact_lock(hashtext('agentic-os events schema'))")      # two first starts at once
@@ -460,7 +488,7 @@ class PostgresEventStore(_SqlEventStore):
 
     def _reserve(self, body: str):
         # A writer that stalls between two statements (a paused host) must not hold the others up for ever.
-        self._con.execute("SELECT set_config('idle_in_transaction_session_timeout', '5min', true)")
+        self._con.execute("SELECT set_config('idle_in_transaction_session_timeout', '30s', true)")
         self._con.execute("SELECT pg_advisory_xact_lock('events'::regclass::oid::int, 1)")
         # The payload is hashed as the database gives it back: JSONB rewrites numbers (1e16 is returned as an integer).
         seq, ts, text = self._con.execute(
@@ -469,6 +497,7 @@ class PostgresEventStore(_SqlEventStore):
         return int(seq or 0), float(ts), text
 
     def _seal(self, new: bool) -> None:
+        self._con.execute("SELECT set_config('idle_in_transaction_session_timeout', '10min', true)")      # adoption verifies the whole log here
         # NOT VALID: applies to every row written from now on, and leaves the rows that are there alone
         self._con.execute(f"ALTER TABLE events DROP CONSTRAINT IF EXISTS {self._SEALED}")
         self._con.execute(f"ALTER TABLE events ADD CONSTRAINT {self._SEALED} CHECK (hash IS NOT NULL AND hash <> '') NOT VALID")

@@ -141,9 +141,10 @@ complete and unmodified. The JSONL log, the Postgres backend and the DuckDB back
 older version has no hash chain and no anchor**, so it is readable and nothing else until you accept it. This applies if you set
 `MISSION_EVENT_BACKEND=postgres` or `duckdb`, or construct `PostgresEventStore` or `DuckDBEventStore`. A new database needs nothing.
 
-1. Upgrade. Opening the log adds two empty columns (`prev`, `hash`), and on Postgres a table, `events_anchor`. No record is changed, and the
+1. Upgrade. Opening the log adds empty columns (`prev`, `hash`; on DuckDB also `chained`), and on Postgres a table, `events_anchor`. No record is changed, and the
    old version can still write, so you can go back at this point. Missions are listed with the reason they are held.
-2. Stop every service that uses the log, of either version, and back the database up.
+2. Stop every service that uses the log, of either version (the command cannot see a Postgres service of an older version), and back the
+   database up.
 3. Look at what you would be trusting, then accept it:
 
 ```sh
@@ -161,8 +162,12 @@ request still waiting, and a write by `v0.4.34` refused afterwards. The command 
 * **After that an older version cannot write to the log**: the database refuses its rows with an error that says so. It can still read.
   Removing that rule to go back (Postgres: the constraint `events_row_has_no_hash_upgrade_agentic_os`) is one-way: rows written without a
   hash make the new version refuse the log, and only a backup brings it back.
-* DuckDB keeps its anchor in a second file, `<database>.anchor`. Keep, move and back up the two together.
-* Postgres keeps its anchor in the same database, so restoring the whole database from a backup is not noticed. Anyone who can write both the
+* DuckDB keeps its anchor in a second file, `<database>.anchor`. Keep, move and back up the two together. If the process did not stop cleanly
+  there is a third, `<database>.wal`, which holds the newest records: copy it too, and never delete it. A copy without it is refused as truncated.
+* **Older records put back together with their older anchor are not noticed**, on either backend and with or without a key: a restored
+  backup, or the last records deleted and an earlier copy of the anchor put back. To notice that, keep a copy of the anchor somewhere the log's
+  writer cannot change.
+* Anyone who can write both the
   records and the anchor can rewrite both, unless `AGENTIC_OS_ANCHOR_KEY` is set. Set it, the same on every instance, before
   the first record or before accepting the log: an anchor made without the key is refused once there is one.
 * Several instances can write to one Postgres log. **Nothing decides which instance runs a mission**: run a mission from one at a time.

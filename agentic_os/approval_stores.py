@@ -1104,10 +1104,10 @@ def run_adoption(args: Any, env: "Optional[Mapping[str, str]]" = None) -> int:
         if not dsn:
             sys.stdout.write("Set MISSION_EVENT_DSN to the connection string of the Postgres event log. Nothing was changed.\n")
             return 1
-        found = adopt_database("the Postgres event log", "--postgres", lambda: PostgresEventStore(dsn), confirm=args.confirm, by=args.by)
+        found = adopt_database("the Postgres event log", "--postgres", lambda: PostgresEventStore(dsn, create=False), confirm=args.confirm, by=args.by)
     elif log and is_duckdb_file(log):
         path = os.path.abspath(log)
-        found = adopt_database(path, f"--log {path}", lambda: DuckDBEventStore(path), confirm=args.confirm, by=args.by)
+        found = adopt_database(path, f"--log {path}", lambda: DuckDBEventStore(path, create=False), confirm=args.confirm, by=args.by)
     elif log:
         found = adopt_log(os.path.abspath(log), confirm=args.confirm, by=args.by) if args.confirm else inspect_log_adoption(os.path.abspath(log))
     else:
