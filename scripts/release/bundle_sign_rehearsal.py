@@ -486,15 +486,16 @@ def scenarios(h: Harness) -> None:
         h.stops(f"negative: privacy gate, {what}", job, PRIVACY, because)
         check(job.held() == [None, None, None] and job.staging() not in h.tags(BUNDLE), f"privacy gate, {what}: no artifact was published")
 
+    def plant(job: Job, comment: str) -> None:
+        (job.workspace / COMPOSE).write_text(h.compose + comment, encoding="utf-8")          # this job's own copy, rewritten whole
+
     job = h.job("0.0.6")
     job.denylist = f"Rehearsal Person {secrets.token_hex(6)}"
-    with (job.workspace / COMPOSE).open("a", encoding="utf-8") as compose:
-        compose.write(f"# maintainer: {job.denylist}\n")
+    plant(job, f"# maintainer: {job.denylist}\n")
     refused_by_the_gate(job, "a denylisted name in compose.bundle.yml", r"FINDING identity\.denylist\s+compose\.bundle\.yml")
     check(job.denylist not in job.said, "the gate's output does not repeat the denylisted term")
     job = h.job("0.0.6", attempt=2)
-    with (job.workspace / COMPOSE).open("a", encoding="utf-8") as compose:
-        compose.write("# token: ghp_" + secrets.token_hex(18) + "\n")
+    plant(job, "# token: ghp_" + secrets.token_hex(18) + "\n")
     refused_by_the_gate(job, "a token shape in compose.bundle.yml", r"FINDING secret\.github-token")
     job = h.job("0.0.6", attempt=3)
     h.succeeds("privacy gate: reached with a clean compose file", job, until=PRIVACY)
