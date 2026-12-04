@@ -189,15 +189,34 @@ process that used it and after a restart.
 
 Refused means: missions in it are listed with the reason and are not restored, nothing is replayed, resumed, approved, reconciled,
 compensated or sent, and no write is made. At start the control plane lists them; the approval ledger refuses decisions and proposals with
-a 503 (the desktop app does not start).
+a 503 (the desktop app does not start). In the control plane's API such a mission is **unavailable, not missing**: `GET /missions`, `GET
+/missions/<id>` (and `/events`, `/explain`, `/approve`) answer `409` with the reason and the command, and `GET /inbox` lists it with
+`kind: "unavailable"` and the reason, because a person may be waiting on it. A caller restricted to one tenant sees only its own tenant's
+missions, as before.
 
 **Adopting a log that never had an anchor.** Run, with everything that uses the log stopped:
 
 ```sh
-agentic-os ledger adopt-checkpoint --log /path/to/events.jsonl                       # any event log: shows what would be trusted
+agentic-os ledger adopt-checkpoint --log /path/to/events.jsonl                       # any other event log: shows what would be trusted
 agentic-os ledger adopt-checkpoint --writes-dir "$AGENTIC_OS_WRITES_DIR"            # the approval ledger (also compares it with the list)
 agentic-os ledger adopt-checkpoint ... --confirm <the SHA-256 it showed> --by "Your Name"
 ```
+
+The refusal names the command for the log it is about. **The approval ledger (`events.jsonl` beside `requests.sqlite`) is adopted only with
+`--writes-dir`** (the desktop app: `redevops-sidecar records adopt-checkpoint`): `--log` on that file is refused, because it would skip the
+comparison with the list of requests and the checkpoint it leaves cannot be replaced afterwards.
+
+**A log whose last line a crash tore** (a write that was cut off: the line has no end) is adopted too. The unfinished line was never
+acknowledged and is not counted; adoption sets it aside, exactly as the desktop start check does: a copy of the whole file is kept first, as
+`events.jsonl.unfinished-<digest>` next to the log, and the command says so. No complete record is dropped (a last record that is whole but
+lacks its newline is a record and stays). If the copy cannot be kept, nothing is changed. Any other damaged line (a line that is not a record,
+a blank line, a gap in the numbering, a record whose hash does not match) is refused with its line number; the command repairs nothing:
+restore the log from a backup taken before the damage, or keep a copy and correct that line by hand, then run it again.
+
+**Stop the service first, always.** The command refuses while a running service has announced that it uses the log, but that
+announcement is a marker in the user's temporary folder: a service on another computer, under another user, in a container with its own
+temporary folder, or under systemd `PrivateTmp` is not seen. Adopting a log under a service that is not seen lets that service start
+accepting decisions on it without a restart. Stop everything that uses the log, whether or not the command says it saw one.
 
 It checks the chain, the numbering and (for the approval ledger) the agreement with the list, and changes nothing without `--confirm`.
 **It cannot tell a log that never had an anchor from one whose anchor was deleted, and it cannot tell whether records were cut from the

@@ -329,11 +329,6 @@ def record_missing(folder):
     _edit(folder, lambda records: records[:2] + records[3:])
 
 
-def unfinished(folder):
-    with open(folder / "events.jsonl", "ab") as fh:
-        fh.write(b'{"seq": 9')
-
-
 def not_a_record(folder):
     with open(folder / "events.jsonl", "ab") as fh:
         fh.write(b"[1, 2]\n")
@@ -385,7 +380,7 @@ def ledger_empty(folder):
 
 
 @pytest.mark.parametrize("disagreement", [
-    edited_record, hashes_stop_partway, record_missing, unfinished, not_a_record, list_shows_a_decision_the_ledger_lacks,
+    edited_record, hashes_stop_partway, record_missing, not_a_record, list_shows_a_decision_the_ledger_lacks,
     ledger_shows_a_decision_the_list_does_not, ledger_lost_the_request, list_gone, list_damaged, checkpoint_there_but_garbage,
     sealed_marker, ledger_empty], ids=lambda f: f.__name__)
 def test_adoption_refuses_when_anything_disagrees_and_changes_nothing(stopped_legacy, capsys, disagreement):

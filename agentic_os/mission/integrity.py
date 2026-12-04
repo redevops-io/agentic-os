@@ -201,6 +201,17 @@ class AnchorFile:
         self.commit(self.prepare(record, fsync=fsync), fsync=fsync)
 
 
+def adoption_command(log_path: str) -> str:
+    """The command that gives THIS log its first checkpoint. The approval ledger (``events.jsonl`` beside ``requests.sqlite``) is adopted
+    with ``--writes-dir``, which also compares it with the request list; every other log with ``--log``."""
+    from ..approval_stores import approval_ledger_folder  # noqa: PLC0415
+    folder = approval_ledger_folder(log_path)
+    if folder:
+        return (f"agentic-os ledger adopt-checkpoint --writes-dir {folder} (the desktop app: redevops-sidecar records adopt-checkpoint). "
+                "Do not use --log for this file")
+    return f"agentic-os ledger adopt-checkpoint --log {os.path.abspath(log_path)}"
+
+
 # ── is a service using this log? ─────────────────────────────────────────────────────────────────────────────
 # A process that must be stopped before an operator touches a log leaves a marker for it: a file, in the user's temporary folder, that the
 # process locks for as long as it lives. A lock the system drops when the process ends cannot go stale and a recycled process number cannot

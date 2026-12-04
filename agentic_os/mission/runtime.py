@@ -2597,9 +2597,31 @@ class MissionRuntime:
             r["awaiting_reconciliation"] = bool(self.repo.pending_reconciliation(r["id"]))
         return rows
 
+    def unverified_view(self, mission_id: str) -> "dict | None":
+        """What can be said about a mission held back because the log could not be proven, or None when it is not one. The goal and the tenant
+        are read from the log's own first record for the mission: they show who and what is affected, and are not vouched for."""
+        reason = self.unverified.get(mission_id)
+        if reason is None:
+            return None
+        goal, tenant = None, ""
+        try:
+            created = next((e for e in self.store.for_mission(mission_id) if e.type == "MissionCreated"), None)
+            if created is not None and isinstance(created.payload, dict):
+                goal, tenant = created.payload.get("goal"), str(created.payload.get("tenant") or "")
+        except Exception:  # noqa: BLE001  - reading what cannot be proven must not hide the reason
+            pass
+        return {"id": mission_id, "state": "unavailable", "unavailable": reason, "goal": goal, "tenant": tenant,
+                "remedy": "The log of this mission cannot be proven intact, so nothing about it is shown as true and nothing is run or decided "
+                          "on it. Follow the command in the reason, or restore the log from a backup; then restart the service."}
+
     def inbox(self) -> list[dict]:
-        """Every open human task across all missions — approvals AND disambiguations."""
+        """Every open human task across all missions — approvals AND disambiguations. A mission held back because its log cannot be
+        proven is listed too, as ``unavailable`` with the reason: a person may be waiting on it, and it must not just vanish."""
         items = []
+        for mid in self.unverified:
+            view = self.unverified_view(mid)
+            items.append({"mission_id": mid, "goal": view["goal"], "kind": "unavailable", "reason": view["unavailable"],
+                          "unavailable": view["unavailable"], "remedy": view["remedy"]})
         for mid in self.store.mission_ids():
             if mid in self.quarantined:
                 continue

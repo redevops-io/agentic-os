@@ -15,7 +15,7 @@ from typing import Any, Callable, Protocol, runtime_checkable
 
 from .._platform import files as _files, locks as _locks
 from .integrity import (AdoptionIncomplete, AnchorFile, GENESIS, IntegrityError, IntegrityReport, LogIntegrityError, Presence,
-                        anchor_key_from_env, chain_step)
+                        adoption_command, anchor_key_from_env, chain_step)
 from .types import (
     Mission, MissionState, ExecutionPlan, ExecutionGraph, Node, NodeState,
     Belief, HumanTask, now, new_id, to_jsonable,
@@ -368,9 +368,8 @@ class EventStore(_ChainState):
             if self._require_anchor and n >= 1:
                 return IntegrityReport(False, "unanchored", f"the log holds {n} record(s) and has no anchor, so records cut off its end "
                                                             "could not be detected and nothing is written to it. If you have checked this "
-                                                            "log, accept it once, on purpose: agentic-os ledger adopt-checkpoint "
-                                                            "(--log <this file>, or --writes-dir for the approval records; "
-                                                            "docs/UPGRADING.md)", n, 0, False)
+                                                            "log, stop every service that uses it, keep a copy, and accept it once, on "
+                                                            f"purpose: {adoption_command(self._path)} (docs/UPGRADING.md)", n, 0, False)
             return IntegrityReport(True, "unanchored", "no anchor yet: the first append creates one", n, 0, n == 0)
         self._anchor_seen = True
         k = rec["count"]
@@ -573,8 +572,8 @@ class EventStore(_ChainState):
         if self._shrunk or boundary is not None:
             raise LogIntegrityError(f"{self._path}: {(boundary or self.integrity).reason}; nothing was written")
         with open(self._path, "rb") as fh:
-            data = fh.read()
-        if hashlib.sha256(data).hexdigest() != expected_sha256:
+            data = fh.read(self._offset)               # the records this store read: an unfinished last line (a crash) is not one of them
+        if len(data) != self._offset or hashlib.sha256(data).hexdigest() != expected_sha256:
             raise LogIntegrityError(f"{self._path}: the log is not the one that was verified (it changed); nothing was written")
 
     def _append(self, type: str, mission_id: str, payload: dict[str, Any], *, marker: bool = False,

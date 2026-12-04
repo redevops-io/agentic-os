@@ -834,46 +834,71 @@ class Adoption:
     appended: bool = False                                  # this run wrote the adoption record into the log
     finishing: bool = False                                 # an earlier run wrote its record and not the checkpoint: this run writes only the checkpoint
     earlier_by: str = ""
+    unfinished: int = 0                                     # bytes of an unfinished last line (a crash during an append): set aside by the adoption
+    set_aside: str = ""                                     # the copy of the whole file kept before it was set aside
+
+
+#: said after every reason that names a damaged line: this command verifies, it never edits what it was asked to vouch for
+DAMAGED_LOG = ("This command repairs nothing. Restore the log from a backup taken before the damage; if there is none, keep a copy of the file, "
+               "correct the named line by hand in the original, and run this command again.")
 
 
 def _verify_ledger_for_adoption(path: str, found: Adoption) -> "List[Any]":
     from .mission.store import MARKER_KEY, Event, verify_chain  # noqa: PLC0415
     with open(path, "rb") as fh:
         data = fh.read()
-    found.sha256 = hashlib.sha256(data).hexdigest()
-    if not data.endswith(b"\n"):
-        found.refused.append(f"{os.path.basename(path)} ends with an unfinished record")
-        return []
+    # A last line without its newline is what a crash during an append leaves. Complete (it parses): it is a record, as the log's own reader
+    # takes it. Not complete: it was never acknowledged, the next append removes it, and adoption sets it aside the same way, with a copy
+    # of the whole file kept first. What is verified, confirmed and recorded is the log without that line; no complete record is dropped.
+    end = data.rfind(b"\n") + 1
+    tail = data[end:]
+    verified = data
+    if tail:
+        complete = False
+        if tail.strip():
+            try:
+                json.loads(tail.decode("utf-8"))
+                complete = True
+            except ValueError:
+                pass
+        if not complete:
+            verified, found.unfinished = data[:end], len(tail)
+    found.sha256 = hashlib.sha256(verified).hexdigest()
+    name = os.path.basename(path)
     events, hashed_seen = [], False
-    for number, line in enumerate(data.splitlines(), 1):
+    for number, line in enumerate(verified.splitlines(), 1):
         try:
             d = json.loads(line.decode("utf-8"))
             if MARKER_KEY in d:
-                found.refused.append(f"{os.path.basename(path)} carries a format marker (line {number}): a sealed log is not adopted")
+                found.refused.append(f"{name} carries a format marker (line {number}): a sealed log is not adopted. Open it with the "
+                                     "build that sealed it")
                 return []
             e = Event(type=str(d["type"]), mission_id=str(d["mission_id"]), payload=d["payload"], seq=int(d["seq"]), ts=float(d["ts"]),
                       prev=str(d.get("prev", "")), hash=str(d.get("hash", "")))
         except (ValueError, KeyError, TypeError, AttributeError):
-            found.refused.append(f"{os.path.basename(path)} line {number} is not a complete record")
+            what = "is blank" if not line.strip() else "is not a complete record"
+            found.refused.append(f"{name} line {number} {what}. {DAMAGED_LOG}")
             return []
         if e.seq != number:
-            found.refused.append(f"{os.path.basename(path)} line {number} is numbered {e.seq}: a record is missing, repeated or out of order")
+            found.refused.append(f"{name} line {number} is numbered {e.seq}: a record is missing, repeated or out of order. {DAMAGED_LOG}")
             return []
         if hashed_seen and not e.hash:
-            found.refused.append(f"{os.path.basename(path)} line {number} has no hash although earlier records have one")
+            found.refused.append(f"{name} line {number} has no hash although earlier records have one: it was added by something that does "
+                                 f"not chain its records. {DAMAGED_LOG}")
             return []
         hashed_seen = hashed_seen or bool(e.hash)
         events.append(e)
     chain = verify_chain(events)
     if not chain.ok:
-        found.refused.append(f"{os.path.basename(path)}: {chain.reason} (record {chain.first_bad_seq})")
+        found.refused.append(f"{name}: {chain.reason} (record {chain.first_bad_seq}). {DAMAGED_LOG}")
         return []
     found.records, found.unchained = len(events), chain.unchained
     found.first, found.last = (events[0].ts, events[-1].ts) if events else (0.0, 0.0)
     if events and events[-1].type == ADOPTED and isinstance(events[-1].payload, dict):
-        body = data.rstrip(b"\n")
-        prefix = data[:body.rfind(b"\n") + 1]
-        if hashlib.sha256(prefix).hexdigest() == events[-1].payload.get("ledger_sha256"):
+        body = verified.rstrip(b"\n")
+        prefix = verified[:body.rfind(b"\n") + 1]
+        # the record was written after the verified bytes; a last line that lacked its newline had one added in front of it
+        if events[-1].payload.get("ledger_sha256") in (hashlib.sha256(prefix).hexdigest(), hashlib.sha256(prefix[:-1]).hexdigest()):
             found.finishing, found.earlier_by = True, str(events[-1].payload.get("by", ""))
     return events
 
@@ -900,9 +925,25 @@ def _log_problems(path: str, found: Adoption) -> "List[Any]":
     return events
 
 
+def approval_ledger_folder(path: str) -> str:
+    """The approval records folder when ``path`` is the approval ledger (``events.jsonl`` beside ``requests.sqlite``), else "". That ledger
+    is adopted with ``--writes-dir``, which compares it with the list of requests; the list is what shows a ledger that was swapped."""
+    folder = os.path.dirname(os.path.abspath(path))
+    if os.path.basename(path) == LEDGER and os.path.lexists(os.path.join(folder, REQUESTS)):
+        return folder
+    return ""
+
+
 def inspect_log_adoption(path: str) -> Adoption:
     """Whether any file event log can be given its first checkpoint, and what would be trusted. Changes nothing."""
     found = Adoption(path, kind="log")
+    folder = approval_ledger_folder(path)
+    if folder:
+        found.refused.append(f"{os.path.basename(path)} is the approval ledger: {REQUESTS} is beside it. --log would adopt it without comparing it "
+                             "with the list of requests, and the checkpoint it leaves cannot be replaced afterwards. Use "
+                             f"`agentic-os ledger adopt-checkpoint --writes-dir {folder}` (the desktop app: `redevops-sidecar records "
+                             "adopt-checkpoint`)")
+        return found
     _log_problems(path, found)
     return found
 
@@ -911,7 +952,8 @@ def inspect_adoption(env: Mapping[str, str]) -> Adoption:
     """Whether the approval ledger of these settings can be given its first checkpoint, and what would be trusted. Changes nothing."""
     paths = paths_from_env(env)
     if not paths:
-        return Adoption("", refused=[f"no approval records are configured: set {ENV_WRITES_DIR} or pass --writes-dir"])
+        return Adoption("", refused=[f"no approval records are configured: set {ENV_WRITES_DIR} or pass --writes-dir "
+                                                    "(the approval records), or pass --log FILE (any other event log)"])
     ledger = paths[LEDGER]
     found = Adoption(ledger)
     events = _log_problems(ledger, found)
@@ -953,6 +995,14 @@ def _adopt(found: Adoption, confirm: str, by: str) -> Adoption:
     if confirm != found.sha256:
         found.refused.append("--confirm does not name the log as it is now: look at it again and confirm what is shown")
         return found
+    if found.unfinished and not found.finishing:
+        try:
+            found.set_aside = _keep_unfinished(found.ledger)       # the whole file, as it is, before anything changes
+        except OSError as e:
+            found.refused.append(f"nothing was adopted: the unfinished last line could not be set aside, because no copy of the file could be "
+                                 f"kept ({type(e).__name__}). Free space or fix permissions in {os.path.dirname(found.ledger) or '.'} and run "
+                                 "the command again; nothing was changed")
+            return found
     store = None
     try:
         store = EventStore(found.ledger, require_anchor=True)
@@ -961,7 +1011,8 @@ def _adopt(found: Adoption, confirm: str, by: str) -> Adoption:
         else:
             store.adopt_anchor(confirm, ADOPTED, {
                 "by": by.strip()[:200], "at": time.time(), "records": found.records, "unchained_records": found.unchained,
-                "ledger_sha256": found.sha256, "waiting_requests": [r["id"] for r in found.requests if r["state"] == "pending"],
+                "ledger_sha256": found.sha256, "unfinished_bytes_set_aside": found.unfinished,
+                "waiting_requests": [r["id"] for r in found.requests if r["state"] == "pending"],
                 "statement": "an operator vouched for a log that had no checkpoint"})
             found.appended = True
         found.adopted = True
@@ -991,7 +1042,8 @@ def adopt_log(path: str, *, confirm: str, by: str) -> Adoption:
 
 def add_adoption_arguments(parser: Any) -> None:
     parser.add_argument("--writes-dir", default=None, help=f"the approval records: the folder that holds them (default: ${ENV_WRITES_DIR})")
-    parser.add_argument("--log", default=None, help="any other event log: its file (a log with its checkpoint in another place is not supported)")
+    parser.add_argument("--log", default=None, help="any other event log: its file; not the approval ledger (events.jsonl beside requests.sqlite): use "
+                        "--writes-dir for that (a log with its checkpoint in another place is not supported)")
     parser.add_argument("--confirm", default="", metavar="SHA256", help="adopt: the log digest this command showed you")
     parser.add_argument("--by", default="", metavar="NAME", help="adopt: who vouches for the log (recorded in it)")
 
@@ -1023,6 +1075,13 @@ def run_adoption(args: Any, env: "Optional[Mapping[str, str]]" = None) -> int:
     out(f"Log:      {found.ledger}\n")
     out(f"Records:  {found.records}, {day(found.first)} to {day(found.last)}\n")
     out(f"Not covered by any hash: {found.unchained} record(s): nothing shows that these are unaltered.\n")
+    if found.unfinished and not found.adopted:
+        out(f"The log ends with an unfinished record ({found.unfinished} bytes), as a crash during a write leaves it. It was never acknowledged "
+            "and is not counted. Adopting sets it aside: a copy of the whole file is kept next to the log first, and no complete record is "
+            "dropped.\n")
+    elif found.set_aside:
+        out(f"The log ended with an unfinished record ({found.unfinished} bytes), as a crash during a write leaves it. It was set aside (the "
+            f"adoption removed it from the log): the whole file as it was is kept at {found.set_aside}. No complete record was dropped.\n")
     out(f"SHA-256:  {found.sha256}\n")
     if found.kind == "ledger":
         out(f"Requests in the list: {len(found.requests)}\n")

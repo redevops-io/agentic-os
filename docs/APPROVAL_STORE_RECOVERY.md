@@ -93,24 +93,32 @@ left with records and no checkpoint is in the same state. There is one explicit 
 redevops-sidecar records adopt-checkpoint
 # server or source installation
 agentic-os ledger adopt-checkpoint --writes-dir "$WRITES_DIR"   # the folder with events.jsonl and requests.sqlite
-# any other event log (no list to compare with)
+# any other event log (no list to compare with); NOT for this ledger: --log on events.jsonl beside requests.sqlite is refused
 agentic-os ledger adopt-checkpoint --log /path/to/events.jsonl
 ```
+
+The ledger beside `requests.sqlite` is adopted only with `--writes-dir` (or the desktop command): that is the route that compares it with the
+list, and the checkpoint it leaves cannot be replaced afterwards.
 
 **This command cannot tell a ledger that never had a checkpoint from one whose checkpoint was deleted**, and it cannot tell whether records
 were removed from the end of either. Running it with `--confirm` is you, the operator, vouching for this ledger. If your ledger had a checkpoint
 and it is gone, restore from a backup or start new approval records (below) instead.
 
-1. Stop the app or service (the command refuses while a running service has announced that it uses the ledger; a service on another computer
-   or another user's temporary folder is not seen), and copy the whole `authority` folder somewhere safe. Run the command with the same settings as the service (the
+1. Stop the app or service (the command refuses while a running service has announced that it uses the ledger; a service on another computer,
+   another user's temporary folder or a container or systemd unit with its own temporary folder is **not seen**, and adopting under it lets it
+   take decisions again without a restart: stop everything that uses the ledger whether or not the command says it saw one), and copy the whole `authority` folder somewhere safe. Run the command with the same settings as the service (the
    record paths and, if you set one, `AGENTIC_OS_ANCHOR_KEY`), or the checkpoint it writes will not be accepted.
 2. Run the command without `--confirm`. It changes nothing. It shows the ledger's path, how many records it holds and from when, how many no
    hash covers (nothing shows those are unaltered), its SHA-256, and every request in the list with its state. Check these against what you
    know, and against your connected applications.
 3. To adopt, run it again with `--confirm <the SHA-256 shown> --by <your name>`.
 
-It refuses, and changes nothing, if a checkpoint file exists (whatever its state), a ledger record is incomplete, unreadable, out of sequence
-or does not match its hash, hashes stop partway through the ledger, the list and the ledger disagree about any request, another approval record
+A ledger whose last line a crash tore is adopted: the unfinished line was never acknowledged, so it is set aside, as the start check does. A
+copy of the whole file is kept first (`events.jsonl.unfinished-<digest>`), the command says where, and no complete record is dropped.
+
+It refuses, and changes nothing, if a checkpoint file exists (whatever its state), a ledger record other than the last is incomplete, blank,
+unreadable, out of sequence or does not match its hash (the message names the line; the command repairs nothing: restore a backup, or keep a copy
+and correct that line by hand), hashes stop partway through the ledger, the list and the ledger disagree about any request, another approval record
 fails the start check, or the ledger changed since it was shown.
 
 When it adopts, it appends one `CheckpointAdopted` record (who, when, the digest, the number of records no hash covers, the requests that were
