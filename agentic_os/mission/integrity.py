@@ -131,6 +131,30 @@ def mac_of(key: bytes, record: dict) -> str:
     return hmac.new(key, _canonical(record), hashlib.sha256).hexdigest()
 
 
+def seal_anchor(record: dict, key: "bytes | None") -> str:
+    """An anchor record as it is stored, in a file or a database row (with its MAC when there is a key)."""
+    rec = {"version": ANCHOR_VERSION, **record}
+    if key is not None:
+        rec["mac"] = mac_of(key, rec)
+    return json.dumps(rec, sort_keys=True, separators=(",", ":"))
+
+
+def parse_anchor(text: str, key: "bytes | None", name: str) -> dict:
+    """The reverse of ``seal_anchor``; raises ``IntegrityError`` for anything that is not an intact anchor record."""
+    try:
+        rec = json.loads(text)
+    except ValueError as e:
+        raise IntegrityError(f"anchor {name} is unreadable: {e}") from None
+    if (not isinstance(rec, dict) or rec.get("version") != ANCHOR_VERSION or not isinstance(rec.get("count"), int)
+            or isinstance(rec.get("count"), bool) or rec["count"] < 0 or not isinstance(rec.get("head"), str)):
+        raise IntegrityError(f"anchor {name} is not a valid anchor record")
+    if key is not None:
+        mac = rec.get("mac")
+        if not isinstance(mac, str) or not hmac.compare_digest(mac, mac_of(key, rec)):
+            raise IntegrityError(f"anchor {name} fails its MAC (or was written without the configured key)")
+    return rec
+
+
 class AnchorFile:
     """One small JSON record, replaced atomically (temp file, optional fsync, rename, optional directory fsync).
 
@@ -148,25 +172,15 @@ class AnchorFile:
             # a concurrent writer replaces this file atomically (`write()` -> `_files.replace_file`); on Windows that
             # atomic rename can make a lock-free reader's own open() meet a transient sharing violation for about a
             # moment, which `read_regular` already retries for (built for exactly this race) instead of raw open()
-            rec = json.loads(_files.read_regular(self.path).decode("utf-8"))
+            text = _files.read_regular(self.path).decode("utf-8")
         except (OSError, ValueError) as e:
             raise IntegrityError(f"anchor {self.path!r} is unreadable: {e}") from None
-        if (not isinstance(rec, dict) or rec.get("version") != ANCHOR_VERSION or not isinstance(rec.get("count"), int)
-                or isinstance(rec.get("count"), bool) or rec["count"] < 0 or not isinstance(rec.get("head"), str)):
-            raise IntegrityError(f"anchor {self.path!r} is not a valid anchor record")
-        if self.key is not None:
-            mac = rec.get("mac")
-            if not isinstance(mac, str) or not hmac.compare_digest(mac, mac_of(self.key, rec)):
-                raise IntegrityError(f"anchor {self.path!r} fails its MAC (or was written without the configured key)")
-        return rec
+        return parse_anchor(text, self.key, repr(self.path))
 
     def prepare(self, record: dict, *, fsync: bool) -> str:
         """Write the record to a private temporary file beside the anchor and return its path; nothing is replaced yet. Raises (and leaves
         no file behind) when that cannot be done: an operation that must not half-happen prepares first, writes, then commits."""
-        rec = {"version": ANCHOR_VERSION, **record}
-        if self.key is not None:
-            rec["mac"] = mac_of(self.key, rec)
-        data = (json.dumps(rec, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+        data = (seal_anchor(record, self.key) + "\n").encode("utf-8")
         d = os.path.dirname(self.path) or "."
         fd, tmp = _files.create_private_temp(d, os.path.basename(self.path) + ".", ".tmp")
         try:

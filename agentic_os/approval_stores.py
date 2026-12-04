@@ -823,6 +823,8 @@ CANNOT_TELL = ("This command cannot tell a log that never had a checkpoint from 
 class Adoption:
     ledger: str
     kind: str = "ledger"                                    # "ledger": the approval records (list and ledger compared); "log": any event log
+    flag: str = ""                                          # how the command names this log again
+    gaps: int = -1                                          # a database log: numbers no record has (-1: numbering was checked to be complete)
     refused: List[str] = field(default_factory=list)       # why nothing can be adopted; empty when it can
     records: int = 0
     unchained: int = 0                                      # records no hash covers: nothing shows they are unaltered
@@ -934,9 +936,46 @@ def approval_ledger_folder(path: str) -> str:
     return ""
 
 
+def adopt_database(label: str, flag: str, open_store: "Callable[[], Any]", *, confirm: str = "", by: str = "") -> Adoption:
+    """The same for an event log in a database (Postgres, DuckDB). Without ``confirm`` it only says what would be trusted. No record that is
+    there is changed either way."""
+    from .mission.integrity import AdoptionIncomplete  # noqa: PLC0415
+    found, store = Adoption(label, kind="log", flag=flag, gaps=0), None
+    try:
+        store = open_store()
+        why, events, found.sha256 = store.inspect_adoption()
+        if why:
+            found.refused.append(f"{label}: {why}")
+            return found
+        found.records, found.unchained = len(events), sum(not e.hash for e in events)
+        found.gaps = events[-1].seq - events[0].seq + 1 - len(events)
+        found.first, found.last = events[0].ts, events[-1].ts
+        if not confirm:
+            return found
+        if not by.strip():
+            found.refused.append("name the person who vouches for this log (--by)")
+        elif confirm != found.sha256:
+            found.refused.append("--confirm does not name the log as it is now: look at it again and confirm what is shown")
+        else:
+            found.appended = store.adopt_anchor(confirm, ADOPTED, {
+                "by": by.strip()[:200], "at": time.time(), "records": found.records, "unchained_records": found.unchained,
+                "ledger_sha256": found.sha256, "statement": "an operator vouched for a log that had no checkpoint"}) is not None
+            found.finishing, found.adopted = not found.appended, True
+    except AdoptionIncomplete as e:
+        found.appended = True
+        found.refused.append(str(e))
+    except Exception as e:  # noqa: BLE001 - the driver's own errors: they can name the server, so only a refusal of ours is quoted
+        found.refused.append(str(e) if isinstance(e, (IntegrityError, ImportError)) else
+                             f"{label} could not be read or written ({type(e).__name__}): is it reachable, and is every service that uses it stopped?")
+    finally:
+        if store is not None:
+            store.close()
+    return found
+
+
 def inspect_log_adoption(path: str) -> Adoption:
     """Whether any file event log can be given its first checkpoint, and what would be trusted. Changes nothing."""
-    found = Adoption(path, kind="log")
+    found = Adoption(path, kind="log", flag=f"--log {path}")
     folder = approval_ledger_folder(path)
     if folder:
         found.refused.append(f"{os.path.basename(path)} is the approval ledger: {REQUESTS} is beside it. --log would adopt it without comparing it "
@@ -1044,6 +1083,7 @@ def add_adoption_arguments(parser: Any) -> None:
     parser.add_argument("--writes-dir", default=None, help=f"the approval records: the folder that holds them (default: ${ENV_WRITES_DIR})")
     parser.add_argument("--log", default=None, help="any other event log: its file; not the approval ledger (events.jsonl beside requests.sqlite): use "
                         "--writes-dir for that (a log with its checkpoint in another place is not supported)")
+    parser.add_argument("--postgres", action="store_true", help="the Postgres event log that $MISSION_EVENT_DSN names")
     parser.add_argument("--confirm", default="", metavar="SHA256", help="adopt: the log digest this command showed you")
     parser.add_argument("--by", default="", metavar="NAME", help="adopt: who vouches for the log (recorded in it)")
 
@@ -1054,10 +1094,21 @@ def run_adoption(args: Any, env: "Optional[Mapping[str, str]]" = None) -> int:
     if args.writes_dir:
         env[ENV_WRITES_DIR] = os.path.abspath(args.writes_dir)
     log = getattr(args, "log", None)
-    if log and args.writes_dir:
-        sys.stdout.write("Give --log or --writes-dir, not both. Nothing was changed.\n")
+    postgres = getattr(args, "postgres", False)
+    if bool(log) + bool(args.writes_dir) + bool(postgres) > 1:
+        sys.stdout.write("Give one of --log, --writes-dir and --postgres. Nothing was changed.\n")
         return 1
-    if log:
+    from .mission.event_backends import DuckDBEventStore, PostgresEventStore, is_duckdb_file  # noqa: PLC0415
+    if postgres:
+        dsn = env.get("MISSION_EVENT_DSN", "")
+        if not dsn:
+            sys.stdout.write("Set MISSION_EVENT_DSN to the connection string of the Postgres event log. Nothing was changed.\n")
+            return 1
+        found = adopt_database("the Postgres event log", "--postgres", lambda: PostgresEventStore(dsn), confirm=args.confirm, by=args.by)
+    elif log and is_duckdb_file(log):
+        path = os.path.abspath(log)
+        found = adopt_database(path, f"--log {path}", lambda: DuckDBEventStore(path), confirm=args.confirm, by=args.by)
+    elif log:
         found = adopt_log(os.path.abspath(log), confirm=args.confirm, by=args.by) if args.confirm else inspect_log_adoption(os.path.abspath(log))
     else:
         found = adopt_checkpoint(env, confirm=args.confirm, by=args.by) if args.confirm else inspect_adoption(env)
@@ -1066,7 +1117,7 @@ def run_adoption(args: Any, env: "Optional[Mapping[str, str]]" = None) -> int:
         if found.appended:
             out("Refused, and something WAS changed: the adoption record was written to the log, and its checkpoint was not.\n")
         else:
-            out("Refused. Nothing was changed.\n")
+            out("Refused. Nothing was changed.\n" if found.gaps < 0 else "Refused. No record was changed.\n")
         for why in found.refused:
             out(f"  - {why}\n")
         out(f"See {DOC}.\n")
@@ -1082,6 +1133,8 @@ def run_adoption(args: Any, env: "Optional[Mapping[str, str]]" = None) -> int:
     elif found.set_aside:
         out(f"The log ended with an unfinished record ({found.unfinished} bytes), as a crash during a write leaves it. It was set aside (the "
             f"adoption removed it from the log): the whole file as it was is kept at {found.set_aside}. No complete record was dropped.\n")
+    if found.gaps > 0:
+        out(f"Missing numbers: {found.gaps}. A write that failed leaves one, and so does a record that was removed: this cannot tell which.\n")
     out(f"SHA-256:  {found.sha256}\n")
     if found.kind == "ledger":
         out(f"Requests in the list: {len(found.requests)}\n")
@@ -1089,13 +1142,14 @@ def run_adoption(args: Any, env: "Optional[Mapping[str, str]]" = None) -> int:
             out(f"  {r['id']}  {r['state']:<18} {r['action']}  asked by {r['requester']}\n")
         out("The ledger's chain and its agreement with the list were checked. " + CANNOT_TELL + "\n")
     else:
-        out("The log's chain and numbering were checked. " + CANNOT_TELL + "\n")
+        out(f"The log's chain {'and numbering were' if found.gaps < 0 else 'was'} checked. " + CANNOT_TELL + "\n")
     if found.finishing:
         out(f"An earlier run (by {found.earlier_by or 'unknown'}) wrote the adoption record and could not write the checkpoint: this run "
             "writes the checkpoint and appends nothing.\n")
     if not found.adopted:
-        out("Nothing was changed. To adopt, with the service stopped and a copy of the folder kept:\n"
-            f"  ... adopt-checkpoint {'--log ' + found.ledger if found.kind == 'log' else ''} --confirm {found.sha256} --by YOUR-NAME\n")
+        out(f"{'Nothing' if found.gaps < 0 else 'No record'} was changed. To adopt, with the service stopped and a copy of the "
+            f"{'folder' if found.gaps < 0 else 'database'} kept:\n"
+            f"  ... adopt-checkpoint {found.flag} --confirm {found.sha256} --by YOUR-NAME\n")
         return 2
     out(("Adopted: the checkpoint is written (no new record: the earlier one stands)." if not found.appended else
          "Adopted: the adoption is recorded in the log and its checkpoint is written.")

@@ -1060,10 +1060,14 @@ refused until they pass one, or, outside production, until their runtime has a t
   dispatches only from a store that proves its log's integrity at that moment; the goal loop, the governed installs, and an uninstall that reads
   what to remove from the log, do the same before they act. Refused, in every execution profile and with the reason: a store with no `check_integrity` (including a wrapper that does
   not forward it), a file log opened without its anchor, a failed check, or a check that cannot run. There is no opt-out. Reading a log
-  (lists, timelines, drill-down) is not refused. **The DuckDB and Postgres event backends keep no chain or anchor, so a runtime on either
-  one records and reads but does not run missions**; use the JSONL `EventStore` (`MISSION_EVENT_BACKEND=jsonl` with
-  `MISSION_EVENT_PATH`; the production assembler requires an existing writable directory and the anchor). See
-  [UPGRADING.md](UPGRADING.md). Tests: `tests/test_log_integrity_mandatory.py`.
+  (lists, timelines, drill-down) is not refused. Tests: `tests/test_log_integrity_mandatory.py`.
+* **The Postgres and DuckDB event backends keep the same chain and anchor.** Postgres writes the record and the anchor row in one transaction,
+  one writer at a time, so records beyond the anchor are refused; DuckDB keeps a `<database>.anchor` file, at most one record behind. The
+  database refuses a row without a hash (a constraint on Postgres, a failing default on DuckDB), which stops an older version and is not a
+  defence against someone who can alter the table. A log from before the chain is read but not written or run from until it is accepted with
+  `agentic-os ledger adopt-checkpoint`. A running process acts on the records it verified when it first read them; records removed under it stop it at once, an edit in place
+  is found when the log is next opened. The Postgres anchor lives in the database it protects: restoring an older copy of the whole database is not noticed. See
+  [UPGRADING.md](UPGRADING.md). Tests: `tests/test_sql_log_integrity.py` (the Postgres cases need a server).
 * **Log format and epoch marker** (`EventStore.seal_epoch`, `expected_epoch=`). Sealing writes one marker record that names an epoch, for
   example at the end of a data migration. A sealed log is usable only by an opener that names its epoch, and only with its anchor; an opener
   that names an epoch the log does not carry (an older copy put back) is refused; an unknown later format is refused. The marker line lacks

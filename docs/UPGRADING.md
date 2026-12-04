@@ -23,8 +23,8 @@ real model providers and real connected applications.
 ## Do these first
 
 0. **If your missions are on the Postgres or DuckDB event backend, read
-   [Missions on Postgres or DuckDB stop running](#missions-on-postgres-or-duckdb-stop-running) before anything else.** They record and
-   read after the upgrade, but do not run.
+   [Missions on Postgres or DuckDB](#missions-on-postgres-or-duckdb-accept-the-old-log-once) before anything else.** They do not run after the
+   upgrade until you have accepted the old log, once, with a command.
 
 1. **Decide or cancel waiting mission approvals on the control plane before upgrading.** After a restart, a mission restored from the log
    cannot be approved or rejected through the shipped control plane (section 4). The control plane has one route for this, approve or
@@ -132,32 +132,45 @@ until you add one (read from code).
 * **From 0.4:** an approval that was recorded but whose action had not yet started is not honoured. The mission records
   `ApprovalNotHonoured` and asks again.
 * An action that was dispatched and never answered is not sent again. After a resume grant it parks for reconciliation.
-* The Postgres event backend keeps its data across upgrade and downgrade, but **missions on it no longer run** (next section).
+* The Postgres event backend keeps its data across upgrade, but **its missions do not run until you accept the log** (next section).
 
-### Missions on Postgres or DuckDB stop running
+### Missions on Postgres or DuckDB: accept the old log once
 
 A mission is now replayed, resumed, approved, reconciled, compensated or dispatched only from an event store that proves its log is
-complete and unmodified. The JSONL event log does that. **The DuckDB and Postgres event backends cannot** (covered by tests with the real
-DuckDB backend and a stand-in for the Postgres connection; no Postgres server was run for this).
+complete and unmodified. The JSONL log, the Postgres backend and the DuckDB backend all do. A Postgres table or DuckDB file **written by an
+older version has no hash chain and no anchor**, so it is readable and nothing else until you accept it. This applies if you set
+`MISSION_EVENT_BACKEND=postgres` or `duckdb`, or construct `PostgresEventStore` or `DuckDBEventStore`. A new database needs nothing.
 
-This applies if you set `MISSION_EVENT_BACKEND=postgres` or `duckdb`, or construct `PostgresEventStore` or `DuckDBEventStore`.
+1. Upgrade. Opening the log adds two empty columns (`prev`, `hash`), and on Postgres a table, `events_anchor`. No record is changed, and the
+   old version can still write, so you can go back at this point. Missions are listed with the reason they are held.
+2. Stop every service that uses the log, of either version, and back the database up.
+3. Look at what you would be trusting, then accept it:
 
-* **After upgrading, missions on that store do not run.** You can still record new missions there and read lists and timelines.
-  Everything that would act is refused with the reason. For Postgres this lasts until the backend has a hash chain, which is planned and
-  not available; no date is promised. The DuckDB backend has no hash chain either.
-* **Nothing is deleted or converted.** Your table or file stays as it is, and no tool moves its missions into a JSONL log.
-
-Before upgrading, on the version you run now, finish or cancel every open mission, decide or reject every pending approval, and complete
-any pending reconciliation or compensation: after the upgrade none of these can be done on that store. Then either **stay on your current
-version**, or **use the JSONL log for new missions**:
-
-```bash
-MISSION_EVENT_BACKEND=jsonl
-MISSION_EVENT_PATH=/var/lib/agentic-os/events.jsonl   # a NEW file, in a directory that exists and is writable, on durable storage
+```sh
+MISSION_EVENT_DSN=... agentic-os ledger adopt-checkpoint --postgres          # Postgres: shows the log; no record is changed
+agentic-os ledger adopt-checkpoint --log /path/to/events.duckdb              # DuckDB: the same
+agentic-os ledger adopt-checkpoint ... --confirm <the SHA-256 it showed> --by "Your Name"
 ```
 
-* The JSONL log is a file on one host. If you use Postgres so that several hosts share one log, this code has no replacement for that:
-  stay on your current version.
+4. Start the new version. Open missions and waiting approvals are restored from the same records, under the same rules as after any restart.
+
+Accepting appends one record that names you and writes the anchor. Old records are not rewritten and get no hash; from then on a change to
+them is noticed. Run with a log made by `v0.4.34` on each backend (PostgreSQL 16): refused before, accepted once, the mission restored with its
+request still waiting, and a write by `v0.4.34` refused afterwards. The command cannot tell whether records were changed or removed *before* you accepted the log.
+
+* **After that an older version cannot write to the log**: the database refuses its rows with an error that says so. It can still read.
+  Removing that rule to go back (Postgres: the constraint `events_row_has_no_hash_upgrade_agentic_os`) is one-way: rows written without a
+  hash make the new version refuse the log, and only a backup brings it back.
+* DuckDB keeps its anchor in a second file, `<database>.anchor`. Keep, move and back up the two together.
+* Postgres keeps its anchor in the same database, so restoring the whole database from a backup is not noticed. Anyone who can write both the
+  records and the anchor can rewrite both, unless `AGENTIC_OS_ANCHOR_KEY` is set. Set it, the same on every instance, before
+  the first record or before accepting the log: an anchor made without the key is refused once there is one.
+* Several instances can write to one Postgres log. **Nothing decides which instance runs a mission**: run a mission from one at a time.
+* A process keeps the log's records in memory, as with a JSONL log.
+* A log that is edited, shortened or loses its anchor is refused, not repaired: restore a backup.
+
+For the JSONL log (`MISSION_EVENT_BACKEND=jsonl`, `MISSION_EVENT_PATH`):
+
 * Do not point `MISSION_EVENT_PATH` at your DuckDB file. A file that is not a JSONL log is refused and left unchanged.
 * The log has a second file beside it, `<log>.anchor`. Keep, move and back up the two together.
 * `build_production_runtime` refuses to start when the path is missing, the directory does not exist or cannot be written, the log
@@ -330,7 +343,7 @@ Running the older build on data the new build has used:
 
 | Data | From 0.4 | From 0.6 / desktop |
 |---|---|---|
-| Mission log (JSONL, Postgres): read, decide waiting items once, including ones the new build created | works | works, but the desktop line's code itself cannot decide restored missions over HTTP |
+| Mission log (JSONL; Postgres and DuckDB only until the log is accepted or written by the new build, after that read-only): read, decide waiting items once, including ones the new build created | works | works, but the desktop line's code itself cannot decide restored missions over HTTP |
 | Governed writes, applications, records | works | desktop: works |
 | Permissions store | works | works |
 | Envelopes, revocations and used approvals written by the new build are honoured | yes | yes |
