@@ -34,7 +34,7 @@ def _last(events, type_, **match):
 
 def reconstruct(source, mission_id: str) -> dict:
     with network_disabled():
-        store = source if hasattr(source, "for_mission") else EventStore(source, strict=False)       # read-only: a log that fails its anchor is REPORTED, never written
+        store = source if hasattr(source, "for_mission") else EventStore(source, strict=False, require_anchor=False)       # read-only: a log that fails its anchor is REPORTED, never written
         return _fold(store, mission_id)
 
 

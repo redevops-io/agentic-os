@@ -98,7 +98,7 @@ def drilldown_from_env(env: Optional[Dict[str, str]] = None) -> Optional[Drilldo
     path = e[ENV_EVENT_PATH].strip()
     if backend == "jsonl":
         from ..mission.store import EventStore               # noqa: PLC0415
-        store = EventStore(path=path, strict=False)          # a reader: it never appends, and a log that fails its anchor is REPORTED, not refused
+        store = EventStore(path=path, strict=False, require_anchor=False)          # a reader: it never appends, and a log that fails its anchor is REPORTED, not refused
     else:
         from ..mission.event_backends import open_event_store  # noqa: PLC0415
         store = open_event_store("duckdb", path=path)

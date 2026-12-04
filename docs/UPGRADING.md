@@ -22,6 +22,10 @@ real model providers and real connected applications.
 
 ## Do these first
 
+0. **If your missions are on the Postgres or DuckDB event backend, read
+   [Missions on Postgres or DuckDB stop running](#missions-on-postgres-or-duckdb-stop-running) before anything else.** They record and
+   read after the upgrade, but do not run.
+
 1. **Decide or cancel waiting mission approvals on the control plane before upgrading.** After a restart, a mission restored from the log
    cannot be approved or rejected through the shipped control plane (section 4). The control plane has one route for this, approve or
    reject; rejecting is how a waiting request is cancelled.
@@ -128,7 +132,108 @@ until you add one (read from code).
 * **From 0.4:** an approval that was recorded but whose action had not yet started is not honoured. The mission records
   `ApprovalNotHonoured` and asks again.
 * An action that was dispatched and never answered is not sent again. After a resume grant it parks for reconciliation.
-* The Postgres event backend works across upgrade and downgrade. It has no tail anchor or start-up integrity check.
+* The Postgres event backend keeps its data across upgrade and downgrade, but **missions on it no longer run** (next section).
+
+### Missions on Postgres or DuckDB stop running
+
+A mission is now replayed, resumed, approved, reconciled, compensated or dispatched only from an event store that proves its log is
+complete and unmodified. The JSONL event log does that. **The DuckDB and Postgres event backends cannot** (covered by tests with the real
+DuckDB backend and a stand-in for the Postgres connection; no Postgres server was run for this).
+
+This applies if you set `MISSION_EVENT_BACKEND=postgres` or `duckdb`, or construct `PostgresEventStore` or `DuckDBEventStore`.
+
+* **After upgrading, missions on that store do not run.** You can still record new missions there and read lists and timelines.
+  Everything that would act is refused with the reason. For Postgres this lasts until the backend has a hash chain, which is planned and
+  not available; no date is promised. The DuckDB backend has no hash chain either.
+* **Nothing is deleted or converted.** Your table or file stays as it is, and no tool moves its missions into a JSONL log.
+
+Before upgrading, on the version you run now, finish or cancel every open mission, decide or reject every pending approval, and complete
+any pending reconciliation or compensation: after the upgrade none of these can be done on that store. Then either **stay on your current
+version**, or **use the JSONL log for new missions**:
+
+```bash
+MISSION_EVENT_BACKEND=jsonl
+MISSION_EVENT_PATH=/var/lib/agentic-os/events.jsonl   # a NEW file, in a directory that exists and is writable, on durable storage
+```
+
+* The JSONL log is a file on one host. If you use Postgres so that several hosts share one log, this code has no replacement for that:
+  stay on your current version.
+* Do not point `MISSION_EVENT_PATH` at your DuckDB file. A file that is not a JSONL log is refused and left unchanged.
+* The log has a second file beside it, `<log>.anchor`. Keep, move and back up the two together.
+* `build_production_runtime` refuses to start when the path is missing, the directory does not exist or cannot be written, the log
+  disagrees with its anchor, or the log has records but no anchor. For the last case, after checking the log:
+  `EventStore(path, strict=False).reanchor()`.
+* These settings choose the event log only. The requirements of `AGENTIC_OS_PROFILE=production` are unchanged.
+
+Also refused now: your own event store, or a wrapper around one, without `check_integrity` (a wrapper must forward the wrapped store's
+check); a file log opened with `EventStore(..., anchor=False)`; and governed install, local-AI install, an uninstall that reads what to
+remove from the log, and the goal loop, on any of these stores. A **decision** is not recorded on such a store either: install and
+local-AI install approvals, the goal loop's escalation decisions and limit raises, and a policy change that grants more. What is still
+recorded without proof: requests for an install, suspending or cancelling a mission, and revoking or tightening a policy (stopping
+something is never refused for lack of proof).
+
+### Event logs without a checkpoint (anchor)
+
+A file event log (`<log>`) has a small second file, `<log>.anchor`, that says how many records it held and what they hashed to, so that
+records cut off its end are noticed. **A log that holds records and has no anchor is no longer trusted.** Before, the first write to it
+made an anchor over the log as it stood, which made a cut-off log and a deleted anchor invisible. Now such a log opens for reading,
+proves nothing, and takes no write (the reason says so, and how to accept it). This holds for every opener: the control plane
+(`MISSION_EVENT_LOG`, the pilot service), `MISSION_EVENT_BACKEND=jsonl`, AOS-DD, the revenue and billing mission logs, the agent gateway
+and operator-invoke audit logs, and the approval ledger. A missing, damaged or disagreeing anchor also stops every later write, in the
+process that used it and after a restart.
+
+| You ran | Your event logs | After the upgrade |
+|---|---|---|
+| **0.4** (`v0.4.34` and older) | a hash chain, **no anchor** | **every such file log is refused** until you adopt it (below) |
+| **0.6** (`v0.6.x` tags and images), desktop `r0prime-v0.1.8` | a chain and an anchor, written after every append | not refused. Refused only if the anchor was deleted, or could not be written (a read-only folder, a full disk) |
+
+Refused means: missions in it are listed with the reason and are not restored, nothing is replayed, resumed, approved, reconciled,
+compensated or sent, and no write is made. At start the control plane lists them; the approval ledger refuses decisions and proposals with
+a 503 (the desktop app does not start). In the control plane's API such a mission is **unavailable, not missing**: `GET /missions`, `GET
+/missions/<id>` (and `/events`, `/explain`, `/approve`) answer `409` with the reason and the command, and `GET /inbox` lists it with
+`kind: "unavailable"` and the reason, because a person may be waiting on it. A caller restricted to one tenant sees only its own tenant's
+missions, as before.
+
+**Adopting a log that never had an anchor.** Run, with everything that uses the log stopped:
+
+```sh
+agentic-os ledger adopt-checkpoint --log /path/to/events.jsonl                       # any other event log: shows what would be trusted
+agentic-os ledger adopt-checkpoint --writes-dir "$AGENTIC_OS_WRITES_DIR"            # the approval ledger (also compares it with the list)
+agentic-os ledger adopt-checkpoint ... --confirm <the SHA-256 it showed> --by "Your Name"
+```
+
+The refusal names the command for the log it is about. **The approval ledger (`events.jsonl` beside `requests.sqlite`) is adopted only with
+`--writes-dir`** (the desktop app: `redevops-sidecar records adopt-checkpoint`): `--log` on that file is refused, because it would skip the
+comparison with the list of requests and the checkpoint it leaves cannot be replaced afterwards.
+
+**A log whose last line a crash tore** (a write that was cut off: the line has no end) is adopted too. The unfinished line was never
+acknowledged and is not counted; adoption sets it aside, exactly as the desktop start check does: a copy of the whole file is kept first, as
+`events.jsonl.unfinished-<digest>` next to the log, and the command says so. No complete record is dropped (a last record that is whole but
+lacks its newline is a record and stays). If the copy cannot be kept, nothing is changed. Any other damaged line (a line that is not a record,
+a blank line, a gap in the numbering, a record whose hash does not match) is refused with its line number; the command repairs nothing:
+restore the log from a backup taken before the damage, or keep a copy and correct that line by hand, then run it again.
+
+**Stop the service first, always.** The command refuses while a running service has announced that it uses the log, but that
+announcement is a marker in the user's temporary folder: a service on another computer, under another user, in a container with its own
+temporary folder, or under systemd `PrivateTmp` is not seen. Adopting a log under a service that is not seen lets that service start
+accepting decisions on it without a restart. Stop everything that uses the log, whether or not the command says it saw one.
+
+It checks the chain, the numbering and (for the approval ledger) the agreement with the list, and changes nothing without `--confirm`.
+**It cannot tell a log that never had an anchor from one whose anchor was deleted, and it cannot tell whether records were cut from the
+end: running it is you vouching for the log.** It refuses if any anchor file exists, if anything disagrees, or if a running service has
+announced that it uses the log. The checkpoint is made ready before the adoption record is written, so if it cannot be written nothing
+changes; if the record is written and the checkpoint is not, it says so, and running it again writes only the checkpoint. Tried on macOS
+with synthetic data, with logs made by the published `v0.4.34` (a control-plane mission log and an approval ledger with a waiting
+request: refused before, adopted once, the mission restored, the request still waiting and carried out when a person approved it) and by
+`v0.6.0` (accepted as it was; refused, then adopted, once its anchor was deleted).
+
+Two deployments need a change besides adopting: a log mounted into a container **as a single file** (or kept in a read-only folder) has
+nowhere to write its anchor, so it is refused. Mount the folder, or give the store an `anchor_path` in a writable place.
+
+**The proof now covers the whole log.** Each record's hash covers its mission id, so a check of one mission's records misses a mission
+whose trailing records were given another id. The check now recomputes every record of the log (once; later checks cost only the records
+added). On a synthetic 100,000-record log (51 MB) the first check in a process takes about 0.25 s, a check after that about 0.04 ms, and
+a full recomputation at every dispatch would cost about 0.26 s each. One damaged mission now stops every mission in that log.
 
 ### HTTP operators (`POST /invoke`), from 0.4
 
@@ -149,9 +254,17 @@ See [SECURITY_MODEL.md](SECURITY_MODEL.md) for the identity, authority and appro
   loopback bind outside the production profile that makes the rules advisory, so set it only if it is true. With
   `AGENTIC_OS_BEHIND_PROXY=1`, the access rules matched `v0.4.34` for the requests tried.
 * **Agent proposals still waiting from 0.4 are refused** with `503 ... approval records are damaged or cannot be used:
-  events.jsonl.anchor is missing`. **Decide or reject them before you upgrade.** If you did not: nothing is lost and nothing changes;
-  they stay refused until a supported operator recovery command is available. Waiting requests can also still be decided by going back
-  to the old build.
+  events.jsonl.anchor is missing`, and **new proposals are refused too**. **Decide or reject what is waiting before you upgrade.** If you
+  did not: nothing is lost and nothing is decided. Either go back to the old build, or, with the server stopped, adopt the old ledger with
+  the explicit command in [A ledger that never had a checkpoint](APPROVAL_STORE_RECOVERY.md#a-ledger-that-never-had-a-checkpoint):
+
+  ```sh
+  agentic-os ledger adopt-checkpoint --writes-dir "$AGENTIC_OS_WRITES_DIR"     # shows what would be trusted; changes nothing
+  ```
+
+  Running it with `--confirm` is you vouching for the ledger: it cannot tell a ledger that never had a checkpoint from one whose
+  checkpoint was deleted. It approves and runs nothing. Tried on macOS with one waiting application install made by `v0.4.34` and
+  synthetic data: refused before, still waiting after adoption, and carried out once a person approved it.
 * Installed applications, their records and per-agent tokens carry over. At a later start the server may add one `RequestListed` record
   per waiting request.
 
@@ -205,7 +318,7 @@ Tested from source with the packaged entry point, not with an installer.
 
 ### Files the new build adds
 
-`<event log>.anchor` (from the first append), `<authority db>.chain` and an `authority_log` table (when the authority store is first
+`<event log>.anchor` (from the first append; the governed-writes approval ledger is not used without one, see above), `<authority db>.chain` and an `authority_log` table (when the authority store is first
 opened), and new tables in the governed-writes database. A log written without an anchor opens as "unanchored".
 
 ## 5. Going back

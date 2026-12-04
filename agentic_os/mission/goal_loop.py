@@ -29,6 +29,7 @@ Invariants this module exists to hold:
 from __future__ import annotations
 
 import hashlib
+import logging
 import json
 import threading
 import time
@@ -37,6 +38,7 @@ from typing import Any, Callable, Iterable, Optional, Protocol
 
 from .ownership import FencedEventStore, MissionLeases
 from .reconcile import ReconciliationError, validate_evidence
+from .integrity import LogUnverifiedError, require_integrity
 from .runtime import ResumeNotAuthorized
 from .types import MissionState, NodeState
 
@@ -364,6 +366,9 @@ class GoalLoop:
                 out[lid] = self.run(lid).status
             except LoopBusy:
                 out[lid] = "busy"
+            except LogUnverifiedError as e:              # refused and said so; the other loops are still ticked
+                logging.getLogger(__name__).error("%s", e)
+                out[lid] = "refused_unverified_log"
         return out
 
     # ── owner decisions ──
@@ -373,6 +378,7 @@ class GoalLoop:
         self._need_actor(actor, reason)
         if decision not in ("continue", "stop"):
             raise LoopError("decision must be 'continue' or 'stop'")
+        require_integrity(self._raw, loop_id, "recording an escalation decision")       # a decision to go on is not recorded on an unproven log
         with self._lock:
             st = self.state(loop_id)
             if st.terminal:
@@ -389,6 +395,7 @@ class GoalLoop:
         """Raise hard ceilings (`max_iterations`, `max_active_s`, `max_usd`, `max_tokens`, `deadline`). Only the owner, named and with a
         reason; a ceiling is never raised by the loop itself."""
         self._need_actor(actor, reason)
+        require_integrity(self._raw, loop_id, "raising a limit")
         allowed = {"max_iterations", "max_active_s", "max_usd", "max_tokens", "deadline"}
         if not limits or set(limits) - allowed:
             raise LoopError(f"give one or more of {sorted(allowed)}")
@@ -426,6 +433,8 @@ class GoalLoop:
                 return st
             if st.cancel_requested is not None:
                 return self._finish_cancel(loop_id)
+            # the loop's own log decides whether another iteration (and its side effects) is due: it must be provably whole
+            require_integrity(self._raw, loop_id, "driving the loop")
             it = st.open_iteration
             if it is None:
                 block = self._hard_limit(st, None)

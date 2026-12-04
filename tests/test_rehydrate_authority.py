@@ -110,9 +110,13 @@ def test_service_starts_and_quarantines_unrestorable_missions(tmp_path, monkeypa
     old = ca.post("/missions", json={"goal": "onboard", "template": "onboarding", "policy_refs": ["*"]}, headers=H).json()
     lines = [__import__("json").loads(x) for x in open(p)]
     for d in lines:
-        if d["type"] == "MissionCreated" and d["mission_id"] == old["id"]:
-            d["payload"].pop("policy_refs")
+        if d["mission_id"] == old["id"]:                           # a mission from before authority was recorded: no policy_refs, and no chain
+            d.pop("hash", None), d.pop("prev", None)
+            if d["type"] == "MissionCreated":
+                d["payload"].pop("policy_refs")
     open(p, "w").write("".join(__import__("json").dumps(d) + "\n" for d in lines))
+    from agentic_os.mission.store import EventStore
+    EventStore(str(p), strict=False).reanchor()                    # an operator accepts the edited log; the proof is about the whole log now
     b = FastAPI()
     rt = mount(b)                                  # lenient: starts
     cb = TestClient(b)
@@ -215,7 +219,8 @@ def test_legacy_budget_is_clamped_to_the_tenant_ceiling(tmp_path, monkeypatch):
         d["payload"].pop("budget", None) if d["type"] == "MissionCreated" else None
         d.pop("hash", None), d.pop("prev", None)                  # a log from before budgets were recorded also predates the hash chain
     open(p, "w").write("".join(json.dumps(d) + "\n" for d in rows))
-    os.unlink(str(p) + ".anchor")                                 # ... and the tail anchor
+    from agentic_os.mission.store import EventStore
+    EventStore(str(p), strict=False).reanchor()                   # ... and the tail anchor: an operator accepts such a log on purpose, nothing else does
     assert _rt(p).rehydrate(m.id).budget.usd == 1.5
     monkeypatch.setenv("AGENTIC_OS_TENANT_LIMITS", json.dumps({"acme": {"budget_usd": 100}}))
     assert _rt(p).rehydrate(m.id).budget.usd == 5.0          # never above the default

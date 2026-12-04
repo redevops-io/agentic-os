@@ -51,14 +51,21 @@ def build_router(runtime: MissionRuntime):
 
     def _tenant_of(mid: str) -> str:
         m = runtime._missions.get(mid)
-        return (getattr(m, "tenant", "") or "") if m else ""
+        if m is None:
+            held = runtime.unverified_view(mid)         # a mission held back for want of a provable log: its tenant is what its record says
+            return held["tenant"] if held else ""
+        return getattr(m, "tenant", "") or ""
 
     def _visible(mid: str, request: Request) -> bool:
         c = caller_of(request)
         return c is None or c.tenant is None or _tenant_of(mid) == c.tenant
 
     def _authorize_mission(mid: str, request: Request) -> None:
-        """404 for unknown AND for another tenant's mission (no existence leak)."""
+        """404 for unknown AND for another tenant's mission (no existence leak). A mission that exists but is held back because its log cannot
+        be proven answers 409 with the reason, to whoever may see it: it is not "not found"."""
+        if mid in runtime.unverified and _visible(mid, request):
+            held = runtime.unverified_view(mid)
+            raise HTTPException(409, f"mission {mid} is unavailable: {held['unavailable']} {held['remedy']}")
         if mid not in runtime._missions or not _visible(mid, request):
             raise HTTPException(404, "mission not found")
 
@@ -328,9 +335,10 @@ def build_cockpit_router(runtime: MissionRuntime):
         rows = runtime.inbox()
         if c is not None and c.tenant is not None:
             rows = [r for r in rows
-                    if (getattr(runtime._missions.get(r["mission_id"]), "tenant", "") or "") == c.tenant]
+                    if ((getattr(runtime._missions[r["mission_id"]], "tenant", "") or "") if r["mission_id"] in runtime._missions
+                        else (runtime.unverified_view(r["mission_id"]) or {}).get("tenant", "")) == c.tenant]
         for r in rows:
-            if r.get("kind") == "approval" and r.get("node_id"):
+            if r.get("kind") == "approval" and r.get("node_id") and r["mission_id"] in runtime._missions:
                 binding = _approval_binding(runtime, r["mission_id"], r["node_id"])
                 if binding:
                     r["binding"] = binding

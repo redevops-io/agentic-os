@@ -105,7 +105,7 @@ def test_assemblers_honour_duckdb_backend(monkeypatch, tmp_path):
 
 # ── production selection fails closed: no opportunistic default (reproducible deployments) ──
 
-@pytest.mark.parametrize("bad", [None, "memory", "jsonl", "mystery"])
+@pytest.mark.parametrize("bad", [None, "memory", "mystery"])
 def test_build_durable_fails_closed(monkeypatch, bad):
     if bad is None:
         monkeypatch.delenv("MISSION_EVENT_BACKEND", raising=False)

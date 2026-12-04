@@ -1,8 +1,8 @@
 """Governed install — the install executed as a saga over the mission event ledger.
 
 P0.4's :func:`~.installer.install` stands modules up; this wraps it in the governance the rest
-of the runtime guarantees, recorded in the same append-only event store (so it inherits the
-DuckDB/Postgres durability from P0.5 and folds back on restart):
+of the runtime guarantees, recorded in the same append-only event store (it folds back on restart; EXECUTING
+needs a store that proves its log's integrity, which today is the JSONL ``EventStore``):
 
 * **HITL approval** — if the plan has capabilities the device only permits under REVIEW
   (``plan.needs_approval``), the install parks at ``AWAITING_APPROVAL`` and does nothing until
@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from typing import Callable, Optional
 
 from .installer import Deployer, InstallReceipt, default_has_credential, install
+from .integrity import require_integrity
 from .provisioning import InstallPlan
 from .types import new_id
 from .util import Fetch
@@ -72,7 +73,8 @@ def request_install(store, plan: InstallPlan, *, install_id: Optional[str] = Non
 
 
 def approve_install(store, install_id: str, *, decision: str = "approve", actor: str = "") -> str:
-    """Record a human decision on a parked install. ``decision`` != "approve" rejects it."""
+    """Record a human decision on a parked install. ``decision`` != "approve" rejects it. Refused on a store that cannot prove its log."""
+    require_integrity(store, install_id, "recording an install decision")
     if decision == "approve":
         store.append(APPROVED, install_id, {"actor": actor, "reason": "approved"})
         return S_APPROVED
@@ -110,7 +112,9 @@ def execute_install(store, install_id: str, plan: InstallPlan, *, deployer: Depl
                     provisioners: Optional[dict] = None, secret_dir: Optional[str] = None,
                     verify_timeout: float = 8.0) -> InstallReceipt:
     """Run the approved install as a saga. Refuses if not approved; tears down + records
-    ROLLED_BACK if it does not fully succeed; idempotent once COMPLETED."""
+    ROLLED_BACK if it does not fully succeed; idempotent once COMPLETED. Refuses (``LogUnverifiedError``) when the store cannot
+    prove the log's integrity: the approval and the "already done" guard are both read from it."""
+    require_integrity(store, install_id, "executing an install")
     status = install_status(store, install_id)
     if status == S_COMPLETED:
         raise InstallAlreadyDone(install_id)     # caller should read the recorded receipt

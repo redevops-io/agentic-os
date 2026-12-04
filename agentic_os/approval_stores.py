@@ -403,7 +403,7 @@ def _read_ledger(path: str) -> _Ledger:
         return _Ledger()                                    # absent: whether that is a loss is for the other records to say
     anchor_path = path + ".anchor"
     try:
-        store = EventStore(path, strict=False)              # strict=False: a ledger that fails its checks is reported, not raised
+        store = EventStore(path, strict=False, require_anchor=False)     # a reader: a ledger that fails its checks is reported, not raised
         report = store.check_integrity()
     except OSError as e:
         return _Ledger(Problem(LEDGER, path, _os_kind(e)))
@@ -550,7 +550,7 @@ def _inspect(paths: Dict[str, str], lock_wait_s: float) -> Findings:
     # 4. what must exist, because something shows that approvals were in use
     in_use = bool(ledger.events or (anchor_rec and anchor_rec["count"]) or rows or LEDGER in bad and state[LEDGER][1])
     if in_use:
-        needed = [REQUESTS, PROPOSALS, LEDGER] + ([ANCHOR] if ledger.events > 1 else []) + [n for n in (REPLAY, AUTHORITY, USAGE) if n in paths]
+        needed = [REQUESTS, PROPOSALS, LEDGER] + ([ANCHOR] if ledger.events >= 1 else []) + [n for n in (REPLAY, AUTHORITY, USAGE) if n in paths]
         if CHAIN in paths and authority_records:
             needed.append(CHAIN)
         for name in needed:
@@ -811,6 +811,306 @@ def journal_problem(path: str, opened: "Optional[Mapping[str, Tuple[int, int]]]"
     return f"{CORRECTIONS} is not a database" if head and head != b"SQLite format 3\x00" else ""
 
 
+# ── adopting a log that never had a checkpoint: an explicit operator action, never automatic ──────────────────
+#: the ledger record of an adoption. It is not about any request: its mission id is empty.
+ADOPTED = "CheckpointAdopted"
+
+CANNOT_TELL = ("This command cannot tell a log that never had a checkpoint from one whose checkpoint was deleted, and it cannot tell "
+               "whether records were removed from the end of either. Running it with --confirm is you vouching for this log.")
+
+
+@dataclass
+class Adoption:
+    ledger: str
+    kind: str = "ledger"                                    # "ledger": the approval records (list and ledger compared); "log": any event log
+    refused: List[str] = field(default_factory=list)       # why nothing can be adopted; empty when it can
+    records: int = 0
+    unchained: int = 0                                      # records no hash covers: nothing shows they are unaltered
+    sha256: str = ""                                        # of the log as verified: what --confirm names
+    first: float = 0.0
+    last: float = 0.0
+    requests: List[Dict[str, Any]] = field(default_factory=list)
+    adopted: bool = False                                   # the log has its checkpoint now
+    appended: bool = False                                  # this run wrote the adoption record into the log
+    finishing: bool = False                                 # an earlier run wrote its record and not the checkpoint: this run writes only the checkpoint
+    earlier_by: str = ""
+    unfinished: int = 0                                     # bytes of an unfinished last line (a crash during an append): set aside by the adoption
+    set_aside: str = ""                                     # the copy of the whole file kept before it was set aside
+
+
+#: said after every reason that names a damaged line: this command verifies, it never edits what it was asked to vouch for
+DAMAGED_LOG = ("This command repairs nothing. Restore the log from a backup taken before the damage; if there is none, keep a copy of the file, "
+               "correct the named line by hand in the original, and run this command again.")
+
+
+def _verify_ledger_for_adoption(path: str, found: Adoption) -> "List[Any]":
+    from .mission.store import MARKER_KEY, Event, verify_chain  # noqa: PLC0415
+    with open(path, "rb") as fh:
+        data = fh.read()
+    # A last line without its newline is what a crash during an append leaves. Complete (it parses): it is a record, as the log's own reader
+    # takes it. Not complete: it was never acknowledged, the next append removes it, and adoption sets it aside the same way, with a copy
+    # of the whole file kept first. What is verified, confirmed and recorded is the log without that line; no complete record is dropped.
+    end = data.rfind(b"\n") + 1
+    tail = data[end:]
+    verified = data
+    if tail:
+        complete = False
+        if tail.strip():
+            try:
+                json.loads(tail.decode("utf-8"))
+                complete = True
+            except ValueError:
+                pass
+        if not complete:
+            verified, found.unfinished = data[:end], len(tail)
+    found.sha256 = hashlib.sha256(verified).hexdigest()
+    name = os.path.basename(path)
+    events, hashed_seen = [], False
+    for number, line in enumerate(verified.splitlines(), 1):
+        try:
+            d = json.loads(line.decode("utf-8"))
+            if MARKER_KEY in d:
+                found.refused.append(f"{name} carries a format marker (line {number}): a sealed log is not adopted. Open it with the "
+                                     "build that sealed it")
+                return []
+            e = Event(type=str(d["type"]), mission_id=str(d["mission_id"]), payload=d["payload"], seq=int(d["seq"]), ts=float(d["ts"]),
+                      prev=str(d.get("prev", "")), hash=str(d.get("hash", "")))
+        except (ValueError, KeyError, TypeError, AttributeError):
+            what = "is blank" if not line.strip() else "is not a complete record"
+            found.refused.append(f"{name} line {number} {what}. {DAMAGED_LOG}")
+            return []
+        if e.seq != number:
+            found.refused.append(f"{name} line {number} is numbered {e.seq}: a record is missing, repeated or out of order. {DAMAGED_LOG}")
+            return []
+        if hashed_seen and not e.hash:
+            found.refused.append(f"{name} line {number} has no hash although earlier records have one: it was added by something that does "
+                                 f"not chain its records. {DAMAGED_LOG}")
+            return []
+        hashed_seen = hashed_seen or bool(e.hash)
+        events.append(e)
+    chain = verify_chain(events)
+    if not chain.ok:
+        found.refused.append(f"{name}: {chain.reason} (record {chain.first_bad_seq}). {DAMAGED_LOG}")
+        return []
+    found.records, found.unchained = len(events), chain.unchained
+    found.first, found.last = (events[0].ts, events[-1].ts) if events else (0.0, 0.0)
+    if events and events[-1].type == ADOPTED and isinstance(events[-1].payload, dict):
+        body = verified.rstrip(b"\n")
+        prefix = verified[:body.rfind(b"\n") + 1]
+        # the record was written after the verified bytes; a last line that lacked its newline had one added in front of it
+        if events[-1].payload.get("ledger_sha256") in (hashlib.sha256(prefix).hexdigest(), hashlib.sha256(prefix[:-1]).hexdigest()):
+            found.finishing, found.earlier_by = True, str(events[-1].payload.get("by", ""))
+    return events
+
+
+def _log_problems(path: str, found: Adoption) -> "List[Any]":
+    """What every adoption needs, whatever the log is: no checkpoint file of any kind, a verified log, and no service using it."""
+    from .mission.integrity import running_services  # noqa: PLC0415
+    anchor = path + ".anchor"
+    if os.path.lexists(anchor):
+        found.refused.append(f"{os.path.basename(anchor)} exists. This command never replaces a checkpoint, whatever state it is in")
+        return []
+    if _stat(path)[0] != "file" or not _stat(path)[1]:
+        found.refused.append(f"{os.path.basename(path)} is missing, empty or not a file: there is nothing to adopt")
+        return []
+    try:
+        events = _verify_ledger_for_adoption(path, found)
+    except OSError as e:
+        found.refused.append(f"{os.path.basename(path)} cannot be read ({type(e).__name__})")
+        return []
+    if not found.refused:
+        live = running_services(path)
+        if live:
+            found.refused.append(f"{live} running service(s) announced that they use this log: stop the service first (this command does not stop it)")
+    return events
+
+
+def approval_ledger_folder(path: str) -> str:
+    """The approval records folder when ``path`` is the approval ledger (``events.jsonl`` beside ``requests.sqlite``), else "". That ledger
+    is adopted with ``--writes-dir``, which compares it with the list of requests; the list is what shows a ledger that was swapped."""
+    folder = os.path.dirname(os.path.abspath(path))
+    if os.path.basename(path) == LEDGER and os.path.lexists(os.path.join(folder, REQUESTS)):
+        return folder
+    return ""
+
+
+def inspect_log_adoption(path: str) -> Adoption:
+    """Whether any file event log can be given its first checkpoint, and what would be trusted. Changes nothing."""
+    found = Adoption(path, kind="log")
+    folder = approval_ledger_folder(path)
+    if folder:
+        found.refused.append(f"{os.path.basename(path)} is the approval ledger: {REQUESTS} is beside it. --log would adopt it without comparing it "
+                             "with the list of requests, and the checkpoint it leaves cannot be replaced afterwards. Use "
+                             f"`agentic-os ledger adopt-checkpoint --writes-dir {folder}` (the desktop app: `redevops-sidecar records "
+                             "adopt-checkpoint`)")
+        return found
+    _log_problems(path, found)
+    return found
+
+
+def inspect_adoption(env: Mapping[str, str]) -> Adoption:
+    """Whether the approval ledger of these settings can be given its first checkpoint, and what would be trusted. Changes nothing."""
+    paths = paths_from_env(env)
+    if not paths:
+        return Adoption("", refused=[f"no approval records are configured: set {ENV_WRITES_DIR} or pass --writes-dir "
+                                                    "(the approval records), or pass --log FILE (any other event log)"])
+    ledger = paths[LEDGER]
+    found = Adoption(ledger)
+    events = _log_problems(ledger, found)
+    if found.refused:
+        return found
+    # everything the start check says, except the one thing this command is for
+    for p in inspect_startup(env).problems:
+        if not (p.store == ANCHOR and p.kind == MISSING):
+            found.refused.append(f"{p.store}: {p.says()}")
+    if found.refused:
+        return found
+    try:
+        with _Copy(paths[REQUESTS]) as copy:
+            db = sqlite3.connect(copy)
+            try:
+                db.row_factory = sqlite3.Row
+                found.requests = [dict(r) for r in db.execute("SELECT id, state, action, requester, created FROM requests ORDER BY created")]
+            finally:
+                db.close()
+    except (OSError, sqlite3.Error) as e:
+        found.refused.append(f"{REQUESTS} cannot be read ({type(e).__name__})")
+        return found
+    wrong = list_problem({r["id"]: r["state"] for r in found.requests}, events)
+    if wrong:
+        found.refused.append(wrong)
+    return found
+
+
+def _adopt(found: Adoption, confirm: str, by: str) -> Adoption:
+    """Write what ``found`` verified. The checkpoint is made ready before the record is written, so a failure to write it changes nothing;
+    a record written without its checkpoint is said so, and a second run writes only the checkpoint."""
+    from .mission.integrity import AdoptionIncomplete  # noqa: PLC0415
+    from .mission.store import EventStore  # noqa: PLC0415
+    if found.refused:
+        return found
+    if not by.strip():
+        found.refused.append("name the person who vouches for this log (--by)")
+        return found
+    if confirm != found.sha256:
+        found.refused.append("--confirm does not name the log as it is now: look at it again and confirm what is shown")
+        return found
+    if found.unfinished and not found.finishing:
+        try:
+            found.set_aside = _keep_unfinished(found.ledger)       # the whole file, as it is, before anything changes
+        except OSError as e:
+            found.refused.append(f"nothing was adopted: the unfinished last line could not be set aside, because no copy of the file could be "
+                                 f"kept ({type(e).__name__}). Free space or fix permissions in {os.path.dirname(found.ledger) or '.'} and run "
+                                 "the command again; nothing was changed")
+            return found
+    store = None
+    try:
+        store = EventStore(found.ledger, require_anchor=True)
+        if found.finishing:
+            store.finish_adoption(confirm)
+        else:
+            store.adopt_anchor(confirm, ADOPTED, {
+                "by": by.strip()[:200], "at": time.time(), "records": found.records, "unchained_records": found.unchained,
+                "ledger_sha256": found.sha256, "unfinished_bytes_set_aside": found.unfinished,
+                "waiting_requests": [r["id"] for r in found.requests if r["state"] == "pending"],
+                "statement": "an operator vouched for a log that had no checkpoint"})
+            found.appended = True
+        found.adopted = True
+    except AdoptionIncomplete as e:
+        found.appended = not found.finishing               # the record is in the log (a finishing run appends nothing)
+        found.refused.append(str(e))
+    except (OSError, IntegrityError) as e:
+        found.appended = False                             # nothing was written: the record is only appended after the checkpoint is ready
+        found.refused.append(f"nothing was adopted: {e}")
+    finally:
+        if store is not None:
+            store.close()
+    return found
+
+
+def adopt_checkpoint(env: Mapping[str, str], *, confirm: str, by: str) -> Adoption:
+    """Give the approval ledger that has no checkpoint its first one. ``confirm`` is the SHA-256 that :func:`inspect_adoption` showed, ``by``
+    the person vouching. Verifies again, records the adoption in the ledger, writes the checkpoint. It reads the list and writes nothing to
+    it: nothing is approved, rejected, decided or run. Never called by the service."""
+    return _adopt(inspect_adoption(env), confirm, by)
+
+
+def adopt_log(path: str, *, confirm: str, by: str) -> Adoption:
+    """The same for any file event log (no list to compare with)."""
+    return _adopt(inspect_log_adoption(path), confirm, by)
+
+
+def add_adoption_arguments(parser: Any) -> None:
+    parser.add_argument("--writes-dir", default=None, help=f"the approval records: the folder that holds them (default: ${ENV_WRITES_DIR})")
+    parser.add_argument("--log", default=None, help="any other event log: its file; not the approval ledger (events.jsonl beside requests.sqlite): use "
+                        "--writes-dir for that (a log with its checkpoint in another place is not supported)")
+    parser.add_argument("--confirm", default="", metavar="SHA256", help="adopt: the log digest this command showed you")
+    parser.add_argument("--by", default="", metavar="NAME", help="adopt: who vouches for the log (recorded in it)")
+
+
+def run_adoption(args: Any, env: "Optional[Mapping[str, str]]" = None) -> int:
+    """The ``adopt-checkpoint`` command. 0 adopted; 2 shown, nothing changed (no --confirm); 1 refused (and what, if anything, changed)."""
+    env = dict(os.environ if env is None else env)
+    if args.writes_dir:
+        env[ENV_WRITES_DIR] = os.path.abspath(args.writes_dir)
+    log = getattr(args, "log", None)
+    if log and args.writes_dir:
+        sys.stdout.write("Give --log or --writes-dir, not both. Nothing was changed.\n")
+        return 1
+    if log:
+        found = adopt_log(os.path.abspath(log), confirm=args.confirm, by=args.by) if args.confirm else inspect_log_adoption(os.path.abspath(log))
+    else:
+        found = adopt_checkpoint(env, confirm=args.confirm, by=args.by) if args.confirm else inspect_adoption(env)
+    out = sys.stdout.write
+    if found.refused:
+        if found.appended:
+            out("Refused, and something WAS changed: the adoption record was written to the log, and its checkpoint was not.\n")
+        else:
+            out("Refused. Nothing was changed.\n")
+        for why in found.refused:
+            out(f"  - {why}\n")
+        out(f"See {DOC}.\n")
+        return 1
+    day = lambda t: time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(t))      # noqa: E731
+    out(f"Log:      {found.ledger}\n")
+    out(f"Records:  {found.records}, {day(found.first)} to {day(found.last)}\n")
+    out(f"Not covered by any hash: {found.unchained} record(s): nothing shows that these are unaltered.\n")
+    if found.unfinished and not found.adopted:
+        out(f"The log ends with an unfinished record ({found.unfinished} bytes), as a crash during a write leaves it. It was never acknowledged "
+            "and is not counted. Adopting sets it aside: a copy of the whole file is kept next to the log first, and no complete record is "
+            "dropped.\n")
+    elif found.set_aside:
+        out(f"The log ended with an unfinished record ({found.unfinished} bytes), as a crash during a write leaves it. It was set aside (the "
+            f"adoption removed it from the log): the whole file as it was is kept at {found.set_aside}. No complete record was dropped.\n")
+    out(f"SHA-256:  {found.sha256}\n")
+    if found.kind == "ledger":
+        out(f"Requests in the list: {len(found.requests)}\n")
+        for r in found.requests:
+            out(f"  {r['id']}  {r['state']:<18} {r['action']}  asked by {r['requester']}\n")
+        out("The ledger's chain and its agreement with the list were checked. " + CANNOT_TELL + "\n")
+    else:
+        out("The log's chain and numbering were checked. " + CANNOT_TELL + "\n")
+    if found.finishing:
+        out(f"An earlier run (by {found.earlier_by or 'unknown'}) wrote the adoption record and could not write the checkpoint: this run "
+            "writes the checkpoint and appends nothing.\n")
+    if not found.adopted:
+        out("Nothing was changed. To adopt, with the service stopped and a copy of the folder kept:\n"
+            f"  ... adopt-checkpoint {'--log ' + found.ledger if found.kind == 'log' else ''} --confirm {found.sha256} --by YOUR-NAME\n")
+        return 2
+    out(("Adopted: the checkpoint is written (no new record: the earlier one stands)." if not found.appended else
+         "Adopted: the adoption is recorded in the log and its checkpoint is written.")
+        + (" Nothing was approved, rejected or run.\n" if found.kind == "ledger" else "\n"))
+    return 0
+
+
+def adopt_cli(argv: "Sequence[str]") -> int:
+    """``redevops-sidecar records adopt-checkpoint``: the same command as ``agentic-os ledger adopt-checkpoint``."""
+    import argparse  # noqa: PLC0415
+    parser = argparse.ArgumentParser(prog="redevops-sidecar records adopt-checkpoint", description=CANNOT_TELL)
+    add_adoption_arguments(parser)
+    return run_adoption(parser.parse_args(list(argv)))
+
+
 # ── saying it ────────────────────────────────────────────────────────────────────────────────────────────────
 TITLE = "Agentic Apps did not start: the saved approval records are damaged or cannot be used."
 TITLE_DATA = "Agentic Apps did not start: a saved data file is damaged or cannot be used."
@@ -831,6 +1131,11 @@ def _advice(problems: Sequence[Problem], paths: Mapping[str, str]) -> List[str]:
     if UNCHECKED in kinds:
         out.append("- Press Start again. If this repeats, keep the files and report the message above.")
     content = [p for p in problems if p.kind not in SURROUNDINGS]
+    if any(p.store == ANCHOR and p.kind == MISSING for p in problems):
+        out.append("- The ledger's checkpoint (events.jsonl.anchor) is missing. If you have a backup of the whole folder, restore it. If this "
+                   "ledger was made by a build that wrote no checkpoint, an operator who has checked it can adopt it, once, on purpose: "
+                   "`redevops-sidecar records adopt-checkpoint` (it shows what it would trust and changes nothing until you confirm, and it "
+                   "cannot tell this case from a deleted checkpoint). See docs/APPROVAL_STORE_RECOVERY.md.")
     if LACKS in kinds:
         out.append("- If you put an older copy of requests.sqlite back, or restored only that file, quit the app and put back the file you replaced, "
                    "with its -wal and -shm files (this app did not delete it). Otherwise use a backup of the whole folder, or start new approval "

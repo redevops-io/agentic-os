@@ -40,6 +40,7 @@ from agentic_os.mission.principal import principal_of_signed_in
 from agentic_os.evidence_query.authz import StaticCeiling, perm
 from agentic_os.mission.registry import CapabilityRegistry
 from agentic_os.mission.runtime import ApprovalError, MissionRuntime
+from agentic_os.mission.integrity import LogIntegrityError, Presence, prove_integrity
 from agentic_os.mission.store import EventStore
 from agentic_os.mission.types import MissionState
 from agentic_os.schema_check import SchemaError, validate
@@ -142,15 +143,31 @@ class GovernedWrites:
         registry = CapabilityRegistry()
         registry.register(operator.manifest)
         self.runtime = MissionRuntime(registry, Executor(LocalOperatorClient({OPERATOR: operator})),
-                                      store=EventStore(str(root / "events.jsonl")), authority=authority)
+                                      # require_anchor: a ledger whose checkpoint is missing is read, never written; a write must
+                                      # not make a new checkpoint over it (docs/APPROVAL_STORE_RECOVERY.md)
+                                      store=EventStore(str(root / "events.jsonl"), require_anchor=True), authority=authority)
         # a write runs in the authority of the agent that asked for it: its stored envelope, never one made here
         self.runtime.authority_key = lambda mission: self._authority_key_of(str(getattr(mission, "principal", "") or ""))
         # which files these are now, so that one deleted and made again while the service runs is not taken for the same record
         self._opened = approval_stores.identities([p for p in (str(db), *self._guard_paths(), *self._target_paths()) if p])
+        self._presence = None                  # announces to an operator's adopt-checkpoint that this process uses the ledger
+        try:
+            self._presence = Presence(str(root / "events.jsonl"))
+        except Exception:  # noqa: BLE001 - no lock on this platform or no temporary folder: the command then cannot tell
+            pass
         try:                    # requests already waiting, made by a build that did not record that their rows exist (adopt_waiting says what this is)
             self.adopt_waiting()
         except Exception:  # noqa: BLE001  (a protection added at the start never stops the start)
             pass
+
+    def close(self) -> None:
+        """Stop announcing (the ledger is not held open between operations)."""
+        p, self._presence = getattr(self, "_presence", None), None
+        if p is not None:
+            p.release()
+        store = getattr(getattr(self, "runtime", None), "store", None)
+        if store is not None and hasattr(store, "close"):
+            store.close()
 
     def _target_paths(self) -> "tuple[str, ...]":
         """The file the installed applications are written to, when this service writes to one."""
@@ -334,10 +351,16 @@ class GovernedWrites:
                     raise WriteError("refused", f"{e}"[:900]) from None
                 except Exception as e:  # noqa: BLE001
                     raise WriteError("unavailable", f"the evidence could not be gathered ({type(e).__name__})") from None
-            mission = self.runtime.create_mission(f"governed write: {action}", policy_refs=[self._permission(spec.app)], inputs=dict(args),
-                                                  principal=requester, tenant=tenant, selected_capability=action, bind_selected=True)
-            if mission.state is not MissionState.FAILED:
-                self.runtime.run(mission.id)
+            try:
+                mission = self.runtime.create_mission(f"governed write: {action}", policy_refs=[self._permission(spec.app)],
+                                                      inputs=dict(args), principal=requester, tenant=tenant,
+                                                      selected_capability=action, bind_selected=True)
+                if mission.state is not MissionState.FAILED:
+                    self.runtime.run(mission.id)
+            except LogIntegrityError:          # the ledger or its checkpoint cannot be used: nothing is listed for a person to decide
+                wrong = self.records_problem(verify_ledger=True) or "events.jsonl cannot be written"
+                raise WriteError("unavailable", f"the approval records are damaged or cannot be used: {wrong}. Nothing was requested; "
+                                                f"see {approval_stores.DOC}") from None
             parked = self.runtime.repo.pending_human(mission.id)
             if not parked or mission.id in self._ran:
                 raise WriteError("unavailable", "the approval gate did not open, so nothing was requested")
@@ -554,6 +577,9 @@ class GovernedWrites:
             # last, before the request is claimed: a decision that cannot be recorded (a ledger damaged, cut, gone or read-only since the
             # start) would end the waiting request as "failed", or run it with no trustworthy record. It stays waiting instead.
             wrong = self.records_problem(verify_ledger=True)
+            if not wrong:                          # the file passes; the running service's own proof is what the runtime will use
+                proof = prove_integrity(self.runtime.store)
+                wrong = "" if proof.ok else f"events.jsonl is refused by this running service ({proof.reason.split(';')[0][:160]})"
             if wrong:
                 raise WriteError("unavailable", f"the approval records are damaged or cannot be used: {wrong}. Nothing was decided or changed; "
                                                 "the request is still waiting. Quit the app and start it again to see what to do")

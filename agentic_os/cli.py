@@ -289,6 +289,11 @@ def main(argv: list[str] | None = None) -> int:
     pr = sperm.add_parser("revoke", help="revoke one grant by id")
     pr.add_argument("id")
     pr.add_argument("--dir", default=None)
+    sl = sub.add_parser("ledger", help="operator recovery for the approval ledger (never run automatically)")
+    slsub = sl.add_subparsers(dest="lcmd", required=True)
+    from .approval_stores import add_adoption_arguments
+    add_adoption_arguments(slsub.add_parser(
+        "adopt-checkpoint", help="give a ledger that has no checkpoint its first one: shows what would be trusted; --confirm to do it"))
     sp = sub.add_parser("secrets", help="auto-generate / inspect platform secrets")
     ss = sp.add_subparsers(dest="scmd", required=True)
     si = ss.add_parser("init", help="generate missing secrets (idempotent, never overwrites)")
@@ -316,6 +321,9 @@ def main(argv: list[str] | None = None) -> int:
         return _permissions_cmd(args)
     if args.cmd == "secrets":
         return _secrets_cmd(args)
+    if args.cmd == "ledger":
+        from .approval_stores import run_adoption
+        return run_adoption(args)
     if args.cmd == "up":
         from .secrets.bootstrap import ensure_secrets
         ensure_secrets()

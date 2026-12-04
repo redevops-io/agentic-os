@@ -173,6 +173,7 @@ def run_saga(rt, m, plan, authorizer=None, policy_override=None, only_node=None)
     the moment its undo is about to run, whether that undo may run. ``MissionRuntime.compensate`` passes an operator authorizer plus
     ``policy_override`` (an explicit operator action is not limited by the mission's failure policy) and optionally one ``only_node``."""
     store = rt.store
+    rt._require_log_integrity(m.id, "compensation")          # an undo is a side effect decided from the log
     maybe_reresolve_legacy(rt, m)
     status = rt.repo.node_status(m.id)
     policy = policy_override or effective_policy(m, forked=is_forked(plan))
@@ -204,6 +205,7 @@ def _compensate_node(rt, m, node, policy, forward_caps, authorizer=None) -> None
         return                                               # exhausted: only a human acknowledge clears it
     if pending_approval and not st.get("approval"):
         return                                               # parked, still waiting for the human
+    rt._require_log_integrity(m.id, f"compensating {node.capability}")       # again, just before this step's undo
     # Compensation is its own authority, read NOW (not inherited from the forward step): denied means nothing runs, and the
     # denial and the effect that therefore remains are on the record.
     decision, basis = rt._compensation_authority(m, node, authorizer)

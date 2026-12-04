@@ -20,6 +20,8 @@ from typing import List, Optional, Tuple
 
 from runtime_contracts.canonical import content_hash
 
+from .integrity import require_integrity
+
 UNINSTALL_SCOPE = "__uninstall__"
 MODULE_EVENT = "ModuleUninstalled"
 SECRETS_EVENT = "SecretsRemoved"
@@ -101,6 +103,8 @@ def uninstall(store, *, deployer, modules: Optional[List[str]] = None,
     if not confirmed:
         raise UninstallNotConfirmed("uninstall is destructive — pass confirmed=True")
 
+    if modules is None:                     # the LOG decides what is destroyed, so it must be provably whole; a caller's list does not
+        require_integrity(store, None, "uninstalling what the log lists")
     mods = modules if modules is not None else installed_modules(store)
     torn: List[str] = []
     failed: List[str] = []
