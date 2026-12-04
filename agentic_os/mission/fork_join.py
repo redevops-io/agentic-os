@@ -546,6 +546,7 @@ class ForkJoinController:
         if m.state in (MissionState.CANCELLED, MissionState.FAILED, MissionState.SUCCEEDED,
                        MissionState.COMPENSATION_FAILED):
             raise ForkError(f"mission {mission_id} is {m.state.value}; cannot run a fork")
+        rt._require_execution_authority(mission_id)      # before a branch is started or reserved, not only when it is sent
         nodes = self._open(m, spec)
         self._specs[(mission_id, spec.fork_id)] = spec
         gen, owner = self._claim(m, spec.fork_id)

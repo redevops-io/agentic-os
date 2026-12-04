@@ -113,6 +113,9 @@ def test_a_fork_branch_is_resolved_and_no_branch_is_started(tmp_path, monkeypatc
         assert out.state is MissionState.PAUSED and rt.repo.pending_reconciliation(m.id) == []
         assert count(rt, m.id, "ReconciliationResolved") == 1 and count(rt, m.id, *DISPATCH) == before
         assert rt.authority.outstanding() == [] and forks.lease(rt.authority, m.id, "B", 2) is None and w.op.calls == calls
+    with pytest.raises(ResumeNotAuthorized):
+        rt.forks.run_fork(m.id, spec)
+    assert count(rt, m.id, *DISPATCH) == before and rt.authority.outstanding() == []     # refused before a branch was started or reserved
     authorize(rt, m.id)
     assert rt.forks.run_fork(m.id, spec).status == "satisfied"
     assert w.op.sent(forks.key(m.id, "B", 1)) == 1 and w.op.sent(forks.key(m.id, "B", 2)) == (0 if executed else 1)
