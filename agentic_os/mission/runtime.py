@@ -51,6 +51,7 @@ from .types import (
 )
 from .context_view import epoch_from_refs, plan_fingerprint
 from .policy import MissionPolicy
+from .authority import SelectorError
 from .authority_policy import AuthorityTestPolicy
 from .integrity import IntegrityError
 from .principal import ALL_TENANTS, AuthenticatedPrincipal, PrincipalError, PrincipalRequired, default_issuer
@@ -947,7 +948,7 @@ class MissionRuntime:
             return self.authority_key(m)
         try:
             has_own = self.authority.envelopes.get(str(m.id)) is not None
-        except IntegrityError:                      # a store that fails its integrity check has an envelope we cannot read: the guard refuses
+        except (IntegrityError, SelectorError):     # an envelope is there but cannot be read: the guard refuses, never another key's authority
             return str(m.id)
         if has_own:
             return str(m.id)

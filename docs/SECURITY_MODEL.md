@@ -150,7 +150,9 @@ a typo in a security variable is not a licence to stop enforcing.
 - `AGENTIC_OS_BEHIND_PROXY=1` / `FORWARDED_ALLOW_IPS=127.0.0.1` — something forwards other callers' requests to this
   process (uvicorn's own switch, the address of the proxy whose `X-Forwarded-For` is trusted).
 - `AGENTIC_OS_BEHIND_PROXY=0` — nothing forwards here; a loopback peer really is a client on this machine. This is
-  the **only** route to the advisory posture, and it is a claim about topology, not a default.
+  the **only** route to the advisory posture, and it is a claim about topology, not a default. `agentic-os-projects`
+  makes it for you only while its local capability gate is on; with `AGENTIC_OS_LOCAL_CAPABILITY=off` nothing is declared
+  unless you declare it.
 - `AGENTIC_OS_BIND_HOST=0.0.0.0` (or `::`, or a named address) — other machines can reach this process, which
   outranks the front statement and enforces everything.
 
@@ -323,6 +325,12 @@ resolves paths sees what the gate matched, so a capability that does either must
 
 `*` matches any run of characters, `?` one character, `[abc]` and `[!abc]` a class; every other character matches itself. A resource
 selector needs an argument name and at least one pattern; a missing argument never matches.
+
+**A stored envelope written before this grammar** (0.4.x) does not stop the authority database from opening, as long as every stored
+version still matches its recorded digest; a version that does not match is refused as tampered, whatever its selectors are. An envelope
+whose current version has a refused selector grants nothing: every decision for it is `authority_malformed`, nothing can be delegated
+from it, and no earlier version is used instead. It can be revoked, and issuing a new version replaces it. The versions concerned are
+named in a warning when the database is first opened.
 
 **A value** is matched against a pattern only when it is a string of at most 4,096 characters with no control character and no `..` path
 segment, and, if it contains `,` or `;`, only against a pattern that itself contains that character. So `*@customer.com` admits

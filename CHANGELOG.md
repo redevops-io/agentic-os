@@ -77,7 +77,9 @@ The release notes for the permissions and authorization work are in [RELEASE_NOT
 
 - Making the strict permission setting the default (an unset `AGENTIC_OS_PERMISSIONS` refuses to start, `=off` for development) is planned for the next compatibility-breaking release. Until then: the permissions plane and the app execution paths were reviewed in a multi-stage, AI-assisted security review with separate reviewer agents working from the code diff; this is not an external audit or third-party certification. Deployment configuration may still run unenforced when the setting is absent. The app reports `authorization: unenforced` on `/health`; see `docs/PERMISSIONS_MIGRATION.md` section 28 for the exact configuration of an externally reachable deployment.
 
-## Unreleased (after v0.4.34; no version set)
+## Unreleased (after v0.4.34; development version 0.7.0.dev0)
+
+- The package version is `0.7.0.dev0`: a development version, not a release (no tag, nothing published). It differs from the published `0.4.34`, so `pip install --upgrade` replaces the code. The desktop app's own version is unchanged. See [docs/UPGRADING.md](docs/UPGRADING.md).
 
 ## v0.4.34 (record permissions; long approved actions run as jobs)
 
