@@ -1192,13 +1192,13 @@ def evaluate(env: AuthorityEnvelope, action: Action, *, now: float | None = None
         elif g.max_amount is not None and amt is not None and not (amt <= g.max_amount):
             dec = d(Verdict.ESCALATE, "amount_over_limit",
                     f"{g.amount_param} {amt} exceeds the per-action limit {g.max_amount}",
-                    {"raise_limit": {"capability": g.capability, "max_amount": amt}})
+                    {"raise_limit": {"capability": g.capability, "max_amount": amt}}, gi)
         elif g.max_amount is not None and g.amount_param not in action.arguments and action.side_effecting:
             dec = d(Verdict.DENY, "amount_missing", f"{g.amount_param} is required to apply the limit")
         elif action.risk_tier > g.max_tier:
             dec = d(Verdict.ESCALATE, "tier_over_grant",
                     f"risk tier {action.risk_tier} exceeds the tier {g.max_tier} this grant runs unattended",
-                    {"raise_tier": {"capability": g.capability, "max_tier": action.risk_tier}})
+                    {"raise_tier": {"capability": g.capability, "max_tier": action.risk_tier}}, gi)
         else:
             return d(Verdict.ALLOW, "granted", f"covered by grant {g.capability}", gi=gi)
         best = best or (g, dec)
@@ -1313,12 +1313,16 @@ class AuthorityGuard:
         return dec
 
     def authorize(self, mission_id: str, tenant: str, action: Action, standing: "Standing | None" = None,
-                  lease_id: str = "", lease_meta: "Mapping[str, Any] | None" = None) -> Decision:
+                  lease_id: str = "", lease_meta: "Mapping[str, Any] | None" = None, *, approved: bool = False) -> Decision:
         """`standing` is set when the owner's grant is being asked to stand in for an ordinary approval gate:
         the grant must then be explicit (no bare wildcard) and, if a score-based risk gate also fired, must
-        opt in to covering it. Without it this is a plain scope + limits check."""
+        opt in to covering it. Without it this is a plain scope + limits check.
+
+        `approved`: a person approved this action. That satisfies a per-action ESCALATE of the matching grant (an amount or
+        tier past it), so the action is then reserved under that grant. It never satisfies a DENY, and never a cumulative
+        limit: the counters are reserved as for any action and a full one refuses."""
         env, now, dec = self._scope(mission_id, tenant, action)
-        if dec.verdict is not Verdict.ALLOW:
+        if dec.verdict is not Verdict.ALLOW and not (approved and dec.verdict is Verdict.ESCALATE and dec.grant_index >= 0):
             return dec
         if standing is not None:
             g0 = env.grants[dec.grant_index]
@@ -1361,9 +1365,17 @@ class AuthorityGuard:
                 refused, "rate_limit" if refused.endswith(":rate") else "grant_limit")
             return Decision(Verdict.ESCALATE, rule, f"{rule.replace('_', ' ')} reached ({refused})",
                             {"extend_budget": {refused: True}}, dec.envelope_digest)
-        return replace(dec, lease_id=lease_id)
+        return replace(dec, verdict=Verdict.ALLOW, lease_id=lease_id)
 
     # ── reservation lifecycle (delegates to the ledger; all transitions are atomic and idempotent) ──
+    def record_unreserved(self, key: str, lease_id: str, deltas: Mapping[str, float], meta: Mapping[str, Any]) -> bool:
+        """Book a dispatch that is already in the past and has no reservation (a log written before every dispatch took one), as
+        UNKNOWN, so it is counted and can be reconciled. No limit is applied: this records what may have happened, it permits
+        nothing."""
+        self.ledger.reserve_lease(lease_id, key, dict(deltas), {}, None, self.clock(), dict(meta))
+        self.ledger.lease_dispatch_once(lease_id)
+        return self.ledger.lease_unknown(lease_id)
+
     def dispatched(self, lease_id: str) -> bool:
         """The call is about to leave: from now on the reservation is only released by reconciliation, never by time."""
         return bool(lease_id) and self.ledger.lease_dispatched(lease_id)

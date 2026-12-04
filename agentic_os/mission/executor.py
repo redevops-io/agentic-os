@@ -4,8 +4,9 @@ In production a node becomes a Dagster op that POSTs the operator's /invoke (the
 pattern generalized); here an injectable `OperatorClient` runs it in-process. Two guarantees the
 executor is responsible for:
 
-  * exactly-once side effects — retries dedupe on the node's idempotency_key (Dagster gives
-    retry, not exactly-once; the operator + this cache give exactly-once).
+  * a stable idempotency key per node, which the operator and provider dedupe on. This is not
+    exactly-once: those caches may be in memory. The runtime's own limits on repeating a dispatch are in
+    docs/SECURITY_MODEL.md, "Dispatch safety".
   * sagas — a failed/rolled-back side-effecting node is compensated via its `undo` capability.
 """
 from __future__ import annotations

@@ -1,0 +1,1088 @@
+{
+ "schema": "agentic-os.dispatch-conformance/v1",
+ "about": "Language-neutral cases for the dispatch and reservation rules of the Mission Runtime (plan steps and fork branches). Each runtime builds the given state, issues the request and must reach the expected decision. Driven in Python by tests/test_dispatch_conformance.py.",
+ "model": {
+  "plan": "one side-effecting step w.act (capability of operator w)",
+  "tenant": "acme",
+  "envelope_key": "env-1",
+  "profile": "production",
+  "reservation_id": "<mission>:<node>:a<attempt>",
+  "log": "event type, optionally with a qualifier after ':'; only events of the step under test are listed",
+  "ledger": "state of the attempt-1 reservation: none | reserved | dispatched | unknown | settled | released",
+  "decisions": {
+   "dispatch": "the request is sent, holding a reservation",
+   "park_reconciliation": "nothing is sent; the step waits for evidence",
+   "park_approval": "nothing is sent; a person is asked (again)",
+   "wait_verification": "nothing is sent; a person accepts or rejects the held result",
+   "record_without_dispatch": "nothing is sent; the outcome is recorded from what is already known",
+   "refuse": "nothing is sent; the mission or branch stops, with the rule named"
+  },
+  "expect": "sends = requests that reach the operator for the step while serving the request; reservation = state afterwards of the named attempt's reservation"
+ },
+ "cases": [
+  {
+   "id": "DS-R01",
+   "title": "nothing sent, nothing reserved",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "log": [],
+    "ledger": "none",
+    "reached_by": "stopped before the step was gated"
+   },
+   "request": "run",
+   "expect": {
+    "decision": "dispatch",
+    "rule": null,
+    "sends": 1,
+    "reservation": {
+     "attempt": 1,
+     "state": "settled"
+    },
+    "why": "a fresh step takes a reservation and is sent"
+   }
+  },
+  {
+   "id": "DS-R02",
+   "title": "reserved, never marked dispatched",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "log": [],
+    "ledger": "reserved",
+    "reached_by": "stopped after the reservation"
+   },
+   "request": "run",
+   "expect": {
+    "decision": "dispatch",
+    "rule": null,
+    "sends": 1,
+    "reservation": {
+     "attempt": 1,
+     "state": "settled"
+    },
+    "why": "the call never left; the same reservation is used"
+   }
+  },
+  {
+   "id": "DS-R03",
+   "title": "reservation dispatched, nothing logged",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "log": [],
+    "ledger": "dispatched",
+    "reached_by": "stopped between the ledger and the log"
+   },
+   "request": "run",
+   "expect": {
+    "decision": "park_reconciliation",
+    "rule": null,
+    "sends": 0,
+    "reservation": {
+     "attempt": 1,
+     "state": "dispatched"
+    },
+    "why": "the single dispatch of this attempt is taken; the call may have left"
+   }
+  },
+  {
+   "id": "DS-R04",
+   "title": "logged dispatched, reservation dispatched",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "log": [
+     "NodeDispatched"
+    ],
+    "ledger": "dispatched",
+    "reached_by": "stopped around the send"
+   },
+   "request": "run",
+   "expect": {
+    "decision": "park_reconciliation",
+    "rule": null,
+    "sends": 0,
+    "reservation": {
+     "attempt": 1,
+     "state": "dispatched"
+    },
+    "why": "no recorded outcome"
+   }
+  },
+  {
+   "id": "DS-R05",
+   "title": "logged dispatched, reservation unknown",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "log": [
+     "NodeDispatched"
+    ],
+    "ledger": "unknown",
+    "reached_by": "reply lost"
+   },
+   "request": "run",
+   "expect": {
+    "decision": "park_reconciliation",
+    "rule": null,
+    "sends": 0,
+    "reservation": {
+     "attempt": 1,
+     "state": "unknown"
+    },
+    "why": "no recorded outcome"
+   }
+  },
+  {
+   "id": "DS-R06",
+   "title": "logged dispatched, reservation settled, no success",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "log": [
+     "NodeDispatched"
+    ],
+    "ledger": "settled",
+    "reached_by": "an operator sharing the ledger settled; the runtime recorded nothing"
+   },
+   "request": "run",
+   "expect": {
+    "decision": "park_reconciliation",
+    "rule": null,
+    "sends": 0,
+    "reservation": {
+     "attempt": 1,
+     "state": "settled"
+    },
+    "why": "a settled reservation proves the call ran; it is never a reason to send again"
+   }
+  },
+  {
+   "id": "DS-R07",
+   "title": "logged dispatched, no reservation at all",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "log": [
+     "NodeDispatched"
+    ],
+    "ledger": "none",
+    "reached_by": "a log written without a reservation"
+   },
+   "request": "run",
+   "expect": {
+    "decision": "park_reconciliation",
+    "rule": null,
+    "sends": 0,
+    "reservation": {
+     "attempt": 1,
+     "state": "unknown"
+    },
+    "why": "unknown outcome; a reservation is booked as unknown so it can be reconciled"
+   }
+  },
+  {
+   "id": "DS-R08",
+   "title": "logged dispatched, reservation released",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "log": [
+     "NodeDispatched"
+    ],
+    "ledger": "released",
+    "reached_by": "reconciled in the ledger as not run"
+   },
+   "request": "run",
+   "expect": {
+    "decision": "dispatch",
+    "rule": null,
+    "sends": 1,
+    "reservation": {
+     "attempt": 2,
+     "state": "settled"
+    },
+    "why": "released means the call is known not to have run; a new attempt takes a new reservation"
+   }
+  },
+  {
+   "id": "DS-R09",
+   "title": "success logged, reservation still dispatched",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "log": [
+     "NodeDispatched",
+     "NodeSucceeded"
+    ],
+    "ledger": "dispatched",
+    "reached_by": "stopped between the success record and the settle"
+   },
+   "request": "run",
+   "expect": {
+    "decision": "record_without_dispatch",
+    "rule": null,
+    "sends": 0,
+    "reservation": {
+     "attempt": 1,
+     "state": "settled"
+    },
+    "why": "the log is the proof; the reservation is settled from it"
+   }
+  },
+  {
+   "id": "DS-R10",
+   "title": "reconciled as not executed",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "log": [
+     "NodeDispatched",
+     "ReconciliationRequired",
+     "ReconciliationResolved:not_executed"
+    ],
+    "ledger": "released",
+    "reached_by": "a person reconciled"
+   },
+   "request": "run",
+   "expect": {
+    "decision": "dispatch",
+    "rule": null,
+    "sends": 1,
+    "reservation": {
+     "attempt": 2,
+     "state": "settled"
+    },
+    "why": "a recorded not_executed permits one new attempt"
+   }
+  },
+  {
+   "id": "DS-R11",
+   "title": "result held for verification",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "log": [
+     "NodeDispatched",
+     "VerificationFailed:escalate:with_result",
+     "NodeParked:verification"
+    ],
+    "ledger": "settled",
+    "reached_by": "verification escalated"
+   },
+   "request": "run",
+   "expect": {
+    "decision": "wait_verification",
+    "rule": null,
+    "sends": 0,
+    "reservation": {
+     "attempt": 1,
+     "state": "settled"
+    },
+    "why": "a person decides about the result already obtained"
+   }
+  },
+  {
+   "id": "DS-R12",
+   "title": "held result accepted",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "log": [
+     "NodeDispatched",
+     "VerificationFailed:escalate:with_result",
+     "NodeParked:verification",
+     "VerificationOverridden",
+     "NodeResumed"
+    ],
+    "ledger": "settled",
+    "reached_by": "a person accepted"
+   },
+   "request": "run",
+   "expect": {
+    "decision": "record_without_dispatch",
+    "rule": null,
+    "sends": 0,
+    "reservation": {
+     "attempt": 1,
+     "state": "settled"
+    },
+    "why": "the held result is committed; no second call"
+   }
+  },
+  {
+   "id": "DS-R13",
+   "title": "accepted, but the log kept no result",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "log": [
+     "NodeDispatched",
+     "VerificationFailed:escalate:without_result",
+     "NodeParked:verification",
+     "VerificationOverridden",
+     "NodeResumed"
+    ],
+    "ledger": "settled",
+    "reached_by": "a log without the held result"
+   },
+   "request": "run",
+   "expect": {
+    "decision": "park_reconciliation",
+    "rule": null,
+    "sends": 0,
+    "reservation": {
+     "attempt": 1,
+     "state": "settled"
+    },
+    "why": "nothing to commit and the call must not be repeated"
+   }
+  },
+  {
+   "id": "DS-R14",
+   "title": "rejected, failure not completed",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "log": [
+     "NodeDispatched",
+     "VerificationFailed:reject"
+    ],
+    "ledger": "settled",
+    "reached_by": "stopped while failing the mission"
+   },
+   "request": "run",
+   "expect": {
+    "decision": "refuse",
+    "rule": "verification_rejected",
+    "sends": 0,
+    "reservation": {
+     "attempt": 1,
+     "state": "settled"
+    },
+    "why": "the rejection is completed; no call"
+   }
+  },
+  {
+   "id": "DS-B01",
+   "title": "branch started, reservation reserved",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "log": [
+     "BranchStarted"
+    ],
+    "ledger": "reserved",
+    "reached_by": "stopped before the dispatch mark"
+   },
+   "request": "run_fork",
+   "expect": {
+    "decision": "dispatch",
+    "rule": null,
+    "sends": 1,
+    "reservation": {
+     "attempt": 1,
+     "state": "settled"
+    },
+    "why": "never sent"
+   }
+  },
+  {
+   "id": "DS-B02",
+   "title": "branch started, reservation dispatched",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "log": [
+     "BranchStarted"
+    ],
+    "ledger": "dispatched",
+    "reached_by": "stopped around the send"
+   },
+   "request": "run_fork",
+   "expect": {
+    "decision": "park_reconciliation",
+    "rule": null,
+    "sends": 0,
+    "reservation": {
+     "attempt": 1,
+     "state": "unknown"
+    },
+    "why": "no recorded outcome"
+   }
+  },
+  {
+   "id": "DS-B03",
+   "title": "branch started, reservation settled",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "log": [
+     "BranchStarted"
+    ],
+    "ledger": "settled",
+    "reached_by": "settled, result not recorded"
+   },
+   "request": "run_fork",
+   "expect": {
+    "decision": "park_reconciliation",
+    "rule": null,
+    "sends": 0,
+    "reservation": {
+     "attempt": 1,
+     "state": "settled"
+    },
+    "why": "the effect is confirmed and there is no result to publish"
+   }
+  },
+  {
+   "id": "DS-B04",
+   "title": "branch started, no reservation",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "log": [
+     "BranchStarted"
+    ],
+    "ledger": "none",
+    "reached_by": "a log written without a reservation"
+   },
+   "request": "run_fork",
+   "expect": {
+    "decision": "park_reconciliation",
+    "rule": null,
+    "sends": 0,
+    "reservation": {
+     "attempt": 1,
+     "state": "unknown"
+    },
+    "why": "unknown outcome"
+   }
+  },
+  {
+   "id": "DS-B05",
+   "title": "branch started, reservation released, no attempts left",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "log": [
+     "BranchStarted"
+    ],
+    "ledger": "released",
+    "reached_by": "reconciled in the ledger as not run"
+   },
+   "request": "run_fork",
+   "expect": {
+    "decision": "refuse",
+    "rule": "lease_released",
+    "sends": 0,
+    "reservation": {
+     "attempt": 1,
+     "state": "released"
+    },
+    "why": "the branch fails; nothing is sent"
+   }
+  },
+  {
+   "id": "DS-Q01",
+   "title": "envelope covers the step",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    }
+   },
+   "request": "run",
+   "expect": {
+    "decision": "dispatch",
+    "rule": null,
+    "sends": 1,
+    "reservation": {
+     "attempt": 1,
+     "state": "settled"
+    },
+    "why": "reserved at the gate"
+   }
+  },
+  {
+   "id": "DS-Q02",
+   "title": "approved, envelope covers",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "approval_required": true
+   },
+   "request": "approve",
+   "expect": {
+    "decision": "dispatch",
+    "rule": null,
+    "sends": 1,
+    "reservation": {
+     "attempt": 1,
+     "state": "settled"
+    },
+    "why": "an approved step is reserved at dispatch"
+   }
+  },
+  {
+   "id": "DS-Q03",
+   "title": "approved, authority revoked",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "approval_required": true,
+    "revoked_before_request": true
+   },
+   "request": "approve",
+   "expect": {
+    "decision": "refuse",
+    "rule": "revoked",
+    "sends": 0,
+    "reservation": {
+     "attempt": 1,
+     "state": "none"
+    },
+    "why": "an approval never overrides a revocation"
+   }
+  },
+  {
+   "id": "DS-Q04",
+   "title": "approved, capability not granted",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "other.*"
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "approval_required": true
+   },
+   "request": "approve",
+   "expect": {
+    "decision": "refuse",
+    "rule": "out_of_scope",
+    "sends": 0,
+    "reservation": {
+     "attempt": 1,
+     "state": "none"
+    },
+    "why": "an approval never widens the grant"
+   }
+  },
+  {
+   "id": "DS-Q05",
+   "title": "approved, action budget full",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 0
+     }
+    },
+    "approval_required": true
+   },
+   "request": "approve",
+   "expect": {
+    "decision": "park_approval",
+    "rule": "action_budget",
+    "sends": 0,
+    "reservation": {
+     "attempt": 1,
+     "state": "none"
+    },
+    "why": "an approval is not a budget; it is invalidated and asked again"
+   }
+  },
+  {
+   "id": "DS-Q06",
+   "title": "approved, call limit full",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.act",
+       "covers_dynamic_risk": true,
+       "max_calls": 0
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "approval_required": true
+   },
+   "request": "approve",
+   "expect": {
+    "decision": "park_approval",
+    "rule": "grant_limit",
+    "sends": 0,
+    "reservation": {
+     "attempt": 1,
+     "state": "none"
+    },
+    "why": "cumulative limits are never satisfied by an approval"
+   }
+  },
+  {
+   "id": "DS-Q07",
+   "title": "approved, amount past the per-action limit",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.act",
+       "covers_dynamic_risk": true,
+       "max_amount": 10,
+       "max_total_amount": 100
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "approval_required": true,
+    "arguments": {
+     "amount": 50
+    }
+   },
+   "request": "approve",
+   "expect": {
+    "decision": "dispatch",
+    "rule": null,
+    "sends": 1,
+    "reservation": {
+     "attempt": 1,
+     "state": "settled"
+    },
+    "why": "an approval satisfies the per-action ESCALATE; the total is still booked"
+   }
+  },
+  {
+   "id": "DS-Q08",
+   "title": "approved, amount past the total",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.act",
+       "covers_dynamic_risk": true,
+       "max_amount": 10,
+       "max_total_amount": 20
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "approval_required": true,
+    "arguments": {
+     "amount": 50
+    }
+   },
+   "request": "approve",
+   "expect": {
+    "decision": "park_approval",
+    "rule": "grant_limit",
+    "sends": 0,
+    "reservation": {
+     "attempt": 1,
+     "state": "none"
+    },
+    "why": "the total is a cumulative limit"
+   }
+  },
+  {
+   "id": "DS-Q09",
+   "title": "approval edit leaves the granted resources",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.act",
+       "covers_dynamic_risk": true,
+       "resources": [
+        [
+         "to",
+         [
+          "*@customer.com"
+         ]
+        ]
+       ]
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "approval_required": true,
+    "arguments": {
+     "to": "a@customer.com"
+    }
+   },
+   "request": {
+    "approve": {
+     "edit": {
+      "to": "x@elsewhere.test"
+     }
+    }
+   },
+   "expect": {
+    "decision": "refuse",
+    "rule": "resource_out_of_scope",
+    "sends": 0,
+    "reservation": {
+     "attempt": 1,
+     "state": "none"
+    },
+    "why": "edited values are checked like planned ones"
+   }
+  },
+  {
+   "id": "DS-Q10",
+   "title": "approved, policy now denies",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "approval_required": true,
+    "policy_deny_before_request": true
+   },
+   "request": "approve",
+   "expect": {
+    "decision": "refuse",
+    "rule": "policy_denied",
+    "sends": 0,
+    "reservation": {
+     "attempt": 1,
+     "state": "none"
+    },
+    "why": "a DENY that applies at dispatch wins over an earlier approval"
+   }
+  },
+  {
+   "id": "DS-Q11",
+   "title": "approval invalidated before the run",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "approval_required": true,
+    "log": [
+     "ApprovalGranted",
+     "ApprovalInvalidated"
+    ]
+   },
+   "request": "run",
+   "expect": {
+    "decision": "park_approval",
+    "rule": null,
+    "sends": 0,
+    "reservation": {
+     "attempt": 1,
+     "state": "none"
+    },
+    "why": "an invalidated approval is not an approval"
+   }
+  },
+  {
+   "id": "DS-Q12",
+   "title": "limit full, no approval yet",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.act",
+       "covers_dynamic_risk": true,
+       "max_calls": 0
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    }
+   },
+   "request": "run",
+   "expect": {
+    "decision": "park_approval",
+    "rule": "grant_limit",
+    "sends": 0,
+    "reservation": {
+     "attempt": 1,
+     "state": "none"
+    },
+    "why": "a limit the owner can extend asks a person"
+   }
+  },
+  {
+   "id": "DS-Q13",
+   "title": "production, mission has no envelope",
+   "given": {
+    "envelope": null
+   },
+   "request": "run",
+   "expect": {
+    "decision": "refuse",
+    "rule": "no_authority",
+    "sends": 0,
+    "reservation": {
+     "attempt": 1,
+     "state": "none"
+    },
+    "why": "no authority, no dispatch"
+   }
+  }
+ ]
+}
