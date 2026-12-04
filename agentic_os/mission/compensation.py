@@ -476,7 +476,6 @@ def fold_compensation(events: Iterable[Any]) -> dict[str, dict]:
                 continue
             if dk[1]:
                 cur["_seen"].add(dk)
-            cur.pop("uncertain", None)
             cur.update(status="requested", undo=p.get("undo"), reason="", approval=None, method=None,
                        attempt=int(p.get("attempt") or cur["attempts"] + 1))
             cur["attempts"] += 1
@@ -494,8 +493,6 @@ def fold_compensation(events: Iterable[Any]) -> dict[str, dict]:
             cur.update(status="compensated", method=p.get("method"), actor=p.get("actor"))
         elif t == EV_FAILED:
             cur.update(status="failed", reason=p.get("reason", ""))
-            if p.get("uncertain"):
-                cur["uncertain"] = True
         elif t == EV_ACKNOWLEDGED:
             cur.update(status="acknowledged", actor=p.get("actor"), ack_reason=p.get("reason", ""))
         elif t == EV_SKIPPED:

@@ -79,6 +79,11 @@ class ResumeNotAuthorized(PermissionError):
     resume/re-execute authorization. Raised at the lowest execution layer, before any tool is called or event written."""
 
 
+class ReplanRefused(RuntimeError):
+    """A new plan revision was refused because a step of the mission was sent and has no recorded outcome. A revision gives its steps
+    new ids, so the unresolved attempt would no longer block them and the step would be sent again."""
+
+
 class CompensationNotAuthorized(PermissionError):
     """An operator asked to compensate a mission's applied steps without the ``mission.<scope>.compensate`` permission."""
 
@@ -1327,10 +1332,28 @@ class MissionRuntime:
                 found["gate_open"] = False
         return found
 
+    def _steps_without_outcome(self, mission_id: str) -> list:
+        """Steps of this mission (plan nodes and fork branches) that the log shows as sent, or waiting for reconciliation, with no outcome."""
+        events = list(self.store.for_mission(mission_id))
+        out = [n for n in dict.fromkeys(e.payload.get("node_id") for e in events if e.type == "NodeDispatched")
+               if self._unresolved_dispatch(mission_id, n)]
+        started: dict = {}
+        for e in events:
+            key = (e.payload.get("fork_id"), e.payload.get("branch_id"))
+            if e.type == "BranchStarted":
+                started[key] = e.payload.get("node_id")
+            elif e.type in ("BranchSucceeded", "BranchFailed", "BranchCancelled"):
+                started.pop(key, None)
+        out += [n for n in started.values() if n not in out]
+        out += [p["node_id"] for p in self.repo.pending_reconciliation(mission_id) if p["node_id"] not in out]
+        return out
+
     def _resume_dispatched(self, m: Mission, plan: ExecutionPlan, world: WorldState, node, unresolved: dict) -> str:
         """Decide what happens to a side-effecting node that was dispatched and has no recorded outcome. Nothing here sends it.
 
-          "run"       the ledger shows the attempt did not execute (released): the normal path may dispatch a new one.
+          "run"       the ledger shows the attempt did not execute (released): the normal path may dispatch a new one. A release
+                      made by a ledger-level probe pass alone, with nothing recorded in the mission log, is not enough: a person
+                      reconciles it (the log is what a restarted runtime and its readers go by).
                       Also the answer when no guard is configured, which keeps no ledger to ask (docs/SECURITY_MODEL.md).
           "waiting"   its result is held for a person to accept or reject
           "resolved"  an outcome was recorded from what the log holds, or the node was parked for reconciliation"""
@@ -1355,7 +1378,7 @@ class MissionRuntime:
             return "run"
         lease_id = f"{m.id}:{node.id}:a{attempt}"
         lease = self.authority.lease(lease_id)
-        if lease is not None and lease["state"] == "released":
+        if lease is not None and lease["state"] == "released" and (lease.get("meta") or {}).get("reconcile_status") != "released_by_probe":
             return "run"
         if lease is None:                                          # the log shows a dispatch that holds no reservation
             key = (self._authority_key(m) if m.tenant else "") or str(m.id)
@@ -3031,6 +3054,9 @@ class MissionRuntime:
         itself execute; the new plan runs through the normal ``run()`` gates."""
         m = self._missions.get(mission_id) or self.rehydrate(mission_id)
         self._require_execution_authority(mission_id, need="reexecute")   # a new program needs the re-execute grant
+        unresolved = self._steps_without_outcome(mission_id)
+        if unresolved:
+            raise ReplanRefused(f"{', '.join(unresolved)}: sent with no recorded outcome; reconcile it before planning again")
         before = self._last_plan_meta(mission_id) or {}
         old_fp, old_epoch = before.get("plan_fingerprint", ""), m.context_epoch_id
         # adopt the current evidence identity (re-sealed intent = Discovery re-ran against new evidence)

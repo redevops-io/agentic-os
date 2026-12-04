@@ -330,17 +330,20 @@ one). Tests: `tests/test_dispatch_safety.py`.
 * **No outcome, no resend.** A side-effecting step that the log shows as dispatched with no recorded outcome is not dispatched again by the runtime. A recorded
   success is settled from the log. A result held for verification waits for a person, and accepting it commits that result without a second call. A released
   reservation (the call is known not to have run) allows a new attempt. In every other case, whether the reservation is dispatched, unknown, settled or missing,
-  the mission parks in `WAITING_RECONCILIATION`.
-* **Undo.** An undo that was authorized and has no recorded result is recorded as uncertain (`outcome_unknown`) and is not sent again on its own.
+  the mission parks in `WAITING_RECONCILIATION`. A reservation released only by a ledger-level probe pass (`Reconciler.run_once`), with nothing recorded in the
+  mission log, counts as "not yet confirmed": the step parks and a person reconciles it. A new plan revision (`re_evaluate`) is refused while a step or fork
+  branch of the mission has no recorded outcome or is waiting for reconciliation (`ReplanRefused`), because a revision gives its steps new ids.
 
 What is **not** guaranteed:
 
 * **Not exactly-once.** A step can park although nothing was sent (the process stopped between marking the reservation and sending). A person who reconciles
   `not_executed` causes a second request, and if the first one did reach the provider, it is a second effect. Operators and providers should honour the
-  `Idempotency-Key`. An explicit retry of an uncertain undo uses the next attempt's key, which a provider deduplicating by key does not absorb.
+  `Idempotency-Key`.
+* **A new plan revision is a new program.** Once nothing is unresolved, `re_evaluate` plans again and its steps run as new steps, including ones the earlier
+  revision completed.
 * **No guard, no ledger** (development and test profiles only). After a restart a step with no recorded success is dispatched again with the same idempotency key.
   A result held for verification is still not requested again. Covering the rest would need a reconciliation path that does not depend on a ledger.
-* **Compensation** is authorized by its own `compensate:` grants and takes no reservation and moves no counter.
+* **Compensation (undo) is not covered by these statements.** It keeps its own authorization (`compensate:` grants), takes no reservation and moves no counter, and a retried undo can be sent again.
 * **Agent gateway direct calls** keep completed results in memory: after a gateway restart, a repeat of a completed call is treated as a new call.
 * The ledger and the mission log must be durable and shared by every runtime that drives a mission. Loss of power or of either store is outside these statements.
 
@@ -491,9 +494,8 @@ authorises undoing one that did not. Double compensation is idempotent (also acr
 `NodeCompensated`). Client-supplied `_approval*` is never consulted.
 
 Limits operators/humans must know:
-- Multi-replica runtimes can call the undo twice, and so can an explicit retry of an undo whose result was never
-  recorded: operators MUST honour the attempt-scoped `{idempotency_key}:undo:{attempt}` key. A saga does not on its
-  own repeat an undo that was authorized and has no recorded result (see "Dispatch safety").
+- Multi-replica runtimes, or a crash between the undo call and `NodeCompensated` being persisted, can call the
+  undo twice: operators MUST honour the attempt-scoped `{idempotency_key}:undo:{attempt}` key.
 - A forward success that crashes before `NodeSucceeded` is persisted gets NO undo and NO marker (fail-closed);
   the effect is left behind and must be reconciled by an operator/human.
 - The in-memory ledger is a best-effort fallback for executors without a probe, bounded (LRU 4096): after

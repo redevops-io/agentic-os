@@ -22,8 +22,9 @@ from agentic_os.mission.executor import Executor
 from agentic_os.mission import fork_join
 from agentic_os.mission.fork_join import BranchSpec, ForkSpec, JoinSpec, branch_node_id
 from agentic_os.mission.policy import Effect, MissionPolicy, PolicyRule
+from agentic_os.mission.reconcile import Finding, Outcome, Reconciler
 from agentic_os.mission.registry import CapabilityRegistry
-from agentic_os.mission.runtime import MissionRuntime
+from agentic_os.mission.runtime import MissionRuntime, ReplanRefused
 from agentic_os.mission.store import EventStore
 from agentic_os.mission.types import (CapabilityManifest, CapabilitySpec, ExecutionIntent, IntentStep, MissionState,
                                       VerificationDecision, VerificationResult)
@@ -375,26 +376,42 @@ def test_a_death_while_rejecting_a_result_finishes_the_rejection_without_sending
     assert w.provider.count(COMMIT) == 1 and rt2._missions[m.id].state is MissionState.FAILED
 
 
-def test_an_undo_that_may_have_been_sent_waits_for_an_explicit_retry(tmp_path):
-    w = World(tmp_path, grants=(grant("w.*"), Grant("compensate:w.commit")))
+# ── a new plan revision, and a ledger-only release, do not turn a sent step into one to send again ───────────────────
+def test_a_new_plan_revision_is_refused_while_a_step_has_no_recorded_outcome(tmp_path):
+    w = World(tmp_path)
     rt = w.boot()
-    m = w.mission(rt, failure_policy="COMPENSATE_DECLARED")
-    rt.run(m.id)
-    assert m.state is MissionState.SUCCEEDED
-    plan = rt._plans[m.id]
-    from agentic_os.mission.compensation_runner import run_saga
-    die_after_effect(w, "w.undo")
+    m = w.mission(rt)
+    die_after_effect(w)
     with pytest.raises(Crash):
-        run_saga(rt, m, plan)
-    assert w.provider.count("w.undo") == 1
-    run_saga(rt, m, plan)                                                    # a later saga: the undo may already have happened
-    run_saga(rt, m, plan)
-    assert w.provider.count("w.undo") == 1
-    failed = events(rt, m.id, "CompensationFailed")
-    assert failed and failed[-1]["uncertain"] is True and "outcome_unknown" in failed[-1]["reason"]
-    rt._set_state(m, MissionState.FAILED)
-    rt.compensation_intervention(m.id, "retry", reason="checked: not undone", principal=authn("alice", tenant="acme"))
-    assert w.provider.count("w.undo") == 2                                   # a person's explicit retry
+        rt.run(m.id)
+    rt2 = w.restart(m.id)
+    rt2.grant_resume(m.id, principal=authn("owner"), ceiling=StaticCeiling({"evidence.acme"}), scope="acme", action="reexecute")
+    with pytest.raises(ReplanRefused, match="reconcile"):
+        rt2.re_evaluate(m.id, cause="the evidence changed")
+    assert w.provider.count(COMMIT) == 1 and not events(rt2, m.id, "PlanReevaluated")
+    pend = assert_parked_and_not_resent(w, rt2, m.id)
+    with pytest.raises(ReplanRefused):                                       # a step waiting for reconciliation counts too
+        rt2.re_evaluate(m.id, cause="the evidence changed")
+    reconcile(rt2, m.id, pend["node_id"], False)                              # a person settles it: planning is allowed again
+    assert rt2.re_evaluate(m.id, cause="the evidence changed") is not None
+
+
+def test_a_probe_that_released_the_reservation_only_in_the_ledger_does_not_let_the_step_be_sent_again(tmp_path):
+    w = World(tmp_path)
+    rt = w.boot()
+    m = w.mission(rt)
+    die_after_effect(w)
+    with pytest.raises(Crash):
+        rt.run(m.id)
+    lease_id = f"{m.id}:{node_of(rt, m.id).id}:a1"
+    assert w.guard.lease(lease_id)["state"] == "dispatched"
+    rep = Reconciler(w.guard, {"w.*": lambda lease: Finding(Outcome.NOT_EXECUTED, reason="the lookup found nothing")}).run_once()
+    assert rep.released == [lease_id] and w.guard.lease(lease_id)["state"] == "released"
+    rt2 = w.restart(m.id)
+    pend = assert_parked_and_not_resent(w, rt2, m.id)                        # nothing in the mission log says it did not happen
+    assert pend["lease_id"] == lease_id
+    reconcile(rt2, m.id, pend["node_id"], False)                              # a person confirms: now it is sent once more
+    assert rt2._missions[m.id].state is MissionState.SUCCEEDED and w.provider.count(COMMIT) == 2
 
 
 # ── an approved step holds a reservation ───────────────────────────────────────────────────────────────────────────
@@ -557,6 +574,32 @@ def test_a_branch_approval_does_not_pass_a_cumulative_limit(tmp_path):
     res = rt.forks.run_fork(m.id, one_branch())
     assert w.provider.count(COMMIT) == 0 and res.status == "parked"
     assert events(rt, m.id, "ExecutionAuthorityRefused")[-1]["rule"] == "grant_limit"
+
+
+def test_a_policy_denial_that_applies_now_is_not_passed_by_an_earlier_branch_approval(tmp_path):
+    w, rt, m, nid = approved_fork(tmp_path)
+    m.policy = MissionPolicy(id="p", version="1", rules=(PolicyRule("stop", Effect.DENY, f"cap:{COMMIT}", reason="stopped"),))
+    rt.approve(m.id, nid, "approve", principal=authn("alice", tenant="acme"))
+    rt.forks.run_fork(m.id, one_branch())
+    assert w.provider.count(COMMIT) == 0 and w.guard.lease(f"{m.id}:{nid}:a1") is None
+    assert [p["reason"] for p in events(rt, m.id, "BranchFailed")] == ["policy_denied"]
+
+
+def test_a_reservation_priced_on_other_values_is_taken_again_on_the_values_that_are_sent(tmp_path):
+    grants = (grant("w.prepare"), grant("w.notify"), grant("w.commit", max_amount=100, max_total_amount=100))
+    w = World(tmp_path, grants=grants)
+    rt = w.boot()
+    m = w.mission(rt)
+    node = node_of(rt, m.id)
+    assert rt._dispatch_reservation(m, node, {"amount": 60, "_mission": m.id}, False, attempt=1)[0] == "ok"
+    lease_id = f"{m.id}:{node.id}:a1"
+    assert w.guard.lease(lease_id)["state"] == "reserved" and w.ledger.used(KEY)["g2:amount"] == 60
+    assert rt._dispatch_reservation(m, node, {"amount": 30, "_mission": m.id}, False, attempt=1)[0] == "ok"
+    assert w.guard.lease(lease_id)["state"] == "reserved" and w.ledger.used(KEY)["g2:amount"] == 30    # not 90
+    # a reservation that has been sent is never re-priced
+    assert w.guard.dispatch_once(lease_id)
+    status, _ = rt._dispatch_reservation(m, node, {"amount": 10, "_mission": m.id}, False, attempt=1)
+    assert w.guard.lease(lease_id)["state"] == "dispatched" and w.ledger.used(KEY)["g2:amount"] == 30
 
 
 def test_an_invalidated_approval_no_longer_satisfies_an_escalation(tmp_path):
