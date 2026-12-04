@@ -223,7 +223,7 @@ def child(spec):
 def observer(tmp_path):
     ready, journal = tmp_path / "observer.json", tmp_path / "observer.jsonl"
     proc = subprocess.Popen([sys.executable, "-I", "-S", str(ROOT / "tests/runtime_faults/observer.py"), "--journal", str(journal),
-                             "--ready", str(ready)], env={"W0_CONTROL_TOKEN": "t"})
+                             "--ready", str(ready)], env={"W0_CONTROL_TOKEN": "t", **{k: os.environ[k] for k in ("SYSTEMROOT",) if k in os.environ}})   # Windows sockets need it
     try:
         deadline = time.time() + 20
         while not ready.exists():
