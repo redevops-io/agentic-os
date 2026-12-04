@@ -834,13 +834,14 @@ spawner.close(child.child_id)          # or revoke(child_id, actor=..., reason=.
 
 ```python
 pin = ScopePin.from_envelope(envelope)                 # goal, acceptance, constraints, forbidden, capabilities + digest
-msgs = [pin.message(), *conversation]                  # tag tool/web/email results: tag(msg, "external", "tool:crm.lookup")
+msgs = [pin.message(), *conversation]                  # tag your own instructions "system", tool/web/email results "external"
 res = compact_with_integrity(msgs, CompactionPolicy(enabled=True), summarize, pin, on_event=feed.context_sink)
 res.messages                                            # pin first and byte-identical; history unchanged if the summarizer failed
 ```
 
 * The pin is never summarized and never shown to the summarizer; a missing, edited or planted copy is repaired and reported (`SCOPE_REINJECTED`, `SCOPE_TAMPERED`).
-* Only `owner` and `system` content is trusted; an unlabelled message is untrusted. A summary containing any untrusted item is `derived_untrusted`, fenced and given the `user` role, never `system`.
+* Only `owner` and `system` content is trusted. `agent`, `derived`, `external`, an unlabelled message and a label the module does not know are all untrusted, and an untrusted message found in the system role is moved to `user`. Label your own system prompt with `tag(msg, "system", ...)`, or it is moved too.
+* A summary or memory note is never given the system role. It takes the lowest trust of what went into it: `derived` when that was only `owner`, `system` or `derived`, otherwise `derived_untrusted`, which is also fenced. Labels are assigned by the caller; the module cannot check them.
 * A summarizer that fails, returns nothing or returns something not smaller leaves the history as it was. Each compaction records what was dropped (trust, source, digest; not the content).
 * This is not prompt-injection detection: it stops injected text from speaking with the owner's or the system's authority and from displacing the scope.
 
