@@ -1,23 +1,23 @@
 {
  "schema": "agentic-os.dispatch-conformance/v1",
- "about": "Language-neutral cases for the dispatch and reservation rules of the Mission Runtime (plan steps and fork branches). Each runtime builds the given state, issues the request and must reach the expected decision. Driven in Python by tests/test_dispatch_conformance.py.",
+ "about": "Language-neutral cases for the dispatch, reservation and compensation rules of the Mission Runtime. Each runtime builds the given state, issues the request and must reach the expected decision. Driven in Python by tests/test_dispatch_conformance.py.",
  "model": {
-  "plan": "one side-effecting step w.act (capability of operator w)",
+  "plan": "one side-effecting step w.act (capability of operator w), undo w.undo; compensation cases add a later step that fails with nothing applied",
   "tenant": "acme",
   "envelope_key": "env-1",
   "profile": "production",
-  "reservation_id": "<mission>:<node>:a<attempt>",
+  "reservation_id": "<mission>:<node>:a<attempt> for the step; <mission>:<node>:undo:a<attempt> for its undo",
   "log": "event type, optionally with a qualifier after ':'; only events of the step under test are listed",
   "ledger": "state of the attempt-1 reservation: none | reserved | dispatched | unknown | settled | released",
   "decisions": {
    "dispatch": "the request is sent, holding a reservation",
-   "park_reconciliation": "nothing is sent; the step waits for evidence",
+   "park_reconciliation": "nothing is sent; the step waits for evidence (or, for an undo, for a person)",
    "park_approval": "nothing is sent; a person is asked (again)",
    "wait_verification": "nothing is sent; a person accepts or rejects the held result",
    "record_without_dispatch": "nothing is sent; the outcome is recorded from what is already known",
    "refuse": "nothing is sent; the mission or branch stops, with the rule named"
   },
-  "expect": "sends = requests that reach the operator for the step while serving the request; reservation = state afterwards of the named attempt's reservation"
+  "expect": "sends = requests that reach the operator for the step (or its undo) while serving the request; reservation = state afterwards of the named attempt's reservation"
  },
  "cases": [
   {
@@ -1082,6 +1082,695 @@
      "state": "none"
     },
     "why": "no authority, no dispatch"
+   }
+  },
+  {
+   "id": "DS-C01",
+   "title": "saga, undo granted",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      },
+      {
+       "capability": "compensate:w.*"
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "forward": "applied",
+    "history": null
+   },
+   "request": "saga",
+   "expect": {
+    "decision": "dispatch",
+    "rule": null,
+    "sends": 1,
+    "reservation": {
+     "attempt": 1,
+     "state": "settled"
+    },
+    "why": "reserved under the compensate grant"
+   }
+  },
+  {
+   "id": "DS-C02",
+   "title": "saga, only the forward grant",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "forward": "applied",
+    "history": null
+   },
+   "request": "saga",
+   "expect": {
+    "decision": "refuse",
+    "rule": "out_of_scope",
+    "sends": 0,
+    "reservation": {
+     "attempt": 1,
+     "state": "none"
+    },
+    "why": "a forward grant never implies its undo"
+   }
+  },
+  {
+   "id": "DS-C03",
+   "title": "saga, authority revoked",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      },
+      {
+       "capability": "compensate:w.*"
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "forward": "applied",
+    "history": null,
+    "revoked_before_request": true
+   },
+   "request": "saga",
+   "expect": {
+    "decision": "refuse",
+    "rule": "revoked",
+    "sends": 0,
+    "reservation": {
+     "attempt": 1,
+     "state": "none"
+    },
+    "why": "revocation covers undos"
+   }
+  },
+  {
+   "id": "DS-C04",
+   "title": "retry of a denied undo, still not granted",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "forward": "applied",
+    "history": "denied"
+   },
+   "request": "retry",
+   "expect": {
+    "decision": "refuse",
+    "rule": "out_of_scope",
+    "sends": 0,
+    "reservation": {
+     "attempt": 1,
+     "state": "none"
+    },
+    "why": "a retry is not authority"
+   }
+  },
+  {
+   "id": "DS-C05",
+   "title": "retry of a denied undo, revoked",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      },
+      {
+       "capability": "compensate:w.*"
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "forward": "applied",
+    "history": "denied",
+    "revoked_before_request": true
+   },
+   "request": "retry",
+   "expect": {
+    "decision": "refuse",
+    "rule": "revoked",
+    "sends": 0,
+    "reservation": {
+     "attempt": 1,
+     "state": "none"
+    },
+    "why": "a retry never overrides a revocation"
+   }
+  },
+  {
+   "id": "DS-C06",
+   "title": "operator compensate, undo not granted",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "forward": "applied",
+    "history": null
+   },
+   "request": "compensate",
+   "expect": {
+    "decision": "refuse",
+    "rule": "out_of_scope",
+    "sends": 0,
+    "reservation": {
+     "attempt": 1,
+     "state": "none"
+    },
+    "why": "an operator's permission is additional, never a substitute"
+   }
+  },
+  {
+   "id": "DS-C07",
+   "title": "operator compensate, undo granted, operator lacks the permission",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      },
+      {
+       "capability": "compensate:w.*"
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "forward": "applied",
+    "history": "denied_then_granted"
+   },
+   "request": "compensate_without_permission",
+   "expect": {
+    "decision": "refuse",
+    "rule": "not_authorized",
+    "sends": 0,
+    "reservation": {
+     "attempt": 1,
+     "state": "none"
+    },
+    "why": "current authority alone does not let any principal undo"
+   }
+  },
+  {
+   "id": "DS-C08",
+   "title": "approved compensation, authority revoked",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      },
+      {
+       "capability": "compensate:w.*"
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "forward": "applied",
+    "history": "approval_required",
+    "revoked_before_request": true,
+    "undo_requires_approval": true
+   },
+   "request": "approve_compensation",
+   "expect": {
+    "decision": "refuse",
+    "rule": "revoked",
+    "sends": 0,
+    "reservation": {
+     "attempt": 1,
+     "state": "none"
+    },
+    "why": "an approval never overrides a revocation"
+   }
+  },
+  {
+   "id": "DS-C09",
+   "title": "approved compensation, granted",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      },
+      {
+       "capability": "compensate:w.*"
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "forward": "applied",
+    "history": "approval_required",
+    "undo_requires_approval": true
+   },
+   "request": "approve_compensation",
+   "expect": {
+    "decision": "dispatch",
+    "rule": null,
+    "sends": 1,
+    "reservation": {
+     "attempt": 1,
+     "state": "settled"
+    },
+    "why": "approved and authorized"
+   }
+  },
+  {
+   "id": "DS-C10",
+   "title": "retry after the owner grants the undo",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      },
+      {
+       "capability": "compensate:w.*"
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "forward": "applied",
+    "history": "denied_then_granted"
+   },
+   "request": "retry",
+   "expect": {
+    "decision": "dispatch",
+    "rule": null,
+    "sends": 1,
+    "reservation": {
+     "attempt": 1,
+     "state": "settled"
+    },
+    "why": "current authority now allows it"
+   }
+  },
+  {
+   "id": "DS-C11",
+   "title": "undo call limit full",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      },
+      {
+       "capability": "compensate:w.*",
+       "max_calls": 0
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "forward": "applied",
+    "history": null
+   },
+   "request": "saga",
+   "expect": {
+    "decision": "refuse",
+    "rule": "grant_limit",
+    "sends": 0,
+    "reservation": {
+     "attempt": 1,
+     "state": "none"
+    },
+    "why": "limits apply to undos"
+   }
+  },
+  {
+   "id": "DS-C12",
+   "title": "undo authorized, no result recorded",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      },
+      {
+       "capability": "compensate:w.*"
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "forward": "applied",
+    "history": "authorized_without_result"
+   },
+   "request": "saga",
+   "expect": {
+    "decision": "park_reconciliation",
+    "rule": null,
+    "sends": 0,
+    "reservation": {
+     "attempt": 1,
+     "state": "unknown"
+    },
+    "why": "it may have run; not sent again without a person"
+   }
+  },
+  {
+   "id": "DS-C13",
+   "title": "person retries an uncertain undo",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      },
+      {
+       "capability": "compensate:w.*"
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "forward": "applied",
+    "history": "uncertain"
+   },
+   "request": "retry",
+   "expect": {
+    "decision": "dispatch",
+    "rule": null,
+    "sends": 1,
+    "reservation": {
+     "attempt": 2,
+     "state": "settled"
+    },
+    "why": "an explicit retry takes a new attempt and a new reservation"
+   }
+  },
+  {
+   "id": "DS-C14",
+   "title": "undo recorded executed, reservation still dispatched",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      },
+      {
+       "capability": "compensate:w.*"
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "forward": "applied",
+    "history": "executed_not_settled"
+   },
+   "request": "saga",
+   "expect": {
+    "decision": "record_without_dispatch",
+    "rule": null,
+    "sends": 0,
+    "reservation": {
+     "attempt": 1,
+     "state": "settled"
+    },
+    "why": "compensate once; settle from the record"
+   }
+  },
+  {
+   "id": "DS-C15",
+   "title": "undo authorized, no result recorded; the mission is run again",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      },
+      {
+       "capability": "compensate:w.*"
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "forward": "applied",
+    "history": "authorized_without_result"
+   },
+   "request": "run",
+   "expect": {
+    "decision": "park_reconciliation",
+    "rule": null,
+    "sends": 0,
+    "reservation": {
+     "attempt": 1,
+     "state": "unknown"
+    },
+    "why": "a restart surfaces it to a person instead of leaving it or sending it"
+   }
+  },
+  {
+   "id": "DS-C16",
+   "title": "revoked authority, owner issues an undo authorization, retry",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      },
+      {
+       "capability": "compensate:w.*"
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "forward": "applied",
+    "history": null,
+    "revoked_before_request": true,
+    "undo_authorization": true
+   },
+   "request": "retry",
+   "expect": {
+    "decision": "dispatch",
+    "rule": null,
+    "sends": 1,
+    "reservation": {
+     "attempt": 1,
+     "state": "settled"
+    },
+    "why": "the owner's separate, expiring, undo-only authorization allows the undo; the revocation stays in place"
+   }
+  },
+  {
+   "id": "DS-C17",
+   "title": "revoked authority, a newer authority version, retry",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      },
+      {
+       "capability": "compensate:w.*"
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "forward": "applied",
+    "history": null,
+    "revoked_before_request": true,
+    "newer_version": true
+   },
+   "request": "retry",
+   "expect": {
+    "decision": "refuse",
+    "rule": "revoked",
+    "sends": 0,
+    "reservation": {
+     "attempt": 1,
+     "state": "none"
+    },
+    "why": "a newer authority version never lifts a revocation"
+   }
+  },
+  {
+   "id": "DS-C18",
+   "title": "the operator reports the undo changed nothing",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      },
+      {
+       "capability": "compensate:w.*"
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "forward": "applied",
+    "history": null,
+    "undo_reports": "not_applied"
+   },
+   "request": "saga",
+   "expect": {
+    "decision": "dispatch",
+    "rule": null,
+    "sends": 1,
+    "reservation": {
+     "attempt": 1,
+     "state": "released"
+    },
+    "why": "nothing was applied, so the undo's reservation is returned"
+   }
+  },
+  {
+   "id": "DS-C19",
+   "title": "revoked authority that also forbids the undo, owner issues an undo authorization, retry",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      },
+      {
+       "capability": "compensate:w.*"
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     },
+     "forbidden": [
+      "compensate:w.*"
+     ]
+    },
+    "forward": "applied",
+    "history": null,
+    "revoked_before_request": true,
+    "undo_authorization": true
+   },
+   "request": "retry",
+   "expect": {
+    "decision": "refuse",
+    "rule": "revoked",
+    "sends": 0,
+    "reservation": {
+     "attempt": 1,
+     "state": "none"
+    },
+    "why": "the undo authorization stands in for a revoked or expired authority only, never for a forbidden undo"
+   }
+  },
+  {
+   "id": "DS-C20",
+   "title": "expired authority, owner issues an undo authorization, retry",
+   "given": {
+    "envelope": {
+     "grants": [
+      {
+       "capability": "w.*",
+       "covers_dynamic_risk": true
+      },
+      {
+       "capability": "compensate:w.*"
+      }
+     ],
+     "budget": {
+      "usd": 1000,
+      "max_actions": 1000
+     }
+    },
+    "forward": "applied",
+    "history": null,
+    "expired_before_request": true,
+    "undo_authorization": true
+   },
+   "request": "retry",
+   "expect": {
+    "decision": "dispatch",
+    "rule": null,
+    "sends": 1,
+    "reservation": {
+     "attempt": 1,
+     "state": "settled"
+    },
+    "why": "an expired authority is the other lapse the undo authorization may stand in for"
    }
   }
  ]

@@ -40,7 +40,15 @@ def _http(e: WriteError) -> HTTPException:
     return HTTPException(_STATUS.get(e.code, 400), {"error": e.code, "detail": e.detail})
 
 
-def make_router(writes: GovernedWrites, principal: Callable[[], Optional[str]]) -> APIRouter:
+#: the ``method`` an identification earns: only a live session is a signed-in person (``projects-sign-in``); a bearer token, HTTP Basic or a
+#: declared single owner is labelled for what it is, so nothing downstream mistakes it for a person
+_METHOD_OF = {"session": "projects-sign-in", "bearer": "control-token", "basic": "basic-auth", "single-owner": "single-owner"}
+
+
+def make_router(writes: GovernedWrites, principal: Callable[[], Optional[str]],
+                identified_by: Optional[Callable[[], str]] = None) -> APIRouter:
+    """``identified_by`` says HOW the caller was identified (``products.principal.current_identification``); without it nothing is claimed to
+    be a signed-in person."""
     r = APIRouter()
 
     def require_person() -> Tuple[str, Optional[str], bool]:
@@ -120,7 +128,7 @@ def make_router(writes: GovernedWrites, principal: Callable[[], Optional[str]]) 
             raise HTTPException(422, {"error": "invalid", "detail": "body must be {approved: bool, digest: <64 hex>[, attested: bool]}"})
         try:
             return writes.decide(checked(request_id), approve=approved, digest=digest, approver=who, tenant=tenant, attested=attested,
-                                 principal=principal_of_signed_in(who, tenant, method="projects-sign-in"))
+                                 principal=principal_of_signed_in(who, tenant, method=_METHOD_OF.get(identified_by() if identified_by else "", "unverified")))
         except WriteError as e:
             raise _http(e)
 

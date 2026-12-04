@@ -476,8 +476,10 @@ def fold_compensation(events: Iterable[Any]) -> dict[str, dict]:
                 continue
             if dk[1]:
                 cur["_seen"].add(dk)
+            cur.pop("uncertain", None)
             cur.update(status="requested", undo=p.get("undo"), reason="", approval=None, method=None,
-                       attempt=int(p.get("attempt") or cur["attempts"] + 1))
+                       attempt=int(p.get("attempt") or cur["attempts"] + 1),
+                       sequenced=bool(p.get("sequenced")), uncommitted=bool(p.get("uncommitted")))
             cur["attempts"] += 1
         elif t == EV_APPROVAL_REQUIRED:
             cur.update(status="approval_required", reason="awaiting_compensation_approval",
@@ -493,11 +495,19 @@ def fold_compensation(events: Iterable[Any]) -> dict[str, dict]:
             cur.update(status="compensated", method=p.get("method"), actor=p.get("actor"))
         elif t == EV_FAILED:
             cur.update(status="failed", reason=p.get("reason", ""))
+            if p.get("uncertain"):
+                cur["uncertain"] = True
         elif t == EV_ACKNOWLEDGED:
             cur.update(status="acknowledged", actor=p.get("actor"), ack_reason=p.get("reason", ""))
         elif t == EV_SKIPPED:
             cur.update(status="skipped", reason=p.get("reason", ""))
         elif t == EV_DENIED:
+            if cur["status"] == "requested" and cur["attempts"] and not cur.get("uncertain"):
+                # refused before anything was sent (a limit that is full): the attempt it was recorded for is returned, so a
+                # refusal is never counted against the attempts a person has to retry with
+                cur.get("_seen", set()).discard(("a", cur["attempt"]))
+                cur["attempts"] -= 1
+                cur["attempt"] = cur["attempts"]
             cur.update(status="denied", reason=f"{p.get('rule', '')}: {p.get('reason', '')}".strip(": "))
     for v in out.values():
         v.pop("_seen", None)

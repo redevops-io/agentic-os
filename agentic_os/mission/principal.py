@@ -95,6 +95,29 @@ def default_issuer() -> PrincipalIssuer:
     return _DEFAULT
 
 
+#: ``method`` values that mean a PERSON signed in (an interactive session). A bearer token (the control tokens ``admin``, ``approver:<tenant>``,
+#: ``requester:<tenant>``, an owner token, a preauthorization) can be held by an agent or a service, so it never proves a person.
+PERSON_METHODS = frozenset({"projects-sign-in"})
+
+
+def is_person(principal) -> bool:
+    """A verified human: authenticated by an interactive sign-in, kind ``user``, and not a requester role. The kernel cannot tell a person from an
+    agent that drives a person's own session; it can tell a session from a token, and that is all this checks."""
+    return (getattr(principal, "kind", "") == "user" and getattr(principal, "method", "") in PERSON_METHODS
+            and "requester" not in tuple(getattr(principal, "roles", ()) or ()))
+
+
+def may_refund_retry(principal) -> bool:
+    """May this caller decide that an undo which failed without a clear answer did not take effect, so that its reservation is returned? A
+    person, or an approver or admin credential; never a requester, and never nobody."""
+    if principal is None or getattr(principal, "kind", "") != "user":
+        return False
+    roles = tuple(getattr(principal, "roles", ()) or ())
+    if "requester" in roles:
+        return False
+    return is_person(principal) or (getattr(principal, "method", "") == "control-token" and any(r in ("approver", "admin") for r in roles))
+
+
 def principal_of_caller(caller) -> AuthenticatedPrincipal:
     """The principal behind an authenticated ``control_auth.Caller``: ``admin`` (all tenants), ``approver:<tenant>`` or
     ``requester:<tenant>``. Only call this with the result of ``resolve_caller`` (i.e. after the token was checked)."""

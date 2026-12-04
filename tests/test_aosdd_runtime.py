@@ -223,11 +223,12 @@ def test_revoking_the_grant_mid_mission_stops_the_remaining_steps_immediately(en
     assert any(e["type"] == "AosddGrantRevoked" for e in rec["grants"])
     # nothing was undone automatically ...
     assert env.stack.count("erpnext", "DELETE") == 0
-    # ... undoing is an explicit, attributed operator action, verified by read-back
+    # ... and an operator cannot undo under a revoked grant either: nothing is sent, and the effects stay on the record
     r.compensate(mid, "grant revoked by owner", principal=APP)
     rec = reconstruct(env.events_path, mid)
-    assert [s["classification"] for s in rec["steps"][:2]] == [COMPENSATED, COMPENSATED]
-    assert env.stack.quotations.keys() == {"SAL-QTN-2026-00001"} and env.stack.lago_metadata == []
+    assert [s["classification"] for s in rec["steps"][:2]] == [UNCERTAIN, UNCERTAIN]
+    assert env.stack.count("erpnext", "DELETE") == 0 and len(env.stack.lago_metadata) == 1
+    assert {e.payload["rule"] for e in r.svc.store.for_mission(mid) if e.type == "CompensationDenied"} == {"revoked"}
 
 
 def test_a_revoked_grant_before_approval_sends_nothing(env):
@@ -674,10 +675,14 @@ def test_compensation_without_its_own_scope_is_denied_and_the_effects_stay_on_th
     assert len(env.stack.quotations) == 2 and len(env.stack.lago_metadata) == 1 and env.stack.count("erpnext", "DELETE") == 0       # nothing was undone
     rec = reconstruct(env.events_path, mid)
     assert [s["classification"] for s in rec["steps"][:2]] == [UNCERTAIN, UNCERTAIN]
-    # the explicit operator action is its own authority: a requester may not, an approver may, and each undo is verified
+    # the explicit operator action needs its own permission AND current authority: a requester may not; an approver may not while the
+    # grant still has no compensation scope; once the owner issues it, each undo runs and is verified
     with pytest.raises(RunnerError, match="may not compensate"):
         r.compensate(mid, "undo after a denied automatic rollback", principal=REQ)
     assert len(env.stack.quotations) == 2
+    r.compensate(mid, "undo after a denied automatic rollback", principal=APP)
+    assert len(env.stack.quotations) == 2 and len(env.stack.lago_metadata) == 1                         # no scope yet: nothing sent
+    r.issue_write_grant(mid, r.plan(mid), APP)                                                         # the owner grants the undos
     r.compensate(mid, "undo after a denied automatic rollback", principal=APP)
     assert env.stack.quotations.keys() == {"SAL-QTN-2026-00001"} and env.stack.lago_metadata == []
     rec = reconstruct(env.events_path, mid)
@@ -721,3 +726,78 @@ def test_an_approval_forged_into_the_ledger_between_steps_halts_the_mission_befo
     halt = [e.payload for e in r.svc.store.for_mission(mid) if e.type == "AosddMissionHalted"]
     assert halt and halt[0]["rule"] == "plan_not_approved" and "signature" in halt[0]["reason"]
     assert [e for e in r.svc.store.for_mission(mid) if e.type == "AosddStepRefused" and e.payload["side_effects"] == 0]
+
+
+def test_an_uncommitted_effect_is_undone_under_a_reservation_that_is_recorded_before_it_is_closed(env):
+    env.stack.on_effect("erpnext", "POST", "/api/resource/Quotation", lambda st: [q for q in st.quotations.values() if q.get("title", "").startswith("AOSDD-")][0].update(grand_total=1.0))
+    r, mid = go(env, "UNDO-RES")
+    node = next(n for n in r.rt._plans[mid].graph.nodes if n.capability == "aosdd.erpnext.quotation_draft")
+    kinds = [e.type for e in r.svc.store.for_mission(mid) if e.payload.get("node_id") == node.id and e.type.startswith("Compensation")]
+    assert kinds == ["CompensationRequested", "CompensationAuthorized", "CompensationExecuted", "CompensationVerified"]
+    authorized = next(e.payload for e in r.svc.store.for_mission(mid) if e.type == "CompensationAuthorized" and e.payload.get("node_id") == node.id)
+    lease = r.rt.authority.lease(f"{mid}:{node.id}:undo:a1")
+    assert authorized["lease_id"] == lease["lease_id"] and lease["state"] == "settled"
+    # an undo that is already recorded is not sent again by a later saga
+    sent = env.stack.count("erpnext", "DELETE")
+    r.rt._undo_uncommitted(r.rt._missions[mid], r.rt._plans[mid])
+    assert env.stack.count("erpnext", "DELETE") == sent
+
+
+class _Stopped(BaseException):
+    """The process is gone."""
+
+
+def test_an_interrupted_uncommitted_undo_is_resolved_and_a_persons_retry_reaches_it(env):
+    from agentic_os.mission.compensation_runner import recover_unfinished
+    env.stack.on_effect("erpnext", "POST", "/api/resource/Quotation", lambda st: [q for q in st.quotations.values() if q.get("title", "").startswith("AOSDD-")][0].update(grand_total=1.0))
+    r = env.runner()
+    mid = r.submit("UNDO-STOP", REF, principal=REQ)
+    real = r.rt.store.append
+
+    def append(type, mission_id, payload):
+        if type == "CompensationAuthorized":
+            r.rt.store.append = real
+            raise _Stopped("reserved, not yet authorized")
+        return real(type, mission_id, payload)
+    r.rt.store.append = append
+    with pytest.raises(_Stopped):
+        r.approve_plan(mid, r.plan(mid)["plan_sha256"], principal=APP)
+    m, plan = r.rt._missions[mid], r.rt._plans[mid]
+    node = next(n for n in plan.graph.nodes if n.capability == "aosdd.erpnext.quotation_draft")
+    assert r.rt.authority.lease(f"{mid}:{node.id}:undo:a1")["state"] == "reserved"          # the reservation a stop left
+    sent = env.stack.count("erpnext", "DELETE")
+    assert recover_unfinished(r.rt, m, plan)                                                  # recorded as a failure that sent nothing, reservation returned
+    assert r.rt.authority.lease(f"{mid}:{node.id}:undo:a1")["state"] == "released" and env.stack.count("erpnext", "DELETE") == sent
+    r.rt._run_compensation(m, plan)                                                           # what a person's retry runs: it reaches the uncommitted effect
+    assert env.stack.count("erpnext", "DELETE") == sent + 1
+    assert r.rt.authority.lease(f"{mid}:{node.id}:undo:a2")["state"] == "settled"
+
+
+def test_a_requested_uncommitted_undo_in_an_old_log_may_have_been_sent_and_is_uncertain(env):
+    """Earlier versions sent the undo of an uncommitted effect straight after its request, with no authorization record between: a log
+    they wrote can show `requested` for an undo that was sent."""
+    from agentic_os.mission.compensation_runner import recover_unfinished
+    env.stack.on_effect("erpnext", "POST", "/api/resource/Quotation", lambda st: [q for q in st.quotations.values() if q.get("title", "").startswith("AOSDD-")][0].update(grand_total=1.0))
+    r = env.runner()
+    mid = r.submit("UNDO-OLD", REF, principal=REQ)
+    real = r.rt.store.append
+
+    def append(type, mission_id, payload):
+        if type == "CompensationRequested":
+            payload = {k: v for k, v in payload.items() if k != "sequenced"}          # the shape an earlier version wrote
+        if type == "CompensationAuthorized":
+            r.rt.store.append = real
+            raise _Stopped("an earlier version had no such record")
+        return real(type, mission_id, payload)
+    r.rt.store.append = append
+    with pytest.raises(_Stopped):
+        r.approve_plan(mid, r.plan(mid)["plan_sha256"], principal=APP)
+    m, plan = r.rt._missions[mid], r.rt._plans[mid]
+    node = next(n for n in plan.graph.nodes if n.capability == "aosdd.erpnext.quotation_draft")
+    r.rt.authority.release(f"{mid}:{node.id}:undo:a1")                                    # an earlier version held no reservation at all
+    sent = env.stack.count("erpnext", "DELETE")
+    assert recover_unfinished(r.rt, m, plan)
+    failed = [e.payload for e in r.rt.store.for_mission(mid) if e.type == "CompensationFailed" and e.payload.get("node_id") == node.id]
+    assert failed and failed[-1]["uncertain"] is True and "outcome_unknown" in failed[-1]["reason"]
+    r.rt._undo_uncommitted(m, plan)                                                       # not sent again on its own
+    assert env.stack.count("erpnext", "DELETE") == sent

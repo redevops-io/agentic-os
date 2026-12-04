@@ -20,6 +20,7 @@ import time
 
 from agentic_os.mission import compensation as C
 from agentic_os.mission.authority import Action, AuthorityEnvelope, AutonomyBudget, Grant
+from agentic_os.mission.compensation_runner import _SEND_REFUSALS, SendClaim, begin_send, sends_refusal
 from agentic_os.mission.executor import Executor
 from agentic_os.mission.principal import SYSTEM_PROBE_METHOD
 from agentic_os.mission.reconcile import ReconciliationError
@@ -285,6 +286,10 @@ class AosddMissionRuntime(MissionRuntime):
         self._undo_uncommitted(m, plan, authorizer)
         super()._saga(m, plan, world, authorizer=authorizer)
 
+    def _run_compensation(self, m, plan, authorizer=None) -> None:
+        self._undo_uncommitted(m, plan, authorizer)             # a person's retry reaches the uncommitted effect too
+        super()._run_compensation(m, plan, authorizer)
+
     def _undo_uncommitted(self, m, plan, authorizer=None) -> None:
         status = self.repo.node_status(m.id)
         plan_d = self.svc.plan_for(m.id)
@@ -297,21 +302,69 @@ class AosddMissionRuntime(MissionRuntime):
             row = self.svc.oplog.get(step["op_id"])
             if not row or row["state"] != "applied":
                 continue
-            key, undo = f"{node.idempotency_key}:undo:1", UNDO[node.capability]
-            base = {"node_id": node.id, "capability": node.capability, "undo": undo, "idempotency_key": key, "attempt": 1}
+            undo = UNDO[node.capability]
+            prior = C.fold_compensation(self.store.for_mission(m.id)).get(node.id) or {}
+            from ...mission.compensation_runner import _retry_asked  # noqa: PLC0415
+            if prior.get("status") in ("requested", "authorized", "executed_unverified", "compensated", "acknowledged") \
+                    or (prior.get("uncertain") and not _retry_asked(self.store.for_mission(m.id), node.id)):
+                continue                      # an undo that may have been sent, or that is already recorded, is sent again only on a person's retry
+            attempt = int(prior.get("attempts") or 0) + 1
+            key = f"{node.idempotency_key}:undo:{attempt}"
+            base = {"node_id": node.id, "capability": node.capability, "undo": undo, "idempotency_key": key, "attempt": attempt}
             decision, _basis = self._compensation_authority(m, node, authorizer)       # its own authority, read now (the base's rule, same as for a completed step)
             if not decision.allowed:
                 if not any(e.type == C.EV_DENIED and e.payload.get("node_id") == node.id for e in self.store.for_mission(m.id)):
                     self.store.append(C.EV_DENIED, m.id, {"node_id": node.id, "capability": node.capability, "undo": undo, "rule": decision.rule, "reason": decision.reason,
                                                           "phase": "compensate", "effect_remains": True, "envelope_digest": decision.envelope_digest, "uncommitted": True})
                 continue
+            claim = SendClaim(self)
+            try:
+                self._undo_one(m, node, row, base, key, undo, attempt, _basis, claim)
+            finally:
+                claim.end()
+
+    def _release_unsent_lease(self, lease_id: str) -> None:
+        from agentic_os.mission.compensation_runner import _release_unsent  # noqa: PLC0415
+        _release_unsent(self, lease_id)
+
+    def _undo_one(self, m, node, row, base, key, undo, attempt, _basis, claim) -> None:
+        if True:
             self.store.append(C.EV_REQUESTED, m.id, {**base, "policy": "COMPENSATE_DECLARED", "reversibility": "REVERSIBLE_EXPLICIT", "uncommitted": True,
-                                                     "why": "the effect exists but the independent read-back did not verify it"})
+                                                     "sequenced": True, "why": "the effect exists but the independent read-back did not verify it"})
+            lease_id, refusal = self._reserve_compensation(m, node, attempt, claim=claim.meta)     # current authority and a reservation at dispatch
+            if refusal is not None:
+                self.store.append(C.EV_DENIED, m.id, {"node_id": node.id, "capability": node.capability, "undo": undo, "rule": refusal.rule, "reason": refusal.reason,
+                                                      "phase": "compensate", "effect_remains": True, "envelope_digest": refusal.envelope_digest, "uncommitted": True})
+                return
+            claim.attach(lease_id)
+            refused = sends_refusal(self, lease_id) if lease_id else ""
+            if refused:                                       # a check before anything is authorized: no attempt is used
+                self._release_unsent_lease(lease_id)
+                self.store.append(C.EV_DENIED, m.id, {"node_id": node.id, "capability": node.capability, "undo": undo, "rule": refused,
+                                                      "reason": _SEND_REFUSALS[refused], "phase": "compensate", "effect_remains": True, "uncommitted": True})
+                return
+            # recorded before it is sent, and again before the reservation is closed: a stop at any point leaves the log saying what may have happened
+            self.store.append(C.EV_AUTHORIZED, m.id, {**base, "basis": "evidence_bound_marker", "authority_basis": _basis, "forward_executed": True, "uncommitted": True,
+                                                      **({"lease_id": lease_id} if lease_id else {})})
+            began = begin_send(self, lease_id) if lease_id else ""
+            if began == "lost":
+                self.store.append(C.EV_FAILED, m.id, {**base, "reason": "outcome_unknown: this attempt of the compensating action was already dispatched", "result": None, "uncertain": True})
+                return
+            if began:
+                self.store.append(C.EV_DENIED, m.id, {"node_id": node.id, "capability": node.capability, "undo": undo, "rule": began,
+                                                      "reason": _SEND_REFUSALS[began],
+                                                      "phase": "compensate", "effect_remains": True, "uncommitted": True})
+                return
             out = self.client.invoke(node.operator, undo, {"result": row["result"], "_mission": m.id}, key)
-            if out.get("undo_error") or not out.get("undone"):
+            failed = bool(out.get("undo_error") or not out.get("undone"))
+            if failed:
                 self.store.append(C.EV_FAILED, m.id, {**base, "reason": out.get("undo_error", "undo did not report undone"), "result": out})
-                continue
-            self.store.append(C.EV_EXECUTED, m.id, {**base, "receipt": C.receipt_for(node.id, undo, key, out), "result": out})
+            else:
+                self.store.append(C.EV_EXECUTED, m.id, {**base, "receipt": C.receipt_for(node.id, undo, key, out), "result": out})
+            if lease_id:
+                (self.authority.unknown if failed else self.authority.settle)(lease_id)
+            if failed:
+                return
             ver = self.client.invoke(node.operator, VERIFY[node.capability], {"result": row["result"], "_mission": m.id}, key + ":verify")
             if ver.get("verified") is True:
                 self.store.append(C.EV_VERIFIED, m.id, {**base, "method": "readback"})
@@ -379,7 +432,8 @@ class Runner:
     def issue_write_grant(self, mission_id: str, plan: dict, principal, ttl_s: "float | None" = None, *, with_compensation: bool = True) -> AuthorityEnvelope:
         """The owner's grant for exactly this plan: each write on its exact target (max one call), and the matching compensation scope
         (`compensate:<capability>`, same target) so an automatic rollback after a later failure is authorized. Revoking the envelope
-        withdraws both; a compensation after a revocation is then an explicit operator action (`Runner.compensate`)."""
+        withdraws both: after a revocation no compensation is sent, by the runtime or by an operator (`Runner.compensate` needs current
+        authority like every other undo)."""
         grants = [Grant(c, max_tier=0) for c in READ_CAPS + (GATE_CAP,)]       # a human approval is not authority: the gate node needs a grant too
         for s in plan["steps"]:
             sel = ((RESOURCE_ARG[s["step"]], (_lit_resource(s),)),)

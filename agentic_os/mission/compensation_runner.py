@@ -30,6 +30,159 @@ OUTCOME_KEYS = ("compensation_incomplete", "compensation_remaining", "compensate
                 "legacy_policy_notice", "compensation_denied", "compensation_state", "step_classification", "residual_effects")
 APPROVAL_TTL_S = 3600
 
+SEND_CLAIM_S = 30.0
+
+
+def _boot_id() -> str:
+    """Identifies this boot of the machine: a pid means nothing across a reboot. Linux: the kernel's boot id; macOS: the boot time."""
+    global _BOOT
+    if _BOOT is None:
+        out = ""
+        try:
+            with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as fh:
+                out = fh.read().strip()
+        except OSError:
+            try:
+                import subprocess  # noqa: PLC0415
+                out = subprocess.run(["/usr/sbin/sysctl", "-n", "kern.boottime"], capture_output=True, text=True, timeout=5).stdout.strip()
+            except Exception:  # noqa: BLE001
+                out = ""
+        _BOOT = out
+    return _BOOT
+
+
+def _pid_namespace() -> str:
+    """Identifies the PID namespace (a container has its own, and often the same hostname as another): a pid is only observable within it."""
+    try:
+        import os  # noqa: PLC0415
+        return os.readlink("/proc/self/ns/pid")
+    except OSError:
+        return ""
+
+
+_BOOT: "str | None" = None
+LIVE_SENDS: set = set()          # send claims whose sender is running in THIS process
+
+
+class SendClaim:
+    """Durable ownership of an undo while it is being sent, kept on its reservation (``send_claim``: owner, host, pid, expiry) and renewed by
+    a heartbeat until the sender is done. Recovery in another process acts on an undo only when its sender is provably gone (same host and
+    the process is not alive, or its claim has expired): a live send is never recovered, and so never marked uncertain or resent. The same
+    rule as the fork driver's claim (``fork_join``)."""
+
+    def __init__(self, rt) -> None:
+        import os  # noqa: PLC0415
+        import uuid  # noqa: PLC0415
+        from .fork_join import _HOST  # noqa: PLC0415
+        self.rt, self.host, self.pid = rt, _HOST, os.getpid()
+        self.owner = f"{_HOST}:{self.pid}:{uuid.uuid4().hex[:8]}"
+        self.lease_id, self._stop, self._thread = "", threading.Event(), None
+        LIVE_SENDS.add(self.owner)
+
+    def _body(self, expires: float) -> dict:
+        return {"owner": self.owner, "host": self.host, "pid": self.pid, "boot": _boot_id(), "pidns": _pid_namespace(), "expires_at": expires}
+
+    @property
+    def meta(self) -> dict:
+        return self._body(time.time() + SEND_CLAIM_S)
+
+    def attach(self, lease_id: str) -> None:
+        """The reservation exists (it was created carrying the claim): keep the claim alive until ``end``."""
+        if not lease_id or self.rt.authority is None:
+            return
+        self.lease_id = lease_id
+        self._thread = threading.Thread(target=self._beat, daemon=True)
+        self._thread.start()
+
+    def _beat(self) -> None:
+        while not self._stop.wait(SEND_CLAIM_S / 3):
+            try:
+                self.rt.authority.annotate(self.lease_id, send_claim=self._body(time.time() + SEND_CLAIM_S))
+            except Exception:  # noqa: BLE001 - a missed beat only shortens the claim
+                pass
+
+    def end(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
+        LIVE_SENDS.discard(self.owner)
+        if self.lease_id and self.rt.authority is not None:
+            try:
+                self.rt.authority.annotate(self.lease_id, send_claim=self._body(0.0))       # done: nothing is being sent any more
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def sender_alive(rt, lease_id: str) -> bool:
+    """Is someone sending this undo right now? True only on a claim that is current: its owner runs in this process, or its process is alive on
+    this host and the claim has not expired, or it was made on another host and has not expired. No claim (a reservation written by earlier
+    code, or none) is not a live sender."""
+    import os  # noqa: PLC0415
+    from .fork_join import _HOST, _pid_alive  # noqa: PLC0415
+    rec = rt.authority.lease(lease_id) if rt.authority is not None and lease_id else None
+    claim = ((rec or {}).get("meta") or {}).get("send_claim")
+    if not claim:
+        return False
+    if claim.get("owner") in LIVE_SENDS:
+        return True
+    if float(claim.get("expires_at", 0)) <= time.time():
+        return False
+    same_machine = claim.get("host") == _HOST and claim.get("boot", "") == _boot_id() and claim.get("pidns", "") == _pid_namespace()
+    if same_machine:
+        return claim.get("pid") != os.getpid() and _pid_alive(int(claim.get("pid", -1)))
+    return True                    # another host, boot or PID namespace: its pid cannot be observed from here, so it lives until its claim expires
+
+
+def sends_refusal(rt, lease_id: str) -> str:
+    """Would counting this undo's send pass the call limit of the grant that allows it? A CHECK that changes nothing, made before the
+    authorization is recorded, so that a refusal is not an attempt (the owner who raises the limit can retry). ``""`` when it would not.
+    ``begin_send`` makes the same test atomically with the count."""
+    guard = rt.authority
+    rec = guard.lease(lease_id) or {}
+    calls = {n: d for n, d in (rec.get("deltas") or {}).items() if n.endswith(":calls")}
+    if not calls:
+        return ""
+    try:
+        env = guard.envelopes.get(rec["key"])
+        used = guard.ledger.used(rec["key"])
+        for n, d in calls.items():
+            name = f"{n.split(':')[0]}:sends"
+            limit = env.grants[int(n.split(":")[0][1:])].max_calls
+            if limit is not None and not (used.get(name, 0.0) + d <= limit + 1e-9):
+                return "grant_limit"
+    except Exception:  # noqa: BLE001
+        return "authority_unreadable"
+    return ""
+
+
+_SEND_REFUSALS = {"grant_limit": "the sends already made, which are never refunded, have reached the grant's call limit",
+                  "authority_unreadable": "the authority that sizes this undo's call limit could not be read, so nothing was sent"}
+
+
+def begin_send(rt, lease_id: str) -> str:
+    """Mark the undo's reservation DISPATCHED and count the send. Returns "" when the call may go, "lost" when another sender won the mark,
+    or ``grant_limit`` when the sends already made (never refunded, however a reservation was returned) have reached the limit of the grant
+    that allowed this undo: the mark is then taken back (nothing was sent). The count is ``g<i>:sends`` on the reservation's authority key."""
+    guard = rt.authority
+    if not guard.dispatch_once(lease_id):
+        return "lost"
+    rec = guard.lease(lease_id) or {}
+    calls = {n: d for n, d in (rec.get("deltas") or {}).items() if n.endswith(":calls")}
+    if calls:
+        try:
+            env = guard.envelopes.get(rec["key"])
+            deltas = {f"{n.split(':')[0]}:sends": d for n, d in calls.items()}
+            limits = {f"{n.split(':')[0]}:sends": env.grants[int(n.split(":")[0][1:])].max_calls for n in calls}
+        except Exception:  # noqa: BLE001 - the limit cannot be read: nothing is sent (fail closed)
+            guard.reconcile(lease_id, executed=False)
+            return "authority_unreadable"
+        if guard.ledger.reserve(rec["key"], deltas, limits) is not None:
+            guard.reconcile(lease_id, executed=False)
+            return "grant_limit"
+    guard.annotate(lease_id, sent_at=time.time())
+    return ""
+
+
 _LOCKS: dict[tuple, threading.Lock] = {}
 _LOCKS_GUARD = threading.Lock()
 
@@ -193,30 +346,50 @@ def run_saga(rt, m, plan, authorizer=None, policy_override=None, only_node=None)
 
 
 def _compensate_node(rt, m, node, policy, forward_caps, authorizer=None) -> None:
+    claim = SendClaim(rt)                       # who sends this undo, on its reservation, until it is done
+    try:
+        _compensate_node_body(rt, m, node, policy, forward_caps, authorizer, claim)
+    finally:
+        claim.end()
+
+
+def _compensate_node_body(rt, m, node, policy, forward_caps, authorizer, claim) -> None:
     store = rt.store
     st = C.fold_compensation(store.for_mission(m.id)).get(node.id)
     if st and st["status"] in ("compensated", "executed_unverified", "acknowledged"):
+        _close_reservation(rt, f"{m.id}:{node.id}:undo:a{st['attempt']}", "executed")     # recorded, then stopped before the settle
         return                                               # compensate once: never a second time
     spec = rt.registry.get(node.capability)
     if C.is_preserved(spec):
         return                                               # PER-ACTION: this effect survives a failed workflow
     pending_approval = bool(st and st["status"] == "approval_required")
+    if st and st["status"] == "authorized":
+        if not sender_alive(rt, f"{m.id}:{node.id}:undo:a{st['attempt']}"):       # an undo another process is sending is not "stopped"
+            _record_uncertain(rt, m, node.id, node.capability, node.undo, node.idempotency_key, st["attempt"])
+        return
+    if st and st.get("uncertain") and not _retry_asked(store.for_mission(m.id), node.id):
+        return                                               # only a person's explicit retry sends an uncertain undo again
     if st and st["status"] in ("failed", "skipped") and st["attempts"] >= C.max_attempts():
         return                                               # exhausted: only a human acknowledge clears it
     if pending_approval and not st.get("approval"):
         return                                               # parked, still waiting for the human
     rt._require_log_integrity(m.id, f"compensating {node.capability}")       # again, just before this step's undo
     # Compensation is its own authority, read NOW (not inherited from the forward step): denied means nothing runs, and the
-    # denial and the effect that therefore remains are on the record.
-    decision, basis = rt._compensation_authority(m, node, authorizer)
+    # denial and the effect that therefore remains are on the record. Nobody's retry or approval replaces it.
+    approved = bool(pending_approval and st.get("approval"))
+    decision, basis = rt._compensation_authority(m, node, authorizer, approved=approved)
     if not decision.allowed:
-        why = f"{decision.rule}: {decision.reason}".strip(": ")
-        if not (st and st["status"] == "denied" and st.get("reason") == why):          # a repeated saga does not repeat the record
-            store.append(C.EV_DENIED, m.id, {"node_id": node.id, "capability": node.capability, "undo": node.undo,
-                                             "rule": decision.rule, "reason": decision.reason, "phase": "compensate",
-                                             "effect_remains": True, "envelope_digest": decision.envelope_digest})
+        _deny(store, m, node, st, decision)
         return
-    attempt = st["attempt"] if pending_approval else (st["attempts"] + 1 if st else 1)
+    resumed = bool(st and st["status"] == "requested")       # requested, then the process stopped before anything was authorized
+    attempt = st["attempt"] if (pending_approval or resumed) else (st["attempts"] + 1 if st else 1)
+    if resumed:
+        lease_id0 = f"{m.id}:{node.id}:undo:a{attempt}"
+        if sender_alive(rt, lease_id0):
+            return
+        rec0 = rt.authority.lease(lease_id0) if rt.authority is not None else None
+        if rec0 is not None and rec0["state"] != "released" and not _release_unsent(rt, lease_id0):
+            return                                           # not returned (another process dispatched it meanwhile): left to recovery
     key = f"{node.idempotency_key}:undo:{attempt}"
     cs = C.coerce(getattr(spec, "compensation", None)) if spec is not None else None
     base = {"node_id": node.id, "capability": node.capability, "undo": node.undo, "idempotency_key": key,
@@ -228,8 +401,9 @@ def _compensate_node(rt, m, node, policy, forward_caps, authorizer=None) -> None
         pass
     requires = bool(rt._compensation_requires_approval(node.capability)) if cs is not None else False
     if not pending_approval:
-        store.append(C.EV_REQUESTED, m.id, {**base, "policy": policy.value,
-                                            "reversibility": C.Reversibility.REVERSIBLE_EXPLICIT.value})
+        if not resumed:
+            store.append(C.EV_REQUESTED, m.id, {**base, "policy": policy.value, "sequenced": True,
+                                                "reversibility": C.Reversibility.REVERSIBLE_EXPLICIT.value})
         if rt.registry.get(node.undo) is None:
             store.append(C.EV_UNDECLARED_TARGET, m.id, {
                 **base, "warning": f"declared undo '{node.undo}' is not a registered capability; it will not "
@@ -257,25 +431,56 @@ def _compensate_node(rt, m, node, policy, forward_caps, authorizer=None) -> None
             store.append(C.EV_SKIPPED, m.id, {**base, "reason": why})
             return
     registered = rt._registered_undo(node.capability)
+    lease_id = ""
+    not_applied = False
     if node.undo in forward_caps:
         out, reason = {"compensation_skipped": True, "undo_error": "compensation_target_is_forward_action"}, \
             f"compensation_target_is_forward_action: '{node.undo}' is also a forward action of this plan"
     else:
         if ev.get("executed") and registered == node.undo and (not requires or approval):
+            # at dispatch: current authority again, and a reservation of the counters, as for a forward step
+            lease_id, refusal = rt._reserve_compensation(m, node, attempt, approved=bool(approval), claim=claim.meta)
+            if refusal is not None:
+                _deny(store, m, node, C.fold_compensation(store.for_mission(m.id)).get(node.id), refusal)
+                return
+            claim.attach(lease_id)
+            refused = sends_refusal(rt, lease_id) if lease_id else ""
+            if refused:                                      # a check before anything is authorized: nothing is held, and no attempt is used
+                from .authority import Decision, Verdict  # noqa: PLC0415
+                _release_unsent(rt, lease_id)
+                _deny(store, m, node, C.fold_compensation(store.for_mission(m.id)).get(node.id), Decision(Verdict.DENY, refused, _SEND_REFUSALS[refused]))
+                return
             store.append(C.EV_AUTHORIZED, m.id, {
                 **base, "basis": "own_human_approval" if requires else "evidence_bound_marker",
                 "authority_basis": basis, "forward_executed": True, "forward_approved": bool(ev.get("approved")),
                 "requires_approval": requires, "registered_undo": registered,
-                "approved_by": (approval or {}).get("approver")})
+                "approved_by": (approval or {}).get("approver"), **({"lease_id": lease_id} if lease_id else {}),
+                **({"operator": f"operator:{authorizer.principal.id}"} if getattr(authorizer, "principal", None) is not None else {})})
+            began = begin_send(rt, lease_id) if lease_id else ""
+            if began == "lost":
+                reason = "outcome_unknown: this attempt of the compensating action was already dispatched"
+                store.append(C.EV_FAILED, m.id, {**base, "reason": reason, "result": None, "uncertain": True})
+                store.append("NodeCompensationFailed", m.id, {"node_id": node.id, "undo": node.undo, "reason": reason, "result": None})
+                return
+            if began:
+                from .authority import Decision, Verdict  # noqa: PLC0415
+                _deny(store, m, node, C.fold_compensation(store.for_mission(m.id)).get(node.id), Decision(
+                    Verdict.DENY, began, _SEND_REFUSALS[began]))
+                return
+        elif rt.authority is not None and ev.get("executed") and registered == node.undo:
+            return                                           # an approval-gated undo without its approval is not sent
         reason, out = "", None
         try:
             out = rt._executor_for(m).compensate(node, mission_id=m.id, attempt=attempt, approval=approval)
         except Exception as e:  # noqa: BLE001 — best effort; never raise past the caller
             out, reason = {"undo_error": str(e)}, f"undo raised: {e}"
         reason = reason or _fail_reason(out)
+        not_applied = isinstance(out, dict) and out.get("not_applied") is True     # the operator says the undo changed nothing
+    sent_nothing = not_applied or (isinstance(out, dict) and (bool(out.get("compensation_skipped")) or is_staged(out)))
     if not reason:
         store.append(C.EV_EXECUTED, m.id, {**base, "receipt": C.receipt_for(node.id, node.undo, key, out),
                                            "result": out})
+        _close_reservation(rt, lease_id, "executed")          # recorded first, settled second
         verified, method, detail = _verify(rt, m, node, spec, ev.get("result"), out, attempt)
         if verified is True:
             store.append(C.EV_VERIFIED, m.id, {**base, "method": method})
@@ -286,9 +491,139 @@ def _compensate_node(rt, m, node, policy, forward_caps, authorizer=None) -> None
             return                                           # executed, UNVERIFIED: not reported as compensated
         reason = f"verification_failed: {detail}"
     store.append(C.EV_FAILED, m.id, {**base, "reason": reason, "result": out})
+    _close_reservation(rt, lease_id, "not_sent" if sent_nothing else "unknown")      # no-op once settled
     # legacy event kept: explain()/needs-you/old consumers read it
     store.append("NodeCompensationFailed", m.id, {"node_id": node.id, "undo": node.undo, "reason": reason,
                                                   "result": out})
+
+
+def _deny(store, m, node, st, decision) -> None:
+    why = f"{decision.rule}: {decision.reason}".strip(": ")
+    if not (st and st["status"] == "denied" and st.get("reason") == why):          # a repeated saga does not repeat the record
+        store.append(C.EV_DENIED, m.id, {"node_id": node.id, "capability": node.capability, "undo": node.undo,
+                                         "rule": decision.rule, "reason": decision.reason, "phase": "compensate",
+                                         "effect_remains": True, "envelope_digest": decision.envelope_digest})
+
+
+def _close_reservation(rt, lease_id: str, outcome: str) -> None:
+    """An undo's reservation after its call: ``executed`` settles it, ``not_sent`` returns it, anything else keeps it counted."""
+    guard = rt.authority
+    if guard is None or not lease_id:
+        return
+    rec = guard.lease(lease_id)
+    if rec is None or rec["state"] not in ("dispatched", "unknown"):
+        return
+    if outcome == "executed":
+        guard.settle(lease_id)
+    elif outcome == "not_sent":
+        if guard.reconcile(lease_id, executed=False):
+            _uncount_send(rt, rec)            # the operator says nothing was applied (or it staged / skipped): that call is not an actual send
+    else:
+        guard.unknown(lease_id)
+
+
+def _uncount_send(rt, rec: dict) -> None:
+    """Take back the send count of a call that is known to have changed nothing (``not_applied``, a staged or skipped result). A call that may
+    have taken effect is never taken back."""
+    calls = {n: d for n, d in (rec.get("deltas") or {}).items() if n.endswith(":calls")}
+    if calls:
+        rt.authority.ledger.release(rec["key"], {f"{n.split(':')[0]}:sends": d for n, d in calls.items()})
+
+
+def _release_unsent(rt, lease_id: str) -> bool:
+    """Return the reservation of an undo that was never dispatched (the ledger's DISPATCHED mark is taken just before the call, so
+    a reservation still RESERVED proves nothing was sent). True when there was one."""
+    guard = rt.authority
+    rec = guard.lease(lease_id) if guard is not None and lease_id else None
+    if rec is None or rec["state"] != "reserved":
+        return False
+    return bool(guard.release(lease_id))             # False when another process dispatched it between the read and the release
+
+
+def _record_uncertain(rt, m, node_id: str, capability: str, undo: str, idempotency_key: str, attempt: int) -> None:
+    """The undo was authorized and nothing says what became of it (the process stopped around the call): it may have run. It is not
+    sent again on its own; it is recorded as uncertain and waits for a person (retry, or acknowledge). When the ledger shows it was
+    never dispatched, nothing was sent: the reservation is returned and the attempt is recorded as an ordinary failure, which the
+    next saga may retry."""
+    if _release_unsent(rt, f"{m.id}:{node_id}:undo:a{attempt}"):
+        reason = "not_sent: the process stopped before the compensating action was dispatched"
+        rt.store.append(C.EV_FAILED, m.id, {"node_id": node_id, "capability": capability, "undo": undo, "attempt": attempt,
+                                            "idempotency_key": f"{idempotency_key}:undo:{attempt}", "reason": reason, "result": None})
+        rt.store.append("NodeCompensationFailed", m.id, {"node_id": node_id, "undo": undo, "reason": reason, "result": None})
+        return
+    reason = "outcome_unknown: the compensating action may have been sent and no result was recorded"
+    rt.store.append(C.EV_FAILED, m.id, {"node_id": node_id, "capability": capability, "undo": undo, "attempt": attempt,
+                                        "idempotency_key": f"{idempotency_key}:undo:{attempt}", "reason": reason, "result": None,
+                                        "uncertain": True})
+    _close_reservation(rt, f"{m.id}:{node_id}:undo:a{attempt}", "unknown")
+    rt.store.append("NodeCompensationFailed", m.id, {"node_id": node_id, "undo": undo, "reason": reason, "result": None})
+
+
+def recover_unfinished(rt, m, plan) -> bool:
+    """What a stopped process left of an undo, resolved so that a person can act on it. Called at the start of a run, of a person's
+    intervention and of an operator ``compensate()``:
+
+    * authorized, no result: recorded uncertain (it may have been sent), or, when the ledger shows it was never dispatched, as a failure
+      that sent nothing, with its reservation returned;
+    * requested, never authorized: nothing was sent; recorded as a failure that sent nothing, its reservation (if one was taken) returned;
+    * executed and recorded, reservation still open: settled.
+
+    One that is being sent right now (its lock is held) is left alone. True when anything was recorded as undecided."""
+    found = False
+    nodes = {n.id: n for n in plan.graph.nodes}
+    for node_id, st in C.fold_compensation(rt.store.for_mission(m.id)).items():
+        if st["status"] in ("compensated", "executed_unverified"):
+            _close_reservation(rt, f"{m.id}:{node_id}:undo:a{st['attempt']}", "executed")      # recorded, then stopped before the settle
+            continue
+        if st["status"] not in ("authorized", "requested"):
+            continue
+        lock = _lock(m.id, node_id)
+        if not lock.acquire(blocking=False):
+            continue
+        try:
+            lease_id = f"{m.id}:{node_id}:undo:a{st['attempt']}"
+            if sender_alive(rt, lease_id):
+                continue                                 # another process is sending it right now: a live send is never recovered
+            node = nodes.get(node_id)
+            key = getattr(node, "idempotency_key", "") or ""
+            rec = rt.authority.lease(lease_id) if rt.authority is not None else None
+            # A request an earlier version wrote for an uncommitted AOS-DD effect went on to send with no authorization record between, so
+            # "requested" does not prove nothing was sent for it: it is treated as uncertain.
+            may_have_sent = st["status"] == "authorized" or (st.get("uncommitted") and not st.get("sequenced")) \
+                or (rec is not None and rec["state"] in ("dispatched", "unknown"))
+            if may_have_sent:
+                _record_uncertain(rt, m, node_id, st.get("capability") or "", st.get("undo") or "", key, st["attempt"])
+            elif not _release_unsent(rt, lease_id) and rec is not None and rec["state"] == "reserved":
+                continue                                 # not released: another process took it meanwhile; left alone
+            else:
+                reason = "not_sent: the process stopped before the compensating action was authorized"
+                rt.store.append(C.EV_FAILED, m.id, {"node_id": node_id, "capability": st.get("capability") or "", "undo": st.get("undo") or "",
+                                                    "attempt": st["attempt"], "idempotency_key": f"{key}:undo:{st['attempt']}",
+                                                    "reason": reason, "result": None})
+                rt.store.append("NodeCompensationFailed", m.id, {"node_id": node_id, "undo": st.get("undo") or "", "reason": reason, "result": None})
+            found = True
+        finally:
+            lock.release()
+    if found:
+        settle(rt, m, plan)
+    return found
+
+
+record_unrecorded = recover_unfinished
+
+
+def _retry_asked(events, node_id: str) -> bool:
+    """Did a person ask for this node's undo again AFTER it was last recorded uncertain?"""
+    asked = False
+    for e in events:
+        p = e.payload
+        if e.type == C.EV_FAILED and p.get("node_id") == node_id and p.get("uncertain"):
+            asked = False
+        elif e.type == "CompensationRetryRequested" and node_id in (p.get("node_ids") or []):
+            asked = True
+        elif e.type == "CompensationOperatorRequested" and p.get("node_id") in (None, node_id):
+            asked = True
+    return asked
 
 
 # ── outcome: ONE function used live (settle) and on rehydrate, so replay equals the live outcome ─────────────
@@ -622,7 +957,7 @@ class InterventionError(ValueError):
 
 
 def intervene(rt, m, action: str, *, actor: str, reason: str = "", node_id: str | None = None, identity: "dict | None" = None,
-              authorizer=None) -> None:
+              authorizer=None, may_refund: bool = False) -> None:
     who = {k: v for k, v in (identity or {}).items() if k != "approver"}      # principal record / authenticated flag of the operator
     folded = C.fold_compensation(rt.store.for_mission(m.id))
     plan = rt._plans[m.id]
@@ -633,9 +968,23 @@ def intervene(rt, m, action: str, *, actor: str, reason: str = "", node_id: str 
         if not retryable:
             raise InterventionError("no failed compensation is retryable (none failed, or max attempts reached: "
                                     "acknowledge instead)")
+        released = []
+        for nid in retryable:
+            # A person who retries an undo that failed without a clear answer (no record, or an error that does not say whether it took
+            # effect) says it did not take effect: its reservation is returned so the retry fits the limit the owner sized. The earlier
+            # attempt stays on the record: its failure, this list and an annotation on the reservation say what was released and by whom.
+            # Only a person or an approver decides that (``may_refund``); a requester's retry returns nothing. The calls that may have taken
+            # effect stay counted in ``g<i>:sends``, which a release never lowers, and that count is held to the owner's limit.
+            v = folded[nid]
+            lease_id = f"{m.id}:{nid}:undo:a{v['attempt']}"
+            rec = rt.authority.lease(lease_id) if rt.authority is not None else None
+            if may_refund and rec is not None and rec["state"] in ("dispatched", "unknown") and not sender_alive(rt, lease_id) \
+                    and rt.authority.reconcile(lease_id, executed=False):
+                rt.authority.annotate(lease_id, reconcile_status="released_by_person_retry", released_by=actor, released_reason=reason[:200])
+                released.append(lease_id)
         rt.store.append("CompensationRetryRequested", m.id, {"actor": actor, "reason": reason, "node_ids": retryable,
-                                                             "at": now, **who})
-        run_saga(rt, m, plan, authorizer)
+                                                             "at": now, **({"released_reservations": released} if released else {}), **who})
+        rt._run_compensation(m, plan, authorizer)
     elif action == "approve":
         v = folded.get(node_id or "")
         if not v or v["status"] != "approval_required":
@@ -658,7 +1007,7 @@ def intervene(rt, m, action: str, *, actor: str, reason: str = "", node_id: str 
         rt.store.append(C.EV_APPROVED, m.id, {
             "node_id": node_id, "mission_id": m.id, "undo": node.undo, "attempt": v["attempt"],
             "inputs_sha256": digest, "approver": actor, "reason": reason, "at": now, "exp": now + APPROVAL_TTL_S, **who})
-        run_saga(rt, m, plan, authorizer)
+        rt._run_compensation(m, plan, authorizer)
     elif action in ("acknowledge", "verify_manually"):
         want = ("failed", "approval_required", "executed_unverified", "skipped", "denied") if action == "acknowledge" \
             else ("executed_unverified",)
@@ -697,6 +1046,10 @@ def attention_items(rt, mission_id: str) -> list[dict]:
                                  + f"run '{v.get('undo')}' (attempt {v['attempt']}) with exactly these inputs",
                           "undo": v.get("undo"), "inputs": p.get("undo_inputs"),
                           "inputs_sha256": p.get("inputs_sha256"), "decisions": ["approve_compensation", "acknowledge"]})
+        elif v["status"] in ("authorized", "requested"):
+            items.append({**base, "kind": "compensation_interrupted", "title": f"Compensation was interrupted: {v.get('undo')}",
+                          "why": "the process stopped around the undo; a retry or an acknowledge records what happened first",
+                          "decisions": ["retry_compensation", "acknowledge"]})
         elif v["status"] == "failed":
             exhausted = v["attempts"] >= C.max_attempts()
             items.append({**base, "kind": "compensation_failed", "title": f"Compensation failed: {v.get('undo')}",

@@ -40,6 +40,9 @@ CONTRACT_VERSION = "mission-authority/v1"
 #: Compensation (an undo) is authorised by its own grants: ``compensate:<forward capability>``. A forward grant, even a bare
 #: ``*``, does not cover it (see ``AuthorityGuard.check_compensation``).
 COMPENSATE_PREFIX = "compensate:"
+#: the only refusals the owner's undo authorization may stand in for: the authority lapsed (revoked or expired). Never a ``forbidden`` entry,
+#: a missing grant, a resource scope or any other refusal.
+LAPSE_RULES = frozenset({"revoked", "expired", "ancestor_revoked", "ancestor_expired"})
 
 
 # ── selector grammar ────────────────────────────────────────────────────────────────────────────────
@@ -1299,6 +1302,22 @@ class AuthorityGuard:
                             {"extend_budget": {"wall_clock_s": True}}, dec.envelope_digest)
         return dec
 
+    def lapse_only(self, mission_id: str, tenant: str, capability: str, arguments: "Mapping[str, Any] | None" = None) -> bool:
+        """Would this authority allow the undo of ``capability`` were it not revoked or expired? False when its own scope refuses it (a
+        ``forbidden`` entry, no grant, a resource outside the granted ones) or it cannot be read. Nothing is reserved."""
+        try:
+            env = self.envelopes.get(mission_id)
+            if env is None or env.tenant != tenant:
+                return False
+            now = self.clock()
+            epoch = self.envelopes.epoch(env.tenant)
+            view = replace(env, grants=tuple(g for g in env.grants if g.capability.startswith(COMPENSATE_PREFIX)),
+                           expires_at=now + 60.0, revocation_epoch=epoch)
+            action = Action(capability=COMPENSATE_PREFIX + capability, arguments=dict(arguments or {}), risk_tier=1, side_effecting=True)
+            return evaluate(view, action, now=now, current_epoch=epoch).verdict is not Verdict.DENY
+        except (IntegrityError, SelectorError):
+            return False
+
     def check_compensation(self, mission_id: str, tenant: str, capability: str, arguments: "Mapping[str, Any] | None" = None) -> Decision:
         """May the undo of ``capability`` run RIGHT NOW? Only grants whose capability starts with ``compensate:`` are considered (so a
         grant on the forward action, wildcard or not, never implies its undo); revocation, expiry, the delegation chain and the
@@ -1312,8 +1331,18 @@ class AuthorityGuard:
                             {"extend_budget": {"wall_clock_s": True}}, dec.envelope_digest)
         return dec
 
+    def authorize_compensation(self, mission_id: str, tenant: str, capability: str, arguments: "Mapping[str, Any] | None" = None, *,
+                               lease_id: str, lease_meta: "Mapping[str, Any] | None" = None, cost_usd: float = 0.0, tokens: int = 0,
+                               approved: bool = False) -> Decision:
+        """The undo of ``capability`` is about to be sent: the check of :meth:`check_compensation` AND a reservation of its counters,
+        under the ``compensate:`` grant that allows it. ``approved`` as in :meth:`authorize`."""
+        action = Action(capability=COMPENSATE_PREFIX + capability, arguments=dict(arguments or {}), risk_tier=1, side_effecting=True,
+                        cost_usd=cost_usd, tokens=tokens)
+        return self.authorize(mission_id, tenant, action, None, lease_id, lease_meta, approved=approved, grant_prefix=COMPENSATE_PREFIX)
+
     def authorize(self, mission_id: str, tenant: str, action: Action, standing: "Standing | None" = None,
-                  lease_id: str = "", lease_meta: "Mapping[str, Any] | None" = None, *, approved: bool = False) -> Decision:
+                  lease_id: str = "", lease_meta: "Mapping[str, Any] | None" = None, *, approved: bool = False,
+                  grant_prefix: str = "") -> Decision:
         """`standing` is set when the owner's grant is being asked to stand in for an ordinary approval gate:
         the grant must then be explicit (no bare wildcard) and, if a score-based risk gate also fired, must
         opt in to covering it. Without it this is a plain scope + limits check.
@@ -1321,9 +1350,11 @@ class AuthorityGuard:
         `approved`: a person approved this action. That satisfies a per-action ESCALATE of the matching grant (an amount or
         tier past it), so the action is then reserved under that grant. It never satisfies a DENY, and never a cumulative
         limit: the counters are reserved as for any action and a full one refuses."""
-        env, now, dec = self._scope(mission_id, tenant, action)
+        env, now, dec = self._scope(mission_id, tenant, action, grant_prefix)
         if dec.verdict is not Verdict.ALLOW and not (approved and dec.verdict is Verdict.ESCALATE and dec.grant_index >= 0):
             return dec
+        if grant_prefix:      # the decision indexes the filtered view: counters are kept under the grant's own position
+            dec = replace(dec, grant_index=[i for i, g in enumerate(env.grants) if g.capability.startswith(grant_prefix)][dec.grant_index])
         if standing is not None:
             g0 = env.grants[dec.grant_index]
             if g0.capability.strip("*") == "":
