@@ -297,7 +297,8 @@ def launch_violations(source: str) -> list:
             continue
         env = next((k.value for k in call.keywords if k.arg == "env"), None)
         ok = env is not None and (built_by_helper(env) or (
-            isinstance(env, ast.Name) and env.id in helper_names and env.id not in reassigned))
+            isinstance(env, ast.Name) and env.id in helper_names and env.id not in reassigned)
+            or (isinstance(env, ast.Dict) and not env.keys))          # an empty environment passes nothing on
         if not ok:
             out.append(f"line {call.lineno}: {mod}.{attr} without env= built by child_environment()")
     return out
@@ -338,6 +339,7 @@ def test_the_guard_rejects_every_inheriting_launch(src):
     "import subprocess as sp\nfrom agentic_os._platform import child_env as CE\nsp.Popen(['x'], env=CE.child_environment(extra={'A': '1'}))",
     "from subprocess import run\nenv = child_environment(passthrough=('A',))\nrun(['x'], env=env)",
     "import asyncio\nasyncio.create_subprocess_exec('x', env=child_environment())",
+    "import subprocess\nsubprocess.run(['x'], env={})",
 ])
 def test_the_guard_accepts_allowlisted_launches(src):
     assert launch_violations(src) == []

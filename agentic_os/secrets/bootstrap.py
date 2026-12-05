@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from .managed import MANAGED, OUTREACH, ManagedSecret
+from agentic_os._platform.child_env import child_environment
 
 log = logging.getLogger("agentic_os.secrets")
 
@@ -213,9 +214,9 @@ class VaultBundle:
 # ── runner / keyring ───────────────────────────────────────────────────────────────────────────────────
 
 def _default_runner(argv: List[str], env: Optional[Mapping[str, str]]) -> int:
-    e = dict(os.environ)
-    e.update(env or {})
-    return subprocess.run(argv, env=e, capture_output=True, timeout=30).returncode
+    # icacls / PowerShell get the allowlisted environment (Windows system variables included) plus only what the call
+    # names, never the rest of this process's environment
+    return subprocess.run(argv, env=child_environment(extra=dict(env or {})), capture_output=True, timeout=30).returncode
 
 
 def _default_keyring() -> Any:

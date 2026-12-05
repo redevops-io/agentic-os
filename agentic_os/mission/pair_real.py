@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from typing import Callable, Optional, Tuple
 
 from .pair import PAIR_OPENAI_BASE, PairStatus, detect_pair
+from agentic_os._platform.child_env import child_environment, configured_passthrough
 
 # (returncode, stdout, stderr)
 RunResult = Tuple[int, str, str]
@@ -27,7 +28,10 @@ Runner = Callable[[list], RunResult]
 
 
 def _subprocess_run(cmd: list) -> RunResult:
-    p = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+    # the PAIR installer and CLI need no credential of this process: an allowlisted environment, plus the names an
+    # operator allows with AGENTIC_OS_CHILD_ENV_PAIR
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=1800,
+                       env=child_environment(passthrough=configured_passthrough("PAIR")))
     return p.returncode, p.stdout, p.stderr
 
 

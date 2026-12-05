@@ -53,6 +53,7 @@ from runtime_contracts.models import (
 from .device_posture import (
     DevicePosture, ExecutionClass, PostureDenied, admit, containment_unsupported_reason,
 )
+from agentic_os._platform.child_env import child_environment
 
 try:
     import resource                       # POSIX only: the rlimit mechanism the ceilings below are applied with
@@ -162,7 +163,8 @@ def memory_ceiling_enforceable() -> bool:
     def probe() -> None:
         resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30))
     try:
-        return subprocess.run([sys.executable, "-c", "pass"], preexec_fn=probe, capture_output=True, timeout=15).returncode == 0
+        return subprocess.run([sys.executable, "-c", "pass"], preexec_fn=probe, capture_output=True, timeout=15,
+                              env=child_environment()).returncode == 0
     except Exception:  # noqa: BLE001 - "could not establish that it works" is "not enforceable"
         return False
 

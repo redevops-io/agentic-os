@@ -29,6 +29,8 @@ from typing import Callable
 
 import httpx
 
+from agentic_os._platform.child_env import child_environment
+
 # ── config (env; seed.py writes agents/social-autopilot/.env) ────────────────
 # Idempotent .env load so this module is self-sufficient when imported by the operator
 # (i.e. without the FastAPI app having run its own loader first).
@@ -96,8 +98,7 @@ def _psql(sql: str, timeout: float = 10.0) -> list[list[str]]:
     if err:
         _log.error("refusing to connect to Postiz postgres: %s", err)
         raise ConfigError(err)
-    env = dict(os.environ)
-    env["PGPASSWORD"] = PG_PASSWORD
+    env = child_environment(extra={"PGPASSWORD": PG_PASSWORD})      # the one credential psql needs, nothing else
     res = subprocess.run(
         ["psql", "-h", PG_HOST, "-p", str(PG_PORT), "-U", PG_USER, "-d", PG_DB,
          "-t", "-A", "-F", "\x1f", "-c", sql],
