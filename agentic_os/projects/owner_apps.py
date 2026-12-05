@@ -69,6 +69,14 @@ class OwnerApps:
         return [a for a in (self.current(OWNER, n) for n in names) if a is not None]
 
     def install(self, tenant: str, definition: Any, *, by: str) -> Dict[str, Any]:
+        if tenant != OWNER and tenant in self._tenants:
+            # a proposal of the deployment's own tenant (one left waiting by 0.4) that would add a second copy beside the one an agent of
+            # this person installed under ``local`` after it was reviewed
+            elsewhere = [t for t in self._having(definition["id"]) if t != tenant]
+            if elsewhere and self._store.current(tenant, definition["id"]) is None:
+                from agentic_os.app_definitions import DefinitionError  # noqa: PLC0415
+                raise DefinitionError(f"{definition['id']} is already installed here, and this proposal was not reviewed against it: "
+                                      "propose it again as an update")
         return self._store.install(self._at(tenant, definition["id"])[0], definition, by=by)   # a newer version replaces the one there is
 
     def import_bundle(self, tenant: str, bundle: Any, *, by: str) -> Dict[str, Any]:

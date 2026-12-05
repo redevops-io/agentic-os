@@ -13,6 +13,7 @@ import shlex
 import subprocess
 import sys
 import time
+import uuid
 from dataclasses import replace
 from pathlib import Path
 
@@ -21,6 +22,7 @@ from fastapi.testclient import TestClient
 
 from agentic_os import cli
 from agentic_os.agent_gateway import AgentGateway, EventStoreAuditSink, GatewayRequest, GatewayStatus, HandlerResult, build_write_registry
+from agentic_os.agent_gateway.gateway import _key_ref
 from agentic_os.mission.integrity import LogIntegrityError
 from agentic_os.mission.store import EventStore
 from tests.test_agent_gateway_writes import _Approve, _Crm, _p
@@ -147,13 +149,45 @@ def test_a_held_record_that_can_never_be_written_as_it_is_gets_a_form_that_can(t
     sink.record = record
     done = send("first-0001")
     assert done.ok and crm.sent == 1
-    assert done.request_id in caplog.text and "first-0001" in caplog.text, "the server's log has the whole record"
+    assert done.request_id in caplog.text and "crm.request_outreach_send" in caplog.text, "the server's log has the whole record"
+    assert "first-0001" not in caplog.text and _key_ref("first-0001") in caplog.text, "the key as a digest only"
     sink._kept[0] = replace(sink._kept[0], evidence_refs=("wamid-\ud800", object()))
     down["on"] = False
     assert send("second-0001").ok and crm.sent == 2
     held = sink.events()[0].payload
     assert held["request_id"] == done.request_id and held["status"] == "ok" and held["escaped"] and held["idempotency_key"] == "first-0001"
     assert EventStore(str(tmp_path / "audit.jsonl")).check_integrity().ok
+
+
+def test_the_servers_log_line_of_a_held_record_shows_the_key_as_a_digest_and_no_arguments(tmp_path, caplog):
+    sink = EventStoreAuditSink.from_path(str(tmp_path / "audit.jsonl"))
+    gw, crm, send = gateway(sink)
+    sink._store.append = lambda *a, **k: (_ for _ in ()).throw(OSError("no space left on device"))
+    key = "jane.doe@example.com-order-4711"
+    done = send(key)
+    assert done.ok and crm.sent == 1
+    line = next(r.getMessage() for r in caplog.records if "audit record could not be written" in r.getMessage())
+    assert done.request_id in line and _key_ref(key) in line
+    assert "jane.doe" not in line and "4711" not in line and "example.com" not in line
+    assert sink._kept[0].idempotency_key == key, "the record that is written later keeps the key"
+
+
+@pytest.mark.parametrize("who, key", [
+    ("tenant None", "key-0001"), ("client id None", "key-0001"), ("plain", uuid.UUID(int=7)), ("plain", b"key-0001"), ("plain", 12345)])
+def test_an_embedder_with_no_tenant_or_client_id_or_a_uuid_or_bytes_key_is_served_and_recorded(tmp_path, who, key):
+    sink = EventStoreAuditSink.from_path(str(tmp_path / "audit.jsonl"))
+    gp, authorize = _p(("crm.write",))
+    if who == "tenant None":
+        gp = replace(gp, principal=replace(gp.principal, tenant=None))
+    elif who == "client id None":
+        gp = replace(gp, client_id=None)
+    crm = _Crm()
+    gw = AgentGateway(registry=build_write_registry(crm=crm), authorize=authorize, approvals=_Approve(), audit=sink)
+    call = GatewayRequest(gp, "crm.request_outreach_send", {"contact": "T", "body": "x"}, idempotency_key=key)
+    first, again = gw.invoke(call), gw.invoke(call)
+    assert first.ok and again.ok and crm.sent == 1, (first.error, again.error)
+    assert again.request_id == first.request_id, "the same key replays"
+    assert sink.events()[0].payload["idempotency_key"] == str(key)
 
 
 @pytest.mark.parametrize("where", ["budget", "annotate"])

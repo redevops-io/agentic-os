@@ -14,8 +14,10 @@ the open path is complete and testable and the enterprise plane only *tightens* 
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import time
+import uuid
 from dataclasses import dataclass, field, replace
 from typing import Mapping, Protocol, Tuple
 
@@ -112,10 +114,23 @@ def _text(value: object) -> str:
     return text[:MAX_KEY_CHARS].encode("utf-8", "backslashreplace").decode("utf-8")
 
 
+#: what an embedder may pass besides text and numbers: no value (a principal without a tenant or client id), and a key given as a UUID or as
+#: bytes. Each is used as its ``str()``, as before this check existed. A container (a dict, a list) is still refused.
+_SCALARS = (str, int, float, uuid.UUID, bytes)
+
+
 def recordable(*values: object) -> bool:
-    """Whether each value is valid text (no half of a surrogate pair) or a number. A key that is too long is refused where it is bound
-    (``normalise_key``), also before anything is done, and is recorded cut short."""
-    return all(isinstance(v, (str, int, float)) and _text(v) == str(v)[:MAX_KEY_CHARS] for v in values)
+    """Whether each value is valid text (no half of a surrogate pair), a number, a UUID, bytes, or nothing. A key that is too long is refused
+    where it is bound (``normalise_key``), also before anything is done, and is recorded cut short."""
+    return all(v is None or isinstance(v, _SCALARS) and _text(v) == str(v)[:MAX_KEY_CHARS] for v in values)
+
+
+def _key_ref(key: object) -> object:
+    """An idempotency key as the server's log shows it: a digest, never the key, which can hold an e-mail address or an order number. The
+    audit log has the key; a retry's key gives the same digest."""
+    if key is None:
+        return None
+    return "sha256:" + hashlib.sha256(_text(key).encode("utf-8")).hexdigest()[:16]
 
 
 def invalid_arguments(request: GatewayRequest, manifest: CapabilityManifest) -> list:
@@ -657,7 +672,8 @@ class AgentGateway:
             if not acted:
                 raise                             # nothing was changed, and nothing is returned unrecorded
             _log.error("%s ran, and its audit record could not be written (%s). The record is held in memory and written before the next call; if "
-                       "this server stops first, this line is all there is of it: %r", request.request_id, exc, event)
+                       "this server stops first, this line is all there is of it (the idempotency key as a digest): %r", request.request_id, exc,
+                       replace(event, idempotency_key=_key_ref(event.idempotency_key)))
             getattr(self.audit, "keep", lambda _event: None)(event)
             audit_ref = ""
         return replace(result, audit_ref=audit_ref)

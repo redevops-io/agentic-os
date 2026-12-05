@@ -294,6 +294,40 @@ def test_a_ledger_without_a_checkpoint_is_refused_until_adopted_and_adoption_dec
     assert world.app.state.governed_writes._row(waiting["id"])["state"] == "executed_verified"
 
 
+def start_refusal(server: bool) -> tuple:
+    problems = approval_stores.inspect_startup(os.environ).problems
+    return problems, approval_stores.render(problems, approval_stores.paths_from_env(os.environ), server=server)
+
+
+@pytest.mark.parametrize("server", [True, False], ids=["server", "desktop"])
+def test_the_first_start_on_a_ledger_from_0_4_reads_as_the_expected_acceptance_not_as_damage(stopped_legacy, server):
+    problems, text = start_refusal(server)
+    assert [(p.store, p.kind) for p in problems] == [(approval_stores.ANCHOR, approval_stores.MISSING)] and problems[0].upgrade()
+    wrong = text.split("What was not done:")[0]
+    assert "damaged" not in wrong and "although other records show" not in wrong
+    assert "v0.4.34 or older and must be accepted once after the upgrade" in wrong and "expected, once" in wrong
+    command = "agentic-os ledger adopt-checkpoint --writes-dir" if server else "redevops-sidecar records adopt-checkpoint"
+    assert command in text, "the same working command"
+    assert "v0.4.34" in approval_stores.summary(problems) and "damaged" not in approval_stores.summary(problems)
+
+
+@pytest.mark.parametrize("made_by", ["0.7", "0.4, then adopted"])
+def test_a_deleted_checkpoint_of_a_ledger_a_0_7_build_wrote_to_still_reads_as_damage(request, made_by, capsys):
+    if made_by == "0.7":
+        world = request.getfixturevalue("world")
+        assert propose(world, "new-app")["status"] == "ok"
+        stop(world)
+    else:
+        world, _ = request.getfixturevalue("stopped_legacy")
+        assert command("--confirm", approval_stores.inspect_adoption(os.environ).sha256, "--by", "Alex") == 0
+    (world.tmp / "writes" / "events.jsonl.anchor").unlink()
+    for server in (True, False):
+        problems, text = start_refusal(server)
+        assert [(p.store, p.kind) for p in problems] == [(approval_stores.ANCHOR, approval_stores.MISSING)] and not problems[0].upgrade()
+        assert "approval records are damaged or cannot be used" in text and "although other records show it was in use" in text
+        assert "v0.4.34 or older and must be accepted" not in text
+
+
 def _edit(folder: Path, change) -> None:
     ledger = folder / "events.jsonl"
     records = [json.loads(x) for x in ledger.read_text().splitlines()]

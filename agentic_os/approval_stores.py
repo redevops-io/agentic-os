@@ -168,7 +168,22 @@ class Problem:
     detail: str = ""            # fixed text of ours, or an exception's type name: never file content
 
     def says(self) -> str:
+        if self.upgrade():
+            return UPGRADE_SAYS
         return SAYS.get(self.kind, self.kind) + (f" ({self.detail})" if self.detail else "")
+
+    def upgrade(self) -> bool:
+        """A missing checkpoint of a ledger that looks like one v0.4.34 or older left: it holds none of the records only 0.7 builds write
+        (``_Ledger.newer``). Still missing, with the same advice; only the words differ. A deleted 0.6 checkpoint looks the same, and the advice
+        says what to do then."""
+        return self.store == ANCHOR and self.kind == MISSING and self.detail == FROM_0_4
+
+
+#: the ``detail`` of a missing checkpoint whose ledger holds no record that only 0.7 builds write (see ``_Ledger.newer``)
+FROM_0_4 = "from_0_4"
+UPGRADE_SAYS = ("none was made yet: the ledger's records look like those of v0.4.34 and older, which kept no checkpoint. After an upgrade from "
+                "them this is expected, once")
+TITLE_UPGRADE = "Agentic Apps did not start: its approval records come from v0.4.34 or older and must be accepted once after the upgrade."
 
 
 @dataclass
@@ -395,6 +410,7 @@ class _Ledger:
     missions: Set[str] = field(default_factory=set)
     decided: Set[str] = field(default_factory=set)           # missions the ledger shows a person's approval or rejection for
     listed: Set[str] = field(default_factory=set)            # requests the ledger records as already added to the list (``LISTED``)
+    newer: bool = False                                      # it holds a record only builds that keep a checkpoint write (``LISTED``, ``ADOPTED``)
 
 
 def _read_ledger(path: str) -> _Ledger:
@@ -418,7 +434,7 @@ def _read_ledger(path: str) -> _Ledger:
     events = store.all()
     out = _Ledger(events=len(events), missions={e.mission_id for e in events},
                   decided={e.mission_id for e in events if e.type in ("ApprovalGranted", "ApprovalRejected")},
-                  listed={e.mission_id for e in events if e.type == LISTED})
+                  listed={e.mission_id for e in events if e.type == LISTED}, newer=any(e.type in (LISTED, ADOPTED) for e in events))
     if not report.ok:
         if report.status == "invalid":
             out.problem = Problem(ANCHOR, anchor_path, DAMAGED, "the checkpoint is not valid")
@@ -557,7 +573,7 @@ def _inspect(paths: Dict[str, str], lock_wait_s: float) -> Findings:
             if name in bad:
                 continue
             if state[name][0] == "absent":
-                report(name, MISSING)
+                report(name, MISSING, FROM_0_4 if name == ANCHOR and not ledger.newer else "")
             elif name in empty or state[name][1] == 0 and not os.path.exists(paths[name] + "-wal"):
                 report(name, EMPTY)
 
@@ -1288,7 +1304,8 @@ def _advice(problems: Sequence[Problem], paths: Mapping[str, str]) -> List[str]:
 def render(problems: Sequence[Problem], paths: Mapping[str, str], *, server: bool = False, also: str = "") -> str:
     """The diagnostic a person reads: what is damaged, where, what was not done, what they can do. ``server``: for an operator, not for the
     user of the desktop app. ``also``: another reason this server would not start, so that one run names everything."""
-    title = TITLE_DATA if all(p.store in (APPS, DASHBOARDS, CAPTURE) for p in problems) else TITLE
+    title = (TITLE_DATA if all(p.store in (APPS, DASHBOARDS, CAPTURE) for p in problems) else
+             TITLE_UPGRADE if all(p.upgrade() for p in problems) else TITLE)
     lines = [title.replace("Agentic Apps", "the server") if server else title, "", "What is wrong:"]
     for p in problems:
         lines.append(f"- {os.path.basename(p.path) or p.path} ({HOLDS.get(p.store, p.store)}): {p.says()}.")
@@ -1305,7 +1322,8 @@ def summary(problems: Sequence[Problem]) -> str:
     """At most 200 characters, for a reader that shows only one line."""
     first = problems[0]
     more = f" (+{len(problems) - 1} more)" if len(problems) > 1 else ""
-    return f"{os.path.basename(first.path)}: {SAYS.get(first.kind, first.kind)}{more}. Nothing was approved or run; keep the files."[:200]
+    says = "no checkpoint yet (expected once after an upgrade from v0.4.34)" if first.upgrade() else SAYS.get(first.kind, first.kind)
+    return f"{os.path.basename(first.path)}: {says}{more}. Nothing was approved or run; keep the files."[:200]
 
 
 def handoff_record(problems: Sequence[Problem], text: str) -> str:
