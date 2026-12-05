@@ -130,7 +130,8 @@ The envelope holds exactly what you state:
 - no delegation.
 
 A `put-envelope` for a key that already has one is refused unless `--replace` is given (it then names the version it replaces). `revoke` is permanent for that key. Replace `rr` with your
-release name. What a restart or a `helm upgrade` does to missions in flight is described in `docs/CONTAINER_IMAGES.md`.
+release name. After a restart or a `helm upgrade`, a mission in flight is read-only until a person resumes it with
+`POST /missions/<id>/resume`; `docs/CONTAINER_IMAGES.md` describes the route and what it continues.
 
 Documented exceptions: the optional ROCm model server (`model.server.securityContext`) does not force `runAsNonRoot` or a
 read-only root filesystem (GPU image whose user and cache paths are not verified); the bundled pgvector runs as the

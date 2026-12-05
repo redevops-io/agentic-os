@@ -295,7 +295,17 @@ approvers. Everything keys off `evidence.<scope>.<action>`, so no data migration
   is on the log (`ReplayAuthorized` with the actor, or `ReplayRefused`), it never satisfies `reexecute`, and it does not stand in for an
   approval. Callers that rehydrate to go on running use `rehydrate_for_service`; without a configuration the mission is restored read-only
   and the goal loop waits for a human (`resume_not_authorized`). Consequence: after a restart a parked mission cannot be approved over
-  HTTP (403) unless the process was started with a `service_resume` (`service.mount(app, service_resume=...)`).
+  HTTP (403) until a person resumes it, unless the process was started with a `service_resume` (`service.mount(app, service_resume=...)`).
+* **A person resumes over HTTP.** `POST /missions/<id>/resume` calls `MissionRuntime.resume_mission`, which goes through `grant_resume`:
+  the caller's control-plane credential, after the same role checks as `approve`, is the permission plane's ceiling
+  (`evidence.<own tenant>.resume`, every tenant for the admin credential, never `reexecute`), and the grant is bound to the caller's principal.
+  Before the grant the owner's envelope is read again (revoked by key or tenant epoch, expired, a revoked or expired ancestor, the time
+  allowance used up: `ReplayRefused` with reason `authority_<rule>`, nothing granted or dispatched). A runtime with no authority ledger
+  refuses to resume a mission with a step sent and no recorded outcome (`outcome_unknown_without_ledger`). A mission waiting for an approval
+  stays waiting; any other is driven once under the normal gates, where a step sent with no recorded outcome is parked for reconciliation.
+  A repeat while the grant is current returns the same answer and writes nothing; concurrent requests in one process are serialized on
+  the mission's run lock and yield one grant. Grants live in the process that made them: each service instance needs its own, and missions
+  still run from one instance at a time.
 * **Scope = tenant id.** `grant_resume` refuses (`ReplayRefused`, reason `scope_tenant_mismatch`) a scope that is not the mission's tenant.
 * **Two different time limits.** The request TTL (`AGENTIC_OS_APPROVAL_TTL_S`, bounds how long an unanswered approval request stays answerable)
   is unchanged. The grant lifetime on replay is `approval_grant_ttl_s` (default 24 h; `approval_ttl_s` is a deprecated alias) and is what

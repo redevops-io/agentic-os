@@ -109,16 +109,16 @@ until you add one (read from code).
 
 ### Mission service and control plane (`/missions`)
 
-* **A mission restored from the log after a restart cannot be approved or rejected through the shipped control plane.** The answer is
-  `403 mission was reconstructed from the log; resuming it needs a resume authorization`. The shipped control plane has no setting,
-  route or command that grants that authorization.
-  * Tested over HTTP: missions waiting when you upgrade (from **0.4** and from the desktop line's code), and a mission created by the
-    new build and still waiting at its next restart. So it also applies after every later restart: **decide or cancel waiting mission
-    approvals on the control plane before upgrading, and before restarting afterwards.**
+* **A mission restored from the log after a restart is read-only until a person resumes it.** Approving it first answers
+  `403 mission was reconstructed from the log; resuming it needs a resume authorization`. Resume it with `POST /missions/<id>/resume`
+  and the credential that may approve it (the admin credential names the mission's tenant: `{"tenant": "<tenant>"}`); then approve or
+  reject it as before. `docs/CONTAINER_IMAGES.md` ("After a restart or a `helm upgrade`") describes the answer, the refusals and the
+  steps that wait for reconciliation.
+  * The read-only state was tested over HTTP: missions waiting when you upgrade (from **0.4** and from the desktop line's code), and a
+    mission created by the new build and still waiting at its next restart. The resume route was tested on missions rebuilt by the same build.
   * A mission created and decided within the same running process is not affected.
-  * An authenticated way to grant the resume again is planned. It is not part of this code.
-  * If you run your own launcher, `agentic_os.mission.service.mount(app, runtime=..., service_resume=ServiceResume(...))` allows a
-    resume (read from code).
+  * If you run your own launcher, `agentic_os.mission.service.mount(app, runtime=..., service_resume=ServiceResume(...))` resumes
+    missions without a person (read from code).
   * From **0.4** only: going back to the old build lets you decide them.
 * Nothing is written to the log by starting the new build. Waiting missions stay waiting. All built-in templates and the constraint,
   budget, tenant, principal and named-policy variants rebuilt without plan divergence. A changed operator registry can still cause a
