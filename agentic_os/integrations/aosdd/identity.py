@@ -7,8 +7,9 @@ reconcile, compensate) is bound to an ``AuthenticatedPrincipal`` issued by the b
 distinct-token validation).
 
 The base resolves credentials from the process environment (AGENTIC_OS_CONTROL_TOKEN / _TENANT_TOKENS / _APPROVER_TOKENS). For the
-local CLI the expected tokens come from a 0600 *operator authentication file* instead (``OperatorAuth.from_file``); they are placed in
-the environment only for the duration of the resolve call, under a lock, so the base code decides. In a real deployment the control
+local CLI the expected tokens come from a 0600 *operator authentication file* instead (``OperatorAuth.from_file``); they are handed to
+the base resolver as its token table (``resolve_caller(..., environ=...)``), so the base code decides and the process environment is
+never written. In a real deployment the control
 plane holds these tokens and the CLI would only present one; here both sides are one process.
 
 Limits (documented, not hidden): the principal id is ``<role>:<tenant>`` (or ``admin``), i.e. one identity per credential, not per
@@ -23,7 +24,7 @@ from __future__ import annotations
 import json
 import os
 import stat
-import threading
+from collections import ChainMap
 from dataclasses import dataclass
 
 from agentic_os.mission import control_auth as CA
@@ -31,8 +32,6 @@ from agentic_os.mission.principal import ALL_TENANTS, AuthenticatedPrincipal, Pr
 
 ACTIONS = ("submit", "approve", "revoke", "resume", "reconcile", "compensate", "redispatch", "accept_uncertain")
 ROLE_ACTIONS = {"admin": set(ACTIONS), "approver": {"approve", "revoke", "resume", "compensate", "redispatch", "accept_uncertain"}, "requester": {"submit", "resume", "reconcile"}}
-_ENV_LOCK = threading.Lock()
-_ENV_KEYS = (CA.ENV_TOKEN, CA.ENV_TENANT_TOKENS, CA.ENV_APPROVER_TOKENS)
 
 
 class AuthenticationFailed(PermissionError):
@@ -66,22 +65,15 @@ class OperatorAuth:
         """The base ``resolve_caller`` decides; the principal is issued by the base issuer."""
         from fastapi import HTTPException  # noqa: PLC0415
         pairs = lambda m: ",".join(f"{k}={v}" for k, v in (m or {}).items())            # noqa: E731
-        with _ENV_LOCK:
-            saved = {k: os.environ.get(k) for k in _ENV_KEYS}
-            try:
-                os.environ[CA.ENV_TOKEN] = self.admin_token
-                os.environ[CA.ENV_TENANT_TOKENS] = pairs(self.tenant_tokens)
-                os.environ[CA.ENV_APPROVER_TOKENS] = pairs(self.approver_tokens)
-                try:
-                    caller = CA.resolve_caller("Bearer " + presented) if presented else None
-                except (HTTPException, CA.ConfigError) as e:
-                    raise AuthenticationFailed(f"operator credential refused ({getattr(e, 'status_code', 'config')})") from None
-            finally:
-                for k, v in saved.items():
-                    if v is None:
-                        os.environ.pop(k, None)
-                    else:
-                        os.environ[k] = v
+        # the expected tokens go to the resolver as its own table, never through os.environ (another thread could read them
+        # there); tenant limits and expiry still come from the process environment, as for any other caller
+        tables = {CA.ENV_TOKEN: self.admin_token, CA.ENV_TENANT_TOKENS: pairs(self.tenant_tokens),
+                  CA.ENV_APPROVER_TOKENS: pairs(self.approver_tokens)}
+        environ = ChainMap(tables, os.environ)
+        try:
+            caller = CA.resolve_caller("Bearer " + presented, environ=environ) if presented else None
+        except (HTTPException, CA.ConfigError) as e:
+            raise AuthenticationFailed(f"operator credential refused ({getattr(e, 'status_code', 'config')})") from None
         if caller is None:
             raise AuthenticationFailed("no operator credential presented")
         return principal_of_caller(caller)
