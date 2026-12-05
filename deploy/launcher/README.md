@@ -91,6 +91,32 @@ owns `127.0.0.1:8787`. The launcher therefore treats it as one unit:
   `packaging/check-sidecar-lifecycle.py` and `packaging/check-sidecar-locales.sh` against a frozen sidecar. The Windows paths are compile-checked
   only and still need a run on a Windows host.
 
+## What the sidecar inherits (`src-tauri/src/sidecar_env.rs`)
+A launcher started from Finder, the Dock, the Start menu or a desktop session holds whatever that session exported:
+cloud keys, registry tokens, other programs' secrets. Every sidecar launch (start, device check, agent commands) clears
+that environment and passes only, by name:
+- the base names a process needs: `PATH`, `HOME`, the temporary directory, locale and time zone, the XDG directories,
+  the user name and, on Windows, the system variables (`SystemRoot`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, ...); on
+  Linux also `DBUS_SESSION_BUS_ADDRESS` and `XDG_RUNTIME_DIR`, which the OS keyring (Secret Service) needs;
+- the platform's settings: names under `AGENTIC_OS_`, `PROJECTS_`, `REDEVOPS_`, `RDO_`, `MISSION_`, `PERMISSIONS_`,
+  `AGENT_GATEWAY_`, `SIDEKICK_` and `OUTCOMES_` whose name does not read as a credential (`*TOKEN*`, `*SECRET*`,
+  `*PASSW*`, `*API_KEY*`, `*_KEY`, ...), plus the secret-store settings that only look like one
+  (`REDEVOPS_SECRETS_FILE`, `REDEVOPS_KEEPASSXC_KEYFILE`, `PERMISSIONS_KEY_FILE`, ...);
+- proxies and certificate authorities (`HTTPS_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`, ...);
+- the credentials the runtime still reads from its environment, listed in `PROVIDER_KEYS`: the model-provider keys
+  (`OPENAI_API_KEY`, `RDO_LLM_API_KEY`, `MISSION_PLANNER_API_KEY`, `SIDEKICK_MODEL_API_KEY`) and the keys that open the
+  secret store (`REDEVOPS_SECRET_MASTER_KEY`, `VAULT_ADDR`, `VAULT_TOKEN`, and the variable `REDEVOPS_KEEPASSXC_PASSWORD_ENV`
+  names). The list shrinks as each is read through a key reference (`key_ref`, docs/SECRETS.md);
+- the names you list in `AGENTIC_OS_SIDECAR_ENV` (comma- or space-separated), for example an integration key you export
+  in your session on purpose (`AGENTIC_OS_SIDECAR_ENV=HUBSPOT_API_KEY`). A name that makes a process load other code
+  (`LD_*`, `DYLD_*`, `PYTHON*`, `NODE_OPTIONS`, ...) never passes, whatever the setting says.
+
+What changes for an existing install: a credential the runtime used to pick up from the session (an integration key, a
+channel bot token, a control token) is no longer there. Store it and point the setting at it (`key_ref`), or name it in
+`AGENTIC_OS_SIDECAR_ENV`. An allowlist is not isolation: the sidecar runs as the same user and can read that user's
+files; the list closes inheritance, one route by which a session's secrets reached the runtime and its children.
+Checks: `cargo test sidecar_env` (canary variables planted in the parent, and a real child started the same way).
+
 ## Webview security and the About / Legal view (RC3)
 - **Window name.** The window title, the page `<title>` and the page heading are `Agentic Apps R0-prime`
   (`packaging/identity.json`); the page carries the line "Private candidate, release line r0-prime." and no

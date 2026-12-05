@@ -14,6 +14,7 @@ mod guard;
 mod launch;
 mod lifecycle;
 mod opener;
+mod sidecar_env;
 #[cfg(unix)]
 mod signals;
 
@@ -97,7 +98,8 @@ async fn start_native(server: State<'_, Server>) -> Result<String, String> {
     // on a pipe only this launcher holds, and must pass an HMAC proof before anything trusts or opens
     // it. A stale or foreign listener cannot answer, and cannot make us adopt it.
     // The stdin pipe from ManagedChild::spawn stays open as the exit-on-EOF tether.
-    let mut cmd = Command::new(sidecar());
+    // The sidecar starts from an allowlisted environment, not the session's (src/sidecar_env.rs).
+    let mut cmd = sidecar_env::command(sidecar());
     cmd.args(["serve", "--exit-on-stdin-eof"]);
     let running = launch::start_sidecar(&mut cmd, launch::READY_TIMEOUT).map_err(|e| e.to_string())?;
     let url = capability::plain_url(running.port, &running.base_path);
@@ -197,7 +199,7 @@ fn open_in_browser(file: &std::path::Path) -> Result<(), String> {
 /// "Check this device" — device readiness via the FROZEN brain (posture + default LLM). No system Python.
 #[tauri::command]
 fn device_report() -> Result<String, String> {
-    run_wait(Command::new(sidecar()).arg("bootstrap"))
+    run_wait(sidecar_env::command(sidecar()).arg("bootstrap"))
 }
 
 // ── Advanced: Docker capability (opt-in; NOT required to run) ───────────────────────────
@@ -315,7 +317,7 @@ fn agent_id_ok(id: &str) -> bool {
 
 #[tauri::command]
 fn agents_list() -> Result<String, String> {
-    run_wait(Command::new(sidecar()).args(["agent", "list"]))
+    run_wait(sidecar_env::command(sidecar()).args(["agent", "list"]))
 }
 
 #[tauri::command]
@@ -327,7 +329,7 @@ fn agents_connect(name: String, client: String) -> Result<String, String> {
         return Err("Unknown client type.".to_string());
     }
     run_wait(
-        Command::new(sidecar())
+        sidecar_env::command(sidecar())
             .args(["agent", "connect"])
             .arg(format!("--name={}", name.trim()))
             .arg(format!("--client={client}")),
@@ -339,7 +341,7 @@ fn agents_disconnect(id: String) -> Result<String, String> {
     if !agent_id_ok(&id) {
         return Err("Not an agent id.".to_string());
     }
-    run_wait(Command::new(sidecar()).args(["agent", "disconnect", &id]))
+    run_wait(sidecar_env::command(sidecar()).args(["agent", "disconnect", &id]))
 }
 
 #[tauri::command]
@@ -571,9 +573,10 @@ mod tests {
             let py = std::env::var("RDO_TEST_PYTHON").expect("set RDO_SIDECAR or RDO_TEST_PYTHON");
             let entry = root.join("packaging").join("sidecar_main.py");
             let (wrapper, body) = if cfg!(windows) {
-                (home.join("sidecar.cmd"), format!("@echo off\r\n\"{}\" \"{}\" %*\r\n", py, entry.display()))
+                // the sidecar's environment never carries PYTHONPATH (src/sidecar_env.rs): the source entry's wrapper sets it
+                (home.join("sidecar.cmd"), format!("@echo off\r\nset \"PYTHONPATH={}\"\r\n\"{}\" \"{}\" %*\r\n", root.display(), py, entry.display()))
             } else {
-                (home.join("sidecar.sh"), format!("#!/bin/sh\nexec \"{}\" \"{}\" \"$@\"\n", py, entry.display()))
+                (home.join("sidecar.sh"), format!("#!/bin/sh\nPYTHONPATH=\"{}\" exec \"{}\" \"{}\" \"$@\"\n", root.display(), py, entry.display()))
             };
             std::fs::write(&wrapper, body).unwrap();
             #[cfg(unix)]
