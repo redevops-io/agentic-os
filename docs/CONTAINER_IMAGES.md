@@ -7,7 +7,7 @@ Two images are published for each release, for `linux/amd64` and `linux/arm64`:
 | `ghcr.io/redevops-io/redevops-runtime:<version>` | the control plane (`agentic_os.control_plane`): fleet, permissions, missions | 8080 |
 | `ghcr.io/redevops-io/redevops-projects:<version>` | the Projects UI and API (`agentic-os-projects`), behind a one-time sign-in link | 8787 (`PROJECTS_PORT`) |
 
-`<version>` is the release without the `v`, for example `0.7.0rc2`. Each image runs as uid 10001 and **exits at start unless
+`<version>` is the release without the `v`, for example `0.7.0`. Each image runs as uid 10001 and **exits at start unless
 `AGENTIC_OS_PROFILE` is set**: `development` for an evaluation, or `production` for anything that acts on real systems. The commands below
 were run with the `0.7.0rc2` images. To upgrade an existing installation, follow [UPGRADING.md](UPGRADING.md) first.
 
@@ -18,7 +18,7 @@ repository (the key is not printed):
 
 ```sh
 mkdir -m 700 keys
-docker run --rm --user "$(id -u)" -v "$PWD/keys:/out" ghcr.io/redevops-io/redevops-runtime:0.7.0rc2 \
+docker run --rm --user "$(id -u)" -v "$PWD/keys:/out" ghcr.io/redevops-io/redevops-runtime:0.7.0 \
   agentic-os permissions key --env-file /out/permissions.env
 ```
 
@@ -30,7 +30,7 @@ docker run -d --name control-plane -p 127.0.0.1:8080:8080 \
   -e AGENTIC_OS_HOME=/data -e PERMISSIONS_DIR=/data/permissions \
   --env-file keys/permissions.env \
   -v agentic_os_data:/data \
-  ghcr.io/redevops-io/redevops-runtime:0.7.0rc2
+  ghcr.io/redevops-io/redevops-runtime:0.7.0
 curl http://127.0.0.1:8080/health
 ```
 
@@ -94,7 +94,7 @@ and is permanent for that key. The Helm chart sets all three stores; its README 
   `403 mission was reconstructed from the log; resuming it needs a resume authorization`, and there is no HTTP route for that authorization
   yet. **Do not simply create a new mission for the same work**: a new mission sends every step again, including the ones the stranded
   mission already performed (a second subscription, a second message). First see which of its steps already ran:
-  `GET /missions/<id>/events` (same token) answers a `timeline` with a `NodeSucceeded` event for each step that ran. Then do only the steps that did not run.
+  `GET /missions/<id>/events` (same token) answers a `timeline` with a `NodeSucceeded` event for each step that ran. Then do only the steps that did not run. A step with a `NodeDispatched` event and no `NodeSucceeded` was sent and may have taken effect (for example, the service was stopped while the provider handled it): check it with the provider before doing it again.
 - A mission that had **finished** (succeeded, failed or cancelled) is no longer listed, and `GET /missions/<id>` answers 404. Its record
   stays in the event log.
 - New missions run as before, and the envelope's ceilings keep counting what was already used.
@@ -106,7 +106,7 @@ docker run -d --name projects -p 127.0.0.1:8787:8787 \
   -e AGENTIC_OS_PROFILE=production \
   -e AGENTIC_OS_REPLAY_DB=/state/replay.db -e AGENTIC_OS_AUTHORITY_DB=/state/authority.db \
   -v projects_state:/state \
-  ghcr.io/redevops-io/redevops-projects:0.7.0rc2
+  ghcr.io/redevops-io/redevops-projects:0.7.0
 docker logs projects        # the one-time sign-in link, valid for 300 s
 ```
 
