@@ -27,6 +27,7 @@
   var token = null;
   var csrf = null;
   var shown = false;
+  var IN_CONTAINER = false;   // the container image serves this line as true (local_capability_ui.shim_source)
 
   function load() { try { return window.sessionStorage.getItem(KEY); } catch (e) { return null; } }
   function save(t) { try { window.sessionStorage.setItem(KEY, t); } catch (e) { /* in-memory only */ } }
@@ -88,9 +89,11 @@
       (document.head || document.body).appendChild(style);
       var main = el("main", { "class": "ao-signin", id: "agentic-signin" });
       var card = el("div", { "class": "ao-card" });
-      var h1 = el("h1", { tabindex: "-1" }, "Sign in from the Agentic Apps R0-prime window");
+      var h1 = el("h1", { tabindex: "-1" }, IN_CONTAINER ? "Sign in with the server's one-time link" : "Sign in from the Agentic Apps R0-prime window");
       var alert = el("div", { role: "alert" });
-      alert.appendChild(el("p", null,
+      alert.appendChild(el("p", null, IN_CONTAINER ?
+        "This page has no session. Open the one-time link that the server printed in its output (docker logs). " +
+        "If that link was already used or is older than 5 minutes, restart the server to get a fresh one." :
         "Not signed in to the local Agentic Apps service: this page has no session. " +
         "Go back to the Agentic Apps R0-prime window and press \"Start & open\" to get a fresh link."));
       alert.appendChild(el("p", null,
@@ -101,7 +104,7 @@
         "If you started the server yourself (the serve command or a container), open the one-time URL it printed in its output."));
       card.appendChild(h1);
       card.appendChild(alert);
-      card.appendChild(details);
+      if (!IN_CONTAINER) { card.appendChild(details); }
       if (ABOUT_HREF) {
         var foot = el("p", { "class": "ao-foot" });
         foot.appendChild(el("a", { href: ABOUT_HREF }, "About and licences"));
@@ -119,7 +122,8 @@
   // which launcher button to press. It is non-blocking by construction: it never moves focus, never hides or inerts the app, adds no
   // controls, and is removed as soon as a later same-origin /api/ request is answered below 500. It is not shown while the sign-in
   // panel owns the page, and failures of other origins or aborted requests never raise it. DOM APIs and one <style> element only.
-  var NOTICE_TEXT_GONE = "The local Agentic Apps service is not responding. It may have stopped, so this page cannot load data. " +
+  var NOTICE_TEXT_GONE = IN_CONTAINER ? "The server is not responding. It may have stopped, so this page cannot load data. " +
+    "Start it again and open the new one-time link that it prints in its output." : "The local Agentic Apps service is not responding. It may have stopped, so this page cannot load data. " +
     "Go back to the Agentic Apps R0-prime window and press \"Start & open\" to start it again and get a fresh link; " +
     "this page cannot reconnect on its own.";
   var NOTICE_CSS =
@@ -131,7 +135,8 @@
   var noticeStyled = false;
   function showNotice(status) {
     if (shown || !document.body) { return; }
-    var text = status ? "The local Agentic Apps service returned an error (HTTP " + status + "). " +
+    var text = status && IN_CONTAINER ? "The server returned an error (HTTP " + status + "). " +
+      "Reload this page; if it keeps happening, look at the server's output." : status ? "The local Agentic Apps service returned an error (HTTP " + status + "). " +
       "Reload this page; if it keeps happening, go back to the Agentic Apps R0-prime window and press \"Start & open\" to restart it." :
       NOTICE_TEXT_GONE;
     if (!noticeStyled) {

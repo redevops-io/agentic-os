@@ -1835,6 +1835,32 @@ def _pending_for_local_person(pending: Any) -> Callable[[], Any]:
     return view
 
 
+def _pending_for_signed_in_person(pages: Any, prov: Any, writes: Any) -> Callable[[], Any]:
+    """What waits for the person making this request on a hosted server: the same list, for the same person, as the approval pages and
+    ``/api/writes`` show them. The person is who the request's own credential names, else who is signed in on the approval pages, else the
+    declared single owner. Anyone else, and an agent on the gateway, is told that it cannot be told here: nothing is counted for them."""
+    from agentic_os.products import principal
+    from agentic_os.projects.approval_center import Person
+    from agentic_os.projects.pending import PendingDecisions, unsupported
+    reader = PendingDecisions(pages.center, health=writes.records_problem if writes is not None else (lambda: ""), keep=False)
+
+    def person() -> Optional[str]:
+        scope = principal.current_request()
+        if scope is None or "/api/agent-gateway/" in scope.get("path", ""):
+            return None
+        headers = [k.lower() for k, _v in scope.get("headers", [])]
+        signed_in = pages.principal_of(scope) if b"authorization" not in headers else None
+        hub = getattr(prov, "products_hub", None)
+        return signed_in or principal.current_principal(hub.registry.single_owner if hub is not None else "")
+
+    def view() -> Any:
+        who = person()
+        if who:
+            return reader.read(Person(who))
+        return unsupported(f"you are not signed in: sign in at {((principal.current_request() or {}).get('root_path') or '').rstrip('/')}/approvals to see what waits for you")
+    return view
+
+
 def _authorization_epoch() -> str:
     """What the person's connected agents and their grants are right now, as one string: it changes when an agent is connected, revoked or
     given other grants, so what the pending reader kept from before is not shown after."""
@@ -2092,6 +2118,9 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
         if _apps_dir and os.environ.get("AGENTIC_OS_APPS", "").strip() == "1":
             from agentic_os.app_definitions import AppStore
             app_store = AppStore(_apps_dir, catalog=lambda: {m.name: m for m in registry.all()})
+            if desktop_ui:                                   # the one person here, and the agents they connect, see all of their own
+                from agentic_os.projects.owner_apps import OwnerApps
+                app_store = OwnerApps(app_store)
             app_writers = {**app_writers, "apps": app_store}
         app.state.app_store = app_store
         from agentic_os import app_gate as _app_gate
@@ -2114,6 +2143,10 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
             app_writes = GovernedWrites(writes_dir, app_writers, single_owner=_single_owner, authority_key_of=_writer_authority_key,
                                         retention_s=float(os.environ.get("AGENTIC_OS_WRITES_RETENTION_S", "") or 7 * 86400),
                                         ttl_s=max(60.0, float(os.environ.get("AGENTIC_OS_WRITES_TTL_S", "") or 86400)))
+
+            if desktop_ui:
+                from agentic_os.projects.owner_apps import owner_tenants
+                app_writes.owner_tenants = owner_tenants()
 
             def _person():
                 hub_ = getattr(prov, "products_hub", None)
@@ -2149,12 +2182,13 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
                                             approval_url=writes_link if app_writes is not None else None)
 
     def _agent_label(principal: str) -> str:
-        """What an agent calls itself (a connection's client name) or what the operator labelled its token: for a card."""
+        """What an agent calls itself (a connection's client name), what the operator labelled its token, or the name the
+        person gave it when connecting it: for a card."""
         ident = principal.split("projects:", 1)[-1]
-        if not ident.startswith("agent:"):
-            return ""
         name = ident[len("agent:"):]
         try:
+            if not ident.startswith("agent:"):
+                return next((r.name for r in local_agents.list() if r.id == ident), "") if local_agents is not None else ""
             if oauth is not None:
                 made = oauth.server.store.get_connection(name)
                 if made is not None:
@@ -3435,6 +3469,16 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
         if LocalAgentStore.from_env() is not None:                  # an installed desktop (its per-user directory is set), as for the agent routes above
             _approval_policies = {**_approval_policies, **context_api.mount(
                 app, store=_ucs.from_env(), app_store=getattr(app.state, "app_store", None), registry=_caps)}
+
+    else:
+        _pages = getattr(app.state, "approval_pages", None)
+        if _pages is not None and hasattr(prov, "pending_decisions"):
+            prov.pending_decisions = _pending_for_signed_in_person(_pages, prov, getattr(app.state, "governed_writes", None))
+
+        @app.get("/api/desktop")
+        def _not_the_desktop_app() -> dict:
+            """The UI asks every server whether it is the installed app; this one is not, so it offers none of that app's own screens."""
+            return {"desktop": False}
 
     # Serve the bundled Projects UI at the SAME origin as the API (no CORS) — mounted LAST so
     # the /api routes above always win. The UI is built with VITE_PROJECTS_API="/", so it calls

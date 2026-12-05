@@ -26,6 +26,13 @@ def inject_shim_tag(html: str, base_path: str = "") -> str:
     return out if n else tag + html
 
 
+def shim_source() -> bytes:
+    """The shim; served by a container image, its words point to the server's own output (there is no app window to go back to)."""
+    from .user_context.store import in_container
+    raw = _SHIM_FILE.read_bytes()
+    return raw.replace(b"var IN_CONTAINER = false;", b"var IN_CONTAINER = true;", 1) if in_container() else raw
+
+
 def install_ui_bootstrap(app: Any, ui_dir: Any, base_path: str = "") -> frozenset:
     """Register ``/``, ``/index.html`` (shim injected), the shim route and the ``/about/`` pages ahead of the static mount.
     Returns the exact set of public (unauthenticated GET) paths."""
@@ -37,7 +44,7 @@ def install_ui_bootstrap(app: Any, ui_dir: Any, base_path: str = "") -> frozense
         return HTMLResponse(inject_shim_tag(html, base_path), headers={"Cache-Control": "no-cache"})
 
     def _shim() -> Response:
-        return Response(_SHIM_FILE.read_bytes(), media_type="text/javascript; charset=utf-8",
+        return Response(shim_source(), media_type="text/javascript; charset=utf-8",
                         headers={"Cache-Control": "no-cache"})
 
     app.add_api_route("/", _index, methods=["GET"], include_in_schema=False)

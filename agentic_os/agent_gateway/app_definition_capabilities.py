@@ -111,7 +111,8 @@ def register(registry: CapabilityRegistry, store: Optional[D.AppStore], writes: 
     def listed(req) -> HandlerResult:
         return done({"applications": [{"app_id": a["id"], "name": a["definition"]["name"], "version": a["version"],
                                        "summary": a["definition"]["summary"], "installed_by": a["installed_by"]}
-                                      for a in store.installed(req.principal.tenant)]})
+                                      # a second copy is listed to its person under an id that no tool takes: an agent has the first
+                                      for a in store.installed(req.principal.tenant) if "." not in a["id"]]})
 
     def get(req) -> HandlerResult:
         app = store.current(req.principal.tenant, req.arguments["app_id"])

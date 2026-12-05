@@ -1,6 +1,7 @@
 """The user-context store: one private JSON file in the person's own data directory.
 
-* Location: ``$AGENTIC_OS_USER_CONTEXT_DIR`` (absolute), else the per-user data directory of the platform (macOS ``~/Library/Application Support``,
+* Location: ``$AGENTIC_OS_USER_CONTEXT_DIR`` (absolute), else in a container image beside the authority database (with the server's other
+  state, on its volume), else the per-user data directory of the platform (macOS ``~/Library/Application Support``,
   Windows ``%LOCALAPPDATA%``, elsewhere ``$XDG_DATA_HOME`` or ``~/.local/share``), under the app id, next to the registration audit.
 * Private: the directory and file are 0700/0600 (a protected user-only ACL on Windows), written all-or-nothing (``files.atomic_write``), read without
   following a link, serialised across processes by a lock file. Permissions are the only protection at rest in this release; the documentation says so.
@@ -13,6 +14,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import ntpath
 import os
 import posixpath
@@ -28,6 +30,7 @@ from .model import (MAX_ENTRIES, SCHEMA, SCHEMA_VERSION, ContextError, Entry, en
 
 APP_ID = "io.redevops.agentic-apps"
 ENV_DIR = "AGENTIC_OS_USER_CONTEXT_DIR"
+ENV_CONTAINER = "AGENTIC_OS_CONTAINER"          # "1" in the Projects container image, and nowhere else
 FILE = "user-context.json"
 AUDIT = "user-context-audit.jsonl"
 MAX_LOCATIONS = 50
@@ -241,5 +244,35 @@ class UserContextStore:
         return out
 
 
+def in_container(env: Optional[Mapping[str, str]] = None) -> bool:
+    return ((os.environ if env is None else env).get(ENV_CONTAINER) or "").strip() == "1"
+
+
+def _move_in(old: Path, new: Path) -> None:
+    """Move what an earlier version kept in ``old`` (the model authorizations are in the same folder). A file that ``new`` already has is never
+    replaced, and what was moved does not stay behind: a person who removes their context must not find it again."""
+    files.ensure_private_dir(new)
+    with locks.file_lock(str(new / (FILE + ".lock")), timeout=10.0):
+        for src in sorted(old.iterdir()) if old.is_dir() else ():
+            if src.suffix == ".lock" or src.is_symlink() or not src.is_file():
+                continue
+            if os.path.lexists(new / src.name):
+                logging.getLogger("agentic_os.user_context").warning("%s was not moved: %s is already there and is the one used. Both are kept.", src, new / src.name)
+                continue
+            files.atomic_write(new / src.name, files.read_regular(src))
+            src.unlink()
+
+
 def from_env(env: Optional[Mapping[str, str]] = None) -> UserContextStore:
-    return UserContextStore(default_dir(env))
+    """The store of this installation. In a container image the home folder goes with the container, so it is kept beside the authority database."""
+    values = os.environ if env is None else env
+    home, authority = Path(default_dir(env)), (values.get("AGENTIC_OS_AUTHORITY_DB") or "").strip()
+    if not in_container(env) or (values.get(ENV_DIR) or "").strip() or not posixpath.isabs(authority):
+        return UserContextStore(home)
+    kept = Path(authority).parent / "context"
+    try:
+        _move_in(home, kept)
+    except OSError as e:
+        logging.getLogger("agentic_os.user_context").warning("your context stays in %s: %s cannot be used (%s)", home, kept, type(e).__name__)
+        return UserContextStore(home)
+    return UserContextStore(kept)

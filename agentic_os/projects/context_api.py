@@ -18,6 +18,7 @@ from agentic_os.sidekick.capability import CapabilityRegistry
 from agentic_os.user_context import ContextError, UserContextStore, resolve
 from agentic_os.user_context.model import MAX_ENTRIES, validate_entry
 from agentic_os.user_context.portability import apply_import, export_pack, preview_import
+from agentic_os.user_context.store import in_container
 
 from . import context_policies
 from .desktop_api import TENANT, require_local_person
@@ -123,7 +124,8 @@ def mount(app: Any, *, store: UserContextStore, app_store: Any, registry: Capabi
             counts[e.kind] = counts.get(e.kind, 0) + 1
         from agentic_os.knowledge import capabilities as _kc
         return {**st, "revision": store.revision(), "entries": len(rows), "by_kind": counts, "limit": MAX_ENTRIES, "location": str(store.dir), "knowledge": _kc.report(),
-                "storage_note": "Kept in your own user folder, protected by your operating system's file permissions. It is not encrypted.",
+                "storage_note": ("Kept on this server with its other records" if in_container() else "Kept in your own user folder")
+                + ", protected by your operating system's file permissions. It is not encrypted.",
                 "conflicts": len(store.conflicts()) if store.usable else 0}
 
     @app.get("/api/context/declarations")

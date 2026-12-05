@@ -15,7 +15,7 @@ from fastapi import APIRouter, Body, HTTPException
 from agentic_os.app_kit.route_authz import RoutePolicy as P
 from agentic_os.mission.principal import principal_of_signed_in
 
-from .preauthorization import PreauthorizationError
+from .preauthorization import PreauthorizationError, Reach, reaches
 from .service import GovernedWrites, WriteError
 
 #: a tenant credential needs this among the tenant's ``policy_refs``; the operator and ``admin`` hold everything
@@ -51,15 +51,15 @@ def make_router(writes: GovernedWrites, principal: Callable[[], Optional[str]],
     be a signed-in person."""
     r = APIRouter()
 
-    def require_person() -> Tuple[str, Optional[str], bool]:
-        """(who, the tenant they are limited to or None, whether they may decide)"""
+    def require_person() -> Tuple[str, Reach, bool]:
+        """(who, the tenant or tenants they are limited to or None, whether they may decide)"""
         who = principal()
         if not who:
             raise HTTPException(401, {"error": "principal_required", "detail": "Sign in to Projects to see and decide proposed changes."})
         role, _, tenant = who.partition(":")
         if role in ("approver", "requester") and tenant:
             return who, tenant, role == "approver"
-        return who, None, True
+        return who, writes.reach(who, None), True
 
     def checked(request_id: str) -> str:
         if not _ID.match(request_id):
@@ -72,7 +72,7 @@ def make_router(writes: GovernedWrites, principal: Callable[[], Optional[str]],
         return {"requests": writes.list(tenant=tenant, state=state, limit=limit, for_approver=decides)}
 
     # (declared before /api/writes/{request_id}, which would otherwise take "preauthorizations" for a request id)
-    def person_who_decides() -> Tuple[str, Optional[str]]:
+    def person_who_decides() -> Tuple[str, Reach]:
         who, tenant, decides = require_person()
         if not decides:
             raise HTTPException(403, {"error": "refused", "detail": "this needs an approver credential"})
@@ -89,8 +89,8 @@ def make_router(writes: GovernedWrites, principal: Callable[[], Optional[str]],
         allowed = {"tenant", "agent", "actions", "match", "max_uses", "minutes", "reason", "budget"}
         if set(body) - allowed or not isinstance(body.get("actions"), list) or not isinstance(body.get("agent"), str):
             raise HTTPException(422, {"error": "invalid", "detail": "body: {agent, actions[], max_uses, minutes, reason[, match, tenant]}"})
-        named = str(body.get("tenant") or tenant or "")
-        if tenant is not None and named != tenant:            # a tenant's approver grants for that tenant only
+        named = str(body.get("tenant") or (tenant if isinstance(tenant, str) else tenant[0] if tenant else ""))
+        if not reaches(tenant, named):                        # a person grants for their own tenant only
             raise HTTPException(403, {"error": "refused", "detail": "you can only preauthorize changes of your own tenant"})
         try:
             return writes.preauthorize(tenant=named, requester=body["agent"], actions=body["actions"], match=body.get("match"),
@@ -127,8 +127,9 @@ def make_router(writes: GovernedWrites, principal: Callable[[], Optional[str]],
                 or not isinstance(digest, str) or not _DIGEST.match(digest)):
             raise HTTPException(422, {"error": "invalid", "detail": "body must be {approved: bool, digest: <64 hex>[, attested: bool]}"})
         try:
+            acts_in = writes.get(checked(request_id), tenant=tenant)["tenant"] if isinstance(tenant, tuple) else tenant
             return writes.decide(checked(request_id), approve=approved, digest=digest, approver=who, tenant=tenant, attested=attested,
-                                 principal=principal_of_signed_in(who, tenant, method=_METHOD_OF.get(identified_by() if identified_by else "", "unverified")))
+                                 principal=principal_of_signed_in(who, acts_in, method=_METHOD_OF.get(identified_by() if identified_by else "", "unverified")))
         except WriteError as e:
             raise _http(e)
 

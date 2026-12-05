@@ -1,6 +1,6 @@
 {
  "app": "projects",
- "digest": "sha256:864371a5ca92b23ca524a2cfc05fa99bf4fcd46a1457a17664ed7f0a99f39e96",
+ "digest": "sha256:ed7721eeb9760e26018ef9cecb8acc8c3c4fdc3211453d5210f209156d9ca304",
  "operations": [
   {
    "action": "read",
@@ -1338,6 +1338,11 @@
   {
    "gate": "projects_sign_in",
    "method": "GET",
+   "path": "/api/desktop"
+  },
+  {
+   "gate": "projects_sign_in",
+   "method": "GET",
    "path": "/api/projects"
   },
   {
@@ -1747,7 +1752,7 @@
   "gateway_candidates": 0,
   "operations": 72,
   "reachable_by_external_agents": 46,
-  "routes": 64,
+  "routes": 65,
   "routes_without_a_gate_decision": 0,
   "typed": 0,
   "ui_calls": 0,

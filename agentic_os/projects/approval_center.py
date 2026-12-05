@@ -187,6 +187,10 @@ class ApprovalCenter:
         self.writes, self.hub, self.agent_label = writes, hub, agent_label
         self.proposals = proposals or Proposals()
 
+    def _reach(self, person: Person) -> Any:
+        """Whose governed writes this person has (``GovernedWrites.reach``)."""
+        return self.writes.reach(person.principal, person.tenant)
+
     # ── governed writes ──────────────────────────────────────────────────────────
     def _write_card(self, person: Person, v: Mapping[str, Any]) -> Card:
         app, action, inputs = v["app"], v["action"], v.get("inputs")
@@ -378,7 +382,7 @@ class ApprovalCenter:
     def listing(self, person: Person, *, recent: int = 20) -> Dict[str, Any]:
         waiting, done, problems = [], [], []
         if self.writes is not None:
-            for v in self.writes.list(tenant=person.tenant, limit=200, for_approver=person.role != "requester"):
+            for v in self.writes.list(tenant=self._reach(person), limit=200, for_approver=person.role != "requester"):
                 (waiting if v["state"] == "pending" else done).append(self._write_card(person, v))
         product_cards, problems = self._product_cards(person)
         for c in product_cards:
@@ -397,7 +401,7 @@ class ApprovalCenter:
             from agentic_os.governed_writes.service import WriteError  # noqa: PLC0415
             try:
                 # as in the API: a requester sees what is proposed and its outcome; the exact values are for those who can decide
-                return self._write_card(person, self.writes.get(record_id, tenant=person.tenant, for_approver=person.role != "requester"))
+                return self._write_card(person, self.writes.get(record_id, tenant=self._reach(person), for_approver=person.role != "requester"))
             except WriteError:
                 raise missing from None
         spec = next((s for s in (self.hub.specs() if self.hub is not None else []) if s.id == source), None)
@@ -429,8 +433,10 @@ class ApprovalCenter:
             try:
                 from agentic_os.mission.principal import principal_of_signed_in  # noqa: PLC0415
                 # ``person`` was resolved from this request's signed-in session by the approval pages
-                self.writes.decide(record_id, approve=decision == "approve", digest=digest, approver=person.principal, tenant=person.tenant,
-                                   attested=attested, principal=principal_of_signed_in(person.principal, person.tenant, method="projects-sign-in"))
+                reach = self._reach(person)
+                self.writes.decide(record_id, approve=decision == "approve", digest=digest, approver=person.principal, tenant=reach, attested=attested,
+                                   principal=principal_of_signed_in(person.principal, card.tenant if isinstance(reach, tuple) else reach,
+                                                                    method="projects-sign-in"))
             except WriteError as e:
                 raise DecisionRefused({"not_found": 404, "conflict": 409, "unavailable": 503}.get(e.code, 403), e.detail) from None
         else:

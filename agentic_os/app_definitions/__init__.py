@@ -318,6 +318,10 @@ class AppStore:
             row = self._db.execute("SELECT * FROM apps WHERE tenant=? AND id=? ORDER BY version DESC LIMIT 1", (tenant, app_id)).fetchone()
         return None if row is None else self._row(row)
 
+    def kept_under(self, tenant: str, app_id: str) -> str:
+        """The tenant an application that ``tenant`` installs is kept under (``projects.owner_apps`` reads two as one)."""
+        return tenant
+
     def installed(self, tenant: str) -> List[Dict[str, Any]]:
         with self._lock:
             ids = [r["id"] for r in self._db.execute("SELECT DISTINCT id FROM apps WHERE tenant=? ORDER BY id", (tenant,)).fetchall()]
@@ -452,6 +456,7 @@ def prepare_install(ctx: Any, store: AppStore, inputs: Mapping[str, Any]) -> Dic
         raise NotApplied(f"the definition is not acceptable: {e}") from None
     show = describe(definition, old, ctx.tenant, catalog, store.counts(ctx.tenant, definition["id"]))
     return {"definition_sha256": digest_of(definition), "contracts": contracts_of(definition, catalog), "show": show,
+            "kept_under": store.kept_under(ctx.tenant, definition["id"]),
             "summary": f"Install the application {definition['name']} version {definition['version']}"}
 
 
@@ -505,6 +510,9 @@ def perform_install(store: AppStore, inputs: Mapping[str, Any], footer: str, rid
     try:
         if contracts_of(definition, store.catalog()) != approved.get("contracts"):
             raise NotApplied("a capability changed since the approval: propose the application again")
+        # into the copy that was reviewed, and no other (a proposal from before this was recorded was reviewed against its own tenant's)
+        if store.kept_under(ctx.tenant, definition["id"]) != approved.get("kept_under", ctx.tenant):
+            raise NotApplied(f"{definition['id']} is already installed here, and this proposal was not reviewed against it: propose it again as an update")
         store.install(ctx.tenant, definition, by=ctx.approver)
     except (DefinitionError, KeyError) as e:
         raise NotApplied(f"it was not installed: {e}") from None

@@ -382,6 +382,26 @@ published `v0.4.34` image, with nothing waiting.
 * `deploy/apps` and `deploy/sidekick-devops` no longer have default passwords: follow "Upgrading an existing install" in
   [deploy/apps/README.md](../deploy/apps/README.md) (**not tested**).
 
+### Projects container, from `0.7.0rc1`: copy "Your context" first
+
+`0.7.0rc1` kept "Your context" and the model authorizations in the container's home folder. They are lost when that container is removed.
+The new image keeps them in `context` beside the authority database. With the old container (`OLD`) stopped and **not yet removed**, and its
+state volume (`VOLUME`) mounted at `/state`:
+
+```sh
+docker cp OLD:/home/app/.local/share/io.redevops.agentic-apps/context ./context
+docker run --rm --user 0 -v VOLUME:/state -v "$PWD/context:/old:ro" IMAGE sh -c 'mkdir -p -m 700 /state/context && cp -n /old/* /state/context/; chown -R 10001:10001 /state/context'
+```
+
+`docker cp` fails if nothing was saved there; then there is nothing to copy. `IMAGE` is the new image. Do this before its first start: a file that is
+already in `/state/context` is not replaced.
+
+### Projects server with the one-time link: which applications and proposals you see
+
+You see those of the tenant `local` and of the server's own tenant (`PROJECTS_TENANT`, else `default`). Decide the waiting proposals of any other
+tenant before you upgrade, or with `AGENTIC_OS_LOCAL_CAPABILITY=off` and that tenant's approver credential. If you installed an application again on
+`0.7.0rc1`, both copies are listed; the older one has its tenant after its name.
+
 ### Kubernetes (Helm)
 
 Both charts take the security profile from you, with no default: without it the chart does not render. Each was installed from this
