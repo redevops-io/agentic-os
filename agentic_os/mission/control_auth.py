@@ -11,6 +11,7 @@ import hmac
 import os
 import time
 from dataclasses import dataclass
+from typing import Mapping, Optional
 
 ENV_TOKEN = "AGENTIC_OS_CONTROL_TOKEN"
 ENV_TENANT_TOKENS = "AGENTIC_OS_TENANT_TOKENS"   # "acme=<token>,globex=<token>" -> tenant-scoped callers
@@ -22,8 +23,14 @@ ENV_GATE_READS = "AGENTIC_OS_GATE_READS"          # default ON; "0"/"false"/"off
 CONTROL_HEADER = "X-Control-Token"
 
 
-def configured_token() -> str:
-    return os.environ.get(ENV_TOKEN, "").strip()
+def _env(environ: "Optional[Mapping[str, str]]") -> "Mapping[str, str]":
+    """The token tables are read from ``environ`` when a caller supplies one (the AOS-DD operator file), else from the process
+    environment. Supplying a mapping never writes to ``os.environ``."""
+    return os.environ if environ is None else environ
+
+
+def configured_token(*, environ: "Optional[Mapping[str, str]]" = None) -> str:
+    return _env(environ).get(ENV_TOKEN, "").strip()
 
 
 def bearer_of(authorization: "str | None") -> str:
@@ -63,9 +70,9 @@ class Caller:
     anonymous: bool = False      # True only for the explicit local-development "no credential" caller: it is NOT an authenticated identity
 
 
-def _parse_pairs(env: str) -> "dict[str, str]":
+def _parse_pairs(env: str, *, environ: "Optional[Mapping[str, str]]" = None) -> "dict[str, str]":
     out: dict[str, str] = {}
-    for part in os.environ.get(env, "").split(","):
+    for part in _env(environ).get(env, "").split(","):
         tenant, sep, tok = part.strip().partition("=")
         tenant, tok = tenant.strip(), tok.strip()
         if sep and tenant and tok:
@@ -75,11 +82,11 @@ def _parse_pairs(env: str) -> "dict[str, str]":
     return out
 
 
-def tenant_tokens() -> "dict[str, str]":
+def tenant_tokens(*, environ: "Optional[Mapping[str, str]]" = None) -> "dict[str, str]":
     """Parse ``AGENTIC_OS_TENANT_TOKENS`` (``tenant=token`` pairs; malformed entries are ignored). Raises ConfigError
     if a token is shared by two tenants or equals the admin token (it would silently widen or shadow scope)."""
-    out = _parse_pairs(ENV_TENANT_TOKENS)
-    admin = configured_token()
+    out = _parse_pairs(ENV_TENANT_TOKENS, environ=environ)
+    admin = configured_token(environ=environ)
     seen: dict[str, str] = {}
     for tenant, tok in out.items():
         if tok == admin:
@@ -90,11 +97,11 @@ def tenant_tokens() -> "dict[str, str]":
     return out
 
 
-def approver_tokens() -> "dict[str, str]":
+def approver_tokens(*, environ: "Optional[Mapping[str, str]]" = None) -> "dict[str, str]":
     """Parse ``AGENTIC_OS_APPROVER_TOKENS`` (same ``tenant=token`` shape). Approver tokens must be distinct from the
     admin and tenant tokens and from each other."""
-    out = _parse_pairs(ENV_APPROVER_TOKENS)
-    taken = {configured_token(), *tenant_tokens().values()} - {""}
+    out = _parse_pairs(ENV_APPROVER_TOKENS, environ=environ)
+    taken = {configured_token(environ=environ), *tenant_tokens(environ=environ).values()} - {""}
     seen: set[str] = set()
     for tenant, tok in out.items():
         if tok in taken or tok in seen:
@@ -143,14 +150,14 @@ def tenant_limits(tenant: str) -> "tuple[list[str], float | None]":
     return refs, cap
 
 
-def tenant_expiry(tenant: str) -> "float | None":
+def tenant_expiry(tenant: str, *, environ: "Optional[Mapping[str, str]]" = None) -> "float | None":
     """When this tenant's credentials stop working: epoch seconds from ``expires_at`` in ``AGENTIC_OS_TENANT_LIMITS``
     (an RFC 3339 time WITH its offset, or epoch seconds); ``None`` when the entry sets none. A value that cannot be read
     is ``0.0``, that is already expired: a typo must never turn a temporary credential into a standing one."""
     import json  # noqa: PLC0415
     import math  # noqa: PLC0415
     from datetime import datetime  # noqa: PLC0415
-    raw = os.environ.get(ENV_TENANT_LIMITS, "").strip()
+    raw = _env(environ).get(ENV_TENANT_LIMITS, "").strip()
     if not raw:
         return None
     try:
@@ -172,8 +179,8 @@ def tenant_expiry(tenant: str) -> "float | None":
     return 0.0
 
 
-def tenant_expired(tenant: str, now: "float | None" = None) -> bool:
-    until = tenant_expiry(tenant)
+def tenant_expired(tenant: str, now: "float | None" = None, *, environ: "Optional[Mapping[str, str]]" = None) -> bool:
+    until = tenant_expiry(tenant, environ=environ)
     return until is not None and (time.time() if now is None else now) >= until
 
 
@@ -206,12 +213,14 @@ def credential_of(authorization: "str | None", control_token: "str | None" = Non
     return bearer_of(authorization)
 
 
-def resolve_caller(authorization: "str | None", control_token: "str | None" = None) -> Caller:
+def resolve_caller(authorization: "str | None", control_token: "str | None" = None, *,
+                   environ: "Optional[Mapping[str, str]]" = None) -> Caller:
     """Authenticate the caller credential (``X-Control-Token``, else ``Authorization: Bearer``) against the admin, tenant and approver tokens (constant-time, no early
-    exit). 503 when no token is configured (or the config is invalid); 401 when missing/wrong."""
+    exit). 503 when no token is configured (or the config is invalid); 401 when missing/wrong. ``environ`` supplies the token tables and
+    tenant limits instead of the process environment (see ``_env``)."""
     from fastapi import HTTPException  # noqa: PLC0415
     try:
-        admin, tenants, approvers = configured_token(), tenant_tokens(), approver_tokens()
+        admin, tenants, approvers = configured_token(environ=environ), tenant_tokens(environ=environ), approver_tokens(environ=environ)
     except ConfigError as e:
         raise HTTPException(503, f"endpoints disabled: invalid token configuration ({e})")
     if not admin and not tenants and not approvers:
@@ -231,7 +240,7 @@ def resolve_caller(authorization: "str | None", control_token: "str | None" = No
         # checked here and nowhere else: expired entries stay in the token tables, because other code asks "are there
         # approver tokens?" to switch separation of duty on, and expiry must never switch it off
         try:
-            expired = tenant_expired(found.tenant)
+            expired = tenant_expired(found.tenant, environ=environ)
         except ConfigError as e:
             raise HTTPException(503, f"endpoints disabled: invalid token configuration ({e})")
         if expired:

@@ -42,6 +42,56 @@ def test_the_base_control_plane_path_issues_the_principal_from_the_credential():
     assert os.environ.get("AGENTIC_OS_CONTROL_TOKEN") is None and os.environ.get("AGENTIC_OS_APPROVER_TOKENS") is None      # the process env is left as it was
 
 
+_TOKEN_KEYS = ("AGENTIC_OS_CONTROL_TOKEN", "AGENTIC_OS_TENANT_TOKENS", "AGENTIC_OS_APPROVER_TOKENS")
+
+
+class _GuardedEnviron(dict):
+    """A process environment that fails the test when a token table, or a token value, is written to it (pytest itself
+    writes PYTEST_CURRENT_TEST, which is allowed)."""
+    def __setitem__(self, key, value):
+        if key in _TOKEN_KEYS or any(t in str(value) for t in (TOK_R, TOK_A, TOK_ADMIN)):
+            raise AssertionError(f"os.environ[{key!r}] was written during authentication")
+        super().__setitem__(key, value)
+
+    def _refuse(self, *a, **k):
+        raise AssertionError("os.environ was bulk-modified during authentication")
+    update = setdefault = _refuse
+
+
+def test_authentication_never_writes_the_process_environment(monkeypatch):
+    """The expected tokens reach the base resolver as its own table. Before, they were placed in os.environ for the call,
+    where another thread (or a child started meanwhile) could read them."""
+    for k in _TOKEN_KEYS:
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setattr(os, "environ", _GuardedEnviron(os.environ))
+    a = auth()
+    assert a.authenticate(TOK_R).id == f"requester:{TENANT}"
+    assert a.authenticate(TOK_A).id == f"approver:{TENANT}"
+    assert a.authenticate(TOK_ADMIN).id == "admin"
+    with pytest.raises(AuthenticationFailed):
+        a.authenticate("nope" * 10)
+
+
+def test_process_tokens_do_not_widen_an_operator_file(monkeypatch):
+    """A token configured in the process environment is not accepted by an operator-file authentication: the file's tables
+    replace the environment's, as they did when they were swapped in."""
+    other = "q" * 40
+    monkeypatch.setenv("AGENTIC_OS_TENANT_TOKENS", f"globex={other}")
+    monkeypatch.setenv("AGENTIC_OS_CONTROL_TOKEN", "w" * 40)
+    a = auth()
+    for presented in (other, "w" * 40):
+        with pytest.raises(AuthenticationFailed):
+            a.authenticate(presented)
+    assert a.authenticate(TOK_R).id == f"requester:{TENANT}"
+
+
+def test_tenant_expiry_still_comes_from_the_process_environment(monkeypatch):
+    monkeypatch.setenv("AGENTIC_OS_TENANT_LIMITS", json.dumps({TENANT: {"policy_refs": [], "expires_at": 1}}))
+    with pytest.raises(AuthenticationFailed):
+        auth().authenticate(TOK_R)
+    assert auth().authenticate(TOK_ADMIN).id == "admin"
+
+
 def test_operator_credentials_file_must_be_private(tmp_path):
     p = tmp_path / "ops.json"
     p.write_text(json.dumps({"schema": "aosdd.operators/1", "requester_tokens": {TENANT: TOK_R}, "approver_tokens": {TENANT: TOK_A}}))
