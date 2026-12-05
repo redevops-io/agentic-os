@@ -106,6 +106,32 @@ namespace that should call the runtime. Add those to `networkPolicy.egress.extra
 The runtime needs the control token for any use beyond `/health`: without `runtime.controlTokenSecret` the mutating routes
 answer 503 (fail closed) and the probes still pass.
 
+### Missions under `runtime.profile=production`
+
+The chart puts the authority store, the replay store and the mission event log (`MISSION_EVENT_BACKEND=jsonl`,
+`MISSION_EVENT_PATH=/var/lib/redevops/ledger/missions.jsonl`) on the ledger volume. Every step of a mission is then checked
+against the owner's envelope, and there is none until you issue it. The chart wires the admin token
+(`runtime.controlTokenSecret`), whose missions use the envelope `<tenant>:admin`. A `POST /missions` with that token must
+name `tenant` in its body; without it no envelope applies and the mission fails. Issue the envelope in the runtime pod, which
+already has `AGENTIC_OS_AUTHORITY_DB`:
+
+```bash
+kubectl exec deploy/rr-redevops-runtime -c runtime -- agentic-os authority put-envelope \
+  --tenant acme --principal-id admin \
+  --grant billing.create_subscription --grant support.send_onboarding --grant books.record_revenue --grant compliance.file_consent \
+  --usd 50 --max-actions 200 --days 30
+kubectl exec deploy/rr-redevops-runtime -c runtime -- agentic-os authority list
+kubectl exec deploy/rr-redevops-runtime -c runtime -- agentic-os authority revoke --tenant acme --principal-id admin
+```
+
+The envelope holds exactly what you state:
+- the capabilities you name with `--grant` (a pattern that matches everything needs `--all-capabilities`);
+- a spend ceiling, an action ceiling and a lifetime in days (at most 366), all required;
+- no delegation.
+
+A new `put-envelope` for the same key replaces the previous version. `revoke` is permanent for that key. Replace `rr` with your
+release name. What a restart or a `helm upgrade` does to missions in flight is described in `docs/CONTAINER_IMAGES.md`.
+
 Documented exceptions: the optional ROCm model server (`model.server.securityContext`) does not force `runAsNonRoot` or a
 read-only root filesystem (GPU image whose user and cache paths are not verified); the bundled pgvector runs as the
 postgres user (uid 999), not 10001. The optional `cockpit` image is user-supplied and gets the same defaults (uid 10001,

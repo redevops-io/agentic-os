@@ -19,6 +19,13 @@ Cockpit UI:        kubectl -n {{ .Release.Namespace }} port-forward svc/{{ inclu
 Smoke it:
   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "rr.fullname" . }} {{ .Values.runtime.http.port }}:{{ .Values.runtime.http.port }} &
   curl localhost:{{ .Values.runtime.http.port }}/health
+{{- if eq (include "rr.profile" .) "production" }}
+
+Missions (production): nothing runs until the owner's envelope exists. For the admin token it is <tenant>:admin, and a
+POST /missions must name "tenant". Issue it with, for example:
+  kubectl -n {{ .Release.Namespace }} exec deploy/{{ include "rr.fullname" . }} -c runtime -- agentic-os authority put-envelope \
+    --tenant <tenant> --principal-id admin --grant <capability> --usd <limit> --max-actions <n> --days <d>
+{{- end }}
 
 Security posture of this release (docs/release/CONTAINER_ACCEPTANCE_CRITERIA.md):
   * non-root (uid 10001), all capabilities dropped, no privilege escalation, seccomp RuntimeDefault, read-only root

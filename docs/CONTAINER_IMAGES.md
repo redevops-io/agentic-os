@@ -34,10 +34,66 @@ docker run -d --name control-plane -p 127.0.0.1:8080:8080 \
 curl http://127.0.0.1:8080/health
 ```
 
-For `production`, also set `AGENTIC_OS_AUTHORITY_DB=/data/authority.db` and `AGENTIC_OS_REPLAY_DB=/data/replay.db`. In this image the
-mission service of the built-in pilot operators does not start under `production` (`/missions` answers 404 and the server's log says why);
-`/health`, the fleet and the permissions routes do. The fleet routes answer 503 until `AGENTIC_OS_CONTROL_TOKEN` or `AGENTIC_OS_API_KEY`
-is set. The root `docker-compose.yml` runs the same server from source; its comments describe every setting.
+The fleet routes answer 503 until `AGENTIC_OS_CONTROL_TOKEN` or `AGENTIC_OS_API_KEY` is set. The root `docker-compose.yml` runs the same
+server from source; its comments describe every setting.
+
+### Missions under `production`
+
+From 0.7.0. In `0.7.0rc2` the mission service does not start under `production`: `/missions` answers 404.
+
+Under `production`, `/missions` needs three durable stores on the volume. If one is missing, the mission service does not start, `/missions`
+answers 404, and the server's log names each missing variable. `/health`, the fleet and the permissions routes start either way.
+- **Authority store:** `AGENTIC_OS_AUTHORITY_DB`, the owner's envelopes and what they have used.
+- **Replay store:** `AGENTIC_OS_REPLAY_DB`, single-use approvals.
+- **Mission event log**, one of:
+  - `MISSION_EVENT_BACKEND=jsonl` or `duckdb` with `MISSION_EVENT_PATH`;
+  - `MISSION_EVENT_BACKEND=postgres` with `MISSION_EVENT_DSN`;
+  - the JSONL file in `MISSION_EVENT_LOG`.
+
+```sh
+docker run -d --name control-plane -p 127.0.0.1:8080:8080 \
+  -e AGENTIC_OS_PROFILE=production \
+  -e AGENTIC_OS_HOME=/data -e PERMISSIONS_DIR=/data/permissions \
+  -e AGENTIC_OS_AUTHORITY_DB=/data/authority.db -e AGENTIC_OS_REPLAY_DB=/data/replay.db \
+  -e MISSION_EVENT_BACKEND=jsonl -e MISSION_EVENT_PATH=/data/missions.jsonl \
+  -e AGENTIC_OS_CONTROL_TOKEN="$(openssl rand -hex 32)" \
+  --env-file keys/permissions.env \
+  -v agentic_os_data:/data \
+  ghcr.io/redevops-io/redevops-runtime:<version>
+```
+
+Nothing runs until the owner's envelope exists. Every step of a mission is checked against the envelope of whoever created it:
+- the admin token (`AGENTIC_OS_CONTROL_TOKEN`) uses `<tenant>:admin`, and its `POST /missions` must name `tenant` in the body;
+- a tenant token from `AGENTIC_OS_TENANT_TOKENS` uses `<tenant>:requester:<tenant>`.
+
+Issue the envelope in the container, which already has `AGENTIC_OS_AUTHORITY_DB` (with Compose: `docker compose exec control-plane ...`):
+
+```sh
+docker exec control-plane agentic-os authority put-envelope --tenant acme --principal-id admin \
+  --grant billing.create_subscription --grant support.send_onboarding --grant books.record_revenue --grant compliance.file_consent \
+  --usd 50 --max-actions 200 --days 30
+docker exec control-plane agentic-os authority list
+curl -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"goal":"onboard a customer","template":"onboarding","tenant":"acme"}' http://127.0.0.1:8080/missions
+```
+
+The envelope holds exactly what the command states:
+- the capabilities named by `--grant`; nothing by default, and a pattern that matches every capability needs `--all-capabilities`;
+- the highest risk tier that runs without an approval (`--max-tier`, default 1);
+- a spend ceiling, an action ceiling and a lifetime of at most 366 days, all three required;
+- no delegation.
+
+A capability that always needs an approval (here `compliance.file_consent`) still waits for one: `POST /missions/<id>/approve`.
+A new `put-envelope` for the same key replaces the previous one. `agentic-os authority revoke --tenant acme --principal-id admin` ends it,
+and is permanent for that key. The Helm chart sets all three stores; its README has the `kubectl exec` form.
+
+**After a restart or a `helm upgrade`.** Nothing that was already sent is sent again. Missions do not continue on their own:
+- A mission that was **waiting for an approval** is listed again with its state. It is read-only: approving it answers
+  `403 mission was reconstructed from the log; resuming it needs a resume authorization`. There is no HTTP route for that authorization
+  yet, so create a new mission for the same work.
+- A mission that had **finished** (succeeded, failed or cancelled) is no longer listed, and `GET /missions/<id>` answers 404. Its record
+  stays in the event log.
+- New missions run as before, and the envelope's ceilings keep counting what was already used.
 
 ## The Projects server (`redevops-projects`)
 

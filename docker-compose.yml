@@ -17,9 +17,13 @@ services:
       - AGENTIC_OS_AUTHORITY_DB=${AGENTIC_OS_AUTHORITY_DB:-}
       - AGENTIC_OS_REPLAY_DB=${AGENTIC_OS_REPLAY_DB:-}
       # The mission event log, also required by the production profile (without a durable one the mission service does not start and
-      # /missions answers 404): for example MISSION_EVENT_BACKEND=jsonl and MISSION_EVENT_PATH=/data/missions.jsonl. Empty by default.
+      # /missions answers 404). One of: MISSION_EVENT_BACKEND=jsonl or duckdb with MISSION_EVENT_PATH (a file under /data, for example
+      # /data/missions.jsonl), MISSION_EVENT_BACKEND=postgres with MISSION_EVENT_DSN, or the legacy JSONL file in MISSION_EVENT_LOG.
+      # All empty by default.
       - MISSION_EVENT_BACKEND=${MISSION_EVENT_BACKEND:-}
       - MISSION_EVENT_PATH=${MISSION_EVENT_PATH:-}
+      - MISSION_EVENT_DSN=${MISSION_EVENT_DSN:-}
+      - MISSION_EVENT_LOG=${MISSION_EVENT_LOG:-}
       # What fronts this service, stated rather than assumed (docs/SECURITY_MODEL.md, "Route-policy
       # enforcement does not wait for the profile"). Tracks the same AOS_BIND_ADDR that controls the actual
       # published port above (line 9), so the declaration stays true as an operator changes it: the default

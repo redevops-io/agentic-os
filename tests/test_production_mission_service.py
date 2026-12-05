@@ -118,6 +118,47 @@ def test_production_without_a_durable_store_names_exactly_what_is_missing(stores
         assert "MISSION_EVENT_PATH" in msg
 
 
+@pytest.mark.parametrize("env,named", [
+    ({"MISSION_EVENT_BACKEND": "duckdb", "MISSION_EVENT_PATH": None}, "MISSION_EVENT_PATH is not set"),
+    ({"MISSION_EVENT_BACKEND": "duckdb", "MISSION_EVENT_PATH": ":memory:"}, "MISSION_EVENT_PATH is ':memory:'"),
+    ({"MISSION_EVENT_BACKEND": "jsonl", "MISSION_EVENT_PATH": None}, "MISSION_EVENT_PATH is not set"),
+    ({"MISSION_EVENT_BACKEND": "jsonl", "MISSION_EVENT_PATH": ":memory:"}, "MISSION_EVENT_PATH is ':memory:'"),
+    ({"MISSION_EVENT_BACKEND": "postgres", "MISSION_EVENT_PATH": None}, "MISSION_EVENT_DSN is not set"),
+    ({"MISSION_EVENT_BACKEND": "memory"}, "MISSION_EVENT_BACKEND='memory' is not a durable event log"),
+    ({"MISSION_EVENT_BACKEND": None, "MISSION_EVENT_PATH": None, "MISSION_EVENT_LOG": ":memory:"}, "MISSION_EVENT_LOG is ':memory:'"),
+], ids=["duckdb-no-path", "duckdb-memory", "jsonl-no-path", "jsonl-memory", "postgres-no-dsn", "memory", "legacy-memory"])
+def test_production_refuses_an_event_log_without_its_durable_location(stores, monkeypatch, env, named):
+    for k, v in env.items():
+        if v is None:
+            monkeypatch.delenv(k, raising=False)
+        else:
+            monkeypatch.setenv(k, v)
+    with pytest.raises(ProfileError) as e:
+        build_pilot_runtime()
+    assert named in str(e.value) and "AGENTIC_OS_AUTHORITY_DB" not in str(e.value) and "AGENTIC_OS_REPLAY_DB" not in str(e.value)
+
+
+def test_production_duckdb_with_a_file_is_durable(stores, monkeypatch, tmp_path):
+    pytest.importorskip("duckdb")
+    monkeypatch.setenv("MISSION_EVENT_BACKEND", "duckdb")
+    monkeypatch.setenv("MISSION_EVENT_PATH", str(tmp_path / "missions.duckdb"))
+    rt = build_pilot_runtime()
+    assert type(rt.store).__name__ == "DuckDBEventStore" and (tmp_path / "missions.duckdb").exists()
+
+
+def test_production_legacy_event_log_gets_the_startup_checks(stores, monkeypatch, tmp_path):
+    from agentic_os.mission.service import EventLogUnavailable
+    monkeypatch.delenv("MISSION_EVENT_BACKEND")
+    monkeypatch.delenv("MISSION_EVENT_PATH")
+    monkeypatch.setenv("MISSION_EVENT_LOG", str(tmp_path / "absent" / "legacy.jsonl"))
+    with pytest.raises(EventLogUnavailable) as e:
+        build_pilot_runtime()
+    assert "does not exist" in str(e.value)
+    monkeypatch.setenv("MISSION_EVENT_LOG", str(tmp_path / "legacy.jsonl"))
+    rt = build_pilot_runtime()
+    assert rt.store.check_anchor().ok            # a new legacy log is anchored before its first record
+
+
 def test_the_refusal_says_whether_the_variable_or_the_wiring_is_missing(stores, monkeypatch):
     with pytest.raises(ProfileError) as wired_badly:
         assert_authority(None, where="X")
@@ -202,3 +243,120 @@ def test_the_control_plane_log_names_the_missing_variable(tmp_path, stores):
     assert "MOUNTED False 404" in p.stdout, p.stdout + p.stderr
     line = next(x for x in p.stderr.splitlines() if "mission service is NOT available" in x)
     assert "AGENTIC_OS_REPLAY_DB" in line and "AGENTIC_OS_AUTHORITY_DB" not in line, line
+
+
+# ── the operator's command for the owner's envelope (agentic-os authority) ────────────────────────────────────────
+def cli(*argv: str) -> "tuple[int, str, str]":
+    import contextlib
+    import io
+    from agentic_os.cli import main
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = main(["authority", *argv])
+    return code, out.getvalue(), err.getvalue()
+
+
+ONBOARDING = ("--grant", "billing.create_subscription", "--grant", "support.send_onboarding", "--grant", "books.record_revenue",
+              "--grant", "compliance.file_consent")
+
+
+def test_an_envelope_issued_with_the_cli_runs_a_mission_once(stores):
+    code, out, err = cli("put-envelope", "--tenant", "acme", "--principal-id", "requester:acme", *ONBOARDING,
+                         "--usd", "5", "--max-actions", "20", "--days", "7")
+    assert code == 0, err
+    stored = json.loads(out)
+    assert stored["key"] == KEY and stored["max_actions"] == 20 and not stored["revoked"]
+    assert sorted(g["capability"] for g in stored["grants"]) == sorted(ONBOARDING[1::2])
+    assert 7 * 86400 - 5 < stored["expires_at"] - stored["issued_at"] <= 7 * 86400
+
+    rt, client = service()
+    m = create(client)
+    r = client.post(f"/missions/{m['id']}/approve", json={"node_id": m["pending_human"]["node_id"]}, headers=H)
+    assert r.json()["state"] == "succeeded" and set(dispatches(rt, m["id"]).values()) == {1}
+
+    code, out, _ = cli("list", "--json")
+    assert code == 0 and [r["key"] for r in json.loads(out)] == [KEY]
+    assert cli("revoke", "--tenant", "acme", "--principal-id", "requester:acme")[0] == 0
+    after = create(client)
+    assert after["state"] == "failed" and not dispatches(rt, after["id"])       # revoked: nothing runs
+    code, _, err = cli("put-envelope", "--tenant", "acme", "--principal-id", "requester:acme", *ONBOARDING,
+                       "--usd", "5", "--max-actions", "20", "--days", "7")
+    assert code == 2 and "revoked" in err                                        # a revocation is permanent for the key
+
+
+def test_a_narrow_envelope_does_not_cover_what_it_does_not_name(stores):
+    assert cli("put-envelope", "--tenant", "acme", "--principal-id", "requester:acme", "--grant", "compliance.file_consent",
+               "--usd", "5", "--max-actions", "20", "--days", "1")[0] == 0
+    rt, client = service()
+    m = create(client)
+    assert m["state"] == "failed" and not dispatches(rt, m["id"])
+
+
+def test_the_admin_token_uses_the_tenant_admin_envelope(stores):
+    assert cli("put-envelope", "--tenant", "acme", "--principal-id", "admin", *ONBOARDING, "--usd", "5", "--max-actions", "20",
+               "--days", "1")[0] == 0
+    rt, client = service()
+    A = {"Authorization": f"Bearer {ADMIN}"}
+    r = client.post("/missions", json={"goal": "onboard", "template": "onboarding", "tenant": "acme",
+                                       "policy_refs": GRANTS}, headers=A).json()
+    assert r["state"] == "waiting_human"
+    done = client.post(f"/missions/{r['id']}/approve", json={"node_id": r["pending_human"]["node_id"]}, headers=A).json()
+    assert done["state"] == "succeeded"
+    keyless = client.post("/missions", json={"goal": "onboard", "template": "onboarding", "policy_refs": GRANTS}, headers=A).json()
+    assert keyless["state"] == "failed"                  # an admin mission without a tenant has no envelope key
+
+
+@pytest.mark.parametrize("argv,why", [
+    (("--grant", "billing.*", "--usd", "1", "--max-actions", "1"), "--days"),                       # no lifetime
+    (("--grant", "billing.*", "--usd", "1", "--days", "1"), "--max-actions"),                        # no action ceiling
+    (("--grant", "billing.*", "--max-actions", "1", "--days", "1"), "--usd"),                        # no spend ceiling
+], ids=["no-days", "no-max-actions", "no-usd"])
+def test_the_cli_needs_every_limit_stated(stores, argv, why):
+    with pytest.raises(SystemExit):                                                                  # argparse: a required option
+        cli("put-envelope", "--tenant", "acme", "--principal-id", "requester:acme", *argv)
+
+
+@pytest.mark.parametrize("argv,why", [
+    (("--principal-id", "requester:acme", "--usd", "1", "--max-actions", "1", "--days", "1"), "at least one capability"),
+    (("--principal-id", "requester:acme", "--grant", "*", "--usd", "1", "--max-actions", "1", "--days", "1"), "--all-capabilities"),
+    (("--principal-id", "requester:other", "--grant", "billing.*", "--usd", "1", "--max-actions", "1", "--days", "1"),
+     "belongs to tenant"),
+    (("--principal-id", "approver:acme", "--grant", "billing.*", "--usd", "1", "--max-actions", "1", "--days", "1"),
+     "approver"),
+    (("--principal-id", "someone", "--grant", "billing.*", "--usd", "1", "--max-actions", "1", "--days", "1"), "--principal-id"),
+    (("--principal-id", "admin", "--grant", "billing.*", "--usd", "1", "--max-actions", "1", "--days", "400"), "at most"),
+    (("--principal-id", "admin", "--grant", "billing.*", "--usd", "1", "--max-actions", "1", "--days", "0"), "--days"),
+    (("--principal-id", "admin", "--grant", "billing.*", "--usd", "1", "--max-actions", "0", "--days", "1"), "--max-actions"),
+    (("--principal-id", "admin", "--grant", "billing.*", "--usd", "-1", "--max-actions", "1", "--days", "1"), "--usd"),
+    (("--principal-id", "admin", "--grant", "billing.*", "--usd", "nan", "--max-actions", "1", "--days", "1"), "--usd"),
+    (("--principal-id", "admin", "--grant", "billing.*", "--max-tier", "9", "--usd", "1", "--max-actions", "1", "--days", "1"),
+     "--max-tier"),
+], ids=["no-grant", "wildcard", "other-tenant", "approver", "unknown-principal", "too-long", "no-lifetime", "no-actions",
+        "negative-usd", "nan-usd", "tier"])
+def test_the_cli_refuses_an_envelope_wider_or_vaguer_than_stated(stores, argv, why):
+    code, out, err = cli("put-envelope", "--tenant", "acme", *argv)
+    assert code == 2 and why in err and not out
+    assert json.loads(cli("list", "--json")[1] or "[]") == []
+
+
+def test_the_cli_wildcard_needs_the_explicit_flag_and_the_store(stores, monkeypatch):
+    assert cli("put-envelope", "--tenant", "acme", "--principal-id", "admin", "--grant", "*", "--all-capabilities",
+               "--usd", "1", "--max-actions", "1", "--days", "1")[0] == 0
+    monkeypatch.delenv("AGENTIC_OS_AUTHORITY_DB")
+    code, _, err = cli("list")
+    assert code == 2 and "AGENTIC_OS_AUTHORITY_DB" in err
+
+
+# ── POST /actions/authorize, now mounted in production ─────────────────────────────────────────────────────────────
+def test_actions_authorize_reads_its_body(stores):
+    rt, client = service()
+    no_envelope = client.post("/actions/authorize", headers=H, json={"operator": "agentic-billing",
+                                                                     "capability": "billing.create_subscription", "inputs": {}})
+    assert no_envelope.status_code == 403 and no_envelope.json()["detail"]["rule"] == "no_authority", no_envelope.text
+    mandatory = client.post("/actions/authorize", headers=H, json={"operator": "agentic-compliance",
+                                                                   "capability": "compliance.file_consent"})
+    assert mandatory.status_code == 409 and mandatory.json()["detail"]["rule"] == "mandatory_approval", mandatory.text
+    other = client.post("/actions/authorize", headers=H, json={"operator": "agentic-billing", "tenant": "globex",
+                                                               "capability": "billing.create_subscription"})
+    assert other.status_code == 403
+    assert client.post("/actions/authorize", headers=H, json={"capability": "x"}).status_code == 422     # a missing field is still 422
