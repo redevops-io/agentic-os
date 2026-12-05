@@ -137,3 +137,29 @@ model-provider settings name a key reference (`key_ref`) that cannot be read (re
 * `ConnectionManager` and `ServiceIdentityBroker` keep their secrets in feature namespaces (the connection's domain, `identities`) and read the stores directly; the credential gate does not apply to them there. Through the mission `Executor`, an authority whose tenant is a real tenant is refused for those references (`TENANT_MISMATCH`), because the namespace is not that tenant; making the namespaces per-tenant is a prerequisite for multi-tenant use of these stores.
 * The Windows path-separator case of `parse_ref` (a backslash) is rejected by construction and was analysed with the Windows path rules, not run on a Windows host.
 Tests: `tests/test_read_secret_tenant.py`, `tests/test_credential_gate_shipped_paths.py`, `tests/test_read_secret_review_hardening.py`, `tests/test_llm_key_via_broker.py`.
+
+## What a child process inherits
+
+A child process started with Python's `subprocess` receives the parent's whole environment unless the launch passes `env=`. The platform's
+own secrets are in that environment once `ensure_secrets` has exported them, and so is anything the user or the service manager set.
+
+`agentic_os._platform.child_env.child_environment()` builds a child's environment from an allowlist of names instead of a copy: `PATH`, `HOME`,
+the temporary directory, the locale and time zone, the XDG base directories and, on Windows, the system variables a process needs to start.
+A launch adds the further names it needs with `passthrough=`; a name that looks like a credential, an agent socket (`SSH_AUTH_SOCK`), a
+credential file location (`KUBECONFIG`, `DOCKER_CONFIG`) or a library-injection variable is refused there. A value the child really needs,
+secret or not, is set with `extra=`, so it is visible in the launching code.
+
+These launches use it:
+
+| Launch | Child | What it gets beyond the base names |
+|---|---|---|
+| `secrets.keepassxc` | `keepassxc-cli` | nothing; the master password goes to the CLI on stdin, and the variable that holds it is not passed |
+| `integrations.libreoffice_app` | `soffice` converting a document | nothing |
+| `app_kit.capability_inventory` | the per-app capability probe | `AGENTIC_OS_PERMISSIONS=off`, `PYTHONDONTWRITEBYTECODE`, `PYTHONPATH` |
+
+The contained runners already built their own environment and are unchanged: `mission.membrane` (no ambient variables beyond the ones a
+sandbox names), `knowledge.isolated` (text extraction) and `evidence_query.worker` (an empty environment).
+
+An environment allowlist is not isolation. The child runs as the same user: it can read the user's credential files (`~/.aws`,
+`~/.kube/config`, `~/.docker/config.json`, git credential stores), reach the same sockets and use the same network. The allowlist closes one
+route by which a secret reaches a child, inheritance, and nothing more.

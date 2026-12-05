@@ -35,6 +35,8 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from agentic_os._platform.child_env import child_environment
+
 SCHEMA = "rails.app-capabilities/1"
 HERE = Path(__file__).resolve().parent
 MANIFEST_DIR = HERE / "capability_manifests"
@@ -169,8 +171,8 @@ def read_app(root: Path, app: str) -> Dict[str, Any]:
 
 
 def probe(root: Path, app: str) -> Dict[str, Any]:
-    env = {"HOME": os.environ.get("HOME", "/"), "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-           "AGENTIC_OS_PERMISSIONS": "off", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": str(root)}
+    env = child_environment(extra={"AGENTIC_OS_PERMISSIONS": "off", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": str(root)})
+    env.setdefault("HOME", "/")
     run = subprocess.run([sys.executable, "-m", __spec__.name if __spec__ else "agentic_os.app_kit.capability_inventory",
                           "--read", app], cwd=str(root), env=env, capture_output=True, text=True, timeout=180)
     line = next((x[1:] for x in run.stdout.splitlines() if x.startswith(_RECORD)), None)
