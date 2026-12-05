@@ -139,7 +139,6 @@ def test_production_refuses_an_event_log_without_its_durable_location(stores, mo
 
 
 def test_production_duckdb_with_a_file_is_durable(stores, monkeypatch, tmp_path):
-    pytest.importorskip("duckdb")
     monkeypatch.setenv("MISSION_EVENT_BACKEND", "duckdb")
     monkeypatch.setenv("MISSION_EVENT_PATH", str(tmp_path / "missions.duckdb"))
     rt = build_pilot_runtime()
