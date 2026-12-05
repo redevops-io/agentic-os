@@ -1685,7 +1685,9 @@ def authority_from_env() -> "AuthorityGuard | None":
     path = os.environ.get(ENV_DB, "").strip()
     if not path:
         if authority_required():
-            raise RuntimeError(f"production profile but {ENV_DB} is not set: refusing to run without durable authority")
+            from .profile import ProfileError  # noqa: PLC0415 - a RuntimeError, as before
+            raise ProfileError(f"AGENTIC_OS_PROFILE=production but {ENV_DB} is not set (set it to a file on durable storage): "
+                               "refusing to run without durable authority")
         return None
     return AuthorityGuard(SqliteEnvelopeStore(path), SqliteLedger(path + ".usage"))
 

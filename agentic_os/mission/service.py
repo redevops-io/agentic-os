@@ -6,6 +6,8 @@ LocalOperatorClient) with the env-selected planner. `mount(app)` adds the `/miss
 """
 from __future__ import annotations
 
+import os
+
 from .api import build_router, build_capabilities_router, build_cockpit_router
 from .executor import Executor
 from .factory import default_planner
@@ -13,7 +15,7 @@ from .integrity import LogIntegrityError, LogUnverifiedError
 from .operator_sdk import LocalOperatorClient
 from .planner import Planner
 from .runtime import MissionRuntime
-from .event_backends import build_event_store
+from .event_backends import build_durable_event_store, build_event_store
 from . import pilots
 
 
@@ -21,8 +23,10 @@ class EventLogUnavailable(RuntimeError):
     """The configured event log could not be opened. The text never repeats a database driver's message: it can hold the connection string."""
 
 
-def _open_event_log(store_path: "str | None"):
+def _open_event_log(store_path: "str | None", *, durable: bool = False):
     try:
+        if durable and os.environ.get("MISSION_EVENT_BACKEND", "").strip():
+            return build_durable_event_store(store_path)     # an explicit backend: the fail-closed production selector (no memory)
         return build_event_store(store_path)
     except Exception as e:  # noqa: BLE001 - any driver's error
         ours = isinstance(e, (ImportError, LogIntegrityError)) or type(e) in (RuntimeError, ValueError)
@@ -31,16 +35,39 @@ def _open_event_log(store_path: "str | None"):
         raise EventLogUnavailable(f"the mission event log could not be opened: {why}") from None
 
 
-def build_pilot_runtime(store_path: str | None = None, planner: Planner | None = None, service_resume=None) -> MissionRuntime:
+def build_pilot_runtime(store_path: str | None = None, planner: Planner | None = None, service_resume=None,
+                        authority=None) -> MissionRuntime:
+    """The pilot runtime.
+
+    In the production profile the runtime is given the durable authority guard (store and ledger in ``AGENTIC_OS_AUTHORITY_DB``,
+    built by ``authority_from_env`` exactly as the Fleet and the agent gateway build theirs) unless one is passed, and its event
+    log must be durable too: ``MISSION_EVENT_BACKEND`` (jsonl with ``MISSION_EVENT_PATH``, duckdb, or postgres with
+    ``MISSION_EVENT_DSN``; opened by the fail-closed ``build_durable_event_store``), the JSONL file in ``MISSION_EVENT_LOG``, or
+    ``store_path``. When anything is missing it refuses to start and names every variable that is not set.
+
+    Other profiles are unchanged: no guard is wired, and the in-process pilot operators run under a named test policy."""
+    from .authority_policy import AuthorityTestPolicy  # noqa: PLC0415
+    from .profile import ProfileError, is_production, missing_durable_stores  # noqa: PLC0415
+    production = is_production()
+    if production:
+        missing = missing_durable_stores()
+        if not (store_path or any(os.environ.get(v, "").strip() for v in ("MISSION_EVENT_BACKEND", "MISSION_EVENT_LOG"))):
+            missing.append("MISSION_EVENT_BACKEND (jsonl with MISSION_EVENT_PATH, duckdb, or postgres with MISSION_EVENT_DSN)")
+        if missing:
+            raise ProfileError(f"the mission service: AGENTIC_OS_PROFILE=production requires a durable authority store, replay store and "
+                               f"event log, and {' and '.join(missing)} {'is' if len(missing) == 1 else 'are'} not set (each on durable "
+                               "storage); refusing to run missions without enforceable authority")
+        if authority is None:
+            from .authority import authority_from_env  # noqa: PLC0415
+            authority = authority_from_env()
     operators = pilots.build_pilot_operators()
     registry = pilots.build_pilot_registry(operators)
     client = LocalOperatorClient(operators)
-    from .authority_policy import AuthorityTestPolicy  # noqa: PLC0415
-    from .profile import is_production  # noqa: PLC0415
     # the pilot operators are in-process stubs: outside production the runtime declares that, by name (an owner's envelope is the only authority in production)
-    policy = None if is_production() else AuthorityTestPolicy.allow_all("pilot-operators", "in-process stub pilot operators; no external system is touched")
-    return MissionRuntime(registry, Executor(client), store=_open_event_log(store_path),
-                          planner=planner or default_planner(), service_resume=service_resume, test_policy=policy)
+    policy = None if production else AuthorityTestPolicy.allow_all("pilot-operators", "in-process stub pilot operators; no external system is touched")
+    return MissionRuntime(registry, Executor(client), store=_open_event_log(store_path, durable=production),
+                          planner=planner or default_planner(), service_resume=service_resume, test_policy=policy,
+                          authority=authority)
 
 
 class RehydrateFailed(RuntimeError):

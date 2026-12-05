@@ -121,6 +121,16 @@ side effects in `development` without an envelope or a test policy; an install t
 Official production deployments must set `AGENTIC_OS_PROFILE=production` explicitly; the Compose file passes the variable
 through to every service that decides authority (empty means development).
 
+**The control plane's mission service (`/missions`) in production.** It is built with the durable guard from
+`AGENTIC_OS_AUTHORITY_DB` (store and ledger, the same wiring as the Fleet and the agent gateway) and needs three more things on durable
+storage: `AGENTIC_OS_REPLAY_DB`, and a durable event log, `MISSION_EVENT_BACKEND` (`jsonl` with `MISSION_EVENT_PATH`, `duckdb`, or
+`postgres` with `MISSION_EVENT_DSN`) or the JSONL file in `MISSION_EVENT_LOG`. When one is missing the mission service does not start, the
+log names every missing variable, and `/missions` answers 404; the rest of the control plane starts. A mission created over HTTP carries
+the authenticated principal behind the credential, and its actions are authorized by the owner's envelope stored under
+`<tenant>:<principal id>` (for example `acme:requester:acme` for the tenant token of `acme`, or `acme:admin` for the admin token creating
+a mission for `acme`). Without such an envelope a side-effecting node is refused (`AuthorityDeclined`) and the mission fails.
+Tests: `tests/test_production_mission_service.py`.
+
 ### Route-policy enforcement does not wait for the profile
 
 A profile asks for provisioning a deployment may not have done yet (a durable authority store, an owner envelope), and

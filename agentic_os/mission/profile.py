@@ -86,8 +86,24 @@ def assert_authority(guard, *, where: str) -> None:
     """Fail startup (or the call) in production unless a durable guard is wired. Never raises otherwise."""
     announce(where, guard)
     if profile() == PRODUCTION and (guard is None or not getattr(guard, "durable", False)):
-        raise ProfileError(f"{where}: {ENV_PROFILE}=production requires a durable authority store, guard and ledger "
-                           f"(set AGENTIC_OS_AUTHORITY_DB); refusing to run without enforceable authority")
+        raise ProfileError(f"{where}: {ENV_PROFILE}=production requires a durable authority store, guard and ledger, and "
+                           f"{_authority_gap(guard)}; refusing to run without enforceable authority")
+
+
+def _authority_gap(guard) -> str:
+    """What is actually missing, so the refusal never tells an operator to set a variable that is already set."""
+    if guard is not None:
+        return f"the authority guard it was given ({type(guard).__name__}) is not durable"
+    if not os.environ.get("AGENTIC_OS_AUTHORITY_DB", "").strip():
+        return "AGENTIC_OS_AUTHORITY_DB is not set (set it to a file on durable storage)"
+    return ("AGENTIC_OS_AUTHORITY_DB is set but no authority guard was passed to this component "
+            "(the code that builds it did not wire the guard)")
+
+
+def missing_durable_stores(env=None) -> list:
+    """The durable-store variables the production profile needs that are not set, in a fixed order."""
+    e = os.environ if env is None else env
+    return [v for v in ("AGENTIC_OS_AUTHORITY_DB", "AGENTIC_OS_REPLAY_DB") if not (e.get(v, "") or "").strip()]
 
 
 def status(guard=None, *, replay_durable: "bool | None" = None) -> dict:
