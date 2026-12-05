@@ -29,14 +29,14 @@ Needs Python 3.11+, [`uv`](https://docs.astral.sh/uv/) and `git`. No model key i
 
 ```bash
 git clone https://github.com/redevops-io/agentic-os && cd agentic-os
-git checkout v0.4.34                  # install from a tag; no ReDevOps package is published on PyPI
+git checkout v0.7.0                   # install from a tag; no ReDevOps package is published on PyPI
 uv sync                               # or: pip install -e .
 uv run agentic-os modules             # lists the 22 modules in modules.yaml (no network, no key)
 ```
 
 Next steps (need Docker and your own model endpoints): the container steps in [Quickstart](#quickstart) below, then
-`curl localhost:8080/health`. The 22-module output and the container steps were run at `v0.4.34` on 2026-12-03
-(Linux, arm64).
+`curl localhost:8080/health`. The 22-module output and the container steps were run at `v0.7.0` on 2026-12-05
+(macOS arm64; the containers on Linux arm64).
 
 ## Evidence
 
@@ -174,7 +174,7 @@ Ownership of each concern (interfaces, persistence, authorization, model routing
 ## Quickstart
 
 ```bash
-git clone --branch v0.4.34 https://github.com/redevops-io/agentic-os && cd agentic-os
+git clone --branch v0.7.0 https://github.com/redevops-io/agentic-os && cd agentic-os
 cp .env.example .env          # set your model endpoints + (optional) premium keys
 make install                  # uv sync
 agentic-os modules            # list the module catalog
@@ -186,27 +186,24 @@ agentic-os approvals          # review anything waiting on you
 Or run the whole control plane in a container:
 
 ```bash
-# in the same checkout, with .env as above. At v0.4.34 this publishes port 8080 on all interfaces.
+# in the same checkout, with .env as above. This publishes port 8080 on 127.0.0.1 only (AOS_BIND_ADDR changes it).
 cp config.example.yaml config.yaml
 make permissions-key          # writes ~/.config/agentic-os/permissions.env
-# the image needs an explicit profile; development = evaluation, authority is not enforced
-printf 'services:\n  control-plane:\n    environment:\n      - AGENTIC_OS_PROFILE=development\n' > docker-compose.override.yml
-docker compose --env-file .env --env-file ~/.config/agentic-os/permissions.env up -d   # control plane on :8080
+# the compose file has no default profile; development = evaluation, authority is not enforced
+AGENTIC_OS_PROFILE=development docker compose --env-file .env --env-file ~/.config/agentic-os/permissions.env up -d   # control plane on :8080
 curl localhost:8080/health
 ```
 
-Those steps are for the pinned tag. From `v0.7.0rc1` on, the root compose file takes the profile from
-you and has no default, so compose stops until you state `AGENTIC_OS_PROFILE` in place of the override file, for example
-`AGENTIC_OS_PROFILE=development docker compose --env-file .env --env-file ~/.config/agentic-os/permissions.env up -d`.
-`development` is an evaluation without the production requirements. For anything that acts on real systems use
-`production` and set `AGENTIC_OS_AUTHORITY_DB=/data/authority.db` and `AGENTIC_OS_REPLAY_DB=/data/replay.db`
-([docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md)). Upgrading an existing install: [docs/UPGRADING.md](docs/UPGRADING.md).
+Without `AGENTIC_OS_PROFILE` compose stops and says what to set. `development` is an evaluation without the production
+requirements. For anything that acts on real systems use `production` and set `AGENTIC_OS_AUTHORITY_DB=/data/authority.db`,
+`AGENTIC_OS_REPLAY_DB=/data/replay.db`, `MISSION_EVENT_BACKEND=jsonl` and `MISSION_EVENT_PATH=/data/missions.jsonl`
+([docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md), [docs/CONTAINER_IMAGES.md](docs/CONTAINER_IMAGES.md)). Upgrading an existing install: [docs/UPGRADING.md](docs/UPGRADING.md).
 
 Or self-host just the **Projects + Sidekick** app (UI + API on one origin — needs Python 3.11+ and Git):
 
 ```bash
 # Not on PyPI: no ReDevOps package is published there. Install from a git tag (needs git on PATH):
-pip install 'agentic-os[projects] @ git+https://github.com/redevops-io/agentic-os.git@v0.4.34'   # add [office] for the productivity plane
+pip install 'agentic-os[projects] @ git+https://github.com/redevops-io/agentic-os.git@v0.7.0'   # add [office] for the productivity plane
 agentic-os-projects                   # serves the Projects UI + API on :8787
 # hosted reference: https://demo.redevops.io/projects  (a public demo; not verified here)
 ```
