@@ -158,3 +158,29 @@ def test_resume_then_concurrent_approvals_dispatch_once(tmp_path, tokens):
     for t in ts:
         t.join(20)
     assert svc.rec.calls.count(CONSENT) == 1 and codes.count(200) >= 1 and all(n == 1 for n in Counter(svc.rec.calls).values())
+
+
+# Round 2: a failed drive answers without the exception's text (it can carry connection details); the server log has it
+@pytest.mark.parametrize("exc", ["runtime", "authority_integrity"])
+def test_a_failed_drive_does_not_echo_the_exception_text(tmp_path, monkeypatch, tokens, caplog, exc):
+    from agentic_os.mission.authority import AuthorityIntegrityError
+    w, rt, m = _stopped_between_steps(tmp_path, monkeypatch)
+    rt = w.boot()
+    rt.rehydrate(m.id)
+    secret = "postgresql://svc:synthetic-pw-7f3a@db.internal:5432/aos"
+    err = RuntimeError(f"connection to {secret} failed") if exc == "runtime" else AuthorityIntegrityError(f"store {secret} damaged")
+
+    def boom(mid):
+        raise err
+    rt._run_locked = boom
+    with caplog.at_level("ERROR"):
+        r = client(rt).post(f"/missions/{m.id}/resume", json={"tenant": "acme"}, headers=hdr(ADMIN))
+    assert r.status_code == 500 and type(err).__name__ in r.json()["detail"] and "nothing was sent" in r.json()["detail"]
+    assert "synthetic-pw-7f3a" not in r.text and "db.internal" not in r.text
+    assert any(rec.exc_info and rec.exc_info[1] is err for rec in caplog.records)          # the full exception is in the server log
+    assert count(rt, m.id, "ReplayAuthorizationWithdrawn") == 1
+
+
+def test_the_withdrawal_is_shown_as_a_replay_event():
+    from agentic_os.drilldown.fold import category_of
+    assert category_of("ReplayAuthorizationWithdrawn") == category_of("ReplayRefused") == "replay"

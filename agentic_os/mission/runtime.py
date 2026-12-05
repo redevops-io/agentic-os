@@ -54,7 +54,7 @@ from .context_view import epoch_from_refs, plan_fingerprint
 from .policy import MissionPolicy
 from .authority import SelectorError
 from .authority_policy import AuthorityTestPolicy
-from .integrity import IntegrityError, LogUnverifiedError, require_integrity
+from .integrity import IntegrityError, LogIntegrityError, LogUnverifiedError, require_integrity
 from .principal import ALL_TENANTS, AuthenticatedPrincipal, PrincipalError, PrincipalRequired, default_issuer
 
 import hashlib as _hashlib
@@ -3610,12 +3610,15 @@ class MissionRuntime:
             except Exception as e:
                 sent = [ev.payload.get("node_id", "") for ev in list(self.store.for_mission(mission_id))[seen:]
                         if ev.type in ("NodeDispatched", "BranchStarted")]
+                # the full exception goes to the server log only: a driver's message can carry connection details
+                import logging as _logging  # noqa: PLC0415
+                _logging.getLogger(__name__).exception("mission %s: driving it after a resume failed; the resume is withdrawn", mission_id)
                 self._withdraw_resume_grant(mission_id, who, f"driving the mission failed: {type(e).__name__}")
-                if isinstance(e, IntegrityError):              # the log or a store refuses: answered as such (409), grant withdrawn
+                if isinstance(e, LogIntegrityError):           # the mission log refuses: the service answers it as such (409)
                     raise
                 said = (f"step(s) {', '.join(sent)} were sent before the failure: a new resume parks any without an outcome for "
                         "reconciliation, it never sends them again" if sent else "nothing was sent")
-                raise ResumeDriveFailed(f"{mission_id}: driving the mission failed ({type(e).__name__}: {e}); the resume was withdrawn "
+                raise ResumeDriveFailed(f"{mission_id}: driving the mission failed ({type(e).__name__}); the resume was withdrawn "
                                         f"and can be asked for again; {said}", sent) from e
             return self._resume_report(mission_id, g, granted_now=True)
 

@@ -107,7 +107,7 @@ and is permanent for that key. The Helm chart sets all three stores; its README 
   works as before. A mission an operator paused stays paused; only the operator's resume control continues it. Any other mission continues
   at once; if that fails, the answer is 500, says whether a step was already sent, and the resume can be asked for again. The answer's `resume` field says what happens next: the
   approval it waits for, the steps not done yet, and the steps waiting for reconciliation. Sending the request again while the resume lasts
-  returns the same answer and changes nothing.
+  returns the same answer and grants nothing again.
   - A step with a `NodeDispatched` event and no `NodeSucceeded` was sent and may have taken effect (for example, the service was stopped while
     the provider handled it). The resume never sends it again: it waits for reconciliation. Check it with the provider, then answer with
     `POST /missions/<id>/reconcile`.

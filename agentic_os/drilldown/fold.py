@@ -72,7 +72,7 @@ _CATEGORY = {
     "verification": ("VerificationRecorded", "VerificationFailed", "VerificationOverridden", "VerificationRejected"),
     "world": ("ObservationWritten", "BeliefDisputed", "BeliefResolved"),
     "evidence": ("ClaimRaised", "EvidenceRecorded"),
-    "replay": ("ReplayAuthorized", "ReplayRefused", "ReplayDivergence"),
+    "replay": ("ReplayAuthorized", "ReplayRefused", "ReplayDivergence", "ReplayAuthorizationWithdrawn"),
 }
 CATEGORY_OF = {t: c for c, ts in _CATEGORY.items() for t in ts}
 
