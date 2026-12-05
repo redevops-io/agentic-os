@@ -125,11 +125,11 @@ kubectl exec deploy/rr-redevops-runtime -c runtime -- agentic-os authority revok
 ```
 
 The envelope holds exactly what you state:
-- the capabilities you name with `--grant` (a pattern that matches everything needs `--all-capabilities`);
+- the capabilities you name with `--grant` (a pattern with no literal prefix before its first wildcard, such as `*.*` or `[a-z]*`, needs `--all-capabilities`);
 - a spend ceiling, an action ceiling and a lifetime in days (at most 366), all required;
 - no delegation.
 
-A new `put-envelope` for the same key replaces the previous version. `revoke` is permanent for that key. Replace `rr` with your
+A `put-envelope` for a key that already has one is refused unless `--replace` is given (it then names the version it replaces). `revoke` is permanent for that key. Replace `rr` with your
 release name. What a restart or a `helm upgrade` does to missions in flight is described in `docs/CONTAINER_IMAGES.md`.
 
 Documented exceptions: the optional ROCm model server (`model.server.securityContext`) does not force `runAsNonRoot` or a

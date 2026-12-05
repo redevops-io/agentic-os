@@ -26,41 +26,61 @@ class EventLogUnavailable(RuntimeError):
 _EVENT_LOG_CHOICE = "MISSION_EVENT_BACKEND (jsonl with MISSION_EVENT_PATH, duckdb with MISSION_EVENT_PATH, or postgres with MISSION_EVENT_DSN)"
 
 
+def _event_log_location(store_path: "str | None") -> "tuple[str, str, str]":
+    """``(backend, file path, the variable it came from)`` for the mission event log, every value stripped. The path is '' for
+    postgres or when none is configured."""
+    env = os.environ
+
+    def val(name: str) -> str:
+        return (env.get(name, "") or "").strip()
+
+    backend = val("MISSION_EVENT_BACKEND").lower()
+    sources = [("store_path", (store_path or "").strip())]
+    if not backend:
+        sources.append(("MISSION_EVENT_LOG", val("MISSION_EVENT_LOG")))
+    elif backend == "jsonl":
+        sources += [("MISSION_EVENT_PATH", val("MISSION_EVENT_PATH")), ("MISSION_EVENT_LOG", val("MISSION_EVENT_LOG"))]
+    elif backend == "duckdb":
+        sources.append(("MISSION_EVENT_PATH", val("MISSION_EVENT_PATH")))
+    for name, path in sources:
+        if path:
+            return backend, path, name
+    return backend, "", ""
+
+
 def _event_log_gap(store_path: "str | None") -> "str | None":
     """Production: what keeps the configured mission event log from being durable, naming the variable to set; None when it is.
 
-    Every backend needs its own durable location: jsonl and duckdb a file (``MISSION_EVENT_PATH``, or ``store_path``; never
-    ``:memory:``), postgres a DSN (``MISSION_EVENT_DSN``). Without a backend, the legacy JSONL file in ``MISSION_EVENT_LOG`` (or
-    ``store_path``) is accepted and opened with the same checks as ``jsonl``."""
-    env = os.environ
-    backend = (env.get("MISSION_EVENT_BACKEND", "") or "").strip().lower()
-    path = (store_path or env.get("MISSION_EVENT_PATH", "") or "").strip()
-    if not backend:
-        legacy = (store_path or env.get("MISSION_EVENT_LOG", "") or "").strip()
-        if not legacy:
-            return f"{_EVENT_LOG_CHOICE} is not set"
-        return "MISSION_EVENT_LOG is ':memory:', which is not durable" if legacy == ":memory:" else None
-    if backend == "jsonl":
-        path = path or (env.get("MISSION_EVENT_LOG", "") or "").strip()
-    if backend in ("jsonl", "duckdb"):
-        if not path:
-            return f"MISSION_EVENT_PATH is not set (the {backend} event log file for MISSION_EVENT_BACKEND={backend})"
-        if path == ":memory:":
-            return f"MISSION_EVENT_PATH is ':memory:', which is not durable (name a {backend} event log file)"
-        return None
+    Every backend needs its own durable location: jsonl and duckdb an absolute file path (``MISSION_EVENT_PATH``, or ``store_path``;
+    never ``:memory:``), postgres a DSN (``MISSION_EVENT_DSN``). Without a backend, the legacy JSONL file in ``MISSION_EVENT_LOG`` (or
+    ``store_path``) is accepted, under the same rules, and opened with the same checks as ``jsonl``. A relative path is refused: it
+    would put the log in the server's working directory, off the durable volume."""
+    backend, path, source = _event_log_location(store_path)
     if backend == "postgres":
-        return None if (env.get("MISSION_EVENT_DSN", "") or "").strip() else \
+        return None if (os.environ.get("MISSION_EVENT_DSN", "") or "").strip() else \
             "MISSION_EVENT_DSN is not set (the database for MISSION_EVENT_BACKEND=postgres)"
-    return f"MISSION_EVENT_BACKEND={backend!r} is not a durable event log (use jsonl, duckdb or postgres)"
+    if backend not in ("", "jsonl", "duckdb"):
+        return f"MISSION_EVENT_BACKEND={backend!r} is not a durable event log (use jsonl, duckdb or postgres)"
+    if not path:
+        if not backend:
+            return f"{_EVENT_LOG_CHOICE} is not set"
+        return f"MISSION_EVENT_PATH is not set (the {backend} event log file for MISSION_EVENT_BACKEND={backend})"
+    if path == ":memory:":
+        return f"{source} is ':memory:', which is not durable (name a {backend or 'jsonl'} event log file)"
+    if not os.path.isabs(path):
+        return f"{source} is not an absolute path ({path!r}): name the event log file on the durable volume, for example /data/missions.jsonl"
+    return None
 
 
 def _open_event_log(store_path: "str | None", *, durable: bool = False):
     try:
         if durable:
-            if os.environ.get("MISSION_EVENT_BACKEND", "").strip():
-                return build_durable_event_store(store_path)     # an explicit backend: the fail-closed production selector (no memory)
+            backend, path, _ = _event_log_location(store_path)
+            if backend:
+                # an explicit backend: the fail-closed production selector (no memory), given the checked, stripped path
+                return build_durable_event_store(path or None)
             from .event_backends import _production_log  # noqa: PLC0415 - the legacy file gets the same startup checks as jsonl
-            return _production_log(store_path or os.environ.get("MISSION_EVENT_LOG", "").strip())
+            return _production_log(path)
         return build_event_store(store_path)
     except Exception as e:  # noqa: BLE001 - any driver's error
         ours = isinstance(e, (ImportError, LogIntegrityError)) or type(e) in (RuntimeError, ValueError)

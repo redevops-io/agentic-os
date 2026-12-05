@@ -14,7 +14,9 @@ agent's:
 The envelope holds exactly what the command states and nothing more: the capabilities named by ``--grant`` (no default, and a
 pattern that matches every capability only with ``--all-capabilities``), each at the highest risk tier ``--max-tier`` (default 1), a
 spend and an action ceiling that must be given, a lifetime in days that must be given (at most 366), no delegation and no children.
-A new ``put-envelope`` for the same key replaces the previous one (each version is kept for audit). ``revoke`` is permanent for that
+A pattern counts as matching every capability when it has no literal text before its first wildcard (``*.*``, ``[a-z]*``) or when it
+matches every capability the mission service knows. A key that already has an envelope is refused unless ``--replace`` is given;
+replacing says which version it replaces, and every version is kept for audit. ``revoke`` is permanent for that
 key: a revoked key is refused by the server from then on and ``put-envelope`` refuses it too.
 """
 from __future__ import annotations
@@ -66,8 +68,59 @@ def _check_identity(tenant: str, principal_id: str) -> None:
         raise EnvelopeRefused(f"--principal-id {principal_id!r} belongs to tenant {of!r}, not {tenant!r}")
 
 
+_WILDCARDS = "*?["
+
+
+def literal_prefix(pattern: str) -> str:
+    """The part of a capability pattern before its first wildcard character (``*``, ``?`` or ``[``)."""
+    for i, ch in enumerate(pattern):
+        if ch in _WILDCARDS:
+            return pattern[:i]
+    return pattern
+
+
+def match_all_reason(pattern: str, known: "List[str] | None" = None) -> str:
+    """Why this pattern counts as granting every capability ('' when it does not). A pattern without a literal prefix (``*``,
+    ``*.*``, ``[a-z]*``, ``?*``...) matches arbitrary names, so it is treated as match-all whatever its text; so is one that
+    matches every capability the mission service knows."""
+    from fnmatch import fnmatchcase  # noqa: PLC0415 - the matcher the authority guard uses
+    if any(ch in _WILDCARDS for ch in pattern) and not literal_prefix(pattern):
+        return "it has no literal prefix before its first wildcard, so it matches arbitrary capability names"
+    if known and len(known) > 1 and all(fnmatchcase(k, pattern) for k in known):
+        return f"it matches every one of the {len(known)} capabilities the mission service knows"
+    return ""
+
+
+def known_capabilities() -> List[str]:
+    """The capability names of the mission service's registry (the in-process pilot operators).
+
+    Building the operators would open the replay and authority stores named in the environment; only their manifests are needed
+    here, so they are built with those settings hidden (test profile, no stores) and logging muted, and the environment is restored."""
+    import logging  # noqa: PLC0415
+    hidden = ("AGENTIC_OS_PROFILE", "AGENTIC_OS_REQUIRE_AUTHORITY", "AGENTIC_OS_AUTHORITY_DB", "AGENTIC_OS_REPLAY_DB",
+              "AGENTIC_OS_REQUIRE_DURABLE_REPLAY")
+    saved = {k: os.environ.get(k) for k in hidden}
+    previous_disable = logging.root.manager.disable
+    try:
+        for k in hidden:
+            os.environ.pop(k, None)
+        os.environ["AGENTIC_OS_PROFILE"] = "test"
+        logging.disable(logging.CRITICAL)
+        from .pilots import build_pilot_registry  # noqa: PLC0415
+        return sorted(spec.name for spec in build_pilot_registry().all())
+    except Exception:  # noqa: BLE001 - the textual rule still applies without it
+        return []
+    finally:
+        logging.disable(previous_disable)
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
 def put_envelope(db: Optional[str], *, tenant: str, principal_id: str, grants: List[str], usd: float, max_actions: int, days: float,
-                 max_tier: int = 1, all_capabilities: bool = False, now: Optional[float] = None) -> dict:
+                 max_tier: int = 1, all_capabilities: bool = False, replace: bool = False, now: Optional[float] = None) -> dict:
     """Write the owner's envelope for ``<tenant>:<principal id>`` and return what was stored (no secrets)."""
     from .authority import AuthorityEnvelope, AutonomyBudget, Grant, SelectorError, SqliteEnvelopeStore  # noqa: PLC0415
     _check_identity(tenant, principal_id)
@@ -77,9 +130,13 @@ def put_envelope(db: Optional[str], *, tenant: str, principal_id: str, grants: L
         raise EnvelopeRefused("name at least one capability with --grant: an envelope grants nothing by default")
     if len(set(caps)) != len(caps):
         raise EnvelopeRefused("a capability is named twice")
-    for c in caps:
-        if not c.strip("*?") and not all_capabilities:
-            raise EnvelopeRefused(f"--grant {c!r} matches every capability: add --all-capabilities to state that on purpose")
+    if not all_capabilities:
+        known = known_capabilities()
+        for c in caps:
+            why = match_all_reason(c, known)
+            if why:
+                raise EnvelopeRefused(f"--grant {c!r} grants every capability ({why}): name the capabilities, or add "
+                                      "--all-capabilities to state that on purpose")
     if not (isinstance(max_tier, int) and 0 <= max_tier <= 3):
         raise EnvelopeRefused("--max-tier is 0 (reads only), 1 (reversible side effects), 2 or 3")
     if not (usd == usd and 0 <= usd < float("inf")):
@@ -97,6 +154,10 @@ def put_envelope(db: Optional[str], *, tenant: str, principal_id: str, grants: L
     if store.is_revoked(key):
         raise EnvelopeRefused(f"{key} was revoked; a revocation is permanent for that key and the server would refuse a new envelope "
                               "under it")
+    previous = store.versions(key)
+    if previous and not replace:
+        raise EnvelopeRefused(f"{key} already has an envelope (version {previous[-1][0]}); pass --replace to replace it "
+                              "(`agentic-os authority list` shows it)")
     now = time.time() if now is None else float(now)
     env = AuthorityEnvelope(
         tenant=tenant, principal=principal_id, mission_id=key, goal=f"missions created by {principal_id} for tenant {tenant}",
@@ -104,7 +165,12 @@ def put_envelope(db: Optional[str], *, tenant: str, principal_id: str, grants: L
         may_delegate=False, policy_version="operator-cli-1", issued_at=now, expires_at=now + float(days) * 86400.0,
         revocation_epoch=store.epoch(tenant))      # current for the tenant: a later tenant-wide revocation ends it
     store.put(env)
-    return _view(env, revoked=False)
+    out = _view(env, revoked=False)
+    if previous:
+        out["replaces_version"] = previous[-1][0]
+        out["replaces_digest"] = previous[-1][1]
+    out["version"] = store.versions(key)[-1][0]
+    return out
 
 
 def _view(env, *, revoked: bool) -> dict:
@@ -162,6 +228,7 @@ def add_arguments(sub) -> None:
     pe.add_argument("--days", type=float, required=True, help=f"the lifetime in days (at most {MAX_DAYS})")
     pe.add_argument("--max-tier", type=int, default=1, help="highest risk tier that runs without an approval (default 1)")
     pe.add_argument("--all-capabilities", action="store_true", help="allow a --grant pattern that matches every capability")
+    pe.add_argument("--replace", action="store_true", help="replace the envelope this key already has (refused without it)")
     pe.add_argument("--db", default=None, help="the authority store (default: $AGENTIC_OS_AUTHORITY_DB)")
     pl = sub.add_parser("list", help="the mission envelopes in the store")
     pl.add_argument("--tenant", default="")
@@ -178,7 +245,9 @@ def run(args) -> int:
         if args.acmd == "put-envelope":
             out = put_envelope(args.db, tenant=args.tenant, principal_id=args.principal_id, grants=args.grant, usd=args.usd,
                                max_actions=args.max_actions, days=args.days, max_tier=args.max_tier,
-                               all_capabilities=args.all_capabilities)
+                               all_capabilities=args.all_capabilities, replace=args.replace)
+            if "replaces_version" in out:
+                print(f"replaces version {out['replaces_version']} of {out['key']} (digest {out['replaces_digest']})", file=sys.stderr)
             print(json.dumps(out, indent=1))
             return 0
         if args.acmd == "list":

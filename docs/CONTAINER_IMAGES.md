@@ -52,12 +52,13 @@ answers 404, and the server's log names each missing variable. `/health`, the fl
 
 ```sh
 VERSION=0.7.0    # the release; 0.7.0rc2 does not serve /missions under production
+TOKEN=$(openssl rand -hex 32)    # the admin token; keep it, the requests below use it
 docker run -d --name control-plane -p 127.0.0.1:8080:8080 \
   -e AGENTIC_OS_PROFILE=production \
   -e AGENTIC_OS_HOME=/data -e PERMISSIONS_DIR=/data/permissions \
   -e AGENTIC_OS_AUTHORITY_DB=/data/authority.db -e AGENTIC_OS_REPLAY_DB=/data/replay.db \
   -e MISSION_EVENT_BACKEND=jsonl -e MISSION_EVENT_PATH=/data/missions.jsonl \
-  -e AGENTIC_OS_CONTROL_TOKEN="$(openssl rand -hex 32)" \
+  -e AGENTIC_OS_CONTROL_TOKEN="$TOKEN" \
   --env-file keys/permissions.env \
   -v agentic_os_data:/data \
   "ghcr.io/redevops-io/redevops-runtime:$VERSION"
@@ -79,19 +80,21 @@ curl -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
 ```
 
 The envelope holds exactly what the command states:
-- the capabilities named by `--grant`; nothing by default, and a pattern that matches every capability needs `--all-capabilities`;
+- the capabilities named by `--grant`; nothing by default. A pattern with no literal prefix before its first wildcard (`*.*`, `[a-z]*`), or one that matches every known capability, needs `--all-capabilities`;
 - the highest risk tier that runs without an approval (`--max-tier`, default 1);
 - a spend ceiling, an action ceiling and a lifetime of at most 366 days, all three required;
 - no delegation.
 
 A capability that always needs an approval (here `compliance.file_consent`) still waits for one: `POST /missions/<id>/approve`.
-A new `put-envelope` for the same key replaces the previous one. `agentic-os authority revoke --tenant acme --principal-id admin` ends it,
+A `put-envelope` for a key that already has an envelope is refused unless `--replace` is given; it then says which version it replaces. `agentic-os authority revoke --tenant acme --principal-id admin` ends it,
 and is permanent for that key. The Helm chart sets all three stores; its README has the `kubectl exec` form.
 
 **After a restart or a `helm upgrade`.** Nothing that was already sent is sent again. Missions do not continue on their own:
 - A mission that was **waiting for an approval** is listed again with its state. It is read-only: approving it answers
-  `403 mission was reconstructed from the log; resuming it needs a resume authorization`. There is no HTTP route for that authorization
-  yet, so create a new mission for the same work.
+  `403 mission was reconstructed from the log; resuming it needs a resume authorization`, and there is no HTTP route for that authorization
+  yet. **Do not simply create a new mission for the same work**: a new mission sends every step again, including the ones the stranded
+  mission already performed (a second subscription, a second message). First see which of its steps already ran:
+  `GET /missions/<id>/events` (same token) answers a `timeline` with a `NodeSucceeded` event for each step that ran. Then do only the steps that did not run.
 - A mission that had **finished** (succeeded, failed or cancelled) is no longer listed, and `GET /missions/<id>` answers 404. Its record
   stays in the event log.
 - New missions run as before, and the envelope's ceilings keep counting what was already used.

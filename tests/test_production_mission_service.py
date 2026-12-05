@@ -192,6 +192,9 @@ def test_a_restart_over_the_same_stores_keeps_missions_and_never_dispatches_twic
     node = parked["pending_human"]["node_id"]
     assert client2.post(f"/missions/{parked['id']}/approve", json={"node_id": node}, headers=H).status_code == 403
     assert dispatches(rt2, parked["id"]) == sent_parked and rt2.authority.ledger.used(KEY)["actions"] == used
+    # what the docs tell an operator to check before redoing any work: the steps that already ran are in the mission's events
+    events = client2.get(f"/missions/{parked['id']}/events", headers=H).json()["timeline"]
+    assert {e["payload"]["node_id"] for e in events if e["type"] == "NodeSucceeded"} == set(sent_parked)
 
     # a restart of a service that may resume: the approval is honoured once, the steps sent before the restart are not sent again
     rt3, client3 = service(service_resume=TEST_SERVICE)
@@ -359,3 +362,95 @@ def test_actions_authorize_reads_its_body(stores):
                                                                "capability": "billing.create_subscription"})
     assert other.status_code == 403
     assert client.post("/actions/authorize", headers=H, json={"capability": "x"}).status_code == 422     # a missing field is still 422
+
+
+# ── round 2: match-all patterns, replacing, what is stored, event-log paths ────────────────────────────────────────
+LIMITS = ("--usd", "1", "--max-actions", "5", "--days", "1")
+
+
+@pytest.mark.parametrize("pattern", ["*.*", "[a-z]*", "[!_]*", "*[!.]*", "?*", "*"])
+def test_a_pattern_without_a_literal_prefix_needs_all_capabilities(stores, pattern):
+    from agentic_os.mission.authority import SqliteEnvelopeStore
+    code, out, err = cli("put-envelope", "--tenant", "acme", "--principal-id", "admin", "--grant", pattern, *LIMITS)
+    assert code == 2 and "--all-capabilities" in err and not out
+    assert SqliteEnvelopeStore(stores["AGENTIC_OS_AUTHORITY_DB"]).get("acme:admin") is None
+    assert cli("put-envelope", "--tenant", "acme", "--principal-id", "admin", "--grant", pattern, "--all-capabilities", *LIMITS)[0] == 0
+
+
+def test_a_prefixed_pattern_is_not_match_all_but_one_covering_every_known_capability_is():
+    from agentic_os.mission.authority_cli import known_capabilities, match_all_reason
+    known = known_capabilities()
+    assert "billing.create_subscription" in known and len(known) > 3
+    assert match_all_reason("billing.*", known) == "" and match_all_reason("billing.create_subscription", known) == ""
+    assert "every one of the 2" in match_all_reason("billing.*", ["billing.a", "billing.b"])
+
+
+def test_the_registry_lookup_leaves_the_environment_and_the_stores_alone(stores, tmp_path):
+    from agentic_os.mission.authority_cli import known_capabilities
+    before = dict(os.environ)
+    assert known_capabilities()
+    assert dict(os.environ) == before
+    assert not (tmp_path / "replay.db").exists() and not (tmp_path / "authority.db").exists()
+
+
+def test_put_envelope_refuses_an_existing_key_unless_replace(stores):
+    from agentic_os.mission.authority import SqliteEnvelopeStore
+    store = lambda: SqliteEnvelopeStore(stores["AGENTIC_OS_AUTHORITY_DB"])        # noqa: E731
+    assert cli("put-envelope", "--tenant", "acme", "--principal-id", "admin", "--grant", "billing.*", *LIMITS)[0] == 0
+    first = store().get("acme:admin").digest()
+    code, out, err = cli("put-envelope", "--tenant", "acme", "--principal-id", "admin", "--grant", "billing.*", "--max-tier", "3",
+                         "--usd", "1000", "--max-actions", "500", "--days", "366")
+    assert code == 2 and "already has an envelope (version 1)" in err and "--replace" in err and not out
+    assert store().get("acme:admin").digest() == first and len(store().versions("acme:admin")) == 1
+    code, out, err = cli("put-envelope", "--tenant", "acme", "--principal-id", "admin", "--grant", "billing.*", "--usd", "2",
+                         "--max-actions", "5", "--days", "1", "--replace")
+    assert code == 0 and f"replaces version 1 of acme:admin (digest {first})" in err
+    got = json.loads(out)
+    assert got["replaces_version"] == 1 and got["replaces_digest"] == first and got["version"] == 2 and got["usd"] == 2
+
+
+@pytest.mark.parametrize("tier", ["0", "2"])
+def test_the_stored_envelope_is_exactly_what_was_stated(stores, tier):
+    from agentic_os.mission.authority import SqliteEnvelopeStore
+    store = SqliteEnvelopeStore(stores["AGENTIC_OS_AUTHORITY_DB"])
+    assert store.revoke_all("acme") == 1                         # an earlier tenant-wide revocation: the new envelope must be after it
+    assert cli("put-envelope", "--tenant", "acme", "--principal-id", "requester:acme", *ONBOARDING, "--max-tier", tier,
+               "--usd", "5", "--max-actions", "20", "--days", "7")[0] == 0
+    env = store.get(KEY)
+    assert [g.max_tier for g in env.grants] == [int(tier)] * 4
+    assert all(not g.resources and not g.covers_dynamic_risk for g in env.grants)
+    assert env.may_delegate is False and env.budget.max_children == 0 and env.budget.max_depth == 0
+    assert env.budget.max_parallel == 1 and env.budget.tokens == 0 and env.budget.usd == 5 and env.budget.max_actions == 20
+    assert env.revocation_epoch == store.epoch("acme") == 1
+    if tier == "2":                                              # current for the tenant: the mission runs after the old revocation
+        rt, client = service()
+        m = create(client)
+        r = client.post(f"/missions/{m['id']}/approve", json={"node_id": m["pending_human"]["node_id"]}, headers=H)
+        assert r.json()["state"] == "succeeded"
+
+
+@pytest.mark.parametrize("env,named", [
+    ({"MISSION_EVENT_BACKEND": "jsonl", "MISSION_EVENT_PATH": "missions.jsonl"}, "MISSION_EVENT_PATH is not an absolute path"),
+    ({"MISSION_EVENT_BACKEND": "duckdb", "MISSION_EVENT_PATH": "data/missions.duckdb"}, "MISSION_EVENT_PATH is not an absolute path"),
+    ({"MISSION_EVENT_BACKEND": None, "MISSION_EVENT_PATH": None, "MISSION_EVENT_LOG": "legacy.jsonl"}, "MISSION_EVENT_LOG is not an absolute path"),
+    ({"MISSION_EVENT_BACKEND": "jsonl", "MISSION_EVENT_PATH": "   "}, "MISSION_EVENT_PATH is not set"),
+], ids=["jsonl-relative", "duckdb-relative", "legacy-relative", "jsonl-blank"])
+def test_production_needs_an_absolute_event_log_path(stores, monkeypatch, env, named):
+    for k, v in env.items():
+        if v is None:
+            monkeypatch.delenv(k, raising=False)
+        else:
+            monkeypatch.setenv(k, v)
+    with pytest.raises(ProfileError) as e:
+        build_pilot_runtime()
+    assert named in str(e.value)
+
+
+def test_production_strips_the_event_log_paths(stores, monkeypatch, tmp_path):
+    monkeypatch.setenv("MISSION_EVENT_PATH", "   ")                               # blank: the jsonl log falls back to MISSION_EVENT_LOG
+    monkeypatch.setenv("MISSION_EVENT_LOG", f"  {tmp_path / 'legacy.jsonl'}  ")
+    build_pilot_runtime().create_mission("x", tenant="acme")
+    assert (tmp_path / "legacy.jsonl").exists() and not list(Path.cwd().glob(" *"))
+    monkeypatch.setenv("MISSION_EVENT_PATH", f" {tmp_path / 'padded.jsonl'} ")
+    build_pilot_runtime().create_mission("x", tenant="acme")
+    assert (tmp_path / "padded.jsonl").exists()
