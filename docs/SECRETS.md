@@ -20,13 +20,35 @@ Read precedence: process env > secrets file > OS keyring > Vault (if configured)
 |---|---|---|---|
 | Linux | `~/.config/redevops/secrets.env` (dir 0700, file 0600) | managed block in `~/.bashrc` that *sources* the file | Secret Service keyring mirror (if `keyring` installed) |
 | macOS | same path | managed block in `~/.zshrc` (and `~/.bash_profile` if present) | Keychain mirror |
-| Windows | `%APPDATA%\redevops\secrets.env` (ACL: current user) | user-level environment variables | Credential Manager mirror |
+| Windows | `%APPDATA%\redevops\secrets.env` (ACL: current user) | none: no user-level environment variable (see below) | Credential Manager mirror |
 | Vault / cloud | KV v2 mount `vibexgen`, path `agentic-os/stack` (overrides `VAULT_MOUNT`, `REDEVOPS_VAULT_PATH`) | fetch at deploy time | selected when `VAULT_ADDR` + `VAULT_TOKEN` are set, or `--backend vault`; only missing keys are added, other keys are kept; if Vault is unreachable `init` fails (no local fallback) |
 | Containers | pass the file: `docker compose --env-file ~/.config/redevops/secrets.env up -d` | never generated inside a container | every operator needs the same approval secret |
 
 Override the file location with `REDEVOPS_SECRETS_FILE`. The rc block is bounded by
 `# >>> redevops secrets (managed) >>>` / `# <<< redevops secrets (managed) <<<`; the rc file is backed up once to
 `<rc>.bak-redevops`. Skip it with `--no-shell-profile`.
+
+### In the running process
+
+The start-up hook (`ensure_secrets`, run by `agentic-os up` and the hosted `agentic-os-projects`) reads each managed
+secret from the store and keeps it in the process's memory. It does not put it into the process environment, so no
+child process inherits it. Code in the process reads a managed secret by name with
+`agentic_os.secrets.bootstrap.managed_secret(NAME)`: the environment variable when the deployment sets one, else the
+value resolved at start-up, else the secrets file. The approval signer, the production profile check and the operator
+Basic-auth gates (`app_kit.route_authz` and the apps' own gates) read them this way. A launcher that needs them in a
+child names them: `agentic-os up` gives `docker compose` the managed secrets explicitly
+(`managed_environment()`), because the compose files interpolate them.
+
+### Windows: no user environment variables
+
+Earlier versions also wrote each generated secret into a user-level environment variable, which every program the user
+starts inherits. `init` and `rotate` no longer do. The start-up hook removes the variables those versions wrote, and
+`agentic-os secrets migrate-env` does the same on demand, under one rule: a variable is removed only when its value
+equals the value this host keeps (secrets file, Credential Manager or Vault), so a variable you set yourself is never
+removed; each removal is checked by reading the variable back. The command and the log say, per secret, `removed`,
+`kept` (with the reason and the PowerShell line that removes it by hand) or `failed`. Programs that are already
+running keep their copy until they restart. `rotate` removes the old value's variable the same way, because it would
+otherwise override the new value for every program started later.
 
 ## A host whose secrets are rendered from Vault
 
@@ -45,6 +67,7 @@ agentic-os secrets list                 # name, present, where, valid / weak rea
 agentic-os secrets get NAME [--decode] [--as-header]
 agentic-os secrets rotate NAME [--yes]
 agentic-os secrets push [--to vault] [--only NAME ...] [--dry-run] [--yes]
+agentic-os secrets migrate-env          # Windows: remove the user environment variables earlier versions wrote
 agentic-os secrets where
 ```
 
@@ -56,7 +79,7 @@ agentic-os secrets where
 - Raw equivalents: Linux/macOS `grep '^NAME=' ~/.config/redevops/secrets.env`; Vault
   `vault kv get -mount=vibexgen -field=NAME agentic-os/stack`; macOS
   `security find-generic-password -s redevops -a NAME -w`; Windows PowerShell
-  `[Environment]::GetEnvironmentVariable('NAME','User')` or Credential Manager (service `redevops`).
+  `Select-String '^NAME=' $env:APPDATA\redevops\secrets.env` or Credential Manager (service `redevops`).
 
 ## Override with your own value
 

@@ -37,6 +37,8 @@ import json
 import os
 import secrets
 
+from agentic_os.secrets.bootstrap import managed_secret as _managed_secret   # the managed secret is never in os.environ
+
 # ── enterprise permissions plane — gate tool/data access by (app, user) ──
 # Basic default without the enterprise package and without CR_PERMISSIONS / CR_IDENTITY_*; if either is set and the gate cannot
 # be installed, agentic_os.app_gate refuses to start the app (it never runs ungated by accident).
@@ -420,7 +422,7 @@ def _operator_credential() -> tuple[str, str]:
     user = os.environ.get("OPERATOR_BASIC_AUTH_USER", "")
     pw = os.environ.get("OPERATOR_BASIC_AUTH_PASS", "")
     if not (user and pw):
-        combo = os.environ.get("OPERATOR_BASIC_AUTH") or os.environ.get("OUTREACH_BASIC_AUTH") or ""
+        combo = os.environ.get("OPERATOR_BASIC_AUTH") or _managed_secret("OUTREACH_BASIC_AUTH")
         user, _, pw = combo.partition(":")
     return user, pw
 

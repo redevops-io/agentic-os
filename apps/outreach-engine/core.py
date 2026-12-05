@@ -25,6 +25,7 @@ import urllib.parse
 import urllib.request
 
 from agentic_os.mission.operator_sdk import pending_approval
+from agentic_os.secrets.bootstrap import managed_secret as _managed_secret   # the managed secret is never in os.environ
 from agentic_os.world import enrichment as _enrichment
 
 # ── config (env) ─────────────────────────────────────────────────────────────
@@ -80,7 +81,7 @@ _STATE = {"accounts": [], "approved": set(), "candidates": []}   # in-memory pip
 # OPERATOR_BASIC_AUTH, or OUTREACH_BASIC_AUTH, as ``user:pass``). Unset/malformed credential => nobody is the
 # operator (fail closed). LLM / console tool calls never pass through here, so they can never be approved.
 def _operator_credential() -> str:
-    combo = os.environ.get("OPERATOR_BASIC_AUTH") or os.environ.get("OUTREACH_BASIC_AUTH") or ""
+    combo = os.environ.get("OPERATOR_BASIC_AUTH") or _managed_secret("OUTREACH_BASIC_AUTH")
     user, sep, pw = combo.partition(":")
     return combo if (sep and user and pw) else ""
 

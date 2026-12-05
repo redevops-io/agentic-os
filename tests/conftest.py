@@ -214,6 +214,8 @@ def _isolate_platform_secrets(monkeypatch, tmp_path):
     monkeypatch.setenv("REDEVOPS_SECRETS_NO_KEYRING", "1")
     for e in ("VAULT_ADDR", "VAULT_TOKEN", "AGENTIC_OS_APPROVAL_SECRET"):
         monkeypatch.delenv(e, raising=False)
+    from agentic_os.secrets import bootstrap               # nothing resolved in memory by an earlier test
+    monkeypatch.setattr(bootstrap, "_RESOLVED", {})
     yield
 
 

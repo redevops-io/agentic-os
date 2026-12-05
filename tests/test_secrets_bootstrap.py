@@ -140,8 +140,9 @@ def test_windows_runner_and_file(tmp_path):
     b.init()
     assert b.file == tmp_path / "AppData/redevops/secrets.env"
     assert any(a[0] == "icacls" for a, _ in calls)
-    ps = [(a, e) for a, e in calls if a[0] == "powershell"]
-    assert {e["RDV_N"] for _, e in ps} == set(NAMES)
+    # no User environment variable is written (every process of the user would inherit it): the file only
+    assert not [a for a, _ in calls if a[0] == "powershell"]
+    assert set(fileof(b)) == set(NAMES)
     vals = set(fileof(b).values())
     assert all(v not in " ".join(a) for a, _ in calls for v in vals)  # never on argv
     assert not (tmp_path / ".bashrc").exists()

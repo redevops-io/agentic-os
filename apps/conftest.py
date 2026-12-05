@@ -30,6 +30,18 @@ def _stub_context_runtime(monkeypatch) -> None:
         monkeypatch.setitem(sys.modules, name, mod)
 
 
+@pytest.fixture(autouse=True)
+def _isolate_platform_secrets(monkeypatch, tmp_path):
+    """The operator gates fall back to the platform secrets file for OUTREACH_BASIC_AUTH (secrets.bootstrap.managed_secret):
+    never read the developer's real file or keyring, and start every test with nothing resolved in memory."""
+    from agentic_os.secrets import bootstrap
+    monkeypatch.setenv("REDEVOPS_SECRETS_AUTO", "0")
+    monkeypatch.setenv("REDEVOPS_SECRETS_FILE", str(tmp_path / "no-such-dir" / "secrets.env"))
+    monkeypatch.setenv("REDEVOPS_SECRETS_NO_KEYRING", "1")
+    monkeypatch.setattr(bootstrap, "_RESOLVED", {})
+    yield
+
+
 @pytest.fixture()
 def load_app(monkeypatch):
     def _load(pkg: str):
