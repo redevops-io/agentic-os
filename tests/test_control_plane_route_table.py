@@ -30,7 +30,7 @@ EXPECTED = {
     # the mission routers' gate
     ("GET", "/inbox"): GATE, ("GET", "/templates"): GATE, ("GET", "/missions"): GATE, ("POST", "/missions"): GATE, ("GET", "/missions/{mid}"): GATE, ("POST", "/missions/{mid}/approve"): GATE,
     ("POST", "/missions/{mid}/compensation/{action}"): GATE, ("GET", "/missions/{mid}/events"): GATE, ("GET", "/missions/{mid}/explain"): GATE,
-    ("GET", "/missions/{mid}/plans"): GATE, ("POST", "/missions/{mid}/reconcile"): GATE, ("POST", "/missions/{mid}/simulate"): GATE,
+    ("GET", "/missions/{mid}/plans"): GATE, ("POST", "/missions/{mid}/reconcile"): GATE, ("POST", "/missions/{mid}/resume"): GATE, ("POST", "/missions/{mid}/simulate"): GATE,
     ("GET", "/learning"): GATE_ADMIN,
 }
 

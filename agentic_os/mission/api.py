@@ -12,7 +12,7 @@ from .api_gate import GATE, admin_only, caller_of, public
 from .control_auth import separation_applies, tenant_limits
 from .approval import strip_approval_keys
 from .principal import PrincipalError
-from .runtime import MissionRuntime, ResumeNotAuthorized
+from .runtime import MissionRuntime, ResumeDriveFailed, ResumeNotAuthorized, ResumeNotNeeded
 from .simulator import simulate
 from .types import Budget, to_jsonable
 
@@ -25,6 +25,21 @@ def _tenancy_enabled() -> bool:
         return bool(tenant_tokens())
     except ConfigError:
         return True
+
+
+class CredentialResumeCeiling:
+    """The control-plane credential rules, read by the permission plane when a person resumes a mission (``grant_resume``): the
+    credential that passed the route's role checks holds ``evidence.<tenant>.resume`` for its own tenant (every tenant for the admin
+    credential), and nothing else (never ``reexecute``, never another scope's action)."""
+
+    def __init__(self, caller) -> None:
+        self.tenant = getattr(caller, "tenant", None)
+
+    def allows(self, principal, permission: str) -> bool:
+        parts = str(permission).split(".")
+        if len(parts) != 3 or parts[0] != "evidence" or parts[2] != "resume":
+            return False
+        return self.tenant is None or parts[1] == self.tenant
 
 
 def build_router(runtime: MissionRuntime):
@@ -193,12 +208,53 @@ def build_router(runtime: MissionRuntime):
             runtime.approve(mid, body.node_id, body.decision, edit, principal=_principal(c))
         except ResumeNotAuthorized:
             # a mission reconstructed from the log is read-only until a resume authorization is granted (replay boundary)
-            raise HTTPException(403, "mission was reconstructed from the log; resuming it needs a resume authorization")
+            raise HTTPException(403, "mission was reconstructed from the log; resuming it needs a resume authorization: "
+                                     f"POST /missions/{mid}/resume")
         except PrincipalError as e:
             raise HTTPException(403, str(e))
         except ApprovalError as e:
             raise HTTPException(409, str(e))
         return _mission_view(mid)
+
+    class Resume(BaseModel):
+        tenant: str = ""        # the mission's tenant: required with the admin credential, optional (and must match) with a tenant one
+
+    @router.post("/{mid}/resume")
+    def resume(mid: str, request: Request, body: Resume | None = None):
+        """Resume a mission rebuilt from the log after a restart, so it can be decided and continue. Who may: the credentials that may
+        approve it (tenant-scoped, 404 cross-tenant; a requester credential is refused where the tenant has an approver). The admin
+        credential must name the mission's tenant (``"default"`` for a mission without one). The grant goes through the runtime's
+        permission check and is recorded with the principal that asked (``ReplayAuthorized``); approving still needs approve's own
+        credential. The owner's authority is read again first, on a repeat too (revoked or expired: 403, nothing dispatched). A repeat
+        while the grant is current returns the same answer and grants nothing. A mission waiting for an approval, or paused by an
+        operator, is not driven. If driving fails, the grant is withdrawn and the answer is 500 naming any step already sent. The
+        answer says what happens next: the approval it waits for, steps waiting for reconciliation, outstanding steps."""
+        _authorize_mission(mid, request)
+        c = caller_of(request)
+        if c is None:                      # the router gate always resolves a caller for a POST; refuse if it ever did not
+            raise HTTPException(401, "an authenticated credential is required for this action")
+        if c.role == "requester" and separation_applies(c.tenant):
+            raise HTTPException(403, "resuming requires an approver credential")
+        named = (body.tenant if body else "").strip()
+        scope = _tenant_of(mid) or "default"
+        if c.tenant is None:
+            if not named:
+                raise HTTPException(422, "the admin credential must name the mission's tenant: {\"tenant\": \"<tenant>\"}")
+            if named != scope:
+                raise HTTPException(403, "the named tenant is not this mission's tenant")
+        elif named and named != c.tenant:
+            raise HTTPException(403, "the named tenant is not this credential's tenant")
+        try:
+            report = runtime.resume_mission(mid, principal=_principal(c), ceiling=CredentialResumeCeiling(c), scope=scope)
+        except ResumeNotNeeded as e:
+            raise HTTPException(409, str(e))
+        except ResumeDriveFailed as e:
+            raise HTTPException(500, str(e))
+        except ResumeNotAuthorized as e:
+            raise HTTPException(403, str(e))
+        except PrincipalError as e:
+            raise HTTPException(403, str(e))
+        return {**_mission_view(mid), "resume": report}
 
     class Reconcile(BaseModel):
         node_id: str

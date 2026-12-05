@@ -205,6 +205,10 @@ def _build_app():
         require_control_token(authorization)      # mutating: bearer token required (503 when unset)
         if _RT.repo.state(mid) is None:
             raise HTTPException(404, "unknown mission")
+        if mid not in _RT._missions:
+            # this demo server keeps one runtime and does not rebuild missions from its log: a mission started by an earlier
+            # process is read-only here (its events and receipt stay readable). The mission service resumes them: POST /missions/<id>/resume
+            raise HTTPException(409, "this mission was started by an earlier process; this server does not resume missions from its log")
         body = await request.json()
         from .runtime import ResumeNotAuthorized
         try:

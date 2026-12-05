@@ -6,7 +6,8 @@
 
 > Related runtime authority work (see [SECURITY_MODEL.md](SECURITY_MODEL.md), "Execution authority in every profile, operator principals and
 > integrity records"): a mission rebuilt from the log stays read-only until `grant_resume`, and that is unchanged. In addition, `grant_resume`
-> and `ServiceResume` now require an authenticated principal and the grant belongs to the principal that obtained it; `rehydrate` refuses a log
+> and `ServiceResume` now require an authenticated principal and the grant is recorded with the principal that obtained it (`run` and `resume` check it;
+> approving keeps its own credential rules); `rehydrate` refuses a log
 > that fails its tail-anchor or hash-chain check; and a resumed mission still passes the current-authority check immediately before each side
 > effect, so a resume grant and a valid approval do not outlive a revoked or narrowed envelope.
 
@@ -295,7 +296,21 @@ approvers. Everything keys off `evidence.<scope>.<action>`, so no data migration
   is on the log (`ReplayAuthorized` with the actor, or `ReplayRefused`), it never satisfies `reexecute`, and it does not stand in for an
   approval. Callers that rehydrate to go on running use `rehydrate_for_service`; without a configuration the mission is restored read-only
   and the goal loop waits for a human (`resume_not_authorized`). Consequence: after a restart a parked mission cannot be approved over
-  HTTP (403) unless the process was started with a `service_resume` (`service.mount(app, service_resume=...)`).
+  HTTP (403) until a person resumes it, unless the process was started with a `service_resume` (`service.mount(app, service_resume=...)`).
+* **A person resumes over HTTP.** `POST /missions/<id>/resume` calls `MissionRuntime.resume_mission`, which goes through `grant_resume`:
+  the caller's control-plane credential, after the same role checks as `approve`, is the permission plane's ceiling
+  (`evidence.<own tenant>.resume`, every tenant for the admin credential, never `reexecute`). The grant is recorded with the principal that asked
+  (`ReplayAuthorized` actor); it does not stand in for an approval, and approving still needs approve's own credential.
+  Before the grant, and again on a repeat, the owner's envelope is read again (revoked by key or tenant epoch, expired, a revoked or expired ancestor, the time
+  allowance used up: `ReplayRefused` with reason `authority_<rule>`, nothing granted or dispatched; on a repeat the grant is withdrawn, `ReplayAuthorizationWithdrawn`). A runtime with no authority ledger
+  refuses to resume a mission with a side-effecting step sent and no recorded outcome (`outcome_unknown_without_ledger`). A mission waiting
+  for an approval stays waiting, and a mission an operator paused (`suspend`, or `reconcile` with `resume=False`) stays paused: only
+  `MissionRuntime.resume` lifts that hold. Any other mission is driven once under the normal gates, where a step sent with no recorded outcome
+  is parked for reconciliation. If driving fails, the grant is withdrawn (`ReplayAuthorizationWithdrawn`) and the route answers 500 naming
+  any step already sent; a new resume starts fresh. A repeat while the grant is current returns the same answer and grants nothing (it writes nothing unless the owner's authority is no
+  longer current: then `ReplayRefused` and `ReplayAuthorizationWithdrawn`); concurrent requests in one process are serialized on
+  the mission's run lock and yield one grant. Grants live in the process that made them: each service instance needs its own, and missions
+  still run from one instance at a time.
 * **Scope = tenant id.** `grant_resume` refuses (`ReplayRefused`, reason `scope_tenant_mismatch`) a scope that is not the mission's tenant.
 * **Two different time limits.** The request TTL (`AGENTIC_OS_APPROVAL_TTL_S`, bounds how long an unanswered approval request stays answerable)
   is unchanged. The grant lifetime on replay is `approval_grant_ttl_s` (default 24 h; `approval_ttl_s` is a deprecated alias) and is what
