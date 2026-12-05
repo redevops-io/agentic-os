@@ -10,7 +10,7 @@ is decided on the ordinary approval card the view links to.
 from __future__ import annotations
 
 import json
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import parse_qsl, quote
 
 from fastapi import HTTPException, Request
@@ -53,8 +53,12 @@ def _input(field: Dict[str, Any]) -> str:
 
 
 def view_html(app: Dict[str, Any], view: Dict[str, Any], *, store: D.AppStore, tenant: str, writes: Any, base: str, csrf: str,
-              may_write: bool, query: str) -> str:
+              may_write: bool, query: str, recorded_by: Optional[Callable[[str, str], str]] = None) -> str:
+    """``recorded_by(id, tenant)`` names who last changed a record as the cards name a requester (``ApprovalCenter.recorded_by``);
+    without it the recorded id is shown."""
     definition = app["definition"]
+    kept = store.kept_under(tenant, app["id"]) if hasattr(store, "kept_under") else tenant
+    shown_by = (lambda recorded: recorded_by(recorded, kept)) if recorded_by is not None else (lambda recorded: recorded)  # noqa: E731
     collections = {c["name"]: c for c in definition["state"]["collections"]}
     here = f"{base}{PREFIX}/{quote(app['id'])}"
     out = [f'<p><a href="{_e(base + PREFIX + query)}">&larr; All applications</a></p>', f"<h1>{_e(definition['name'])}</h1>",
@@ -74,7 +78,7 @@ def view_html(app: Dict[str, Any], view: Dict[str, Any], *, store: D.AppStore, t
             rows = store.records(tenant, app["id"], block["collection"], 100)
             head = "".join(f"<th>{_e(c.replace('_', ' '))}</th>" for c in block["columns"])
             body = "".join("<tr>" + "".join(f"<td>{_e(_shown(r['values'].get(c)))}</td>" for c in block["columns"])
-                           + f"<td class=muted>{_e(r['updated_by'])}</td></tr>" for r in rows)
+                           + f"<td class=muted>{_e(shown_by(r['updated_by']))}</td></tr>" for r in rows)
             out.append(f"<table class=tables><tr>{head}<th>updated by</th></tr>{body}</table>" if rows else
                        f"<p class=muted>No {_e(block['collection'].replace('_', ' '))} yet.</p>")
         elif block["type"] == "form":
@@ -150,7 +154,8 @@ def mount(pages: Any, app: Any, store: D.AppStore, writes: Any) -> Dict[str, Any
         export = "" if may_move(person, tenant) else (f'<p><a href="{_e(pages._base(request) + PREFIX + "/" + found["id"] + "/export" + query)}">'
                                                       "Export this application with its records</a></p>")
         return _page(found["definition"]["name"], view_html(found, chosen, store=store, tenant=tenant, writes=writes, base=pages._base(request),
-                                                           csrf=session.csrf, may_write=person.role != "requester", query=query) + export)
+                                                           csrf=session.csrf, may_write=person.role != "requester", query=query,
+                                                           recorded_by=getattr(getattr(pages, "center", None), "recorded_by", None)) + export)
 
     # ── moving an application with its records: a person who may decide, for their tenant ──
     @app.get(PREFIX + "/{app_id}/export")
