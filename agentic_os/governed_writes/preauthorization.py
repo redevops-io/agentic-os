@@ -29,7 +29,7 @@ import json
 import os
 import secrets
 import sqlite3
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 ENV_ENABLED = "AGENTIC_OS_DEVELOPER_MODE"
 ENV_ENVIRONMENT = "AGENTIC_OS_DEVELOPER_ENVIRONMENT"          # "isolated": nothing here is a production system
@@ -65,6 +65,14 @@ class PreauthorizationError(Exception):
 
 def deployment_enabled() -> bool:
     return os.environ.get(ENV_ENABLED, "").strip() == "1"
+
+
+#: whose records a person has: one tenant's, these tenants', or (None) every tenant's
+Reach = Union[str, Tuple[str, ...], None]
+
+
+def reaches(reach: Reach, tenant: str) -> bool:
+    return reach is None or (tenant == reach if isinstance(reach, str) else tenant in reach)
 
 
 def tenant_enabled(tenant: str) -> bool:
@@ -205,19 +213,20 @@ class Preauthorizations:
                 "revoked_by": row["revoked_by"] or "", "used_for": [{"request_id": u["request_id"], "at": u["at"], "outcome": u["outcome"]} for u in uses],
                 **({"budget": json.loads(row["budget"]), "spent": json.loads(row["spent"] or "{}")} if row["budget"] else {})}
 
-    def get(self, ident: str, *, tenant: Optional[str] = None) -> Dict[str, Any]:
+    def get(self, ident: str, *, tenant: Reach = None) -> Dict[str, Any]:
         row = self._db.execute("SELECT * FROM preauthorizations WHERE id=?", (ident,)).fetchone()
-        if row is None or (tenant is not None and row["tenant"] != tenant):
+        if row is None or not reaches(tenant, row["tenant"]):
             raise PreauthorizationError("not_found", "no such preauthorization")
         return self._view(row)
 
-    def list(self, *, tenant: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
+    def list(self, *, tenant: Reach = None, limit: int = 50) -> List[Dict[str, Any]]:
         sql, args = "SELECT * FROM preauthorizations", []
         if tenant is not None:
-            sql, args = sql + " WHERE tenant=?", [tenant]
+            args = [tenant] if isinstance(tenant, str) else [*tenant]
+            sql += f" WHERE tenant IN ({','.join('?' * len(args))})"
         return [self._view(r) for r in self._db.execute(sql + " ORDER BY created DESC LIMIT ?", [*args, limit]).fetchall()]
 
-    def revoke(self, ident: str, *, by: str, tenant: Optional[str] = None) -> Dict[str, Any]:
+    def revoke(self, ident: str, *, by: str, tenant: Reach = None) -> Dict[str, Any]:
         self.get(ident, tenant=tenant)
         self._db.execute("UPDATE preauthorizations SET revoked=?, revoked_by=? WHERE id=? AND revoked IS NULL", (self.clock(), by, ident))
         return self.get(ident, tenant=tenant)

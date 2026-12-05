@@ -103,13 +103,87 @@ def test_an_agent_the_person_connects_updates_the_application_there_is_instead_o
     assert w.before.current("default", "follow-ups")["version"] == 2 and w.before.current("local", "follow-ups") is None
 
 
-def test_the_same_application_kept_twice_is_shown_twice_and_neither_hides_the_other(w):
-    w.before.install("local", definition("follow-ups", "follow-ups"), by="agent-x")
-    w.before.add("local", "follow-ups", "notes", {"text": "kept by local"}, by="agent-x")
-    assert apps(w) == ["follow-ups", "follow-ups.local"]
-    assert texts(w, "follow-ups") == ["kept by default"] and texts(w, "follow-ups.local") == ["kept by local"]
-    assert w.post("/api/applications/follow-ups.local/collections/notes/records", {"values": {"text": "new"}}).status_code == 200
-    assert len(w.before.records("local", "follow-ups", "notes")) == 2 and len(w.before.records("default", "follow-ups", "notes")) == 1
+def decide(w, card):
+    return w.post(f"/api/approvals/writes/{card['id']}/decision", {"decision": "approve", "digest": card["digest"]})
+
+
+@pytest.fixture
+def twice(w, monkeypatch):
+    """0.4, then 0.7.0rc1, then this version. rc1 did not show the person the older copy, so they had the application installed again (under ``local``);
+    their agent kept a record in it and left version 2 waiting. rc1 is the same app without ``OwnerApps``."""
+    import agentic_os.projects.owner_apps as oa
+    with monkeypatch.context() as rc1:
+        rc1.setattr(oa, "OwnerApps", lambda store: store)
+        w.restart()
+        _, agent = connect(w, AGENT)
+        assert agent.invoke(INSTALL, definition=definition("follow-ups", "Follow-ups"), idempotency_key="again-0001")["status"] == "ok"
+        assert decide(w, w.get("/api/approvals").json()["waiting"][0]).json()["state"] == "executed_verified"
+        w.kept = agent.invoke("apps.state.add", app_id="follow-ups", collection="notes", values={"text": "kept on rc1"}, idempotency_key="record-0001")["output"]["id"]
+        assert agent.invoke(INSTALL, definition={**definition("follow-ups", "Follow-ups"), "version": 2}, idempotency_key="again-0002")["status"] == "ok"
+    w.restart()
+    w.agent, agent.world = agent, w
+    return w
+
+
+def test_an_agent_its_retries_and_its_waiting_proposal_stay_with_the_copy_they_belong_to(twice):
+    w, notes = twice, {"app_id": "follow-ups", "collection": "notes"}
+    assert [r["id"] for r in w.agent.invoke("apps.state.list", **notes)["output"]["records"]] == [w.kept]
+    again = w.agent.invoke("apps.state.add", **notes, values={"text": "kept on rc1"}, idempotency_key="record-0001")
+    assert again["output"]["id"] == w.kept and again["output"]["replayed"] is True
+    assert w.agent.invoke("apps.state.update", **notes, record_id=w.kept, revision=1, values={"text": "changed"}, idempotency_key="record-0002")["status"] == "ok"
+    (card,) = w.get("/api/approvals").json()["waiting"]
+    assert decide(w, card).json()["state"] == "executed_verified"
+    assert w.before.current("local", "follow-ups")["version"] == 2 and w.before.current("default", "follow-ups")["version"] == 1
+    assert [r["values"]["text"] for r in w.before.records("default", "follow-ups", "notes")] == ["kept by default"]
+
+
+def test_the_same_application_kept_twice_is_shown_twice_and_neither_hides_the_other(twice):
+    w = twice
+    assert apps(w) == ["follow-ups", "follow-ups.default"]
+    assert [a["app_id"] for a in w.agent.invoke("apps.list")["output"]["applications"]] == ["follow-ups"]
+    assert texts(w, "follow-ups") == ["kept on rc1"] and texts(w, "follow-ups.default") == ["kept by default"]
+    assert w.post("/api/applications/follow-ups.default/collections/notes/records", {"values": {"text": "new"}}).status_code == 200
+    assert len(w.before.records("default", "follow-ups", "notes")) == 2 and len(w.before.records("local", "follow-ups", "notes")) == 1
+
+
+def test_a_proposal_reviewed_against_no_copy_is_not_installed_over_the_one_there_is(w, monkeypatch):
+    """Left waiting on rc1, which told the person that nothing was installed."""
+    import agentic_os.projects.owner_apps as oa
+    with monkeypatch.context() as rc1:
+        rc1.setattr(oa, "OwnerApps", lambda store: store)
+        w.restart()
+        _, agent = connect(w, AGENT)
+        assert agent.invoke(INSTALL, definition={**definition("follow-ups", "Another"), "version": 2}, idempotency_key="again-0001")["status"] == "ok"
+    w.restart()
+    done = decide(w, w.get("/api/approvals").json()["waiting"][0]).json()
+    assert done["state"] == "failed" and "already installed here" in json.dumps(done["outcome"])
+    assert w.before.current("default", "follow-ups")["version"] == 1 and w.before.current("local", "follow-ups") is None
+
+
+def test_the_person_neither_sees_nor_decides_nor_preauthorizes_for_another_tenant(w):
+    import agentic_os.agent_gateway.agent_tokens as tokens
+    writes = w.app.state.governed_writes
+    for tenant in ("default", "acme"):
+        tokens.issue(os.environ["AGENT_GATEWAY_AGENTS_FILE"], f"bot-{tenant}", ["apps.install"], days=1, tenant=tenant, authority_db=os.environ["AGENTIC_OS_AUTHORITY_DB"])
+    os.environ["OPERATOR_BASIC_AUTH"] = "operator:synthetic-password"                        # someone else who can decide for acme, else nothing may wait
+    try:
+        asked = {t: writes.request(tenant=t, requester=f"agent:bot-{t}", action=INSTALL, inputs={"definition": definition(f"new-{t}", f"New {t}")},
+                                   idempotency_key="waiting-0001") for t in ("default", "acme")}
+    finally:
+        del os.environ["OPERATOR_BASIC_AUTH"]
+    theirs = writes.get(asked["acme"]["request_id"])
+    said = json.dumps([w.get(p).json() for p in ("/api/approvals", "/api/writes", "/api/writes/preauthorizations", f"/api/projects/{PROJECT}/today",
+                                                 f"/api/projects/{PROJECT}/attention", f"/api/projects/{PROJECT}/priorities")])
+    assert "New default" in said and "New acme" not in said and "acme" not in said
+    rid, digest = theirs["request_id"], writes.get(asked["acme"]["request_id"], for_approver=True)["digest"]
+    assert w.get(f"/api/approvals/writes/{rid}").status_code == 404 and w.get(f"/api/writes/{rid}").status_code == 404
+    assert w.post(f"/api/approvals/writes/{rid}/decision", {"decision": "approve", "digest": digest}).status_code == 404
+    assert w.post(f"/api/writes/{rid}/decision", {"approved": True, "digest": digest}).status_code == 404
+    assert w.post("/api/writes/preauthorizations", {"tenant": "acme", "agent": "agent:bot-acme", "actions": [INSTALL], "max_uses": 1, "minutes": 5,
+                                                    "reason": "x"}).status_code == 403
+    assert writes.get(rid)["state"] == "pending" and w.before.current("acme", "new-acme") is None
+    mine = writes.get(asked["default"]["request_id"], for_approver=True)
+    assert w.post(f"/api/writes/{mine['request_id']}/decision", {"approved": True, "digest": mine["digest"]}).json()["state"] == "executed_verified"
 
 
 def test_the_views_the_operator_saved_are_kept_and_another_persons_are_not_shown(w):
@@ -226,7 +300,7 @@ def box(tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the container image is Linux")
-def test_in_a_container_the_context_is_kept_with_the_other_state_and_what_was_in_the_home_folder_is_moved_there(box, tmp_path):
+def test_in_a_container_the_context_is_kept_with_the_other_state_and_what_was_in_the_home_folder_is_moved_there(box, tmp_path, caplog):
     from agentic_os.model_egress import ModelEgress
     plain, container = box
     old = ucs.from_env(plain)
@@ -237,8 +311,9 @@ def test_in_a_container_the_context_is_kept_with_the_other_state_and_what_was_in
     assert new.dir == tmp_path / "state" / "context" and [e.key for e in new.list()] == ["PO"] and len(ModelEgress(new.dir).list()) == 1
     assert not list(old.dir.glob("*.json*l")) and not old.path.exists() and (new.path.stat().st_mode & 0o777) == 0o600
     new.clear()
-    old.add({"kind": "term", "key": "late", "value": "x", "level": "global"})                # never over what is there
-    assert ucs.from_env(container).list() == []
+    old.add({"kind": "term", "key": "late", "value": "x", "level": "global"})                # never over what is there: both are kept, and it is said
+    assert ucs.from_env(container).list() == [] and [e.key for e in old.list()] == ["late"]
+    assert str(old.path) in caplog.text and str(new.path) in caplog.text
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the container image is Linux")

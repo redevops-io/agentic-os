@@ -254,7 +254,10 @@ def _move_in(old: Path, new: Path) -> None:
     files.ensure_private_dir(new)
     with locks.file_lock(str(new / (FILE + ".lock")), timeout=10.0):
         for src in sorted(old.iterdir()) if old.is_dir() else ():
-            if src.suffix == ".lock" or src.is_symlink() or not src.is_file() or (new / src.name).exists():
+            if src.suffix == ".lock" or src.is_symlink() or not src.is_file():
+                continue
+            if os.path.lexists(new / src.name):
+                logging.getLogger("agentic_os.user_context").warning("%s was not moved: %s is already there and is the one used. Both are kept.", src, new / src.name)
                 continue
             files.atomic_write(new / src.name, files.read_regular(src))
             src.unlink()

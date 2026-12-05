@@ -18,6 +18,9 @@ class Spy:
     def __init__(self):
         self.seen = []
 
+    def reach(self, principal, tenant):
+        return tenant
+
     def decide(self, request_id, *, approve, digest, approver, tenant, attested, principal):
         self.seen.append(principal)
         return {"state": "decided", "approver": approver}

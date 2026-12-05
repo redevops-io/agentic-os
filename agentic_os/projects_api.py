@@ -2144,6 +2144,10 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
                                         retention_s=float(os.environ.get("AGENTIC_OS_WRITES_RETENTION_S", "") or 7 * 86400),
                                         ttl_s=max(60.0, float(os.environ.get("AGENTIC_OS_WRITES_TTL_S", "") or 86400)))
 
+            if desktop_ui:
+                from agentic_os.projects.owner_apps import owner_tenants
+                app_writes.owner_tenants = owner_tenants()
+
             def _person():
                 hub_ = getattr(prov, "products_hub", None)
                 return current_principal(hub_.registry.single_owner if hub_ is not None else "")

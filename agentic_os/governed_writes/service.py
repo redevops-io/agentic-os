@@ -24,14 +24,15 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from agentic_os import app_gate, approval_stores
 from agentic_os.agent_gateway.agent_tokens import envelope_key_for_requester
+from agentic_os.app_kit.route_authz import LOCAL_OWNER
 from agentic_os.governed_writes import authorization
 from agentic_os.governed_writes.actions import ACTIONS, APP_GRANTS, Outcome, reserved_marker
 from agentic_os.governed_writes.apps import NotApplied
-from agentic_os.governed_writes.preauthorization import PreauthorizationError, Preauthorizations
+from agentic_os.governed_writes.preauthorization import PreauthorizationError, Preauthorizations, Reach, reaches
 from agentic_os.mission.approval import canonical
 from agentic_os.mission.authority import Action, Verdict
 from agentic_os.mission.executor import Executor
@@ -95,6 +96,8 @@ class GovernedWrites:
                  clock: Callable[[], float] = time.time, authority: Any = None, retention_s: float = 7 * 86400.0,
                  single_owner: Optional[Callable[[], bool]] = None, inline_wait_s: float = 2.0,
                  authority_key_of: Callable[[str], str] = envelope_key_for_requester) -> None:
+        #: behind the local gate: the tenants of the one person there, who decides for these and no other
+        self.owner_tenants: Tuple[str, ...] = ()
         self._authority_key_of = authority_key_of       # where the requester's stored authority is: as the gateway names it
         self.inline_wait_s = max(0.0, float(inline_wait_s))
         self._jobs: Dict[str, threading.Thread] = {}
@@ -231,7 +234,8 @@ class GovernedWrites:
                                                f"{action} concerns financial data: the tenant {tenant or '(none)'} needs egress:financial "
                                                "(policy_refs in AGENTIC_OS_TENANT_LIMITS)")
         verdict = authorization.authorize(action, app=spec.app, requester=requester, tenant=tenant,
-                                          someone_else_can_approve=self._single_owner)
+                                          someone_else_can_approve=lambda: bool(self._single_owner and self._single_owner())
+                                          and reaches(self.owner_tenants or None, tenant))
         if verdict.denied:
             return verdict
         why = self.authority_refusal(action, requester=requester, tenant=tenant, inputs=inputs)
@@ -508,20 +512,27 @@ class GovernedWrites:
                 out["digest"] = row["digest"]
         return out
 
-    def get(self, request_id: str, *, tenant: Optional[str] = None, requester: Optional[str] = None,
+    def reach(self, principal: str, tenant: Optional[str]) -> Reach:
+        """Whose requests an identified person sees and decides; ``tenant`` is the one their credential is limited to, if any."""
+        return tenant if tenant is not None else (self.owner_tenants or None) if principal == LOCAL_OWNER else None
+
+    def get(self, request_id: str, *, tenant: Reach = None, requester: Optional[str] = None,
             for_approver: bool = False) -> Dict[str, Any]:
         """``tenant`` None = a deployment operator (every tenant). A request outside the filters does not exist."""
         with self._lock:
             self._erase_old()
             row = self._row(request_id)
-            if row is None or (tenant is not None and row["tenant"] != tenant) or (requester is not None and row["requester"] != requester):
+            if row is None or not reaches(tenant, row["tenant"]) or (requester is not None and row["requester"] != requester):
                 raise WriteError("not_found", "no such request")
             return self._view(self._fresh(row), for_approver=for_approver)
 
-    def list(self, *, tenant: Optional[str] = None, requester: Optional[str] = None, app: str = "", state: str = "",
+    def list(self, *, tenant: Reach = None, requester: Optional[str] = None, app: str = "", state: str = "",
              limit: int = 50, for_approver: bool = False) -> List[Dict[str, Any]]:
         sql, args = "SELECT * FROM requests WHERE 1=1", []
-        for column, value in (("tenant", tenant), ("requester", requester), ("app", app or None)):
+        if tenant is not None:
+            args += [tenant] if isinstance(tenant, str) else tenant
+            sql += f" AND tenant IN ({','.join('?' * len(args))})"
+        for column, value in (("requester", requester), ("app", app or None)):
             if value is not None:
                 sql += f" AND {column}=?"
                 args.append(value)
@@ -541,7 +552,7 @@ class GovernedWrites:
             return [dict(r) for r in self._db.execute("SELECT * FROM refusals WHERE request_id=? ORDER BY id", (request_id,)).fetchall()]
 
     # ── deciding: a person, never the requester ──────────────────────────────────
-    def decide(self, request_id: str, *, approve: bool, digest: str, approver: str, tenant: Optional[str] = None,
+    def decide(self, request_id: str, *, approve: bool, digest: str, approver: str, tenant: Reach = None,
                attested: bool = False, principal: Any = None) -> Dict[str, Any]:
         """``principal`` is the verified identity the entry point authenticated (``mission.principal``); ``approver`` is its
         name. A name alone decides nothing: without a verified principal of that name the request is left waiting."""
