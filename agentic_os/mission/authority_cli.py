@@ -94,29 +94,13 @@ def match_all_reason(pattern: str, known: "List[str] | None" = None) -> str:
 def known_capabilities() -> List[str]:
     """The capability names of the mission service's registry (the in-process pilot operators).
 
-    Building the operators would open the replay and authority stores named in the environment; only their manifests are needed
-    here, so they are built with those settings hidden (test profile, no stores) and logging muted, and the environment is restored."""
-    import logging  # noqa: PLC0415
-    hidden = ("AGENTIC_OS_PROFILE", "AGENTIC_OS_REQUIRE_AUTHORITY", "AGENTIC_OS_AUTHORITY_DB", "AGENTIC_OS_REPLAY_DB",
-              "AGENTIC_OS_REQUIRE_DURABLE_REPLAY")
-    saved = {k: os.environ.get(k) for k in hidden}
-    previous_disable = logging.root.manager.disable
+    Only the operators' manifests are read: no operator is constructed, so no replay or authority store is opened, and neither the
+    process environment nor the logging configuration is touched (both are shared by every thread of the process)."""
     try:
-        for k in hidden:
-            os.environ.pop(k, None)
-        os.environ["AGENTIC_OS_PROFILE"] = "test"
-        logging.disable(logging.CRITICAL)
-        from .pilots import build_pilot_registry  # noqa: PLC0415
-        return sorted(spec.name for spec in build_pilot_registry().all())
+        from .pilots import pilot_capability_names  # noqa: PLC0415
+        return pilot_capability_names()
     except Exception:  # noqa: BLE001 - the textual rule still applies without it
         return []
-    finally:
-        logging.disable(previous_disable)
-        for k, v in saved.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
 
 
 def put_envelope(db: Optional[str], *, tenant: str, principal_id: str, grants: List[str], usd: float, max_actions: int, days: float,
