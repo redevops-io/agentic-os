@@ -24,6 +24,7 @@ from datetime import date
 from pathlib import Path
 
 from agentic_os.mission.operator_sdk import pending_approval
+from agentic_os.secrets.operator_env import DOCKER_NAMES, NETWORK_NAMES, OperatorCredentialError, operator_environment
 from typing import Callable
 
 # ── config (env; seed.py writes agents/compliance/.env) ──────────────────────
@@ -268,6 +269,9 @@ def scan_rc_ok(rc: int) -> bool:
 
 
 _SCAN_LOCK = threading.Lock()
+#: the settings scan.sh reads (none is a credential)
+_SCAN_SETTINGS = ("DOCKER", "SCAN_MODE", "SCAP_IMAGE", "SCAP_PROFILE", "SSG_HASH_FILE", "SSG_VERSION",
+                  "COMPLIANCE_ALLOW_UNPINNED_SSG")
 
 
 def scan() -> dict:
@@ -285,8 +289,16 @@ def scan() -> dict:
             return {"status": "error", "action": "scan", "rc": None,
                     "summary": "a scan is already running", "error": "scan already in progress"}
         try:
+            # the scanner gets the allowlist, its own settings, the docker daemon's address, and only the credentials
+            # AGENTIC_OS_COMPLIANCE_CREDENTIALS names (agentic_os.secrets.operator_env)
+            env = operator_environment("COMPLIANCE", settings=_SCAN_SETTINGS + NETWORK_NAMES,
+                                       extra={n: os.environ[n] for n in DOCKER_NAMES if os.environ.get(n)})
+        except OperatorCredentialError as e:
+            _SCAN_LOCK.release()
+            return {"status": "error", "action": "scan", "rc": None, "summary": "the scan was not run", "error": str(e)}
+        try:
             proc = subprocess.run(
-                ["bash", str(script)], capture_output=True, text=True, timeout=600
+                ["bash", str(script)], capture_output=True, text=True, timeout=600, env=env
             )
         finally:
             _SCAN_LOCK.release()

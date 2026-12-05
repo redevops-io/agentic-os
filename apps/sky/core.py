@@ -17,6 +17,8 @@ import re
 import subprocess
 from typing import Callable
 
+from agentic_os.secrets.operator_env import NETWORK_NAMES, OperatorCredentialError, operator_environment
+
 Runner = Callable[[list], tuple]  # argv -> (rc, stdout, stderr)
 
 
@@ -47,8 +49,21 @@ def _check_val(v, rx, what: str) -> str:
     return sv
 
 
+#: non-secret settings SkyPilot may need from this process
+_TOOL_SETTINGS = NETWORK_NAMES + ("AWS_REGION", "AWS_DEFAULT_REGION", "AWS_PROFILE", "GOOGLE_PROJECT", "CLOUDSDK_CORE_PROJECT",
+                                  "ARM_SUBSCRIPTION_ID", "AZURE_SUBSCRIPTION_ID", "SKYPILOT_DEBUG", "SKYPILOT_DISABLE_USAGE_COLLECTION")
+#: the cloud credentials SkyPilot used to inherit; unnamed, one of them stops the launch (agentic_os.secrets.operator_env)
+_INHERITED_PREFIXES = ("AWS_", "AZURE_", "ARM_", "GOOGLE_", "OCI_", "RUNPOD_", "LAMBDA_", "DO_", "DIGITALOCEAN_", "VAST_",
+                       "NEBIUS_", "PAPERSPACE_", "CUDO_", "IBM_", "FLUIDSTACK_", "SCP_", "VSPHERE_")
+
+
 def _run(argv: list, cwd: "str | None" = None) -> "tuple[int, str, str]":
-    p = subprocess.run(argv, cwd=cwd, capture_output=True, text=True)
+    # sky gets the allowlist, its settings, and only the credentials AGENTIC_OS_SKY_CREDENTIALS names
+    try:
+        env = operator_environment("SKY", settings=_TOOL_SETTINGS, inherited_prefixes=_INHERITED_PREFIXES)
+    except OperatorCredentialError as e:
+        return 126, "", f"not run: {e}"
+    p = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, env=env)
     return p.returncode, p.stdout, p.stderr
 
 

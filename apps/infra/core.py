@@ -19,6 +19,8 @@ import subprocess
 from pathlib import Path
 from typing import Callable
 
+from agentic_os.secrets.operator_env import NETWORK_NAMES, OperatorCredentialError, operator_environment
+
 
 def _default_deploy_root() -> str:
     """INFRA_DEPLOY_ROOT if set, else the repo's own ``deploy/`` dir (apps/infra/core.py -> parents[2]).
@@ -95,8 +97,23 @@ Runner = Callable[[list, "str | None"], "tuple[int, str, str]"]   # (argv, cwd) 
 HttpGet = Callable[[str], int]                                     # url -> status code
 
 
+#: non-secret settings terraform and ansible may need from this process (region, profile, project, logging, config)
+_TOOL_SETTINGS = NETWORK_NAMES + (
+    "AWS_REGION", "AWS_DEFAULT_REGION", "AWS_PROFILE", "ARM_SUBSCRIPTION_ID", "ARM_TENANT_ID", "ARM_ENVIRONMENT",
+    "GOOGLE_PROJECT", "GOOGLE_REGION", "GOOGLE_ZONE", "CLOUDSDK_CORE_PROJECT", "TF_IN_AUTOMATION", "TF_LOG", "TF_LOG_PATH",
+    "TF_DATA_DIR", "TF_PLUGIN_CACHE_DIR", "ANSIBLE_CONFIG", "ANSIBLE_HOST_KEY_CHECKING", "ANSIBLE_FORCE_COLOR")
+#: the credentials these tools used to inherit; while AGENTIC_OS_INFRA_CREDENTIALS is unset, one of them in the
+#: environment stops the launch with an error that names it (agentic_os.secrets.operator_env)
+_INHERITED_PREFIXES = ("AWS_", "ARM_", "GOOGLE_", "DIGITALOCEAN_", "TF_VAR_", "ANSIBLE_")
+
+
 def _run(argv: list, cwd: "str | None" = None) -> "tuple[int, str, str]":
-    p = subprocess.run(argv, cwd=cwd, capture_output=True, text=True)
+    # terraform / ansible get the allowlist, their settings, and only the credentials AGENTIC_OS_INFRA_CREDENTIALS names
+    try:
+        env = operator_environment("INFRA", settings=_TOOL_SETTINGS, inherited_prefixes=_INHERITED_PREFIXES)
+    except OperatorCredentialError as e:
+        return 126, "", f"not run: {e}"
+    p = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, env=env)
     return p.returncode, p.stdout, p.stderr
 
 
