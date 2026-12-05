@@ -1,69 +1,27 @@
-"""PostgresEventStore against a REAL Postgres container on the proxmox docker host.
+"""PostgresEventStore against a real Postgres: a second store instance resumes what the first one wrote.
 
-Gated on RDO_PROXMOX_IT=1 (offline suite skips it). Proves the shared-substrate payoff with
-no Windows/macOS/iOS hardware: a Postgres container is stood up on proxmox, one store instance
-appends a mission, and a *second* store instance (a stand-in for another device, same DSN)
-rehydrates it by fold — the A→B resume the multi-instance program is built on.
-
-Run:  RDO_PROXMOX_IT=1 pytest tests/test_event_store_postgres.py -q
-Env:  RDO_PROXMOX_SSH (default "proxmox"), RDO_PROXMOX_HOST (default "192.168.40.105")
-"""
+Runs when ``AGENTIC_OS_TEST_POSTGRES_DSN`` names a THROWAWAY server (see test_sql_log_integrity.py); the ``postgres`` job of tests.yml does."""
 import os
-import secrets
-import subprocess
-import time
+import uuid
 
 import pytest
 
-from agentic_os.mission.store import MissionRepository
 from agentic_os.mission.event_backends import PostgresEventStore
+from agentic_os.mission.store import MissionRepository
 
-pytestmark = [pytest.mark.live, pytest.mark.skipif(
-    os.environ.get("RDO_PROXMOX_IT") != "1",
-    reason="proxmox integration test (set RDO_PROXMOX_IT=1 to run)")]
-
-SSH = os.environ.get("RDO_PROXMOX_SSH", "proxmox")
-HOST = os.environ.get("RDO_PROXMOX_HOST", "192.168.40.105")
-NAME = "rdo-pg-test"
-IMAGE = "postgres:16-alpine"
+DSN = os.environ.get("AGENTIC_OS_TEST_POSTGRES_DSN", "")
+pytestmark = pytest.mark.skipif(not DSN, reason="AGENTIC_OS_TEST_POSTGRES_DSN is not set")
 
 
-def _docker(*args, check=True):
-    return subprocess.run(["ssh", SSH, "docker", *args],
-                          capture_output=True, text=True, timeout=120, check=check)
-
-
-@pytest.fixture(scope="module")
+@pytest.fixture
 def dsn():
-    pw = secrets.token_hex(16)                          # ephemeral; never logged
-    port = 35000 + secrets.randbelow(900)
-    _docker("rm", "-f", NAME, check=False)
-    # This host's docker (nested under LXC) denies AF_UNIX under the default apparmor/seccomp
-    # profiles, so Postgres cannot create its socket during initdb; unconfine both — the same
-    # config the host's existing *-db containers run with.
-    _docker("run", "-d", "--rm", "--name", NAME,
-            "--security-opt", "seccomp=unconfined", "--security-opt", "apparmor=unconfined",
-            "-e", f"POSTGRES_PASSWORD={pw}", "-p", f"{port}:5432", IMAGE)
-    url = f"host={HOST} port={port} dbname=postgres user=postgres password={pw}"
-    try:
-        _wait_ready(url)
-        yield url
-    finally:
-        _docker("rm", "-f", NAME, check=False)
-
-
-def _wait_ready(dsn: str, timeout: float = 40.0):
     import psycopg
-    deadline = time.time() + timeout
-    last = ""
-    while time.time() < deadline:
-        try:
-            psycopg.connect(dsn, connect_timeout=3).close()
-            return
-        except Exception as e:                          # noqa: BLE001 — poll until up
-            last = str(e)
-            time.sleep(1.0)
-    raise RuntimeError(f"postgres not ready: {last}")
+    schema = f"t_{uuid.uuid4().hex}"
+    with psycopg.connect(DSN, autocommit=True) as con:
+        con.execute(f"CREATE SCHEMA {schema}")
+    yield f"{DSN} options='-c search_path={schema}'"
+    with psycopg.connect(DSN, autocommit=True) as con:
+        con.execute(f"DROP SCHEMA {schema} CASCADE")
 
 
 def test_postgres_backend_conformance(dsn):

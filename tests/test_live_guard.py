@@ -67,6 +67,6 @@ def test_with_the_opt_in_the_live_test_runs_and_sees_the_credential(tmp_path):
 
 def test_the_known_live_tests_carry_the_marker():
     for rel, needle in [("tests/test_providers_grok.py", "XAI_API_KEY"), ("tests/test_channels_telegram.py", "REDEVOPS_BOT_TOKEN"),
-                        ("tests/test_event_store_postgres.py", "RDO_PROXMOX_IT"), ("tests/test_installer_proxmox.py", "RDO_PROXMOX_IT")]:
+                        ("tests/test_installer_proxmox.py", "RDO_PROXMOX_IT")]:
         text = (ROOT / rel).read_text()
         assert "pytest.mark.live" in text and needle in text, rel
