@@ -24,22 +24,19 @@ import httpx
 
 from agentic_os.mission.operator_sdk import pending_approval
 from agentic_os.secrets.bootstrap import managed_secret as _managed_secret   # the managed secret is never in os.environ
+from agentic_os.app_kit.app_env import app_settings
 
 # ── config (env; seed.py writes agents/support/.env) ─────────────────────────
-# Idempotent .env load so this module is self-sufficient when imported by the operator
-# (i.e. without the FastAPI app having run its own loader first).
+# The app's own settings file (seed.py writes it), read without exporting its credentials: they stay in this
+# process's memory for this app's code (SETTINGS.get); other settings are set in os.environ when it lacks them
+# (agentic_os.app_kit.app_env).
 _ENV_FILE = Path(__file__).resolve().parent / ".env"
-if _ENV_FILE.exists():
-    for _line in _ENV_FILE.read_text().splitlines():
-        _line = _line.strip()
-        if _line and not _line.startswith("#") and "=" in _line:
-            _k, _v = _line.split("=", 1)
-            os.environ.setdefault(_k.strip(), _v.strip())
+SETTINGS = app_settings(_ENV_FILE.parent)
 
-CHATWOOT_API_URL = os.environ.get("CHATWOOT_API_URL", "http://localhost:3003").rstrip("/")
-CHATWOOT_API_TOKEN = os.environ.get("CHATWOOT_API_TOKEN", "")
+CHATWOOT_API_URL = SETTINGS.get("CHATWOOT_API_URL", "http://localhost:3003").rstrip("/")
+CHATWOOT_API_TOKEN = SETTINGS.get("CHATWOOT_API_TOKEN", "")
 CHATWOOT_ACCOUNT_ID = os.environ.get("CHATWOOT_ACCOUNT_ID", "1")
-CHATWOOT_FRONT_URL = os.environ.get("CHATWOOT_FRONT_URL", "http://localhost:3003").rstrip("/")
+CHATWOOT_FRONT_URL = SETTINGS.get("CHATWOOT_FRONT_URL", "http://localhost:3003").rstrip("/")
 
 # Who the app speaks for. The default is the demo tenant the seed data belongs to; an installation that connects its own Chatwoot sets its own name, because the name is
 # written into text a customer reads (the welcome message) and into the drafts an agent reviews. SUPPORT_TENANT_DESCRIPTION is one clause for the model ("a ... firm");

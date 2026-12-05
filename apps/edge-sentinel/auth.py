@@ -19,6 +19,9 @@ import binascii
 import os
 import secrets
 
+from agentic_os.app_kit.app_env import app_settings as _app_settings
+_SETTINGS = _app_settings(os.path.dirname(os.path.abspath(__file__)))   # this app's .env, credentials kept out of os.environ
+
 from fastapi import HTTPException, Request
 
 from . import secret_files as _secret_files  # noqa: E402
@@ -28,8 +31,8 @@ _REALM = 'Basic realm="ReDevOps Edge Sentinel Operator"'
 
 
 def _operator_credential() -> tuple[str | None, str | None]:
-    user = os.environ.get("SENTINEL_BASIC_AUTH_USER") or os.environ.get("PARTNERS_BASIC_AUTH_USER")
-    pw = os.environ.get("SENTINEL_BASIC_AUTH_PASS") or os.environ.get("PARTNERS_BASIC_AUTH_PASS")
+    user = _SETTINGS.get("SENTINEL_BASIC_AUTH_USER") or _SETTINGS.get("PARTNERS_BASIC_AUTH_USER")
+    pw = _SETTINGS.get("SENTINEL_BASIC_AUTH_PASS") or _SETTINGS.get("PARTNERS_BASIC_AUTH_PASS")
     return user, pw
 
 

@@ -23,8 +23,11 @@ import os
 
 import httpx
 
-VIBEXGEN_API_URL = os.environ.get("VIBEXGEN_API_URL", "").rstrip("/")
-VIBEXGEN_API_KEY = os.environ.get("VIBEXGEN_API_KEY", "")
+from agentic_os.app_kit.app_env import app_settings as _app_settings
+_SETTINGS = _app_settings(os.path.dirname(os.path.abspath(__file__)))   # this app's .env, credentials kept out of os.environ
+
+VIBEXGEN_API_URL = _SETTINGS.get("VIBEXGEN_API_URL", "").rstrip("/")
+VIBEXGEN_API_KEY = _SETTINGS.get("VIBEXGEN_API_KEY", "")
 # nginx on the vibexgen host routes by Host header (e.g. api.vibexgen.io). When the URL is an
 # internal IP we still need the public vhost so the request lands on the right upstream.
 VIBEXGEN_API_HOST = os.environ.get("VIBEXGEN_API_HOST", "")

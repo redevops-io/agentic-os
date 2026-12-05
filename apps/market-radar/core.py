@@ -16,21 +16,18 @@ from pathlib import Path
 from typing import Callable
 
 import httpx
+from agentic_os.app_kit.app_env import app_settings
 
 # ── config (env; seed.py writes agents/market-radar/.env) ────────────────────
-# Idempotent .env load so this module is self-sufficient when imported by the operator
-# (i.e. without the FastAPI app having run its own loader first).
+# The app's own settings file (seed.py writes it), read without exporting its credentials: they stay in this
+# process's memory for this app's code (SETTINGS.get); other settings are set in os.environ when it lacks them
+# (agentic_os.app_kit.app_env).
 _ENV_FILE = Path(__file__).resolve().parent / ".env"
-if _ENV_FILE.exists():
-    for _line in _ENV_FILE.read_text().splitlines():
-        _line = _line.strip()
-        if _line and not _line.startswith("#") and "=" in _line:
-            _k, _v = _line.split("=", 1)
-            os.environ.setdefault(_k.strip(), _v.strip())
+SETTINGS = app_settings(_ENV_FILE.parent)
 
-CD_API_URL = os.environ.get("CD_API_URL", "http://localhost:5001").rstrip("/")
-CD_API_KEY = os.environ.get("CD_API_KEY", "")
-CD_FRONT_URL = os.environ.get("CD_FRONT_URL", "http://localhost:5001").rstrip("/")
+CD_API_URL = SETTINGS.get("CD_API_URL", "http://localhost:5001").rstrip("/")
+CD_API_KEY = SETTINGS.get("CD_API_KEY", "")
+CD_FRONT_URL = SETTINGS.get("CD_FRONT_URL", "http://localhost:5001").rstrip("/")
 
 TENANT = "Meridian Wealth Management"
 SUBTITLE = ("Watch every competitor and get briefed before they move — competitive "

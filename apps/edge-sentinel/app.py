@@ -64,6 +64,9 @@ import subprocess
 import time
 from pathlib import Path
 
+from agentic_os.app_kit.app_env import app_settings as _app_settings
+_SETTINGS = _app_settings(os.path.dirname(os.path.abspath(__file__)))   # this app's .env, credentials kept out of os.environ
+
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -1117,9 +1120,9 @@ def _sc_status(_a: dict) -> dict:
 # ─── Runtime data plane: ClamAV (malware scan) + Wazuh (manager status only) ───
 CLAMAV_HOST = os.environ.get("CLAMAV_HOST", "security-clamav")
 CLAMAV_PORT = int(os.environ.get("CLAMAV_PORT", "3310"))
-WAZUH_API = os.environ.get("WAZUH_API_URL", "https://host.docker.internal:55000").rstrip("/")
+WAZUH_API = _SETTINGS.get("WAZUH_API_URL", "https://host.docker.internal:55000").rstrip("/")
 WAZUH_USER = os.environ.get("WAZUH_API_USER", "wazuh-wui")
-WAZUH_PASS = os.environ.get("WAZUH_API_PASSWORD", "")
+WAZUH_PASS = _SETTINGS.get("WAZUH_API_PASSWORD", "")
 
 
 def _clamd(cmd: str, timeout: float = 30.0) -> str:

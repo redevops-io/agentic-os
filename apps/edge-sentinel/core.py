@@ -34,28 +34,25 @@ from agentic_os._platform.child_env import child_environment
 
 from . import ipguard
 from . import secret_files as _secret_files
+from agentic_os.app_kit.app_env import app_settings
 
 # ── config (env; seed.py writes agents/edge-sentinel/.env) ───────────────────
-# Idempotent .env load so this module is self-sufficient when imported by the operator
-# (i.e. without the FastAPI app having run its own loader first).
+# The app's own settings file (seed.py writes it), read without exporting its credentials: they stay in this
+# process's memory for this app's code (SETTINGS.get); other settings are set in os.environ when it lacks them
+# (agentic_os.app_kit.app_env).
 _ENV_FILE = Path(__file__).resolve().parent / ".env"
-if _ENV_FILE.exists():
-    for _line in _ENV_FILE.read_text().splitlines():
-        _line = _line.strip()
-        if _line and not _line.startswith("#") and "=" in _line:
-            _k, _v = _line.split("=", 1)
-            os.environ.setdefault(_k.strip(), _v.strip())
+SETTINGS = app_settings(_ENV_FILE.parent)
 
 _secret_files.load_file_secrets()        # NAME_FILE -> NAME (Docker/Kubernetes secrets)
 
-CROWDSEC_LAPI_URL = os.environ.get("CROWDSEC_LAPI_URL", "http://localhost:8086").rstrip("/")
-CROWDSEC_BOUNCER_KEY = os.environ.get("CROWDSEC_BOUNCER_KEY", "")
+CROWDSEC_LAPI_URL = SETTINGS.get("CROWDSEC_LAPI_URL", "http://localhost:8086").rstrip("/")
+CROWDSEC_BOUNCER_KEY = SETTINGS.get("CROWDSEC_BOUNCER_KEY", "")
 # Optional WATCHER (machine) login on the LAPI. With it the alert feed is read and bans are written over the LAPI
 # (no docker); without it the alert feed uses `cscli` through docker exec and bans use the bouncer key as before.
 CROWDSEC_MACHINE_ID = os.environ.get("CROWDSEC_MACHINE_ID", "")
-CROWDSEC_MACHINE_PASSWORD = os.environ.get("CROWDSEC_MACHINE_PASSWORD", "")
+CROWDSEC_MACHINE_PASSWORD = SETTINGS.get("CROWDSEC_MACHINE_PASSWORD", "")
 CROWDSEC_CONTAINER = os.environ.get("CROWDSEC_CONTAINER", "agentic-cores-crowdsec-1")
-CROWDSEC_FRONT_URL = os.environ.get("CROWDSEC_FRONT_URL", "http://localhost:8086").rstrip("/")
+CROWDSEC_FRONT_URL = SETTINGS.get("CROWDSEC_FRONT_URL", "http://localhost:8086").rstrip("/")
 # How to invoke docker for `cscli` (alerts). P9: the request path never calls sudo — an interactive
 # `Password:` prompt inside an HTTP handler hangs the worker and turns a page view into a privileged
 # action. The default is plain `docker`: on a host, give the service user docker access; inside a

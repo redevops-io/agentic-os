@@ -20,21 +20,18 @@ import httpx
 from urllib.parse import quote
 
 from agentic_os.mission.operator_sdk import pending_approval
+from agentic_os.app_kit.app_env import app_settings
 
 # ── config (env; seed.py writes agents/billing/.env) ─────────────────────────
-# Idempotent .env load so this module is self-sufficient when imported by the operator
-# (i.e. without the FastAPI app having run its own loader first).
+# The app's own settings file (seed.py writes it), read without exporting its credentials: they stay in this
+# process's memory for this app's code (SETTINGS.get); other settings are set in os.environ when it lacks them
+# (agentic_os.app_kit.app_env).
 _ENV_FILE = Path(__file__).resolve().parent / ".env"
-if _ENV_FILE.exists():
-    for _line in _ENV_FILE.read_text().splitlines():
-        _line = _line.strip()
-        if _line and not _line.startswith("#") and "=" in _line:
-            _k, _v = _line.split("=", 1)
-            os.environ.setdefault(_k.strip(), _v.strip())
+SETTINGS = app_settings(_ENV_FILE.parent)
 
-LAGO_API_URL = os.environ.get("LAGO_API_URL", "http://localhost:3000").rstrip("/")
-LAGO_API_KEY = os.environ.get("LAGO_API_KEY", "")
-LAGO_FRONT_URL = os.environ.get("LAGO_FRONT_URL", "http://localhost:80").rstrip("/")
+LAGO_API_URL = SETTINGS.get("LAGO_API_URL", "http://localhost:3000").rstrip("/")
+LAGO_API_KEY = SETTINGS.get("LAGO_API_KEY", "")
+LAGO_FRONT_URL = SETTINGS.get("LAGO_FRONT_URL", "http://localhost:80").rstrip("/")
 
 # Who the app speaks for: the demo tenant of the seed data unless the installation names its own (it is shown in the console and given to the model).
 DEMO_TENANT = "Meridian Wealth Management"

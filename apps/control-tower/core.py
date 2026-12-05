@@ -18,28 +18,25 @@ from pathlib import Path
 from typing import Callable
 
 import httpx
+from agentic_os.app_kit.app_env import app_settings
 
 # ── config (env; seed.py writes agents/control-tower/.env) ───────────────────
-# Idempotent .env load so this module is self-sufficient when imported by the operator
-# (i.e. without the FastAPI app having run its own loader first).
+# The app's own settings file (seed.py writes it), read without exporting its credentials: they stay in this
+# process's memory for this app's code (SETTINGS.get); other settings are set in os.environ when it lacks them
+# (agentic_os.app_kit.app_env).
 _ENV_FILE = Path(__file__).resolve().parent / ".env"
-if _ENV_FILE.exists():
-    for _line in _ENV_FILE.read_text().splitlines():
-        _line = _line.strip()
-        if _line and not _line.startswith("#") and "=" in _line:
-            _k, _v = _line.split("=", 1)
-            os.environ.setdefault(_k.strip(), _v.strip())
+SETTINGS = app_settings(_ENV_FILE.parent)
 
-METABASE_API_URL = os.environ.get("METABASE_API_URL", "http://localhost:3001").rstrip("/")
-METABASE_SESSION = os.environ.get("METABASE_SESSION", "")
+METABASE_API_URL = SETTINGS.get("METABASE_API_URL", "http://localhost:3001").rstrip("/")
+METABASE_SESSION = SETTINGS.get("METABASE_SESSION", "")
 # Admin creds let the agent self-heal an expired session (Metabase sessions expire ~14 days),
 # so the demo never goes dark waiting for a fresh token to be pasted in.
 METABASE_ADMIN_EMAIL = os.environ.get("METABASE_ADMIN_EMAIL", "")
-METABASE_ADMIN_PASSWORD = os.environ.get("METABASE_ADMIN_PASSWORD", "")
+METABASE_ADMIN_PASSWORD = SETTINGS.get("METABASE_ADMIN_PASSWORD", "")
 _session = {"token": METABASE_SESSION}
 METABASE_DB_NAME = os.environ.get("METABASE_DB_NAME", "")
 _FALLBACK_DB_ID = int(os.environ.get("METABASE_DB_ID", "1"))
-METABASE_FRONT_URL = os.environ.get("METABASE_FRONT_URL", "http://localhost:3001").rstrip("/")
+METABASE_FRONT_URL = SETTINGS.get("METABASE_FRONT_URL", "http://localhost:3001").rstrip("/")
 _DB_ID_CACHE: dict = {"id": None}   # resolved Metabase datasource id (looked up by name), cached
 
 TENANT = "Meridian Wealth Management"

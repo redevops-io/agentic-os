@@ -97,6 +97,24 @@ Export it before the first start (`init` keeps it and stores nothing for that na
 file, or `vault kv patch -mount=vibexgen agentic-os/stack NAME=value`. Then restart the services using it and check
 `agentic-os secrets list` (it flags values that are too short or contain `demo-only`).
 
+## An app's own settings file
+
+An app's `seed.py` writes the address and API key of the service the app drives into `apps/<app>/.env` (Lago, ERPNext,
+Chatwoot, CrowdSec, ...). The app reads that file with `agentic_os.app_kit.app_env.app_settings(<app directory>)`:
+
+- a name that reads as a credential (`*_API_KEY`, `*_TOKEN`, `*_PASSWORD`, `*_SECRET`, connection URLs; the rule of
+  "What a child process inherits") stays in the app's memory. The app's own modules read it with `SETTINGS.get(NAME)`;
+  it is not put into the process environment, so other libraries in the process and every child the app starts never
+  see it;
+- any other name is configuration and is set in the process environment when the environment does not have it, as
+  before;
+- a variable set in the environment wins over the file, as before.
+
+When a file holds credentials, the app logs their names (never the values) once: the file is plaintext on disk, and the
+place for those values is the secret store. A platform setting that agentic_os reads from the environment itself
+(`OPENAI_API_KEY`, `OPERATOR_BASIC_AUTH`, ...) is not taken from an app's `.env`; set it in the process environment or
+the secret store.
+
 ## Push local secrets to Vault
 
 `agentic-os secrets push` copies managed secrets that exist locally (env, secrets file, keyring) into the Vault
