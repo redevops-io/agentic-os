@@ -21,13 +21,16 @@ def refusal_line(err: BaseException) -> str:
 
 def main() -> int:
     import os
+
+    from .mission.integrity import LogIntegrityError
     if os.environ.get("AGENTIC_OS_PACKAGED", "").strip() == "1":
         # The installed app: its saved approval records are checked BEFORE the import below, which opens them. A damaged or lost record is
         # said in words, to the launcher and on stderr, and nothing starts (agentic_os/approval_stores.py).
         from . import approval_stores
         found = approval_stores.inspect_startup(os.environ)
         if found.problems:
-            return approval_stores.refuse(found.problems, os.environ)
+            from .agent_gateway.audit_store import startup_problem
+            return approval_stores.refuse(found.problems, os.environ, startup_problem(os.environ.get("AGENT_GATEWAY_AUDIT_PATH", "").strip()))
         for note in found.notes:
             sys.stderr.write("redevops-sidecar: " + note + "\n")
         sys.stderr.flush()
@@ -36,6 +39,10 @@ def main() -> int:
         from .projects_api import main as serve        # importing builds the app: a bad drill-down configuration raises here
     except DrilldownConfigError as e:
         sys.stderr.write(refusal_line(e) + "\n")
+        sys.stderr.flush()
+        return 1
+    except LogIntegrityError as e:                         # an event log that may not be written: its text names the command that accepts it
+        sys.stderr.write(f"refusing to start: {e}\n")
         sys.stderr.flush()
         return 1
     if os.environ.get("AGENTIC_OS_PACKAGED", "").strip() == "1":      # after the refusal above, so a refusal stays ONE line on stderr

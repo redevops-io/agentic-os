@@ -17,6 +17,20 @@ from .event_backends import build_event_store
 from . import pilots
 
 
+class EventLogUnavailable(RuntimeError):
+    """The configured event log could not be opened. The text never repeats a database driver's message: it can hold the connection string."""
+
+
+def _open_event_log(store_path: "str | None"):
+    try:
+        return build_event_store(store_path)
+    except Exception as e:  # noqa: BLE001 - any driver's error
+        ours = isinstance(e, (ImportError, LogIntegrityError)) or type(e) in (RuntimeError, ValueError)
+        why = str(e) if ours else (f"{type(e).__name__} (check MISSION_EVENT_DSN or MISSION_EVENT_PATH, and that this server can reach and "
+                                   "write it)")
+        raise EventLogUnavailable(f"the mission event log could not be opened: {why}") from None
+
+
 def build_pilot_runtime(store_path: str | None = None, planner: Planner | None = None, service_resume=None) -> MissionRuntime:
     operators = pilots.build_pilot_operators()
     registry = pilots.build_pilot_registry(operators)
@@ -25,7 +39,7 @@ def build_pilot_runtime(store_path: str | None = None, planner: Planner | None =
     from .profile import is_production  # noqa: PLC0415
     # the pilot operators are in-process stubs: outside production the runtime declares that, by name (an owner's envelope is the only authority in production)
     policy = None if is_production() else AuthorityTestPolicy.allow_all("pilot-operators", "in-process stub pilot operators; no external system is touched")
-    return MissionRuntime(registry, Executor(client), store=build_event_store(store_path),
+    return MissionRuntime(registry, Executor(client), store=_open_event_log(store_path),
                           planner=planner or default_planner(), service_resume=service_resume, test_policy=policy)
 
 

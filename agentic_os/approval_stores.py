@@ -994,7 +994,7 @@ def inspect_adoption(env: Mapping[str, str]) -> Adoption:
         return Adoption("", refused=[f"no approval records are configured: set {ENV_WRITES_DIR} or pass --writes-dir "
                                                     "(the approval records), or pass --log FILE (any other event log)"])
     ledger = paths[LEDGER]
-    found = Adoption(ledger)
+    found = Adoption(ledger, flag=f"--writes-dir {os.path.dirname(ledger)}")
     events = _log_problems(ledger, found)
     if found.refused:
         return found
@@ -1172,6 +1172,35 @@ NOT_DONE = ("Nothing was started. No change was approved, rejected or run. No ap
             "empty one was created. Whether anything is waiting for your approval is unknown: do not assume that nothing is.")
 
 
+def _is_server(env: Mapping[str, str]) -> bool:
+    """A server (container, ``agentic-os-projects``), not the desktop app: the app's program is frozen and its launcher reads a hand-off."""
+    from .local_serve import ENV_HANDOFF  # noqa: PLC0415
+    return not getattr(sys, "frozen", False) and not (env.get(ENV_HANDOFF) or "").strip()
+
+
+def _server_advice(problems: Sequence[Problem], paths: Mapping[str, str]) -> List[str]:
+    """What an operator can do, in commands that exist where this server runs."""
+    kinds = {p.kind for p in problems}
+    if kinds <= {UNREADABLE, UNWRITABLE} and hasattr(os, "getuid"):
+        folders = sorted({os.path.dirname(paths[n]) for n in paths})
+        top = os.path.commonpath(folders) if folders else os.path.dirname(problems[0].path)
+        return [f"This server runs as user {os.getuid()}, and a volume written by an older image belongs to root. With the server stopped, re-own it "
+                "once (in a container: the same image and volume, as user 0):",
+                f"  chown -R {os.getuid()}:{os.getgid()} {top}",
+                "Then start the server again. Nothing is lost."]
+    if all(p.store == ANCHOR and p.kind == MISSING for p in problems):
+        records = os.path.dirname(paths[LEDGER])
+        return ["v0.4.34 and older kept no checkpoint, so after an upgrade from them this is expected, once, also when nothing is waiting. With the "
+                f"server stopped and a copy of {records} kept, look at the ledger, then accept it:",
+                f"  agentic-os ledger adopt-checkpoint --writes-dir {records}",
+                "The command is in this server's image: run it there, with the same volume and settings. It changes nothing until you repeat it with "
+                "--confirm and --by, and it approves, rejects and runs nothing.",
+                "If this ledger did have a checkpoint, it was deleted: restore a backup of the whole folder instead."]
+    return [line.replace("Quit the app", "Stop the server").replace("press Start", "start it").replace(
+        "`redevops-sidecar records adopt-checkpoint`", f"`agentic-os ledger adopt-checkpoint --writes-dir {os.path.dirname(paths[LEDGER])}`")
+        for line in _advice(problems, paths)]
+
+
 def _advice(problems: Sequence[Problem], paths: Mapping[str, str]) -> List[str]:
     kinds = {p.kind for p in problems}
     out: List[str] = []
@@ -1256,15 +1285,19 @@ def _advice(problems: Sequence[Problem], paths: Mapping[str, str]) -> List[str]:
     return out
 
 
-def render(problems: Sequence[Problem], paths: Mapping[str, str]) -> str:
-    """The diagnostic a person reads: what is damaged, where, what was not done, what they can do."""
-    lines = [TITLE_DATA if all(p.store in (APPS, DASHBOARDS, CAPTURE) for p in problems) else TITLE, "", "What is wrong:"]
+def render(problems: Sequence[Problem], paths: Mapping[str, str], *, server: bool = False, also: str = "") -> str:
+    """The diagnostic a person reads: what is damaged, where, what was not done, what they can do. ``server``: for an operator, not for the
+    user of the desktop app. ``also``: another reason this server would not start, so that one run names everything."""
+    title = TITLE_DATA if all(p.store in (APPS, DASHBOARDS, CAPTURE) for p in problems) else TITLE
+    lines = [title.replace("Agentic Apps", "the server") if server else title, "", "What is wrong:"]
     for p in problems:
         lines.append(f"- {os.path.basename(p.path) or p.path} ({HOLDS.get(p.store, p.store)}): {p.says()}.")
         lines.append(f"  Where: {p.path}")
+    if also:
+        lines.append(f"- {also}")
     lines += ["", "What was not done:", NOT_DONE, "", "What you can do:"]
-    lines += _advice(problems, paths)
-    lines += ["", f"More: {DOC}"]
+    lines += (_server_advice if server else _advice)(problems, paths)
+    lines += ["", f"More: {'docs/UPGRADING.md and ' if server else ''}{DOC}"]
     return "\n".join(lines)
 
 
@@ -1286,11 +1319,11 @@ def handoff_record(problems: Sequence[Problem], text: str) -> str:
         lines = lines[:-1]
 
 
-def refuse(problems: Sequence[Problem], env: Mapping[str, str]) -> int:
+def refuse(problems: Sequence[Problem], env: Mapping[str, str], also: str = "") -> int:
     """Say why the service does not start: on stderr, and to the launcher through its hand-off channel. Returns the exit code. No secret is
     in either: the service made none yet."""
     from .local_serve import ENV_HANDOFF, _handoff_writer  # noqa: PLC0415
-    text = render(problems, paths_from_env(env))
+    text = render(problems, paths_from_env(env), server=_is_server(env), also=also)
     spec = (env.get(ENV_HANDOFF) or "").strip().lower()
     if spec:
         try:

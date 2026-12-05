@@ -579,6 +579,25 @@ class EventStore(_ChainState):
         if len(data) != self._offset or hashlib.sha256(data).hexdigest() != expected_sha256:
             raise LogIntegrityError(f"{self._path}: the log is not the one that was verified (it changed); nothing was written")
 
+    def check_writable(self) -> None:
+        """Raise what the next ``append`` would raise, and write no record: for a caller that must know BEFORE it acts that the action can be
+        recorded. A log with records and no anchor, an anchor that disagrees, a folder the anchor cannot be replaced in."""
+        with self._lock:
+            self._refuse_write()
+            if not self._path:
+                return
+            if self._offset and not os.path.exists(self._path):
+                self._read_tail()                          # reports the deletion
+                self._refuse_write()                       # and no empty log is made in its place
+            _files.touch_private(self._path)
+            with open(self._path, "ab") as fh, _locks.locked(fh):
+                self._read_tail()
+                self._refuse_write()
+                self._refuse_without_anchor()
+                self._anchor_ready()
+                if self._anchor is not None:
+                    self._anchor.discard(self._anchor.prepare({"count": len(self._events)}, fsync=False))      # never committed
+
     def _append(self, type: str, mission_id: str, payload: dict[str, Any], *, marker: bool = False,
                 adopt: "str | None" = None) -> Event:
         with self._lock:

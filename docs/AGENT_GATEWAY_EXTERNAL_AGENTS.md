@@ -17,7 +17,7 @@ unambiguous. Start the Projects API with:
 | Setting | Meaning |
 |---|---|
 | `AGENT_GATEWAY_AGENTS_FILE` | the file above; setting it mounts the gateway. Read again whenever it changes: a revocation applies to the next call |
-| `AGENT_GATEWAY_AUDIT_PATH` | append every call to a hash-chained log (without it the audit is in memory) |
+| `AGENT_GATEWAY_AUDIT_PATH` | append every call to a hash-chained log (without it the audit is in memory). A log that cannot be written stops the start; while the server runs, calls are then refused before anything is done (`audit_unavailable`). An `idempotency_key` must be valid text of at most 256 characters |
 | `AGENT_GATEWAY_MCP=1` | also serve a real MCP server (needs `pip install 'agentic-os[mcp] @ git+https://github.com/redevops-io/agentic-os@v0.4.34'`; asking for it without the extra stops startup) |
 | `AGENT_GATEWAY_MCP_ALLOWED_HOSTS` | comma-separated host names the MCP server is reached by, when it is not reached as localhost |
 

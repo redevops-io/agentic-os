@@ -14,6 +14,7 @@ the open path is complete and testable and the enterprise plane only *tightens* 
 """
 from __future__ import annotations
 
+import logging
 import time
 from dataclasses import dataclass, field, replace
 from typing import Mapping, Protocol, Tuple
@@ -25,8 +26,12 @@ from .contracts import (
     GatewayDecision, GatewayPrincipal, GatewayRequest, GatewayResult, GatewayStatus, RiskTier)
 from .egress import _RANK as _EGRESS_RANK
 from .idempotency import (
-    CONFLICT, NEW, REPLAY, IdempotencyStore, InMemoryIdempotencyStore, fingerprint, normalise_key)
+    CONFLICT, MAX_KEY_CHARS, NEW, REPLAY, IdempotencyStore, InMemoryIdempotencyStore, fingerprint, normalise_key)
 from .registry import Authorizer, CapabilityRegistry, HandlerResult, PUBLIC_ERROR_CODES, _default_authorizer, client_safe_error
+
+_log = logging.getLogger(__name__)
+AUDIT_UNAVAILABLE = ("audit_unavailable: nothing was done, because this deployment cannot record the call. An operator has to repair its audit "
+                     "log; after that, call again with the same idempotency_key")
 
 
 # ── injectable seams (open-core defaults; enterprise tightens) ─────────────────────
@@ -84,6 +89,8 @@ class _AllowAllBudget:
 
 
 class AuditSink(Protocol):
+    """A sink may also have ``ready()``, which raises when a call could not be recorded now: the gateway asks it before it runs one. And
+    ``keep(event)``, which takes the record of a call that had already acted when it could not be written."""
     def record(self, event: AuditEvent) -> str: ...
 
 
@@ -94,6 +101,21 @@ class InMemoryAuditSink:
         ref = f"audit_{len(self.events)}"
         self.events.append(event)
         return ref
+
+
+def _text(value: object) -> str:
+    """A caller's own text as the audit log records it: bounded, and always text that can be written."""
+    try:
+        text = str(value)
+    except Exception:  # noqa: BLE001
+        text = type(value).__name__
+    return text[:MAX_KEY_CHARS].encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+def recordable(*values: object) -> bool:
+    """Whether each value is valid text (no half of a surrogate pair) or a number. A key that is too long is refused where it is bound
+    (``normalise_key``), also before anything is done, and is recorded cut short."""
+    return all(isinstance(v, (str, int, float)) and _text(v) == str(v)[:MAX_KEY_CHARS] for v in values)
 
 
 def invalid_arguments(request: GatewayRequest, manifest: CapabilityManifest) -> list:
@@ -144,6 +166,8 @@ class AgentGateway:
     #: a `ProbeRegistry` (mission/probes.py). When set, the input fields that identify an effect at its provider (declared by the probe adapter) are recorded in the
     #: reservation of a direct call, so an unknown outcome can be probed later without the request.
     probe_refs: object = None
+    #: reservations of calls that were never sent and could not be given back (a full disk): (lease id, dispatched), tried again before each call
+    unsent: list = field(default_factory=list, repr=False)
 
     # discovery — the agent-visible tool list is the *filtered* registry, never raw routes.
     def capabilities_for(self, principal: GatewayPrincipal) -> list:
@@ -160,7 +184,17 @@ class AgentGateway:
         """Run one request, then settle the authority reservation it made: a call that never dispatched returns it; one
         that did is settled when it succeeded and kept UNKNOWN (counted) when a side-effecting call errored, because it
         may have executed. Time never releases a dispatched reservation."""
-        track = {"lease": "", "dispatched": False, "side_effecting": False, "claim": None}
+        track = {"lease": "", "dispatched": False, "sent": False, "side_effecting": False, "claim": None}
+        try:
+            getattr(self.audit, "ready", lambda: None)()
+        except Exception as exc:                  # nothing was looked up, reserved or run: the same key can be used again
+            _log.error("%s %s refused before anything was done: the audit log cannot be written: %s", request.request_id, request.capability, exc)
+            return GatewayResult(request.request_id, GatewayStatus.ERROR,
+                                 GatewayDecision(allowed=False, reason="audit_unavailable", risk_tier=RiskTier.READ), error=AUDIT_UNAVAILABLE)
+        if not isinstance(request.capability, str):
+            request = replace(request, capability=_text(request.capability))      # no capability has such a name
+        for _ in range(len(self.unsent)):
+            self._give_back(*self.unsent.pop())
         try:
             result = self._invoke(request, track)
         except Exception as exc:                  # a gateway seam (authorizer, authority, budget, approvals, egress, audit, idempotency store) itself raised
@@ -199,14 +233,25 @@ class AgentGateway:
         if not lease or self.authority is None:
             return
         g = self.authority
-        if not track["dispatched"]:
-            g.release(lease)
-        elif ok in (GatewayStatus.OK, GatewayStatus.PENDING_APPROVAL):
-            g.settle(lease)                              # it executed (a withheld output still executed)
-        elif track["side_effecting"]:
-            g.unknown(lease)                             # errored mid-flight: may have executed; counted until reconciled
-        else:
-            g.reconcile(lease, executed=False)           # a read that errored changed nothing
+        if not track["sent"]:
+            return self._give_back(lease, track["dispatched"])
+        try:
+            if ok in (GatewayStatus.OK, GatewayStatus.PENDING_APPROVAL):
+                g.settle(lease)                          # it executed (a withheld output still executed)
+            elif track["side_effecting"]:
+                g.unknown(lease)                         # errored mid-flight: may have executed; counted until reconciled
+            else:
+                g.reconcile(lease, executed=False)       # a read that errored changed nothing
+        except Exception as exc:  # noqa: BLE001 - the caller is told what happened; the reservation stays dispatched, so it is not sent again
+            _log.error("the reservation %s could not be settled: %s", lease, type(exc).__name__)
+
+    def _give_back(self, lease: str, dispatched: bool) -> None:
+        """Nothing was sent under this reservation: return it, now or before a later call."""
+        try:
+            self.authority.reconcile(lease, executed=False) if dispatched else self.authority.release(lease)
+        except Exception as exc:  # noqa: BLE001
+            self.unsent.append((lease, dispatched))
+            _log.error("the reservation %s was not used and could not be returned (tried again before the next call): %s", lease, type(exc).__name__)
 
     def _invoke(self, request: GatewayRequest, track: dict) -> GatewayResult:
         start = time.time()
@@ -220,6 +265,12 @@ class AgentGateway:
                                   self._deny("unknown_capability"), exposed_reason="hidden")
 
         tier = manifest.risk_tier
+
+        # 1a. what the caller controls and the audit log records must be text it can hold: refused in every profile, before anything is done
+        if not recordable(request.idempotency_key or "", request.request_id, gp.client_id, gp.subject, gp.tenant, gp.effective_workspace):
+            decision = GatewayDecision(allowed=False, reason="invalid_arguments", risk_tier=tier)
+            return self._finalize(request, start, GatewayResult(request.request_id, GatewayStatus.ERROR, decision, error=(
+                "invalid_arguments: $.idempotency_key: expected valid text")), exposed_reason="permitted")
 
         # 1b. authority envelope (fail-closed when configured): scope, resources, limits, expiry, revocation.
         standing_ok = False
@@ -333,7 +384,9 @@ class AgentGateway:
                                   GatewayResult(request.request_id, GatewayStatus.PENDING_APPROVAL,
                                                 decision), exposed_reason="permitted")
 
-        # 5. invoke — one of the two governed paths.
+        # 5. invoke — one of the two governed paths. From here a call that can change something reports what happened, whatever the audit
+        # log does: told that it failed, the caller would do it again.
+        acted = bool(manifest.side_effecting) or manifest.kind is CapabilityKind.MISSION
         if track["lease"]:
             # from here the effect may exist: only settle/reconcile apply. A reservation lets a side effect be sent once.
             if not track["side_effecting"]:
@@ -344,6 +397,7 @@ class AgentGateway:
                 return self._finalize(request, start, self._refused(rule, tier), exposed_reason="permitted")
             track["dispatched"] = True
             self.authority.annotate(track["lease"], dispatched_at=time.time(), execution_id=request.request_id)
+        track["sent"] = True
         try:
             if manifest.kind is CapabilityKind.MISSION:
                 goal = str(request.arguments.get("goal") or request.arguments.get("objective") or "")
@@ -378,14 +432,17 @@ class AgentGateway:
                 mission_id = ""
         except Exception as exc:  # a handler/mission fault must not crash the gateway
             return self._finalize(request, start, self._error(decision, client_safe_error(exc, where=request.capability, request_id=request.request_id)),
-                                  exposed_reason="permitted")
+                                  exposed_reason="permitted", acted=acted)
 
         if track["lease"]:
             from agentic_os.mission.authority import provider_ref_of   # noqa: PLC0415
-            self.authority.annotate(track["lease"], provider_ref=provider_ref_of(hres.output) or None)
+            try:
+                self.authority.annotate(track["lease"], provider_ref=provider_ref_of(hres.output) or None)
+            except Exception as exc:  # noqa: BLE001 - it ran: a reference that cannot be noted does not make it a failure
+                _log.error("%s: the provider's reference could not be noted: %s", request.request_id, type(exc).__name__)
         if not hres.ok:
             return self._finalize(request, start, self._error(decision, hres.error or "capability failed"),
-                                  exposed_reason="permitted")
+                                  exposed_reason="permitted", acted=acted)
 
         # 6. egress policy on the output (last thing before it can leave)
         classes = hres.data_classes or manifest.data_classes
@@ -408,14 +465,14 @@ class AgentGateway:
                     self.idempotency.complete(*claim, held)
                 except Exception:  # noqa: BLE001 - the effect happened; the held outcome is returned, and the claim released
                     self.idempotency.abandon(*claim[:3])
-            return self._finalize(request, start, result, exposed_reason="permitted")
+            return self._finalize(request, start, result, exposed_reason="permitted", acted=acted)
         else:
             output = filtered
 
         result = GatewayResult(
             request.request_id, GatewayStatus.OK, decision, output=output, mission_id=mission_id,
             evidence_refs=hres.evidence_refs, source_refs=hres.source_refs, data_classes=classes, note=hres.note)
-        result = self._finalize(request, start, result, exposed_reason="permitted")
+        result = self._finalize(request, start, result, exposed_reason="permitted", acted=acted)
         # 7. idempotency: complete the claim made before execution with this successful, idempotent result (see _idempotency_gate).
         if track["claim"] and result.ok:
             claim, track["claim"] = track["claim"], None
@@ -485,7 +542,8 @@ class AgentGateway:
             result = replace(prior, decision=decision, output=filtered)       # the policy is now stricter than when this was stored: apply it
         else:
             result = replace(prior, decision=decision, output=prior.output)   # the same (or a looser) policy: the stored output is already filtered
-        audited = self._finalize(request, start, replace(result, request_id=request.request_id), exposed_reason="permitted")
+        audited = self._finalize(request, start, replace(result, request_id=request.request_id), exposed_reason="permitted",
+                                 acted=bool(manifest.side_effecting))
         return replace(audited, request_id=prior.request_id or request.request_id)
 
     # ── unknown outcomes of direct calls ───────────────────────────────────────────
@@ -578,16 +636,24 @@ class AgentGateway:
         return GatewayResult("", GatewayStatus.ERROR, decision, error=msg)
 
     def _finalize(self, request: GatewayRequest, start: float, result: GatewayResult,
-                  *, exposed_reason: str) -> GatewayResult:
+                  *, exposed_reason: str, acted: bool = False) -> GatewayResult:
         # stamp the request id (denials/errors are built without it), audit at the boundary, and
         # return a result carrying the audit ref.
         result = replace(result, request_id=result.request_id or request.request_id)
         gp = request.principal
         event = AuditEvent(
-            request_id=result.request_id, capability=request.capability, client_id=gp.client_id,
+            request_id=result.request_id, capability=_text(request.capability), client_id=gp.client_id,
             subject=gp.subject, tenant=gp.tenant, workspace=gp.effective_workspace,
             status=result.status, decision=result.decision, exposed_reason=exposed_reason,
             mission_id=result.mission_id, latency_ms=(time.time() - start) * 1000.0,
-            idempotency_key=request.idempotency_key, evidence_refs=result.evidence_refs)
-        audit_ref = self.audit.record(event)
+            idempotency_key=None if request.idempotency_key is None else _text(request.idempotency_key), evidence_refs=result.evidence_refs)
+        try:
+            audit_ref = self.audit.record(event)
+        except Exception as exc:
+            if not acted:
+                raise                             # nothing was changed, and nothing is returned unrecorded
+            _log.error("%s ran, and its audit record could not be written (%s). The record is held in memory and written before the next call; if "
+                       "this server stops first, this line is all there is of it: %r", request.request_id, exc, event)
+            getattr(self.audit, "keep", lambda _event: None)(event)
+            audit_ref = ""
         return replace(result, audit_ref=audit_ref)

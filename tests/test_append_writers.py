@@ -208,8 +208,8 @@ SCANNED = ("agentic_os", "apps", "deploy", "scripts")
 ALLOWED_APPENDERS = {
     "agentic_os/_platform/files.py::locked_append": (1, "the helper itself"),
     "agentic_os/mission/store.py::EventStore._append": (1, "the hash-chained event log: opened append and locked for the whole append (locks.locked)"),
+    "agentic_os/mission/store.py::EventStore.check_writable": (1, "writes no record: the open and the lock an append would need"),
     "agentic_os/outcome_store.py::FileOutcomeStore.append": (1, "O_APPEND inside the store's own lock file (check-then-append under _flock)"),
-    "agentic_os/agent_gateway/audit_store.py::EventStoreAuditSink.from_path": (1, "touch only: proves the path is writable; the events go through EventStore"),
     "agentic_os/context.py::Context._append": (1, "not part of this change"),
     "apps/document-editor/ledger.py::Ledger.append": (1, "hash-chained ledger append under the connector's own portable lock"),
     "apps/compliance/core.py::_ledger_lock.__enter__": (1, "the lock file itself"),
