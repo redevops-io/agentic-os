@@ -2181,9 +2181,12 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
             economics_capabilities.register(registry, app_writers, readers=readers, writes=app_writes,
                                             approval_url=writes_link if app_writes is not None else None)
 
-    def _agent_label(principal: str) -> str:
-        """What an agent calls itself (a connection's client name), what the operator labelled its token, or the name the
-        person gave it when connecting it: for a card."""
+    def _agent_label(principal: str, tenant: Optional[str] = None) -> str:
+        """For a card or a record: the name the person gave an agent when connecting it, what the operator labelled its token, or what a
+        connected client calls itself (its ``client_name``, which it chose at registration), marked as its own choice with the recorded
+        id (``self_chosen``) so it cannot pass for the owner, a person or another agent. With ``tenant``, a connection of another tenant
+        gives no name. Read-only: nothing of the client or the connection is changed."""
+        from agentic_os.projects.approval_center import self_chosen  # noqa: PLC0415
         ident = principal.split("projects:", 1)[-1]
         name = ident[len("agent:"):]
         try:
@@ -2192,7 +2195,9 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
             if oauth is not None:
                 made = oauth.server.store.get_connection(name)
                 if made is not None:
-                    return str((oauth.server.store.get_client(made.get("client_id", "")) or {}).get("name", ""))
+                    if tenant is not None and made.get("tenant") != tenant:
+                        return ""
+                    return self_chosen((oauth.server.store.get_client(made.get("client_id", "")) or {}).get("name", ""), principal)
             if agents is not None:
                 return agents.label_of(name)
         except Exception:  # noqa: BLE001 - a label is decoration; its store failing must not hide a card
@@ -2510,7 +2515,7 @@ def _with_waiting_approvals(base: dict, pending_decisions: Optional[Callable[[],
         from agentic_os.quoting import quoted
         for i, c in enumerate((list(decide) + list(dismiss))[:_APPROVALS_SHOWN], 1):
             why = c.dismissal_reason if c.requires_dismissal else (c.state_words or "Waiting for a decision")
-            who = f" (proposed by {quoted(c.requester_label, 80)})" if c.requester_label and not c.requires_dismissal else ""
+            who = f" (proposed by {quoted(c.requester_label, 140)})" if c.requester_label and not c.requires_dismissal else ""
             lines += [f"{i}. {c.application}: {quoted(c.title, 200)}", f"   {why}{who}."]
         if len(items) > _APPROVALS_SHOWN:
             lines.append(f"…and {len(items) - _APPROVALS_SHOWN} more in Approvals.")

@@ -74,7 +74,10 @@ def link(public_base: str, source: str, record_id: str) -> str:
 
 def card_html(card: Card, base: str, csrf: str, *, message: str = "") -> str:
     rows = lambda pairs: "".join(f"<tr><th>{_e(k)}</th><td>{_e(v)}</td></tr>" for k, v in pairs)  # noqa: E731
-    requester = _e(card.requested_by) + (f" <span class=muted>({_e(card.requester_label)})</span>" if card.requester_label else "")
+    if card.requester_label and card.requested_by and card.requested_by in card.requester_label:   # a self-chosen name already carries the id
+        requester = _e(card.requester_label)
+    else:
+        requester = _e(card.requested_by) + (f" <span class=muted>({_e(card.requester_label)})</span>" if card.requester_label else "")
     expiry = _e(_when(card.expires_at)) if card.expires_at else _e(card.expiry_note or "none")
     out = [f'<p><a href="{_e(base + PREFIX)}">&larr; All approvals</a></p>', f"<h1>{_e(card.title)}</h1>"]
     if message:

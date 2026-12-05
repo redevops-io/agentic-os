@@ -34,6 +34,21 @@ _APPS = {"erpnext": "ERPNext", "chatwoot": "Support (Chatwoot)", "twenty": "CRM 
 _PUBLIC_URL = {"erpnext": "ERPNEXT_PUBLIC_URL", "chatwoot": "CHATWOOT_PUBLIC_URL", "twenty": "TWENTY_PUBLIC_URL"}
 
 
+#: how a screen marks a name an agent chose for itself (an OAuth client's ``client_name`` from dynamic registration)
+SELF_CHOSEN = "self-chosen name"
+_SELF_CHOSEN_LIMIT = 48
+
+
+def self_chosen(name: Any, recorded: str) -> str:
+    """A name an agent gave itself, as a card or a record shows it: quoted on one line, marked as the agent's own choice and followed by
+    the id this deployment recorded for it. So it reads as neither the owner, a person nor another agent, whatever the agent wrote;
+    "" when it gave no name (the id is shown alone)."""
+    from agentic_os.quoting import one_line, quoted  # noqa: PLC0415
+    if not one_line(name, _SELF_CHOSEN_LIMIT).strip():
+        return ""
+    return f"{quoted(name, _SELF_CHOSEN_LIMIT)} ({SELF_CHOSEN}, {one_line(recorded, 200)})"
+
+
 class DecisionRefused(Exception):
     def __init__(self, status: int, detail: str, code: str = "") -> None:
         super().__init__(detail)
@@ -186,6 +201,21 @@ class ApprovalCenter:
                  agent_label: Callable[[str], str] = lambda principal: "") -> None:
         self.writes, self.hub, self.agent_label = writes, hub, agent_label
         self.proposals = proposals or Proposals()
+
+    def recorded_by(self, recorded: str, tenant: str) -> str:
+        """Who last changed a record of ``tenant``, as a screen shows it: the agent's label as on a card (a self-chosen name is marked and
+        carries the id), else the recorded id. A label known only for another tenant is not used. The record itself keeps the id."""
+        try:
+            import inspect  # noqa: PLC0415
+            takes_tenant = "tenant" in inspect.signature(self.agent_label).parameters
+        except (TypeError, ValueError):
+            takes_tenant = False
+        try:
+            name = self.agent_label(recorded, tenant=tenant) if takes_tenant else self.agent_label(recorded)
+            name = str(name or "").strip()
+        except Exception:  # noqa: BLE001 - a name is decoration; its store failing must not hide the records
+            name = ""
+        return name or recorded
 
     def _reach(self, person: Person) -> Any:
         """Whose governed writes this person has (``GovernedWrites.reach``)."""
