@@ -164,7 +164,8 @@ Tests: `tests/test_read_secret_tenant.py`, `tests/test_credential_gate_shipped_p
 ## What a child process inherits
 
 A child process started with Python's `subprocess` receives the parent's whole environment unless the launch passes `env=`. The platform's
-own secrets are in that environment once `ensure_secrets` has exported them, and so is anything the user or the service manager set.
+managed secrets are not in that environment (`ensure_secrets` keeps them in memory, see "In the running process"), but anything the user or
+the service manager set is.
 
 `agentic_os._platform.child_env.child_environment()` builds a child's environment from an allowlist of names instead of a copy: `PATH`, `HOME`,
 the temporary directory, the locale and time zone, the XDG base directories and, on Windows, the system variables a process needs to start.
