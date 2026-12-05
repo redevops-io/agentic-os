@@ -299,8 +299,20 @@ def start_refusal(server: bool) -> tuple:
     return problems, approval_stores.render(problems, approval_stores.paths_from_env(os.environ), server=server)
 
 
+def as_0_4_kept_authority(world) -> None:
+    """v0.4.34 kept envelopes in the authority database, and no authority log and no checkpoint of it (0.6 builds added both)."""
+    import sqlite3
+    authority = Path(os.environ["AGENTIC_OS_AUTHORITY_DB"])
+    db = sqlite3.connect(authority)
+    db.execute("DROP TABLE IF EXISTS authority_log")
+    db.commit()
+    db.close()
+    Path(str(authority) + ".chain").unlink(missing_ok=True)
+
+
 @pytest.mark.parametrize("server", [True, False], ids=["server", "desktop"])
 def test_the_first_start_on_a_ledger_from_0_4_reads_as_the_expected_acceptance_not_as_damage(stopped_legacy, server):
+    as_0_4_kept_authority(stopped_legacy[0])
     problems, text = start_refusal(server)
     assert [(p.store, p.kind) for p in problems] == [(approval_stores.ANCHOR, approval_stores.MISSING)] and problems[0].upgrade()
     wrong = text.split("What was not done:")[0]
@@ -311,16 +323,23 @@ def test_the_first_start_on_a_ledger_from_0_4_reads_as_the_expected_acceptance_n
     assert "v0.4.34" in approval_stores.summary(problems) and "damaged" not in approval_stores.summary(problems)
 
 
-@pytest.mark.parametrize("made_by", ["0.7", "0.4, then adopted"])
-def test_a_deleted_checkpoint_of_a_ledger_a_0_7_build_wrote_to_still_reads_as_damage(request, made_by, capsys):
-    if made_by == "0.7":
+@pytest.mark.parametrize("made_by", ["0.7", "0.7, cut before its first RequestListed", "0.6", "0.4, then adopted"])
+def test_a_deleted_checkpoint_of_a_ledger_a_later_build_wrote_to_still_reads_as_damage(request, made_by, capsys):
+    if made_by.startswith("0.7"):
         world = request.getfixturevalue("world")
         assert propose(world, "new-app")["status"] == "ok"
         stop(world)
+        if made_by != "0.7":                                     # no record that only 0.7 builds write is left
+            ledger = world.tmp / "writes" / "events.jsonl"
+            lines = ledger.read_text().splitlines()
+            first = next(i for i, line in enumerate(lines) if json.loads(line)["type"] == approval_stores.LISTED)
+            ledger.write_text("\n".join(lines[:first]) + "\n")
+    elif made_by == "0.6":                                       # no 0.7 record, and the authority log a 0.6 build keeps
+        world, _ = request.getfixturevalue("stopped_legacy")
     else:
         world, _ = request.getfixturevalue("stopped_legacy")
         assert command("--confirm", approval_stores.inspect_adoption(os.environ).sha256, "--by", "Alex") == 0
-    (world.tmp / "writes" / "events.jsonl.anchor").unlink()
+    (world.tmp / "writes" / "events.jsonl.anchor").unlink(missing_ok=made_by == "0.6")
     for server in (True, False):
         problems, text = start_refusal(server)
         assert [(p.store, p.kind) for p in problems] == [(approval_stores.ANCHOR, approval_stores.MISSING)] and not problems[0].upgrade()

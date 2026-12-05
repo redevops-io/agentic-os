@@ -174,12 +174,12 @@ class Problem:
 
     def upgrade(self) -> bool:
         """A missing checkpoint of a ledger that looks like one v0.4.34 or older left: it holds none of the records only 0.7 builds write
-        (``_Ledger.newer``). Still missing, with the same advice; only the words differ. A deleted 0.6 checkpoint looks the same, and the advice
-        says what to do then."""
+        (``_Ledger.newer``), and there is no authority log or authority checkpoint, which 0.6 and later keep. Still missing, with the same
+        advice; only the words differ."""
         return self.store == ANCHOR and self.kind == MISSING and self.detail == FROM_0_4
 
 
-#: the ``detail`` of a missing checkpoint whose ledger holds no record that only 0.7 builds write (see ``_Ledger.newer``)
+#: the ``detail`` of a missing checkpoint when nothing shows a build later than v0.4.34 (see ``Problem.upgrade``)
 FROM_0_4 = "from_0_4"
 UPGRADE_SAYS = ("none was made yet: the ledger's records look like those of v0.4.34 and older, which kept no checkpoint. After an upgrade from "
                 "them this is expected, once")
@@ -565,6 +565,9 @@ def _inspect(paths: Dict[str, str], lock_wait_s: float) -> Findings:
 
     # 4. what must exist, because something shows that approvals were in use
     in_use = bool(ledger.events or (anchor_rec and anchor_rec["count"]) or rows or LEDGER in bad and state[LEDGER][1])
+    # a ledger without a checkpoint looks like one v0.4.34 left only when nothing shows a later build: no record only 0.7 builds write, and no
+    # authority log or its checkpoint, which 0.6 builds keep and v0.4.34 did not have (a 0.6 ledger, or a cut 0.7 one, is damage)
+    from_0_4 = not ledger.newer and authority_records == 0 and not (CHAIN in paths and state.get(CHAIN, ("absent",))[0] != "absent")
     if in_use:
         needed = [REQUESTS, PROPOSALS, LEDGER] + ([ANCHOR] if ledger.events >= 1 else []) + [n for n in (REPLAY, AUTHORITY, USAGE) if n in paths]
         if CHAIN in paths and authority_records:
@@ -573,7 +576,7 @@ def _inspect(paths: Dict[str, str], lock_wait_s: float) -> Findings:
             if name in bad:
                 continue
             if state[name][0] == "absent":
-                report(name, MISSING, FROM_0_4 if name == ANCHOR and not ledger.newer else "")
+                report(name, MISSING, FROM_0_4 if name == ANCHOR and from_0_4 else "")
             elif name in empty or state[name][1] == 0 and not os.path.exists(paths[name] + "-wal"):
                 report(name, EMPTY)
 

@@ -187,7 +187,18 @@ def test_an_embedder_with_no_tenant_or_client_id_or_a_uuid_or_bytes_key_is_serve
     first, again = gw.invoke(call), gw.invoke(call)
     assert first.ok and again.ok and crm.sent == 1, (first.error, again.error)
     assert again.request_id == first.request_id, "the same key replays"
-    assert sink.events()[0].payload["idempotency_key"] == str(key)
+    assert sink.events()[0].payload["idempotency_key"] == (key.decode() if isinstance(key, bytes) else str(key))
+
+
+def test_a_bytes_key_is_its_utf8_text_and_bytes_that_are_not_utf8_are_refused_before_acting(tmp_path):
+    sink = EventStoreAuditSink.from_path(str(tmp_path / "audit.jsonl"))
+    gw, crm, send = gateway(sink)
+    first, again = send(b"order-\xc3\xa9-0001"), send("order-\u00e9-0001")
+    assert first.ok and again.ok and crm.sent == 1 and again.request_id == first.request_id, "b'k' and 'k' are one key"
+    other = send("b'order-\\xc3\\xa9-0001'")                   # the Python repr of those bytes is another key
+    assert other.ok and crm.sent == 2
+    bad = send(b"order-\xff-0001")
+    assert bad.client_view()["error"] == "invalid_arguments: $.idempotency_key: expected valid text" and crm.sent == 2
 
 
 @pytest.mark.parametrize("where", ["budget", "annotate"])

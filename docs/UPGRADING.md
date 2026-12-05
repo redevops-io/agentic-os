@@ -342,8 +342,9 @@ published `v0.4.34` image, with nothing waiting.
   refused **before anything is done** if its audit record could not be written (`audit_unavailable`; `/healthz` answers 503). After the log is
   repaired, the same call with the same idempotency key works. If the log fails after that check, while a call is running, the call's true
   result is returned and its record is **held in memory** until it can be written, before any other call runs. **A restart loses it, and accepting
-  a log needs a restart**: the server's own log then has the only copy, in the line "ran, and its audit record could not be written" (with the idempotency key
-  as a digest). Keep that line.
+  a log needs a restart**: the server's own log then has the only copy, in the line "ran, and its audit record could not be written". Keep that line. It
+  shows the idempotency key as a short SHA-256 digest, so that lines about the same key can be matched; it is not a way to hide the key, and
+  a key that can be guessed can be found from it.
 * **Every API route, including health and the agent gateway, answers 401** until a browser session is opened with the one-time link that
   is printed at start. Scripts stop working, and so do **agent tokens from `AGENT_GATEWAY_AGENTS_FILE` and the shared `AGENT_GATEWAY_TOKEN`**.
   With this sign-in gate on, connect each agent again on the Agents screen (needs `AGENTIC_OS_LOCAL_AGENTS_DIR`). With it off, the old tokens

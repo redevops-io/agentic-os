@@ -114,20 +114,22 @@ def _text(value: object) -> str:
     return text[:MAX_KEY_CHARS].encode("utf-8", "backslashreplace").decode("utf-8")
 
 
-#: what an embedder may pass besides text and numbers: no value (a principal without a tenant or client id), and a key given as a UUID or as
-#: bytes. Each is used as its ``str()``, as before this check existed. A container (a dict, a list) is still refused.
-_SCALARS = (str, int, float, uuid.UUID, bytes)
+#: what an embedder may pass besides text and numbers: no value (a principal without a tenant or client id), and a key given as a UUID, used as
+#: its ``str()``. A key given as bytes is decoded as UTF-8 first (``AgentGateway.invoke``), so ``b"k"`` and ``"k"`` are the same key; bytes that
+#: are not UTF-8 are refused, as is a container (a dict, a list).
+_SCALARS = (str, int, float, uuid.UUID)
 
 
 def recordable(*values: object) -> bool:
-    """Whether each value is valid text (no half of a surrogate pair), a number, a UUID, bytes, or nothing. A key that is too long is refused
+    """Whether each value is valid text (no half of a surrogate pair), a number, a UUID, or nothing. A key that is too long is refused
     where it is bound (``normalise_key``), also before anything is done, and is recorded cut short."""
     return all(v is None or isinstance(v, _SCALARS) and _text(v) == str(v)[:MAX_KEY_CHARS] for v in values)
 
 
 def _key_ref(key: object) -> object:
-    """An idempotency key as the server's log shows it: a digest, never the key, which can hold an e-mail address or an order number. The
-    audit log has the key; a retry's key gives the same digest."""
+    """An idempotency key as the server's log shows it: a SHA-256 digest cut to 64 bits, so that log lines of the same key can be matched (a
+    retry's key gives the same digest) without copying the key into the line. It is a hash for matching, not a way to hide the key: a key
+    that can be guessed (an e-mail address, an order number) can be found from it by trying candidates. The audit log has the key."""
     if key is None:
         return None
     return "sha256:" + hashlib.sha256(_text(key).encode("utf-8")).hexdigest()[:16]
@@ -208,6 +210,11 @@ class AgentGateway:
                                  GatewayDecision(allowed=False, reason="audit_unavailable", risk_tier=RiskTier.READ), error=AUDIT_UNAVAILABLE)
         if not isinstance(request.capability, str):
             request = replace(request, capability=_text(request.capability))      # no capability has such a name
+        if isinstance(request.idempotency_key, (bytes, bytearray)):
+            try:                                                                   # the same key as its text; not UTF-8: refused below
+                request = replace(request, idempotency_key=bytes(request.idempotency_key).decode("utf-8"))
+            except UnicodeDecodeError:
+                pass
         for _ in range(len(self.unsent)):
             try:
                 unsent = self.unsent.pop()

@@ -68,15 +68,19 @@ class OwnerApps:
         names = [n for i in ids for n in (i, *(f"{i}.{t}" for t in self._having(i)[1:]))]
         return [a for a in (self.current(OWNER, n) for n in names) if a is not None]
 
+    def kept_elsewhere(self, tenant: str, app_id: str) -> str:
+        """For an agent of the deployment's own tenant: the other tenant of this person that holds the application when this one does not
+        (``local``), or "". Installing it for this tenant would make a second copy beside that one, which the agent cannot see or update."""
+        if tenant == OWNER or tenant not in self._tenants or self._store.current(tenant, app_id) is not None:
+            return ""
+        return next((t for t in self._having(app_id) if t != tenant), "")
+
     def install(self, tenant: str, definition: Any, *, by: str) -> Dict[str, Any]:
-        if tenant != OWNER and tenant in self._tenants:
-            # a proposal of the deployment's own tenant (one left waiting by 0.4) that would add a second copy beside the one an agent of
-            # this person installed under ``local`` after it was reviewed
-            elsewhere = [t for t in self._having(definition["id"]) if t != tenant]
-            if elsewhere and self._store.current(tenant, definition["id"]) is None:
-                from agentic_os.app_definitions import DefinitionError  # noqa: PLC0415
-                raise DefinitionError(f"{definition['id']} is already installed here, and this proposal was not reviewed against it: "
-                                      "propose it again as an update")
+        if self.kept_elsewhere(tenant, definition["id"]):
+            # a proposal reviewed before that copy existed (one left waiting by 0.4): a new proposal is refused when it is made (prepare_install)
+            from agentic_os.app_definitions import DefinitionError  # noqa: PLC0415
+            raise DefinitionError(f"{definition['id']} is already installed here, and this proposal was not reviewed against it: "
+                                  "propose it again as an update")
         return self._store.install(self._at(tenant, definition["id"])[0], definition, by=by)   # a newer version replaces the one there is
 
     def import_bundle(self, tenant: str, bundle: Any, *, by: str) -> Dict[str, Any]:

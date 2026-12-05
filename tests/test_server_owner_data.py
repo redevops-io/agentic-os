@@ -181,6 +181,29 @@ def test_a_proposal_left_by_0_4_and_the_agents_for_the_same_new_application_inst
     assert apps(w).count("later") == 1 and not any(a.startswith("later.") for a in apps(w))
 
 
+def test_an_agent_of_the_deployments_tenant_is_refused_when_it_proposes_a_second_copy_and_a_local_update_still_works(w):
+    from agentic_os.governed_writes.service import WriteError
+    import agentic_os.agent_gateway.agent_tokens as tokens
+    writes = w.app.state.governed_writes
+    _, agent = connect(w, AGENT)
+    assert agent.invoke(INSTALL, definition=definition("later", "Later"), idempotency_key="new-00000001")["status"] == "ok"
+    (mine,) = w.get("/api/approvals").json()["waiting"]
+    assert decide(w, mine).json()["state"] == "executed_verified"
+    tokens.issue(os.environ["AGENT_GATEWAY_AGENTS_FILE"], "bot-default", ["apps.install"], days=1, tenant="default",
+                 authority_db=os.environ["AGENTIC_OS_AUTHORITY_DB"])
+    for version in (1, 2):                                       # as new, and "again as an update": refused when it is proposed
+        with pytest.raises(WriteError) as refused:
+            writes.request(tenant="default", requester="agent:bot-default", action=INSTALL,
+                           inputs={"definition": {**definition("later", "Later"), "version": version}}, idempotency_key=f"cli-0000000{version}")
+        assert refused.value.code == "refused" and "kept under the tenant local" in refused.value.detail
+        assert "Agents screen" in refused.value.detail
+    assert w.get("/api/approvals").json()["waiting"] == [], "nothing is left for a person to approve"
+    assert agent.invoke(INSTALL, definition={**definition("later", "Later"), "version": 2}, idempotency_key="new-00000002")["status"] == "ok"
+    (update,) = w.get("/api/approvals").json()["waiting"]
+    assert decide(w, update).json()["state"] == "executed_verified"
+    assert w.before.current("local", "later")["version"] == 2 and w.before.current("default", "later") is None
+
+
 def test_the_person_neither_sees_nor_decides_nor_preauthorizes_for_another_tenant(w):
     import agentic_os.agent_gateway.agent_tokens as tokens
     writes = w.app.state.governed_writes
