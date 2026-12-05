@@ -23,6 +23,9 @@ concurrency:
 jobs:
   image:
     runs-on: ubuntu-latest
+    # Publishing credentials are reachable only through the protected `release` environment: its deployment policy admits
+    # main, release/* and v* tags, so a run dispatched from any other branch stops before this job starts.
+    environment: release
     timeout-minutes: 90
     permissions:
       contents: read
