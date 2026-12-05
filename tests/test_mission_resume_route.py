@@ -41,24 +41,42 @@ def count(rt, mid, *types):
 
 
 # ── durable event logs: the restarted process opens the same log ─────────────────────────────────────────────────
-class Jsonl:
+class _Opened:
+    """Every store a backend opened, closed at teardown (also when the test failed): a Postgres connection left open would make
+    later tests that need the event log to themselves refuse."""
+
+    def track(self, store):
+        self.__dict__.setdefault("opened", []).append(store)
+        return store
+
+    def close_all(self):
+        for store in self.__dict__.get("opened", []):
+            close = getattr(store, "close", None)
+            if close:
+                try:
+                    close()
+                except Exception:  # noqa: BLE001 - already closed by a restart
+                    pass
+
+
+class Jsonl(_Opened):
     def __init__(self, tmp_path):
         self.path = str(tmp_path / "events.jsonl")
 
     def open(self):
-        return EventStore(self.path)
+        return self.track(EventStore(self.path))
 
 
-class Duck:
+class Duck(_Opened):
     def __init__(self, tmp_path):
         self.path = str(tmp_path / "events.duckdb")
 
     def open(self):
         from agentic_os.mission.event_backends import DuckDBEventStore
-        return DuckDBEventStore(self.path)
+        return self.track(DuckDBEventStore(self.path))
 
 
-class Pg:
+class Pg(_Opened):
     def __init__(self, tmp_path):
         import uuid
 
@@ -70,12 +88,18 @@ class Pg:
 
     def open(self):
         from agentic_os.mission.event_backends import PostgresEventStore
-        return PostgresEventStore(self.dsn)
+        return self.track(PostgresEventStore(self.dsn))
 
     def drop(self):
         import psycopg
+
+        from agentic_os.mission.event_backends import PostgresEventStore
         with psycopg.connect(DSN, autocommit=True) as con:
             con.execute(f"DROP SCHEMA {self.schema} CASCADE")
+            # nothing this test opened may stay connected: later tests (checkpoint adoption) need the event log to themselves
+            left = con.execute("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() "
+                               "AND application_name = %s", [PostgresEventStore.APPLICATION]).fetchone()[0]
+        assert left == 0, f"{left} event-log connection(s) left open"
 
 
 class Service:
@@ -115,9 +139,12 @@ class Service:
                 ids=["jsonl", "duckdb", "postgres"])
 def backend(request, tmp_path):
     b = request.param(tmp_path)
-    yield b
-    if hasattr(b, "drop"):
-        b.drop()
+    try:
+        yield b
+    finally:
+        b.close_all()
+        if hasattr(b, "drop"):
+            b.drop()
 
 
 @pytest.fixture
