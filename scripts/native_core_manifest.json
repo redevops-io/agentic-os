@@ -55,6 +55,7 @@
   "agentic_os._platform",
   "agentic_os._platform._acl",
   "agentic_os._platform._win32",
+  "agentic_os._platform.child_env",
   "agentic_os._platform.files",
   "agentic_os._platform.locks",
   "agentic_os._platform.process",

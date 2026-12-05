@@ -24,11 +24,19 @@ from typing import Callable, Dict, Optional, Sequence, Tuple
 from runtime_contracts.protocol.secrets import SecretDescriptor, SecretRef
 from runtime_contracts.secrets_local.store import SecretAccessError
 
+from agentic_os._platform.child_env import child_environment, configured_passthrough
+
 Runner = Callable[[Sequence[str], str], Tuple[int, str, str]]
 
 
 def _subprocess_runner(args: Sequence[str], stdin: str) -> Tuple[int, str, str]:
-    p = subprocess.run(list(args), input=stdin, capture_output=True, text=True, timeout=30)
+    # the CLI gets an allowlisted environment: not the master-password variable (it goes on stdin) nor any other secret
+    # (plus the names an operator allowed with AGENTIC_OS_CHILD_ENV_KEEPASSXC)
+    try:
+        env = child_environment(passthrough=configured_passthrough("KEEPASSXC"))
+    except ValueError as e:
+        raise SecretAccessError(str(e)) from None
+    p = subprocess.run(list(args), input=stdin, capture_output=True, text=True, timeout=30, env=env)
     return p.returncode, p.stdout, p.stderr
 
 

@@ -48,6 +48,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Protocol, Sequence, Tuple
 
 # The provider-independent logical capability ids this adapter fulfils (W0 contracts).
+from .._platform.child_env import child_environment, configured_passthrough
 from .productivity import DocCapability
 
 #: How long a single headless conversion may take before we give up (seconds). LibreOffice's first
@@ -161,8 +162,14 @@ class SofficeEngine:
             "--convert-to", ext, "--outdir", str(out_dir), str(src_path),
         ]
         try:
+            # the engine opens untrusted documents: it gets an allowlisted environment, never this process's secrets
+            # (plus the names an operator allowed with AGENTIC_OS_CHILD_ENV_SOFFICE, e.g. fonts or JAVA_HOME)
+            env = child_environment(passthrough=configured_passthrough("SOFFICE"))
+        except ValueError as e:
+            raise LibreOfficeError(str(e)) from None
+        try:
             proc = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=self.timeout, check=False)
+                cmd, capture_output=True, text=True, timeout=self.timeout, check=False, env=env)
         except subprocess.TimeoutExpired as e:
             raise LibreOfficeError(
                 f"LibreOffice conversion to {ext!r} timed out after {self.timeout:g}s") from e
