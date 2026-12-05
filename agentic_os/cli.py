@@ -294,6 +294,9 @@ def main(argv: list[str] | None = None) -> int:
     from .approval_stores import add_adoption_arguments
     add_adoption_arguments(slsub.add_parser(
         "adopt-checkpoint", help="give a ledger that has no checkpoint its first one: shows what would be trusted; --confirm to do it"))
+    sa = sub.add_parser("authority", help="the owner's envelopes that authorize missions (production profile)")
+    from .mission.authority_cli import add_arguments as add_authority_arguments
+    add_authority_arguments(sa.add_subparsers(dest="acmd", required=True))
     sp = sub.add_parser("secrets", help="auto-generate / inspect platform secrets")
     ss = sp.add_subparsers(dest="scmd", required=True)
     si = ss.add_parser("init", help="generate missing secrets (idempotent, never overwrites)")
@@ -321,6 +324,9 @@ def main(argv: list[str] | None = None) -> int:
         return _permissions_cmd(args)
     if args.cmd == "secrets":
         return _secrets_cmd(args)
+    if args.cmd == "authority":
+        from .mission.authority_cli import run as run_authority
+        return run_authority(args)
     if args.cmd == "ledger":
         from .approval_stores import run_adoption
         return run_adoption(args)
