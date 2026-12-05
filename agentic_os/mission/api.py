@@ -12,7 +12,7 @@ from .api_gate import GATE, admin_only, caller_of, public
 from .control_auth import separation_applies, tenant_limits
 from .approval import strip_approval_keys
 from .principal import PrincipalError
-from .runtime import MissionRuntime, ResumeNotAuthorized, ResumeNotNeeded
+from .runtime import MissionRuntime, ResumeDriveFailed, ResumeNotAuthorized, ResumeNotNeeded
 from .simulator import simulate
 from .types import Budget, to_jsonable
 
@@ -224,9 +224,11 @@ def build_router(runtime: MissionRuntime):
         """Resume a mission rebuilt from the log after a restart, so it can be decided and continue. Who may: the credentials that may
         approve it (tenant-scoped, 404 cross-tenant; a requester credential is refused where the tenant has an approver). The admin
         credential must name the mission's tenant (``"default"`` for a mission without one). The grant goes through the runtime's
-        permission check and is bound to the caller's principal; the owner's authority is read again first (revoked or expired:
-        403, nothing dispatched). A repeat while the grant is current returns the same answer and grants nothing. The answer says
-        what happens next: the approval it waits for, steps waiting for reconciliation, outstanding steps."""
+        permission check and is recorded with the principal that asked (``ReplayAuthorized``); approving still needs approve's own
+        credential. The owner's authority is read again first, on a repeat too (revoked or expired: 403, nothing dispatched). A repeat
+        while the grant is current returns the same answer and grants nothing. A mission waiting for an approval, or paused by an
+        operator, is not driven. If driving fails, the grant is withdrawn and the answer is 500 naming any step already sent. The
+        answer says what happens next: the approval it waits for, steps waiting for reconciliation, outstanding steps."""
         _authorize_mission(mid, request)
         c = caller_of(request)
         if c is None:                      # the router gate always resolves a caller for a POST; refuse if it ever did not
@@ -246,6 +248,8 @@ def build_router(runtime: MissionRuntime):
             report = runtime.resume_mission(mid, principal=_principal(c), ceiling=CredentialResumeCeiling(c), scope=scope)
         except ResumeNotNeeded as e:
             raise HTTPException(409, str(e))
+        except ResumeDriveFailed as e:
+            raise HTTPException(500, str(e))
         except ResumeNotAuthorized as e:
             raise HTTPException(403, str(e))
         except PrincipalError as e:

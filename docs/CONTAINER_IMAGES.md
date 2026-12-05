@@ -101,9 +101,11 @@ and is permanent for that key. The Helm chart sets all three stores; its README 
 
   A tenant or approver credential resumes its own tenant's missions (a requester credential is refused where the tenant has an approver
   credential); the admin credential must name the mission's tenant (`"default"` for a mission created without one). The owner's envelope is
-  read again first: a revoked or expired envelope refuses the resume (403) and nothing is sent. The resume lasts 15 minutes and is recorded in
-  the mission log (`ReplayAuthorized`, or `ReplayRefused` with the reason). A mission waiting for an approval stays waiting; then
-  `POST /missions/<id>/approve` works as before. Any other mission continues at once. The answer's `resume` field says what happens next: the
+  read again first, and again on a repeat: a revoked or expired envelope refuses the resume (403) and nothing is sent. The resume lasts 15 minutes and is recorded in
+  the mission log with the credential that asked (`ReplayAuthorized`, or `ReplayRefused` with the reason); it is not an approval, and
+  approving still needs a credential that may approve. A mission waiting for an approval stays waiting; then `POST /missions/<id>/approve`
+  works as before. A mission an operator paused stays paused; only the operator's resume control continues it. Any other mission continues
+  at once; if that fails, the answer is 500, says whether a step was already sent, and the resume can be asked for again. The answer's `resume` field says what happens next: the
   approval it waits for, the steps not done yet, and the steps waiting for reconciliation. Sending the request again while the resume lasts
   returns the same answer and changes nothing.
   - A step with a `NodeDispatched` event and no `NodeSucceeded` was sent and may have taken effect (for example, the service was stopped while

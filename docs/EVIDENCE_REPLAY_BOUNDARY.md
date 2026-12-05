@@ -298,12 +298,15 @@ approvers. Everything keys off `evidence.<scope>.<action>`, so no data migration
   HTTP (403) until a person resumes it, unless the process was started with a `service_resume` (`service.mount(app, service_resume=...)`).
 * **A person resumes over HTTP.** `POST /missions/<id>/resume` calls `MissionRuntime.resume_mission`, which goes through `grant_resume`:
   the caller's control-plane credential, after the same role checks as `approve`, is the permission plane's ceiling
-  (`evidence.<own tenant>.resume`, every tenant for the admin credential, never `reexecute`), and the grant is bound to the caller's principal.
-  Before the grant the owner's envelope is read again (revoked by key or tenant epoch, expired, a revoked or expired ancestor, the time
-  allowance used up: `ReplayRefused` with reason `authority_<rule>`, nothing granted or dispatched). A runtime with no authority ledger
-  refuses to resume a mission with a step sent and no recorded outcome (`outcome_unknown_without_ledger`). A mission waiting for an approval
-  stays waiting; any other is driven once under the normal gates, where a step sent with no recorded outcome is parked for reconciliation.
-  A repeat while the grant is current returns the same answer and writes nothing; concurrent requests in one process are serialized on
+  (`evidence.<own tenant>.resume`, every tenant for the admin credential, never `reexecute`). The grant is recorded with the principal that asked
+  (`ReplayAuthorized` actor); it does not stand in for an approval, and approving still needs approve's own credential.
+  Before the grant, and again on a repeat, the owner's envelope is read again (revoked by key or tenant epoch, expired, a revoked or expired ancestor, the time
+  allowance used up: `ReplayRefused` with reason `authority_<rule>`, nothing granted or dispatched; on a repeat the grant is withdrawn, `ReplayAuthorizationWithdrawn`). A runtime with no authority ledger
+  refuses to resume a mission with a side-effecting step sent and no recorded outcome (`outcome_unknown_without_ledger`). A mission waiting
+  for an approval stays waiting, and a mission an operator paused (`suspend`, or `reconcile` with `resume=False`) stays paused: only
+  `MissionRuntime.resume` lifts that hold. Any other mission is driven once under the normal gates, where a step sent with no recorded outcome
+  is parked for reconciliation. If driving fails, the grant is withdrawn (`ReplayAuthorizationWithdrawn`) and the route answers 500 naming
+  any step already sent; a new resume starts fresh. A repeat while the grant is current returns the same answer and writes nothing; concurrent requests in one process are serialized on
   the mission's run lock and yield one grant. Grants live in the process that made them: each service instance needs its own, and missions
   still run from one instance at a time.
 * **Scope = tenant id.** `grant_resume` refuses (`ReplayRefused`, reason `scope_tenant_mismatch`) a scope that is not the mission's tenant.

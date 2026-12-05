@@ -84,6 +84,15 @@ class ResumeNotNeeded(RuntimeError):
     it has finished."""
 
 
+class ResumeDriveFailed(RuntimeError):
+    """``resume_mission`` opened the grant and driving the mission then failed. The grant was withdrawn, so a new resume starts fresh;
+    ``sent`` lists the steps dispatched before the failure (a new resume parks any of them without an outcome for reconciliation)."""
+
+    def __init__(self, message: str, sent: "list[str]") -> None:
+        super().__init__(message)
+        self.sent = list(sent)
+
+
 class ReplanRefused(RuntimeError):
     """A new plan revision was refused because a step of the mission was sent and has no recorded outcome. A revision gives its steps
     new ids, so the unresolved attempt would no longer block them and the step would be sent again."""
@@ -3551,15 +3560,19 @@ class MissionRuntime:
 
         In order, under the mission's run lock (so concurrent requests in this process yield one grant and one driver):
           1. a mission that is not rebuilt from the log, or has finished, has nothing to resume (``ResumeNotNeeded``);
-          2. a resume grant that is still current makes this a repeat: the same answer, no second grant, nothing driven;
+          2. a resume grant that is still current makes this a repeat: the owner's authority is read again (as in 4; a refusal
+             withdraws the grant), then the same answer, no second grant, nothing driven;
           3. the principal's permission (``evidence.<scope>.resume`` on ``ceiling``, ``scope`` = the mission's tenant) is checked;
           4. the owner's authority for the mission is read again (revoked, expired, a revoked or expired ancestor, the time
              allowance used up, or unreadable: refused, recorded as ``ReplayRefused``, nothing granted or dispatched);
           5. a step the log shows as sent with no recorded outcome, on a runtime that keeps no authority ledger, refuses the resume:
              nothing could hold that step back from being sent again;
-          6. the grant is opened (``ReplayAuthorized``). A mission waiting for an approval stays waiting (the approval is a separate
-             decision); any other mission is driven once, under the normal gates: completed steps are never sent again, and a step
-             sent with no recorded outcome is parked for reconciliation (``ReconciliationRequired``), never sent again.
+          6. the grant is opened (``ReplayAuthorized``, recorded with the principal that asked). A mission waiting for an approval
+             stays waiting (the approval is a separate decision, made with approve's own credential), and a PAUSED mission stays
+             paused (an operator's hold is lifted only by ``resume``); any other mission is driven once, under the normal gates:
+             completed steps are never sent again, and a step sent with no recorded outcome is parked for reconciliation
+             (``ReconciliationRequired``), never sent again. If driving fails, the grant is withdrawn
+             (``ReplayAuthorizationWithdrawn``) and ``ResumeDriveFailed`` names the steps sent before the failure.
 
         The grant is not an approval and receipts are evidence, not authorization: every later dispatch re-checks the owner's
         authority, the approval binding and the budget, which counts what the log shows as already done."""
@@ -3572,18 +3585,16 @@ class MissionRuntime:
                 raise ResumeNotNeeded(f"{mission_id}: the mission is live in this process; it needs no resume authorization")
             if m.state in terminal:
                 raise ResumeNotNeeded(f"{mission_id}: the mission is {m.state.value}; there is nothing to resume")
+            who = getattr(principal, "id", "") or ""
             g = self._resume_grants.get(mission_id)
             if g is not None and g["expires_at"] >= _wall():
+                self._refuse_if_authority_not_current(m, who, scope, withdraw=True)
                 return self._resume_report(mission_id, g, granted_now=False)
             self._check_resume_permission(mission_id, principal=principal, ceiling=ceiling, scope=scope, action="resume")
-            who = getattr(principal, "id", "") or ""
-            denial = self._resume_authority_denial(m)
-            if denial is not None:
-                rule, reason = denial
-                self.store.append("ReplayRefused", mission_id, {"actor": who, "scope": str(scope)[:64], "action": "resume",
-                                                                "reason": f"authority_{rule}"})
-                raise ResumeNotAuthorized(f"{mission_id}: the owner's authority for this mission is not current ({rule}): {reason}")
-            unknown = self._steps_without_outcome(mission_id)
+            self._refuse_if_authority_not_current(m, who, scope, withdraw=False)
+            plan = self._plans.get(mission_id)
+            quiet = {n.id for n in (plan.graph.nodes if plan is not None else []) if not n.side_effecting}
+            unknown = [n for n in self._steps_without_outcome(mission_id) if n not in quiet]   # a read-only step may simply run again
             if unknown and self.authority is None:
                 self.store.append("ReplayRefused", mission_id, {"actor": who, "scope": str(scope)[:64], "action": "resume",
                                                                 "reason": "outcome_unknown_without_ledger"})
@@ -3591,9 +3602,37 @@ class MissionRuntime:
                     f"{mission_id}: step(s) {', '.join(unknown)} were sent and have no recorded outcome, and this runtime keeps no "
                     "authority ledger to hold them for reconciliation: resuming would send them again. Check them with the provider")
             g = self.grant_resume(mission_id, principal=principal, ceiling=ceiling, scope=scope, action="resume")
-            if not self.repo.pending_human(mission_id):
+            if self.repo.pending_human(mission_id) or m.state is MissionState.PAUSED:
+                return self._resume_report(mission_id, g, granted_now=True)     # held for a person: the grant only makes it decidable
+            seen = len(self.store.for_mission(mission_id))
+            try:
                 self.run(mission_id, principal=principal)
+            except Exception as e:
+                sent = [ev.payload.get("node_id", "") for ev in list(self.store.for_mission(mission_id))[seen:]
+                        if ev.type in ("NodeDispatched", "BranchStarted")]
+                self._withdraw_resume_grant(mission_id, who, f"driving the mission failed: {type(e).__name__}")
+                if isinstance(e, IntegrityError):              # the log or a store refuses: answered as such (409), grant withdrawn
+                    raise
+                said = (f"step(s) {', '.join(sent)} were sent before the failure: a new resume parks any without an outcome for "
+                        "reconciliation, it never sends them again" if sent else "nothing was sent")
+                raise ResumeDriveFailed(f"{mission_id}: driving the mission failed ({type(e).__name__}: {e}); the resume was withdrawn "
+                                        f"and can be asked for again; {said}", sent) from e
             return self._resume_report(mission_id, g, granted_now=True)
+
+    def _refuse_if_authority_not_current(self, m: Mission, who: str, scope: str, *, withdraw: bool) -> None:
+        denial = self._resume_authority_denial(m)
+        if denial is None:
+            return
+        rule, reason = denial
+        self.store.append("ReplayRefused", m.id, {"actor": who, "scope": str(scope)[:64], "action": "resume",
+                                                  "reason": f"authority_{rule}"})
+        if withdraw:
+            self._withdraw_resume_grant(m.id, who, f"authority_{rule}")
+        raise ResumeNotAuthorized(f"{m.id}: the owner's authority for this mission is not current ({rule}): {reason}")
+
+    def _withdraw_resume_grant(self, mission_id: str, who: str, reason: str) -> None:
+        if self._resume_grants.pop(mission_id, None) is not None:
+            self.store.append("ReplayAuthorizationWithdrawn", mission_id, {"actor": who, "reason": reason[:200]})
 
     def _resume_authority_denial(self, m: Mission) -> "tuple[str, str] | None":
         """Why the owner's authority for this mission is not current right now, or None. Read at the moment of the resume, with no
@@ -3635,7 +3674,10 @@ class MissionRuntime:
         outstanding = [{"node_id": n.id, "capability": n.capability, "status": (status.get(n.id).value if status.get(n.id) else "not_started")}
                        for n in nodes if n.id not in done]
         usd = sum(float(getattr(n.cost, "usd", 0.0) or 0.0) for n in nodes if status.get(n.id) == NodeState.DONE)
-        if pend:
+        if m.state is MissionState.PAUSED:
+            nxt = ("paused by an operator; it stays paused: it continues only through the operator resume control "
+                   "(MissionRuntime.resume, the agent gateway's resume action)")
+        elif pend:
             nxt = f"waiting for approval of {pend.get('node_id')} ({pend.get('capability')}): POST /missions/{mission_id}/approve"
         elif recon:
             nxt = ("waiting for reconciliation of " + ", ".join(r["node_id"] for r in recon) +
@@ -3651,7 +3693,7 @@ class MissionRuntime:
                 "waiting_for_approval": ({"node_id": pend.get("node_id"), "capability": pend.get("capability")} if pend else None),
                 "pending_reconciliation": [{"node_id": r["node_id"], "capability": r.get("capability", "")} for r in recon],
                 "outcome_unknown": unknown, "completed_steps": done, "outstanding_steps": outstanding,
-                "budget": {"usd_used": round(usd, 6), "usd_cap": float(getattr(m.budget, "usd", 0.0) or 0.0)},
+                "budget": {"usd_planned_for_done_steps": round(usd, 6), "usd_cap": float(getattr(m.budget, "usd", 0.0) or 0.0)},
                 "next": nxt}
 
     LEGACY_UNSCOPED_APPROVAL = "LEGACY_UNSCOPED_APPROVAL"
