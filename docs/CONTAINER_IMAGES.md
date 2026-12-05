@@ -51,6 +51,7 @@ answers 404, and the server's log names each missing variable. `/health`, the fl
   - the JSONL file in `MISSION_EVENT_LOG`.
 
 ```sh
+VERSION=0.7.0    # the release; 0.7.0rc2 does not serve /missions under production
 docker run -d --name control-plane -p 127.0.0.1:8080:8080 \
   -e AGENTIC_OS_PROFILE=production \
   -e AGENTIC_OS_HOME=/data -e PERMISSIONS_DIR=/data/permissions \
@@ -59,7 +60,7 @@ docker run -d --name control-plane -p 127.0.0.1:8080:8080 \
   -e AGENTIC_OS_CONTROL_TOKEN="$(openssl rand -hex 32)" \
   --env-file keys/permissions.env \
   -v agentic_os_data:/data \
-  ghcr.io/redevops-io/redevops-runtime:<version>
+  "ghcr.io/redevops-io/redevops-runtime:$VERSION"
 ```
 
 Nothing runs until the owner's envelope exists. Every step of a mission is checked against the envelope of whoever created it:
