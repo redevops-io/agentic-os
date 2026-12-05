@@ -52,6 +52,11 @@ spec:
               value: /var/lib/redevops/ledger/authority.db
             - name: AGENTIC_OS_REPLAY_DB
               value: /var/lib/redevops/ledger/replay.db
+            # the mission event log: without a durable one the mission service refuses to start (/missions then answers 404)
+            - name: MISSION_EVENT_BACKEND
+              value: jsonl
+            - name: MISSION_EVENT_PATH
+              value: /var/lib/redevops/ledger/missions.jsonl
             {{- end }}
             # grant-store key from an external Secret; the chart refuses to render without one (no default, no literal)
             - name: PERMISSIONS_KEY
