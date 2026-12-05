@@ -1,6 +1,6 @@
 # Upgrading
 
-This page covers moving to the release candidate `v0.7.0rc1` from:
+This page covers moving to the release candidate `v0.7.0rc2` from:
 
 | You run | Called below |
 |---|---|
@@ -8,7 +8,7 @@ This page covers moving to the release candidate `v0.7.0rc1` from:
 | tags and container images `v0.6.1`, `v0.6.2` | **0.6** |
 | desktop `r0prime-v0.1.8` | **desktop** |
 
-`v0.7.0rc1` is a pre-release; `v0.4.34` stays the latest release. The desktop app keeps its own version number.
+`v0.7.0rc2` is a pre-release; `v0.4.34` stays the latest release. The desktop app keeps its own version number.
 
 Statements are from runs with synthetic data on macOS (arm64) and local Docker, with each build's locked dependencies, from source
 exports of the exact commits. Runs of the mission log and authority store, the install paths, the Projects server, the control plane,
@@ -96,7 +96,7 @@ server. Restoring a Postgres dump was **not tested**.
 | Path | Command | Result |
 |---|---|---|
 | clone + uv | update the checkout, then `uv sync` | works from **0.4** and **0.6** (tested by replacing the tree in place, not with `git pull`) |
-| `pip install 'agentic-os[...] @ git+...'` from **0.4** or **0.6** | the same command with the new commit, with or without `--upgrade` | the new code replaces the old, and the installed version reads `0.7.0rc1` |
+| `pip install 'agentic-os[...] @ git+...'` from **0.4** or **0.6** | the same command with the new commit, with or without `--upgrade` | the new code replaces the old, and the installed version reads `0.7.0rc2` |
 
 Dependencies move from **0.4**: `runtime-contracts` v0.3.14 to v0.3.17, `discovery-runtime` v0.1.19 to v0.1.21,
 `knowledge-frontier` v0.2.0 to v0.2.1, `redevops-connectors` v0.1.0 to v0.1.1.
@@ -400,7 +400,8 @@ already in `/state/context` is not replaced.
 
 You see those of the tenant `local` and of the server's own tenant (`PROJECTS_TENANT`, else `default`). Decide the waiting proposals of any other
 tenant before you upgrade, or with `AGENTIC_OS_LOCAL_CAPABILITY=off` and that tenant's approver credential. If you installed an application again on
-`0.7.0rc1`, both copies are listed; the older one has its tenant after its name.
+`0.7.0rc1`, both copies are listed; the older one has its tenant after its name. Only you can use the older copy, and it cannot be
+updated: move what you need into the newer one.
 
 ### Kubernetes (Helm)
 

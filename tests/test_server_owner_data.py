@@ -179,8 +179,9 @@ def test_the_person_neither_sees_nor_decides_nor_preauthorizes_for_another_tenan
     assert w.get(f"/api/approvals/writes/{rid}").status_code == 404 and w.get(f"/api/writes/{rid}").status_code == 404
     assert w.post(f"/api/approvals/writes/{rid}/decision", {"decision": "approve", "digest": digest}).status_code == 404
     assert w.post(f"/api/writes/{rid}/decision", {"approved": True, "digest": digest}).status_code == 404
-    assert w.post("/api/writes/preauthorizations", {"tenant": "acme", "agent": "agent:bot-acme", "actions": [INSTALL], "max_uses": 1, "minutes": 5,
-                                                    "reason": "x"}).status_code == 403
+    refused = w.post("/api/writes/preauthorizations", {"tenant": "acme", "agent": "agent:bot-acme", "actions": [INSTALL], "max_uses": 1, "minutes": 5,
+                                                       "reason": "x"})
+    assert refused.status_code == 403 and "of your own tenant" in refused.text            # for this reason, not because the grant itself is not allowed
     assert writes.get(rid)["state"] == "pending" and w.before.current("acme", "new-acme") is None
     mine = writes.get(asked["default"]["request_id"], for_approver=True)
     assert w.post(f"/api/writes/{mine['request_id']}/decision", {"approved": True, "digest": mine["digest"]}).json()["state"] == "executed_verified"
