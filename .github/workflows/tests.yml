@@ -121,6 +121,38 @@ jobs:
           git diff --exit-code
           test -z "$(git status --porcelain --untracked-files=all)" || { git status --short; echo "untracked files left by tests"; exit 1; }
 
+  postgres:
+    # The tests that need a real Postgres: the mission event log (hash chain, anchor, concurrent writers, upgrade) and the observation stores.
+    # They skip without a server, so this job fails when one of them does.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      AGENTIC_OS_TEST_POSTGRES_DSN: host=127.0.0.1 port=5432 user=postgres dbname=postgres
+      OBS_DATABASE_URL: postgresql://postgres@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,duckdb,postgres]"
+      - name: The Postgres tests must run, not skip
+        run: |
+          set -o pipefail
+          pytest -q -rs -p no:cacheprovider $(git grep -lE 'OBS_DATABASE_URL|AGENTIC_OS_TEST_POSTGRES_DSN' -- 'tests/test_*.py') | tee "$RUNNER_TEMP/postgres.out"
+          if grep -qE 'SKIPPED.*(is not set|set OBS_DATABASE_URL|not reachable|could not import)' "$RUNNER_TEMP/postgres.out"; then echo "::error::a Postgres test was skipped"; exit 1; fi
+
   windows-routes:
     # The Today item detail and the static-file path handling, run natively on Windows (pure Python, no installer): the 0.1.9 candidate failed Windows acceptance
     # because a path with ``:`` that no route claimed reached the static files and the operating system refused it (WinError 123, a 500). These tests are the
