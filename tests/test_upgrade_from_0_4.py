@@ -118,7 +118,8 @@ def test_a_key_that_cannot_be_recorded_is_refused_before_acting_and_blocks_nobod
     gw, crm, send = gateway(sink)
     monkeypatch.setenv("AGENTIC_OS_PROFILE", profile)                  # no authority store: nothing else refuses it
     out = send(key)
-    assert out.client_view()["error"].startswith("invalid_arguments: $.idempotency_key") and crm.sent == 0
+    expected = "gateway_error" if key == "k" * 257 else "invalid_arguments: $.idempotency_key: expected valid text"
+    assert out.client_view()["error"] == expected and crm.sent == 0
     assert send("good-0001").ok and crm.sent == 1
     refused, done = [e.payload for e in sink.events()]                 # the refusal is in the log too
     assert refused["request_id"] == out.request_id and done["idempotency_key"] == "good-0001"

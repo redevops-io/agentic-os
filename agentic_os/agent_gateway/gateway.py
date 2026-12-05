@@ -113,8 +113,9 @@ def _text(value: object) -> str:
 
 
 def recordable(*values: object) -> bool:
-    """Whether each value is recorded as it is: text or a number, valid (no half of a surrogate pair), and not too long."""
-    return all(isinstance(v, (str, int, float)) and _text(v) == str(v) for v in values)
+    """Whether each value is valid text (no half of a surrogate pair) or a number. A key that is too long is refused where it is bound
+    (``normalise_key``), also before anything is done, and is recorded cut short."""
+    return all(isinstance(v, (str, int, float)) and _text(v) == str(v)[:MAX_KEY_CHARS] for v in values)
 
 
 def invalid_arguments(request: GatewayRequest, manifest: CapabilityManifest) -> list:
@@ -269,7 +270,7 @@ class AgentGateway:
         if not recordable(request.idempotency_key or "", request.request_id, gp.client_id, gp.subject, gp.tenant, gp.effective_workspace):
             decision = GatewayDecision(allowed=False, reason="invalid_arguments", risk_tier=tier)
             return self._finalize(request, start, GatewayResult(request.request_id, GatewayStatus.ERROR, decision, error=(
-                f"invalid_arguments: $.idempotency_key: expected valid text of at most {MAX_KEY_CHARS} characters")), exposed_reason="permitted")
+                "invalid_arguments: $.idempotency_key: expected valid text")), exposed_reason="permitted")
 
         # 1b. authority envelope (fail-closed when configured): scope, resources, limits, expiry, revocation.
         standing_ok = False
