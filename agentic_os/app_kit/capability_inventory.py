@@ -172,7 +172,8 @@ def read_app(root: Path, app: str) -> Dict[str, Any]:
 
 def probe(root: Path, app: str) -> Dict[str, Any]:
     env = child_environment(extra={"AGENTIC_OS_PERMISSIONS": "off", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": str(root)})
-    env.setdefault("HOME", "/")
+    if os.name != "nt":                 # POSIX tools expect HOME; Windows uses USERPROFILE (in the base set)
+        env.setdefault("HOME", "/")
     run = subprocess.run([sys.executable, "-m", __spec__.name if __spec__ else "agentic_os.app_kit.capability_inventory",
                           "--read", app], cwd=str(root), env=env, capture_output=True, text=True, timeout=180)
     line = next((x[1:] for x in run.stdout.splitlines() if x.startswith(_RECORD)), None)

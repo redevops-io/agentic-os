@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from agentic_os._platform import child_env as CE
-from agentic_os._platform.child_env import child_environment, looks_like_credential
+from agentic_os._platform.child_env import child_environment, configured_passthrough, looks_like_credential
 
 ROOT = Path(__file__).resolve().parents[1]
 _REAL_RUN = subprocess.run       # the launch-site tests replace subprocess.run; the real child still runs
@@ -77,17 +77,88 @@ def test_named_passthrough_and_extra(monkeypatch):
     assert env == {"PATH": "/usr/bin", "SOME_APP_SETTING": "1", "PYTHONPATH": "/src"}
 
 
-@pytest.mark.parametrize("name", CANARY_NAMES + ROUTE_NAMES + ("LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "MY_SERVICE_DSN",
-                                                               "XAUTHORITY", "npm_config_auth"))
-def test_a_credential_name_cannot_be_passed_through(name):
+INJECTION_CASES = ("LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "DYLD_FALLBACK_LIBRARY_PATH",
+                   "DYLD_FRAMEWORK_PATH", "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "NODE_OPTIONS", "BASH_ENV",
+                   "PERL5OPT", "JAVA_TOOL_OPTIONS", "GIT_SSH_COMMAND", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_GLOBAL")
+CREDENTIAL_CASES = ("MYSQL_PWD", "PGPASSFILE", "DATABASE_URL", "REDIS_URL", "RCLONE_CONFIG_PASS", "SSL_KEY_FILE",
+                    "MY_SERVICE_DSN", "XAUTHORITY", "npm_config_auth", "NPM_CONFIG__AUTH", "AWS_SESSION_TOKEN",
+                    "HF_TOKEN", "TF_VAR_region", "OP_SESSION_my", "DIGITALOCEAN_ACCESS_TOKEN", "XDG_RUNTIME_DIR",
+                    "DBUS_SESSION_BUS_ADDRESS", "AWS_SHARED_CREDENTIALS_FILE", "GOOGLE_APPLICATION_CREDENTIALS")
+
+
+@pytest.mark.parametrize("name", CANARY_NAMES + ROUTE_NAMES + INJECTION_CASES + CREDENTIAL_CASES)
+def test_a_credential_route_or_injection_name_cannot_be_passed_through(name):
     assert looks_like_credential(name)
     with pytest.raises(ValueError, match="cannot be passed through"):
         child_environment(passthrough=(name,), environ={})
 
 
-@pytest.mark.parametrize("name", ("PATH", "HOME", "LANG", "PYTHONPATH", "PROJECTS_PORT", "PLAYWRIGHT_BROWSERS_PATH"))
+@pytest.mark.parametrize("name", ("PATH", "HOME", "LANG", "PROJECTS_PORT", "PLAYWRIGHT_BROWSERS_PATH", "HF_HOME",
+                                  "DO_NOT_TRACK", "XDG_SESSION_TYPE", "AWS_REGION", "GITHUB_ACTIONS", "NPM_CONFIG_CACHE",
+                                  "AUTHOR_NAME", "OP_MODE", "FONTCONFIG_FILE", "FONTCONFIG_PATH", "SAL_USE_VCLPLUGIN",
+                                  "JAVA_HOME", "HTTPS_PROXY"))
 def test_ordinary_names_are_not_mistaken_for_credentials(name):
     assert not looks_like_credential(name)
+
+
+@pytest.mark.parametrize("bad", ("", "FOO=BAR", "FOO\x00BAR"))
+def test_malformed_names_are_refused(bad):
+    with pytest.raises(ValueError):
+        child_environment(passthrough=(bad,), environ={"FOO=BAR": "x"})
+    with pytest.raises(ValueError):
+        child_environment(extra={bad: "x"}, environ={})
+
+
+def test_windows_extra_never_duplicates_a_case_variant(monkeypatch):
+    monkeypatch.setattr(CE, "_WINDOWS", True)
+    env = child_environment(environ={"Path": r"C:\Windows"}, extra={"Path": r"C:\Tools"}, passthrough=("Some_Setting",))
+    assert [k for k in env if k.upper() == "PATH"] == ["PATH"] and env["PATH"] == r"C:\Tools"
+
+
+# ── the per-tool setting ─────────────────────────────────────────────────────────────────────────────────
+
+def test_the_setting_is_off_by_default():
+    assert configured_passthrough("SOFFICE", environ={}) == ()
+
+
+def test_the_setting_adds_named_variables_for_one_tool_only(monkeypatch):
+    monkeypatch.setattr(CE, "_WINDOWS", False)
+    parent = {"PATH": "/usr/bin", "AGENTIC_OS_CHILD_ENV_SOFFICE": "FONTCONFIG_FILE, SAL_USE_VCLPLUGIN JAVA_HOME",
+              "FONTCONFIG_FILE": "/etc/fonts/x.conf", "SAL_USE_VCLPLUGIN": "svp", "JAVA_HOME": "/opt/jdk"}
+    names = configured_passthrough("soffice", environ=parent)
+    assert names == ("FONTCONFIG_FILE", "SAL_USE_VCLPLUGIN", "JAVA_HOME")
+    env = child_environment(passthrough=names, environ=parent)
+    assert env == {"PATH": "/usr/bin", "FONTCONFIG_FILE": "/etc/fonts/x.conf", "SAL_USE_VCLPLUGIN": "svp",
+                   "JAVA_HOME": "/opt/jdk"}
+    assert configured_passthrough("KEEPASSXC", environ=parent) == ()
+
+
+@pytest.mark.parametrize("name", ("GITHUB_TOKEN", "LD_LIBRARY_PATH", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
+                                  "PYTHONPATH"))
+def test_the_setting_cannot_override_the_refusal_rules(name):
+    with pytest.raises(ValueError, match="AGENTIC_OS_CHILD_ENV_KEEPASSXC"):
+        configured_passthrough("KEEPASSXC", environ={"AGENTIC_OS_CHILD_ENV_KEEPASSXC": f"FOO,{name}"})
+
+
+def test_launch_sites_apply_the_setting_and_fail_closed_on_a_refused_name(canaries, tmp_path, monkeypatch):
+    from agentic_os.integrations import libreoffice_app as LO
+    from agentic_os.secrets import keepassxc
+    from runtime_contracts.secrets_local.store import SecretAccessError
+    monkeypatch.setenv("AGENTIC_OS_CHILD_ENV_KEEPASSXC", "RDO_TEST_KP_SETTING")
+    monkeypatch.setenv("RDO_TEST_KP_SETTING", "visible")
+    code, out, err = keepassxc._subprocess_runner([sys.executable, "-c", DUMP], "")
+    seen = json.loads(out)
+    assert seen.get("RDO_TEST_KP_SETTING") == "visible"
+    _assert_no_canary(seen, canaries)
+    monkeypatch.setenv("AGENTIC_OS_CHILD_ENV_KEEPASSXC", "GITHUB_TOKEN")
+    with pytest.raises(SecretAccessError, match="GITHUB_TOKEN"):
+        keepassxc._subprocess_runner([sys.executable, "-c", DUMP], "")
+    monkeypatch.setenv("AGENTIC_OS_CHILD_ENV_SOFFICE", "LD_PRELOAD")
+    monkeypatch.setattr(LO.subprocess, "run", lambda *a, **k: pytest.fail("launched despite a refused setting"))
+    src = tmp_path / "in.docx"
+    src.write_bytes(b"x")
+    with pytest.raises(LO.LibreOfficeError, match="LD_PRELOAD"):
+        LO.SofficeEngine(binary="soffice").convert(str(src), "pdf", str(tmp_path / "out"))
 
 
 def test_extra_is_the_explicit_route_for_a_value_the_child_needs(monkeypatch):
@@ -165,17 +236,111 @@ def test_capability_inventory_probe_gets_the_allowlisted_environment(canaries, t
     _assert_no_canary(_child_sees(env), canaries)
 
 
-@pytest.mark.parametrize("rel", ["agentic_os/secrets/keepassxc.py", "agentic_os/integrations/libreoffice_app.py",
-                                 "agentic_os/app_kit/capability_inventory.py"])
-def test_every_launch_in_these_modules_names_its_environment(rel):
-    """A new subprocess call in these modules without ``env=`` would inherit everything again."""
-    tree = ast.parse((ROOT / rel).read_text(encoding="utf-8"))
-    launches = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
-                and n.func.attr in ("run", "Popen", "check_output", "check_call", "call")
-                and isinstance(n.func.value, ast.Name) and n.func.value.id == "subprocess"]
-    assert launches, rel
-    for call in launches:
-        assert any(k.arg == "env" for k in call.keywords), f"{rel}:{call.lineno} launches without env="
+# ── the guard: every launch in the covered modules passes an environment built by child_environment() ──────
+
+COVERED = ("agentic_os/secrets/keepassxc.py", "agentic_os/integrations/libreoffice_app.py",
+           "agentic_os/app_kit/capability_inventory.py")
+_SUBPROCESS_LAUNCHERS = {"run", "Popen", "call", "check_call", "check_output", "getoutput", "getstatusoutput"}
+_ASYNCIO_LAUNCHERS = {"create_subprocess_exec", "create_subprocess_shell"}
+
+
+def _is_os_launcher(attr: str) -> bool:
+    return attr in ("system", "popen", "startfile", "posix_spawn", "posix_spawnp", "fork", "forkpty") or \
+        attr.startswith(("exec", "spawn"))
+
+
+def launch_violations(source: str) -> list:
+    """Every process launch in ``source`` that does not pass ``env=`` built by ``child_environment(...)`` (directly, or
+    through a name assigned from such a call). Import aliases and from-imports of subprocess, os and asyncio are
+    resolved; os.system/popen/exec*/spawn* and the shell-only helpers can never name an environment and always count."""
+    tree = ast.parse(source)
+    modules, functions = {}, {}                  # local name -> "subprocess"/"os"/"asyncio"; local name -> (module, attr)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                if a.name in ("subprocess", "os", "asyncio", "asyncio.subprocess"):
+                    modules[a.asname or a.name.split(".")[0]] = a.name.split(".")[0]
+        elif isinstance(node, ast.ImportFrom) and node.module in ("subprocess", "os", "asyncio", "asyncio.subprocess"):
+            for a in node.names:
+                functions[a.asname or a.name] = (node.module.split(".")[0], a.name)
+
+    def built_by_helper(expr) -> bool:
+        return isinstance(expr, ast.Call) and (
+            (isinstance(expr.func, ast.Name) and expr.func.id == "child_environment")
+            or (isinstance(expr.func, ast.Attribute) and expr.func.attr == "child_environment"))
+    helper_names = {t.id for n in ast.walk(tree) if isinstance(n, ast.Assign) and built_by_helper(n.value)
+                    for t in n.targets if isinstance(t, ast.Name)}
+    reassigned = {t.id for n in ast.walk(tree) if isinstance(n, ast.Assign) and not built_by_helper(n.value)
+                  for t in n.targets if isinstance(t, ast.Name)}
+
+    out = []
+    for call in (n for n in ast.walk(tree) if isinstance(n, ast.Call)):
+        f = call.func
+        target = None
+        if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id in modules:
+            target = (modules[f.value.id], f.attr)
+        elif isinstance(f, ast.Attribute) and isinstance(f.value, ast.Attribute) and f.value.attr == "subprocess" \
+                and isinstance(f.value.value, ast.Name) and modules.get(f.value.value.id) == "asyncio":
+            target = ("asyncio", f.attr)
+        elif isinstance(f, ast.Name) and f.id in functions:
+            target = functions[f.id]
+        if target is None:
+            continue
+        mod, attr = target
+        if mod == "os" and _is_os_launcher(attr):
+            out.append(f"line {call.lineno}: os.{attr} cannot be given an allowlisted environment")
+            continue
+        if not ((mod == "subprocess" and attr in _SUBPROCESS_LAUNCHERS) or (mod == "asyncio" and attr in _ASYNCIO_LAUNCHERS)):
+            continue
+        if attr in ("getoutput", "getstatusoutput", "create_subprocess_shell"):
+            out.append(f"line {call.lineno}: {mod}.{attr} runs a shell with the inherited environment")
+            continue
+        env = next((k.value for k in call.keywords if k.arg == "env"), None)
+        ok = env is not None and (built_by_helper(env) or (
+            isinstance(env, ast.Name) and env.id in helper_names and env.id not in reassigned))
+        if not ok:
+            out.append(f"line {call.lineno}: {mod}.{attr} without env= built by child_environment()")
+    return out
+
+
+@pytest.mark.parametrize("rel", COVERED)
+def test_every_launch_in_the_covered_modules_uses_the_allowlist(rel):
+    source = (ROOT / rel).read_text(encoding="utf-8")
+    assert "child_environment(" in source, rel
+    assert launch_violations(source) == [], rel
+
+
+@pytest.mark.parametrize("src", [
+    "import subprocess, os\nsubprocess.run(['x'], env=os.environ)",
+    "import subprocess, os\nsubprocess.run(['x'], env=dict(os.environ))",
+    "import subprocess\nsubprocess.run(['x'], env=None)",
+    "import subprocess\nsubprocess.run(['x'])",
+    "from subprocess import run\nrun(['x'])",
+    "from subprocess import Popen as P\nP(['x'])",
+    "import subprocess as sp\nsp.run(['x'])",
+    "import os\nos.system('x')",
+    "import os\nos.popen('x')",
+    "import os\nos.execvp('x', ['x'])",
+    "from os import spawnlp\nspawnlp(0, 'x', 'x')",
+    "import asyncio\nasyncio.create_subprocess_exec('x')",
+    "import asyncio\nasyncio.subprocess.create_subprocess_exec('x')",
+    "import asyncio\nasyncio.create_subprocess_shell('x', env=child_environment())",
+    "import subprocess\nsubprocess.getoutput('x')",
+    "import subprocess, os\nenv = child_environment()\nenv = dict(os.environ)\nsubprocess.run(['x'], env=env)",
+])
+def test_the_guard_rejects_every_inheriting_launch(src):
+    """The reviewer's cases (all accepted by the first version of this guard) and a few more."""
+    assert launch_violations(src), src
+
+
+@pytest.mark.parametrize("src", [
+    "import subprocess\nsubprocess.run(['x'], env=child_environment())",
+    "import subprocess as sp\nfrom agentic_os._platform import child_env as CE\nsp.Popen(['x'], env=CE.child_environment(extra={'A': '1'}))",
+    "from subprocess import run\nenv = child_environment(passthrough=('A',))\nrun(['x'], env=env)",
+    "import asyncio\nasyncio.create_subprocess_exec('x', env=child_environment())",
+])
+def test_the_guard_accepts_allowlisted_launches(src):
+    assert launch_violations(src) == []
 
 
 @pytest.mark.skipif(not os.environ.get("PATH") or not __import__("shutil").which("keepassxc-cli"),

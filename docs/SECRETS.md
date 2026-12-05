@@ -145,9 +145,36 @@ own secrets are in that environment once `ensure_secrets` has exported them, and
 
 `agentic_os._platform.child_env.child_environment()` builds a child's environment from an allowlist of names instead of a copy: `PATH`, `HOME`,
 the temporary directory, the locale and time zone, the XDG base directories and, on Windows, the system variables a process needs to start.
-A launch adds the further names it needs with `passthrough=`; a name that looks like a credential, an agent socket (`SSH_AUTH_SOCK`), a
-credential file location (`KUBECONFIG`, `DOCKER_CONFIG`) or a library-injection variable is refused there. A value the child really needs,
-secret or not, is set with `extra=`, so it is visible in the launching code.
+On Windows every name is upper-cased, so `Path` and `PATH` never both reach the child.
+
+A launch adds the further names it needs with `passthrough=`. `refusal_reason()` refuses three kinds of name there, by name only:
+
+- a credential: names containing `TOKEN`, `SECRET`, `PASSW`, `PASSPHRASE`, `PASSFILE`, `API_KEY`, `ACCESS_KEY`, `PRIVATE_KEY`,
+  `SIGNING_KEY`, `CREDENTIAL`, `AUTHORIZATION`, `COOKIE` or `DSN`; names ending in `_PW`, `_PWD`, `_PASS`, `_KEY`, `_KEY_FILE`,
+  `_URL` or `_URI` (connection strings commonly embed a password); `AUTH` as a whole word (`NPM_CONFIG__AUTH`); `SESSION` at the end
+  or followed by `TOKEN`, `KEY`, `ID` or `SECRET`; `TF_VAR_*` and the 1Password service-account and session variables;
+- a route to a credential: agent and session-bus sockets (`SSH_AUTH_SOCK`, `GPG_AGENT_INFO`, `DBUS_SESSION_BUS_ADDRESS`,
+  `XDG_RUNTIME_DIR`, `XAUTHORITY`), credential and config file locations (`KUBECONFIG`, `DOCKER_CONFIG`, `DOCKER_HOST`, `NETRC`,
+  `PGPASSFILE`, `AWS_SHARED_CREDENTIALS_FILE`, `AWS_CONFIG_FILE`, `CLOUDSDK_CONFIG`, `GNUPGHOME`, ...) and askpass helpers;
+- a code-injection variable: every `LD_*` and `DYLD_*` name, `GIT_CONFIG*`, `BASH_FUNC_*`, and `PYTHONPATH`, `PYTHONHOME`,
+  `PYTHONSTARTUP`, `NODE_OPTIONS`, `NODE_PATH`, `BASH_ENV`, `ENV`, `PERL5OPT`, `PERL5LIB`, `RUBYOPT`, `JAVA_TOOL_OPTIONS`,
+  `_JAVA_OPTIONS`, `JDK_JAVA_OPTIONS`, `CLASSPATH`, `GIT_SSH`, `GIT_SSH_COMMAND`, `GIT_EXEC_PATH`, `GIT_PROXY_COMMAND`, `EDITOR`,
+  `PAGER`, `LESSOPEN` and similar.
+
+The full lists are in `agentic_os/_platform/child_env.py`. A value the child really needs, secret or not, is set by the launching code with
+`extra=`, so it is visible there.
+
+### Per-tool setting
+
+`AGENTIC_OS_CHILD_ENV_<TOOL>` adds names for one tool: a comma- or space-separated list, empty by default. The tools that read it are
+`SOFFICE` (the LibreOffice engine, for example `FONTCONFIG_FILE`, `FONTCONFIG_PATH`, `SAL_USE_VCLPLUGIN`, `JAVA_HOME`) and `KEEPASSXC`.
+The setting holds names, never values, and every name goes through the refusal rules above, which no setting overrides: a refused name
+stops the launch with an error that names the setting and the variable.
+
+Consequences of the rules: a LibreOffice build that needs `LD_LIBRARY_PATH` must be started through its own `soffice` launcher script,
+which sets its library path itself. A Flatpak `keepassxc-cli` needs `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS`, which stay refused:
+they give the child the user's session bus and the sockets under the runtime directory (Secret Service, agent sockets), which is the
+access this allowlist removes. Use a natively installed `keepassxc-cli` (set `KEEPASSXC_CLI` to its path).
 
 These launches use it:
 
