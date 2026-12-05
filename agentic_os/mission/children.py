@@ -48,6 +48,8 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
+from .. import sqlite_open
+
 from .approval import _b64, _secret_bytes, _unb64, canonical
 from .authority import AuthorityEnvelope, AuthorityError, AutonomyBudget, Grant, SelectorError, Verdict
 from .integrity import IntegrityError
@@ -90,6 +92,9 @@ class ChildRegistry:
 
     def __init__(self, path: str) -> None:
         self.path = path
+        sqlite_open.retry_busy(self._create, 30)     # several processes may create the same fresh registry at once
+
+    def _create(self) -> None:
         with self._conn() as c:
             c.execute("CREATE TABLE IF NOT EXISTS children (child_id TEXT PRIMARY KEY, tenant TEXT NOT NULL, parent_key TEXT NOT NULL, "
                       "root_key TEXT NOT NULL, principal TEXT NOT NULL, role TEXT NOT NULL, depth INTEGER NOT NULL, status TEXT NOT NULL, "
@@ -104,8 +109,7 @@ class ChildRegistry:
                       "payload TEXT, ts REAL)")
 
     def _conn(self) -> sqlite3.Connection:
-        c = sqlite3.connect(self.path, timeout=30, isolation_level=None)
-        c.execute("PRAGMA journal_mode=WAL")
+        c = sqlite_open.connect(self.path, timeout=30, isolation_level=None)
         c.row_factory = sqlite3.Row
         return c
 

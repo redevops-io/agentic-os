@@ -28,6 +28,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
+from .. import sqlite_open
+
 from .probes import ProbeContext, ProbeOutcome, ProbeRegistry, ProbeResult, Verdict
 from .reconcile import ReconciliationConflict, ReconciliationError
 
@@ -63,6 +65,9 @@ class ReconcileJobs:
 
     def __init__(self, path: str) -> None:
         self.path = path
+        sqlite_open.retry_busy(self._create, 30)     # several processes may create the same fresh job table at once
+
+    def _create(self) -> None:
         with self._conn() as c:
             c.execute("""CREATE TABLE IF NOT EXISTS reconcile_jobs (
                 job_id TEXT PRIMARY KEY, mission_id TEXT NOT NULL, node_id TEXT NOT NULL, capability TEXT NOT NULL, tenant TEXT,
@@ -76,8 +81,7 @@ class ReconcileJobs:
             c.execute("CREATE TABLE IF NOT EXISTS reconcile_history (job_id TEXT, ts REAL, kind TEXT, detail TEXT)")
 
     def _conn(self) -> sqlite3.Connection:
-        c = sqlite3.connect(self.path, timeout=30, isolation_level=None)
-        c.execute("PRAGMA journal_mode=WAL")
+        c = sqlite_open.connect(self.path, timeout=30, isolation_level=None)
         c.row_factory = sqlite3.Row
         return c
 

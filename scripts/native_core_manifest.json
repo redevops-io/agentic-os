@@ -134,7 +134,8 @@
   "agentic_os.permissions",
   "agentic_os.registry",
   "agentic_os.router",
-  "agentic_os.safety"
+  "agentic_os.safety",
+  "agentic_os.sqlite_open"
  ],
  "tests": [
   "tests/test_active_planning.py",

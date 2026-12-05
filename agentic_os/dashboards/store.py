@@ -18,6 +18,8 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
+from .. import sqlite_open
+
 DAY = 86400.0
 QA_STATUSES = ("passed", "failed", "unsupported", "blocked")       # "unexecuted" is derived, never stored
 MAX_VIEWS_PER_OWNER = 50
@@ -90,8 +92,8 @@ class DashboardStore:
         self._db.row_factory = sqlite3.Row
         with self._lock:
             if self.durable:
-                self._db.execute("PRAGMA journal_mode=WAL")
-            self._db.executescript(_DDL)
+                sqlite_open.ensure_wal(self._db)          # waits out another process opening the same fresh file
+            sqlite_open.retry_busy(lambda: self._db.executescript(_DDL))
             cols = {r[1] for r in self._db.execute("PRAGMA table_info(qa_runs)")}
             if "release" not in cols:                          # added in 0.4.8: the release a run qualified
                 self._db.execute("ALTER TABLE qa_runs ADD COLUMN release TEXT NOT NULL DEFAULT ''")

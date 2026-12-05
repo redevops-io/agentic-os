@@ -37,6 +37,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
+from . import sqlite_open
+
 SOURCES = ("manual", "sidekick", "email", "whatsapp", "connector")
 STATUSES = ("new", "needs_clarification", "classified", "archived")
 MAX_CONTENT = 2000
@@ -243,9 +245,10 @@ class CaptureStore:
                 columns = {r[1] for r in self._db.execute("PRAGMA table_info(captures)")}
                 if columns and not _STORE_COLUMNS <= columns:
                     raise CaptureStoreError("the file has a table of this name with other columns")
-                self._db.execute("PRAGMA journal_mode=WAL")
-                self._db.execute("CREATE TABLE IF NOT EXISTS captures (tenant TEXT NOT NULL, project TEXT NOT NULL, id TEXT NOT NULL, "
-                                 "actor TEXT NOT NULL, updated REAL NOT NULL, doc TEXT NOT NULL, PRIMARY KEY (tenant, project, id))")
+                sqlite_open.ensure_wal(self._db, BUSY_S)       # another process may be opening the same fresh file
+                sqlite_open.retry_busy(lambda: self._db.execute(
+                    "CREATE TABLE IF NOT EXISTS captures (tenant TEXT NOT NULL, project TEXT NOT NULL, id TEXT NOT NULL, "
+                    "actor TEXT NOT NULL, updated REAL NOT NULL, doc TEXT NOT NULL, PRIMARY KEY (tenant, project, id))"), BUSY_S)
                 self._marked = os.path.exists(self.used_marker)
                 if not self._marked and self._db.execute("SELECT 1 FROM captures LIMIT 1").fetchone():
                     self._mark_used()                # a store that already holds notes (made before the marker existed)
