@@ -80,9 +80,9 @@ The release notes for the permissions and authorization work are in [RELEASE_NOT
 
 - Making the strict permission setting the default (an unset `AGENTIC_OS_PERMISSIONS` refuses to start, `=off` for development) is planned for the next compatibility-breaking release. Until then: the permissions plane and the app execution paths were reviewed in a multi-stage, AI-assisted security review with separate reviewer agents working from the code diff; this is not an external audit or third-party certification. Deployment configuration may still run unenforced when the setting is absent. The app reports `authorization: unenforced` on `/health`; see `docs/PERMISSIONS_MIGRATION.md` section 28 for the exact configuration of an externally reachable deployment.
 
-## Release candidate 0.7.0rc1 (after v0.4.34)
+## Release candidate 0.7.0rc2 (after v0.4.34)
 
-- `0.7.0rc1` is a pre-release: v0.4.34 stays the latest release. App images and `KERNEL_REF` keep v0.4.34. Read [docs/UPGRADING.md](docs/UPGRADING.md) before upgrading.
+- `0.7.0rc2` is a pre-release: v0.4.34 stays the latest release. App images and `KERNEL_REF` keep v0.4.34. Read [docs/UPGRADING.md](docs/UPGRADING.md) before upgrading.
 - **Fix:** a fresh install could not answer any request: FastAPI (0.142 to 0.165.1) does not work with `opentelemetry-api` 1.46.0. The package now makes the two work together, with telemetry.
 
 ## v0.4.34 (record permissions; long approved actions run as jobs)

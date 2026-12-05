@@ -414,3 +414,17 @@ def test_a_custom_ledger_that_cannot_identify_itself_refuses_keyed_writes_and_do
     grant(store, time.time())
     gw = gateway(AuthorityGuard(store, Custom(SqliteLedger(str(tmp_path / "a.db.usage")))), lambda req, env: sent.append(1) or HandlerResult(ok=True))
     assert gw.invoke(request()).decision.reason == "authority:ledger_replaced" and not sent
+
+
+def test_two_calls_that_return_the_same_unused_reservations_at_once_are_both_answered(tmp_path):
+    class TakenMeanwhile(list):
+        def __len__(self):
+            return 2
+
+        def pop(self, *a):
+            raise IndexError("pop from empty list")
+    store, sent = SqliteEnvelopeStore(str(tmp_path / "a.db")), []
+    grant(store, time.time())
+    gw = gateway(AuthorityGuard(store, SqliteLedger(str(tmp_path / "a.db.usage"))), lambda req, env: sent.append(1) or HandlerResult(ok=True))
+    gw.unsent = TakenMeanwhile()
+    assert gw.invoke(request()).status is GatewayStatus.OK and sent == [1]

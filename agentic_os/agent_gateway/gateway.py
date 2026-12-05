@@ -194,7 +194,11 @@ class AgentGateway:
         if not isinstance(request.capability, str):
             request = replace(request, capability=_text(request.capability))      # no capability has such a name
         for _ in range(len(self.unsent)):
-            self._give_back(*self.unsent.pop())
+            try:
+                unsent = self.unsent.pop()
+            except IndexError:                    # a call at the same time took the last one
+                break
+            self._give_back(*unsent)
         try:
             result = self._invoke(request, track)
         except Exception as exc:                  # a gateway seam (authorizer, authority, budget, approvals, egress, audit, idempotency store) itself raised
