@@ -1,6 +1,9 @@
 # Self-hosted ReDevOps Projects — the Projects UI + API on one origin.
 #   docker build -f Dockerfile.projects -t redevops-projects .
-#   docker run -p 127.0.0.1:8787:8787 redevops-projects          # → http://localhost:8787 (loopback only; see docs/CONTROL_PLANE_SECURITY.md)
+#   docker run -p 127.0.0.1:8787:8787 -e AGENTIC_OS_PROFILE=development redevops-projects   # an evaluation → http://localhost:8787 (loopback only; see docs/CONTROL_PLANE_SECURITY.md)
+#   AGENTIC_OS_PROFILE is required. `production` also needs the replay store on a volume, or the server stops with ReplayProtectionNotDurable:
+#     -e AGENTIC_OS_PROFILE=production -e AGENTIC_OS_REPLAY_DB=/state/replay.db -e AGENTIC_OS_AUTHORITY_DB=/state/authority.db -v projects_state:/state
+#   The one-time sign-in link is in the container's log. Published images and their settings: docs/CONTAINER_IMAGES.md
 # The UI bundle ships in the wheel (agentic_os/projects_ui): the wheel build hook unpacks the pinned artifact that lives in this repository
 # (packaging/projects_ui.lock.json -> packaging/ui-artifacts/), verifying its sha256, so no Node build and no download is needed here.
 # Base pinned by the index digest (python 3.12.16-slim-trixie, multi-arch: linux/amd64 + linux/arm64).

@@ -183,6 +183,16 @@ def mount(app: Any, *, center: Optional[ApprovalCenter], pending: Optional[Any] 
         def _apps() -> Any:
             return app_store
 
+        def _named(record: Dict[str, Any]) -> Dict[str, Any]:
+            """A record as the screen shows it: ``updated_by`` is the name the agent goes by, as on an approval card (``requester_label``), or
+            the recorded id when there is none; ``updated_by_id`` is always the recorded id. The stored record and an export keep the id."""
+            recorded = record["updated_by"]
+            try:
+                name = str((center.agent_label(recorded) if center is not None else "") or "").strip()
+            except Exception:  # noqa: BLE001 - a name is decoration; its store failing must not hide the records
+                name = ""
+            return {**record, "updated_by": name or recorded, "updated_by_id": recorded}
+
         def _found(app_id: str) -> Dict[str, Any]:
             found = _apps().current(TENANT, app_id)
             if found is None:
@@ -202,7 +212,7 @@ def mount(app: Any, *, center: Optional[ApprovalCenter], pending: Optional[Any] 
             found, store = _found(app_id), _apps()
             collections = [c["name"] for c in found["definition"]["state"]["collections"]]
             return {"app_id": found["id"], "version": found["version"], "installed_by": found["installed_by"], "definition": found["definition"],
-                    "records": {name: store.records(TENANT, app_id, name, 200) for name in collections},
+                    "records": {name: [_named(r) for r in store.records(TENANT, app_id, name, 200)] for name in collections},
                     "changed_capabilities": D.contract_changes(found["contracts"], store.catalog())}
 
         @app.post("/api/applications/{app_id}/collections/{collection}/records")

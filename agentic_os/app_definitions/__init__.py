@@ -447,6 +447,12 @@ def prepare_install(ctx: Any, store: AppStore, inputs: Mapping[str, Any]) -> Dic
     from agentic_os.governed_writes.apps import NotApplied  # noqa: PLC0415
     definition = inputs["definition"]
     catalog = store.catalog()
+    app_id = definition.get("id") if isinstance(definition, Mapping) else None
+    elsewhere = getattr(store, "kept_elsewhere", lambda tenant, app_id: "")(ctx.tenant, app_id) if isinstance(app_id, str) else ""
+    if elsewhere:            # a second copy would be made that this agent could never update: refused now, before a person reviews it
+        raise NotApplied(f"{definition['id']} is already installed for the person at this server (kept under the tenant {elsewhere}), and an "
+                         f"agent of the tenant {ctx.tenant} cannot update that copy. An agent connected on the Agents screen can propose the "
+                         "update; or propose this application under another id.")
     try:
         validate(definition, catalog)
         old = store.current(ctx.tenant, definition["id"])

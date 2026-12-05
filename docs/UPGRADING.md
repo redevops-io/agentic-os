@@ -54,8 +54,8 @@ build adds records and files that an older build does not maintain.
 | Desktop, macOS | `~/Library/Application Support/io.redevops.agentic-apps` |
 | Desktop, Windows / Linux | `%LOCALAPPDATA%\io.redevops.agentic-apps` / `~/.local/state/io.redevops.agentic-apps` (read from code) |
 
-Restoring such a copy and starting the older build on it was tested with the library-level stores and with the Docker volume of a Projects
-server. Restoring a Postgres dump was **not tested**.
+Restoring such a copy and starting the older build on it was tested with the library-level stores, with the Docker volume of a Projects
+server, and with a Postgres dump restored into an empty database (`v0.4.34` then decided each waiting mission once).
 
 ## 2. Before you upgrade
 
@@ -154,7 +154,8 @@ docker compose up -d control-plane
 ```
 
 Run with logs made by `v0.4.34`, one in a file and one on PostgreSQL 16: the waiting mission was held before, and restored with its request
-still waiting afterwards.
+still waiting afterwards. The published `v0.4.34` runtime image has no Postgres driver, so an operator who ran it on Postgres built their own
+image; the Postgres run used `v0.4.34` with `psycopg[binary]` added.
 
 The runtime image contains the Postgres and DuckDB drivers (`0.7.0rc1` and older did not: there, `/missions` answered 404). **An event log that cannot be opened**,
 for example a database that is not reachable when the control plane starts, is now in the server's log, and `/health` answers 503 until the
@@ -186,6 +187,7 @@ them is noticed. Run with a log made by `v0.4.34` on each backend (PostgreSQL 16
 request still waiting, and a write by `v0.4.34` refused afterwards. The command cannot tell whether records were changed or removed *before* you accepted the log.
 
 * **After that an older version cannot write to the log**: the database refuses its rows with an error that says so. It can still read.
+  Its decisions fail with an internal error (HTTP 500) and change nothing; its server log names the constraint below.
   Removing that rule to go back (Postgres: the constraint `events_row_has_no_hash_upgrade_agentic_os`) is one-way: rows written without a
   hash make the new version refuse the log, and only a backup brings it back.
 * DuckDB keeps its anchor in a second file, `<database>.anchor`. Keep, move and back up the two together. If the process did not stop cleanly
@@ -233,9 +235,10 @@ process that used it and after a restart.
 
 Refused means: missions in it are listed with the reason and are not restored, nothing is replayed, resumed, approved, reconciled,
 compensated or sent, and no write is made. At start the control plane lists them; the approval ledger refuses decisions and proposals with
-a 503 (the desktop app and the Projects container do not start, nor does a Projects server whose gateway audit log is refused). In the control plane's API such a mission is **unavailable, not missing**: `GET /missions`, `GET
-/missions/<id>` (and `/events`, `/explain`, `/approve`) answer `409` with the reason and the command, and `GET /inbox` lists it with
-`kind: "unavailable"` and the reason, because a person may be waiting on it. A caller restricted to one tenant sees only its own tenant's
+a 503 (the desktop app and the Projects container do not start, nor does a Projects server whose gateway audit log is refused). In the control plane's API such a mission is **unavailable, not missing**: `GET /missions` answers 200 and lists it with an
+`unavailable` reason (missions that had finished are listed with their states); `GET /missions/<id>` (and `/events`, `/explain`),
+`/approve` and `POST /missions` answer `409` with the reason and the command; and `GET /inbox` lists it with `kind: "unavailable"` and the
+reason, because a person may be waiting on it. A caller restricted to one tenant sees only its own tenant's
 missions, as before.
 
 **Adopting a log that never had an anchor.** Run, with everything that uses the log stopped:
@@ -339,7 +342,9 @@ published `v0.4.34` image, with nothing waiting.
   refused **before anything is done** if its audit record could not be written (`audit_unavailable`; `/healthz` answers 503). After the log is
   repaired, the same call with the same idempotency key works. If the log fails after that check, while a call is running, the call's true
   result is returned and its record is **held in memory** until it can be written, before any other call runs. **A restart loses it, and accepting
-  a log needs a restart**: the server's own log then has the only copy, in the line "ran, and its audit record could not be written". Keep that line.
+  a log needs a restart**: the server's own log then has the only copy, in the line "ran, and its audit record could not be written". Keep that line. It
+  shows the idempotency key as a short SHA-256 digest, so that lines about the same key can be matched; it is not a way to hide the key, and
+  a key that can be guessed can be found from it.
 * **Every API route, including health and the agent gateway, answers 401** until a browser session is opened with the one-time link that
   is printed at start. Scripts stop working, and so do **agent tokens from `AGENT_GATEWAY_AGENTS_FILE` and the shared `AGENT_GATEWAY_TOKEN`**.
   With this sign-in gate on, connect each agent again on the Agents screen (needs `AGENTIC_OS_LOCAL_AGENTS_DIR`). With it off, the old tokens
@@ -358,6 +363,8 @@ published `v0.4.34` image, with nothing waiting.
 * Installed applications and their records carry over. At a later start the server may add one `RequestListed` record per waiting request.
 
 ### Containers
+
+How to run the published images, with their settings: [CONTAINER_IMAGES.md](CONTAINER_IMAGES.md).
 
 * **`AGENTIC_OS_PROFILE` is required** by the images built from the new tree (`Dockerfile` and `Dockerfile.projects`); they exit at start
   without it. Images built from **0.6** did not ask.
@@ -445,7 +452,7 @@ Running the older build on data the new build has used:
 | Permissions store | works | works |
 | Envelopes, revocations and used approvals written by the new build are honoured | yes | yes |
 | New-build-only data (Your context) | not tested | desktop: ignored, and still there after upgrading again |
-| Container volume | works with the root image; re-own it again before the next upgrade (**not tested**) | not tested |
+| Container volume | works with the root image; re-own it again before the next upgrade. Tested with a Projects volume and a control plane's file log: what the old build added was recognised after upgrading again, without accepting the log again | not tested |
 
 **Not supported**
 

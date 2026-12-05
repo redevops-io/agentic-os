@@ -160,6 +160,50 @@ def test_a_proposal_reviewed_against_no_copy_is_not_installed_over_the_one_there
     assert w.before.current("default", "follow-ups")["version"] == 1 and w.before.current("local", "follow-ups") is None
 
 
+@pytest.mark.parametrize("first", ["local", "default"])
+def test_a_proposal_left_by_0_4_and_the_agents_for_the_same_new_application_install_one_copy_in_either_order(w, first):
+    import agentic_os.agent_gateway.agent_tokens as tokens
+    writes = w.app.state.governed_writes
+    tokens.issue(os.environ["AGENT_GATEWAY_AGENTS_FILE"], "bot-default", ["apps.install"], days=1, tenant="default",
+                 authority_db=os.environ["AGENTIC_OS_AUTHORITY_DB"])
+    writes.request(tenant="default", requester="agent:bot-default", action=INSTALL, inputs={"definition": definition("later", "Later")},
+                   idempotency_key="old-00000001")
+    _, agent = connect(w, AGENT)
+    assert agent.invoke(INSTALL, definition=definition("later", "Later"), idempotency_key="new-00000001")["status"] == "ok"
+    waiting = {c["requested_by"]: c for c in w.get("/api/approvals").json()["waiting"]}
+    old = waiting.pop("agent:bot-default")
+    (mine,) = waiting.values()
+    one, two = (mine, old) if first == "local" else (old, mine)
+    assert decide(w, one).json()["state"] == "executed_verified"
+    refused = decide(w, two).json()
+    assert refused["state"] == "failed" and "already installed here" in json.dumps(refused["outcome"]), refused
+    assert [w.before.current(t, "later") is not None for t in ("local", "default")] == [first == "local", first == "default"]
+    assert apps(w).count("later") == 1 and not any(a.startswith("later.") for a in apps(w))
+
+
+def test_an_agent_of_the_deployments_tenant_is_refused_when_it_proposes_a_second_copy_and_a_local_update_still_works(w):
+    from agentic_os.governed_writes.service import WriteError
+    import agentic_os.agent_gateway.agent_tokens as tokens
+    writes = w.app.state.governed_writes
+    _, agent = connect(w, AGENT)
+    assert agent.invoke(INSTALL, definition=definition("later", "Later"), idempotency_key="new-00000001")["status"] == "ok"
+    (mine,) = w.get("/api/approvals").json()["waiting"]
+    assert decide(w, mine).json()["state"] == "executed_verified"
+    tokens.issue(os.environ["AGENT_GATEWAY_AGENTS_FILE"], "bot-default", ["apps.install"], days=1, tenant="default",
+                 authority_db=os.environ["AGENTIC_OS_AUTHORITY_DB"])
+    for version in (1, 2):                                       # as new, and "again as an update": refused when it is proposed
+        with pytest.raises(WriteError) as refused:
+            writes.request(tenant="default", requester="agent:bot-default", action=INSTALL,
+                           inputs={"definition": {**definition("later", "Later"), "version": version}}, idempotency_key=f"cli-0000000{version}")
+        assert refused.value.code == "refused" and "kept under the tenant local" in refused.value.detail
+        assert "Agents screen" in refused.value.detail
+    assert w.get("/api/approvals").json()["waiting"] == [], "nothing is left for a person to approve"
+    assert agent.invoke(INSTALL, definition={**definition("later", "Later"), "version": 2}, idempotency_key="new-00000002")["status"] == "ok"
+    (update,) = w.get("/api/approvals").json()["waiting"]
+    assert decide(w, update).json()["state"] == "executed_verified"
+    assert w.before.current("local", "later")["version"] == 2 and w.before.current("default", "later") is None
+
+
 def test_the_person_neither_sees_nor_decides_nor_preauthorizes_for_another_tenant(w):
     import agentic_os.agent_gateway.agent_tokens as tokens
     writes = w.app.state.governed_writes
@@ -204,6 +248,21 @@ def test_approvals_and_today_say_the_name_the_person_gave_the_agent(w):
     (card,) = w.get("/api/approvals").json()["waiting"]
     assert card["requested_by"].startswith("agent-") and card["requester_label"] == "notes agent"
     assert "notes agent" in w.get(f"/api/projects/{PROJECT}/priorities").json()["summary"]
+
+
+def test_an_applications_records_say_the_name_the_person_gave_the_agent_and_keep_its_id(w):
+    agent_id, _ = connect(w, AGENT)
+    w.before.add("default", "follow-ups", "notes", {"text": "by the named agent"}, by=agent_id)
+    assert w.post("/api/applications/follow-ups/collections/notes/records", {"values": {"text": "by the person"}}).status_code == 200
+    shown = {r["values"]["text"]: r for r in w.get("/api/applications/follow-ups").json()["records"]["notes"]}
+    named = shown["by the named agent"]
+    assert agent_id.startswith("agent-") and (named["updated_by"], named["updated_by_id"]) == ("notes agent", agent_id)
+    old = shown["kept by default"]
+    assert old["updated_by"] == old["updated_by_id"] == "agent:old", "no name known: the id"
+    person = shown["by the person"]
+    assert person["updated_by"] == person["updated_by_id"], "a person's write is shown as recorded"
+    kept = {r["values"]["text"]: r["updated_by"] for r in w.before.records("default", "follow-ups", "notes")}
+    assert kept["by the named agent"] == agent_id, "the stored record keeps the id"
 
 
 # ── what waits, on a hosted server (no local gate) ───────────────────────────────────────────────────────────

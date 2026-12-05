@@ -98,7 +98,7 @@ def test_the_variable_is_documented_with_a_warning():
 
 # ── docker run examples in the Dockerfiles and the docs ──────────────────────────────────────────────────────
 DOC_FILES = ["README.md", "Dockerfile", "Dockerfile.projects", "docs/CONTROL_PLANE_SECURITY.md",
-             "docs/release/OCI_RELEASE_RUNBOOK.md", "deploy/README.md"]
+             "docs/release/OCI_RELEASE_RUNBOOK.md", "deploy/README.md", "docs/CONTAINER_IMAGES.md"]
 
 
 @pytest.mark.parametrize("rel", DOC_FILES)
@@ -112,7 +112,7 @@ def test_docker_run_examples_publish_on_loopback(rel):
 
 
 def test_dockerfile_projects_example_is_loopback():
-    assert "docker run -p 127.0.0.1:8787:8787 redevops-projects" in (ROOT / "Dockerfile.projects").read_text()
+    assert "docker run -p 127.0.0.1:8787:8787 -e AGENTIC_OS_PROFILE=development redevops-projects" in (ROOT / "Dockerfile.projects").read_text()
 
 
 def test_the_release_script_publishes_only_on_loopback():
