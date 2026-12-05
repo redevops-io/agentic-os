@@ -34,6 +34,8 @@ import time
 import uuid
 from dataclasses import dataclass
 
+from agentic_os import sqlite_open
+
 from agentic_os.mission.integrity import GENESIS, AnchorFile, IntegrityError, anchor_key_from_env
 
 APPLIED, PLANNED, INFLIGHT, UNKNOWN = "applied", "planned", "inflight", "unknown"
@@ -109,8 +111,7 @@ class OpLog:
     def _conn(self) -> sqlite3.Connection:
         c = getattr(self._local, "c", None)
         if c is None:
-            c = sqlite3.connect(self.path, timeout=30, isolation_level=None)
-            c.execute("PRAGMA journal_mode=WAL")
+            c = sqlite_open.connect(self.path, timeout=30, isolation_level=None)
             c.row_factory = sqlite3.Row
             self._local.c = c
         return c

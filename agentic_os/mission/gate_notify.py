@@ -32,6 +32,7 @@ import urllib.parse
 import warnings
 from typing import Any, Callable
 
+from .. import sqlite_open
 from .lifecycle import GateReached, LifecycleContributor
 
 ENV_ENABLE = "AGENTIC_OS_GATE_NOTIFY"
@@ -99,7 +100,7 @@ class Outbox:
             try:
                 self._db = sqlite3.connect(path, check_same_thread=False, timeout=30.0)
                 self._db.execute("PRAGMA busy_timeout=30000")
-                self._db.execute("PRAGMA journal_mode=WAL")
+                sqlite_open.ensure_wal(self._db, 30.0)     # waits out another process opening the same fresh file
             finally:
                 os.umask(old)
             for suffix in ("", "-wal", "-shm"):
@@ -111,7 +112,7 @@ class Outbox:
             self._db = sqlite3.connect(path, check_same_thread=False, timeout=30.0)
         self._lock = threading.RLock()
         with self._lock:
-            self._db.executescript("""
+            sqlite_open.retry_busy(lambda: self._db.executescript("""
             CREATE TABLE IF NOT EXISTS outbox(
               key TEXT PRIMARY KEY, gate TEXT, mission_id TEXT, node_id TEXT, gate_version TEXT,
               recipient TEXT, channel TEXT, address TEXT, kind TEXT, text TEXT,
@@ -123,7 +124,7 @@ class Outbox:
               expired INTEGER DEFAULT 0, resolved_at REAL);
             CREATE TABLE IF NOT EXISTS sends(recipient TEXT, ts REAL);
             CREATE TABLE IF NOT EXISTS seen_sigs(sig TEXT PRIMARY KEY, ts REAL);
-            """)
+            """), 30.0)
             self._db.commit()
 
     def _q(self, sql: str, args: tuple = ()) -> list[sqlite3.Row]:

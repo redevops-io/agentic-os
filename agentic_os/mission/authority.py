@@ -36,6 +36,7 @@ from fnmatch import fnmatchcase
 from hashlib import sha256
 from typing import Any, Mapping, Protocol
 
+from .. import sqlite_open
 from .integrity import AnchorFile, GENESIS, IntegrityError, anchor_key_from_env
 
 CONTRACT_VERSION = "mission-authority/v1"
@@ -591,6 +592,10 @@ class SqliteLedger:
 
     def __init__(self, path: str) -> None:
         self.path = path
+        sqlite_open.retry_busy(self._create, 30)     # several processes may create the same fresh ledger at once
+
+    def _create(self) -> None:
+        """Make or upgrade the schema. Safe to run again after a busy refusal: every step checks before it changes anything."""
         with self._conn() as c:
             c.execute("CREATE TABLE IF NOT EXISTS usage (k TEXT, name TEXT, v REAL NOT NULL, PRIMARY KEY (k, name))")
             c.execute("CREATE TABLE IF NOT EXISTS hits (k TEXT, name TEXT, ts REAL NOT NULL)")
@@ -622,9 +627,7 @@ class SqliteLedger:
             return c.execute("SELECT id FROM ledger").fetchone()[0]
 
     def _conn(self) -> sqlite3.Connection:
-        c = sqlite3.connect(self.path, timeout=30, isolation_level=None, factory=_Connection)
-        c.execute("PRAGMA journal_mode=WAL")
-        return c
+        return sqlite_open.connect(self.path, timeout=30, isolation_level=None, factory=_Connection)
 
     def reserve(self, key, deltas, limits, rate=None, now=None):
         now = time.time() if now is None else now
@@ -900,6 +903,12 @@ class SqliteEnvelopeStore:
         self._seen: "tuple[int, str] | None" = None          # (seq, hash) of the last record this process verified
         self._tlock = threading.Lock()
         self._warned = False
+        sqlite_open.retry_busy(self._create, 30)     # several processes may create the same fresh store at once
+        self._adopt_legacy()
+        if verify:
+            self.verify()
+
+    def _create(self) -> None:
         with self._conn() as c:
             c.execute("CREATE TABLE IF NOT EXISTS envelopes (mission_id TEXT, version INTEGER, digest TEXT NOT NULL, "
                       "body TEXT NOT NULL, created REAL NOT NULL, PRIMARY KEY (mission_id, version))")
@@ -908,14 +917,9 @@ class SqliteEnvelopeStore:
             c.execute("CREATE TABLE IF NOT EXISTS authority_log (seq INTEGER PRIMARY KEY, kind TEXT NOT NULL, key TEXT NOT NULL, "
                       "body TEXT NOT NULL, prev TEXT NOT NULL, hash TEXT NOT NULL)")
             c.execute("CREATE INDEX IF NOT EXISTS authority_log_kind_key ON authority_log (kind, key, seq)")
-        self._adopt_legacy()
-        if verify:
-            self.verify()
 
     def _conn(self) -> sqlite3.Connection:
-        c = sqlite3.connect(self.path, timeout=30, isolation_level=None, factory=_Connection)
-        c.execute("PRAGMA journal_mode=WAL")
-        return c
+        return sqlite_open.connect(self.path, timeout=30, isolation_level=None, factory=_Connection)
 
     # ── the log ────────────────────────────────────────────────────────────────────────────────────────────
     @staticmethod
