@@ -1,14 +1,39 @@
 # Upgrading
 
-This page covers moving to `v0.7.0` from:
+This page covers moving to the release candidate `v0.8.0rc1` from:
 
 | You run | Called below |
 |---|---|
+| kernel `v0.7.0` and its container images | **0.7**: read [From 0.7](#from-07) only |
 | kernel `v0.4.34`, or a clone of `main` at `f2d1b9b7` | **0.4** |
 | tags and container images `v0.6.1`, `v0.6.2` | **0.6** |
 | desktop `r0prime-v0.1.8` | **desktop** |
 
-The desktop app keeps its own version number.
+`v0.8.0rc1` is a pre-release; `v0.7.0` stays the latest release. The desktop app keeps its own version number.
+
+## From 0.7
+
+Nothing has to be accepted, adopted or migrated: `v0.8.0rc1` opens the logs and stores `v0.7.0` wrote. Back up as in section 1, replace
+the code or the image, and start it. A failed resume records `ReplayAuthorizationWithdrawn` in the mission log, an event `v0.7.0` does
+not know; to go back, restore the backup (section 5).
+
+* **Missions rebuilt from the log can be resumed over HTTP.** In `v0.7.0` a mission that was waiting for an approval at a restart stayed
+  read-only: approving it answered 403 and there was no route to resume it. Now `POST /missions/<id>/resume`, with the credential that may
+  approve it (the admin credential names the mission's tenant: `{"tenant": "<tenant>"}`), resumes it; then approve or reject it as before.
+  The owner's envelope is read again first, and a step that was sent with no recorded outcome waits for reconciliation and is never sent
+  again. A mission that had finished is still not listed after a restart. Details: section 4 and `docs/CONTAINER_IMAGES.md` ("After a
+  restart or a `helm upgrade`").
+* **`keepassxc-cli`, the LibreOffice engine (`soffice`) and the capability-inventory probe get an allowlisted environment**, not a copy of
+  the parent's. If one of them needed a variable of yours (for example a font or Java setting for LibreOffice), name it in
+  `AGENTIC_OS_CHILD_ENV_SOFFICE` or `AGENTIC_OS_CHILD_ENV_KEEPASSXC` (names only, comma- or space-separated). Credential, socket and
+  code-injection names stay refused, and a refused name stops the launch with an error that names the setting. A Flatpak `keepassxc-cli`
+  no longer works; use a native one (`KEEPASSXC_CLI`). An allowlist is not isolation: see "What a child process inherits" in
+  [SECRETS.md](SECRETS.md).
+* **An OAuth client's own name is shown as such**: quoted, marked "self-chosen name" and followed by its connection id, on approval cards,
+  in "updated by" on application records and in Sidekick. Stored records, exports and `updated_by_id` keep the id. A script that compared
+  the displayed `updated_by` or `requester_label` with a client's name has to compare the id instead.
+
+The rest of this page is for moving from **0.4**, **0.6** and the **desktop** build.
 
 Statements are from runs with synthetic data on macOS (arm64) and local Docker, with each build's locked dependencies, from source
 exports of the exact commits. Runs of the mission log and authority store, the install paths, the Projects server, the control plane,
@@ -31,8 +56,8 @@ real model providers and real connected applications.
    | missions on Postgres or DuckDB (from any older version) | the same | the same |
 
 1. **Decide or cancel waiting mission approvals on the control plane before upgrading.** After a restart, a mission restored from the log
-   cannot be approved or rejected through the shipped control plane (section 4). The control plane has one route for this, approve or
-   reject; rejecting is how a waiting request is cancelled.
+   has to be resumed (`POST /missions/<id>/resume`) before it can be approved or rejected (section 4). Rejecting is how a waiting request
+   is cancelled.
 2. **Decide or cancel everything else that is waiting** with the build you run now, including agent proposals on a Projects server.
 3. **Back up** (section 1).
 
@@ -96,7 +121,7 @@ server, and with a Postgres dump restored into an empty database (`v0.4.34` then
 | Path | Command | Result |
 |---|---|---|
 | clone + uv | update the checkout, then `uv sync` | works from **0.4** and **0.6** (tested by replacing the tree in place, not with `git pull`) |
-| `pip install 'agentic-os[...] @ git+...'` from **0.4** or **0.6** | the same command with the new commit, with or without `--upgrade` | the new code replaces the old, and the installed version reads `0.7.0` |
+| `pip install 'agentic-os[...] @ git+...'` from **0.4** or **0.6** | the same command with the new commit, with or without `--upgrade` | the new code replaces the old, and the installed version reads `0.8.0rc1` |
 
 Dependencies move from **0.4**: `runtime-contracts` v0.3.14 to v0.3.17, `discovery-runtime` v0.1.19 to v0.1.21,
 `knowledge-frontier` v0.2.0 to v0.2.1, `redevops-connectors` v0.1.0 to v0.1.1.

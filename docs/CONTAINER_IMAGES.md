@@ -91,8 +91,8 @@ and is permanent for that key. The Helm chart sets all three stores; its README 
 
 **After a restart or a `helm upgrade`.** Nothing that was already sent is sent again. Missions do not continue on their own:
 - A mission that was **in flight** (for example **waiting for an approval**) is listed again with its state. It is read-only until a person
-  resumes it: approving it first answers `403 mission was reconstructed from the log; resuming it needs a resume authorization`. Resume it with
-  the credential that may approve it:
+  resumes it: approving it first answers `403 mission was reconstructed from the log; resuming it needs a resume authorization`. From
+  `0.8.0rc1`, resume it with the credential that may approve it (`0.7.0` has no resume route):
 
   ```sh
   curl -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \

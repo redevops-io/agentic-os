@@ -82,6 +82,18 @@ The release notes for the permissions and authorization work are in [RELEASE_NOT
 
 - Making the strict permission setting the default (an unset `AGENTIC_OS_PERMISSIONS` refuses to start, `=off` for development) is planned for the next compatibility-breaking release. Until then: the permissions plane and the app execution paths were reviewed in a multi-stage, AI-assisted security review with separate reviewer agents working from the code diff; this is not an external audit or third-party certification. Deployment configuration may still run unenforced when the setting is absent. The app reports `authorization: unenforced` on `/health`; see `docs/PERMISSIONS_MIGRATION.md` section 28 for the exact configuration of an externally reachable deployment.
 
+## Release candidate 0.8.0rc1 (after v0.7.0)
+
+- `0.8.0rc1` is a pre-release: v0.7.0 stays the latest release. App images and `KERNEL_REF` keep v0.7.0. Read [docs/UPGRADING.md](docs/UPGRADING.md) before upgrading.
+- **Missions: a mission rebuilt from the log after a restart can be resumed over HTTP.** `POST /missions/<id>/resume` with the credential that may approve it (the admin credential names the tenant: `{"tenant": "<tenant>"}`). The owner's envelope is read again first: a revoked or expired envelope refuses the resume, and nothing is sent. A mission waiting for an approval can then be approved as before. A step that was sent with no recorded outcome waits for reconciliation and is never sent again. The answer says what happens next, and a repeat changes nothing. Finished missions are still not listed after a restart. See `docs/CONTAINER_IMAGES.md`.
+- The unified demo server answers 409 instead of 500 when asked to approve a mission an earlier process started.
+- **Security:** `keepassxc-cli`, the LibreOffice conversion engine and the capability-inventory probe start with an allowlisted environment instead of the whole parent environment; `keepassxc-cli` no longer receives the variable holding the master password. `AGENTIC_OS_CHILD_ENV_SOFFICE` and `AGENTIC_OS_CHILD_ENV_KEEPASSXC` pass further named, non-secret variables (for example font or Java settings) to those tools; credential, socket and code-injection names stay refused. `agentic_os._platform.child_env.child_environment()` builds such an environment. An environment allowlist is not isolation: see "What a child process inherits" in `docs/SECRETS.md`.
+- **Security:** the AOS-DD CLI no longer places operator tokens in the process environment while it authenticates an operator; `control_auth.resolve_caller` accepts its token tables as an argument.
+- **Security:** a name an OAuth client gives itself at registration is shown quoted, marked "self-chosen name" and followed by its connection id, on approval cards, in "updated by" on application records and in Sidekick, so a client cannot appear as the owner, a person or another agent. The signed-in application pages name who changed a record the same way. Stored records and exports keep the id.
+- **Fix:** `agentic-os authority put-envelope` reads the known capability names from the pilot manifests and no longer changes the process environment or the logging level while it runs. Another thread could see a test profile and no authority store during the call.
+- **Fix:** several processes opening the same new SQLite store at once (authority ledger and envelope store, mission leases, child registry, reconcile jobs, operation log, gate outbox, dashboards, capture) could crash one of them at start-up with "database is locked". Opening now waits for the other process.
+- The README installs from v0.7.0.
+
 ## v0.7.0 (after v0.4.34)
 
 - The app images build on this kernel (`KERNEL_REF=v0.7.0`). Read [docs/UPGRADING.md](docs/UPGRADING.md) before upgrading.
