@@ -42,6 +42,17 @@ def startup_problem(path: str) -> str:
     return "" if report.ok else f"{REFUSED}: {path}: {report.reason}"
 
 
+def _plain(value: Any) -> Any:
+    """``value`` in a form that can always be written: numbers as they are, anything else as bounded text."""
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    try:
+        text = value if isinstance(value, str) else repr(value)
+    except Exception:  # noqa: BLE001 - a value whose repr fails is still named by its type
+        text = type(value).__name__
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")[:2000]
+
+
 class EventStoreAuditSink:
     """Implements :class:`agentic_os.agent_gateway.AuditSink` over any ``EventStoreProtocol``."""
 
@@ -77,12 +88,21 @@ class EventStoreAuditSink:
                 check()
 
     def keep(self, event: AuditEvent) -> None:
-        """The call acted and its record could not be written: hold it for :meth:`ready`."""
+        """The call acted and its record could not be written: hold it for :meth:`ready`. In memory only: the gateway also puts the whole
+        record in the server's log, which is all that is left of it if the process ends first."""
         with self._lock:
             self._kept.append(event)
 
     def _append(self, event: AuditEvent) -> Any:
-        return self._store.append(AUDIT_EVENT_TYPE, self._stream_id, event.as_record())
+        from ..mission.integrity import IntegrityError  # noqa: PLC0415
+        try:
+            return self._store.append(AUDIT_EVENT_TYPE, self._stream_id, event.as_record())
+        except (OSError, IntegrityError):
+            raise                                              # the log cannot be written now
+        except Exception:  # noqa: BLE001 - this record cannot be written as it is, ever: write a form of it that can, so it blocks nothing
+            record = {name: _plain(value) for name, value in vars(event).items()}
+            return self._store.append(AUDIT_EVENT_TYPE, self._stream_id, {
+                **record, "status": event.status.value, "allowed": bool(event.decision.allowed), "escaped": True})
 
     def record(self, event: AuditEvent) -> str:
         return f"audit_{self._append(event).seq}"

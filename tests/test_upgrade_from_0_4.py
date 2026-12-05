@@ -12,13 +12,15 @@ import re
 import shlex
 import subprocess
 import sys
+import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 from agentic_os import cli
-from agentic_os.agent_gateway import AgentGateway, EventStoreAuditSink, GatewayRequest, GatewayStatus, build_write_registry
+from agentic_os.agent_gateway import AgentGateway, EventStoreAuditSink, GatewayRequest, GatewayStatus, HandlerResult, build_write_registry
 from agentic_os.mission.integrity import LogIntegrityError
 from agentic_os.mission.store import EventStore
 from tests.test_agent_gateway_writes import _Approve, _Crm, _p
@@ -106,6 +108,79 @@ def test_a_call_that_acted_is_never_reported_as_failed_and_its_record_is_written
     assert [e.payload["request_id"] for e in sink.events()][0] == done.request_id
 
 
+BAD_KEYS = ["poison-\ud800-1", "\udfff", "k" * 257, {"a": 1}, ["x"]]
+
+
+@pytest.mark.parametrize("profile", ["development", "production"])
+@pytest.mark.parametrize("key", BAD_KEYS, ids=range(len(BAD_KEYS)))
+def test_a_key_that_cannot_be_recorded_is_refused_before_acting_and_blocks_nobody(tmp_path, monkeypatch, profile, key):
+    sink = EventStoreAuditSink.from_path(str(tmp_path / "audit.jsonl"))
+    gw, crm, send = gateway(sink)
+    monkeypatch.setenv("AGENTIC_OS_PROFILE", profile)                  # no authority store: nothing else refuses it
+    out = send(key)
+    assert out.client_view()["error"].startswith("invalid_arguments: $.idempotency_key") and crm.sent == 0
+    assert send("good-0001").ok and crm.sent == 1
+    refused, done = [e.payload for e in sink.events()]                 # the refusal is in the log too
+    assert refused["request_id"] == out.request_id and done["idempotency_key"] == "good-0001"
+
+
+def test_an_unknown_capability_with_an_unwritable_name_is_recorded_and_blocks_nobody(tmp_path):
+    sink = EventStoreAuditSink.from_path(str(tmp_path / "audit.jsonl"))
+    gw, crm, send = gateway(sink)
+    who, _ = _p(("crm.write",))
+    for name in ("no.such\ud800", "x" * 5000, {"a": 1}):
+        assert not gw.invoke(GatewayRequest(who, name, {})).ok
+    assert send().ok and len(sink.events()) == 4 and max(len(e.payload["capability"]) for e in sink.events()) < 300
+
+
+def test_a_held_record_that_can_never_be_written_as_it_is_gets_a_form_that_can(tmp_path, caplog):
+    """What a connected application returned is in the record too: no check of the caller's input covers it."""
+    sink = EventStoreAuditSink.from_path(str(tmp_path / "audit.jsonl"))
+    gw, crm, send = gateway(sink)
+    real_record, down = sink.record, {"on": True}
+
+    def record(event):
+        if down["on"]:
+            raise OSError("no space left on device")
+        return real_record(event)
+    sink.record = record
+    done = send("first-0001")
+    assert done.ok and crm.sent == 1
+    assert done.request_id in caplog.text and "first-0001" in caplog.text, "the server's log has the whole record"
+    sink._kept[0] = replace(sink._kept[0], evidence_refs=("wamid-\ud800", object()))
+    down["on"] = False
+    assert send("second-0001").ok and crm.sent == 2
+    held = sink.events()[0].payload
+    assert held["request_id"] == done.request_id and held["status"] == "ok" and held["escaped"] and held["idempotency_key"] == "first-0001"
+    assert EventStore(str(tmp_path / "audit.jsonl")).check_integrity().ok
+
+
+@pytest.mark.parametrize("where", ["budget", "annotate"])
+def test_a_key_is_free_again_when_nothing_was_sent_and_the_reservation_could_not_be_returned(tmp_path, where):
+    from tests.test_gateway_resend_guard import KEY, AuthorityGuard, MemoryEnvelopeStore, MemoryLedger, grant, request
+    from tests.test_gateway_resend_guard import gateway as guarded
+    store, sent, full = MemoryEnvelopeStore(), [], {"on": True}
+    grant(store, time.time())
+    guard = AuthorityGuard(store, MemoryLedger())
+
+    def disk(real):
+        def call(*a, **kw):
+            if full["on"]:
+                raise OSError("database or disk is full")
+            return real(*a, **kw)
+        return call
+    for name in ("release", "reconcile", "settle", *(["annotate"] if where == "annotate" else [])):
+        setattr(guard, name, disk(getattr(guard, name)))
+
+    class Budget:
+        check = staticmethod(disk(lambda *_: (True, "", ()))) if where == "budget" else staticmethod(lambda *_: (True, "", ()))
+    gw = guarded(guard, lambda r, e: sent.append(1) or HandlerResult(ok=True, output={}), budget=Budget())
+    gw.authority_key = lambda gp: KEY
+    assert gw.invoke(request()).error == "gateway_error" and not sent
+    full["on"] = False
+    assert gw.invoke(request()).ok and sent == [1]
+
+
 @pytest.mark.parametrize("anchor_there", [True, False])
 def test_healthz_says_that_agents_calls_are_refused(monkeypatch, tmp_path, anchor_there):
     from agentic_os.projects_api import SampleProjectionProvider, create_app
@@ -162,6 +237,19 @@ def test_an_event_backend_that_cannot_be_opened_is_in_the_log_and_in_health(tmp_
     status, body, missions = json.loads(out.stdout.splitlines()[-1])
     assert (status, body["status"], missions) == (503, "unhealthy", 404)
     assert "the mission event log could not be opened" in out.stderr and "synthetic-secret" not in out.stdout + out.stderr
+
+
+@pytest.mark.parametrize("error", ["OperationalError", "ProgrammingError"])
+def test_a_database_drivers_own_message_is_never_repeated(monkeypatch, error):
+    from agentic_os.mission import service
+
+    def driver(_path):
+        raise type(error, (Exception,), {})("could not translate host name \"synthetic-secret@db\" to address")
+    monkeypatch.setattr(service, "build_event_store", driver)
+    with pytest.raises(service.EventLogUnavailable) as said:
+        service.build_pilot_runtime()
+    assert error in str(said.value) and "synthetic-secret" not in str(said.value)
+    assert said.value.__cause__ is None and said.value.__suppress_context__, "nor in a traceback"
 
 
 def test_the_runtime_image_has_the_drivers_of_the_backends_it_documents():
