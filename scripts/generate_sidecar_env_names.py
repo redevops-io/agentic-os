@@ -10,7 +10,8 @@ fails when the code reads a name the checked-in file does not list: run this scr
 What counts as a read (AST, ``agentic_os/`` and ``packaging/sidecar_main.py``, tests excluded):
 * ``os.environ.get(X)``, ``os.getenv(X)``, ``os.environ[X]``, ``os.environ.pop/setdefault(X)``, ``X in os.environ``, and
   the same on a mapping that stands for the environment (``env``, ``e``, ``src``, ``environ``, ``self.environ``);
-* a call of a small helper whose first parameter is read that way (``_flag(X)``, ``_int_env(X, 3)``, ...);
+* a call of a small helper whose first parameter is read that way (``_flag(X)``, ``_int_env(X, 3)``, ...), and
+  ``managed_secret(X)`` (a managed secret is read from the environment when nothing is stored);
 * ``X`` a string literal, a module or class constant holding one (resolved by name across the package), or the loop
   variable of a ``for`` over a tuple of such strings;
 * the provider keys the first-run model choice reads (``mission.default_llm._USER_KEY_ENVS``).
@@ -90,7 +91,7 @@ def _is_env_mapping(node) -> bool:
 def _reads(tree, constants) -> set:
     names: set = set()
     # helpers whose first parameter is read from the environment
-    helpers = set()
+    helpers = {"managed_secret", "_managed_secret"}       # secrets.bootstrap: the environment when nothing is stored
     for fn in (n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))):
         if not fn.args.args:
             continue
