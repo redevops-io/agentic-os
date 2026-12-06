@@ -7,6 +7,10 @@ Desktop, Gemini CLI, a local model) needs a way in that is not the window's sess
   given, when it was created, last used and revoked, and the SHA-256 of its token. The token itself is written once to
   a file only the user can read (``tokens/<id>.token``, mode 0600), so a client is configured with a file PATH and never
   holds a secret in its own settings; nobody types or constructs a token.
+* **Each connected agent has a name no other connected agent has**: connecting one under a name another active agent already
+  has (compared as a screen shows names: on one line, NFKC, ignoring case) is refused, so the person can tell them apart on every
+  screen. A store written before that rule may hold such twins; they keep working and every screen shows each of them with its id
+  appended (``LocalAgentStore.labels``). Stored names are never rewritten.
 * **No agent exists until the user connects one**, and an agent gets the grants named when it was connected, from the
   read grants this build's gateway offers. There is no grant that means "everything", an unknown grant is refused, and
   a revoked or unknown token is nobody.
@@ -24,6 +28,7 @@ import json
 import os
 import secrets
 import time
+import unicodedata
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
@@ -89,6 +94,26 @@ def _write_private(path: Path, text: str) -> None:
     os.replace(tmp, path)
 
 
+def name_key(name: Any) -> str:
+    """What two agent names have to differ in for a person to tell them apart on a screen. A screen shows a name as ``quoting.one_line``
+    does (whitespace, control, zero-width and direction characters become single spaces, trimmed); on top of that, characters that
+    look alike after Unicode compatibility normalisation (NFKC: fullwidth letters, ligatures) and case do not count."""
+    from agentic_os.quoting import one_line  # noqa: PLC0415
+    text = one_line(unicodedata.normalize("NFKC", str(name if name is not None else "")), 10_000)
+    return unicodedata.normalize("NFKC", text.casefold()).strip()
+
+
+def _labelled(records: Iterable["AgentRecord"]) -> Dict[str, str]:
+    """id -> how a screen names each agent: its name, or, when another agent of the store (active or disconnected: what they did stays on
+    the screens) has a name that reads the same, its name followed by its id."""
+    records = list(records)
+    seen: Dict[str, int] = {}
+    for r in records:
+        k = name_key(r.name)
+        seen[k] = seen.get(k, 0) + 1
+    return {r.id: (f"{r.name} ({r.id})" if seen[name_key(r.name)] > 1 else r.name) for r in records}
+
+
 class LocalAgentStore:
     def __init__(self, directory: "str | Path", *, clock=time.time) -> None:
         self.dir = Path(directory)
@@ -126,7 +151,7 @@ class LocalAgentStore:
                 allowed: Iterable[str] = GRANTABLE) -> Tuple[AgentRecord, Path]:
         """Create a credential for one agent. Returns the record and the path of its token file (the token is not returned)."""
         name = " ".join(str(name).split())[:80]
-        if not name:
+        if not name_key(name):
             raise LocalAgentError("an agent needs a name the user will recognise")
         wanted = tuple(dict.fromkeys(str(g).strip() for g in grants))
         offered = tuple(g for g in dict.fromkeys(allowed) if g in GRANTABLE or g in ACTING)     # never anything else
@@ -136,6 +161,7 @@ class LocalAgentStore:
                     if any(g in ACTING for g in unknown) else "")
             raise LocalAgentError(f"not grantable here: {unknown or 'nothing was named'}; grantable: {', '.join(offered)}{hint}")
         records = self._load()
+        self._refuse_taken(name, records)
         token = TOKEN_PREFIX + secrets.token_urlsafe(32)
         rec = AgentRecord(id="agent-" + secrets.token_hex(6), name=name, grants=wanted, token_sha256=hashlib.sha256(token.encode()).hexdigest(),
                           created_at=self._clock(), client=str(client)[:40])
@@ -145,6 +171,32 @@ class LocalAgentStore:
         path = self.dir / "tokens" / f"{rec.id}.token"
         _write_private(path, token + "\n")
         return rec, path
+
+    @staticmethod
+    def _refuse_taken(name: str, records: List[AgentRecord], *, exclude: str = "") -> None:
+        """Refuse ``name`` when a person could not tell it from another agent on a screen: an active agent has a name that reads the same,
+        a screen already shows that text for an agent (a twin's name with its id appended), or it imitates the marking of a name an
+        agent chose for itself. Every way of naming a local agent (connecting now; renaming, should it be added) goes through here."""
+        from agentic_os.projects.approval_center import SELF_CHOSEN  # noqa: PLC0415
+        key = name_key(name)
+        if SELF_CHOSEN in key:
+            raise LocalAgentError(f"an agent's name cannot contain {SELF_CHOSEN!r}: screens use it to mark a name an agent chose for itself")
+        others = [r for r in records if r.id != exclude]
+        taken = next((r for r in others if r.active and name_key(r.name) == key), None)
+        if taken is None:
+            labels = _labelled(records)
+            taken = next((r for r in others if labels[r.id] != r.name and name_key(labels[r.id]) == key), None)
+        if taken is not None:
+            raise LocalAgentError(f"another connected agent is already called {taken.name!r} ({taken.id}); two agents with one name cannot be "
+                                  "told apart on the app's screens. Choose another name, or disconnect that agent first")
+
+    def labels(self) -> Dict[str, str]:
+        """id -> how every screen names each agent of this store (see ``_labelled``). The stored names are not changed."""
+        return _labelled(self._load())
+
+    def label_of(self, agent_id: str) -> str:
+        """How a screen names this agent, or "" when the store has no such agent."""
+        return self.labels().get(agent_id, "")
 
     def revoke(self, agent_id: str) -> bool:
         records = self._load()
@@ -162,6 +214,13 @@ class LocalAgentStore:
 
     def list(self) -> List[AgentRecord]:
         return self._load()
+
+    def listing(self) -> List[Dict[str, Any]]:
+        """The agents as a list screen shows them: each record's public fields and its ``label`` (the name, with the id appended when another
+        agent's name reads the same)."""
+        records = self._load()
+        labels = _labelled(records)
+        return [r.public() | {"label": labels[r.id]} for r in records]
 
     # ── what the gateway asks ────────────────────────────────────────────────────────────────────────────
     def verify(self, token: str, *, touch: bool = True) -> Optional[AgentRecord]:
@@ -421,7 +480,7 @@ def cli(argv: List[str], *, env: Optional[Dict[str, str]] = None, out=None) -> i
                 write_client_settings(a.write_settings, res["mcp_server"])
                 res["settings_written"] = str(a.write_settings)
         elif a.cmd == "list":
-            res = {"agents": [r.public() for r in store.list()]}
+            res = {"agents": store.listing()}
         elif a.cmd == "disconnect":
             res = {"disconnected": disconnect_agent(a.id, env=env), "id": a.id}
         else:
