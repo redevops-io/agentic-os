@@ -258,8 +258,9 @@ def launch_violations(source: str) -> list:
     ``child_environment(extra=...)`` that is handed the environment itself, and a helper-built name widened with
     ``.update(os.environ)``, ``|= os.environ`` or reassigned in its scope."""
     tree = ast.parse(source)
-    watched = ("subprocess", "os", "asyncio", "asyncio.subprocess", "multiprocessing", "pty")
+    watched = ("subprocess", "os", "asyncio", "asyncio.subprocess", "multiprocessing", "pty", "concurrent.futures")
     modules, functions = {}, {}                  # local name -> module; local name -> (module, attr)
+    environ_aliases = {"environ"}                # local names bound to os.environ (`from os import environ as E`)
     parents = {}
     for node in ast.walk(tree):
         for child in ast.iter_child_nodes(node):
@@ -271,6 +272,8 @@ def launch_violations(source: str) -> list:
         elif isinstance(node, ast.ImportFrom) and node.module in watched:
             for a in node.names:
                 functions[a.asname or a.name] = (node.module.split(".")[0], a.name)
+                if node.module == "os" and a.name == "environ":
+                    environ_aliases.add(a.asname or a.name)
 
     def is_helper(expr) -> bool:
         return isinstance(expr, ast.Call) and (
@@ -280,7 +283,10 @@ def launch_violations(source: str) -> list:
     def whole_environment(expr) -> bool:
         """``expr`` hands over the environment itself (os.environ / environ not read by one name)."""
         for n in ast.walk(expr):
-            if (isinstance(n, ast.Attribute) and n.attr == "environ") or (isinstance(n, ast.Name) and n.id == "environ"):
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "getattr" and len(n.args) > 1 \
+                    and isinstance(n.args[1], ast.Constant) and n.args[1].value == "environ":
+                return True                                  # getattr(os, "environ")
+            if (isinstance(n, ast.Attribute) and n.attr == "environ") or (isinstance(n, ast.Name) and n.id in environ_aliases):
                 up = parents.get(n)
                 named_read = (isinstance(up, ast.Subscript) and up.value is n) or (
                     isinstance(up, ast.Attribute) and up.value is n and up.attr in ("get", "getenv"))
@@ -323,6 +329,10 @@ def launch_violations(source: str) -> list:
                 if not helper_ok(n.value):
                     return False
                 assigned = True
+            elif isinstance(n, (ast.For, ast.AsyncFor)) and whole_environment(n.iter) and any(
+                    isinstance(t, ast.Subscript) and isinstance(t.value, ast.Name) and t.value.id == name
+                    for s in ast.walk(n) for t in (s.targets if isinstance(s, ast.Assign) else []) ):
+                return False                                 # `for k in os.environ: env[k] = ...` copies it all
             elif isinstance(n, (ast.For, ast.AsyncFor, ast.comprehension, ast.withitem)):
                 bound = n.target if not isinstance(n, ast.withitem) else n.optional_vars
                 if bound is not None and any(isinstance(t, ast.Name) and t.id == name for t in ast.walk(bound)):
@@ -344,6 +354,8 @@ def launch_violations(source: str) -> list:
             target = ("asyncio", f.attr)
         elif isinstance(f, ast.Name) and f.id in functions:
             target = functions[f.id]
+        elif isinstance(f, ast.Attribute) and f.attr == "ProcessPoolExecutor":
+            target = ("concurrent", f.attr)
         if target is None:
             continue
         mod, attr = target
@@ -352,6 +364,9 @@ def launch_violations(source: str) -> list:
             continue
         if mod == "multiprocessing" and attr in ("Process", "Pool", "get_context", "Manager"):
             out.append(f"line {call.lineno}: multiprocessing.{attr} starts children that inherit the whole environment")
+            continue
+        if mod == "concurrent" and attr == "ProcessPoolExecutor":
+            out.append(f"line {call.lineno}: ProcessPoolExecutor starts children that inherit the whole environment")
             continue
         if mod == "pty" and attr in ("spawn", "fork"):
             out.append(f"line {call.lineno}: pty.{attr} starts a child that inherits the whole environment")

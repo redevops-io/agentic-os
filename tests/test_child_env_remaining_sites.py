@@ -174,8 +174,8 @@ def test_edge_sentinel_docker_cli_gets_the_daemon_names_only(canaries, monkeypat
     assert env["DOCKER_CONTEXT"] == "remote-ctx"
     assert env["DOCKER_HOST"] == canaries["DOCKER_HOST"]   # named: the docker CLI needs it to reach the daemon
     seen_child = _child_sees(env)
-    # a named context may be an ssh one, so the agent socket is passed with it; nothing else of the planted set
-    _assert_no_canary(seen_child, {k: v for k, v in canaries.items() if k not in ("DOCKER_HOST", "DOCKER_CONFIG", "SSH_AUTH_SOCK")})
+    # DOCKER_HOST is not ssh://, so no agent socket; nothing else of the planted set
+    _assert_no_canary(seen_child, {k: v for k, v in canaries.items() if k not in ("DOCKER_HOST", "DOCKER_CONFIG")})
 
 
 def test_social_autopilot_psql_gets_its_password_and_nothing_else(canaries, monkeypatch):
@@ -268,3 +268,44 @@ def test_pair_runner_keeps_the_proxy(canaries, monkeypatch):
     seen = json.loads(out)
     assert rc == 0 and seen["HTTPS_PROXY"] == "http://proxy.invalid:3128"
     _assert_no_canary(seen, canaries)
+
+
+@pytest.mark.parametrize("src", [
+    "import subprocess\nfrom os import environ as E\nsubprocess.run(['x'], env=child_environment(extra=E))",
+    "import subprocess, os\nsubprocess.run(['x'], env=child_environment(extra=dict(getattr(os, 'environ'))))",
+    "import subprocess, os\ndef f():\n    env = child_environment()\n    for k in os.environ:\n        env[k] = os.environ[k]\n    subprocess.run(['x'], env=env)",
+    "import concurrent.futures\nconcurrent.futures.ProcessPoolExecutor(2)",
+    "from concurrent.futures import ProcessPoolExecutor\nProcessPoolExecutor()",
+])
+def test_guard_rejects_round_two_forms(src):
+    """Review round 2 (R2-1048-a)."""
+    assert launch_violations(src) != [], src
+
+
+@pytest.mark.parametrize("named,endpoint,agent", [("remote-ssh", "ssh://ops@host.invalid", True),
+                                                  ("remote-tcp", "tcp://host.invalid:2376", False),
+                                                  ("", "ssh://ops@host.invalid", True),      # `docker context use`
+                                                  ("default", "unix:///var/run/docker.sock", False)])
+def test_edge_sentinel_passes_the_agent_only_for_an_ssh_context(canaries, monkeypatch, named, endpoint, agent):
+    """Review round 2 (R2-1048-b): the context's endpoint decides, including the current one from `docker context use`."""
+    monkeypatch.syspath_prepend(str(ROOT / "apps"))
+    core = importlib.import_module("edge-sentinel.core")
+    monkeypatch.setattr(core, "_SSH_ENDPOINT_CACHE", {})
+    monkeypatch.delenv("DOCKER_HOST", raising=False)
+    if named:
+        monkeypatch.setenv("DOCKER_CONTEXT", named)
+    else:
+        monkeypatch.delenv("DOCKER_CONTEXT", raising=False)
+    calls = []
+
+    def fake(argv, **kw):
+        calls.append(argv)
+        assert "SSH_AUTH_SOCK" not in kw["env"]              # the probe itself never gets the agent
+        if "show" in argv:
+            return subprocess.CompletedProcess(argv, 0, "current-ctx\n", "")
+        return subprocess.CompletedProcess(argv, 0, endpoint + "\n", "")
+    monkeypatch.setattr(core.subprocess, "run", fake)
+    env = core._docker_environment()
+    assert ("SSH_AUTH_SOCK" in env) is agent and (named == "default" or any("inspect" in c for c in calls))
+    core._docker_environment()
+    assert len(calls) <= 2                                   # asked once per setting

@@ -110,7 +110,9 @@ Chatwoot, CrowdSec, ...). The app reads that file with `agentic_os.app_kit.app_e
 - a `*_FILE` name is the path of a secret file (Docker/Kubernetes secrets), not a secret, and stays visible. Edge
   Sentinel's file secrets (`SENTINEL_BASIC_AUTH_PASS_FILE`, `CROWDSEC_BOUNCER_KEY_FILE`, ...) are read into the app's
   private settings, not the environment; the two platform secrets among them (`AGENTIC_OS_CONTROL_TOKEN`,
-  `AGENTIC_OS_APPROVAL_SECRET`) are still set in the environment, where the kernel reads them;
+  `AGENTIC_OS_APPROVAL_SECRET`) are still set in the environment, where the kernel reads them. So is the operator pair in
+  the standalone profile: with `SENTINEL_REQUIRE_AUTH` on and no `OPERATOR_BASIC_AUTH_USER`/`_PASS` set, Edge Sentinel
+  copies its own operator user and password into those two variables for the kernel's route authorization;
 - any other name is configuration and is set in the process environment when the environment does not have it, as
   before;
 - a variable set in the environment wins over the file, as before.
@@ -291,8 +293,9 @@ These launches use it:
 | `secrets.bootstrap` | `icacls` and PowerShell on Windows | only the variable name the call sets (`RDV_N`) |
 
 In the apps: Edge Sentinel's `docker exec ... cscli` gets the docker daemon's address by name (`DOCKER_HOST`, `DOCKER_CONTEXT`,
-`DOCKER_CONFIG`, `DOCKER_CERT_PATH`, `DOCKER_TLS_VERIFY`), and `SSH_AUTH_SOCK` as well when `DOCKER_HOST` is an `ssh://` address or a
-named context is set (docker over ssh authenticates with the agent); Social Autopilot's `psql` gets `PGPASSWORD` and libpq's TLS and
+`DOCKER_CONFIG`, `DOCKER_CERT_PATH`, `DOCKER_TLS_VERIFY`), and `SSH_AUTH_SOCK` as well when docker reaches its daemon over ssh:
+`DOCKER_HOST` is an `ssh://` address, or the context in use (`DOCKER_CONTEXT`, else the one chosen with `docker context use`) has
+an `ssh://` endpoint (`docker context inspect`, asked once); Social Autopilot's `psql` gets `PGPASSWORD` and libpq's TLS and
 connection settings (`PGSSLMODE`, `PGSSLROOTCERT`, `PGSSLCERT`, `PGSSLKEY`, ...); the deploy-scan
 `nmap` scanner gets a short allowlist of its own (`apps/deploy-scan/_env.py`; that package depends on the standard library only).
 

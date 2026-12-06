@@ -107,7 +107,9 @@ def basic_header_valid(header: str) -> bool:
 def align_kernel_operator_credential(env=None) -> None:
     """The kernel's route-authorization layer recognises a human by OPERATOR_BASIC_AUTH_USER/_PASS, a different pair
     from this app's. In the standalone profile one credential must serve both layers, so an unset kernel pair is filled
-    from the app's pair (never overriding an explicit one). The values are only copied inside the process."""
+    from the app's pair (never overriding an explicit one). The values are copied into this process's environment
+    (OPERATOR_BASIC_AUTH_USER / OPERATOR_BASIC_AUTH_PASS), where the kernel reads them; like the two platform secrets of
+    secret_files, a child that inherits this process's whole environment would see them."""
     e = os.environ if env is None else env
     src = _SETTINGS.environ() if env is None else env       # the app's own pair may come from its .env or a *_FILE
     if not require_auth_everywhere(src):

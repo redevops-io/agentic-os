@@ -374,3 +374,48 @@ def test_real_windows_user_environment_migration(tmp_path):
     finally:
         for n in NAMES:
             drop(n)
+
+
+# ── review round 2 (R2-1049-a): `secrets get` / `list` use the runtime's precedence ─────────────────────
+
+def _cli_b(tmp_path, env, vals=None):
+    b = bs.Bootstrap(environ={"HOME": str(tmp_path), "REDEVOPS_SECRETS_FILE": str(tmp_path / "s.env"), **env},
+                     platform="linux", keyring=None, home=tmp_path)
+    if vals:
+        bs._write_file_values(b.file, vals)
+    return b
+
+
+def test_secrets_get_prints_the_value_the_runtime_uses_and_says_when_the_env_differs(tmp_path, capsys):
+    import argparse
+    vals = _values()
+    stale = "operator:" + "s" * 30
+    b = _cli_b(tmp_path, {OUTREACH: stale, APPROVAL: vals[APPROVAL]}, vals)
+    assert cli._secrets_cmd(argparse.Namespace(scmd="get", name=OUTREACH, as_header=False, decode=False), b=b) == 0
+    o = capsys.readouterr()
+    assert o.out.strip() == vals[OUTREACH]
+    assert f"environment variable {OUTREACH} differs" in o.err and stale not in o.err
+    assert cli._secrets_cmd(argparse.Namespace(scmd="get", name=OUTREACH, as_header=True, decode=False), b=b) == 0
+    assert capsys.readouterr().out.strip() == bs.basic_header(vals[OUTREACH])   # the header a caller needs
+    assert cli._secrets_cmd(argparse.Namespace(scmd="get", name=APPROVAL, as_header=False, decode=False), b=b) == 0
+    assert "differs" not in capsys.readouterr().err                       # same value: no note
+
+
+def test_secrets_get_uses_the_environment_when_nothing_is_stored(tmp_path, capsys):
+    import argparse
+    b = _cli_b(tmp_path, {APPROVAL: "c" * 64})
+    assert cli._secrets_cmd(argparse.Namespace(scmd="get", name=APPROVAL, as_header=False, decode=False), b=b) == 0
+    o = capsys.readouterr()
+    assert o.out.strip() == "c" * 64 and "differs" not in o.err
+
+
+def test_secrets_list_shows_the_used_source_and_a_differing_env_by_name(tmp_path, capsys):
+    import argparse
+    vals = _values()
+    stale = "e" * 64
+    b = _cli_b(tmp_path, {APPROVAL: stale}, vals)
+    rows = {r["name"]: r for r in b.status_rows()}
+    assert rows[APPROVAL]["used"] == "file" and rows[APPROVAL]["env_differs"] and rows[APPROVAL]["where"] == ["file", "env"]
+    assert cli._secrets_cmd(argparse.Namespace(scmd="list"), b=b) == 0
+    out = capsys.readouterr().out
+    assert "used=file" in out and f"environment variable {APPROVAL} differs" in out and stale not in out
