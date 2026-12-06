@@ -189,6 +189,7 @@ The tool is not started, and the operator returns an error that names the settin
   `SSH_AUTH_SOCK`, which ansible used to inherit; for sky the
   variables of the clouds it supports). Name what the tool needs, or set the setting to `none` when the tool needs no
   credential from this process (for example it reads `~/.aws/credentials` itself).
+  The compliance scanner has no such list: with the setting unset it runs with no inherited credential.
 
 What changes for an existing install: credentials exported in the shell or service environment no longer reach these
 tools until they are named. The tools still run as the same user and still read that user's credential files

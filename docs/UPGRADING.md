@@ -4,7 +4,7 @@ This page covers moving to the release candidate `v0.8.0rc2` from:
 
 | You run | Called below |
 |---|---|
-| kernel `v0.7.0` and its container images, or the release candidate `v0.8.0rc1` | **0.7**: read [From 0.7](#from-07) only |
+| kernel `v0.7.0` and its container images, or the release candidate `v0.8.0rc1` | **0.7**: read [From 0.7](#from-07) and the three sections it links: [1. Back up first](#1-back-up-first), [Credential isolation](#credential-isolation-from-080rc2) and [5. Going back](#5-going-back) |
 | kernel `v0.4.34`, or a clone of `main` at `f2d1b9b7` | **0.4** |
 | tags and container images `v0.6.1`, `v0.6.2` | **0.6** |
 | desktop `r0prime-v0.1.8` | **desktop** |
@@ -13,10 +13,12 @@ This page covers moving to the release candidate `v0.8.0rc2` from:
 
 ## From 0.7
 
-Nothing has to be accepted, adopted or migrated: `v0.8.0rc2` opens the logs and stores `v0.7.0` and `v0.8.0rc1` wrote. Back up as in section 1, replace
-the code or the image, and start it.
+Nothing has to be accepted, adopted or migrated: `v0.8.0rc2` opens the logs and stores `v0.7.0` and `v0.8.0rc1` wrote. Back up as in
+[1. Back up first](#1-back-up-first), read [Credential isolation](#credential-isolation-from-080rc2) and set what it names, replace the
+code or the image, and start it. Those two sections, and [5. Going back](#5-going-back), are the parts of the rest of this page that also
+apply to you.
 
-To go back to `v0.7.0`, restore the backup (section 5), and know what that does:
+To go back to `v0.7.0`, restore the backup ([5. Going back](#5-going-back)), and know what that does:
 * `v0.7.0` opens the logs `v0.8.0rc2` wrote, including its `ReplayAuthorizationWithdrawn` events (written when a resume fails, and when a
   resume is asked for again after the owner's envelope was revoked or expired). But it cannot decide a mission rebuilt from the log:
   approving one answers 403 and it has no resume route. That holds on the restored backup too, for every mission still in flight.
@@ -49,7 +51,8 @@ What changes from `v0.7.0` (the first three items came with `v0.8.0rc1`; from `v
   invisible characters and look-alike letters are ignored when names are compared). Two agents that already share a name keep
   working and are shown with their id appended.
 
-The rest of this page is for moving from **0.4**, **0.6** and the **desktop** build.
+The rest of this page is for moving from **0.4**, **0.6** and the **desktop** build, apart from the three sections linked above, which
+**0.7** needs too.
 
 Statements are from runs with synthetic data on macOS (arm64) and local Docker, with each build's locked dependencies, from source
 exports of the exact commits. Runs of the mission log and authority store, the install paths, the Projects server, the control plane,
@@ -490,15 +493,23 @@ Secrets no longer reach a process just because they are in the environment it wa
   to keep reading an exported value. ansible with your ssh agent needs `SSH_AUTH_SOCK=env:SSH_AUTH_SOCK`. A tool that reads
   its own credential files (`~/.aws/credentials`) needs `none`. The error names the setting to set (docs/SECRETS.md,
   "Credentials of the infra, sky and compliance operators").
-- **Sky and compliance operators.** `sky` and the compliance scanner work the same way, with `AGENTIC_OS_SKY_CREDENTIALS`
-  and `AGENTIC_OS_COMPLIANCE_CREDENTIALS`. A reference that cannot be read stops the launch.
+- **Sky and compliance operators.** `sky` and the compliance scanner receive only the credentials named in
+  `AGENTIC_OS_SKY_CREDENTIALS` and `AGENTIC_OS_COMPLIANCE_CREDENTIALS`, and a reference that cannot be read stops the
+  launch. While the setting is unset they differ from infra:
+  - `sky` refuses to start when the environment holds a cloud credential it used to inherit (credential-like `AWS_*`,
+    `AZURE_*`, `ARM_*`, `GOOGLE_*`, `OCI_*`, `RUNPOD_*`, `LAMBDA_*` and the other clouds SkyPilot supports). `SSH_AUTH_SOCK`
+    alone does not stop it; it is not passed either.
+  - the compliance scanner never refuses for an unset setting: it runs with no inherited credential. Name a credential
+    only if your scan script uses one.
 - **Managed secrets: the stored value wins.** For `AGENTIC_OS_APPROVAL_SECRET`, `TWENTY_APP_SECRET` and
   `OUTREACH_BASIC_AUTH`, a stored value (secrets file, then keyring, then Vault) now wins over an environment variable of
   the same name; a differing environment value is ignored and logged once, by name. The platform no longer exports these
   secrets into its own environment. A container with no secrets file uses the variable as before. A container with a
-  persistent HOME keeps a value generated there earlier: to use the deployment's value, delete the `NAME=` line from
-  `~/.config/redevops/secrets.env` (or `$REDEVOPS_SECRETS_FILE`) and restart, run `agentic-os secrets rotate NAME`, or
-  write the deployment's value into that file. `agentic-os secrets get` and `list` follow the same precedence: `list`
+  persistent HOME keeps a value generated there earlier. To use the deployment's value, either delete the `NAME=` line
+  from `~/.config/redevops/secrets.env` (or `$REDEVOPS_SECRETS_FILE`) and restart **with the deployment's variable set**
+  (a start without it generates and stores a new value in operator-gate mode), or write the deployment's value into
+  that file. `agentic-os secrets rotate NAME` does not apply the deployment's value: it stores a new random value,
+  which then wins over the variable. `agentic-os secrets get` and `list` follow the same precedence: `list`
   shows `used=file|keyring|vault|env` and flags a differing environment variable. On Linux and macOS the shell-profile
   block of `init` still exports the secrets file into interactive shells.
 - **Desktop.** The runtime sidecar receives only the variables the runtime's own code reads (model-provider keys, channel
@@ -506,10 +517,13 @@ Secrets no longer reach a process just because they are in the environment it wa
   `deploy/launcher/src-tauri/src/runtime_env_names.txt`, and none of the session's other variables. Anything else, such as
   a variable read only through a key reference (`key_ref = env:NAME`), goes in `AGENTIC_OS_SIDECAR_ENV`
   (deploy/launcher/README.md, "What the sidecar inherits").
-- **App `.env` files.** An app's credentials in `apps/<app>/.env` (`*_API_KEY`, `*_TOKEN`, `*_PAT`, connection URLs,
-  HMAC and JWT secrets, ...) are read by that app's own code and no longer exported into the process environment; the
-  names are logged once so you can move them to the secret store. A platform setting placed there (`OPENAI_API_KEY`,
-  `OPERATOR_BASIC_AUTH`, ...) is not taken from it any more: set it in the process environment or the secret store.
+- **App `.env` files.** Only the names in `apps/<app>/.env` that read as credentials (`*_API_KEY`, `*_TOKEN`,
+  `*_PASSWORD`, `*_SECRET`, `*_PAT`, connection URLs, HMAC and JWT secrets, ...) are kept private: that app's own code
+  reads them and they are no longer exported into the process environment; the names are logged once so you can move
+  them to the secret store. A platform credential placed there (`OPENAI_API_KEY`, `OPERATOR_BASIC_AUTH`, ...) is
+  therefore not taken from it any more: set it in the process environment or the secret store. Every other name in the
+  file (a front-end URL, an account id, a path, a non-secret platform setting) is still set in the process environment
+  when the environment does not already have it, as before.
 - **Windows, managed secrets.** They are no longer written as User environment variables. The first start removes the
   ones earlier versions wrote, only where they hold the stored value; `agentic-os secrets migrate-env` does the same on
   demand and prints `removed`, `kept` (with the reason) or `failed` per secret (exit 1 on `failed`). Restart programs
