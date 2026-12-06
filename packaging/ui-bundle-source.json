@@ -3,47 +3,47 @@
  "repository": "https://github.com/redevops-io/redevops-projects",
  "base_commit": "84f17fceddb84d1af909a5919b5efbb2956b2b22",
  "base_commit_public": true,
- "source_commit": "9016845382528bb6b395ee4af217af3863fc9525",
- "source_tree": "bd2d1dec1bcbca396a7a6522157136c36c428423",
+ "source_commit": "f2d238dfe99de7d000b19315eaa29bef7c335945",
+ "source_tree": "e07826a59f4f641973b1e80735668b6559c914cd",
  "source_commit_published": true,
- "source_status": "public commit on the redevops-projects repository's own main branch, reachable today at https://github.com/redevops-io/redevops-projects/commit/9016845382528bb6b395ee4af217af3863fc9525 (release tag v0.5.5, an annotated tag object e78af5dea0ba693a8e750c53879695cfa98d8c7c that resolves to this commit; screens left open follow what waits, failure states, untrusted approval records, Sidekick quotations); descends from the public v0.2.0 release (base_commit).",
- "previous_source_commit": "11e94dab75fcdf6c5a784edaff5836f1ef6db3bf",
+ "source_status": "public commit on the redevops-projects repository's own main branch, reachable today at https://github.com/redevops-io/redevops-projects/commit/f2d238dfe99de7d000b19315eaa29bef7c335945 (release tag v0.5.6, a signed annotated tag object 786cfbcba2ab897996a9b211bf21bab0303c80c7 that resolves to this commit; the Agents screen shows the label the app sends, so twins are told apart); descends from the public v0.2.0 release (base_commit).",
+ "previous_source_commit": "9016845382528bb6b395ee4af217af3863fc9525",
  "previous_bundle": "the entire previous local-source lineage (assets/index-76LJRJ18.js sha256 828bb55cbbdbc60df8ecad9fffc76ec3c0d2ba918c9b072d0d1d92b3a728649c, built from the now-unrecoverable local commit ea9e53e5, and its own ancestor chain back through 9a1788b1/5751e9e5/312a811a/2f24719e/ee958a01/2fdef7f5) is superseded; see packaging/projects_ui.lock.json's previous_pin for the full chain, kept as history.",
- "package_json_git_blob": "a4f28cddd7169fb8b8fb5d4e1b9efeba7ffcfbe3",
- "package_json_sha256": "204d5ce64794ba7f975b3474c331c7825e516de2ae1e1c71c045eec861eca05f",
- "package_lock_git_blob": "062b22c0496582f4727e516d1e82a241f58700e5",
- "package_lock_sha256": "f989eaf63ea3602b4f1bf421d80663c3b0174a8b85b8575f9c1b96bb346263f9",
+ "package_json_git_blob": "40b2804bb4b36c6ff6ee4ae93ba57f36a7bbbbff",
+ "package_json_sha256": "583c598ae96fe05aec66b3a2ca54ca9a9f700b7792f5a435e2e57c5a909c20d4",
+ "package_lock_git_blob": "f65347f4f6d77ec061775162053a290af9d06c88",
+ "package_lock_sha256": "c3e3f991d6065ad48a40688dcd21629237823ad24c6be006cad3e69cc39a40c1",
  "lock_unchanged_since_base": false,
  "build": {
   "node": "v24.23.0",
   "npm": "11.21.3",
-  "previous_pin_toolchain": "the v0.5.4 pin recorded node v24.22.3 and npm 11.19.1; the output is identical regardless, because every member matches what the release CI built with its own toolchain",
+  "previous_pin_toolchain": "the v0.5.5 pin used the same toolchain (node v24.23.0, npm 11.21.3)",
   "environment": "env -i with PATH, throwaway HOME and TMPDIR, LANG and an isolated npm cache; VITE_PROJECTS_API=/ is the only build variable passed",
   "commands": [
    "npm ci",
    "VITE_PROJECTS_API=/ npm run build -- --base=/"
   ],
-  "reproduced": "built three times on 2026-12-02 from a clean `git archive` of the source commit, each in its own throwaway HOME, TMPDIR and npm cache (env -i, node v24.23.0, npm 11.21.3): identical archives (sha256 bcadaadf38ae94c83d638418e097d572ad0973ae4e1923bee9709aae20886be6). The published release asset projects-ui-root.tgz of v0.5.5 (sha256 97a7ba25f30206d5297f3550487f525529351f6935da46d6c65bba75227ca0dc, equal to its line in the published SHA256SUMS, itself sha256 e8afee70f671a194b797c9793727a9210b9fdbccee9df2a9f9f86075f7669d55, and to GitHub's digest) is the raw CI tar, so the whole-archive hash differs from this artifact by design; every member is byte-identical, file by file, to the same member of that asset, and the asset additionally carries hero.jpg (sha256 f9ca27b5b7c5268964f49b23f008ae2775ab108ee6dcc50ba44a9b1115c2b788, identical to public/hero.jpg in the tag), which the pack recipe drops (D-LIC-8 option c). The archive is not claimed to equal the asset."
+  "reproduced": "built three times on 2026-12-06 from a clean `git archive` of the tag v0.5.6, each in its own throwaway HOME, TMPDIR and npm cache (env -i, node v24.23.0, npm 11.21.3): identical archives (sha256 cac861a1168e498867cdc3c68e63f6f9b3ce55397997b515ad1634d87a09dc20). The published release asset projects-ui-root.tgz of v0.5.6 (sha256 632d8c4890b21c9df6bdacb347249b7e2975e801c899a21628f04ee333ce0518, equal to its SHA256SUMS line and to GitHub's digest) is the raw CI tar: its members are byte-identical, file by file, to this artifact's, and it additionally carries hero.jpg."
  },
  "files": {
-  "index.html": "ec62bf812711056112f8f389ef9a217f6fdc67ea33ec7141a040387464b1a2cd",
-  "assets/index-CYJgyQC5.js": "59bc34af376a04c616ca39614573a35d8cbde00025f88c01846bf90a8efa57e6",
+  "index.html": "fe732828dc2813ec5b9ba41cacec76db85173a63956bbaac26de5bba1ed57442",
+  "assets/index-DCezlgJq.js": "938782d5dac4c7c45d471e0628e08c3fcb77c44d8fc191498bba9fb1d19eb16d",
   "assets/index-BY8O0d_U.css": "4c7e800664822b98dd66d648bab9d19e1d881faec05a2f88be4e0cb9a0b60855",
   "assets/mockDashboards-Lw4QGbeP.js": "6959df5eb1bdc38bbd3eb77e354093ab5c9e11ae514ad1298d96f21215245e08"
  },
  "artifact": {
-  "path": "packaging/ui-artifacts/projects-ui-root-90168453.tgz",
-  "sha256": "bcadaadf38ae94c83d638418e097d572ad0973ae4e1923bee9709aae20886be6",
+  "path": "packaging/ui-artifacts/projects-ui-root-f2d238df.tgz",
+  "sha256": "cac861a1168e498867cdc3c68e63f6f9b3ce55397997b515ad1634d87a09dc20",
   "lock": "packaging/projects_ui.lock.json",
   "pack_recipe": "scripts/make_projects_ui_artifact.py",
   "url": "",
-  "url_note": "the artifact is the repacked build output of redevops-projects v0.5.5 (the published release asset projects-ui-root.tgz is the raw CI tar and additionally carries hero.jpg; every member is byte-identical, file by file); the lock's url stays empty because the build fetches the vendored copy offline"
+  "url_note": "the artifact is the repacked build output of redevops-projects v0.5.6 (the published release asset projects-ui-root.tgz is the raw CI tar and additionally carries hero.jpg; every member is byte-identical, file by file); the lock's url stays empty because the build fetches the vendored copy offline"
  },
  "merged_public_release": {
   "tag": "v0.2.0",
   "commit": "84f17fceddb84d1af909a5919b5efbb2956b2b22"
  },
- "lock_change_since_base": "compared package by package with the v0.2.0 base: the five production packages (react, react-dom and what they need) are byte-identical entries (same version and integrity); the root entry changed (version 0.5.5, one script, two devDependencies) and two dev-only packages were added, pyodide 0.27.7 (MPL-2.0), which the build of this artifact does not use, and axe-core 4.14.1 (MPL-2.0), which only the UI repository's own tests use",
+ "lock_change_since_base": "compared package by package with the v0.2.0 base: the five production packages (react, react-dom and what they need) are byte-identical entries (same version and integrity); the root entry changed (version 0.5.6, one script, two devDependencies) and two dev-only packages were added, pyodide 0.27.7 (MPL-2.0), which the build of this artifact does not use, and axe-core 4.14.1 (MPL-2.0), which only the UI repository's own tests use",
  "environment_flags_note": "the only build variable is VITE_PROJECTS_API=/; VITE_PROJECTS_SAMPLE_DATA no longer exists in this source line either",
  "lock_production_unchanged_since_base": true,
  "lock_dev_additions_since_base": [
