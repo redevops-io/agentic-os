@@ -35,8 +35,7 @@ def wheel(tmp_path_factory) -> Path:
     uv = shutil.which("uv")
     if uv:
         cmd = [uv, "build", "--wheel", "--out-dir", str(out), str(ROOT)]
-    else:
-        pytest.importorskip("pip")
+    else:                                   # the CI environment installs with pip; a missing pip fails the build, never skips
         cmd = [sys.executable, "-m", "pip", "wheel", "--no-deps", "--wheel-dir", str(out), str(ROOT)]
     r = subprocess.run(cmd, capture_output=True, text=True, env=_build_env(), timeout=600)
     if r.returncode != 0:
