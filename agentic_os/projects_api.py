@@ -1350,7 +1350,9 @@ def apps_from_setup_guides(connected: Optional[Set[str]] = None) -> Optional[Lis
 
 def _is_priorities_query(t: str) -> bool:
     """An ACTIONABLE 'what needs me?' — wants the live prioritised surface, not an explanation of the
-    feature. Explanatory phrasings ('how does…', 'what is…') fall through to the KB roadmap explainer."""
+    feature. Explanatory phrasings ('how does…', 'what is…') fall through to the KB roadmap explainer. 'What is waiting…' and
+    'what is pending…' ask for the list itself, not what the feature is, so they are read without their 'what is'."""
+    t = re.sub(r"\bwhat(?: is|'s|’s) (?=(?:waiting|pending|awaiting)\b)", "what ", t)
     if any(x in t for x in ("how does", "how do", "what is", "what's the", "explain", "roadmap", "how long", "why ")):
         return False
     return any(k in t for k in (
