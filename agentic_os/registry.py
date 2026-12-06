@@ -7,7 +7,12 @@ from pathlib import Path
 
 import yaml
 
-DEFAULT_CATALOG = Path(__file__).resolve().parent.parent / "modules.yaml"
+# The catalog has one source, modules.yaml at the repository root. A built wheel carries a copy inside the package
+# (pyproject.toml force-includes it as agentic_os/modules.yaml), because nothing outside the package is installed;
+# a source checkout or an editable install reads the root file.
+_PACKAGED_CATALOG = Path(__file__).resolve().parent / "modules.yaml"
+_SOURCE_CATALOG = Path(__file__).resolve().parent.parent / "modules.yaml"
+DEFAULT_CATALOG = _PACKAGED_CATALOG if _PACKAGED_CATALOG.is_file() else _SOURCE_CATALOG
 
 # Must match DeploySpec.deploy in app_kit.manifest (compose | operator | tool), the source the catalog
 # generates modules.yaml from — the loader can't be stricter than the generator or it rejects valid catalogs.
