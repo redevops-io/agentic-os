@@ -246,7 +246,8 @@ def test_cli_get_decode_b64_name(tmp_path, monkeypatch, capsys):
 def test_rotate_requires_confirmation(tmp_path, monkeypatch, capsys):
     run(tmp_path, monkeypatch, ["secrets", "init", "--no-shell-profile"], capsys)
     old = bs.read_secrets_file(tmp_path / "s.env")[TWENTY]
-    monkeypatch.setattr("sys.stdin", open(os.devnull))  # not a TTY
+    import io
+    monkeypatch.setattr("sys.stdin", io.StringIO())  # not a TTY (on Windows the NUL device reports a TTY)
     rc, o = run(tmp_path, monkeypatch, ["secrets", "rotate", TWENTY], capsys)
     assert rc == 2 and "sessions" in o.out and bs.read_secrets_file(tmp_path / "s.env")[TWENTY] == old
     rc, o = run(tmp_path, monkeypatch, ["secrets", "rotate", TWENTY, "--yes"], capsys)
