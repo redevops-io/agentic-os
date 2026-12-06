@@ -62,6 +62,12 @@ def workflows() -> list[Path]:
 # narrow: it only lifts the "uses secrets.*" finding, never the publishing/permission findings (convergence stage 2, decision F7).
 READ_ONLY_SECRET_WORKFLOWS = {"pin-currency.yml": "weekly pin-currency report; optional read-only PAT, falls back to github.token"}
 
+# The weekly Market Intelligence run (apps/market-radar/seo_weekly.py). Its own token stays read-only; it may name exactly two
+# owner-provided secrets: a token limited to the five site repositories, used only to open DRAFT pull requests with recommendations
+# (apps/market-radar/test_seo_prs.py proves there is no merge path and that only its own branch is pushed), and a read-only Search
+# Console key. It names no other secret and contains no publishing command of its own.
+MARKET_INTELLIGENCE_WORKFLOWS = {"market-intelligence-weekly.yml": ("MI_SITE_PR_TOKEN", "GSC_SA_KEY_JSON")}
+
 # Workflows that main carries and that REPORT or READ, and can publish nothing. Each exception is per file and checked
 # below: the token stays read-only (`violations` still reports any write permission), the only secret named is the one
 # listed, and every `gh api` call is a plain GET.
@@ -85,6 +91,11 @@ def read_only_exceptions(name: str, text: str, found: list[str]) -> list[str]:
     if name in PRIVACY_CHECK_WORKFLOWS and "uses secrets.*" in found:
         named = set(re.findall(r"secrets\.([A-Za-z0-9_]+)", code))
         assert named == {PRIVACY_SECRET}, f"{name} may name only {PRIVACY_SECRET}, not {sorted(named)}"
+        found = [v for v in found if v != "uses secrets.*"]
+    if name in MARKET_INTELLIGENCE_WORKFLOWS and "uses secrets.*" in found:
+        named = set(re.findall(r"secrets\.([A-Za-z0-9_]+)", code))
+        assert named == set(MARKET_INTELLIGENCE_WORKFLOWS[name]), f"{name} may name only {MARKET_INTELLIGENCE_WORKFLOWS[name]}, not {sorted(named)}"
+        assert yaml.safe_load(text)["permissions"] == {"contents": "read"}, name
         found = [v for v in found if v != "uses secrets.*"]
     if name in REPORTING_WORKFLOWS and "uses secrets.*" in found:
         named = set(re.findall(r"secrets\.([A-Za-z0-9_]+)", code))

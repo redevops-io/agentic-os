@@ -205,7 +205,7 @@ def _summary_md(results: List[dict]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def cmd_run(args: argparse.Namespace) -> int:
+def cmd_run(args: argparse.Namespace, pr_token: Optional[str] = None) -> int:
     reg = seo_registry.load(Path(args.registry) if args.registry else None)
     names = args.domain or [d["domain"] for d in reg["domains"]]
     out = Path(args.out)
@@ -237,7 +237,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                 if not args.public:
                     (d / "recommendations.md").write_text(p.file_content, encoding="utf-8")
                 if args.prs == "open":
-                    token = os.environ.get("GH_TOKEN", "")
+                    token = pr_token or ""
                     if not token:
                         p.outcome, p.detail = "not_opened", "no GH_TOKEN: the owner must provide MI_SITE_PR_TOKEN (see the workflow header)"
                     else:
@@ -265,7 +265,9 @@ def cmd_compare(args: argparse.Namespace) -> int:
     return 0
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def main(argv: Optional[List[str]] = None, *, pr_token: Optional[str] = None) -> int:
+    """``pr_token`` (for ``--prs open``) is handed in by the entry script, which reads it from the job's environment: an app module
+    never reads a credential from the environment itself."""
     ap = argparse.ArgumentParser(prog="market_intelligence_weekly")
     sub = ap.add_subparsers(dest="cmd", required=True)
     v = sub.add_parser("validate"); v.add_argument("--registry")
@@ -285,7 +287,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.cmd == "sites":
         print(seo_registry.origins(seo_registry.load(Path(args.registry) if args.registry else None)))
         return 0
-    return cmd_run(args) if args.cmd == "run" else cmd_compare(args)
+    return cmd_run(args, pr_token) if args.cmd == "run" else cmd_compare(args)
 
 
 __all__ = ["run_domain", "technical_metrics", "compare", "load_baseline", "baseline_from_markdown", "redact", "main"]

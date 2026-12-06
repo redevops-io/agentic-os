@@ -55,7 +55,7 @@ def test_the_command_writes_snapshot_comparison_queue_and_pr_plan(tmp_path, monk
         e.pop(k)
     regfile.write_text(yaml.safe_dump({"schema_version": 1, "registry_version": "t1", "defaults": {"max_pages": 50}, "domains": [e]}))
     out = tmp_path / "out"
-    rc = weekly.main(["run", "--registry", str(regfile), "--out", str(out), "--prs", "open", "--date", "2026-12-06"])
+    rc = weekly.main(["run", "--registry", str(regfile), "--out", str(out), "--prs", "open", "--date", "2026-12-06"], pr_token=None)
     assert rc == 0
     d = out / "shop.example.com"
     snap = json.loads((d / "snapshot.json").read_text())
