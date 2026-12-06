@@ -40,6 +40,7 @@ from typing import Callable, Dict, Tuple
 
 from runtime_contracts.canonical import content_hash
 from runtime_contracts.models import ExecutionConstraint
+from agentic_os._platform.child_env import child_environment
 
 CONTRACT_VERSION = "device-posture/v1"
 
@@ -301,7 +302,7 @@ def _probe_tailscale() -> bool:
         return False
     try:
         out = subprocess.run(["tailscale", "status"], capture_output=True, text=True,
-                             timeout=5)
+                             timeout=5, env=child_environment())
         return out.returncode == 0 and "Logged out" not in out.stdout
     except (OSError, subprocess.SubprocessError):
         return False
@@ -312,7 +313,7 @@ def _probe_gpu() -> str:
         try:
             out = subprocess.run(
                 ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
-                capture_output=True, text=True, timeout=5)
+                capture_output=True, text=True, timeout=5, env=child_environment())
             if out.returncode == 0 and out.stdout.strip():
                 return out.stdout.strip().splitlines()[0].strip()
         except (OSError, subprocess.SubprocessError):

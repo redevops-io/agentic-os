@@ -30,6 +30,8 @@ import ipaddress
 
 import httpx
 
+from agentic_os._platform.child_env import child_environment
+
 from . import ipguard
 from . import secret_files as _secret_files
 
@@ -83,12 +85,27 @@ def _docker_cmd() -> list[str]:
     return cmd
 
 
+#: what the docker CLI needs from this process to reach the daemon (which daemon, and the TLS material for a remote
+#: one), passed by name; nothing else of the environment reaches it
+_DOCKER_NAMES = ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY")
+
+
+def _docker_environment() -> dict:
+    extra = {n: os.environ[n] for n in _DOCKER_NAMES if os.environ.get(n)}
+    # docker over ssh (DOCKER_HOST=ssh://..., or a named context, which may be an ssh one) authenticates with the user's
+    # ssh agent: its socket is passed to this one launch by name
+    if (os.environ.get("DOCKER_HOST", "").startswith("ssh://") or os.environ.get("DOCKER_CONTEXT")) \
+            and os.environ.get("SSH_AUTH_SOCK"):
+        extra["SSH_AUTH_SOCK"] = os.environ["SSH_AUTH_SOCK"]
+    return child_environment(extra=extra)
+
+
 def _cscli(args: list[str]) -> tuple[int, str, str]:
     """Run `cscli <args>` inside the CrowdSec container. Plain `docker` by default (P9): the request
     path never invokes sudo, and an operator-supplied escalation is enforced non-interactive."""
     cmd = [*_docker_cmd(), "exec", CROWDSEC_CONTAINER, "cscli", *args]
     try:
-        p = subprocess.run(cmd, text=True, capture_output=True, timeout=20)
+        p = subprocess.run(cmd, text=True, capture_output=True, timeout=20, env=_docker_environment())
         return p.returncode, p.stdout, p.stderr
     except Exception as e:  # noqa: BLE001
         return 1, "", str(e)

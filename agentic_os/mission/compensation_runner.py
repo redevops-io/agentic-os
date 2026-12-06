@@ -44,7 +44,9 @@ def _boot_id() -> str:
         except OSError:
             try:
                 import subprocess  # noqa: PLC0415
-                out = subprocess.run(["/usr/sbin/sysctl", "-n", "kern.boottime"], capture_output=True, text=True, timeout=5).stdout.strip()
+                from agentic_os._platform.child_env import child_environment  # noqa: PLC0415
+                out = subprocess.run(["/usr/sbin/sysctl", "-n", "kern.boottime"], capture_output=True, text=True, timeout=5,
+                                     env=child_environment()).stdout.strip()
             except Exception:  # noqa: BLE001
                 out = ""
         _BOOT = out

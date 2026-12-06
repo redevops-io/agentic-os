@@ -167,7 +167,8 @@ The full lists are in `agentic_os/_platform/child_env.py`. A value the child rea
 ### Per-tool setting
 
 `AGENTIC_OS_CHILD_ENV_<TOOL>` adds names for one tool: a comma- or space-separated list, empty by default. The tools that read it are
-`SOFFICE` (the LibreOffice engine, for example `FONTCONFIG_FILE`, `FONTCONFIG_PATH`, `SAL_USE_VCLPLUGIN`, `JAVA_HOME`) and `KEEPASSXC`.
+`SOFFICE` (the LibreOffice engine, for example `FONTCONFIG_FILE`, `FONTCONFIG_PATH`, `SAL_USE_VCLPLUGIN`, `JAVA_HOME`), `KEEPASSXC` and
+`PAIR` (the PAIR installer and CLI).
 The setting holds names, never values, and every name goes through the refusal rules above, which no setting overrides: a refused name
 stops the launch with an error that names the setting and the variable.
 
@@ -183,9 +184,34 @@ These launches use it:
 | `secrets.keepassxc` | `keepassxc-cli` | nothing; the master password goes to the CLI on stdin, and the variable that holds it is not passed |
 | `integrations.libreoffice_app` | `soffice` converting a document | nothing |
 | `app_kit.capability_inventory` | the per-app capability probe | `AGENTIC_OS_PERMISSIONS=off`, `PYTHONDONTWRITEBYTECODE`, `PYTHONPATH` |
+| `fleet` | `git clone` of a module repository | proxies and CA settings by name, `GIT_TERMINAL_PROMPT=0` (a credential helper configured in `~/.gitconfig` still applies) |
+| `mission.pair_real` | the PAIR installer and CLI | proxies and CA settings by name, and the names in `AGENTIC_OS_CHILD_ENV_PAIR` |
+| `mission.device_posture` | `tailscale status`, `nvidia-smi` | nothing |
+| `mission.runtime_meta` | `git rev-parse` for the build manifest | nothing |
+| `mission.compensation_runner` | `sysctl kern.boottime` (macOS boot id) | nothing |
+| `mission.membrane` | the probe that tests whether a memory ceiling can be set | nothing |
+| `knowledge.child_memory`, `knowledge.isolated` | `ps` (memory of a worker's process group), `taskkill` (Windows) | nothing |
+| `secrets.bootstrap` | `icacls` and PowerShell on Windows | only the variable name the call sets (`RDV_N`) |
 
-The contained runners already built their own environment and are unchanged: `mission.membrane` (no ambient variables beyond the ones a
-sandbox names), `knowledge.isolated` (text extraction) and `evidence_query.worker` (an empty environment).
+In the apps: Edge Sentinel's `docker exec ... cscli` gets the docker daemon's address by name (`DOCKER_HOST`, `DOCKER_CONTEXT`,
+`DOCKER_CONFIG`, `DOCKER_CERT_PATH`, `DOCKER_TLS_VERIFY`), and `SSH_AUTH_SOCK` as well when `DOCKER_HOST` is an `ssh://` address or a
+named context is set (docker over ssh authenticates with the agent); Social Autopilot's `psql` gets `PGPASSWORD` and libpq's TLS and
+connection settings (`PGSSLMODE`, `PGSSLROOTCERT`, `PGSSLCERT`, `PGSSLKEY`, ...); the deploy-scan
+`nmap` scanner gets a short allowlist of its own (`apps/deploy-scan/_env.py`; that package depends on the standard library only).
+
+Every launch in `agentic_os` passes an environment built by `child_environment()` (or an empty one). The guard reads each launch in
+its function scope: a name counts only when every assignment to it there is a `child_environment()` call, it is never widened with
+the environment (`.update(os.environ)`, `|= os.environ`), and the call's `extra=` does not hand over the environment itself;
+`multiprocessing` children and `pty.spawn` always count. The exceptions, which keep another
+environment on purpose (`tests/test_child_env_remaining_sites.py` lists them with the number of launches each may keep):
+
+- `mission.membrane` (the contained runner: no ambient variables beyond the ones a sandbox names), `knowledge.isolated` (text
+  extraction: its own minimal environment) and `evidence_query.worker` (an empty environment) build their own;
+- `fleet` runs `docker compose` with this process's environment, because Compose interpolates the module's compose file from it;
+- `mission.installer` runs the docker CLI, or ssh to a remote docker host, which needs the user's docker context and ssh agent.
+
+Not yet converted, because they need credentials (the next step names them explicitly): the deploy-scan `kubectl` scanners (a kubeconfig and,
+for a cloud cluster, the cloud CLI's credentials) and Edge Sentinel's SOC 2 sources that run `az` (Azure credentials).
 
 An environment allowlist is not isolation. The child runs as the same user: it can read the user's credential files (`~/.aws`,
 `~/.kube/config`, `~/.docker/config.json`, git credential stores), reach the same sockets and use the same network. The allowlist closes one

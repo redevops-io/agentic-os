@@ -20,14 +20,23 @@ from dataclasses import dataclass
 from typing import Callable, Optional, Tuple
 
 from .pair import PAIR_OPENAI_BASE, PairStatus, detect_pair
+from agentic_os._platform.child_env import child_environment, configured_passthrough
 
 # (returncode, stdout, stderr)
 RunResult = Tuple[int, str, str]
 Runner = Callable[[list], RunResult]
 
 
+#: the installer downloads (curl | sh): proxies and certificate authorities pass by name
+_NETWORK_NAMES = ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE",
+                  "SSL_CERT_DIR", "CURL_CA_BUNDLE")
+
+
 def _subprocess_run(cmd: list) -> RunResult:
-    p = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+    # the PAIR installer and CLI need no credential of this process: an allowlisted environment, plus the names an
+    # operator allows with AGENTIC_OS_CHILD_ENV_PAIR
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=1800,
+                       env=child_environment(passthrough=_NETWORK_NAMES + configured_passthrough("PAIR")))
     return p.returncode, p.stdout, p.stderr
 
 

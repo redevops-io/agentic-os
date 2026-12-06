@@ -24,6 +24,7 @@ import subprocess
 import sys
 import threading
 from typing import Any, Callable, Optional
+from agentic_os._platform.child_env import child_environment
 
 POLL_INTERVAL = 0.1
 JOB_SLACK_NUM, JOB_SLACK_DEN = 5, 4           # the Job Object refuses allocations at cap * 5/4; the polling kills at cap
@@ -93,7 +94,7 @@ def posix_group_rss(pgid: int) -> Optional[int]:
     ps = "/bin/ps" if os.path.exists("/bin/ps") else "ps"
     try:
         out = subprocess.run([ps, "-o", "rss=", "-g", str(pgid)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                             timeout=2, check=False).stdout
+                             timeout=2, check=False, env=child_environment()).stdout
     except (OSError, subprocess.SubprocessError):
         return None
     kib = [int(t) for t in out.split() if t.isdigit()]

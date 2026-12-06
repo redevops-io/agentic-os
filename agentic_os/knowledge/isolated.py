@@ -22,6 +22,7 @@ from typing import Any, Dict, List, Optional
 from . import child_memory
 from .extract import ExtractResult, Limits, skipped
 from .extraction_guard import ExtractionGuard, process_guard
+from agentic_os._platform.child_env import child_environment
 
 DEFAULT_TIMEOUT = 20.0
 DEFAULT_MAX_KILLS = 3
@@ -93,7 +94,8 @@ def _kill(proc: "subprocess.Popen[bytes]", group_alive: bool = False) -> None:
     try:
         if _WINDOWS:
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL, timeout=5, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                           stderr=subprocess.DEVNULL, timeout=5, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                           env=child_environment())
         elif proc.returncode is None or group_alive:           # a reaped leader's id may be reused, unless its group still has members (the caller knows)
             os.killpg(proc.pid, signal.SIGKILL)
     except Exception:                                          # noqa: BLE001 - fall through to the direct kill
