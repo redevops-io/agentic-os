@@ -20,6 +20,7 @@ import tempfile
 from pathlib import Path
 
 ACC = "packaging/acceptance"
+LEDGER_RUN = ["damaged_store.py", "--sidecar", "{sidecar}", "--out", "{out}", "--only", "the ledger is missing", "--only", "the ledger and its checkpoint are both missing"]
 CONTROLS = [
     {"id": "baseline-demo", "defect": None, "gate": "demo_isolation.py (HTTP)", "run": ["demo_isolation.py", "--sidecar", "{sidecar}", "--out", "{out}"], "result": "demo-isolation.json", "kind": "demo", "expect_fail": []},
     {"id": "sentinel-in-a-route", "defect": "a shipped route answers with a sentinel of the hosted demo (Mission #4821) on a real installation",
@@ -41,6 +42,14 @@ CONTROLS = [
      "edit": ("agentic_os/model_egress.py", "rows = [a for a in self.list() if set(need) <= set(a.categories)]", "rows = [a for a in self.list()]"),
      "gate": "user_context_acceptance.py", "run": ["user_context_acceptance.py", "--sidecar", "{sidecar}", "--out", "{out}"],
      "result": "user-context-acceptance.json", "kind": "checks", "expect_fail": ["EG-2"], "known_gap": "no check asks for data of a category the person did not authorize; the only data sent in the run is the question, so the gate cannot see this"},
+    # the deleted-ledger cases of the damaged-store gate (with and without the ledger's checkpoint), run on their own: the rest of that gate has its own
+    # negative control (damaged_store_fixture.py and tests/test_damaged_store_fixture.py)
+    {"id": "baseline-damaged-store-ledger", "defect": None, "gate": "damaged_store.py: the deleted-ledger cases", "run": LEDGER_RUN, "result": "damaged-store.json", "kind": "results", "expect_fail": []},
+    {"id": "deleted-ledger-taken-for-a-first-start", "defect": "the start check looks at nothing when the ledger is missing: the app starts over a deleted ledger as if it were new",
+     "edit": ("agentic_os/approval_stores.py", "    if not paths:\n        return Findings()\n    try:\n        return _inspect(paths, lock_wait_s)",
+              "    if not paths or not os.path.exists(paths[LEDGER]):\n        return Findings()\n    try:\n        return _inspect(paths, lock_wait_s)"),
+     "gate": "damaged_store.py: the deleted-ledger cases", "run": LEDGER_RUN, "result": "damaged-store.json", "kind": "results",
+     "expect_fail": ["the ledger is missing and its checkpoint is kept: ends by itself", "the ledger and its checkpoint are both missing: ends by itself"]},
 ]
 
 
@@ -52,6 +61,8 @@ def failing(kind: str, path: Path):
     doc = json.loads(path.read_text(encoding="utf-8"))
     if kind == "demo":
         return ["problems"] * len(doc.get("problems", [])) + [f"state {n}: {p}" for n, s in doc.get("states", {}).items() for p in s.get("problems", [])]
+    if kind == "results":                                        # damaged_store.py: a row that failed (an unsupported row is not a pass, and it is not this control's failure)
+        return [r["check"] for r in doc.get("results", []) if r.get("status") == "fail"]
     return [r["id"] for r in doc.get("checks", []) if not r.get("ok")]
 
 

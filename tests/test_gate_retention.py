@@ -1459,7 +1459,58 @@ def test_the_damaged_store_gate_requires_every_row_its_script_produces_and_the_o
         if undo:
             expected.append(f"{name}: the same request waits again once the cause is undone")
     assert sorted(g["required"]) == sorted(expected) and len(set(g["required"])) == len(g["required"])
-    assert g["min_pass"] == len(expected) == 56, "min_pass is the number of rows a run on a system where every case can be made produces"
+    assert g["min_pass"] == len(expected) == 66, "min_pass is the number of rows a run on a system where every case can be made produces"
     older = "requests.sqlite is an older copy that lacks the waiting request"
     assert [n for n, *_ in script.CASES].count(older) == 1 and sum(r.startswith(older + ":") for r in g["required"]) == 5
     assert script.older_copy in [d for _, _, d, _ in script.CASES]
+    # a DELETED ledger, with its checkpoint kept and with it deleted too (a cut ledger is another case): five rows each, the last one for putting it back
+    for name, damage in (("the ledger is missing and its checkpoint is kept", script.ledger_missing),
+                         ("the ledger and its checkpoint are both missing", script.ledger_and_checkpoint_missing)):
+        assert [(n, r, d, u) for n, r, d, u in script.CASES if n == name] == [(name, "writes/events.jsonl", damage, True)]
+        assert sum(r.startswith(name + ":") for r in g["required"]) == 5 and damage in script.UNDONE
+
+
+# ── the damaged-record browser run names its deleted-ledger checks in both browsers ────────────────────────────────────────────────────────────────────────────────────
+def test_the_approval_records_gates_require_the_deleted_ledger_checks_as_the_script_names_them():
+    """R8 (the ledger deleted, its checkpoint kept) and R9 (both deleted) are required in Chromium and in WebKit, by the names the script gives them, and min_pass
+    counts them: a run that lacks either, or reports it skipped, is not qualified."""
+    source = (ACC / "approval_records_ui.mjs").read_text(encoding="utf-8")
+    names = [m.replace("\\'", "'") for m in re.findall(r"await check\('((?:[^'\\]|\\.)*)'", source)]
+    assert [n[:3] for n in names if re.match(r"R\d ", n)] == ["R0 ", "R1 ", "R2 ", "R3 ", "R4 ", "R5 ", "R6 ", "R8 ", "R9 ", "R7 "]
+    for gid in ("approval-records", "approval-records-webkit"):
+        g = gate(gid)
+        assert sorted(g["required"]) == sorted(names) and g["min_pass"] == len(names) == 11, gid
+    r8 = next(n for n in names if n.startswith("R8 "))
+    assert "deleted" in r8 and "checkpoint kept" in r8 and "no ledger is made again" in r8
+    assert "both deleted" in next(n for n in names if n.startswith("R9 "))
+
+
+@pytest.mark.parametrize("gid", ["approval-records", "approval-records-webkit"])
+@pytest.mark.parametrize("which", ["R8 ", "R9 "])
+@pytest.mark.parametrize("how", ["dropped", "skipped", "failed"])
+def test_a_deleted_ledger_check_that_did_not_pass_blocks_the_candidate(tree, gid, which, how):
+    ev, _ = tree
+    g = gate(gid)
+    want = next(c for c in g["required"] if c.startswith(which))
+
+    def change(d):
+        if how == "dropped":
+            d["results"] = [r for r in d["results"] if r["name"] != want] + [{"name": "an easier check", "status": "PASS"}]
+        else:
+            next(r for r in d["results"] if r["name"] == want)["status"] = "SKIPPED" if how == "skipped" else "FAIL"
+    edit_json(ev / slug(MAC) / g["file"], change)
+    r = run(ev)
+    assert r["verdict"] == "NOT QUALIFIED" and any(f["gate"] == gid and f["variant"] == MAC for f in r["blocking"]), r["blocking"][:5]
+
+
+@pytest.mark.parametrize("case", ["the ledger is missing and its checkpoint is kept", "the ledger and its checkpoint are both missing"])
+def test_a_deleted_ledger_row_that_did_not_pass_blocks_every_variant(tree, case):
+    ev, _ = tree
+    g = gate("damaged-approval-store")
+    want = f"{case}: ends by itself with the launcher's error record and starts nothing"
+    for variant in MANIFEST["variants"]:
+        path = ev / slug(variant) / g["file"]
+        assert path.exists(), f"the damaged-store gate is not required on {variant}"
+        edit_json(path, lambda d: next(x for x in d["results"] if x["check"] == want).__setitem__("status", "fail"))
+        assert ("damaged-approval-store", variant, "fail") in blocking(run(ev)), variant
+        edit_json(path, lambda d: next(x for x in d["results"] if x["check"] == want).__setitem__("status", "pass"))

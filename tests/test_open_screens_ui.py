@@ -92,13 +92,26 @@ def test_the_damaged_record_run_damages_real_files_and_reads_the_apps_own_answer
     assert "fulfill(" not in source                                                                  # no answer is made up
 
 
+def test_the_damaged_record_run_deletes_the_ledger_with_and_without_its_checkpoint_and_requires_that_neither_is_made_again():
+    """The deleted ledger (dropped when the run switched to cutting it short, so that Windows would allow the damage) is back: deleted for real, tried again for a
+    few seconds while the service has it open, a failure when it never goes; a decision and a new proposal are asked of the app while it is gone."""
+    source = (REPO / "packaging" / "acceptance" / "approval_records_ui.mjs").read_text(encoding="utf-8")
+    assert "fs.unlinkSync(x)" in source and "alsoCheckpoint ? [f, f + '.anchor'] : [f]" in source
+    assert "missingLedger('R8', false)" in source and "missingLedger('R9', true)" in source
+    assert "could not delete" in source and "the check would prove nothing" in source          # never a skipped check
+    assert "madeAgain(deleted)" in source and "/decision`, { decision: 'reject'" in source and "apps.request_install/invoke" in source
+    assert "Nothing is waiting|Nothing needs you" in source
+    fi = (REPO / "packaging" / "acceptance" / "fault_injection_main.py").read_text(encoding="utf-8")
+    assert 'fault == "ledger-unwatched"' in fi and "_stores.live_problem = _blind" in fi
+
+
 def test_every_fault_injection_control_is_listed_and_implemented():
     """The controls that show the gates FAIL on a defect (fault_injection.py): each one in the header is run, and each says which gate it expects to fail."""
     source = (REPO / "packaging" / "acceptance" / "fault_injection.py").read_text(encoding="utf-8")
     start = source.index('"""')
     header = source[start:source.index('"""', start + 3)]
     listed = sorted(set(__import__("re").findall(r"^  (FI-\d+)\b", header, __import__("re").M)))
-    assert listed == sorted("FI-%d" % n for n in range(1, 11)), listed
+    assert listed == sorted("FI-%d" % n for n in range(1, 12)), listed
     for cid in listed:
         assert 'want("%s")' % cid in source, cid
     assert "no-timers" in source and "nav-dead" in source and "dashboards-dead" in source and "/assets/fault" in source        # served as files: the page's policy refuses inline scripts

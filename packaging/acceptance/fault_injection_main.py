@@ -8,6 +8,7 @@ The faults are made in the connector package's own guides (the data the app turn
   connector-extra-card  a guide for an app that does not exist is added, named like a demo customer
   slow-intake:N         the first build of the intake (the saved notes and reminders) takes N seconds (needs agentic-os #995)
   adapter-source        the files adapter (LocalFilesConnector) returns the row of a registered folder named like a demo source, with a demo health line
+  ledger-unwatched      the running service does not notice that its ledger (events.jsonl) was deleted, and goes on vouching for what waits
 """
 import os
 import runpy
@@ -57,6 +58,16 @@ elif fault == "slow-intake":
         time.sleep(_seconds)
         return _build(*a, **k)
     _today._build_intake = _slow
+elif fault == "ledger-unwatched":
+    # the running service does not notice that its ledger (events.jsonl) was deleted: the list goes on vouching for what waits as if nothing had happened
+    from agentic_os import approval_stores as _stores
+    _live = _stores.live_problem
+
+    def _blind(*a, **k):
+        if k.get("ledger") and not os.path.exists(k["ledger"]):
+            k["ledger_bytes"] = 0
+        return _live(*a, **k)
+    _stores.live_problem = _blind
 elif fault:
     raise SystemExit("unknown fault " + fault)
 

@@ -15,6 +15,8 @@ Controls: the untouched copy starts and shows the same waiting request; for dama
 The list that is an older copy (it lacks the request that is waiting, which the ledger records as added to it) is made with the standard library's sqlite3
 on the copy: that request's row is removed, and put back as it was afterwards. It is the black-box finding B06 (an older requests.sqlite was accepted and the
 app said nothing needed the person).
+A deleted ledger (``writes/events.jsonl``) is two cases: its checkpoint kept, and its checkpoint deleted too. A build that started over either would make an
+empty ledger, and a request that was rejected could then be decided again; each is put back afterwards and the same request must wait again.
 
 Damage that cannot be produced here is recorded UNSUPPORTED with the reason (it is never counted as a pass): permissions as root."""
 from __future__ import annotations
@@ -60,9 +62,10 @@ def unsupported(name: str, why: str) -> None:
 
 
 class Start:
-    """One start of the installed service in ``home``. ``record``: the first hand-off line (ready or error), None when there was none."""
+    """One start of the installed service in ``home``. ``record``: the first hand-off line (ready or error), None when there was none. ``sidecar``: the
+    installed file, or a command as separate words (the tests start a source entry this way)."""
 
-    def __init__(self, sidecar: str, home: str):
+    def __init__(self, sidecar, home: str):
         env = {k: os.environ[k] for k in ("SYSTEMROOT", "SystemRoot", "WINDIR", "COMSPEC", "PATHEXT", "LANG") if k in os.environ}
         tmp = os.path.join(os.path.dirname(home), "tmp")
         os.makedirs(tmp, exist_ok=True)
@@ -70,7 +73,8 @@ class Start:
                     "LOCALAPPDATA": os.path.join(home, "AppData", "Local"), "XDG_STATE_HOME": os.path.join(home, ".local", "state"),
                     "XDG_DATA_HOME": os.path.join(home, ".local", "share"), "XDG_CONFIG_HOME": os.path.join(home, ".config"), "TMPDIR": tmp, "TEMP": tmp, "TMP": tmp,
                     "PROJECTS_PORT": "0", "PROJECTS_HOST": "127.0.0.1", "AGENTIC_OS_HANDOFF": "stdout", "AGENTIC_OS_HANDOFF_LAUNCH_CODE": "1"})
-        self.proc = subprocess.Popen([sidecar, "serve", "--exit-on-stdin-eof"], env=env, cwd=home, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        words = list(sidecar) if isinstance(sidecar, (list, tuple)) else [sidecar]
+        self.proc = subprocess.Popen(words + ["serve", "--exit-on-stdin-eof"], env=env, cwd=home, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.out: list = []
         self.err: list = []
         first: "queue.Queue[bytes]" = queue.Queue()
@@ -312,6 +316,35 @@ def older_copy(path: str):
                 fh.write(data)
 
 
+@contextlib.contextmanager
+def _removed(paths):
+    """Each file removed, and put back byte for byte afterwards (the bytes are kept in memory, so nothing extra lies in the profile meanwhile)."""
+    saved = []
+    for p in paths:
+        if not os.path.isfile(p):
+            raise RuntimeError(f"{os.path.basename(p)} is not in the profile: this case would prove nothing")
+        with open(p, "rb") as fh:
+            saved.append((p, fh.read()))
+    for p, _ in saved:
+        os.remove(p)
+    try:
+        yield
+    finally:
+        for p, data in saved:
+            with open(p, "wb") as fh:
+                fh.write(data)
+
+
+def ledger_missing(path: str):
+    """``events.jsonl`` deleted; its checkpoint (``events.jsonl.anchor``), which vouches for the records it held, is kept."""
+    return _removed([path])
+
+
+def ledger_and_checkpoint_missing(path: str):
+    """``events.jsonl`` and its checkpoint both deleted: nothing next to the ledger shows that it held records, only the list of requests does."""
+    return _removed([path, path + ".anchor"])
+
+
 HOLD = ("import sqlite3, sys\n"
         "db = sqlite3.connect(sys.argv[1], isolation_level=None)\n"
         "db.execute('PRAGMA locking_mode=EXCLUSIVE'); db.execute('BEGIN EXCLUSIVE'); db.execute('SELECT COUNT(*) FROM sqlite_master').fetchone()\n"
@@ -343,12 +376,16 @@ CASES = [
     ("apps.sqlite is empty", "writes/apps.sqlite", empty, False),
     ("apps.sqlite is missing", "writes/apps.sqlite", missing, False),
     ("the ledger's last record is cut", "writes/events.jsonl", cut_ledger, False),
+    ("the ledger is missing and its checkpoint is kept", "writes/events.jsonl", ledger_missing, True),
+    ("the ledger and its checkpoint are both missing", "writes/events.jsonl", ledger_and_checkpoint_missing, True),
     ("replay.db holds other bytes", "replay.db", garbage, False),
     ("replay.db is empty", "replay.db", empty, False),
     ("authority.db holds other bytes", "authority.db", garbage, False),
     ("requests.sqlite cannot be read", "writes/requests.sqlite", unreadable, True),
     ("requests.sqlite is locked by another program", "writes/requests.sqlite", locked, True),
 ]
+#: the damage that is a context: made on entry and undone on exit, so that what the file held can be compared and the same request seen waiting again
+UNDONE = (unreadable, locked, older_copy, ledger_missing, ledger_and_checkpoint_missing)
 PROPERTIES = ("ends by itself with the launcher's error record and starts nothing", "explains it in words, names the file, and prints no crash trace",
               "says nowhere that nothing waits", "changes no file of the profile")
 
@@ -384,12 +421,8 @@ def one_start(sidecar: str, home: str, root: str, filename: str) -> dict:
     }
 
 
-def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--sidecar", required=True)
-    ap.add_argument("--out", required=True)
-    a = ap.parse_args(argv)
-    sidecar = os.path.abspath(a.sidecar)
+def run(sidecar, cases=CASES) -> None:
+    """The control and each of ``cases`` on a fresh copy of one seeded profile; every row goes to ``RESULTS``."""
     base = tempfile.mkdtemp(prefix="aos-damaged-")
     try:
         master = os.path.join(base, "seed", "home")
@@ -399,7 +432,7 @@ def main(argv=None) -> int:
         shutil.copytree(master, control)
         got = waiting(sidecar, control)
         check("control: an untouched copy of the profile starts and shows the same request waiting", got == ([pending], "ok"), got)
-        for n, (name, relative, damage, undo) in enumerate(CASES):
+        for n, (name, relative, damage, undo) in enumerate(cases):
             if damage is unreadable and ROOT_USER and not WINDOWS:
                 for prop in PROPERTIES:
                     unsupported(f"{name}: {prop}", "permissions do not stop root")
@@ -414,7 +447,7 @@ def main(argv=None) -> int:
                     check(f"{name}: the record this case damages exists in the installed profile", False, relative)
                     continue
                 pristine = None
-                if damage in (unreadable, locked, older_copy):   # a cause around the file: its content must be what it was before, seen once it is undone
+                if damage in UNDONE:                             # a cause around the file: its content must be what it was before, seen once it is undone
                     pristine = snapshot(root)
                     holder = damage(target)
                 else:
@@ -444,6 +477,17 @@ def main(argv=None) -> int:
                 with contextlib.suppress(OSError):
                     os.chmod(os.path.join(d, f), 0o600)
         shutil.rmtree(base, ignore_errors=True)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--sidecar", required=True)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--only", action="append", default=[], help="run only the cases whose name contains this text (repeatable); a partial run never passes the gate")
+    a = ap.parse_args(argv)
+    try:
+        run(os.path.abspath(a.sidecar), [c for c in CASES if not a.only or any(o in c[0] for o in a.only)])
+    finally:
         counts = {k: sum(r["status"] == k for r in RESULTS) for k in ("pass", "fail", "unsupported")}
         os.makedirs(a.out, exist_ok=True)
         with open(os.path.join(a.out, "damaged-store.json"), "w", encoding="utf-8") as fh:
