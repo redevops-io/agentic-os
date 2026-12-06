@@ -1,0 +1,93 @@
+name: market-intelligence-weekly
+
+# The weekly Market Intelligence run over the company's own sites (apps/market-radar/own_sites.yaml, apps/market-radar/seo_weekly.py):
+# technical SEO audit, sitemap reconciliation, structured data, freshness, crawler access, query relevance, the AI-search citation
+# review queue, visibility readings, and the comparison with each site's baseline.
+#
+# Every request to a site is an anonymous GET. Nothing queries a search or answer engine.
+#
+# Inputs the owner provides (none is required for the audit itself; each one missing leaves its values UNKNOWN, never zero):
+#   secrets.MI_SITE_PR_TOKEN   a fine-grained token (or GitHub App token) with Contents: read and write and Pull requests: read and
+#                              write on the five site repositories named in own_sites.yaml. With it, each domain whose recommendations
+#                              propose a change gets ONE draft pull request (never merged by this job). Without it, the job plans the
+#                              pull requests and says so in its summary.
+#   secrets.GSC_SA_KEY_JSON    a Search Console service-account key (the account added as a user on each Domain property). Without it,
+#                              Search Console clicks and impressions are UNKNOWN ("owner-provided input").
+#   vars.MI_RELEVANCE_EMBEDDER e.g. sentence-transformers:BAAI/bge-small-en-v1.5 (with vars.MI_RELEVANCE_EMBEDDER_REVISION, the model
+#                              commit): measured query-to-page relevance with the model id, version and endpoint recorded. Unset: UNKNOWN.
+#
+# Artifacts of this public repository are public: snapshots are written with --public, which removes the address and detail of
+# security findings (they reach only the draft pull request on the private site repository).
+on:
+  schedule:
+    - cron: "41 6 * * 1"   # Mondays 06:41 UTC
+  workflow_dispatch:
+    inputs:
+      domain:
+        description: "One domain of own_sites.yaml (empty: all)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: market-intelligence-weekly
+  cancel-in-progress: false
+
+jobs:
+  weekly:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      HAS_GSC: ${{ secrets.GSC_SA_KEY_JSON != '' }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Install the kernel
+        run: python -m pip install --quiet -e .
+      - name: Install the embedder (only when the owner configured one)
+        if: ${{ vars.MI_RELEVANCE_EMBEDDER != '' }}
+        run: |
+          python -m pip install --quiet --index-url https://download.pytorch.org/whl/cpu "torch==2.15.0"
+          python -m pip install --quiet "sentence-transformers==6.3.0"
+      - name: Install the Search Console client (only when the owner provided a key)
+        if: ${{ env.HAS_GSC == 'true' }}
+        run: python -m pip install --quiet -e ".[gsc]"
+      - name: The registry is valid
+        run: python scripts/market_intelligence_weekly.py validate
+      - name: Weekly run
+        env:
+          GH_TOKEN: ${{ secrets.MI_SITE_PR_TOKEN }}
+          GSC_SA_KEY_JSON: ${{ secrets.GSC_SA_KEY_JSON }}
+          MI_RELEVANCE_EMBEDDER: ${{ vars.MI_RELEVANCE_EMBEDDER }}
+          MI_RELEVANCE_EMBEDDER_REVISION: ${{ vars.MI_RELEVANCE_EMBEDDER_REVISION }}
+          DOMAIN: ${{ inputs.domain }}
+        run: |
+          set -o pipefail
+          if [ -n "$GSC_SA_KEY_JSON" ]; then
+            umask 077; printf '%s' "$GSC_SA_KEY_JSON" > "$RUNNER_TEMP/gsc.json"; export GSC_SA_KEY_FILE="$RUNNER_TEMP/gsc.json"
+          fi
+          unset GSC_SA_KEY_JSON
+          mode=plan
+          if [ -n "$GH_TOKEN" ]; then mode=open; gh auth setup-git; fi   # git clone/push of the private site repositories use the token
+          args=(run --out "$RUNNER_TEMP/mi" --prs "$mode" --public)
+          [ -n "$DOMAIN" ] && args+=(--domain "$DOMAIN")
+          python scripts/market_intelligence_weekly.py "${args[@]}"
+          rm -f "$RUNNER_TEMP/gsc.json"
+      - name: Summary
+        if: always()
+        run: |
+          [ -f "$RUNNER_TEMP/mi/SUMMARY.md" ] && cat "$RUNNER_TEMP/mi/SUMMARY.md" >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: market-intelligence-${{ github.run_id }}
+          path: ${{ runner.temp }}/mi
+          retention-days: 90
+          if-no-files-found: ignore

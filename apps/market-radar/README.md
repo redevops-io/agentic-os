@@ -163,3 +163,33 @@ when no item asks for a change to the site (for example "three watched pages cha
 least one does. A list that proposes changes goes through `market_intelligence_loop`, where a person approves it by its digest before
 anything is verified against it. In the production profile the mission still runs only inside the authority the deployment recorded
 for it: an envelope that grants the read capabilities and forbids the rest.
+
+## The weekly run over the company's own sites
+
+`own_sites.yaml` is the registry of the sites Market Intelligence audits every week. Each domain has its own positioning, target
+queries, competitors, content inventory (its sitemap), repository and baseline. `seo_registry.validate` refuses an entry that would let
+a guess in: a competitor needs the page it was read on, the reason and the date; a baseline field is `UNKNOWN` or
+`{value, measured_on, source}`, never a bare number. `python scripts/market_intelligence_weekly.py sites` prints the
+`AGENTIC_OS_MARKET_SITES` value for exactly these sites.
+
+`seo_weekly.py` (entry point `scripts/market_intelligence_weekly.py`, scheduled by `.github/workflows/market-intelligence-weekly.yml`)
+runs, per domain:
+
+| Step | Module | What it reads and reports |
+|---|---|---|
+| Technical audit | `seo_audit.py` | `radar.site_audit` plus crawler access (search and AI-retrieval crawlers blocked by robots.txt are findings; model-training crawlers are reported as they are and never recommended), sitemap reconciliation against a crawl, broken internal links, soft 404s, http and www redirects, private paths that answer 200, JSON-LD validity and required fields, freshness (a page that states no date is UNKNOWN) |
+| Recommendations | `loop.recommend` | the same ranked list, digest and checks as the loop; `radar.verify_change` and `radar.reassess` re-test the new findings the same way |
+| Query relevance and content gaps | `seo_measure.py` | per target query, the best pages by embedding relevance through `agentic_os.content.relevance` with the model id, version and endpoint recorded (UNKNOWN without an embedder), and lexical coverage. A content-gap candidate rests on a measured fact (no query word in any title, heading or description; the best page has almost no visible text in its raw HTML), never on the uncalibrated similarity |
+| AI-search citations | `seo_measure.py` | a review queue: a person asks each engine each query in its own interface and records whether the domain was cited. Nothing queries an engine automatically; unreviewed items stay UNKNOWN |
+| Visibility | `seo_measure.py` | Search Console clicks and impressions through the API when a service account exists (`GSC_SA_KEY_FILE`); other values only as owner-provided inputs with source and date |
+| Comparison | `seo_weekly.compare` | each metric against the baseline (a site's `BASELINE.md` block, a day-0 snapshot, or the registry), with the 30, 60 and 90-day milestones. A change is computed only between two measured values |
+| Draft pull request | `seo_prs.py` | one draft pull request per domain on the registered repository, carrying the recommendations file, when the list proposes a change. The branch is named after the list's digest, so the same list never opens a second one. Nothing merges it |
+
+A `BASELINE.md` makes its numbers comparable with a fenced block:
+
+````markdown
+```mi-baseline
+{"date": "2026-12-06", "metrics": {"pages_in_sitemap": {"value": 0, "measured_on": "2026-12-06", "source": "live crawl"},
+                                   "indexed_pages": "UNKNOWN"}}
+```
+````

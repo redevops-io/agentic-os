@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import re
+import urllib.robotparser
 import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 from typing import Any, Callable, Dict, List, Optional
@@ -36,11 +37,12 @@ MAX_PAGES = 400            # the most pages one audit reads; a sitemap with more
 DEFAULT_PAGES = 200
 TITLE_RANGE, DESC_RANGE = (20, 70), (50, 170)
 UA = "market-radar-site-audit/1 (+read-only)"
+ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"   # what a crawler asks for: some sites answer JSON otherwise
 Fetch = Callable[[str], "tuple[int, str, dict]"]
 
 
 def _fetch(url: str) -> "tuple[int, str, dict]":
-    with httpx.Client(timeout=15.0, follow_redirects=False, headers={"User-Agent": UA}) as c:
+    with httpx.Client(timeout=15.0, follow_redirects=False, headers={"User-Agent": UA, "Accept": ACCEPT}) as c:
         r = c.get(url)
         return r.status_code, r.text[:600_000], {k.lower(): v for k, v in r.headers.items()}
 
@@ -132,6 +134,9 @@ def run_check(site: str, check: dict, fetch: Fetch) -> "tuple[bool, str]":
         subject = path if kind == "listed_page_loads" else check.get("target", "")
         if subject not in _sitemap_paths(site, fetch)[0]:
             return True, f"{subject} is no longer in the sitemap"
+    from . import seo_audit  # noqa: PLC0415  the weekly technical audit's findings are re-tested the same way
+    if kind in seo_audit.CHECK_KINDS:
+        return seo_audit.run_check(site, check, fetch)
     f = _page_facts(site, path, fetch)
     if kind in ("status_200", "listed_page_loads"):
         return f["status"] == 200, f"HTTP {f['status']}"
@@ -165,7 +170,9 @@ def _sitemap_paths(site: str, fetch: Fetch) -> "tuple[List[str], List[str]]":
     status, robots, _ = fetch(urljoin(site, "/robots.txt"))
     if status == 200:
         queue = [urlsplit(m).path for m in re.findall(r"(?im)^sitemap:\s*(\S+)", robots)] + queue
-        if re.search(r"(?im)^disallow:\s*/\s*$", robots):
+        rp = urllib.robotparser.RobotFileParser()       # the generic group decides; "Disallow: /" for one named crawler is not the whole site
+        rp.parse(robots.splitlines())
+        if not rp.can_fetch("*", urljoin(site, "/")):
             notes.append("robots.txt disallows the whole site")
     else:
         notes.append(f"robots.txt answered {status}")
@@ -261,7 +268,19 @@ _WHY = {"STATUS": "a page the sitemap offers to search engines does not load", "
         "CANONICAL": "without a self-canonical, duplicates split what the page earns", "H1": "one first-level heading tells a reader and a crawler what the page is",
         "CTA_EVENT": "a button with no event is a step of the funnel that cannot be measured", "ORPHAN": "a page nothing links to is found only through the sitemap",
         "SITE": "the site-level files decide whether anything else is read",
-        "LINK_FORM": "an internal link in another form than the listed one costs a redirect on every click and every crawl"}
+        "LINK_FORM": "an internal link in another form than the listed one costs a redirect on every click and every crawl",
+        # the weekly technical audit (seo_audit.py)
+        "ROBOTS_SITEMAP": "robots.txt is where crawlers look for the sitemap first",
+        "SEARCH_CRAWLER_BLOCKED": "a search or AI-retrieval crawler that may not read the site cannot list or cite it",
+        "STRUCTURED_DATA": "structured data that does not parse or lacks required fields is ignored by the engines that read it",
+        "STALE": "a page whose newest stated date is old reads as unmaintained to people and to engines that show dates",
+        "LASTMOD_UNIFORM": "a sitemap lastmod that is the build time tells crawlers every page changed on every build",
+        "BROKEN_LINK": "an internal link that answers an error is a dead end for a visitor and a crawler",
+        "NOT_IN_SITEMAP": "an indexable page the site links to but does not list is found later or not at all",
+        "SOFT_404": "an address that does not exist answers 200, so engines index empty or duplicate pages",
+        "HTTPS_REDIRECT": "the http address must redirect permanently to https, or two copies of the site exist",
+        "WWW_REDIRECT": "the www address must redirect permanently to the apex, or it is a second copy of the site",
+        "PRIVATE_EXPOSED": "a path that must be private answers without credentials"}
 
 
 def plan_digest(items: List[dict]) -> str:
