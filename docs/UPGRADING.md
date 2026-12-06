@@ -1,31 +1,31 @@
 # Upgrading
 
-This page covers moving to the release candidate `v0.8.0rc2` from:
+This page covers moving to `v0.8.0` from:
 
 | You run | Called below |
 |---|---|
-| kernel `v0.7.0` and its container images, or the release candidate `v0.8.0rc1` | **0.7**: read [From 0.7](#from-07) and the three sections it links: [1. Back up first](#1-back-up-first), [Credential isolation](#credential-isolation-from-080rc2) and [5. Going back](#5-going-back) |
+| kernel `v0.7.0` and its container images, or the release candidates `v0.8.0rc1` and `v0.8.0rc2` | **0.7**: read [From 0.7](#from-07) and the three sections it links: [1. Back up first](#1-back-up-first), [Credential isolation](#credential-isolation-from-080rc2) and [5. Going back](#5-going-back) |
 | kernel `v0.4.34`, or a clone of `main` at `f2d1b9b7` | **0.4** |
 | tags and container images `v0.6.1`, `v0.6.2` | **0.6** |
 | desktop `r0prime-v0.1.8` | **desktop** |
 
-`v0.8.0rc2` is a pre-release; `v0.7.0` stays the latest release. The desktop app keeps its own version number.
+The desktop app keeps its own version number.
 
 ## From 0.7
 
-Nothing has to be accepted, adopted or migrated: `v0.8.0rc2` opens the logs and stores `v0.7.0` and `v0.8.0rc1` wrote. Back up as in
+Nothing has to be accepted, adopted or migrated: `v0.8.0` opens the logs and stores `v0.7.0`, `v0.8.0rc1` and `v0.8.0rc2` wrote. Back up as in
 [1. Back up first](#1-back-up-first), read [Credential isolation](#credential-isolation-from-080rc2) and set what it names, replace the
 code or the image, and start it. Those two sections, and [5. Going back](#5-going-back), are the parts of the rest of this page that also
 apply to you.
 
 To go back to `v0.7.0`, restore the backup ([5. Going back](#5-going-back)), and know what that does:
-* `v0.7.0` opens the logs `v0.8.0rc2` wrote, including its `ReplayAuthorizationWithdrawn` events (written when a resume fails, and when a
+* `v0.7.0` opens the logs `v0.8.0` wrote, including its `ReplayAuthorizationWithdrawn` events (written when a resume fails, and when a
   resume is asked for again after the owner's envelope was revoked or expired). But it cannot decide a mission rebuilt from the log:
   approving one answers 403 and it has no resume route. That holds on the restored backup too, for every mission still in flight.
-* Restoring the backup undoes what `v0.8.0rc2` recorded, not what it did: a mission that finished on `v0.8.0rc2` is waiting again in the
+* Restoring the backup undoes what `v0.8.0` recorded, not what it did: a mission that finished on `v0.8.0` is waiting again in the
   restored log, though its steps already took effect in the connected systems. Check those systems before anyone decides it again.
 
-What changes from `v0.7.0` (the first three items came with `v0.8.0rc1`; from `v0.8.0rc1`, only the last two are new):
+What changes from `v0.7.0` (the first three items came with `v0.8.0rc1`, the last two with `v0.8.0rc2`; from `v0.8.0rc2`, only the way names are compared in the last item is new):
 
 * **Missions rebuilt from the log can be resumed over HTTP.** In `v0.7.0` a mission that was waiting for an approval at a restart stayed
   read-only: approving it answered 403 and there was no route to resume it. Now `POST /missions/<id>/resume`, with the credential that may
@@ -48,7 +48,8 @@ What changes from `v0.7.0` (the first three items came with `v0.8.0rc1`; from `v
   stored managed secret, on credentials in an app's `.env`, or on Windows User variables for the managed secrets reads
   [Credential isolation](#credential-isolation-from-080rc2) in section 4.
 * **A local agent cannot be connected under a name another connected agent already has** (new in `v0.8.0rc2`; case, spacing,
-  invisible characters and look-alike letters are ignored when names are compared). Two agents that already share a name keep
+  invisible characters and, from `v0.8.0`, letters that look alike across scripts are ignored when names are compared; a name with a
+  word that mixes scripts, such as a Cyrillic letter inside a Latin word, is refused). Two agents that already share a name keep
   working and are shown with their id appended.
 
 The rest of this page is for moving from **0.4**, **0.6** and the **desktop** build, apart from the three sections linked above, which
@@ -140,7 +141,7 @@ server, and with a Postgres dump restored into an empty database (`v0.4.34` then
 | Path | Command | Result |
 |---|---|---|
 | clone + uv | update the checkout, then `uv sync` | works from **0.4** and **0.6** (tested by replacing the tree in place, not with `git pull`) |
-| `pip install 'agentic-os[...] @ git+...'` from **0.4** or **0.6** | the same command with the new commit, with or without `--upgrade` | the new code replaces the old, and the installed version reads `0.8.0rc2` |
+| `pip install 'agentic-os[...] @ git+...'` from **0.4** or **0.6** | the same command with the new commit, with or without `--upgrade` | the new code replaces the old, and the installed version reads `0.8.0` |
 
 Dependencies move from **0.4**: `runtime-contracts` v0.3.14 to v0.3.17, `discovery-runtime` v0.1.19 to v0.1.21,
 `knowledge-frontier` v0.2.0 to v0.2.1, `redevops-connectors` v0.1.0 to v0.1.1.
