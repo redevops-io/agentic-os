@@ -11,6 +11,7 @@ from agentic_os import cli
 from agentic_os.mission import approval, operator_sdk
 from agentic_os.secrets import bootstrap as bs
 from agentic_os.secrets.managed import APPROVAL, MANAGED, OUTREACH, TWENTY, NAMES
+from tests._keychain import no_keychain_env
 
 posix = pytest.mark.skipif(sys.platform.startswith("win"), reason="posix perms")
 
@@ -338,7 +339,7 @@ def test_shell_bootstrap_script_idempotent(tmp_path):
     script = os.path.join(os.path.dirname(__file__), "..", "deploy", "apps", "bootstrap-secrets.sh")
     if not sh or sys.platform.startswith("win"):
         pytest.skip("no sh")
-    env = {"HOME": str(tmp_path), **_bundle_env(tmp_path), "PATH": f"{tmp_path}/bin{os.pathsep}{os.environ['PATH']}"}
+    env = {"HOME": str(tmp_path), **_bundle_env(tmp_path), "PATH": f"{tmp_path}/bin{os.pathsep}{os.environ['PATH']}", **no_keychain_env()}
     subprocess.run([sh, script], env=env, check=True, capture_output=True)
     f = tmp_path / ".config/redevops/secrets.env"
     first = f.read_text()
@@ -363,6 +364,7 @@ def _run_shell_bootstrap(env, check=True):
         pytest.skip("no sh")
     full_env = {"PATH": os.environ["PATH"], **_bundle_env(Path(env["HOME"]))}
     full_env.update(env)
+    full_env.update(no_keychain_env())                # a temporary HOME must never reach the real OS keychain (tests/_keychain.py)
     full_env["PATH"] = f"{full_env['HOME']}/bin{os.pathsep}{full_env['PATH']}"
     return subprocess.run([sh, _shell_script_path()], env=full_env, check=check,
                           capture_output=True, text=True)
@@ -673,3 +675,24 @@ def test_asking_for_the_local_file_still_works_without_python_even_with_vault_se
                               "VAULT_TOKEN": "test-token"}, check=False)
     assert "local-file-only generator" in r.stdout and (tmp_path / ".config/redevops/secrets.env").exists(), (r.stdout, r.stderr)
 
+
+
+def test_no_test_reaches_the_real_os_keychain_without_the_explicit_opt_in(monkeypatch):
+    """0.8.0rc1: the shell bootstrap tests started the broker with a temporary HOME and macOS asked the person for a missing Keychain."""
+    from tests import _keychain
+    monkeypatch.delenv(_keychain.OPT_IN, raising=False)
+    assert _keychain.no_keychain_env() == {"REDEVOPS_SECRETS_NO_KEYRING": "1", "PYTHON_KEYRING_BACKEND": "keyring.backends.null.Keyring"}
+    assert os.environ["REDEVOPS_SECRETS_NO_KEYRING"] == "1" and bs._default_keyring() is None
+    assert os.environ["PYTHON_KEYRING_BACKEND"] == "keyring.backends.null.Keyring"
+    seen = {}
+
+    def capture(argv, env=None, **kw):
+        seen.update(env or {})
+        raise RuntimeError("stop")
+    import subprocess
+    monkeypatch.setattr(subprocess, "run", capture)
+    with pytest.raises(RuntimeError):
+        _run_shell_bootstrap({"HOME": "/nonexistent-home"})
+    assert seen["REDEVOPS_SECRETS_NO_KEYRING"] == "1" and seen["PYTHON_KEYRING_BACKEND"].endswith("null.Keyring")
+    monkeypatch.setenv(_keychain.OPT_IN, "1")
+    assert _keychain.no_keychain_env() == {}
