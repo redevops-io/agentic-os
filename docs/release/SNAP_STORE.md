@@ -1,16 +1,29 @@
-# Snap Store packaging of Agentic Apps R0-prime (private draft, nothing submitted)
+# Snap Store packaging of Agentic Apps R0-prime (`railsapps`, edge channel)
 
 Purpose: say exactly what the Snap Store package is, what the store restricts, which parts of the app need which interface, and
-which steps only the owner can take with the real Snap Store account. Nothing in this document or in `snap/` has been registered,
-uploaded, reviewed or released. The product is a private candidate; passing a snap build or the store review tools is not a release
-and not a statement that anything is cleared.
+which steps only the owner can take with the real Snap Store account. Passing a snap build or the store review tools is not a
+release and not a statement that anything is cleared.
 
-Status of the evidence: built and run in a disposable Ubuntu 24.04 LTS **aarch64** VM (Lima, Apple Virtualization) only. The
-amd64 snap has not been built or run anywhere.
+## Store status and grade
+
+* Name: `railsapps`, registered by the owner (section 7).
+* Published: the **edge** channel only. The public channel map lists version `0.1.7` for `amd64` (revision 5) and `arm64`
+  (revision 6), both uploaded on 2026-11-30 by `.github/workflows/snap-railsapps.yml` (run 46347113245). Those two revisions
+  were built with `grade: devel`. Nothing is on the beta, candidate or stable channels.
+* Grade: `snap/snapcraft.yaml` has `grade: stable` (owner decision 2026-12-06, "Switch to stable"), pinned by
+  `tests/test_snap_packaging.py`. The grade only decides which channels the Store accepts a revision on; the Store refuses a
+  `devel` revision on candidate and stable. The first revision built after this change is the first one that can be promoted.
+* Promotion: the workflow uploads to edge and nothing else. Moving a revision to candidate or stable is the owner's own
+  `snapcraft release railsapps <revision> <channel>`, once per architecture (each architecture has its own revision). Stable
+  follows the desktop GA promotion, with the owner's go.
+
+Status of the evidence: section 6 was built and run in a disposable Ubuntu 24.04 LTS **aarch64** VM (Lima, Apple Virtualization).
+Both architectures are now built by `.github/workflows/snap-railsapps.yml`, and the `amd64` revision was run on real hardware
+(section 6, update of 2026-11-19).
 
 ## 1. What the snap contains
 
-`snap/snapcraft.yaml` (core24, `confinement: strict`, `grade: devel`):
+`snap/snapcraft.yaml` (core24, `confinement: strict`, `grade: stable`):
 
 * one part, `app`, that runs the same pinned pipeline as the `.deb` (`packaging/build-wheelhouse.sh`, `build-sidecar.sh`,
   `build-notices.sh`, `build-sidecar.sh` again with the Licenses folder, `stage-sidecar.sh`, `build-launcher.sh` with
@@ -170,8 +183,9 @@ available for this check; the CI build/review-tools/install-remove smoke test pa
 exercises the GUI). Reading the two results together, the most likely explanation is that SNAP-D1 was specific to the original
 Lima VM's Apple Virtualization Framework rendering path for a nested aarch64 Linux guest, not a property of strict confinement,
 WebKitGTK's sandbox, or the snap packaging itself - but this is not proven for `arm64`, only for `amd64` on real hardware. The
-snap is not re-classified as shippable on this evidence alone: `grade: devel` stays, and a real GUI test on `arm64` hardware
-(or at least a non-Apple-Virtualization arm64 VM) is the next step before upgrading this finding further.
+snap is not re-classified as shippable on this evidence alone: a real GUI test on `arm64` hardware (or at least a
+non-Apple-Virtualization arm64 VM) is the next step before upgrading this finding further. (The grade moved to `stable` on
+2026-12-06 by owner decision; that changes which channels accept a revision, not this finding.)
 
 Uninstall (`snap remove`): processes gone, desktop file removed, `~/snap/agentic-apps-r0-prime` removed and an automatic snapshot of
 its data saved (`snap saved`; `snap forget` deletes it, `snap remove --purge` skips it). Left on the system: the content snaps
@@ -197,14 +211,16 @@ The amd64 snap, the Wayland session, a real GPU, `snap refresh` from a store cha
 7. Resolve the distribution gate before any non-private build: every distribution-blocking decision in `packaging/distribution-gate.json`
    is OPEN (18 of the 21 decisions block distribution, all OPEN; D-LIC-13 includes the missing licence texts for libgcc_s, libstdc++ and the
    system WebKitGTK that the Linux build reports in `NOTICES_MISSING.md`) and `REDEVOPS_DISTRIBUTION_BUILD` builds are refused while any is OPEN.
-8. Upload (`snapcraft upload`), choose channels (`edge` first), set `grade: stable` only for a stable/candidate release, and answer
-   store review. The store review tools run automatically on upload; manual review is triggered by privileged interfaces, classic
+8. Upload (`snapcraft upload`) and answer store review. **UPDATE: edge uploads run from `.github/workflows/snap-railsapps.yml`
+   (0.1.7 on 2026-11-30); `grade: stable` is set (2026-12-06).** Candidate/stable promotion is the owner's
+   `snapcraft release` per architecture; stable only after the desktop GA promotion, with the owner's go. The store review tools run automatically on upload; manual review is triggered by privileged interfaces, classic
    confinement or a name claim.
 9. Own the update cadence: every push to a tracked channel is delivered to users automatically.
 10. Signing: the Snap Store signs the delivered snap itself. This does not replace the platform signing decisions for the other
     packages and does not make the `.deb`/AppImage trustworthy outside the store.
 
-Nothing was uploaded, registered, released or reviewed by the store; the output in section 6 is from the local review tools only.
+The output in section 6 is from the local review tools only; the Store's own upload checks apply to the edge revisions listed in
+"Store status and grade".
 
 ## 8. The Apps screen: checkable business-apps install (O-SNAP-2, applied 2026-11-20)
 

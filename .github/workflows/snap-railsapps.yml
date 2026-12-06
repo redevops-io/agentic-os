@@ -7,8 +7,9 @@
 # the GUI itself may not render for an end user. This workflow verifies buildability, local review-tools acceptance
 # and installability; it does NOT verify the GUI renders (no GPU/Xvfb desktop session on a GitHub-hosted runner
 # reproduces that check meaningfully). The required confirmation phrase names this explicitly so a dispatch cannot
-# happen by accident without that context. `grade: devel` in snap/snapcraft.yaml means the Store itself refuses this
-# package on the stable/candidate channels regardless: --release is always edge here.
+# happen by accident without that context. --release is always edge here. snap/snapcraft.yaml has `grade: stable`
+# (owner decision 2026-12-06), so the Store would accept a revision on candidate/stable, but promoting one there is
+# the owner's own `snapcraft release` per architecture, never this workflow.
 #
 # Credentials: SNAPCRAFT_STORE_CREDENTIALS (an exported `snapcraft export-login` token) must exist as a GitHub
 # Actions secret on this repository, created by the owner from their own already-authenticated Snap Store session.
@@ -133,7 +134,7 @@ jobs:
         if: env.publish_skipped != '1'
         run: sudo snap install snapcraft --classic
 
-      - name: "Upload each architecture's snap to the edge channel ONLY (grade: devel refuses stable/candidate anyway)"
+      - name: "Upload each architecture's snap to the edge channel ONLY (candidate/stable promotion is the owner's snapcraft release)"
         if: env.publish_skipped != '1'
         env:
           SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
@@ -150,6 +151,6 @@ jobs:
         run: |
           {
             echo "### railsapps $TAG"
-            echo "- channel: edge (grade: devel; stable/candidate refused by the Store)"
+            echo "- channel: edge (grade: stable; candidate/stable promotion is the owner's snapcraft release, not this workflow)"
             echo "- known defect at upload time: SNAP-D1, launcher window blank under strict confinement (docs/release/SNAP_STORE.md section 6) - not re-verified by this workflow"
           } >> "$GITHUB_STEP_SUMMARY"
