@@ -14,19 +14,51 @@ by `init`, logged, or written into shell rc files.
 
 ## Where each secret is stored
 
-Read precedence: process env > secrets file > OS keyring > Vault (if configured). `init` skips a secret found in any.
+Where `init` looks: process env > secrets file > OS keyring > Vault (if configured). `init` skips a secret found in any.
+What the running platform uses is the stored value (secrets file, keyring or Vault); the environment variable only when nothing is
+stored (see "In the running process").
 
 | Platform | Primary store | Shell / process availability | Extra |
 |---|---|---|---|
 | Linux | `~/.config/redevops/secrets.env` (dir 0700, file 0600) | managed block in `~/.bashrc` that *sources* the file | Secret Service keyring mirror (if `keyring` installed) |
 | macOS | same path | managed block in `~/.zshrc` (and `~/.bash_profile` if present) | Keychain mirror |
-| Windows | `%APPDATA%\redevops\secrets.env` (ACL: current user) | user-level environment variables | Credential Manager mirror |
+| Windows | `%APPDATA%\redevops\secrets.env` (ACL: current user) | none: no user-level environment variable (see below) | Credential Manager mirror |
 | Vault / cloud | KV v2 mount `vibexgen`, path `agentic-os/stack` (overrides `VAULT_MOUNT`, `REDEVOPS_VAULT_PATH`) | fetch at deploy time | selected when `VAULT_ADDR` + `VAULT_TOKEN` are set, or `--backend vault`; only missing keys are added, other keys are kept; if Vault is unreachable `init` fails (no local fallback) |
 | Containers | pass the file: `docker compose --env-file ~/.config/redevops/secrets.env up -d` | never generated inside a container | every operator needs the same approval secret |
 
 Override the file location with `REDEVOPS_SECRETS_FILE`. The rc block is bounded by
 `# >>> redevops secrets (managed) >>>` / `# <<< redevops secrets (managed) <<<`; the rc file is backed up once to
 `<rc>.bak-redevops`. Skip it with `--no-shell-profile`.
+
+### In the running process
+
+The start-up hook (`ensure_secrets`, run by `agentic-os up` and the hosted `agentic-os-projects`) reads each managed
+secret from the store and keeps it in the process's memory. It does not put it into the process environment, so a child
+process does not inherit it from this process. Code in the process reads a managed secret by name with
+`agentic_os.secrets.bootstrap.managed_secret(NAME)`: the stored value (resolved at start-up, else the secrets file read
+now), else the environment variable when nothing is stored (a container that receives the secret from its deployment).
+An environment variable that differs from the stored value (a stale copy, an old export) is ignored, and logged once by
+name. The approval signer, the production profile check, the products client and the operator Basic-auth gates
+(`app_kit.route_authz` and the apps' own gates) read them this way. A launcher that needs them in a
+child names them: `agentic-os up` gives `docker compose` the managed secrets explicitly
+(`managed_environment()`), because the compose files interpolate them.
+
+On Linux and macOS, the managed block that `init` adds to `~/.bashrc` / `~/.zshrc` still exports the secrets file into
+every interactive shell (`set -a; . secrets.env`), so a program started from such a shell, `agentic-os up` and its
+children included, has the managed secrets in its environment. The block is unchanged for now; `init --no-shell-profile`
+skips it, and deleting the bounded block from the rc file removes it. Either way, any program running as the same user
+can read the secrets file itself: keeping the values out of an environment closes inheritance, not access.
+
+### Windows: no user environment variables
+
+Earlier versions also wrote each generated secret into a user-level environment variable, which every program the user
+starts inherits. `init` and `rotate` no longer do. The start-up hook removes the variables those versions wrote, and
+`agentic-os secrets migrate-env` does the same on demand, under one rule: a variable is removed only when its value
+equals the value this host keeps (secrets file, Credential Manager or Vault), so a variable you set yourself is never
+removed; each removal is checked by reading the variable back. The command and the log say, per secret, `removed`,
+`kept` (with the reason and the PowerShell line that removes it by hand) or `failed`. Programs that are already
+running keep their copy until they restart. `rotate` removes the old value's variable the same way, because it would
+otherwise override the new value for every program started later.
 
 ## A host whose secrets are rendered from Vault
 
@@ -45,6 +77,7 @@ agentic-os secrets list                 # name, present, where, valid / weak rea
 agentic-os secrets get NAME [--decode] [--as-header]
 agentic-os secrets rotate NAME [--yes]
 agentic-os secrets push [--to vault] [--only NAME ...] [--dry-run] [--yes]
+agentic-os secrets migrate-env          # Windows: remove the user environment variables earlier versions wrote
 agentic-os secrets where
 ```
 
@@ -56,11 +89,11 @@ agentic-os secrets where
 - Raw equivalents: Linux/macOS `grep '^NAME=' ~/.config/redevops/secrets.env`; Vault
   `vault kv get -mount=vibexgen -field=NAME agentic-os/stack`; macOS
   `security find-generic-password -s redevops -a NAME -w`; Windows PowerShell
-  `[Environment]::GetEnvironmentVariable('NAME','User')` or Credential Manager (service `redevops`).
+  `Select-String '^NAME=' $env:APPDATA\redevops\secrets.env` or Credential Manager (service `redevops`).
 
 ## Override with your own value
 
-Export it before the first start (env is respected, never replaced), or edit the `NAME=value` line in the secrets
+Export it before the first start (`init` keeps it and stores nothing for that name), or edit the `NAME=value` line in the secrets
 file, or `vault kv patch -mount=vibexgen agentic-os/stack NAME=value`. Then restart the services using it and check
 `agentic-os secrets list` (it flags values that are too short or contain `demo-only`).
 
@@ -82,6 +115,9 @@ approval secret: `export AGENTIC_OS_APPROVAL_SECRET=...; agentic-os secrets push
 - `AGENTIC_OS_APPROVAL_SECRET`: must be identical on the runtime and **all** operators; restart them all. Tokens
   minted with the old value stop verifying.
 - `OUTREACH_BASIC_AUTH`: update every caller of the real actions; restart revenue-agent and console.
+- Windows: when a User environment variable of that name exists, `rotate` first removes it (only when it holds the
+  stored value, checked by reading it back). If it holds another value, or cannot be removed, nothing is rotated and the
+  command fails naming the variable: that variable would override the new value for every program started later.
 - `PERMISSIONS_ADMIN_KEY`: restart `permissions-api`/control-plane; update admin clients holding the old key.
 
 ## Back up
@@ -141,7 +177,8 @@ Tests: `tests/test_read_secret_tenant.py`, `tests/test_credential_gate_shipped_p
 ## What a child process inherits
 
 A child process started with Python's `subprocess` receives the parent's whole environment unless the launch passes `env=`. The platform's
-own secrets are in that environment once `ensure_secrets` has exported them, and so is anything the user or the service manager set.
+managed secrets are not in that environment (`ensure_secrets` keeps them in memory, see "In the running process"), but anything the user or
+the service manager set is.
 
 `agentic_os._platform.child_env.child_environment()` builds a child's environment from an allowlist of names instead of a copy: `PATH`, `HOME`,
 the temporary directory, the locale and time zone, the XDG base directories and, on Windows, the system variables a process needs to start.

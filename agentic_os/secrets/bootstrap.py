@@ -2,15 +2,22 @@
 
 Precedence when reading: process env > secrets file > OS keyring > Vault (if configured). ``init`` skips any
 secret present in any of them and NEVER overwrites an existing value. Values are never logged or printed here.
+
+The values are never exported into this process's environment (``os.environ``) or, on Windows, into the user's
+environment variables: a consumer in this process reads one by name with ``managed_secret``, and a child process that
+needs one receives it explicitly from its launcher (``managed_environment``). ``migrate_windows_user_env`` removes the
+User environment variables that earlier versions wrote on Windows.
 """
 from __future__ import annotations
 
 import base64
+import hmac
 import logging
 import os
 import re
 import subprocess
 import sys
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
@@ -219,6 +226,22 @@ def _default_runner(argv: List[str], env: Optional[Mapping[str, str]]) -> int:
     return subprocess.run(argv, env=child_environment(extra=dict(env or {})), capture_output=True, timeout=30).returncode
 
 
+def _windows_user_env(name: str) -> Optional[str]:
+    """The value of the User environment variable ``name`` (HKCU\\Environment), or None when there is none. Windows only."""
+    try:
+        import winreg  # noqa: PLC0415
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as key:
+            value, _ = winreg.QueryValueEx(key, name)
+        return str(value)
+    except (ImportError, OSError):
+        return None
+
+
+#: removes one User environment variable (name in RDV_N, never on the command line) and tells running programs
+_REMOVE_USER_ENV = ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                    "[Environment]::SetEnvironmentVariable($env:RDV_N,$null,'User')"]
+
+
 def _default_keyring() -> Any:
     if os.environ.get("REDEVOPS_SECRETS_NO_KEYRING") == "1":
         return None
@@ -245,6 +268,7 @@ class Bootstrap:
     vault_transport: Optional[Callable] = None
     runner: Callable = _default_runner
     home: Optional[Path] = None
+    user_env: Callable[[str], Optional[str]] = _windows_user_env
 
     def __post_init__(self) -> None:
         self.plat = _platform(self.platform)
@@ -359,12 +383,8 @@ class Bootstrap:
                     merged.setdefault(k, v)
                 self.vault().write(merged)
             else:
+                # the file only: no User environment variable on Windows (every process of the user would inherit it)
                 _write_file_values(self.file, fresh, self.plat == "windows", self.runner)
-                if self.plat == "windows":
-                    for k, v in fresh.items():
-                        self.runner(["powershell", "-NoProfile", "-NonInteractive", "-Command",
-                                     "[Environment]::SetEnvironmentVariable($env:RDV_N,$env:RDV_V,'User')"],
-                                    {"RDV_N": k, "RDV_V": v})
                 self._mirror_keyring(fresh)
         for r in results:
             if r.status == "generated":
@@ -388,6 +408,54 @@ class Bootstrap:
                 self.keyring.set_password(KEYRING_SERVICE, k, v)
             except Exception:  # noqa: BLE001
                 log.debug("keyring mirror skipped for %s", k)
+
+    # -- Windows: the User environment variables earlier versions wrote
+    def _stored(self, name: str) -> Optional[str]:
+        """The value this host keeps for ``name`` (secrets file, keyring, Vault), ignoring the process environment."""
+        try:
+            vd = self.vault().read() if self.vault_configured() else None
+        except SecretsError:
+            vd = None
+        hits = [v for src, v in self.locate([name], vd)[name] if src != "env"]
+        return hits[0] if hits else None
+
+    def _remove_user_env(self, name: str, expected: Optional[str]) -> Dict[str, str]:
+        """Remove the User environment variable ``name`` when its value is ``expected`` (the value agentic-os wrote), and
+        check that it is gone. Returns {"name", "result", "message"}; result is removed | kept | failed | absent."""
+        current = self.user_env(name)
+        if current is None:
+            return {"name": name, "result": "absent", "message": f"{name}: no User environment variable"}
+        if not expected:
+            return {"name": name, "result": "kept", "message": (
+                f"{name}: a User environment variable exists but this host keeps no value to compare it with, so it was left "
+                f"in place. Every program you start inherits it. If agentic-os wrote it, remove it with "
+                f"[Environment]::SetEnvironmentVariable('{name}', $null, 'User') after storing the value "
+                f"(`agentic-os secrets init`).")}
+        if not hmac.compare_digest(current.encode(), expected.encode()):
+            return {"name": name, "result": "kept", "message": (
+                f"{name}: the User environment variable holds a different value from the one this host keeps, so it was not "
+                f"written by agentic-os and was left in place. It overrides the stored value for every program you start; "
+                f"remove it with [Environment]::SetEnvironmentVariable('{name}', $null, 'User') unless you set it on purpose.")}
+        try:
+            self.runner(list(_REMOVE_USER_ENV), {"RDV_N": name})
+        except (OSError, subprocess.SubprocessError):
+            pass                                            # the read-back below decides, and reports a failure
+        if self.user_env(name) is not None:
+            return {"name": name, "result": "failed", "message": (
+                f"{name}: the User environment variable could not be removed; remove it with "
+                f"[Environment]::SetEnvironmentVariable('{name}', $null, 'User')")}
+        return {"name": name, "result": "removed", "message": (
+            f"{name}: removed the User environment variable an earlier version wrote (the value stays in {self.file}). "
+            "Programs that are already running keep their copy until they restart.")}
+
+    def migrate_windows_user_env(self) -> List[Dict[str, str]]:
+        """Remove the User environment variables that earlier versions wrote for the managed secrets, each only when its
+        value equals the value this host keeps (so a variable the user set is never removed), and check each removal.
+        Returns one row per managed secret that has such a variable; [] on other platforms."""
+        if self.plat != "windows":
+            return []
+        rows = [self._remove_user_env(name, self._stored(name)) for name in MANAGED]
+        return [r for r in rows if r["result"] != "absent"]
 
     # -- push (local -> Vault, add-only)
     def push(self, only=None, dry_run: bool = False, attempts: int = 3) -> Dict[str, Any]:
@@ -433,6 +501,12 @@ class Bootstrap:
         if not m:
             raise SecretsError(f"unknown managed secret '{name}'")
         new = m.generate()
+        if self.plat == "windows" and self.user_env(name) is not None:
+            # a User variable an earlier version wrote holds the current value and would override the new one for every
+            # program started later: remove it (checked by reading it back) before rotating, or rotate nothing
+            r = self._remove_user_env(name, self._stored(name))
+            if r["result"] != "removed":
+                raise SecretsError(f"{r['message']} {name} was not rotated.")
         if self.vault_authority() and not self.vault_configured():
             self._refuse_second_store()
         if self.vault_configured() and (self.vault_authority() or not read_secrets_file(self.file).get(name)):
@@ -442,10 +516,6 @@ class Bootstrap:
             b.write(merged)
         else:
             _write_file_values(self.file, {name: new}, self.plat == "windows", self.runner)
-            if self.plat == "windows":
-                self.runner(["powershell", "-NoProfile", "-NonInteractive", "-Command",
-                             "[Environment]::SetEnvironmentVariable($env:RDV_N,$env:RDV_V,'User')"],
-                            {"RDV_N": name, "RDV_V": new})
         if self._kr_get(name):
             self._mirror_keyring({name: new})
         return new
@@ -472,19 +542,73 @@ def basic_header(value: str) -> str:
     return "Authorization: Basic " + base64.b64encode(value.encode()).decode()
 
 
+# ── the values this process uses (in memory, never exported) ─────────────────────────────────────────
+
+_RESOLVED: Dict[str, str] = {}
+_RESOLVED_LOCK = threading.Lock()
+_MISMATCH_WARNED: set = set()
+
+
+def managed_secret(name: str, environ: Optional[Mapping[str, str]] = None) -> str:
+    """The value of the managed secret ``name`` for a consumer in this process, or "" when none is configured.
+
+    The stored value wins: the one ``ensure_secrets`` resolved at start-up (secrets file, keyring or Vault), else the
+    secrets file read now. The environment variable (``environ``, default ``os.environ``) is used only when nothing is
+    stored, as in a container that receives the secret from its deployment. An environment variable that differs from
+    the stored value (a stale copy, for example a Windows User variable an earlier version wrote) is ignored and logged
+    once by name. The value is returned to the caller and never written into the environment."""
+    env = os.environ if environ is None else environ
+    with _RESOLVED_LOCK:
+        stored = _RESOLVED.get(name, "")
+    stored = stored or read_secrets_file().get(name, "")
+    current = env.get(name, "")
+    if stored:
+        if current and not hmac.compare_digest(current.encode(), stored.encode()) and name not in _MISMATCH_WARNED:
+            _MISMATCH_WARNED.add(name)
+            log.warning("%s: the environment variable differs from the stored value and is ignored (the stored value is "
+                        "used). Remove the variable, or change the value where it is stored (docs/SECRETS.md).", name)
+        return stored
+    return current
+
+
+def managed_environment(names=None) -> Dict[str, str]:
+    """{name: value} of the managed secrets that have a value (``names``, default every managed secret), for a launcher
+    that passes them to one child process explicitly (for example ``docker compose``, which interpolates them)."""
+    out: Dict[str, str] = {}
+    for name in (names or MANAGED):
+        value = managed_secret(name)
+        if value:
+            out[name] = value
+    return out
+
+
 def ensure_secrets(**kw: Any) -> Optional[Dict[str, Any]]:
-    """Entrypoint hook: init once, non-fatally. Exports file/vault values into this process's env (never
-    overriding existing env). Disabled with REDEVOPS_SECRETS_AUTO=0."""
+    """Entrypoint hook: init once, non-fatally, and keep the resolved values in this process's memory for
+    ``managed_secret``. Nothing is exported into the environment. On Windows, removes the User environment variables
+    that earlier versions wrote (``Bootstrap.migrate_windows_user_env``) and logs what it did. Disabled with
+    REDEVOPS_SECRETS_AUTO=0."""
     if os.environ.get("REDEVOPS_SECRETS_AUTO", "1") == "0":
         return None
     try:
         b = Bootstrap(**kw)
         res = b.init()
         for name in MANAGED:
-            if not os.environ.get(name):
-                val, _ = b.resolve(name)
-                if val:
-                    os.environ[name] = val
+            val = b._stored(name)                           # file, keyring or Vault; never the environment
+            if val:
+                with _RESOLVED_LOCK:
+                    _RESOLVED[name] = val
+        for row in b.migrate_windows_user_env():
+            if row["result"] == "removed":
+                # this process inherited the variable at start: drop that copy too, so no child inherits it (the value
+                # stays available to this process through managed_secret)
+                stored = b._stored(row["name"])
+                if stored and hmac.compare_digest(os.environ.get(row["name"], "").encode(), stored.encode()):
+                    with _RESOLVED_LOCK:
+                        _RESOLVED[row["name"]] = stored
+                    os.environ.pop(row["name"], None)
+                log.info("%s", row["message"])
+            else:
+                log.warning("%s", row["message"])
         log.info("redevops secrets ready (%s)", res["location"])
         return res
     except Exception as e:  # noqa: BLE001

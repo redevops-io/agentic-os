@@ -66,6 +66,10 @@ def _read_secret(path: str, env: str = "") -> str:
         except OSError:
             return ""
     if env:
+        from agentic_os.secrets.managed import MANAGED  # noqa: PLC0415
+        if env in MANAGED:                               # a managed secret is never in os.environ: read it by name
+            from agentic_os.secrets.bootstrap import managed_secret  # noqa: PLC0415
+            return managed_secret(env).strip()
         return os.environ.get(env, "").strip()
     return ""
 

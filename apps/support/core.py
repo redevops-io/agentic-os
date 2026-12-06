@@ -23,6 +23,7 @@ from typing import Callable
 import httpx
 
 from agentic_os.mission.operator_sdk import pending_approval
+from agentic_os.secrets.bootstrap import managed_secret as _managed_secret   # the managed secret is never in os.environ
 
 # ── config (env; seed.py writes agents/support/.env) ─────────────────────────
 # Idempotent .env load so this module is self-sufficient when imported by the operator
@@ -60,7 +61,7 @@ SUBTITLE = "Front-line support that drafts, resolves, and escalates on a real Ch
 # OPERATOR_BASIC_AUTH, or OUTREACH_BASIC_AUTH, as ``user:pass``). Unset/malformed credential => nobody is the
 # operator (fail closed). LLM / console tool calls never pass through here, so they can never be approved.
 def _operator_credential() -> str:
-    combo = os.environ.get("OPERATOR_BASIC_AUTH") or os.environ.get("OUTREACH_BASIC_AUTH") or ""
+    combo = os.environ.get("OPERATOR_BASIC_AUTH") or _managed_secret("OUTREACH_BASIC_AUTH")
     user, sep, pw = combo.partition(":")
     return combo if (sep and user and pw) else ""
 

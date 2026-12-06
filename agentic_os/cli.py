@@ -110,11 +110,21 @@ def _secrets_cmd(args, b=None, stdin_tty=None) -> int:
                     return 2
             r = b.push(args.only)
             print(f"  pushed {len(r['added'])} key(s) to {r['location']}: {', '.join(r['added']) or '-'}")
+        elif args.scmd == "migrate-env":
+            if b.plat != "windows":
+                print("  nothing to do: only Windows installs wrote the managed secrets into User environment variables")
+                return 0
+            rows = b.migrate_windows_user_env()
+            if not rows:
+                print("  nothing to do: no managed secret is in a User environment variable")
+            for row in rows:
+                print(f"  {row['result']:8} {row['message']}")
+            return 1 if any(r["result"] == "failed" for r in rows) else 0
         elif args.scmd == "where":
             f = b.file
             print(f"  secrets file : {f}   (compose: --env-file {f})")
             print(f"  read it      : grep '^NAME=' {f}" if b.plat != "windows" else
-                  f"  read it      : Select-String '^NAME=' {f}  |  [Environment]::GetEnvironmentVariable('NAME','User')")
+                  f"  read it      : Select-String '^NAME=' {f}")
             print("  vault        : vault kv get -field=NAME <mount>/<REDEVOPS_VAULT_PATH>  (default vibexgen/agentic-os/stack; VAULT_MOUNT=vibexgen)")
             if b.plat == "macos":
                 print("  keychain     : security find-generic-password -s redevops -a NAME -w")
@@ -317,6 +327,7 @@ def main(argv: list[str] | None = None) -> int:
     sp_.add_argument("--only", nargs="+", metavar="NAME")
     sp_.add_argument("--dry-run", action="store_true")
     sp_.add_argument("--yes", action="store_true")
+    ss.add_parser("migrate-env", help="Windows: remove the User environment variables earlier versions wrote (only when the value matches)")
     ss.add_parser("where", help="platform locations and fetch commands")
     args = p.parse_args(argv)
 

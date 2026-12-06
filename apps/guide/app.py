@@ -24,6 +24,8 @@ import os
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
+from agentic_os.secrets.bootstrap import managed_secret as _managed_secret   # the managed secret is never in os.environ
+
 # --- config ------------------------------------------------------------------
 # The redevops-rag corpus, RBAC filter, retrieval + walkthrough all live in core.py
 # (pure — no web / context-runtime deps) so the Mission Runtime operator can invoke them
@@ -50,7 +52,7 @@ def _strip_approval(obj):
 
 # --- server-side role derivation (the request's `role` is only a REQUEST, never a credential) -------------
 def _operator_credential() -> str:
-    return os.environ.get("OPERATOR_BASIC_AUTH") or os.environ.get("OUTREACH_BASIC_AUTH") or ""
+    return os.environ.get("OPERATOR_BASIC_AUTH") or _managed_secret("OUTREACH_BASIC_AUTH")
 
 
 def _is_operator(request: Request) -> bool:

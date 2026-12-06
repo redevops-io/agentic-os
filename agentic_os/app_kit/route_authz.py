@@ -244,7 +244,8 @@ def operator_credential() -> tuple:
     user = os.environ.get("OPERATOR_BASIC_AUTH_USER", "")
     pw = os.environ.get("OPERATOR_BASIC_AUTH_PASS", "")
     if not (user and pw):
-        combo = os.environ.get("OPERATOR_BASIC_AUTH") or os.environ.get("OUTREACH_BASIC_AUTH") or ""
+        from agentic_os.secrets.bootstrap import managed_secret  # noqa: PLC0415  (the managed secret is never in os.environ)
+        combo = os.environ.get("OPERATOR_BASIC_AUTH") or managed_secret("OUTREACH_BASIC_AUTH")
         user, _, pw = combo.partition(":")
     return user, pw
 

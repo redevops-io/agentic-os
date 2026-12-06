@@ -141,8 +141,9 @@ def test_windows_runner_and_file(tmp_path):
     b.init()
     assert b.file == tmp_path / "AppData/redevops/secrets.env"
     assert any(a[0] == "icacls" for a, _ in calls)
-    ps = [(a, e) for a, e in calls if a[0] == "powershell"]
-    assert {e["RDV_N"] for _, e in ps} == set(NAMES)
+    # no User environment variable is written (every process of the user would inherit it): the file only
+    assert not [a for a, _ in calls if a[0] == "powershell"]
+    assert set(fileof(b)) == set(NAMES)
     vals = set(fileof(b).values())
     assert all(v not in " ".join(a) for a, _ in calls for v in vals)  # never on argv
     assert not (tmp_path / ".bashrc").exists()
@@ -246,7 +247,8 @@ def test_cli_get_decode_b64_name(tmp_path, monkeypatch, capsys):
 def test_rotate_requires_confirmation(tmp_path, monkeypatch, capsys):
     run(tmp_path, monkeypatch, ["secrets", "init", "--no-shell-profile"], capsys)
     old = bs.read_secrets_file(tmp_path / "s.env")[TWENTY]
-    monkeypatch.setattr("sys.stdin", open(os.devnull))  # not a TTY
+    import io
+    monkeypatch.setattr("sys.stdin", io.StringIO())  # not a TTY (on Windows the NUL device reports a TTY)
     rc, o = run(tmp_path, monkeypatch, ["secrets", "rotate", TWENTY], capsys)
     assert rc == 2 and "sessions" in o.out and bs.read_secrets_file(tmp_path / "s.env")[TWENTY] == old
     rc, o = run(tmp_path, monkeypatch, ["secrets", "rotate", TWENTY, "--yes"], capsys)
@@ -254,7 +256,7 @@ def test_rotate_requires_confirmation(tmp_path, monkeypatch, capsys):
     assert rc == 0 and new != old and new not in o.out
 
 
-def test_approval_reads_file_when_env_unset_and_prefers_env(tmp_path, monkeypatch):
+def test_approval_reads_the_stored_value_and_the_environment_only_when_nothing_is_stored(tmp_path, monkeypatch):
     f = tmp_path / "s.env"
     f.write_text(f"{APPROVAL}={'a' * 40}\n")
     monkeypatch.setenv("REDEVOPS_SECRETS_FILE", str(f))
@@ -263,11 +265,12 @@ def test_approval_reads_file_when_env_unset_and_prefers_env(tmp_path, monkeypatc
     tok = approval.mint_approval_token(operator="o", capability="c", mission_id=None, node_id=None,
                                        inputs={}, marker={"ok": 1})
     assert tok and approval.verify_approval_token(None, tok, operator="o", capability="c", inputs={})
-    monkeypatch.setenv(APPROVAL, "b" * 40)
+    monkeypatch.setenv(APPROVAL, "b" * 40)                 # a stale or stray variable does not override the stored value
+    assert approval._secret_bytes() == b"a" * 40
+    f.unlink()                                             # nothing stored (a container): the environment is used
     assert approval._secret_bytes() == b"b" * 40
     assert approval.verify_approval_token(None, tok, operator="o", capability="c", inputs={}) is None
     monkeypatch.delenv(APPROVAL)
-    f.unlink()
     assert approval._secret_bytes() == b""
 
 

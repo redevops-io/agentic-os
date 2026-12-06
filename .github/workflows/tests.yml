@@ -182,3 +182,10 @@ jobs:
       - name: The Today item detail, on Windows
         timeout-minutes: 10
         run: python -m pytest -v -p no:cacheprovider -rfEs -o faulthandler_timeout=120 tests/test_today_item_detail.py
+      # the real User environment (HKCU\Environment of this throwaway runner, synthetic values): no managed secret is written
+      # there, and the migration removes the ones earlier versions wrote, only when the value matches, and reads them back
+      - name: The managed secrets stay out of the User environment, on Windows
+        timeout-minutes: 8
+        env:
+          RDO_WINDOWS_USER_ENV_TEST: "1"
+        run: python -m pytest -v -p no:cacheprovider -rfEs -o faulthandler_timeout=120 tests/test_managed_secrets_not_exported.py tests/test_secrets_bootstrap.py

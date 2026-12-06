@@ -27,6 +27,8 @@ from typing import Callable
 
 import httpx
 
+from agentic_os.secrets.bootstrap import managed_secret as _managed_secret   # the managed secret is never in os.environ
+
 # ── config (env; .env loaded idempotently so this module is self-sufficient when
 # imported by the operator without the FastAPI app running its own loader first) ──
 _ENV_FILE = Path(__file__).resolve().parent / ".env"
@@ -88,7 +90,7 @@ GenText = Callable[..., "str | None"]
 def _operator_credential() -> str:
     """The operator Basic credential (``user:pass``) from OPERATOR_BASIC_AUTH / OUTREACH_BASIC_AUTH;
     unset or malformed => "" (nobody is the operator; fail closed)."""
-    combo = os.environ.get("OPERATOR_BASIC_AUTH") or os.environ.get("OUTREACH_BASIC_AUTH") or ""
+    combo = os.environ.get("OPERATOR_BASIC_AUTH") or _managed_secret("OUTREACH_BASIC_AUTH")
     user, sep, pw = combo.partition(":")
     return combo if (sep and user and pw) else ""
 

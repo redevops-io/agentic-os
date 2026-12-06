@@ -14,13 +14,13 @@ Categories: `read-only-state` (reads state, writes nothing observable) / `writes
 | `lead_queue` | agentic-crm | read | read-only-state | apps/agentic-crm/app.py:368 | no | classified by reading the code (AI-assisted review, 2026-10; not an external audit) |
 | `pipeline_summary` | agentic-crm | read | read-only-state | apps/agentic-crm/app.py:275 | no | classified by reading the code (AI-assisted review, 2026-10; not an external audit) |
 | `stage_breakdown` | agentic-crm | read | read-only-state | apps/agentic-crm/app.py:367 | no | classified by reading the code (AI-assisted review, 2026-10; not an external audit) |
-| `data_map` | agentic-privacy | read | read-only-state | apps/agentic-privacy/app.py:381 | no | classified by reading the code (AI-assisted review, 2026-10; not an external audit) |
-| `list_requests` | agentic-privacy | read | read-only-state | apps/agentic-privacy/app.py:380 | no | classified by reading the code (AI-assisted review, 2026-10; not an external audit) |
+| `data_map` | agentic-privacy | read | read-only-state | apps/agentic-privacy/app.py:383 | no | classified by reading the code (AI-assisted review, 2026-10; not an external audit) |
+| `list_requests` | agentic-privacy | read | read-only-state | apps/agentic-privacy/app.py:382 | no | classified by reading the code (AI-assisted review, 2026-10; not an external audit) |
 | `privacy.access` | agentic-privacy | write | launches external process or network | apps/agentic-privacy/operator.py:55 | no | classified by reading the code (AI-assisted review, 2026-10; not an external audit) |
 | `privacy.delete` | agentic-privacy | delete | launches external process or network | apps/agentic-privacy/operator.py:30 | yes | classified by reading the code (AI-assisted review, 2026-10; not an external audit) |
 | `privacy.intake` | agentic-privacy | write | public intake: unauthenticated by design | apps/agentic-privacy/operator.py:45 | no | classified by reading the code (AI-assisted review, 2026-10; not an external audit) |
 | `privacy.retention` | agentic-privacy | read | read-only-state | apps/agentic-privacy/operator.py:78 | no | classified by reading the code (AI-assisted review, 2026-10; not an external audit) |
-| `privacy_summary` | agentic-privacy | read | read-only-state | apps/agentic-privacy/app.py:300 | no | classified by reading the code (AI-assisted review, 2026-10; not an external audit) |
+| `privacy_summary` | agentic-privacy | read | read-only-state | apps/agentic-privacy/app.py:302 | no | classified by reading the code (AI-assisted review, 2026-10; not an external audit) |
 | `billing.cancel_subscription` | billing | delete | launches external process or network | apps/billing/operator.py:108 | yes | classified by reading the code (AI-assisted review, 2026-10; not an external audit) |
 | `billing.create_subscription` | billing | write | launches external process or network | apps/billing/operator.py:103 | yes | classified by reading the code (AI-assisted review, 2026-10; not an external audit) |
 | `billing.dunning` | billing | write | launches external process or network | apps/billing/operator.py:80 | yes | classified by reading the code (AI-assisted review, 2026-10; not an external audit) |
