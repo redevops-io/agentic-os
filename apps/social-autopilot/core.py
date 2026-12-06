@@ -89,6 +89,11 @@ SUBTITLE = ("Create, schedule, and engage across social on a real Postiz core �
 
 
 # ── Postiz postgres client ───────────────────────────────────────────────────
+#: libpq settings psql may need from this process (TLS mode and certificates, timeouts); none holds a credential
+_PG_SETTINGS = ("PGSSLMODE", "PGSSLROOTCERT", "PGSSLCERT", "PGSSLKEY", "PGSSLCRL", "PGCONNECT_TIMEOUT", "PGAPPNAME",
+                "PGTZ", "PGCLIENTENCODING")
+
+
 def _psql(sql: str, timeout: float = 10.0) -> list[list[str]]:
     """Query the Postiz postgres over TCP; return rows as lists of strings.
     Uses tuples-only, field-separated output so we don't need a postgres driver.
@@ -98,7 +103,8 @@ def _psql(sql: str, timeout: float = 10.0) -> list[list[str]]:
     if err:
         _log.error("refusing to connect to Postiz postgres: %s", err)
         raise ConfigError(err)
-    env = child_environment(extra={"PGPASSWORD": PG_PASSWORD})      # the one credential psql needs, nothing else
+    # the one credential psql needs, and libpq's TLS and connection settings by name; nothing else
+    env = child_environment(passthrough=_PG_SETTINGS, extra={"PGPASSWORD": PG_PASSWORD})
     res = subprocess.run(
         ["psql", "-h", PG_HOST, "-p", str(PG_PORT), "-U", PG_USER, "-d", PG_DB,
          "-t", "-A", "-F", "\x1f", "-c", sql],

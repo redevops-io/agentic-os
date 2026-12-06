@@ -91,7 +91,13 @@ _DOCKER_NAMES = ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_
 
 
 def _docker_environment() -> dict:
-    return child_environment(extra={n: os.environ[n] for n in _DOCKER_NAMES if os.environ.get(n)})
+    extra = {n: os.environ[n] for n in _DOCKER_NAMES if os.environ.get(n)}
+    # docker over ssh (DOCKER_HOST=ssh://..., or a named context, which may be an ssh one) authenticates with the user's
+    # ssh agent: its socket is passed to this one launch by name
+    if (os.environ.get("DOCKER_HOST", "").startswith("ssh://") or os.environ.get("DOCKER_CONTEXT")) \
+            and os.environ.get("SSH_AUTH_SOCK"):
+        extra["SSH_AUTH_SOCK"] = os.environ["SSH_AUTH_SOCK"]
+    return child_environment(extra=extra)
 
 
 def _cscli(args: list[str]) -> tuple[int, str, str]:

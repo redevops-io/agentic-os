@@ -185,7 +185,7 @@ These launches use it:
 | `integrations.libreoffice_app` | `soffice` converting a document | nothing |
 | `app_kit.capability_inventory` | the per-app capability probe | `AGENTIC_OS_PERMISSIONS=off`, `PYTHONDONTWRITEBYTECODE`, `PYTHONPATH` |
 | `fleet` | `git clone` of a module repository | proxies and CA settings by name, `GIT_TERMINAL_PROMPT=0` (a credential helper configured in `~/.gitconfig` still applies) |
-| `mission.pair_real` | the PAIR installer and CLI | the names in `AGENTIC_OS_CHILD_ENV_PAIR` |
+| `mission.pair_real` | the PAIR installer and CLI | proxies and CA settings by name, and the names in `AGENTIC_OS_CHILD_ENV_PAIR` |
 | `mission.device_posture` | `tailscale status`, `nvidia-smi` | nothing |
 | `mission.runtime_meta` | `git rev-parse` for the build manifest | nothing |
 | `mission.compensation_runner` | `sysctl kern.boottime` (macOS boot id) | nothing |
@@ -194,10 +194,15 @@ These launches use it:
 | `secrets.bootstrap` | `icacls` and PowerShell on Windows | only the variable name the call sets (`RDV_N`) |
 
 In the apps: Edge Sentinel's `docker exec ... cscli` gets the docker daemon's address by name (`DOCKER_HOST`, `DOCKER_CONTEXT`,
-`DOCKER_CONFIG`, `DOCKER_CERT_PATH`, `DOCKER_TLS_VERIFY`); Social Autopilot's `psql` gets `PGPASSWORD` and nothing else; the deploy-scan
+`DOCKER_CONFIG`, `DOCKER_CERT_PATH`, `DOCKER_TLS_VERIFY`), and `SSH_AUTH_SOCK` as well when `DOCKER_HOST` is an `ssh://` address or a
+named context is set (docker over ssh authenticates with the agent); Social Autopilot's `psql` gets `PGPASSWORD` and libpq's TLS and
+connection settings (`PGSSLMODE`, `PGSSLROOTCERT`, `PGSSLCERT`, `PGSSLKEY`, ...); the deploy-scan
 `nmap` scanner gets a short allowlist of its own (`apps/deploy-scan/_env.py`; that package depends on the standard library only).
 
-Every launch in `agentic_os` passes an environment built by `child_environment()` (or an empty one), except these, which keep another
+Every launch in `agentic_os` passes an environment built by `child_environment()` (or an empty one). The guard reads each launch in
+its function scope: a name counts only when every assignment to it there is a `child_environment()` call, it is never widened with
+the environment (`.update(os.environ)`, `|= os.environ`), and the call's `extra=` does not hand over the environment itself;
+`multiprocessing` children and `pty.spawn` always count. The exceptions, which keep another
 environment on purpose (`tests/test_child_env_remaining_sites.py` lists them with the number of launches each may keep):
 
 - `mission.membrane` (the contained runner: no ambient variables beyond the ones a sandbox names), `knowledge.isolated` (text

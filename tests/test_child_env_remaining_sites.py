@@ -174,7 +174,8 @@ def test_edge_sentinel_docker_cli_gets_the_daemon_names_only(canaries, monkeypat
     assert env["DOCKER_CONTEXT"] == "remote-ctx"
     assert env["DOCKER_HOST"] == canaries["DOCKER_HOST"]   # named: the docker CLI needs it to reach the daemon
     seen_child = _child_sees(env)
-    _assert_no_canary(seen_child, {k: v for k, v in canaries.items() if k not in ("DOCKER_HOST", "DOCKER_CONFIG")})
+    # a named context may be an ssh one, so the agent socket is passed with it; nothing else of the planted set
+    _assert_no_canary(seen_child, {k: v for k, v in canaries.items() if k not in ("DOCKER_HOST", "DOCKER_CONFIG", "SSH_AUTH_SOCK")})
 
 
 def test_social_autopilot_psql_gets_its_password_and_nothing_else(canaries, monkeypatch):
@@ -202,3 +203,68 @@ def test_deploy_scan_launches_all_name_their_environment():
     for rel in ("apps/deploy-scan/scanners/nmap_web.py",):
         src = (ROOT / rel).read_text(encoding="utf-8")
         assert "env=tool_environment()" in src, rel
+
+
+# ── review of #1048 (adversarial cases, pinned) ────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("src", [
+    "import subprocess, os\nsubprocess.run(['x'], env=child_environment(extra=dict(os.environ)))",
+    "import subprocess, os\nsubprocess.run(['x'], env=child_environment(extra={**os.environ}))",
+    "import subprocess, os\nenv = child_environment()\nenv.update(os.environ)\nsubprocess.run(['x'], env=env)",
+    "import subprocess, os\nenv = child_environment()\nenv |= os.environ\nsubprocess.run(['x'], env=env)",
+    "import subprocess, os\ndef f():\n    env = child_environment()\n    env = dict(os.environ)\n    subprocess.run(['x'], env=env)",
+    "import subprocess, os\ndef f():\n    for env in (os.environ,):\n        subprocess.run(['x'], env=env)",
+    "import multiprocessing\nmultiprocessing.Process(target=print).start()",
+    "from multiprocessing import Pool\nPool(2)",
+    "import pty\npty.spawn(['x'])",
+])
+def test_guard_rejects_inheriting_forms(src):
+    assert launch_violations(src) != [], src
+
+
+def test_guard_is_scoped_per_function():
+    """B-1: an unrelated `env = dict(os.environ)` in another function must not condemn a converted launch."""
+    src = ("import subprocess, os\n"
+           "def clone():\n    env = child_environment()\n    subprocess.run(['git'], env=env)\n"
+           "def compose():\n    env = dict(os.environ)\n    subprocess.run(['docker'], env=env)\n")
+    assert len(launch_violations(src)) == 1
+
+
+@pytest.mark.parametrize("src", [
+    "import subprocess, os\nsubprocess.run(['x'], env=child_environment(extra={n: os.environ[n] for n in ('A',) if os.environ.get(n)}))",
+    "import subprocess, threading\ndef f(lock):\n    env = child_environment()\n    with lock:\n        subprocess.run(['x'], env=env)",
+])
+def test_guard_accepts_named_reads_and_ordinary_blocks(src):
+    assert launch_violations(src) == [], src
+
+
+def test_edge_sentinel_docker_over_ssh_keeps_the_agent(canaries, monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "apps"))
+    core = importlib.import_module("edge-sentinel.core")
+    monkeypatch.setenv("DOCKER_HOST", "ssh://ops@crowdsec.invalid")
+    env = core._docker_environment()
+    assert env["SSH_AUTH_SOCK"] == canaries["SSH_AUTH_SOCK"] and env["DOCKER_HOST"] == "ssh://ops@crowdsec.invalid"
+    monkeypatch.setenv("DOCKER_HOST", "unix:///var/run/docker.sock")
+    monkeypatch.delenv("DOCKER_CONTEXT", raising=False)
+    assert "SSH_AUTH_SOCK" not in core._docker_environment()             # a local daemon does not get the agent
+
+
+def test_social_autopilot_psql_keeps_its_tls_settings(canaries, monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "apps"))
+    core = importlib.import_module("social-autopilot.core")
+    monkeypatch.setattr(core, "PG_PASSWORD", "synthetic-" + "p" * 20)
+    monkeypatch.setattr(core, "credentials_error", lambda: None)
+    monkeypatch.setenv("PGSSLMODE", "verify-full")
+    seen = _capture(monkeypatch, core)
+    core._psql("select 1")
+    assert seen["env"]["PGSSLMODE"] == "verify-full"
+    _assert_no_canary(_child_sees(seen["env"]), canaries)
+
+
+def test_pair_runner_keeps_the_proxy(canaries, monkeypatch):
+    from agentic_os.mission import pair_real
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
+    rc, out, _ = pair_real._subprocess_run([sys.executable, "-c", DUMP])
+    seen = json.loads(out)
+    assert rc == 0 and seen["HTTPS_PROXY"] == "http://proxy.invalid:3128"
+    _assert_no_canary(seen, canaries)

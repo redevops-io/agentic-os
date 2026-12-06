@@ -250,28 +250,88 @@ def _is_os_launcher(attr: str) -> bool:
 
 
 def launch_violations(source: str) -> list:
-    """Every process launch in ``source`` that does not pass ``env=`` built by ``child_environment(...)`` (directly, or
-    through a name assigned from such a call). Import aliases and from-imports of subprocess, os and asyncio are
-    resolved; os.system/popen/exec*/spawn* and the shell-only helpers can never name an environment and always count."""
+    """Every process launch in ``source`` that does not pass an environment built by ``child_environment(...)`` (directly,
+    or through a name that, in the same function scope, is only ever assigned from such a call and never widened), or an
+    empty ``{}``. Import aliases and from-imports of subprocess, os, asyncio, multiprocessing and pty are resolved.
+    Always counted: os.system/popen/exec*/spawn*/fork and the shell-only helpers (they cannot name an environment),
+    ``multiprocessing`` processes and pools and ``pty.spawn``/``pty.fork`` (the child inherits the whole environment), a
+    ``child_environment(extra=...)`` that is handed the environment itself, and a helper-built name widened with
+    ``.update(os.environ)``, ``|= os.environ`` or reassigned in its scope."""
     tree = ast.parse(source)
-    modules, functions = {}, {}                  # local name -> "subprocess"/"os"/"asyncio"; local name -> (module, attr)
+    watched = ("subprocess", "os", "asyncio", "asyncio.subprocess", "multiprocessing", "pty")
+    modules, functions = {}, {}                  # local name -> module; local name -> (module, attr)
+    parents = {}
     for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            parents[child] = node
         if isinstance(node, ast.Import):
             for a in node.names:
-                if a.name in ("subprocess", "os", "asyncio", "asyncio.subprocess"):
+                if a.name in watched:
                     modules[a.asname or a.name.split(".")[0]] = a.name.split(".")[0]
-        elif isinstance(node, ast.ImportFrom) and node.module in ("subprocess", "os", "asyncio", "asyncio.subprocess"):
+        elif isinstance(node, ast.ImportFrom) and node.module in watched:
             for a in node.names:
                 functions[a.asname or a.name] = (node.module.split(".")[0], a.name)
 
-    def built_by_helper(expr) -> bool:
+    def is_helper(expr) -> bool:
         return isinstance(expr, ast.Call) and (
             (isinstance(expr.func, ast.Name) and expr.func.id == "child_environment")
             or (isinstance(expr.func, ast.Attribute) and expr.func.attr == "child_environment"))
-    helper_names = {t.id for n in ast.walk(tree) if isinstance(n, ast.Assign) and built_by_helper(n.value)
-                    for t in n.targets if isinstance(t, ast.Name)}
-    reassigned = {t.id for n in ast.walk(tree) if isinstance(n, ast.Assign) and not built_by_helper(n.value)
-                  for t in n.targets if isinstance(t, ast.Name)}
+
+    def whole_environment(expr) -> bool:
+        """``expr`` hands over the environment itself (os.environ / environ not read by one name)."""
+        for n in ast.walk(expr):
+            if (isinstance(n, ast.Attribute) and n.attr == "environ") or (isinstance(n, ast.Name) and n.id == "environ"):
+                up = parents.get(n)
+                named_read = (isinstance(up, ast.Subscript) and up.value is n) or (
+                    isinstance(up, ast.Attribute) and up.value is n and up.attr in ("get", "getenv"))
+                if not named_read:
+                    return True
+        return False
+
+    def helper_ok(expr) -> bool:
+        return is_helper(expr) and not any(k.arg == "extra" and whole_environment(k.value) for k in expr.keywords)
+
+    def scope_of(node):
+        while node in parents:
+            node = parents[node]
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.Module)):
+                return node
+        return tree
+
+    def own_nodes(scope):
+        """The nodes of ``scope`` that are not inside a nested function."""
+        stack = list(ast.iter_child_nodes(scope))
+        while stack:
+            n = stack.pop()
+            yield n
+            if not isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+                stack.extend(ast.iter_child_nodes(n))
+
+    def name_ok(name: str, scope) -> bool:
+        assigned = False
+        for n in own_nodes(scope):
+            if isinstance(n, (ast.Assign, ast.AnnAssign)):
+                targets = n.targets if isinstance(n, ast.Assign) else [n.target]
+                if any(isinstance(t, ast.Name) and t.id == name for t in targets):
+                    if n.value is None or not helper_ok(n.value):
+                        return False
+                    assigned = True
+            elif isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name) and n.target.id == name:
+                if whole_environment(n.value):
+                    return False
+            elif isinstance(n, ast.NamedExpr) and n.target.id == name:
+                if not helper_ok(n.value):
+                    return False
+                assigned = True
+            elif isinstance(n, (ast.For, ast.AsyncFor, ast.comprehension, ast.withitem)):
+                bound = n.target if not isinstance(n, ast.withitem) else n.optional_vars
+                if bound is not None and any(isinstance(t, ast.Name) and t.id == name for t in ast.walk(bound)):
+                    return False
+            elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in ("update", "setdefault") \
+                    and isinstance(n.func.value, ast.Name) and n.func.value.id == name \
+                    and any(whole_environment(a) for a in list(n.args) + [k.value for k in n.keywords]):
+                return False
+        return assigned
 
     out = []
     for call in (n for n in ast.walk(tree) if isinstance(n, ast.Call)):
@@ -290,15 +350,20 @@ def launch_violations(source: str) -> list:
         if mod == "os" and _is_os_launcher(attr):
             out.append(f"line {call.lineno}: os.{attr} cannot be given an allowlisted environment")
             continue
+        if mod == "multiprocessing" and attr in ("Process", "Pool", "get_context", "Manager"):
+            out.append(f"line {call.lineno}: multiprocessing.{attr} starts children that inherit the whole environment")
+            continue
+        if mod == "pty" and attr in ("spawn", "fork"):
+            out.append(f"line {call.lineno}: pty.{attr} starts a child that inherits the whole environment")
+            continue
         if not ((mod == "subprocess" and attr in _SUBPROCESS_LAUNCHERS) or (mod == "asyncio" and attr in _ASYNCIO_LAUNCHERS)):
             continue
         if attr in ("getoutput", "getstatusoutput", "create_subprocess_shell"):
             out.append(f"line {call.lineno}: {mod}.{attr} runs a shell with the inherited environment")
             continue
         env = next((k.value for k in call.keywords if k.arg == "env"), None)
-        ok = env is not None and (built_by_helper(env) or (
-            isinstance(env, ast.Name) and env.id in helper_names and env.id not in reassigned)
-            or (isinstance(env, ast.Dict) and not env.keys))          # an empty environment passes nothing on
+        ok = env is not None and (helper_ok(env) or (isinstance(env, ast.Name) and name_ok(env.id, scope_of(call)))
+                                  or (isinstance(env, ast.Dict) and not env.keys))      # an empty environment passes nothing on
         if not ok:
             out.append(f"line {call.lineno}: {mod}.{attr} without env= built by child_environment()")
     return out
