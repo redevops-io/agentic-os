@@ -93,28 +93,32 @@ owns `127.0.0.1:8787`. The launcher therefore treats it as one unit:
 
 ## What the sidecar inherits (`src-tauri/src/sidecar_env.rs`)
 A launcher started from Finder, the Dock, the Start menu or a desktop session holds whatever that session exported:
-cloud keys, registry tokens, other programs' secrets. Every sidecar launch (start, device check, agent commands) clears
-that environment and passes only, by name:
+cloud keys, registry tokens, other programs' secrets. The sidecar is the runtime, so it receives every variable the
+runtime's own code reads and nothing else. Every sidecar launch (start, device check, agent commands) clears the
+launcher's environment and passes, by name:
 - the base names a process needs: `PATH`, `HOME`, the temporary directory, locale and time zone, the XDG directories,
   the user name and, on Windows, the system variables (`SystemRoot`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, ...); on
-  Linux also `DBUS_SESSION_BUS_ADDRESS` and `XDG_RUNTIME_DIR`, which the OS keyring (Secret Service) needs;
-- the platform's settings: names under `AGENTIC_OS_`, `PROJECTS_`, `REDEVOPS_`, `RDO_`, `MISSION_`, `PERMISSIONS_`,
-  `AGENT_GATEWAY_`, `SIDEKICK_` and `OUTCOMES_` whose name does not read as a credential (`*TOKEN*`, `*SECRET*`,
-  `*PASSW*`, `*API_KEY*`, `*_KEY`, ...), plus the secret-store settings that only look like one
-  (`REDEVOPS_SECRETS_FILE`, `REDEVOPS_KEEPASSXC_KEYFILE`, `PERMISSIONS_KEY_FILE`, ...);
-- proxies and certificate authorities (`HTTPS_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`, ...);
-- the credentials the runtime still reads from its environment, listed in `PROVIDER_KEYS`: the model-provider keys
-  (`OPENAI_API_KEY`, `RDO_LLM_API_KEY`, `MISSION_PLANNER_API_KEY`, `SIDEKICK_MODEL_API_KEY`) and the keys that open the
-  secret store (`REDEVOPS_SECRET_MASTER_KEY`, `VAULT_ADDR`, `VAULT_TOKEN`, and the variable `REDEVOPS_KEEPASSXC_PASSWORD_ENV`
-  names). The list shrinks as each is read through a key reference (`key_ref`, docs/SECRETS.md);
-- the names you list in `AGENTIC_OS_SIDECAR_ENV` (comma- or space-separated), for example an integration key you export
-  in your session on purpose (`AGENTIC_OS_SIDECAR_ENV=HUBSPOT_API_KEY`). A name that makes a process load other code
-  (`LD_*`, `DYLD_*`, `PYTHON*`, `NODE_OPTIONS`, ...) never passes, whatever the setting says.
+  Linux also `DBUS_SESSION_BUS_ADDRESS` and `XDG_RUNTIME_DIR`, which the OS keyring (Secret Service) needs; proxies and
+  certificate authorities (`HTTPS_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`, ...);
+- every variable the runtime's code reads, listed in `src-tauri/src/runtime_env_names.txt`: model-provider keys
+  (`OPENAI_API_KEY`, `GROQ_API_KEY`, `GEMINI_API_KEY`, ...), channel and gateway tokens, the permissions key, the keys
+  and URLs of the integrations (HubSpot, ERPNext, Twenty, Chatwoot, ...), Vault and secret-store settings, and the
+  platform's own settings. The list is generated from the source by `scripts/generate_sidecar_env_names.py`;
+  `tests/test_sidecar_env_names.py` fails when the code starts reading a name the list lacks;
+- the variables the runtime reads indirectly: the one `REDEVOPS_KEEPASSXC_PASSWORD_ENV` names, each
+  `AGENTIC_OS_CHILD_ENV_<TOOL>` setting and the names it lists, and each `AGENTIC_OS_<TOOL>_CREDENTIALS` setting and the
+  variables its `env:` references name;
+- the names you list in `AGENTIC_OS_SIDECAR_ENV` (comma- or space-separated): a variable a key reference reads
+  (`key_ref = env:MY_KEY`) or a tool started by the runtime needs.
 
-What changes for an existing install: a credential the runtime used to pick up from the session (an integration key, a
-channel bot token, a control token) is no longer there. Store it and point the setting at it (`key_ref`), or name it in
-`AGENTIC_OS_SIDECAR_ENV`. An allowlist is not isolation: the sidecar runs as the same user and can read that user's
-files; the list closes inheritance, one route by which a session's secrets reached the runtime and its children.
+A name that makes a process load other code (`LD_*`, `DYLD_*`, `PYTHONPATH` and the other Python start-up hooks,
+`NODE_OPTIONS`, ...) never passes, whatever lists it. Nothing passes because of its prefix or shape: the session's other
+credentials (cloud, registry, payment, ssh agent, kubeconfig) stay behind.
+
+What changes for an existing install: a variable the runtime does not read itself (for example a key read through
+`key_ref = env:NAME`) must be named in `AGENTIC_OS_SIDECAR_ENV`. An allowlist is not isolation: the sidecar runs as the
+same user and can read that user's files; the list closes inheritance, one route by which a session's secrets reached
+the runtime and its children. Values are not inspected, so a URL setting that carries `user:password@` passes as it is.
 Checks: `cargo test sidecar_env` (canary variables planted in the parent, and a real child started the same way).
 
 ## Webview security and the About / Legal view (RC3)

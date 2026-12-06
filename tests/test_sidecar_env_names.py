@@ -1,0 +1,45 @@
+"""The desktop sidecar receives every environment variable the runtime reads, and only those.
+
+deploy/launcher/src-tauri/src/runtime_env_names.txt is generated from the source by
+scripts/generate_sidecar_env_names.py and compiled into the launcher (sidecar_env.rs). This test fails when the code
+reads a variable the checked-in list lacks (regenerate and commit), and pins the names the review found missing."""
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+LIST = ROOT / "deploy" / "launcher" / "src-tauri" / "src" / "runtime_env_names.txt"
+
+
+def _names():
+    return {line.strip() for line in LIST.read_text(encoding="utf-8").splitlines() if line.strip() and not line.startswith("#")}
+
+
+def test_the_checked_in_list_is_what_the_generator_produces():
+    out = subprocess.run([sys.executable, str(ROOT / "scripts" / "generate_sidecar_env_names.py"), "--check"],
+                         capture_output=True, text=True, timeout=120, cwd=ROOT)
+    assert out.returncode == 0, out.stderr + "\nregenerate: python3 scripts/generate_sidecar_env_names.py"
+
+
+def test_the_names_the_runtime_needs_are_listed():
+    names = _names()
+    for n in ("GROQ_API_KEY", "CEREBRAS_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY", "XAI_API_KEY", "OPENAI_API_KEY",
+              "RDO_LLM_API_KEY", "MISSION_PLANNER_API_KEY", "SIDEKICK_MODEL_API_KEY",
+              "AGENTIC_OS_SLACK_BOT_TOKEN", "AGENTIC_OS_DISCORD_BOT_TOKEN", "AGENTIC_OS_TELEGRAM_TOKEN",
+              "AGENTIC_OS_TWILIO_AUTH_TOKEN", "REDEVOPS_BOT_TOKEN", "WHATSAPP_ACCESS_TOKEN", "AGENT_GATEWAY_TOKEN",
+              "MISSION_PLANE_TOKEN", "PERMISSIONS_KEY", "PERMISSIONS_ADMIN_KEY", "AGENTIC_OS_API_KEY",
+              "AGENTIC_OS_SERVICE_TOKENS", "HUBSPOT_API_KEY", "APOLLO_API_KEY", "ERPNEXT_URL", "ERPNEXT_API_KEY",
+              "TWENTY_BASE_URL", "TWENTY_API_KEY", "CHATWOOT_API_TOKEN", "LAGO_API_KEY", "UMAMI_URL", "POSTIZ_API_KEY",
+              "METABASE_SESSION", "VAULT_ADDR", "VAULT_TOKEN", "VAULT_MOUNT", "KEEPASSXC_CLI", "REDEVOPS_SECRET_MASTER_KEY",
+              "REDEVOPS_KEEPASSXC_PASSWORD_ENV", "REDEVOPS_SECRETS_FILE", "AGENTIC_OS_APPROVAL_SECRET"):
+        assert n in names, n
+
+
+def test_no_unrelated_credential_or_injection_variable_is_listed():
+    names = _names()
+    for n in ("AWS_SECRET_ACCESS_KEY", "AWS_ACCESS_KEY_ID", "GITHUB_TOKEN", "GH_TOKEN", "STRIPE_SECRET_KEY", "NPM_TOKEN",
+              "ANTHROPIC_API_KEY", "CLOUDFLARE_API_TOKEN", "SSH_AUTH_SOCK", "KUBECONFIG", "DOCKER_CONFIG",
+              "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "PYTHONPATH", "NODE_OPTIONS", "BASH_ENV"):
+        assert n not in names, n
