@@ -28,7 +28,9 @@ stored (see "In the running process").
 
 Override the file location with `REDEVOPS_SECRETS_FILE`. The rc block is bounded by
 `# >>> redevops secrets (managed) >>>` / `# <<< redevops secrets (managed) <<<`; the rc file is backed up once to
-`<rc>.bak-redevops`. Skip it with `--no-shell-profile`.
+`<rc>.bak-redevops`, created readable by you only (0600, or the rc file's own mode when that is stricter). `init`
+tightens a backup that an earlier version left readable by others and lists it in its output. Skip the block with
+`--no-shell-profile`.
 
 ### In the running process
 
