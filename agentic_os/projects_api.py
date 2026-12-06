@@ -2193,7 +2193,9 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
         name = ident[len("agent:"):]
         try:
             if not ident.startswith("agent:"):
-                return next((r.name for r in local_agents.list() if r.id == ident), "") if local_agents is not None else ""
+                # the name the person gave it; with its id appended when another local agent's name reads the same (a store from before
+                # duplicate names were refused), so two of them are never shown as one
+                return local_agents.label_of(ident) if local_agents is not None else ""
             if oauth is not None:
                 made = oauth.server.store.get_connection(name)
                 if made is not None:
