@@ -17,6 +17,7 @@ import hmac
 import logging
 import os
 import re
+import stat
 import subprocess
 import sys
 import threading
@@ -154,11 +155,57 @@ def install_shell_block(rc: Path, block: str) -> str:
         status = "added"
     if new == text:
         return "unchanged"
-    bak = rc.with_name(rc.name + ".bak-redevops")
-    if rc.exists() and not bak.exists():
-        bak.write_text(text, encoding="utf-8")
+    bak = backup_path(rc)
+    if rc.exists() and not os.path.lexists(bak):
+        _write_private_backup(bak, text, _backup_mode(rc))
     rc.write_text(new, encoding="utf-8")
     return status
+
+
+def backup_path(rc: Path) -> Path:
+    return rc.with_name(rc.name + ".bak-redevops")
+
+
+def _backup_mode(rc: Path) -> int:
+    """0600, or the rc file's own mode when that is stricter (e.g. 0400): never more open than either."""
+    try:
+        return stat.S_IMODE(rc.stat().st_mode) & 0o600
+    except OSError:
+        return 0o600
+
+
+def _write_private_backup(bak: Path, text: str, mode: int) -> None:
+    """Create the backup with its final mode from the first byte: O_EXCL (no reuse of a file or link someone placed
+    there), O_NOFOLLOW where the platform has it, and an explicit fchmod so the umask cannot widen it."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(str(bak), flags, mode)
+    try:
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fd = -1
+            fh.write(text)
+    finally:
+        if fd != -1:
+            os.close(fd)
+
+
+def tighten_shell_backup(rc: Path) -> Optional[str]:
+    """An rc backup written by an earlier version may be readable by others (it was created with the default mode).
+    Tighten it to 0600 (or the rc file's stricter mode). Returns a line to report, or None when nothing was needed."""
+    bak = backup_path(rc)
+    try:
+        st = os.lstat(bak)
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return f"{bak}: not a regular file, left as it is"
+    current = stat.S_IMODE(st.st_mode)
+    want = current & _backup_mode(rc)
+    if current == want:
+        return None
+    os.chmod(bak, want)
+    return f"{bak}: permissions tightened from {current:04o} to {want:04o}"
 
 
 # ── vault ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -410,6 +457,17 @@ class Bootstrap:
                     actions.append(f"would ensure managed block in {rc}")
                 else:
                     actions.append(f"{rc}: {install_shell_block(rc, shell_block(expr))}")
+        if self.plat != "windows":
+            # a backup an earlier version left readable by others is tightened whether or not the block is managed now
+            for rc in rc_files(self.home, self.plat):
+                bak = backup_path(rc)
+                if dry_run:
+                    if os.path.lexists(bak) and stat.S_IMODE(os.lstat(bak).st_mode) & 0o077:
+                        actions.append(f"would tighten the permissions of {bak} to 0600")
+                    continue
+                note = tighten_shell_backup(rc)
+                if note:
+                    actions.append(note)
         return {"results": results, "location": loc, "backend": "vault" if use_vault else "file",
                 "actions": actions, "dry_run": dry_run}
 

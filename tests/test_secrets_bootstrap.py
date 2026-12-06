@@ -99,6 +99,77 @@ def test_shell_block_add_replace_no_duplicate_and_backup(tmp_path):
     assert (tmp_path / ".bashrc.bak-redevops").read_text() == "export A=1\n"
 
 
+
+@posix
+def test_shell_backup_is_private_from_creation(tmp_path, monkeypatch):
+    rc = tmp_path / ".bashrc"
+    rc.write_text("export TOKEN_LIKE=1\n")
+    os.chmod(rc, 0o644)
+    seen = []
+    real_open = os.open
+
+    def spy(path, flags, mode=0o777, *a, **kw):
+        if str(path).endswith(".bak-redevops"):
+            seen.append((flags, mode))
+        return real_open(path, flags, mode, *a, **kw)
+
+    monkeypatch.setattr(bs.os, "open", spy)
+    old = os.umask(0)  # the widest umask: the mode must not depend on it
+    try:
+        mk(tmp_path).init()
+    finally:
+        os.umask(old)
+    bak = tmp_path / ".bashrc.bak-redevops"
+    assert bak.read_text() == "export TOKEN_LIKE=1\n"
+    assert stat.S_IMODE(bak.stat().st_mode) == 0o600
+    assert seen and all(f & os.O_EXCL and f & os.O_CREAT and m == 0o600 for f, m in seen)
+
+
+@posix
+def test_shell_backup_keeps_a_stricter_rc_mode(tmp_path):
+    rc = tmp_path / ".bashrc"
+    rc.write_text("export A=1\n")
+    os.chmod(rc, 0o644)
+    assert bs._backup_mode(rc) == 0o600
+    os.chmod(rc, 0o400)
+    assert bs._backup_mode(rc) == 0o400
+    bak = tmp_path / ".bashrc.bak-redevops"
+    bs._write_private_backup(bak, "export A=1\n", bs._backup_mode(rc))
+    assert stat.S_IMODE(bak.stat().st_mode) == 0o400 and bak.read_text() == "export A=1\n"
+    os.chmod(rc, 0o600)
+
+
+@posix
+def test_shell_backup_never_follows_a_planted_link(tmp_path):
+    rc = tmp_path / ".bashrc"
+    rc.write_text("export A=1\n")
+    target = tmp_path / "elsewhere"
+    (tmp_path / ".bashrc.bak-redevops").symlink_to(target)
+    mk(tmp_path).init()
+    assert not target.exists()
+
+
+@posix
+def test_existing_open_backup_is_tightened_and_reported(tmp_path):
+    rc = tmp_path / ".bashrc"
+    rc.write_text("export A=1\n")
+    bak = tmp_path / ".bashrc.bak-redevops"
+    bak.write_text("export A=1\n")
+    os.chmod(bak, 0o644)  # as earlier versions left it
+    dry = mk(tmp_path).init(dry_run=True)
+    assert any("would tighten" in a and str(bak) in a for a in dry["actions"])
+    assert stat.S_IMODE(bak.stat().st_mode) == 0o644
+    r = mk(tmp_path).init()
+    assert any(str(bak) in a and "0644 to 0600" in a for a in r["actions"])
+    assert stat.S_IMODE(bak.stat().st_mode) == 0o600
+    assert bak.read_text() == "export A=1\n"
+    again = mk(tmp_path).init()
+    assert not any("tightened" in a for a in again["actions"])
+    # also without the shell block
+    os.chmod(bak, 0o640)
+    r = mk(tmp_path).init(shell_profile=False)
+    assert any("0640 to 0600" in a for a in r["actions"]) and stat.S_IMODE(bak.stat().st_mode) == 0o600
+
 def test_macos_rc_files(tmp_path):
     (tmp_path / ".bash_profile").write_text("")
     mk(tmp_path, platform="darwin").init()
