@@ -820,7 +820,7 @@
      "attempt": 1,
      "state": "none"
     },
-    "why": "an approval is not a budget; it is invalidated and asked again"
+    "why": "an approval is not a budget: with the budget full it is refused and the step stays parked"
    }
   },
   {
@@ -851,7 +851,7 @@
      "attempt": 1,
      "state": "none"
     },
-    "why": "cumulative limits are never satisfied by an approval"
+    "why": "cumulative limits are never satisfied by an approval: it is refused and the step stays parked"
    }
   },
   {

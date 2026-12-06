@@ -140,6 +140,12 @@ The operator issues the envelope with `agentic-os authority put-envelope` (and `
 It holds only what the command states: the named capabilities, a risk tier, required spend and action ceilings, a required lifetime of at
 most 366 days, and no delegation. Commands for Docker and Kubernetes are in `docs/CONTAINER_IMAGES.md`.
 
+An approval never raises a ceiling. A step that would pass the envelope's spend, action or token ceiling, or a grant's call or
+amount total, waits with a prompt that names the ceiling, how much of it is used and the two ways out: reject the step, or have the
+owner replace the envelope with a higher ceiling (`agentic-os authority put-envelope --replace`) and then approve it.
+`POST /missions/<id>/approve` on such a step answers 409 with the same text and records nothing; after the envelope is replaced, the
+same approval runs the step.
+
 Tests: `tests/test_production_mission_service.py`.
 
 ### Route-policy enforcement does not wait for the profile

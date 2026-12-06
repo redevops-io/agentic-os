@@ -129,7 +129,9 @@ The envelope holds exactly what you state:
 - a spend ceiling, an action ceiling and a lifetime in days (at most 366), all required;
 - no delegation.
 
-A `put-envelope` for a key that already has one is refused unless `--replace` is given (it then names the version it replaces). `revoke` is permanent for that key. Replace `rr` with your
+A `put-envelope` for a key that already has one is refused unless `--replace` is given (it then names the version it replaces). `revoke` is permanent for that key.
+An approval never raises a ceiling: a step held by one waits with a prompt naming it, and approving it answers 409. Reject the
+step, or replace the envelope with a higher ceiling and approve it again. Replace `rr` with your
 release name. After a restart or a `helm upgrade`, a mission in flight is read-only until a person resumes it with
 `POST /missions/<id>/resume`; `docs/CONTAINER_IMAGES.md` describes the route and what it continues.
 

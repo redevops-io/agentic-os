@@ -40,7 +40,7 @@ from agentic_os.mission.operator_sdk import LocalOperatorClient, Operator, capab
 from agentic_os.mission.principal import principal_of_signed_in
 from agentic_os.evidence_query.authz import StaticCeiling, perm
 from agentic_os.mission.registry import CapabilityRegistry
-from agentic_os.mission.runtime import ApprovalError, MissionRuntime
+from agentic_os.mission.runtime import ApprovalError, CeilingHeld, MissionRuntime
 from agentic_os.mission.integrity import LogIntegrityError, Presence, prove_integrity
 from agentic_os.mission.store import EventStore
 from agentic_os.mission.types import MissionState
@@ -664,6 +664,11 @@ class GovernedWrites:
             return
         try:
             self.runtime.approve(mid, parked["node_id"], "approve" if approve else "reject", principal=principal)
+        except CeilingHeld as held:
+            # a full limit of the requester's envelope: the approval cannot raise it, so it was refused and nothing ran
+            rule = str(held.ceiling.get("rule", "limit")).replace("_", " ")
+            self._finish(mid, "failed", note=f"the runtime did not perform it ({rule} reached; an approval cannot raise it); nothing was changed")
+            return
         except ApprovalError:
             self._finish(mid, "expired", note="the runtime refused the approval as out of date; nothing was changed")
             return
