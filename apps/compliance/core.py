@@ -291,12 +291,11 @@ def scan() -> dict:
         try:
             # the scanner gets the allowlist, its own settings, the docker daemon's address, and only the credentials
             # AGENTIC_OS_COMPLIANCE_CREDENTIALS names (agentic_os.secrets.operator_env)
-            env = operator_environment("COMPLIANCE", settings=_SCAN_SETTINGS + NETWORK_NAMES,
-                                       extra={n: os.environ[n] for n in DOCKER_NAMES if os.environ.get(n)})
-        except OperatorCredentialError as e:
-            _SCAN_LOCK.release()
-            return {"status": "error", "action": "scan", "rc": None, "summary": "the scan was not run", "error": str(e)}
-        try:
+            try:
+                env = operator_environment("COMPLIANCE", settings=_SCAN_SETTINGS + NETWORK_NAMES,
+                                           extra={n: os.environ[n] for n in DOCKER_NAMES if os.environ.get(n)})
+            except OperatorCredentialError as e:
+                return {"status": "error", "action": "scan", "rc": None, "summary": "the scan was not run", "error": str(e)}
             proc = subprocess.run(
                 ["bash", str(script)], capture_output=True, text=True, timeout=600, env=env
             )

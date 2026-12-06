@@ -28,7 +28,8 @@ from __future__ import annotations
 import re
 from typing import Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
-from agentic_os._platform.child_env import child_environment, configured_passthrough, looks_like_credential
+from agentic_os._platform.child_env import (INJECTION_NAMES, _INJECTION_PREFIX, child_environment, configured_passthrough,
+                                            looks_like_credential)
 
 #: proxies and certificate authorities any of these tools may need to reach a cloud API (no credential)
 NETWORK_NAMES = ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE",
@@ -47,23 +48,33 @@ def setting_name(tool: str) -> str:
     return f"AGENTIC_OS_{tool.upper()}_CREDENTIALS"
 
 
+def _injects_code(name: str) -> bool:
+    upper = name.upper()
+    return upper in INJECTION_NAMES or bool(_INJECTION_PREFIX.search(upper))
+
+
 def parse_credentials(tool: str, value: str) -> List[Tuple[str, str]]:
     """``NAME=reference`` pairs of the setting; [] for unset or ``none``. Raises ``OperatorCredentialError`` naming the
-    setting for a malformed pair or reference (the reference is a location, never a value, so it may be shown)."""
+    setting and the item's position for a malformed pair or reference. The error never repeats the item's text: an
+    operator may have pasted the secret itself where a reference belongs."""
     from agentic_os.secrets.resolve import SecretReferenceError, parse_ref  # noqa: PLC0415
     setting = setting_name(tool)
     text = (value or "").strip()
     if not text or text.lower() == NONE:
         return []
+    items = [t for t in re.split(r"[,\s]+", text) if t]
     pairs = []
-    for item in (t for t in re.split(r"[,\s]+", text) if t):
+    for i, item in enumerate(items, 1):
+        where = f"{setting}: item {i} of {len(items)}"
         name, sep, ref = item.partition("=")
         if not sep or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) or not ref:
-            raise OperatorCredentialError(f"{setting}: {item.split('=', 1)[0]!r} is not NAME=reference")
+            raise OperatorCredentialError(f"{where} is not NAME=reference (backend:namespace/path or env:NAME)")
         try:
             parse_ref(ref)
         except SecretReferenceError:
-            raise OperatorCredentialError(f"{setting}: the reference for {name} is not backend:namespace/path or env:NAME") from None
+            raise OperatorCredentialError(f"{where}: the reference is not backend:namespace/path or env:NAME") from None
+        if _injects_code(name):
+            raise OperatorCredentialError(f"{where}: {name} makes the tool load or run other code and is never passed")
         pairs.append((name, ref))
     return pairs
 
@@ -101,12 +112,17 @@ def operator_environment(tool: str, *, settings: Iterable[str] = (), inherited_p
     if read is None:
         from agentic_os.secrets.resolve import read_secret as read  # noqa: PLC0415
     values: Dict[str, str] = dict(extra or {})
-    for name, ref in pairs:
-        value = read(ref, purpose=f"{tool.lower()}-operator", capability=f"{tool.lower()}.run")
+    for i, (name, ref) in enumerate(pairs, 1):
+        try:
+            value = read(ref, purpose=f"{tool.lower()}-operator", capability=f"{tool.lower()}.run")
+        except Exception as e:  # noqa: BLE001 - an unknown backend, a store that is not set up: fail closed, by type only
+            value, why = None, f"the store could not be opened ({type(e).__name__})"
+        else:
+            why = "absent, locked or refused; the reason code is in the agentic_os.secrets.resolve log"
         if not value:
             raise OperatorCredentialError(
-                f"{setting}: {name} names {ref}, which could not be read (absent, locked or refused; the reason code is in "
-                f"the agentic_os.secrets.resolve log); the {tool.lower()} command was not run")
+                f"{setting}: the reference for {name} (item {i} of {len(pairs)}) could not be read ({why}); the "
+                f"{tool.lower()} command was not run")
         values[name] = value
     try:
         return child_environment(passthrough=names, extra=values, environ=src)

@@ -150,14 +150,18 @@ AGENTIC_OS_SKY_CREDENTIALS="RUNPOD_API_KEY=file:cloud/runpod"
 
 Each reference is read through the credential broker when the tool is started (the reference forms are those of
 `key_ref` above; `env:NAME` reads a variable of this process by name, which keeps an existing exported value working)
-and set in the tool's environment under its name. The setting holds references, never values. An agent socket the
-tool needs is named the same way, for example `SSH_AUTH_SOCK=env:SSH_AUTH_SOCK` for ansible.
+and set in the tool's environment under its name. The setting holds references, never values; an error names the setting,
+the item's position and the variable name, never the text of an item, in case a value was pasted where a reference belongs.
+A name that makes a process load other code (`LD_*`, `DYLD_*`, `BASH_ENV`, `PYTHONPATH`, `NODE_OPTIONS`, ...) is refused.
+An agent socket the tool needs is named the same way: ansible reaching its hosts through your ssh agent needs
+`SSH_AUTH_SOCK=env:SSH_AUTH_SOCK` in `AGENTIC_OS_INFRA_CREDENTIALS`.
 
 The tool is not started, and the operator returns an error that names the setting and the variable, when:
 
-- a named reference cannot be read (absent, locked store, refused by the broker);
+- a named reference cannot be read (absent, locked store, refused by the broker, unknown backend, store not set up);
 - the setting is unset and the process environment holds a credential the tool used to inherit (for infra any
-  credential-like `AWS_*`, `ARM_*`, `GOOGLE_*`, `DIGITALOCEAN_*`, `ANSIBLE_*` or `TF_VAR_*` variable; for sky the
+  credential-like `AWS_*`, `ARM_*`, `AZURE_*`, `GOOGLE_*`, `DIGITALOCEAN_*`, `ANSIBLE_*` or `TF_VAR_*` variable, and
+  `SSH_AUTH_SOCK`, which ansible used to inherit; for sky the
   variables of the clouds it supports). Name what the tool needs, or set the setting to `none` when the tool needs no
   credential from this process (for example it reads `~/.aws/credentials` itself).
 

@@ -105,7 +105,7 @@ def test_infra_refuses_an_unreadable_reference_and_names_it(canaries, monkeypatc
     monkeypatch.delenv("RDO_TEST_ABSENT", raising=False)
     monkeypatch.setenv("AGENTIC_OS_INFRA_CREDENTIALS", "AWS_SECRET_ACCESS_KEY=env:RDO_TEST_ABSENT")
     rc, _, err = core._run(["terraform", "version"])
-    assert rc == 126 and "AGENTIC_OS_INFRA_CREDENTIALS: AWS_SECRET_ACCESS_KEY names env:RDO_TEST_ABSENT" in err
+    assert rc == 126 and "AGENTIC_OS_INFRA_CREDENTIALS: the reference for AWS_SECRET_ACCESS_KEY (item 1 of 1)" in err
     assert "could not be read" in err
 
 
@@ -183,6 +183,79 @@ def test_compliance_scan_refuses_an_unreadable_reference(canaries, tmp_path, mon
     monkeypatch.setenv("AGENTIC_OS_COMPLIANCE_CREDENTIALS", "REGISTRY_TOKEN=env:RDO_TEST_ABSENT")
     monkeypatch.delenv("RDO_TEST_ABSENT", raising=False)
     res = core.scan()
-    assert res["status"] == "error" and "AGENTIC_OS_COMPLIANCE_CREDENTIALS: REGISTRY_TOKEN" in res["error"]
+    assert res["status"] == "error" and "AGENTIC_OS_COMPLIANCE_CREDENTIALS: the reference for REGISTRY_TOKEN" in res["error"]
     assert core._SCAN_LOCK.acquire(blocking=False)                       # the lock was released
     core._SCAN_LOCK.release()
+
+
+# ── review of #1046 (adversarial cases, pinned) ────────────────────────────────────────────────────────
+
+def test_a_pasted_value_is_never_echoed_in_the_error(canaries, monkeypatch):
+    """F-1046-1: the secret itself pasted where NAME=reference belongs (also one with '=' padding)."""
+    for value in ("AKIA" + secrets.token_hex(10).upper(), "c2VjcmV0" + secrets.token_hex(6) + "==",
+                  "OK_NAME=" + secrets.token_hex(12)):
+        monkeypatch.setenv("AGENTIC_OS_INFRA_CREDENTIALS", value)
+        with pytest.raises(OE.OperatorCredentialError) as e:
+            OE.operator_environment("INFRA")
+        assert all(part not in str(e.value) for part in value.split("=") if len(part) > 6)
+        assert "AGENTIC_OS_INFRA_CREDENTIALS: item 1 of 1" in str(e.value)
+
+
+@pytest.mark.parametrize("ref", ["keepasxc:Redevops/aws", "file:ns/p", "encrypted-file:ns/p"])
+def test_a_store_that_cannot_be_opened_fails_closed_with_the_operator_error(canaries, monkeypatch, ref):
+    """F-1046-2: an unknown backend (ValueError) or a store that is not set up (SecretAccessError) is the operator's error."""
+    monkeypatch.delenv("REDEVOPS_SECRET_DIR", raising=False)
+    monkeypatch.setenv("AGENTIC_OS_INFRA_CREDENTIALS", f"AWS_SECRET_ACCESS_KEY={ref}")
+    try:
+        OE.operator_environment("INFRA")
+    except OE.OperatorCredentialError as e:
+        assert "AWS_SECRET_ACCESS_KEY" in str(e)
+    else:
+        pytest.fail("a store that cannot be read gave an environment")
+
+
+def test_infra_and_sky_return_not_run_on_a_store_error(canaries, monkeypatch):
+    for app in ("infra", "sky"):
+        core = _app(monkeypatch, app)
+        monkeypatch.setattr(core.subprocess, "run", lambda *a, **k: pytest.fail("the tool started"))
+        monkeypatch.setenv(OE.setting_name(app.upper()), "X=typo:ns/p")
+        rc, _, err = core._run(["tool"])
+        assert rc == 126 and "not run" in err
+
+
+def test_compliance_scan_lock_is_released_when_the_environment_cannot_be_built(canaries, tmp_path, monkeypatch):
+    core = _app(monkeypatch, "compliance")
+    script = tmp_path / "scan.sh"
+    script.write_text("exit 0\n")
+    monkeypatch.setattr(core, "SCAP_SCAN_SCRIPT", script)
+    for bad in ("X=typo:ns/path", "not-a-pair"):
+        monkeypatch.setenv("AGENTIC_OS_COMPLIANCE_CREDENTIALS", bad)
+        res = core.scan()
+        assert res["status"] == "error" and res["error"] != "scan already in progress"
+        assert not core._SCAN_LOCK.locked()
+
+
+@pytest.mark.parametrize("name", ["LD_PRELOAD", "BASH_ENV", "PYTHONPATH", "DYLD_INSERT_LIBRARIES", "NODE_OPTIONS"])
+def test_a_credential_name_that_injects_code_is_refused(canaries, monkeypatch, name):
+    """F-1046-3: compliance runs `bash scan.sh`, so BASH_ENV would be sourced."""
+    monkeypatch.setenv("RDO_ADV_SRC", "/tmp/not-a-real-file")
+    monkeypatch.setenv("AGENTIC_OS_COMPLIANCE_CREDENTIALS", f"{name}=env:RDO_ADV_SRC")
+    with pytest.raises(OE.OperatorCredentialError, match="never passed"):
+        OE.operator_environment("COMPLIANCE")
+
+
+def test_ansible_ssh_agent_must_be_named_not_dropped_silently(monkeypatch):
+    """F-1046-4: an ssh agent in the environment and no setting: refuse and say how to name it; named, it passes."""
+    import os
+    for k in list(os.environ):
+        if k.startswith(("AWS_", "ARM_", "AZURE_", "GOOGLE_", "DIGITALOCEAN_", "TF_VAR_", "ANSIBLE_")):
+            monkeypatch.delenv(k)
+    monkeypatch.delenv("AGENTIC_OS_INFRA_CREDENTIALS", raising=False)
+    monkeypatch.setenv("SSH_AUTH_SOCK", "/tmp/agent.invalid")
+    core = _app(monkeypatch, "infra")
+    rc, _, err = core._run(["ansible-playbook", "x"])
+    assert rc == 126 and "SSH_AUTH_SOCK" in err and "AGENTIC_OS_INFRA_CREDENTIALS" in err
+    monkeypatch.setenv("AGENTIC_OS_INFRA_CREDENTIALS", "SSH_AUTH_SOCK=env:SSH_AUTH_SOCK")
+    rc, out, err = core._run([sys.executable, "-c", DUMP])
+    assert rc == 0, err
+    assert json.loads(out)["SSH_AUTH_SOCK"] == "/tmp/agent.invalid"

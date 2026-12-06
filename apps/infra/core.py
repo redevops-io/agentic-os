@@ -104,7 +104,9 @@ _TOOL_SETTINGS = NETWORK_NAMES + (
     "TF_DATA_DIR", "TF_PLUGIN_CACHE_DIR", "ANSIBLE_CONFIG", "ANSIBLE_HOST_KEY_CHECKING", "ANSIBLE_FORCE_COLOR")
 #: the credentials these tools used to inherit; while AGENTIC_OS_INFRA_CREDENTIALS is unset, one of them in the
 #: environment stops the launch with an error that names it (agentic_os.secrets.operator_env)
-_INHERITED_PREFIXES = ("AWS_", "ARM_", "GOOGLE_", "DIGITALOCEAN_", "TF_VAR_", "ANSIBLE_")
+#: SSH_AUTH_SOCK is listed because ansible reaches its hosts through the user's ssh agent: name it
+#: (SSH_AUTH_SOCK=env:SSH_AUTH_SOCK) when the playbooks need it, or set the setting to none
+_INHERITED_PREFIXES = ("AWS_", "ARM_", "AZURE_", "GOOGLE_", "DIGITALOCEAN_", "TF_VAR_", "ANSIBLE_", "SSH_AUTH_SOCK")
 
 
 def _run(argv: list, cwd: "str | None" = None) -> "tuple[int, str, str]":
