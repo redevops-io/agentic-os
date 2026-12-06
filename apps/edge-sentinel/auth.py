@@ -19,6 +19,9 @@ import binascii
 import os
 import secrets
 
+from agentic_os.app_kit.app_env import app_settings as _app_settings
+_SETTINGS = _app_settings(os.path.dirname(os.path.abspath(__file__)))   # this app's .env, credentials kept out of os.environ
+
 from fastapi import HTTPException, Request
 
 from . import secret_files as _secret_files  # noqa: E402
@@ -28,8 +31,8 @@ _REALM = 'Basic realm="ReDevOps Edge Sentinel Operator"'
 
 
 def _operator_credential() -> tuple[str | None, str | None]:
-    user = os.environ.get("SENTINEL_BASIC_AUTH_USER") or os.environ.get("PARTNERS_BASIC_AUTH_USER")
-    pw = os.environ.get("SENTINEL_BASIC_AUTH_PASS") or os.environ.get("PARTNERS_BASIC_AUTH_PASS")
+    user = _SETTINGS.get("SENTINEL_BASIC_AUTH_USER") or _SETTINGS.get("PARTNERS_BASIC_AUTH_USER")
+    pw = _SETTINGS.get("SENTINEL_BASIC_AUTH_PASS") or _SETTINGS.get("PARTNERS_BASIC_AUTH_PASS")
     return user, pw
 
 
@@ -82,7 +85,7 @@ SELF_AUTHENTICATED_PATHS = frozenset({"/invoke"})
 
 
 def require_auth_everywhere(env=None) -> bool:
-    e = os.environ if env is None else env
+    e = _SETTINGS.environ() if env is None else env        # the flag may be set in the app's .env
     return str(e.get("SENTINEL_REQUIRE_AUTH", "")).strip().lower() in ("1", "true", "yes", "on")
 
 
@@ -106,9 +109,10 @@ def align_kernel_operator_credential(env=None) -> None:
     from this app's. In the standalone profile one credential must serve both layers, so an unset kernel pair is filled
     from the app's pair (never overriding an explicit one). The values are only copied inside the process."""
     e = os.environ if env is None else env
-    if not require_auth_everywhere(e):
+    src = _SETTINGS.environ() if env is None else env       # the app's own pair may come from its .env or a *_FILE
+    if not require_auth_everywhere(src):
         return
-    user = e.get("SENTINEL_BASIC_AUTH_USER") or e.get("PARTNERS_BASIC_AUTH_USER")
-    pw = e.get("SENTINEL_BASIC_AUTH_PASS") or e.get("PARTNERS_BASIC_AUTH_PASS")
+    user = src.get("SENTINEL_BASIC_AUTH_USER") or src.get("PARTNERS_BASIC_AUTH_USER")
+    pw = src.get("SENTINEL_BASIC_AUTH_PASS") or src.get("PARTNERS_BASIC_AUTH_PASS")
     if user and pw and not (e.get("OPERATOR_BASIC_AUTH_USER") and e.get("OPERATOR_BASIC_AUTH_PASS")):
         e["OPERATOR_BASIC_AUTH_USER"], e["OPERATOR_BASIC_AUTH_PASS"] = user, pw

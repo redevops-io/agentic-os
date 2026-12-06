@@ -28,21 +28,18 @@ from pathlib import Path
 from typing import Callable
 
 import httpx
+from agentic_os.app_kit.app_env import app_settings
 
 from agentic_os._platform.child_env import child_environment
 
 # ── config (env; seed.py writes agents/social-autopilot/.env) ────────────────
-# Idempotent .env load so this module is self-sufficient when imported by the operator
-# (i.e. without the FastAPI app having run its own loader first).
+# The app's own settings file (seed.py writes it), read without exporting its credentials: they stay in this
+# process's memory for this app's code (SETTINGS.get); other settings are set in os.environ when it lacks them
+# (agentic_os.app_kit.app_env).
 _ENV_FILE = Path(__file__).resolve().parent / ".env"
-if _ENV_FILE.exists():
-    for _line in _ENV_FILE.read_text().splitlines():
-        _line = _line.strip()
-        if _line and not _line.startswith("#") and "=" in _line:
-            _k, _v = _line.split("=", 1)
-            os.environ.setdefault(_k.strip(), _v.strip())
+SETTINGS = app_settings(_ENV_FILE.parent)
 
-POSTIZ_FRONT_URL = os.environ.get("POSTIZ_FRONT_URL", "http://localhost:4200").rstrip("/")
+POSTIZ_FRONT_URL = SETTINGS.get("POSTIZ_FRONT_URL", "http://localhost:4200").rstrip("/")
 PG_USER = os.environ.get("POSTIZ_PG_USER", "postiz")
 PG_DB = os.environ.get("POSTIZ_PG_DB", "postiz")
 ORG_ID = os.environ.get("POSTIZ_ORG_ID", "meridian-wealth-org")
@@ -51,7 +48,7 @@ ORG_ID = os.environ.get("POSTIZ_ORG_ID", "meridian-wealth-org")
 # Postiz docker network, so the postgres container hostname resolves (default host below).
 PG_HOST = os.environ.get("POSTIZ_PG_HOST", "agentic-postiz-postiz-postgres-1")
 PG_PORT = os.environ.get("POSTIZ_PG_PORT", "5432")
-PG_PASSWORD = os.environ.get("POSTIZ_PG_PASSWORD", "postiz")
+PG_PASSWORD = SETTINGS.get("POSTIZ_PG_PASSWORD", "postiz")
 _DEFAULT_PG_PASSWORD = "postiz"
 _log = logging.getLogger("social-autopilot")
 
@@ -72,15 +69,15 @@ def credentials_error() -> str | None:
                 "(or APP_DEMO_MODE=true for a demo deployment)")
     return None
 # Optional REST base — used only for the connectivity probe / future API reads.
-POSTIZ_API_URL = os.environ.get("POSTIZ_API_URL", "http://localhost:4200").rstrip("/")
+POSTIZ_API_URL = SETTINGS.get("POSTIZ_API_URL", "http://localhost:4200").rstrip("/")
 
 # Postiz's public API (`<POSTIZ_API_URL>/api/public/v1`, the organization's API key). When a key is set, a draft is
 # created THROUGH Postiz -- plain-text caption, media uploaded to Postiz's own library -- instead of by an INSERT
 # into its database. The API only answers when Postiz's backend is up, which needs its Temporal server.
-POSTIZ_API_KEY = os.environ.get("POSTIZ_API_KEY", "")
+POSTIZ_API_KEY = SETTINGS.get("POSTIZ_API_KEY", "")
 # Where an attached Vibexgen export is fetched from (`GET <url>/api/assets/<id>/download`), and an optional bearer.
-VIBEXGEN_API_URL = os.environ.get("VIBEXGEN_API_URL", "").rstrip("/")
-VIBEXGEN_API_TOKEN = os.environ.get("VIBEXGEN_API_TOKEN", "")
+VIBEXGEN_API_URL = SETTINGS.get("VIBEXGEN_API_URL", "").rstrip("/")
+VIBEXGEN_API_TOKEN = SETTINGS.get("VIBEXGEN_API_TOKEN", "")
 MAX_MEDIA_BYTES = int(os.environ.get("SOCIAL_MAX_MEDIA_BYTES", str(512 * 1024 * 1024)))
 
 TENANT = "Meridian Wealth Management"
