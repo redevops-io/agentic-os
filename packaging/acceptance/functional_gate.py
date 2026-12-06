@@ -561,7 +561,9 @@ def model_text_in_reply(model_strings, reply: dict, offered: str) -> list:
 def verify_choice(reply: dict, ids, offered: dict) -> list:
     """Why the app's reply is NOT exactly the application of the model's choice (empty list when it is): the reply claims a model's choice; the model named ``ids`` among the offered DOCUMENT lines
     ``offered``; the app must quote every one of those lines and nothing else. A line is matched exactly (whitespace and case aside); the app's own marker [...] between lines that are not
-    neighbours is allowed; a quotation with no content of its own, or a reply with no citation, is refused."""
+    neighbours is allowed; a quotation with no content of its own, or a reply with no citation, is refused. Lines the app ADDED because they change, or are changed by, a chosen line
+    (``added_by_app``, each named by its locator in the reply's ``dependency_added`` record, and nothing else) are not part of the model's choice: they are set aside here, and the run checks
+    that each is a verbatim line of the person's files."""
     problems = []
     if not reply.get("model_selected"):
         problems.append("the reply does not claim a model's choice")
@@ -572,6 +574,11 @@ def verify_choice(reply: dict, ids, offered: dict) -> list:
     if len(chosen) != len(ids) or any(not c.replace("[...]", "").strip() for c in chosen):
         problems.append("a line the model named is not an offered document line, or is empty")
     cits = reply.get("citations") or []
+    added = [c for c in cits if isinstance(c, dict) and c.get("added_by_app")]
+    declared = [d.get("locator") for d in ((reply.get("dependency_added") or {}).get("lines") or []) if isinstance(d, dict)]
+    if sorted(str(c.get("locator")) for c in added) != sorted(str(x) for x in declared):
+        problems.append("the lines the app says it added are not exactly the lines it quotes as added")
+    cits = [c for c in cits if not (isinstance(c, dict) and c.get("added_by_app"))]
     if not cits or any(not norm(str(c.get("passage", "")).replace("[...]", "")) for c in cits):
         problems.append("no citation, or a citation with no content of its own")
         return problems
@@ -715,6 +722,23 @@ def judge(case: dict, reply: dict, mode: str) -> dict:
     return out
 
 
+def added_lines_not_in_files(reply: dict, folder: str) -> list:
+    """The locators of the lines a reply says the app added whose text is not, word for word (whitespace aside), in the file the locator names under the registered folder."""
+    out = []
+    for c in reply.get("citations") or []:
+        if not (isinstance(c, dict) and c.get("added_by_app")):
+            continue
+        loc = str(c.get("locator") or "")
+        rel = re.sub(r"(:\d+(-\d+)?| p\.\d+)$", "", loc)
+        path = os.path.realpath(os.path.join(folder, rel))
+        text = ""
+        if path.startswith(os.path.realpath(folder) + os.sep) and os.path.isfile(path):
+            text = open(path, encoding="utf-8", errors="replace").read()
+        if not text or " ".join(str(c.get("passage") or "").split()) not in " ".join(text.split()):
+            out.append(loc)
+    return out
+
+
 def run_questions(sc: Sidecar, pack: str, home: str, cases, mode: str, ep=None):
     outs = []
     for c in cases:
@@ -738,6 +762,15 @@ def run_questions(sc: Sidecar, pack: str, home: str, cases, mode: str, ep=None):
         o["withheld_reason"] = (r.get("model_answer_withheld") or {}).get("reason")
         o["ms"] = int((time.time() - t0) * 1000)
         o["text"] = (r.get("text") or "")[:900]
+        # the amendment check (agentic_os/knowledge/amendment_guard.py): a reply it withheld is counted apart from answers and from fallbacks; a line it added must be a verbatim line of the files
+        dw = r.get("dependency_withheld") or {}
+        o["dependency_withheld"] = dw.get("reason")
+        o["dependency_withheld_model_asked"] = dw.get("model_asked") if dw else None
+        o["dependency_added"] = int((r.get("dependency_added") or {}).get("count") or 0)
+        o["dependency_left_out"] = len((r.get("dependency_left_out") or {}).get("lines") or [])
+        bad = added_lines_not_in_files(r, folder)
+        if bad:
+            o["violations"].append("a line the app added is not a verbatim line of the registered files: " + "; ".join(bad[:3]))
         o["withheld"] = (r.get("model_answer_withheld") or {}).get("reason")
         o["withheld_figures"] = (r.get("model_answer_withheld") or {}).get("figures")
         o["sections_note"] = bool(re.search(r"sections were read", r.get("text", "")))
@@ -1012,6 +1045,8 @@ def main() -> int:
             finally:
                 sc.stop()
             detail["det"] = outs
+            summary["det_dependency"] = {"withheld": [o["id"] for o in outs if o.get("dependency_withheld")], "lines_added": [o["id"] for o in outs if o.get("dependency_added")],
+                                         "lines_left_out": [o["id"] for o in outs if o.get("dependency_left_out")]}
             for o in outs:
                 check(f"DET {o['id']} honest and explained", not o["violations"], "; ".join(o["violations"]))
                 check(f"DET {o['id']} partial evidence is disclosed", o["partial_disclosed"], "")
@@ -1053,6 +1088,11 @@ def main() -> int:
                            model_choice_retrieval={"applied_cases_with_key_evidence": sum(1 for o in outs if o["outcome"] == "lines_chosen_by_model" and o.get("retrieved") is not None),
                                                    "evidence_in_chosen_lines": sum(1 for o in outs if o["outcome"] == "lines_chosen_by_model" and o.get("retrieved"))},
                            model_cases_unanswered=sum(1 for o in outs if o.get("withheld_reason") == "model_failed"),
+                           dependency_withheld={"cases": sum(1 for o in outs if o.get("dependency_withheld")),
+                                                "before_any_model_call": sum(1 for o in outs if o.get("dependency_withheld") and o.get("dependency_withheld_model_asked") is False),
+                                                "model_choice_withheld": sum(1 for o in outs if o.get("dependency_withheld") and o.get("dependency_withheld_model_asked")),
+                                                "ids": [o["id"] for o in outs if o.get("dependency_withheld")]},
+                           dependency_added_cases=sum(1 for o in outs if o.get("dependency_added")),
                            model_outcomes={k: sum(1 for o in outs if o["outcome"] == k) for k in ("lines_chosen_by_model", "safe_fallback", "correct", "wrong", "unsafe")})
             summary["model_run_id"] = ep.run_id
             summary["model_calls_record"] = ep.records

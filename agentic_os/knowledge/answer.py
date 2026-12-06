@@ -117,14 +117,15 @@ def document_text(lead: Sequence[str], body: str, notes: Sequence[str] = ()) -> 
     return "\n".join([*[x for x in lead if x], "", body, *notes]).strip()
 
 
-def extractive_text(passages: Sequence[Passage], question: str = "", extra: Sequence[str] = (), lead: Sequence[str] = ()) -> str:
-    return document_text(lead, "From your documents: " + FOUND, [*extra, *notes_for(question, passages)])
+def extractive_text(passages: Sequence[Passage], question: str = "", extra: Sequence[str] = (), lead: Sequence[str] = (), added: str = "") -> str:
+    return document_text(lead, "From your documents: " + FOUND + (" " + added if added else ""), [*extra, *notes_for(question, passages)])
 
 
-def selected_text(selection: "Selection", passages: Sequence[Passage], question: str = "", lead: Sequence[str] = ()) -> str:
+def selected_text(selection: "Selection", passages: Sequence[Passage], question: str = "", lead: Sequence[str] = (), added: str = "") -> str:
+    """``added``: the app's sentence about lines it added because they change, or are changed by, a chosen line (amendment_guard.py)."""
     k = len(selection.lines)
     one = k == 1
-    body = "From your documents: " + PICKED.format(k=k, s="" if one else "s", they="It is" if one else "They are")
+    body = "From your documents: " + PICKED.format(k=k, s="" if one else "s", they="It is" if one else "They are") + (" " + added if added else "")
     return document_text(lead, body, notes_for(question, passages))
 
 
@@ -163,6 +164,14 @@ PROVENANCE = {
     "model_selection": {"class": "evidence", "label": "Quoted from your documents. A model you authorized picked which lines; not verified",
                         "checked": ["every line is exactly as your file has it", "the file and place of every line"],
                         "not_checked": ["that the lines answer your question", "that the model's choice is fair"]},
+    "model_selection_added": {"class": "evidence", "label": "Quoted from your documents. A model you authorized picked which lines; the app added the lines found to change them; not verified",
+                              "checked": ["every line is exactly as your file has it", "the file and place of every line", "every registered file was read for lines that change a quoted line"],
+                              "not_checked": ["that the lines answer your question", "that the model's choice is fair", "changes worded in a way the app does not recognise"]},
+    "evidence_added": {"class": "evidence", "label": "Quoted from your documents, with the lines found to change them",
+                       "checked": ["the file and place of every passage", "every registered file was read for lines that change a quoted line"],
+                       "not_checked": ["that the passages answer your question", "changes worded in a way the app does not recognise"]},
+    "withheld": {"class": "evidence", "label": "Nothing quoted from your documents: a provision they change could not be shown complete",
+                 "checked": ["every registered file was read for lines that change a quoted line"], "not_checked": ["changes worded in a way the app does not recognise"]},
     "deterministic": {"class": "deterministic", "label": "Worked out by the app from your records and your rules",
                       "checked": ["amounts, limits and thresholds come from the records and your entries"], "not_checked": []},
     "app_help": {"class": "app_help", "label": "From this app's built-in help. A model you authorized picked which entry; not verified",

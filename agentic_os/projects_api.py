@@ -1441,6 +1441,13 @@ def _knowledge_reply(context: Any, text: str, ctx: Dict[str, Any], provider: Any
         if _ASKS_ABOUT_THEIR_CONTENT.search(text or ""):
             return {"text": "I looked in the documents you registered and found nothing about that. Nothing was guessed.", "topic": "Your documents", "citations": []}
         return None
+    # What the person's own files say amends what (agentic_os/knowledge/amendment_guard.py): every registered file is read under the same lease as the search, so an
+    # amending document that retrieval did not find is still seen. A quoted line is never shown without the lines that change it (they are added), or else nothing is quoted.
+    # When no offered line could be quoted, NO MODEL IS ASKED. A failure to decide is a withhold, never a pass.
+    guard, pre = _amendment_guard(authority, pid, text, passages)
+    if pre is not None:
+        sentence, state = app_state.statement(provider)
+        return _amendment_withheld_reply(pre, sentence, state, asked=False)
     model, lines = context.knowledge_model()
     notes = answer.notes_for(text, passages)
     # A model only CHOOSES lines of the person's passages (it answers with their numbers; nothing else it writes is read or shown). What the app says about
@@ -1451,20 +1458,63 @@ def _knowledge_reply(context: Any, text: str, ctx: Dict[str, Any], provider: Any
     lead = [sentence, app_state.ONE_VOICE]
     withheld, picked = None, bool(chosen is not None and chosen.lines)
     if picked:
-        body, cites, kind = answer.selected_text(chosen, passages, text, lead), answer.selected_citations(passages, chosen.lines), "model_selection"
+        check = guard.check_selection(chosen.ids)
+        if check.status == "withhold":
+            return _amendment_withheld_reply(check, sentence, state, asked=True)
+        body, cites, kind = answer.selected_text(chosen, passages, text, lead, added=guard.sentence(check)), answer.selected_citations(passages, chosen.lines), "model_selection"
     else:
+        check = guard.passages_check
+        if check.status == "withhold":
+            return _amendment_withheld_reply(check, sentence, state, asked=chosen is not None)
         extra = [chosen.note] if chosen is not None else []
         if chosen is not None:
             withheld = {"reason": chosen.reason, "note": chosen.note, "figures": []}
-        body, cites, kind = answer.extractive_text(passages, text, extra=extra, lead=lead), [p.public() for p in passages], "evidence"
+        body = answer.extractive_text(passages, text, extra=[*extra, *guard.dropped_sentences(check)], lead=lead, added=guard.sentence(check))
+        cites, kind = guard.passage_citations(check), "evidence"
+    if check.added:
+        cites = cites + guard.added_citations(check, max(p.n for p in passages) + 1)
+        kind = "model_selection_added" if picked else "evidence_added"
     reply = {"text": body, "topic": "Your documents", "grounded": False, "extractive": True, "model_selected": picked, "citations": cites, "notes": notes,
              "provenance": answer.provenance(kind), "app_state": state,
              "actions": [{"label": "Where this came from", "kind": "explain", "ref": passages[0].locator or passages[0].source_name}]}
     if picked:
         reply["model_selection"] = {"offered": chosen.offered, "lines": chosen.ids}
+    if check.added:
+        reply["dependency_added"] = guard.added_record(check)
+    if check.dropped:
+        reply["dependency_left_out"] = {"lines": list(check.dropped), "reasons": dict(check.dropped_reasons), "files": list(check.files)}
     if withheld:
         reply["model_answer_withheld"] = withheld
     return reply
+
+
+def _amendment_guard(authority: Any, pid: str, question: str, passages: Any) -> Any:
+    """(the guard for this question, None) or (None, a decision to withhold before any model is asked)."""
+    from agentic_os.knowledge import amendment_guard as ag, search
+    try:
+        scan = search.scan_as_person(authority, pid)
+        if not scan.available:
+            return None, ag.Check("withhold", ag.WITHHELD_UNAVAILABLE, "the files cannot be read for changes")
+        if not scan.complete:
+            return None, ag.Check("withhold", ag.WITHHELD_INCOMPLETE, "not every part of the files could be read for changes")
+        guard = ag.Guard(question, passages, scan.units)
+    except ag.am.AnalysisTimeout:
+        return None, ag.Check("withhold", ag.WITHHELD_INCOMPLETE, "reading the files for changes did not finish in time")
+    except Exception:  # noqa: BLE001  (a failure to decide is a withhold)
+        return None, ag.Check("withhold", ag.WITHHELD_INCOMPLETE, "the files could not be read for changes")
+    if guard.passages_check.status == "withhold" and guard.passages_check.all_dropped:
+        return None, guard.passages_check                  # no offered line could be quoted, whatever a model chose
+    return guard, None
+
+
+def _amendment_withheld_reply(check: Any, sentence: str, state: Any, asked: bool) -> Dict[str, Any]:
+    """Nothing of the person's documents is quoted, and the reply says why and which files to read. ``asked``: a model had been asked (its choice is what is withheld)."""
+    from agentic_os.knowledge import amendment_guard as ag, answer
+    words = ag.withheld_words(check, asked)
+    return {"text": answer.document_text([sentence], "From your documents: " + " ".join(words), []), "topic": "Your documents", "grounded": False, "extractive": True,
+            "model_selected": False, "citations": [], "notes": [], "provenance": answer.provenance("withheld"), "app_state": state,
+            "model_answer_withheld": {"reason": check.reason, "note": words[0], "figures": []},
+            "dependency_withheld": {"reason": check.reason, "files": list(check.files[:6]), "model_asked": asked}}
 
 
 def resolve_terms(entries: Any) -> Dict[str, str]:
@@ -1485,7 +1535,7 @@ def sidekick_reply(ctx: Dict[str, Any], text: str,
     # ("licence", "token") is answered from the contract, with its source. The explainers still answer when no passage of theirs matches. The same holds for the
     # follow-up workflow unless the person named it (a specific phrase, or their own word for it): "follow up on the record within 5 days" is a contract clause.
     kn_first = _knowledge_reply(context, text, ctx, provider) if context is not None else None
-    docs_hit = kn_first is not None and bool(kn_first.get("citations"))
+    docs_hit = kn_first is not None and (bool(kn_first.get("citations")) or "dependency_withheld" in kn_first)
     named = False
     if context is not None and docs_hit:
         from agentic_os.sidekick import followup as _fu

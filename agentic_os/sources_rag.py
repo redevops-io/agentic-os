@@ -30,6 +30,10 @@ from .sources import EvidenceRef, IndexReport
 from .sources_postgres import RetrievedEvidence
 
 
+SCAN_MAX_UNITS = 200_000          # at most this many units are read in one scan (more is reported as an incomplete scan, never as a complete one)
+SCAN_BATCH = 2000                # the registration is asked again after every batch
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
@@ -172,6 +176,42 @@ class RagIndexer:
         )
         return RetrievedEvidence(source_id=source_id, table=source_id, query=query,
                                  record_count=len(refs), observed_at=self.clock(), refs=refs)
+
+
+    # ── every unit of a source, for reading what amends what (agentic_os/knowledge/amendment_guard.py) ────────────────────────
+    def scan_units(self, project_id: str, source_id: str, *, max_units: int = SCAN_MAX_UNITS, batch: int = SCAN_BATCH) -> Optional[Dict[str, Any]]:
+        """Every unit (paragraph or clause) the source's index holds. Under the SAME lease and revocation checks as :meth:`retrieve`: the registration is asked before the read,
+        between batches and after the last, and nothing read is returned (``SourceRevoked`` is raised by the check) if any ask fails. Nothing outside the source's own index is read.
+        Returns ``{"units": [...], "complete": bool}`` (``complete`` False when ``max_units`` was reached), or None when this source's store keeps no units (it cannot be scanned)."""
+        lease = self.authorize(project_id, source_id) if self.authorize is not None else None
+        store = self._store(project_id, source_id)
+        read, has = getattr(store, "units", None), getattr(store, "has_units", None)
+        if not callable(read) or (callable(has) and not has()):
+            return None
+
+        def ask() -> None:
+            if self.authorize is None:
+                return
+            if lease is not None and hasattr(lease, "check"):
+                lease.check()
+            else:
+                self.authorize(project_id, source_id)
+
+        units: List[Dict[str, Any]] = []
+        after, complete = 0, True
+        while True:
+            rows = read(after, batch) or []
+            if not rows:
+                break
+            units.extend(rows)
+            after = rows[-1]["id"]
+            ask()
+            if len(units) >= max_units:
+                complete = len(units) == max_units and not read(after, 1)
+                units = units[:max_units]
+                break
+        ask()
+        return {"units": units, "complete": complete}
 
 
 def _snippet(text: str, n: int = 90) -> str:
