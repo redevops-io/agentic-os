@@ -61,7 +61,7 @@ description: |
   reasoning with real business operations.
 
   Private, unsigned build for testing; not yet a stable release.
-grade: devel                        # `stable` only when the owner decides to release; the store refuses devel on stable/candidate
+grade: stable                       # owner decision 2026-12-06 ("Switch to stable"); CI still uploads to edge only, candidate/stable promotion is the owner's `snapcraft release`
 confinement: strict
 platforms:
   amd64:
