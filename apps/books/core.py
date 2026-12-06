@@ -24,22 +24,19 @@ import httpx
 from urllib.parse import quote
 
 from agentic_os.mission.operator_sdk import pending_approval
+from agentic_os.app_kit.app_env import app_settings
 
 # ── config (env; seed.py writes agents/books/.env) ───────────────────────────
-# Idempotent .env load so this module is self-sufficient when imported by the operator
-# (i.e. without the FastAPI app having run its own loader first).
+# The app's own settings file (seed.py writes it), read without exporting its credentials: they stay in this
+# process's memory for this app's code (SETTINGS.get); other settings are set in os.environ when it lacks them
+# (agentic_os.app_kit.app_env).
 _ENV_FILE = Path(__file__).resolve().parent / ".env"
-if _ENV_FILE.exists():
-    for _line in _ENV_FILE.read_text().splitlines():
-        _line = _line.strip()
-        if _line and not _line.startswith("#") and "=" in _line:
-            _k, _v = _line.split("=", 1)
-            os.environ.setdefault(_k.strip(), _v.strip())
+SETTINGS = app_settings(_ENV_FILE.parent)
 
-ERPNEXT_URL = os.environ.get("ERPNEXT_URL", "http://localhost:8092").rstrip("/")
-ERPNEXT_API_KEY = os.environ.get("ERPNEXT_API_KEY", "")
-ERPNEXT_API_SECRET = os.environ.get("ERPNEXT_API_SECRET", "")
-ERPNEXT_FRONT_URL = os.environ.get("ERPNEXT_FRONT_URL", "http://localhost:8092").rstrip("/")
+ERPNEXT_URL = SETTINGS.get("ERPNEXT_URL", "http://localhost:8092").rstrip("/")
+ERPNEXT_API_KEY = SETTINGS.get("ERPNEXT_API_KEY", "")
+ERPNEXT_API_SECRET = SETTINGS.get("ERPNEXT_API_SECRET", "")
+ERPNEXT_FRONT_URL = SETTINGS.get("ERPNEXT_FRONT_URL", "http://localhost:8092").rstrip("/")
 COMPANY = os.environ.get("COMPANY", "Meridian Wealth Management")
 
 TENANT = "Meridian Wealth Management"

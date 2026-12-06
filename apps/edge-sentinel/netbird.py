@@ -20,20 +20,17 @@ from pathlib import Path
 import httpx
 
 from . import fixture_mode     # demo-mode boundary: no external read, and no side effect at all
+from agentic_os.app_kit.app_env import app_settings
 
-# Idempotent .env load so the module is self-sufficient when imported standalone (importlib /
-# the Mission Runtime operator) without app.py having run its own loader first — mirrors core.py.
+# The app's own settings file (seed.py writes it), read without exporting its credentials: they stay in this
+# process's memory for this app's code (SETTINGS.get); other settings are set in os.environ when it lacks them
+# (agentic_os.app_kit.app_env).
 _ENV_FILE = Path(__file__).resolve().parent / ".env"
-if _ENV_FILE.exists():
-    for _line in _ENV_FILE.read_text().splitlines():
-        _line = _line.strip()
-        if _line and not _line.startswith("#") and "=" in _line:
-            _k, _v = _line.split("=", 1)
-            os.environ.setdefault(_k.strip(), _v.strip())
+SETTINGS = app_settings(_ENV_FILE.parent)
 
-NETBIRD_API_URL = os.environ.get("NETBIRD_API_URL", "https://api.netbird.io/api").rstrip("/")
-NETBIRD_API_TOKEN = os.environ.get("NETBIRD_API_TOKEN", "")
-NETBIRD_FRONT_URL = os.environ.get("NETBIRD_FRONT_URL", "https://app.netbird.io").rstrip("/")
+NETBIRD_API_URL = SETTINGS.get("NETBIRD_API_URL", "https://api.netbird.io/api").rstrip("/")
+NETBIRD_API_TOKEN = SETTINGS.get("NETBIRD_API_TOKEN", "")
+NETBIRD_FRONT_URL = SETTINGS.get("NETBIRD_FRONT_URL", "https://app.netbird.io").rstrip("/")
 
 
 def _nb_get(path: str):

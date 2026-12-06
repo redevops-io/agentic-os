@@ -26,18 +26,17 @@ from pathlib import Path
 from typing import Callable
 
 import httpx
+from agentic_os.app_kit.app_env import app_settings
 
 from agentic_os.secrets.bootstrap import managed_secret as _managed_secret   # the managed secret is never in os.environ
 
 # ── config (env; .env loaded idempotently so this module is self-sufficient when
 # imported by the operator without the FastAPI app running its own loader first) ──
+# The app's own settings file (seed.py writes it), read without exporting its credentials: they stay in this
+# process's memory for this app's code (SETTINGS.get); other settings are set in os.environ when it lacks them
+# (agentic_os.app_kit.app_env).
 _ENV_FILE = Path(__file__).resolve().parent / ".env"
-if _ENV_FILE.exists():
-    for _line in _ENV_FILE.read_text().splitlines():
-        _line = _line.strip()
-        if _line and not _line.startswith("#") and "=" in _line:
-            _k, _v = _line.split("=", 1)
-            os.environ.setdefault(_k.strip(), _v.strip())
+SETTINGS = app_settings(_ENV_FILE.parent)
 
 TENANT = os.environ.get("GROWTH_TENANT", "Meridian Wealth Management")
 DATA_DIR = Path(os.environ.get("GROWTH_DATA_DIR", "/data"))
@@ -55,18 +54,18 @@ def _ensure_asset_dir() -> None:
     except Exception:  # noqa: BLE001
         pass
 
-ERPNEXT_URL = os.environ.get("ERPNEXT_URL", "http://localhost:8092").rstrip("/")
-ERPNEXT_API_KEY = os.environ.get("ERPNEXT_API_KEY", "")
-ERPNEXT_API_SECRET = os.environ.get("ERPNEXT_API_SECRET", "")
-ERPNEXT_FRONT_URL = os.environ.get("ERPNEXT_FRONT_URL", "http://localhost:8092").rstrip("/")
+ERPNEXT_URL = SETTINGS.get("ERPNEXT_URL", "http://localhost:8092").rstrip("/")
+ERPNEXT_API_KEY = SETTINGS.get("ERPNEXT_API_KEY", "")
+ERPNEXT_API_SECRET = SETTINGS.get("ERPNEXT_API_SECRET", "")
+ERPNEXT_FRONT_URL = SETTINGS.get("ERPNEXT_FRONT_URL", "http://localhost:8092").rstrip("/")
 
-LISTMONK_API_URL = os.environ.get("LISTMONK_API_URL", "http://localhost:9000").rstrip("/")
+LISTMONK_API_URL = SETTINGS.get("LISTMONK_API_URL", "http://localhost:9000").rstrip("/")
 LISTMONK_API_USER = os.environ.get("LISTMONK_API_USER", "redevops-api")
-LISTMONK_API_TOKEN = os.environ.get("LISTMONK_API_TOKEN", "")
-LISTMONK_FRONT_URL = os.environ.get("LISTMONK_FRONT_URL", "http://localhost:9000").rstrip("/")
+LISTMONK_API_TOKEN = SETTINGS.get("LISTMONK_API_TOKEN", "")
+LISTMONK_FRONT_URL = SETTINGS.get("LISTMONK_FRONT_URL", "http://localhost:9000").rstrip("/")
 
-POSTIZ_API_URL = os.environ.get("POSTIZ_API_URL", "").rstrip("/")
-POSTIZ_API_KEY = os.environ.get("POSTIZ_API_KEY", "")
+POSTIZ_API_URL = SETTINGS.get("POSTIZ_API_URL", "").rstrip("/")
+POSTIZ_API_KEY = SETTINGS.get("POSTIZ_API_KEY", "")
 
 # Public-surface safety: when true, NO action pushes to ERPNext/Listmonk/Postiz
 # (the demo deployment behind demo.redevops.io sets this).
