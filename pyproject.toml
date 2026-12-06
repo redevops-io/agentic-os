@@ -93,6 +93,11 @@ packages = ["agentic_os"]
 # regardless of VCS-ignore rules (so `pip install` serves the UI out of the box).
 artifacts = ["agentic_os/projects_ui/**", "agentic_os/identifier_ranges.json"]
 
+[tool.hatch.build.targets.wheel.force-include]
+# The module catalog lives at the repository root (its one source); the wheel carries it inside the package so
+# `agentic-os modules` works after `pip install` (agentic_os/registry.py reads it from there).
+"modules.yaml" = "agentic_os/modules.yaml"
+
 [tool.hatch.metadata]
 # `runtime-contracts` is pinned by git tag, which hatchling calls a direct
 # reference and refuses by default. Without this, v0.2.0 built here and failed
