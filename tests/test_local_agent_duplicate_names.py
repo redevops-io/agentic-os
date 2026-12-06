@@ -76,6 +76,72 @@ def test_name_key_matches_what_a_screen_shows():
     assert name_key("notes agent") != name_key("notes agent 2")
 
 
+
+# ── look-alike letters across scripts (Unicode confusables, UTS #39) ─────────────────────────────────────────────────
+LOOK_ALIKES = [
+    ("Claude Desktop", "\u0421laude Desktop"),      # Cyrillic capital Es
+    ("Claude Desktop", "Cl\u0430ude Desktop"),      # Cyrillic small a
+    ("Claude Desktop", "Claude Deskt\u03bfp"),      # Greek small omicron
+    ("Claude Desktop", "\uff23laude Desktop"),      # fullwidth C
+    ("Gemini CLI", "G\u0435mini CLI"),              # Cyrillic small ie
+    ("Gemini CLI", "Gem\u0456ni CLI"),              # Cyrillic Byelorussian-Ukrainian i
+    ("Gemini CLI", "\u0262emini CLI"),              # Latin small capital G
+    ("Gemini CLI", "Gemini \u0421LI"),              # Cyrillic capital Es in an all-capital word
+    ("Desk agent", "D\u0435sk agent"),              # the pair the 0.8.0rc2 qualification connected
+    ("ABC", "\u0410\u0412\u0421"),                # a whole Cyrillic word that reads as the Latin one
+]
+
+
+@pytest.mark.parametrize("existing,look_alike", LOOK_ALIKES)
+def test_a_name_with_look_alike_letters_from_another_script_is_refused(tmp_path, existing, look_alike):
+    store = LocalAgentStore(tmp_path / "agents")
+    first, _ = store.connect(existing)
+    assert look_alike != existing and name_key(look_alike) == name_key(existing)
+    with pytest.raises(LocalAgentError) as e:
+        store.connect(look_alike)
+    assert existing in str(e.value) and first.id in str(e.value) and "reads the same" in str(e.value)
+    assert [r.id for r in store.list()] == [first.id]
+
+
+@pytest.mark.parametrize("name", ["\u0421laude Desktop", "G\u0435mini", "Deskt\u03bfp agent", "Pay\u0440al"])
+def test_a_word_mixing_scripts_is_refused_even_when_no_agent_has_the_latin_name(tmp_path, name):
+    store = LocalAgentStore(tmp_path / "agents")
+    with pytest.raises(LocalAgentError, match="mixes letters of different scripts"):
+        store.connect(name)
+    assert store.list() == []
+
+
+@pytest.mark.parametrize("name", ["\u041f\u043e\u043c\u043e\u0449\u043d\u0438\u043a",          # Помощник, all Cyrillic
+                                  "\u041f\u043e\u043c\u043e\u0449\u043d\u0438\u043a Claude",    # one script per word
+                                  "\u0391\u03b8\u03b7\u03bd\u03ac",                                 # Greek
+                                  "\u6771\u4eac\u30bf\u30ef\u30fc",                                 # Han + Katakana (Japanese)
+                                  "\ud55c\uad6d\uc5b4 \u6f22\u5b57",                                # Hangul, Han
+                                  "Agent-2 (beta)", "Caf\u00e9 helper"])
+def test_names_in_one_script_per_word_are_allowed(tmp_path, name):
+    store = LocalAgentStore(tmp_path / "agents")
+    store.connect("Claude Desktop")
+    rec, _ = store.connect(name)
+    assert rec.name == name and store.labels()[rec.id] == name
+
+
+def test_look_alike_twins_from_an_older_store_are_shown_with_their_ids(tmp_path):
+    store = LocalAgentStore(tmp_path / "agents")
+    a, _ = store.connect("Desk agent")
+    b, _ = store.connect("Other")
+    # an older build accepted the Cyrillic twin; write it the way that build stored it
+    doc = json.loads((tmp_path / "agents" / "agents.json").read_text(encoding="utf-8"))
+    doc["agents"][1]["name"] = "D\u0435sk agent"
+    (tmp_path / "agents" / "agents.json").write_text(json.dumps(doc), encoding="utf-8")
+    assert store.labels() == {a.id: f"Desk agent ({a.id})", b.id: f"D\u0435sk agent ({b.id})"}
+
+
+def test_confusables_table_is_the_pinned_unicode_data():
+    from agentic_os import _confusables_data, confusables
+    assert confusables.UNICODE_VERSION == "18.0.0" and "sha256" in (_confusables_data.__doc__ or "")
+    assert confusables.skeleton("\u0421") == "C" and confusables.skeleton("\u03bf") == "o"
+    assert confusables.script_of("a") == "Latin" and confusables.script_of("\u0430") == "Cyrillic"
+    assert confusables.script_of("1") == "Common" and confusables.mixed_scripts("Gemini2") == ()
+
 def test_a_local_agent_cannot_be_named_with_the_marking_of_a_self_chosen_name(tmp_path):
     store = LocalAgentStore(tmp_path / "agents")
     for name in (self_chosen("Claude", "agent:conn-1234567890abcdef"), f"Claude ({SELF_CHOSEN.upper()}, agent:conn-1)"):

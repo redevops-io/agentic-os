@@ -8,8 +8,9 @@ Desktop, Gemini CLI, a local model) needs a way in that is not the window's sess
   a file only the user can read (``tokens/<id>.token``, mode 0600), so a client is configured with a file PATH and never
   holds a secret in its own settings; nobody types or constructs a token.
 * **Each connected agent has a name no other connected agent has**: connecting one under a name another active agent already
-  has (compared as a screen shows names: on one line, NFKC, ignoring case) is refused, so the person can tell them apart on every
-  screen. A store written before that rule may hold such twins; they keep working and every screen shows each of them with its id
+  has (compared as a screen shows names: on one line, NFKC, ignoring case, and with letters that look alike across scripts counted
+  as the same, by the Unicode confusable skeleton of UTS #39) is refused, so the person can tell them apart on every screen. A word of
+  a name that mixes scripts (a Cyrillic letter inside a Latin word) is refused too; a name written in one script, any script, is fine. A store written before that rule may hold such twins; they keep working and every screen shows each of them with its id
   appended (``LocalAgentStore.labels``). Stored names are never rewritten.
 * **No agent exists until the user connects one**, and an agent gets the grants named when it was connected, from the
   read grants this build's gateway offers. There is no grant that means "everything", an unknown grant is refused, and
@@ -94,13 +95,20 @@ def _write_private(path: Path, text: str) -> None:
     os.replace(tmp, path)
 
 
-def name_key(name: Any) -> str:
-    """What two agent names have to differ in for a person to tell them apart on a screen. A screen shows a name as ``quoting.one_line``
-    does (whitespace, control, zero-width and direction characters become single spaces, trimmed); on top of that, characters that
-    look alike after Unicode compatibility normalisation (NFKC: fullwidth letters, ligatures) and case do not count."""
+def screen_key(name: Any) -> str:
+    """A name as a screen shows it (``quoting.one_line``: whitespace, control, zero-width and direction characters become single spaces,
+    trimmed), after Unicode compatibility normalisation (NFKC: fullwidth letters, ligatures), ignoring case."""
     from agentic_os.quoting import one_line  # noqa: PLC0415
     text = one_line(unicodedata.normalize("NFKC", str(name if name is not None else "")), 10_000)
     return unicodedata.normalize("NFKC", text.casefold()).strip()
+
+
+def name_key(name: Any) -> str:
+    """What two agent names have to differ in for a person to tell them apart on a screen: ``screen_key``, and on top of that letters
+    that look alike across scripts do not count (the Unicode confusable skeleton of UTS #39: a Cyrillic "с" or a Greek "ο" reads as a
+    Latin "c" or "o")."""
+    from agentic_os.confusables import look_alike_key  # noqa: PLC0415
+    return look_alike_key(screen_key(name))    # from screen_key: two names that read the same there are the same here
 
 
 def _labelled(records: Iterable["AgentRecord"]) -> Dict[str, str]:
@@ -151,7 +159,7 @@ class LocalAgentStore:
                 allowed: Iterable[str] = GRANTABLE) -> Tuple[AgentRecord, Path]:
         """Create a credential for one agent. Returns the record and the path of its token file (the token is not returned)."""
         name = " ".join(str(name).split())[:80]
-        if not name_key(name):
+        if not screen_key(name):
             raise LocalAgentError("an agent needs a name the user will recognise")
         wanted = tuple(dict.fromkeys(str(g).strip() for g in grants))
         offered = tuple(g for g in dict.fromkeys(allowed) if g in GRANTABLE or g in ACTING)     # never anything else
@@ -178,8 +186,9 @@ class LocalAgentStore:
         a screen already shows that text for an agent (a twin's name with its id appended), or it imitates the marking of a name an
         agent chose for itself. Every way of naming a local agent (connecting now; renaming, should it be added) goes through here."""
         from agentic_os.projects.approval_center import SELF_CHOSEN  # noqa: PLC0415
+        from agentic_os.confusables import mixed_scripts  # noqa: PLC0415
         key = name_key(name)
-        if SELF_CHOSEN in key:
+        if SELF_CHOSEN in screen_key(name) or name_key(SELF_CHOSEN) in key:
             raise LocalAgentError(f"an agent's name cannot contain {SELF_CHOSEN!r}: screens use it to mark a name an agent chose for itself")
         others = [r for r in records if r.id != exclude]
         taken = next((r for r in others if r.active and name_key(r.name) == key), None)
@@ -187,8 +196,14 @@ class LocalAgentStore:
             labels = _labelled(records)
             taken = next((r for r in others if labels[r.id] != r.name and name_key(labels[r.id]) == key), None)
         if taken is not None:
-            raise LocalAgentError(f"another connected agent is already called {taken.name!r} ({taken.id}); two agents with one name cannot be "
-                                  "told apart on the app's screens. Choose another name, or disconnect that agent first")
+            raise LocalAgentError(f"another connected agent is already called {taken.name!r} ({taken.id}), and this name reads the same on "
+                                  "a screen; two such agents cannot be told apart on the app's screens. Choose another name, or disconnect "
+                                  "that agent first")
+        for word in screen_key(name).split():
+            mixed = mixed_scripts(word)
+            if mixed:
+                raise LocalAgentError(f"the word {word!r} mixes letters of different scripts ({', '.join(mixed)}), so it can pass for "
+                                      "another name on a screen. Write each word in one script")
 
     def labels(self) -> Dict[str, str]:
         """id -> how every screen names each agent of this store (see ``_labelled``). The stored names are not changed."""
