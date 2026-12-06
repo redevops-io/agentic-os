@@ -1348,19 +1348,34 @@ def apps_from_setup_guides(connected: Optional[Set[str]] = None) -> Optional[Lis
     return out
 
 
+# A short question about what waits for the person, as a whole message: "what's waiting?", "what's pending?", "What is pending my approval?",
+# "anything waiting for me?", "is anything pending?". Read after _is_priorities_query has dropped the "is" of "what is waiting…". The whole
+# message has to be that question, so "what is waiting in the onboarding doc?" or "anything pending on the Field survey ticket?" are not it.
+_WAITING_QUESTION = re.compile(
+    r"^(?:(?:so|and|ok|okay|hey|hi|sidekick)[,!]?\s+)?"
+    r"(?:what|whats|anything|is anything|is there anything|are there any|any)\s+(?:else\s+)?(?:still\s+)?"
+    r"(?:(?:is|are)\s+)?(?:still\s+)?(?:waiting|pending|awaiting)"
+    r"(?:\s+(?:approvals?|decisions?))?"
+    r"(?:\s+(?:on|for)\s+(?:me|you|my\s+(?:approval|decision|review|sign-?off|ok))|\s+my\s+(?:approval|decision|review|sign-?off|ok)"
+    r"|\s+(?:for\s+)?(?:approval|a\s+decision|review))?"
+    r"(?:\s+(?:today|now|right now|here|at the moment))?\s*[?.!]*$")
+
+
 def _is_priorities_query(t: str) -> bool:
     """An ACTIONABLE 'what needs me?' — wants the live prioritised surface, not an explanation of the
     feature. Explanatory phrasings ('how does…', 'what is…') fall through to the KB roadmap explainer. 'What is waiting…' and
     'what is pending…' ask for the list itself, not what the feature is, so they are read without their 'what is'."""
-    t = re.sub(r"\bwhat(?: is|'s|’s) (?=(?:waiting|pending|awaiting)\b)", "what ", t)
+    t = re.sub(r"\bwhat(?: is|'s|’s) (?=(?:still )?(?:waiting|pending|awaiting)\b)", "what ", t.strip())
     if any(x in t for x in ("how does", "how do", "what is", "what's the", "explain", "roadmap", "how long", "why ")):
         return False
+    if _WAITING_QUESTION.match(t):
+        return True
     return any(k in t for k in (
         "what needs me", "what needs my attention", "what should i work on", "what should i do next",
         "on my plate", "anything need me", "anything need my attention", "what needs doing",
         "what do i need to look at", "my priorities", "what needs approval", "what needs my sign",
         "approvals are pending", "approvals pending", "pending approval", "awaiting my approval", "waiting for my approval",
-        "approvals are waiting", "approvals waiting", "waiting for me"))
+        "approvals are waiting", "approvals waiting", "waiting for me", "needs my decision", "need my decision", "waiting on me"))
 
 
 def _followup_reply(context: Any, text: str) -> Optional[Dict[str, Any]]:
