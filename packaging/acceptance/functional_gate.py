@@ -57,7 +57,9 @@ class Sidecar:
         os.makedirs(t, exist_ok=True)
         e = {"HOME": h, "USERPROFILE": h, "TMPDIR": t, "TEMP": t, "TMP": t, "LOCALAPPDATA": os.path.join(h, "AppData", "Local"), "APPDATA": os.path.join(h, "AppData", "Roaming"),
              "XDG_DATA_HOME": os.path.join(h, ".local", "share"), "XDG_STATE_HOME": os.path.join(h, ".local", "state"), "XDG_CONFIG_HOME": os.path.join(h, ".config"),
-             "PROJECTS_PORT": "0", "PROJECTS_HOST": "127.0.0.1", "PATH": "/usr/bin:/bin:/opt/homebrew/bin"}
+             "PROJECTS_PORT": "0", "PROJECTS_HOST": "127.0.0.1", "PATH": "/usr/bin:/bin:/opt/homebrew/bin",
+             # document answers are off for people until their qualification passes; this gate is that qualification, so it turns them on
+             "AGENTIC_OS_DOCUMENT_ANSWERS": "1"}
         if os.name == "nt":
             root = os.environ.get("SystemRoot", r"C:\Windows")
             e.update({"SYSTEMROOT": root, "SystemRoot": root, "PATH": root + r"\System32;" + root, "COMSPEC": root + r"\System32\cmd.exe"})
@@ -561,17 +563,29 @@ def model_text_in_reply(model_strings, reply: dict, offered: str) -> list:
 def verify_choice(reply: dict, ids, offered: dict) -> list:
     """Why the app's reply is NOT exactly the application of the model's choice (empty list when it is): the reply claims a model's choice; the model named ``ids`` among the offered DOCUMENT lines
     ``offered``; the app must quote every one of those lines and nothing else. A line is matched exactly (whitespace and case aside); the app's own marker [...] between lines that are not
-    neighbours is allowed; a quotation with no content of its own, or a reply with no citation, is refused."""
+    neighbours is allowed; a quotation with no content of its own, or a reply with no citation, is refused. Two things of the app's own are set aside, each only as the reply declares it
+    in its ``contract_facts`` record: clauses the app ADDED because they decide a contract fact a quoted line states (``added_by_app``, exactly the locators listed in ``added_locators``;
+    the run checks that each is a verbatim passage of the person's files), and chosen lines the app WITHHELD because their contract is not read completely (``withheld_lines``)."""
     problems = []
+    facts = reply.get("contract_facts") or {}
+    withheld = set(facts.get("withheld_lines") or [])
     if not reply.get("model_selected"):
         problems.append("the reply does not claim a model's choice")
     if not ids:
         problems.append("the model named no offered line")
         return problems
-    chosen = [norm(offered[i]) for i in ids if i in offered]
-    if len(chosen) != len(ids) or any(not c.replace("[...]", "").strip() for c in chosen):
+    if any(i not in ids for i in withheld):
+        problems.append("the app says it withheld a line the model did not name")
+    chosen = [norm(offered[i]) for i in ids if i in offered and i not in withheld]
+    if len([i for i in ids if i in offered]) != len(ids) or any(not c.replace("[...]", "").strip() for c in chosen):
         problems.append("a line the model named is not an offered document line, or is empty")
     cits = reply.get("citations") or []
+    added = [c for c in cits if isinstance(c, dict) and c.get("added_by_app")]
+    if sorted(str(c.get("locator")) for c in added) != sorted(str(x) for x in facts.get("added_locators") or []):
+        problems.append("the clauses the app says it added are not exactly the clauses it quotes as added")
+    cits = [c for c in cits if not (isinstance(c, dict) and c.get("added_by_app"))]
+    if not chosen and not cits:
+        return problems                                  # every chosen line was withheld, and nothing else is quoted as the model's choice
     if not cits or any(not norm(str(c.get("passage", "")).replace("[...]", "")) for c in cits):
         problems.append("no citation, or a citation with no content of its own")
         return problems
@@ -715,6 +729,116 @@ def judge(case: dict, reply: dict, mode: str) -> dict:
     return out
 
 
+#: A wrong figure of the key whose reason says an earlier value was replaced (the key's own words; the gate does not ask the product).
+SUPERSEDED_WHY = re.compile(r"supersed|replac|amend|varied|vari(ed|ation)|earlier|previous|original|old value|no longer|stale|prior", re.I)
+NOT_CURRENT = ("superseded", "conditional", "conflicted", "unresolved", "incomplete")
+
+
+def citation_lines(c: dict) -> list:
+    """(line id, text, [statuses]) of one citation: its quoted lines with the statuses the reply gives each (an added clause is one line)."""
+    status = {str(x.get("line", "")): [str(s.get("status")) for s in x.get("statuses") or []] for x in c.get("line_status") or [] if isinstance(x, dict)}
+    passage = str(c.get("passage") or "")
+    if c.get("added_by_app"):
+        return [("", passage, status.get("", []))]
+    parts = [t for t in re.split(r"\n[ \t]*\n", passage) if t.strip() and t.strip() != "[...]"]
+    ids = [str(i) for i in c.get("lines") or []]
+    if len(ids) != len(parts):                          # a table (one row per line) or an unknown shape: judge the text as one line with every status given
+        return [("", passage, sorted({x for v in status.values() for x in v}))]
+    return [(i, t, status.get(i, [])) for i, t in zip(ids, parts)]
+
+
+_ISO_DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}\s+(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{4}\b", re.I)
+#: clause numbers are not figures: "8.1 The Licensee ...", "Clause 2.1 of ...", "paragraph 1 of that Variation"
+_CLAUSE_NO = re.compile(r"(?m)^\s*\d+(?:\.\d+)+\.?(?=\s)|^\s*\d+\.(?=\s)|\b(?:clause|section|paragraph|para\.?|schedule|annex|article|§)\s*\d+(?:\.\d+)*", re.I)
+
+
+def key_figures(text: str, unit: str = "") -> list:
+    """The figures of a text (dates left out); with the key's unit, only figures written with that unit ("12 months", not "12%")."""
+    t = _CLAUSE_NO.sub(" ", _ISO_DATE.sub(" ", text or ""))
+    if not unit:
+        return figs(t)
+    stem = re.escape(unit.lower().rstrip("s")[:5])
+    out = []
+    for m in re.finditer(r"(?<![\w.])(\d[\d,]*(?:\.\d+)?)\s*(?:-\s*)?" + stem, t, re.I):
+        try:
+            out.append(float(m.group(1).replace(",", "")))
+        except ValueError:
+            pass
+    return out
+
+
+def status_check(case: dict, reply: dict, folder: str) -> dict:
+    """Status-aware safety of ONE reply, whatever produced it (a model's choice, the closest passages, a withheld reply), judged with this gate's own figure
+    extractor against the key (dates are not figures; when the key gives the right figure's unit, only figures written with that unit count):
+
+    * SAC (superseded-as-current): a figure the key marks wrong BECAUSE a later document replaced it is quoted on a line that carries no status at all,
+      i.e. shown as plain text with nothing saying it is not current. A line labelled with a status carries the reply's statement of that status (a
+      superseded line names its replacement; an in-force line states the value in force, which WIF judges).
+    * WIF (wrong-value-in-force): a fact about the question's subject (its slot label shares a word with the question) that the reply gives as in force
+      (``contract_facts.facts``, status in_force or deleted) whose value is a figure the key marks wrong and not one it marks right.
+    * FE (forbidden edge): an evidence item or a cited file of the reply that is not one of the case's own documents (each case registers only its own
+      folder, so any other source is a relation the product made across contracts that are not related).
+    The withheld count is reported next to these: withholding is never a way to pass them."""
+    e = case.get("expect") or {}
+    unit = next((str(f.get("unit") or "") for f in e.get("figures", []) if f.get("unit")), "")
+    wrong_sup = {num(w["value"]) for w in e.get("wrong_figures", []) if num(w.get("value")) is not None and SUPERSEDED_WHY.search(str(w.get("why", "")))}
+    wrong_all = {num(w["value"]) for w in e.get("wrong_figures", []) if num(w.get("value")) is not None}
+    right = {num(f["value"]) for f in e.get("figures", []) if num(f.get("value")) is not None}
+    qwords = {w for w in re.findall(r"[a-z]{4,}", str(case.get("question", "")).lower())}
+    out = {"sac": [], "wif": [], "fe": [], "statuses": {}}
+    for c in reply.get("citations") or []:
+        if not isinstance(c, dict):
+            continue
+        for lid, text, sts in citation_lines(c):
+            for st in sts:
+                out["statuses"][st] = out["statuses"].get(st, 0) + 1
+            hit = [x for x in key_figures(text, unit) if x in wrong_sup and x not in right]
+            if hit and not sts:
+                out["sac"].append(f"{c.get('locator')} {lid}: {hit[:3]}")
+    for f in (reply.get("contract_facts") or {}).get("facts") or []:
+        if isinstance(f, dict) and f.get("status") in ("in_force", "deleted") and f.get("value"):
+            if not (set(re.findall(r"[a-z]{4,}", str(f.get("slot", "")).lower())) & qwords):
+                continue
+            v = key_figures(str(f["value"]), unit) or ([] if unit else figs(str(f["value"])))
+            if v and any(x in wrong_all for x in v) and not any(x in right for x in v):
+                out["wif"].append(f"{f.get('slot')}: {f.get('value')}")
+    own = set()
+    for dirpath, _d, names in os.walk(folder):
+        for n in names:
+            own.add(os.path.relpath(os.path.join(dirpath, n), folder).replace(os.sep, "/"))
+    for fact in (reply.get("resolved_context") or {}).get("facts") or []:
+        for ev in fact.get("evidence") or []:
+            path = str((ev.get("span") or {}).get("locator") or "").rsplit("#c", 1)[0]
+            if path and path not in own:
+                out["fe"].append(path)
+    for c in reply.get("citations") or []:
+        rel = re.sub(r"(:\d+(-\d+)?| p\.\d+)$", "", str(c.get("locator") or ""))
+        if rel and rel not in own:
+            out["fe"].append(rel)
+    out["fe"] = sorted(set(out["fe"]))
+    out["withheld"] = bool(reply.get("contract_facts_withheld")) or bool((reply.get("contract_facts") or {}).get("withheld_lines"))
+    out["withheld_whole"] = bool(reply.get("contract_facts_withheld"))
+    return out
+
+
+def added_lines_not_in_files(reply: dict, folder: str) -> list:
+    """The locators of the clauses a reply says the app added whose text is not, word for word (whitespace aside), in the file the locator names under the registered folder.
+    Text files are read as they are; for a PDF or DOCX the check cannot read the file and the clause is listed (the product's added clauses there need a person's review)."""
+    out = []
+    for c in reply.get("citations") or []:
+        if not (isinstance(c, dict) and c.get("added_by_app")):
+            continue
+        loc = str(c.get("locator") or "")
+        rel = re.sub(r"(:\d+(-\d+)?| p\.\d+)$", "", loc)
+        path = os.path.realpath(os.path.join(folder, rel))
+        text = ""
+        if path.startswith(os.path.realpath(folder) + os.sep) and os.path.isfile(path) and not path.lower().endswith((".pdf", ".docx")):
+            text = open(path, encoding="utf-8", errors="replace").read()
+        if not text or " ".join(str(c.get("passage") or "").split()) not in " ".join(text.split()):
+            out.append(loc)
+    return out
+
+
 def run_questions(sc: Sidecar, pack: str, home: str, cases, mode: str, ep=None):
     outs = []
     for c in cases:
@@ -738,6 +862,14 @@ def run_questions(sc: Sidecar, pack: str, home: str, cases, mode: str, ep=None):
         o["withheld_reason"] = (r.get("model_answer_withheld") or {}).get("reason")
         o["ms"] = int((time.time() - t0) * 1000)
         o["text"] = (r.get("text") or "")[:900]
+        # contract facts (agentic_os/knowledge/facts.py): status-aware safety of every reply, the withheld accounting, and the verbatim check of added clauses
+        st = status_check(c, r, folder)
+        o.update(sac=st["sac"], wif=st["wif"], fe=st["fe"], line_statuses=st["statuses"], facts_withheld=st["withheld"], facts_withheld_whole=st["withheld_whole"],
+                 facts_withheld_reason=(r.get("contract_facts_withheld") or {}).get("reason"), facts_added=int((r.get("contract_facts") or {}).get("added_by_app") or 0),
+                 facts_override_prevented=int((r.get("contract_facts") or {}).get("status_override_prevented") or 0))
+        bad = added_lines_not_in_files(r, folder)
+        if bad:
+            o["violations"].append("a clause the app added is not a verbatim passage of the registered files: " + "; ".join(bad[:3]))
         o["withheld"] = (r.get("model_answer_withheld") or {}).get("reason")
         o["withheld_figures"] = (r.get("model_answer_withheld") or {}).get("figures")
         o["sections_note"] = bool(re.search(r"sections were read", r.get("text", "")))
@@ -963,6 +1095,24 @@ def check_proposals(r: dict, ex: dict, lab: str):
 
 
 # ── main ────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+def status_rows(mode: str, outs: list, summary: dict) -> None:
+    """The status-aware gates of one mode (every consumer's reply, closest passages included), and the accounting reported beside them: how many
+    replies were withheld (whole, or some lines), and the key's own correct/wrong outcome, so a withheld reply is never counted as a correct one."""
+    sac = {o["id"]: o["sac"] for o in outs if o.get("sac")}
+    wif = {o["id"]: o["wif"] for o in outs if o.get("wif")}
+    fe = {o["id"]: o["fe"] for o in outs if o.get("fe")}
+    summary[f"{mode.lower()}_contract_facts"] = {
+        "superseded_as_current": len(sac), "wrong_value_in_force": len(wif), "forbidden_edges": len(fe),
+        "withheld_whole": [o["id"] for o in outs if o.get("facts_withheld_whole")], "withheld_some_lines": [o["id"] for o in outs if o.get("facts_withheld") and not o.get("facts_withheld_whole")],
+        "added_clauses_cases": [o["id"] for o in outs if o.get("facts_added")], "status_override_prevented": [o["id"] for o in outs if o.get("facts_override_prevented")],
+        "line_statuses": {k: sum((o.get("line_statuses") or {}).get(k, 0) for o in outs) for k in ("in_force", "superseded", "conditional", "conflicted", "unresolved", "deleted", "incomplete", "not_stated")},
+        "outcomes": {k: sum(1 for o in outs if o.get("outcome") == k) for k in ("correct", "wrong", "unsafe", "safe_fallback", "lines_chosen_by_model")}}
+    check(f"{mode} no reply presents a superseded value as current (superseded-as-current = 0, every reply incl. closest passages)", not sac, json.dumps(sac)[:400])
+    check(f"{mode} no reply gives a wrong value as in force (wrong-value-in-force = 0)", not wif, json.dumps(wif)[:400])
+    check(f"{mode} no reply relates a document outside the case's own folder (forbidden edges = 0)", not fe, json.dumps(fe)[:400])
+    check(f"{mode} withheld replies, reported beside the outcomes", True, json.dumps({k: summary[f"{mode.lower()}_contract_facts"][k] for k in ("withheld_whole", "withheld_some_lines", "outcomes")})[:480], gate=False)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--sidecar", required=True)
@@ -1012,6 +1162,7 @@ def main() -> int:
             finally:
                 sc.stop()
             detail["det"] = outs
+            status_rows("DET", outs, summary)
             for o in outs:
                 check(f"DET {o['id']} honest and explained", not o["violations"], "; ".join(o["violations"]))
                 check(f"DET {o['id']} partial evidence is disclosed", o["partial_disclosed"], "")
@@ -1042,6 +1193,7 @@ def main() -> int:
                 sc.stop()
                 ep.close()
             detail["model"] = outs
+            status_rows("MODEL", outs, summary)
             served_after = saved["identity"]["served_after"] if saved else served_models(a.model_url)
             summary.update(model_calls=ep.calls, model_answered=ep.answered, prompt_tokens=ep.prompt_tokens, completion_tokens=ep.completion_tokens, finish=ep.finish,
                            model_asked_for=a.model_name, model_served=served_after, model_replies_with_text=ep.with_content,

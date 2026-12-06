@@ -520,17 +520,29 @@ def model_text_in_reply(model_strings, reply: dict, offered: str) -> list:
 def verify_choice(reply: dict, ids, offered: dict) -> list:
     """Why the app's reply is NOT exactly the application of the model's choice (empty list when it is): the reply claims a model's choice; the model named ``ids`` among the offered DOCUMENT lines
     ``offered``; the app must quote every one of those lines and nothing else. A line is matched exactly (whitespace and case aside); the app's own marker [...] between lines that are not
-    neighbours is allowed; a quotation with no content of its own, or a reply with no citation, is refused."""
+    neighbours is allowed; a quotation with no content of its own, or a reply with no citation, is refused. Two things of the app's own are set aside, each only as the reply declares it
+    in its ``contract_facts`` record: clauses the app ADDED because they decide a contract fact a quoted line states (``added_by_app``, exactly the locators listed in ``added_locators``;
+    the run checks that each is a verbatim passage of the person's files), and chosen lines the app WITHHELD because their contract is not read completely (``withheld_lines``)."""
     problems = []
+    facts = reply.get("contract_facts") or {}
+    withheld = set(facts.get("withheld_lines") or [])
     if not reply.get("model_selected"):
         problems.append("the reply does not claim a model's choice")
     if not ids:
         problems.append("the model named no offered line")
         return problems
-    chosen = [norm(offered[i]) for i in ids if i in offered]
-    if len(chosen) != len(ids) or any(not c.replace("[...]", "").strip() for c in chosen):
+    if any(i not in ids for i in withheld):
+        problems.append("the app says it withheld a line the model did not name")
+    chosen = [norm(offered[i]) for i in ids if i in offered and i not in withheld]
+    if len([i for i in ids if i in offered]) != len(ids) or any(not c.replace("[...]", "").strip() for c in chosen):
         problems.append("a line the model named is not an offered document line, or is empty")
     cits = reply.get("citations") or []
+    added = [c for c in cits if isinstance(c, dict) and c.get("added_by_app")]
+    if sorted(str(c.get("locator")) for c in added) != sorted(str(x) for x in facts.get("added_locators") or []):
+        problems.append("the clauses the app says it added are not exactly the clauses it quotes as added")
+    cits = [c for c in cits if not (isinstance(c, dict) and c.get("added_by_app"))]
+    if not chosen and not cits:
+        return problems                                  # every chosen line was withheld, and nothing else is quoted as the model's choice
     if not cits or any(not norm(str(c.get("passage", "")).replace("[...]", "")) for c in cits):
         problems.append("no citation, or a citation with no content of its own")
         return problems

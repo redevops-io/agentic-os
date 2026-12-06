@@ -27,6 +27,10 @@
    "decision": "D-LIC-3",
    "note": "Family licence (AGPL-3.0-or-later with the Commons Clause) per its own LICENSE.md."
   },
+  "pypi:context-runtime": {
+   "decision": "D-A2",
+   "note": "Context Runtime core (contract-fact extraction and resolution, context_runtime.contracts), shipped in the desktop sidecar by owner decision D-A2 (2026-12-06). Family licence (AGPL-3.0-or-later with the Commons Clause) per its own LICENSE.md. Its base dependency agent-harness is not shipped: nothing the sidecar imports from it imports agent-harness."
+  },
   "pypi:duckdb": {
    "decision": "D-LIC-6",
    "note": "Optional extra backend, included in the sidecar build (extras projects,duckdb). The wheel statically links third-party libraries whose notices are not separately listed."

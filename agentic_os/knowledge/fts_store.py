@@ -17,6 +17,9 @@ Implements the ``RagStore`` protocol of ``agentic_os/sources_rag.py`` (``index(p
   what is asked or raise an error.
 * The database holds extracted text, so it lives where the owner puts it (the desktop uses a private temporary directory) and ``drop()``
   deletes every file of it.
+* Contract facts (agentic_os/knowledge/facts.py): in the same indexing pass, before the passages are committed, every document read is
+  handed to Context Runtime's ``ContractIndexer`` for this registration's graph scope (a directory next to the database). If that fails,
+  the passages are rolled back too: a folder is indexed with its facts or not at all. ``drop()`` drops the scope with the passages.
 """
 from __future__ import annotations
 
@@ -26,6 +29,7 @@ import hashlib
 import math
 import os
 import re
+import shutil
 import sqlite3
 import threading
 import time
@@ -124,8 +128,12 @@ class _Flight:
 class FtsStore:
     """See the module docstring. ``engine`` is ``"fts5"`` or ``"python-bm25"``; pass ``engine="python-bm25"`` to force the fallback."""
 
+    #: Skip reasons for files the person did not ask to be read (they are not documents of the folder); any OTHER skipped file may be
+    #: an amendment that was not read, so the registration's contract facts are then unavailable (every fact incomplete).
+    QUIET_SKIPS = frozenset({"unsupported_type", "excluded", "symlink"})
+
     def __init__(self, db_path: str, *, limits: Optional[StoreLimits] = None, extract_limits: Limits = Limits(),
-                 engine: Optional[str] = None, clock: Callable[[], float] = time.monotonic):
+                 engine: Optional[str] = None, clock: Callable[[], float] = time.monotonic, facts: bool = False):
         self.db_path, self.limits, self.extract_limits, self._clock = db_path, limits or StoreLimits(), extract_limits, clock
         self.engine = engine or ("fts5" if fts5_available() else "python-bm25")
         if self.engine not in ("fts5", "python-bm25"):
@@ -141,18 +149,29 @@ class FtsStore:
         self._db.execute("PRAGMA journal_mode=DELETE")
         self._db.execute("PRAGMA synchronous=OFF")                  # the index is rebuildable and session-scoped
         self._create()
+        self.facts: Any = None                                       # the registration's contract facts (facts.FactsIndex), when requested
+        self.facts_error = ""
+        if facts:
+            from .facts import FactsIndex, FactsUnavailable
+            base = os.path.splitext(os.path.basename(db_path))[0]
+            try:
+                self.facts = FactsIndex(base, os.path.abspath(db_path) + ".facts", text_of=self.document_text)
+            except FactsUnavailable as e:                            # not installed (Python 3.11): readers fail closed on it
+                self.facts_error = e.reason
 
     # ── schema ─────────────────────────────────────────────────────────────────────────────────────────────
     def _create(self) -> None:
         self._db.executescript(
             "CREATE TABLE IF NOT EXISTS chunks(id INTEGER PRIMARY KEY, filename TEXT, path TEXT, idx INTEGER, page INTEGER,"
-            " line_start INTEGER, line_end INTEGER, text TEXT);")
+            " line_start INTEGER, line_end INTEGER, text TEXT, char_start INTEGER, char_end INTEGER);"
+            "CREATE TABLE IF NOT EXISTS documents(path TEXT PRIMARY KEY, text TEXT);")
         if self.engine == "fts5":
             self._db.execute("CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(text, content='chunks', content_rowid='id',"
                              " tokenize='unicode61 remove_diacritics 2')")
 
     def _reset(self) -> None:
         self._db.execute("DELETE FROM chunks")
+        self._db.execute("DELETE FROM documents")
         if self.engine == "fts5":
             self._db.execute("INSERT INTO fts(fts) VALUES('delete-all')")
         self._inv, self._len = None, {}
@@ -235,6 +254,7 @@ class FtsStore:
         skips = skipped_before or _Skips()
         start, files, chunks, chars = self._clock(), 0, 0, 0
         budget = KillBudget(self.limits.max_child_kills)
+        read: List[Tuple[str, str]] = []                             # (path, text) of every document indexed: the contract facts' input
         with self._lock:
             self._live()
             self._reset()
@@ -264,10 +284,18 @@ class FtsStore:
                         skips.add(rel, "limit_exceeded")
                         continue
                     files, chunks, chars = files + 1, chunks + self._add(rel, ext, res), chars + len(res.text)
+                    read.append((rel, res.text))
+                if self.facts is not None:                           # same pass, before the passages are committed
+                    unread = sorted({i["file"] for i in skips.items if i.get("reason") not in self.QUIET_SKIPS})
+                    if sum(n for r, n in skips.counts.items() if r not in self.QUIET_SKIPS) > len(unread):
+                        unread.append("(more files)")
+                    self.facts.index(read, unread)
                 self._db.execute("COMMIT")
             except BaseException:
                 self._db.execute("ROLLBACK")
                 self._reset()
+                if self.facts is not None:
+                    self.facts.invalidate()                          # no passages: the facts of an earlier pass are not served either
                 raise
             self._inv = None
         return self._report(files, chunks, skips, budget)
@@ -282,17 +310,18 @@ class FtsStore:
         filename = rel.rsplit("/", 1)[-1]
         if ext == ".pdf" and res.locator:
             bounds = [o for o, _p in res.locator] + [len(res.text)]
-            segments = [(res.text[bounds[i]:bounds[i + 1]], res.locator[i][1]) for i in range(len(res.locator))]
+            segments = [(res.text[bounds[i]:bounds[i + 1]], res.locator[i][1], bounds[i]) for i in range(len(res.locator))]
         else:
-            segments = [(res.text, None)]
+            segments = [(res.text, None, 0)]
+        self._db.execute("INSERT OR REPLACE INTO documents(path, text) VALUES(?, ?)", (rel, res.text))
         n = 0
-        for seg, page in segments:
+        for seg, page, base in segments:
             for c in chunk_spans(seg):
                 line_start = line_end = None
                 if ext in TEXT_EXTS:
                     line_start, line_end = line_range(seg, c.start, c.end)
-                cur = self._db.execute("INSERT INTO chunks(filename, path, idx, page, line_start, line_end, text) VALUES(?,?,?,?,?,?,?)",
-                                       (filename, rel, n, page, line_start, line_end, c.text))
+                cur = self._db.execute("INSERT INTO chunks(filename, path, idx, page, line_start, line_end, text, char_start, char_end) VALUES(?,?,?,?,?,?,?,?,?)",
+                                       (filename, rel, n, page, line_start, line_end, c.text, base + c.start, base + c.end))
                 if self.engine == "fts5":
                     self._db.execute("INSERT INTO fts(rowid, text) VALUES(?, ?)", (cur.lastrowid, c.text))
                 n += 1
@@ -319,14 +348,15 @@ class FtsStore:
             self._live()
             return self._search_fts(terms, k) if self.engine == "fts5" else self._search_py(terms, k)
 
-    _COLS = "c.filename, c.path, c.idx, c.page, c.line_start, c.line_end, c.text"
+    _COLS = "c.filename, c.path, c.idx, c.page, c.line_start, c.line_end, c.text, c.char_start, c.char_end"
+    _NCOLS = 9
 
     def _hit(self, row: Sequence[Any], score: float) -> Dict[str, Any]:
-        filename, path, idx, page, ls, le, text = row
+        filename, path, idx, page, ls, le, text, cs, ce = row
         # how many sections the whole file was cut into: an answer built from some of them can say how much of the file it saw
         n = self._db.execute("SELECT COUNT(*) FROM chunks WHERE path = ?", (path,)).fetchone()[0]
         return {"filename": filename, "path": path, "text": text, "score": float(score), "page": page, "line_start": ls, "line_end": le,
-                "chunk_index": idx, "file_chunks": int(n)}
+                "chunk_index": idx, "file_chunks": int(n), "char_start": cs, "char_end": ce}
 
     def _search_fts(self, terms: List[str], k: int) -> List[Dict[str, Any]]:
         match = " OR ".join('"' + t + '"' for t in terms)          # tokens are [alphanumeric]+ only: no quote can occur inside
@@ -336,7 +366,7 @@ class FtsStore:
                 (match, k)).fetchall()
         except sqlite3.Error:
             return []
-        return [self._hit(r[:7], -r[7]) for r in rows]
+        return [self._hit(r[:self._NCOLS], -r[self._NCOLS]) for r in rows]
 
     def _build_inverted(self) -> None:
         inv: Dict[str, Dict[int, int]] = {}
@@ -372,6 +402,14 @@ class FtsStore:
                 out.append(self._hit(row, sc))
         return out
 
+    def document_text(self, path: str) -> Optional[str]:
+        """The text of one indexed document exactly as it was indexed (for quoting a clause the contract facts name), or None."""
+        with self._lock:
+            if self._dropped:
+                return None
+            row = self._db.execute("SELECT text FROM documents WHERE path = ?", (path,)).fetchone()
+            return row[0] if row else None
+
     # ── lifecycle ──────────────────────────────────────────────────────────────────────────────────────────
     def close(self) -> None:
         with self._lock:
@@ -385,6 +423,12 @@ class FtsStore:
         with self._lock:
             self._dropped = True
             self._inv, self._len = None, {}
+            facts, self.facts = self.facts, None
+            if facts is not None:
+                try:
+                    facts.revoke()                                   # the registration's graph scope goes with its passages
+                except Exception:                                    # noqa: BLE001 - the directory removal in revoke is the backstop
+                    shutil.rmtree(os.path.abspath(self.db_path) + ".facts", ignore_errors=True)
             self.close()
             for suffix in ("", "-journal", "-wal", "-shm"):
                 try:
@@ -394,5 +438,5 @@ class FtsStore:
 
 
 def fts_factory(db_path: str) -> FtsStore:
-    """``RagIndexer(rag_factory=fts_factory)``."""
-    return FtsStore(db_path)
+    """``RagIndexer(rag_factory=fts_factory)``: a passage index with the registration's contract facts."""
+    return FtsStore(db_path, facts=True)

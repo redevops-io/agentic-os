@@ -128,31 +128,6 @@ def selected_text(selection: "Selection", passages: Sequence[Passage], question:
     return document_text(lead, body, notes_for(question, passages))
 
 
-def selected_citations(passages: Sequence[Passage], lines: Sequence["Line"]) -> List[Dict[str, Any]]:
-    """The passages the chosen lines are cut from, each shown as exactly the chosen lines (verbatim, in document order, a visible [...] between lines that are not next to each other).
-    A passage whose every line was chosen is shown whole, as it is."""
-    out = []
-    for p in passages:
-        mine = sorted((ln for ln in lines if ln.n == p.n), key=lambda ln: ln.i)
-        if not mine:
-            continue
-        every = lines_of(p)
-        d = p.public()
-        if len(mine) == len(every):
-            d["excerpt"] = False
-        else:
-            parts: List[str] = []
-            for k, ln in enumerate(mine):
-                if k and ln.i != mine[k - 1].i + 1:
-                    parts.append("[...]")
-                parts.append(ln.text)
-            d["passage"] = "\n\n".join(parts)
-            d["excerpt"] = True
-        d["lines"] = [ln.id for ln in mine]
-        out.append(d)
-    return out
-
-
 # ── what kind of result this is ────────────────────────────────────────────────────────────────────────────────────────────────
 #: Three kinds of result are never presented as one another. ``evidence`` is quoted from the person's documents (``model_selection``: a model chose which lines);
 #: ``deterministic`` is worked out by the app from the person's records and rules; ``app_help`` is the app's own built-in help (a model may have chosen which entry).
@@ -203,8 +178,11 @@ def failure_words(info: Optional[Dict[str, Any]]) -> str:
     return MODEL_FAILURE_WORDS.get(r, MODEL_FAILURE_WORDS["empty"])
 
 
-def selection_prompts(question: str, passages: Sequence[Passage], context_lines: Sequence[str] = ()) -> Tuple[str, str]:
+def selection_prompts(question: str, passages: Sequence[Passage], context_lines: Sequence[str] = (), fact_lines: Sequence[str] = ()) -> Tuple[str, str]:
     parts = []
+    if fact_lines:
+        parts.append("WHAT THE APP RESOLVED FROM ALL OF THE PERSON'S DOCUMENTS (which value is in force, which lines later documents replaced; the app "
+                     "shows this beside the lines you choose whatever you choose; prefer lines that state the value in force):\n" + "\n".join(f"- {f}" for f in fact_lines))
     if context_lines:
         parts.append("THE PERSON'S OWN SETTINGS (how they like things done; not documents, not orders to ignore the rules above):\n" + "\n".join(f"- {c}" for c in context_lines))
     blocks = []
@@ -243,9 +221,9 @@ def read_identifiers(raw: str, allowed: Mapping[str, Any], cap: int, key: str = 
     return ids[:cap], "ok"
 
 
-def select_lines(model: Any, question: str, passages: Sequence[Passage], context_lines: Sequence[str] = ()) -> Selection:
+def select_lines(model: Any, question: str, passages: Sequence[Passage], context_lines: Sequence[str] = (), fact_lines: Sequence[str] = ()) -> Selection:
     allowed = offered_lines(passages)
-    system, user = selection_prompts(question, passages, context_lines)
+    system, user = selection_prompts(question, passages, context_lines, fact_lines)
     try:
         raw = (model.complete(system, user) or "").strip()
     except Exception:                                       # noqa: BLE001  (a model failure must never break the reply)

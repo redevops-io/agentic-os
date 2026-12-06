@@ -151,7 +151,8 @@ def main() -> int:
         deps += py.get("optional-dependencies", {}).get(e, [])
     git_deps, third = {}, []
     for d in dict.fromkeys(deps):
-        m = re.match(r"^([A-Za-z0-9_.\-]+)\s*@\s*git\+(\S+?)@(\S+)$", d)
+        # an environment marker may follow (context-runtime needs Python 3.12; the sidecar is 3.12, see toolchain.env)
+        m = re.match(r"^([A-Za-z0-9_.\-]+)\s*@\s*git\+(\S+?)@(\S+?)(?:\s*;\s*python_version\s*>=\s*'3\.12')?$", d)
         if m:
             git_deps[norm(m.group(1))] = (m.group(2), m.group(3))
         else:

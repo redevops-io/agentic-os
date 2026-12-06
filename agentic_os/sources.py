@@ -139,6 +139,11 @@ class EvidenceRef:
     passage: str = ""
     # How many sections the whole file was cut into (0 = unknown): lets an answer say how much of a file it actually saw.
     file_chunks: int = 0
+    # Where the passage lies in its document (the document's path inside the source and character offsets of the text that was
+    # indexed): what the contract facts of the passage are looked up by (agentic_os/knowledge/facts.py). Never in ``to_dict``.
+    doc_path: str = ""
+    char_start: int = -1
+    char_end: int = -1
 
     def to_dict(self) -> Dict[str, object]:
         d: Dict[str, object] = {"source_id": self.source_id, "ref": self.ref, "kind": self.kind, "summary": self.summary}

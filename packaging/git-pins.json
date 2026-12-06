@@ -1,27 +1,27 @@
 {
-  "_comment": "First-party git dependencies built into the wheelhouse. pip's VCS syntax accepts ONE ref, so pyproject.toml pins the TAG and this file pins the tag object AND the peeled commit; packaging/tools/build_git_wheels.py clones the tag, fails unless HEAD == commit, and builds from the clean clone. The pins follow pyproject.toml of the converged trunk (runtime-contracts v0.3.17, discovery-runtime v0.1.21, knowledge-frontier v0.2.0); the RC line's earlier pins (runtime-contracts v0.3.4, knowledge-frontier v0.1.0) are superseded, see packaging/PINS.md.",
+  "_comment": "First-party git dependencies built into the wheelhouse. pip's VCS syntax accepts ONE ref, so pyproject.toml pins the TAG and this file pins the tag object AND the peeled commit; packaging/tools/build_git_wheels.py clones the tag, fails unless HEAD == commit, and builds from the clean clone. The pins follow pyproject.toml of the converged trunk (runtime-contracts v0.3.19, discovery-runtime v0.1.23, knowledge-frontier v0.2.1, context-runtime v0.6.0); the RC line's earlier pins (runtime-contracts v0.3.4, knowledge-frontier v0.1.0) are superseded, see packaging/PINS.md.",
   "dependencies": [
     {
       "name": "runtime-contracts",
-      "version": "0.3.17",
+      "version": "0.3.19",
       "url": "https://github.com/redevops-io/runtime-contracts.git",
-      "tag": "v0.3.17",
-      "tag_object": "977f553286bdb56ec392788aa54afb1ad397286c",
-      "commit": "f465e50185c3dbe99860bb4a29fc1ddd0d5cdafa",
+      "tag": "v0.3.19",
+      "tag_object": "25a994b9ba559a67102b7be32adc3d1a134239e5",
+      "commit": "d5543a73bec11e0bffad549d0eee654962e97191",
       "build_backend": "setuptools",
       "committed_build_dirs": [],
-      "note": "v0.3.14 was the first tag without the stale committed build/lib that earlier tags ship (checked 2026-11-06); v0.3.17 (checked 2026-11-10 from the read-only mirror: tree 239dae0a, no committed build/ or dist/) keeps that. v0.3.15 added the credential tenant-binding gate."
+      "note": "v0.3.14 was the first tag without the stale committed build/lib that earlier tags ship (checked 2026-11-06); v0.3.17 (checked 2026-11-10 from the read-only mirror: tree 239dae0a, no committed build/ or dist/) keeps that. v0.3.15 added the credential tenant-binding gate. v0.3.19 (2026-12-06) adds the contract-facts contracts (runtime_contracts.graph.typed_value, .x_contracts, .resolved) and the secrets_local changes (random grant ids and handles, namespace-scoped env store, registry refuses a silent overwrite); no committed build/ or dist/."
     },
     {
       "name": "discovery-runtime",
-      "version": "0.1.21",
+      "version": "0.1.23",
       "url": "https://github.com/redevops-io/discovery-runtime.git",
-      "tag": "v0.1.21",
-      "tag_object": "043117dc9026e96d760e90b5b9a541879932ccc0",
-      "commit": "3856bca7440ed4af80718c78a9c3f85d996c3a50",
+      "tag": "v0.1.23",
+      "tag_object": "22c2f78a04ea502606ccc0dfaccba4634f3b69f8",
+      "commit": "e4bf0bd480fdd76add1fb8e2d6391cc5f6319ebc",
       "build_backend": "setuptools",
       "committed_build_dirs": [],
-      "note": "v0.1.21 requires runtime-contracts v0.3.17 exactly (v0.1.19 and v0.1.20 require v0.3.14, so pip cannot resolve either together with v0.3.17). Licence status of this component is not decided here."
+      "note": "v0.1.23 = v0.1.22 + the runtime-contracts v0.3.19 pin and version strings only; it requires runtime-contracts v0.3.19 exactly. Licence status of this component is not decided here."
     },
     {
       "name": "knowledge-frontier",
@@ -44,6 +44,17 @@
       "build_backend": "hatchling",
       "committed_build_dirs": [],
       "note": "v0.1.1 = v0.1.0 (the commit the frozen CI run cloned) plus the licence files of d990280 only, version 0.1.1; main has moved further and is NOT pinned. Licence: AGPL-3.0-or-later with the Commons Clause, per the owner's D-LIC-2 statement. The tag exists in the workspace mirror; it must be pushed to the public repository before a binary is distributed (pins-04)."
+    },
+    {
+      "name": "context-runtime",
+      "version": "0.6.0",
+      "url": "https://github.com/redevops-io/context-runtime.git",
+      "tag": "v0.6.0",
+      "tag_object": "415b3a64e0e7ac8b48ec1f79ff10324256dda99f",
+      "commit": "833cf7e86f8e1cc4099cce216420f2a79b537f78",
+      "build_backend": "hatchling",
+      "committed_build_dirs": [],
+      "note": "Owner decision D-A2 (2026-12-06): Context Runtime core ships in the desktop sidecar; it owns contract-fact extraction and resolution (context_runtime.contracts). Family licence (AGPL-3.0-or-later with the Commons Clause) per its own LICENSE.md. Its base dependency agent-harness is not built into the wheelhouse: nothing the sidecar imports from Context Runtime imports it (tests/test_contract_facts_consumer.py pins the import closure), and every install is --no-deps."
     }
   ]
 }

@@ -62,6 +62,9 @@ class DesktopWorld:
         if apps:
             monkeypatch.setenv("AGENTIC_OS_APPS", "1")
             monkeypatch.setenv("AGENTIC_OS_WRITES_DIR", str(tmp_path / "writes"))
+        # document answers are off for people until their qualification passes (agentic_os/knowledge/facts.py); the tests qualify them, so they turn
+        # them on unless a test asks for the shipped default (env={"AGENTIC_OS_DOCUMENT_ANSWERS": "0"})
+        monkeypatch.setenv("AGENTIC_OS_DOCUMENT_ANSWERS", "1")
         for k, v in (env or {}).items():
             monkeypatch.setenv(k, v)
         self.mp = monkeypatch

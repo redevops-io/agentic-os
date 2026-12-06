@@ -1,0 +1,319 @@
+"""Contract facts of the documents a person registers: the one place this application calls Context Runtime.
+
+Context Runtime owns contract-fact extraction and resolution (``context_runtime.contracts``): which instrument family a document
+belongs to, which provision states which value of which term, which later document changes it, from when, on which condition, and
+which value is in force as of a date. This module only *consumes* it, through its public API, and holds no extractor, relation
+vocabulary or resolution rule of its own:
+
+* **Index time** (:class:`FactsIndex`, called by ``fts_store.FtsStore`` in the same indexing pass that writes the passages): the
+  registration's documents go to ``ContractIndexer.index``, which writes that registration's ``session_document`` graph scope
+  (runtime-contracts SQLite provider, next to the passage index). A re-index replaces the scope; Remove, sign-out and expiry
+  drop it (``ContractIndexer.revoke``) with the passage index.
+* **Question time** (:func:`resolve`): the reader's scope is the set of registrations the reader may read now (the person's own
+  live registrations, or the ones the person authorized for one agent). ``ReaderScopeResolver`` links that set once per change
+  of the set or of a member's snapshot (never per question), and ``context()`` returns the runtime-contracts ``ResolvedContext``
+  for the question and the retrieved passages: one snapshot, one as-of date, one reader scope. Nothing here reads the whole
+  corpus per question.
+
+Every consumer that shows document text renders that ``ResolvedContext`` with ``facts_render.render`` (Sidekick with a model,
+Sidekick's closest passages, ``knowledge.search`` for connected agents). Any failure fails closed: the consumer withholds the
+document lines and says why, it never shows them without their statuses.
+
+Document answers stay off for people until the integrated qualification passes (owner decisions D-A8 and 2026-12-06):
+:func:`document_answers_enabled` reads ``AGENTIC_OS_DOCUMENT_ANSWERS`` (``1`` turns them on, for qualification runs).
+"""
+from __future__ import annotations
+
+import datetime as _dt
+import logging
+import os
+import re
+import shutil
+import threading
+from collections import OrderedDict
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+log = logging.getLogger(__name__)
+
+#: The tenant of every local graph scope. The desktop is one person's machine; reader scopes never span tenants.
+TENANT = "local"
+ENV_FLAG = "AGENTIC_OS_DOCUMENT_ANSWERS"
+#: Reader scopes whose linked snapshot is kept (one per person, plus one per connected agent, is typical).
+MAX_READERS = 32
+
+
+def document_answers_enabled(env: Optional[Dict[str, str]] = None) -> bool:
+    """Off unless ``AGENTIC_OS_DOCUMENT_ANSWERS`` is ``1`` / ``true`` / ``yes``."""
+    v = (env if env is not None else os.environ).get(ENV_FLAG, "")
+    return str(v).strip().lower() in ("1", "true", "yes")
+
+
+class FactsUnavailable(Exception):
+    """Contract facts cannot be resolved for this answer; ``reason`` is a short code, ``words`` what the person is told."""
+
+    WORDS = {
+        "not_installed": "the contract-facts component is not installed in this build",
+        "snapshot_changed": "your documents or your access changed twice while this answer was prepared; ask again",
+        "not_indexed": "a registered folder has not been read completely",
+        "error": "the contract facts of your documents could not be resolved",
+    }
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason if reason in self.WORDS else "error"
+        super().__init__(self.WORDS[self.reason])
+
+    @property
+    def words(self) -> str:
+        return self.WORDS[self.reason]
+
+
+def _contracts():
+    try:
+        import context_runtime.contracts as C                  # the public API only (tests/test_contract_facts_consumer.py pins it)
+        from runtime_contracts.graph import GraphScope, ScopeKind, ScopeRef
+        from runtime_contracts.graph.sqlite_provider import SqliteGraphProvider
+        from runtime_contracts.graph import x_contracts as X
+    except Exception as e:                                      # noqa: BLE001 - absent (Python 3.11, a minimal install) or broken: fail closed
+        raise FactsUnavailable("not_installed") from e
+    return C, GraphScope, ScopeKind, ScopeRef, SqliteGraphProvider, X
+
+
+def scope_ref(registration_id: str):
+    _C, _GS, ScopeKind, ScopeRef, _P, _X = _contracts()
+    return ScopeRef(TENANT, ScopeKind.SESSION_DOCUMENT, registration_id)
+
+
+# ── index time ─────────────────────────────────────────────────────────────────────────────────────────────────────
+class FactsIndex:
+    """The contract facts of ONE registration (one passage index): a ``ContractIndexer`` and its graph scope in ``directory``.
+
+    ``index`` is called by the passage store inside its indexing pass, with every document it read and the files it could not
+    read. An unreadable file (a limit, a failed extraction) may be an amendment, so the registration's facts are then reported
+    unavailable, which makes every fact of a reader scope containing it ``incomplete``: never an earlier value in force."""
+
+    def __init__(self, registration_id: str, directory: str, text_of: Optional[Callable[[str], Optional[str]]] = None) -> None:
+        C, GraphScope, ScopeKind, _SR, SqliteGraphProvider, X = _contracts()
+        self.registration_id = registration_id
+        self.directory = directory
+        self.scope = GraphScope(TENANT, ScopeKind.SESSION_DOCUMENT, registration_id=registration_id)
+        self._provider = SqliteGraphProvider(directory, vocabulary=X.contracts_vocabulary())
+        self._indexer = C.ContractIndexer(registration_id)
+        self._unread: Tuple[str, ...] = ()
+        self._lock = threading.RLock()
+        self._text_of = text_of
+        self.last_report: Any = None
+
+    def document_text(self, path: str) -> Optional[str]:
+        """The text of one indexed document exactly as it was indexed (the store's own copy), or None."""
+        return self._text_of(path) if self._text_of is not None else None
+
+    def index(self, documents: Sequence[Tuple[str, str]], unread: Sequence[str] = ()) -> Any:
+        C = _contracts()[0]
+        with self._lock:
+            self.last_report = self._indexer.index(self._provider, self.scope, [C.Document(p, t) for p, t in documents])
+            self._unread = tuple(sorted(unread))
+            return self.last_report
+
+    def invalidate(self) -> None:
+        """The indexing pass failed: until the next complete pass this registration's facts are unavailable."""
+        with self._lock:
+            self._unread = ("(indexing did not complete)",)
+
+    def snapshot_id(self) -> str:
+        """The graph scope's snapshot id; when files were not read, a different id (so a reader scope is linked again)."""
+        with self._lock:
+            try:
+                sid = str(self._provider.snapshot_id(self.scope))
+            except Exception:                                  # noqa: BLE001 - dropped or never written
+                sid = "unavailable"
+            if self._unread:
+                import hashlib
+                sid = "unread-" + hashlib.sha256(("\0".join((sid,) + self._unread)).encode("utf-8", "replace")).hexdigest()
+            return sid
+
+    def registration(self) -> Any:
+        """``RegistrationFacts`` for the reader-scope linker (unavailable unless the scope holds exactly the last complete index)."""
+        C = _contracts()[0]
+        with self._lock:
+            if self._unread:
+                return C.RegistrationFacts.unavailable(self.scope.ref, self.snapshot_id(), "a document of this folder could not be read")
+            return self._indexer.registration(self._provider, self.scope)
+
+    def revoke(self) -> None:
+        with self._lock:
+            try:
+                self._indexer.revoke(self._provider, self.scope)
+            finally:
+                close = getattr(self._provider, "close", None)
+                if callable(close):
+                    try:
+                        close()
+                    except Exception:                          # noqa: BLE001
+                        pass
+                shutil.rmtree(self.directory, ignore_errors=True)
+
+
+# ── question time ──────────────────────────────────────────────────────────────────────────────────────────────────
+@dataclass
+class _Reader:
+    resolver: Any
+    members: Dict[str, Any] = field(default_factory=dict)       # scope key -> FactsIndex
+
+
+_READERS: "OrderedDict[str, _Reader]" = OrderedDict()
+_READERS_LOCK = threading.Lock()
+
+
+def forget_readers() -> None:
+    """Drop every linked reader snapshot (tests; a process that wants the memory back)."""
+    with _READERS_LOCK:
+        _READERS.clear()
+
+
+@dataclass(frozen=True)
+class Resolution:
+    """What a consumer renders: the runtime-contracts ``ResolvedContext`` and the text of every document it cites, read under the
+    same leases as the passages (so the renderer can quote a controlling clause exactly as the file has it)."""
+
+    context: Any
+    texts: Dict[Tuple[str, str], str]
+    passage_ids: Dict[int, str]                                 # search.Passage.n -> the ResolvedContext passage id
+
+
+def today() -> str:
+    return _dt.date.today().isoformat()
+
+
+_MONTHS = {m: i for i, m in enumerate(("january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
+                                        "november", "december"), 1)}
+_AS_OF = re.compile(r"\bas (?:of|at|on)\s+(?:(\d{4})-(\d{2})-(\d{2})|(\d{1,2})\s+([A-Za-z]+),?\s+(\d{4})|([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4}))", re.I)
+
+
+def as_of_of(question: str) -> Optional[str]:
+    """The date a question asks about ("as of 2026-06-30", "as at 30 June 2026", "as of June 30, 2026"), or None (then today)."""
+    m = _AS_OF.search(question or "")
+    if not m:
+        return None
+    try:
+        if m.group(1):
+            d = _dt.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        elif m.group(4):
+            d = _dt.date(int(m.group(6)), _MONTHS[m.group(5).lower()], int(m.group(4)))
+        else:
+            d = _dt.date(int(m.group(9)), _MONTHS[m.group(7).lower()], int(m.group(8)))
+    except (KeyError, ValueError):
+        return None
+    return d.isoformat()
+
+
+def resolve(indexer: Any, readable: Sequence[Tuple[Any, str, str]], question: str, passages: Sequence[Any], *,
+            as_of: Optional[str] = None) -> Resolution:
+    """Resolve the contract facts a question and its passages touch, over the reader scope ``readable``.
+
+    ``readable``: ``(session, project_id, source_id)`` of every registration the reader may read now. Each is read AS that session
+    through the indexer's own lease (``authorize``), before and after, like a retrieval: a registration removed meanwhile makes the
+    whole answer fail closed. ``passages``: ``search.Passage`` objects with their document span."""
+    C, _GS, _SK, _SR, _P, X = _contracts()
+    from agentic_os.desktop_sources import SourceRevoked, acting_as
+    as_of = as_of or as_of_of(question) or today()
+    members: Dict[str, FactsIndex] = {}
+    leases = []
+    try:
+        for sess, pid, sid in readable:
+            with acting_as(sess):
+                lease = indexer.authorize(pid, sid) if getattr(indexer, "authorize", None) is not None else None
+            fi = indexer.facts_of(pid, sid)
+            if fi is None:
+                raise FactsUnavailable("not_indexed")
+            members[scope_ref(fi.registration_id).key()] = fi
+            leases.append(lease)
+        if not members:
+            raise FactsUnavailable("not_indexed")
+        reader_scope = X.ReaderScope(tuple(scope_ref(fi.registration_id) for fi in members.values()))
+        reader = _reader_for(reader_scope, members)
+        refs = []
+        ids: Dict[int, str] = {}
+        for p in passages:
+            reg, path, start, end = getattr(p, "registration_id", ""), getattr(p, "path", ""), getattr(p, "start", -1), getattr(p, "end", -1)
+            if not reg or not path or start < 0 or end <= start:
+                continue
+            pid_ = f"p{p.n}"
+            ids[p.n] = pid_
+            refs.append(C.PassageRef(pid_, reg, path, start, end))
+        ctx = reader.resolver.context(question or "", as_of, refs)
+        texts: Dict[Tuple[str, str], str] = {}
+        wanted = {(r.registration_id, r.path) for r in refs}
+        for f in ctx.facts:
+            for e in f.evidence:
+                wanted.add((e.scope.subject, _path_of(e.span.locator)))
+        by_reg = {fi.registration_id: fi for fi in members.values()}
+        for reg, path in wanted:
+            fi = by_reg.get(reg)
+            text = fi.document_text(path) if fi is not None else None
+            if text is not None:
+                texts[(reg, path)] = text
+        for lease in leases:                                    # every registration still the same live one, or nothing is shown
+            if lease is not None and hasattr(lease, "check"):
+                lease.check()
+        return Resolution(ctx, texts, ids)
+    except FactsUnavailable:
+        raise
+    except SourceRevoked:
+        raise
+    except Exception as e:                                     # noqa: BLE001 - fail closed, never show lines without their statuses
+        if type(e).__name__ == "SnapshotChanged":
+            raise FactsUnavailable("snapshot_changed") from e
+        log.warning("contract facts: resolution failed (%s)", type(e).__name__)
+        raise FactsUnavailable("error") from e
+
+
+def _path_of(locator: str) -> str:
+    """``<path>#c<start>-<end>`` (Context Runtime's span locator) -> ``<path>``."""
+    return locator.rsplit("#c", 1)[0] if "#c" in locator else locator
+
+
+def span_of(locator: str) -> Optional[Tuple[str, int, int]]:
+    if "#c" not in locator:
+        return None
+    path, rng = locator.rsplit("#c", 1)
+    try:
+        a, b = rng.split("-", 1)
+        return path, int(a), int(b)
+    except ValueError:
+        return None
+
+
+def _reader_for(reader_scope: Any, members: Dict[str, "FactsIndex"]) -> _Reader:
+    """The cached resolver of one reader scope. Its ``sources`` and ``current`` callables read the members given for THIS answer, so
+    the linked snapshot is rebuilt only when the set or a member's snapshot changed (Context Runtime decides; ``relinks`` counts)."""
+    C = _contracts()[0]
+    key = reader_scope.digest
+    with _READERS_LOCK:
+        r = _READERS.get(key)
+        if r is None:
+            holder: Dict[str, Any] = {}
+
+            def sources(h=holder) -> List[Any]:
+                return [fi.registration() for fi in h["members"].values()]
+
+            def current(h=holder) -> Dict[str, str]:
+                return {k: fi.snapshot_id() for k, fi in h["members"].items()}
+            r = _Reader(C.ReaderScopeResolver(reader_scope, sources, current))
+            r.members = holder
+            _READERS[key] = r
+        _READERS.move_to_end(key)
+        while len(_READERS) > MAX_READERS:
+            _READERS.popitem(last=False)
+        r.members["members"] = dict(members)
+        return r
+
+
+def reader_registrations_for_person(authority: Any, session: Any, project_id: str) -> List[Tuple[Any, str, str, str]]:
+    """The person's reader scope: their own live registrations of the project, now."""
+    return [(session, project_id, str(p["source_id"]), str(p.get("name", ""))) for p in authority.live_projections_for(session, project_id)]
+
+
+def reader_registrations_for_agent(authority: Any, project_id: str, agent_id: str) -> List[Tuple[Any, str, str, str]]:
+    """An agent's reader scope: the live registrations the person authorized for this agent, now (none by default)."""
+    return [(sess, project_id, str(p["source_id"]), str(p.get("name", ""))) for sess, p in authority.agent_registrations(project_id, agent_id)]

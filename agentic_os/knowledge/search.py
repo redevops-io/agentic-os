@@ -32,6 +32,11 @@ class Passage:
     locator: str
     text: str
     file_chunks: int = 0          # how many sections the whole file has (0 = unknown)
+    # where the passage lies, for its contract facts (agentic_os/knowledge/facts.py); never shown (not in ``public``)
+    registration_id: str = ""
+    path: str = ""
+    start: int = -1
+    end: int = -1
 
     @property
     def file(self) -> str:
@@ -63,11 +68,15 @@ def _read(indexer: Any, session: Any, project_id: str, projection: Dict[str, Any
             ev = retrieve(project_id, projection["source_id"], query, k=MAX_PASSAGES + 2)
     except SourceRevoked:
         return []
+    facts_of = getattr(indexer, "facts_of", None)
+    fi = facts_of(project_id, projection["source_id"]) if callable(facts_of) else None
+    reg = str(getattr(fi, "registration_id", "") or "")
     for r in ev.refs:
         text = getattr(r, "passage", "") or getattr(r, "summary", "")
         if text and _matches_enough(terms, text):
             out.append({"source_id": projection["source_id"], "source": str(projection.get("name", "")), "locator": getattr(r, "locator", "") or "", "text": text,
-                        "file_chunks": int(getattr(r, "file_chunks", 0) or 0)})
+                        "file_chunks": int(getattr(r, "file_chunks", 0) or 0), "registration_id": reg, "path": str(getattr(r, "doc_path", "") or ""),
+                        "start": int(getattr(r, "char_start", -1)), "end": int(getattr(r, "char_end", -1))})
     return out
 
 
@@ -82,7 +91,8 @@ def _merge(per_source: List[List[Dict[str, str]]], k: int) -> List[Passage]:
                 key = (r["source_id"], r["locator"], r["text"][:80])
                 if key not in seen and len(out) < k:
                     seen.add(key)
-                    out.append(Passage(len(out) + 1, r["source_id"], r["source"], r["locator"], r["text"], r.get("file_chunks", 0)))
+                    out.append(Passage(len(out) + 1, r["source_id"], r["source"], r["locator"], r["text"], r.get("file_chunks", 0),
+                                       r.get("registration_id", ""), r.get("path", ""), r.get("start", -1), r.get("end", -1)))
     return out
 
 

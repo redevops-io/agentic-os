@@ -207,6 +207,17 @@ Tests:
 * **The sidecar does not depend on where the build interpreter is installed.** `packaging/tools/normalise_sysconfigdata.py` (called from the spec) replaces the interpreter prefix inside `_sysconfigdata__<platform>`. Test: `tests/test_sidecar_sysconfigdata_normalised.py`.
 * **A bad `PROJECTS_DRILLDOWN_*` configuration prints one line.** `agentic_os/projects_entry.py` is the entry of `serve` and `agentic-os-projects`. Test: `tests/test_projects_entry_refusal.py`.
 
+## runtime-contracts v0.3.19, discovery-runtime v0.1.23 and context-runtime v0.6.0 (2026-12-06)
+
+`pyproject.toml`, `uv.lock`, `integrations/voice-pipecat/uv.lock`, `git-pins.json` and `.github/workflows/native-core.yml` move runtime-contracts from
+**v0.3.17** to **v0.3.19** (tag object `25a994b9`, commit `d5543a73`): it carries the contract-facts contracts (`runtime_contracts.graph`) and the
+`secrets_local` changes (random grant ids and handles, a namespace-scoped env store, a registry that refuses a silent overwrite;
+`tests/test_runtime_contracts_0319_credentials.py`). discovery-runtime moves to **v0.1.23** (tag object `22c2f78a`, commit `e4bf0bd4`: v0.1.22 plus the
+v0.3.19 pin and version strings only), because it pins runtime-contracts exactly. context-runtime **v0.6.0** (tag object `415b3a64`, commit `833cf7e8`)
+is new, in the `projects` extra with the marker `python_version >= '3.12'` (owner decision D-A2): it owns contract-fact extraction and resolution, which
+`agentic_os/knowledge/facts.py` consumes. Its base dependency agent-harness (pinned by commit in its own pyproject) is resolved in `uv.lock` and not built
+into the wheelhouse: the sidecar does not import it. `verify-pins.py` accepts that one environment marker on a git dependency.
+
 ## runtime-contracts v0.3.17 and discovery-runtime v0.1.21 (branch `candidate/0.6.0-rc2-contracts-0.3.17`, 2026-11-10)
 
 `pyproject.toml`, `uv.lock`, `git-pins.json` and `.github/workflows/native-core.yml` move runtime-contracts from **v0.3.14** to **v0.3.17**

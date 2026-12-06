@@ -18,6 +18,13 @@ concurrency:
   group: tests-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: true
 
+# Context Runtime (the projects and dev extras) depends on agent-harness, whose repository has paths longer than Windows' default
+# limit; every git call of this workflow (pip and uv clone it) is allowed long paths. Harmless elsewhere.
+env:
+  GIT_CONFIG_COUNT: "1"
+  GIT_CONFIG_KEY_0: core.longpaths
+  GIT_CONFIG_VALUE_0: "true"
+
 jobs:
   pytest:
     runs-on: ubuntu-latest
