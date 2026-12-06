@@ -4,12 +4,17 @@ Two images are published for each release, for `linux/amd64` and `linux/arm64`:
 
 | Image | What it runs | Port in the container |
 |---|---|---|
-| `ghcr.io/redevops-io/redevops-runtime:<version>` | the control plane (`agentic_os.control_plane`): fleet, permissions, missions | 8080 |
-| `ghcr.io/redevops-io/redevops-projects:<version>` | the Projects UI and API (`agentic-os-projects`), behind a one-time sign-in link | 8787 (`PROJECTS_PORT`) |
+| `ghcr.io/redevops-io/redevops-runtime:X.Y.Z` | the control plane (`agentic_os.control_plane`): fleet, permissions, missions | 8080 |
+| `ghcr.io/redevops-io/redevops-projects:X.Y.Z` | the Projects UI and API (`agentic-os-projects`), behind a one-time sign-in link | 8787 (`PROJECTS_PORT`) |
 
-`<version>` is the release without the `v`, for example `0.7.0`. Each image runs as uid 10001 and **exits at start unless
-`AGENTIC_OS_PROFILE` is set**: `development` for an evaluation, or `production` for anything that acts on real systems. The commands below
-were run with the `0.7.0rc2` images. To upgrade an existing installation, follow [UPGRADING.md](UPGRADING.md) first.
+`X.Y.Z` is the release you run, without the `v` (a release candidate is `X.Y.ZrcN`); the commands below take it from `VERSION`. Each
+image runs as uid 10001 and **exits at start unless `AGENTIC_OS_PROFILE` is set**: `development` for an evaluation, or `production` for
+anything that acts on real systems. The commands below were last run with the `0.8.0rc1` images. To upgrade an existing installation,
+follow [UPGRADING.md](UPGRADING.md) first.
+
+```sh
+VERSION=X.Y.Z    # the release you run, without the v
+```
 
 ## The control plane (`redevops-runtime`)
 
@@ -18,7 +23,7 @@ repository (the key is not printed):
 
 ```sh
 mkdir -m 700 keys
-docker run --rm --user "$(id -u)" -v "$PWD/keys:/out" ghcr.io/redevops-io/redevops-runtime:0.7.0 \
+docker run --rm --user "$(id -u)" -v "$PWD/keys:/out" "ghcr.io/redevops-io/redevops-runtime:$VERSION" \
   agentic-os permissions key --env-file /out/permissions.env
 ```
 
@@ -30,7 +35,7 @@ docker run -d --name control-plane -p 127.0.0.1:8080:8080 \
   -e AGENTIC_OS_HOME=/data -e PERMISSIONS_DIR=/data/permissions \
   --env-file keys/permissions.env \
   -v agentic_os_data:/data \
-  ghcr.io/redevops-io/redevops-runtime:0.7.0
+  "ghcr.io/redevops-io/redevops-runtime:$VERSION"
 curl http://127.0.0.1:8080/health
 ```
 
@@ -39,7 +44,7 @@ server from source; its comments describe every setting.
 
 ### Missions under `production`
 
-From 0.7.0. In `0.7.0rc2` the mission service does not start under `production`: `/missions` answers 404.
+From 0.7.0 (`0.7.0rc2` and earlier do not start the mission service under `production`: `/missions` answers 404).
 
 Under `production`, `/missions` needs three durable stores on the volume. If one is missing, the mission service does not start, `/missions`
 answers 404, and the server's log names each missing variable. `/health`, the fleet and the permissions routes start either way.
@@ -51,7 +56,6 @@ answers 404, and the server's log names each missing variable. `/health`, the fl
   - the JSONL file in `MISSION_EVENT_LOG`.
 
 ```sh
-VERSION=0.7.0    # the release; 0.7.0rc2 does not serve /missions under production
 TOKEN=$(openssl rand -hex 32)    # the admin token; keep it, the requests below use it
 docker run -d --name control-plane -p 127.0.0.1:8080:8080 \
   -e AGENTIC_OS_PROFILE=production \
@@ -67,6 +71,18 @@ docker run -d --name control-plane -p 127.0.0.1:8080:8080 \
 Nothing runs until the owner's envelope exists. Every step of a mission is checked against the envelope of whoever created it:
 - the admin token (`AGENTIC_OS_CONTROL_TOKEN`) uses `<tenant>:admin`, and its `POST /missions` must name `tenant` in the body;
 - a tenant token from `AGENTIC_OS_TENANT_TOKENS` uses `<tenant>:requester:<tenant>`.
+
+A tenant token also needs its tenant in `AGENTIC_OS_TENANT_LIMITS`: a tenant caller's grants and spend ceiling come only from there, and a
+tenant with no entry gets no grants, so its missions end `failed` before any step (`MissionBlocked`, reason `no_permitted_plan`). Name
+the grants its missions use (`<module>:<read|write>`, no wildcard) and a spend ceiling. For the onboarding missions below, add to the
+`docker run` above:
+
+```sh
+  -e AGENTIC_OS_TENANT_TOKENS="acme=$TENANT_TOKEN" \
+  -e AGENTIC_OS_TENANT_LIMITS='{"acme": {"policy_refs": ["billing:write", "support:write", "books:write", "compliance:write"], "budget_usd": 50}}' \
+```
+
+The envelope for that token is issued with `--principal-id requester:acme`.
 
 Issue the envelope in the container, which already has `AGENTIC_OS_AUTHORITY_DB` (with Compose: `docker compose exec control-plane ...`):
 
@@ -107,15 +123,16 @@ and is permanent for that key. The Helm chart sets all three stores; its README 
   works as before. A mission an operator paused stays paused; only the operator's resume control continues it. Any other mission continues
   at once; if that fails, the answer is 500, says whether a step was already sent, and the resume can be asked for again. The answer's `resume` field says what happens next: the
   approval it waits for, the steps not done yet, and the steps waiting for reconciliation. Sending the request again while the resume lasts
-  returns the same answer and grants nothing again.
+  grants nothing again: the answer says `"granted_now": false`. If the owner's envelope was revoked or expired in between, the repeat is
+  refused (403) and the resume is withdrawn (`ReplayAuthorizationWithdrawn` in the mission log).
   - A step with a `NodeDispatched` event and no `NodeSucceeded` was sent and may have taken effect (for example, the service was stopped while
     the provider handled it). The resume never sends it again: it waits for reconciliation. Check it with the provider, then answer with
     `POST /missions/<id>/reconcile`.
   - **Do not create a new mission for the same work**: a new mission sends every step again, including the ones the stranded mission
     already performed (a second subscription, a second message). `GET /missions/<id>/events` (same token) answers a `timeline` with a
     `NodeSucceeded` event for each step that ran.
-- A mission that had **finished** (succeeded, failed or cancelled) is no longer listed, and `GET /missions/<id>` answers 404. Its record
-  stays in the event log.
+- A mission that had **finished** (succeeded, failed or cancelled) is still listed by `GET /missions` with its state, but
+  `GET /missions/<id>` answers 404 for it. Its record stays in the event log.
 - New missions run as before, and the envelope's ceilings keep counting what was already used.
 
 ## The Projects server (`redevops-projects`)
@@ -125,7 +142,7 @@ docker run -d --name projects -p 127.0.0.1:8787:8787 \
   -e AGENTIC_OS_PROFILE=production \
   -e AGENTIC_OS_REPLAY_DB=/state/replay.db -e AGENTIC_OS_AUTHORITY_DB=/state/authority.db \
   -v projects_state:/state \
-  ghcr.io/redevops-io/redevops-projects:0.7.0
+  "ghcr.io/redevops-io/redevops-projects:$VERSION"
 docker logs projects        # the one-time sign-in link, valid for 300 s
 ```
 

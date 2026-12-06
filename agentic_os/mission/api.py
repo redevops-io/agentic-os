@@ -226,7 +226,7 @@ def build_router(runtime: MissionRuntime):
         credential must name the mission's tenant (``"default"`` for a mission without one). The grant goes through the runtime's
         permission check and is recorded with the principal that asked (``ReplayAuthorized``); approving still needs approve's own
         credential. The owner's authority is read again first, on a repeat too (revoked or expired: 403, nothing dispatched). A repeat
-        while the grant is current returns the same answer and grants nothing. A mission waiting for an approval, or paused by an
+        while the grant is current grants nothing and answers with ``granted_now: false``. A mission waiting for an approval, or paused by an
         operator, is not driven. If driving fails, the grant is withdrawn and the answer is 500 naming any step already sent. The
         answer says what happens next: the approval it waits for, steps waiting for reconciliation, outstanding steps."""
         _authorize_mission(mid, request)

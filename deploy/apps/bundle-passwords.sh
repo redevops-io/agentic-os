@@ -47,14 +47,23 @@ project="${COMPOSE_PROJECT_NAME:-}"
 [ -n "$project" ] || project=$(in_file "$F" COMPOSE_PROJECT_NAME)
 [ -n "$project" ] || project=$(basename "$here" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')
 
-if volumes=$(docker volume ls --quiet 2>/dev/null); then docker_ok=1; else docker_ok=0; volumes=""; fi
+# Why Docker could not be asked, said with each password it holds back.
+if ! command -v docker >/dev/null 2>&1; then
+  docker_ok=0; volumes=""
+  docker_why="the docker command was not found on PATH, so nobody could check whether its database volume already exists. Install Docker (or put it on PATH) and run again."
+elif volumes=$(docker volume ls --quiet 2>/dev/null); then
+  docker_ok=1
+else
+  docker_ok=0; volumes=""
+  docker_why="Docker did not answer 'docker volume ls' (is the Docker engine running?), so nobody could check whether its database volume already exists. Start Docker and run again."
+fi
 
 refused=0
 password() { # $1=name $2=volume that fixes the password once it exists, or "-"
   if [ -n "$(current "$1")" ]; then echo "  $1: already-set"; return 0; fi
   if [ "$2" != "-" ]; then
     if [ "$docker_ok" != 1 ]; then
-      echo "  $1: NOT generated - Docker could not be asked whether its database already exists. Start Docker and run again." >&2
+      echo "  $1: NOT generated - $docker_why" >&2
       refused=1; return 0
     fi
     if printf '%s\n' "$volumes" | grep -qx "${project}_$2"; then

@@ -307,7 +307,7 @@ approvers. Everything keys off `evidence.<scope>.<action>`, so no data migration
   for an approval stays waiting, and a mission an operator paused (`suspend`, or `reconcile` with `resume=False`) stays paused: only
   `MissionRuntime.resume` lifts that hold. Any other mission is driven once under the normal gates, where a step sent with no recorded outcome
   is parked for reconciliation. If driving fails, the grant is withdrawn (`ReplayAuthorizationWithdrawn`) and the route answers 500 naming
-  any step already sent; a new resume starts fresh. A repeat while the grant is current returns the same answer and grants nothing (it writes nothing unless the owner's authority is no
+  any step already sent; a new resume starts fresh. A repeat while the grant is current grants nothing and answers with `granted_now: false` (it writes nothing unless the owner's authority is no
   longer current: then `ReplayRefused` and `ReplayAuthorizationWithdrawn`); concurrent requests in one process are serialized on
   the mission's run lock and yield one grant. Grants live in the process that made them: each service instance needs its own, and missions
   still run from one instance at a time.

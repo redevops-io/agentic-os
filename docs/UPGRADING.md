@@ -14,14 +14,23 @@ This page covers moving to the release candidate `v0.8.0rc1` from:
 ## From 0.7
 
 Nothing has to be accepted, adopted or migrated: `v0.8.0rc1` opens the logs and stores `v0.7.0` wrote. Back up as in section 1, replace
-the code or the image, and start it. A failed resume records `ReplayAuthorizationWithdrawn` in the mission log, an event `v0.7.0` does
-not know; to go back, restore the backup (section 5).
+the code or the image, and start it.
+
+To go back to `v0.7.0`, restore the backup (section 5), and know what that does:
+* `v0.7.0` opens the logs `v0.8.0rc1` wrote, including its `ReplayAuthorizationWithdrawn` events (written when a resume fails, and when a
+  resume is asked for again after the owner's envelope was revoked or expired). But it cannot decide a mission rebuilt from the log:
+  approving one answers 403 and it has no resume route. That holds on the restored backup too, for every mission still in flight.
+* Restoring the backup undoes what `v0.8.0rc1` recorded, not what it did: a mission that finished on `v0.8.0rc1` is waiting again in the
+  restored log, though its steps already took effect in the connected systems. Check those systems before anyone decides it again.
+
+What changes from `v0.7.0`:
 
 * **Missions rebuilt from the log can be resumed over HTTP.** In `v0.7.0` a mission that was waiting for an approval at a restart stayed
   read-only: approving it answered 403 and there was no route to resume it. Now `POST /missions/<id>/resume`, with the credential that may
   approve it (the admin credential names the mission's tenant: `{"tenant": "<tenant>"}`), resumes it; then approve or reject it as before.
   The owner's envelope is read again first, and a step that was sent with no recorded outcome waits for reconciliation and is never sent
-  again. A mission that had finished is still not listed after a restart. Details: section 4 and `docs/CONTAINER_IMAGES.md` ("After a
+  again. A mission that had finished is still listed by `GET /missions` with its state after a restart; only `GET /missions/<id>` answers
+  404 for it. Details: section 4 and `docs/CONTAINER_IMAGES.md` ("After a
   restart or a `helm upgrade`").
 * **`keepassxc-cli`, the LibreOffice engine (`soffice`) and the capability-inventory probe get an allowlisted environment**, not a copy of
   the parent's. If one of them needed a variable of yours (for example a font or Java setting for LibreOffice), name it in

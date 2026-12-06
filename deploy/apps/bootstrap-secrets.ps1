@@ -68,4 +68,6 @@ Set-IfMissing 'OUTREACH_BASIC_AUTH' ('operator:' + (New-UrlSafe 24))
 Write-Host "  secrets file: $file"
 & (Join-Path $PSScriptRoot 'bundle-passwords.ps1')
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-Write-Host "  next: docker compose --env-file `"$file`" up -d   (open a new terminal to pick up user env vars)"
+Write-Host "  next: docker compose --env-file .env --env-file `"$file`" --profile <agent> up -d   (open a new terminal to pick up user env vars)"
+Write-Host "        one --profile per agent to run (revenue, intelligence, content, finance, customer-success, security-compliance);"
+Write-Host "        without one only the front door, Projects and the console start"

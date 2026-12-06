@@ -44,7 +44,9 @@ if [ -n "$PY" ]; then
   [ "${REDEVOPS_SECRETS_NO_SHELL_PROFILE:-0}" = "1" ] && set -- "$@" --no-shell-profile
   "$PY" -m agentic_os.cli "$@"
   bundle_passwords
-  echo "  next, in this directory: make up  (compose needs BOTH .env and the secrets file: --env-file .env --env-file <secrets file>)"
+  echo "  next, in this directory: docker compose --env-file .env --env-file <secrets file> --profile <agent> up -d"
+  echo "        one --profile per agent to run (revenue, intelligence, content, finance, customer-success, security-compliance);"
+  echo "        without one only the front door, Projects and the console start"
   exit 0
 fi
 
@@ -95,4 +97,6 @@ gen TWENTY_APP_SECRET "$(hex32)"
 gen OUTREACH_BASIC_AUTH "operator:$(urlsafe24)"
 echo "  secrets file: $F"
 bundle_passwords
-echo "  next: docker compose --env-file .env --env-file \"$F\" up -d"
+echo "  next: docker compose --env-file .env --env-file \"$F\" --profile <agent> up -d"
+echo "        one --profile per agent to run (revenue, intelligence, content, finance, customer-success, security-compliance);"
+echo "        without one only the front door, Projects and the console start"
