@@ -677,7 +677,7 @@ def test_asking_for_the_local_file_still_works_without_python_even_with_vault_se
 
 
 
-def test_no_test_reaches_the_real_os_keychain_without_the_explicit_opt_in(monkeypatch):
+def test_no_test_reaches_the_real_os_keychain_without_the_explicit_opt_in(monkeypatch, tmp_path):
     """0.8.0rc1: the shell bootstrap tests started the broker with a temporary HOME and macOS asked the person for a missing Keychain."""
     from tests import _keychain
     monkeypatch.delenv(_keychain.OPT_IN, raising=False)
@@ -692,7 +692,7 @@ def test_no_test_reaches_the_real_os_keychain_without_the_explicit_opt_in(monkey
     import subprocess
     monkeypatch.setattr(subprocess, "run", capture)
     with pytest.raises(RuntimeError):
-        _run_shell_bootstrap({"HOME": "/nonexistent-home"})
+        _run_shell_bootstrap({"HOME": str(tmp_path)})
     assert seen["REDEVOPS_SECRETS_NO_KEYRING"] == "1" and seen["PYTHON_KEYRING_BACKEND"].endswith("null.Keyring")
     monkeypatch.setenv(_keychain.OPT_IN, "1")
     assert _keychain.no_keychain_env() == {}
