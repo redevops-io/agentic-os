@@ -102,10 +102,15 @@ file, or `vault kv patch -mount=vibexgen agentic-os/stack NAME=value`. Then rest
 An app's `seed.py` writes the address and API key of the service the app drives into `apps/<app>/.env` (Lago, ERPNext,
 Chatwoot, CrowdSec, ...). The app reads that file with `agentic_os.app_kit.app_env.app_settings(<app directory>)`:
 
-- a name that reads as a credential (`*_API_KEY`, `*_TOKEN`, `*_PASSWORD`, `*_SECRET`, connection URLs; the rule of
-  "What a child process inherits") stays in the app's memory. The app's own modules read it with `SETTINGS.get(NAME)`;
-  it is not put into the process environment, so other libraries in the process and every child the app starts never
-  see it;
+- a name that reads as a credential (`*_API_KEY`, `*_TOKEN`, `*_PASSWORD`, `*_SECRET`, `*_PAT`, `*HMAC*`, `*JWT*`,
+  connection URLs; the rule of "What a child process inherits") stays in the app's memory. The app's own modules read
+  it with `SETTINGS.get(NAME)`. It is not exported into the process environment, so a child the app starts does not
+  inherit it from there. This is not isolation: code in the same process can read the app's module attributes, and any
+  program running as the same user can read the plaintext file;
+- a `*_FILE` name is the path of a secret file (Docker/Kubernetes secrets), not a secret, and stays visible. Edge
+  Sentinel's file secrets (`SENTINEL_BASIC_AUTH_PASS_FILE`, `CROWDSEC_BOUNCER_KEY_FILE`, ...) are read into the app's
+  private settings, not the environment; the two platform secrets among them (`AGENTIC_OS_CONTROL_TOKEN`,
+  `AGENTIC_OS_APPROVAL_SECRET`) are still set in the environment, where the kernel reads them;
 - any other name is configuration and is set in the process environment when the environment does not have it, as
   before;
 - a variable set in the environment wins over the file, as before.
@@ -242,7 +247,9 @@ A launch adds the further names it needs with `passthrough=`. `refusal_reason()`
 - a credential: names containing `TOKEN`, `SECRET`, `PASSW`, `PASSPHRASE`, `PASSFILE`, `API_KEY`, `ACCESS_KEY`, `PRIVATE_KEY`,
   `SIGNING_KEY`, `CREDENTIAL`, `AUTHORIZATION`, `COOKIE` or `DSN`; names ending in `_PW`, `_PWD`, `_PASS`, `_KEY`, `_KEY_FILE`,
   `_URL` or `_URI` (connection strings commonly embed a password); `AUTH` as a whole word (`NPM_CONFIG__AUTH`); `SESSION` at the end
-  or followed by `TOKEN`, `KEY`, `ID` or `SECRET`; `TF_VAR_*` and the 1Password service-account and session variables;
+  or followed by `TOKEN`, `KEY`, `ID` or `SECRET`; `TF_VAR_*` and the 1Password service-account and session variables; names
+  containing `HMAC`, `JWT`, `BEARER` or `CONNECTION_STRING`, and names ending in `_PAT`, `_KEYS` or a key followed by a stage or
+  version (`_KEY_LIVE`, `_KEY_TEST`, `_KEY_PROD`, `_KEY_V2`);
 - a route to a credential: agent and session-bus sockets (`SSH_AUTH_SOCK`, `GPG_AGENT_INFO`, `DBUS_SESSION_BUS_ADDRESS`,
   `XDG_RUNTIME_DIR`, `XAUTHORITY`), credential and config file locations (`KUBECONFIG`, `DOCKER_CONFIG`, `DOCKER_HOST`, `NETRC`,
   `PGPASSFILE`, `AWS_SHARED_CREDENTIALS_FILE`, `AWS_CONFIG_FILE`, `CLOUDSDK_CONFIG`, `GNUPGHOME`, ...) and askpass helpers;

@@ -7,8 +7,11 @@ library in it could read them and every child process it started inherited them.
 ``app_settings(directory)`` reads the file once and splits it by name:
 
 * a name that reads as a credential (``agentic_os._platform.child_env.looks_like_credential``: ``*_API_KEY``, ``*_TOKEN``,
-  ``*_PASSWORD``, ``*_SECRET``, connection URLs, ...) stays in this object, in memory. The app's own modules read it
-  with ``settings.get(name)``; nothing else in the process sees it and no child inherits it;
+  ``*_PASSWORD``, ``*_SECRET``, ``*_PAT``, ``*HMAC*``, ``*JWT*``, connection URLs, ...) stays in this object, in memory. The
+  app's own modules read it with ``settings.get(name)``. It is not exported into the process environment, so a child
+  does not inherit it from there; code in the same process can still read the app's module attributes, and any program
+  of the same user can read the plaintext file (keeping it out of the environment is not isolation). A ``*_FILE`` name
+  is a path to a secret file, not a secret, and stays visible;
 * any other name is configuration (a URL of a front end, an account id, a file path) and is still set in ``os.environ``
   when the environment does not already have it, exactly as before, because library code reads such settings there.
 
@@ -32,7 +35,7 @@ from agentic_os._platform.child_env import looks_like_credential
 
 log = logging.getLogger("agentic_os.app_env")
 
-_LOCK = threading.Lock()
+_LOCK = threading.RLock()
 _BY_PATH: Dict[str, "AppSettings"] = {}
 
 
@@ -48,6 +51,12 @@ def _parse(text: str) -> Dict[str, str]:
     return out
 
 
+def is_private(name: str) -> bool:
+    """A name kept out of the process environment: it reads as a credential. A ``*_FILE`` name holds the path of a secret
+    file (Docker/Kubernetes secrets), not the secret, and stays visible like other configuration."""
+    return looks_like_credential(name) and not name.upper().endswith("_FILE")
+
+
 def _read(path: Path) -> Optional[str]:
     """The file's text, or None when there is no file."""
     return path.read_text() if path.exists() else None
@@ -58,7 +67,7 @@ class AppSettings:
 
     def __init__(self, path: Path, values: Dict[str, str]):
         self.path = path
-        self._private = {k: v for k, v in values.items() if looks_like_credential(k)}
+        self._private = {k: v for k, v in values.items() if is_private(k)}
         self.config_names: Tuple[str, ...] = tuple(k for k in values if k not in self._private)
 
     @property
@@ -70,7 +79,22 @@ class AppSettings:
         """The environment's value when it has ``name``, else this file's value, else ``default``."""
         if name in os.environ:
             return os.environ[name]
-        return self._private.get(name, default)
+        with _LOCK:
+            return self._private.get(name, default)
+
+    def environ(self):
+        """A mapping for code that reads settings from an environment mapping: the process environment, then this app's
+        private settings. Writes go to the process environment."""
+        import collections  # noqa: PLC0415
+        with _LOCK:
+            private = dict(self._private)
+        return collections.ChainMap(os.environ, private)
+
+    def fill(self, name: str, value: str) -> None:
+        """Keep a credential this app read from elsewhere (a ``NAME_FILE`` secret file) with the file's credentials: the
+        app's code reads it with ``get``; it is not put into the process environment."""
+        with _LOCK:
+            self._private[name] = value
 
 
 def app_settings(directory: "str | os.PathLike[str]") -> AppSettings:

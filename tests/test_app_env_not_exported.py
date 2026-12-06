@@ -161,3 +161,54 @@ def test_the_guard_catches_a_direct_read():
     assert _env_credential_reads('import os\nK = os.environ.get("LAGO_API_KEY", "")')
     assert _env_credential_reads('import os\nK = os.environ["CHATWOOT_API_TOKEN"]')
     assert not _env_credential_reads('import os\nP = os.environ.get("PORT", "8080")')
+
+
+# ── review of #1047 (adversarial cases, pinned) ────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("name", ["GITHUB_PAT", "LAGO_WEBHOOK_HMAC", "SUPABASE_JWT", "SIGNING_KEYS", "SMTP_PASSWD_B64X",
+                                  "DB_CONNECTION_STRING", "STRIPE_RESTRICTED_KEY_LIVE", "NOTION_INTEGRATION_KEY_V2",
+                                  "SERVICE_BEARER"])
+def test_secret_shaped_names_are_not_exported(tmp_path, monkeypatch, name):
+    """F-1047-2: the credential rule (shared with child_env) covers these shapes too."""
+    monkeypatch.delenv(name, raising=False)
+    (tmp_path / ".env").write_text(f"{name}=synthetic-{name.lower()}\n")
+    app_env._reset_for_tests()
+    s = app_env.app_settings(tmp_path)
+    assert name not in os.environ and s.get(name) == f"synthetic-{name.lower()}"
+
+
+def test_a_name_file_secret_in_the_app_env_fills_the_credential_privately(synthetic_env_files, tmp_path, monkeypatch):
+    """F-1047-1: `NAME_FILE` is a path and stays visible; secret_files fills the credential into the app's private
+    settings, not into os.environ, and the app's readers (core, the operator check) see it."""
+    key, pw = tmp_path / "bouncer", tmp_path / "pass"
+    key.write_text("synthetic-bouncer-key\n")
+    pw.write_text("synthetic-operator-pass\n")
+    for n in ("CROWDSEC_BOUNCER_KEY", "CROWDSEC_BOUNCER_KEY_FILE", "SENTINEL_BASIC_AUTH_PASS", "SENTINEL_BASIC_AUTH_PASS_FILE",
+              "SENTINEL_BASIC_AUTH_USER", "PARTNERS_BASIC_AUTH_USER", "PARTNERS_BASIC_AUTH_PASS"):
+        monkeypatch.delenv(n, raising=False)
+    synthetic_env_files["edge-sentinel"] = (f"CROWDSEC_BOUNCER_KEY_FILE={key}\nSENTINEL_BASIC_AUTH_PASS_FILE={pw}\n"
+                                            "SENTINEL_BASIC_AUTH_USER=ops\n")
+    core = _fresh_import(monkeypatch, "edge-sentinel.core")
+    security = importlib.import_module("edge-sentinel.security")
+    assert core.CROWDSEC_BOUNCER_KEY == "synthetic-bouncer-key"
+    assert os.environ.get("CROWDSEC_BOUNCER_KEY_FILE") == str(key)          # the path is configuration
+    assert "CROWDSEC_BOUNCER_KEY" not in os.environ and "SENTINEL_BASIC_AUTH_PASS" not in os.environ
+    assert security.operator_credential_configured()
+    assert "synthetic-bouncer-key" not in json.dumps(_child_env())
+
+
+def test_no_app_process_loads_the_kernel_readers_of_app_settings():
+    """F-1047-3: agentic_os.integrations.{erpnext,chatwoot,lago,umami} and dashboards.sources read the URLs and keys an
+    app's .env used to export from os.environ. No app module imports them, so no app process depends on the export; this
+    pins it (an app that starts importing one must pass the values through its SETTINGS instead)."""
+    banned = ("agentic_os.integrations.erpnext", "agentic_os.integrations.chatwoot", "agentic_os.integrations.lago",
+              "agentic_os.integrations.umami", "agentic_os.integrations.twenty", "agentic_os.dashboards.sources",
+              "agentic_os.integrations.live")
+    for app in LOADER_APPS:
+        for path in sorted((APPS / app).rglob("*.py")):
+            if path.name.startswith("test_"):
+                continue
+            for n in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                mods = [a.name for a in n.names] if isinstance(n, ast.Import) else [n.module or ""] if isinstance(n, ast.ImportFrom) else []
+                for m in mods:
+                    assert not m.startswith(banned), (path, m)
