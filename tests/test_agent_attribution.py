@@ -162,7 +162,8 @@ def test_an_approval_card_and_the_record_name_an_oauth_client_the_same_way(w):
     assert "<td>“local-owner” (self-chosen name, agent:conn-" in html and html.count(pid) == 1
 
 
-@pytest.mark.parametrize("question", ["What is waiting for my approval?", "what needs me today?", "What's waiting for me?"])
+@pytest.mark.parametrize("question", ["What is waiting for my approval?", "what needs me today?", "What's waiting for me?", "what's waiting?",
+                                      "what's pending?", "What is pending my approval?", "anything waiting for me?"])
 def test_sidekick_names_an_oauth_clients_proposal_by_its_marked_name(w, question, monkeypatch):
     """0.8.0rc1 qualification: the self-chosen marking 'in Sidekick' could not be observed, because 'What is waiting for my approval?' was
     read as a question about the feature ('what is…') and got the fallback. Sidekick's list of what waits names the proposer as the
