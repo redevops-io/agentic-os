@@ -86,11 +86,24 @@ def test_values_resolved_from_the_keyring_are_kept_in_memory_only(tmp_path, monk
         assert n not in os.environ and bs.managed_secret(n) == kr.d[("redevops", n)]
 
 
-def test_an_explicit_environment_variable_still_wins(stored, tmp_path, monkeypatch):
+def test_the_stored_value_wins_over_a_stale_environment_variable(stored, tmp_path, monkeypatch, caplog):
+    """Review F-1049-1: a variable of the same name (a stale Windows User variable, an old export) never overrides the
+    stored value; the mismatch is logged once, by name."""
     _ensure(tmp_path)
+    monkeypatch.setattr(bs, "_MISMATCH_WARNED", set())
     monkeypatch.setenv(APPROVAL, "e" * 64)
-    assert bs.managed_secret(APPROVAL) == "e" * 64
+    with caplog.at_level("WARNING", logger="agentic_os.secrets"):
+        assert bs.managed_secret(APPROVAL) == stored[APPROVAL]
+        assert bs.managed_secret(APPROVAL) == stored[APPROVAL]
+    assert caplog.text.count("differs from the stored value") == 1 and "e" * 64 not in caplog.text
     assert bs.managed_secret(APPROVAL, environ={}) == stored[APPROVAL]
+
+
+def test_the_environment_is_used_when_nothing_is_stored(tmp_path, monkeypatch):
+    """A container receives the secret from its deployment and has no secrets file."""
+    monkeypatch.setenv("REDEVOPS_SECRETS_FILE", str(tmp_path / "absent.env"))
+    monkeypatch.setenv(APPROVAL, "c" * 64)
+    assert bs.managed_secret(APPROVAL) == "c" * 64
 
 
 def test_an_unconfigured_secret_is_empty_and_the_gates_fail_closed(tmp_path, monkeypatch):
@@ -232,6 +245,62 @@ def test_a_variable_with_nothing_stored_to_compare_is_kept(tmp_path):
     fake = FakeUserEnv({APPROVAL: "a" * 64})
     [row] = _win(tmp_path, fake).migrate_windows_user_env()
     assert row["result"] == "kept" and "no value to compare" in row["message"] and fake.values[APPROVAL] == "a" * 64
+
+
+def test_rotate_fails_and_rotates_nothing_when_the_old_user_variable_cannot_be_removed(tmp_path, capsys):
+    """Review F-1049-1: the stale variable would override the new value for every program started later."""
+    import argparse
+    vals = _values()
+    fake = FakeUserEnv({APPROVAL: vals[APPROVAL]}, removable=False)
+    b = _win(tmp_path, fake, vals)
+    rc = cli._secrets_cmd(argparse.Namespace(scmd="rotate", name=APPROVAL, yes=True), b=b)
+    err = capsys.readouterr().err
+    assert rc != 0 and APPROVAL in err and "was not rotated" in err and vals[APPROVAL] not in err
+    assert bs.read_secrets_file(b.file)[APPROVAL] == vals[APPROVAL]     # nothing changed
+
+
+def test_rotate_refuses_while_a_user_variable_with_another_value_overrides_it(tmp_path):
+    """The user's own variable is never removed (review: holds); rotating under it would have no effect, so it refuses."""
+    vals = _values()
+    fake = FakeUserEnv({APPROVAL: "user-own-" + "z" * 50})
+    b = _win(tmp_path, fake, vals)
+    with pytest.raises(bs.SecretsError, match="was not rotated"):
+        b.rotate(APPROVAL)
+    assert fake.values[APPROVAL] == "user-own-" + "z" * 50
+    assert bs.read_secrets_file(b.file)[APPROVAL] == vals[APPROVAL]
+
+
+def test_the_migration_compares_against_the_file_not_a_different_keyring_value(tmp_path):
+    vals = _values()
+
+    class KR:
+        def get_password(self, svc, name):
+            return "keyring-" + name if name == APPROVAL else None
+
+        def set_password(self, *a):
+            pass
+    fake = FakeUserEnv({APPROVAL: "keyring-" + APPROVAL})
+    b = bs.Bootstrap(environ={"HOME": str(tmp_path), "APPDATA": str(tmp_path / "AppData")}, platform="win32",
+                     keyring=KR(), home=tmp_path, runner=fake.runner, user_env=fake.get)
+    bs._write_file_values(b.file, vals)
+    b.migrate_windows_user_env()
+    assert APPROVAL in fake.values
+
+
+def test_products_registry_env_reference_to_a_managed_secret_still_resolves(stored, tmp_path):
+    """Review F-1049-3: a registry entry `approval_secret_env: AGENTIC_OS_APPROVAL_SECRET`."""
+    from agentic_os.products import client as PC
+    _ensure(tmp_path)
+    assert PC._read_secret("", APPROVAL) == stored[APPROVAL]
+
+
+def test_the_docs_say_the_unix_shell_block_still_exports(tmp_path):
+    """Review F-1049-2: the rc block (`set -a; . secrets.env`) is unchanged pending an owner decision; the docs must say
+    exactly that, and not claim that no child inherits the secrets."""
+    from pathlib import Path
+    assert "set -a" in bs.shell_block("$HOME/.config/redevops/secrets.env")
+    text = (Path(__file__).resolve().parents[1] / "docs" / "SECRETS.md").read_text(encoding="utf-8")
+    assert "still exports" in text and "no child process inherits it" not in text
 
 
 def test_rotate_on_windows_removes_the_old_user_variable(tmp_path):

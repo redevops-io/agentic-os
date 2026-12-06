@@ -501,7 +501,12 @@ class Bootstrap:
         if not m:
             raise SecretsError(f"unknown managed secret '{name}'")
         new = m.generate()
-        old = self._stored(name) if self.plat == "windows" else None
+        if self.plat == "windows" and self.user_env(name) is not None:
+            # a User variable an earlier version wrote holds the current value and would override the new one for every
+            # program started later: remove it (checked by reading it back) before rotating, or rotate nothing
+            r = self._remove_user_env(name, self._stored(name))
+            if r["result"] != "removed":
+                raise SecretsError(f"{r['message']} {name} was not rotated.")
         if self.vault_authority() and not self.vault_configured():
             self._refuse_second_store()
         if self.vault_configured() and (self.vault_authority() or not read_secrets_file(self.file).get(name)):
@@ -513,11 +518,6 @@ class Bootstrap:
             _write_file_values(self.file, {name: new}, self.plat == "windows", self.runner)
         if self._kr_get(name):
             self._mirror_keyring({name: new})
-        if self.plat == "windows":
-            # a User variable an earlier version wrote holds the old value and would override the new one: remove it
-            r = self._remove_user_env(name, old)
-            if r["result"] in ("kept", "failed"):
-                log.warning("%s", r["message"])
         return new
 
     def status_rows(self) -> List[Dict[str, Any]]:
@@ -546,17 +546,29 @@ def basic_header(value: str) -> str:
 
 _RESOLVED: Dict[str, str] = {}
 _RESOLVED_LOCK = threading.Lock()
+_MISMATCH_WARNED: set = set()
 
 
 def managed_secret(name: str, environ: Optional[Mapping[str, str]] = None) -> str:
-    """The value of the managed secret ``name`` for a consumer in this process, or "" when none is configured: the
-    environment variable when the deployment sets one (``environ``, default ``os.environ``), else the value
-    ``ensure_secrets`` resolved at start-up (secrets file, keyring or Vault), else the secrets file read now. The value is
-    returned to the caller and never written into the environment."""
+    """The value of the managed secret ``name`` for a consumer in this process, or "" when none is configured.
+
+    The stored value wins: the one ``ensure_secrets`` resolved at start-up (secrets file, keyring or Vault), else the
+    secrets file read now. The environment variable (``environ``, default ``os.environ``) is used only when nothing is
+    stored, as in a container that receives the secret from its deployment. An environment variable that differs from
+    the stored value (a stale copy, for example a Windows User variable an earlier version wrote) is ignored and logged
+    once by name. The value is returned to the caller and never written into the environment."""
     env = os.environ if environ is None else environ
     with _RESOLVED_LOCK:
-        resolved = _RESOLVED.get(name, "")
-    return env.get(name, "") or resolved or read_secrets_file().get(name, "")
+        stored = _RESOLVED.get(name, "")
+    stored = stored or read_secrets_file().get(name, "")
+    current = env.get(name, "")
+    if stored:
+        if current and not hmac.compare_digest(current.encode(), stored.encode()) and name not in _MISMATCH_WARNED:
+            _MISMATCH_WARNED.add(name)
+            log.warning("%s: the environment variable differs from the stored value and is ignored (the stored value is "
+                        "used). Remove the variable, or change the value where it is stored (docs/SECRETS.md).", name)
+        return stored
+    return current
 
 
 def managed_environment(names=None) -> Dict[str, str]:
@@ -581,11 +593,10 @@ def ensure_secrets(**kw: Any) -> Optional[Dict[str, Any]]:
         b = Bootstrap(**kw)
         res = b.init()
         for name in MANAGED:
-            if not os.environ.get(name):
-                val, _ = b.resolve(name)
-                if val:
-                    with _RESOLVED_LOCK:
-                        _RESOLVED[name] = val
+            val = b._stored(name)                           # file, keyring or Vault; never the environment
+            if val:
+                with _RESOLVED_LOCK:
+                    _RESOLVED[name] = val
         for row in b.migrate_windows_user_env():
             if row["result"] == "removed":
                 # this process inherited the variable at start: drop that copy too, so no child inherits it (the value

@@ -255,7 +255,7 @@ def test_rotate_requires_confirmation(tmp_path, monkeypatch, capsys):
     assert rc == 0 and new != old and new not in o.out
 
 
-def test_approval_reads_file_when_env_unset_and_prefers_env(tmp_path, monkeypatch):
+def test_approval_reads_the_stored_value_and_the_environment_only_when_nothing_is_stored(tmp_path, monkeypatch):
     f = tmp_path / "s.env"
     f.write_text(f"{APPROVAL}={'a' * 40}\n")
     monkeypatch.setenv("REDEVOPS_SECRETS_FILE", str(f))
@@ -264,11 +264,12 @@ def test_approval_reads_file_when_env_unset_and_prefers_env(tmp_path, monkeypatc
     tok = approval.mint_approval_token(operator="o", capability="c", mission_id=None, node_id=None,
                                        inputs={}, marker={"ok": 1})
     assert tok and approval.verify_approval_token(None, tok, operator="o", capability="c", inputs={})
-    monkeypatch.setenv(APPROVAL, "b" * 40)
+    monkeypatch.setenv(APPROVAL, "b" * 40)                 # a stale or stray variable does not override the stored value
+    assert approval._secret_bytes() == b"a" * 40
+    f.unlink()                                             # nothing stored (a container): the environment is used
     assert approval._secret_bytes() == b"b" * 40
     assert approval.verify_approval_token(None, tok, operator="o", capability="c", inputs={}) is None
     monkeypatch.delenv(APPROVAL)
-    f.unlink()
     assert approval._secret_bytes() == b""
 
 

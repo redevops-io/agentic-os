@@ -106,11 +106,11 @@ class Fleet:
             # compose interpolates the module's compose file from its environment, so it keeps this process's; the
             # managed platform secrets are never in that environment (secrets.bootstrap) and are given to it by name
             from agentic_os.secrets.bootstrap import managed_environment  # noqa: PLC0415
-            env = dict(os.environ)
+            compose_env = dict(os.environ)
             for name, value in managed_environment().items():
-                env.setdefault(name, value)
+                compose_env.setdefault(name, value)
             subprocess.run(["docker", "compose", *args], cwd=str(cwd or self.workdir / m.name),
-                           check=False, capture_output=True, env=env)
+                           check=False, capture_output=True, env=compose_env)
 
     # --- agent work ----------------------------------------------------------
     def dispatch(self, module_name: str, agent: str, action: str, prompt: str,

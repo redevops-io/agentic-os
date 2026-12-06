@@ -14,7 +14,9 @@ by `init`, logged, or written into shell rc files.
 
 ## Where each secret is stored
 
-Read precedence: process env > secrets file > OS keyring > Vault (if configured). `init` skips a secret found in any.
+Where `init` looks: process env > secrets file > OS keyring > Vault (if configured). `init` skips a secret found in any.
+What the running platform uses is the stored value (secrets file, keyring or Vault); the environment variable only when nothing is
+stored (see "In the running process").
 
 | Platform | Primary store | Shell / process availability | Extra |
 |---|---|---|---|
@@ -31,13 +33,21 @@ Override the file location with `REDEVOPS_SECRETS_FILE`. The rc block is bounded
 ### In the running process
 
 The start-up hook (`ensure_secrets`, run by `agentic-os up` and the hosted `agentic-os-projects`) reads each managed
-secret from the store and keeps it in the process's memory. It does not put it into the process environment, so no
-child process inherits it. Code in the process reads a managed secret by name with
-`agentic_os.secrets.bootstrap.managed_secret(NAME)`: the environment variable when the deployment sets one, else the
-value resolved at start-up, else the secrets file. The approval signer, the production profile check and the operator
-Basic-auth gates (`app_kit.route_authz` and the apps' own gates) read them this way. A launcher that needs them in a
+secret from the store and keeps it in the process's memory. It does not put it into the process environment, so a child
+process does not inherit it from this process. Code in the process reads a managed secret by name with
+`agentic_os.secrets.bootstrap.managed_secret(NAME)`: the stored value (resolved at start-up, else the secrets file read
+now), else the environment variable when nothing is stored (a container that receives the secret from its deployment).
+An environment variable that differs from the stored value (a stale copy, an old export) is ignored, and logged once by
+name. The approval signer, the production profile check, the products client and the operator Basic-auth gates
+(`app_kit.route_authz` and the apps' own gates) read them this way. A launcher that needs them in a
 child names them: `agentic-os up` gives `docker compose` the managed secrets explicitly
 (`managed_environment()`), because the compose files interpolate them.
+
+On Linux and macOS, the managed block that `init` adds to `~/.bashrc` / `~/.zshrc` still exports the secrets file into
+every interactive shell (`set -a; . secrets.env`), so a program started from such a shell, `agentic-os up` and its
+children included, has the managed secrets in its environment. The block is unchanged for now; `init --no-shell-profile`
+skips it, and deleting the bounded block from the rc file removes it. Either way, any program running as the same user
+can read the secrets file itself: keeping the values out of an environment closes inheritance, not access.
 
 ### Windows: no user environment variables
 
@@ -83,7 +93,7 @@ agentic-os secrets where
 
 ## Override with your own value
 
-Export it before the first start (env is respected, never replaced), or edit the `NAME=value` line in the secrets
+Export it before the first start (`init` keeps it and stores nothing for that name), or edit the `NAME=value` line in the secrets
 file, or `vault kv patch -mount=vibexgen agentic-os/stack NAME=value`. Then restart the services using it and check
 `agentic-os secrets list` (it flags values that are too short or contain `demo-only`).
 
@@ -105,6 +115,9 @@ approval secret: `export AGENTIC_OS_APPROVAL_SECRET=...; agentic-os secrets push
 - `AGENTIC_OS_APPROVAL_SECRET`: must be identical on the runtime and **all** operators; restart them all. Tokens
   minted with the old value stop verifying.
 - `OUTREACH_BASIC_AUTH`: update every caller of the real actions; restart revenue-agent and console.
+- Windows: when a User environment variable of that name exists, `rotate` first removes it (only when it holds the
+  stored value, checked by reading it back). If it holds another value, or cannot be removed, nothing is rotated and the
+  command fails naming the variable: that variable would override the new value for every program started later.
 - `PERMISSIONS_ADMIN_KEY`: restart `permissions-api`/control-plane; update admin clients holding the old key.
 
 ## Back up

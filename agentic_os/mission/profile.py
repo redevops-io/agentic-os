@@ -162,10 +162,11 @@ def check_environment(env=None, *, require_egress: bool = False) -> list:
             problems.append(f"{var} is not set ({what})")
         elif not dir_writable(v):
             problems.append(f"{var}={v!r}: its directory does not exist or is not writable")
-    secret = (e.get("AGENTIC_OS_APPROVAL_SECRET", "") or "")
-    if not secret and env is None:              # this process: the value the bootstrap resolved, or the secrets file
+    if env is None:                             # this process: the stored value, else the environment variable
         from agentic_os.secrets.bootstrap import managed_secret  # noqa: PLC0415
         secret = managed_secret("AGENTIC_OS_APPROVAL_SECRET")
+    else:
+        secret = (e.get("AGENTIC_OS_APPROVAL_SECRET", "") or "")
     if len(secret) < 32:
         problems.append("AGENTIC_OS_APPROVAL_SECRET is missing or shorter than 32 characters (signs approvals and authorizations)")
     if not ((e.get("AGENTIC_OS_CONTROL_TOKEN", "") or "").strip() or (e.get("AGENTIC_OS_TENANT_TOKENS", "") or "").strip()):

@@ -463,6 +463,35 @@ Tested from source with the packaged entry point, not with an installer.
 `<event log>.anchor` (from the first append; the governed-writes approval ledger is not used without one, see above), `<authority db>.chain` and an `authority_log` table (when the authority store is first
 opened), and new tables in the governed-writes database. A log written without an anchor opens as "unanchored".
 
+### Credential isolation, from `0.8.0rc1`
+
+Secrets no longer reach a process just because they are in the environment it was started from. What to configure:
+
+- **Infra, sky and compliance operators.** terraform, ansible, `sky` and the compliance scanner receive only the
+  credentials named in `AGENTIC_OS_INFRA_CREDENTIALS`, `AGENTIC_OS_SKY_CREDENTIALS` and `AGENTIC_OS_COMPLIANCE_CREDENTIALS`
+  (`NAME=reference` pairs, for example `AWS_SECRET_ACCESS_KEY=keepassxc:Redevops/aws-key`, or `=env:AWS_SECRET_ACCESS_KEY`
+  to keep reading an exported value). Set `=none` when the tool needs nothing from the process (it reads
+  `~/.aws/credentials` itself). An ansible run that uses your ssh agent needs `SSH_AUTH_SOCK=env:SSH_AUTH_SOCK` in
+  `AGENTIC_OS_INFRA_CREDENTIALS`. Until named, a credential left in the environment stops the operator with an error
+  that says which setting to set (docs/SECRETS.md, "Credentials of the infra, sky and compliance operators").
+- **Desktop.** The runtime receives the variables its own code reads (model-provider keys, channel and gateway tokens,
+  integration keys and URLs, Vault and secret-store settings) and none of the session's other variables. A variable it
+  reads only through a key reference (`key_ref = env:NAME`) must be listed in `AGENTIC_OS_SIDECAR_ENV`
+  (deploy/launcher/README.md, "What the sidecar inherits").
+- **Windows, managed secrets.** `AGENTIC_OS_APPROVAL_SECRET`, `TWENTY_APP_SECRET` and `OUTREACH_BASIC_AUTH` are no
+  longer written as User environment variables. The first start removes the ones earlier versions wrote, when they hold
+  the stored value; `agentic-os secrets migrate-env` does the same on demand and prints `removed`, `kept` (with the
+  reason) or `failed` per secret (exit 1 on `failed`). Restart programs that were already running. A variable you set
+  yourself with another value is kept and reported; remove it, or `rotate` refuses.
+- **Managed secrets everywhere.** The platform no longer exports them into its own environment; the stored value wins
+  over an environment variable of the same name (a mismatch is logged by name). Containers that receive the secret from
+  their deployment and have no secrets file use the variable as before. On Linux and macOS the shell-profile block of
+  `init` still exports the secrets file into interactive shells.
+- **App `.env` files.** An app's credentials in `apps/<app>/.env` (`*_API_KEY`, `*_TOKEN`, connection URLs, ...) are
+  read by that app's own code and no longer exported into the process environment; the names are logged once so you
+  can move them to the secret store. A platform setting placed there (`OPENAI_API_KEY`, `OPERATOR_BASIC_AUTH`, ...) is
+  not taken from it any more: set it in the process environment or the secret store.
+
 ## 5. Going back
 
 **Restoring the backup from section 1 is the only way back that returns you to the old state.** Anything done after the upgrade is then
