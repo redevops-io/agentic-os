@@ -24,9 +24,9 @@ from agentic_os.mission.fork_join import BranchSpec, ForkSpec, JoinSpec, branch_
 from agentic_os.mission.policy import Effect, MissionPolicy, PolicyRule
 from agentic_os.mission.reconcile import Finding, Outcome, Reconciler
 from agentic_os.mission.registry import CapabilityRegistry
-from agentic_os.mission.runtime import MissionRuntime, ReplanRefused
+from agentic_os.mission.runtime import CeilingHeld, MissionRuntime, ReplanRefused
 from agentic_os.mission.store import EventStore
-from agentic_os.mission.types import (CapabilityManifest, CapabilitySpec, ExecutionIntent, IntentStep, MissionState,
+from agentic_os.mission.types import (CapabilityManifest, CapabilitySpec, ExecutionIntent, IntentStep, MissionState, NodeCost,
                                       VerificationDecision, VerificationResult)
 from tests._principals import authn
 
@@ -67,11 +67,12 @@ class Plan:
             IntentStep(outcome="notified", need="notify", inputs_from=["prepared" if self.shape == "fan" else "committed"])])
 
 
-def registry(approval=False):
+def registry(approval=False, commit_usd=0.0):
     reg = CapabilityRegistry()
     reg.register(CapabilityManifest("w", [
         CapabilitySpec("w.prepare", "w", provides=["prepared"], side_effecting=True),
-        CapabilitySpec("w.commit", "w", provides=["committed"], side_effecting=True, approval_required=approval, undo="w.undo"),
+        CapabilitySpec("w.commit", "w", provides=["committed"], side_effecting=True, approval_required=approval, undo="w.undo",
+                       cost=NodeCost(usd=commit_usd)),
         CapabilitySpec("w.undo", "w", side_effecting=True),
         CapabilitySpec("w.notify", "w", provides=["notified"], side_effecting=True)]))
     return reg
@@ -82,8 +83,10 @@ def grant(capability, **kw):
 
 
 class World:
-    def __init__(self, tmp_path, *, approval=False, shape="chain", concurrency=1, grants=None, budget=None, verifier=None):
+    def __init__(self, tmp_path, *, approval=False, shape="chain", concurrency=1, grants=None, budget=None, verifier=None,
+                 commit_usd=0.0):
         self.tmp, self.approval, self.shape, self.concurrency, self.verifier = tmp_path, approval, shape, concurrency, verifier
+        self.commit_usd = commit_usd
         self.provider = Provider()
         self.envelopes = SqliteEnvelopeStore(str(tmp_path / "authority.db"))
         self.ledger = SqliteLedger(str(tmp_path / "usage.db"))
@@ -99,7 +102,7 @@ class World:
 
     def boot(self):
         extra = {"verifier": self.verifier} if self.verifier is not None else {}
-        rt = MissionRuntime(registry(self.approval), Executor(self.provider), store=EventStore(str(self.tmp / "events.jsonl")),
+        rt = MissionRuntime(registry(self.approval, self.commit_usd), Executor(self.provider), store=EventStore(str(self.tmp / "events.jsonl")),
                             planner=Plan(self.shape), authority=self.guard, authority_key=lambda m: KEY,
                             max_concurrency=self.concurrency, **extra)
         rt.forks.poll_s = 0.002
@@ -461,6 +464,15 @@ def test_an_approval_does_not_pass_a_cumulative_limit(tmp_path, limit):
     grants = (grant("w.prepare"), grant("w.notify"), grant("w.commit", max_calls=0 if limit == "max_calls" else None))
     budget = AutonomyBudget(usd=1000, max_actions=1 if limit == "max_actions" else 100)       # 1: the first step uses it up
     w, rt, m = parked(tmp_path, grants=grants, budget=budget)
+    # the waiting prompt says what holds the step, and the approval is refused, not recorded
+    pend = rt.repo.pending_human(m.id)
+    assert pend["prompt"].startswith("Held: ") and "put-envelope --replace" in pend["prompt"]
+    with pytest.raises(CeilingHeld) as e:
+        approve(rt, m.id)
+    assert e.value.ceiling["rule"] == ("grant_limit" if limit == "max_calls" else "action_budget")
+    assert not events(rt, m.id, "ApprovalGranted") and m.state is MissionState.WAITING_HUMAN
+    # behind that answer the dispatch path still refuses on its own (the ceiling filled between the answer and the dispatch)
+    rt._ceiling_hold = lambda *a, **k: None
     approve(rt, m.id)
     assert w.provider.count(COMMIT) == 0
     assert m.state is MissionState.WAITING_HUMAN and rt.repo.pending_human(m.id)["capability"] == COMMIT
@@ -469,7 +481,51 @@ def test_an_approval_does_not_pass_a_cumulative_limit(tmp_path, limit):
     assert events(rt, m.id, "ApprovalInvalidated")                           # the spent approval does not run it later by itself
     rt.run(m.id)
     assert w.provider.count(COMMIT) == 0
+    del rt._ceiling_hold
     w.envelope()                                                             # the owner extends, a person approves again
+    approve(rt, m.id)
+    assert m.state is MissionState.SUCCEEDED and w.provider.count(COMMIT) == 1
+
+
+@pytest.mark.parametrize("ceiling", ["usd", "actions"])
+def test_a_step_held_by_an_envelope_ceiling_says_so_and_refuses_approval(tmp_path, ceiling):
+    """0.8.0rc1 qualification: approving a step held by the owner's usd/action ceiling answered 200, ran nothing and asked again,
+    forever. The ceiling stays; the prompt and the refusal now say what holds the step and the two ways out."""
+    # no approval gate on the step: the ceiling alone parks it, as in the qualification's onboarding missions
+    budget = AutonomyBudget(usd=0.005, max_actions=100) if ceiling == "usd" else AutonomyBudget(usd=1000, max_actions=1)
+    w = World(tmp_path, budget=budget, commit_usd=0.01)
+    rt = w.boot()
+    m = w.mission(rt)
+    rt.run(m.id)
+    pend = rt.repo.pending_human(m.id)
+    assert pend["capability"] == COMMIT and pend["prompt"].startswith("Held: ")
+    assert ceiling in pend["prompt"] and "Reject the step" in pend["prompt"] and "put-envelope --replace" in pend["prompt"]
+    parked_ev = events(rt, m.id, "NodeParked")[-1]
+    assert parked_ev["held_by_ceiling"]["counter"] == ceiling
+    for _ in range(2):                                                       # asked again, the same refusal; nothing recorded
+        with pytest.raises(CeilingHeld) as e:
+            approve(rt, m.id)
+        assert "put-envelope --replace" in str(e.value) and "Reject the step" in str(e.value)
+    assert w.provider.count(COMMIT) == 0 and not events(rt, m.id, "ApprovalGranted")
+    assert m.state is MissionState.WAITING_HUMAN
+    # rejecting is one way out
+    rt.approve(m.id, pend["node_id"], "reject", principal=authn("alice", tenant="acme"))
+    assert m.state is MissionState.FAILED and w.provider.count(COMMIT) == 0
+
+
+def test_after_the_owner_replaces_the_envelope_the_held_step_can_be_approved(tmp_path):
+    w, rt, m = parked(tmp_path, budget=AutonomyBudget(usd=1000, max_actions=1))
+    with pytest.raises(CeilingHeld):
+        approve(rt, m.id)
+    w.envelope(budget=AutonomyBudget(usd=1000, max_actions=10))              # the other way out: a higher ceiling
+    approve(rt, m.id)
+    assert m.state is MissionState.SUCCEEDED and w.provider.count(COMMIT) == 1
+
+
+def test_an_ordinary_approval_with_room_under_the_ceiling_is_unchanged(tmp_path):
+    w, rt, m = parked(tmp_path, budget=AutonomyBudget(usd=1000, max_actions=3))
+    pend = rt.repo.pending_human(m.id)
+    assert pend["prompt"].startswith("Approve ") and "held_by_ceiling" not in events(rt, m.id, "NodeParked")[-1]
     approve(rt, m.id)
     assert m.state is MissionState.SUCCEEDED and w.provider.count(COMMIT) == 1
 
@@ -482,13 +538,18 @@ def test_an_approval_extends_a_per_action_limit_but_not_the_total(tmp_path):
         m = w.mission(rt)
         node_of(rt, m.id).inputs["amount"] = 50
         rt.run(m.id)
-        approve(rt, m.id)
         return w, rt, m
     (tmp_path / "100").mkdir()
     (tmp_path / "20").mkdir()
-    w, _, m = run(100)
+    w, rt, m = run(100)
+    approve(rt, m.id)
     assert m.state is MissionState.SUCCEEDED and w.provider.count(COMMIT) == 1 and w.ledger.used(KEY)["g2:amount"] == 50
     w, rt, m = run(20)
+    with pytest.raises(CeilingHeld) as e:                                     # the total is a ceiling: the approval is refused
+        approve(rt, m.id)
+    assert e.value.ceiling["counter"] == "g2:amount" and w.provider.count(COMMIT) == 0
+    rt._ceiling_hold = lambda *a, **k: None                                  # and the dispatch path refuses on its own
+    approve(rt, m.id)
     assert w.provider.count(COMMIT) == 0 and events(rt, m.id, "ExecutionAuthorityRefused")[-1]["rule"] == "grant_limit"
 
 
@@ -592,6 +653,12 @@ def test_a_branch_in_flight_with_no_reservation_is_not_resent(tmp_path):
 
 def test_a_branch_approval_does_not_pass_a_cumulative_limit(tmp_path):
     w, rt, m, nid = approved_fork(tmp_path, grants=(grant("w.commit", max_calls=0),))
+    parked_ev = events(rt, m.id, "NodeParked")[-1]
+    assert parked_ev["held_by_ceiling"]["rule"] == "grant_limit" and parked_ev["human_task"]["prompt"].startswith("Held (branch A")
+    with pytest.raises(CeilingHeld):
+        rt.approve(m.id, nid, "approve", principal=authn("alice", tenant="acme"))
+    assert not events(rt, m.id, "ApprovalGranted")
+    rt.forks._branch_ceiling = lambda *a, **k: None                          # the dispatch path refuses on its own too
     rt.approve(m.id, nid, "approve", principal=authn("alice", tenant="acme"))
     res = rt.forks.run_fork(m.id, one_branch())
     assert w.provider.count(COMMIT) == 0 and res.status == "parked"

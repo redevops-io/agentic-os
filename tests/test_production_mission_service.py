@@ -286,6 +286,35 @@ def test_an_envelope_issued_with_the_cli_runs_a_mission_once(stores):
     assert code == 2 and "revoked" in err                                        # a revocation is permanent for the key
 
 
+@pytest.mark.parametrize("limit", [("--usd", "0.005", "--max-actions", "100"), ("--usd", "50", "--max-actions", "3")],
+                         ids=["usd", "actions"])
+def test_a_step_held_by_the_envelope_ceiling_is_explained_and_its_approval_refused(stores, limit):
+    """0.8.0rc1 qualification (governance black box): approving a step held by the owner's usd or action ceiling answered 200,
+    ran nothing and asked the same question again, forever. The ceiling holds; the prompt and the refusal say so."""
+    assert cli("put-envelope", "--tenant", "acme", "--principal-id", "requester:acme", *ONBOARDING, *limit, "--days", "1")[0] == 0
+    rt, client = service()
+    m = create(client)
+    assert m["state"] == "waiting_human"
+    prompt = m["pending_human"]["prompt"]
+    assert prompt.startswith("Held: ") and "ceiling" in prompt and "put-envelope --replace" in prompt and "Reject" in prompt
+    node = m["pending_human"]["node_id"]
+    before = dispatches(rt, m["id"])
+    for _ in range(2):
+        r = client.post(f"/missions/{m['id']}/approve", json={"node_id": node}, headers=H)
+        assert r.status_code == 409, r.text
+        detail = r.json()["detail"]
+        assert "ceiling" in detail and "agentic-os authority put-envelope --replace" in detail and "Reject the step" in detail
+    assert dispatches(rt, m["id"]) == before
+    assert "ApprovalGranted" not in [e.type for e in rt.store.for_mission(m["id"])]
+    # replacing the envelope with room is the way through; the approval then runs the step
+    code, _, err = cli("put-envelope", "--tenant", "acme", "--principal-id", "requester:acme", *ONBOARDING, "--usd", "50",
+                       "--max-actions", "100", "--days", "1", "--replace")
+    assert code == 0, err
+    m2 = client.get(f"/missions/{m['id']}", headers=H).json()
+    r = client.post(f"/missions/{m['id']}/approve", json={"node_id": m2["pending_human"]["node_id"]}, headers=H)
+    assert r.status_code == 200, r.text
+
+
 def test_a_narrow_envelope_does_not_cover_what_it_does_not_name(stores):
     assert cli("put-envelope", "--tenant", "acme", "--principal-id", "requester:acme", "--grant", "compliance.file_consent",
                "--usd", "5", "--max-actions", "20", "--days", "1")[0] == 0

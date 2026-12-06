@@ -746,22 +746,36 @@ class ForkJoinController:
         if spec.fork_id not in graph.forks:           # single source of "this mission is forked" (#450)
             graph.forks.append(spec.fork_id)
         # branch Node objects (runtime-only; rebuilt identically on every resume)
-        nodes: dict[str, Node] = {}
-        for b in spec.branches:
-            cap = rt.registry.get(b.capability)
-            node = Node(capability=b.capability, operator=cap.operator, produces=b.produces,
-                        approval_required=cap.approval_required, side_effecting=cap.side_effecting,
-                        undo=_comp.declared_undo(cap), inputs={},
-                        irreversible=bool(getattr(cap, "irreversible", False)),
-                        cost=NodeCost(usd=cap.cost.usd, latency_ms=cap.cost.latency_ms, tokens=cap.cost.tokens,
-                                      human_minutes=cap.cost.human_minutes),
-                        concurrency_mode=getattr(cap, "concurrency_mode", "") or "",
-                        concurrency_key=getattr(cap, "concurrency_key", "") or "",
-                        resource_keys=list(getattr(cap, "resource_keys", []) or []),
-                        max_parallelism=getattr(cap, "max_parallelism", None))
-            node.id = branch_node_id(m.id, spec.fork_id, b.branch_id)
-            nodes[b.branch_id] = node
-        return nodes
+        return {b.branch_id: self._branch_node(m, spec.fork_id, b) for b in spec.branches}
+
+    def _branch_node(self, m: Mission, fork_id: str, b: BranchSpec) -> Node:
+        cap = self.rt.registry.get(b.capability)
+        node = Node(capability=b.capability, operator=cap.operator, produces=b.produces,
+                    approval_required=cap.approval_required, side_effecting=cap.side_effecting,
+                    undo=_comp.declared_undo(cap), inputs={},
+                    irreversible=bool(getattr(cap, "irreversible", False)),
+                    cost=NodeCost(usd=cap.cost.usd, latency_ms=cap.cost.latency_ms, tokens=cap.cost.tokens,
+                                  human_minutes=cap.cost.human_minutes),
+                    concurrency_mode=getattr(cap, "concurrency_mode", "") or "",
+                    concurrency_key=getattr(cap, "concurrency_key", "") or "",
+                    resource_keys=list(getattr(cap, "resource_keys", []) or []),
+                    max_parallelism=getattr(cap, "max_parallelism", None))
+        node.id = branch_node_id(m.id, fork_id, b.branch_id)
+        return node
+
+    def _branch_ceiling(self, m: Mission, fork_id: str, branch_id: str, node: "Node | None" = None,
+                        edit: "dict | None" = None) -> "dict | None":
+        """The envelope ceiling that would refuse this branch's step right now (see ``MissionRuntime._ceiling_hold``), else None."""
+        try:
+            spec = self._specs.get((m.id, fork_id))
+            spec_b = next((b for b in spec.branches if b.branch_id == branch_id), None) if spec is not None else None
+            if spec_b is None:
+                return None
+            node = node or self._branch_node(m, fork_id, spec_b)
+            bs = self.state(m.id, fork_id).branches[branch_id]
+            return self.rt._ceiling_hold(m, node, edit, self._inputs(m, spec_b, node, bs))
+        except Exception:  # noqa: BLE001 - the dispatch path decides; this only explains
+            return None
 
     # ── inputs (branch-scoped; never mission inputs, never approval keys) ──
     def _inputs(self, m: Mission, spec_b: BranchSpec, node: Node, bs: BranchState) -> dict:
@@ -1313,9 +1327,12 @@ class ForkJoinController:
         node.status = NodeState.WAITING
         rules = decision.rules if decision else []
         why = f" [{', '.join(rules)}]" if rules else ""
+        from .runtime import ceiling_message  # noqa: PLC0415
+        ceiling = self._branch_ceiling(m, fork_id, branch_id, node)
         task = HumanTask(mission_id=m.id, node_id=node.id, assignee=rt._assignee(node),
-                         prompt=f"Approve '{node.capability}' ({node.operator}) for branch "
-                                f"{branch_id} of fork {fork_id}?{why}",
+                         prompt=(f"Held (branch {branch_id} of fork {fork_id}): {ceiling_message(node.capability, ceiling)}{why}"
+                                 if ceiling else f"Approve '{node.capability}' ({node.operator}) for branch "
+                                                 f"{branch_id} of fork {fork_id}?{why}"),
                          evidence=[f"capability={node.capability}", f"side_effecting={node.side_effecting}",
                                    f"fork={fork_id}", f"branch={branch_id}"])
         from .types import to_jsonable  # noqa: PLC0415
@@ -1324,6 +1341,7 @@ class ForkJoinController:
             "risk": to_jsonable(decision.risk) if decision else {},
             "approval_packet": decision.packet if decision else {},
             "fork_id": fork_id, "branch_id": branch_id,
+            **({"held_by_ceiling": ceiling} if ceiling else {}),
             "human_task": {"id": task.id, "assignee": task.assignee, "prompt": task.prompt,
                            "evidence": task.evidence, "options": task.options}})
         rt.lifecycle.dispatch(GateReached(mission_id=m.id, node_id=node.id, capability=node.capability))
@@ -1357,6 +1375,11 @@ class ForkJoinController:
         if not target[1].parked:
             raise ApprovalError(f"branch {node_id!r} has no pending approval")
         st, b = target
+        if decision == "approve":
+            ceiling = self._branch_ceiling(m, st.fork_id, b.branch_id, edit=edit)
+            if ceiling:
+                from .runtime import CeilingHeld  # noqa: PLC0415
+                raise CeilingHeld(b.capability, ceiling)
         with self._lock:
             if decision == "approve":
                 rt.store.append("ApprovalGranted", mission_id, {

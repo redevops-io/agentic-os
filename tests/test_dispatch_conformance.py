@@ -20,7 +20,7 @@ from agentic_os.mission.executor import Executor
 from agentic_os.mission.fork_join import BranchSpec, ForkSpec, JoinSpec, branch_node_id
 from agentic_os.mission.policy import Effect, MissionPolicy, PolicyRule
 from agentic_os.mission.registry import CapabilityRegistry
-from agentic_os.mission.runtime import CompensationNotAuthorized, MissionRuntime
+from agentic_os.mission.runtime import CeilingHeld, CompensationNotAuthorized, MissionRuntime
 from agentic_os.mission.store import EventStore
 from agentic_os.mission.types import CapabilityManifest, CapabilitySpec, ExecutionIntent, IntentStep, MissionState
 from tests._principals import authn
@@ -235,7 +235,12 @@ def drive_step(world, case):
         rt.run(m.id)
     else:
         edit = None if request == "approve" else request["approve"]["edit"]
-        rt.approve(m.id, node.id, "approve", edit=edit, principal=authn("alice", tenant=TENANT))
+        try:
+            rt.approve(m.id, node.id, "approve", edit=edit, principal=authn("alice", tenant=TENANT))
+        except CeilingHeld as held:
+            # a full cumulative limit refuses the approval itself: nothing is recorded and the step stays parked, held by that limit
+            assert not [e for e in rt.store.for_mission(m.id) if e.type == "ApprovalGranted"]
+            return observe(world, rt, m.id, "w.act", attempt_id, 0, extra_rule=held.ceiling["rule"])
     return observe(world, rt, m.id, "w.act", attempt_id, 0)
 
 

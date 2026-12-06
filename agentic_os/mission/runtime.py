@@ -195,6 +195,24 @@ class ApprovalError(ValueError):
     """/approve refused: terminal mission or a node that has no pending approval (routes map it to 409)."""
 
 
+class CeilingHeld(ApprovalError):
+    """/approve refused because one of the owner's envelope ceilings is full: an approval never raises a ceiling, so it could not run
+    the step. Nothing is recorded; the step keeps waiting. ``ceiling`` is what :meth:`AuthorityGuard.ceiling` found."""
+
+    def __init__(self, capability: str, ceiling: dict):
+        self.ceiling = dict(ceiling)
+        super().__init__(f"{ceiling_message(capability, ceiling)} The approval was not recorded.")
+
+
+def ceiling_message(capability: str, ceiling: dict) -> str:
+    """What a step held by an envelope ceiling says, in the waiting prompt and in the /approve refusal: which ceiling, how full,
+    and the two ways out. Approval is not one of them."""
+    return (f"'{capability}' is held by the owner's {ceiling['label']} ceiling ({ceiling['counter']}: {ceiling['used']:g} of "
+            f"{ceiling['limit']:g} used, this step needs {ceiling['needed']:g}). An approval cannot raise the ceiling, so it cannot "
+            "run this step. Reject the step, or have the owner replace the envelope with a higher ceiling "
+            "(`agentic-os authority put-envelope --replace`) and then approve it.")
+
+
 class ReplayError(Exception):
     """Exact replay could not reproduce the sealed decision path — the recompiled plan's fingerprint or
     the rebuilt ContextEpoch does not match what was sealed at execution time (e.g. templates/registry
@@ -2185,14 +2203,38 @@ class MissionRuntime:
         return marker
 
     # ── human gates ────────────────────────────────────────────────────────────
+    def _ceiling_hold(self, m: Mission, node, edit: "dict | None" = None, inputs: "dict | None" = None) -> "dict | None":
+        """The envelope ceiling that would refuse this side-effecting step right now (read only, nothing reserved), else None.
+
+        Only a step that holds no reservation is looked at (a parked step holds none): a reservation already taken is kept and
+        dispatched by the runtime, and is not counted twice. Anything that cannot be read here is left to the dispatch path, which
+        refuses on its own."""
+        guard = self.authority
+        if guard is None or not getattr(node, "side_effecting", False) or not m.tenant or self._lease_of(m, node.id) is not None:
+            return None
+        try:
+            key = self._authority_key(m)
+            if not key:
+                return None
+            action = self._action_for(m, node, self._world(m.id), inputs)
+            if edit:
+                changed = {k: v for k, v in edit.items() if not str(k).startswith("_") and not is_approval_key(k)}
+                if changed:
+                    action = replace(action, arguments={**action.arguments, **changed})
+            return guard.ceiling(key, m.tenant, action)
+        except Exception:  # noqa: BLE001 - the dispatch path decides; this only explains
+            return None
+
     def _park(self, m: Mission, node, decision=None) -> None:
         node.status = NodeState.WAITING
         rules = decision.rules if decision else []
         why = f" [{', '.join(rules)}]" if rules else ""
+        ceiling = self._ceiling_hold(m, node)
         task = HumanTask(
             mission_id=m.id, node_id=node.id,
             assignee=self._assignee(node),
-            prompt=f"Approve '{node.capability}' ({node.operator})?{why}",
+            prompt=(f"Held: {ceiling_message(node.capability, ceiling)}{why}" if ceiling
+                    else f"Approve '{node.capability}' ({node.operator})?{why}"),
             evidence=[f"capability={node.capability}", f"side_effecting={node.side_effecting}",
                       f"produces={node.produces}"],
         )
@@ -2207,6 +2249,7 @@ class MissionRuntime:
                            "rules": rules,
                            "risk": to_jsonable(decision.risk) if decision else {},
                            "approval_packet": decision.packet if decision else {},
+                           **({"held_by_ceiling": ceiling} if ceiling else {}),
                            "human_task": {"id": task.id, "assignee": task.assignee,
                                           "prompt": task.prompt, "evidence": task.evidence,
                                           "options": task.options}})
@@ -2413,6 +2456,12 @@ class MissionRuntime:
             self._fail(m, plan, reason=f"verification rejected {node_id}")
             return m
         if decision == "approve":
+            plan = self._plans.get(mission_id)
+            target = next((n for n in (plan.graph.nodes if plan else ()) if n.id == node_id), None)
+            ceiling = self._ceiling_hold(m, target, edit) if target is not None else None
+            if ceiling:
+                # Never let an approval stand in for a ceiling, and never answer yes to one that cannot run the step.
+                raise CeilingHeld(target.capability, ceiling)
             ttl = _approval_ttl_s()
             parked_at = next((e.ts for e in reversed(self.store.for_mission(mission_id))
                               if e.type == "NodeParked" and e.payload.get("node_id") == node_id), None)

@@ -1275,6 +1275,28 @@ def _amount(grant: Grant, args: Mapping[str, Any]) -> float | None:
     return v if math.isfinite(v) and v >= 0 else float("nan")
 
 
+# The envelope's cumulative ceilings: the counter that refused -> the rule a refusal names. A grant's own totals
+# ("g<i>:calls", "g<i>:amount") are "grant_limit"; a grant's rate window ("g<i>:rate") is not a ceiling (it refills).
+CEILING_RULES = {"actions": "action_budget", "usd": "usd_budget", "tokens": "token_budget"}
+CEILING_LABELS = {"actions": "action", "usd": "spend (usd)", "tokens": "token"}
+
+
+def _counters(env: "AuthorityEnvelope", gi: int, action: Action) -> "tuple[dict, dict]":
+    """The counter deltas one action books under grant ``gi`` of ``env``, and the limits they are held to."""
+    g = env.grants[gi]
+    amt = _amount(g, action.arguments)
+    if not _valid_amount(amt):         # evaluate() refuses this for a limited grant; an unlimited one simply books nothing
+        amt = 0.0
+    amt = 0.0 if amt is None else amt
+    deltas = {"actions": 1.0, "usd": float(action.cost_usd), "tokens": float(action.tokens),
+              f"g{gi}:calls": 1.0, f"g{gi}:amount": amt}
+    limits = {"actions": float(env.budget.max_actions), "usd": float(env.budget.usd),
+              "tokens": float(env.budget.tokens) if env.budget.tokens else None,
+              f"g{gi}:calls": float(g.max_calls) if g.max_calls is not None else None,
+              f"g{gi}:amount": g.max_total_amount}
+    return deltas, limits
+
+
 def _valid_amount(v: float | None) -> bool:
     return v is None or (math.isfinite(v) and v >= 0)
 
@@ -1479,6 +1501,33 @@ class AuthorityGuard:
                             {"extend_budget": {"wall_clock_s": True}}, dec.envelope_digest)
         return dec
 
+    def ceiling(self, mission_id: str, tenant: str, action: Action) -> "dict | None":
+        """Which of the envelope's cumulative ceilings would refuse this action RIGHT NOW, read without reserving anything: the
+        spend (usd), action and token totals and a grant's call or amount total. None when every one has room, or when something
+        other than a ceiling decides (no envelope, out of scope, revoked, expired: :meth:`authorize` refuses those itself).
+
+        A person's approval never raises a ceiling (:meth:`authorize` reserves the counters of an approved action like any other),
+        so an approval asked for, or given, while a ceiling is full cannot run the step. The runtime uses this to say so instead
+        of asking."""
+        try:
+            env, _now, dec = self._scope(mission_id, tenant, action)
+        except (IntegrityError, SelectorError):
+            return None
+        if dec.verdict is Verdict.DENY or dec.grant_index < 0:
+            return None
+        if _bad_delta({"usd": action.cost_usd, "tokens": action.tokens}) is not None:
+            return None
+        deltas, limits = _counters(env, dec.grant_index, action)
+        used = self.ledger.used(env.mission_id)
+        for name, d in deltas.items():
+            lim = limits.get(name)
+            have = float(used.get(name, 0.0))
+            if lim is not None and not (have + d <= lim + 1e-9):
+                return {"counter": name, "rule": CEILING_RULES.get(name, "grant_limit"), "limit": float(lim), "used": have,
+                        "needed": float(d), "envelope_digest": dec.envelope_digest,
+                        "label": CEILING_LABELS.get(name, "per-grant " + name.split(":", 1)[-1])}
+        return None
+
     def lapse_only(self, mission_id: str, tenant: str, capability: str, arguments: "Mapping[str, Any] | None" = None) -> bool:
         """Would this authority allow the undo of ``capability`` were it not revoked or expired? False when its own scope refuses it (a
         ``forbidden`` entry, no grant, a resource outside the granted ones) or it cannot be read. Nothing is reserved."""
@@ -1550,19 +1599,10 @@ class AuthorityGuard:
                                 if standing.risk_waivable else None, dec.envelope_digest)
         gi = dec.grant_index
         g = env.grants[gi]
-        amt = _amount(g, action.arguments)
-        if not _valid_amount(amt):         # evaluate() refuses this for a limited grant; an unlimited one simply books nothing
-            amt = 0.0
-        amt = 0.0 if amt is None else amt
         if _bad_delta({"usd": action.cost_usd, "tokens": action.tokens}) is not None:
             return Decision(Verdict.DENY, "amount_invalid", "the action's cost or token estimate is not a finite, non-negative number",
                             None, dec.envelope_digest)
-        deltas = {"actions": 1.0, "usd": float(action.cost_usd), "tokens": float(action.tokens),
-                  f"g{gi}:calls": 1.0, f"g{gi}:amount": amt}
-        limits = {"actions": float(env.budget.max_actions), "usd": float(env.budget.usd),
-                  "tokens": float(env.budget.tokens) if env.budget.tokens else None,
-                  f"g{gi}:calls": float(g.max_calls) if g.max_calls is not None else None,
-                  f"g{gi}:amount": g.max_total_amount}
+        deltas, limits = _counters(env, gi, action)
         if now - env.issued_at > env.budget.wall_clock_s > 0:
             return Decision(Verdict.DENY, "wall_clock_exhausted", "the mission's time allowance is used up",
                             {"extend_budget": {"wall_clock_s": True}}, dec.envelope_digest)
@@ -1581,8 +1621,7 @@ class AuthorityGuard:
         else:
             refused = self.ledger.reserve(env.mission_id, deltas, limits, rate, now)
         if refused:
-            rule = {"actions": "action_budget", "usd": "usd_budget", "tokens": "token_budget"}.get(
-                refused, "rate_limit" if refused.endswith(":rate") else "grant_limit")
+            rule = CEILING_RULES.get(refused, "rate_limit" if refused.endswith(":rate") else "grant_limit")
             return Decision(Verdict.ESCALATE, rule, f"{rule.replace('_', ' ')} reached ({refused})",
                             {"extend_budget": {refused: True}}, dec.envelope_digest)
         return replace(dec, verdict=Verdict.ALLOW, lease_id=lease_id)
