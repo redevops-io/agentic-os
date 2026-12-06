@@ -547,49 +547,71 @@ const cannotTellLinks = async () => {
 };
 
 // ── two approvals with the same title from two agents ───────────────────────────────────────────────────────────
+// A screen names the agent that asked by the label the app sends on the card (requester_label: the name the person gave a local agent, an
+// operator's token label, or a self-chosen client name marked with its id), else by its recorded id (requested_by). The harness reads that
+// label from /api/approvals, never assumes it; two items can be told apart on a screen only when their labels differ.
 const says = (t, words) => t.toLowerCase().includes(words.toLowerCase());       // text as drawn: styles may change its case
-const openedExactly = async (p, c, appId, how) => {
+const shown = (c) => String(c.requester_label || c.requested_by || '');
+const asked = (c) => 'asked by ' + shown(c);
+// the other twins whose words, if present, would show that a screen is about another agent (a label inside this one's says nothing)
+const rivals = (c, all) => all.filter((o) => o !== c && !says(asked(c), asked(o)));
+const namesOnly = (t, c, all) => says(t, asked(c)) && rivals(c, all).every((o) => !says(t, asked(o)));
+// fails the check when two twins are shown under one name: such rows cannot be told apart, whatever a click then happens to open
+const apart = (c, all) => { const same = all.filter((o) => o !== c && shown(o).toLowerCase() === shown(c).toLowerCase());
+  assert(shown(c) && !same.length, `the app shows ${same.length + 1} agents' items as "${asked(c)}" (ids ${[c, ...same].map((o) => o.requested_by).join(', ')}): their rows cannot be told apart`); };
+// exactly one: .first() of two rows would open one of them by chance
+const one = async (loc, what, say) => {
+  try { await loc.first().waitFor({ state: 'visible', timeout: LINK_MS }); } catch { throw new Error('there is no control: ' + what + (say ? ' ' + await say() : '')); }
+  const n = await loc.count(); assert(n === 1, `${n} match ${what}: they cannot be told apart`); return loc; };
+const openedExactly = async (p, c, appId, how, all) => {
   const want = `#/approvals/${c.source}:${c.id}`;
   await settlesOn(() => p.evaluate(() => decodeURIComponent(window.location.hash)), (h) => h === want, `${how} did not open ${want}`);
-  await settlesOn(() => content(p), (t) => t.includes(c.title) && says(t, 'asked by ' + c.requested_by), `${how}: the detail is not for the one ${c.requested_by} asked for`);
+  await settlesOn(() => content(p), (t) => t.includes(c.title) && namesOnly(t, c, all), `${how}: the detail is not for the one ${c.requested_by} ("${shown(c)}") asked for`);
   const technical = await p.locator('section.content pre.technical').first().textContent({ timeout: LINK_MS });
   assert(new RegExp('"id":\\s*"' + appId + '"').test(technical), `${how}: the opened definition is not ${appId}: ${technical.slice(0, 200)}`);
-  return `${how} -> ${want} (${appId}, asked by ${c.requested_by})`;
+  return `${how} -> ${want} (${appId}, ${asked(c)}, id ${c.requested_by})`;
 };
 const identity = async (twins) => {
   const p = await tab('identity', '#/today');
-  const row = (scope, c) => scope.filter({ hasText: 'asked by ' + c.requested_by });
+  const all = twins.map((t) => t.card);
+  const row = (scope, c) => rivals(c, all).reduce((l, o) => l.filter({ hasNotText: asked(o) }), scope.filter({ hasText: c.title }).filter({ hasText: asked(c) }));
   const none = (what) => async () => `no ${what} says which agent asked, so two rows with the same title cannot be told apart: ` + (await content(p)).slice(0, 260);
   for (const { card: c, appId } of twins) {
     await check(`identity :: Today opens the approval of the agent on its row (${appId})`, async () => {
-      await goTo(p, '#/today'); await press(row(p.locator('section.queue .trow'), c), 'a Today row for that agent', none('Today row'));
-      const aside = p.locator('aside[aria-label="Item details"]'); await settlesOn(() => text(aside), (t) => t.includes('Asked by ' + c.requested_by), 'the panel is not for that agent');
-      await press(aside.getByRole('button', { name: OPENS_APPROVAL }), 'a button in the Today detail that opens the approval'); return openedExactly(p, c, appId, 'Today'); });
+      apart(c, all); await goTo(p, '#/today'); await press(await one(row(p.locator('section.queue .trow'), c), 'a Today row for that agent', none('Today row')), 'a Today row for that agent');
+      const aside = p.locator('aside[aria-label="Item details"]'); await settlesOn(() => text(aside), (t) => namesOnly(t, c, all), 'the panel is not for that agent');
+      await press(aside.getByRole('button', { name: OPENS_APPROVAL }), 'a button in the Today detail that opens the approval'); return openedExactly(p, c, appId, 'Today', all); });
     await check(`identity :: Attention opens the approval of the agent on its row (${appId})`, async () => {
-      await goTo(p, '#/attention'); await press(row(p.locator('section.content .card .row'), c).getByRole('button').first(), 'an Attention row for that agent', none('Attention row')); return openedExactly(p, c, appId, 'Attention'); });
+      apart(c, all); await goTo(p, '#/attention'); const r = await one(row(p.locator('section.content .card .row'), c), 'an Attention row for that agent', none('Attention row'));
+      await press(r.getByRole('button').first(), 'the button on that Attention row'); return openedExactly(p, c, appId, 'Attention', all); });
     await check(`identity :: Summary opens the approval of the agent on its row (${appId})`, async () => {
-      await goTo(p, '#/overview'); await press(row(needsCard(p).locator('.row'), c).getByRole('button').first(), 'a Summary row for that agent', none('Summary row')); return openedExactly(p, c, appId, 'Summary'); });
+      apart(c, all); await goTo(p, '#/overview'); const r = await one(row(needsCard(p).locator('.row'), c), 'a Summary row for that agent', none('Summary row'));
+      await press(r.getByRole('button').first(), 'the button on that Summary row'); return openedExactly(p, c, appId, 'Summary', all); });
     await check(`identity :: a drill-down record opens the approval of the agent it names (${appId})`, async () => {
-      await goTo(p, '#/dashboards/portfolio'); await press(p.locator('section.content button').filter({ hasText: /Waiting for a person/i }), 'the "Waiting for a person" number');
-      await press(p.locator(`aside.drill button[aria-label^="Open in Approvals:"][aria-label$="asked by ${c.requested_by}"]`), 'a drill-down record naming that agent', none('record')); return openedExactly(p, c, appId, 'Drill-down'); });
+      apart(c, all); await goTo(p, '#/dashboards/portfolio'); await press(p.locator('section.content button').filter({ hasText: /Waiting for a person/i }), 'the "Waiting for a person" number');
+      // the record's button is named "Open in Approvals: <record>, asked by <label>": the label must END the name, so a longer label does not match
+      await press(await one(p.locator(`aside.drill button[aria-label^="Open in Approvals:"][aria-label$=${JSON.stringify(', ' + asked(c))}]`), 'a drill-down record naming that agent', none('record')), 'that drill-down record');
+      return openedExactly(p, c, appId, 'Drill-down', all); });
   }
   await p.close();
 };
 // a screen that has not heard yet still lists an item that was decided in the meantime: its link must lead to THAT item, as it now is
 const decidedInTheMeantime = async (c, other, decide) => {
   await check('link :: a Today link to an item decided in the meantime opens that item as it now is, with nothing to decide', async () => {
+    const all = [c, other]; apart(c, all);
     const p = await tab('meantime', '#/today');
-    const mine = p.locator('section.queue .trow').filter({ hasText: 'asked by ' + c.requested_by });
-    await press(mine, 'a Today row that names its agent'); const aside = p.locator('aside[aria-label="Item details"]');
+    const mine = rivals(c, all).reduce((l, o) => l.filter({ hasNotText: asked(o) }), p.locator('section.queue .trow').filter({ hasText: c.title }).filter({ hasText: asked(c) }));
+    await press(await one(mine, 'a Today row that names its agent'), 'a Today row that names its agent');
+    const aside = p.locator('aside[aria-label="Item details"]');
     await aside.getByRole('button', { name: OPENS_APPROVAL }).first().waitFor({ timeout: LINK_MS });
     const hang = () => new Promise(() => { }); await p.route('**/api/**', hang);          // this tab hears nothing while it happens
     await decide(); await p.unroute('**/api/**', hang);
     await aside.getByRole('button', { name: OPENS_APPROVAL }).first().click({ timeout: 4000 });
     const want = `#/approvals/${c.source}:${c.id}`;
     await settlesOn(() => p.evaluate(() => decodeURIComponent(window.location.hash)), (h) => h === want, 'the stale link did not open ' + want);
-    await settlesOn(() => content(p), (t) => says(t, 'asked by ' + c.requested_by) && /rejected/i.test(t), 'it does not show the decided item as rejected');
+    await settlesOn(() => content(p), (t) => namesOnly(t, c, all) && /rejected/i.test(t), 'it does not show the decided item as rejected');
     assert(!(await p.locator('section.content .actions button').count()), 'a decided item still offers a decision');
-    assert(!says(await content(p), 'asked by ' + other.requested_by), 'it shows the other agent\'s item');
+    assert(namesOnly(await content(p), c, all), 'it shows the other agent\'s item');
     await p.close(); return want + ' -> rejected';
   });
 };
@@ -787,7 +809,7 @@ try {
   await propose(agent, 'twin-first', 'Twin log'); await propose(second, 'twin-second', 'Twin log');
   const both = (await waitingNow()).filter((c) => c.title === title('Twin log'));
   const twins = [{ card: both.find((c) => c.requested_by === agent.id), appId: 'twin-first' }, { card: both.find((c) => c.requested_by === second.id), appId: 'twin-second' }];
-  record('identity :: the app holds two waiting items with one title, from two agents, with different ids', both.length === 2 && twins.every((t) => t.card) && twins[0].card.id !== twins[1].card.id, JSON.stringify(both.map((c) => [c.id, c.requested_by])));
+  record('identity :: the app holds two waiting items with one title, from two agents, with different ids', both.length === 2 && twins.every((t) => t.card) && twins[0].card.id !== twins[1].card.id, JSON.stringify(both.map((c) => [c.id, c.requested_by, c.requester_label || ''])));
   await stage('T two items with one title, from two agents', { waiting: [{ title: title('Twin log') }, { title: title('Twin log') }] }, ['today', 'attention', 'summary', 'approvals', 'dashboards']);
   await identity(twins);
   await decidedInTheMeantime(twins[0].card, twins[1].card, () => decideWithButton(title('Twin log'), 'Reject', agent.id));
