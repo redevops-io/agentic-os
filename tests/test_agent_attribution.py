@@ -37,7 +37,7 @@ def w(tmp_path, monkeypatch):
     return made
 
 
-def oauth_client(w, name, tenant="local"):
+def oauth_client(w, name, tenant="local", grants=GRANTS):
     """A client registered with ``client_name`` = name and connected by the person (as the consent page does): (principal id, token)."""
     gw = w.app.state.oauth_gateway
     server = gw.server
@@ -45,11 +45,11 @@ def oauth_client(w, name, tenant="local"):
     from agentic_os.agent_gateway.oauth import new_connection_id
     cid = new_connection_id()
     code = server.authorize(client_id=client.client_id, redirect_uri=REDIRECT, code_challenge=pkce_challenge(VERIFIER),
-                            principal=Principal(f"agent:{cid}", "service", (), tenant), scope=tuple(GRANTS), workspace=tenant,
+                            principal=Principal(f"agent:{cid}", "service", (), tenant), scope=tuple(grants), workspace=tenant,
                             connection_id=cid, approved_by="local-owner")
     made = server.connection(cid)
     if gw.authority_db:
-        record_authority(gw.authority_db, cid, GRANTS, tenant=tenant, issued_at=int(made["created_at"]), expires_at=int(made["expires_at"]))
+        record_authority(gw.authority_db, cid, list(grants), tenant=tenant, issued_at=int(made["created_at"]), expires_at=int(made["expires_at"]))
     token = server.exchange(code=code, code_verifier=VERIFIER, client_id=client.client_id, redirect_uri=REDIRECT)
     return f"agent:{cid}", token.access_token
 
@@ -160,6 +160,23 @@ def test_an_approval_card_and_the_record_name_an_oauth_client_the_same_way(w):
                 requested_by=pid, requester_label=label)
     html = card_html(card, "", "c")
     assert "<td>“local-owner” (self-chosen name, agent:conn-" in html and html.count(pid) == 1
+
+
+@pytest.mark.parametrize("question", ["What is waiting for my approval?", "what needs me today?", "What's waiting for me?"])
+def test_sidekick_names_an_oauth_clients_proposal_by_its_marked_name(w, question, monkeypatch):
+    """0.8.0rc1 qualification: the self-chosen marking 'in Sidekick' could not be observed, because 'What is waiting for my approval?' was
+    read as a question about the feature ('what is…') and got the fallback. Sidekick's list of what waits names the proposer as the
+    approval card does: the client's own name, quoted, marked and followed by its connection id."""
+    pid, token = oauth_client(w, "local-owner", grants=["apps.use", "apps.install"])
+    monkeypatch.setenv("OPERATOR_BASIC_AUTH", "operator:" + "p" * 24)   # the served copy needs someone who may decide, as a deployment has
+    out = invoke(w, token, "apps.request_install", definition=definition("field-survey", "Field survey"), idempotency_key="oauth-0001")
+    assert out.get("status") == "ok", out
+    r = w.post("/api/sidekick", {"ctx": {"project": "main"}, "text": question})
+    assert r.status_code == 200, r.text
+    text = r.json()["text"]
+    assert "1 approval is waiting for you." in text, text
+    assert f"({SELF_CHOSEN}, {pid})" in text and "local-owner" in text, text
+    assert "proposed by local-owner" not in text and "proposed by “local-owner”)" not in text, text
 
 
 def test_the_card_still_shows_id_and_person_given_name():
