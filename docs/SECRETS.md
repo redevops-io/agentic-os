@@ -135,6 +135,41 @@ Copy the secrets file (or the Vault path) to an encrypted location; do not commi
   `agentic-os secrets get OUTREACH_BASIC_AUTH --as-header`'s header and make sure the container received the variable.
 - **Vault errors**: `init` never falls back to local storage; fix `VAULT_ADDR`/`VAULT_TOKEN` or pass `--backend file`.
 
+## Credentials of the infra, sky and compliance operators
+
+The infra operator (terraform, ansible), the sky operator (SkyPilot) and the compliance scanner start a command-line
+tool that may need a cloud credential. The tool receives the allowlist ("What a child process inherits" below), its own non-secret settings
+(region, profile, project, proxy, the scanner's options) and the credentials the deployment names for it, nothing else
+from the process environment. `AGENTIC_OS_INFRA_CREDENTIALS`, `AGENTIC_OS_SKY_CREDENTIALS` and
+`AGENTIC_OS_COMPLIANCE_CREDENTIALS` name them as `NAME=reference` pairs, separated by commas or blanks:
+
+```
+AGENTIC_OS_INFRA_CREDENTIALS="AWS_ACCESS_KEY_ID=keepassxc:Redevops/aws-id AWS_SECRET_ACCESS_KEY=keepassxc:Redevops/aws-key"
+AGENTIC_OS_SKY_CREDENTIALS="RUNPOD_API_KEY=file:cloud/runpod"
+```
+
+Each reference is read through the credential broker when the tool is started (the reference forms are those of
+`key_ref` above; `env:NAME` reads a variable of this process by name, which keeps an existing exported value working)
+and set in the tool's environment under its name. The setting holds references, never values; an error names the setting,
+the item's position and the variable name, never the text of an item, in case a value was pasted where a reference belongs.
+A name that makes a process load other code (`LD_*`, `DYLD_*`, `BASH_ENV`, `PYTHONPATH`, `NODE_OPTIONS`, ...) is refused.
+An agent socket the tool needs is named the same way: ansible reaching its hosts through your ssh agent needs
+`SSH_AUTH_SOCK=env:SSH_AUTH_SOCK` in `AGENTIC_OS_INFRA_CREDENTIALS`.
+
+The tool is not started, and the operator returns an error that names the setting and the variable, when:
+
+- a named reference cannot be read (absent, locked store, refused by the broker, unknown backend, store not set up);
+- the setting is unset and the process environment holds a credential the tool used to inherit (for infra any
+  credential-like `AWS_*`, `ARM_*`, `AZURE_*`, `GOOGLE_*`, `DIGITALOCEAN_*`, `ANSIBLE_*` or `TF_VAR_*` variable, and
+  `SSH_AUTH_SOCK`, which ansible used to inherit; for sky the
+  variables of the clouds it supports). Name what the tool needs, or set the setting to `none` when the tool needs no
+  credential from this process (for example it reads `~/.aws/credentials` itself).
+
+What changes for an existing install: credentials exported in the shell or service environment no longer reach these
+tools until they are named. The tools still run as the same user and still read that user's credential files
+(`~/.aws`, `~/.azure`, `~/.config/gcloud`, `~/.kube`, `~/.ssh`): the setting removes inheritance, not file access.
+The implementation is `agentic_os/secrets/operator_env.py`; the tests are `tests/test_operator_credentials.py`.
+
 ## Mission input values and the ledger
 
 `MissionCreated` records a launcher-selected mission's input KEYS and an `inputs_sha256` digest, never the values (inputs may hold customer data, and the ledger is append-only). `MissionRuntime.rehydrate(mission_id, inputs=...)` must be re-supplied the values and verifies them against the digest (mismatch raises `ReplayError`); without them the selected node fails with `inputs_unavailable` rather than running with partial scope. Setting `AGENTIC_OS_RECORD_MISSION_INPUT_VALUES=1` records the values in the immutable ledger instead (replay becomes self-contained, but the values can no longer be erased and appear in anything that projects the ledger); enable it only for non-personal inputs.
