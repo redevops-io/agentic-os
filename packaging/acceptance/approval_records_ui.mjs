@@ -4,14 +4,14 @@
 //   needs: playwright resolvable from $PW_ROOT, Chromium. Optional: AA_UI_DIR=<a built UI> serves that UI instead of the one inside the sidecar (the result says so:
 //   ui.override = true, and such a run is not evidence about the pinned bundle). AA_BROWSER=webkit|chromium.
 //
-// The damage is real files of a throwaway profile (a ledger cut short; a flipped byte in it; a record that is no database), made by this script while
+// The damage is real files of a throwaway profile (a ledger cut short; a ledger deleted, with and without its checkpoint; a flipped byte in it; a record that is no database), made by this script while
 // the pages are open and put back afterwards, and the answers are the app's own: a stale or unavailable list with its own sentence naming the file, a decision refused
 // with a sentence of its own (503), a bare 500. The screens are never reloaded to see them: only time passes. No step waits a fixed time and then judges.
 //
 // What it requires, each stated as one check below: the sentence the app wrote (`status.cannot_tell`) is shown as written; a list that is out of date says so and lets
 // nothing be approved or rejected, and neither does the detail (which the app still answers with decisions); a refused decision shows its sentence as written and keeps
-// the item; a bare 500 on a decision says it was not confirmed and never that it is done, and the screen reads again; an open detail stops offering Approve once its
-// agent is disconnected.
+// the item; a bare 500 on a decision says it was not confirmed and never that it is done, and the screen reads again; a deleted ledger is said the same way as a cut one,
+// a decision and a new proposal are refused and neither the ledger nor its checkpoint is made again; an open detail stops offering Approve once its agent is disconnected.
 import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
 import os from 'node:os'; import fs from 'node:fs'; import path from 'node:path';
@@ -76,7 +76,22 @@ const damage = {
     return () => { const w = fs.openSync(f, 'r+'); try { fs.writeSync(w, raw, 0, raw.length, 0); } finally { fs.closeSync(w); } }; },
   flipLedger() { const f = find('events.jsonl'); const at = fs.statSync(f).size >> 1; const one = Buffer.alloc(1); const fd = fs.openSync(f, 'r'); fs.readSync(fd, one, 0, 1, at); fs.closeSync(fd); return patchAt(f, at, Buffer.from([(one[0] + 1) % 256])); },
   breakRequests() { const f = find('requests.sqlite'); return patchAt(f, 0, Buffer.alloc(100)); },
+  // The ledger DELETED (with its checkpoint too, when ``alsoCheckpoint``). The service opens the ledger only while it reads or appends, so a delete that Windows
+  // refuses for that moment is tried again for a few seconds; one that never succeeds fails the check (it is never skipped). Put back as the same bytes.
+  async deleteLedger(alsoCheckpoint) {
+    const f = find('events.jsonl'); const files = alsoCheckpoint ? [f, f + '.anchor'] : [f];
+    for (const x of files) assert(fs.existsSync(x), path.basename(x) + ' is not in the profile: the check would prove nothing');
+    const saved = files.map((x) => [x, fs.readFileSync(x)]);
+    const put = () => { for (const [x, raw] of saved) fs.writeFileSync(x, raw); };
+    for (const [x] of saved) {
+      for (let i = 0; ; i++) { try { fs.unlinkSync(x); break; } catch (e) { if (!['EBUSY', 'EPERM', 'EACCES'].includes(e.code) || i >= 50) { put(); throw new Error(`could not delete ${path.basename(x)}: ${e.code}`); } await nap(100); } }
+    }
+    return put;
+  },
 };
+// Which of the deleted files exist again: none may, while the ledger is gone (an empty ledger made in its place would let a request that waits, or one that was
+// rejected, be decided anew).
+const madeAgain = (files) => files.filter((x) => fs.existsSync(x)).map((x) => path.basename(x));
 const definition = (id, name) => ({ schema: 'aos.app-definition/v1', id, name, version: 1, summary: name + ' for the acceptance run.', capabilities: [],
   state: { collections: [{ name: 'notes', max_records: 50, fields: [{ name: 'text', type: 'text', required: true }] }] },
   views: [{ id: 'main', title: name, blocks: [{ type: 'records', collection: 'notes', columns: ['text'] }] }] });
@@ -211,6 +226,48 @@ try {
     await q.close(); restore(); restore = null;
     return st.cannot_tell.slice(0, 140);
   });
+
+  // R8 and R9: the ledger is DELETED while the list is open (a cut ledger is R1). With its checkpoint kept, and with its checkpoint deleted too.
+  const ledgerFiles = () => { const f = find('events.jsonl'); return [f, f + '.anchor']; };
+  const missingLedger = async (tag, alsoCheckpoint) => {
+    await p.evaluate(() => { location.hash = '#/approvals'; });
+    assert(await until(async () => (await rows().count()) === 2 && (await statusOf(p)).authoritative === true && (await badge(p, 'Approvals')) === '2'),
+      'the list is not healthy before the damage: ' + (await text(p)).slice(0, 300));
+    const cardB = (await api(p, 'GET', '/api/approvals')).json.waiting.find((c) => c.ref === 'writes/' + idB);
+    assert(cardB && cardB.digest, 'the second request is not listed with its digest before the damage');
+    const files = ledgerFiles(); const deleted = alsoCheckpoint ? files : files.slice(0, 1);
+    restore = await damage.deleteLedger(alsoCheckpoint);
+    const r = await timed(tag + ' list follows', async () => (await p.getByTestId('approvals-out-of-date').count()) === 1);
+    assert(r.ok, 'the list did not say it was out of date in time: ' + (await text(p)).slice(0, 300));
+    const st = await statusOf(p);
+    assert(st.authoritative === false && st.state === 'stale', 'the app said ' + JSON.stringify(st));
+    assert(st.cannot_tell.includes('events.jsonl'), 'the app\'s sentence does not name the file: ' + st.cannot_tell);
+    assert((await p.getByTestId('pending-said').innerText()).trim() === st.cannot_tell, 'the sentence on screen is not the app\'s: "' + (await p.getByTestId('pending-said').innerText()).trim() + '"');
+    const t = await text(p);
+    assert(!/Nothing is waiting|Nothing needs you/i.test(t), 'the screen says nothing waits: ' + t.slice(0, 300));
+    assert(NO_DECISION(await buttons(p)), 'a decision is offered while the ledger is gone: ' + (await buttons(p)).join(' | '));
+    assert((await badge(p, 'Approvals')) === '?', 'the Approvals badge is "' + (await badge(p, 'Approvals')) + '", expected "?"');
+    await shot(p, tag + '-ledger-deleted');
+    // what the screen does not offer is asked of the app directly: a rejection, and a new proposal of the agent. Each is refused and makes no ledger.
+    const decided = await api(p, 'POST', `/api/approvals/${cardB.source}/${cardB.id}/decision`, { decision: 'reject', digest: cardB.digest });
+    assert(decided.status !== 200, 'the app took a rejection while the ledger is gone: ' + JSON.stringify(decided.json).slice(0, 300));
+    const proposed = await fetch(origin + '/api/agent-gateway/capabilities/apps.request_install/invoke', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + agent.token },
+      body: JSON.stringify({ definition: definition('records-' + tag.toLowerCase(), 'Records ' + tag), idempotency_key: 'records-ui-' + (++keyN).toString().padStart(6, '0') }) });
+    const pj = await proposed.json().catch(() => ({}));
+    assert(!(proposed.status === 200 && pj.status === 'ok'), 'the app took a new proposal while the ledger is gone: ' + JSON.stringify(pj).slice(0, 300));
+    const again = madeAgain(deleted);
+    assert(again.length === 0, 'made again while the ledger is gone: ' + again.join(', '));
+    restore(); restore = null;
+    const back = await timed(tag + ' recovers', async () => (await statusOf(p)).authoritative === true && (await badge(p, 'Approvals')) === '2' && (await p.getByTestId('approvals-out-of-date').count()) === 0);
+    assert(back.ok, 'the list did not come back in time once the files were put back: ' + (await text(p)).slice(0, 300));
+    const pending = (await api(p, 'GET', '/api/approvals')).json.waiting.map((c) => c.ref).sort();
+    assert(JSON.stringify(pending) === JSON.stringify(['writes/' + idA, 'writes/' + idB].sort()), 'the same two requests do not wait after the files were put back: ' + pending);
+    return `${r.s} s · "${st.cannot_tell.slice(0, 120)}" · decision ${decided.status} · proposal ${proposed.status} ${pj.status || ''}`;
+  };
+
+  await check('R8 the ledger is deleted while the Approvals list is open, its checkpoint kept: within 10 s the list says it is out of date with the app\'s own sentence (it names the file), never says "Nothing is waiting", offers no Approve or Reject, the badge says "?"; a rejection and a new proposal sent to the app are refused, no ledger is made again, and once the file is put back the same two requests wait', async () => missingLedger('R8', false));
+
+  await check('R9 the ledger and its checkpoint are both deleted while the Approvals list is open: the same, and neither file is made again', async () => missingLedger('R9', true));
 
   await check('R7 the agent is disconnected while its approval is open: within 10 s Approve is gone, only Reject is offered, and the screen says it can only be dismissed', async () => {
     await p.evaluate(() => { location.hash = '#/approvals'; });

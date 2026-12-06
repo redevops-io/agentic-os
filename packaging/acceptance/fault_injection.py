@@ -18,6 +18,7 @@ sidecar process (fault_injection_main.py); nothing of the product changes.
   FI-6   a navigation button that cannot be pressed                                    -> demo-isolation-ui     ("not reached", never a skipped screen)
   FI-7   the Dashboards button of the top bar cannot be pressed                        -> pending-ui            (a press that fails fails the run; it was swallowed before)
   FI-8   the hosted-demo control run against an installation that shows no demo        -> demo-isolation-ui     (the negative control must find the demo's own content)
+  FI-11  the running service does not notice that its ledger (events.jsonl) was deleted  -> approval-records      (R8 and R9 fail; R1, a cut ledger, still passes)
 """
 from __future__ import annotations
 
@@ -186,6 +187,15 @@ def main(argv=None):
                 code, text = run_node("open_screens_ui.mjs", [" ".join(CLEAN), os.path.join(out2, "result.json"), out2], {"AA_UI_DIR": ui}, timeout=3600)
                 m = re.search(r"(\d+) passed, (\d+) failed", text)
                 rows.append(result("FI-4b", "open-screens", "the same, in the open-screen run", "a large part of the run fails", {"exit": code, "summary": m.group(0) if m else text[-200:]}, code != 0 and bool(m) and int(m.group(2)) > 100))
+        if want("FI-11"):
+            out = os.path.join(args.out, "fi11-records")
+            code, text = run_node("approval_records_ui.mjs", [" ".join(faulty("ledger-unwatched")), os.path.join(out, "result.json"), out], {"AA_UI_DIR": base_ui})
+            m = re.search(r"(\d+) passed, (\d+) failed", text)
+            failed_names = [l for l in text.splitlines() if l.startswith("FAIL")]
+            rows.append(result("FI-11", "approval-records", "the running service does not notice that its ledger was deleted", "R8 and R9 fail, R1 (a cut ledger) still passes",
+                               {"exit": code, "summary": m.group(0) if m else text[-200:], "failed": [f[:60] for f in failed_names]},
+                               code != 0 and any(f.startswith("FAIL  R8") for f in failed_names) and any(f.startswith("FAIL  R9") for f in failed_names)
+                               and not any(f.startswith("FAIL  R1 ") for f in failed_names)))
         if want("FI-5"):
             empty = tempfile.mkdtemp(prefix="no-pw-", dir=root)
             env = dict(os.environ, PW_ROOT=empty)

@@ -28,6 +28,8 @@ on:
       - "tests/_unchecked_entry.py"
       - "tests/test_damaged_store_fixture.py"
       - "packaging/acceptance/damaged_store_fixture.py"
+      - "packaging/acceptance/damaged_store.py"
+      - "tests/test_damaged_store_deleted_ledger.py"
       - "agentic_os/dashboards/store.py"
       - "agentic_os/capture.py"
       - "agentic_os/today.py"
@@ -71,4 +73,4 @@ jobs:
 
       - name: Every damage case
         shell: bash
-        run: uv run --no-sync python -m pytest -v -rs -p no:cacheprovider tests/test_approval_store_damage.py tests/test_request_listed.py tests/test_ledger_checkpoint.py tests/test_damaged_store_fixture.py
+        run: uv run --no-sync python -m pytest -v -rs -p no:cacheprovider tests/test_approval_store_damage.py tests/test_request_listed.py tests/test_ledger_checkpoint.py tests/test_damaged_store_fixture.py tests/test_damaged_store_deleted_ledger.py
