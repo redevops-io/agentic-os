@@ -197,7 +197,7 @@ class ApprovalError(ValueError):
 
 class CeilingHeld(ApprovalError):
     """/approve refused because one of the owner's envelope ceilings is full: an approval never raises a ceiling, so it could not run
-    the step. Nothing is recorded; the step keeps waiting. ``ceiling`` is what :meth:`AuthorityGuard.ceiling` found."""
+    the step. Nothing is recorded; the step keeps waiting. ``ceiling`` is what :meth:`AuthorityGuard.full_ceiling` found."""
 
     def __init__(self, capability: str, ceiling: dict):
         self.ceiling = dict(ceiling)
@@ -2221,7 +2221,7 @@ class MissionRuntime:
                 changed = {k: v for k, v in edit.items() if not str(k).startswith("_") and not is_approval_key(k)}
                 if changed:
                     action = replace(action, arguments={**action.arguments, **changed})
-            return guard.ceiling(key, m.tenant, action)
+            return guard.full_ceiling(key, m.tenant, action)
         except Exception:  # noqa: BLE001 - the dispatch path decides; this only explains
             return None
 

@@ -1501,7 +1501,7 @@ class AuthorityGuard:
                             {"extend_budget": {"wall_clock_s": True}}, dec.envelope_digest)
         return dec
 
-    def ceiling(self, mission_id: str, tenant: str, action: Action) -> "dict | None":
+    def full_ceiling(self, mission_id: str, tenant: str, action: Action) -> "dict | None":
         """Which of the envelope's cumulative ceilings would refuse this action RIGHT NOW, read without reserving anything: the
         spend (usd), action and token totals and a grant's call or amount total. None when every one has room, or when something
         other than a ceiling decides (no envelope, out of scope, revoked, expired: :meth:`authorize` refuses those itself).
