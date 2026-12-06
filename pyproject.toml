@@ -1,6 +1,6 @@
 [project]
 name = "agentic-os"
-version = "0.8.0rc1"
+version = "0.8.0rc2"
 description = "The control plane for the redevops.io Agentic Business OS — run your business as a cost-aware fleet of agents."
 readme = "README.md"
 requires-python = ">=3.11"
