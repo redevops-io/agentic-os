@@ -48,11 +48,25 @@ def pytest_configure(config):
     # own monkeypatch/subprocess env, which still wins locally. setdefault: an operator deliberately running the
     # suite with AGENTIC_OS_ROUTE_AUTHZ_ENFORCE already set keeps their own choice.
     os.environ.setdefault("AGENTIC_OS_ROUTE_AUTHZ_ENFORCE", "profile")
+    # Never the machine's real OS keychain, in this process or in a subprocess that inherits its environment (tests/_keychain.py).
+    from tests._keychain import no_keychain_env
+    for name, value in no_keychain_env().items():
+        _KEYCHAIN_PREVIOUS.setdefault(name, os.environ.get(name))
+        os.environ[name] = value
+
+
+_KEYCHAIN_PREVIOUS: dict = {}
 
 
 def pytest_unconfigure(config):
     os.environ.update(_HIDDEN)
     _HIDDEN.clear()
+    for name, value in _KEYCHAIN_PREVIOUS.items():
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
+    _KEYCHAIN_PREVIOUS.clear()
 
 
 def pytest_report_header(config):
@@ -211,7 +225,9 @@ def _isolate_platform_secrets(monkeypatch, tmp_path):
     """Never read/write the developer's real secrets file, rc files or keyring (docs/SECRETS.md)."""
     monkeypatch.setenv("REDEVOPS_SECRETS_AUTO", "0")
     monkeypatch.setenv("REDEVOPS_SECRETS_FILE", str(tmp_path / "no-such-dir" / "secrets.env"))
-    monkeypatch.setenv("REDEVOPS_SECRETS_NO_KEYRING", "1")
+    from tests._keychain import no_keychain_env
+    for name, value in no_keychain_env().items():
+        monkeypatch.setenv(name, value)
     for e in ("VAULT_ADDR", "VAULT_TOKEN", "AGENTIC_OS_APPROVAL_SECRET"):
         monkeypatch.delenv(e, raising=False)
     yield
