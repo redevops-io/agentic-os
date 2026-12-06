@@ -46,7 +46,9 @@ CASES = {
 LOADER_APPS = tuple(CASES)
 #: platform settings the apps read from the environment on purpose: agentic_os reads them there too
 PLATFORM_NAMES = {"OPERATOR_BASIC_AUTH", "OPERATOR_BASIC_AUTH_USER", "OPERATOR_BASIC_AUTH_PASS", "OUTREACH_BASIC_AUTH",
-                  "REDEVOPS_LLM_BASE_URL"}
+                  "REDEVOPS_LLM_BASE_URL",
+                  # credential routes of the user's session, passed by name to the one tool that needs them (docker, ssh)
+                  "SSH_AUTH_SOCK", "DOCKER_HOST", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_CONTEXT"}
 
 
 @pytest.fixture
