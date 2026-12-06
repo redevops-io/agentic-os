@@ -123,7 +123,9 @@ class DesktopWorld:
     # ── agents ────────────────────────────────────────────────────────────────────────────────────────────
     def connect_agent(self, grants: Iterable[str] = ("projects.read", "sources.read")) -> Agent:
         from agentic_os.local_agents import LocalAgentStore
-        rec, path = LocalAgentStore(self.agents_dir).connect("test agent", grants=list(grants), client="generic")
+        store = LocalAgentStore(self.agents_dir)
+        n = len(store.list())                                   # two agents cannot share a name: "test agent", "test agent 2", ...
+        rec, path = store.connect("test agent" + (f" {n + 1}" if n else ""), grants=list(grants), client="generic")
         return Agent(self, rec, path.read_text().strip())
 
     def allow(self, agent: "Agent", source_ids: Optional[Iterable[str]] = None, client=None, csrf=None):

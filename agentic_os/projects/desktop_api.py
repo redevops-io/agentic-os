@@ -113,7 +113,7 @@ def mount(app: Any, *, center: Optional[ApprovalCenter], pending: Optional[Any] 
             require_local_person(request)
             from agentic_os import local_agents as L  # noqa: PLC0415
             store = agents
-            return {"agents": [r.public() for r in store.list()], "clients": list(CLIENTS), "default_days": L.DEFAULT_DAYS,
+            return {"agents": store.listing(), "clients": list(CLIENTS), "default_days": L.DEFAULT_DAYS,
                     "max_days": L.MAX_DAYS, "gateway": L.discover_gateway(store.dir),
                     "grantable": [{"grant": g, "meaning": text, "changes": g in L.WRITING} for g, text in grantable().items()]}
 

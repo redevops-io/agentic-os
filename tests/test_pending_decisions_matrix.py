@@ -40,7 +40,8 @@ def w(tmp_path, monkeypatch):
 
 
 def connect(w, grants=("apps.use", "apps.install")):
-    made = w.post("/api/local-agents", {"name": "notes agent", "grants": list(grants), "days": 30})     # only the app's own screen gives these
+    n = len(w.get("/api/local-agents").json()["agents"])                  # two agents cannot share a name: "notes agent", "notes agent 2", ...
+    made = w.post("/api/local-agents", {"name": "notes agent" + (f" {n + 1}" if n else ""), "grants": list(grants), "days": 30})     # only the app's own screen gives these
     assert made.status_code == 200, made.text
     return made.json()["agent"]["id"], Agent(w, None, Path(made.json()["token_file"]).read_text().strip())
 
