@@ -37,6 +37,14 @@ Optional: `AGENTIC_OS_OAUTH_ACCESS_TTL_S` (access token, default 900, 60 to 3600
 
 Consent also needs `AGENTIC_OS_APPROVAL_SECRET` (it signs the consent ticket) and a way for a person to sign in.
 
+**Where OAuth works.** OAuth is for a server that a client reaches over the network: one behind the operator gate
+(`PROJECTS_OPERATOR_GATE=1`), or one with the local sign-in gate off (`AGENTIC_OS_LOCAL_CAPABILITY=off`) behind your own
+authentication. It does not work behind the local sign-in gate, the default for the desktop app, `agentic-os-projects` and the
+Projects image, where a browser session is opened with the one-time link printed at start: that gate admits only the window
+holding a session and a connected agent's own token, so every OAuth route, discovery and registration included, answers
+`401 auth_required`. On such a server, connect an agent on the Agents screen instead (needs `AGENTIC_OS_LOCAL_AGENTS_DIR`):
+the agent gets its own token, which passes the gate for `/api/agent-gateway/` only.
+
 1. An agent that calls the gateway without a token gets `401` with
    `WWW-Authenticate: Bearer resource_metadata="<issuer>/.well-known/oauth-protected-resource"`.
 2. It registers itself (`POST /oauth/register`; public clients; redirect URIs must be https, or http to localhost) and
@@ -52,7 +60,9 @@ Each connection is one agent identity (`agent:conn-…`) across refreshes and re
 calls a minute, scoped to its tenant (below) and, under the production profile, bounded by its own authority record
 (`AGENTIC_OS_AUTHORITY_DB`). Reads only, like every agent here.
 
-Only the five discovery, registration, token and revocation routes work without a sign-in. When the issuer has a path,
+Behind the operator gate, the discovery, registration, token and revocation routes (`GET /.well-known/oauth-authorization-server`,
+`GET /.well-known/oauth-protected-resource`, `GET /.well-known/openid-configuration`, `POST /oauth/register`, `POST /oauth/token`,
+`POST /oauth/revoke`) work without a sign-in; every other route, consent included, needs one. When the issuer has a path,
 a client that only looks for discovery documents at the host's root (`/.well-known/oauth-authorization-server/<path>`)
 needs that path routed to this app as well.
 

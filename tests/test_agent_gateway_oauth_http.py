@@ -288,3 +288,42 @@ def test_an_issuer_that_is_not_https_stops_startup(deployment, issuer):
     deployment.monkeypatch.setenv("AGENTIC_OS_OAUTH_ISSUER", issuer)
     with pytest.raises(ValueError):
         deployment()
+
+
+# ── where OAuth works: docs/AGENT_GATEWAY_EXTERNAL_AGENTS.md "Where OAuth works" ─────────────────────────────────────────────
+OAUTH_ROUTES = [("GET", "/.well-known/oauth-authorization-server"), ("GET", "/.well-known/oauth-protected-resource"),
+                ("GET", "/.well-known/openid-configuration"), ("POST", "/oauth/register"), ("POST", "/oauth/token"),
+                ("POST", "/oauth/revoke"), ("GET", "/oauth/authorize"), ("GET", "/oauth/connections")]
+
+
+def test_behind_the_local_sign_in_gate_every_oauth_route_needs_a_session(monkeypatch, tmp_path):
+    """The local sign-in gate (one-time link) is deny-by-default: it exempts no OAuth route, discovery and registration
+    included (0.8.0rc1 qualification: the docs said otherwise). Agents connect there with their own token instead."""
+    from agentic_os.local_capability import LocalCapability
+    from agentic_os.projects_api import mounted_app
+    for k in CLEAR + ("PROJECTS_OPERATOR_GATE",):
+        monkeypatch.delenv(k, raising=False)
+    for k, v in {"AGENTIC_OS_OAUTH_DB": str(tmp_path / "oauth.sqlite"), "AGENTIC_OS_OAUTH_ISSUER": "http://127.0.0.1:8787",
+                 "AGENTIC_OS_APPROVAL_SECRET": "s" * 48, "AGENTIC_OS_REPLAY_DB": str(tmp_path / "replay.sqlite")}.items():
+        monkeypatch.setenv(k, v)
+    cap = LocalCapability(port=8787)
+    c = TestClient(mounted_app("", SampleProjectionProvider(), capability=cap), base_url="http://127.0.0.1:8787",
+                   raise_server_exceptions=False, follow_redirects=False)
+    for method, path in OAUTH_ROUTES:
+        r = c.request(method, path, json={"redirect_uris": [REDIRECT]} if path == "/oauth/register" else None)
+        assert r.status_code == 401 and r.json()["error"]["code"] == "auth_required", (method, path, r.status_code, r.text)
+    # with a session the same discovery document is served: the routes are mounted, the gate decides
+    r = c.post("/api/local/session", json={"code": cap.issue_launch_code()})
+    assert r.status_code == 200
+    c.headers["X-Agentic-Session"] = r.json()["session_token"]
+    assert c.get("/.well-known/oauth-authorization-server").status_code == 200
+
+
+def test_behind_the_operator_gate_exactly_the_open_oauth_routes_need_no_sign_in(deployment):
+    c = deployment()
+    for method, path in OAUTH_ROUTES:
+        r = c.request(method, "/projects" + path, json={"redirect_uris": [REDIRECT]} if path == "/oauth/register" else None)
+        if path in ("/oauth/authorize", "/oauth/connections"):
+            assert r.status_code == 401, (method, path, r.status_code)
+        else:
+            assert r.status_code != 401, (method, path, r.status_code, r.text)
