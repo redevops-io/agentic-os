@@ -57,12 +57,17 @@ def _secrets_cmd(args, b=None, stdin_tty=None) -> int:
             for row in b.status_rows():
                 v = "ok" if row["valid"] else (row["reason"] if row["present"] else "missing")
                 print(f"  {row['name']:26} present={'yes' if row['present'] else 'no':3} "
-                      f"where={','.join(row['where']) or '-':20} valid={v}")
+                      f"where={','.join(row['where']) or '-':20} used={row['used'] or '-':8} valid={v}")
+                if row["env_differs"]:
+                    print(f"  {'':26} the environment variable {row['name']} differs from the stored value and is ignored")
         elif args.scmd == "get":
-            val, _ = b.resolve(args.name)
+            val, _ = b.resolve(args.name)                  # the value the runtime uses: stored first, then the env
             if val is None:
                 print(f"  {args.name} is not set; run `agentic-os secrets init`", file=sys.stderr)
                 return 1
+            if b.env_differs(args.name, val):
+                print(f"  note: the environment variable {args.name} differs from the stored value and is ignored; "
+                      "this is the stored value", file=sys.stderr)
             if args.as_header:
                 if args.name != OUTREACH:
                     print("  --as-header only applies to OUTREACH_BASIC_AUTH", file=sys.stderr)

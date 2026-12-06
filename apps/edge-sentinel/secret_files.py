@@ -7,7 +7,10 @@ read this way; the value is never logged.
 Where the value goes: the app's own credentials (the operator and partner passwords, the CrowdSec keys) are kept with
 the app's private settings (agentic_os.app_kit.app_env), which the app's modules read with `SETTINGS.get`; they are not
 put into the process environment. The two platform secrets (`AGENTIC_OS_CONTROL_TOKEN`, `AGENTIC_OS_APPROVAL_SECRET`)
-are read by the platform kernel from the process environment, so they are still set there."""
+are read by the platform kernel from the process environment, so they are still set there. A third value reaches the
+environment the same way: with SENTINEL_REQUIRE_AUTH on and no kernel operator pair set,
+`auth.align_kernel_operator_credential` copies the app's operator user and password into OPERATOR_BASIC_AUTH_USER /
+OPERATOR_BASIC_AUTH_PASS, which the kernel's route authorization reads there."""
 from __future__ import annotations
 
 import os

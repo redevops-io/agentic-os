@@ -87,12 +87,39 @@ def _docker_cmd() -> list[str]:
 _DOCKER_NAMES = ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY")
 
 
+_SSH_ENDPOINT_CACHE: dict = {}
+
+
+def _docker_endpoint_is_ssh(extra: dict) -> bool:
+    """Whether the docker CLI reaches its daemon over ssh: DOCKER_HOST=ssh://..., or a context (DOCKER_CONTEXT, else the
+    one selected with `docker context use`) whose docker endpoint is an ssh:// address. Asked once per setting."""
+    host = os.environ.get("DOCKER_HOST", "")
+    if host:
+        return host.startswith("ssh://")
+    key = (os.environ.get("DOCKER_CONTEXT", ""), os.environ.get("DOCKER_CONFIG", ""))
+    if key in _SSH_ENDPOINT_CACHE:
+        return _SSH_ENDPOINT_CACHE[key]
+    env = child_environment(extra=extra)
+    docker = _docker_cmd()
+    result = False
+    try:
+        context = key[0] or subprocess.run([*docker, "context", "show"], text=True, capture_output=True, timeout=5,
+                                           env=env).stdout.strip()
+        if context and context != "default":
+            out = subprocess.run([*docker, "context", "inspect", context, "--format", "{{.Endpoints.docker.Host}}"],
+                                 text=True, capture_output=True, timeout=5, env=env)
+            result = out.returncode == 0 and out.stdout.strip().startswith("ssh://")
+    except (OSError, subprocess.SubprocessError):
+        result = False
+    _SSH_ENDPOINT_CACHE[key] = result
+    return result
+
+
 def _docker_environment() -> dict:
     extra = {n: os.environ[n] for n in _DOCKER_NAMES if os.environ.get(n)}
-    # docker over ssh (DOCKER_HOST=ssh://..., or a named context, which may be an ssh one) authenticates with the user's
-    # ssh agent: its socket is passed to this one launch by name
-    if (os.environ.get("DOCKER_HOST", "").startswith("ssh://") or os.environ.get("DOCKER_CONTEXT")) \
-            and os.environ.get("SSH_AUTH_SOCK"):
+    # docker over ssh (DOCKER_HOST=ssh://..., or a context whose endpoint is ssh://) authenticates with the user's ssh
+    # agent: its socket is passed to this one launch by name, and only then
+    if os.environ.get("SSH_AUTH_SOCK") and _docker_endpoint_is_ssh(extra):
         extra["SSH_AUTH_SOCK"] = os.environ["SSH_AUTH_SOCK"]
     return child_environment(extra=extra)
 

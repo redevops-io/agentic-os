@@ -1,7 +1,9 @@
 """Auto-generate and store the platform's managed secrets (see docs/SECRETS.md).
 
-Precedence when reading: process env > secrets file > OS keyring > Vault (if configured). ``init`` skips any
-secret present in any of them and NEVER overwrites an existing value. Values are never logged or printed here.
+Where ``init`` looks: process env, secrets file, OS keyring, Vault (if configured); it skips any secret present in any of
+them and NEVER overwrites an existing value. Which value is used (the runtime, ``secrets get`` and ``secrets list``
+alike): the stored one (secrets file > OS keyring > Vault), and the environment variable only when nothing is stored; an
+environment variable that differs from the stored value is ignored and reported by name. Values are never logged here.
 
 The values are never exported into this process's environment (``os.environ``) or, on Windows, into the user's
 environment variables: a consumer in this process reads one by name with ``managed_secret``, and a child process that
@@ -344,9 +346,20 @@ class Bootstrap:
         return out
 
     def resolve(self, name: str) -> Tuple[Optional[str], List[str]]:
+        """(the value the runtime uses, the sources that have one, the used one first): stored (file > keyring > Vault),
+        else the environment (``managed_secret``'s precedence)."""
         vd = self.vault().read() if self.vault_configured() else None
-        hits = self.locate([name], vd)[name]
-        return (hits[0][1] if hits else None), [h[0] for h in hits]
+        return self._ordered(self.locate([name], vd)[name])
+
+    @staticmethod
+    def _ordered(hits) -> Tuple[Optional[str], List[str]]:
+        ordered = [h for h in hits if h[0] != "env"] + [h for h in hits if h[0] == "env"]
+        return (ordered[0][1] if ordered else None), [h[0] for h in ordered]
+
+    def env_differs(self, name: str, value: Optional[str]) -> bool:
+        """True when the environment has ``name`` with a value other than ``value`` (the used one): it is ignored."""
+        current = self.environ.get(name, "")
+        return bool(current and value and not hmac.compare_digest(current.encode(), value.encode()))
 
     # -- init
     def init(self, backend: str = "auto", dry_run: bool = False, shell_profile: bool = True) -> Dict[str, Any]:
@@ -529,12 +542,14 @@ class Bootstrap:
                 vd = None
         rows = []
         for name, hits in self.locate(MANAGED, vd).items():
-            if hits:
-                ok, why = MANAGED[name].validate(hits[0][1])
-                rows.append({"name": name, "present": True, "where": [h[0] for h in hits],
-                             "valid": ok, "reason": why})
+            value, where = self._ordered(hits)
+            if value:
+                ok, why = MANAGED[name].validate(value)
+                rows.append({"name": name, "present": True, "where": where, "used": where[0], "valid": ok, "reason": why,
+                             "env_differs": self.env_differs(name, value)})
             else:
-                rows.append({"name": name, "present": False, "where": [], "valid": False, "reason": "missing"})
+                rows.append({"name": name, "present": False, "where": [], "used": "", "valid": False, "reason": "missing",
+                             "env_differs": False})
         return rows
 
 
