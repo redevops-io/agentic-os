@@ -44,11 +44,13 @@ if (-not $project) { $project = ((Split-Path $PSScriptRoot -Leaf).ToLowerInvaria
 
 $volumes = @()
 $dockerOk = $false
+$dockerWhy = "the docker command was not found on PATH, so nobody could check whether its database volume already exists. Install Docker (or put it on PATH) and run again."
 if (Get-Command docker -ErrorAction SilentlyContinue) {
   $previous = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
   $volumes = @(docker volume ls --quiet 2>$null)
   $dockerOk = ($LASTEXITCODE -eq 0)
   $ErrorActionPreference = $previous
+  $dockerWhy = "Docker did not answer 'docker volume ls' (is the Docker engine running?), so nobody could check whether its database volume already exists. Start Docker and run again."
 }
 
 $script:refused = $false
@@ -56,7 +58,7 @@ function Set-Password([string]$name, [string]$volume) {
   if (Get-Current $name) { Write-Host "  ${name}: already-set"; return }
   if ($volume) {
     if (-not $dockerOk) {
-      Write-Host "  ${name}: NOT generated - Docker could not be asked whether its database already exists. Start Docker and run again."
+      Write-Host "  ${name}: NOT generated - $dockerWhy"
       $script:refused = $true; return
     }
     if ($volumes -contains "${project}_$volume") {

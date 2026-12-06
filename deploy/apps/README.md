@@ -41,8 +41,10 @@ cp .env.example .env
 # It also writes this installation's own database passwords and Postiz signing key into .env.
 ./bootstrap-secrets.sh               # or: make secrets
 docker login ghcr.io                  # the console and agent images are private
-docker compose --env-file .env --env-file ~/.config/redevops/secrets.env up -d
-# (or simply: make up).  See docs/SECRETS.md.
+# one --profile per agent you run (revenue, intelligence, content, finance, customer-success, security-compliance);
+# without one, only the front door, Projects and the console start
+docker compose --env-file .env --env-file ~/.config/redevops/secrets.env --profile revenue up -d
+# See docs/SECRETS.md.
 
 # watch it come up (first boot pulls images + runs DB migrations)
 docker compose ps

@@ -93,6 +93,33 @@ def test_the_project_name_chosen_in_env_is_the_one_checked(tmp_path):
 def test_when_docker_cannot_be_asked_no_database_password_is_made_up(tmp_path):
     done, values, _ = run(tmp_path, docker_fails=True)
     assert done.returncode == 1 and not any(values.get(n) for n in BUNDLE[1:]) and values["POSTIZ_JWT_SECRET"]
+    assert "Docker did not answer" in done.stderr and "is the Docker engine running?" in done.stderr
+
+
+@posix
+def test_when_docker_is_not_installed_the_refusal_says_so(tmp_path):
+    """0.8.0rc1 qualification: "NOT generated" did not say why when there was no docker command at all."""
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for name in ("dirname", "cp", "chmod", "sed", "grep", "tail", "basename", "tr", "awk", "mv", "head", "od", "cat", "openssl"):
+        found = shutil.which(name)
+        if found:
+            (tools / name).symlink_to(found)
+    bundle = tmp_path / "bundle.env"
+    done = subprocess.run([shutil.which("sh"), str(APPS / "bundle-passwords.sh")], capture_output=True, text=True,
+                          env={"HOME": str(tmp_path), "PATH": str(tools), "REDEVOPS_BUNDLE_ENV": str(bundle)})
+    assert done.returncode == 1
+    assert "NOT generated - the docker command was not found on PATH" in done.stderr and "Install Docker" in done.stderr
+    values = dict(line.split("=", 1) for line in bundle.read_text().splitlines() if "=" in line and not line.startswith("#"))
+    assert not any(values.get(n) for n in BUNDLE[1:]) and values["POSTIZ_JWT_SECRET"]
+
+
+@posix
+def test_the_closing_hint_names_a_profile(tmp_path):
+    """Every agent has a compose profile: `up -d` without one starts no agent."""
+    text = (APPS / "bootstrap-secrets.sh").read_text()
+    hints = [line for line in text.splitlines() if "next" in line and "docker compose" in line]
+    assert hints and all("--profile <agent>" in h and "--env-file .env" in h for h in hints), hints
 
 
 @posix
