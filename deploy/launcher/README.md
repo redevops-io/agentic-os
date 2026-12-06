@@ -91,6 +91,36 @@ owns `127.0.0.1:8787`. The launcher therefore treats it as one unit:
   `packaging/check-sidecar-lifecycle.py` and `packaging/check-sidecar-locales.sh` against a frozen sidecar. The Windows paths are compile-checked
   only and still need a run on a Windows host.
 
+## What the sidecar inherits (`src-tauri/src/sidecar_env.rs`)
+A launcher started from Finder, the Dock, the Start menu or a desktop session holds whatever that session exported:
+cloud keys, registry tokens, other programs' secrets. The sidecar is the runtime, so it receives every variable the
+runtime's own code reads and nothing else. Every sidecar launch (start, device check, agent commands) clears the
+launcher's environment and passes, by name:
+- the base names a process needs: `PATH`, `HOME`, the temporary directory, locale and time zone, the XDG directories,
+  the user name and, on Windows, the system variables (`SystemRoot`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, ...); on
+  Linux also `DBUS_SESSION_BUS_ADDRESS` and `XDG_RUNTIME_DIR`, which the OS keyring (Secret Service) needs; proxies and
+  certificate authorities (`HTTPS_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`, ...);
+- every variable the runtime's code reads, listed in `src-tauri/src/runtime_env_names.txt`: model-provider keys
+  (`OPENAI_API_KEY`, `GROQ_API_KEY`, `GEMINI_API_KEY`, ...), channel and gateway tokens, the permissions key, the keys
+  and URLs of the integrations (HubSpot, ERPNext, Twenty, Chatwoot, ...), Vault and secret-store settings, and the
+  platform's own settings. The list is generated from the source by `scripts/generate_sidecar_env_names.py`;
+  `tests/test_sidecar_env_names.py` fails when the code starts reading a name the list lacks;
+- the variables the runtime reads indirectly: the one `REDEVOPS_KEEPASSXC_PASSWORD_ENV` names, each
+  `AGENTIC_OS_CHILD_ENV_<TOOL>` setting and the names it lists, and each `AGENTIC_OS_<TOOL>_CREDENTIALS` setting and the
+  variables its `env:` references name;
+- the names you list in `AGENTIC_OS_SIDECAR_ENV` (comma- or space-separated): a variable a key reference reads
+  (`key_ref = env:MY_KEY`) or a tool started by the runtime needs.
+
+A name that makes a process load other code (`LD_*`, `DYLD_*`, `PYTHONPATH` and the other Python start-up hooks,
+`NODE_OPTIONS`, ...) never passes, whatever lists it. Nothing passes because of its prefix or shape: the session's other
+credentials (cloud, registry, payment, ssh agent, kubeconfig) stay behind.
+
+What changes for an existing install: a variable the runtime does not read itself (for example a key read through
+`key_ref = env:NAME`) must be named in `AGENTIC_OS_SIDECAR_ENV`. An allowlist is not isolation: the sidecar runs as the
+same user and can read that user's files; the list closes inheritance, one route by which a session's secrets reached
+the runtime and its children. Values are not inspected, so a URL setting that carries `user:password@` passes as it is.
+Checks: `cargo test sidecar_env` (canary variables planted in the parent, and a real child started the same way).
+
 ## Webview security and the About / Legal view (RC3)
 - **Window name.** The window title, the page `<title>` and the page heading are `Agentic Apps R0-prime`
   (`packaging/identity.json`); the page carries the line "Private candidate, release line r0-prime." and no
