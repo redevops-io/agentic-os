@@ -928,7 +928,7 @@ class Install:
         self.docs: List[str] = []               # the text of what the person registered or wrote
         self.sources_expected = 0
         self.folders: List[str] = []
-        self.target = Target(command, self.home, dict({"AGENTIC_OS_MODEL_TIMEOUT": "5"}, **(extra_env or {})), source_root)
+        self.target = Target(command, self.home, dict({"AGENTIC_OS_MODEL_TIMEOUT": "5", "AGENTIC_OS_DOCUMENT_ANSWERS": "1"}, **(extra_env or {})), source_root)
 
     # the person
     def start(self) -> "Install":

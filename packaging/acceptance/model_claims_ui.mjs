@@ -50,7 +50,8 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'aa-mcui-'));
 const port = 29200 + Math.floor(Math.random() * 90);
 const env = { PATH: process.env.PATH, HOME: home, USERPROFILE: home, LOCALAPPDATA: path.join(home, 'Local'), APPDATA: path.join(home, 'AppData'), XDG_STATE_HOME: path.join(home, 'state'),
   XDG_DATA_HOME: path.join(home, 'share'), TMPDIR: process.env.TMPDIR || os.tmpdir(), TEMP: process.env.TEMP || os.tmpdir(), TMP: process.env.TMP || os.tmpdir(),
-  SYSTEMROOT: process.env.SYSTEMROOT || '', LANG: 'C.UTF-8', PROJECTS_PORT: String(port), AGENTIC_OS_MODEL_TIMEOUT: '20' };
+  SYSTEMROOT: process.env.SYSTEMROOT || '', LANG: 'C.UTF-8', PROJECTS_PORT: String(port), AGENTIC_OS_MODEL_TIMEOUT: '20',
+  AGENTIC_OS_DOCUMENT_ANSWERS: '1' };  // document answers are off for people until qualified; this check qualifies them
 if (process.env.PYTHONPATH) env.PYTHONPATH = process.env.PYTHONPATH;
 if (process.env.PROJECTS_UI_DIR) env.PROJECTS_UI_DIR = process.env.PROJECTS_UI_DIR;
 const proc = spawn(side, ['serve', '--exit-on-stdin-eof'], { env, stdio: ['pipe', 'pipe', 'pipe'] });

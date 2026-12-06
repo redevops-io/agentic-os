@@ -293,8 +293,9 @@ def render(resolution: Resolution, passages: Sequence[Any], shown: Optional[Dict
             for g in f.gaps:                                     # the disclosed limit travels with the in-force answer it qualifies
                 if f"Note: {g}." not in notes:
                     notes.append(f"Note: {g}.")
-        role = {"in_force": "controlling", "deleted": "controlling"}.get(f.status.value)
-        roles = (role,) if role else (("candidate",) if f.status.value in ("conditional", "conflicted", "unresolved") else ())
+        # in force: the controlling clause, and for a value taken from another term (a set-by-reference) the clause stating that term's value
+        roles = (("controlling", "reference") if f.status.value in ("in_force", "deleted")
+                 else (("candidate",) if f.status.value in ("conditional", "conflicted", "unresolved") else ()))
         if f.status.value in ("in_force", "deleted") and f.slot.ref in chosen_superseded:
             out.override_prevented += 1
         for e in f.evidence:
@@ -320,7 +321,9 @@ def render(resolution: Resolution, passages: Sequence[Any], shown: Optional[Dict
             out.citations.append({"source": sname, "source_id": sid, "locator": loc,
                                   "passage": quote[:QUOTE_MAX], "excerpt": len(quote) > QUOTE_MAX, "added_by_app": True,
                                   "why": e.role.value, "line_status": [{"line": "", "statuses": [
-                                      {"slot": f.slot.label, "status": e.status.value, "note": _line_note(f, e.status, e.ref, as_of)}]}]})
+                                      {"slot": f.slot.label, "status": e.status.value,
+                                       "note": (f"{f.slot.label}: in force as of {as_of}: {_value(f.value)}, the value this clause states"
+                                                if e.role.value == "reference" else _line_note(f, e.status, e.ref, as_of))}]}]})
             shown_spans.append((reg, path, a, b))
             out.added += 1
     out.fact_lines.extend(notes)
