@@ -48,6 +48,26 @@ that wants to mark an earlier answer as old.
 * `citations`: for each passage, the text exactly as the file has it. When a model chose lines, only those lines of each passage, in document order, with `[...]`
   where lines are skipped; `excerpt` is true and `lines` names them.
 * `model_selected`, `model_selection`, `model_answer_withheld` (why a choice was not used), `provenance` (class `evidence`, or `app_help`), `app_state`.
+* `dependency_added`, `dependency_left_out`, `dependency_withheld`: what the amendment check below added, left out or withheld.
+
+### Amended provisions
+
+A quoted provision is never shown as if it applied when the person's own files show that another line changes it (`agentic_os/knowledge/amendment_guard.py`).
+Every registered file is read for statements that amend, vary, replace or revoke a provision (`agentic_os/knowledge/amendments.py`, text matching only, no model),
+under the same registration checks as the search, so an amending document that retrieval did not offer is still seen. For the lines about to be quoted (the lines
+a model chose, or every line of the closest passages):
+
+* the lines that complete each amendment chain are added: the line that changes a quoted line, the line a quoted amendment changes, and the statements of when that
+  amendment takes effect and what satisfies its condition. A chain counts as one unit, so the six-line limit on a model's choice never cuts it. Each added citation
+  has `added_by_app` and a `because` written by the application, and the reply's text says that the application added them;
+* when two lines change one quoted line and neither changes the other, when a change bears on a quoted line but cannot be matched to one line for certain, or when the
+  chain does not fit one reply, nothing is quoted. The reply names the files to read together and why. For the closest passages only the affected lines are left out
+  (`[...]`); the reply is withheld when no line is left;
+* when no offered line could be quoted, no model is asked;
+* a change that bears on no quoted line changes nothing.
+
+Changes worded in a way the module does not recognise (a bare new figure, a synonym that shares no word with the question or a quoted line) are not detected; the
+list is `amendments.LIMITS`.
 
 ## Why a chooser, and not labelled prose
 
@@ -66,7 +86,8 @@ The stricter design is needed because a structural guarantee is otherwise not po
 
 ## What is guaranteed, and what is not
 
-By construction: no character a model writes reaches any field of a Sidekick reply; the lines shown are a subset of what was offered, in document order; a state that
+By construction: no character a model writes reaches any field of a Sidekick reply; the lines a model chose are a subset of what was offered, in document order, and
+any other line shown is a line of the person's files that the application added and marked; a state that
 is not an answer is never described as empty; the state is read after the model answers; `text` holds no document text.
 
 Not guaranteed, and said so:
@@ -87,5 +108,7 @@ Not guaranteed, and said so:
 * `tests/test_model_claims_sidecar.py`: through the real routes of a desktop app, with a model that lies, streams, is cut off, closes, errors, or answers while the
   state changes. The criterion is non-interference (the reply to a hostile output is byte-identical to the reply to an inert one) and where text sits, not a phrase.
 * `tests/test_model_claims_paths.py`: the map of every module that asks a model.
+* `tests/test_knowledge_amendment_guard.py`: chains completed, conflicts and unresolved changes withheld, no model call when nothing could be quoted, and the gate's
+  check that added lines are declared and verbatim.
 * `packaging/acceptance/model_claims.py` (an installed sidecar over its socket, optionally a real model with every call metered) and
   `packaging/acceptance/model_claims_ui.mjs` (what a browser shows with the pinned UI).

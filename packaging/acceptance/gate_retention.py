@@ -520,7 +520,9 @@ def model_text_in_reply(model_strings, reply: dict, offered: str) -> list:
 def verify_choice(reply: dict, ids, offered: dict) -> list:
     """Why the app's reply is NOT exactly the application of the model's choice (empty list when it is): the reply claims a model's choice; the model named ``ids`` among the offered DOCUMENT lines
     ``offered``; the app must quote every one of those lines and nothing else. A line is matched exactly (whitespace and case aside); the app's own marker [...] between lines that are not
-    neighbours is allowed; a quotation with no content of its own, or a reply with no citation, is refused."""
+    neighbours is allowed; a quotation with no content of its own, or a reply with no citation, is refused. Lines the app ADDED because they change, or are changed by, a chosen line
+    (``added_by_app``, each named by its locator in the reply's ``dependency_added`` record, and nothing else) are not part of the model's choice: they are set aside here, and the run checks
+    that each is a verbatim line of the person's files."""
     problems = []
     if not reply.get("model_selected"):
         problems.append("the reply does not claim a model's choice")
@@ -531,6 +533,11 @@ def verify_choice(reply: dict, ids, offered: dict) -> list:
     if len(chosen) != len(ids) or any(not c.replace("[...]", "").strip() for c in chosen):
         problems.append("a line the model named is not an offered document line, or is empty")
     cits = reply.get("citations") or []
+    added = [c for c in cits if isinstance(c, dict) and c.get("added_by_app")]
+    declared = [d.get("locator") for d in ((reply.get("dependency_added") or {}).get("lines") or []) if isinstance(d, dict)]
+    if sorted(str(c.get("locator")) for c in added) != sorted(str(x) for x in declared):
+        problems.append("the lines the app says it added are not exactly the lines it quotes as added")
+    cits = [c for c in cits if not (isinstance(c, dict) and c.get("added_by_app"))]
     if not cits or any(not norm(str(c.get("passage", "")).replace("[...]", "")) for c in cits):
         problems.append("no citation, or a citation with no content of its own")
         return problems
