@@ -31,6 +31,9 @@ concurrency:
 jobs:
   push-metadata:
     runs-on: ubuntu-24.04
+    # Publishing credentials are reachable only through the protected `release` environment: its deployment policy admits
+    # main, release/* and v* tags, so a run dispatched from any other branch stops before this job starts.
+    environment: release
     timeout-minutes: 15
     env:
       CONFIRM: ${{ inputs.confirm }}
