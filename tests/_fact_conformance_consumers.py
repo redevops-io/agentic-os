@@ -37,7 +37,8 @@ def _resolution(response: Any, options: Dict[str, Any]):
     entry = getattr(facts, "from_response", None)
     try:
         if entry is not None:
-            return entry(response, **options)
+            from tests.fact_conformance.check import _options
+            return entry(response, **_options({"options": options}))   # the approvals-check token becomes a callable
         from runtime_contracts.graph.resolved import ResolvedContext
         ctx = ResolvedContext.from_dict(response["context"])
         facts.validate_context(ctx)
