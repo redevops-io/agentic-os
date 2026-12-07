@@ -19,6 +19,22 @@ import sys
 KEY_FUNCTION = ("context_runtime.contracts.relations", "request_key")
 
 
+def inference_mismatch(req: dict, ic: dict, model: str) -> str:
+    """'' when the request was made the way the recordings were (CR's INFERENCE_CONFIG and the recorded model), else what differs."""
+    if req.get("model") != model:
+        return f"model {req.get('model')!r}, recorded {model!r}"
+    for k in ("temperature", "seed"):
+        if req.get(k) != ic.get(k):
+            return f"{k} {req.get(k)!r}, recorded {ic.get(k)!r}"
+    thinking = (req.get("chat_template_kwargs") or {}).get("enable_thinking")
+    if thinking != ic.get("enable_thinking"):
+        return f"enable_thinking {thinking!r}, recorded {ic.get('enable_thinking')!r}"
+    rf = req.get("response_format") or {}
+    if ic.get("response_format") == "json_schema/strict" and not (rf.get("type") == "json_schema" and (rf.get("json_schema") or {}).get("strict") is True):
+        return "response_format is not a strict json_schema"
+    return ""
+
+
 def main() -> int:
     if sys.argv[1:] == ["--name"]:
         print(":".join(KEY_FUNCTION))
@@ -28,7 +44,9 @@ def main() -> int:
     idx = json.load(open(sys.argv[1], encoding="utf-8"))
     if idx.get("key_function") != ":".join(KEY_FUNCTION):
         raise SystemExit("the replay is not keyed by the pinned function")
-    key = getattr(importlib.import_module(KEY_FUNCTION[0]), KEY_FUNCTION[1])
+    mod = importlib.import_module(KEY_FUNCTION[0])
+    key = getattr(mod, KEY_FUNCTION[1])
+    ic = getattr(mod, "INFERENCE_CONFIG")                # the inference configuration the recordings were made with
     model = {k: idx[k] for k in ("model_root", "artifact_digest", "model_revision")}
     docs = sorted({r["document_sha"] for r in idx["records"].values()})
     held = set(idx["records"])
@@ -36,6 +54,10 @@ def main() -> int:
     for line in sys.stdin:
         try:
             req = json.loads(line)
+            bad = inference_mismatch(req, ic, idx.get("model"))
+            if bad:
+                print(json.dumps({"error": "the request is not the recorded configuration: " + bad}), flush=True)
+                continue
             keys = {key(document_sha=d, max_tokens=req.get("max_tokens"), messages=req.get("messages"),
                         response_format=req.get("response_format"), **model) for d in docs}
             hits = sorted(keys & held)

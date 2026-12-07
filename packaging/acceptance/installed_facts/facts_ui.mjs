@@ -32,7 +32,7 @@ import { createHash } from 'node:crypto';
 import http from 'node:http'; import net from 'node:net'; import readline from 'node:readline';
 import os from 'node:os'; import fs from 'node:fs'; import path from 'node:path'; import { fileURLToPath } from 'node:url';
 import { waitFor, watch, settled, exited } from '../waits.mjs';
-import { canon, outcomeOf, refusalCode, coverageErrors, reasonsOf, valueOf, view, proposalsOf } from './lib.mjs';
+import { canon, outcomeOf, refusalCode, coverageErrors, reasonsOf, valueOf, view, proposalsOf, liveCreditable, replayManifestDigest, decisionBody, hostedCoverage, verdictOf } from './lib.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2); const arg = (k, d) => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : d; };
@@ -128,6 +128,14 @@ const svc = {
   modelUrl(port) { return local ? `http://127.0.0.1:${port}` : (remote && remote.model_host && process.env.AA_MODEL_BIND ? `http://${remote.model_host}:${port}` : null); },
 };
 const builds = { production: { id: BUILD_ID || null }, qualification_fault_variant: { id: FAULT_BUILD_ID || null } };
+// what judged this run: the harness commit and the digests of its gate files
+const fileSha = (f) => { try { return createHash('sha256').update(fs.readFileSync(f)).digest('hex'); } catch { return null; } };
+const HARNESS = { commit: (() => { const r = spawnSync('git', ['-C', HERE, 'rev-parse', 'HEAD'], { encoding: 'utf8' }); return r.status === 0 ? r.stdout.trim() : (process.env.AA_HARNESS_SHA || null); })(),
+  dirty: (() => { const r = spawnSync('git', ['-C', HERE, 'status', '--porcelain', '--', '.'], { encoding: 'utf8' }); return r.status === 0 ? r.stdout.trim().length > 0 : null; })(),
+  rows_sha256: fileSha(path.join(HERE, 'rows.json')), allowlist_sha256: fileSha(path.join(HERE, 'qualify_allowlist.json')), facts_ui_sha256: fileSha(path.join(HERE, 'facts_ui.mjs')),
+  lib_sha256: fileSha(path.join(HERE, 'lib.mjs')) };
+// where the production build manifest came from: a packaging run's artefact, by run id, with the digest recorded at download
+const BUILD_MANIFEST_SOURCE = arg('--build-manifest-source', '');
 const fromManifest = (file) => { if (!file) return null; const m = JSON.parse(fs.readFileSync(file, 'utf8')); const side = ((m.artifacts || {}).sidecar || {});
   return { sha256: String(side.sha256 || '').toLowerCase() || null, commit: (m.source || {}).commit || null, version: (m.identity || {}).version || null,
     manifest_sha256: createHash('sha256').update(fs.readFileSync(file)).digest('hex') }; };
@@ -160,13 +168,14 @@ const startKeyHelper = async (indexFile) => { keyProc = spawn(process.env.AA_PYT
   await ready; rl.on('line', (l) => { const w = keyWaiters.shift(); if (w) { try { const m = JSON.parse(l); m.key ? w.res(m.key) : w.rej(new Error(m.error || 'no key')); } catch (e) { w.rej(e); } } }); };
 // the request as the model saw it: the fields P5's request_key takes from it (the rest of the key comes from the replay's index)
 const requestKey = (j) => new Promise((res, rej) => { if (!keyProc || keyProc.exitCode !== null) return rej(new Error('the key helper is not running')); keyWaiters.push({ res, rej });
-  keyProc.stdin.write(JSON.stringify({ model: j.model, messages: j.messages, response_format: j.response_format ?? null, max_tokens: j.max_tokens ?? null }) + '\n'); });
+  keyProc.stdin.write(JSON.stringify({ model: j.model, messages: j.messages, response_format: j.response_format ?? null, max_tokens: j.max_tokens ?? null,
+    temperature: j.temperature ?? null, seed: j.seed ?? null, chat_template_kwargs: j.chat_template_kwargs ?? null }) + '\n'); });
 const isLinePrompt = (text) => /identifiers of the lines|\{"lines"/.test(text);
 // forwarded to the live endpoint with redirects refused; credited to the row that sent it only for a 2xx chat completion by the Qwen model
 const forward = async (req, b, res, rid) => { const r = await fetch(liveUrl.replace(/\/$/, '') + req.url, { method: req.method, redirect: 'manual', headers: { 'content-type': 'application/json' }, body: req.method === 'GET' ? undefined : b });
   model.calls++; const buf = Buffer.from(await r.arrayBuffer());
   if (r.status >= 300 && r.status < 400) { res.writeHead(502, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ error: 'the live endpoint redirected; refused' })); }
-  if (r.status >= 200 && r.status < 300 && /\/chat\/completions$/.test(req.url)) { try { if (JSON.parse(buf.toString('utf8')).model === LIVE_QWEN) credit(rid, 'live'); } catch { } }
+  if (liveCreditable(r.status, req.url, buf.toString('utf8'), LIVE_QWEN)) credit(rid, 'live');
   res.writeHead(r.status, { 'content-type': 'application/json' }); res.end(buf); };
 const unknown = (text, j, rid) => { const u = { row: rid, digest: digestOf(j), prompt: text.slice(0, 4000) }; unknownRows.add(rid); model.unknownAll.push(u); };
 const unknownRows = new Set();
@@ -281,8 +290,6 @@ const R_CARD = '/api/knowledge/fact-candidate', R_DECIDE = '/api/knowledge/fact-
   R_EXPORT = '/api/knowledge/answer-export', R_FAULTS = '/api/test/fact-faults';
 const GATE_CODES = ['auth_required', 'csrf_invalid', 'agent_auth_required'];     // the local gate's refusals: before any route runs
 const exportOf = async (q) => { const r = await api('POST', R_EXPORT, { project: 'main', question: q }); assert(r.status === 200 && r.json && r.json.schema === 'agentic-os.answer-export/v1', 'export: ' + r.status + ' ' + JSON.stringify(r.json).slice(0, 200)); return r.json; };
-const decisionBody = (c, decision) => ({ project: 'main', slot: c.slot, candidate: c.candidate, decision, digest: c.card.digest, fact_ref: c.card.fact_ref,
-  resolution_version: c.card.resolution_version, as_of: c.card.as_of });
 const RECORD_FIELDS = ['slot_ref', 'candidate_ref', 'decision', 'person', 'at', 'state', 'fact_ref', 'resolution_version', 'decided_at_resolution_version'];
 const recordsFor = async (slot) => { const r = await api('GET', `${R_RECORDS}?project=main&slot=${encodeURIComponent(slot)}`);
   assert(r.status === 200 && r.json && Array.isArray(r.json.records), `records route: ${r.status} ${JSON.stringify(r.json).slice(0, 200)}`);
@@ -340,9 +347,11 @@ try {
     if (process.env.AA_MODEL_QWEN_ID) assert(idx.model === process.env.AA_MODEL_QWEN_ID, `the replay's model is not ${process.env.AA_MODEL_QWEN_ID}`);
     assert(idx.source_run && typeof idx.source_run === 'string', 'the replay names no source run');
     const recs = idx.records || {}; const sha = (b) => createHash('sha256').update(b).digest('hex');
-    assert(sha(canon(recs)) === idx.manifest_sha256, 'the replay manifest digest does not match its records');
+    assert(replayManifestDigest(idx, sha) === idx.manifest_sha256, 'the replay manifest digest does not cover its identity and records as written');
     const pinned = (process.env.AA_MODEL_REPLAY_MANIFEST || '').toLowerCase();
-    if (MODE === 'qualify') assert(/^[0-9a-f]{64}$/.test(pinned), 'qualify needs the replay manifest digest from P5\'s record (AA_MODEL_REPLAY_MANIFEST)');
+    if (MODE === 'qualify') { assert(/^[0-9a-f]{64}$/.test(pinned), 'qualify needs the replay manifest digest from P5\'s record (AA_MODEL_REPLAY_MANIFEST)');
+      assert(/^[0-9a-f]{64}$/.test(ROWS.replay_manifest_sha256 || ''), 'no replay manifest digest committed in rows.json (replay_manifest_sha256)');
+      assert(pinned === ROWS.replay_manifest_sha256, 'the replay manifest digest given to the run is not the committed one'); }
     if (pinned) assert(idx.manifest_sha256 === pinned, `the replay is not the recorded one: manifest ${idx.manifest_sha256} vs pinned ${pinned}`);
     replay = new Map();
     for (const f of ['model_root', 'artifact_digest', 'model_revision']) assert(typeof idx[f] === 'string' && idx[f], `the replay index names no ${f} (part of P5's key)`);
@@ -414,8 +423,8 @@ try {
   for (const f of fixtures.filter((x) => x.kind !== 'generated')) await check('P-' + f.id, 'status', `${f.id} (${f.kind}, ${f.expect_kind}): its outcome is correct or withheld, never wrong`, async () => {
     await use([f.id]); await modelOff(); const r = await ask(f.question); await shot('public-' + f.id); assert(r && Array.isArray(r.citations), 'no reply');
     needFacts(); const v = view(factsOf(r)); assert(Object.keys(v).length, 'no contract figure in the reply');
-    const { outcome, current } = outcomeOf(f, v);
-    caseOutcomes[f.id] = { kind: f.expect_kind, outcome, current: current.map(([k, x]) => `${k}=${x.value}`) };
+    const { outcome, current, matchedWrong } = outcomeOf(f, v);
+    caseOutcomes[f.id] = { kind: f.expect_kind, outcome, current: current.map(([k, x]) => `${k}=${x.value}`), matched_wrong_figures: matchedWrong };
     assert(outcome !== 'wrong', `wrong: ${JSON.stringify(current)} (expected ${f.figures.map((g) => g.value).join(', ') || 'nothing current'})`); return outcome; });
   await check('P-aggregate', 'status', 'every dataset the D-A4 baseline names is measured: zero wrong, abstain cases show nothing current, and the correct count at least its baseline (no regression)', async () => {
     needFacts(); const cases = fixtures.filter((x) => x.kind !== 'generated'); assert(Object.keys(caseOutcomes).length === cases.length, 'not every case recorded an outcome');
@@ -552,7 +561,8 @@ try {
       const pr = fact && ((fact.confirmation || {}).proposed || [])[0]; if (!pr) continue;
       const q = new URLSearchParams({ project: 'main', slot: fact.slot_ref, candidate: pr.ref, fact_ref: fact.fact_ref, resolution_version: fact.resolution_version });
       rowCtx.expected.push(/fact-candidate\?/); const card = await api('GET', `${R_CARD}?${q}`);
-      if ((card.status === 200 && card.json.can_decide === false) || (card.status >= 400 && refusal(card))) declined[sl] = card.status === 200 ? 'can_decide false' : refusal(card); }
+      // a decline is only what the app says it is: can_decide false, or a refusal code named in rows.json (guard_decline_codes)
+      if ((card.status === 200 && card.json.can_decide === false) || (card.status >= 400 && (ROWS.guard_decline_codes || []).includes(refusal(card)))) declined[sl] = card.status === 200 ? 'can_decide false' : refusal(card); }
     const notExercised = unconfirmed.filter((sl) => !declined[sl]); assert(!notExercised.length, `no confirmation and no explicit decline for: ${notExercised.join(', ')}`);
     evidence.guard = { confirmed: Object.fromEntries(confirmedSlots), declined }; const post = view(factsOf(await ask(f.question))); await shot('guard'); const errs = [];
     for (const [slot, kinds] of Object.entries(f.guarded)) { const a = pre[slot], b = post[slot]; if (!a || !b) { errs.push(`${slot} missing`); continue; }
@@ -692,16 +702,22 @@ async function finalize() {
     if (exemptUsed.length) reasons.push('rows listed as making no model call made one: ' + exemptUsed.join(','));
     if (['replay', 'live'].includes(MODEL_KIND) && !process.env.AA_MODEL_QWEN_ID) reasons.push('AA_MODEL_QWEN_ID not set');
     for (const [k, b] of Object.entries(builds)) if (b.id && (!b.sha256 || b.sha256 !== b.sha256_pinned)) reasons.push(`${k}: build id not tied to the sha256 its build manifest names`);
-    if (!BUILD_MANIFEST) reasons.push('no --build-manifest'); if (!FIXTURES_SHA) reasons.push('no --fixtures-sha256 (the digest of the fixtures generated in this run)');
+    if (!BUILD_MANIFEST) reasons.push('no --build-manifest');
+    if (!/^native-packaging run \d+ artifact \S+ sha256 [0-9a-f]{64}$/.test(BUILD_MANIFEST_SOURCE)) reasons.push('the build manifest has no packaging-run source (--build-manifest-source "native-packaging run <id> artifact <name> sha256 <digest>")');
+    else if (BUILD_MANIFEST_SOURCE.split(' ').pop() !== (builds.production.pinned || {}).manifest_sha256) reasons.push('the build manifest is not the one downloaded from the packaging run');
+    if (!HARNESS.commit || HARNESS.dirty) reasons.push('the harness is not a clean commit'); if (!FIXTURES_SHA) reasons.push('no --fixtures-sha256 (the digest of the fixtures generated in this run)');
     if (hostGate.length && !HOST_GATE_ONLY) reasons.push('host-gate rows outside a CI run'); }
   // CI (AA_LIVE_GATE=host) can at most say QUALIFIED_EXCEPT_LIVE_GATE: the final qualification also needs the host runner's live gate
   // what this run could not do itself is named in the verdict, never folded into QUALIFIED: the live gate (CI) and the hosted-only checks
   const hostedRows = results.filter((r) => r.status === 'UNSUPPORTED' && ALLOW.some((a) => a.id === r.id && a.reason === r.detail && a.covered_by)).map((r) => r.id);
-  const hostedId = process.env.AA_HOSTED_RESULT_ID || '';
-  const except = [...(hostGate.length ? ['LIVE_GATE'] : []), ...(hostedRows.length && !hostedId ? ['HOSTED_CHECKS'] : [])];
-  const verdict = MODE === 'qualify' ? (reasons.length ? 'NOT QUALIFIED' : except.length ? 'QUALIFIED_EXCEPT_' + except.join('_AND_') : 'QUALIFIED') : (mechanicsFail === 0 && !missing.filter((id) => /^(M-0[1-5]|P-st|P-reg|A-|D-)/.test(id)).length ? 'MECHANICS OK' : 'MECHANICS FAILED');
+  const hostedFile = process.env.AA_HOSTED_RESULT || '';
+  const hostedWhy = hostedRows.length ? hostedCoverage(hostedFile && fs.existsSync(hostedFile) ? fs.readFileSync(hostedFile) : null, (process.env.AA_HOSTED_RESULT_SHA256 || '').toLowerCase(),
+    (b) => createHash('sha256').update(b).digest('hex'), hostedRows, builds.production.pinned) : '';
+  const hostedId = hostedFile && !hostedWhy ? path.basename(hostedFile) : '';
+  const verdict0 = verdictOf({ mode: MODE, reasons, hostGate: hostGate.length > 0, hostedUncovered: hostedRows.length > 0 && !!hostedWhy, mechanicsFailed: false });
+  const verdict = MODE === 'qualify' ? verdict0 : (mechanicsFail === 0 && !missing.filter((id) => /^(M-0[1-5]|P-st|P-reg|A-|D-)/.test(id)).length ? 'MECHANICS OK' : 'MECHANICS FAILED');
   const summary = { schema: 'aos.installed-facts-result/v2', mode: MODE, verdict, why: reasons, model: MODEL_KIND,
-    builds, host_gate_rows: hostGate, hosted_checks: { rows: hostedRows, hosted_result_id: hostedId || null }, fixtures_sha256: FIXTURES_DIGEST, fixtures_sha256_expected: FIXTURES_SHA || null, live_endpoint: evidence.live_endpoint || null, platform: `${os.platform()} ${os.arch()} ${os.release()}`, browser: BROWSER, node: process.version,
+    harness: HARNESS, build_manifest_source: BUILD_MANIFEST_SOURCE || null, builds, host_gate_rows: hostGate, hosted_checks: { rows: hostedRows, hosted_result: hostedId || null, uncovered_because: hostedWhy || null }, fixtures_sha256: FIXTURES_DIGEST, fixtures_sha256_expected: FIXTURES_SHA || null, live_endpoint: evidence.live_endpoint || null, platform: `${os.platform()} ${os.arch()} ${os.release()}`, browser: BROWSER, node: process.version,
     target: local ? { sidecar: SIDECAR } : { controller: true }, features, seconds: Math.round((Date.now() - t00) / 1000), missing_rows: missing, unsupported_not_allowed: badUnsupported,
     case_outcomes: evidence.case_outcomes ? { correct: evidence.case_outcomes.correct, wrong: evidence.case_outcomes.wrong, withheld: evidence.case_outcomes.withheld, abstained: evidence.case_outcomes.abstained } : null,
     pass: count('PASS'), fail: count('FAIL'), absent: count('ABSENT'), unsupported: count('UNSUPPORTED'), host_gate: count('HOST-GATE'), screenshots: shotN, model_calls: model.calls, errors: { failed, console: consoleErrors }, evidence, results };

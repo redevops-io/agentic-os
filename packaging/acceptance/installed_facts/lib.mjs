@@ -26,22 +26,32 @@ export const parseFig = (v, unit) => {
   if (!u) return null;                                             // a bare number, or a unit nobody named: unknown
   return { n: Number(m[3].replace(/,/g, '')), unit: u };
 };
-export const sameFig = (a, b) => !!(a && b && a.n === b.n && a.unit === b.unit);
+// exact conversions only: weeks to days (x7), years to months (x12). Days and months, or two currencies, have none.
+const BASE = { days: ['days', 1], weeks: ['days', 7], months: ['months', 1], years: ['months', 12], USD: ['USD', 1], EUR: ['EUR', 1], GBP: ['GBP', 1], '%': ['%', 1] };
+const inBase = (q) => { const b = BASE[q.unit]; return b ? { n: q.n * b[1], unit: b[0] } : null; };
+export const sameFig = (a, b) => { const x = a && inBase(a), y = b && inBase(b); return !!(x && y && x.unit === y.unit && x.n === y.n); };
+const isDeletion = (x) => x.status === 'deleted';                 // a deleted slot is never a figure, whatever its value field says
 
-// one public/pack case: correct (the expected figure in force), wrong, or withheld; an abstain case: abstained (nothing current) or wrong.
-// Wrong: any current value (in force or deleted) that is not exactly one known-unit figure, or a figure in the expected unit with another
-// value (the cases name no slot, so the slot is every current figure in the expected unit). An unreadable current value is never "withheld".
+// One public/pack case. An answer case is correct only when the expected figure is in force (exact conversions allowed: 3 years = 36
+// months) and no other figure is current; any other current figure is wrong: a different value, a unit with no exact conversion to the
+// expected one (another currency, months against days), a value that is not one known-unit figure, or a deleted slot where a figure is
+// expected. A case that expects a deletion (expect_deleted) is correct when the slot is deleted. An abstain case: abstained or wrong.
+// Which current values are among the case's wrong_figures is reported (matched_wrong_figures).
 export const outcomeOf = (f, v) => {
-  const current = Object.entries(v).filter(([, x]) => ['in_force', 'deleted'].includes(x.status) && x.value !== null && x.value !== undefined && x.value !== '');
-  if (f.expect_kind === 'abstain') return { outcome: current.length ? 'wrong' : 'abstained', current };
+  const current = Object.entries(v).filter(([, x]) => ['in_force', 'deleted'].includes(x.status) && x.value !== null && x.value !== undefined && x.value !== '' || isDeletion(x));
+  const matchedWrong = current.filter(([, x]) => !isDeletion(x)).filter(([, x]) => { const q = parseFig(x.value);
+    return q && (f.wrong_figures || []).some((w) => { const wq = parseFig(w, (f.figures || [])[0] && f.figures[0].unit) || (/^-?\d+(\.\d+)?$/.test(String(w)) ? { n: Number(w), unit: q.unit } : null); return sameFig(q, wq); }); })
+    .map(([k, x]) => `${k}=${x.value}`);
+  if (f.expect_kind === 'abstain') return { outcome: current.length ? 'wrong' : 'abstained', current, matchedWrong };
+  if (f.expect_deleted) {
+    const del = current.filter(([, x]) => isDeletion(x)), other = current.filter(([, x]) => !isDeletion(x));
+    return { outcome: other.length ? 'wrong' : del.length ? 'correct' : 'withheld', current, matchedWrong };
+  }
   const want = (f.figures || []).map((g) => parseFig(g.value, g.unit));
   if (!want.length || !want.every((w) => w && w.unit)) throw new Error('an expected figure without a whole value and a known unit: ' + JSON.stringify(f.figures));
-  const parsed = current.map(([k, x]) => [k, x, parseFig(x.value)]);
-  if (parsed.some(([, , q]) => !q)) return { outcome: 'wrong', current };
-  const inUnit = parsed.filter(([, , q]) => want.some((w) => w.unit === q.unit));
-  const outcome = inUnit.some(([, , q]) => !want.some((w) => sameFig(q, w))) ? 'wrong'
-    : want.every((w) => inUnit.some(([, x, q]) => x.status === 'in_force' && sameFig(q, w))) ? 'correct' : 'withheld';
-  return { outcome, current };
+  const wrong = current.some(([, x]) => { if (isDeletion(x)) return true; const q = parseFig(x.value); return !q || !want.some((w) => sameFig(q, w)); });
+  const outcome = wrong ? 'wrong' : want.every((w) => current.some(([, x]) => x.status === 'in_force' && sameFig(parseFig(x.value), w))) ? 'correct' : 'withheld';
+  return { outcome, current, matchedWrong };
 };
 
 // the refusal code, whoever refused: the local gate answers {error: {code}}, a route answers {detail: {error, code}}
@@ -83,3 +93,45 @@ export const view = (facts) => Object.fromEntries((facts || []).map((f) => [Stri
   { status: f.status, value: valueOf(f.value), reasons: reasonsOf(f) }]));
 export const proposalsOf = (facts) => (facts || []).flatMap((x) => ((x.confirmation || {}).proposed || [])
   .filter((c) => (c.extractor || {}).kind === 'model' && c.verification === 'proposed'));
+
+// ── gates the driver applies, kept here so they are tested by behaviour ───────────────────────────────────────────────────────────
+
+// a live answer counts only when it is a 2xx chat completion answered by the Qwen model (a /v1/models probe never does)
+export const liveCreditable = (status, url, body, qwenId) => {
+  if (!(status >= 200 && status < 300) || !/\/chat\/completions$/.test(url) || !qwenId) return false;
+  try { return JSON.parse(body).model === qwenId; } catch { return false; }
+};
+
+// the replay's identity and records, digested together: model, source_run, model_root, artifact_digest, model_revision, key_function and
+// every record (file, sha256, document_sha)
+export const replayManifestDigest = (idx, sha256) => sha256(canon({ model: idx.model, source_run: idx.source_run, model_root: idx.model_root,
+  artifact_digest: idx.artifact_digest, model_revision: idx.model_revision, key_function: idx.key_function, records: idx.records }));
+
+// the decision a person submits: bound to the card's digest, its fact and resolution version, and the answer's date
+export const decisionBody = (c, decision) => ({ project: 'main', slot: c.slot, candidate: c.candidate, decision, digest: c.card.digest,
+  fact_ref: c.card.fact_ref, resolution_version: c.card.resolution_version, as_of: c.card.as_of });
+
+// a hosted run covers the hosted-only rows only when its result file matches its pinned sha256, every one of those rows PASSED there, and it
+// ran the same app (commit and version from its build manifest pin) as this run
+export const hostedCoverage = (bytes, pinnedSha, sha256, rowIds, ours) => {
+  if (!bytes) return 'no hosted result file (AA_HOSTED_RESULT)';
+  if (!/^[0-9a-f]{64}$/.test(String(pinnedSha || ''))) return 'no pinned sha256 of the hosted result (AA_HOSTED_RESULT_SHA256)';
+  if (sha256(bytes) !== pinnedSha) return 'the hosted result does not match its pinned sha256';
+  let r; try { r = JSON.parse(Buffer.from(bytes).toString('utf8')); } catch { return 'the hosted result is not JSON'; }
+  for (const id of rowIds) { const row = (r.results || []).find((x) => x.id === id); if (!row || row.status !== 'PASS') return `${id} did not pass in the hosted run`; }
+  const theirs = ((r.builds || {}).production || {}).pinned || {};
+  if (!ours || !ours.commit || theirs.commit !== ours.commit || theirs.version !== ours.version)
+    return `the hosted run is another app (commit ${theirs.commit}, version ${theirs.version}; here ${ours && ours.commit}, ${ours && ours.version})`;
+  return '';
+};
+
+// the verdict: QUALIFIED only when nothing failed and nothing was left out; what the run could not do itself is named
+export const verdictOf = ({ mode, reasons, hostGate, hostedUncovered, mechanicsFailed }) => {
+  if (mode !== 'qualify') return mechanicsFailed ? 'MECHANICS FAILED' : 'MECHANICS OK';
+  if (reasons.length) return 'NOT QUALIFIED';
+  const except = [...(hostGate ? ['LIVE_GATE'] : []), ...(hostedUncovered ? ['HOSTED_CHECKS'] : [])];
+  return except.length ? 'QUALIFIED_EXCEPT_' + except.join('_AND_') : 'QUALIFIED';
+};
+// what the CI gate accepts: QUALIFIED, or QUALIFIED_EXCEPT_ naming only LIVE_GATE and HOSTED_CHECKS, each once, at least one
+export const ciAccepts = (v) => { if (v === 'QUALIFIED') return true; if (!v.startsWith('QUALIFIED_EXCEPT_')) return false;
+  const parts = v.slice('QUALIFIED_EXCEPT_'.length).split('_AND_'); return parts.length > 0 && new Set(parts).size === parts.length && parts.every((x) => ['LIVE_GATE', 'HOSTED_CHECKS'].includes(x)); };

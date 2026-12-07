@@ -59,8 +59,12 @@ on:
         description: "qualify only: NAME=DIR,... (dirs in this checkout) for every pack dataset the D-A4 baseline names; a missing one fails the gate"
         required: false
         default: ""
-      installed_facts_hosted_result_id:
-        description: "qualify only: the id of the hosted run's result that covers the hosted-only checks; without it the verdict names HOSTED_CHECKS"
+      installed_facts_hosted_result:
+        description: "qualify only: path in this checkout of the hosted run's result.json that covers the hosted-only checks; without it (or its sha256) the verdict names HOSTED_CHECKS"
+        required: false
+        default: ""
+      installed_facts_hosted_result_sha256:
+        description: "qualify only: the pinned sha256 of that hosted result"
         required: false
         default: ""
 permissions:
@@ -337,10 +341,10 @@ jobs:
           PW_ROOT: ${{ github.workspace }}/uiroot
         run: node packaging/acceptance/capture_ui.mjs "$SIDECAR" capture_ui_result.json capture-evidence
       # Contract figures (statuses, analysis reasons, provenance, confirmation, themes, narrow window, accessibility, restart, document
-      # updates, revocation, consistency between consumers) on the installed candidate. Not in required_gates.json until P3a/P3b/P5 are in
-      # the build. dryrun: continue-on-error. qualify: a gate; every later step still runs (always()), and the last step fails the job
-      # unless the verdict is QUALIFIED_EXCEPT_LIVE_GATE (CI) - the live local-Qwen rows run on the host runner, and the final
-      # qualification needs both.
+      # updates, revocation, consistency between consumers) on the installed candidate. Not in required_gates.json. dryrun: continue-on-error.
+      # qualify: a gate; every later step still runs (always()), and the last step passes only QUALIFIED, or QUALIFIED_EXCEPT_ naming
+      # LIVE_GATE and/or HOSTED_CHECKS (each once): the live local-Qwen rows run on the host runners and the hosted-only checks in the hosted
+      # run, and the final qualification needs all of them.
       - name: Contract figures - the fault-injection TEST build of the candidate's commit, and the key helper's context-runtime
         id: installed-facts-prepare
         if: inputs.installed_facts_mode == 'qualify'
@@ -360,12 +364,15 @@ jobs:
           echo "FAULT_MANIFEST=$RUNNER_TEMP/fault-src/packaging/dist/build-manifest.json" >> "$GITHUB_ENV"
           PM="$(find "$GITHUB_WORKSPACE/cand" -path '*packaging/dist/build-manifest.json' | head -1)"; [ -n "$PM" ] || { echo "the packaging run has no build manifest"; exit 1; }
           echo "PROD_MANIFEST=$PM" >> "$GITHUB_ENV"
+          echo "PROD_MANIFEST_SOURCE=native-packaging run $SRC_RUN artifact $SRC_ART sha256 $( (sha256sum "$PM" 2>/dev/null || shasum -a 256 "$PM") | cut -d' ' -f1)" >> "$GITHUB_ENV"
           # P5's request_key, pinned to the commit named in the dispatch
           echo "$CR_REF" | grep -Eq '^[0-9a-f]{40}$' || { echo "installed_facts_context_runtime_ref must be a 40-character commit sha"; exit 1; }
           python -m venv "$RUNNER_TEMP/keyhelper"; KPY="$RUNNER_TEMP/keyhelper/bin/python"; [ -x "$KPY" ] || KPY="$RUNNER_TEMP/keyhelper/Scripts/python.exe"
-          "$KPY" -m pip install --quiet "context-runtime @ git+https://github.com/redevops-io/context-runtime.git@$CR_REF"
+          "$KPY" -m pip install --quiet "context-runtime[graph] @ git+https://github.com/redevops-io/context-runtime.git@$CR_REF"
           "$KPY" -I packaging/acceptance/installed_facts/key_helper.py --name
-          "$KPY" -I -c "import context_runtime.contracts.relations as r; r.request_key"
+          # the pinned key function, and the verifier the run will require of every fact and record (rows.json verifier_version)
+          WANT_VERIFIER="$(python -c "import json; print(json.load(open('packaging/acceptance/installed_facts/rows.json'))['verifier_version'])")"
+          "$KPY" -I -c "import sys; from context_runtime.contracts.relations import request_key, INFERENCE_CONFIG; from context_runtime.contracts import VERIFIER_VERSION; sys.exit(0 if VERIFIER_VERSION == sys.argv[1] else 'VERIFIER_VERSION ' + VERIFIER_VERSION + ' is not ' + sys.argv[1])" "$WANT_VERIFIER"
           echo "KEY_PY=$KPY" >> "$GITHUB_ENV"
       - name: Contract figures in the installed app (installed_facts)
         id: installed-facts
@@ -384,7 +391,8 @@ jobs:
           AA_DA4_BASELINE: ${{ inputs.installed_facts_da4_baseline }}
           AA_DA4_BASELINE_SHA256: ${{ inputs.installed_facts_da4_baseline_sha256 }}
           FACTS_PACKS: ${{ inputs.installed_facts_packs }}
-          AA_HOSTED_RESULT_ID: ${{ inputs.installed_facts_hosted_result_id }}
+          AA_HOSTED_RESULT: ${{ inputs.installed_facts_hosted_result }}
+          AA_HOSTED_RESULT_SHA256: ${{ inputs.installed_facts_hosted_result_sha256 }}
           # a CI runner has no sealed blind set (it exists only on the owner's machine): the guard is told so explicitly
           AA_SEALED_ABSENT_OK: "1"
           # the live local-Qwen rows run on the host runner (hosts/README in the qualification record); here they are HOST-GATE
@@ -395,7 +403,7 @@ jobs:
           FIX_SHA="$( (sha256sum installed-facts-fixtures/fixtures.json 2>/dev/null || shasum -a 256 installed-facts-fixtures/fixtures.json) | cut -d' ' -f1)"
           set --
           if [ -n "$FACTS_REPLAY" ]; then export AA_MODEL=replay AA_PYTHON="${KEY_PY:-}"; set -- "$@" --model-replay "$FACTS_REPLAY"; else export AA_MODEL=stub; fi
-          if [ -n "${PROD_MANIFEST:-}" ]; then set -- "$@" --build-manifest "$PROD_MANIFEST"; fi
+          if [ -n "${PROD_MANIFEST:-}" ]; then set -- "$@" --build-manifest "$PROD_MANIFEST" --build-manifest-source "$PROD_MANIFEST_SOURCE"; fi
           if [ -n "${FAULT_SIDECAR:-}" ]; then set -- "$@" --fault-sidecar "$FAULT_SIDECAR" --fault-build-id "$FAULT_BUILD_ID" --fault-build-manifest "$FAULT_MANIFEST"; fi
           set -- "$@" --fixtures-sha256 "$FIX_SHA"
           node packaging/acceptance/installed_facts/facts_ui.mjs --sidecar "$SIDECAR" --fixtures installed-facts-fixtures --out installed-facts-evidence --mode "$FACTS_MODE" --build-id "$FACTS_BUILD" "$@"
@@ -612,7 +620,8 @@ jobs:
           print("installed facts verdict:", v)
           # CI runs every row but the live local-Qwen gate (HOST-GATE): the most it can say is QUALIFIED_EXCEPT_LIVE_GATE. The final
           # qualification needs this AND the host runner's live gate.
-          ok = v == "QUALIFIED" or (v.startswith("QUALIFIED_EXCEPT_") and set(v[len("QUALIFIED_EXCEPT_"):].split("_AND_")) <= {"LIVE_GATE", "HOSTED_CHECKS"})
+          parts = v[len("QUALIFIED_EXCEPT_"):].split("_AND_") if v.startswith("QUALIFIED_EXCEPT_") else []
+          ok = v == "QUALIFIED" or (bool(parts) and len(set(parts)) == len(parts) and set(parts) <= {"LIVE_GATE", "HOSTED_CHECKS"})
           sys.exit(0 if ok else 1)
           PY
   upgrade:

@@ -202,6 +202,7 @@ def _big(mb: int) -> bytes:
 
 
 def _pack(guard, root: str, label: str, folders, out: list, *, required: bool) -> None:
+    taken = {f["id"] for f in out}
     """Copy each case's documents. A required (--pack) pack must exist, have cases/legal and contribute every one of its cases."""
     if not os.path.isdir(root):
         raise Refused(f"refused: the pack {root} does not exist or is not a folder")
@@ -226,6 +227,9 @@ def _pack(guard, root: str, label: str, folders, out: list, *, required: bool) -
                         raise Refused(f"refused: case {cid} of {root} has no docs/{cid} folder")
                     continue
                 fid = f"{label}-{cid}"
+                if fid in taken:
+                    raise Refused(f"refused: fixture id {fid} is used twice (pack {label!r}, case {cid!r}): rename the pack")
+                taken.add(fid)
                 if TEST_HOOK:
                     TEST_HOOK("before-copy", os.path.join(root, "docs", cid))
                 with docs.sub(cid) as d, folders.mkdir(fid) as dst:
@@ -233,6 +237,7 @@ def _pack(guard, root: str, label: str, folders, out: list, *, required: bool) -
                 e = case.get("expect") or {}
                 out.append({"id": fid, "kind": label, "dataset": label, "files": files, "question": case["question"], "purpose": e.get("notes", ""),
                             "expect_kind": e.get("kind", "answer"), "figures": e.get("figures", []),
+                            "expect_deleted": e.get("kind") == "deleted" or any(str(g.get("value", "")).lower() == "deleted" for g in e.get("figures", [])),
                             "wrong_figures": [w.get("value") for w in e.get("wrong_figures", [])],
                             "slots": {}, "lines": []})
     if required and (not cases or len(out) - n0 != len(cases)):
@@ -261,8 +266,8 @@ def _safe_out(guard, out_dir: str) -> str:
 
 
 PACK_NAME = re.compile(r"^[a-z][a-z0-9_-]{0,30}$")
-RESERVED = {"public", "generated", "constructor", "prototype", "hasownproperty", "tostring", "valueof", "isprototypeof", "propertyisenumerable",
-            "tolocalestring", "__proto__", "__defineGetter__", "__definesetter__", "__lookupgetter__", "__lookupsetter__"}
+RESERVED = {n.lower() for n in ("public", "generated", "gen", "constructor", "prototype", "hasOwnProperty", "toString", "valueOf", "isPrototypeOf",
+            "propertyIsEnumerable", "toLocaleString", "__proto__", "__defineGetter__", "__defineSetter__", "__lookupGetter__", "__lookupSetter__")}
 
 
 def build(out_dir: str, packs: list) -> dict:

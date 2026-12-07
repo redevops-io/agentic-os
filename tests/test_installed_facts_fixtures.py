@@ -299,3 +299,14 @@ def test_reserved_pack_names_are_refused(fx, tmp_path, name):
     pack = _pack(tmp_path / "packs" / "p", "L90")
     with pytest.raises(fx.Refused):
         fx.build(str(_out(tmp_path)), [(name, str(pack))])
+
+
+def test_fixture_id_collisions_and_reserved_names_in_any_case_are_refused(fx, tmp_path):
+    p1, p2 = _pack(tmp_path / "packs" / "p1", "b-c"), _pack(tmp_path / "packs" / "p2", "c")
+    with pytest.raises(fx.Refused, match="used twice"):
+        fx.build(str(_out(tmp_path, "a")), [("a", str(p1)), ("a-b", str(p2))])
+    p3 = _pack(tmp_path / "packs" / "p3", "family")
+    for name in ("gen", "constructor"):
+        with pytest.raises(fx.Refused):
+            fx.build(str(_out(tmp_path, f"b{name}")), [(name, str(p3))])
+    assert "hasownproperty" in fx.RESERVED and "__definegetter__" in fx.RESERVED and all(n == n.lower() for n in fx.RESERVED)

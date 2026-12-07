@@ -45,14 +45,6 @@ def test_the_key_helper_imports_nothing_it_is_told():
     assert 'idx.get("key_function") != ":".join(KEY_FUNCTION)' in src
 
 
-def test_live_forwarding_refuses_redirects_and_grok_fallback_ports_and_credits_only_qwen_chat_completions():
-    assert "redirect: 'manual'" in SRC and "['8010', '8011'].includes(u.port)" in SRC
-    assert "AA_MODEL_LIVE_ENDPOINT" in SRC and "net.isIP(host)" in SRC
-    fwd = SRC[SRC.index("const forward = async"):SRC.index("const unknown = ")]
-    assert "chat\\/completions" in fwd and "=== LIVE_QWEN" in fwd and "credit(rid, 'live')" in fwd
-    assert "rowCtx.models.add('live')" not in SRC                       # never credited for merely sending
-
-
 def test_the_allow_list_needs_an_owner_and_the_exact_reason():
     assert "x.id && x.reason && x.owner" in SRC and "a.reason === r.detail" in SRC
     entries = json.loads((D / "qualify_allowlist.json").read_text())["unsupported"]
@@ -82,7 +74,6 @@ def test_the_real_routes_and_the_test_build_fault_control_are_used():
     for r in ("'/api/knowledge/fact-candidate'", "'/api/knowledge/fact-candidate/decision'", "'/api/knowledge/fact-confirmations'",
               "'/api/knowledge/answer-export'", "'/api/test/fact-faults'"):
         assert r in SRC
-    assert "fact_ref: c.card.fact_ref," in SRC and "resolution_version: c.card.resolution_version" in SRC
     assert "code === 'already_decided'" in SRC and "refusal(d) === 'stale'" in SRC
     fault = SRC[SRC.index("await check('R-fault-control-production'"):SRC.index("// ── P: restart")]
     assert "[404, 405].includes(r.status)" in fault and "pb !== fb" in fault and "AA_FACT_FAULT_ENV" not in SRC
@@ -106,8 +97,8 @@ def test_figures_are_whole_values_with_units():
     L18 = {"expect_kind": "answer", "figures": [{"value": "15", "unit": "days"}], "wrong_figures": ["60"]}
     L13 = {"expect_kind": "answer", "figures": [{"value": "36", "unit": "months"}], "wrong_figures": ["24", "12"]}
     o = lambda f, v: _lib(f"L.outcomeOf({json.dumps(f)}, {json.dumps(v)}).outcome")
-    assert o(L18, {"late fee": {"status": "in_force", "value": "USD 1,500", "reasons": []}}) == "withheld"        # 1500 USD is not 15 days
-    assert o(L13, {"term": {"status": "in_force", "value": "360 days", "reasons": []}}) == "withheld"             # 360 days is not 36 months
+    assert o(L18, {"late fee": {"status": "in_force", "value": "USD 1,500", "reasons": []}}) == "wrong"           # 1500 USD is not 15 days
+    assert o(L13, {"term": {"status": "in_force", "value": "360 days", "reasons": []}}) == "wrong"                # no exact conversion to months
     assert o(L13, {"term": {"status": "in_force", "value": "36 months", "reasons": []}}) == "correct"
     assert o(L13, {"term": {"status": "in_force", "value": "12 months", "reasons": []}}) == "wrong"
     assert o(L13, {"term": {"status": "conflicted", "value": None, "reasons": []}}) == "withheld"
@@ -244,7 +235,9 @@ def _replay_dir(tmp_path: Path, **over) -> Path:
             return "{" + ",".join(json.dumps(k) + ":" + canon(v[k]) for k in sorted(v)) + "}"
         return json.dumps(v)
     idx = {"model": "Qwen/Qwen3.8-27B-FP8", "key_function": "context_runtime.contracts.relations:request_key", "source_run": "p5-eval-1",
-           "records": recs, "manifest_sha256": hashlib.sha256(canon(recs).encode()).hexdigest()}
+           "model_root": "Qwen/Qwen3.8-27B-FP8", "artifact_digest": "sha256:aa", "model_revision": "r1", "records": recs}
+    idx["manifest_sha256"] = hashlib.sha256(canon({k: idx[k] for k in ("model", "source_run", "model_root", "artifact_digest", "model_revision",
+                                                                        "key_function", "records")}).encode()).hexdigest()
     idx.update(over)
     (d / "index.json").write_text(json.dumps(idx))
     return d
@@ -288,7 +281,7 @@ def test_the_card_is_named_by_its_answer_and_the_decision_carries_the_resolution
     rev = SRC[SRC.index("await check('C-review'"):SRC.index("const noDecision")]
     assert "as_of: c.as_of, snapshot_id: c.snapshot_id" in rev and "fact_ref: c.fact_ref, resolution_version: c.resolution_version" in rev
     assert "none.status === 422" in rev and "other.status === 409 && refusal(other) === 'stale'" in rev
-    assert "resolution_version: c.card.resolution_version, as_of: c.card.as_of" in SRC and "'decided_at_resolution_version'" in SRC
+    assert "decisionBody(c, d)" in SRC and "'decided_at_resolution_version'" in SRC
     assert "!('resolved_context' in r0)" in SRC
 
 
@@ -342,11 +335,6 @@ def test_races_are_parallel_pairs_behind_one_barrier_and_the_guard_names_its_slo
     assert "confirmedSlots" in guard and "no confirmation and no explicit decline" in guard and "can_decide === false" in guard
 
 
-def test_verdicts_name_what_the_run_could_not_do():
-    assert "'QUALIFIED_EXCEPT_' + except.join('_AND_')" in SRC and "'HOSTED_CHECKS'" in SRC and "AA_HOSTED_RESULT_ID" in SRC
-    assert "process.env.AA_LIVE_GATE === 'host'" in SRC and "GITHUB_ACTIONS !== 'true'" in SRC
-
-
 def test_builds_are_pinned_by_their_own_manifests_and_the_fixtures_by_their_digest():
     assert "process.env.AA_BUILD_SHA256" not in SRC and "fromManifest(BUILD_MANIFEST)" in SRC and "pp.commit === fp.commit" in SRC
     assert "fixtures.json is not the one generated in this run" in SRC and "fixtures_sha256: FIXTURES_DIGEST" in SRC
@@ -361,6 +349,7 @@ def test_the_key_helper_finds_the_one_recorded_document_with_p5s_function(tmp_pa
     (pkg / "__init__.py").write_text("")
     (pkg / "relations.py").write_text(textwrap.dedent('''
         import hashlib, json
+        INFERENCE_CONFIG = {"temperature": 0, "seed": 0, "enable_thinking": False, "response_format": "json_schema/strict"}
         def request_key(*, document_sha, model_root, artifact_digest, model_revision, max_tokens, messages, response_format,
                         prompt_version="", verifier_version=""):
             return hashlib.sha256(json.dumps([document_sha, model_root, artifact_digest, model_revision, max_tokens, messages,
@@ -376,12 +365,16 @@ def test_the_key_helper_finds_the_one_recorded_document_with_p5s_function(tmp_pa
     model = {"model_root": "Qwen/Q", "artifact_digest": "a" * 64, "model_revision": "r1"}
     msgs = [{"role": "user", "content": "read s1"}]
     k = request_key(document_sha="d" * 64, max_tokens=512, messages=msgs, response_format=None, **model)
-    idx = {"key_function": "context_runtime.contracts.relations:request_key", **model,
+    idx = {"key_function": "context_runtime.contracts.relations:request_key", "model": "Qwen/Q", **model,
            "records": {k: {"file": "r1.json", "document_sha": "d" * 64}, "x" * 64: {"file": "r2.json", "document_sha": "e" * 64}}}
     (tmp_path / "index.json").write_text(json.dumps(idx))
     run = f"import sys, runpy; sys.path.insert(0, {str(tmp_path / 'site')!r}); sys.argv = ['key_helper.py', {str(tmp_path / 'index.json')!r}]; runpy.run_path({str(D / 'key_helper.py')!r}, run_name='__main__')"
-    lines = [json.dumps({"model": "Qwen/Q", "messages": msgs, "response_format": None, "max_tokens": 512}),
-             json.dumps({"model": "Qwen/Q", "messages": [{"role": "user", "content": "something else"}], "response_format": None, "max_tokens": 512})]
+    rf = {"type": "json_schema", "json_schema": {"strict": True}}
+    k = request_key(document_sha="d" * 64, max_tokens=512, messages=msgs, response_format=rf, **model)
+    idx["records"] = {k: {"file": "r1.json", "document_sha": "d" * 64}, "x" * 64: {"file": "r2.json", "document_sha": "e" * 64}}
+    (tmp_path / "index.json").write_text(json.dumps(idx))
+    same = {"model": "Qwen/Q", "response_format": rf, "max_tokens": 512, "temperature": 0, "seed": 0, "chat_template_kwargs": {"enable_thinking": False}}
+    lines = [json.dumps({**same, "messages": msgs}), json.dumps({**same, "messages": [{"role": "user", "content": "something else"}]})]
     out = subprocess.run([sys.executable, "-c", run], input="\n".join(lines) + "\n", capture_output=True, text=True, check=True).stdout.splitlines()
     assert json.loads(out[0])["ready"] == "context_runtime.contracts.relations:request_key"
     assert json.loads(out[1]) == {"key": k} and "0 recorded answers" in json.loads(out[2])["error"]
@@ -390,3 +383,106 @@ def test_the_key_helper_finds_the_one_recorded_document_with_p5s_function(tmp_pa
 def test_the_verifier_string_is_pinned():
     assert json.loads((D / "rows.json").read_text())["verifier_version"] == "verifier-qc"
     assert "ROWS.verifier_version" in SRC and SRC.count("ROWS.verifier_version") >= 2
+
+
+# ── fifth review: behaviour, not source text ──────────────────────────────────────────────────────────────────────────────────────
+@pytest.mark.skipif(not NODE, reason="needs node")
+@pytest.mark.parametrize("value,want", [("3 years", "correct"), ("36 months", "correct"), ("2 years", "wrong"), ("24 months", "wrong"),
+                                        ("1,080 days", "wrong"), ("EUR 36", "wrong")])
+def test_time_units_convert_exactly_and_nothing_else_does(value, want):
+    L13 = {"expect_kind": "answer", "figures": [{"value": "36", "unit": "months"}], "wrong_figures": ["24", "12"]}
+    assert _lib(f"L.outcomeOf({json.dumps(L13)}, {{'warranty period': {{status: 'in_force', value: {json.dumps(value)}}}}}).outcome") == want
+
+
+@pytest.mark.skipif(not NODE, reason="needs node")
+def test_weeks_convert_to_days_and_other_units_in_the_reply_are_wrong():
+    L18 = {"expect_kind": "answer", "figures": [{"value": "15", "unit": "days"}], "wrong_figures": ["60"]}
+    o = lambda v: _lib(f"L.outcomeOf({json.dumps(L18)}, {json.dumps(v)})")
+    assert o({"notice": {"status": "in_force", "value": "15 days"}})["outcome"] == "correct"
+    assert o({"notice": {"status": "in_force", "value": "2 weeks"}})["outcome"] == "wrong"             # 14 days
+    assert o({"notice": {"status": "in_force", "value": "2 months"}})["outcome"] == "wrong"            # no exact conversion
+    r = o({"notice": {"status": "in_force", "value": "60 days"}})
+    assert r["outcome"] == "wrong" and r["matchedWrong"] == ["notice=60 days"]                          # reported as one of wrong_figures
+    assert o({"notice": {"status": "in_force", "value": "15 days"}, "fee": {"status": "in_force", "value": "USD 99"}})["outcome"] == "wrong"
+
+
+@pytest.mark.skipif(not NODE, reason="needs node")
+def test_a_deleted_slot_is_scored_against_an_expected_deletion():
+    gone = {"late fee": {"status": "deleted", "value": "deleted"}}
+    assert _lib(f"L.outcomeOf({{expect_kind: 'answer', expect_deleted: true, figures: []}}, {json.dumps(gone)}).outcome") == "correct"
+    assert _lib(f"L.outcomeOf({{expect_kind: 'answer', figures: [{{value: '500', unit: 'USD'}}]}}, {json.dumps(gone)}).outcome") == "wrong"
+    assert _lib(f"L.outcomeOf({{expect_kind: 'answer', expect_deleted: true, figures: []}}, {{fee: {{status: 'in_force', value: 'USD 500'}}}}).outcome") == "wrong"
+
+
+@pytest.mark.skipif(not NODE, reason="needs node")
+def test_the_verdict_and_the_ci_gate_agree():
+    v = lambda **k: _lib(f"L.verdictOf({json.dumps({'mode': 'qualify', 'reasons': [], 'hostGate': False, 'hostedUncovered': False, 'mechanicsFailed': False, **k})})")
+    assert v() == "QUALIFIED" and v(reasons=["x"]) == "NOT QUALIFIED" and v(hostGate=True) == "QUALIFIED_EXCEPT_LIVE_GATE"
+    assert v(hostGate=True, hostedUncovered=True) == "QUALIFIED_EXCEPT_LIVE_GATE_AND_HOSTED_CHECKS" and v(mode="dryrun") == "MECHANICS OK"
+    wf = (ROOT / ".github/workflows/desktop-candidate-acceptance.yml").read_text()
+    i = wf.index("parts = v[len(")
+    body = wf[wf.rfind("\n", 0, i) + 1:wf.index("sys.exit(0 if ok else 1)")]
+    for verdict in ["QUALIFIED", "QUALIFIED_EXCEPT_LIVE_GATE", "QUALIFIED_EXCEPT_HOSTED_CHECKS", "QUALIFIED_EXCEPT_LIVE_GATE_AND_HOSTED_CHECKS",
+                    "QUALIFIED_EXCEPT_", "QUALIFIED_EXCEPT_LIVE_GATE_AND_", "QUALIFIED_EXCEPT_LIVE_GATE_AND_LIVE_GATE", "QUALIFIED_EXCEPT_FOO",
+                    "QUALIFIED ", "qualified", "NOT QUALIFIED"]:
+        ns = {"v": verdict}
+        exec(textwrap.dedent(body).strip(), ns)                                                     # the CI step's own code
+        assert ns["ok"] == _lib(f"L.ciAccepts({json.dumps(verdict)})"), verdict
+
+
+@pytest.mark.skipif(not NODE, reason="needs node")
+def test_a_hosted_result_covers_hosted_rows_only_when_pinned_passed_and_the_same_app():
+    ours = {"commit": "c" * 40, "version": "0.1.10"}
+    good = {"results": [{"id": "C-unauthorized-person", "status": "PASS"}], "builds": {"production": {"pinned": ours}}}
+    def cov(res, pin="same", rows=("C-unauthorized-person",), mine=ours):
+        b = json.dumps(res)
+        sha = hashlib.sha256(b.encode()).hexdigest() if pin == "same" else pin
+        return _lib(f"L.hostedCoverage(Buffer.from({json.dumps(b)}), {json.dumps(sha)}, (x) => createHash('sha256').update(x).digest('hex'), {json.dumps(list(rows))}, {json.dumps(mine)})")
+    assert cov(good) == ""
+    assert "pinned sha256" in cov(good, pin="") and "does not match" in cov(good, pin="0" * 64)
+    assert "did not pass" in cov({**good, "results": [{"id": "C-unauthorized-person", "status": "UNSUPPORTED"}]})
+    assert "another app" in cov({**good, "builds": {"production": {"pinned": {**ours, "commit": "d" * 40}}}})
+    assert "no hosted result" in _lib("L.hostedCoverage(null, 'a', (x) => x, [], null)")
+
+
+@pytest.mark.skipif(not NODE, reason="needs node")
+def test_live_answers_are_credited_only_for_qwen_chat_completions():
+    c = lambda st, url, body, q="Qwen/Q": _lib(f"L.liveCreditable({st}, {json.dumps(url)}, {json.dumps(body)}, {json.dumps(q)})")
+    assert c(200, "/v1/chat/completions", json.dumps({"model": "Qwen/Q"})) is True
+    assert c(200, "/v1/chat/completions", json.dumps({"model": "grok-4"})) is False
+    assert c(200, "/v1/models", json.dumps({"model": "Qwen/Q"})) is False and c(500, "/v1/chat/completions", json.dumps({"model": "Qwen/Q"})) is False
+    assert c(200, "/v1/chat/completions", "not json") is False and c(200, "/v1/chat/completions", json.dumps({"model": "Qwen/Q"}), "") is False
+
+
+@pytest.mark.skipif(not NODE, reason="needs node")
+def test_the_replay_digest_covers_its_identity_and_the_decision_carries_the_resolution():
+    idx = {"model": "Qwen/Q", "source_run": "s", "model_root": "r", "artifact_digest": "a", "model_revision": "v", "key_function": "k", "records": {"x": {"file": "f"}}}
+    d = lambda i: _lib(f"L.replayManifestDigest({json.dumps(i)}, (x) => createHash('sha256').update(x).digest('hex'))")
+    base = d(idx)
+    for k in ("model", "source_run", "model_root", "artifact_digest", "model_revision", "key_function"):
+        assert d({**idx, k: "other"}) != base, k
+    assert base == hashlib.sha256(json.dumps(idx, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()).hexdigest()
+    body = _lib("L.decisionBody({slot: 's', candidate: 'c', card: {digest: 'd', fact_ref: 'f', resolution_version: 'r', as_of: '2026-12-06'}}, 'confirm')")
+    assert body == {"project": "main", "slot": "s", "candidate": "c", "decision": "confirm", "digest": "d", "fact_ref": "f", "resolution_version": "r", "as_of": "2026-12-06"}
+
+
+def test_the_key_helper_refuses_a_request_outside_the_recorded_configuration(tmp_path):
+    pkg = tmp_path / "site" / "context_runtime" / "contracts"
+    pkg.mkdir(parents=True)
+    (tmp_path / "site" / "context_runtime" / "__init__.py").write_text("")
+    (pkg / "__init__.py").write_text("")
+    (pkg / "relations.py").write_text(textwrap.dedent('''
+        INFERENCE_CONFIG = {"temperature": 0, "seed": 0, "enable_thinking": False, "response_format": "json_schema/strict"}
+        def request_key(*, document_sha, model_root, artifact_digest, model_revision, max_tokens, messages, response_format, prompt_version="", verifier_version=""):
+            return document_sha
+    '''))
+    idx = {"key_function": "context_runtime.contracts.relations:request_key", "model": "Qwen/Q", "model_root": "r", "artifact_digest": "a",
+           "model_revision": "v", "records": {"d" * 64: {"file": "r1.json", "document_sha": "d" * 64}}}
+    (tmp_path / "index.json").write_text(json.dumps(idx))
+    ok = {"model": "Qwen/Q", "messages": [], "max_tokens": 9, "temperature": 0, "seed": 0, "chat_template_kwargs": {"enable_thinking": False},
+          "response_format": {"type": "json_schema", "json_schema": {"strict": True}}}
+    reqs = [ok, {**ok, "temperature": 0.7}, {**ok, "seed": 1}, {**ok, "chat_template_kwargs": {"enable_thinking": True}}, {**ok, "model": "grok"},
+            {**ok, "response_format": {"type": "json_object"}}]
+    run = f"import sys, runpy; sys.path.insert(0, {str(tmp_path / 'site')!r}); sys.argv = ['key_helper.py', {str(tmp_path / 'index.json')!r}]; runpy.run_path({str(D / 'key_helper.py')!r}, run_name='__main__')"
+    out = [json.loads(x) for x in subprocess.run([sys.executable, "-c", run], input="\n".join(map(json.dumps, reqs)) + "\n", capture_output=True, text=True, check=True).stdout.splitlines()[1:]]
+    assert out[0] == {"key": "d" * 64} and all("not the recorded configuration" in o.get("error", "") for o in out[1:]), out

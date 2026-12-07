@@ -104,5 +104,9 @@
  "da4_baseline_sha256": null,
  "da4_baseline_sha256_why": "The sha256 of P5's D-A4 baseline file, committed here once P5 writes it. A run's AA_DA4_BASELINE_SHA256 must equal it; while it is null P-aggregate fails.",
  "verifier_version": "verifier-qc",
- "verifier_version_why": "Context Runtime's VERIFIER_VERSION at the qualified heads (runtime-contracts #55 eb10e31e, context-runtime #117 509ff34f); every fact and record must name it."
+ "verifier_version_why": "Context Runtime's VERIFIER_VERSION at the qualified heads (runtime-contracts #55 eb10e31e, context-runtime #117 509ff34f); every fact and record must name it.",
+ "replay_manifest_sha256": null,
+ "replay_manifest_sha256_why": "The manifest digest of P5's recorded replay (identity fields and records, lib.mjs replayManifestDigest), committed here once P5 publishes the recordings; AA_MODEL_REPLAY_MANIFEST must equal it in qualify.",
+ "guard_decline_codes": [],
+ "guard_decline_codes_why": "Refusal codes of the card route that mean the app declines to offer a confirmation for a guarded figure. None is named by P3a yet: only can_decide false counts."
 }
