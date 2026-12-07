@@ -1,6 +1,6 @@
 {
   "as_of": "2026-12-06",
-  "binding": "d6196b35cce4673c51c033dde67ad0b2b183684a5ffdf9a523cf929093b4dd85",
+  "binding": "4f36e3cf4154edcf2c805f91a989e5d035b36429234db947d27182dc8a834e16",
   "can_decide": true,
   "candidate_ref": "reg:reg-1/A2.txt@68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4#p1#c1",
   "checks": {
@@ -10,7 +10,7 @@
         "kind": "candidate",
         "label": "candidate",
         "ref": "reg:reg-1/A2.txt@68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4#p1#c1",
-        "resolution_version": "033fa39afe76410e7857698da687a9419656066c4e8e6d241d7752899f3b23d2",
+        "resolution_version": "fa9f5ecbf7ad923e157194fe020962e0bfa61217449e31dadf27e21d02a1eec4",
         "value": {
           "amount_minor": 1500000,
           "currency": "USD",
@@ -33,7 +33,7 @@
     ]
   },
   "content_hash": "rcv1:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-  "digest": "7e4562cf82d6d12fdd28512dcbaaeb98549b4e0c9b4868e6868d14a6f4f67f0e",
+  "digest": "a437a60d05b9713db5ec63ab85afb0002d48abbc4aa0dc0b112c63ae778f8555",
   "document_version": "68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4",
   "documents": [
     "68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4"
@@ -44,9 +44,9 @@
   "item": {
     "content_hash": "rcv1:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
     "extractor": {
-      "id": "<volatile>",
+      "id": "qwen-local",
       "kind": "model",
-      "version": "p5-relations-1"
+      "version": "relations-proposer"
     },
     "kind": "change",
     "ref": "reg:reg-1/A2.txt@68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4#p1#c1",
@@ -73,12 +73,12 @@
     "verification": "proposed"
   },
   "model": {
-    "id": "<volatile>",
+    "id": "qwen-local",
     "kind": "model",
-    "version": "p5-relations-1"
+    "version": "relations-proposer"
   },
   "relation": null,
-  "resolution_version": "033fa39afe76410e7857698da687a9419656066c4e8e6d241d7752899f3b23d2",
+  "resolution_version": "fa9f5ecbf7ad923e157194fe020962e0bfa61217449e31dadf27e21d02a1eec4",
   "schema": "aos.fact-candidate-card/v1",
   "sentence": "The recurring monthly charge is USD 15,000.",
   "slot": "Monthly Fee",
@@ -105,6 +105,6 @@
   "verification": "proposed",
   "verifier": {
     "name": "Context Runtime deterministic verifier",
-    "version": "context-runtime 0.6.0"
+    "version": "context-runtime-g-p-g"
   }
 }

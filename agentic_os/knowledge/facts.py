@@ -28,6 +28,7 @@ import datetime as _dt
 import logging
 import os
 import re
+import unicodedata
 import shutil
 import threading
 from collections import OrderedDict
@@ -46,13 +47,33 @@ MAX_READERS = 32
 PROPOSER: Any = None
 
 
+_VERSION_LETTERS = "ghijlnpqrs"                                 # one letter per digit: no digit, no number word, no hex
+
+
+def digit_free_version(version: str) -> str:
+    """A version written without digits (runtime-contracts' strict free text): each digit one letter (``ghijlnpqrs`` for 0..9), any
+    other separator ``-``. ``0.6.0`` -> ``g-p-g``."""
+    out = "".join(_VERSION_LETTERS[int(ch)] if ch.isdigit() else (ch if ch.isalpha() else "-") for ch in str(version))
+    return re.sub(r"-+", "-", out).strip("-")
+
+
+def has_digit(text: Any) -> bool:
+    return any(unicodedata.category(ch) in ("Nd", "No", "Nl") for ch in str(text or ""))
+
+
 def verifier_version() -> str:
     """The version of what verified and resolved the facts (Context Runtime), bound into every person's confirmation: a confirmation made
-    under another version is stale (owner decision D-A7)."""
-    C = _contracts()[0]
-    import context_runtime                                      # the package's own version string; nothing else of it
-    return f"context-runtime {getattr(context_runtime, '__version__', '?')}"
-
+    under another version is stale (owner decision D-A7). Digit-free: Context Runtime's own ``VERIFIER_VERSION`` when it publishes one,
+    else ``context-runtime-`` and its package version written without digits (:func:`digit_free_version`)."""
+    try:
+        from context_runtime import contracts as _crc
+        published = getattr(_crc, "VERIFIER_VERSION", None)
+        if isinstance(published, str) and published and not has_digit(published):
+            return published
+        import context_runtime                                  # the package's own version string; nothing else of it
+        return "context-runtime-" + digit_free_version(getattr(context_runtime, "__version__", "") or "unknown")
+    except Exception:                                          # noqa: BLE001 - absent: no version anything was verified under
+        return ""
 
 def document_answers_enabled(env: Optional[Dict[str, str]] = None) -> bool:
     """Off unless ``AGENTIC_OS_DOCUMENT_ANSWERS`` is ``1`` / ``true`` / ``yes``."""
@@ -303,8 +324,10 @@ def resolve(indexer: Any, readable: Sequence[Tuple[Any, str, str]], question: An
 
 
 def approved_verifier() -> str:
-    """The verifier version this installation accepts decisions from (configuration: the Context Runtime it ships)."""
-    return verifier_version()
+    """The verifier version this installation accepts decisions from (configuration: the Context Runtime it ships). A version with a
+    digit is never approved (runtime-contracts' strict free text): "" then, and every decision is withheld."""
+    v = verifier_version()
+    return "" if has_digit(v) else v
 
 
 def from_response(response: Any, verifier_version: Optional[str] = None, *, texts: Optional[Dict[Tuple[str, str], str]] = None,
@@ -385,6 +408,22 @@ def validate_context(ctx: Any) -> None:
 def _path_of(locator: str) -> str:
     """``<path>#c<start>-<end>`` (Context Runtime's span locator) -> ``<path>``."""
     return locator.rsplit("#c", 1)[0] if "#c" in locator else locator
+
+
+def evidence_span(ev: Any) -> Optional[Tuple[str, int, int]]:
+    """Where an evidence item lies in its document: ``(path, start, end)``. From the item's controlling text (runtime-contracts #55 v2:
+    ``EvidenceText`` start/end, the authority) when it has one, its document path being the locator before ``#``; otherwise from a
+    pre-v2 locator ``path#cSTART-END``. ``ev``: an ``EvidenceItem`` or a wire/summary dict. None: no position."""
+    if isinstance(ev, dict):
+        text, locator = ev.get("text"), str((ev.get("span") or {}).get("locator") or "")
+        start, end = ((text or {}).get("start"), (text or {}).get("end")) if isinstance(text, dict) else (None, None)
+    else:
+        t = getattr(ev, "text", None)
+        locator = str(getattr(getattr(ev, "span", None), "locator", "") or "")
+        start, end = (getattr(t, "start", None), getattr(t, "end", None)) if t is not None else (None, None)
+    if isinstance(start, int) and isinstance(end, int) and not isinstance(start, bool) and locator:
+        return locator.split("#", 1)[0], start, end
+    return span_of(locator)
 
 
 def span_of(locator: str) -> Optional[Tuple[str, int, int]]:

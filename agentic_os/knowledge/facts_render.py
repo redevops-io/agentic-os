@@ -30,7 +30,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from agentic_os.quoting import quoted
 
 from .answer import Line, lines_of
-from .facts import FactsUnavailable, Resolution, span_of
+from .facts import FactsUnavailable, Resolution, evidence_span
 
 #: words of a question and of a slot label: only to order which deciding clauses are quoted in full (never a status)
 _WORDS = re.compile(r"[^\W\d_]+")
@@ -171,7 +171,7 @@ def fact_sentence(f: Any, verdict: Any = None, as_of: str = "", reason: str = ""
         where = ""
         if ctrl:
             ev = _evidence(f, ctrl[0].get("ref"))
-            sp = span_of(ev.span.locator) if ev is not None else None
+            sp = evidence_span(ev) if ev is not None else None
             where = f" (from {quoted(_file(sp[0]))})" if sp else ""
         conf = confirmation(f, verdict)
         if conf["state"] == "confirmed_by_person":
@@ -183,7 +183,7 @@ def fact_sentence(f: Any, verdict: Any = None, as_of: str = "", reason: str = ""
     cands = []
     for e in verdict.entries("candidate"):
         ev = _evidence(f, e.get("ref"))
-        sp = span_of(ev.span.locator) if ev is not None else None
+        sp = evidence_span(ev) if ev is not None else None
         v = (e.get("value") or {}).get("raw") if isinstance(e.get("value"), dict) else None
         if v:
             cands.append(f"{v}" + (f" (from {quoted(_file(sp[0]))})" if sp else ""))
@@ -201,13 +201,15 @@ def _wire(obj: Any) -> Any:
 
 def _evidence_summary(e: Any) -> Dict[str, Any]:
     """Where an evidence item was read and how it was verified (never its status or value: those come from the decision)."""
-    sp = span_of(e.span.locator)
+    sp = evidence_span(e)
     return {"confirmation": _wire(getattr(e, "confirmation", None)),
             "ref": e.ref, "role": e.role.value, "verification": e.verification.value,
             "extractor": {"kind": e.extractor.kind.value, "id": e.extractor.id, "version": e.extractor.version},
             "file": sp[0] if sp else "", "effective_from": e.effective_from,
             "registration": getattr(getattr(e, "scope", None), "subject", ""), "source_version": getattr(e, "source_version", ""),
-            "content_hash": getattr(e, "content_hash", ""), "span": {"locator": e.span.locator, "quote_hash": getattr(e.span, "quote_hash", "")}}
+            "content_hash": getattr(e, "content_hash", ""), "span": {"locator": e.span.locator, "quote_hash": getattr(e.span, "quote_hash", "")},
+            # where its controlling text lies (v2: the authority for its position; offsets only, never the text, which states the value)
+            **({"text": {"start": e.text.start, "end": e.text.end}} if getattr(e, "text", None) is not None else {})}
 
 
 def confirmation(f: Any, verdict: Any = None) -> Dict[str, Any]:
@@ -276,7 +278,7 @@ def _current_binding(f: Any, v: Any, texts: Dict[Any, str]) -> Optional[str]:
     ev = next((e for e in f.evidence if e.role.value == "controlling" and e.verification.value == "verified_human"), None)
     if ev is None or value is None:
         return None
-    sp = span_of(ev.span.locator)
+    sp = evidence_span(ev)
     text = texts.get((ev.scope.subject, sp[0])) if sp else None
     if text is None and SOURCE_VERIFIER is not None:
         if not SOURCE_VERIFIER(ev):                             # Context Runtime's source verifier attests the evidence (P5)
@@ -378,7 +380,7 @@ def render(resolution: Resolution, passages: Sequence[Any], shown: Optional[Dict
     spans: Dict[Tuple[str, str], List[Tuple[int, int, str, str]]] = {}
     for f in ctx.facts:
         for e in f.evidence:
-            sp = span_of(e.span.locator)
+            sp = evidence_span(e)
             if sp is not None:
                 spans.setdefault((e.scope.subject, sp[0]), []).append((sp[1], sp[2], f.slot.ref, e.ref))
     sources = dict(sources or {})
@@ -485,7 +487,7 @@ def render(resolution: Resolution, passages: Sequence[Any], shown: Optional[Dict
             if out.added >= MAX_ADDED or priority(f) > 1:
                 break
             ev = _evidence(f, e.get("ref"))
-            sp = span_of(ev.span.locator) if ev is not None else None
+            sp = evidence_span(ev) if ev is not None else None
             if sp is None:
                 continue
             path, a, b = sp

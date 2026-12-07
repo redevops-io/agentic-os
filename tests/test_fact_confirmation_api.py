@@ -49,7 +49,7 @@ def _fact(status: str = "unresolved", verification: str = "proposed", sentence: 
                            GM.CoverageRecord(REG, SHA, "x-contracts.changes", "complete")), True)
     value = parse_money("USD 15,000")
     loc = f"{PATH}#c{A}-{B}"
-    model = GM.Extractor("model", "qwen-local", "p5-relations-1")
+    model = GM.Extractor("model", "qwen-local", "relations-proposer")
     cand = RV.EvidenceItem(CAND, "candidate", status, "change", scope, REG, SHA, _hash("d"), EvidenceSpan.of_quote(loc, sentence), model,
                            verification, value)
     slot = RV.SlotRef(FAM, "monthly fee", "Monthly Fee")
@@ -125,7 +125,7 @@ def test_the_card_shows_the_sentence_document_slot_value_model_verifier_and_chec
     assert r.status_code == 200, r.text
     c = r.json()
     assert c["sentence"] == SENTENCE and c["file"] == PATH and c["slot"] == "Monthly Fee" and c["value"] == "USD 15,000"
-    assert c["model"] == {"kind": "model", "id": "qwen-local", "version": "p5-relations-1"} and c["verification"] == "proposed"
+    assert c["model"] == {"kind": "model", "id": "qwen-local", "version": "relations-proposer"} and c["verification"] == "proposed"
     assert "verifier" in c and c["checks"]["status"] == "unresolved" and c["checks"]["uncertainty"] == ["proposed_only"]
     # the documents the decision was resolved from (its inputs), and the decision it is bound to
     assert c["documents"] == [SHA] and len(c["digest"]) == 64 and c["can_decide"] is True

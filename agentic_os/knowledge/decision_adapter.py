@@ -115,6 +115,9 @@ def present(envelope: Any, verifier_version: Optional[str] = None, confirmation_
     ``decision.presentable_value``. Any error withholds the whole response; nothing is rendered past it."""
     if isinstance(envelope, dict) and set(envelope) - {"schema", "contract_version", "context", "decisions"}:
         return Presented("malformed", {}, envelope)            # nothing travels beside the envelope's own members
+    from .facts import has_digit
+    if verifier_version is not None and (not verifier_version or has_digit(verifier_version)):
+        return Presented("unsupported_version", {}, envelope if isinstance(envelope, dict) else None)   # versions are digit-free
     try:
         D, V = _rc()
     except ImportError:                                        # a runtime-contracts without the resolution contract: no fallback
@@ -161,6 +164,10 @@ def present(envelope: Any, verifier_version: Optional[str] = None, confirmation_
         raw_d = [x for x in (envelope.get("decisions") or []) if isinstance(x, dict) and x.get("fact_ref") == ref]
         if v is not None and (len(raw_d) != 1 or not _entries_cover(raw_d[0], fact, envelope)):   # the decision as SENT, not as re-read    # every line label must come from a bound entry, for all evidence
             v, value, reasons = None, None, ("contradictory_status",) + reasons
+        # the versions a decision was resolved under are digit-free (runtime-contracts' strict free text); one with a digit is not presented
+        ins = (dw or {}).get("inputs") or {}
+        if value is not None and any(has_digit(ins.get(k)) for k in ("extractor_version", "linker_version", "verifier_version")):
+            value, reasons = None, ("unsupported_version",) + reasons
         # the approved verifier (configuration): a decision resolved under another verifier is not presented
         if value is not None and verifier_version is not None and ((dw or {}).get("inputs") or {}).get("verifier_version") != verifier_version:
             value, reasons = None, ("stale_confirmation" if (dw or {}).get("confirmations") else "unsupported_version",) + reasons

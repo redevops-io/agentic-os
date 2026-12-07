@@ -37,7 +37,7 @@ import json
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Protocol, Sequence
 
-from .facts import span_of
+from .facts import evidence_span
 
 CARD_SCHEMA = "aos.fact-candidate-card/v1"
 QUOTE_MAX = 1200
@@ -123,7 +123,7 @@ def _sentence(texts: Dict[Any, str], ev: Dict[str, Any]) -> str:
     """The text of the candidate's span exactly as the indexed document has it, or "" when it no longer re-grounds."""
     from runtime_contracts.graph import EvidenceSpan
     span = ev.get("span") or {}
-    sp = span_of(str(span.get("locator") or ""))
+    sp = evidence_span(ev)
     if sp is None:
         return ""
     path, a, b = sp

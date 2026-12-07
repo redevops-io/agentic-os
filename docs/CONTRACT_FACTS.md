@@ -172,6 +172,15 @@ An approval reference is `fact-approval-` followed by the audit receipt id, writ
 digit, no hex and no number word, as runtime-contracts' strict free-text rule requires. It maps one-to-one to the receipt id, so the
 audit records keep their ids.
 
+### Ready for the final #55 contract
+
+* Versions are digit-free, as runtime-contracts' strict free-text rule requires. The approved verifier is Context Runtime's own
+  `VERIFIER_VERSION` when it publishes one; otherwise it is `context-runtime-` followed by its package version written one letter per
+  digit (`g h i j l n p q r s` for 0 to 9; `0.6.0` becomes `g-p-g`). A verifier, extractor or linker version that contains a digit is
+  never approved, and its decision is withheld (`unsupported_version`).
+* A passage's position comes from the evidence item's controlling text (`EvidenceText` start and end) when it has one. Only a pre-v2
+  locator `path#cSTART-END` is parsed (`facts.evidence_span`).
+
 ## Fault injection (test builds only)
 
 `agentic_os/knowledge/test_faults.py` makes answers fail as `timeout` or `not_processed`, for the installed-app harness. It works only

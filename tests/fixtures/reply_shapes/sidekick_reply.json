@@ -13,9 +13,9 @@
     "count": 0,
     "dismissals": 0,
     "notes": [],
-    "read_at": "<volatile>",
+    "read_at": 1796601600.0,
     "reason": "",
-    "sentence": "From this app, at <time> UTC: nothing is waiting for you in Approvals.",
+    "sentence": "From this app, at 00:00:00 UTC: nothing is waiting for you in Approvals.",
     "state": "ok"
   },
   "citations": [
@@ -42,7 +42,7 @@
               "fact_ref": "fam:cccccccccccccccc#slot:monthly fee",
               "note": "Monthly Fee: a candidate, not a current value",
               "ref": "reg:reg-1/A2.txt@68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4#p1#c1",
-              "resolution_version": "033fa39afe76410e7857698da687a9419656066c4e8e6d241d7752899f3b23d2",
+              "resolution_version": "fa9f5ecbf7ad923e157194fe020962e0bfa61217449e31dadf27e21d02a1eec4",
               "slot": "Monthly Fee",
               "status": "candidate"
             }
@@ -86,7 +86,7 @@
             }
           ],
           "reasons": [],
-          "verifier_version": "context-runtime 0.6.0"
+          "verifier_version": "context-runtime-g-p-g"
         },
         "analysis_complete": true,
         "as_of": "2026-12-06",
@@ -96,7 +96,7 @@
             "kind": "candidate",
             "label": "candidate",
             "ref": "reg:reg-1/A2.txt@68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4#p1#c1",
-            "resolution_version": "033fa39afe76410e7857698da687a9419656066c4e8e6d241d7752899f3b23d2",
+            "resolution_version": "fa9f5ecbf7ad923e157194fe020962e0bfa61217449e31dadf27e21d02a1eec4",
             "value": {
               "amount_minor": 1500000,
               "currency": "USD",
@@ -112,7 +112,7 @@
             "kind": "citation",
             "label": "unresolved",
             "ref": "reg:reg-1/A2.txt@68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4#p1#c1",
-            "resolution_version": "033fa39afe76410e7857698da687a9419656066c4e8e6d241d7752899f3b23d2"
+            "resolution_version": "fa9f5ecbf7ad923e157194fe020962e0bfa61217449e31dadf27e21d02a1eec4"
           }
         ],
         "completeness": {
@@ -136,9 +136,9 @@
               "content_hash": "rcv1:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
               "effective_from": "",
               "extractor": {
-                "id": "<volatile>",
+                "id": "qwen-local",
                 "kind": "model",
-                "version": "p5-relations-1"
+                "version": "relations-proposer"
               },
               "file": "A2.txt",
               "ref": "reg:reg-1/A2.txt@68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4#p1#c1",
@@ -165,9 +165,9 @@
             "content_hash": "rcv1:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
             "effective_from": "",
             "extractor": {
-              "id": "<volatile>",
+              "id": "qwen-local",
               "kind": "model",
-              "version": "p5-relations-1"
+              "version": "relations-proposer"
             },
             "file": "A2.txt",
             "ref": "reg:reg-1/A2.txt@68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4#p1#c1",
@@ -189,7 +189,7 @@
         "reasons": [
           "proposed_only"
         ],
-        "resolution_version": "033fa39afe76410e7857698da687a9419656066c4e8e6d241d7752899f3b23d2",
+        "resolution_version": "fa9f5ecbf7ad923e157194fe020962e0bfa61217449e31dadf27e21d02a1eec4",
         "slot": "Monthly Fee",
         "slot_ref": "fam:cccccccccccccccc#slot:monthly fee",
         "status": "unresolved",
@@ -198,7 +198,7 @@
         ],
         "value": null,
         "value_wire": null,
-        "verifier_version": "context-runtime 0.6.0",
+        "verifier_version": "context-runtime-g-p-g",
         "withheld_reason": ""
       }
     ],
@@ -262,7 +262,7 @@
               }
             ],
             "reasons": [],
-            "verifier_version": "context-runtime 0.6.0"
+            "verifier_version": "context-runtime-g-p-g"
           },
           "as_of": "2026-12-06",
           "basis": [],
@@ -298,9 +298,9 @@
             {
               "content_hash": "rcv1:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
               "extractor": {
-                "id": "<volatile>",
+                "id": "qwen-local",
                 "kind": "model",
-                "version": "p5-relations-1"
+                "version": "relations-proposer"
               },
               "kind": "change",
               "ref": "reg:reg-1/A2.txt@68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4#p1#c1",
@@ -378,7 +378,7 @@
             "kind": "candidate",
             "label": "candidate",
             "ref": "reg:reg-1/A2.txt@68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4#p1#c1",
-            "resolution_version": "033fa39afe76410e7857698da687a9419656066c4e8e6d241d7752899f3b23d2",
+            "resolution_version": "fa9f5ecbf7ad923e157194fe020962e0bfa61217449e31dadf27e21d02a1eec4",
             "value": {
               "amount_minor": 1500000,
               "currency": "USD",
@@ -394,7 +394,7 @@
             "kind": "citation",
             "label": "unresolved",
             "ref": "reg:reg-1/A2.txt@68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4#p1#c1",
-            "resolution_version": "033fa39afe76410e7857698da687a9419656066c4e8e6d241d7752899f3b23d2"
+            "resolution_version": "fa9f5ecbf7ad923e157194fe020962e0bfa61217449e31dadf27e21d02a1eec4"
           }
         ],
         "confirmations": [],
@@ -406,15 +406,15 @@
           "documents": [
             "68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4"
           ],
-          "extractor_version": "context-runtime 0.6.0",
-          "linker_version": "context-runtime 0.6.0",
-          "verifier_version": "context-runtime 0.6.0"
+          "extractor_version": "context-runtime-g-p-g",
+          "linker_version": "context-runtime-g-p-g",
+          "verifier_version": "context-runtime-g-p-g"
         },
         "presentable_current": false,
         "reasons": [
           "proposed_only"
         ],
-        "resolution_version": "033fa39afe76410e7857698da687a9419656066c4e8e6d241d7752899f3b23d2",
+        "resolution_version": "fa9f5ecbf7ad923e157194fe020962e0bfa61217449e31dadf27e21d02a1eec4",
         "schema": "aos.fact-decision/v1",
         "snapshot_id": "rcv1:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
         "status": "unresolved"
@@ -422,7 +422,7 @@
     ],
     "schema": "aos.resolution-response/v1"
   },
-  "text": "From this app, at <time> UTC: nothing is waiting for you in Approvals.\nOnly that sentence says what is happening in the app (and only about approvals). Whatever is quoted below comes from your files, or was chosen by a model from them; it is not the app speaking.\n\nFrom your documents: the closest passages are quoted under \"Where this comes from\", exactly as your files have them. I cannot tell from them alone that they answer your question.\n\nChecked against the later documents in the folders you registered, as of 2026-12-06 (a quoted line that a later document replaced is marked, and is not the current value):\nMonthly Fee: no current value is given as of 2026-12-06 (proposed_only). Candidates, not current values: USD 15,000 (from “A2.txt”).",
+  "text": "From this app, at 00:00:00 UTC: nothing is waiting for you in Approvals.\nOnly that sentence says what is happening in the app (and only about approvals). Whatever is quoted below comes from your files, or was chosen by a model from them; it is not the app speaking.\n\nFrom your documents: the closest passages are quoted under \"Where this comes from\", exactly as your files have them. I cannot tell from them alone that they answer your question.\n\nChecked against the later documents in the folders you registered, as of 2026-12-06 (a quoted line that a later document replaced is marked, and is not the current value):\nMonthly Fee: no current value is given as of 2026-12-06 (proposed_only). Candidates, not current values: USD 15,000 (from “A2.txt”).",
   "topic": "Your documents",
   "verdict": {
     "facts": {
@@ -431,7 +431,7 @@
         "reasons": [
           "proposed_only"
         ],
-        "resolution_version": "033fa39afe76410e7857698da687a9419656066c4e8e6d241d7752899f3b23d2"
+        "resolution_version": "fa9f5ecbf7ad923e157194fe020962e0bfa61217449e31dadf27e21d02a1eec4"
       }
     },
     "withheld_all": null

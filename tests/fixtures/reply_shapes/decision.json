@@ -1,23 +1,23 @@
 {
   "record": {
-    "approval_ref": "<volatile>",
-    "approval_token": "<volatile>",
-    "at": "<volatile>",
-    "binding": "d6196b35cce4673c51c033dde67ad0b2b183684a5ffdf9a523cf929093b4dd85",
+    "approval_ref": "fact-approval-gggggggggggggggggggggggggggggggk",
+    "approval_token": "eyJhcHByb3ZlciI6ImxvY2FsLW93bmVyIiwiY2FwYWJpbGl0eSI6Imtub3dsZWRnZS5mYWN0X2NvbmZpcm1hdGlvbiIsImV4cCI6MjExMTk2MTYwMC4wLCJpbnB1dHNfc2hhMjU2IjoiMzA4MGZkNDExN2MxMDQ1MmM4Nzc3ZGU5MDA0YjAyN2YxZWRhNzEwOTExMDAwMWNiZWQ3MjY0Yzg0YzI3OTMwNiIsIm1hcmtlciI6eyJieSI6ImxvY2FsLW93bmVyIiwiZGVjaXNpb24iOiJjb25maXJtIn0sIm1pc3Npb25faWQiOm51bGwsIm5vZGVfaWQiOm51bGwsIm5vbmNlIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDIiLCJvcGVyYXRvciI6ImxvY2FsLW93bmVyIiwidGVuYW50IjoibG9jYWwifQ.pO6iKw28RttFda-ZOCbSh4L1KvvlaOwAogrTLTmAjp8",
+    "at": "2026-12-07T00:00:00Z",
+    "binding": "4f36e3cf4154edcf2c805f91a989e5d035b36429234db947d27182dc8a834e16",
     "candidate_ref": "reg:reg-1/A2.txt@68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4#p1#c1",
     "decision": "confirm",
-    "digest": "7e4562cf82d6d12fdd28512dcbaaeb98549b4e0c9b4868e6868d14a6f4f67f0e",
+    "digest": "a437a60d05b9713db5ec63ab85afb0002d48abbc4aa0dc0b112c63ae778f8555",
     "documents": [
       "68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4"
     ],
     "fact_ref": "fam:cccccccccccccccc#slot:monthly fee",
     "family": "fam:cccccccccccccccc",
     "file": "A2.txt",
-    "id": "<volatile>",
+    "id": "fc-00000000000000000000000000000003",
     "person": "local-owner",
     "relation": null,
-    "resolution_version": "033fa39afe76410e7857698da687a9419656066c4e8e6d241d7752899f3b23d2",
-    "runtime": "<volatile>",
+    "resolution_version": "fa9f5ecbf7ad923e157194fe020962e0bfa61217449e31dadf27e21d02a1eec4",
+    "runtime": "not_handed_over: Context Runtime has no confirmation API in this build",
     "schema": "agentic-os.fact-decision-record/v1",
     "slot_ref": "fam:cccccccccccccccc#slot:monthly fee",
     "span": {
@@ -27,6 +27,6 @@
     "state": "active",
     "tenant": "local",
     "value": "USD 15,000",
-    "verifier_version": "context-runtime 0.6.0"
+    "verifier_version": "context-runtime-g-p-g"
   }
 }

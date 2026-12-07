@@ -38,7 +38,7 @@ def sha_of(text):
 
 
 SHA1, SHA2 = sha_of(DOC), sha_of(DOC2)
-MODEL = GM.Extractor("model", "qwen-local", "p5-relations-1")
+MODEL = GM.Extractor("model", "qwen-local", "relations-proposer")
 RULE = GM.Extractor("rule", "context-runtime", "1")
 Q = "What Monthly Fee applies under the agreement?"
 
@@ -48,7 +48,7 @@ def _h(c):
 
 
 def world_ctx(status="unresolved", sha=SHA1, slot_key="monthly fee", label="Monthly Fee", value="USD 15,000",
-              verifier="context-runtime 0.6.0", content=None, binding=None, w=None, snap=None):
+              verifier="context-runtime-g-p-g", content=None, binding=None, w=None, snap=None):
     """A resolved context of one slot. ``unresolved``: withheld, the model's proposal is a candidate. ``in_force``: the same proposal, confirmed
     by a person, controls. ``conditional`` / ``conflicted`` / ``incomplete``: Context Runtime's other withheld statuses."""
     snap = snap or _h("e")
@@ -119,7 +119,7 @@ def w(tmp_path, monkeypatch):
         from agentic_os.knowledge import decision_adapter
         from tests._cr_decisions_standin import producer
         facts.validate_context(world.state["ctx"])
-        env = producer(verifier=world.state.get("verifier", "context-runtime 0.6.0"))(world.state["ctx"])   # Context Runtime #117 stood in
+        env = producer(verifier=world.state.get("verifier", "context-runtime-g-p-g"))(world.state["ctx"])   # Context Runtime #117 stood in
         return facts.from_response(env, verifier_version=world.state.get("verifier", facts.approved_verifier()),
                                    texts={(REG, PATH): world.state.get("doc", DOC)}, context=world.state["ctx"])
     monkeypatch.setattr(facts, "resolve", resolve)
@@ -163,7 +163,7 @@ def consumers(w):
 # ── issued, recorded, bound ────────────────────────────────────────────────────────────────────────────────────────────────────
 def test_a_confirmation_is_issued_with_its_binding_and_recorded_with_an_approval_reference(w):
     c = card(w).json()
-    assert c["can_decide"] is True and c["sentence"] == SENTENCE and c["verifier"]["version"].startswith("context-runtime ")
+    assert c["can_decide"] is True and c["sentence"] == SENTENCE and c["verifier"]["version"].startswith("context-runtime-")
     r = decide(w)
     assert r.status_code == 200, r.text
     rec = r.json()["record"]
@@ -295,9 +295,9 @@ def test_an_active_confirmation_lets_the_runtimes_in_force_value_through_and_an_
     assert "USD 15,000" not in side["text"] and not any("in force" in s and "15,000" in s for s in out["facts"])
     assert [r["state"] for r in records(w)] == ["invalidated"] and records(w)[0]["reason"] in ("document_changed", "candidate_gone")
     # the verifier changes: invalidated too
-    w.state["ctx"] = world_ctx(w=w, status="in_force", verifier="context-runtime 9.9.9")[0]     # Context Runtime resolved with another verifier
+    w.state["ctx"] = world_ctx(w=w, status="in_force", verifier="context-runtime-s-s-s")[0]     # Context Runtime resolved with another verifier
     w.state["doc"] = DOC
-    w.state["verifier"] = "context-runtime 9.9.9"
+    w.state["verifier"] = "context-runtime-s-s-s"
     recs, _s, _o = consumers(w)
     assert all(x["value"] is None and "verifier" in x["confirmation"]["reason"] for x in recs.values())
     assert records(w)[0]["reason"] == "verifier_changed"
@@ -485,3 +485,20 @@ def test_an_invalidation_is_drawn_on_the_current_figure(w):
     rec = records(w)[0]
     assert rec["state"] == "invalidated" and rec["resolution_version"] == answered(w)["resolution_version"]
     assert rec["decided_at_resolution_version"] != rec["resolution_version"]
+
+
+# ── versions and positions without the pre-#55-final assumptions ─────────────────────────────────────────────────────────────────
+def test_versions_are_digit_free_and_one_with_a_digit_is_never_approved(w, monkeypatch):
+    from agentic_os.knowledge import decision_adapter, facts
+    assert facts.digit_free_version("0.6.0") == "g-p-g" and not facts.has_digit(facts.verifier_version())
+    monkeypatch.setattr(facts, "verifier_version", lambda: "context-runtime 0.6.0")
+    assert facts.approved_verifier() == ""
+    env = {"schema": "aos.resolution-response/v1", "contract_version": None, "context": None, "decisions": []}
+    assert decision_adapter.present(env, "context-runtime 0.6.0").withheld_all == "unsupported_version"
+
+
+def test_a_position_comes_from_the_controlling_text_when_the_item_has_one():
+    from agentic_os.knowledge.facts import evidence_span
+    assert evidence_span({"span": {"locator": "A2.txt#clause-fee"}, "text": {"start": 38, "end": 81}}) == ("A2.txt", 38, 81)
+    assert evidence_span({"span": {"locator": "A2.txt#c38-81"}}) == ("A2.txt", 38, 81)        # a pre-v2 locator
+    assert evidence_span({"span": {"locator": "A2.txt#clause-fee"}}) is None
