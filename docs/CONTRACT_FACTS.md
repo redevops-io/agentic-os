@@ -25,25 +25,42 @@ Every consumer that shows document text uses the same two functions and passes o
 * Sidekick without a model, or when a model's choice is not used: the closest passages.
 * `knowledge.search` for connected agents, over the agent's own reader scope.
 
-## Rendering
+## The authoritative decision
 
-The obligations come from runtime-contracts `RENDERING`:
+Every consumer renders only from the validated decision of each fact (runtime-contracts #55: the `aos.resolution-response/v1` envelope,
+one `FactDecision` per fact). That covers Sidekick with a model, the closest passages, `knowledge.search`, the decision records, exports
+and the confirmation routes. `agentic_os/knowledge/decision_adapter.py` is the one adapter. It runs the shared consumer validator
+(`validate_resolved.present`) on the envelope Context Runtime returned, and takes a current figure only from `decision.presentable_value`.
+`facts_render.py` places each quoted line by the evidence spans of the facts. It labels a line only with the entry the fact's decision
+gives that evidence, bound to the decision's `fact_ref` and `resolution_version`:
 
-| Status | Lines | Value shown as current | The reply says |
-|---|---|---|---|
-| `in_force` | shown | yes | the value in force as of the date, the document it comes from and the changes applied. For an amended contract, the disclosed limit: a document that words the term differently, with no change wording, may not be recognised |
-| `deleted` | shown | "none" | that the term was deleted |
-| `superseded` (a line) | shown, labelled | no | which document replaced it, and from when |
-| `conditional` | shown, labelled | no | that a change waits for a condition the documents do not say was met; the candidate values |
-| `conflicted` | shown, labelled | no | that the documents change it differently and nothing says which prevails; the candidates |
-| `unresolved` | shown, labelled | no | that a change may apply and which provision it changes cannot be told |
-| `not_stated` | shown | no | closest passages, not a checked answer |
-| `incomplete` | withheld (`[...]`) | no | why: a document of the contract was not read completely |
+| decision entry | the line shows |
+|---|---|
+| a citation labelled `in_force` / `deleted`, of a presentable decision | the figure in force (from `presentable_value`), or "deleted" |
+| `history` (`not_currently_applicable`) | "history: not currently applicable", never current |
+| `candidate` | "a candidate, not a current value" |
+| any other citation label | that status, never a value |
+| no entry, an unbound entry, a decision the validator refused, or no decision | the line is withheld (`[...]`) |
 
-A model only chooses lines. Whatever it chooses, the statuses come from the `ResolvedContext`. A chosen line that a later document replaced
-is labelled superseded, and the clause in force is added beside it (`status_override_prevented`). A chosen line of an incompletely read
-contract is withheld. If every line a question found is withheld, no model is called. If facts cannot be resolved at all (component not
-installed, the documents changed twice during the answer, an error), no line is shown, and the reply says why.
+Failures withhold rather than fall back:
+
+* A response the validator withholds as a whole has no quoted line and no value. That covers a malformed response, an unsupported
+  contract version, and an answer without decisions (the shape of Context Runtime 0.6.0, which this build pins: no fallback).
+* A fact-level failure withholds that fact.
+* A person's confirmation that a decision applied must be one issued here and still bind. Otherwise the figure is withheld again.
+
+`agentic_os.knowledge.facts.from_response(response, verifier_version=...)` is the one entry point; the renderer refuses any resolution
+not made by it. It runs `present()`, and withholds decisions resolved under another verifier than the approved one (`approved_verifier()`,
+the Context Runtime this build ships). Each reply carries the envelope unchanged, with the server's verdicts, at `resolution`:
+`{envelope, verdicts: {withheld_all, facts: {fact_ref: {presentable, reasons, resolution_version}}}}`. Every `line_status`
+row carries `ref`, `fact_ref` and `resolution_version`.
+
+Context Runtime #117, which produces the envelope, is not released. Until it is, `decision_adapter.PRODUCER` is None, and the installed
+app withholds every answer from documents. Document answers are off for people in any case. The tests stand #117 in with
+runtime-contracts' own producer functions (`tests/_cr_decisions_standin.py`).
+`tests/test_resolution_conformance.py` pushes valid, mutated and randomly combined invalid responses through every consumer. It
+asserts that no consumer shows a figure as current unless `present` permits it. The shared runtime-contracts conformance pack plugs in
+through `AOS_RC_CONFORMANCE_DIR` when it is published.
 
 ## Model-proposed figures (owner decision D-A7)
 
@@ -64,8 +81,8 @@ The installed app has three routes for the person to confirm or reject a propose
 
 | route | what it does |
 |---|---|
-| `GET /api/knowledge/fact-candidate?slot=&candidate=` | The card the person reviews first: the sentence exactly as the document has it (checked against the evidence span), the document, the slot, the proposed value, the model, the verifier, and the date, condition, conflict and completeness results as Context Runtime returned them. It carries a digest of exactly what is shown. |
-| `POST /api/knowledge/fact-candidate/decision` | Records `confirm` or `reject` and returns `{record}`. The person is the session the local gate validated and the time is the server's clock; the body cannot name either. A digest that is not the current card's is refused with `409 stale`. When a decision about the same proposal already exists and still binds, the request is refused with `409 already_decided`: the first recorded decision wins. The route is `human_only`: an agent or a service never decides here. |
+| `GET /api/knowledge/fact-candidate?project=&slot=&candidate=` | The card the person reviews first, bound to the decision's `fact_ref` and `resolution_version`: the sentence exactly as the document has it (checked against the evidence span), the document, the slot, the proposed value, the model, the verifier, and the date, condition, conflict and completeness results as Context Runtime returned them. It carries a digest of exactly what is shown. |
+| `POST /api/knowledge/fact-candidate/decision` `{project, slot, candidate, decision, digest, fact_ref, resolution_version}` | Records `confirm` or `reject` and returns `{record}`. A card of another fact or resolution version is `409 stale`. The person is the session the local gate validated and the time is the server's clock; the body cannot name either. A digest that is not the current card's is refused with `409 stale`. When a decision about the same proposal already exists and still binds, the request is refused with `409 already_decided`: the first recorded decision wins. The route is `human_only`: an agent or a service never decides here. |
 | `GET /api/knowledge/fact-confirmations?slot=` | The recorded decisions about these figures, re-verified now. Each one is `active` (a confirmation that still binds), `rejected`, or `invalidated` with a reason: `document_changed`, `verifier_changed`, `candidate_gone` or `binding_changed`. |
 
 Confirmations are issued and verified here (`agentic_os/knowledge/confirmations.py`, `LocalConfirmationBackend`).
@@ -100,6 +117,37 @@ Every line label, fact record, added clause and sentence of a reply comes from o
 decision is made after the shared runtime-contracts checks (`facts.validate_context`), which every consumer passes through. It can only
 withhold: a fact in force is withheld when its analysis is missing or not complete, once the analysis contract is in force. It is also
 withheld when its person's confirmation does not hold. There is no in-force-with-caveat mode.
+
+## Edited documents
+
+Before every answer, each registration checks the documents of its last pass against the disk: size and time first, then the
+content hash. When one changed or vanished, its facts are withheld (`not_processed`). The folder is then read again in the background,
+through the same pass; Context Runtime's indexer re-reads only the changed documents. The next answer after that comes from the new
+version: a new snapshot gives new decisions, and confirmations are re-verified. An edited document is never answered from its old
+text.
+
+## Signed confirmations
+
+`binding_of` is a public recipe, so a producer could recompute a binding over altered evidence. The approvals layer therefore signs
+every decision: an approval token of `agentic_os/mission/approval.py`, keyed by the installation's approval secret, over the binding,
+documents, verifier, decision and record id. Whenever a figure rests on a confirmation, every consumer checks five things:
+
+* a record issued here carries the binding;
+* its signature verifies;
+* it is the newest decision about the proposal;
+* the binding recomputes from the current evidence, after that evidence is verified against its source (the indexed document's
+  content hash equals the evidence's version, and the span re-grounds);
+* it names the decision's documents and verifier.
+
+If any of these fails, the figure is withheld, with `confirmation_mismatch`, `document_changed` or `verifier_changed`.
+
+## Fault injection (test builds only)
+
+`agentic_os/knowledge/test_faults.py` makes answers fail as `timeout` or `not_processed`, for the installed-app harness. It works only
+in a sidecar built with `REDEVOPS_TEST_FAULT_BUILD=1`, set at build time in `packaging/build-sidecar.sh`. That build writes
+`agentic_os/knowledge/_test_build.py`, and only then is `POST /api/test/fact-faults {"faults": ["timeout"|"not_processed"]}` mounted.
+It needs the person's session. A production build has no such module. No environment variable or request can switch a fault on there,
+and no workflow sets the build flag (`tests/test_fact_freshness_and_faults.py`).
 
 ## Scope
 

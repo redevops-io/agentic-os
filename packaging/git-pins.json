@@ -5,23 +5,24 @@
       "name": "runtime-contracts",
       "version": "0.3.19",
       "url": "https://github.com/redevops-io/runtime-contracts.git",
-      "tag": "v0.3.19",
-      "tag_object": "25a994b9ba559a67102b7be32adc3d1a134239e5",
-      "commit": "d5543a73bec11e0bffad549d0eee654962e97191",
+      "tag": "",
+      "tag_object": "",
+      "commit": "45522fe18a86b421df6286043533f70292c97048",
       "build_backend": "setuptools",
       "committed_build_dirs": [],
-      "note": "v0.3.14 was the first tag without the stale committed build/lib that earlier tags ship (checked 2026-11-06); v0.3.17 (checked 2026-11-10 from the read-only mirror: tree 239dae0a, no committed build/ or dist/) keeps that. v0.3.15 added the credential tenant-binding gate. v0.3.19 (2026-12-06) adds the contract-facts contracts (runtime_contracts.graph.typed_value, .x_contracts, .resolved) and the secrets_local changes (random grant ids and handles, namespace-scoped env store, registry refuses a silent overwrite); no committed build/ or dist/."
+      "note": "INTERIM commit pin of PR #55 head 45522fe1 (reported version 0.3.19); v0.3.14 was the first tag without the stale committed build/lib that earlier tags ship (checked 2026-11-06); v0.3.17 (checked 2026-11-10 from the read-only mirror: tree 239dae0a, no committed build/ or dist/) keeps that. v0.3.15 added the credential tenant-binding gate. v0.3.19 (2026-12-06) adds the contract-facts contracts (runtime_contracts.graph.typed_value, .x_contracts, .resolved) and the secrets_local changes (random grant ids and handles, namespace-scoped env store, registry refuses a silent overwrite); no committed build/ or dist/.",
+      "unreleased": "runtime-contracts PR #55 (FactDecision resolution contract); replace with the tag that carries it before any release"
     },
     {
       "name": "discovery-runtime",
-      "version": "0.1.23",
+      "version": "0.1.25",
       "url": "https://github.com/redevops-io/discovery-runtime.git",
-      "tag": "v0.1.23",
-      "tag_object": "22c2f78a04ea502606ccc0dfaccba4634f3b69f8",
-      "commit": "e4bf0bd480fdd76add1fb8e2d6391cc5f6319ebc",
+      "tag": "v0.1.25",
+      "tag_object": "817cd238831912d4a6dbd8ed0e2ab6a133e1024a",
+      "commit": "dadd634a365b98ff5839e5b4aa7c43782459caf5",
       "build_backend": "setuptools",
       "committed_build_dirs": [],
-      "note": "v0.1.23 = v0.1.22 + the runtime-contracts v0.3.19 pin and version strings only; it requires runtime-contracts v0.3.19 exactly. Licence status of this component is not decided here."
+      "note": "v0.1.25 = v0.1.23 + an interim pin of runtime-contracts at PR #55 commit 45522fe1 (version strings only). Licence status of this component is not decided here."
     },
     {
       "name": "knowledge-frontier",

@@ -1299,6 +1299,10 @@ def knowledge_replies_are_the_persons(rows: Sequence[Dict[str, Any]], ins: Insta
             if passage and passage not in docs:
                 problems.append("%r: cites a passage that is not in the registered documents: %s" % (row["question"], passage[:100]))
         if not r.get("citations"):
+            # a reply that quotes nothing BECAUSE the facts of the documents are withheld (no validated decision, a document being read
+            # again) says so and why: honest, not an answer without its source
+            if (r.get("contract_facts_withheld") or {}).get("reason") and "nothing is quoted" in str(r.get("text", "")).lower():
+                continue
             if "found nothing" not in str(r.get("text", "")).lower():
                 problems.append("%r: a reply 'from your documents' with no citation" % row["question"])
     return problems

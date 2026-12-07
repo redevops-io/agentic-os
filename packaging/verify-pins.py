@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 import tomllib
@@ -167,6 +168,14 @@ def main() -> int:
             continue
         if url != p["url"]:
             problems.append(f"{n}: pyproject url {url} != git-pins {p['url']}")
+        if p.get("unreleased"):
+            # an INTERIM commit pin (a contract under review): allowed on a branch, named loudly, never a release (RELEASE_PINS=1 refuses it)
+            if ref != p["commit"] or not re.fullmatch(r"[0-9a-f]{40}", ref):
+                problems.append(f"{n}: an unreleased pin is the exact commit in pyproject and git-pins")
+            print(f"WARNING {n}: INTERIM commit pin {ref[:12]} ({p['unreleased']})")
+            if os.environ.get("RELEASE_PINS") == "1":
+                problems.append(f"{n}: an unreleased commit pin cannot be released ({p['unreleased']})")
+            continue
         if ref != p["tag"]:
             problems.append(f"{n}: pyproject ref {ref!r} != git-pins tag {p['tag']!r}")
         if not re.fullmatch(r"v\d+\.\d+\.\d+", ref):

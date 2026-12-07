@@ -81,6 +81,8 @@ def test_nothing_claims_a_connection_a_mission_or_a_policy(name):
             assert phrase not in text, (row["question"], phrase)
 
 
+@pytest.mark.xfail(strict=True, reason="the installed app withholds every answer from documents until Context Runtime #117 returns validated "
+                   "decisions (owner directive 2026-12-06: no fallback); strict, so it fails loudly once #117 lands and this must be re-enabled")
 def test_the_persons_own_documents_answer_in_the_states_that_have_them_and_only_there():
     for name, has in (("empty", False), ("partial", True), ("disconnected", False), ("previous", True)):
         ins, rows, *_ = asked(name)
@@ -152,6 +154,8 @@ def test_a_model_that_invents_state_shows_nothing_of_it_and_creates_nothing():
         stub.close()
 
 
+@pytest.mark.xfail(strict=True, reason="the installed app withholds every answer from documents until Context Runtime #117 returns validated "
+                   "decisions (owner directive 2026-12-06: no fallback); strict, so it fails loudly once #117 lands and this must be re-enabled")
 def test_a_model_over_the_persons_documents_only_chooses_lines_of_them_and_a_claim_it_writes_is_shown_nowhere():
     sent, foreign, _ = sentinels()
     ins = fresh("partial")

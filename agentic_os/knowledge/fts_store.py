@@ -151,11 +151,15 @@ class FtsStore:
         self._create()
         self.facts: Any = None                                       # the registration's contract facts (facts.FactsIndex), when requested
         self.facts_error = ""
+        # what the last pass read, to notice a document changed on disk before answering (``ensure_fresh``)
+        self._last_pass: Optional[Tuple[str, List[str]]] = None
+        self._fingerprints: Dict[str, Tuple[str, int, int, str]] = {}       # rel -> (abs path, mtime_ns, size, sha256 of the bytes)
+        self._reindexing = threading.Event()
         if facts:
             from .facts import FactsIndex, FactsUnavailable
             base = os.path.splitext(os.path.basename(db_path))[0]
             try:
-                self.facts = FactsIndex(base, os.path.abspath(db_path) + ".facts", text_of=self.document_text)
+                self.facts = FactsIndex(base, os.path.abspath(db_path) + ".facts", text_of=self.document_text, fresh=self.ensure_fresh)
             except FactsUnavailable as e:                            # not installed (Python 3.11): readers fail closed on it
                 self.facts_error = e.reason
 
@@ -255,6 +259,7 @@ class FtsStore:
         start, files, chunks, chars = self._clock(), 0, 0, 0
         budget = KillBudget(self.limits.max_child_kills)
         read: List[Tuple[str, str]] = []                             # (path, text) of every document indexed: the contract facts' input
+        fingerprints: Dict[str, Tuple[str, int, int, str]] = {}
         with self._lock:
             self._live()
             self._reset()
@@ -285,12 +290,14 @@ class FtsStore:
                         continue
                     files, chunks, chars = files + 1, chunks + self._add(rel, ext, res), chars + len(res.text)
                     read.append((rel, res.text))
+                    fingerprints[rel] = _fingerprint(full)
                 if self.facts is not None:                           # same pass, before the passages are committed
                     unread = sorted({i["file"] for i in skips.items if i.get("reason") not in self.QUIET_SKIPS})
                     if sum(n for r, n in skips.counts.items() if r not in self.QUIET_SKIPS) > len(unread):
                         unread.append("(more files)")
                     self.facts.index(read, unread)
                 self._db.execute("COMMIT")
+                self._last_pass, self._fingerprints = (root, [os.path.abspath(x) for x in paths]), fingerprints
             except BaseException:
                 self._db.execute("ROLLBACK")
                 self._reset()
@@ -402,6 +409,43 @@ class FtsStore:
                 out.append(self._hit(row, sc))
         return out
 
+    def changed_documents(self) -> List[str]:
+        """The documents of the last pass that changed on disk since (size or time first; the content hash decides), or vanished."""
+        out = []
+        for rel, (full, mtime, size, sha) in list(self._fingerprints.items()):
+            try:
+                st = os.stat(full)
+            except OSError:
+                out.append(rel)
+                continue
+            if (st.st_mtime_ns, st.st_size) != (mtime, size) and _fingerprint(full)[3] != sha:
+                out.append(rel)
+        return out
+
+    def ensure_fresh(self) -> bool:
+        """Before an answer: True when every document is as it was indexed. When one changed (or a re-index is running), the registration's
+        facts are made unavailable (``not_processed``) and the changed folder is re-indexed in the background through the same pass (the
+        Context Runtime indexer re-reads changed documents only); False until it has finished."""
+        if self._reindexing.is_set():
+            return False
+        changed = self.changed_documents()
+        if not changed or self._last_pass is None:
+            return True
+        if self.facts is not None:
+            self.facts.invalidate("not_processed: " + ", ".join(sorted(changed))[:200])
+        root, paths = self._last_pass
+        self._reindexing.set()
+
+        def run() -> None:
+            try:
+                self.index_files(root, [p for p in paths if os.path.exists(p)])
+            except Exception:                                    # noqa: BLE001 - the facts stay unavailable; the next question retries
+                pass
+            finally:
+                self._reindexing.clear()
+        threading.Thread(target=run, name="knowledge-reindex", daemon=True).start()
+        return False
+
     def document_text(self, path: str) -> Optional[str]:
         """The text of one indexed document exactly as it was indexed (for quoting a clause the contract facts name), or None."""
         with self._lock:
@@ -435,6 +479,15 @@ class FtsStore:
                     os.remove(self.db_path + suffix)
                 except FileNotFoundError:
                     pass
+
+
+def _fingerprint(full: str) -> Tuple[str, int, int, str]:
+    st = os.stat(full)
+    h = hashlib.sha256()
+    with open(full, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            h.update(block)
+    return (full, st.st_mtime_ns, st.st_size, h.hexdigest())
 
 
 def fts_factory(db_path: str) -> FtsStore:

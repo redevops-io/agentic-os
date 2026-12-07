@@ -89,7 +89,10 @@ def w(tmp_path, monkeypatch):
     world.ctx, world.slot = _fact()
 
     def resolve(indexer, readable, question, passages, **kw):
-        return facts.Resolution(world.ctx, {(REG, PATH): DOC}, {})
+        from agentic_os.knowledge import decision_adapter
+        from tests._cr_decisions_standin import producer
+        env = producer()(world.ctx)
+        return facts.from_response(env, verifier_version=facts.approved_verifier(), texts={(REG, PATH): DOC}, context=world.ctx)
     monkeypatch.setattr(facts, "resolve", resolve)
     monkeypatch.setattr(facts, "reader_registrations_for_person", lambda *a: [])
     return world
@@ -101,8 +104,10 @@ def card(w, client=None, **q):
 
 
 def decide(w, decision="confirm", digest=None, client=None, csrf=None, **extra):
-    d = digest if digest is not None else card(w).json()["digest"]
-    return w.post("/api/knowledge/fact-candidate/decision", {"slot": w.slot, "candidate": CAND, "decision": decision, "digest": d, **extra},
+    c = card(w).json()
+    d = digest if digest is not None else c.get("digest", "0" * 64)
+    bound = {"fact_ref": c.get("fact_ref") or w.slot, "resolution_version": c.get("resolution_version") or "0" * 64}
+    return w.post("/api/knowledge/fact-candidate/decision", {"slot": w.slot, "candidate": CAND, "decision": decision, "digest": d, **bound, **extra},
                   client, csrf)
 
 
@@ -113,7 +118,9 @@ def test_the_card_shows_the_sentence_document_slot_value_model_verifier_and_chec
     assert c["sentence"] == SENTENCE and c["file"] == PATH and c["slot"] == "Monthly Fee" and c["value"] == "USD 15,000"
     assert c["model"] == {"kind": "model", "id": "qwen-local", "version": "p5-relations-1"} and c["verification"] == "proposed"
     assert "verifier" in c and c["checks"]["status"] == "unresolved" and c["checks"]["uncertainty"] == ["proposed_only"]
-    assert c["documents"] == sorted([BASE_SHA, SHA]) and len(c["digest"]) == 64 and c["can_decide"] is True
+    # the documents the decision was resolved from (its inputs), and the decision it is bound to
+    assert c["documents"] == [SHA] and len(c["digest"]) == 64 and c["can_decide"] is True
+    assert c["fact_ref"] == w.slot and len(c["resolution_version"]) == 64
 
 
 def test_a_decision_records_the_session_person_and_the_servers_time_never_the_body(w):
