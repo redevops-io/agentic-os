@@ -88,12 +88,14 @@ const browser = await pw[BROWSER].launch();
 let ctx, p, origin, consoleErrors = [], failed = [], features = {};
 const open = async (url) => {
   if (ctx) await ctx.close().catch(() => { });
-  ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, colorScheme: 'light' }); p = await ctx.newPage(); watch(p);
+  ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, colorScheme: 'light' }); p = await ctx.newPage();
   origin = new URL(url).origin; consoleErrors = []; failed = [];
   p.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text().slice(0, 200)); });
   p.on('pageerror', (e) => consoleErrors.push('pageerror: ' + String(e).slice(0, 200)));
   p.on('response', (r) => { if (r.status() >= 500 && r.url().startsWith(origin)) failed.push(r.status() + ' ' + new URL(r.url()).pathname); });
-  await p.goto(url); await p.waitForLoadState('networkidle'); await settled(p, 'the first screen', { quietMs: 500 });
+  // watched only after the navigation: WebKit never reports the document request of a page opened with a #fragment as finished, so a
+  // watch started before it would wait for that request for ever
+  await p.goto(url); await p.waitForLoadState('networkidle'); watch(p); await settled(p, 'the first screen', { quietMs: 500 });
 };
 const api = (method, route, body) => p.evaluate(async ([m, r, b]) => { const x = await fetch(r, { method: m, headers: { 'content-type': 'application/json' }, body: b === undefined ? undefined : JSON.stringify(b) });
   let j = null; try { j = await x.json(); } catch { } return { status: x.status, json: j }; }, [method, route, body]);
