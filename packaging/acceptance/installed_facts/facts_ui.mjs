@@ -131,7 +131,8 @@ const builds = { production: { id: BUILD_ID || null }, qualification_fault_varia
 // what judged this run: the harness commit and the digests of its gate files
 const fileSha = (f) => { try { return createHash('sha256').update(fs.readFileSync(f)).digest('hex'); } catch { return null; } };
 const HARNESS = { commit: (() => { const r = spawnSync('git', ['-C', HERE, 'rev-parse', 'HEAD'], { encoding: 'utf8' }); return r.status === 0 ? r.stdout.trim() : (process.env.AA_HARNESS_SHA || null); })(),
-  dirty: (() => { const r = spawnSync('git', ['-C', HERE, 'status', '--porcelain', '--', '.'], { encoding: 'utf8' }); return r.status === 0 ? r.stdout.trim().length > 0 : null; })(),
+  // where the harness runs without its git checkout (a container), the runner states both from the checkout it mounted
+  dirty: (() => { const r = spawnSync('git', ['-C', HERE, 'status', '--porcelain', '--', '.'], { encoding: 'utf8' }); return r.status === 0 ? r.stdout.trim().length > 0 : (process.env.AA_HARNESS_DIRTY === '0' ? false : process.env.AA_HARNESS_DIRTY === '1' ? true : null); })(),
   rows_sha256: fileSha(path.join(HERE, 'rows.json')), allowlist_sha256: fileSha(path.join(HERE, 'qualify_allowlist.json')), facts_ui_sha256: fileSha(path.join(HERE, 'facts_ui.mjs')),
   lib_sha256: fileSha(path.join(HERE, 'lib.mjs')) };
 // where the production build manifest came from: a packaging run's artefact, by run id, with the digest recorded at download
