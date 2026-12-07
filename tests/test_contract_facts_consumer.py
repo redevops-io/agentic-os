@@ -639,9 +639,10 @@ def test_every_consumer_carries_the_analysis_of_the_decision_unchanged(w):
     w.register(w.folder("contracts", FAMILY))
     r = ask(w, Q_ALL)
     out = agent_search(agent_view(w), Q_ALL)
-    env_facts = {f["slot"]["family"] + "#slot:" + f["slot"]["key"]: f for f in r["resolution"]["envelope"]["context"]["facts"]}
+    env_facts = {f["slot"]["family"] + "#slot:" + f["slot"]["key"]: f for f in r["resolution"]["context"]["facts"]}
     for reply in (r, out):
-        assert reply["resolution"]["envelope"]["schema"] == "aos.resolution-response/v1" and reply["resolution"]["verdicts"]["withheld_all"] is None
+        assert reply["resolution"]["schema"] == "aos.resolution-response/v1" and reply["verdict"]["withheld_all"] is None
+        assert all(set(v) == {"presentable", "reasons", "resolution_version"} for v in reply["verdict"]["facts"].values())
         for rec in reply["contract_facts"]["facts"]:
             assert rec["analysis"] == env_facts[rec["fact_ref"]]["analysis"]
 

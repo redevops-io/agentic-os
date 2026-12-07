@@ -315,15 +315,45 @@ def from_response(response: Any, verifier_version: Optional[str] = None, *, text
     response's own context is read (and a response whose context cannot be read is withheld as a whole)."""
     from . import decision_adapter
     from runtime_contracts.graph import resolved as RV
-    presented = decision_adapter.present(response, verifier_version)
+    from . import facts_render
+    backend = facts_render.CONFIRMATIONS                       # the approvals layer's check of a person's confirmation (None: none holds)
+    presented = decision_adapter.present(response, verifier_version,
+                                         backend.confirmation_verifier() if hasattr(backend, "confirmation_verifier") else None)
     ctx = context
     if ctx is None:
-        try:
-            ctx = RV.ResolvedContext.from_dict((response or {}).get("context"))
-        except Exception:                                      # noqa: BLE001 - unreadable: nothing of it can be shown
-            ctx = None
+        ctx = _WireContext.of(response)
+        if ctx is None:                                        # no readable context at all: nothing of it can be shown
             presented = decision_adapter.Presented("malformed", {}, response if isinstance(response, dict) else None)
     return Resolution(ctx, dict(texts or {}), dict(passage_ids or {}), response, presented, True)
+
+
+class _WireContext:
+    """A response's context read fact by fact (the granularity rule: one malformed fact withholds that fact, never the others). Only
+    what the renderer places and labels with is read here (slots, evidence spans); values and statuses come from the verdicts."""
+
+    def __init__(self, wire: Dict[str, Any], facts: Tuple[Any, ...]) -> None:
+        self._wire, self.facts = wire, facts
+        self.as_of = str(wire.get("as_of") or "")
+
+    @classmethod
+    def of(cls, response: Any) -> Optional["_WireContext"]:
+        from runtime_contracts.graph import resolved as RV
+        wire = (response or {}).get("context") if isinstance(response, dict) else None
+        if not isinstance(wire, dict) or not isinstance(wire.get("facts"), list):
+            return None
+        facts = []
+        for fw in wire["facts"]:
+            try:
+                facts.append(RV.ResolvedFact.from_dict(fw))
+            except Exception:                                  # noqa: BLE001 - that fact is unreadable: it has no verdict either
+                continue
+        return cls(wire, tuple(facts))
+
+    def to_dict(self) -> Dict[str, Any]:
+        return self._wire
+
+    def fact(self, slot_ref: str) -> Any:
+        return next((f for f in self.facts if f.slot.ref == slot_ref), None)
 
 
 def validate_context(ctx: Any) -> None:

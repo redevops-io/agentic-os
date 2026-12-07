@@ -185,10 +185,17 @@ def _verifier() -> str:
     return verifier_version()
 
 
+def rc_binding(**kw: Any) -> str:
+    """THE one call of runtime-contracts' binding recipe (``analysis.binding_of``) in agentic-os: the card's binding and the binding
+    recomputed at use both come from here, so the recipe moving (#55: v3, a hash over the canonical whole item, its citing chain
+    step(s) and the slot) is switched in this one function, to runtime-contracts' helper, never computed by hand."""
+    from runtime_contracts.graph.analysis import binding_of as rc
+    return rc(**kw)
+
+
 def binding_of(card: Dict[str, Any]) -> str:
     """The normative binding (runtime-contracts #55 ``analysis.binding_of``) of what the card shows: the slot, the value, the span, the
     evidence document, the extractor, the verifier and every family document."""
-    from runtime_contracts.graph.analysis import binding_of as rc_binding
     from runtime_contracts.graph.typed_value import TypedValue
     vw = card.get("value_wire")
     value_key = TypedValue.from_dict(vw).value_key() if isinstance(vw, dict) else None
@@ -215,9 +222,11 @@ class LocalConfirmationBackend:
     OPERATOR, CAPABILITY = "local-owner", "knowledge.fact_confirmation"
     SIGNATURE_TTL_S = 10 * 365 * 24 * 3600                        # a confirmation lives until its inputs change (re-verified at every use)
 
-    def __init__(self, path: str, audit: Any = None, secret: Any = None) -> None:
+    def __init__(self, path: str, audit: Any = None, secret: Any = None, tenant: str = "local", authorised: Any = None) -> None:
         import threading
         self.path, self.audit = path, audit
+        #: whose decisions these are, and who may decide for it (``(person, tenant, family, at) -> bool``; default: the desktop's one person)
+        self.tenant, self.authorised = tenant, authorised
         self._secret = secret                                    # () -> bytes; default: the installation's approval secret
         self._lock = threading.Lock()
         #: how the CURRENT card of a recorded candidate is read (the routes set it, with the person's reader scope): (slot, candidate) -> card|None
@@ -234,7 +243,8 @@ class LocalConfirmationBackend:
                   "candidate_ref": d.candidate_ref, "fact_ref": card.get("fact_ref"), "resolution_version": card.get("resolution_version"),
                   "decision": d.decision, "person": d.person, "at": d.at, "binding": card["binding"], "digest": d.digest,
                   "verifier_version": (card.get("verifier") or {}).get("version", ""), "documents": list(card.get("documents") or []),
-                  "value": card.get("value"), "file": card.get("file", ""),
+                  "value": card.get("value"), "file": card.get("file", ""), "tenant": self.tenant,
+                  "family": str(card.get("fact_ref") or d.slot_ref).split("#", 1)[0],
                   "span": dict(card.get("span") or {})}
         with self._lock:
             # concurrent decisions: the first one recorded wins; a decision about a candidate that already has one that still binds is a
@@ -273,9 +283,8 @@ class LocalConfirmationBackend:
 
     @staticmethod
     def _signed_inputs(record: Dict[str, Any]) -> Dict[str, Any]:
-        return {"binding": record.get("binding"), "fact_ref": record.get("fact_ref") or record.get("slot_ref"), "candidate_ref": record.get("candidate_ref"),
-                "decision": record.get("decision"), "documents": sorted(record.get("documents") or []),
-                "verifier_version": record.get("verifier_version"), "record": record.get("id")}
+        from agentic_os.mission.approval import fact_confirmation_inputs
+        return fact_confirmation_inputs(record)
 
     def _sign(self, record: Dict[str, Any]) -> Optional[str]:
         from agentic_os.mission.approval import mint_approval_token
@@ -284,14 +293,64 @@ class LocalConfirmationBackend:
             return None
         return mint_approval_token(key, operator=self.OPERATOR, capability=self.CAPABILITY, mission_id=None, node_id=None,
                                    inputs=self._signed_inputs(record), marker={"by": record.get("person"), "decision": record.get("decision")},
-                                   approver=record.get("person"), ttl_s=self.SIGNATURE_TTL_S)
+                                   tenant=record.get("tenant"), approver=record.get("person"), ttl_s=self.SIGNATURE_TTL_S)
 
     def signature_ok(self, record: Dict[str, Any]) -> bool:
-        """The approvals layer's signature over exactly this record's binding, documents, verifier and decision."""
-        from agentic_os.mission.approval import verify_approval_token
+        """The approvals layer's signature over exactly this record's binding, documents, verifier, decision and tenant."""
+        from agentic_os.mission.approval import _signed
         key = self._key()
-        return bool(key) and verify_approval_token(key, record.get("approval_token"), operator=self.OPERATOR, capability=self.CAPABILITY,
-                                                   inputs=self._signed_inputs(record), require_approver=True) is not None
+        return bool(key) and _signed(record, key, self.tenant)
+
+    def approval_record(self, approval_ref: str) -> Optional[Dict[str, Any]]:
+        """The approval receipt ``approval_ref`` names in the audit log (None: there is none, or no log to look in)."""
+        import json as _json
+        import os
+        receipts = getattr(self.audit, "receipts", None)            # MemoryAuditSink
+        if receipts is None:
+            path = getattr(self.audit, "path", None)
+            if not path or not os.path.exists(path):
+                return None
+            verify = getattr(self.audit, "verify", None)
+            if callable(verify) and not (verify() or {}).get("ok", False):
+                return None
+            with open(path, encoding="utf-8") as fh:
+                receipts = [_json.loads(line) for line in fh if line.strip()]
+        hits = [r for r in receipts if r.get("receipt_id") == approval_ref and r.get("kind") == "knowledge.fact_decision"]
+        return hits[0] if len(hits) == 1 else None
+
+    def revoke(self, approval_ref: str, person: str, at: str, why: str = "") -> Dict[str, Any]:
+        """Withdraw an issued confirmation: a signed ``revoke`` record naming its approval reference. Every later use is refused."""
+        import uuid
+        with self._lock:
+            if not any(r.get("approval_ref") == approval_ref and r.get("decision") == "confirm" for r in self._all()):
+                raise ConfirmationRefused("not_found", "There is no such confirmation.", 404)
+            record = {"schema": "agentic-os.fact-decision-record/v1", "id": "fc-" + uuid.uuid4().hex, "decision": "revoke",
+                      "revokes": approval_ref, "person": person, "at": at, "why": why, "tenant": self.tenant}
+            token = self._sign(record)
+            if token is None:
+                raise ConfirmationRefused("not_signed", "The revocation could not be signed by the approvals layer.", 503)
+            record["approval_token"] = token
+            self._sink().append(record)
+        return record
+
+    def verify(self, confirmation: Any, fact_ref: str, *, documents: Any = None, verifier_version: Optional[str] = None) -> str:
+        """:func:`agentic_os.mission.approval.verify_fact_confirmation` over this backend's records, key, tenant and authority."""
+        from agentic_os.mission.approval import verify_fact_confirmation
+        try:
+            rows = self._all()
+        except Exception:                                        # noqa: BLE001 - damaged records: nothing rests on them
+            return "confirmation_mismatch"
+        return verify_fact_confirmation(confirmation, fact_ref=fact_ref, records=rows, tenant=self.tenant,
+                                        approval_record=self.approval_record, authorised=self.authorised, secret=self._key() or None,
+                                        documents=documents, verifier_version=verifier_version)
+
+    def confirmation_verifier(self) -> Any:
+        """The callback runtime-contracts ``present(..., confirmation_verifier=)`` calls for every confirmation a figure rests on: True only
+        when :meth:`verify` holds."""
+        def check(confirmation: Any, *args: Any, fact_ref: Optional[str] = None, **_kw: Any) -> bool:
+            ref = fact_ref if fact_ref is not None else (args[0] if args else None)
+            return isinstance(ref, str) and self.verify(confirmation, getattr(ref, "ref", ref)) == ""
+        return check
 
     def _all(self) -> List[Dict[str, Any]]:
         import json as _json
@@ -326,32 +385,18 @@ class LocalConfirmationBackend:
         rows = [r for r in self._all() if r.get("slot_ref") in set(slot_refs)]
         return [self.with_state(r) for r in reversed(rows)]
 
-    def binding_holds(self, fact_ref: str, binding: str, verdict: Any, current_binding: Optional[str] = None) -> str:
-        """At use: a decision applied confirmation ``binding`` to ``fact_ref``. "" only when (1) a confirmation with exactly that binding was
-        issued here, (2) its approvals-layer signature verifies over that binding, (3) it is the newest decision about its proposal,
-        (4) the binding recomputes from the CURRENT, source-verified evidence (``current_binding``), and (5) it names the decision's
-        documents and verifier. Otherwise why not: ``confirmation_mismatch`` (missing, forged, re-bound or unsigned), or the change that
-        voided it (``document_changed``, ``verifier_changed``)."""
+    def binding_holds(self, fact_ref: str, binding: str, verdict: Any, current_binding: Optional[str] = None,
+                      confirmation: Optional[Dict[str, Any]] = None) -> str:
+        """At use: a decision applied confirmation ``binding`` (``confirmation``: the confirmation as the response carries it) to
+        ``fact_ref``. "" only when the approvals check (:meth:`verify`: signature, approval record, not revoked, authority, no replay,
+        newest decision, the decision's documents and verifier) holds AND the binding recomputes from the CURRENT, source-verified
+        evidence (``current_binding``). Otherwise the reason (``agentic_os.mission.approval.FACT_CONFIRMATION_REASONS``)."""
         d = (verdict.decision or {}) if verdict is not None else {}
         inputs = d.get("inputs") or {}
-        rows = [r for r in self._all() if r.get("slot_ref") == fact_ref]
-        hit = next((r for r in reversed(rows) if r.get("binding") == binding), None)
-        if hit is None:
-            confirms = [r for r in rows if r.get("decision") == "confirm" and self.signature_ok(r)]
-            if confirms and sorted(confirms[-1].get("documents") or []) != sorted(inputs.get("documents") or []):
-                return "document_changed"
-            if confirms and confirms[-1].get("verifier_version") != inputs.get("verifier_version"):
-                return "verifier_changed"
-            return "confirmation_mismatch"
-        if not self.signature_ok(hit):
-            return "confirmation_mismatch"
-        newest = next(r for r in reversed(rows) if r.get("candidate_ref") == hit.get("candidate_ref"))
-        if newest is not hit or hit.get("decision") != "confirm":
-            return "confirmation_mismatch"
+        conf = confirmation if isinstance(confirmation, dict) else {"binding": binding}
+        why = self.verify(conf, fact_ref, documents=inputs.get("documents") or [], verifier_version=inputs.get("verifier_version"))
+        if why:
+            return why
         if current_binding is None or current_binding != binding:
             return "confirmation_mismatch"
-        if sorted(hit.get("documents") or []) != sorted(inputs.get("documents") or []):
-            return "document_changed"
-        if hit.get("verifier_version") != inputs.get("verifier_version"):
-            return "verifier_changed"
         return ""

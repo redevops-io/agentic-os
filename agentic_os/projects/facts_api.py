@@ -160,8 +160,34 @@ def mount(app: Any, *, backend: Any = None, clock: Optional[Callable[[], str]] =
         return {"records": [{k: r.get(k) for k in K.RECORD_FIELDS if k in r} for r in rows]}
 
     app.state.fact_confirmation_offered = offered
+    app.state.answer_export_offered = lambda: facts.document_answers_enabled()
+
+    @app.post("/api/knowledge/answer-export")
+    def _export(request: Request, body: Dict[str, Any] = Body(default={})) -> Dict[str, Any]:
+        """An answer from the person's documents as a record to keep: the SAME pipeline as Sidekick's closest passages (facts.from_response,
+        one renderer), with the envelope forwarded unchanged and the server's verdicts. Nothing in it is shown as current unless a verdict
+        permits it."""
+        require_local_person(request)
+        if not facts.document_answers_enabled():
+            raise _refused(409, "document_answers_off", OFF_WORDS)
+        question = body.get("question")
+        if not isinstance(question, str) or not question.strip() or len(question) > 500:
+            raise HTTPException(422, {"error": "invalid", "detail": "body: {project?, question}"})
+        from agentic_os.desktop_sources import current_session
+        from agentic_os.knowledge import facts_render, search
+        authority = getattr(app.state, "desktop_sources", None)
+        if authority is None:
+            raise _refused(503, "unavailable", UNAVAILABLE_WORDS)
+        project = ref(body.get("project", "main"), "project")
+        passages = search.search_as_person(authority, project, question)
+        readable = facts.reader_registrations_for_person(authority, current_session.get(), project)
+        _res, rendered = facts_render.resolve_and_render(authority.indexer, readable, question, passages)
+        return {"schema": "agentic-os.answer-export/v1", "question": question, "citations": rendered.citations, "facts": rendered.fact_lines,
+                "contract_facts": rendered.summary(), "resolution": rendered.resolution(), "verdict": rendered.verdict()}
     from agentic_os.knowledge import test_faults
     pols = policies()
+    pols["POST /api/knowledge/answer-export"] = RoutePolicy("knowledge.answer_export", "read_only",
+                                                            rationale="renders an answer for the person to keep; nothing is stored or changed")
     if test_faults.build_enabled():                             # a fault-injection TEST build only: never mounted in a production build
         @app.post("/api/test/fact-faults")
         def _faults(request: Request, body: Dict[str, Any] = Body(default={})) -> Dict[str, Any]:

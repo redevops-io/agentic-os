@@ -110,15 +110,24 @@ def envelope_of(result: Any) -> Dict[str, Any]:
     return {"schema": ENVELOPE_SCHEMA, "contract_version": None, "context": ctx, "decisions": []}
 
 
-def present(envelope: Any, verifier_version: Optional[str] = None) -> Presented:
+def present(envelope: Any, verifier_version: Optional[str] = None, confirmation_verifier: Any = None) -> Presented:
     """The shared consumer verdicts of one response: runtime-contracts ``validate_resolved.present``, and a current figure only from
     ``decision.presentable_value``. Any error withholds the whole response; nothing is rendered past it."""
+    if isinstance(envelope, dict) and set(envelope) - {"schema", "contract_version", "context", "decisions"}:
+        return Presented("malformed", {}, envelope)            # nothing travels beside the envelope's own members
     try:
         D, V = _rc()
     except ImportError:                                        # a runtime-contracts without the resolution contract: no fallback
         return Presented("unsupported_version", {}, envelope if isinstance(envelope, dict) else None)
+    import inspect
     try:
-        p = V.present(envelope)
+        params = inspect.signature(V.present).parameters
+        kw: Dict[str, Any] = {}
+        if "verifier_version" in params:
+            kw["verifier_version"] = verifier_version          # #55 after N1-N8: the approved verifier is required
+        if "confirmation_verifier" in params:                  # #55 fourth review: a figure resting on a person's confirmation needs
+            kw["confirmation_verifier"] = confirmation_verifier  # the approvals check (None: such a figure is withheld)
+        p = V.present(envelope, **kw)
     except Exception:                                          # noqa: BLE001
         return Presented("malformed", {}, envelope if isinstance(envelope, dict) else None)
     if p.withheld_all is not None:
@@ -135,17 +144,81 @@ def present(envelope: Any, verifier_version: Optional[str] = None) -> Presented:
         decision = fv.decision
         fact = facts.get(ref)
         try:
-            v = D.presentable_value(decision, fact) if (fv.presentable and decision is not None and fact is not None) else None
+            if not (fv.presentable and decision is not None and fact is not None):
+                v = None
+            elif "verifier_version" in inspect.signature(D.presentable_value).parameters:   # #55 after f13ee4fb
+                docs = [d.get("source_version") for d in ((envelope.get("context") or {}).get("analysis") or []) if isinstance(d, dict)]
+                v = D.presentable_value(decision, fact, verifier_version=verifier_version, context_documents=docs) if verifier_version else None
+            else:
+                v = D.presentable_value(decision, fact)
         except Exception:                                      # noqa: BLE001 - the check refused it: withhold
             v = None
         value = (getattr(v, "raw", "") or str(v)) if v is not None else None
         reasons = tuple(fv.reasons)
         dw = decision.to_dict() if decision is not None else None
+        if v is not None and not _raw_states_value(v):          # what would be displayed (raw) must state the value itself
+            v, value, reasons = None, None, ("contradictory_status",) + reasons
+        raw_d = [x for x in (envelope.get("decisions") or []) if isinstance(x, dict) and x.get("fact_ref") == ref]
+        if v is not None and (len(raw_d) != 1 or not _entries_cover(raw_d[0], fact, envelope)):   # the decision as SENT, not as re-read    # every line label must come from a bound entry, for all evidence
+            v, value, reasons = None, None, ("contradictory_status",) + reasons
         # the approved verifier (configuration): a decision resolved under another verifier is not presented
         if value is not None and verifier_version is not None and ((dw or {}).get("inputs") or {}).get("verifier_version") != verifier_version:
             value, reasons = None, ("stale_confirmation" if (dw or {}).get("confirmations") else "unsupported_version",) + reasons
         verdicts[str(ref)] = Verdict(str(ref), value is not None, value, reasons, dw)
     return Presented(None, verdicts, envelope)
+
+
+def _entries_cover(dw: Optional[Dict[str, Any]], fact: Any, envelope: Dict[str, Any]) -> bool:
+    """A decision agentic-os may present as current labels its fact's evidence exactly: every entry is bound to it (its fact_ref and
+    resolution_version; an unbound entry means the response was assembled from parts that do not belong together), its bound citations
+    are exactly the fact's evidence, a deleted figure is "none" and only then, and every document it was resolved from is sorted and
+    analysed in the context."""
+    if not dw or fact is None:
+        return False
+    fr, rv = dw.get("fact_ref"), dw.get("resolution_version")
+    bound = [e for e in dw.get("citations") or [] if isinstance(e, dict) and e.get("fact_ref") == fr and e.get("resolution_version") == rv]
+    if {e.get("ref") for e in bound} != {e.ref for e in fact.evidence}:   # unbound entries are dropped; the bound ones label all evidence
+        return False
+    by_ref = {e.ref: e for e in fact.evidence}
+    for step in getattr(fact, "chain", ()) or ():                # a change applied to the value is a verified one
+        ev = by_ref.get(step.change)
+        if ev is None or ev.verification.value not in ("verified_rule", "verified_human"):
+            return False
+    vkind = ((dw.get("value") or {}) if isinstance(dw.get("value"), dict) else {}).get("kind")
+    kinds = {getattr(getattr(e.value, "kind", None), "value", None) for e in fact.evidence if getattr(e, "value", None) is not None}
+    if vkind not in (None, "none") and kinds - {None, "none", vkind}:   # a value of another kind than the statements of its slot
+        return False
+    kind = ((dw.get("value") or {}) if isinstance(dw.get("value"), dict) else {}).get("kind")
+    if (dw.get("status") == "deleted") != (kind == "none"):
+        return False
+    docs = list((dw.get("inputs") or {}).get("documents") or [])
+    analysed = [d.get("source_version") for d in ((envelope.get("context") or {}).get("analysis") or []) if isinstance(d, dict)]
+    if docs != sorted(docs) or len(set(analysed)) != len(analysed) or not set(docs) <= set(analysed):
+        return False
+    return True
+
+
+def _raw_states_value(v: Any) -> bool:
+    """The figure agentic-os displays is the value's ``raw`` text: it must parse (runtime-contracts' strict parsers) to the very value,
+    or a response could carry one value and display another."""
+    from runtime_contracts.graph import typed_value as T
+    kind = getattr(getattr(v, "kind", None), "value", "")
+    raw = getattr(v, "raw", "") or ""
+    parsers = {"money": "parse_money", "duration": "parse_duration", "percent": "parse_percent"}
+    if kind in parsers and hasattr(T, parsers[kind]):
+        try:
+            return getattr(T, parsers[kind])(raw).value_key() == v.value_key()
+        except Exception:                                      # noqa: BLE001
+            return False
+    if kind == "none":
+        for name in parsers.values():
+            try:
+                getattr(T, name)(raw)
+                return False                                   # a figure displayed for "no value"
+            except Exception:                                  # noqa: BLE001
+                continue
+        return True
+    return kind in ("date", "count", "rate") and bool(raw)
 
 
 def entry_bound(entry: Dict[str, Any], verdict: Optional[Verdict]) -> bool:
