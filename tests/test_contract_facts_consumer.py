@@ -608,7 +608,7 @@ def test_a_person_confirmed_candidate_is_in_force_with_who_confirmed_it():
     from agentic_os.knowledge import facts_render as R
     f = _fake_fact("in_force", "verified_human", role="controlling", uncertainty=())
     s = R.fact_record(f)
-    assert s["value"] == "USD 15,000" and s["confirmation"] == {"state": "confirmed_by_person", "by": [{"id": "person:alex", "version": "1", "ref": "reg:r/A2.txt@x#p1"}]}
+    assert s["value"] == "USD 15,000" and s["confirmation"] == {"state": "confirmed_by_person", "by": [{"id": "person:alex", "version": "1", "ref": "reg:r/A2.txt@x#p1", "confirmation": None}]}
     assert "confirmed by person:alex" in R.fact_sentence(f)
 
 
@@ -654,3 +654,52 @@ def test_only_fact_record_reads_resolved_fact_fields():
         if re.search(r"\.(evidence|alternatives|uncertainty|completeness|line_annotations|withheld_lines)\b", text) and "knowledge" in p.parts:
             hits.append(str(p.relative_to(ROOT)))
     assert not hits, hits
+
+
+# ── runtime-contracts analysis / confirmation (PR #55 shape): carried unchanged by every consumer ──────────────────────────────────
+ANALYSIS = {"documents": [{"source_id": "r", "source_version": "x", "path": "A2.txt", "reasons": ["unread_candidates", "model_not_used"],
+                           "complete": False, "unresolved_candidates": 3, "pending_confirmations": [], "detail": "3 candidates not read"}],
+            "reasons": ["unread_candidates", "model_not_used"], "complete": False}
+CONFIRMATION = {"person": "person:alex", "at": "2026-12-06T12:00:00Z", "binding": "0" * 64, "verifier_version": "2", "documents": ["x"]}
+
+
+def test_fact_record_carries_analysis_and_confirmation_unchanged_and_keeps_limits_beside_the_value():
+    from types import SimpleNamespace as N
+    from agentic_os.knowledge import facts_render as R
+    f = _fake_fact("in_force", "verified_human", role="controlling", uncertainty=())
+    f.analysis = N(to_dict=lambda: ANALYSIS)
+    f.gaps = ("model not used: amendments written without change wording may not be recognised",)
+    f.evidence[0].confirmation = N(to_dict=lambda: CONFIRMATION)
+    rec = R.fact_record(f)
+    assert rec["analysis"] == ANALYSIS and rec["evidence"][0]["confirmation"] == CONFIRMATION
+    assert rec["confirmation"]["by"][0]["confirmation"] == CONFIRMATION
+    words = R.fact_sentence(f)
+    assert "USD 15,000" in words and "Limit: model not used" in words
+
+
+@pytest.mark.parametrize("consumer", ["closest", "model", "agent"])
+def test_every_consumer_preserves_analysis_reasons_and_counts(tmp_path, monkeypatch, consumer):
+    """Whatever the contract's analysis says reaches each consumer as it is: reasons, counts, completeness; and the reply is not complete."""
+    from agentic_os.knowledge import facts, facts_render
+    facts.forget_readers()
+    real = facts_render.fact_record
+
+    def with_analysis(f):
+        rec = real(f)
+        rec["analysis"] = ANALYSIS
+        return rec
+    monkeypatch.setattr(facts_render, "fact_record", with_analysis)
+    c = None
+    if consumer == "model":
+        w, c = _model_world(tmp_path, monkeypatch, '{"lines": ["1.1"]}')
+    else:
+        w = DesktopWorld(tmp_path, monkeypatch, apps=True)
+    try:
+        w.register(w.folder("contracts", FAMILY))
+        r = agent_search(agent_view(w), Q_ALL) if consumer == "agent" else ask(w, Q_ALL)
+        recs = r["contract_facts"]["facts"]
+        assert recs and all(x["analysis"] == ANALYSIS for x in recs)
+        assert r["contract_facts"]["complete"] is False
+    finally:
+        if c is not None:
+            c.close()

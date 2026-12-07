@@ -60,7 +60,10 @@ class Rendered:
         ctx = self.context or {}
         return {"snapshot_id": ctx.get("snapshot_id", ""), "as_of": ctx.get("as_of", ""),
                 # complete only as the contract says: every fact's completeness complete and no context-level gap (an unavailable folder)
-                "complete": bool(ctx) and not ctx.get("gaps") and all(f["completeness"]["complete"] for f in self.facts) and not self.unavailable,
+                "complete": (bool(ctx) and not ctx.get("gaps") and not self.unavailable
+                             and all(f["completeness"]["complete"] and (f.get("analysis") is None or f["analysis"].get("complete") is True) for f in self.facts)
+                             and all(d.get("complete") is True for d in ctx.get("analysis") or [])),
+                "analysis": list(ctx.get("analysis") or []),                     # the context's DocumentAnalysis records, unchanged
                 "context_gaps": list(ctx.get("gaps") or []),
                 "facts": self.facts, "withheld_lines": list(self.withheld_lines), "added_by_app": self.added,
                 "added_locators": list(self.added_locators),
@@ -161,6 +164,9 @@ def fact_sentence(f: Any) -> str:
         head = (f"{label}: in force as of {as_of}: {_value(f.value)}{where}." if st == "in_force"
                 else f"{label}: deleted{where}; no value applies as of {as_of}.")
         tail = f" Changes applied: {chain}." if chain else ""
+        analysis = _wire(getattr(f, "analysis", None))
+        if analysis is not None and analysis.get("complete") is False:          # a disclosed limit of the analysis stays next to the value
+            tail += "".join(f" Limit: {g}." for g in f.gaps)
         return head + tail
     if st == "superseded":
         return f"{label}: replaced; no current value is stated in your documents (as of {as_of})."
@@ -187,9 +193,18 @@ def fact_sentence(f: Any) -> str:
     return ""
 
 
+def _wire(obj: Any) -> Any:
+    """A contract object's own wire form, unchanged (None when the contract version in use has no such field)."""
+    if obj is None:
+        return None
+    to_dict = getattr(obj, "to_dict", None)
+    return to_dict() if callable(to_dict) else obj
+
+
 def _evidence_summary(e: Any) -> Dict[str, Any]:
     sp = span_of(e.span.locator)
-    return {"ref": e.ref, "role": e.role.value, "status": e.status.value, "verification": e.verification.value,
+    return {"confirmation": _wire(getattr(e, "confirmation", None)),        # runtime-contracts HumanConfirmation (person, at, binding, verifier version, documents)
+            "ref": e.ref, "role": e.role.value, "status": e.status.value, "verification": e.verification.value,
             "extractor": {"kind": e.extractor.kind.value, "id": e.extractor.id, "version": e.extractor.version},
             "file": sp[0] if sp else "", "value": _value(e.value) if e.value is not None else None, "effective_from": e.effective_from}
 
@@ -202,12 +217,15 @@ def confirmation(f: Any) -> Dict[str, Any]:
     unc = {u.value for u in f.uncertainty}
     human = [e for e in f.evidence if e.role.value == "controlling" and e.verification.value == "verified_human"]
     if human:
-        return {"state": "confirmed_by_person", "by": [{"id": e.extractor.id, "version": e.extractor.version, "ref": e.ref} for e in human]}
+        return {"state": "confirmed_by_person", "by": [{"id": e.extractor.id, "version": e.extractor.version, "ref": e.ref,
+                                                        "confirmation": _wire(getattr(e, "confirmation", None))} for e in human]}
     # a model's proposal: an item a model extractor wrote that nobody verified (an unverified rule item, such as a change of an instrument whose
     # membership is not established, is an unresolved candidate, not a proposal waiting for a person)
     proposed = [e for e in f.evidence if e.verification.value == "proposed" and e.extractor.kind.value == "model"]
-    if "proposed_only" in unc or proposed:
-        return {"state": "awaiting_confirmation", "proposed": [_evidence_summary(e) for e in proposed]}
+    analysis = _wire(getattr(f, "analysis", None)) or {}
+    pending = [p for d in analysis.get("documents") or [] for p in d.get("pending_confirmations") or []]
+    if "proposed_only" in unc or proposed or pending:
+        return {"state": "awaiting_confirmation", "proposed": [_evidence_summary(e) for e in proposed], "pending": pending}
     return {"state": "not_needed"}
 
 
@@ -224,6 +242,8 @@ def fact_record(f: Any) -> Dict[str, Any]:
             "may_present_value_as_current": f.presents_value_as_current, "gaps": list(f.gaps),
             "uncertainty": [u.value for u in f.uncertainty],
             "completeness": {**f.completeness.to_dict(), "reasons": list(f.completeness.gaps)},
+            # runtime-contracts FactAnalysis (reasons, documents, unresolved candidates, pending confirmations), carried unchanged
+            "analysis": _wire(getattr(f, "analysis", None)),
             "candidates": [{"value": _value(a.value) if a.value is not None else None, "refs": list(a.refs), "basis": a.basis.value,
                             "applies_from": a.applies_from} for a in f.alternatives],
             "confirmation": confirmation(f),

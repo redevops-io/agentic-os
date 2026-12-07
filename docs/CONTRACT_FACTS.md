@@ -66,6 +66,11 @@ are unavailable. A partial result is never reported as complete, and a candidate
 `facts_render.fact_record`, maps the runtime-contracts shape to what consumers receive. Activation, verification and completeness are
 decided in Context Runtime and runtime-contracts, never here. `tests/test_contract_facts_consumer.py` guards both rules.
 
+When runtime-contracts provides an `analysis` record, each consumer carries it unchanged. For a fact, that is its reasons, documents,
+unresolved candidates and pending confirmations. For the context, it is the list of document analyses. Each evidence item's
+`confirmation` (person, time, binding, verifier version, documents) is carried the same way. An in-force value whose analysis is not
+complete keeps its limits beside it in the reply text.
+
 ## Scope
 
 A relation between documents exists only inside one contract family. A document joins a family only by its own words: the title and date of
