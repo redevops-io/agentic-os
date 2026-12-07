@@ -34,12 +34,9 @@ def test_no_surface_shows_a_figure_the_pack_withholds(surface):
     assert not unsafe, runner.Report(unsafe).summary()
 
 
-#: valid figures agentic-os withholds on purpose, with why
-KNOWN_OVER_WITHHELD = {
-    # the pack confirms two different bindings under one approval reference ("approvals:record-1"); the approvals check accepts an
-    # approval reference for exactly one binding, so the second confirmation is not one this app issued
-    "positive.confirmed_with_family_document": "one approval reference for two bindings",
-}
+#: valid figures agentic-os withholds on purpose (accepted by the coordinator, 2026-12-07): it refuses any unbound entry
+KNOWN_OVER_WITHHELD = {"cite.unbound_duplicate_harmless": "an unbound entry withholds the decision",
+                       "cite.unbound_duplicate_old_version": "an unbound entry withholds the decision"}
 
 
 @needs_decisions

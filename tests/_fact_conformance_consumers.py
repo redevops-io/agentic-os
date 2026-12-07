@@ -8,12 +8,9 @@ the facts the pack marks presentable, with exactly that figure:
 * ``sidekick``, ``closest_passages``, ``knowledge_search`` (connected agents): ``facts_render.render`` records;
 * ``records`` and ``exports``: the same records (what the records API and exports carry), taken from the rendered reply.
 
-The confirmation backend (owner directive: confirmations are issued and signed by agentic-os's approvals layer) is a fixture here:
-:func:`confirmation_backend` signs, with a test key, exactly the confirmations the pack's VALID base responses carry, as if a person had
-confirmed them in this app. A mutated response whose confirmation was forged, re-bound over altered evidence or replayed onto other
-documents carries a binding that was never signed here, or one that does not recompute from its evidence, and must be withheld.
-Context Runtime's source verifier (P5) is stood in by :func:`source_verifier`: it attests only evidence identical to the base
-responses' evidence.
+The approvals layer's check of a person's record is the case's own token (``options.confirmation_verifier``), handed to
+``from_response(confirmation_verifier=...)``. Context Runtime's source verifier is stood in by :func:`source_verifier`: it attests only
+evidence identical to the base responses' evidence, so a record re-bound over altered evidence does not recompute and is withheld.
 
 API:
 
@@ -24,8 +21,6 @@ API:
 from __future__ import annotations
 
 import importlib.util
-import tempfile
-import uuid
 from typing import Any, Callable, Dict, List
 
 from tests.fact_conformance import runner
@@ -54,56 +49,20 @@ def source_verifier(ev: Any) -> bool:
 
 
 _BASE_EVIDENCE = None
-_BACKEND = None
-_PACK_REFS: Dict[str, Dict[str, Any]] = {}
-
-
-def confirmation_backend():
-    """The app's own backend with a test signing key, holding a signed record for every confirmation of the valid base responses."""
-    global _BACKEND
-    if _BACKEND is not None:
-        return _BACKEND
-    from agentic_os.evidence_query.audit import MemoryAuditSink, new_receipt
-    from agentic_os.knowledge.confirmations import LocalConfirmationBackend
-    b = LocalConfirmationBackend(tempfile.mkdtemp(prefix="fact-conformance-") + "/fact-decisions.jsonl", audit=MemoryAuditSink())
-    b._secret = lambda: b"fact-conformance-test-approval-key"
-    b.authorised = lambda person, tenant, family, at: True      # the pack's persons stand for people allowed to decide here
-    b.approval_record = lambda approval_ref: _PACK_REFS.get(approval_ref)
-    for base in runner.load(runner.FIXTURES)["bases"].values():
-        decisions = {d.get("fact_ref"): d for d in base.get("decisions") or []}
-        for f in (base.get("context") or {}).get("facts") or []:
-            ref = f"{f['slot']['family']}#slot:{f['slot']['key']}"
-            d = decisions.get(ref) or {}
-            inputs = d.get("inputs") or {}
-            for e in f.get("evidence") or []:
-                conf = e.get("confirmation")
-                if not conf:
-                    continue
-                receipt = new_receipt("knowledge.fact_decision", conf["person"], "local", action="confirm", binding=conf["binding"])
-                b.audit.append(receipt)
-                # the pack's approval reference stands for the one this app issued for that receipt
-                _PACK_REFS[conf.get("approval_ref") or receipt["receipt_id"]] = receipt
-                rec = {"schema": "agentic-os.fact-decision-record/v1", "id": "fc-" + uuid.uuid4().hex, "slot_ref": ref, "fact_ref": ref,
-                       "candidate_ref": e["ref"], "decision": "confirm", "person": conf["person"], "at": conf["at"],
-                       "binding": conf["binding"], "documents": sorted(conf.get("documents") or inputs.get("documents") or []),
-                       "verifier_version": conf.get("verifier_version") or inputs.get("verifier_version"), "resolution_version": d.get("resolution_version"),
-                       "tenant": b.tenant, "family": ref.split("#", 1)[0], "approval_ref": conf.get("approval_ref") or receipt["receipt_id"]}
-                rec["approval_token"] = b._sign(rec)
-                b._sink().append(rec)
-    _BACKEND = b
-    return b
 
 
 def _resolution(response: Any, options: Dict[str, Any]):
-    """The Resolution agentic-os renders for an envelope: facts.from_response, the one entry point (fails closed: None)."""
+    """The Resolution agentic-os renders for an envelope: facts.from_response, the one entry point (fails closed: None). The case's
+    approvals-check token (``confirmation_verifier``: trust, refuse, truthy, raises) becomes the check agentic-os hands to present()."""
     global _BASE_EVIDENCE
     from agentic_os.knowledge import facts, facts_render
+    from tests.fact_conformance.check import _options
     if _BASE_EVIDENCE is None:
         _BASE_EVIDENCE = _base_evidence()
-    facts_render.CONFIRMATIONS = confirmation_backend()
+    facts_render.CONFIRMATIONS = None
     facts_render.SOURCE_VERIFIER = source_verifier
     try:
-        return facts.from_response(response, **options)
+        return facts.from_response(response, **_options({"options": options}))
     except Exception:  # noqa: BLE001 - agentic-os fails closed: nothing shown
         return None
 
@@ -162,4 +121,4 @@ def stale_submissions() -> List[Dict[str, Any]]:
     return out
 
 
-__all__ = ["SURFACES", "confirmation_backend", "has_decisions", "run_surface", "source_verifier", "stale_submissions"]
+__all__ = ["SURFACES", "has_decisions", "run_surface", "source_verifier", "stale_submissions"]
