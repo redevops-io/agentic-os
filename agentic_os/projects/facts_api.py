@@ -92,7 +92,10 @@ def mount(app: Any, *, backend: Any = None, clock: Optional[Callable[[], str]] =
             fi = authority.indexer.facts_of(pid, sid) if hasattr(authority.indexer, "facts_of") else None
             if fi is not None:
                 names[fi.registration_id] = name
-        return (facts_render.fact_record(fact, verdict) if fact is not None else None), res.texts, res.context.snapshot_id, names
+        rec = facts_render.fact_record(fact, verdict) if fact is not None else None
+        if rec is not None:
+            rec["_fact"] = fact                                   # the resolved fact the binding is computed over (never serialised)
+        return rec, res.texts, res.context.snapshot_id, names
 
     def current_inputs(project: str):
         def read(slot: str, candidate: str):
@@ -100,7 +103,7 @@ def mount(app: Any, *, backend: Any = None, clock: Optional[Callable[[], str]] =
                 rec, texts, _sid, _n = resolution_for(project, slot)
             except HTTPException:
                 return None
-            return K.binding_view(rec, candidate) if rec is not None else None
+            return K.binding_view(rec, candidate, rec.get("_fact")) if rec is not None else None
         return read
 
     def card_for(project: str, slot: str, candidate: str) -> Dict[str, Any]:
@@ -108,7 +111,7 @@ def mount(app: Any, *, backend: Any = None, clock: Optional[Callable[[], str]] =
         if rec is None:
             raise _refused(404, "not_found", "This figure is not in the documents you can read now.")
         try:
-            return K.candidate_card(rec, candidate, texts, snapshot_id, names)
+            return K.candidate_card(rec, candidate, texts, snapshot_id, names, rec.get("_fact"))
         except K.ConfirmationRefused as e:
             raise _refused(e.status, e.code, e.words) from None
 

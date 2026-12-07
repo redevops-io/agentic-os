@@ -269,7 +269,7 @@ def _current_binding(f: Any, v: Any, texts: Dict[Any, str]) -> Optional[str]:
     """The binding recomputed from the CURRENT evidence the confirmation rests on, after verifying that evidence against its source: the
     document as indexed now has the evidence's content version (sha256 of its text) and the span re-grounds in it. None: it does not."""
     import hashlib
-    from .confirmations import rc_binding as binding_of
+    from .confirmations import rc_binding, relation_of
     d = _decision(v)
     inputs = d.get("inputs") or {}
     value = d.get("value")
@@ -284,10 +284,8 @@ def _current_binding(f: Any, v: Any, texts: Dict[Any, str]) -> Optional[str]:
     elif not text or hashlib.sha256(text.encode("utf-8")).hexdigest() != ev.source_version or not (0 <= sp[1] < sp[2] <= len(text)) \
             or not ev.span.matches(text[sp[1]:sp[2]]):
         return None
-    from runtime_contracts.graph.typed_value import TypedValue
-    return binding_of(slot_ref=f.slot.ref, value_key=TypedValue.from_dict(value).value_key(), locator=ev.span.locator,
-                      quote_hash=ev.span.quote_hash, content_hash=ev.content_hash, extractor=ev.extractor,
-                      verifier_version=inputs.get("verifier_version", ""), documents=inputs.get("documents") or [])
+    return rc_binding(slot=f.slot, item=ev, relation=relation_of(f, ev.ref), verifier_version=inputs.get("verifier_version", ""),
+                      documents=inputs.get("documents") or [])
 
 
 _WHY["confirmation_mismatch"] = "the person's confirmation it rests on is not one this app issued and signed over the current evidence"

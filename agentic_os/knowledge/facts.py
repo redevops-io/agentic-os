@@ -298,7 +298,7 @@ def resolve(indexer: Any, readable: Sequence[Tuple[Any, str, str]], question: An
     except Exception as e:                                     # noqa: BLE001 - fail closed, never show lines without their statuses
         if type(e).__name__ == "SnapshotChanged":
             raise FactsUnavailable("snapshot_changed") from e
-        log.warning("contract facts: resolution failed (%s)", type(e).__name__)
+        log.warning("contract facts: resolution failed (%s: %s)", type(e).__name__, str(e)[:300])
         raise FactsUnavailable("error") from e
 
 

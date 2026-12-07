@@ -386,6 +386,26 @@ FACT_CONFIRMATION_REASONS = ("confirmation_mismatch", "confirmation_replayed", "
                              "confirmation_unauthorised", "document_changed", "verifier_changed")
 
 
+_REF_LETTERS = "ghijklmnopqrstuv"                               # one letter per hex digit: no digit, no hex, no number word
+FACT_APPROVAL_PREFIX = "fact-approval-"
+
+
+def fact_approval_ref(receipt_id: str) -> str:
+    """The approval reference a confirmation carries for audit receipt ``receipt_id`` (hex): digit-free and hex-free (runtime-contracts'
+    strict free-text rule for ``HumanConfirmation.approval_ref``), and one-to-one with the receipt id."""
+    return FACT_APPROVAL_PREFIX + "".join(_REF_LETTERS["0123456789abcdef".index(ch)] for ch in str(receipt_id).lower())
+
+
+def fact_approval_receipt(approval_ref: str) -> "str | None":
+    """The audit receipt id :func:`fact_approval_ref` encoded (None: not such a reference)."""
+    if not isinstance(approval_ref, str) or not approval_ref.startswith(FACT_APPROVAL_PREFIX):
+        return None
+    body = approval_ref[len(FACT_APPROVAL_PREFIX):]
+    if not body or any(ch not in _REF_LETTERS for ch in body):
+        return None
+    return "".join("0123456789abcdef"[_REF_LETTERS.index(ch)] for ch in body)
+
+
 def local_fact_authority(person: str, tenant: str, family: str, at: str) -> bool:
     """The desktop's authority: the one person of the installation (``local-owner``, the gate session) decides for its own (``local``)
     tenant, every contract family. A hosted deployment passes its own: was ``person`` allowed to decide for ``tenant`` and ``family``
@@ -409,8 +429,9 @@ def _signed(record: dict, secret, tenant: str) -> bool:
                                  caller_tenant=tenant, require_approver=True) is not None
 
 
-def verify_fact_confirmation(confirmation, *, fact_ref: str, records, tenant: str, approval_record=None, authorised=None,
-                             secret: "bytes | str | None" = None, documents=None, verifier_version: "str | None" = None) -> str:
+def verify_fact_confirmation(confirmation, *, fact_ref: "str | None", records, tenant: str, approval_record=None, authorised=None,
+                             secret: "bytes | str | None" = None, documents=None, verifier_version: "str | None" = None,
+                             binding: "str | None" = None) -> str:
     """THE approvals check of a person's confirmation a figure rests on (``HumanConfirmation`` or its wire dict). ``""`` only when:
 
     1. the approvals layer's signature (``signature_ref``) verifies over the record of exactly this binding, for ``tenant``;
@@ -421,12 +442,16 @@ def verify_fact_confirmation(confirmation, *, fact_ref: str, records, tenant: st
     4. it is not a replay: the record is for this fact, by this person at this time, over these documents and verifier, and it is the
        newest decision about its proposal.
 
-    ``records``: the issued decision records (a confirmation backend's log). Otherwise the reason (:data:`FACT_CONFIRMATION_REASONS`).
-    Never raises."""
+    ``records``: the issued decision records (a confirmation backend's log). ``fact_ref`` None (runtime-contracts' callback, which
+    passes the confirmation and its ``binding`` only): the fact the record was issued for; the binding, which covers the slot, still
+    ties it to that fact. Otherwise the reason (:data:`FACT_CONFIRMATION_REASONS`). Never raises."""
     try:
         c = confirmation.to_dict() if hasattr(confirmation, "to_dict") else dict(confirmation or {})
         rows = [r for r in records if isinstance(r, dict)]
-        binding, ref = c.get("binding"), c.get("approval_ref")
+        ref = c.get("approval_ref")
+        if binding is not None and binding != c.get("binding"):
+            return "confirmation_mismatch"
+        binding = c.get("binding")
         docs = sorted(c.get("documents") if c.get("documents") is not None else (documents or []))
         verifier = c.get("verifier_version") if c.get("verifier_version") is not None else verifier_version
         if not isinstance(binding, str) or not binding:
@@ -436,6 +461,10 @@ def verify_fact_confirmation(confirmation, *, fact_ref: str, records, tenant: st
             if len(hits) != 1:
                 return "confirmation_mismatch"
             hit = hits[0]
+            if fact_ref is None:
+                fact_ref = hit.get("fact_ref") or hit.get("slot_ref")
+        elif fact_ref is None:
+            return "confirmation_mismatch"
         else:                                                       # a contract without approval_ref: the record of this binding
             mine = [r for r in rows if (r.get("fact_ref") or r.get("slot_ref")) == fact_ref and r.get("decision") == "confirm"]
             hit = next((r for r in reversed(mine) if r.get("binding") == binding), None)
@@ -458,6 +487,8 @@ def verify_fact_confirmation(confirmation, *, fact_ref: str, records, tenant: st
                 return "document_changed"
             if hit.get("verifier_version") != verifier:
                 return "verifier_changed"
+            return "confirmation_replayed"
+        if "relation" in c and c.get("relation") != hit.get("relation"):
             return "confirmation_replayed"
         for k in ("person", "at"):
             if c.get(k) is not None and c.get(k) != hit.get(k):
