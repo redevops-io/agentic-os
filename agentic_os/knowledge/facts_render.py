@@ -191,7 +191,10 @@ def _evidence_summary(e: Any) -> Dict[str, Any]:
     sp = span_of(e.span.locator)
     return {"ref": e.ref, "role": e.role.value, "status": e.status.value, "verification": e.verification.value,
             "extractor": {"kind": e.extractor.kind.value, "id": e.extractor.id, "version": e.extractor.version},
-            "file": sp[0] if sp else "", "value": _value(e.value) if e.value is not None else None, "effective_from": e.effective_from}
+            "file": sp[0] if sp else "", "value": _value(e.value) if e.value is not None else None, "effective_from": e.effective_from,
+            # where the item was read, so a person can be shown the exact sentence before confirming a model's proposal (D-A7)
+            "registration": getattr(getattr(e, "scope", None), "subject", ""), "source_version": getattr(e, "source_version", ""),
+            "span": {"locator": e.span.locator, "quote_hash": getattr(e.span, "quote_hash", "")}}
 
 
 def confirmation(f: Any) -> Dict[str, Any]:

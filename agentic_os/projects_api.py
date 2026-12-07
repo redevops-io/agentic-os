@@ -3555,6 +3555,11 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
         if LocalAgentStore.from_env() is not None:                  # an installed desktop (its per-user directory is set), as for the agent routes above
             _approval_policies = {**_approval_policies, **context_api.mount(
                 app, store=_ucs.from_env(), app_store=getattr(app.state, "app_store", None), registry=_caps)}
+        # a person confirms or rejects a model-proposed contract figure (owner decision D-A7); off with document answers, and offered only
+        # where a confirmation backend exists (agentic_os/knowledge/confirmations.py, TODO(P5))
+        from agentic_os.knowledge import confirmations as _confirmations
+        from agentic_os.projects import facts_api
+        _approval_policies = {**_approval_policies, **facts_api.mount(app, backend=_confirmations.default_backend())}
 
     else:
         _pages = getattr(app.state, "approval_pages", None)

@@ -56,7 +56,23 @@ Runtime voids a confirmation when a family document or the verifier version chan
 Every consumer carries this record: Sidekick (`contract_facts.facts`), the closest passages and `knowledge.search`. Each fact holds
 `candidates`, `uncertainty`, `confirmation` and `evidence`, with each item's verification state and extractor. The full
 `ResolvedContext` is passed alongside. No consumer reduces such a fact to a bare "withheld". No export, record or approval card
-quotes document text. The screen where a person confirms a candidate comes later (P3b).
+quotes document text.
+
+### Confirming a model's proposal
+
+The installed app has three routes for the person to confirm or reject a proposed figure (`agentic_os/projects/facts_api.py`):
+
+| route | what it does |
+|---|---|
+| `GET /api/knowledge/fact-candidate?slot=&candidate=` | The card the person reviews first: the sentence exactly as the document has it (checked against the evidence span), the document, the slot, the proposed value, the model, the verifier, and the date, condition, conflict and completeness results as Context Runtime returned them. It carries a digest of exactly what is shown. |
+| `POST /api/knowledge/fact-candidate/decision` | Records `confirm` or `reject`. The person is the session the local gate validated and the time is the server's clock; the body cannot name either. A digest that is not the current card's is refused with `stale`. The route is `human_only`: an agent or a service never decides here. |
+| `GET /api/knowledge/fact-confirmations?slot=` | The recorded decisions about these figures, each with the state Context Runtime gives it now: `active`, or `invalidated` with the reason when a document or the verifier changed. |
+
+A confirmation establishes the relationship only. The figure is in force when Context Runtime resolves it so; the effective-date,
+condition, conflict and authorization checks still apply. Every route needs the person's session, and all of them are off while
+document answers are off. `/api/desktop` reports `fact_confirmation: true` only when a confirmation backend is present. The backend is
+Context Runtime's person-confirmation API; this build has none yet, so the routes answer `unavailable` and the screen offers no
+control.
 
 ## Completeness
 
