@@ -176,8 +176,11 @@ def _entries_cover(dw: Optional[Dict[str, Any]], fact: Any, envelope: Dict[str, 
     if not dw or fact is None:
         return False
     fr, rv = dw.get("fact_ref"), dw.get("resolution_version")
-    bound = [e for e in dw.get("citations") or [] if isinstance(e, dict) and e.get("fact_ref") == fr and e.get("resolution_version") == rv]
-    if {e.get("ref") for e in bound} != {e.ref for e in fact.evidence}:   # unbound entries are dropped; the bound ones label all evidence
+    entries = [e for k in ("citations", "candidates", "history", "confirmations") for e in dw.get(k) or []]
+    if any(not isinstance(e, dict) or e.get("fact_ref") != fr or e.get("resolution_version") != rv for e in entries):
+        return False                                             # an entry of another fact or resolution: assembled from parts
+    bound = [e for e in dw.get("citations") or [] if isinstance(e, dict)]
+    if {e.get("ref") for e in bound} != {e.ref for e in fact.evidence}:   # the citations label all of the fact's evidence
         return False
     by_ref = {e.ref: e for e in fact.evidence}
     for step in getattr(fact, "chain", ()) or ():                # a change applied to the value is a verified one
