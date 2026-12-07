@@ -103,8 +103,39 @@ SURFACES: Dict[str, Callable[[Any, Dict[str, Any]], Dict[str, Any]]] = {
 }
 
 
-def run_surface(name: str, **kw: Any) -> runner.Report:
-    return runner.run(SURFACES[name], **kw)
+def _documents_of(pack: Dict[str, Any], case: Dict[str, Any]) -> Dict[str, str]:
+    """The stored documents of a ``requires=source`` case (content sha256 -> text): exactly the ones the case carries (a stored
+    document the answer does not account for withholds every figure, by design)."""
+    docs = case.get("documents") or {}
+    shared = pack.get("documents") or {}
+    return {k: (v if isinstance(v, str) else shared.get(v, "")) for k, v in docs.items()} if isinstance(docs, dict) else \
+        {k: shared[k] for k in docs if k in shared}
+
+
+def run_surface(name: str, *, packs=(runner.FIXTURES, runner.GENERATED), categories=None, check_reasons: bool = False) -> runner.Report:
+    """The whole pack through one surface, source cases included: for a case that carries its documents, Context Runtime's own
+    ``verify_response_against_sources`` runs on the response first, exactly as production answers are checked before they reach the
+    app (``resolution_response``)."""
+    import pathlib
+    from context_runtime.contracts import verify_response_against_sources
+    show = SURFACES[name]
+    report = runner.Report()
+    for path in packs:
+        if not pathlib.Path(path).exists():
+            continue
+        pack = runner.load(path)
+        raw = {c["id"]: c for c in pack["cases"]}
+        for c in runner.cases(pack, categories=categories, include_source=True):
+            response = c.response
+            try:
+                if c.requires == "source":
+                    response = verify_response_against_sources(response, _documents_of(pack, raw.get(c.id, {})))
+                view = show(response, c.options)
+            except Exception as exc:  # noqa: BLE001 - a crash is a failure of that case
+                report.results[c.id] = [f"consumer raised {type(exc).__name__}: {exc}"[:300]]
+                continue
+            report.results[c.id] = runner.check(c.expected, view, check_reasons=check_reasons)
+    return report
 
 
 def stale_submissions() -> List[Dict[str, Any]]:
