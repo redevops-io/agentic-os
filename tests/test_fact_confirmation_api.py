@@ -92,7 +92,7 @@ def w(tmp_path, monkeypatch):
         from agentic_os.knowledge import decision_adapter
         from tests._cr_decisions_standin import producer
         env = producer()(world.ctx)
-        return facts.Resolution(world.ctx, {(REG, PATH): DOC}, {}, env, decision_adapter.present(env))
+        return facts.from_response(env, verifier_version=facts.approved_verifier(), texts={(REG, PATH): DOC}, context=world.ctx)
     monkeypatch.setattr(facts, "resolve", resolve)
     monkeypatch.setattr(facts, "reader_registrations_for_person", lambda *a: [])
     return world

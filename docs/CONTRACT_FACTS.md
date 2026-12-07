@@ -49,7 +49,10 @@ Failures withhold rather than fall back:
 * A fact-level failure withholds that fact.
 * A person's confirmation that a decision applied must be one issued here and still bind. Otherwise the figure is withheld again.
 
-Each reply carries the envelope unchanged, with the server's verdicts, at `resolution` (`{envelope, verdicts}`). Every `line_status`
+`agentic_os.knowledge.facts.from_response(response, verifier_version=...)` is the one entry point; the renderer refuses any resolution
+not made by it. It runs `present()`, and withholds decisions resolved under another verifier than the approved one (`approved_verifier()`,
+the Context Runtime this build ships). Each reply carries the envelope unchanged, with the server's verdicts, at `resolution`:
+`{envelope, verdicts: {withheld_all, facts: {fact_ref: {presentable, reasons, resolution_version}}}}`. Every `line_status`
 row carries `ref`, `fact_ref` and `resolution_version`.
 
 Context Runtime #117, which produces the envelope, is not released. Until it is, `decision_adapter.PRODUCER` is None, and the installed

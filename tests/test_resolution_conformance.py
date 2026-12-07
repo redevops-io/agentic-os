@@ -241,3 +241,20 @@ def test_no_path_reads_a_facts_value_or_status_directly():
             if re.search(pat, src):
                 bad.append(f"{p.name}: {pat}")
     assert not bad, bad
+
+
+def test_no_surface_bypasses_from_response():
+    """A Resolution not made by facts.from_response renders as withheld; the resolution path calls from_response; nothing else in the
+    answer path calls the adapter's present() itself."""
+    import inspect
+    import re
+    from agentic_os.knowledge import facts, facts_render
+    assert "from_response(" in inspect.getsource(facts.resolve)
+    ctx = type("C", (), {"facts": (), "as_of": "2026-12-06", "to_dict": lambda self: {}, "fact": lambda self, r: None})()
+    out = facts_render.render(facts.Resolution(ctx, {}, {}, None, None), [])
+    assert out.all_withheld and out.citations == []
+    root = Path(__file__).resolve().parents[1] / "agentic_os"
+    for p in list((root / "knowledge").glob("*.py")) + [root / "projects" / "facts_api.py", root / "projects_api.py"]:
+        if p.name in ("facts.py", "decision_adapter.py"):
+            continue
+        assert not re.search(r"decision_adapter\.present\(|validate_resolved", p.read_text(encoding="utf-8")), p.name

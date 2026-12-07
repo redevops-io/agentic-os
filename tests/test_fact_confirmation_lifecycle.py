@@ -108,7 +108,8 @@ def w(tmp_path, monkeypatch):
         from tests._cr_decisions_standin import producer
         facts.validate_context(world.state["ctx"])
         env = producer(verifier=world.state.get("verifier", "context-runtime 0.6.0"))(world.state["ctx"])   # Context Runtime #117 stood in
-        return facts.Resolution(world.state["ctx"], {(REG, PATH): world.state.get("doc", DOC)}, {}, env, decision_adapter.present(env))
+        return facts.from_response(env, verifier_version=world.state.get("verifier", facts.approved_verifier()),
+                                   texts={(REG, PATH): world.state.get("doc", DOC)}, context=world.state["ctx"])
     monkeypatch.setattr(facts, "resolve", resolve)
     return world
 
@@ -295,7 +296,7 @@ def test_every_consumer_path_runs_the_shared_validator(tmp_path, monkeypatch):
     import inspect
     from agentic_os.knowledge import facts
     src = inspect.getsource(facts.resolve)
-    assert src.index("validate_context(ctx)") < src.index("return Resolution(")
+    assert src.index("validate_context(ctx)") < src.index("return from_response(")
     facts.forget_readers()
     w = DesktopWorld(tmp_path, monkeypatch, apps=True)
     from tests.test_contract_facts_consumer import FAMILY, Q_ALL

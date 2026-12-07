@@ -77,7 +77,10 @@ class Presented:
         return None if self.withheld_all else self.verdicts.get(fact_ref)
 
     def public(self) -> Dict[str, Any]:
-        return {"withheld_all": self.withheld_all, "verdicts": {k: v.public() for k, v in self.verdicts.items()}}
+        """The server's verdicts, as the UI requires them next to the envelope (reply ``resolution.verdicts``)."""
+        return {"withheld_all": self.withheld_all,
+                "facts": {k: {"presentable": v.presentable, "reasons": list(v.reasons),
+                              "resolution_version": (v.decision or {}).get("resolution_version")} for k, v in self.verdicts.items()}}
 
 
 # ── runtime-contracts #55 (pinned at its PR head commit until tagged) ──────────────────────────────────────────────────────────
@@ -107,7 +110,7 @@ def envelope_of(result: Any) -> Dict[str, Any]:
     return {"schema": ENVELOPE_SCHEMA, "contract_version": None, "context": ctx, "decisions": []}
 
 
-def present(envelope: Any) -> Presented:
+def present(envelope: Any, verifier_version: Optional[str] = None) -> Presented:
     """The shared consumer verdicts of one response: runtime-contracts ``validate_resolved.present``, and a current figure only from
     ``decision.presentable_value``. Any error withholds the whole response; nothing is rendered past it."""
     try:
@@ -136,8 +139,12 @@ def present(envelope: Any) -> Presented:
         except Exception:                                      # noqa: BLE001 - the check refused it: withhold
             v = None
         value = (getattr(v, "raw", "") or str(v)) if v is not None else None
-        verdicts[str(ref)] = Verdict(str(ref), value is not None, value, tuple(fv.reasons),
-                                     decision.to_dict() if decision is not None else None)
+        reasons = tuple(fv.reasons)
+        dw = decision.to_dict() if decision is not None else None
+        # the approved verifier (configuration): a decision resolved under another verifier is not presented
+        if value is not None and verifier_version is not None and ((dw or {}).get("inputs") or {}).get("verifier_version") != verifier_version:
+            value, reasons = None, ("stale_confirmation" if (dw or {}).get("confirmations") else "unsupported_version",) + reasons
+        verdicts[str(ref)] = Verdict(str(ref), value is not None, value, reasons, dw)
     return Presented(None, verdicts, envelope)
 
 

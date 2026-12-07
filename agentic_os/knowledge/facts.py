@@ -202,6 +202,8 @@ class Resolution:
     #: source of what a consumer may show as current
     envelope: Any = None
     presented: Any = None
+    #: made by :func:`from_response` (the renderer refuses anything else: no surface bypasses the decisions)
+    from_response: bool = False
 
 
 def today() -> str:
@@ -287,8 +289,8 @@ def resolve(indexer: Any, readable: Sequence[Tuple[Any, str, str]], question: An
             if lease is not None and hasattr(lease, "check"):
                 lease.check()
         from . import decision_adapter
-        envelope = decision_adapter.envelope_of(ctx)
-        return Resolution(ctx, texts, ids, envelope, decision_adapter.present(envelope))
+        return from_response(decision_adapter.envelope_of(ctx), verifier_version=approved_verifier(), texts=texts, passage_ids=ids,
+                             context=ctx)
     except FactsUnavailable:
         raise
     except SourceRevoked:
@@ -298,6 +300,30 @@ def resolve(indexer: Any, readable: Sequence[Tuple[Any, str, str]], question: An
             raise FactsUnavailable("snapshot_changed") from e
         log.warning("contract facts: resolution failed (%s)", type(e).__name__)
         raise FactsUnavailable("error") from e
+
+
+def approved_verifier() -> str:
+    """The verifier version this installation accepts decisions from (configuration: the Context Runtime it ships)."""
+    return verifier_version()
+
+
+def from_response(response: Any, verifier_version: Optional[str] = None, *, texts: Optional[Dict[Tuple[str, str], str]] = None,
+                  passage_ids: Optional[Dict[int, str]] = None, context: Any = None) -> "Resolution":
+    """THE entry point every surface renders from: a resolution response (``aos.resolution-response/v1``) -> a :class:`Resolution` whose
+    verdicts are runtime-contracts ``present()``'s on that response, with the decisions resolved under another verifier than
+    ``verifier_version`` (the approved one) withheld. ``context``: the producer's context object when the caller has it; otherwise the
+    response's own context is read (and a response whose context cannot be read is withheld as a whole)."""
+    from . import decision_adapter
+    from runtime_contracts.graph import resolved as RV
+    presented = decision_adapter.present(response, verifier_version)
+    ctx = context
+    if ctx is None:
+        try:
+            ctx = RV.ResolvedContext.from_dict((response or {}).get("context"))
+        except Exception:                                      # noqa: BLE001 - unreadable: nothing of it can be shown
+            ctx = None
+            presented = decision_adapter.Presented("malformed", {}, response if isinstance(response, dict) else None)
+    return Resolution(ctx, dict(texts or {}), dict(passage_ids or {}), response, presented, True)
 
 
 def validate_context(ctx: Any) -> None:

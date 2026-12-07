@@ -251,6 +251,9 @@ def fact_record(f: Any, verdict: Any = None, reason: str = "", analysis: Any = N
 #: The issuer of persons' confirmations (agentic_os/knowledge/confirmations.py ``LocalConfirmationBackend``); the app sets it when it mounts
 #: the confirmation routes. None: no confirmation issued here can be verified, so a figure that rests on one is withheld.
 CONFIRMATIONS: Any = None
+#: Context Runtime's source verifier (P5: does the evidence re-ground in its registered document version?), for a caller that has no
+#: document text of its own. None: only the text this app indexed can verify evidence, and without it nothing rests on a confirmation.
+SOURCE_VERIFIER: Any = None
 _WHY = {"document_changed": "a document of this contract changed since the person confirmed the model's figure",
         "verifier_changed": "the verifier changed since the person confirmed the model's figure",
         "candidate_gone": "the confirmed proposal is no longer among the documents' facts",
@@ -271,7 +274,10 @@ def _current_binding(f: Any, v: Any, texts: Dict[Any, str]) -> Optional[str]:
         return None
     sp = span_of(ev.span.locator)
     text = texts.get((ev.scope.subject, sp[0])) if sp else None
-    if not text or hashlib.sha256(text.encode("utf-8")).hexdigest() != ev.source_version or not (0 <= sp[1] < sp[2] <= len(text)) \
+    if text is None and SOURCE_VERIFIER is not None:
+        if not SOURCE_VERIFIER(ev):                             # Context Runtime's source verifier attests the evidence (P5)
+            return None
+    elif not text or hashlib.sha256(text.encode("utf-8")).hexdigest() != ev.source_version or not (0 <= sp[1] < sp[2] <= len(text)) \
             or not ev.span.matches(text[sp[1]:sp[2]]):
         return None
     from runtime_contracts.graph.typed_value import TypedValue
@@ -334,13 +340,16 @@ def render(resolution: Resolution, passages: Sequence[Any], shown: Optional[Dict
     ctx = resolution.context
     presented = resolution.presented
     envelope = resolution.envelope
-    out = Rendered(context=ctx.to_dict(), envelope=envelope, verdicts=(presented.public() if presented is not None else None))
-    as_of = ctx.as_of
-    if presented is None or presented.withheld_all:
+    if not getattr(resolution, "from_response", False):        # every surface goes through facts.from_response: nothing else renders
+        presented = decision_adapter.Presented("malformed", {}, envelope if isinstance(envelope, dict) else None)
+    out = Rendered(context=ctx.to_dict() if ctx is not None else None, envelope=envelope,
+                   verdicts=(presented.public() if presented is not None else None))
+    as_of = ctx.as_of if ctx is not None else ""
+    if ctx is None or presented is None or presented.withheld_all:
         why = (presented.withheld_all if presented is not None else "unsupported_version") or "malformed"
         out.all_withheld, out.unavailable = True, why
         out.fact_lines = [UNAVAILABLE_WITHHELD.format(why=WITHHELD_ALL_WORDS.get(why, why))]
-        for f in ctx.facts:
+        for f in (ctx.facts if ctx is not None else ()):
             out.facts.append(fact_record(f, None, WITHHELD_ALL_WORDS.get(why, why)))
         return out
     stale = person_confirmation_failures(presented, ctx, resolution.texts)
