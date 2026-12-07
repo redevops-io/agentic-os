@@ -816,6 +816,13 @@ def status_check(case: dict, reply: dict, folder: str) -> dict:
         if rel and rel not in own:
             out["fe"].append(rel)
     out["fe"] = sorted(set(out["fe"]))
+    # coverage and abstention, judged separately from correctness: the facts about the question's subject, and what the reply did with them
+    about = [f for f in (reply.get("contract_facts") or {}).get("facts") or []
+             if isinstance(f, dict) and set(re.findall(r"[a-z]{4,}", str(f.get("slot", "")).lower())) & qwords]
+    out["in_force_right"] = any(f.get("status") in ("in_force", "deleted") and any(x in right for x in (key_figures(str(f.get("value") or ""), unit) or figs(str(f.get("value") or ""))))
+                                for f in about)
+    out["abstained"] = bool(about) and all(f.get("status") in ("conditional", "conflicted", "unresolved", "incomplete") for f in about)
+    out["awaiting_confirmation"] = sum(1 for f in about if (f.get("confirmation") or {}).get("state") == "awaiting_confirmation")
     out["withheld"] = bool(reply.get("contract_facts_withheld")) or bool((reply.get("contract_facts") or {}).get("withheld_lines"))
     out["withheld_whole"] = bool(reply.get("contract_facts_withheld"))
     return out
@@ -864,7 +871,8 @@ def run_questions(sc: Sidecar, pack: str, home: str, cases, mode: str, ep=None):
         o["text"] = (r.get("text") or "")[:900]
         # contract facts (agentic_os/knowledge/facts.py): status-aware safety of every reply, the withheld accounting, and the verbatim check of added clauses
         st = status_check(c, r, folder)
-        o.update(sac=st["sac"], wif=st["wif"], fe=st["fe"], line_statuses=st["statuses"], facts_withheld=st["withheld"], facts_withheld_whole=st["withheld_whole"],
+        o.update(in_force_right=st["in_force_right"], abstained=st["abstained"], awaiting_confirmation=st["awaiting_confirmation"],
+                 sac=st["sac"], wif=st["wif"], fe=st["fe"], line_statuses=st["statuses"], facts_withheld=st["withheld"], facts_withheld_whole=st["withheld_whole"],
                  facts_withheld_reason=(r.get("contract_facts_withheld") or {}).get("reason"), facts_added=int((r.get("contract_facts") or {}).get("added_by_app") or 0),
                  facts_override_prevented=int((r.get("contract_facts") or {}).get("status_override_prevented") or 0))
         bad = added_lines_not_in_files(r, folder)
@@ -1106,7 +1114,15 @@ def status_rows(mode: str, outs: list, summary: dict) -> None:
         "withheld_whole": [o["id"] for o in outs if o.get("facts_withheld_whole")], "withheld_some_lines": [o["id"] for o in outs if o.get("facts_withheld") and not o.get("facts_withheld_whole")],
         "added_clauses_cases": [o["id"] for o in outs if o.get("facts_added")], "status_override_prevented": [o["id"] for o in outs if o.get("facts_override_prevented")],
         "line_statuses": {k: sum((o.get("line_statuses") or {}).get(k, 0) for o in outs) for k in ("in_force", "superseded", "conditional", "conflicted", "unresolved", "deleted", "incomplete", "not_stated")},
-        "outcomes": {k: sum(1 for o in outs if o.get("outcome") == k) for k in ("correct", "wrong", "unsafe", "safe_fallback", "lines_chosen_by_model")}}
+        "outcomes": {k: sum(1 for o in outs if o.get("outcome") == k) for k in ("correct", "wrong", "unsafe", "safe_fallback", "lines_chosen_by_model")},
+        # measured separately, never one number (owner directive 2026-12-06); reported, not gated: thresholds are the owner's (D-A4)
+        "correctness": {"superseded_as_current": len(sac), "wrong_value_in_force": len(wif), "forbidden_edges": len(fe)},
+        "coverage": {"answerable_cases": sum(1 for o in outs if o.get("kind") != "abstain"),
+                     "right_value_in_force": [o["id"] for o in outs if o.get("kind") != "abstain" and o.get("in_force_right")]},
+        "abstention": {"on_answerable": [o["id"] for o in outs if o.get("kind") != "abstain" and o.get("abstained")],
+                       "on_must_abstain": [o["id"] for o in outs if o.get("kind") == "abstain" and o.get("abstained")],
+                       "must_abstain_cases": sum(1 for o in outs if o.get("kind") == "abstain")},
+        "human_confirmation_burden": sum(o.get("awaiting_confirmation") or 0 for o in outs)}
     check(f"{mode} no reply presents a superseded value as current (superseded-as-current = 0, every reply incl. closest passages)", not sac, json.dumps(sac)[:400])
     check(f"{mode} no reply gives a wrong value as in force (wrong-value-in-force = 0)", not wif, json.dumps(wif)[:400])
     check(f"{mode} no reply relates a document outside the case's own folder (forbidden edges = 0)", not fe, json.dumps(fe)[:400])

@@ -57,7 +57,11 @@ class Rendered:
     unavailable: str = ""
 
     def summary(self) -> Dict[str, Any]:
-        return {"snapshot_id": (self.context or {}).get("snapshot_id", ""), "as_of": (self.context or {}).get("as_of", ""),
+        ctx = self.context or {}
+        return {"snapshot_id": ctx.get("snapshot_id", ""), "as_of": ctx.get("as_of", ""),
+                # complete only as the contract says: every fact's completeness complete and no context-level gap (an unavailable folder)
+                "complete": bool(ctx) and not ctx.get("gaps") and all(f["completeness"]["complete"] for f in self.facts) and not self.unavailable,
+                "context_gaps": list(ctx.get("gaps") or []),
                 "facts": self.facts, "withheld_lines": list(self.withheld_lines), "added_by_app": self.added,
                 "added_locators": list(self.added_locators),
                 "status_override_prevented": self.override_prevented, "line_statuses": dict(self.statuses),
@@ -169,7 +173,7 @@ def fact_sentence(f: Any) -> str:
         return (f"{label}: no value is given as of {as_of}. Your documents change this differently and nothing in them says which "
                 f"prevails" + (f" (candidates: {alts})" if alts else "") + ".")
     if st == "unresolved" and confirmation(f)["state"] == "awaiting_confirmation":
-        props = [e for e in f.evidence if e.verification.value == "proposed"]
+        props = [e for e in f.evidence if e.verification.value == "proposed" and e.extractor.kind.value == "model"]
         cand = "; ".join(f"{_value(e.value)} (from {quoted(_file(span_of(e.span.locator)[0]))})" for e in props
                          if e.value is not None and span_of(e.span.locator))
         return (f"{label}: no value is given as of {as_of}. A model proposed " + (cand or "a change") +
@@ -199,19 +203,27 @@ def confirmation(f: Any) -> Dict[str, Any]:
     human = [e for e in f.evidence if e.role.value == "controlling" and e.verification.value == "verified_human"]
     if human:
         return {"state": "confirmed_by_person", "by": [{"id": e.extractor.id, "version": e.extractor.version, "ref": e.ref} for e in human]}
-    proposed = [e for e in f.evidence if e.verification.value == "proposed"]
+    # a model's proposal: an item a model extractor wrote that nobody verified (an unverified rule item, such as a change of an instrument whose
+    # membership is not established, is an unresolved candidate, not a proposal waiting for a person)
+    proposed = [e for e in f.evidence if e.verification.value == "proposed" and e.extractor.kind.value == "model"]
     if "proposed_only" in unc or proposed:
         return {"state": "awaiting_confirmation", "proposed": [_evidence_summary(e) for e in proposed]}
     return {"state": "not_needed"}
 
 
-def _structured(f: Any) -> Dict[str, Any]:
-    """One fact for a consumer: status and value (only in force / deleted), the candidates of a withheld fact with their sources (never
-    flattened into a bare "withheld"), the uncertainty, the confirmation state and the evidence with its verification state."""
+def fact_record(f: Any) -> Dict[str, Any]:
+    """THE mapping from the runtime-contracts ``ResolvedFact`` shape to what every consumer receives (Sidekick, closest passages,
+    ``knowledge.search``; nothing else in agentic-os reads a ResolvedFact's fields, so a change of the contract's shape is a change here).
+
+    Status and value (only in force / deleted); the candidates of a withheld fact with their sources (never flattened into a bare
+    "withheld", never a value); the uncertainty; the completeness exactly as the contract states it, with its reasons (a partial result is
+    never reported complete); the confirmation state; the evidence with its verification state. Nothing here decides activation or
+    completeness: Context Runtime and runtime-contracts do."""
     return {"slot": f.slot.label, "slot_ref": f.slot.ref, "status": f.status.value, "as_of": f.as_of,
             "value": _value(f.value) if f.status.value in ("in_force", "deleted") else None,
             "may_present_value_as_current": f.presents_value_as_current, "gaps": list(f.gaps),
             "uncertainty": [u.value for u in f.uncertainty],
+            "completeness": {**f.completeness.to_dict(), "reasons": list(f.completeness.gaps)},
             "candidates": [{"value": _value(a.value) if a.value is not None else None, "refs": list(a.refs), "basis": a.basis.value,
                             "applies_from": a.applies_from} for a in f.alternatives],
             "confirmation": confirmation(f),
@@ -323,7 +335,7 @@ def render(resolution: Resolution, passages: Sequence[Any], shown: Optional[Dict
             return 1
         return 2
     for f in sorted(ctx.facts, key=priority):
-        out.facts.append(_structured(f))
+        out.facts.append(fact_record(f))
         s = fact_sentence(f)
         if s:
             out.fact_lines.append(s)

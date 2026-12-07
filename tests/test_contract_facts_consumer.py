@@ -179,11 +179,16 @@ def test_agentic_os_holds_no_extractor_vocabulary_or_resolution_rule():
     """No relation vocabulary, change forms, status or precedence logic, chain arithmetic or per-question scan in the app."""
     forbidden = [r"x-contracts\.", r"CHANGE_FORMS", r"\bresolve_events\b", r"\blink_scope\b", r"\bverify_linked\b", r"\bextract_document\b",
                  r"later_effective", r"precedence_clause", r"amendment_guard", r"\bscan_units\b", r"\bscan_as_person\b", r"def analyse\b",
-                 r"is amended to read", r"restates and supersedes", r"FactStatus\(", r"from runtime_contracts\.graph\.resolved import"]
+                 r"is amended to read", r"restates and supersedes", r"FactStatus\(", r"from runtime_contracts\.graph\.resolved import",
+                 ]
+    # activation and completeness belong to Context Runtime / runtime-contracts (owner directive 2026-12-06): none of it in the document-answer path
+    in_answer_path = [r"\bItemStatus\b", r"\.activate\(", r"\bCoverageStatus\b", r"\bCompleteness\(", r"compute_snapshot_id", r"\bCoverageRecord\(",
+                      r"\.complete\s*=", r"VerificationState\(", r"ExtractorKind\("]
+    answer_path = lambda p: "knowledge" in p.parts or "agent_gateway" in p.parts or p.name in ("projects_api.py", "sources_rag.py")   # noqa: E731
     hits = []
     for p in _py_files():
         text = p.read_text(encoding="utf-8")
-        for pat in forbidden:
+        for pat in forbidden + (in_answer_path if answer_path(p) else []):
             if re.search(pat, text):
                 hits.append(f"{p.relative_to(ROOT)}: {pat}")
     assert not hits, hits
@@ -580,7 +585,9 @@ def _fake_fact(status, verification, *, role="candidate", uncertainty=("proposed
     ev = N(ref="reg:r/A2.txt@x#p1", role=N(value=role), status=N(value=status), verification=N(value=verification),
            extractor=N(kind=N(value="model" if verification == "proposed" else "human"), id="p5-proposer" if verification == "proposed" else "person:alex", version="1"),
            span=N(locator="A2.txt#c10-60"), value=v, effective_from="2024-01-01", superseded_by="")
-    return N(slot=N(label="Monthly Fee", ref="fam:x#slot:monthly fee"), status=N(value=status), as_of="2026-12-06",
+    comp = N(to_dict=lambda: {"coverage": [], "exhaustive": True, "unresolved_seeds": [], "complete": status == "in_force"},
+             gaps=() if status == "in_force" else ("changes partial for r@x",))
+    return N(slot=N(label="Monthly Fee", ref="fam:x#slot:monthly fee"), status=N(value=status), as_of="2026-12-06", completeness=comp,
              value=v if status == "in_force" else None, presents_value_as_current=status == "in_force", gaps=(), chain=(),
              uncertainty=tuple(N(value=u) for u in uncertainty), alternatives=alternatives, evidence=(ev,))
 
@@ -588,7 +595,7 @@ def _fake_fact(status, verification, *, role="candidate", uncertainty=("proposed
 def test_a_model_proposed_figure_is_carried_as_a_labelled_candidate_not_a_bare_withhold():
     from agentic_os.knowledge import facts_render as R
     f = _fake_fact("unresolved", "proposed")
-    s = R._structured(f)
+    s = R.fact_record(f)
     assert s["value"] is None and s["may_present_value_as_current"] is False and s["uncertainty"] == ["proposed_only"]
     assert s["confirmation"]["state"] == "awaiting_confirmation"
     [p] = s["confirmation"]["proposed"]
@@ -600,7 +607,7 @@ def test_a_model_proposed_figure_is_carried_as_a_labelled_candidate_not_a_bare_w
 def test_a_person_confirmed_candidate_is_in_force_with_who_confirmed_it():
     from agentic_os.knowledge import facts_render as R
     f = _fake_fact("in_force", "verified_human", role="controlling", uncertainty=())
-    s = R._structured(f)
+    s = R.fact_record(f)
     assert s["value"] == "USD 15,000" and s["confirmation"] == {"state": "confirmed_by_person", "by": [{"id": "person:alex", "version": "1", "ref": "reg:r/A2.txt@x#p1"}]}
     assert "confirmed by person:alex" in R.fact_sentence(f)
 
@@ -613,3 +620,37 @@ def test_every_consumer_carries_the_full_fact_record(w):
         cond = fm["warranty period"]
         assert cond["status"] == "conditional" and cond["candidates"] and cond["confirmation"]["state"] == "not_needed"
         assert all({"verification", "extractor", "file", "role"} <= set(e) for e in cond["evidence"])
+
+
+def test_completeness_and_its_reasons_reach_every_consumer_and_are_never_reported_complete_when_partial(w):
+    w.register(w.folder("partial", PARTIAL))
+    q = "What Monthly Fee applies under the Master Services Agreement?"
+    r = ask(w, q)
+    out = agent_search(agent_view(w), q)
+    for rec, summary in ((facts_of(r)["monthly fee"], r["contract_facts"]), (facts_of(out)["monthly fee"], out["contract_facts"])):
+        assert rec["status"] == "incomplete" and rec["completeness"]["complete"] is False and rec["completeness"]["reasons"]
+        assert summary["complete"] is False
+    w2 = ask(w, q)
+    assert w2["contract_facts"]["complete"] is False
+
+
+def test_a_complete_family_is_reported_complete(w):
+    w.register(w.folder("contracts", FAMILY))
+    r = ask(w, "What Monthly Fee applies under the Master Services Agreement?")
+    assert facts_of(r)["monthly fee"]["completeness"]["complete"] is True and r["contract_facts"]["complete"] is True
+
+
+def test_only_fact_record_reads_resolved_fact_fields():
+    """One mapping from the contract's shape: no other module of agentic-os reads a ResolvedFact's fields."""
+    hits = []
+    for p in _py_files():
+        if p.name in ("facts_render.py",):
+            continue
+        if p.name == "facts.py":                       # reads only the evidence locators, to fetch their documents' text under the readers' leases
+            text = p.read_text(encoding="utf-8")
+            assert set(re.findall(r"\.(evidence|alternatives|uncertainty|completeness|line_annotations|withheld_lines)\b", text)) <= {"evidence"}
+            continue
+        text = p.read_text(encoding="utf-8")
+        if re.search(r"\.(evidence|alternatives|uncertainty|completeness|line_annotations|withheld_lines)\b", text) and "knowledge" in p.parts:
+            hits.append(str(p.relative_to(ROOT)))
+    assert not hits, hits

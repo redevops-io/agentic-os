@@ -58,6 +58,14 @@ Every consumer carries this record: Sidekick (`contract_facts.facts`), the close
 `ResolvedContext` is passed alongside. No consumer reduces such a fact to a bare "withheld". No export, record or approval card
 quotes document text. The screen where a person confirms a candidate comes later (P3b).
 
+## Completeness
+
+Each fact carries the completeness that runtime-contracts states for it (`completeness`, with its `reasons`). The reply's
+`contract_facts.complete` is true only when every fact is complete and the resolved context reports no gap, such as a folder whose facts
+are unavailable. A partial result is never reported as complete, and a candidate is never reported as a value. One function,
+`facts_render.fact_record`, maps the runtime-contracts shape to what consumers receive. Activation, verification and completeness are
+decided in Context Runtime and runtime-contracts, never here. `tests/test_contract_facts_consumer.py` guards both rules.
+
 ## Scope
 
 A relation between documents exists only inside one contract family. A document joins a family only by its own words: the title and date of
@@ -75,7 +83,12 @@ they are off, Sidekick says so, and `knowledge.search` returns no passages with 
 * wrong-value-in-force = 0;
 * forbidden edges = 0.
 
-It reports withheld replies beside the correct and wrong outcomes.
+It reports withheld replies beside the correct and wrong outcomes. It also measures each of these separately:
+
+* correctness;
+* coverage: a right value in force on answerable cases;
+* abstention, on answerable and on must-abstain cases;
+* the human-confirmation burden.
 
 ## Tests
 
