@@ -28,6 +28,7 @@ from .desktop_api import require_local_person
 
 WHY = "only the person who opened the installed app from its launcher: the session the local gate validated; an agent never confirms a figure"
 DECISION_ROUTE = "POST /api/knowledge/fact-candidate/decision"
+EXPORT_ROUTE = "POST /api/knowledge/answer-export"
 _REF = re.compile(r"^[^\x00-\x1f]{1,1000}$")
 MAX_SLOTS = 50
 
@@ -36,7 +37,9 @@ UNAVAILABLE_WORDS = "Confirming a model's proposal is not available in this vers
 
 
 def policies() -> Dict[str, RoutePolicy]:
-    return {DECISION_ROUTE: RoutePolicy("knowledge.confirm_fact_candidate", "human_only", permission="writes:decide", rationale=WHY)}
+    return {DECISION_ROUTE: RoutePolicy("knowledge.confirm_fact_candidate", "human_only", permission="writes:decide", rationale=WHY),
+            EXPORT_ROUTE: RoutePolicy("knowledge.answer_export", "read_only",
+                                      rationale="renders an answer for the person to keep; nothing is stored or changed")}
 
 
 def _refused(status: int, code: str, words: str) -> HTTPException:
@@ -189,8 +192,6 @@ def mount(app: Any, *, backend: Any = None, clock: Optional[Callable[[], str]] =
                 "contract_facts": rendered.summary(), "resolution": rendered.resolution(), "verdict": rendered.verdict()}
     from agentic_os.knowledge import test_faults
     pols = policies()
-    pols["POST /api/knowledge/answer-export"] = RoutePolicy("knowledge.answer_export", "read_only",
-                                                            rationale="renders an answer for the person to keep; nothing is stored or changed")
     if test_faults.build_enabled():                             # a fault-injection TEST build only: never mounted in a production build
         @app.post("/api/test/fact-faults")
         def _faults(request: Request, body: Dict[str, Any] = Body(default={})) -> Dict[str, Any]:
