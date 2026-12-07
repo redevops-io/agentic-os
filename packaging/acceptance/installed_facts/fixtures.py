@@ -1,6 +1,6 @@
 """Fixture folders for the installed-desktop contract-facts qualification (facts_ui.mjs).
 
-    python fixtures.py <out dir> [--pack DIR ...]
+    python fixtures.py <out dir> [--pack NAME=DIR ...]
 
 Writes one folder per fixture under <out dir>/folders/ and a manifest, <out dir>/fixtures.json, that names for every folder its files, the
 questions asked of it and what each consumer must report (slot -> status, value shown as current, quoted line -> line status).
@@ -175,23 +175,18 @@ ALL_REASONS = ["truncated", "timeout", "not_processed", "unread_candidates", "mo
 ALL_STATUSES = ["in_force", "deleted", "superseded", "conditional", "conflicted", "unresolved", "incomplete", "not_stated"]
 
 
-def _write(folder: str, files: dict) -> list:
-    os.makedirs(folder, exist_ok=True)
+def _write(d, files: dict) -> list:
     for name, text in files.items():
-        with open(os.path.join(folder, name), "w", encoding="utf-8", newline="\n") as f:
-            f.write(text)
+        d.write(name, text.encode("utf-8"))
     return sorted(files)
 
 
-def _big(path: str, mb: int) -> None:
-    line = "Archived schedule line kept for reference only; it changes no term of any agreement.\n"
-    with open(path, "w", encoding="utf-8", newline="\n") as f:
-        n = 0
-        while n < mb * 1024 * 1024 + 1:
-            f.write(line); n += len(line)
+def _big(mb: int) -> bytes:
+    line = b"Archived schedule line kept for reference only; it changes no term of any agreement.\n"
+    return line * ((mb * 1024 * 1024) // len(line) + 1)
 
 
-def _pack(guard, root: str, label: str, folders: str, out: list, *, required: bool) -> None:
+def _pack(guard, root: str, label: str, folders, out: list, *, required: bool) -> None:
     """Copy each case's documents. A required (--pack) pack must exist, have cases/legal and contribute every one of its cases."""
     if not os.path.isdir(root):
         raise Refused(f"refused: the pack {root} does not exist or is not a folder")
@@ -218,10 +213,10 @@ def _pack(guard, root: str, label: str, folders: str, out: list, *, required: bo
                 fid = f"{label}-{cid}"
                 if TEST_HOOK:
                     TEST_HOOK("before-copy", os.path.join(root, "docs", cid))
-                with docs.sub(cid) as d:
-                    files = d.copy_to(os.path.join(folders, fid))
+                with docs.sub(cid) as d, folders.mkdir(fid) as dst:
+                    files = d.copy_to(dst)
                 e = case.get("expect") or {}
-                out.append({"id": fid, "kind": label, "files": files, "question": case["question"], "purpose": e.get("notes", ""),
+                out.append({"id": fid, "kind": label, "dataset": label, "files": files, "question": case["question"], "purpose": e.get("notes", ""),
                             "expect_kind": e.get("kind", "answer"), "figures": e.get("figures", []),
                             "wrong_figures": [w.get("value") for w in e.get("wrong_figures", [])],
                             "slots": {}, "lines": []})
@@ -237,6 +232,7 @@ def _safe_out(guard, out_dir: str) -> str:
     guard.check_path(out_dir, "the output")
     home = os.path.realpath(os.path.expanduser("~"))
     real = os.path.realpath(out_dir)
+
     def same(a, b):
         try:
             return SG.ident(os.stat(a)) == SG.ident(os.stat(b))
@@ -249,45 +245,60 @@ def _safe_out(guard, out_dir: str) -> str:
     return out_dir
 
 
+PACK_NAME = re.compile(r"^[a-z][a-z0-9_-]{0,30}$")
+
+
 def build(out_dir: str, packs: list) -> dict:
+    """packs: [(dataset name, path)]. The dataset name labels its fixtures and selects its coverage baseline."""
+    packs = [p if isinstance(p, tuple) else (f"pack{i + 1}", p) for i, p in enumerate(packs)]     # a bare path is named pack<n>
     guard = SG.Guard(SEALED)
     out_dir = _safe_out(guard, out_dir)
-    for pk in packs:                    # every pack is checked before anything is written or removed
+    for name, pk in packs:              # every pack is checked before anything is written or removed
+        if not PACK_NAME.match(name) or name in ("public", "generated"):
+            raise Refused(f"refused: pack name {name!r} (lower-case letters, digits, - or _; not public or generated)")
         if not os.path.isdir(pk):
             raise Refused(f"refused: the pack {pk} does not exist or is not a folder")
         guard.check_path(pk, "the pack")
-    folders = os.path.join(out_dir, "folders")
-    if os.path.lexists(folders):
-        if os.path.islink(folders):
-            raise Refused(f"refused: {folders} is a symbolic link")
-        SG.recheck_tree(guard, folders)
-        shutil.rmtree(folders)
-    os.makedirs(out_dir, exist_ok=True)
-    guard.check_path(out_dir, "the output")
-    fixtures = []
-    for g in GENERATED:
-        d = os.path.join(folders, g["id"])
-        files = _write(d, g["files"])
-        if g.get("big"):
-            _big(os.path.join(d, g["big"]["name"]), g["big"]["mb"]); files.append(g["big"]["name"])
-        fixtures.append({**{k: v for k, v in g.items() if k not in ("files", "big")}, "kind": "generated", "files": files})
-    _pack(guard, PUBLIC_PACK, "public", folders, fixtures, required=False)
-    for i, p in enumerate(packs):
-        _pack(guard, os.path.abspath(p), f"pack{i + 1}", folders, fixtures, required=True)
-    SG.recheck_tree(guard, folders)
-    manifest = {"schema": "aos.installed-facts-fixtures/v1", "statuses": ALL_STATUSES, "reasons": ALL_REASONS,
-                "unproducible_reasons": UNPRODUCIBLE_REASONS, "fixtures": fixtures}
-    if os.path.lexists(os.path.join(out_dir, "fixtures.json.new")):
-        os.remove(os.path.join(out_dir, "fixtures.json.new"))
-    SG.write_new(os.path.join(out_dir, "fixtures.json.new"), json.dumps(manifest, indent=1).encode("utf-8"))
-    os.replace(os.path.join(out_dir, "fixtures.json.new"), os.path.join(out_dir, "fixtures.json"))
+    if len({n for n, _ in packs}) != len(packs):
+        raise Refused("refused: two packs with the same name")
+    with SG.OutDir.open(guard, out_dir) as out:
+        if os.path.lexists(os.path.join(out_dir, "folders")):
+            SG.recheck_tree(guard, os.path.join(out_dir, "folders"))
+            out.remove_tree("folders")
+        fixtures = []
+        with out.mkdir("folders") as folders:
+            for g in GENERATED:
+                with folders.mkdir(g["id"]) as d:
+                    files = _write(d, g["files"])
+                    if g.get("big"):
+                        d.write(g["big"]["name"], _big(g["big"]["mb"])); files.append(g["big"]["name"])
+                fixtures.append({**{k: v for k, v in g.items() if k not in ("files", "big")}, "kind": "generated", "files": files})
+            _pack(guard, PUBLIC_PACK, "public", folders, fixtures, required=False)
+            for name, p in packs:
+                _pack(guard, os.path.abspath(p), name, folders, fixtures, required=True)
+        SG.recheck_tree(guard, os.path.join(out_dir, "folders"))
+        manifest = {"schema": "aos.installed-facts-fixtures/v1", "statuses": ALL_STATUSES, "reasons": ALL_REASONS,
+                    "unproducible_reasons": UNPRODUCIBLE_REASONS, "datasets": ["public"] + [n for n, _ in packs], "fixtures": fixtures}
+        out.replace("fixtures.json", json.dumps(manifest, indent=1).encode("utf-8"))
     return manifest
+
+
+def _packs_of(args: list) -> list:
+    """--pack NAME=DIR (the dataset name selects its coverage baseline)."""
+    out = []
+    for i, a in enumerate(args):
+        if a == "--pack":
+            v = args[i + 1]
+            if "=" not in v:
+                raise SystemExit("--pack NAME=DIR (for example pack2=/path/to/pack2)")
+            n, d = v.split("=", 1)
+            out.append((n, d))
+    return out
 
 
 if __name__ == "__main__":
     args = sys.argv[1:]
     if not args:
         raise SystemExit(__doc__)
-    packs = [args[i + 1] for i, a in enumerate(args) if a == "--pack"]
-    m = build(args[0], packs)
+    m = build(args[0], _packs_of(args[1:]))
     print(f"{len(m['fixtures'])} fixture folders in {os.path.join(args[0], 'folders')}")

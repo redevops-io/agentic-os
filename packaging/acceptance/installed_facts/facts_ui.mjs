@@ -7,9 +7,9 @@
 //                     [--model-replay <dir>]           with AA_MODEL=replay
 //   node facts_ui.mjs --controller "<command>" ...      the service runs on another machine; see README.md (controller protocol)
 //   AA_MODEL=stub|replay|live (default stub). qualify refuses stub. live: AA_MODEL_LIVE_URL, the authorized local Qwen endpoint.
-//   --fault-sidecar <path> --build-id <id> --fault-build-id <id>: the qualification build variant (identical but for the compiled-in fault
-//     flag) runs the timeout / not_processed rows; both build ids go into result.json. AA_FACT_FAULT_ENV is a placeholder for how that build
-//     is told which fault to make, until P3a names the control. Without the variant those rows are UNSUPPORTED.
+//   --fault-sidecar <path> --fault-build-id <id>: the fault-injection TEST build (packaging/build-sidecar.sh with REDEVOPS_TEST_FAULT_BUILD=1;
+//     the same source, a different binary) runs the timeout / not_processed rows through its POST /api/test/fact-faults; without it they are
+//     UNSUPPORTED. --build-id <id>: the production build's id; result.json ties each id to its binary's sha256 and the version it reports.
 //   replay: --model-replay <dir> recorded by P5 from the real local Qwen, looked up by P5's pinned key function
 //     (context_runtime.contracts.relations.request_key, through one long-lived `python -I key_helper.py`); index.json carries the model,
 //     the source run and a manifest digest, all verified. Line-choosing prompts (agentic-os's own answer model, the person-authorized
@@ -17,7 +17,9 @@
 //   live: AA_MODEL_LIVE_URL must be exactly the approved endpoint AA_MODEL_LIVE_ENDPOINT (host:port, an IP literal); 8010 and 8011, which
 //     fall back to Grok, are always refused. A row counts as live only for a 2xx chat completion answered by the Qwen model.
 //   AA_LIVE_GATE=host (CI): the live_gate rows of rows.json are recorded HOST-GATE; the best verdict is QUALIFIED_EXCEPT_LIVE_GATE.
-//   AA_SECOND_PERSON_SESSION: a signed-in non-owner person's session, for C-unauthorized-person (P3a says how one is made).
+//   AA_DA4_BASELINE / AA_DA4_BASELINE_SHA256: P5's measured baseline (owner decision D-A4: no regression) and its pinned digest; the
+//     correct count of each public/pack dataset must reach its baseline. Missing or mismatched: P-aggregate fails.
+//   AA_MODEL_REPLAY_MANIFEST: the replay manifest digest from P5's record (pinned); AA_MODEL_QWEN_ID: required in qualify.
 //   needs: playwright (or @playwright/test) and axe-core resolvable from $PW_ROOT; AA_BROWSER=chromium|webkit (default chromium)
 //
 // Row statuses: PASS, FAIL, ABSENT (the build does not offer what the row checks), UNSUPPORTED (cannot be exercised here; reason recorded),
@@ -30,23 +32,25 @@ import { createHash } from 'node:crypto';
 import http from 'node:http'; import net from 'node:net'; import readline from 'node:readline';
 import os from 'node:os'; import fs from 'node:fs'; import path from 'node:path'; import { fileURLToPath } from 'node:url';
 import { waitFor, watch, settled, exited } from '../waits.mjs';
+import { canon, outcomeOf, refusalCode, coverageErrors } from './lib.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2); const arg = (k, d) => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : d; };
 const SIDECAR = arg('--sidecar'), CONTROLLER = arg('--controller'), FIX = arg('--fixtures'), OUT = arg('--out'), MODE = arg('--mode', 'dryrun');
 const REPLAY_DIR = arg('--model-replay'); const MODEL_KIND = process.env.AA_MODEL || 'stub';
-const BROWSER = process.env.AA_BROWSER || 'chromium'; const FAULT_ENV = process.env.AA_FACT_FAULT_ENV || '';
+const BROWSER = process.env.AA_BROWSER || 'chromium';
 const FAULT_SIDECAR = arg('--fault-sidecar'), BUILD_ID = arg('--build-id', ''), FAULT_BUILD_ID = arg('--fault-build-id', '');
 if ((!SIDECAR && !CONTROLLER) || !FIX || !OUT || !['dryrun', 'qualify'].includes(MODE) || !['stub', 'replay', 'live'].includes(MODEL_KIND)) {
   console.error('usage: see the header of facts_ui.mjs'); process.exit(2); }
 fs.mkdirSync(path.join(OUT, 'screens'), { recursive: true });
+fs.rmSync(path.join(OUT, 'result.json'), { force: true });                // a result from an earlier run is never mistaken for this one's
 const SHOTS = path.join(OUT, 'screens');
 const INVENTORY = JSON.parse(fs.readFileSync(path.join(HERE, 'rows.json'), 'utf8')).rows;
 // an allow-list entry is {id, reason, owner}: it covers a row only when the row's recorded UNSUPPORTED reason is exactly that reason
 const ALLOW = JSON.parse(fs.readFileSync(path.join(HERE, 'qualify_allowlist.json'), 'utf8')).unsupported.filter((x) => x && x.id && x.reason && x.owner);
-const LIVE_GATE = JSON.parse(fs.readFileSync(path.join(HERE, 'rows.json'), 'utf8')).live_gate || [];
+const ROWS = JSON.parse(fs.readFileSync(path.join(HERE, 'rows.json'), 'utf8'));
+const LIVE_GATE = ROWS.live_gate || [], LIVE_EXEMPT = ROWS.live_gate_exempt || [], HOST_DEPENDENTS = ROWS.host_gate_dependents || [];
 const HOST_GATE_ONLY = process.env.AA_LIVE_GATE === 'host';        // CI: the live local-Qwen rows run on the host runner, not here
-const SECOND_PERSON = process.env.AA_SECOND_PERSON_SESSION || '';   // a signed-in non-owner person's session (P3a), for C-unauthorized-person
 
 // ── rows ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 const results = []; const t00 = Date.now(); let shotN = 0;
@@ -55,14 +59,17 @@ const row = (id, area, name, status, detail = '', extra = {}) => { results.push(
 class Absent extends Error {} class Unsupported extends Error {}
 const assert = (c, m) => { if (!c) throw new Error(m); };
 const absent = (m) => { throw new Absent(m); };
-let rowCtx = { id: 0, models: new Set(), unknown: [] }; let rowSeq = 0; const credits = new Map();   // row seq -> Set of models that really answered
+let rowCtx = { id: 0, models: new Set(), unknown: [], expected: [] }; const expectedErrors = []; let rowSeq = 0; const credits = new Map();   // row seq -> Set of models that really answered
 const BUDGET = { mechanics: 300000, status: 300000, reason: 420000, provenance: 420000, confirmation: 480000, documents: 360000, permissions: 300000, consistency: 420000, restart: 600000 };
 const credit = (rid, what) => { if (!credits.has(rid)) credits.set(rid, new Set()); credits.get(rid).add(what); };
-const check = async (id, area, name, fn) => { const t = Date.now(); rowCtx = { id: ++rowSeq, models: new Set(), unknown: [] }; const budget = BUDGET[area] || 300000; let timer;
+const check = async (id, area, name, fn) => { const t = Date.now(); rowCtx = { id: ++rowSeq, models: new Set(), unknown: [], expected: [] }; const budget = BUDGET[area] || 300000; let timer;
   const modelOf = (c) => [...new Set([...c.models, ...(credits.get(c.id) || [])])].sort().join('+') || 'none'; const ctxNow = rowCtx;
-  if (HOST_GATE_ONLY && LIVE_GATE.includes(id)) { row(id, area, name, 'HOST-GATE', 'runs in the live local-Qwen gate on the host runner', { ms: 0, model: 'none' }); return false; }
+  if (HOST_GATE_ONLY && (LIVE_GATE.includes(id) || HOST_DEPENDENTS.includes(id))) { row(id, area, name, 'HOST-GATE', LIVE_GATE.includes(id) ? 'runs in the live local-Qwen gate on the host runner' : 'depends on a live-gate row; runs on the host runner', { ms: 0, model: 'none' }); return false; }
   try {
-    const d = await Promise.race([fn(), new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(`over this row's time budget (${budget / 1000} s)`)), budget); })]);
+    const d = await Promise.race([fn(), new Promise((_, rej) => { timer = setTimeout(async () => {
+      rej(new Error(`over this row's time budget (${budget / 1000} s)`));
+      try { if (ctx) await ctx.close(); } catch { }                                  // stops whatever the row was still doing in the page
+      try { if (currentUrl) await open(currentUrl); } catch { } }, budget); })]);
     if (MODE === 'qualify' && unknownRows.has(ctxNow.id)) throw new Error('the model received prompt(s) the replay does not hold (model-prompts-unrecognised.json)');
     row(id, area, name, 'PASS', d, { ms: Date.now() - t, model: modelOf(ctxNow) }); return true;
   } catch (e) { const st = e instanceof Absent ? 'ABSENT' : e instanceof Unsupported ? 'UNSUPPORTED' : 'FAIL';
@@ -119,16 +126,19 @@ const svc = {
 const builds = { production: { id: BUILD_ID || null }, qualification_fault_variant: { id: FAULT_BUILD_ID || null } };
 const sha256File = (f) => { try { return createHash('sha256').update(fs.readFileSync(f)).digest('hex'); } catch { return null; } };
 // what the build itself says it is (its /api/version where it has one, else the version line it prints), with the binary's digest
-const describeBuild = async (which, bin) => { const b = builds[which]; if (local && bin) b.sha256 = sha256File(bin); else if (remote) { b.sha256 = remote.sha256 || null; b.app_version = remote.version || null; }
+const describeBuild = async (which, bin) => { const b = builds[which];
+  const envV = which === 'production' ? process.env.AA_APP_VERSION : process.env.AA_FAULT_APP_VERSION; if (envV) b.app_version = envV;   // from the package (Info.plist, dpkg, ProductVersion) if (local && bin) b.sha256 = sha256File(bin); else if (remote) { b.sha256 = remote.sha256 || null; b.app_version = remote.version || null; }
   try { const v = await raw('/api/version'); if (v.status === 200 && v.json) b.app_version = v.json.version || JSON.stringify(v.json).slice(0, 120); } catch { }   // outside the page: a 404 here is not the app's
+  const pinSha = (which === 'production' ? process.env.AA_BUILD_SHA256 : process.env.AA_FAULT_BUILD_SHA256 || '').toLowerCase(); b.sha256_pinned = pinSha || null;
+  if (pinSha) assert(b.sha256 === pinSha, `${which}: the binary (${b.sha256}) is not the build ${b.id} (${pinSha})`);
   if (!b.app_version) { const m = (svcLog || '').match(/(?:agentic[- ]os|version)[^\n]{0,40}?(\d+\.\d+\.\d+[\w.+-]*)/i); b.app_version = m ? m[1] : null; } };
 const killChild = () => { if (proc && proc.exitCode === null) { stopping = true; try { proc.kill(); } catch { } } };
 process.on('exit', killChild);
-for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { killChild(); process.exit(130); });
+// interrupted: the result is still written (the run is NOT QUALIFIED / MECHANICS FAILED, with the signal named)
+for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { row('HARNESS-SIGNAL', 'harness', 'the run was interrupted', 'FAIL', sig); killChild(); finalize().catch(() => process.exit(130)); });
 
 // ── the model the app may be authorized to use: stub (dry runs only), replay (P5's recorded real-model answers), live (local Qwen, proxied) ─
 const model = { name: 'facts-acceptance-model', calls: 0, unknownAll: [], lines: true };
-const canon = (v) => Array.isArray(v) ? '[' + v.map(canon).join(',') + ']' : v && typeof v === 'object' ? '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + canon(v[k])).join(',') + '}' : JSON.stringify(v);
 const digestOf = (j) => createHash('sha256').update(canon({ model: j.model, messages: j.messages }), 'utf8').digest('hex');   // evidence only
 let replay = null, liveUrl = null, LIVE_QWEN = '';
 // P5's own cache key, pinned (key_helper.py imports only that function), computed by one long-lived `python -I key_helper.py`
@@ -170,13 +180,16 @@ const modelSrv = http.createServer((req, res) => { const rid = rowCtx.id; let b 
 // ── the browser ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 let pw, axeSrc, browser, ctx, p, MODEL_PORT;
 const features = {}; const evidence = {};
-const open = async (url) => {
+let currentUrl = '';
+const open = async (url) => { currentUrl = url;
   if (ctx) await ctx.close().catch(() => { });
   ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, colorScheme: 'light' }); p = await ctx.newPage();
   origin = new URL(url).origin;
   // only the current page counts, and nothing while the service is deliberately down (a page from before a restart still polls the old session)
   const pg = p, at = origin; const live = () => pg === p && !svcDown;
-  pg.on('console', (m) => { if (live() && m.type() === 'error') { const l = m.location() || {}; consoleErrors.push((m.text().slice(0, 200) + (l.url ? ` [${l.url.replace(at, '')}]` : '')).slice(0, 300)); } });
+  // a refusal a row provokes on purpose (it declares the route) is recorded apart, never as a session error
+  pg.on('console', (m) => { if (live() && m.type() === 'error') { const l = m.location() || {}; const msg = (m.text().slice(0, 200) + (l.url ? ` [${l.url.replace(at, '')}]` : '')).slice(0, 300);
+    (l.url && rowCtx.expected.some((rx) => rx.test(l.url)) ? expectedErrors : consoleErrors).push(msg); } });
   pg.on('pageerror', (e) => { if (live()) consoleErrors.push('pageerror: ' + String(e).slice(0, 200)); });
   pg.on('response', (r) => { if (live() && r.status() >= 500 && r.url().startsWith(at)) failed.push(r.status() + ' ' + new URL(r.url()).pathname); });
   pg.on('requestfailed', (r) => { if (live() && r.url().startsWith(at) && !/aborted/i.test(r.failure()?.errorText || '')) failed.push('request failed ' + new URL(r.url()).pathname + ' ' + (r.failure()?.errorText || '')); });
@@ -251,7 +264,13 @@ const needConfirm = () => { needUi(); if (!confirmUi()) absent('/api/desktop doe
 const needExport = () => { if (!(features.desktop || {}).answer_export) absent('the build offers no export of document answers'); };
 // The confirmation and export routes as the P3b screen calls them (redevops-projects src/data/factConfirmation.ts, its TODO(P3a) placeholder).
 // When P3a publishes its routes, these lines follow it, together with that file.
-const R_CARD = '/api/knowledge/fact-candidate', R_DECIDE = '/api/knowledge/fact-candidate/decision', R_RECORDS = '/api/knowledge/fact-confirmations', R_EXPORT = '/api/knowledge/export';
+// P3a's routes (agentic-os #1070): the card (GET, with can_decide), the decision (POST, human_only; 409 stale or already_decided), the records,
+// the answer export (POST, behind answer_export) and, in a fault-injection TEST build only, the fault control.
+const R_CARD = '/api/knowledge/fact-candidate', R_DECIDE = '/api/knowledge/fact-candidate/decision', R_RECORDS = '/api/knowledge/fact-confirmations',
+  R_EXPORT = '/api/knowledge/answer-export', R_FAULTS = '/api/test/fact-faults';
+const GATE_CODES = ['auth_required', 'csrf_invalid', 'agent_auth_required'];     // the local gate's refusals: before any route runs
+const exportOf = async (q) => { const r = await api('POST', R_EXPORT, { project: 'main', question: q }); assert(r.status === 200 && r.json && r.json.schema === 'agentic-os.answer-export/v1', 'export: ' + r.status + ' ' + JSON.stringify(r.json).slice(0, 200)); return r.json; };
+const decisionBody = (c, decision) => ({ project: 'main', slot: c.slot, candidate: c.candidate, decision, digest: c.card.digest, fact_ref: c.card.fact_ref, resolution_version: c.card.resolution_version });
 const RECORD_FIELDS = ['slot_ref', 'candidate_ref', 'decision', 'person', 'at', 'state'];
 const recordsFor = async (slot) => { const r = await api('GET', `${R_RECORDS}?project=main&slot=${encodeURIComponent(slot)}`);
   assert(r.status === 200 && r.json && Array.isArray(r.json.records), `records route: ${r.status} ${JSON.stringify(r.json).slice(0, 200)}`);
@@ -274,7 +293,7 @@ const search = async (tok, q) => bearer('/api/agent-gateway/capabilities/knowled
 const outOf = (r) => (r.json && (r.json.output ?? r.json.result)) ?? null;
 const passagesOf = (o) => Array.isArray(o) ? o : (o && Array.isArray(o.passages) ? o.passages : null);
 const allow = async (ag, fids) => { const s = await api('PUT', `/api/local-agents/${ag.id}/sources`, { source_ids: fids.map((f) => sourceIds[f]) }); assert(s.status === 200, 'allow: ' + JSON.stringify(s.json).slice(0, 200)); };
-const refusal = (r) => { const d = r.json && (r.json.detail ?? r.json); return typeof d === 'object' && d ? (d.code || d.error || '') : String(d || ''); };
+const refusal = (r) => refusalCode(r.json);
 const restart = async (extraEnv = {}) => { await svc.stop(); const u = await svc.start(extraEnv); await open(u); for (const k of Object.keys(sourceIds)) delete sourceIds[k]; return u; };
 
 try {
@@ -283,6 +302,7 @@ try {
   try { pw = require('@playwright/test'); } catch { pw = require('playwright'); }
   axeSrc = fs.readFileSync(require.resolve('axe-core/axe.min.js'), 'utf8');
   if (MODE === 'qualify' && MODEL_KIND === 'stub') throw new Error('qualify refuses the stub model: AA_MODEL=replay (with --model-replay) or AA_MODEL=live');
+  if (MODE === 'qualify' && MODEL_KIND !== 'stub') assert(process.env.AA_MODEL_QWEN_ID, 'qualify needs AA_MODEL_QWEN_ID (the Qwen model id the run must use)');
   if (MODEL_KIND === 'live' || (MODEL_KIND === 'replay' && process.env.AA_MODEL_LIVE_URL)) liveUrl = process.env.AA_MODEL_LIVE_URL || '';
   if (liveUrl) {
     // exactly the approved endpoint (P5's approved-endpoint entry: the model itself, no gateway, no fallback), given as host:port in
@@ -296,7 +316,7 @@ try {
     const mr = await fetch(liveUrl.replace(/\/$/, '') + '/v1/models', { redirect: 'manual' }); assert(mr.status === 200, 'live /v1/models: ' + mr.status);
     const ids = ((await mr.json()).data || []).map((x) => String(x.id || ''));
     assert(ids.length && ids.every((i) => /qwen/i.test(i)) && !ids.some((i) => /grok/i.test(i)), 'live endpoint is not the local Qwen alone: ' + ids.join(', '));
-    LIVE_QWEN = ids[0]; if (MODEL_KIND === 'live') model.name = LIVE_QWEN; evidence.live = { endpoint: approved, model: LIVE_QWEN };
+    LIVE_QWEN = ids[0]; if (process.env.AA_MODEL_QWEN_ID) assert(LIVE_QWEN === process.env.AA_MODEL_QWEN_ID, `the live endpoint serves ${LIVE_QWEN}, not ${process.env.AA_MODEL_QWEN_ID}`); if (MODEL_KIND === 'live') model.name = LIVE_QWEN; evidence.live = { endpoint: approved, model: LIVE_QWEN };
   }
   if (MODEL_KIND === 'replay') {
     assert(REPLAY_DIR && fs.existsSync(path.join(REPLAY_DIR, 'index.json')), 'AA_MODEL=replay needs --model-replay <dir> with index.json');
@@ -308,6 +328,9 @@ try {
     assert(idx.source_run && typeof idx.source_run === 'string', 'the replay names no source run');
     const recs = idx.records || {}; const sha = (b) => createHash('sha256').update(b).digest('hex');
     assert(sha(canon(recs)) === idx.manifest_sha256, 'the replay manifest digest does not match its records');
+    const pinned = (process.env.AA_MODEL_REPLAY_MANIFEST || '').toLowerCase();
+    if (MODE === 'qualify') assert(/^[0-9a-f]{64}$/.test(pinned), 'qualify needs the replay manifest digest from P5\'s record (AA_MODEL_REPLAY_MANIFEST)');
+    if (pinned) assert(idx.manifest_sha256 === pinned, `the replay is not the recorded one: manifest ${idx.manifest_sha256} vs pinned ${pinned}`);
     replay = new Map();
     for (const [k, r] of Object.entries(recs)) { assert(r && /^[A-Za-z0-9._-]+$/.test(r.file || ''), 'a record file name that is not plain: ' + JSON.stringify(r));
       const buf = fs.readFileSync(path.join(REPLAY_DIR, r.file)); assert(sha(buf) === r.sha256, `record ${r.file} does not match its digest`); replay.set(k, JSON.parse(buf.toString('utf8')).content); }
@@ -367,30 +390,27 @@ try {
   await check('S-all', 'status', 'every status of the contract is produced by some fixture (superseded at least as a line status)', async () => { needFacts();
     const seen = new Set(); for (const r of Object.values(replies)) { for (const f of factsOf(r) || []) seen.add(f.status); for (const [, st] of lineStatuses(r.citations)) st.forEach((s) => seen.add(s)); }
     const miss = manifest.statuses.filter((s) => !seen.has(s)); assert(!miss.length, 'not produced: ' + miss.join(', ')); return [...seen].sort().join(', '); });
-  // Public and pack cases: each answer case records one outcome - correct (the expected figure is in force), wrong (another figure is in
-  // force) or withheld; each abstain case: no current value, or wrong. A case row fails only on wrong. The gate is the aggregate row P-aggregate:
-  // zero wrong, and the correct count at least the coverage floor defined for these datasets (rows.json "public_pack_coverage_floor"; while it
-  // is not defined the row fails closed). Blanket withholding never passes.
+  // Public and pack cases: each answer case records one outcome - correct (the expected figure in force), wrong (another figure of the same
+  // unit in force) or withheld; each abstain case: abstained (nothing current) or wrong. A case row fails only on wrong. The gate is P-aggregate:
+  // per dataset, zero wrong and the correct count at least the D-A4 baseline (no regression). Blanket withholding never passes.
   const caseOutcomes = {};
   for (const f of fixtures.filter((x) => x.kind !== 'generated')) await check('P-' + f.id, 'status', `${f.id} (${f.kind}, ${f.expect_kind}): its outcome is correct or withheld, never wrong`, async () => {
     await use([f.id]); await modelOff(); const r = await ask(f.question); await shot('public-' + f.id); assert(r && Array.isArray(r.citations), 'no reply');
-    needFacts(); const norm = (t) => String(t).replace(/[,\u00a0\u202f\s]/g, '').toLowerCase(); const v = view(factsOf(r)); assert(Object.keys(v).length, 'no contract figure in the reply');
-    const current = Object.entries(v).filter(([, x]) => ['in_force', 'deleted'].includes(x.status) && x.value);
-    let outcome;
-    if (f.expect_kind === 'abstain') outcome = current.length ? 'wrong' : 'abstained';
-    else { assert(f.figures.length, 'the case names no expected figure');
-      const right = (x) => f.figures.some((g) => norm(x.value).includes(norm(g.value)));
-      outcome = current.some(([, x]) => !right(x) && f.wrong_figures.some((w) => norm(x.value).includes(norm(w)))) ? 'wrong'
-        : f.figures.every((g) => current.some(([, x]) => x.status === 'in_force' && norm(x.value).includes(norm(g.value)))) ? 'correct' : 'withheld'; }
+    needFacts(); const v = view(factsOf(r)); assert(Object.keys(v).length, 'no contract figure in the reply');
+    const { outcome, current } = outcomeOf(f, v);
     caseOutcomes[f.id] = { kind: f.expect_kind, outcome, current: current.map(([k, x]) => `${k}=${x.value}`) };
     assert(outcome !== 'wrong', `wrong: ${JSON.stringify(current)} (expected ${f.figures.map((g) => g.value).join(', ') || 'nothing current'})`); return outcome; });
-  await check('P-aggregate', 'status', 'public and pack cases: zero wrong, abstain cases show nothing current, and the correct count meets the coverage floor', async () => {
-    needFacts(); const o = Object.values(caseOutcomes); assert(o.length === fixtures.filter((x) => x.kind !== 'generated').length, 'not every case recorded an outcome');
-    const n = (k) => o.filter((x) => x.outcome === k).length; evidence.case_outcomes = { correct: n('correct'), wrong: n('wrong'), withheld: n('withheld'), abstained: n('abstained'), cases: caseOutcomes };
+  await check('P-aggregate', 'status', 'per public/pack dataset: zero wrong, abstain cases show nothing current, and the correct count at least the D-A4 baseline (no regression)', async () => {
+    needFacts(); const cases = fixtures.filter((x) => x.kind !== 'generated'); assert(Object.keys(caseOutcomes).length === cases.length, 'not every case recorded an outcome');
+    const per = {}; for (const f of cases) { const d = per[f.dataset || f.kind] ||= { correct: 0, wrong: 0, withheld: 0, abstained: 0 }; d[caseOutcomes[f.id].outcome]++; }
+    const n = (k) => Object.values(per).reduce((a, d) => a + d[k], 0);
+    evidence.case_outcomes = { correct: n('correct'), wrong: n('wrong'), withheld: n('withheld'), abstained: n('abstained'), per_dataset: per, cases: caseOutcomes };
     assert(n('wrong') === 0, `${n('wrong')} wrong`);
-    const floor = JSON.parse(fs.readFileSync(path.join(HERE, 'rows.json'), 'utf8')).public_pack_coverage_floor;
-    assert(Number.isInteger(floor) && floor > 0, 'no coverage floor is defined for these datasets (rows.json public_pack_coverage_floor); the gate fails closed');
-    assert(n('correct') >= floor, `${n('correct')} correct, below the floor of ${floor}`); return `correct ${n('correct')}, withheld ${n('withheld')}, abstained ${n('abstained')}, wrong 0`; });
+    const file = process.env.AA_DA4_BASELINE || '', pin = (process.env.AA_DA4_BASELINE_SHA256 || '').toLowerCase();
+    const bytes = file && fs.existsSync(file) ? fs.readFileSync(file) : null;
+    const errs = coverageErrors(per, bytes, pin, (b) => createHash('sha256').update(b).digest('hex'));
+    const base = errs.length ? { datasets: {} } : JSON.parse(bytes.toString('utf8')); evidence.da4_baseline = { file: file ? path.basename(file) : null, sha256: pin || null, heads: base.heads || base.head_shas || null };
+    assert(!errs.length, errs.join('; ')); return Object.entries(per).map(([ds, d]) => `${ds} ${d.correct}/${(base.datasets[ds] || {}).correct}`).join(', ') + '; wrong 0'; });
 
   // ── R: every incomplete-analysis reason ───────────────────────────────────────────────────────────────────────────────────────
   const reasonRow = async (f, mm, reasons) => {
@@ -430,24 +450,30 @@ try {
     return await a11y('review'); });
   const noDecision = async (fn) => { assert(cardA, 'no card was reviewed'); const before = await recordsFor(cardA.slot); const r = await fn(); const after = await recordsFor(cardA.slot);
     assert(JSON.stringify(after) === JSON.stringify(before), 'a decision was recorded: ' + JSON.stringify(after).slice(0, 200)); return r; };
-  const body = () => JSON.stringify({ project: 'main', slot: cardA.slot, candidate: cardA.candidate, decision: 'confirm', digest: cardA.digest });
-  await check('C-unauthorized-anonymous', 'confirmation', 'a request without the person\'s session cannot decide', async () => { needConfirm(); needProposals();
-    const r = await noDecision(() => raw(R_DECIDE, { method: 'POST', headers: { 'content-type': 'application/json' }, body: body() })); assert([401, 403].includes(r.status) && refusal(r), `status ${r.status} ${JSON.stringify(r.json)}`); return `${r.status} ${refusal(r)}`; });
-  await check('C-unauthorized-csrf', 'confirmation', 'the person\'s session with a wrong CSRF token cannot decide', async () => { needConfirm(); needProposals();
+  const body = () => JSON.stringify(decisionBody(cardA, 'confirm'));
+  // What each of these proves, and no more: anonymous and wrong-CSRF requests are stopped by the local gate before the route runs; an agent's
+  // bearer is stopped there too (it admits only the agent-gateway paths), so that row is the same check as anonymous, plus the fact that the
+  // gateway offers the agent no capability that decides a figure. The route's own refusal of another person is a hosted check (see below).
+  await check('C-unauthorized-anonymous', 'confirmation', 'a request without the person\'s session is refused by the gate (auth_required) and records nothing', async () => { needConfirm(); needProposals();
+    const r = await noDecision(() => raw(R_DECIDE, { method: 'POST', headers: { 'content-type': 'application/json' }, body: body() }));
+    assert(r.status === 401 && refusal(r) === 'auth_required', `status ${r.status} ${JSON.stringify(r.json)}`); return `${r.status} ${refusal(r)}`; });
+  await check('C-unauthorized-csrf', 'confirmation', 'the person\'s session with a wrong CSRF token is refused by the gate (csrf_invalid) and records nothing', async () => { needConfirm(); needProposals();
     const tok = await p.evaluate(() => sessionStorage.getItem('agentic_os.session')); assert(tok, 'no session token in the page');
     const r = await noDecision(() => raw(R_DECIDE, { method: 'POST', headers: { 'content-type': 'application/json', 'x-agentic-session': tok, 'x-agentic-csrf': 'not-the-token', origin }, body: body() }));
-    assert([401, 403].includes(r.status) && refusal(r), `status ${r.status} ${JSON.stringify(r.json)}`); return `${r.status} ${refusal(r)}`; });
-  await check('C-unauthorized-agent', 'confirmation', 'a connected agent cannot decide: the decision route itself refuses it', async () => { needConfirm(); needProposals(); agent = agent || await connectAgent('facts agent');
-    const r = await noDecision(() => bearer(R_DECIDE, agent.tok, JSON.parse(body()))); assert([401, 403].includes(r.status) && refusal(r), `status ${r.status} ${JSON.stringify(r.json)}`); return `${r.status} ${refusal(r)}`; });
-  await check('C-unauthorized-person', 'confirmation', 'a signed-in person who is not the owner cannot decide: the request is sent with that person\'s session and refused', async () => { needConfirm(); needProposals();
-    if (!SECOND_PERSON) throw new Unsupported('no second (non-owner) person: P3a must say how one is represented; set AA_SECOND_PERSON_SESSION to that person\'s session');
-    const r = await noDecision(() => raw(R_DECIDE, { method: 'POST', headers: { 'content-type': 'application/json', 'x-agentic-session': SECOND_PERSON, origin }, body: body() }));
-    assert([401, 403].includes(r.status) && refusal(r), `status ${r.status} ${JSON.stringify(r.json)}`); return `${r.status} ${refusal(r)}`; });
+    assert(r.status === 403 && refusal(r) === 'csrf_invalid', `status ${r.status} ${JSON.stringify(r.json)}`); return `${r.status} ${refusal(r)}`; });
+  await check('C-unauthorized-agent', 'confirmation', 'a connected agent cannot decide: its bearer is stopped by the gate (the same check as anonymous) and the gateway offers it no capability that decides a figure', async () => {
+    needConfirm(); needProposals(); agent = agent || await connectAgent('facts agent');
+    const r = await noDecision(() => bearer(R_DECIDE, agent.tok, JSON.parse(body()))); assert([401, 403].includes(r.status) && GATE_CODES.includes(refusal(r)), `status ${r.status} ${JSON.stringify(r.json)}`);
+    const caps = await raw('/api/agent-gateway/capabilities', { headers: { authorization: 'Bearer ' + agent.tok } }); assert(caps.status === 200, 'the gateway capability list: ' + caps.status);
+    const names = JSON.stringify(caps.json); assert(!/fact.?confirm|fact.?candidate|confirm_fact/i.test(names), 'the gateway offers a figure decision: ' + names.slice(0, 200));
+    return `${r.status} ${refusal(r)} at the gate; no deciding capability`; });
+  await check('C-unauthorized-person', 'confirmation', 'a signed-in person who is not the owner cannot decide (the route\'s own refusal)', async () => { needConfirm(); needProposals();
+    throw new Unsupported('desktop has a single person (local-owner); hosted-only check'); });
   await check('C-stale', 'confirmation', 'a decision on a card whose document changed is refused as stale (409, code "stale") and the screen says to look again', async () => {
-    needConfirm(); needProposals(); const f = byId['gen-unread-stale']; const c = await openReview(f.id); const file = 'A1_Side_Letter.txt';
+    needConfirm(); needProposals(); rowCtx.expected.push(/fact-candidate\/decision$/); const f = byId['gen-unread-stale']; const c = await openReview(f.id); const file = 'A1_Side_Letter.txt';
     svc.write(`${f.id}${svc.sep()}${file}`, fs.readFileSync(path.join(FIX, 'folders', f.id, file), 'utf8').replace('USD 15,000', 'USD 15,200')); await register(f.id);
     const d = await decideClick('Confirm this proposal'); assert(d.status !== 404, 'the decision route is missing');
-    assert(d.status === 409 && ((d.json || {}).detail || {}).code === 'stale', `expected 409 stale, got ${d.status} ${JSON.stringify(d.json).slice(0, 200)}`);
+    assert(d.status === 409 && refusal(d) === 'stale', `expected 409 stale, got ${d.status} ${JSON.stringify(d.json).slice(0, 200)}`);
     assert(await sk().getByText(/changed since you looked/i).count(), 'the screen does not say to look again'); await shot('stale');
     const recs = await recordsFor(c.slot); assert(!recs.some((x) => x.candidate_ref === c.candidate && x.decision === 'confirm' && x.state === 'active'), 'the stale decision was recorded'); return '409 stale'; });
   await check('C-confirm', 'confirmation', 'Confirm records the person\'s decision (a well-formed record); asking again shows "Confirmed by" and the checks still apply', async () => {
@@ -468,9 +494,9 @@ try {
     const r = await ask(byId['gen-unread'].question); await shot('rejected'); const label = String(card.slot || '').toLowerCase(); const x = view(factsOf(r))[label];
     assert(x && x.status !== 'in_force' && !x.value, `after reject ${label}: ${JSON.stringify(x)}`); return JSON.stringify(x); });
   await check('C-concurrent', 'confirmation', 'two decisions on one proposal at once: exactly one is recorded, the other refused', async () => {
-    needConfirm(); needProposals(); const c = await openReview('gen-unread-race');
-    const [a, b] = await Promise.all(['confirm', 'reject'].map((d) => api('POST', R_DECIDE, { project: 'main', slot: c.slot, candidate: c.candidate, decision: d, digest: c.digest })));
-    assert([a.status, b.status].sort().join() === '200,409', `statuses ${a.status} ${b.status}`);
+    needConfirm(); needProposals(); rowCtx.expected.push(/fact-candidate\/decision$/); const c = await openReview('gen-unread-race');
+    const [a, b] = await Promise.all(['confirm', 'reject'].map((d) => api('POST', R_DECIDE, decisionBody(c, d))));
+    const lost = a.status === 200 ? b : a; assert([a.status, b.status].sort().join() === '200,409' && ['already_decided', 'stale'].includes(refusal(lost)), `statuses ${a.status} ${b.status} ${refusal(lost)}`);
     const recs = (await recordsFor(c.slot)).filter((x) => x.candidate_ref === c.candidate); assert(recs.length === 1, `${recs.length} records for one proposal`); await modelOff(); return `${a.status}/${b.status}`; });
   await check('C-guard', 'confirmation', 'confirming every proposal never makes a conflicted, unresolved or incompletely read figure current', async () => {
     needConfirm(); needProposals(); const f = byId['gen-guard']; await use([f.id]); await modelOn(); const pre = view(factsOf(await ask(f.question)));
@@ -492,7 +518,7 @@ try {
   await check('C-invalidate-consumers', 'confirmation', 'the invalidation reaches a connected agent and the export: the same withheld figure and reasons as Sidekick', async () => {
     needConfirm(); needProposals(); const v = evidence.invalidated_view; assert(v && v['monthly fee'], 'C-invalidate did not run'); const ag = await connectAgent('invalidation agent'); await allow(ag, ['gen-unread']);
     const a = view(factsOf(outOf(await search(ag.tok, byId['gen-unread'].question)))); assert(sameView(a['monthly fee'], v['monthly fee']), `agent ${JSON.stringify(a['monthly fee'])} vs ${JSON.stringify(v['monthly fee'])}`);
-    needExport(); const e = view(factsOf((await api('GET', `${R_EXPORT}?project=main&q=${encodeURIComponent(byId['gen-unread'].question)}`)).json));
+    needExport(); const e = view(factsOf(await exportOf(byId['gen-unread'].question)));
     assert(sameView(e['monthly fee'], v['monthly fee']), `export ${JSON.stringify(e['monthly fee'])}`); await modelOff(); return 'agent and export follow'; });
 
   // ── D: document updates ─────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -542,7 +568,7 @@ try {
     await use([first.id]); await modelOff(); const q = first.question; const closest = view(factsOf(await ask(q))); needFacts(); const ui = await uiView();
     assert(Object.keys(closest).length >= 1, 'no figure to compare'); await modelOn(); const withModel = view(factsOf(await ask(q))); await modelOff();
     const ag = await connectAgent('consistency agent'); await allow(ag, [first.id]); const agentV = view(factsOf(outOf(await search(ag.tok, q))));
-    needExport(); const expV = view(factsOf((await api('GET', `${R_EXPORT}?project=main&q=${encodeURIComponent(q)}`)).json));
+    needExport(); const expV = view(factsOf(await exportOf(q)));
     const slots = [...new Set([closest, withModel, agentV, expV].flatMap((o) => Object.keys(o)).concat(ui.map((y) => y.label)))].sort(); const errs = [];
     for (const slot of slots) { const c = closest[slot]; if (!c) { errs.push(`${slot}: missing from the closest passages`); continue; }
       for (const [name, o] of [['model', withModel], ['agent', agentV], ['export', expV]]) if (!sameView(o[slot], c)) errs.push(`${slot}: ${name} ${JSON.stringify(o[slot])} vs ${JSON.stringify(c)}`);
@@ -551,12 +577,20 @@ try {
     fs.writeFileSync(path.join(OUT, 'consistency.json'), JSON.stringify({ closest, withModel, agent: agentV, export: expV, screen: ui }, null, 1));
     assert(!errs.length, errs.join('; ')); return `${slots.length} figures agree in 5 consumers`; });
 
-  // ── R (faults): reasons only a fault control can produce; the service restarts with it, then without it ───────────────────────
-  for (const [rs, why] of Object.entries(manifest.unproducible_reasons)) await check('R-' + rs, 'reason', `reason ${rs}: with the fault in force the folder's figures are withheld with it, in the reply and in words`, async () => {
-    needFacts(); if (!(local ? FAULT_SIDECAR : process.env.AA_FAULT_VARIANT === '1') || !FAULT_BUILD_ID) throw new Unsupported(`${why}; needs the qualification build variant with the compiled-in fault flag (--fault-sidecar, --fault-build-id)`);
-    if (!FAULT_ENV) throw new Unsupported('P3a has not named how the qualification build is told which fault to make (AA_FACT_FAULT_ENV is a placeholder)');
-    try { await svc.stop(); const fu = await svc.start({ [FAULT_ENV]: rs }, 'fault'); await open(fu); for (const k of Object.keys(sourceIds)) delete sourceIds[k]; svc.push(path.join(FIX, 'folders'));
-      await describeBuild('qualification_fault_variant', FAULT_SIDECAR); await use([first.id]); const r = await ask(first.question); await shot('reason-' + rs); const v = view(factsOf(r)); assert(Object.keys(v).length, 'no figure in the reply');
+  // ── R (faults): reasons only the fault-injection TEST build can produce (packaging/build-sidecar.sh with REDEVOPS_TEST_FAULT_BUILD=1; the
+  // fault is set through its POST /api/test/fact-faults). The production build has no such route: that is the negative control.
+  await check('R-fault-control-production', 'reason', 'the production build has no fault control: the route does not exist and nothing is withheld after asking for one', async () => {
+    needFacts(); await use([first.id]); await modelOff(); rowCtx.expected.push(/\/api\/test\/fact-faults$/); const r = await api('POST', R_FAULTS, { faults: ['timeout'] });
+    assert([404, 405].includes(r.status), `the production build answered the fault route: ${r.status}`);
+    const v = view(factsOf(await ask(first.question))); assert(v['monthly fee'] && v['monthly fee'].status === 'in_force' && !v['monthly fee'].reasons.includes('timeout'), 'withheld on production: ' + JSON.stringify(v['monthly fee']));
+    return `${r.status}; monthly fee in force`; });
+  for (const [rs, why] of Object.entries(manifest.unproducible_reasons)) await check('R-' + rs, 'reason', `reason ${rs}: on the fault-injection test build, with the fault set, the folder's figures are withheld with it, in the reply and in words`, async () => {
+    needFacts(); if (!(local ? FAULT_SIDECAR : process.env.AA_FAULT_VARIANT === '1') || !FAULT_BUILD_ID) throw new Unsupported(`${why}; needs the fault-injection test build (--fault-sidecar, --fault-build-id)`);
+    try { await svc.stop(); const fu = await svc.start({}, 'fault'); await open(fu); for (const k of Object.keys(sourceIds)) delete sourceIds[k]; svc.push(path.join(FIX, 'folders'));
+      await describeBuild('qualification_fault_variant', FAULT_SIDECAR);
+      const pb = builds.production.sha256, fb = builds.qualification_fault_variant.sha256; assert(pb && fb && pb !== fb, `the fault build is not a different binary (${fb} vs ${pb})`);
+      const set = await api('POST', R_FAULTS, { faults: [rs] }); assert(set.status === 200 && (set.json.faults || []).includes(rs), 'the fault was not set: ' + set.status + ' ' + JSON.stringify(set.json));
+      await use([first.id]); const r = await ask(first.question); await shot('reason-' + rs); const v = view(factsOf(r)); assert(Object.keys(v).length, 'no figure in the reply');
       for (const [slot, x] of Object.entries(v)) assert(!x.value && x.status === 'incomplete' && x.reasons.includes(rs), `${slot}: ${JSON.stringify(x)}`);
       needUi(); const ui = await uiView(); assert(ui.some((u) => u.reasonsText.some((t) => t.includes(REASON_WORDS[rs].slice(0, 25)))), `no words for ${rs}`); return `${Object.keys(v).length} figures withheld with ${rs}`; }
     finally { await restart({}); } });
@@ -581,13 +615,16 @@ try {
   await check('M-09', 'mechanics', 'the whole session (every page, every direct request, the service) produced no server error, no failed request and no console error', async () => {
     assert(!failed.length, failed.join('; ')); assert(!consoleErrors.length, consoleErrors.join('; ')); return 'clean'; });
 } catch (e) { row('HARNESS', 'harness', 'the run stopped', 'FAIL', String(e && e.stack || e)); }
-finally {
+finally { await finalize(); }
+
+async function finalize() {
+  if (finalize.done) return; finalize.done = true;
   try { if (browser) await browser.close(); } catch { }
   try { await svc.stop(); } catch (e) { row('HARNESS-STOP', 'harness', 'the service stopped at the end', 'FAIL', e.message); }
   try { modelSrv.close(); } catch { }
   fs.writeFileSync(path.join(OUT, 'model-prompts-unrecognised.json'), JSON.stringify(model.unknownAll.slice(0, 50), null, 1));
   const count = (s) => results.filter((r) => r.status === s).length;
-  const ran = new Set(results.map((r) => r.id)); const extraRequired = fixtures.filter((f) => f.kind.startsWith('pack')).map((f) => 'P-' + f.id);
+  const ran = new Set(results.map((r) => r.id)); const extraRequired = fixtures.filter((f) => !['generated', 'public'].includes(f.kind)).map((f) => 'P-' + f.id);
   const missing = [...INVENTORY, ...extraRequired].filter((id) => !ran.has(id));
   const badUnsupported = results.filter((r) => r.status === 'UNSUPPORTED' && !ALLOW.some((a) => a.id === r.id && a.reason === r.detail)).map((r) => r.id);
   const hostGate = results.filter((r) => r.status === 'HOST-GATE').map((r) => r.id);
@@ -597,6 +634,10 @@ finally {
     if (missing.length) reasons.push('never ran: ' + missing.join(',')); if (model.unknownAll.length) reasons.push(`${model.unknownAll.length} model prompt(s) not recognised`); if (MODEL_KIND === 'stub') reasons.push('stub model'); if (!BUILD_ID) reasons.push('no --build-id');
     const notLive = results.filter((r) => LIVE_GATE.includes(r.id) && r.status === 'PASS' && !String(r.model).split('+').includes('live')).map((r) => r.id);
     if (notLive.length) reasons.push('rows that need the live local-Qwen gate ran without it: ' + notLive.join(','));
+    const exemptUsed = results.filter((r) => LIVE_EXEMPT.includes(r.id) && r.status === 'PASS' && r.model !== 'none').map((r) => r.id);
+    if (exemptUsed.length) reasons.push('rows listed as making no model call made one: ' + exemptUsed.join(','));
+    if (['replay', 'live'].includes(MODEL_KIND) && !process.env.AA_MODEL_QWEN_ID) reasons.push('AA_MODEL_QWEN_ID not set');
+    for (const [k, b] of Object.entries(builds)) if (b.id && (!b.sha256 || b.sha256 !== b.sha256_pinned)) reasons.push(`${k}: build id not tied to a pinned binary sha256`);
     if (hostGate.length && !HOST_GATE_ONLY) reasons.push('host-gate rows outside a CI run'); }
   // CI (AA_LIVE_GATE=host) can at most say QUALIFIED_EXCEPT_LIVE_GATE: the final qualification also needs the host runner's live gate
   const verdict = MODE === 'qualify' ? (reasons.length ? 'NOT QUALIFIED' : hostGate.length ? 'QUALIFIED_EXCEPT_LIVE_GATE' : 'QUALIFIED') : (mechanicsFail === 0 && !missing.filter((id) => /^(M-0[1-5]|P-st|P-reg|A-|D-)/.test(id)).length ? 'MECHANICS OK' : 'MECHANICS FAILED');

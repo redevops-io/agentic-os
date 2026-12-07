@@ -1,5 +1,12 @@
 {
  "schema": "aos.installed-facts-allowlist/v2",
- "why": "--mode qualify fails on any UNSUPPORTED row unless an entry here has its id, the exact UNSUPPORTED reason the run recorded, and the owner who decided it. The list is empty; an entry needs the owner's decision.",
- "unsupported": []
+ "why": "--mode qualify fails on any UNSUPPORTED row unless an entry here has its id, the exact UNSUPPORTED reason the run recorded, and the owner who decided it.",
+ "unsupported": [
+  {
+   "id": "C-unauthorized-person",
+   "reason": "desktop has a single person (local-owner); hosted-only check",
+   "owner": "coordinator",
+   "covered_by": "the hosted qualification run (a second, non-owner person is refused by the decision route there)"
+  }
+ ]
 }

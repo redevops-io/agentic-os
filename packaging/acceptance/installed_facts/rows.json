@@ -35,6 +35,7 @@
   "R-gen-negative-none",
   "R-gen-negative-negative",
   "R-truncated",
+  "R-fault-control-production",
   "R-timeout",
   "R-not_processed",
   "V-added",
@@ -73,21 +74,31 @@
   "V-added",
   "V-proposal",
   "C-review",
-  "C-unauthorized-anonymous",
-  "C-unauthorized-csrf",
-  "C-unauthorized-agent",
-  "C-unauthorized-person",
   "C-stale",
   "C-confirm",
   "C-reject",
   "C-concurrent",
   "C-guard",
   "C-invalidate",
+  "K-consistency"
+ ],
+ "live_gate_why": "These rows ask Sidekick with a model authorized, which sends the line-choosing prompt (agentic-os's own answer model) that P5's recordings do not hold: model readings come from the replay, line choices from the approved live endpoint. In qualify a passing row here must show a live answer.",
+ "live_gate_exempt": [
+  "C-unauthorized-anonymous",
+  "C-unauthorized-csrf",
+  "C-unauthorized-agent",
+  "C-unauthorized-person",
   "C-invalidate-consumers",
-  "K-consistency",
   "P-confirmations"
  ],
- "live_gate_why": "Asking Sidekick with a model authorized sends the line-choosing prompt, which P5's recordings do not hold. These rows are served by the replay for model readings and by the live local Qwen (no-fallback port) for line choices; in qualify a passing row here must show model replay+live or live.",
- "public_pack_coverage_floor": null,
- "public_pack_coverage_floor_why": "No floor for correctly resolved figures is defined for these datasets in the repository: required_gates.json's functional-gate min_pass values count honesty rows, and functional_gate.py reports right_value_in_force without a threshold (owner decision D-A4). Until the owner sets one, P-aggregate fails closed."
+ "live_gate_exempt_why": "These rows make no model call (a passing one must show model none). They use state the live-gate rows made, so in CI (AA_LIVE_GATE=host) they are host-gate rows too (host_gate_dependents).",
+ "host_gate_dependents": [
+  "C-unauthorized-anonymous",
+  "C-unauthorized-csrf",
+  "C-unauthorized-agent",
+  "C-unauthorized-person",
+  "C-invalidate-consumers",
+  "P-confirmations"
+ ],
+ "coverage": "P-aggregate: per public/pack dataset, zero wrong and the correct count at least the D-A4 baseline P5 measured (AA_DA4_BASELINE, its digest pinned in AA_DA4_BASELINE_SHA256); missing or mismatched, the row fails."
 }

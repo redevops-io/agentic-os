@@ -54,18 +54,84 @@ def test_live_forwarding_refuses_redirects_and_grok_fallback_ports_and_credits_o
 
 def test_the_allow_list_needs_an_owner_and_the_exact_reason():
     assert "x.id && x.reason && x.owner" in SRC and "a.reason === r.detail" in SRC
-    assert json.loads((D / "qualify_allowlist.json").read_text())["unsupported"] == []
+    entries = json.loads((D / "qualify_allowlist.json").read_text())["unsupported"]
+    assert entries == [{"id": "C-unauthorized-person", "reason": "desktop has a single person (local-owner); hosted-only check", "owner": "coordinator",
+                        "covered_by": entries[0]["covered_by"]}]
+    assert "throw new Unsupported('desktop has a single person (local-owner); hosted-only check')" in SRC     # the exact recorded reason
 
 
-def test_every_live_gate_row_is_an_inventory_row():
+def test_every_live_gate_row_is_an_inventory_row_and_exempt_rows_are_listed():
     rows = json.loads((D / "rows.json").read_text())
     assert set(rows["live_gate"]) <= set(rows["rows"]) and "K-consistency" in rows["live_gate"]
+    assert set(rows["live_gate_exempt"]) <= set(rows["rows"]) and not set(rows["live_gate"]) & set(rows["live_gate_exempt"])
+    assert {"C-unauthorized-anonymous", "C-invalidate-consumers", "P-confirmations"} <= set(rows["live_gate_exempt"]) == set(rows["host_gate_dependents"])
+    assert "rows listed as making no model call made one" in SRC and "R-fault-control-production" in rows["rows"] and "P-aggregate" in rows["rows"]
 
 
-def test_a_non_owner_row_never_passes_without_sending_the_request():
-    body = SRC[SRC.index("await check('C-unauthorized-person'"):]
-    body = body[:body.index("await check('C-stale'")]
-    assert "people" not in body and "raw(R_DECIDE" in body and "SECOND_PERSON" in body
+def test_unauthorized_rows_claim_only_what_they_prove():
+    body = SRC[SRC.index("await check('C-unauthorized-anonymous'"):SRC.index("await check('C-stale'")]
+    assert "refusal(r) === 'auth_required'" in body and "refusal(r) === 'csrf_invalid'" in body
+    agent = body[body.index("C-unauthorized-agent"):body.index("C-unauthorized-person")]
+    assert "GATE_CODES.includes(refusal(r))" in agent and "/api/agent-gateway/capabilities" in agent and "same check as anonymous" in agent
+    person = body[body.index("C-unauthorized-person"):]
+    assert "throw new Unsupported(" in person and "PASS" not in person and "return" not in person.split("throw new Unsupported(")[0]
+
+
+def test_the_real_routes_and_the_test_build_fault_control_are_used():
+    for r in ("'/api/knowledge/fact-candidate'", "'/api/knowledge/fact-candidate/decision'", "'/api/knowledge/fact-confirmations'",
+              "'/api/knowledge/answer-export'", "'/api/test/fact-faults'"):
+        assert r in SRC
+    assert "fact_ref: c.card.fact_ref, resolution_version: c.card.resolution_version" in SRC
+    assert "['already_decided', 'stale'].includes(refusal(lost))" in SRC and "refusal(d) === 'stale'" in SRC
+    fault = SRC[SRC.index("await check('R-fault-control-production'"):SRC.index("// ── P: restart")]
+    assert "[404, 405].includes(r.status)" in fault and "pb !== fb" in fault and "AA_FACT_FAULT_ENV" not in SRC
+
+
+def test_a_timed_out_row_closes_its_page_and_a_signal_still_writes_the_result():
+    assert "rej(new Error(`over this row's time budget" in SRC and "await ctx.close()" in SRC[SRC.index("const check = async"):SRC.index("// ── session-wide")]
+    assert "HARNESS-SIGNAL" in SRC and "finalize()" in SRC and "fs.rmSync(path.join(OUT, 'result.json')" in SRC
+
+
+NODE = shutil.which("node")
+
+
+def _lib(expr: str):
+    js = f"import * as L from {json.dumps((D / 'lib.mjs').as_uri())}; import {{ createHash }} from 'node:crypto'; console.log(JSON.stringify({expr}));"
+    return json.loads(subprocess.run([NODE, "--input-type=module", "-e", js], capture_output=True, text=True, check=True).stdout)
+
+
+@pytest.mark.skipif(not NODE, reason="needs node")
+def test_figures_are_whole_values_with_units():
+    L18 = {"expect_kind": "answer", "figures": [{"value": "15", "unit": "days"}], "wrong_figures": ["60"]}
+    L13 = {"expect_kind": "answer", "figures": [{"value": "36", "unit": "months"}], "wrong_figures": ["24", "12"]}
+    o = lambda f, v: _lib(f"L.outcomeOf({json.dumps(f)}, {json.dumps(v)}).outcome")
+    assert o(L18, {"late fee": {"status": "in_force", "value": "USD 1,500", "reasons": []}}) == "withheld"        # 1500 USD is not 15 days
+    assert o(L13, {"term": {"status": "in_force", "value": "360 days", "reasons": []}}) == "withheld"             # 360 days is not 36 months
+    assert o(L13, {"term": {"status": "in_force", "value": "36 months", "reasons": []}}) == "correct"
+    assert o(L13, {"term": {"status": "in_force", "value": "12 months", "reasons": []}}) == "wrong"
+    assert o(L13, {"term": {"status": "conflicted", "value": None, "reasons": []}}) == "withheld"
+    assert o({"expect_kind": "abstain", "figures": []}, {"fee": {"status": "in_force", "value": "USD 7,200", "reasons": []}}) == "wrong"
+    assert _lib('L.parseFig("USD 1,500")') == {"n": 1500, "unit": "USD"}
+
+
+@pytest.mark.skipif(not NODE, reason="needs node")
+def test_the_canonical_form_is_the_same_bytes_as_python_ensure_ascii():
+    v = {"b": ["é", "x\u2028y", 1, True, None], "a": {"ö": "ü", "z": "plain"}}
+    js = _lib(f"L.canon({json.dumps(v)})")
+    assert js == json.dumps(v, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+
+@pytest.mark.skipif(not NODE, reason="needs node")
+def test_the_coverage_gate_needs_the_pinned_baseline_and_no_regression(tmp_path):
+    base = json.dumps({"datasets": {"public": {"correct": 3}}, "heads": {"p5": "abc"}}).encode()
+    sha = hashlib.sha256(base).hexdigest()
+    per = {"public": {"correct": 3, "wrong": 0, "withheld": 2, "abstained": 1}}
+    call = lambda per, b, pin: _lib(f"L.coverageErrors({json.dumps(per)}, {('Buffer.from(' + json.dumps(b.decode()) + ')') if b else 'null'}, {json.dumps(pin)}, (x) => createHash('sha256').update(x).digest('hex'))")
+    assert call(per, base, sha) == []
+    assert call(per, None, sha) and call(per, base, "") and call(per, base, "0" * 64)                  # missing, unpinned, mismatched
+    assert call({"public": {**per["public"], "correct": 2}}, base, sha) == ["public: 2 correct, below the baseline of 3"]
+    assert call({"public": {**per["public"], "wrong": 1}}, base, sha) == ["public: 1 wrong"]
+    assert call({"pack2": per["public"]}, base, sha) == ["pack2: no baseline"]
 
 
 def test_the_ci_step_is_a_gate_in_qualify_and_later_steps_always_run():
@@ -103,7 +169,8 @@ FAKE_SIDECAR = textwrap.dedent("""\
 
 def _fixtures(tmp_path: Path) -> Path:
     fx = tmp_path / "fx"
-    subprocess.run([sys.executable, "-I", str(D / "fixtures.py"), str(fx)], check=True, capture_output=True)
+    subprocess.run([sys.executable, "-I", str(D / "fixtures.py"), str(fx)], check=True, capture_output=True,
+                   env={**os.environ, "AA_SEALED_ABSENT_OK": "1"})                     # the stand-in runs are not about the sealed set
     return fx
 
 

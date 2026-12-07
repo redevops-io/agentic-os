@@ -196,3 +196,67 @@ def test_a_refused_pack_removes_nothing(fx, tmp_path):
     with pytest.raises(fx.Refused):
         fx.build(str(out), [str(fx.sealed_dir)])
     assert sorted(p.name for p in (out / "folders").iterdir()) == before
+
+
+# ── third review: links into sealed SUBFOLDERS, ancestor races, self-checks ────────────────────────────────────────────────────────
+def test_a_link_into_a_sealed_subfolder_is_refused_as_pack_and_as_output(fx, tmp_path):
+    _pack(fx.sealed_dir / "inner" / "pk", "S02", SECRET)
+    lnk = tmp_path / "lnk"
+    lnk.symlink_to(fx.sealed_dir / "inner", target_is_directory=True)
+    _refused(fx, _out(tmp_path), [lnk / "pk"])
+    before = sorted(p.name for p in (fx.sealed_dir / "inner").iterdir())
+    with pytest.raises(fx.Refused):
+        fx.build(str(lnk / "out"), [])
+    assert sorted(p.name for p in (fx.sealed_dir / "inner").iterdir()) == before
+
+
+@pytest.mark.skipif(not getattr(os, "O_NOFOLLOW", 0) or os.open not in os.supports_dir_fd, reason="needs directory descriptors")
+def test_an_ancestor_swapped_after_the_name_checks_is_caught_by_the_descriptor_walk(fx, tmp_path, monkeypatch):
+    _pack(fx.sealed_dir / "inner" / "pk", "S03", SECRET)
+    outer = tmp_path / "packs" / "A"
+    pack = _pack(outer / "pk", "L99")
+    real = fx.SG.Guard.check_path
+
+    def check_then_swap(self, path, what):
+        real(self, path, what)
+        if what == "the pack" and Path(path) == pack and not outer.is_symlink():
+            os.rename(outer, str(outer) + ".old")                    # the race: after every name check, before the open
+            outer.symlink_to(fx.sealed_dir / "inner", target_is_directory=True)
+    monkeypatch.setattr(fx.SG.Guard, "check_path", check_then_swap)
+    _refused(fx, _out(tmp_path), [pack])
+
+
+def test_a_missing_sealed_root_stops_the_run_unless_its_absence_is_declared(fx, tmp_path, monkeypatch):
+    monkeypatch.setattr(fx, "SEALED", [str(tmp_path / "gone")])
+    monkeypatch.delenv("AA_SEALED_ABSENT_OK", raising=False)
+    with pytest.raises(fx.Refused, match="missing"):
+        fx.build(str(_out(tmp_path, "a")), [])
+    monkeypatch.setenv("AA_SEALED_ABSENT_OK", "1")
+    fx.build(str(_out(tmp_path, "b")), [])
+
+
+def test_zero_or_unstable_inodes_stop_the_run(fx, tmp_path, monkeypatch):
+    real = os.stat
+
+    class Zero:
+        def __init__(self, st):
+            self._st = st
+
+        def __getattr__(self, k):
+            return 0 if k == "st_ino" else getattr(self._st, k)
+
+    def zero_for_sealed(p, *a, **k):
+        st = real(p, *a, **k)
+        return Zero(st) if str(p) == str(fx.sealed_dir) else st
+    monkeypatch.setattr(fx.SG.os, "stat", zero_for_sealed)
+    with pytest.raises(fx.Refused, match="inode"):
+        fx.build(str(_out(tmp_path)), [])
+
+
+def test_packs_are_named_datasets(fx, tmp_path):
+    pack = _pack(tmp_path / "packs" / "p", "L90")
+    m = fx.build(str(_out(tmp_path, "a")), [("pack2", str(pack))])
+    assert any(f["id"] == "pack2-L90" and f["dataset"] == "pack2" for f in m["fixtures"]) and m["datasets"] == ["public", "pack2"]
+    for bad in ("public", "Pack", "../x"):
+        with pytest.raises(fx.Refused):
+            fx.build(str(_out(tmp_path, f"b{abs(hash(bad))}")), [(bad, str(pack))])

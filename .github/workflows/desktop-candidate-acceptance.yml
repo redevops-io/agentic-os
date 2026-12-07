@@ -35,8 +35,24 @@ on:
         description: "qualify only: directory (in this checkout) of the recorded, sanitized model responses the model rows replay (installed_facts README); without it qualify fails"
         required: false
         default: ""
-      installed_facts_fault_run_id:
-        description: "qualify only: native-packaging run of the qualification build variant (the same app with the compiled-in fault flag); without it the timeout / not_processed rows are UNSUPPORTED and qualify fails"
+      installed_facts_context_runtime_ref:
+        description: "qualify only: the context-runtime commit (P5 #117 head) whose relations.request_key keys the replay; installed into the key helper's Python"
+        required: false
+        default: ""
+      installed_facts_replay_manifest:
+        description: "qualify only: the replay manifest sha256 from P5's record (pinned; the replay must match it)"
+        required: false
+        default: ""
+      installed_facts_qwen_id:
+        description: "qualify only: the Qwen model id the recorded answers come from"
+        required: false
+        default: ""
+      installed_facts_da4_baseline:
+        description: "qualify only: path in this checkout of P5's D-A4 baseline (correct counts per dataset)"
+        required: false
+        default: ""
+      installed_facts_da4_baseline_sha256:
+        description: "qualify only: the pinned sha256 of that baseline file"
         required: false
         default: ""
 permissions:
@@ -317,24 +333,30 @@ jobs:
       # the build. dryrun: continue-on-error. qualify: a gate; every later step still runs (always()), and the last step fails the job
       # unless the verdict is QUALIFIED_EXCEPT_LIVE_GATE (CI) - the live local-Qwen rows run on the host runner, and the final
       # qualification needs both.
-      - name: Contract figures - the qualification build variant (compiled-in fault flag), unpacked without installing it
-        id: installed-facts-fault
-        if: inputs.installed_facts_mode == 'qualify' && inputs.installed_facts_fault_run_id != ''
+      - name: Contract figures - the fault-injection TEST build of the candidate's commit, and the key helper's context-runtime
+        id: installed-facts-prepare
+        if: inputs.installed_facts_mode == 'qualify'
         shell: bash
+        timeout-minutes: 60
         env:
-          FAULT_RUN: ${{ inputs.installed_facts_fault_run_id }}
-          FAULT_ART: ${{ matrix.artifact }}
+          CR_REF: ${{ inputs.installed_facts_context_runtime_ref }}
+          AGENTIC_OS_SKIP_UI_FETCH: "1"
         run: |
-          mkdir -p fault-dl "$RUNNER_TEMP/fault"; gh run download "$FAULT_RUN" -R "$GITHUB_REPOSITORY" -n "$FAULT_ART" -D fault-dl
-          case "$RUNNER_OS:$FIND" in
-            macOS:*) F="$(find fault-dl -name '*.dmg' | head -1)"; hdiutil attach -nobrowse -readonly -mountpoint /tmp/aa-fault "$F"; cp -R /tmp/aa-fault/*.app "$RUNNER_TEMP/fault/"; hdiutil detach /tmp/aa-fault ;;
-            Linux:*.deb) F="$(find fault-dl -name '*.deb' | head -1)"; dpkg-deb -x "$F" "$RUNNER_TEMP/fault" ;;
-            Linux:*) F="$(find fault-dl -name '*.AppImage' | head -1)"; cp "$F" "$RUNNER_TEMP/fault/f.AppImage"; chmod +x "$RUNNER_TEMP/fault/f.AppImage"; (cd "$RUNNER_TEMP/fault" && ./f.AppImage --appimage-extract >/dev/null) ;;
-            Windows:*) F="$(find fault-dl -name '*.msi' | head -1)"; msiexec //a "$(cygpath -w "$F")" //qn TARGETDIR="$(cygpath -w "$RUNNER_TEMP/fault")" ;;
-          esac
-          [ -n "${F:-}" ] || { echo "the fault run has no installer for this variant"; exit 1; }
-          S="$(find "$RUNNER_TEMP/fault" -type f \( -name redevops-sidecar -o -name redevops-sidecar.exe \) | head -1)"; [ -n "$S" ] || { echo "no sidecar in the fault build"; exit 1; }
-          echo "FAULT_SIDECAR=$S" >> "$GITHUB_ENV"; (sha256sum "$S" 2>/dev/null || shasum -a 256 "$S")
+          # the same source as the installers (the packaging run's head), built with the compiled-in fault flag: a different binary
+          HEAD_SHA="$(gh run view "$RUN_ID" -R "$GITHUB_REPOSITORY" --json headSha -q .headSha)"
+          git fetch --no-tags --depth 1 origin "$HEAD_SHA" && git worktree add "$RUNNER_TEMP/fault-src" "$HEAD_SHA"
+          (cd "$RUNNER_TEMP/fault-src" && pip install --quiet uv && bash packaging/build-wheelhouse.sh && REDEVOPS_TEST_FAULT_BUILD=1 bash packaging/build-sidecar.sh)
+          S="$(ls "$RUNNER_TEMP"/fault-src/packaging/dist/redevops-sidecar* | head -1)"; [ -x "$S" ] || { echo "no fault test build"; exit 1; }
+          echo "FAULT_SIDECAR=$S" >> "$GITHUB_ENV"; echo "FAULT_BUILD_ID=test-build-$HEAD_SHA" >> "$GITHUB_ENV"
+          echo "FAULT_SHA=$( (sha256sum "$S" 2>/dev/null || shasum -a 256 "$S") | cut -d' ' -f1)" >> "$GITHUB_ENV"
+          echo "PROD_SHA=$( (sha256sum "$SIDECAR" 2>/dev/null || shasum -a 256 "$SIDECAR") | cut -d' ' -f1)" >> "$GITHUB_ENV"
+          # P5's request_key, pinned to the commit named in the dispatch
+          [ -n "$CR_REF" ] || { echo "installed_facts_context_runtime_ref is required in qualify"; exit 1; }
+          python -m venv "$RUNNER_TEMP/keyhelper"; KPY="$RUNNER_TEMP/keyhelper/bin/python"; [ -x "$KPY" ] || KPY="$RUNNER_TEMP/keyhelper/Scripts/python.exe"
+          "$KPY" -m pip install --quiet "context-runtime @ git+https://github.com/redevops-io/context-runtime.git@$CR_REF"
+          "$KPY" -I packaging/acceptance/installed_facts/key_helper.py --name
+          "$KPY" -I -c "import context_runtime.contracts.relations as r; r.request_key"
+          echo "KEY_PY=$KPY" >> "$GITHUB_ENV"
       - name: Contract figures in the installed app (installed_facts)
         id: installed-facts
         # dryrun keeps the later steps running; qualify is a gate (the verdict step at the end of the job fails it as well)
@@ -347,14 +369,19 @@ jobs:
           FACTS_MODE: ${{ inputs.installed_facts_mode }}
           FACTS_REPLAY: ${{ inputs.installed_facts_model_replay }}
           FACTS_BUILD: native-packaging-${{ inputs.run_id }}
-          FACTS_FAULT_BUILD: ${{ inputs.installed_facts_fault_run_id }}
+          AA_MODEL_REPLAY_MANIFEST: ${{ inputs.installed_facts_replay_manifest }}
+          AA_MODEL_QWEN_ID: ${{ inputs.installed_facts_qwen_id }}
+          AA_DA4_BASELINE: ${{ inputs.installed_facts_da4_baseline }}
+          AA_DA4_BASELINE_SHA256: ${{ inputs.installed_facts_da4_baseline_sha256 }}
+          # a CI runner has no sealed blind set (it exists only on the owner's machine): the guard is told so explicitly
+          AA_SEALED_ABSENT_OK: "1"
           # the live local-Qwen rows run on the host runner (hosts/README in the qualification record); here they are HOST-GATE
           AA_LIVE_GATE: host
         run: |
           python packaging/acceptance/installed_facts/fixtures.py installed-facts-fixtures
           set --
-          if [ -n "$FACTS_REPLAY" ]; then export AA_MODEL=replay AA_PYTHON="$SENT_PY"; set -- "$@" --model-replay "$FACTS_REPLAY"; else export AA_MODEL=stub; fi
-          if [ -n "${FAULT_SIDECAR:-}" ]; then set -- "$@" --fault-sidecar "$FAULT_SIDECAR" --fault-build-id "native-packaging-$FACTS_FAULT_BUILD"; fi
+          if [ -n "$FACTS_REPLAY" ]; then export AA_MODEL=replay AA_PYTHON="${KEY_PY:-}"; set -- "$@" --model-replay "$FACTS_REPLAY"; else export AA_MODEL=stub; fi
+          if [ -n "${FAULT_SIDECAR:-}" ]; then export AA_FAULT_BUILD_SHA256="$FAULT_SHA" AA_BUILD_SHA256="$PROD_SHA"; set -- "$@" --fault-sidecar "$FAULT_SIDECAR" --fault-build-id "$FAULT_BUILD_ID"; fi
           node packaging/acceptance/installed_facts/facts_ui.mjs --sidecar "$SIDECAR" --fixtures installed-facts-fixtures --out installed-facts-evidence --mode "$FACTS_MODE" --build-id "$FACTS_BUILD" "$@"
       - name: macOS - the same open-screen run in WebKit
         if: always() && (runner.os == 'macOS')
