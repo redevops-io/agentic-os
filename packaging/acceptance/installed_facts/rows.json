@@ -102,5 +102,7 @@
  ],
  "coverage": "P-aggregate: per public/pack dataset, zero wrong and the correct count at least the D-A4 baseline P5 measured (AA_DA4_BASELINE, its digest pinned in AA_DA4_BASELINE_SHA256); missing or mismatched, the row fails.",
  "da4_baseline_sha256": null,
- "da4_baseline_sha256_why": "The sha256 of P5's D-A4 baseline file, committed here once P5 writes it. A run's AA_DA4_BASELINE_SHA256 must equal it; while it is null P-aggregate fails."
+ "da4_baseline_sha256_why": "The sha256 of P5's D-A4 baseline file, committed here once P5 writes it. A run's AA_DA4_BASELINE_SHA256 must equal it; while it is null P-aggregate fails.",
+ "verifier_version": "verifier-qc",
+ "verifier_version_why": "Context Runtime's VERIFIER_VERSION at the qualified heads (runtime-contracts #55 eb10e31e, context-runtime #117 509ff34f); every fact and record must name it."
 }

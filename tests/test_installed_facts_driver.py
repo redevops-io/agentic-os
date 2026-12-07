@@ -36,12 +36,13 @@ def test_the_key_function_is_pinned_to_p5s_in_both_places():
     m = re.search(r"const KEY_FUNCTION = '([^']+)'", SRC)
     helper = subprocess.run([sys.executable, "-I", str(D / "key_helper.py"), "--name"], capture_output=True, text=True, check=True).stdout.strip()
     assert m and m.group(1) == helper == "context_runtime.contracts.relations:request_key"
-    assert "spawnSync(process.env.AA_PYTHON" not in SRC and "['-I', path.join(HERE, 'key_helper.py')]" in SRC
+    assert "spawnSync(process.env.AA_PYTHON" not in SRC and "['-I', path.join(HERE, 'key_helper.py'), indexFile]" in SRC
 
 
 def test_the_key_helper_imports_nothing_it_is_told():
     src = (D / "key_helper.py").read_text()
-    assert "sys.argv[1]" not in src.replace('sys.argv[1:] == ["--name"]', "")
+    assert src.count("importlib.import_module(") == 1 and "importlib.import_module(KEY_FUNCTION[0])" in src
+    assert 'idx.get("key_function") != ":".join(KEY_FUNCTION)' in src
 
 
 def test_live_forwarding_refuses_redirects_and_grok_fallback_ports_and_credits_only_qwen_chat_completions():
@@ -349,3 +350,43 @@ def test_verdicts_name_what_the_run_could_not_do():
 def test_builds_are_pinned_by_their_own_manifests_and_the_fixtures_by_their_digest():
     assert "process.env.AA_BUILD_SHA256" not in SRC and "fromManifest(BUILD_MANIFEST)" in SRC and "pp.commit === fp.commit" in SRC
     assert "fixtures.json is not the one generated in this run" in SRC and "fixtures_sha256: FIXTURES_DIGEST" in SRC
+
+
+def test_the_key_helper_finds_the_one_recorded_document_with_p5s_function(tmp_path):
+    """A stand-in context_runtime with request_key's real keyword-only signature (context-runtime #117 at 509ff34f); the helper must try
+    every recorded document and answer the one key the replay holds, and refuse a request no record matches."""
+    pkg = tmp_path / "site" / "context_runtime" / "contracts"
+    pkg.mkdir(parents=True)
+    (tmp_path / "site" / "context_runtime" / "__init__.py").write_text("")
+    (pkg / "__init__.py").write_text("")
+    (pkg / "relations.py").write_text(textwrap.dedent('''
+        import hashlib, json
+        def request_key(*, document_sha, model_root, artifact_digest, model_revision, max_tokens, messages, response_format,
+                        prompt_version="", verifier_version=""):
+            return hashlib.sha256(json.dumps([document_sha, model_root, artifact_digest, model_revision, max_tokens, messages,
+                                              response_format], sort_keys=True).encode()).hexdigest()
+    '''))
+    sys.path.insert(0, str(tmp_path / "site"))
+    try:
+        from context_runtime.contracts.relations import request_key
+    finally:
+        sys.path.pop(0)
+        for m in [m for m in sys.modules if m.startswith("context_runtime")]:
+            del sys.modules[m]
+    model = {"model_root": "Qwen/Q", "artifact_digest": "a" * 64, "model_revision": "r1"}
+    msgs = [{"role": "user", "content": "read s1"}]
+    k = request_key(document_sha="d" * 64, max_tokens=512, messages=msgs, response_format=None, **model)
+    idx = {"key_function": "context_runtime.contracts.relations:request_key", **model,
+           "records": {k: {"file": "r1.json", "document_sha": "d" * 64}, "x" * 64: {"file": "r2.json", "document_sha": "e" * 64}}}
+    (tmp_path / "index.json").write_text(json.dumps(idx))
+    run = f"import sys, runpy; sys.path.insert(0, {str(tmp_path / 'site')!r}); sys.argv = ['key_helper.py', {str(tmp_path / 'index.json')!r}]; runpy.run_path({str(D / 'key_helper.py')!r}, run_name='__main__')"
+    lines = [json.dumps({"model": "Qwen/Q", "messages": msgs, "response_format": None, "max_tokens": 512}),
+             json.dumps({"model": "Qwen/Q", "messages": [{"role": "user", "content": "something else"}], "response_format": None, "max_tokens": 512})]
+    out = subprocess.run([sys.executable, "-c", run], input="\n".join(lines) + "\n", capture_output=True, text=True, check=True).stdout.splitlines()
+    assert json.loads(out[0])["ready"] == "context_runtime.contracts.relations:request_key"
+    assert json.loads(out[1]) == {"key": k} and "0 recorded answers" in json.loads(out[2])["error"]
+
+
+def test_the_verifier_string_is_pinned():
+    assert json.loads((D / "rows.json").read_text())["verifier_version"] == "verifier-qc"
+    assert "ROWS.verifier_version" in SRC and SRC.count("ROWS.verifier_version") >= 2

@@ -153,12 +153,14 @@ let replay = null, liveUrl = null, LIVE_QWEN = '';
 // P5's own cache key, pinned (key_helper.py imports only that function), computed by one long-lived `python -I key_helper.py`
 const KEY_FUNCTION = 'context_runtime.contracts.relations:request_key';
 let keyProc = null; const keyWaiters = [];
-const startKeyHelper = async () => { keyProc = spawn(process.env.AA_PYTHON || 'python3', ['-I', path.join(HERE, 'key_helper.py')], { stdio: ['pipe', 'pipe', 'pipe'] });
+const startKeyHelper = async (indexFile) => { keyProc = spawn(process.env.AA_PYTHON || 'python3', ['-I', path.join(HERE, 'key_helper.py'), indexFile], { stdio: ['pipe', 'pipe', 'pipe'] });
   let err = ''; keyProc.stderr.on('data', (d) => err += d); const rl = readline.createInterface({ input: keyProc.stdout });
   const ready = new Promise((res, rej) => { keyProc.once('exit', (c) => rej(new Error(`the key helper exited (${c}): ${err.slice(-300)}`)));
     rl.once('line', (l) => { try { const m = JSON.parse(l); if (m.ready === KEY_FUNCTION) res(); else rej(new Error('the key helper is not the pinned one: ' + l)); } catch (e) { rej(e); } }); });
   await ready; rl.on('line', (l) => { const w = keyWaiters.shift(); if (w) { try { const m = JSON.parse(l); m.key ? w.res(m.key) : w.rej(new Error(m.error || 'no key')); } catch (e) { w.rej(e); } } }); };
-const requestKey = (j) => new Promise((res, rej) => { if (!keyProc || keyProc.exitCode !== null) return rej(new Error('the key helper is not running')); keyWaiters.push({ res, rej }); keyProc.stdin.write(JSON.stringify(j) + '\n'); });
+// the request as the model saw it: the fields P5's request_key takes from it (the rest of the key comes from the replay's index)
+const requestKey = (j) => new Promise((res, rej) => { if (!keyProc || keyProc.exitCode !== null) return rej(new Error('the key helper is not running')); keyWaiters.push({ res, rej });
+  keyProc.stdin.write(JSON.stringify({ model: j.model, messages: j.messages, response_format: j.response_format ?? null, max_tokens: j.max_tokens ?? null }) + '\n'); });
 const isLinePrompt = (text) => /identifiers of the lines|\{"lines"/.test(text);
 // forwarded to the live endpoint with redirects refused; credited to the row that sent it only for a 2xx chat completion by the Qwen model
 const forward = async (req, b, res, rid) => { const r = await fetch(liveUrl.replace(/\/$/, '') + req.url, { method: req.method, redirect: 'manual', headers: { 'content-type': 'application/json' }, body: req.method === 'GET' ? undefined : b });
@@ -284,7 +286,8 @@ const decisionBody = (c, decision) => ({ project: 'main', slot: c.slot, candidat
 const RECORD_FIELDS = ['slot_ref', 'candidate_ref', 'decision', 'person', 'at', 'state', 'fact_ref', 'resolution_version', 'decided_at_resolution_version'];
 const recordsFor = async (slot) => { const r = await api('GET', `${R_RECORDS}?project=main&slot=${encodeURIComponent(slot)}`);
   assert(r.status === 200 && r.json && Array.isArray(r.json.records), `records route: ${r.status} ${JSON.stringify(r.json).slice(0, 200)}`);
-  for (const x of r.json.records) for (const k of RECORD_FIELDS) assert(x && typeof x[k] === 'string' && x[k], `a record without ${k}: ${JSON.stringify(x).slice(0, 200)}`);
+  for (const x of r.json.records) { for (const k of RECORD_FIELDS) assert(x && typeof x[k] === 'string' && x[k], `a record without ${k}: ${JSON.stringify(x).slice(0, 200)}`);
+    assert(x.verifier_version === ROWS.verifier_version, `a record verified by ${x.verifier_version}, not ${ROWS.verifier_version}`); }
   return r.json.records; };
 // open the review of the first model proposal on the screen; the card is the one the screen itself loaded
 const openReview = async (fid) => { await use([fid]); await modelOn(); const r = await ask(byId[fid].question); needConfirm();
@@ -342,9 +345,11 @@ try {
     if (MODE === 'qualify') assert(/^[0-9a-f]{64}$/.test(pinned), 'qualify needs the replay manifest digest from P5\'s record (AA_MODEL_REPLAY_MANIFEST)');
     if (pinned) assert(idx.manifest_sha256 === pinned, `the replay is not the recorded one: manifest ${idx.manifest_sha256} vs pinned ${pinned}`);
     replay = new Map();
+    for (const f of ['model_root', 'artifact_digest', 'model_revision']) assert(typeof idx[f] === 'string' && idx[f], `the replay index names no ${f} (part of P5's key)`);
     for (const [k, r] of Object.entries(recs)) { assert(r && /^[A-Za-z0-9._-]+$/.test(r.file || ''), 'a record file name that is not plain: ' + JSON.stringify(r));
+      assert(/^[0-9a-f]{64}$/.test(r.document_sha || ''), 'a record without the document_sha it was recorded from: ' + JSON.stringify(r));
       const buf = fs.readFileSync(path.join(REPLAY_DIR, r.file)); assert(sha(buf) === r.sha256, `record ${r.file} does not match its digest`); replay.set(k, JSON.parse(buf.toString('utf8')).content); }
-    assert(replay.size, 'empty replay'); model.name = idx.model; await startKeyHelper();
+    assert(replay.size, 'empty replay'); model.name = idx.model; await startKeyHelper(path.join(REPLAY_DIR, 'index.json'));
     evidence.replay = { model: idx.model, records: replay.size, source_run: idx.source_run, manifest_sha256: idx.manifest_sha256, key_function: KEY_FUNCTION };
   }
   await new Promise((r) => modelSrv.listen(0, process.env.AA_MODEL_BIND || '127.0.0.1', r)); MODEL_PORT = modelSrv.address().port;
@@ -363,7 +368,9 @@ try {
   const first = byId['gen-family'];
   await check('M-04', 'mechanics', 'Sidekick answers a question through the real box with the folder\'s passages (no model)', async () => { await use([first.id]); const r0 = await ask(first.question);
     assert(r0 && Array.isArray(r0.citations) && r0.citations.length, 'no citations: ' + JSON.stringify(r0).slice(0, 300)); assert(JSON.stringify(r0.citations).includes('USD'), 'the folder\'s figures are not quoted');
-    features.documentAnswers = !!r0.contract_facts; if (features.documentAnswers) assert(r0.resolution && r0.verdict && !('resolved_context' in r0), 'a document answer without resolution and verdict: ' + Object.keys(r0).join(',')); features.factUi = (await sk().locator('[data-testid="fact"]').count()) > 0; evidence.first_reply_keys = Object.keys(r0);
+    features.documentAnswers = !!r0.contract_facts; if (features.documentAnswers) assert(r0.resolution && r0.verdict && !('resolved_context' in r0), 'a document answer without resolution and verdict: ' + Object.keys(r0).join(','));
+    if (features.documentAnswers) { const vs = [...new Set((r0.contract_facts.facts || []).map((f) => f.verifier_version))]; evidence.verifier_version = vs;
+      assert(vs.length === 1 && vs[0] === ROWS.verifier_version, `the facts were verified by ${vs.join(', ')}, not ${ROWS.verifier_version}`); } features.factUi = (await sk().locator('[data-testid="fact"]').count()) > 0; evidence.first_reply_keys = Object.keys(r0);
     return `citations ${r0.citations.length}; contract_facts ${features.documentAnswers}; fact section ${features.factUi}`; });
   for (const [label, o] of [['light-1280', { scheme: 'light', w: 1280 }], ['dark-1280', { scheme: 'dark', w: 1280 }], ['light-400', { scheme: 'light', w: 400 }]]) {
     await check('M-05-' + label, 'mechanics', `a screenshot of the answer in ${label}`, async () => { await p.emulateMedia({ colorScheme: o.scheme }); await p.setViewportSize({ width: o.w, height: 900 });

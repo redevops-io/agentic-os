@@ -53,13 +53,16 @@ What a run could not do itself is named in the verdict, never folded into QUALIF
 * `stub` (default, dry runs only): chooses lines for the line-choosing prompt and refuses every other prompt with an error (it never invents
   a reading).
 * `replay`: recorded, sanitized answers of the real local model, looked up by P5's own cache key, the pinned function
-  `context_runtime.contracts.relations.request_key` (nothing else is imported). One long-lived `python -I key_helper.py` computes the keys
-  (`AA_PYTHON`: a Python with context-runtime at P5's commit). The manifest digest must also equal the one in P5's record
-  (`AA_MODEL_REPLAY_MANIFEST`, required in qualify).
-  `--model-replay <dir>` holds `index.json`: `{"model": "<Qwen id>", "key_function": "context_runtime.contracts.relations:request_key",
-  "source_run": "<the run that recorded it>", "records": {"<key>": {"file": "<name>", "sha256": "<digest>"}}, "manifest_sha256": "<digest of
-  the canonical records>"}`, and one `{"content": ...}` file per record. The model must be the Qwen id (and the live endpoint's, when one is
-  set), and every digest must match. A request with no record is refused and listed.
+  `context_runtime.contracts.relations.request_key` (nothing else is imported; context-runtime at P5's commit, `AA_PYTHON`). That key covers
+  the document, the model (root, artifact digest, served revision), the inference configuration, `max_tokens`, the prompt version, the
+  verifier version and the exact request. A request does not carry its document's hash, so one long-lived `python -I key_helper.py` computes
+  the key for each document the replay was recorded from and answers the one key the replay holds (none, or more than one, refuses the
+  request). `--model-replay <dir>` holds `index.json`: `{"model": "<Qwen id>", "key_function": "context_runtime.contracts.relations:request_key",
+  "model_root", "artifact_digest", "model_revision", "source_run": "<the run that recorded it>", "records": {"<key>": {"file": "<name>",
+  "sha256": "<digest>", "document_sha": "<the document's sha256>"}}, "manifest_sha256": "<digest of the canonical records>"}`, and one
+  `{"content": ...}` file per record. The model must be the Qwen id (and the live endpoint's, when one is set), every digest must match, and the
+  manifest digest must equal the one in P5's record (`AA_MODEL_REPLAY_MANIFEST`, required in qualify). A request with no record is refused and
+  listed. Every fact and decision record must name the verifier `rows.json` pins (`verifier_version`, "verifier-qc").
 * Line-choosing prompts come from agentic-os's own answer model: the endpoint the person authorized under model egress. The driver
   authorizes only its own proxy there and checks that it is the one endpoint serving questions. The recordings do not hold these prompts.
   With `AA_MODEL_LIVE_URL` set, the proxy forwards them to the approved endpoint, and the rows listed under `live_gate` in `rows.json` must
