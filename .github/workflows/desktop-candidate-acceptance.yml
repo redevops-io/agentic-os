@@ -27,6 +27,10 @@ on:
         description: "The artifact of that run: unsigned-installers (a prebuild) or signed-containers-final (a signing run)"
         required: false
         default: ""
+      installed_facts_mode:
+        description: "Contract figures on the installed app (packaging/acceptance/installed_facts): dryrun (the mechanics must work; screens not yet in the build are ABSENT) or qualify (every row must pass)"
+        required: false
+        default: dryrun
 permissions:
   contents: read
   actions: read
@@ -300,6 +304,19 @@ jobs:
         env:
           PW_ROOT: ${{ github.workspace }}/uiroot
         run: node packaging/acceptance/capture_ui.mjs "$SIDECAR" capture_ui_result.json capture-evidence
+      # Contract figures (statuses, analysis reasons, provenance, confirmation, themes, narrow window, accessibility, restart, document
+      # updates, revocation, consistency between consumers) on the installed candidate. Not in required_gates.json until P3a/P3b/P5 are in
+      # the build; continue-on-error keeps the later steps running, and the result file is uploaded with the rest.
+      - name: Contract figures in the installed app (installed_facts, ${{ inputs.installed_facts_mode }})
+        id: installed-facts
+        continue-on-error: true
+        shell: bash
+        timeout-minutes: 40
+        env:
+          PW_ROOT: ${{ github.workspace }}/uiroot
+        run: |
+          python packaging/acceptance/installed_facts/fixtures.py installed-facts-fixtures
+          node packaging/acceptance/installed_facts/facts_ui.mjs --sidecar "$SIDECAR" --fixtures installed-facts-fixtures --out installed-facts-evidence --mode "${{ inputs.installed_facts_mode }}"
       - name: macOS - the same open-screen run in WebKit
         if: runner.os == 'macOS'
         shell: bash
@@ -475,6 +492,10 @@ jobs:
             approval_records_ui_result.json
             capture_ui_result.json
             capture-evidence/*.png
+            installed-facts-evidence/result.json
+            installed-facts-evidence/consistency.json
+            installed-facts-evidence/aria-sidekick-answer.txt
+            installed-facts-evidence/screens/*.png
             approval_records_ui_webkit_result.json
             approval-records-evidence/*.png
             approval-records-webkit-evidence/*.png
