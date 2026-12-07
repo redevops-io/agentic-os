@@ -23,7 +23,7 @@
               "fact_ref": "fam:cccccccccccccccc#slot:monthly fee",
               "note": "Monthly Fee: in force as of 2026-12-06: USD 15,000",
               "ref": "reg:reg-1/A2.txt@68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4#p1#c1",
-              "resolution_version": "04d311c3392139a1da1de4693ee94b2efc8f375260248af040a21e6926573380",
+              "resolution_version": "25aae58b031861e6feb9d377ed282436beb3e25eb7982dac7070165d9458fef1",
               "slot": "Monthly Fee",
               "status": "in_force"
             }
@@ -67,7 +67,7 @@
             }
           ],
           "reasons": [],
-          "verifier_version": "context-runtime-g-p-g"
+          "verifier_version": "context-runtime qa.qg.qa"
         },
         "analysis_complete": true,
         "as_of": "2026-12-06",
@@ -78,14 +78,14 @@
             "kind": "citation",
             "label": "not_stated",
             "ref": "reg:reg-1/A2.txt@68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4#h",
-            "resolution_version": "04d311c3392139a1da1de4693ee94b2efc8f375260248af040a21e6926573380"
+            "resolution_version": "25aae58b031861e6feb9d377ed282436beb3e25eb7982dac7070165d9458fef1"
           },
           {
             "fact_ref": "fam:cccccccccccccccc#slot:monthly fee",
             "kind": "citation",
             "label": "in_force",
             "ref": "reg:reg-1/A2.txt@68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4#p1#c1",
-            "resolution_version": "04d311c3392139a1da1de4693ee94b2efc8f375260248af040a21e6926573380"
+            "resolution_version": "25aae58b031861e6feb9d377ed282436beb3e25eb7982dac7070165d9458fef1"
           }
         ],
         "completeness": {
@@ -104,7 +104,7 @@
         },
         "confirmation": {
           "bindings": [
-            "4f36e3cf4154edcf2c805f91a989e5d035b36429234db947d27182dc8a834e16"
+            "d5e880cc774ead2c2820a61eb6dafc7b2262afbb58ffd477faf32c6aaa098604"
           ],
           "state": "confirmed_by_person"
         },
@@ -113,8 +113,8 @@
             "fact_ref": "fam:cccccccccccccccc#slot:monthly fee",
             "kind": "confirmation",
             "label": "confirmed",
-            "ref": "4f36e3cf4154edcf2c805f91a989e5d035b36429234db947d27182dc8a834e16",
-            "resolution_version": "04d311c3392139a1da1de4693ee94b2efc8f375260248af040a21e6926573380"
+            "ref": "d5e880cc774ead2c2820a61eb6dafc7b2262afbb58ffd477faf32c6aaa098604",
+            "resolution_version": "25aae58b031861e6feb9d377ed282436beb3e25eb7982dac7070165d9458fef1"
           }
         ],
         "documents": [
@@ -145,12 +145,12 @@
             "confirmation": {
               "approval_ref": "fact-approval-gggggggggggggggggggggggggggggggk",
               "at": "2026-12-07T00:00:00Z",
-              "binding": "4f36e3cf4154edcf2c805f91a989e5d035b36429234db947d27182dc8a834e16",
+              "binding": "d5e880cc774ead2c2820a61eb6dafc7b2262afbb58ffd477faf32c6aaa098604",
               "documents": [
                 "68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4"
               ],
               "person": "local-owner",
-              "verifier_version": "context-runtime-g-p-g"
+              "verifier_version": "context-runtime qa.qg.qa"
             },
             "content_hash": "rcv1:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
             "effective_from": "",
@@ -177,7 +177,7 @@
         "may_present_value_as_current": true,
         "presentable": true,
         "reasons": [],
-        "resolution_version": "04d311c3392139a1da1de4693ee94b2efc8f375260248af040a21e6926573380",
+        "resolution_version": "25aae58b031861e6feb9d377ed282436beb3e25eb7982dac7070165d9458fef1",
         "slot": "Monthly Fee",
         "slot_ref": "fam:cccccccccccccccc#slot:monthly fee",
         "status": "in_force",
@@ -190,7 +190,7 @@
           "minor_exponent": 2,
           "raw": "USD 15,000"
         },
-        "verifier_version": "context-runtime-g-p-g",
+        "verifier_version": "context-runtime qa.qg.qa",
         "withheld_reason": ""
       }
     ],
@@ -230,7 +230,7 @@
               }
             ],
             "reasons": [],
-            "verifier_version": "context-runtime-g-p-g"
+            "verifier_version": "context-runtime qa.qg.qa"
           },
           "as_of": "2026-12-06",
           "basis": [
@@ -246,12 +246,12 @@
               "confirmation": {
                 "approval_ref": "fact-approval-gggggggggggggggggggggggggggggggk",
                 "at": "2026-12-07T00:00:00Z",
-                "binding": "4f36e3cf4154edcf2c805f91a989e5d035b36429234db947d27182dc8a834e16",
+                "binding": "d5e880cc774ead2c2820a61eb6dafc7b2262afbb58ffd477faf32c6aaa098604",
                 "documents": [
                   "68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4"
                 ],
                 "person": "local-owner",
-                "verifier_version": "context-runtime-g-p-g"
+                "verifier_version": "context-runtime qa.qg.qa"
               },
               "op": "set",
               "spans": [
@@ -306,12 +306,12 @@
               "confirmation": {
                 "approval_ref": "fact-approval-gggggggggggggggggggggggggggggggk",
                 "at": "2026-12-07T00:00:00Z",
-                "binding": "4f36e3cf4154edcf2c805f91a989e5d035b36429234db947d27182dc8a834e16",
+                "binding": "d5e880cc774ead2c2820a61eb6dafc7b2262afbb58ffd477faf32c6aaa098604",
                 "documents": [
                   "68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4"
                 ],
                 "person": "local-owner",
-                "verifier_version": "context-runtime-g-p-g"
+                "verifier_version": "context-runtime qa.qg.qa"
               },
               "content_hash": "rcv1:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
               "extractor": {
@@ -401,14 +401,14 @@
             "kind": "citation",
             "label": "not_stated",
             "ref": "reg:reg-1/A2.txt@68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4#h",
-            "resolution_version": "04d311c3392139a1da1de4693ee94b2efc8f375260248af040a21e6926573380"
+            "resolution_version": "25aae58b031861e6feb9d377ed282436beb3e25eb7982dac7070165d9458fef1"
           },
           {
             "fact_ref": "fam:cccccccccccccccc#slot:monthly fee",
             "kind": "citation",
             "label": "in_force",
             "ref": "reg:reg-1/A2.txt@68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4#p1#c1",
-            "resolution_version": "04d311c3392139a1da1de4693ee94b2efc8f375260248af040a21e6926573380"
+            "resolution_version": "25aae58b031861e6feb9d377ed282436beb3e25eb7982dac7070165d9458fef1"
           }
         ],
         "confirmations": [
@@ -416,8 +416,8 @@
             "fact_ref": "fam:cccccccccccccccc#slot:monthly fee",
             "kind": "confirmation",
             "label": "confirmed",
-            "ref": "4f36e3cf4154edcf2c805f91a989e5d035b36429234db947d27182dc8a834e16",
-            "resolution_version": "04d311c3392139a1da1de4693ee94b2efc8f375260248af040a21e6926573380"
+            "ref": "d5e880cc774ead2c2820a61eb6dafc7b2262afbb58ffd477faf32c6aaa098604",
+            "resolution_version": "25aae58b031861e6feb9d377ed282436beb3e25eb7982dac7070165d9458fef1"
           }
         ],
         "contract_version": "aos.resolution-contract/1",
@@ -425,18 +425,18 @@
         "history": [],
         "inputs": {
           "confirmations": [
-            "4f36e3cf4154edcf2c805f91a989e5d035b36429234db947d27182dc8a834e16"
+            "d5e880cc774ead2c2820a61eb6dafc7b2262afbb58ffd477faf32c6aaa098604"
           ],
           "documents": [
             "68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4"
           ],
-          "extractor_version": "context-runtime-g-p-g",
-          "linker_version": "context-runtime-g-p-g",
-          "verifier_version": "context-runtime-g-p-g"
+          "extractor_version": "context-runtime qa.qg.qa",
+          "linker_version": "context-runtime qa.qg.qa",
+          "verifier_version": "context-runtime qa.qg.qa"
         },
         "presentable_current": true,
         "reasons": [],
-        "resolution_version": "04d311c3392139a1da1de4693ee94b2efc8f375260248af040a21e6926573380",
+        "resolution_version": "25aae58b031861e6feb9d377ed282436beb3e25eb7982dac7070165d9458fef1",
         "schema": "aos.fact-decision/v1",
         "snapshot_id": "rcv1:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
         "status": "in_force",
@@ -457,7 +457,7 @@
       "fam:cccccccccccccccc#slot:monthly fee": {
         "presentable": true,
         "reasons": [],
-        "resolution_version": "04d311c3392139a1da1de4693ee94b2efc8f375260248af040a21e6926573380"
+        "resolution_version": "25aae58b031861e6feb9d377ed282436beb3e25eb7982dac7070165d9458fef1"
       }
     },
     "withheld_all": null

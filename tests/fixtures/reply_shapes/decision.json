@@ -1,12 +1,12 @@
 {
   "record": {
     "approval_ref": "fact-approval-gggggggggggggggggggggggggggggggk",
-    "approval_token": "eyJhcHByb3ZlciI6ImxvY2FsLW93bmVyIiwiY2FwYWJpbGl0eSI6Imtub3dsZWRnZS5mYWN0X2NvbmZpcm1hdGlvbiIsImV4cCI6MjExMTk2MTYwMC4wLCJpbnB1dHNfc2hhMjU2IjoiMzA4MGZkNDExN2MxMDQ1MmM4Nzc3ZGU5MDA0YjAyN2YxZWRhNzEwOTExMDAwMWNiZWQ3MjY0Yzg0YzI3OTMwNiIsIm1hcmtlciI6eyJieSI6ImxvY2FsLW93bmVyIiwiZGVjaXNpb24iOiJjb25maXJtIn0sIm1pc3Npb25faWQiOm51bGwsIm5vZGVfaWQiOm51bGwsIm5vbmNlIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDIiLCJvcGVyYXRvciI6ImxvY2FsLW93bmVyIiwidGVuYW50IjoibG9jYWwifQ.pO6iKw28RttFda-ZOCbSh4L1KvvlaOwAogrTLTmAjp8",
+    "approval_token": "eyJhcHByb3ZlciI6ImxvY2FsLW93bmVyIiwiY2FwYWJpbGl0eSI6Imtub3dsZWRnZS5mYWN0X2NvbmZpcm1hdGlvbiIsImV4cCI6MjExMTk2MTYwMC4wLCJpbnB1dHNfc2hhMjU2IjoiNDI2MjE2Mjc4NTU2ZGU4MjUzMGJlNzc1YzZhNzY3NTRhNGEyYTIzNDg0NTIzNDRlM2VkZTY3NjJjNTljNTBhNiIsIm1hcmtlciI6eyJieSI6ImxvY2FsLW93bmVyIiwiZGVjaXNpb24iOiJjb25maXJtIn0sIm1pc3Npb25faWQiOm51bGwsIm5vZGVfaWQiOm51bGwsIm5vbmNlIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDIiLCJvcGVyYXRvciI6ImxvY2FsLW93bmVyIiwidGVuYW50IjoibG9jYWwifQ.rs_MIn3yHqQJQXKsZAGQMUtuTsuqimZ4K9C8QPnbq-8",
     "at": "2026-12-07T00:00:00Z",
-    "binding": "4f36e3cf4154edcf2c805f91a989e5d035b36429234db947d27182dc8a834e16",
+    "binding": "d5e880cc774ead2c2820a61eb6dafc7b2262afbb58ffd477faf32c6aaa098604",
     "candidate_ref": "reg:reg-1/A2.txt@68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4#p1#c1",
     "decision": "confirm",
-    "digest": "a437a60d05b9713db5ec63ab85afb0002d48abbc4aa0dc0b112c63ae778f8555",
+    "digest": "ca8e591b79439f37b50e9d019e791866fe6fca8a264f1e3cebf14dc4a47c4033",
     "documents": [
       "68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4"
     ],
@@ -16,7 +16,7 @@
     "id": "fc-00000000000000000000000000000003",
     "person": "local-owner",
     "relation": null,
-    "resolution_version": "fa9f5ecbf7ad923e157194fe020962e0bfa61217449e31dadf27e21d02a1eec4",
+    "resolution_version": "80abd15fbce9f3bf9815f196baa8c179b1747fe4e76e93e94fd73cc67e06603c",
     "runtime": "not_handed_over: Context Runtime has no confirmation API in this build",
     "schema": "agentic-os.fact-decision-record/v1",
     "slot_ref": "fam:cccccccccccccccc#slot:monthly fee",
@@ -27,6 +27,6 @@
     "state": "active",
     "tenant": "local",
     "value": "USD 15,000",
-    "verifier_version": "context-runtime-g-p-g"
+    "verifier_version": "context-runtime qa.qg.qa"
   }
 }

@@ -42,7 +42,7 @@
               "fact_ref": "fam:cccccccccccccccc#slot:monthly fee",
               "note": "Monthly Fee: a candidate, not a current value",
               "ref": "reg:reg-1/A2.txt@68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4#p1#c1",
-              "resolution_version": "fa9f5ecbf7ad923e157194fe020962e0bfa61217449e31dadf27e21d02a1eec4",
+              "resolution_version": "80abd15fbce9f3bf9815f196baa8c179b1747fe4e76e93e94fd73cc67e06603c",
               "slot": "Monthly Fee",
               "status": "candidate"
             }
@@ -86,7 +86,7 @@
             }
           ],
           "reasons": [],
-          "verifier_version": "context-runtime-g-p-g"
+          "verifier_version": "context-runtime qa.qg.qa"
         },
         "analysis_complete": true,
         "as_of": "2026-12-06",
@@ -96,7 +96,7 @@
             "kind": "candidate",
             "label": "candidate",
             "ref": "reg:reg-1/A2.txt@68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4#p1#c1",
-            "resolution_version": "fa9f5ecbf7ad923e157194fe020962e0bfa61217449e31dadf27e21d02a1eec4",
+            "resolution_version": "80abd15fbce9f3bf9815f196baa8c179b1747fe4e76e93e94fd73cc67e06603c",
             "value": {
               "amount_minor": 1500000,
               "currency": "USD",
@@ -112,7 +112,7 @@
             "kind": "citation",
             "label": "unresolved",
             "ref": "reg:reg-1/A2.txt@68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4#p1#c1",
-            "resolution_version": "fa9f5ecbf7ad923e157194fe020962e0bfa61217449e31dadf27e21d02a1eec4"
+            "resolution_version": "80abd15fbce9f3bf9815f196baa8c179b1747fe4e76e93e94fd73cc67e06603c"
           }
         ],
         "completeness": {
@@ -189,7 +189,7 @@
         "reasons": [
           "proposed_only"
         ],
-        "resolution_version": "fa9f5ecbf7ad923e157194fe020962e0bfa61217449e31dadf27e21d02a1eec4",
+        "resolution_version": "80abd15fbce9f3bf9815f196baa8c179b1747fe4e76e93e94fd73cc67e06603c",
         "slot": "Monthly Fee",
         "slot_ref": "fam:cccccccccccccccc#slot:monthly fee",
         "status": "unresolved",
@@ -198,7 +198,7 @@
         ],
         "value": null,
         "value_wire": null,
-        "verifier_version": "context-runtime-g-p-g",
+        "verifier_version": "context-runtime qa.qg.qa",
         "withheld_reason": ""
       }
     ],
@@ -262,7 +262,7 @@
               }
             ],
             "reasons": [],
-            "verifier_version": "context-runtime-g-p-g"
+            "verifier_version": "context-runtime qa.qg.qa"
           },
           "as_of": "2026-12-06",
           "basis": [],
@@ -378,7 +378,7 @@
             "kind": "candidate",
             "label": "candidate",
             "ref": "reg:reg-1/A2.txt@68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4#p1#c1",
-            "resolution_version": "fa9f5ecbf7ad923e157194fe020962e0bfa61217449e31dadf27e21d02a1eec4",
+            "resolution_version": "80abd15fbce9f3bf9815f196baa8c179b1747fe4e76e93e94fd73cc67e06603c",
             "value": {
               "amount_minor": 1500000,
               "currency": "USD",
@@ -394,7 +394,7 @@
             "kind": "citation",
             "label": "unresolved",
             "ref": "reg:reg-1/A2.txt@68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4#p1#c1",
-            "resolution_version": "fa9f5ecbf7ad923e157194fe020962e0bfa61217449e31dadf27e21d02a1eec4"
+            "resolution_version": "80abd15fbce9f3bf9815f196baa8c179b1747fe4e76e93e94fd73cc67e06603c"
           }
         ],
         "confirmations": [],
@@ -406,15 +406,15 @@
           "documents": [
             "68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4"
           ],
-          "extractor_version": "context-runtime-g-p-g",
-          "linker_version": "context-runtime-g-p-g",
-          "verifier_version": "context-runtime-g-p-g"
+          "extractor_version": "context-runtime qa.qg.qa",
+          "linker_version": "context-runtime qa.qg.qa",
+          "verifier_version": "context-runtime qa.qg.qa"
         },
         "presentable_current": false,
         "reasons": [
           "proposed_only"
         ],
-        "resolution_version": "fa9f5ecbf7ad923e157194fe020962e0bfa61217449e31dadf27e21d02a1eec4",
+        "resolution_version": "80abd15fbce9f3bf9815f196baa8c179b1747fe4e76e93e94fd73cc67e06603c",
         "schema": "aos.fact-decision/v1",
         "snapshot_id": "rcv1:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
         "status": "unresolved"
@@ -431,7 +431,7 @@
         "reasons": [
           "proposed_only"
         ],
-        "resolution_version": "fa9f5ecbf7ad923e157194fe020962e0bfa61217449e31dadf27e21d02a1eec4"
+        "resolution_version": "80abd15fbce9f3bf9815f196baa8c179b1747fe4e76e93e94fd73cc67e06603c"
       }
     },
     "withheld_all": null

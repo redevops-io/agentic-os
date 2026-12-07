@@ -3,9 +3,9 @@
     {
       "approval_ref": "fact-approval-gggggggggggggggggggggggggggggggk",
       "at": "2026-12-07T00:00:00Z",
-      "binding": "4f36e3cf4154edcf2c805f91a989e5d035b36429234db947d27182dc8a834e16",
+      "binding": "d5e880cc774ead2c2820a61eb6dafc7b2262afbb58ffd477faf32c6aaa098604",
       "candidate_ref": "reg:reg-1/A2.txt@68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4#p1#c1",
-      "decided_at_resolution_version": "fa9f5ecbf7ad923e157194fe020962e0bfa61217449e31dadf27e21d02a1eec4",
+      "decided_at_resolution_version": "80abd15fbce9f3bf9815f196baa8c179b1747fe4e76e93e94fd73cc67e06603c",
       "decision": "confirm",
       "documents": [
         "68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4"
@@ -15,12 +15,12 @@
       "id": "fc-00000000000000000000000000000003",
       "person": "local-owner",
       "relation": null,
-      "resolution_version": "04d311c3392139a1da1de4693ee94b2efc8f375260248af040a21e6926573380",
+      "resolution_version": "25aae58b031861e6feb9d377ed282436beb3e25eb7982dac7070165d9458fef1",
       "runtime": "not_handed_over: Context Runtime has no confirmation API in this build",
       "slot_ref": "fam:cccccccccccccccc#slot:monthly fee",
       "state": "active",
       "value": "USD 15,000",
-      "verifier_version": "context-runtime-g-p-g"
+      "verifier_version": "context-runtime qa.qg.qa"
     }
   ]
 }

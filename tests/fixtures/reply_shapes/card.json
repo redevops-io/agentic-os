@@ -1,6 +1,6 @@
 {
   "as_of": "2026-12-06",
-  "binding": "4f36e3cf4154edcf2c805f91a989e5d035b36429234db947d27182dc8a834e16",
+  "binding": "d5e880cc774ead2c2820a61eb6dafc7b2262afbb58ffd477faf32c6aaa098604",
   "can_decide": true,
   "candidate_ref": "reg:reg-1/A2.txt@68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4#p1#c1",
   "checks": {
@@ -10,7 +10,7 @@
         "kind": "candidate",
         "label": "candidate",
         "ref": "reg:reg-1/A2.txt@68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4#p1#c1",
-        "resolution_version": "fa9f5ecbf7ad923e157194fe020962e0bfa61217449e31dadf27e21d02a1eec4",
+        "resolution_version": "80abd15fbce9f3bf9815f196baa8c179b1747fe4e76e93e94fd73cc67e06603c",
         "value": {
           "amount_minor": 1500000,
           "currency": "USD",
@@ -33,7 +33,7 @@
     ]
   },
   "content_hash": "rcv1:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-  "digest": "a437a60d05b9713db5ec63ab85afb0002d48abbc4aa0dc0b112c63ae778f8555",
+  "digest": "ca8e591b79439f37b50e9d019e791866fe6fca8a264f1e3cebf14dc4a47c4033",
   "document_version": "68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4",
   "documents": [
     "68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4"
@@ -78,7 +78,7 @@
     "version": "relations-proposer"
   },
   "relation": null,
-  "resolution_version": "fa9f5ecbf7ad923e157194fe020962e0bfa61217449e31dadf27e21d02a1eec4",
+  "resolution_version": "80abd15fbce9f3bf9815f196baa8c179b1747fe4e76e93e94fd73cc67e06603c",
   "schema": "aos.fact-candidate-card/v1",
   "sentence": "The recurring monthly charge is USD 15,000.",
   "slot": "Monthly Fee",
@@ -105,6 +105,6 @@
   "verification": "proposed",
   "verifier": {
     "name": "Context Runtime deterministic verifier",
-    "version": "context-runtime-g-p-g"
+    "version": "context-runtime qa.qg.qa"
   }
 }

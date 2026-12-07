@@ -15,7 +15,7 @@ from runtime_contracts.graph import resolved as RV
 from runtime_contracts.graph import validate_resolved as V
 from runtime_contracts.graph.analysis import DocumentAnalysis, FactAnalysis
 
-VERIFIER = "context-runtime-g-p-g"      # Context Runtime 0.6.0, digit-free (agentic_os.knowledge.facts.verifier_version)
+VERIFIER = "context-runtime qa.qg.qa"   # Context Runtime 0.6.0, spelled digit-free (agentic_os.knowledge.facts.verifier_version)
 AT = "2099-01-01T00:00:00Z"                                 # the analysis time: after any confirmation a test makes
 
 

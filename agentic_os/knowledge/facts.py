@@ -47,14 +47,18 @@ MAX_READERS = 32
 PROPOSER: Any = None
 
 
-_VERSION_LETTERS = "ghijlnpqrs"                                 # one letter per digit: no digit, no number word, no hex
-
-
-def digit_free_version(version: str) -> str:
-    """A version written without digits (runtime-contracts' strict free text): each digit one letter (``ghijlnpqrs`` for 0..9), any
-    other separator ``-``. ``0.6.0`` -> ``g-p-g``."""
-    out = "".join(_VERSION_LETTERS[int(ch)] if ch.isdigit() else (ch if ch.isalpha() else "-") for ch in str(version))
-    return re.sub(r"-+", "-", out).strip("-")
+def digit_free(text: str) -> str:
+    """runtime-contracts' lossless digit-free spelling (``resolved.digit_free``, #55: "q" is "qq", each digit d is "q" + "abcdefghij"[d];
+    "1" -> "qb"). The runtime-contracts function is used when the pinned version has it; until then this is the same encoding, kept
+    byte-identical by a test, and it goes away with the re-pin."""
+    from runtime_contracts.graph import resolved as _RV
+    rc_digit_free = getattr(_RV, "digit_free", None)
+    if rc_digit_free is not None:
+        return rc_digit_free(text)
+    out = []
+    for ch in str(text):
+        out.append("qq" if ch == "q" else ("q" + "abcdefghij"[ord(ch) - 48] if "0" <= ch <= "9" else ch))
+    return "".join(out)
 
 
 def has_digit(text: Any) -> bool:
@@ -63,15 +67,16 @@ def has_digit(text: Any) -> bool:
 
 def verifier_version() -> str:
     """The version of what verified and resolved the facts (Context Runtime), bound into every person's confirmation: a confirmation made
-    under another version is stale (owner decision D-A7). Digit-free: Context Runtime's own ``VERIFIER_VERSION`` when it publishes one,
-    else ``context-runtime-`` and its package version written without digits (:func:`digit_free_version`)."""
+    under another version is stale (owner decision D-A7). Digit-free: Context Runtime's published ``contracts.VERIFIER_VERSION`` when it
+    has one; otherwise ``context-runtime <its version>`` spelled with runtime-contracts' encoder (:func:`digit_free`; 0.6.0 ->
+    ``context-runtime qa.qg.qa``). A test keeps the two equal when both exist."""
     try:
         from context_runtime import contracts as _crc
         published = getattr(_crc, "VERIFIER_VERSION", None)
-        if isinstance(published, str) and published and not has_digit(published):
+        if isinstance(published, str) and published:
             return published
         import context_runtime                                  # the package's own version string; nothing else of it
-        return "context-runtime-" + digit_free_version(getattr(context_runtime, "__version__", "") or "unknown")
+        return digit_free(f"context-runtime {getattr(context_runtime, '__version__', '') or 'unknown'}")
     except Exception:                                          # noqa: BLE001 - absent: no version anything was verified under
         return ""
 
