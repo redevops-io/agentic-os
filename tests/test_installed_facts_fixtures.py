@@ -310,3 +310,9 @@ def test_fixture_id_collisions_and_reserved_names_in_any_case_are_refused(fx, tm
         with pytest.raises(fx.Refused):
             fx.build(str(_out(tmp_path, f"b{name}")), [(name, str(p3))])
     assert "hasownproperty" in fx.RESERVED and "__definegetter__" in fx.RESERVED and all(n == n.lower() for n in fx.RESERVED)
+
+
+def test_public_cases_carry_their_slot_hints(fx, tmp_path):
+    m = fx.build(str(_out(tmp_path)), [])
+    l18 = next(f for f in m["fixtures"] if f["id"] == "public-L18")
+    assert l18["slot_hints"] == ["cure period"]

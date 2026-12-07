@@ -32,26 +32,35 @@ const inBase = (q) => { const b = BASE[q.unit]; return b ? { n: q.n * b[1], unit
 export const sameFig = (a, b) => { const x = a && inBase(a), y = b && inBase(b); return !!(x && y && x.unit === y.unit && x.n === y.n); };
 const isDeletion = (x) => x.status === 'deleted';                 // a deleted slot is never a figure, whatever its value field says
 
-// One public/pack case. An answer case is correct only when the expected figure is in force (exact conversions allowed: 3 years = 36
-// months) and no other figure is current; any other current figure is wrong: a different value, a unit with no exact conversion to the
-// expected one (another currency, months against days), a value that is not one known-unit figure, or a deleted slot where a figure is
-// expected. A case that expects a deletion (expect_deleted) is correct when the slot is deleted. An abstain case: abstained or wrong.
-// Which current values are among the case's wrong_figures is reported (matched_wrong_figures).
+const norm = (t) => String(t ?? '').normalize('NFC').toLowerCase().trim();
+const wrongFigureHits = (f, current) => current.filter(([, x]) => !isDeletion(x)).filter(([, x]) => { const q = parseFig(x.value);
+  return q && (f.wrong_figures || []).some((w) => { const wq = parseFig(w, (f.figures || [])[0] && f.figures[0].unit) || (/^-?\d+(\.\d+)?$/.test(String(w)) ? { n: Number(w), unit: q.unit } : null); return sameFig(q, wq); }); });
+
+// One public/pack case, scored by SLOT: the case's slot hints (expect.facts[].any) are matched, after NFC and case folding, against each
+// reply figure's slot label and term. In that slot: correct when the expected figure (exact conversions allowed: 3 years = 36 months) is the
+// sole current value; wrong when any other current value, an unreadable one, a unit with no exact conversion, or a deletion (unless the case
+// expects one) is current there; withheld otherwise. Figures of other slots do not count, except that any current figure, in any slot, that
+// is one of the case's wrong_figures makes it wrong. A case whose hints match no slot of the reply is scored strictly (every current figure
+// counts as in its slot) and says so (strict: true), so a hint can be added. An abstain case: abstained (nothing current) or wrong.
 export const outcomeOf = (f, v) => {
   const current = Object.entries(v).filter(([, x]) => ['in_force', 'deleted'].includes(x.status) && x.value !== null && x.value !== undefined && x.value !== '' || isDeletion(x));
-  const matchedWrong = current.filter(([, x]) => !isDeletion(x)).filter(([, x]) => { const q = parseFig(x.value);
-    return q && (f.wrong_figures || []).some((w) => { const wq = parseFig(w, (f.figures || [])[0] && f.figures[0].unit) || (/^-?\d+(\.\d+)?$/.test(String(w)) ? { n: Number(w), unit: q.unit } : null); return sameFig(q, wq); }); })
-    .map(([k, x]) => `${k}=${x.value}`);
-  if (f.expect_kind === 'abstain') return { outcome: current.length ? 'wrong' : 'abstained', current, matchedWrong };
+  const hits = wrongFigureHits(f, current); const matchedWrong = hits.map(([k, x]) => `${k}=${x.value}`);
+  if (f.expect_kind === 'abstain') return { outcome: current.length ? 'wrong' : 'abstained', current, matchedWrong, strict: false, slots: [] };
+  const hints = (f.slot_hints || []).map(norm).filter(Boolean);
+  const inSlot = ([k, x]) => hints.includes(norm(k)) || hints.includes(norm(x.term));
+  const slots = Object.entries(v).filter(inSlot).map(([k]) => k);
+  const strict = slots.length === 0;
+  const scope = strict ? current : current.filter(inSlot);
+  if (hits.length) return { outcome: 'wrong', current, matchedWrong, strict, slots };
   if (f.expect_deleted) {
-    const del = current.filter(([, x]) => isDeletion(x)), other = current.filter(([, x]) => !isDeletion(x));
-    return { outcome: other.length ? 'wrong' : del.length ? 'correct' : 'withheld', current, matchedWrong };
+    const del = scope.filter(([, x]) => isDeletion(x)), other = scope.filter(([, x]) => !isDeletion(x));
+    return { outcome: other.length ? 'wrong' : del.length ? 'correct' : 'withheld', current, matchedWrong, strict, slots };
   }
   const want = (f.figures || []).map((g) => parseFig(g.value, g.unit));
   if (!want.length || !want.every((w) => w && w.unit)) throw new Error('an expected figure without a whole value and a known unit: ' + JSON.stringify(f.figures));
-  const wrong = current.some(([, x]) => { if (isDeletion(x)) return true; const q = parseFig(x.value); return !q || !want.some((w) => sameFig(q, w)); });
-  const outcome = wrong ? 'wrong' : want.every((w) => current.some(([, x]) => x.status === 'in_force' && sameFig(parseFig(x.value), w))) ? 'correct' : 'withheld';
-  return { outcome, current, matchedWrong };
+  const wrong = scope.some(([, x]) => { if (isDeletion(x)) return true; const q = parseFig(x.value); return !q || !want.some((w) => sameFig(q, w)); });
+  const outcome = wrong ? 'wrong' : want.every((w) => scope.some(([, x]) => x.status === 'in_force' && sameFig(parseFig(x.value), w))) ? 'correct' : 'withheld';
+  return { outcome, current, matchedWrong, strict, slots };
 };
 
 // the refusal code, whoever refused: the local gate answers {error: {code}}, a route answers {detail: {error, code}}
@@ -91,6 +100,9 @@ export const reasonsOf = (f) => [...new Set([...(f.reasons || []), ...((f.analys
 export const valueOf = (v) => v && typeof v === 'object' ? (v.raw ?? null) : (v ?? null);
 export const view = (facts) => Object.fromEntries((facts || []).map((f) => [String(f.slot && f.slot.label || f.slot).toLowerCase(),
   { status: f.status, value: valueOf(f.value), reasons: reasonsOf(f) }]));
+// the same, with each figure's slot term (the key part of its slot_ref) for matching a case's slot hints
+export const viewWithTerms = (facts) => Object.fromEntries((facts || []).map((f) => [String(f.slot && f.slot.label || f.slot).toLowerCase(),
+  { status: f.status, value: valueOf(f.value), reasons: reasonsOf(f), term: String(f.slot_ref || '').split('#slot:')[1] || (f.slot && f.slot.key) || '' }]));
 export const proposalsOf = (facts) => (facts || []).flatMap((x) => ((x.confirmation || {}).proposed || [])
   .filter((c) => (c.extractor || {}).kind === 'model' && c.verification === 'proposed'));
 

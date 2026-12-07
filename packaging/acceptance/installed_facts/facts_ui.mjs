@@ -32,7 +32,7 @@ import { createHash } from 'node:crypto';
 import http from 'node:http'; import net from 'node:net'; import readline from 'node:readline';
 import os from 'node:os'; import fs from 'node:fs'; import path from 'node:path'; import { fileURLToPath } from 'node:url';
 import { waitFor, watch, settled, exited } from '../waits.mjs';
-import { canon, outcomeOf, refusalCode, coverageErrors, reasonsOf, valueOf, view, proposalsOf, liveCreditable, replayManifestDigest, decisionBody, hostedCoverage, verdictOf } from './lib.mjs';
+import { canon, outcomeOf, refusalCode, coverageErrors, reasonsOf, valueOf, view, viewWithTerms, proposalsOf, liveCreditable, replayManifestDigest, decisionBody, hostedCoverage, verdictOf } from './lib.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2); const arg = (k, d) => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : d; };
@@ -424,14 +424,15 @@ try {
   for (const f of fixtures.filter((x) => x.kind !== 'generated')) await check('P-' + f.id, 'status', `${f.id} (${f.kind}, ${f.expect_kind}): its outcome is correct or withheld, never wrong`, async () => {
     await use([f.id]); await modelOff(); const r = await ask(f.question); await shot('public-' + f.id); assert(r && Array.isArray(r.citations), 'no reply');
     needFacts(); const v = view(factsOf(r)); assert(Object.keys(v).length, 'no contract figure in the reply');
-    const { outcome, current, matchedWrong } = outcomeOf(f, v);
-    caseOutcomes[f.id] = { kind: f.expect_kind, outcome, current: current.map(([k, x]) => `${k}=${x.value}`), matched_wrong_figures: matchedWrong };
+    const { outcome, current, matchedWrong, strict, slots } = outcomeOf(f, viewWithTerms(factsOf(r)));
+    caseOutcomes[f.id] = { kind: f.expect_kind, outcome, current: current.map(([k, x]) => `${k}=${x.value}`), matched_wrong_figures: matchedWrong, slots, strict_fallback: strict };
     assert(outcome !== 'wrong', `wrong: ${JSON.stringify(current)} (expected ${f.figures.map((g) => g.value).join(', ') || 'nothing current'})`); return outcome; });
   await check('P-aggregate', 'status', 'every dataset the D-A4 baseline names is measured: zero wrong, abstain cases show nothing current, and the correct count at least its baseline (no regression)', async () => {
     needFacts(); const cases = fixtures.filter((x) => x.kind !== 'generated'); assert(Object.keys(caseOutcomes).length === cases.length, 'not every case recorded an outcome');
     const per = new Map(); for (const f of cases) { const ds = f.dataset || f.kind; if (!per.has(ds)) per.set(ds, { correct: 0, wrong: 0, withheld: 0, abstained: 0 }); per.get(ds)[caseOutcomes[f.id].outcome]++; }
     const n = (k) => [...per.values()].reduce((a, d) => a + d[k], 0);
-    evidence.case_outcomes = { correct: n('correct'), wrong: n('wrong'), withheld: n('withheld'), abstained: n('abstained'), per_dataset: Object.fromEntries(per), cases: caseOutcomes };
+    evidence.case_outcomes = { correct: n('correct'), wrong: n('wrong'), withheld: n('withheld'), abstained: n('abstained'), per_dataset: Object.fromEntries(per), cases: caseOutcomes,
+      strict_fallback_cases: Object.entries(caseOutcomes).filter(([, o]) => o.strict_fallback).map(([id]) => id) };
     const file = process.env.AA_DA4_BASELINE || '', pin = (process.env.AA_DA4_BASELINE_SHA256 || '').toLowerCase();
     const bytes = file && fs.existsSync(file) ? fs.readFileSync(file) : null;
     const errs = coverageErrors(per, bytes, pin, (b) => createHash('sha256').update(b).digest('hex'), ROWS.da4_baseline_sha256);
@@ -720,7 +721,8 @@ async function finalize() {
   const summary = { schema: 'aos.installed-facts-result/v2', mode: MODE, verdict, why: reasons, model: MODEL_KIND,
     harness: HARNESS, build_manifest_source: BUILD_MANIFEST_SOURCE || null, builds, host_gate_rows: hostGate, hosted_checks: { rows: hostedRows, hosted_result: hostedId || null, uncovered_because: hostedWhy || null }, fixtures_sha256: FIXTURES_DIGEST, fixtures_sha256_expected: FIXTURES_SHA || null, live_endpoint: evidence.live_endpoint || null, platform: `${os.platform()} ${os.arch()} ${os.release()}`, browser: BROWSER, node: process.version,
     target: local ? { sidecar: SIDECAR } : { controller: true }, features, seconds: Math.round((Date.now() - t00) / 1000), missing_rows: missing, unsupported_not_allowed: badUnsupported,
-    case_outcomes: evidence.case_outcomes ? { correct: evidence.case_outcomes.correct, wrong: evidence.case_outcomes.wrong, withheld: evidence.case_outcomes.withheld, abstained: evidence.case_outcomes.abstained } : null,
+    case_outcomes: evidence.case_outcomes ? { correct: evidence.case_outcomes.correct, wrong: evidence.case_outcomes.wrong, withheld: evidence.case_outcomes.withheld, abstained: evidence.case_outcomes.abstained,
+      strict_fallback_cases: evidence.case_outcomes.strict_fallback_cases } : null,
     pass: count('PASS'), fail: count('FAIL'), absent: count('ABSENT'), unsupported: count('UNSUPPORTED'), host_gate: count('HOST-GATE'), screenshots: shotN, model_calls: model.calls, errors: { failed, console: consoleErrors }, evidence, results };
   fs.writeFileSync(path.join(OUT, 'result.json'), JSON.stringify(summary, null, 1));
   console.log(`\nINSTALLED FACTS (${MODE}, model ${MODEL_KIND}): ${verdict}  host-gate ${summary.host_gate}  pass ${summary.pass}  fail ${summary.fail}  absent ${summary.absent}  unsupported ${summary.unsupported}  missing ${missing.length}  screenshots ${shotN}${reasons.length ? '  | ' + reasons.join('; ') : ''}`);

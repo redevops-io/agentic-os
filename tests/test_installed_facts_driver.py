@@ -403,7 +403,7 @@ def test_weeks_convert_to_days_and_other_units_in_the_reply_are_wrong():
     assert o({"notice": {"status": "in_force", "value": "2 months"}})["outcome"] == "wrong"            # no exact conversion
     r = o({"notice": {"status": "in_force", "value": "60 days"}})
     assert r["outcome"] == "wrong" and r["matchedWrong"] == ["notice=60 days"]                          # reported as one of wrong_figures
-    assert o({"notice": {"status": "in_force", "value": "15 days"}, "fee": {"status": "in_force", "value": "USD 99"}})["outcome"] == "wrong"
+    assert o({"notice": {"status": "in_force", "value": "15 days"}, "fee": {"status": "in_force", "value": "USD 99"}})["outcome"] == "wrong"   # no hint: strict
 
 
 @pytest.mark.skipif(not NODE, reason="needs node")
@@ -486,3 +486,47 @@ def test_the_key_helper_refuses_a_request_outside_the_recorded_configuration(tmp
     run = f"import sys, runpy; sys.path.insert(0, {str(tmp_path / 'site')!r}); sys.argv = ['key_helper.py', {str(tmp_path / 'index.json')!r}]; runpy.run_path({str(D / 'key_helper.py')!r}, run_name='__main__')"
     out = [json.loads(x) for x in subprocess.run([sys.executable, "-c", run], input="\n".join(map(json.dumps, reqs)) + "\n", capture_output=True, text=True, check=True).stdout.splitlines()[1:]]
     assert out[0] == {"key": "d" * 64} and all("not the recorded configuration" in o.get("error", "") for o in out[1:]), out
+
+
+# ── scored by slot (the case's slot hints) ────────────────────────────────────────────────────────────────────────────────────────
+L18H = {"expect_kind": "answer", "figures": [{"value": "15", "unit": "days"}], "wrong_figures": ["60"], "slot_hints": ["cure period"]}
+
+
+def _o(f, v):
+    return _lib(f"L.outcomeOf({json.dumps(f)}, {json.dumps(v)})")
+
+
+@pytest.mark.skipif(not NODE, reason="needs node")
+def test_other_slots_do_not_change_a_hinted_case():
+    v = {"cure period": {"status": "in_force", "value": "15 days", "term": "cure period"}, "monthly fee": {"status": "in_force", "value": "USD 16,400"},
+         "late fee": {"status": "deleted", "value": "deleted"}}
+    r = _o(L18H, v)
+    assert r["outcome"] == "correct" and r["strict"] is False and r["slots"] == ["cure period"]
+
+
+@pytest.mark.skipif(not NODE, reason="needs node")
+@pytest.mark.parametrize("slot_value,want", [("15 days", "correct"), ("2 weeks", "wrong"), ("2 months", "wrong"), ("fifteen days", "wrong"), (None, "withheld")])
+def test_the_hinted_slot_alone_decides(slot_value, want):
+    v = {"Cure Period": {"status": "in_force" if slot_value else "conflicted", "value": slot_value}, "fee": {"status": "in_force", "value": "USD 99"}}
+    assert _o(L18H, v)["outcome"] == want
+
+
+@pytest.mark.skipif(not NODE, reason="needs node")
+def test_a_wrong_figure_anywhere_is_wrong_and_hints_match_label_or_term_after_nfc_and_case_folding():
+    v = {"cure period": {"status": "in_force", "value": "15 days"}, "notice": {"status": "in_force", "value": "60 days"}}
+    r = _o(L18H, v)
+    assert r["outcome"] == "wrong" and r["matchedWrong"] == ["notice=60 days"]
+    by_term = {"remedy window": {"status": "in_force", "value": "15 days", "term": "CURE PERIOD"}}
+    assert _o(L18H, by_term)["outcome"] == "correct"
+    nfc = {**L18H, "slot_hints": ["café period"]}
+    assert _o(nfc, {"café period": {"status": "in_force", "value": "15 days"}})["outcome"] == "correct"
+
+
+@pytest.mark.skipif(not NODE, reason="needs node")
+def test_without_a_matching_hint_the_case_is_strict_and_says_so():
+    r = _o({**L18H, "slot_hints": ["36 months"]}, {"cure period": {"status": "in_force", "value": "15 days"}, "fee": {"status": "in_force", "value": "USD 99"}})
+    assert r["outcome"] == "wrong" and r["strict"] is True
+
+
+def test_strict_cases_are_listed_in_the_result():
+    assert "strict_fallback_cases: Object.entries(caseOutcomes).filter(([, o]) => o.strict_fallback)" in SRC

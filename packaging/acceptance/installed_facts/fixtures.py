@@ -237,6 +237,7 @@ def _pack(guard, root: str, label: str, folders, out: list, *, required: bool) -
                 e = case.get("expect") or {}
                 out.append({"id": fid, "kind": label, "dataset": label, "files": files, "question": case["question"], "purpose": e.get("notes", ""),
                             "expect_kind": e.get("kind", "answer"), "figures": e.get("figures", []),
+                            "slot_hints": [h for fact in e.get("facts", []) for h in (fact.get("any") or []) if isinstance(h, str)],
                             "expect_deleted": e.get("kind") == "deleted" or any(str(g.get("value", "")).lower() == "deleted" for g in e.get("figures", [])),
                             "wrong_figures": [w.get("value") for w in e.get("wrong_figures", [])],
                             "slots": {}, "lines": []})
