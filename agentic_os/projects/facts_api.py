@@ -1,0 +1,153 @@
+"""The installed app's routes for a person to confirm or reject a model-proposed contract figure (owner decision D-A7).
+
+* ``GET  /api/knowledge/fact-candidate?project=&slot=&candidate=``: the card the person reviews first (the sentence exactly as the
+  document has it, the document, the slot, the proposed value, the model, the verifier and the checks as Context Runtime returned them),
+  with its digest and whether this person may decide.
+* ``POST /api/knowledge/fact-candidate/decision`` ``{project, slot, candidate, decision: confirm|reject, digest}``: records the decision.
+  The person is the session the local gate validated and the time is the server's clock; neither is read from the body. A digest that
+  no longer matches the current card is refused (409 ``stale``): the person decides only on what they were shown.
+* ``GET  /api/knowledge/fact-confirmations?project=&slot=...``: the recorded decisions about these figures, each with the state the
+  backend gives it now (``active``, or ``invalidated`` with the reason when a document or the verifier changed).
+
+Every route needs the person's own session (``require_local_person``); the decision route is ``human_only``, so an agent or a service
+never stands in for the person, whatever credential it carries. Everything is off while document answers are off
+(``AGENTIC_OS_DOCUMENT_ANSWERS``), and unavailable while this build has no confirmation backend (agentic_os/knowledge/confirmations.py,
+TODO(P5)). Nothing here decides whether a figure is in force: Context Runtime does.
+"""
+from __future__ import annotations
+
+import datetime as _dt
+import re
+from typing import Any, Callable, Dict, List, Optional
+
+from fastapi import Body, HTTPException, Request
+
+from agentic_os.app_kit.route_authz import RoutePolicy
+
+from .desktop_api import require_local_person
+
+WHY = "only the person who opened the installed app from its launcher: the session the local gate validated; an agent never confirms a figure"
+DECISION_ROUTE = "POST /api/knowledge/fact-candidate/decision"
+_REF = re.compile(r"^[^\x00-\x1f]{1,1000}$")
+MAX_SLOTS = 50
+
+OFF_WORDS = "Answers from your documents are turned off in this version, so there is nothing to confirm."
+UNAVAILABLE_WORDS = "Confirming a model's proposal is not available in this version of the app."
+
+
+def policies() -> Dict[str, RoutePolicy]:
+    return {DECISION_ROUTE: RoutePolicy("knowledge.confirm_fact_candidate", "human_only", permission="writes:decide", rationale=WHY)}
+
+
+def _refused(status: int, code: str, words: str) -> HTTPException:
+    return HTTPException(status, {"error": "refused", "code": code, "detail": words})
+
+
+def _utc_now() -> str:
+    return _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def mount(app: Any, *, backend: Any = None, clock: Optional[Callable[[], str]] = None) -> Dict[str, RoutePolicy]:
+    """Add the routes. ``backend``: the confirmation backend (None: not available in this build). Returns the policies to merge."""
+    from agentic_os.knowledge import confirmations as K
+    from agentic_os.knowledge import facts
+    app.state.fact_confirmations = backend
+    from agentic_os.knowledge import facts_render as _fr
+    _fr.CONFIRMATIONS = backend                                  # every consumer re-verifies a person's confirmation at use against this issuer
+    now = clock or _utc_now
+
+    def offered() -> bool:
+        return facts.document_answers_enabled() and getattr(app.state, "fact_confirmations", None) is not None
+
+    def gate(request: Request) -> Any:
+        person = require_local_person(request)
+        if not facts.document_answers_enabled():
+            raise _refused(409, "document_answers_off", OFF_WORDS)
+        if getattr(app.state, "fact_confirmations", None) is None:
+            raise _refused(503, "unavailable", UNAVAILABLE_WORDS)
+        return person
+
+    def ref(v: Any, name: str) -> str:
+        if not isinstance(v, str) or not _REF.match(v):
+            raise HTTPException(422, {"error": "invalid", "detail": f"{name} is required"})
+        return v
+
+    def resolution_for(project: str, slot: str):
+        """(the fact record of ``slot`` in the person's reader scope now, the document texts, the snapshot id, source names)."""
+        from agentic_os.desktop_sources import current_session
+        from agentic_os.knowledge import facts_render
+        authority = getattr(app.state, "desktop_sources", None)
+        if authority is None:
+            raise _refused(503, "unavailable", UNAVAILABLE_WORDS)
+        readable = facts.reader_registrations_for_person(authority, current_session.get(), project)
+        try:
+            res = facts.resolve(authority.indexer, [(s, p, i) for s, p, i, _n in readable], [slot], [])
+        except facts.FactsUnavailable as e:
+            raise _refused(409, e.reason, f"The figure cannot be checked now: {e.words}.") from None
+        fact = res.context.fact(slot)
+        names = {}
+        for _s, pid, sid, name in readable:
+            fi = authority.indexer.facts_of(pid, sid) if hasattr(authority.indexer, "facts_of") else None
+            if fi is not None:
+                names[fi.registration_id] = name
+        return (facts_render.fact_record(fact) if fact is not None else None), res.texts, res.context.snapshot_id, names
+
+    def current_inputs(project: str):
+        def read(slot: str, candidate: str):
+            try:
+                rec, texts, _sid, _n = resolution_for(project, slot)
+            except HTTPException:
+                return None
+            return K.binding_inputs(rec, candidate, texts) if rec is not None else None
+        return read
+
+    def card_for(project: str, slot: str, candidate: str) -> Dict[str, Any]:
+        rec, texts, snapshot_id, names = resolution_for(project, slot)
+        if rec is None:
+            raise _refused(404, "not_found", "This figure is not in the documents you can read now.")
+        try:
+            return K.candidate_card(rec, candidate, texts, snapshot_id, names)
+        except K.ConfirmationRefused as e:
+            raise _refused(e.status, e.code, e.words) from None
+
+    @app.get("/api/knowledge/fact-candidate")
+    def _card(request: Request, slot: str = "", candidate: str = "", project: str = "main") -> Dict[str, Any]:
+        gate(request)
+        card = card_for(ref(project, "project"), ref(slot, "slot"), ref(candidate, "candidate"))
+        return {**card, "can_decide": True}
+
+    @app.post("/api/knowledge/fact-candidate/decision")
+    def _decide(request: Request, body: Dict[str, Any] = Body(default={})) -> Dict[str, Any]:
+        require_local_person(request)                              # the person's own session, before anything else (human_only route)
+        person = gate(request)
+        if set(body) - {"project", "slot", "candidate", "decision", "digest"} or body.get("decision") not in K.DECISIONS:
+            raise HTTPException(422, {"error": "invalid", "detail": "body: {project?, slot, candidate, decision: confirm|reject, digest}"})
+        slot, candidate, digest = ref(body.get("slot"), "slot"), ref(body.get("candidate"), "candidate"), ref(body.get("digest"), "digest")
+        card = card_for(ref(body.get("project", "main"), "project"), slot, candidate)
+        if card["digest"] != digest:
+            raise _refused(409, "stale", "This changed since you looked at it. Look at it again before deciding.")
+        decision = K.Decision(person=person.principal, at=now(), decision=body["decision"], slot_ref=slot, candidate_ref=candidate,
+                              digest=digest, card=card)
+        backend = app.state.fact_confirmations
+        if hasattr(backend, "current"):
+            backend.current = current_inputs(ref(body.get("project", "main"), "project"))
+        try:
+            return {"record": backend.decide(decision)}
+        except K.ConfirmationRefused as e:
+            raise _refused(e.status, e.code, e.words) from None
+
+    @app.get("/api/knowledge/fact-confirmations")
+    def _records(request: Request) -> Dict[str, Any]:
+        gate(request)
+        slots: List[str] = [ref(s, "slot") for s in request.query_params.getlist("slot")][:MAX_SLOTS]
+        backend = app.state.fact_confirmations
+        if hasattr(backend, "current"):
+            backend.current = current_inputs(ref(request.query_params.get("project", "main"), "project"))
+        try:
+            rows = backend.records(slots) if slots else []
+        except K.ConfirmationRefused as e:
+            raise _refused(e.status, e.code, e.words) from None
+        return {"records": [{k: r.get(k) for k in K.RECORD_FIELDS if k in r} for r in rows]}
+
+    app.state.fact_confirmation_offered = offered
+    return policies()

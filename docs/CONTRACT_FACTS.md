@@ -56,7 +56,33 @@ Runtime voids a confirmation when a family document or the verifier version chan
 Every consumer carries this record: Sidekick (`contract_facts.facts`), the closest passages and `knowledge.search`. Each fact holds
 `candidates`, `uncertainty`, `confirmation` and `evidence`, with each item's verification state and extractor. The full
 `ResolvedContext` is passed alongside. No consumer reduces such a fact to a bare "withheld". No export, record or approval card
-quotes document text. The screen where a person confirms a candidate comes later (P3b).
+quotes document text.
+
+### Confirming a model's proposal
+
+The installed app has three routes for the person to confirm or reject a proposed figure (`agentic_os/projects/facts_api.py`):
+
+| route | what it does |
+|---|---|
+| `GET /api/knowledge/fact-candidate?slot=&candidate=` | The card the person reviews first: the sentence exactly as the document has it (checked against the evidence span), the document, the slot, the proposed value, the model, the verifier, and the date, condition, conflict and completeness results as Context Runtime returned them. It carries a digest of exactly what is shown. |
+| `POST /api/knowledge/fact-candidate/decision` | Records `confirm` or `reject` and returns `{record}`. The person is the session the local gate validated and the time is the server's clock; the body cannot name either. A digest that is not the current card's is refused with `409 stale`. When a decision about the same proposal already exists and still binds, the request is refused with `409 already_decided`: the first recorded decision wins. The route is `human_only`: an agent or a service never decides here. |
+| `GET /api/knowledge/fact-confirmations?slot=` | The recorded decisions about these figures, re-verified now. Each one is `active` (a confirmation that still binds), `rejected`, or `invalidated` with a reason: `document_changed`, `verifier_changed`, `candidate_gone` or `binding_changed`. |
+
+Confirmations are issued and verified here (`agentic_os/knowledge/confirmations.py`, `LocalConfirmationBackend`).
+
+* **Issuing.** A confirmation is bound to the stable part of the card: slot, candidate, value, sentence, document, model, every
+  document version of the family, span and verifier. The binding is `binding_of`, which will switch to the normative recipe of
+  runtime-contracts #55 when it is released.
+* **Recording.** Each decision is written first to the desktop's audit log; its receipt id is kept as `approval_ref`. It is then
+  stored in a hash-chained log next to it (`fact-decisions.jsonl`). A decision that cannot be recorded is not taken (`503`).
+* **Re-verifying.** Every consumer re-verifies a confirmation whenever a figure rests on one. A figure whose confirmation is not
+  recorded here, or no longer binds, is withheld again, with the candidate listed.
+* **Context Runtime.** A confirmation establishes the relationship only. Context Runtime decides activation and the value in force,
+  and the effective-date, condition, conflict and authorization checks still apply. Its confirmation API is not released, so an
+  issued confirmation is recorded as `not_handed_over` and the figure stays withheld.
+* **A rejection** never makes the earlier figure current.
+* **Access.** Every route needs the person's session, and every route is off while document answers are off. `/api/desktop` reports
+  `fact_confirmation: true` when the routes can be used.
 
 ## Completeness
 
@@ -68,8 +94,12 @@ decided in Context Runtime and runtime-contracts, never here. `tests/test_contra
 
 When runtime-contracts provides an `analysis` record, each consumer carries it unchanged. For a fact, that is its reasons, documents,
 unresolved candidates and pending confirmations. For the context, it is the list of document analyses. Each evidence item's
-`confirmation` (person, time, binding, verifier version, documents) is carried the same way. An in-force value whose analysis is not
-complete keeps its limits beside it in the reply text.
+`confirmation` (person, time, binding, verifier version, documents) is carried the same way.
+
+Every line label, fact record, added clause and sentence of a reply comes from one decision per slot (`facts_render.decisions`). That
+decision is made after the shared runtime-contracts checks (`facts.validate_context`), which every consumer passes through. It can only
+withhold: a fact in force is withheld when its analysis is missing or not complete, once the analysis contract is in force. It is also
+withheld when its person's confirmation does not hold. There is no in-force-with-caveat mode.
 
 ## Scope
 

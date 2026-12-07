@@ -41,6 +41,17 @@ TENANT = "local"
 ENV_FLAG = "AGENTIC_OS_DOCUMENT_ANSWERS"
 #: Reader scopes whose linked snapshot is kept (one per person, plus one per connected agent, is typical).
 MAX_READERS = 32
+#: The relation proposer Context Runtime links each reader scope with (``ReaderScopeResolver(..., proposer=...)``): a model behind an
+#: egress-authorized endpoint, wired by P5. None (the release default) means rules only. Tests set a fake one.
+PROPOSER: Any = None
+
+
+def verifier_version() -> str:
+    """The version of what verified and resolved the facts (Context Runtime), bound into every person's confirmation: a confirmation made
+    under another version is stale (owner decision D-A7)."""
+    C = _contracts()[0]
+    import context_runtime                                      # the package's own version string; nothing else of it
+    return f"context-runtime {getattr(context_runtime, '__version__', '?')}"
 
 
 def document_answers_enabled(env: Optional[Dict[str, str]] = None) -> bool:
@@ -207,7 +218,7 @@ def as_of_of(question: str) -> Optional[str]:
     return d.isoformat()
 
 
-def resolve(indexer: Any, readable: Sequence[Tuple[Any, str, str]], question: str, passages: Sequence[Any], *,
+def resolve(indexer: Any, readable: Sequence[Tuple[Any, str, str]], question: Any, passages: Sequence[Any], *,
             as_of: Optional[str] = None) -> Resolution:
     """Resolve the contract facts a question and its passages touch, over the reader scope ``readable``.
 
@@ -216,7 +227,7 @@ def resolve(indexer: Any, readable: Sequence[Tuple[Any, str, str]], question: st
     whole answer fail closed. ``passages``: ``search.Passage`` objects with their document span."""
     C, _GS, _SK, _SR, _P, X = _contracts()
     from agentic_os.desktop_sources import SourceRevoked, acting_as
-    as_of = as_of or as_of_of(question) or today()
+    as_of = as_of or (as_of_of(question) if isinstance(question, str) else None) or today()
     members: Dict[str, FactsIndex] = {}
     leases = []
     try:
@@ -241,7 +252,8 @@ def resolve(indexer: Any, readable: Sequence[Tuple[Any, str, str]], question: st
             pid_ = f"p{p.n}"
             ids[p.n] = pid_
             refs.append(C.PassageRef(pid_, reg, path, start, end))
-        ctx = reader.resolver.context(question or "", as_of, refs)
+        ctx = reader.resolver.context(question if not isinstance(question, str) else (question or ""), as_of, refs)   # a question, or slot refs
+        validate_context(ctx)                                   # the shared contract checks, on every consumer path (this is the only path)
         texts: Dict[Tuple[str, str], str] = {}
         wanted = {(r.registration_id, r.path) for r in refs}
         for f in ctx.facts:
@@ -266,6 +278,31 @@ def resolve(indexer: Any, readable: Sequence[Tuple[Any, str, str]], question: st
             raise FactsUnavailable("snapshot_changed") from e
         log.warning("contract facts: resolution failed (%s)", type(e).__name__)
         raise FactsUnavailable("error") from e
+
+
+def validate_context(ctx: Any) -> None:
+    """The shared runtime-contracts checks of a resolved context, before any consumer renders it: the context is rebuilt from its own wire
+    form, which runs every constructor rule of ``ResolvedContext`` / ``ResolvedFact`` again (status, labels, chain, value, membership, scope),
+    and, where the runtime-contracts version has it, the required-analysis check (runtime-contracts #55: a missing analysis never reads as
+    complete). A failure withholds the answer (``FactsUnavailable``), never renders it."""
+    from runtime_contracts.graph import resolved as RV
+    try:
+        again = RV.ResolvedContext.from_dict(ctx.to_dict())
+    except Exception as e:                                     # noqa: BLE001 - the contract refused it
+        raise FactsUnavailable("error") from e
+    if again.to_dict() != ctx.to_dict():
+        raise FactsUnavailable("error")
+    try:
+        from runtime_contracts.graph import analysis as RA     # runtime-contracts #55 (not released yet)
+    except ImportError:
+        return
+    check = getattr(RA, "require_analysis", None)
+    if callable(check):
+        for f in ctx.facts:
+            try:
+                check(f)
+            except Exception as e:                             # noqa: BLE001
+                raise FactsUnavailable("error") from e
 
 
 def _path_of(locator: str) -> str:
@@ -299,7 +336,8 @@ def _reader_for(reader_scope: Any, members: Dict[str, "FactsIndex"]) -> _Reader:
 
             def current(h=holder) -> Dict[str, str]:
                 return {k: fi.snapshot_id() for k, fi in h["members"].items()}
-            r = _Reader(C.ReaderScopeResolver(reader_scope, sources, current))
+            opts = {"proposer": PROPOSER} if PROPOSER is not None else {}
+            r = _Reader(C.ReaderScopeResolver(reader_scope, sources, current, **opts))
             r.members = holder
             _READERS[key] = r
         _READERS.move_to_end(key)

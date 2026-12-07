@@ -166,7 +166,8 @@ def test_only_facts_py_imports_context_runtime_and_only_its_public_contract_api(
                 if m == "context_runtime" or m.startswith(("context_runtime.contracts", "context_runtime.context_planning")):
                     importers.setdefault(str(p.relative_to(ROOT)), set()).add(m)
     # (agentic_os/app_gate.py and tool_actions.py import Context Runtime's tool and console integrations, which are not contract facts)
-    assert importers == {"agentic_os/knowledge/facts.py": {"context_runtime.contracts"}}, importers
+    # (the bare package: only its version string, bound into a person's confirmation as the verifier version)
+    assert importers == {"agentic_os/knowledge/facts.py": {"context_runtime", "context_runtime.contracts"}}, importers
     # and only names of the package's public API, through its top-level module (no resolver, linker, scope or extractor internals)
     src = (ROOT / "agentic_os/knowledge/facts.py").read_text(encoding="utf-8")
     used = set(re.findall(r"\bC\.([A-Za-z_]+)", src))
@@ -505,10 +506,13 @@ def test_document_answers_are_off_by_default(tmp_path, monkeypatch):
     assert document_answers_enabled({}) is False and document_answers_enabled({"AGENTIC_OS_DOCUMENT_ANSWERS": "1"}) is True
 
 
-def test_the_disclosed_limit_travels_with_an_in_force_answer_of_an_amended_contract(w):
+def test_an_in_force_answer_carries_no_caveat_text_and_keeps_the_contracts_gaps_in_its_record(w):
+    """Owner policy 2026-12-06: no in-force-with-caveat mode (a partial analysis withholds the figure, decided by the contract); the fact's
+    gaps are still carried unchanged in its record."""
     w.register(w.folder("contracts", FAMILY))
     r = ask(w, "What Monthly Fee applies?")
-    assert "disclosed limit" in r["text"] and "words this term differently" in r["text"]
+    assert "disclosed limit" not in r["text"]
+    assert any("disclosed limit" in g for g in facts_of(r)["monthly fee"]["gaps"])
 
 
 def test_the_as_of_date_of_the_question_is_used():
@@ -663,7 +667,7 @@ ANALYSIS = {"documents": [{"source_id": "r", "source_version": "x", "path": "A2.
 CONFIRMATION = {"person": "person:alex", "at": "2026-12-06T12:00:00Z", "binding": "0" * 64, "verifier_version": "2", "documents": ["x"]}
 
 
-def test_fact_record_carries_analysis_and_confirmation_unchanged_and_keeps_limits_beside_the_value():
+def test_fact_record_carries_analysis_confirmation_and_gaps_unchanged():
     from types import SimpleNamespace as N
     from agentic_os.knowledge import facts_render as R
     f = _fake_fact("in_force", "verified_human", role="controlling", uncertainty=())
@@ -673,8 +677,7 @@ def test_fact_record_carries_analysis_and_confirmation_unchanged_and_keeps_limit
     rec = R.fact_record(f)
     assert rec["analysis"] == ANALYSIS and rec["evidence"][0]["confirmation"] == CONFIRMATION
     assert rec["confirmation"]["by"][0]["confirmation"] == CONFIRMATION
-    words = R.fact_sentence(f)
-    assert "USD 15,000" in words and "Limit: model not used" in words
+    assert rec["gaps"] == list(f.gaps)
 
 
 @pytest.mark.parametrize("consumer", ["closest", "model", "agent"])
@@ -703,3 +706,45 @@ def test_every_consumer_preserves_analysis_reasons_and_counts(tmp_path, monkeypa
     finally:
         if c is not None:
             c.close()
+
+
+# ── one decision per slot: every line label agrees with its fact, in every consumer (review of redevops-projects #58) ──────────────
+def _labels_agree(facts_list, citations):
+    by_label = {f["slot"]: f for f in facts_list}
+    for c in citations:
+        for x in c.get("line_status") or []:
+            for st in x["statuses"]:
+                f = by_label.get(st["slot"])
+                assert f is not None
+                if st["status"] in ("in_force", "deleted"):
+                    assert f["status"] == st["status"] and f["may_present_value_as_current"], (st, f["status"])
+                if f["status"] not in ("in_force", "deleted"):
+                    assert st["status"] not in ("in_force", "deleted"), (st, f["status"])
+
+
+@pytest.mark.parametrize("analysis_contract", [False, True])
+def test_line_labels_records_and_every_consumer_follow_the_same_decision(tmp_path, monkeypatch, analysis_contract):
+    """With the analysis contract (runtime-contracts #55) in force, a fact with no analysis is withheld (fail closed): its lines are not
+    labelled in force anywhere. Without it, the contract's own statuses. Either way Sidekick (closest passages and a model's choice) and a
+    connected agent give the same status, value and labels."""
+    from agentic_os.knowledge import facts, facts_render
+    facts.forget_readers()
+    monkeypatch.setattr(facts_render, "_contract_has_analysis", lambda: analysis_contract)
+    w, c = _model_world(tmp_path, monkeypatch, '{"lines": ["1.1", "1.2", "1.3", "1.4", "1.5", "2.1"]}')
+    try:
+        w.register(w.folder("contracts", FAMILY))
+        model = ask(w, Q_ALL)
+        out = agent_search(agent_view(w), Q_ALL)
+        w.post("/api/model-egress", {"url": c.url, "categories": []})
+        for r, cites in ((model, model["citations"]), (out, out["passages"])):
+            _labels_agree(r["contract_facts"]["facts"], cites)
+        keyed = lambda r: {f["slot_ref"]: (f["status"], f["value"]) for f in r["contract_facts"]["facts"]}   # noqa: E731
+        assert keyed(model) == keyed(out)
+        mf = facts_of(out)["monthly fee"]
+        if analysis_contract:
+            assert mf["status"] == "incomplete" and mf["value"] is None and mf["contract_status"] == "in_force"
+            assert "16400" not in json.dumps(out["passages"]) and "16400" not in json.dumps(model["citations"])
+        else:
+            assert mf["status"] == "in_force" and mf["value"] == "USD 16400"
+    finally:
+        c.close()

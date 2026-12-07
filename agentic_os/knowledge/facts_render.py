@@ -164,9 +164,8 @@ def fact_sentence(f: Any) -> str:
         head = (f"{label}: in force as of {as_of}: {_value(f.value)}{where}." if st == "in_force"
                 else f"{label}: deleted{where}; no value applies as of {as_of}.")
         tail = f" Changes applied: {chain}." if chain else ""
-        analysis = _wire(getattr(f, "analysis", None))
-        if analysis is not None and analysis.get("complete") is False:          # a disclosed limit of the analysis stays next to the value
-            tail += "".join(f" Limit: {g}." for g in f.gaps)
+        # (owner policy 2026-12-06: no in-force-with-caveat; a partial analysis withholds the figure, decided by the contract. The fact's
+        # gaps stay in its record, unchanged.)
         return head + tail
     if st == "superseded":
         return f"{label}: replaced; no current value is stated in your documents (as of {as_of})."
@@ -206,7 +205,10 @@ def _evidence_summary(e: Any) -> Dict[str, Any]:
     return {"confirmation": _wire(getattr(e, "confirmation", None)),        # runtime-contracts HumanConfirmation (person, at, binding, verifier version, documents)
             "ref": e.ref, "role": e.role.value, "status": e.status.value, "verification": e.verification.value,
             "extractor": {"kind": e.extractor.kind.value, "id": e.extractor.id, "version": e.extractor.version},
-            "file": sp[0] if sp else "", "value": _value(e.value) if e.value is not None else None, "effective_from": e.effective_from}
+            "file": sp[0] if sp else "", "value": _value(e.value) if e.value is not None else None, "effective_from": e.effective_from,
+            # where the item was read, so a person can be shown the exact sentence before confirming a model's proposal (D-A7)
+            "registration": getattr(getattr(e, "scope", None), "subject", ""), "source_version": getattr(e, "source_version", ""),
+            "span": {"locator": e.span.locator, "quote_hash": getattr(e.span, "quote_hash", "")}}
 
 
 def confirmation(f: Any) -> Dict[str, Any]:
@@ -250,6 +252,76 @@ def fact_record(f: Any) -> Dict[str, Any]:
             "evidence": [_evidence_summary(e) for e in f.evidence]}
 
 
+#: The issuer of persons' confirmations (agentic_os/knowledge/confirmations.py ``LocalConfirmationBackend``); the app sets it when it mounts
+#: the confirmation routes. None: no confirmation issued here can be verified, so a figure that rests on one is withheld.
+CONFIRMATIONS: Any = None
+_WHY = {"document_changed": "a document of this contract changed since the person confirmed the model's figure",
+        "verifier_changed": "the verifier changed since the person confirmed the model's figure",
+        "candidate_gone": "the confirmed proposal is no longer among the documents' facts",
+        "binding_changed": "what the person confirmed is not what the documents show now",
+        "no_record": "no confirmation by a person is recorded for it here"}
+
+
+def person_confirmation_failures(ctx: Any, texts: Dict[Any, str]) -> Dict[str, str]:
+    """Re-verify, at use, every person's confirmation a fact in force rests on (a controlling model item marked ``verified_human``): the
+    record issued here must exist and still bind (documents, verifier, binding). Slot ref -> why not, for those that do not."""
+    from .confirmations import binding_inputs
+    out: Dict[str, str] = {}
+    for f in ctx.facts:
+        if f.status.value not in ("in_force", "deleted"):
+            continue
+        rec = None
+        for e in f.evidence:
+            if e.role.value == "controlling" and e.verification.value == "verified_human" and e.extractor.kind.value == "model":
+                rec = rec or fact_record(f)
+                current = binding_inputs(rec, e.ref, texts)
+                if CONFIRMATIONS is None:
+                    out[f.slot.ref] = _WHY["no_record"]
+                    break
+                if CONFIRMATIONS.valid_confirmation(f.slot.ref, e.ref, current) is None:
+                    # the newest decision about this figure, whichever version of the proposal it was made on (a new document version
+                    # gives the proposal a new ref): why it no longer holds
+                    rows = [r for r in CONFIRMATIONS._all() if r.get("slot_ref") == f.slot.ref and r.get("decision") == "confirm"]
+                    reason = CONFIRMATIONS.state(rows[-1], current).get("reason", "no_record") if rows else "no_record"
+                    out[f.slot.ref] = _WHY.get(reason, _WHY["no_record"])
+                    break
+    return out
+
+
+def _contract_has_analysis() -> bool:
+    """Whether the runtime-contracts version in use defines a fact's analysis (runtime-contracts #55). From then on an absent analysis is a
+    missing one, and a missing analysis is never complete."""
+    try:
+        from runtime_contracts.graph import resolved as RV
+        import dataclasses
+        return any(fl.name == "analysis" for fl in dataclasses.fields(RV.ResolvedFact))
+    except Exception:                                          # noqa: BLE001
+        return False
+
+
+def decisions(ctx: Any, texts: Dict[Any, str]) -> Dict[str, Tuple[str, str]]:
+    """THE decision every line label, fact record, added clause and sentence of a reply is derived from, per slot: ``(status, reason)``
+    for the slots that may NOT be shown as the contract's status says, after the shared checks (``facts.validate_context`` ran before):
+
+    * the contract's required analysis is absent or not complete (runtime-contracts #55; owner policy 2026-12-06: no in-force-with-caveat,
+      an absent analysis is withheld) -> ``incomplete``: no value, no value lines;
+    * a person's confirmation the figure rests on is not issued here or no longer binds -> ``unresolved``: no value, labelled.
+    Slots not listed keep the contract's own status. Nothing here makes anything current; it only ever withholds."""
+    out: Dict[str, Tuple[str, str]] = {}
+    if _contract_has_analysis():
+        for f in ctx.facts:
+            if f.status.value not in ("in_force", "deleted"):
+                continue
+            a = _wire(getattr(f, "analysis", None))
+            if a is None:
+                out[f.slot.ref] = ("incomplete", "the analysis of this contract's documents is missing")
+            elif a.get("complete") is not True:
+                out[f.slot.ref] = ("incomplete", "the analysis of this contract's documents is not complete: " + ", ".join(a.get("reasons") or []))
+    for slot, why in person_confirmation_failures(ctx, texts).items():
+        out.setdefault(slot, ("unresolved", why))
+    return out
+
+
 def unavailable(err: FactsUnavailable) -> Rendered:
     r = Rendered(all_withheld=True, unavailable=err.reason)
     r.fact_lines = [UNAVAILABLE_WITHHELD.format(why=err.words)]
@@ -269,6 +341,7 @@ def render(resolution: Resolution, passages: Sequence[Any], shown: Optional[Dict
     ctx = resolution.context
     out = Rendered(context=ctx.to_dict())
     as_of = ctx.as_of
+    decided = decisions(ctx, resolution.texts)                  # slot ref -> (status, reason) where the reply may not follow the contract's status
     withheld = set(ctx.withheld_lines())
     anns: Dict[str, List[Any]] = {}
     for a in ctx.line_annotations:
@@ -302,7 +375,7 @@ def render(resolution: Resolution, passages: Sequence[Any], shown: Optional[Dict
                     n = int(a.line_id.rsplit(":", 1)[-1])
                     if first <= n <= last:
                         hits.append(a)
-            is_withheld = any((pid, a.line_id) in withheld for a in hits)
+            is_withheld = any((pid, a.line_id) in withheld or decided.get(a.slot, ("",))[0] == "incomplete" for a in hits)
             if is_withheld:
                 out.withheld_lines.append(ln.id)
                 if not parts or parts[-1] != "[...]":
@@ -320,6 +393,11 @@ def render(resolution: Resolution, passages: Sequence[Any], shown: Optional[Dict
             for a in hits:
                 f = ctx.fact(a.slot)
                 if f is None:
+                    continue
+                if f.slot.ref in decided:                         # the one decision: a line never says more than its fact may
+                    st, why = decided[f.slot.ref]
+                    notes.append({"slot": f.slot.label, "status": st, "note": f"{f.slot.label}: withheld, {why}"})
+                    out.statuses[st] = out.statuses.get(st, 0) + 1
                     continue
                 notes.append({"slot": f.slot.label, "status": a.status.value, "note": _line_note(f, a.status, a.ref, as_of)})
                 out.statuses[a.status.value] = out.statuses.get(a.status.value, 0) + 1
@@ -355,14 +433,19 @@ def render(resolution: Resolution, passages: Sequence[Any], shown: Optional[Dict
             return 1
         return 2
     for f in sorted(ctx.facts, key=priority):
-        out.facts.append(fact_record(f))
+        rec = fact_record(f)
+        if f.slot.ref in decided:
+            st, why = decided[f.slot.ref]
+            rec.update(status=st, contract_status=f.status.value, withheld_reason=why, value=None, may_present_value_as_current=False)
+            if st == "unresolved":
+                rec["confirmation"] = {"state": "invalidated", "reason": why, "was": rec.get("confirmation")}
+            out.facts.append(rec)
+            out.fact_lines.append(f"{f.slot.label}: withheld as of {as_of}: {why}." + (" The model's candidate stays listed." if st == "unresolved" else ""))
+            continue
+        out.facts.append(rec)
         s = fact_sentence(f)
         if s:
             out.fact_lines.append(s)
-        if f.status.value in ("in_force", "deleted"):
-            for g in f.gaps:                                     # the disclosed limit travels with the in-force answer it qualifies
-                if f"Note: {g}." not in notes:
-                    notes.append(f"Note: {g}.")
         # in force: the controlling clause, and for a value taken from another term (a set-by-reference) the clause stating that term's value
         roles = (("controlling", "reference") if f.status.value in ("in_force", "deleted")
                  else (("candidate",) if f.status.value in ("conditional", "conflicted", "unresolved") else ()))
