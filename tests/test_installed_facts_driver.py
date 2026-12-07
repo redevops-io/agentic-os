@@ -254,3 +254,12 @@ def _replay_dir(tmp_path: Path, **over) -> Path:
 def test_a_replay_with_wrong_provenance_is_refused(tmp_path, over, needle):
     r = _run(tmp_path, {"AA_MODEL": "replay"}, ["--model-replay", str(_replay_dir(tmp_path, **over))])
     assert r["results"][0]["id"] == "HARNESS" and needle in r["results"][0]["detail"], r["results"][0]
+
+
+def test_build_identity_is_computed_before_it_is_checked():
+    fn = SRC[SRC.index("const describeBuild"):SRC.index("const killChild")]
+    lines = fn.splitlines()
+    sha_line = next(i for i, l in enumerate(lines) if "b.sha256 = sha256File(bin)" in l)
+    pin_line = next(i for i, l in enumerate(lines) if "assert(b.sha256 === pinSha" in l)
+    assert sha_line < pin_line and "//" not in lines[sha_line].split("b.sha256 = sha256File(bin)")[0]   # not inside a comment
+    assert "String((which === 'production' ? process.env.AA_BUILD_SHA256 : process.env.AA_FAULT_BUILD_SHA256) || '')" in fn

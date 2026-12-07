@@ -127,9 +127,10 @@ const builds = { production: { id: BUILD_ID || null }, qualification_fault_varia
 const sha256File = (f) => { try { return createHash('sha256').update(fs.readFileSync(f)).digest('hex'); } catch { return null; } };
 // what the build itself says it is (its /api/version where it has one, else the version line it prints), with the binary's digest
 const describeBuild = async (which, bin) => { const b = builds[which];
-  const envV = which === 'production' ? process.env.AA_APP_VERSION : process.env.AA_FAULT_APP_VERSION; if (envV) b.app_version = envV;   // from the package (Info.plist, dpkg, ProductVersion) if (local && bin) b.sha256 = sha256File(bin); else if (remote) { b.sha256 = remote.sha256 || null; b.app_version = remote.version || null; }
+  const envV = which === 'production' ? process.env.AA_APP_VERSION : process.env.AA_FAULT_APP_VERSION; if (envV) b.app_version = envV;   // from the package (Info.plist, dpkg, ProductVersion)
+  if (local && bin) b.sha256 = sha256File(bin); else if (remote) { b.sha256 = remote.sha256 || null; b.app_version = remote.version || null; }
   try { const v = await raw('/api/version'); if (v.status === 200 && v.json) b.app_version = v.json.version || JSON.stringify(v.json).slice(0, 120); } catch { }   // outside the page: a 404 here is not the app's
-  const pinSha = (which === 'production' ? process.env.AA_BUILD_SHA256 : process.env.AA_FAULT_BUILD_SHA256 || '').toLowerCase(); b.sha256_pinned = pinSha || null;
+  const pinSha = String((which === 'production' ? process.env.AA_BUILD_SHA256 : process.env.AA_FAULT_BUILD_SHA256) || '').toLowerCase(); b.sha256_pinned = pinSha || null;
   if (pinSha) assert(b.sha256 === pinSha, `${which}: the binary (${b.sha256}) is not the build ${b.id} (${pinSha})`);
   if (!b.app_version) { const m = (svcLog || '').match(/(?:agentic[- ]os|version)[^\n]{0,40}?(\d+\.\d+\.\d+[\w.+-]*)/i); b.app_version = m ? m[1] : null; } };
 const killChild = () => { if (proc && proc.exitCode === null) { stopping = true; try { proc.kill(); } catch { } } };
