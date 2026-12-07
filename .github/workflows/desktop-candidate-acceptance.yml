@@ -31,6 +31,10 @@ on:
         description: "Contract figures on the installed app (packaging/acceptance/installed_facts): dryrun (the mechanics must work; screens not yet in the build are ABSENT) or qualify (every row must pass)"
         required: false
         default: dryrun
+      installed_facts_model_replay:
+        description: "qualify only: directory (in this checkout) of the recorded, sanitized model responses the model rows replay (installed_facts README); without it qualify fails"
+        required: false
+        default: ""
 permissions:
   contents: read
   actions: read
@@ -307,16 +311,20 @@ jobs:
       # Contract figures (statuses, analysis reasons, provenance, confirmation, themes, narrow window, accessibility, restart, document
       # updates, revocation, consistency between consumers) on the installed candidate. Not in required_gates.json until P3a/P3b/P5 are in
       # the build; continue-on-error keeps the later steps running, and the result file is uploaded with the rest.
-      - name: Contract figures in the installed app (installed_facts, ${{ inputs.installed_facts_mode }})
+      - name: Contract figures in the installed app (installed_facts)
         id: installed-facts
-        continue-on-error: true
+        # dryrun keeps the later steps running; qualify is a gate (and the verdict step at the end of the job fails it as well)
+        continue-on-error: ${{ inputs.installed_facts_mode != 'qualify' }}
         shell: bash
-        timeout-minutes: 40
+        timeout-minutes: 60
         env:
           PW_ROOT: ${{ github.workspace }}/uiroot
+          FACTS_MODE: ${{ inputs.installed_facts_mode }}
+          FACTS_REPLAY: ${{ inputs.installed_facts_model_replay }}
         run: |
           python packaging/acceptance/installed_facts/fixtures.py installed-facts-fixtures
-          node packaging/acceptance/installed_facts/facts_ui.mjs --sidecar "$SIDECAR" --fixtures installed-facts-fixtures --out installed-facts-evidence --mode "${{ inputs.installed_facts_mode }}"
+          if [ -n "$FACTS_REPLAY" ]; then export AA_MODEL=replay; set -- --model-replay "$FACTS_REPLAY"; else export AA_MODEL=stub; set --; fi
+          node packaging/acceptance/installed_facts/facts_ui.mjs --sidecar "$SIDECAR" --fixtures installed-facts-fixtures --out installed-facts-evidence --mode "$FACTS_MODE" "$@"
       - name: macOS - the same open-screen run in WebKit
         if: runner.os == 'macOS'
         shell: bash
@@ -496,6 +504,8 @@ jobs:
             installed-facts-evidence/consistency.json
             installed-facts-evidence/aria-sidekick-answer.txt
             installed-facts-evidence/screens/*.png
+            installed-facts-evidence/axe-*.json
+            installed-facts-evidence/model-prompts-unrecognised.json
             approval_records_ui_webkit_result.json
             approval-records-evidence/*.png
             approval-records-webkit-evidence/*.png
@@ -510,6 +520,19 @@ jobs:
           if-no-files-found: warn
 
   # ── upgrade, with approvals in flight, from the last generally available release and from the newest published prerelease ─────────────
+      - name: Contract figures - a qualify run that did not qualify fails the job
+        if: always() && inputs.installed_facts_mode == 'qualify'
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json, sys
+          try:
+              v = json.load(open("installed-facts-evidence/result.json"))["verdict"]
+          except Exception as e:  # noqa: BLE001
+              sys.exit(f"no installed-facts result: {e}")
+          print("installed facts verdict:", v)
+          sys.exit(0 if v == "QUALIFIED" else 1)
+          PY
   upgrade:
     name: upgrade ${{ matrix.variant.name }} from ${{ matrix.from }}
     strategy:

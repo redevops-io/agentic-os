@@ -1,0 +1,18 @@
+{
+ "schema": "aos.installed-facts-rows/v1",
+ "why": "--mode qualify fails unless every row below ran (and passed): a loop that ran zero times, or a row that was never reached, is a failure, not a smaller run. Rows for extra --pack folders are added to this set at run time.",
+ "rows": [
+  "M-01", "M-02", "M-03", "M-04", "M-05-light-1280", "M-05-dark-1280", "M-05-light-400", "M-06", "M-07", "M-08",
+  "S-gen-family", "S-gen-ambiguous", "S-gen-restated", "S-gen-partial", "S-gen-unread", "S-gen-negative", "S-gen-update", "S-gen-scope-base", "S-gen-truncated", "S-all",
+  "P-public-L13", "P-public-L14", "P-public-L15", "P-public-L16", "P-public-L17", "P-public-L18",
+  "R-gen-unread-none", "R-gen-unread-unreachable", "R-gen-unread-propose", "R-gen-negative-none", "R-gen-negative-negative", "R-truncated", "R-timeout", "R-not_processed",
+  "V-added", "V-proposal",
+  "C-review", "C-unauthorized-anonymous", "C-unauthorized-csrf", "C-unauthorized-agent", "C-unauthorized-person", "C-stale", "C-confirm", "C-reject",
+  "C-concurrent", "C-guard", "C-invalidate", "C-invalidate-consumers",
+  "D-update", "D-unseen",
+  "A-none", "A-allowed", "A-scope", "A-withdrawn", "A-revoked", "A-removed",
+  "K-consistency",
+  "P-stop", "P-start", "P-registrations", "P-figures", "P-confirmations",
+  "M-09"
+ ]
+}

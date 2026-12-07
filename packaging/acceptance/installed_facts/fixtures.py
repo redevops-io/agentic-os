@@ -10,17 +10,46 @@ Only three kinds of data are used:
     rules read (the same families tests/test_contract_facts_consumer.py qualifies against the resolver);
   * public: the legal folders of the public functional pack (packaging/acceptance/functional_pack, cases marked public_safe);
   * pack: further pack directories given with --pack, laid out like the functional pack (cases/<domain>/<id>.json + docs/<id>/).
-A --pack path whose name contains "blind" is refused: the sealed blind set is never read by this harness.
+The sealed blind set is never read: a --pack whose real path is the blind set or lies under it is refused, and so is any symbolic link,
+any case id that is not a plain name, and any docs folder that resolves outside its pack (see _safe_pack).
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PUBLIC_PACK = os.path.join(os.path.dirname(HERE), "functional_pack")
+# The sealed blind set, by identity: its real path (and everything under it), whatever a pack, a link or a name says.
+SEALED = [os.path.realpath(os.path.expanduser(p)) for p in
+          (os.environ.get("AA_SEALED_DIRS") or os.path.join("~", "qualification", "desktop-next", "blind-amendments-v1")).split(os.pathsep) if p]
+CASE_ID = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+class Refused(SystemExit):
+    """A pack, folder or output directory this harness will not read or write."""
+
+
+def _under(path: str, root: str) -> bool:
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def _sealed(path: str) -> bool:
+    real = os.path.realpath(path)
+    return any(_under(real, s) or _under(s, real) for s in SEALED)     # the blind set itself, inside it, or a folder that contains it
+
+
+def _no_links(root: str) -> None:
+    """No symbolic link anywhere under root (a link could lead into the blind set after every name check)."""
+    if os.path.islink(root):
+        raise Refused(f"refused: {root} is a symbolic link")
+    for d, dirs, files in os.walk(root, followlinks=False):
+        for n in dirs + files:
+            if os.path.islink(os.path.join(d, n)):
+                raise Refused(f"refused: {os.path.join(d, n)} is a symbolic link")
 
 # ── generated families ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
 MSA = """MASTER SERVICES AGREEMENT between Dunmore Retail plc ("Supplier") and Ivel Freight Ltd ("Customer"), made on 2022-10-16.
@@ -94,10 +123,30 @@ UNREAD = {
                           "From 2023-05-01 the recurring monthly charge is USD 15,000.\n\n"
                           "From 2023-05-01 either party may end the agreement for convenience with 45 days of written notice.\n",
 }
+# a family where a model can propose changes to slots that are also conflicted or not completely read: a person's confirmation must not make
+# any of them current (the date, condition, conflict and coverage checks still apply)
+GUARD = {
+    "B0_Master_Services_Agreement.txt": 'MASTER SERVICES AGREEMENT between Linnet Works Ltd ("Supplier") and Tarn Foods plc ("Customer"), made on 2021-03-01.\n\n'
+        "3.1 MONTHLY FEE: Customer shall pay Supplier a Monthly Fee of USD 8000 each month.\n\n"
+        "3.3 LATE FEE: Customer shall pay a Late Fee of USD 400 for each overdue invoice.\n\n"
+        "6.1 TERMINATION NOTICE: Either party may terminate for convenience on 90 days written notice.\n",
+    "A1_Side_Letter.txt": "SIDE LETTER between Linnet Works Ltd and Tarn Foods plc, dated 2023-04-01, to the Master Services Agreement made on 2021-03-01.\n\n"
+        "From 2023-05-01 the recurring monthly charge is USD 9,500.\n\n"
+        "From 2023-05-01 either party may end the agreement for convenience with 45 days of written notice.\n\n"
+        "From 2023-05-01 an overdue invoice attracts a charge of USD 650.\n",
+    "A2_Amendment_No_2.txt": amendment(2, "2023-06-15", "The Termination Notice is amended to read 60 days in the Agreement.", ("Linnet Works Ltd", "Tarn Foods plc"), "2021-03-01"),
+    "A3_Amendment_No_3.txt": amendment(3, "2023-06-15", "The Termination Notice is amended to read 30 days in the Agreement.", ("Linnet Works Ltd", "Tarn Foods plc"), "2021-03-01"),
+    "A4_Amendment_No_4.txt": amendment(4, "2023-07-01", "The Late Fee is amended as set out in Schedule 9 for some of the services.", ("Linnet Works Ltd", "Tarn Foods plc"), "2021-03-01"),
+}
 Q_ALL = "What Monthly Fee, Late Fee, Warranty Period and Termination Notice apply under the Master Services Agreement?"
 Q_FEE = "What Monthly Fee applies under the Master Services Agreement?"
 Q_FEE_NOTICE = "What Monthly Fee and Termination Notice apply under the Master Services Agreement?"
 
+NEGATIVE = {
+    "B0_Master_Services_Agreement.txt": KESTREL.replace("Kestrel Data Ltd", "Wren Analytics Ltd").replace("Orme Logistics plc", "Fell Transport plc"),
+    "A1_Side_Letter.txt": "SIDE LETTER between Wren Analytics Ltd and Fell Transport plc, dated 2023-04-01, to the Master Services Agreement made on 2021-02-01.\n\n"
+                          "From 2023-05-01 the recurring monthly charge continues to be invoiced on the first working day of each month.\n",
+}
 # expectations: slot (case-folded label) -> {status, value (shown as current, or None)}; lines: [quoted text needle, line status]
 GENERATED = [
     {"id": "gen-family", "files": FAMILY, "question": Q_ALL, "purpose": "in force, superseded line, deleted, conditional, conflicted",
@@ -114,8 +163,16 @@ GENERATED = [
      "purpose": "a change no rule reads: analysis reasons model_not_used / model_unavailable / unconfirmed / model_negative by model mode; model proposal; confirm and reject",
      "slots": {"monthly fee": {"status": "incomplete", "value": None}, "termination notice": {"status": "incomplete", "value": None}}, "lines": [],
      "reasons_by_model": {"none": ["unread_candidates", "model_not_used"], "unreachable": ["unread_candidates", "model_unavailable"],
-                          "propose": ["unconfirmed"], "negative": ["model_negative"]},
+                          "propose": ["unconfirmed"]},
      "proposals": {"monthly fee": "USD 15,000", "termination notice": "45 days"}},
+    {"id": "gen-negative", "files": NEGATIVE, "question": Q_FEE, "purpose": "a sentence about the fee that changes nothing: only a model's \"no change\" reading clears it (model_negative)",
+     "slots": {"monthly fee": {"status": "incomplete", "value": None}}, "lines": [], "reasons_by_model": {"none": ["unread_candidates", "model_not_used"], "negative": ["model_negative"]}},
+    {"id": "gen-unread-stale", "files": UNREAD, "question": Q_FEE_NOTICE, "purpose": "a decision on a card that changed since it was shown (stale)",
+     "slots": {}, "lines": []},
+    {"id": "gen-unread-race", "files": UNREAD, "question": Q_FEE_NOTICE, "purpose": "two decisions on one proposal at once", "slots": {}, "lines": []},
+    {"id": "gen-guard", "files": GUARD, "question": "What Monthly Fee, Late Fee and Termination Notice apply under the Master Services Agreement?",
+     "purpose": "confirming every proposal never makes a conflicted, unresolved or incompletely read figure current", "slots": {}, "lines": [],
+     "guarded": {"termination notice": ["conflicted", "unresolved", "incomplete"], "late fee": ["unresolved", "incomplete", "conflicted"]}},
     {"id": "gen-update", "files": {"B0_Master_Services_Agreement.txt": MSA, "A1_Amendment_No_1.txt": A1}, "question": Q_FEE,
      "purpose": "document update (a new version of A1 changes the value) and removal",
      "slots": {"monthly fee": {"status": "in_force", "value": "USD 16400"}}, "lines": [["USD 16400", "in_force"]],
@@ -150,9 +207,20 @@ def _big(path: str, mb: int) -> None:
             f.write(line); n += len(line)
 
 
+def _safe_pack(root: str) -> str:
+    """The pack's real root, refused when it is (or contains, or lies in) the sealed blind set or holds a symbolic link."""
+    if os.path.islink(root):
+        raise Refused(f"refused: {root} is a symbolic link")
+    real = os.path.realpath(root)
+    if _sealed(real):
+        raise Refused(f"refused: {root} is the sealed blind set or overlaps it; this harness never reads it")
+    if os.path.isdir(real):
+        _no_links(real)
+    return real
+
+
 def _pack(root: str, label: str, folders: str, out: list) -> None:
-    if "blind" in os.path.abspath(root).lower():
-        raise SystemExit(f"refused: {root} looks like the sealed blind set; this harness never reads it")
+    root = _safe_pack(root)
     cases = os.path.join(root, "cases", "legal")
     if not os.path.isdir(cases):
         return
@@ -162,18 +230,40 @@ def _pack(root: str, label: str, folders: str, out: list) -> None:
         case = json.load(open(os.path.join(cases, name), encoding="utf-8"))
         if label == "public" and not case.get("public_safe"):
             continue
-        docs = os.path.join(root, "docs", case["id"])
+        cid = str(case.get("id", ""))
+        if not CASE_ID.match(cid):
+            raise Refused(f"refused: case id {cid!r} in {name} is not a plain name")
+        docs = os.path.realpath(os.path.join(root, "docs", cid))
+        if not _under(docs, root) or _sealed(docs):
+            raise Refused(f"refused: the documents of {cid} resolve outside the pack ({docs})")
         if not os.path.isdir(docs):
             continue
-        fid = f"{label}-{case['id']}"
+        fid = f"{label}-{cid}"
         dst = os.path.join(folders, fid)
-        shutil.copytree(docs, dst, dirs_exist_ok=True)
+        shutil.copytree(docs, dst, symlinks=True, dirs_exist_ok=True)       # links are copied as links (and there are none: _no_links)
         e = case.get("expect") or {}
         out.append({"id": fid, "kind": label, "files": sorted(os.listdir(dst)), "question": case["question"], "purpose": e.get("notes", ""),
-                    "figures": e.get("figures", []), "wrong_figures": [w.get("value") for w in e.get("wrong_figures", [])], "slots": {}, "lines": []})
+                    "expect_kind": e.get("kind", "answer"), "figures": e.get("figures", []), "wrong_figures": [w.get("value") for w in e.get("wrong_figures", [])], "slots": {}, "lines": []})
+
+
+def _safe_out(out_dir: str) -> str:
+    """The output directory: never the home folder, a filesystem root, a pack, or anything overlapping the sealed set."""
+    if os.path.islink(out_dir):
+        raise Refused(f"refused: output {out_dir} is a symbolic link")
+    real = os.path.realpath(out_dir)
+    home = os.path.realpath(os.path.expanduser("~"))
+    if real in (os.path.realpath(os.sep), home) or _under(home, real) or _sealed(real) or _under(real, os.path.realpath(PUBLIC_PACK)) or len(real.split(os.sep)) < 3:
+        raise Refused(f"refused: {out_dir} is not a directory this harness may replace")
+    folders = os.path.join(real, "folders")
+    if os.path.isdir(folders):
+        _no_links(folders)
+    return real
 
 
 def build(out_dir: str, packs: list) -> dict:
+    out_dir = _safe_out(out_dir)
+    for pk in packs:                    # every pack is checked before anything is written or removed
+        _safe_pack(pk)
     folders = os.path.join(out_dir, "folders")
     if os.path.isdir(folders):
         shutil.rmtree(folders)
