@@ -159,7 +159,14 @@ If any check fails, the figure is withheld with one of these reasons:
 * `confirmation_unauthorised`, `document_changed`, `verifier_changed`.
 
 Every binding is computed by runtime-contracts' helper, through `confirmations.rc_binding`, the one place where the recipe is
-called.
+called. With binding v3 (runtime-contracts #55 `deba019c`) that is `resolved.binding_of_item(slot, item, relation=...)`. It covers the
+slot, the whole item and the confirmed relationship (`step_content` of the chain step that applies the item). The card carries the
+item and the relationship, and the decision record stores the relationship the person saw. runtime-contracts calls the approvals
+check as `confirmation_verifier(confirmation, binding)`, and it returns `True` only when the check passes.
+
+An approval reference is `fact-approval-` followed by the audit receipt id, written one letter per hex digit (`g` to `v`). It has no
+digit, no hex and no number word, as runtime-contracts' strict free-text rule requires. It maps one-to-one to the receipt id, so the
+audit records keep their ids.
 
 ## Fault injection (test builds only)
 

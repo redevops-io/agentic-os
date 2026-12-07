@@ -59,16 +59,21 @@ def world_ctx(status="unresolved", sha=SHA1, slot_key="monthly fee", label="Mont
     v = parse_money(value)
     slot = RV.SlotRef(FAM, slot_key, label)
     if status == "in_force":
-        # Context Runtime applied a person's confirmation: the model item carries it, bound by runtime-contracts' own recipe
-        from runtime_contracts.graph.analysis import HumanConfirmation, binding_of
+        # Context Runtime applied a person's confirmation: the model item carries it, bound by runtime-contracts' own recipe (through
+        # agentic-os's one call of it), over the item as proposed and the relationship that applies it
+        import inspect
+        from runtime_contracts.graph.analysis import HumanConfirmation
+        from agentic_os.knowledge.confirmations import binding_v3, rc_binding
         content = content or _h("d")
-        binding = binding or binding_of(slot_ref=slot.ref, value_key=v.value_key(), locator=span.locator, quote_hash=span.quote_hash,
-                                        content_hash=content, extractor=MODEL, verifier_version=verifier, documents=[sha])
+        proposed = RV.EvidenceItem(cand_ref, "candidate", "unresolved", "change", scope, REG, sha, content, span, MODEL, "proposed", v)
+        relation = RV.step_content(RV.ChainStep(cand_ref, "set", "proposed", (scope,), "")) if binding_v3() else None
+        binding = binding or rc_binding(slot=slot, item=proposed, relation=relation, verifier_version=verifier, documents=[sha])
         # the approval reference this app issued for the person's decision (``w``), as Context Runtime would carry it back
         issued = [r for r in (w.app.state.fact_confirmations._all() if w is not None else []) if r.get("decision") == "confirm"]
-        person, at, ref = (issued[-1]["person"], issued[-1]["at"], issued[-1]["approval_ref"]) if issued else \
-            ("local-owner", "2026-12-06T00:00:00Z", "approval:test")
-        conf = HumanConfirmation(person, at, binding, verifier, (sha,), ref)
+        person, at, ref, sig = (issued[-1]["person"], issued[-1]["at"], issued[-1]["approval_ref"], issued[-1]["approval_token"]) if issued \
+            else ("local-owner", "2026-12-06T00:00:00Z", "fact-approval-none", "unsigned")
+        extra = {"signature_ref": sig, "relation": relation} if "signature_ref" in inspect.signature(HumanConfirmation).parameters else {}
+        conf = HumanConfirmation(person=person, at=at, binding=binding, verifier_version=verifier, documents=(sha,), approval_ref=ref, **extra)
         ctrl = RV.EvidenceItem(cand_ref, "controlling", "in_force", "change", scope, REG, sha, content, span, MODEL, "verified_human", v,
                                confirmation=conf)
         mem = RV.EvidenceItem(f"reg:{REG}/{PATH}@{sha}#h", "membership", "not_stated", "heading", scope, REG, sha, _h("f"),
@@ -85,6 +90,8 @@ def world_ctx(status="unresolved", sha=SHA1, slot_key="monthly fee", label="Mont
         cand = RV.EvidenceItem(cand_ref, "candidate", status, "change", scope, REG, sha, _h("d"), span, MODEL, "proposed", v)
         alts = (RV.Alternative((cand_ref,), "proposed_only", v),)
         chain = ()
+        if status == "unresolved":
+            chain = (RV.ChainStep(cand_ref, "set", "proposed", (scope,), ""),)
         if status == "conditional":
             chain = (RV.ChainStep(cand_ref, "set", "proposed", (scope,), "", RV.ConditionState.UNKNOWN),)
         if status == "conflicted":
@@ -156,7 +163,19 @@ def test_a_confirmation_is_issued_with_its_binding_and_recorded_with_an_approval
     assert rec["binding"] == c["binding"] and len(rec["binding"]) == 64 and rec["documents"] == c["documents"]
     assert rec["approval_ref"] and rec["runtime"].startswith("not_handed_over")
     audit = (w.audit_path).read_text()
-    assert rec["approval_ref"] in audit and "knowledge.fact_decision" in audit
+    from agentic_os.mission.approval import fact_approval_receipt
+    assert fact_approval_receipt(rec["approval_ref"]) in audit and "knowledge.fact_decision" in audit
+    # runtime-contracts' strict free-text rule: an approval reference has no digit, no hex and no number word
+    assert not any(ch.isdigit() for ch in rec["approval_ref"]) and not any(ch in "abcdef" for ch in rec["approval_ref"].split("-")[-1])
+    try:
+        from runtime_contracts.graph.resolved import free_text_problem
+    except ImportError:
+        free_text_problem = None
+    if free_text_problem is not None:
+        assert free_text_problem(rec["approval_ref"]) == ""
+    from agentic_os.knowledge.confirmations import binding_v3
+    if binding_v3():                                              # v3: the relationship the person saw is recorded with the decision
+        assert rec["relation"] is not None
 
 
 # ── who may decide ──────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -374,7 +393,8 @@ def _verify(backend, conf, fact_ref, **kw):
 def test_the_approvals_check_holds_for_the_confirmation_issued_here(w):
     backend, conf = _confirmed(w)
     assert _verify(backend, conf, w.slot) == ""
-    assert backend.confirmation_verifier()(conf, fact_ref=w.slot) is True
+    assert backend.confirmation_verifier()(conf, conf.binding) is True      # runtime-contracts calls it (confirmation, binding)
+    assert backend.confirmation_verifier()(conf, "0" * 64) is False
     assert consumers(w)[0]["sidekick"]["value"] == "USD 15,000"
 
 
@@ -382,7 +402,7 @@ def test_a_revoked_confirmation_no_longer_holds_anywhere(w):
     backend, conf = _confirmed(w)
     backend.revoke(conf.approval_ref, "local-owner", "2026-12-07T00:00:00Z", "entered by mistake")
     assert _verify(backend, conf, w.slot) == "confirmation_revoked"
-    assert backend.confirmation_verifier()(conf, fact_ref=w.slot) is False
+    assert backend.confirmation_verifier()(conf, conf.binding) is False
     recs = _withheld_everywhere(w, "confirmation_revoked")
     assert all("confirmation_revoked" in x["reasons"] for x in recs.values())
 
@@ -415,7 +435,7 @@ def test_a_person_not_authorised_for_the_tenant_or_family_is_refused(w):
 def test_a_later_rejection_supersedes_the_confirmation(w):
     backend, conf = _confirmed(w)
     rec = [r for r in backend._all() if r.get("approval_ref") == conf.approval_ref][0]
-    later = dict(rec, id="fc-later", decision="reject", approval_ref=rec["approval_ref"] + "-r")
+    later = dict(rec, id="fc-later", decision="reject", approval_ref=rec["approval_ref"] + "-rr")
     later["approval_token"] = backend._sign(later)
     backend._sink().append(later)
     assert _verify(backend, conf, w.slot) == "confirmation_superseded"
@@ -435,4 +455,4 @@ def test_from_response_hands_the_approvals_check_to_present(w, monkeypatch):
             else real(envelope)
     monkeypatch.setattr(V, "present", present)
     facts.from_response({"schema": "aos.resolution-response/v1", "contract_version": None, "context": None, "decisions": []})
-    assert callable(seen["cb"]) and seen["cb"](conf, fact_ref=w.slot) is True
+    assert callable(seen["cb"]) and seen["cb"](conf, conf.binding) is True
