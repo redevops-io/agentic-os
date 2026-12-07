@@ -28,6 +28,7 @@
   "P-public-L16",
   "P-public-L17",
   "P-public-L18",
+  "P-aggregate",
   "R-gen-unread-none",
   "R-gen-unread-unreachable",
   "R-gen-unread-propose",
@@ -86,5 +87,7 @@
   "K-consistency",
   "P-confirmations"
  ],
- "live_gate_why": "Asking Sidekick with a model authorized sends the line-choosing prompt, which P5's recordings do not hold. These rows are served by the replay for model readings and by the live local Qwen (no-fallback port) for line choices; in qualify a passing row here must show model replay+live or live."
+ "live_gate_why": "Asking Sidekick with a model authorized sends the line-choosing prompt, which P5's recordings do not hold. These rows are served by the replay for model readings and by the live local Qwen (no-fallback port) for line choices; in qualify a passing row here must show model replay+live or live.",
+ "public_pack_coverage_floor": null,
+ "public_pack_coverage_floor_why": "No floor for correctly resolved figures is defined for these datasets in the repository: required_gates.json's functional-gate min_pass values count honesty rows, and functional_gate.py reports right_value_in_force without a threshold (owner decision D-A4). Until the owner sets one, P-aggregate fails closed."
 }

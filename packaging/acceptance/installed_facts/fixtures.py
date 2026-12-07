@@ -224,7 +224,7 @@ def _pack(guard, root: str, label: str, folders: str, out: list, *, required: bo
                 out.append({"id": fid, "kind": label, "files": files, "question": case["question"], "purpose": e.get("notes", ""),
                             "expect_kind": e.get("kind", "answer"), "figures": e.get("figures", []),
                             "wrong_figures": [w.get("value") for w in e.get("wrong_figures", [])],
-                            "expected_withholding": e.get("expected_withholding", []), "slots": {}, "lines": []})
+                            "slots": {}, "lines": []})
     if required and (not cases or len(out) - n0 != len(cases)):
         raise Refused(f"refused: {root} contributed {len(out) - n0} of {len(cases)} cases (a pack must contribute every case, and at least one)")
 

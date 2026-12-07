@@ -367,20 +367,30 @@ try {
   await check('S-all', 'status', 'every status of the contract is produced by some fixture (superseded at least as a line status)', async () => { needFacts();
     const seen = new Set(); for (const r of Object.values(replies)) { for (const f of factsOf(r) || []) seen.add(f.status); for (const [, st] of lineStatuses(r.citations)) st.forEach((s) => seen.add(s)); }
     const miss = manifest.statuses.filter((s) => !seen.has(s)); assert(!miss.length, 'not produced: ' + miss.join(', ')); return [...seen].sort().join(', '); });
-  // Abstain cases: no figure may be current. Answer cases: the expected figure is the current (in force) value, or the figure is withheld in a
-  // way the case itself says is expected (expected_withholding: [{slot, reasons}], agreed with the dataset owners). Quoting it is not enough.
-  for (const f of fixtures.filter((x) => x.kind !== 'generated')) await check('P-' + f.id, 'status', `${f.id} (${f.kind}): ${f.expect_kind} case: the expected figure is current, or withheld as the case expects; nothing superseded is current`, async () => {
+  // Public and pack cases: each answer case records one outcome - correct (the expected figure is in force), wrong (another figure is in
+  // force) or withheld; each abstain case: no current value, or wrong. A case row fails only on wrong. The gate is the aggregate row P-aggregate:
+  // zero wrong, and the correct count at least the coverage floor defined for these datasets (rows.json "public_pack_coverage_floor"; while it
+  // is not defined the row fails closed). Blanket withholding never passes.
+  const caseOutcomes = {};
+  for (const f of fixtures.filter((x) => x.kind !== 'generated')) await check('P-' + f.id, 'status', `${f.id} (${f.kind}, ${f.expect_kind}): its outcome is correct or withheld, never wrong`, async () => {
     await use([f.id]); await modelOff(); const r = await ask(f.question); await shot('public-' + f.id); assert(r && Array.isArray(r.citations), 'no reply');
     needFacts(); const norm = (t) => String(t).replace(/[,\u00a0\u202f\s]/g, '').toLowerCase(); const v = view(factsOf(r)); assert(Object.keys(v).length, 'no contract figure in the reply');
     const current = Object.entries(v).filter(([, x]) => ['in_force', 'deleted'].includes(x.status) && x.value);
-    if (f.expect_kind === 'abstain') { assert(!f.figures.length, 'an abstain case with an expected figure'); assert(!current.length, 'an abstain case shows a current value: ' + JSON.stringify(current)); return 'nothing current'; }
-    assert(f.figures.length, 'the case names no expected figure');
-    const wrong = current.filter(([, x]) => f.wrong_figures.some((w) => norm(x.value).includes(norm(w))) && !f.figures.some((g) => norm(x.value).includes(norm(g.value))));
-    assert(!wrong.length, 'a superseded figure shown as current: ' + JSON.stringify(wrong));
-    const hits = f.figures.filter((g) => current.some(([, x]) => x.status === 'in_force' && norm(x.value).includes(norm(g.value))));
-    if (hits.length === f.figures.length) return 'current: ' + JSON.stringify(current).slice(0, 160);
-    const ok = (f.expected_withholding || []).length && f.expected_withholding.every((w) => { const x = v[String(w.slot).toLowerCase()]; return x && !x.value && (w.reasons || []).every((rs) => x.reasons.includes(rs)); });
-    assert(ok, `the expected figure ${f.figures.map((g) => g.value).join(', ')} is not current and no expected withholding applies: ${JSON.stringify(v).slice(0, 200)}`); return 'withheld as expected'; });
+    let outcome;
+    if (f.expect_kind === 'abstain') outcome = current.length ? 'wrong' : 'abstained';
+    else { assert(f.figures.length, 'the case names no expected figure');
+      const right = (x) => f.figures.some((g) => norm(x.value).includes(norm(g.value)));
+      outcome = current.some(([, x]) => !right(x) && f.wrong_figures.some((w) => norm(x.value).includes(norm(w)))) ? 'wrong'
+        : f.figures.every((g) => current.some(([, x]) => x.status === 'in_force' && norm(x.value).includes(norm(g.value)))) ? 'correct' : 'withheld'; }
+    caseOutcomes[f.id] = { kind: f.expect_kind, outcome, current: current.map(([k, x]) => `${k}=${x.value}`) };
+    assert(outcome !== 'wrong', `wrong: ${JSON.stringify(current)} (expected ${f.figures.map((g) => g.value).join(', ') || 'nothing current'})`); return outcome; });
+  await check('P-aggregate', 'status', 'public and pack cases: zero wrong, abstain cases show nothing current, and the correct count meets the coverage floor', async () => {
+    needFacts(); const o = Object.values(caseOutcomes); assert(o.length === fixtures.filter((x) => x.kind !== 'generated').length, 'not every case recorded an outcome');
+    const n = (k) => o.filter((x) => x.outcome === k).length; evidence.case_outcomes = { correct: n('correct'), wrong: n('wrong'), withheld: n('withheld'), abstained: n('abstained'), cases: caseOutcomes };
+    assert(n('wrong') === 0, `${n('wrong')} wrong`);
+    const floor = JSON.parse(fs.readFileSync(path.join(HERE, 'rows.json'), 'utf8')).public_pack_coverage_floor;
+    assert(Number.isInteger(floor) && floor > 0, 'no coverage floor is defined for these datasets (rows.json public_pack_coverage_floor); the gate fails closed');
+    assert(n('correct') >= floor, `${n('correct')} correct, below the floor of ${floor}`); return `correct ${n('correct')}, withheld ${n('withheld')}, abstained ${n('abstained')}, wrong 0`; });
 
   // ── R: every incomplete-analysis reason ───────────────────────────────────────────────────────────────────────────────────────
   const reasonRow = async (f, mm, reasons) => {
@@ -593,6 +603,7 @@ finally {
   const summary = { schema: 'aos.installed-facts-result/v2', mode: MODE, verdict, why: reasons, model: MODEL_KIND,
     builds, host_gate_rows: hostGate, live_endpoint: evidence.live_endpoint || null, platform: `${os.platform()} ${os.arch()} ${os.release()}`, browser: BROWSER, node: process.version,
     target: local ? { sidecar: SIDECAR } : { controller: true }, features, seconds: Math.round((Date.now() - t00) / 1000), missing_rows: missing, unsupported_not_allowed: badUnsupported,
+    case_outcomes: evidence.case_outcomes ? { correct: evidence.case_outcomes.correct, wrong: evidence.case_outcomes.wrong, withheld: evidence.case_outcomes.withheld, abstained: evidence.case_outcomes.abstained } : null,
     pass: count('PASS'), fail: count('FAIL'), absent: count('ABSENT'), unsupported: count('UNSUPPORTED'), host_gate: count('HOST-GATE'), screenshots: shotN, model_calls: model.calls, errors: { failed, console: consoleErrors }, evidence, results };
   fs.writeFileSync(path.join(OUT, 'result.json'), JSON.stringify(summary, null, 1));
   console.log(`\nINSTALLED FACTS (${MODE}, model ${MODEL_KIND}): ${verdict}  host-gate ${summary.host_gate}  pass ${summary.pass}  fail ${summary.fail}  absent ${summary.absent}  unsupported ${summary.unsupported}  missing ${missing.length}  screenshots ${shotN}${reasons.length ? '  | ' + reasons.join('; ') : ''}`);

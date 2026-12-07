@@ -8,7 +8,7 @@ browser and checks what a person sees about contract figures. `fixtures.py` buil
 | Area | Rows |
 |---|---|
 | Mechanics | the installed service starts in a throwaway profile, the browser signs in with the one-time link, every fixture folder registers through the product routes, Sidekick answers through the real box, screenshots in light, dark and 400 px |
-| Statuses | in force, deleted, superseded (line), conditional, conflicted, unresolved, incomplete and not stated, in the reply (`contract_facts`), in each quoted line's status (the line must be quoted) and on the screen (badge, accessible name, a current value only where the status allows one); in the public pack's legal folders the expected figure is quoted and no superseded figure is shown as current |
+| Statuses | in force, deleted, superseded (line), conditional, conflicted, unresolved, incomplete and not stated, in the reply (`contract_facts`), in each quoted line's status (the line must be quoted) and on the screen (badge, accessible name, a current value only where the status allows one); each public and pack case records one outcome, correct (the expected figure is in force), wrong (another figure is in force) or withheld, and abstain cases may show nothing current. The gate (P-aggregate) is aggregate: zero wrong, and the correct count at least the coverage floor for these datasets (`public_pack_coverage_floor` in `rows.json`; while it is not set the gate fails); blanket withholding never passes |
 | Analysis reasons | `model_not_used` (no model), `model_unavailable` (an authorized endpoint that does not answer), `unconfirmed` (a model's proposal), `model_negative` (a model's "no change" reading), `truncated` (a document over the extraction limit), `timeout` and `not_processed` (the qualification build variant with its compiled-in fault flag): each one withholds the figure, with the reason in the reply and in words on the screen |
 | Provenance | a clause added by the app beside a chosen superseded line; a model's proposal listed with its model id and version, never as the current value |
 | Confirmation | review (every field shown); refusal of a request without the session, with a wrong CSRF token, from a connected agent and from a person who is not the owner, each leaving no record; a stale card refused with code `stale`; confirm and reject (well-formed records; the original figure is not made current); two decisions at once (exactly one recorded); confirming every proposal never makes a conflicted, unresolved or incompletely read figure current; invalidation after the document changes, followed by Sidekick, a connected agent and the export |
@@ -76,8 +76,7 @@ The sealed blind set (`~/qualification/desktop-next/blind-amendments-v1`, plus a
 identity, not by name (`sealed_guard.py`): a pack or output that is, lies in or contains it is refused whatever its spelling (letter case,
 firmlink, link). A pack is read through directory descriptors without following links, and any file with more than one hard link is
 refused. The copy is made file by file and checked again afterwards. A `--pack` that is missing, has no `cases/legal`, or does not
-contribute every one of its cases is refused. Answer cases may list `expected_withholding` (`[{slot, reasons}]`), agreed with the dataset
-owners. `tests/test_installed_facts_fixtures.py` covers these with stand-in folders.
+contribute every one of its cases is refused. `tests/test_installed_facts_fixtures.py` covers these with stand-in folders.
 
 ## Running it
 
