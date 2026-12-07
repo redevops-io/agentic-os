@@ -55,6 +55,7 @@ def source_verifier(ev: Any) -> bool:
 
 _BASE_EVIDENCE = None
 _BACKEND = None
+_PACK_REFS: Dict[str, Dict[str, Any]] = {}
 
 
 def confirmation_backend():
@@ -67,6 +68,7 @@ def confirmation_backend():
     b = LocalConfirmationBackend(tempfile.mkdtemp(prefix="fact-conformance-") + "/fact-decisions.jsonl", audit=MemoryAuditSink())
     b._secret = lambda: b"fact-conformance-test-approval-key"
     b.authorised = lambda person, tenant, family, at: True      # the pack's persons stand for people allowed to decide here
+    b.approval_record = lambda approval_ref: _PACK_REFS.get(approval_ref)
     for base in runner.load(runner.FIXTURES)["bases"].values():
         decisions = {d.get("fact_ref"): d for d in base.get("decisions") or []}
         for f in (base.get("context") or {}).get("facts") or []:
@@ -78,14 +80,14 @@ def confirmation_backend():
                 if not conf:
                     continue
                 receipt = new_receipt("knowledge.fact_decision", conf["person"], "local", action="confirm", binding=conf["binding"])
-                if conf.get("approval_ref"):
-                    receipt["receipt_id"] = conf["approval_ref"]
                 b.audit.append(receipt)
+                # the pack's approval reference stands for the one this app issued for that receipt
+                _PACK_REFS[conf.get("approval_ref") or receipt["receipt_id"]] = receipt
                 rec = {"schema": "agentic-os.fact-decision-record/v1", "id": "fc-" + uuid.uuid4().hex, "slot_ref": ref, "fact_ref": ref,
                        "candidate_ref": e["ref"], "decision": "confirm", "person": conf["person"], "at": conf["at"],
-                       "binding": conf["binding"], "documents": sorted(inputs.get("documents") or []),
-                       "verifier_version": inputs.get("verifier_version"), "resolution_version": d.get("resolution_version"),
-                       "tenant": b.tenant, "family": ref.split("#", 1)[0], "approval_ref": receipt["receipt_id"]}
+                       "binding": conf["binding"], "documents": sorted(conf.get("documents") or inputs.get("documents") or []),
+                       "verifier_version": conf.get("verifier_version") or inputs.get("verifier_version"), "resolution_version": d.get("resolution_version"),
+                       "tenant": b.tenant, "family": ref.split("#", 1)[0], "approval_ref": conf.get("approval_ref") or receipt["receipt_id"]}
                 rec["approval_token"] = b._sign(rec)
                 b._sink().append(rec)
     _BACKEND = b
