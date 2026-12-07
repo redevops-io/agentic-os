@@ -1,32 +1,45 @@
 {
   "record": {
-    "approval_ref": "fact-approval-gggggggggggggggggggggggggggggggk",
-    "approval_token": "eyJhcHByb3ZlciI6ImxvY2FsLW93bmVyIiwiY2FwYWJpbGl0eSI6Imtub3dsZWRnZS5mYWN0X2NvbmZpcm1hdGlvbiIsImV4cCI6MjExMTk2MTYwMC4wLCJpbnB1dHNfc2hhMjU2IjoiNDI2MjE2Mjc4NTU2ZGU4MjUzMGJlNzc1YzZhNzY3NTRhNGEyYTIzNDg0NTIzNDRlM2VkZTY3NjJjNTljNTBhNiIsIm1hcmtlciI6eyJieSI6ImxvY2FsLW93bmVyIiwiZGVjaXNpb24iOiJjb25maXJtIn0sIm1pc3Npb25faWQiOm51bGwsIm5vZGVfaWQiOm51bGwsIm5vbmNlIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDIiLCJvcGVyYXRvciI6ImxvY2FsLW93bmVyIiwidGVuYW50IjoibG9jYWwifQ.rs_MIn3yHqQJQXKsZAGQMUtuTsuqimZ4K9C8QPnbq-8",
+    "approval_ref": "fact-approval-gggggggggggggggggggggggggggggggm",
+    "approval_token": "eyJhcHByb3ZlciI6ImxvY2FsLW93bmVyIiwiY2FwYWJpbGl0eSI6Imtub3dsZWRnZS5mYWN0X2NvbmZpcm1hdGlvbiIsImV4cCI6MjExMTk2MTYwMC4wLCJpbnB1dHNfc2hhMjU2IjoiNDkzMDg4YzU5MTI1MjFlNDI4MDllMWE2MjhjMjZhNGRkMzdlNGQ2MjJkNWRlZGI1NWIwZTQ3MTY1ZDQ0MTY3OSIsIm1hcmtlciI6eyJieSI6ImxvY2FsLW93bmVyIiwiZGVjaXNpb24iOiJjb25maXJtIn0sIm1pc3Npb25faWQiOm51bGwsIm5vZGVfaWQiOm51bGwsIm5vbmNlIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDIiLCJvcGVyYXRvciI6ImxvY2FsLW93bmVyIiwidGVuYW50IjoibG9jYWwifQ.003hl2bWOY3rz4esH_gzT_ozLqvAcE66B3qPtZcqFdQ",
     "at": "2026-12-07T00:00:00Z",
-    "binding": "d5e880cc774ead2c2820a61eb6dafc7b2262afbb58ffd477faf32c6aaa098604",
-    "candidate_ref": "reg:reg-1/A2.txt@68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4#p1#c1",
+    "binding": "c16a0582e60b728c4dad5b8f6439c901946ffd9664629306118733e4f84bc008",
+    "candidate_ref": "reg:main_src-9cada784c346-1/a1.txt@273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa#1#pc250",
     "decision": "confirm",
-    "digest": "ca8e591b79439f37b50e9d019e791866fe6fca8a264f1e3cebf14dc4a47c4033",
+    "digest": "85a5424409c8e73d7477aea78dbe4a27f9c0f90a98cd3c2183c702306ef12b8b",
     "documents": [
-      "68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4"
+      "273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa",
+      "bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc"
     ],
-    "fact_ref": "fam:cccccccccccccccc#slot:monthly fee",
-    "family": "fam:cccccccccccccccc",
-    "file": "A2.txt",
-    "id": "fc-00000000000000000000000000000003",
+    "fact_ref": "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:monthly fee",
+    "family": "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9",
+    "file": "a1.txt",
+    "id": "fc-00000000000000000000000000000005",
     "person": "local-owner",
-    "relation": null,
-    "resolution_version": "80abd15fbce9f3bf9815f196baa8c179b1747fe4e76e93e94fd73cc67e06603c",
-    "runtime": "not_handed_over: Context Runtime has no confirmation API in this build",
+    "relation": {
+      "change": "reg:main_src-9cada784c346-1/a1.txt@273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa#1#pc250h",
+      "condition_state": "n/a",
+      "effective_from": "2022-06-01",
+      "op": "set",
+      "spans": [
+        {
+          "kind": "session_document",
+          "subject": "main_src-9cada784c346-1",
+          "tenant": "local"
+        }
+      ]
+    },
+    "resolution_version": "470a526788b81ff71a8f5278aa705c31758a14509f9c449b575476791b402c2d",
+    "runtime": "handed_over",
     "schema": "agentic-os.fact-decision-record/v1",
-    "slot_ref": "fam:cccccccccccccccc#slot:monthly fee",
+    "slot_ref": "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:monthly fee",
     "span": {
-      "locator": "A2.txt#c38-81",
-      "quote_hash": "rcv1:7fd7caf3246312c2185d4985adc06d52d703987dbdd23c342fa2821d57bd9dfc"
+      "locator": "span-dgjjjikdekmmlpaf",
+      "quote_hash": "rcv1:dae8e8281aa542de0fee9cd60c7ab647b0e3d5bad22b391cb5a5038cefae7d38"
     },
     "state": "active",
     "tenant": "local",
     "value": "USD 15,000",
-    "verifier_version": "context-runtime qa.qg.qa"
+    "verifier_version": "verifier-qc"
   }
 }

@@ -1,26 +1,39 @@
 {
   "records": [
     {
-      "approval_ref": "fact-approval-gggggggggggggggggggggggggggggggk",
+      "approval_ref": "fact-approval-gggggggggggggggggggggggggggggggm",
       "at": "2026-12-07T00:00:00Z",
-      "binding": "d5e880cc774ead2c2820a61eb6dafc7b2262afbb58ffd477faf32c6aaa098604",
-      "candidate_ref": "reg:reg-1/A2.txt@68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4#p1#c1",
-      "decided_at_resolution_version": "80abd15fbce9f3bf9815f196baa8c179b1747fe4e76e93e94fd73cc67e06603c",
+      "binding": "c16a0582e60b728c4dad5b8f6439c901946ffd9664629306118733e4f84bc008",
+      "candidate_ref": "reg:main_src-9cada784c346-1/a1.txt@273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa#1#pc250",
+      "decided_at_resolution_version": "470a526788b81ff71a8f5278aa705c31758a14509f9c449b575476791b402c2d",
       "decision": "confirm",
       "documents": [
-        "68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4"
+        "273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa",
+        "bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc"
       ],
-      "fact_ref": "fam:cccccccccccccccc#slot:monthly fee",
-      "file": "A2.txt",
-      "id": "fc-00000000000000000000000000000003",
+      "fact_ref": "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:monthly fee",
+      "file": "a1.txt",
+      "id": "fc-00000000000000000000000000000005",
       "person": "local-owner",
-      "relation": null,
-      "resolution_version": "25aae58b031861e6feb9d377ed282436beb3e25eb7982dac7070165d9458fef1",
-      "runtime": "not_handed_over: Context Runtime has no confirmation API in this build",
-      "slot_ref": "fam:cccccccccccccccc#slot:monthly fee",
+      "relation": {
+        "change": "reg:main_src-9cada784c346-1/a1.txt@273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa#1#pc250h",
+        "condition_state": "n/a",
+        "effective_from": "2022-06-01",
+        "op": "set",
+        "spans": [
+          {
+            "kind": "session_document",
+            "subject": "main_src-9cada784c346-1",
+            "tenant": "local"
+          }
+        ]
+      },
+      "resolution_version": "a477002fa44ca84cfa934a75d591e3a9af61b62b8739fedbc274e53eaea88c54",
+      "runtime": "handed_over",
+      "slot_ref": "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:monthly fee",
       "state": "active",
       "value": "USD 15,000",
-      "verifier_version": "context-runtime qa.qg.qa"
+      "verifier_version": "verifier-qc"
     }
   ]
 }
