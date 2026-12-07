@@ -66,19 +66,24 @@ def has_digit(text: Any) -> bool:
 
 
 def verifier_version() -> str:
-    """The version of what verified and resolved the facts (Context Runtime), bound into every person's confirmation: a confirmation made
-    under another version is stale (owner decision D-A7). Digit-free: Context Runtime's published ``contracts.VERIFIER_VERSION`` when it
-    has one; otherwise ``context-runtime <its version>`` spelled with runtime-contracts' encoder (:func:`digit_free`; 0.6.0 ->
-    ``context-runtime qa.qg.qa``). A test keeps the two equal when both exist."""
+    """The version of the verifier LOGIC that verified and resolved the facts, bound into every person's confirmation (owner decision D-A7):
+    Context Runtime's published ``contracts.VERIFIER_VERSION`` (digit-free). It names the logic, not the package release, so a Context
+    Runtime release that does not change verification does not void confirmations. Missing: "" and every figure is withheld.
+
+    INTERIM, removed at the re-pin to the final #55: while the pinned runtime-contracts predates ``resolved.digit_free`` (no Context
+    Runtime publishes the constant against it), the package version spelled digit-free stands in."""
     try:
         from context_runtime import contracts as _crc
-        published = getattr(_crc, "VERIFIER_VERSION", None)
-        if isinstance(published, str) and published:
-            return published
-        import context_runtime                                  # the package's own version string; nothing else of it
-        return digit_free(f"context-runtime {getattr(context_runtime, '__version__', '') or 'unknown'}")
-    except Exception:                                          # noqa: BLE001 - absent: no version anything was verified under
+    except Exception:                                          # noqa: BLE001 - absent: nothing was verified
         return ""
+    published = getattr(_crc, "VERIFIER_VERSION", None)
+    if isinstance(published, str) and published:
+        return published
+    from runtime_contracts.graph import resolved as _RV
+    if getattr(_RV, "digit_free", None) is not None:           # the final contract: no package-version fallback (fail closed)
+        return ""
+    import context_runtime                                      # INTERIM fallback (pre-#55-final pin only)
+    return digit_free(f"context-runtime {getattr(context_runtime, '__version__', '') or 'unknown'}")
 
 def document_answers_enabled(env: Optional[Dict[str, str]] = None) -> bool:
     """Off unless ``AGENTIC_OS_DOCUMENT_ANSWERS`` is ``1`` / ``true`` / ``yes``."""

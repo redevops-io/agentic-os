@@ -504,21 +504,33 @@ def test_a_position_comes_from_the_controlling_text_when_the_item_has_one():
     assert evidence_span({"span": {"locator": "A2.txt#clause-fee"}}) is None
 
 
-def test_the_digit_free_spelling_is_runtime_contracts_and_the_verifier_agrees_with_context_runtime():
-    """One encoder: runtime-contracts' ``resolved.digit_free`` where the pin has it (this module's copy must spell the same), and Context
-    Runtime's published ``VERIFIER_VERSION``, when it has one, is the version spelled that way."""
+def test_the_verifier_version_is_context_runtimes_published_constant():
+    """The verifier version names the verifier LOGIC: Context Runtime's published ``contracts.VERIFIER_VERSION``, digit-free and a fixed
+    point of runtime-contracts' encoder (it reads back and spells the same). With the final contract and no constant, nothing is approved.
+    Only while the pin predates ``resolved.digit_free`` does the interim package-version fallback apply."""
     from agentic_os.knowledge import facts
-    try:
-        from runtime_contracts.graph.resolved import digit_free as rc
-    except ImportError:
-        rc = None
-    if rc is not None:
-        for t in ("0.6.0", "q", "q1", "context-runtime 0.6.0", "v12.30-rc4", ""):
-            assert facts.digit_free(t) == rc(t)
-    import context_runtime
     from context_runtime import contracts as crc
+    from runtime_contracts.graph import resolved as RV
+    rc_free, rc_spelled = getattr(RV, "digit_free", None), getattr(RV, "digit_spelled", None)
+    if rc_free is not None:
+        for t in ("0.6.0", "q", "q1", "context-runtime 0.6.0", "v12.30-rc4", ""):
+            assert facts.digit_free(t) == rc_free(t)                        # the interim copy spelled the same
     published = getattr(crc, "VERIFIER_VERSION", None)
-    derived = facts.digit_free(f"context-runtime {context_runtime.__version__}")
     if published is not None:
-        assert published == derived and not facts.has_digit(published)
-    assert facts.verifier_version() == (published or derived)
+        assert isinstance(published, str) and published and not facts.has_digit(published)
+        if rc_free is not None and rc_spelled is not None:
+            assert rc_free(rc_spelled(published)) == published
+        assert facts.verifier_version() == facts.approved_verifier() == published
+    elif rc_free is not None:
+        assert facts.verifier_version() == "" and facts.approved_verifier() == ""     # the final contract: fail closed
+    else:
+        assert facts.verifier_version().startswith("context-runtime ")             # INTERIM fallback, removed at the re-pin
+
+
+def test_without_a_published_verifier_version_under_the_final_contract_nothing_is_approved(monkeypatch):
+    from agentic_os.knowledge import facts
+    from context_runtime import contracts as crc
+    from runtime_contracts.graph import resolved as RV
+    monkeypatch.delattr(crc, "VERIFIER_VERSION", raising=False)
+    monkeypatch.setattr(RV, "digit_free", lambda t: t, raising=False)              # as the final contract has it
+    assert facts.verifier_version() == "" and facts.approved_verifier() == ""

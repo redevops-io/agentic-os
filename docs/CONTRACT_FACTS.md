@@ -174,11 +174,12 @@ audit records keep their ids.
 
 ### Ready for the final #55 contract
 
-* Versions are digit-free, as runtime-contracts' strict free-text rule requires. The approved verifier is Context Runtime's published
-  `contracts.VERIFIER_VERSION` when it has one. Otherwise it is `context-runtime <version>` spelled with runtime-contracts' lossless
-  encoder `resolved.digit_free`: `q` becomes `qq` and each digit d becomes `q` followed by `abcdefghij`[d], so `0.6.0` becomes
-  `qa.qg.qa`. A test keeps the two equal. A verifier, extractor or linker version that contains a digit is never approved, and its
-  decision is withheld (`unsupported_version`).
+* Versions are digit-free, as runtime-contracts' strict free-text rule requires. The verifier version names the verifier logic, not the
+  package release (a confirmation binds it, so a release that does not change verification must not void confirmations): it is Context
+  Runtime's published `contracts.VERIFIER_VERSION`. Under the final #55 contract, without that constant nothing is approved and every
+  figure is withheld. INTERIM, removed at the re-pin: while the pinned runtime-contracts predates `resolved.digit_free`, the package
+  version spelled with that encoding stands in. A verifier, extractor or linker version that contains a digit is never approved, and
+  its decision is withheld (`unsupported_version`).
 * A passage's position comes from the evidence item's controlling text (`EvidenceText` start and end) when it has one. Only a pre-v2
   locator `path#cSTART-END` is parsed (`facts.evidence_span`).
 
