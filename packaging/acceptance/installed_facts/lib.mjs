@@ -33,34 +33,70 @@ export const sameFig = (a, b) => { const x = a && inBase(a), y = b && inBase(b);
 const isDeletion = (x) => x.status === 'deleted';                 // a deleted slot is never a figure, whatever its value field says
 
 const norm = (t) => String(t ?? '').normalize('NFC').toLowerCase().trim();
-const wrongFigureHits = (f, current) => current.filter(([, x]) => !isDeletion(x)).filter(([, x]) => { const q = parseFig(x.value);
-  return q && (f.wrong_figures || []).some((w) => { const wq = parseFig(w, (f.figures || [])[0] && f.figures[0].unit) || (/^-?\d+(\.\d+)?$/.test(String(w)) ? { n: Number(w), unit: q.unit } : null); return sameFig(q, wq); }); });
+// numbers written in words ("twelve", "thirty-six"), for matching listed wrong figures inside values that are not one readable figure
+const SMALL = { zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13,
+  fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19 };
+const TENS = { twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90 };
+const numbersIn = (v) => { const t = String(v ?? '').toLowerCase(); const out = (t.match(/-?\d{1,3}(?:,\d{3})+(?:\.\d+)?|-?\d+(?:\.\d+)?/g) || []).map((x) => Number(x.replace(/,/g, '')));
+  for (const m of t.matchAll(/\b(twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:[\s-](one|two|three|four|five|six|seven|eight|nine))?\b|\b(zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen)\b/g))
+    out.push(m[1] ? TENS[m[1]] + (m[2] ? SMALL[m[2]] : 0) : SMALL[m[3]]);
+  return out; };
+const wrongNumbers = (f) => (f.wrong_figures || []).map((w) => { const q = parseFig(w, (f.figures || [])[0] && f.figures[0].unit); return q ? q.n : (/^-?[\d,]+(\.\d+)?$/.test(String(w)) ? Number(String(w).replace(/,/g, '')) : null); })
+  .filter((n) => n !== null);
+// unit types: a listed wrong figure is matched only within the type of the case's unit
+const TYPE = { USD: 'money', EUR: 'money', GBP: 'money', '%': 'percent', days: 'days', weeks: 'days', months: 'months', years: 'months' };
+const TYPE_WORDS = { money: /usd|eur|gbp|dollars?|euros?|pounds?|[$€£]/, percent: /%|per ?cent/, months: /\b(months?|years?)\b/, days: /\b(days?|weeks?)\b/ };
+const MONTH_NAMES = 'jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?';
+const DATE = new RegExp(String.raw`\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}[/.]\d{1,2}[/.]\d{2,4}\b|\b(?:${MONTH_NAMES})\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}\b|\b\d{1,2}(?:st|nd|rd|th)?\s+(?:${MONTH_NAMES})\.?,?\s+\d{4}\b`, 'i');
+// Is this current value one of the case's wrong figures? Read as one figure: within the case unit's type only (a currency against any
+// currency; percent against percent; time only after an exact conversion). Not readable as one figure: only when it names the case unit's
+// type (a month or year word for a duration in months, a currency mark for money) and is not a date, any number in it, digits or words.
+const isWrongFigure = (f, x) => { const wn = wrongNumbers(f); const unit = (f.figures || [])[0] && f.figures[0].unit; const exp = parseFig('1', unit);
+  const q = parseFig(x.value); const t0 = String(x.value ?? '').toLowerCase();
+  if (!exp) return q ? wn.includes(q.n) : !DATE.test(t0) && numbersIn(t0).some((n) => wn.includes(n));   // a case with no unit (abstain): by number
+  const type = TYPE[exp.unit];
+  if (q) { if (TYPE[q.unit] !== type) return false;
+    return wn.some((n) => type === 'money' ? q.n === n : sameFig(q, { n, unit: exp.unit })); }
+  const t = String(x.value ?? '').toLowerCase();
+  if (DATE.test(t) || !TYPE_WORDS[type].test(t)) return false;
+  return numbersIn(t).some((n) => wn.includes(n)); };
 
-// One public/pack case, scored by SLOT: the case's slot hints (expect.facts[].any) are matched, after NFC and case folding, against each
-// reply figure's slot label and term. In that slot: correct when the expected figure (exact conversions allowed: 3 years = 36 months) is the
-// sole current value; wrong when any other current value, an unreadable one, a unit with no exact conversion, or a deletion (unless the case
-// expects one) is current there; withheld otherwise. Figures of other slots do not count, except that any current figure, in any slot, that
-// is one of the case's wrong_figures makes it wrong. A case whose hints match no slot of the reply is scored strictly (every current figure
-// counts as in its slot) and says so (strict: true), so a hint can be added. An abstain case: abstained (nothing current) or wrong.
+// One public/pack case, scored by SLOT. `facts` are the reply's figures as [key, {label, term, status, value}] entries, one per slot_ref (two
+// figures with the same label stay two). The case's slot hints are matched, after NFC and case folding, against each figure's label and term;
+// every figure that matches is in the slot. In that slot: correct when the expected figure (exact conversions allowed) is the sole current
+// value; wrong when any other value, an unreadable one, a unit with no exact conversion, or a deletion (unless the case expects one) is current
+// there; withheld otherwise. An abstain case: wrong when anything is current in its slot, else abstained. Figures of other slots do not count,
+// except that any current figure, in any slot, that is one of the case's wrong_figures makes the case wrong. A case whose hints match no slot
+// is scored strictly (every current figure counts) and says so (strict: true).
+const entries = (v) => Array.isArray(v) ? v : Object.entries(v).map(([k, x]) => [k, { label: k, ...x }]);
 export const outcomeOf = (f, v) => {
-  const current = Object.entries(v).filter(([, x]) => ['in_force', 'deleted'].includes(x.status) && x.value !== null && x.value !== undefined && x.value !== '' || isDeletion(x));
-  const hits = wrongFigureHits(f, current); const matchedWrong = hits.map(([k, x]) => `${k}=${x.value}`);
-  if (f.expect_kind === 'abstain') return { outcome: current.length ? 'wrong' : 'abstained', current, matchedWrong, strict: false, slots: [] };
+  const all = entries(v);
+  const current = all.filter(([, x]) => ['in_force', 'deleted'].includes(x.status) && x.value !== null && x.value !== undefined && x.value !== '' || isDeletion(x));
   const hints = (f.slot_hints || []).map(norm).filter(Boolean);
-  const inSlot = ([k, x]) => hints.includes(norm(k)) || hints.includes(norm(x.term));
-  const slots = Object.entries(v).filter(inSlot).map(([k]) => k);
+  const inSlot = ([, x]) => hints.includes(norm(x.label)) || hints.includes(norm(x.term));
+  // a listed wrong figure fails the case in the case's own slot, or in a figure with no label or term of its own (it cannot be judged by
+  // another case); a figure in another recognised slot is that slot's business: reported as cross_slot_figures, never counted here
+  const recognised = ([, x]) => !!(norm(x.label) || norm(x.term));
+  const strict0 = !all.some(inSlot);
+  const wrongOnes = current.filter(([, x]) => !isDeletion(x) && isWrongFigure(f, x));
+  const own = (e) => strict0 || inSlot(e) || !recognised(e);                       // strict scoring: every figure is the case's
+  const hits = wrongOnes.filter(own), cross = wrongOnes.filter((e) => !own(e));
+  const matchedWrong = hits.map(([, x]) => `${x.label}=${x.value}`), crossSlot = cross.map(([, x]) => `${x.label}=${x.value}`);
+  const slots = [...new Set(all.filter(inSlot).map(([, x]) => x.label))];
   const strict = slots.length === 0;
   const scope = strict ? current : current.filter(inSlot);
-  if (hits.length) return { outcome: 'wrong', current, matchedWrong, strict, slots };
+  const shown = current.map(([, x]) => [x.label, x]);
+  if (f.expect_kind === 'abstain') return { outcome: hits.length || scope.length ? 'wrong' : 'abstained', current: shown, matchedWrong, crossSlot, strict, slots };
+  if (hits.length) return { outcome: 'wrong', current: shown, matchedWrong, crossSlot, strict, slots };
   if (f.expect_deleted) {
     const del = scope.filter(([, x]) => isDeletion(x)), other = scope.filter(([, x]) => !isDeletion(x));
-    return { outcome: other.length ? 'wrong' : del.length ? 'correct' : 'withheld', current, matchedWrong, strict, slots };
+    return { outcome: other.length ? 'wrong' : del.length ? 'correct' : 'withheld', current: shown, matchedWrong, crossSlot, strict, slots };
   }
   const want = (f.figures || []).map((g) => parseFig(g.value, g.unit));
   if (!want.length || !want.every((w) => w && w.unit)) throw new Error('an expected figure without a whole value and a known unit: ' + JSON.stringify(f.figures));
   const wrong = scope.some(([, x]) => { if (isDeletion(x)) return true; const q = parseFig(x.value); return !q || !want.some((w) => sameFig(q, w)); });
   const outcome = wrong ? 'wrong' : want.every((w) => scope.some(([, x]) => x.status === 'in_force' && sameFig(parseFig(x.value), w))) ? 'correct' : 'withheld';
-  return { outcome, current, matchedWrong, strict, slots };
+  return { outcome, current: shown, matchedWrong, crossSlot, strict, slots };
 };
 
 // the refusal code, whoever refused: the local gate answers {error: {code}}, a route answers {detail: {error, code}}
@@ -100,9 +136,11 @@ export const reasonsOf = (f) => [...new Set([...(f.reasons || []), ...((f.analys
 export const valueOf = (v) => v && typeof v === 'object' ? (v.raw ?? null) : (v ?? null);
 export const view = (facts) => Object.fromEntries((facts || []).map((f) => [String(f.slot && f.slot.label || f.slot).toLowerCase(),
   { status: f.status, value: valueOf(f.value), reasons: reasonsOf(f) }]));
-// the same, with each figure's slot term (the key part of its slot_ref) for matching a case's slot hints
-export const viewWithTerms = (facts) => Object.fromEntries((facts || []).map((f) => [String(f.slot && f.slot.label || f.slot).toLowerCase(),
-  { status: f.status, value: valueOf(f.value), reasons: reasonsOf(f), term: String(f.slot_ref || '').split('#slot:')[1] || (f.slot && f.slot.key) || '' }]));
+// the reply's figures for case scoring: one entry per fact, keyed by its slot_ref (never by label: two facts with one label stay two), with
+// its label and term (the key part of its slot_ref)
+export const viewWithTerms = (facts) => (facts || []).map((f, i) => [String(f.slot_ref || `#${i}`) + (f.fact_ref && f.fact_ref !== f.slot_ref ? '|' + f.fact_ref : '') + `@${i}`,
+  { label: String(f.slot && f.slot.label || f.slot || ''), status: f.status, value: valueOf(f.value), reasons: reasonsOf(f),
+    term: String(f.slot_ref || '').split('#slot:')[1] || (f.slot && f.slot.key) || '' }]);
 export const proposalsOf = (facts) => (facts || []).flatMap((x) => ((x.confirmation || {}).proposed || [])
   .filter((c) => (c.extractor || {}).kind === 'model' && c.verification === 'proposed'));
 
@@ -125,15 +163,21 @@ export const decisionBody = (c, decision) => ({ project: 'main', slot: c.slot, c
 
 // a hosted run covers the hosted-only rows only when its result file matches its pinned sha256, every one of those rows PASSED there, and it
 // ran the same app (commit and version from its build manifest pin) as this run
-export const hostedCoverage = (bytes, pinnedSha, sha256, rowIds, ours) => {
+export const hostedCoverage = (bytes, pinnedSha, sha256, rowIds, ours, committedSha) => {
   if (!bytes) return 'no hosted result file (AA_HOSTED_RESULT)';
   if (!/^[0-9a-f]{64}$/.test(String(pinnedSha || ''))) return 'no pinned sha256 of the hosted result (AA_HOSTED_RESULT_SHA256)';
+  if (!/^[0-9a-f]{64}$/.test(String(committedSha || ''))) return 'no hosted result digest committed in rows.json (hosted_result_sha256)';
+  if (pinnedSha !== committedSha) return 'the hosted result digest given to the run is not the committed one';
   if (sha256(bytes) !== pinnedSha) return 'the hosted result does not match its pinned sha256';
   let r; try { r = JSON.parse(Buffer.from(bytes).toString('utf8')); } catch { return 'the hosted result is not JSON'; }
+  if (r.mode !== 'qualify') return `the hosted run was not a qualify run (${r.mode})`;
+  if (!['replay', 'live'].includes(r.model)) return `the hosted run used the ${r.model} model`;
+  if (!['QUALIFIED', 'QUALIFIED_EXCEPT_LIVE_GATE'].includes(r.verdict)) return `the hosted run's verdict is ${r.verdict}`;
+  const ids = (r.results || []).map((x) => x.id); if (new Set(ids).size !== ids.length) return 'the hosted result lists a row more than once';
   for (const id of rowIds) { const row = (r.results || []).find((x) => x.id === id); if (!row || row.status !== 'PASS') return `${id} did not pass in the hosted run`; }
   const theirs = ((r.builds || {}).production || {}).pinned || {};
-  if (!ours || !ours.commit || theirs.commit !== ours.commit || theirs.version !== ours.version)
-    return `the hosted run is another app (commit ${theirs.commit}, version ${theirs.version}; here ${ours && ours.commit}, ${ours && ours.version})`;
+  const same = ours && typeof ours.commit === 'string' && ours.commit && typeof ours.version === 'string' && ours.version && theirs.commit === ours.commit && theirs.version === ours.version;
+  if (!same) return `the hosted run is not the same app (commit ${theirs.commit}, version ${theirs.version}; here ${ours && ours.commit}, ${ours && ours.version})`;
   return '';
 };
 

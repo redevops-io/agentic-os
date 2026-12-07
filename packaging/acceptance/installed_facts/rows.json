@@ -108,5 +108,7 @@
  "replay_manifest_sha256": null,
  "replay_manifest_sha256_why": "The manifest digest of P5's recorded replay (identity fields and records, lib.mjs replayManifestDigest), committed here once P5 publishes the recordings; AA_MODEL_REPLAY_MANIFEST must equal it in qualify.",
  "guard_decline_codes": [],
- "guard_decline_codes_why": "Refusal codes of the card route that mean the app declines to offer a confirmation for a guarded figure. None is named by P3a yet: only can_decide false counts."
+ "guard_decline_codes_why": "Refusal codes of the card route that mean the app declines to offer a confirmation for a guarded figure. None is named by P3a yet: only can_decide false counts.",
+ "hosted_result_sha256": null,
+ "hosted_result_sha256_why": "The sha256 of the hosted run's result.json that covers the hosted-only rows, committed here once that run exists; AA_HOSTED_RESULT_SHA256 must equal it."
 }

@@ -23,7 +23,8 @@
      "can't be determined",
      "indeterminate",
      "not determinable"
-    ]
+    ],
+    "slot": "Monthly Fee"
    }
   ],
   "figures": [],

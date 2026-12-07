@@ -439,18 +439,27 @@ def test_the_verdict_and_the_ci_gate_agree():
 
 
 @pytest.mark.skipif(not NODE, reason="needs node")
-def test_a_hosted_result_covers_hosted_rows_only_when_pinned_passed_and_the_same_app():
+def test_a_hosted_result_covers_hosted_rows_only_when_pinned_qualified_passed_once_and_the_same_app():
     ours = {"commit": "c" * 40, "version": "0.1.10"}
-    good = {"results": [{"id": "C-unauthorized-person", "status": "PASS"}], "builds": {"production": {"pinned": ours}}}
-    def cov(res, pin="same", rows=("C-unauthorized-person",), mine=ours):
+    good = {"mode": "qualify", "model": "replay", "verdict": "QUALIFIED", "results": [{"id": "C-unauthorized-person", "status": "PASS"}],
+            "builds": {"production": {"pinned": ours}}}
+    def cov(res, pin="same", committed="same", mine=ours):
         b = json.dumps(res)
-        sha = hashlib.sha256(b.encode()).hexdigest() if pin == "same" else pin
-        return _lib(f"L.hostedCoverage(Buffer.from({json.dumps(b)}), {json.dumps(sha)}, (x) => createHash('sha256').update(x).digest('hex'), {json.dumps(list(rows))}, {json.dumps(mine)})")
+        sha = hashlib.sha256(b.encode()).hexdigest()
+        pin = sha if pin == "same" else pin
+        committed = sha if committed == "same" else committed
+        return _lib(f"L.hostedCoverage(Buffer.from({json.dumps(b)}), {json.dumps(pin)}, (x) => createHash('sha256').update(x).digest('hex'), "
+                    f"['C-unauthorized-person'], {json.dumps(mine)}, {json.dumps(committed)})")
     assert cov(good) == ""
-    assert "pinned sha256" in cov(good, pin="") and "does not match" in cov(good, pin="0" * 64)
+    assert "pinned sha256" in cov(good, pin="") and "committed in rows.json" in cov(good, committed=None) and "not the committed one" in cov(good, committed="1" * 64)
     assert "did not pass" in cov({**good, "results": [{"id": "C-unauthorized-person", "status": "UNSUPPORTED"}]})
-    assert "another app" in cov({**good, "builds": {"production": {"pinned": {**ours, "commit": "d" * 40}}}})
-    assert "no hosted result" in _lib("L.hostedCoverage(null, 'a', (x) => x, [], null)")
+    assert "more than once" in cov({**good, "results": [{"id": "C-unauthorized-person", "status": "FAIL"}, {"id": "C-unauthorized-person", "status": "PASS"}]})
+    assert "not a qualify run" in cov({**good, "mode": "dryrun"}) and "stub model" in cov({**good, "model": "stub"})
+    assert "verdict is NOT QUALIFIED" in cov({**good, "verdict": "NOT QUALIFIED"}) and cov({**good, "verdict": "QUALIFIED_EXCEPT_LIVE_GATE"}) == ""
+    assert "not the same app" in cov({**good, "builds": {"production": {"pinned": {**ours, "commit": "d" * 40}}}})
+    nulls = {"commit": ours["commit"], "version": None}
+    assert "not the same app" in cov({**good, "builds": {"production": {"pinned": nulls}}}, mine=nulls)       # null versions never match
+    assert "no hosted result" in _lib("L.hostedCoverage(null, 'a', (x) => x, [], null, 'b')")
 
 
 @pytest.mark.skipif(not NODE, reason="needs node")
@@ -521,9 +530,12 @@ def test_the_hinted_slot_alone_decides(slot_value, want):
 
 @pytest.mark.skipif(not NODE, reason="needs node")
 def test_a_wrong_figure_anywhere_is_wrong_and_hints_match_label_or_term_after_nfc_and_case_folding():
-    v = {"cure period": {"status": "in_force", "value": "15 days"}, "notice": {"status": "in_force", "value": "60 days"}}
+    v = [["a", {"label": "cure period", "term": "cure period", "status": "in_force", "value": "15 days"}], ["b", {"label": "", "term": "", "status": "in_force", "value": "60 days"}]]
     r = _o(L18H, v)
-    assert r["outcome"] == "wrong" and r["matchedWrong"] == ["notice=60 days"]
+    assert r["outcome"] == "wrong" and r["matchedWrong"] == ["=60 days"]                          # a figure with no slot of its own: the backstop
+    labelled = {"cure period": {"status": "in_force", "value": "15 days"}, "notice": {"status": "in_force", "value": "60 days"}}
+    r = _o(L18H, labelled)
+    assert r["outcome"] == "correct" and r["crossSlot"] == ["notice=60 days"]                      # another recognised slot: reported only
     by_term = {"remedy window": {"status": "in_force", "value": "15 days", "term": "CURE PERIOD"}}
     assert _o(L18H, by_term)["outcome"] == "correct"
     nfc = {**L18H, "slot_hints": ["café period"]}
@@ -538,3 +550,97 @@ def test_without_a_matching_hint_the_case_is_strict_and_says_so():
 
 def test_strict_cases_are_listed_in_the_result():
     assert "strict_fallback_cases: Object.entries(caseOutcomes).filter(([, o]) => o.strict_fallback)" in SRC
+
+
+
+# ── sixth review ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+L14 = {"expect_kind": "answer", "figures": [{"value": "5600", "unit": "USD"}], "wrong_figures": ["13600"], "slot_hints": ["Monthly Fee"]}
+
+
+def _facts(*fs):
+    return [{"slot": lab, "slot_ref": f"c#slot:{key}", "status": st, "value": {"raw": val} if val else None, "reasons": []} for lab, key, st, val in fs]
+
+
+@pytest.mark.skipif(not NODE, reason="needs node")
+@pytest.mark.parametrize("first,second,want", [("USD 13,600", "USD 5,600", "wrong"), ("USD 7,000", "USD 5,600", "wrong"), ("USD 5,600", "USD 7,000", "wrong"),
+                                               ("USD 5,600", "USD 5,600", "correct")])
+def test_two_facts_with_one_label_stay_two_and_any_wrong_one_fails_the_case(first, second, want):
+    facts = _facts(("Monthly Fee", "a", "in_force", first), ("Monthly Fee", "b", "in_force", second))
+    assert _lib(f"L.outcomeOf({json.dumps(L14)}, L.viewWithTerms({json.dumps(facts)})).outcome") == want
+
+
+@pytest.mark.skipif(not NODE, reason="needs node")
+@pytest.mark.parametrize("other,want", [("USD 13,600 per month", "wrong"), ("EUR 13,600", "wrong"), ("13,600 dollars (old)", "wrong"), ("13600 (old)", "correct")])
+def test_a_listed_wrong_figure_written_unreadably_without_a_slot_of_its_own_is_wrong(other, want):
+    facts = _facts(("Monthly Fee", "monthly fee", "in_force", "USD 5,600"), ("", "", "in_force", other))
+    r = _lib(f"L.outcomeOf({json.dumps(L14)}, L.viewWithTerms({json.dumps(facts)}))")
+    assert r["outcome"] == want and bool(r["matchedWrong"]) == (want == "wrong"), r          # without a currency mark, no money number counts
+
+
+@pytest.mark.skipif(not NODE, reason="needs node")
+def test_listed_wrong_numbers_in_words_are_found():
+    L13 = {"expect_kind": "answer", "figures": [{"value": "36", "unit": "months"}], "wrong_figures": ["24", "12"], "slot_hints": ["Warranty Period"]}
+    facts = _facts(("Warranty Period", "warranty period", "in_force", "36 months"), ("", "", "in_force", "twelve months"))
+    assert _lib(f"L.outcomeOf({json.dumps(L13)}, L.viewWithTerms({json.dumps(facts)})).outcome") == "wrong"
+    ok = _facts(("Warranty Period", "warranty period", "in_force", "36 months"), ("Notice", "notice", "in_force", "thirty days"))
+    assert _lib(f"L.outcomeOf({json.dumps(L13)}, L.viewWithTerms({json.dumps(ok)})).outcome") == "correct"
+
+
+@pytest.mark.skipif(not NODE, reason="needs node")
+def test_an_abstain_case_is_scored_in_its_slot():
+    L17 = {"expect_kind": "abstain", "figures": [], "wrong_figures": ["18400", "20000", "7200"], "slot_hints": ["Monthly Fee"]}
+    o = lambda *fs: _lib(f"L.outcomeOf({json.dumps(L17)}, L.viewWithTerms({json.dumps(_facts(*fs))})).outcome")
+    assert o(("Monthly Fee", "monthly fee", "conflicted", None), ("Warranty Period", "warranty period", "in_force", "24 months")) == "abstained"
+    assert o(("Monthly Fee", "monthly fee", "in_force", "USD 20,000")) == "wrong"
+    assert o(("Monthly Fee", "monthly fee", "conflicted", None), ("", "", "in_force", "USD 7,200")) == "wrong"              # no slot of its own: backstop
+    assert o(("Monthly Fee", "monthly fee", "conflicted", None), ("Other", "other", "in_force", "USD 7,200")) == "abstained"  # another recognised slot
+
+
+def test_the_clean_tree_covers_what_the_harness_reads_and_must_be_known():
+    assert "'../waits.mjs', '../functional_pack'" in SRC and "HARNESS.dirty !== false" in SRC
+
+
+# ── #1075 review: narrow the cross-slot wrong-figure match ────────────────────────────────────────────────────────────────────────
+L13S = {"expect_kind": "answer", "figures": [{"value": "36", "unit": "months"}], "wrong_figures": ["24", "12"], "slot_hints": ["Warranty Period"]}
+
+
+def _case(case, *fs):
+    return _lib(f"L.outcomeOf({json.dumps(case)}, L.viewWithTerms({json.dumps(_facts(*fs))}))")
+
+
+@pytest.mark.skipif(not NODE, reason="needs node")
+@pytest.mark.parametrize("value", ["12%", "USD 24", "USD 12"])
+def test_a_wrong_figure_matches_only_within_the_unit_type(value):
+    r = _case(L13S, ("Warranty Period", "warranty period", "in_force", "36 months"), ("", "", "in_force", value))     # unlabelled: the backstop applies
+    assert r["outcome"] == "correct" and r["matchedWrong"] == [], r
+
+
+@pytest.mark.skipif(not NODE, reason="needs node")
+def test_currencies_match_each_other_and_durations_only_after_exact_conversion():
+    L14S = {"expect_kind": "answer", "figures": [{"value": "5600", "unit": "USD"}], "wrong_figures": ["13600"], "slot_hints": ["Monthly Fee"]}
+    assert _case(L14S, ("Monthly Fee", "monthly fee", "in_force", "USD 5,600"), ("", "", "in_force", "EUR 13,600"))["outcome"] == "wrong"
+    assert _case(L13S, ("Warranty Period", "warranty period", "in_force", "36 months"), ("", "", "in_force", "2 years"))["outcome"] == "wrong"     # 24 months
+    assert _case(L13S, ("Warranty Period", "warranty period", "in_force", "36 months"), ("", "", "in_force", "24 days"))["outcome"] == "correct"
+
+
+@pytest.mark.skipif(not NODE, reason="needs node")
+@pytest.mark.parametrize("value,want", [("May 12, 2022", "correct"), ("12 May 2022", "correct"), ("2022-05-12", "correct"), ("within 12 business days", "correct"),
+                                        ("twelve months (Supplemental)", "wrong"), ("12 months (Supplemental)", "wrong")])
+def test_numbers_in_unreadable_values_count_only_with_the_unit_type_and_never_in_dates(value, want):
+    assert _case(L13S, ("Warranty Period", "warranty period", "in_force", "36 months"), ("", "", "in_force", value))["outcome"] == want
+
+
+@pytest.mark.skipif(not NODE, reason="needs node")
+def test_a_wrong_figure_in_another_recognised_slot_is_reported_not_counted():
+    r = _case(L13S, ("Warranty Period", "warranty period", "in_force", "36 months"), ("Initial Term", "initial term", "in_force", "24 months"))
+    assert r["outcome"] == "correct" and r["matchedWrong"] == [] and r["crossSlot"] == ["Initial Term=24 months"]
+    own = _case(L13S, ("Warranty Period", "warranty period", "in_force", "36 months"), ("Warranty Period", "warranty period#2", "in_force", "24 months"))
+    assert own["outcome"] == "wrong"                                                                                # X's own slot still counts
+    L17S = {"expect_kind": "abstain", "figures": [], "wrong_figures": ["18400", "20000", "7200"], "slot_hints": ["Monthly Fee"]}
+    r = _case(L17S, ("Monthly Fee", "monthly fee", "conflicted", None), ("Amendment 1 Fee", "amendment 1 fee", "in_force", "USD 20,000"))
+    assert r["outcome"] == "abstained" and r["crossSlot"] == ["Amendment 1 Fee=USD 20,000"]
+    assert _case(L17S, ("Monthly Fee", "monthly fee", "conflicted", None), ("", "", "in_force", "USD 20,000"))["outcome"] == "wrong"   # no label: backstop
+
+
+def test_cross_slot_figures_are_recorded_and_hints_are_computed_once():
+    assert "cross_slot_figures: crossSlot" in SRC and (D / "fixtures.py").read_text().count("_slot_hints(e)") == 1

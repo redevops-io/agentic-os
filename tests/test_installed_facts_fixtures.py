@@ -323,3 +323,5 @@ def test_the_public_cases_name_the_slot_of_their_figure(fx, tmp_path):
     assert m["public-L13"]["slot_hints"] == ["Warranty Period"] and m["public-L14"]["slot_hints"] == ["Monthly Fee"]
     assert m["public-L15"]["slot_hints"] == ["Liability Cap"] and m["public-L16"]["slot_hints"] == ["Monthly Fee"]
     assert m["public-L18"]["slot_hints"] == ["cure period"]                                   # no explicit slot: its phrase is the clause term
+    assert m["public-L17"]["slot_hints"] == ["Monthly Fee"]
+    assert {m[f"public-L{n}"]["slot_hints_from"] for n in (13, 14, 15, 16, 17)} == {"slot"} and m["public-L18"]["slot_hints_from"] == "phrases"
