@@ -74,8 +74,12 @@ class Rendered:
                 "unavailable": self.unavailable}
 
     def resolution(self) -> Dict[str, Any]:
-        """The envelope forwarded unchanged, with the server's verdicts attached (what the UI renders from)."""
-        return {"envelope": self.envelope, "verdicts": self.verdicts}
+        """The envelope (aos.resolution-response/v1), forwarded unchanged: reply ``resolution``."""
+        return self.envelope
+
+    def verdict(self) -> Dict[str, Any]:
+        """The server's present() verdicts on it: reply ``verdict`` = {withheld_all, facts: {fact_ref: {presentable, reasons, resolution_version}}}."""
+        return self.verdicts or {"withheld_all": self.unavailable or "malformed", "facts": {}}
 
 
 def _file(path: str) -> str:
@@ -265,7 +269,7 @@ def _current_binding(f: Any, v: Any, texts: Dict[Any, str]) -> Optional[str]:
     """The binding recomputed from the CURRENT evidence the confirmation rests on, after verifying that evidence against its source: the
     document as indexed now has the evidence's content version (sha256 of its text) and the span re-grounds in it. None: it does not."""
     import hashlib
-    from runtime_contracts.graph.analysis import binding_of
+    from .confirmations import rc_binding as binding_of
     d = _decision(v)
     inputs = d.get("inputs") or {}
     value = d.get("value")
@@ -287,6 +291,21 @@ def _current_binding(f: Any, v: Any, texts: Dict[Any, str]) -> Optional[str]:
 
 
 _WHY["confirmation_mismatch"] = "the person's confirmation it rests on is not one this app issued and signed over the current evidence"
+_WHY.update({
+    "confirmation_replayed": "the person's confirmation it rests on was given for something else",
+    "confirmation_revoked": "the person's confirmation it rests on was withdrawn",
+    "confirmation_superseded": "a later decision by a person replaced the confirmation it rests on",
+    "confirmation_unauthorised": "the person who confirmed it was not allowed to decide for this contract",
+})
+
+
+def _confirmation_of(f: Any, binding: Any) -> Optional[Dict[str, Any]]:
+    """The person's confirmation with ``binding`` as the fact's evidence carries it (None: only the binding is known)."""
+    for ev in getattr(f, "evidence", ()) or ():
+        c = getattr(ev, "confirmation", None)
+        if c is not None and getattr(c, "binding", None) == binding:
+            return c.to_dict() if hasattr(c, "to_dict") else None
+    return None
 
 
 def person_confirmation_failures(presented: Any, ctx: Any, texts: Optional[Dict[Any, str]] = None) -> Dict[str, str]:
@@ -305,7 +324,7 @@ def person_confirmation_failures(presented: Any, ctx: Any, texts: Optional[Dict[
                 break
             current = _current_binding(f, v, texts or {}) if f is not None else None
             try:
-                why = CONFIRMATIONS.binding_holds(ref, e.get("ref"), v, current)
+                why = CONFIRMATIONS.binding_holds(ref, e.get("ref"), v, current, confirmation=_confirmation_of(f, e.get("ref")))
             except Exception:                                  # noqa: BLE001 - unreadable or damaged records: nothing rests on them
                 why = "confirmation_mismatch"
             if why:

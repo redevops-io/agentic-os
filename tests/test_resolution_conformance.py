@@ -142,8 +142,7 @@ def random_combination(seed):
 
 def assert_nothing_current_unless_permitted(reply_or_output):
     """The invariant, checked against runtime-contracts' own verdict on the envelope this reply carries."""
-    res = reply_or_output.get("resolution") or {}
-    env = res.get("envelope")
+    env = reply_or_output.get("resolution")
     auth = V.present(env)
     facts = (reply_or_output.get("contract_facts") or {}).get("facts") or []
     for rec in facts:
@@ -258,3 +257,22 @@ def test_no_surface_bypasses_from_response():
         if p.name in ("facts.py", "decision_adapter.py"):
             continue
         assert not re.search(r"decision_adapter\.present\(|validate_resolved", p.read_text(encoding="utf-8")), p.name
+
+
+def test_the_export_carries_what_the_other_surfaces_show(tmp_path, monkeypatch):
+    """POST /api/knowledge/answer-export renders through the same path: same verdict, same figures as Sidekick and the agent."""
+    from agentic_os.knowledge import facts
+    facts.forget_readers()
+    w = DesktopWorld(tmp_path, monkeypatch, apps=True)
+    w.register(w.folder("contracts", FAMILY))
+    assert w.get("/api/desktop").json()["answer_export"] is True
+    ex = w.post("/api/knowledge/answer-export", {"question": Q_ALL}).json()
+    side = w.post("/api/sidekick", {"ctx": {"project": "main"}, "text": Q_ALL}).json()
+    agent = agent_view(w).invoke("knowledge.search", query=Q_ALL)["output"]
+    assert_nothing_current_unless_permitted(ex)
+    pick = lambda r: sorted((f["fact_ref"], f["value"]) for f in r["contract_facts"]["facts"] if f["may_present_value_as_current"])   # noqa: E731
+    assert pick(ex) == pick(side) == pick(agent) and pick(ex)
+    assert ex["verdict"] == side["verdict"] == agent["verdict"]
+    from fastapi.testclient import TestClient
+    from tests._desktop_world import BASE
+    assert TestClient(w.app, base_url=BASE, raise_server_exceptions=False).post("/api/knowledge/answer-export", json={"question": Q_ALL}).status_code in (401, 403)

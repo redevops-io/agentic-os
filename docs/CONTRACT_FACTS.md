@@ -51,8 +51,14 @@ Failures withhold rather than fall back:
 
 `agentic_os.knowledge.facts.from_response(response, verifier_version=...)` is the one entry point; the renderer refuses any resolution
 not made by it. It runs `present()`, and withholds decisions resolved under another verifier than the approved one (`approved_verifier()`,
-the Context Runtime this build ships). Each reply carries the envelope unchanged, with the server's verdicts, at `resolution`:
-`{envelope, verdicts: {withheld_all, facts: {fact_ref: {presentable, reasons, resolution_version}}}}`. Every `line_status`
+the Context Runtime this build ships). Each reply carries the envelope (`aos.resolution-response/v1`) unchanged at `resolution`. The server's verdicts sit at `verdict`:
+`{withheld_all, facts: {fact_ref: {presentable, reasons, resolution_version}}}`. A decision is presented only when three things hold:
+
+* its bound citations label all of its fact's evidence;
+* its applied changes are verified;
+* its displayed `raw` states its value.
+
+`POST /api/knowledge/answer-export {project?, question}` returns the same answer as a record to keep (`answer_export` in `/api/desktop`). Every `line_status`
 row carries `ref`, `fact_ref` and `resolution_version`.
 
 Context Runtime #117, which produces the envelope, is not released. Until it is, `decision_adapter.PRODUCER` is None, and the installed
@@ -129,17 +135,31 @@ text.
 ## Signed confirmations
 
 `binding_of` is a public recipe, so a producer could recompute a binding over altered evidence. The approvals layer therefore signs
-every decision: an approval token of `agentic_os/mission/approval.py`, keyed by the installation's approval secret, over the binding,
-documents, verifier, decision and record id. Whenever a figure rests on a confirmation, every consumer checks five things:
+every decision: an approval token of `agentic_os/mission/approval.py`, keyed by the installation's approval secret and bound to the
+tenant. It covers the binding, documents, verifier, decision, person, time, contract family, approval reference and record id.
 
-* a record issued here carries the binding;
-* its signature verifies;
-* it is the newest decision about the proposal;
-* the binding recomputes from the current evidence, after that evidence is verified against its source (the indexed document's
-  content hash equals the evidence's version, and the span re-grounds);
+One function checks a confirmation: `verify_fact_confirmation` in `agentic_os/mission/approval.py`. The renderer calls it for every
+consumer. `facts.from_response` hands it to runtime-contracts `present(confirmation_verifier=)` when that parameter exists. It passes
+only when all of these hold:
+
+* the signature (`signature_ref`) verifies over the record of exactly this binding, for this tenant;
+* `approval_ref` names that record's approval receipt in the audit log, the receipt is for this binding, and no signed `revoke`
+  names it;
+* the person was authorised for the tenant and the contract family at the confirmation time. On the desktop that means the
+  installation's one person (`local-owner`) deciding for its own tenant; a hosted deployment passes its own authority;
+* it is not a replay: the record is for this fact, by this person at this time, and it is the newest decision about its proposal;
 * it names the decision's documents and verifier.
 
-If any of these fails, the figure is withheld, with `confirmation_mismatch`, `document_changed` or `verifier_changed`.
+Then the binding must also recompute from the current evidence, after that evidence is verified against its source (the indexed
+document's content hash equals the evidence's version, and the span re-grounds).
+
+If any check fails, the figure is withheld with one of these reasons:
+
+* `confirmation_mismatch`, `confirmation_replayed`, `confirmation_revoked`, `confirmation_superseded`;
+* `confirmation_unauthorised`, `document_changed`, `verifier_changed`.
+
+Every binding is computed by runtime-contracts' helper, through `confirmations.rc_binding`, the one place where the recipe is
+called.
 
 ## Fault injection (test builds only)
 

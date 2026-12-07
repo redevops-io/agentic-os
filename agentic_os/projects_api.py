@@ -1477,7 +1477,7 @@ def _knowledge_reply(context: Any, text: str, ctx: Dict[str, Any], provider: Any
         reason = closest.unavailable or "incomplete"
         body = answer.document_text(lead, "From your documents: nothing is quoted.", [*facts_block, *notes])
         return {"text": body, "topic": "Your documents", "grounded": False, "extractive": True, "model_selected": False, "citations": [], "notes": notes,
-                "provenance": answer.provenance("evidence"), "app_state": state, "contract_facts": closest.summary(), "resolved_context": closest.context, "resolution": closest.resolution(),
+                "provenance": answer.provenance("evidence"), "app_state": state, "contract_facts": closest.summary(), "resolved_context": closest.context, "resolution": closest.resolution(), "verdict": closest.verdict(),
                 "contract_facts_withheld": {"reason": reason, "before_any_model_call": True}}
     model, lines = context.knowledge_model()
     # A model only CHOOSES lines of the person's passages (it answers with their numbers; nothing else it writes is read or shown). What the app says about
@@ -1502,7 +1502,7 @@ def _knowledge_reply(context: Any, text: str, ctx: Dict[str, Any], provider: Any
     if facts_block:
         body = body + "\n\n" + "\n".join(facts_block)
     reply = {"text": body, "topic": "Your documents", "grounded": False, "extractive": True, "model_selected": picked, "citations": rendered.citations, "notes": notes,
-             "provenance": answer.provenance(kind), "app_state": state, "contract_facts": rendered.summary(), "resolved_context": rendered.context, "resolution": rendered.resolution(),
+             "provenance": answer.provenance(kind), "app_state": state, "contract_facts": rendered.summary(), "resolved_context": rendered.context, "resolution": rendered.resolution(), "verdict": rendered.verdict(),
              "actions": [{"label": "Where this came from", "kind": "explain", "ref": passages[0].locator or passages[0].source_name}]}
     if picked:
         reply["model_selection"] = {"offered": chosen.offered, "lines": chosen.ids}
@@ -2063,7 +2063,7 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
             """Passages, each line with the status of the contract fact it states, and the resolved facts, over THIS agent's reader scope
             (the registrations the person authorized for it): agentic_os/knowledge/facts.py, rendered by facts_render. A value later documents
             replaced is marked, never presented as current; lines of an incompletely read contract are withheld."""
-            empty = {"passages": [], "facts": [], "contract_facts": None, "resolved_context": None, "resolution": None}
+            empty = {"passages": [], "facts": [], "contract_facts": None, "resolved_context": None, "resolution": None, "verdict": None}
             desktop = getattr(app.state, "desktop_sources", None)
             if desktop is None:
                 return empty
@@ -2076,7 +2076,7 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
             readable = _facts.reader_registrations_for_agent(desktop, default_pid, agent)
             _res, rendered = _render.resolve_and_render(desktop.indexer, readable, query, passages)
             return {"passages": rendered.citations, "facts": rendered.fact_lines, "contract_facts": rendered.summary(),
-                    "resolved_context": rendered.context, "resolution": rendered.resolution()}
+                    "resolved_context": rendered.context, "resolution": rendered.resolution(), "verdict": rendered.verdict()}
 
         def note(self, agent=""):
             desktop = getattr(app.state, "desktop_sources", None)
