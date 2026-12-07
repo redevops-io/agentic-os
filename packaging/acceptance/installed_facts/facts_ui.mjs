@@ -126,11 +126,12 @@ const open = async (url) => {
   if (ctx) await ctx.close().catch(() => { });
   ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, colorScheme: 'light' }); p = await ctx.newPage();
   origin = new URL(url).origin;
-  p.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text().slice(0, 200)); });
-  p.on('pageerror', (e) => consoleErrors.push('pageerror: ' + String(e).slice(0, 200)));
-  const at = origin;                                   // each page reports against its own service; nothing while the service is deliberately down
-  p.on('response', (r) => { if (!svcDown && r.status() >= 500 && r.url().startsWith(at)) failed.push(r.status() + ' ' + new URL(r.url()).pathname); });
-  p.on('requestfailed', (r) => { if (!svcDown && r.url().startsWith(at) && !/aborted/i.test(r.failure()?.errorText || '')) failed.push('request failed ' + new URL(r.url()).pathname + ' ' + (r.failure()?.errorText || '')); });
+  // only the current page counts, and nothing while the service is deliberately down (a page from before a restart still polls the old session)
+  const pg = p, at = origin; const live = () => pg === p && !svcDown;
+  pg.on('console', (m) => { if (live() && m.type() === 'error') consoleErrors.push(m.text().slice(0, 200)); });
+  pg.on('pageerror', (e) => { if (live()) consoleErrors.push('pageerror: ' + String(e).slice(0, 200)); });
+  pg.on('response', (r) => { if (live() && r.status() >= 500 && r.url().startsWith(at)) failed.push(r.status() + ' ' + new URL(r.url()).pathname); });
+  pg.on('requestfailed', (r) => { if (live() && r.url().startsWith(at) && !/aborted/i.test(r.failure()?.errorText || '')) failed.push('request failed ' + new URL(r.url()).pathname + ' ' + (r.failure()?.errorText || '')); });
   // watched only after the navigation: WebKit never reports the document request of a page opened with a #fragment as finished
   await p.goto(url); await p.waitForLoadState('networkidle'); watch(p); svcDown = false; await settled(p, 'the first screen', { quietMs: 500 });
 };
