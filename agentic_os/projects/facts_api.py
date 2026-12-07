@@ -125,9 +125,15 @@ def mount(app: Any, *, backend: Any = None, clock: Optional[Callable[[], str]] =
         if set(body) - {"project", "slot", "candidate", "decision", "digest", "fact_ref", "resolution_version"} or body.get("decision") not in K.DECISIONS:
             raise HTTPException(422, {"error": "invalid", "detail": "body: {project?, slot, candidate, decision: confirm|reject, digest, fact_ref, resolution_version}"})
         slot, candidate, digest = ref(body.get("slot"), "slot"), ref(body.get("candidate"), "candidate"), ref(body.get("digest"), "digest")
+        fact_ref, version = ref(body.get("fact_ref"), "fact_ref"), ref(body.get("resolution_version"), "resolution_version")
+        # first: the submission names the CURRENT decision of this fact (its fact_ref and resolution_version), whatever else it says
+        rec, _texts, _sid, _names = resolution_for(ref(body.get("project", "main"), "project"), slot)
+        if rec is None:
+            raise _refused(404, "not_found", "This figure is not in the documents you can read now.")
+        if fact_ref != rec.get("fact_ref") or version != rec.get("resolution_version"):
+            raise _refused(409, "stale", "This changed since you looked at it. Look at it again before deciding.")
         card = card_for(ref(body.get("project", "main"), "project"), slot, candidate)
         # the card is bound to the decision it was built from: another fact or resolution version is a stale card
-        fact_ref, version = ref(body.get("fact_ref"), "fact_ref"), ref(body.get("resolution_version"), "resolution_version")
         if card["digest"] != digest or fact_ref != card["fact_ref"] or version != card["resolution_version"]:
             raise _refused(409, "stale", "This changed since you looked at it. Look at it again before deciding.")
         decision = K.Decision(person=person.principal, at=now(), decision=body["decision"], slot_ref=slot, candidate_ref=candidate,
