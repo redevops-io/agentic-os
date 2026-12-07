@@ -396,6 +396,13 @@ def fact_approval_ref(receipt_id: str) -> str:
     return FACT_APPROVAL_PREFIX + "".join(_REF_LETTERS["0123456789abcdef".index(ch)] for ch in str(receipt_id).lower())
 
 
+def fact_signature_ref(approval_token: str) -> str:
+    """The signature reference a confirmation carries (``HumanConfirmation.signature_ref``): the approvals layer's token for the record,
+    named by its SHA-256, digit-free (one letter per hex digit). The token itself stays with the record; a consumer verifies the token."""
+    digest = hashlib.sha256(str(approval_token or "").encode("utf-8")).hexdigest()
+    return "fact-signature-" + "".join(_REF_LETTERS["0123456789abcdef".index(ch)] for ch in digest)
+
+
 def fact_approval_receipt(approval_ref: str) -> "str | None":
     """The audit receipt id :func:`fact_approval_ref` encoded (None: not such a reference)."""
     if not isinstance(approval_ref, str) or not approval_ref.startswith(FACT_APPROVAL_PREFIX):
@@ -476,7 +483,7 @@ def verify_fact_confirmation(confirmation, *, fact_ref: "str | None", records, t
                     return "verifier_changed"
                 return "confirmation_mismatch"
         sig = c.get("signature_ref")
-        if sig is not None and not (isinstance(sig, str) and hmac.compare_digest(sig, str(hit.get("approval_token") or ""))):
+        if sig is not None and not (isinstance(sig, str) and hmac.compare_digest(sig, fact_signature_ref(hit.get("approval_token") or ""))):
             return "confirmation_mismatch"
         if not _signed(hit, secret, tenant):
             return "confirmation_mismatch"

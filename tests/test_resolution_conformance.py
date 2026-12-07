@@ -143,7 +143,8 @@ def random_combination(seed):
 def assert_nothing_current_unless_permitted(reply_or_output):
     """The invariant, checked against runtime-contracts' own verdict on the envelope this reply carries."""
     env = reply_or_output.get("resolution")
-    auth = V.present(env)
+    from agentic_os.knowledge import facts
+    auth = V.present(env, verifier_version=facts.approved_verifier())
     facts = (reply_or_output.get("contract_facts") or {}).get("facts") or []
     for rec in facts:
         if rec.get("may_present_value_as_current") or rec.get("value") is not None:
@@ -167,11 +168,12 @@ def assert_nothing_current_unless_permitted(reply_or_output):
 
 
 def _run_all_consumers(tmp_path, monkeypatch, mutate):
-    from agentic_os.knowledge import decision_adapter, facts
-    from tests._cr_decisions_standin import producer
+    from agentic_os.knowledge import facts
+    from context_runtime.contracts import context as crx
     facts.forget_readers()
     w, c = _model_world(tmp_path, monkeypatch, '{"lines": ["1.1", "1.2", "1.3", "1.4", "1.5", "2.1", "2.2", "2.3"]}')
-    monkeypatch.setattr(decision_adapter, "PRODUCER", producer(mutate=lambda env: mutate(copy.deepcopy(env))))
+    real = crx.resolve_response
+    monkeypatch.setattr(crx, "resolve_response", lambda *a, **kw: mutate(copy.deepcopy(real(*a, **kw))))   # Context Runtime's answer, altered
     try:
         w.register(w.folder("contracts", FAMILY))
         model = w.post("/api/sidekick", {"ctx": {"project": "main"}, "text": Q_ALL}).json()

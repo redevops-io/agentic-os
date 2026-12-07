@@ -23,40 +23,8 @@ from tests._desktop_world import BASE, DesktopWorld
 
 pytest.importorskip("context_runtime.contracts", reason="needs the projects extra (context-runtime) on Python 3.12+")
 
-from runtime_contracts.graph import EvidenceSpan  # noqa: E402
-from runtime_contracts.graph import models as GM  # noqa: E402
-from runtime_contracts.graph import resolved as RV  # noqa: E402
-from runtime_contracts.graph import x_contracts as X  # noqa: E402
-from runtime_contracts.graph.typed_value import parse_money  # noqa: E402
-
-REG, PATH, SHA = "reg-1", "A2.txt", "b" * 64
-BASE_PATH, BASE_SHA = "B0.txt", "a" * 64
-DOC = "AMENDMENT NO. 2 ...\n\nThe recurring monthly charge is USD 15,000.\n"
-SENTENCE = "The recurring monthly charge is USD 15,000."
-A, B = DOC.index(SENTENCE), DOC.index(SENTENCE) + len(SENTENCE)
-CAND = f"reg:{REG}/{PATH}@{SHA}#p1#c1"
-FAM = "fam:" + "c" * 16
-
-
-def _hash(n: str) -> str:
-    return "rcv1:" + n * 64
-
-
-def _fact(status: str = "unresolved", verification: str = "proposed", sentence: str = SENTENCE):
-    scope = GM.ScopeRef("local", GM.ScopeKind.SESSION_DOCUMENT, REG)
-    reader = X.ReaderScope((scope,))
-    cov = GM.Completeness((GM.CoverageRecord(REG, BASE_SHA, "x-contracts.changes", "complete"),
-                           GM.CoverageRecord(REG, SHA, "x-contracts.changes", "complete")), True)
-    value = parse_money("USD 15,000")
-    loc = f"{PATH}#c{A}-{B}"
-    model = GM.Extractor("model", "qwen-local", "relations-proposer")
-    cand = RV.EvidenceItem(CAND, "candidate", status, "change", scope, REG, SHA, _hash("d"), EvidenceSpan.of_quote(loc, sentence), model,
-                           verification, value)
-    slot = RV.SlotRef(FAM, "monthly fee", "Monthly Fee")
-    f = RV.ResolvedFact(slot, "2026-12-06", status, (cand,), cov, _hash("e"), reader,
-                        alternatives=(RV.Alternative((CAND,), "proposed_only", value),), uncertainty=("proposed_only",))
-    return RV.ResolvedContext(_hash("e"), "2026-12-06", reader, facts=(f,)), slot.ref
-
+from tests.test_fact_confirmation_lifecycle import MSA, SENTENCE, am, fact  # noqa: E402
+from tests._scripted_proposer import proposer, set_value  # noqa: E402
 
 class Fake:
     """Stands in for Context Runtime's person-confirmation API (TODO(P5)): records what it was handed, reports a state per record."""
@@ -82,33 +50,32 @@ class Fake:
 
 @pytest.fixture
 def w(tmp_path, monkeypatch):
+    """The installed app over the real Context Runtime (a scripted model proposes the amendment's Monthly Fee), with a fake backend that
+    records what it is handed."""
     from agentic_os.knowledge import facts
-    world = DesktopWorld(tmp_path, monkeypatch)
+    monkeypatch.setattr(facts, "PROPOSER", proposer(set_value("monthly fee", "USD 15,000")))
+    facts.forget_readers()
+    world = DesktopWorld(tmp_path, monkeypatch, apps=True)
+    world.dir = world.folder("contracts", {"msa.txt": MSA, "a1.txt": am(SENTENCE)})
+    world.register(world.dir)
     world.fake = Fake()
     world.app.state.fact_confirmations = world.fake
-    world.ctx, world.slot = _fact()
-
-    def resolve(indexer, readable, question, passages, **kw):
-        from agentic_os.knowledge import decision_adapter
-        from tests._cr_decisions_standin import producer
-        env = producer()(world.ctx)
-        return facts.from_response(env, verifier_version=facts.approved_verifier(), texts={(REG, PATH): DOC}, context=world.ctx)
-    monkeypatch.setattr(facts, "resolve", resolve)
-    monkeypatch.setattr(facts, "reader_registrations_for_person", lambda *a: [])
-    return world
+    rec = fact(world)
+    world.slot, world.cand = rec["fact_ref"], rec["confirmation"]["proposed"][0]["ref"]
+    yield world
+    facts.forget_readers()
 
 
 def answered(w):
     """How the screen names the answer a card is for: the fact_ref and resolution_version of its verdict (reply.verdict)."""
-    from agentic_os.knowledge import facts
-    res = facts.resolve(None, [], [w.slot], [])
-    v = res.presented.verdict(w.slot) if res.presented is not None else None
-    return {"fact_ref": w.slot, "resolution_version": ((v.decision or {}) if v is not None else {}).get("resolution_version") or "0" * 64}
+    reply = w.post("/api/sidekick", {"ctx": {"project": "main"}, "text": "What Monthly Fee applies?"}).json()
+    v = ((reply.get("verdict") or {}).get("facts") or {}).get(w.slot) or {}
+    return {"fact_ref": w.slot, "resolution_version": v.get("resolution_version") or "0" * 64}
 
 
 def card(w, client=None, **q):
     named = {k: v for k, v in q.items() if k in ("fact_ref", "resolution_version", "as_of", "snapshot_id")}
-    params = {"slot": w.slot, "candidate": CAND, **({} if named else answered(w)), **q}
+    params = {"slot": w.slot, "candidate": w.cand, **({} if named else answered(w)), **q}
     return w.get("/api/knowledge/fact-candidate", client, params=params)
 
 
@@ -116,7 +83,7 @@ def decide(w, decision="confirm", digest=None, client=None, csrf=None, **extra):
     c = card(w).json()
     d = digest if digest is not None else c.get("digest", "0" * 64)
     bound = {"fact_ref": c.get("fact_ref") or w.slot, "resolution_version": c.get("resolution_version") or "0" * 64}
-    return w.post("/api/knowledge/fact-candidate/decision", {"slot": w.slot, "candidate": CAND, "decision": decision, "digest": d, **bound, **extra},
+    return w.post("/api/knowledge/fact-candidate/decision", {"slot": w.slot, "candidate": w.cand, "decision": decision, "digest": d, **bound, **extra},
                   client, csrf)
 
 
@@ -124,11 +91,12 @@ def test_the_card_shows_the_sentence_document_slot_value_model_verifier_and_chec
     r = card(w)
     assert r.status_code == 200, r.text
     c = r.json()
-    assert c["sentence"] == SENTENCE and c["file"] == PATH and c["slot"] == "Monthly Fee" and c["value"] == "USD 15,000"
-    assert c["model"] == {"kind": "model", "id": "qwen-local", "version": "relations-proposer"} and c["verification"] == "proposed"
-    assert "verifier" in c and c["checks"]["status"] == "unresolved" and c["checks"]["uncertainty"] == ["proposed_only"]
-    # the documents the decision was resolved from (its inputs), and the decision it is bound to
-    assert c["documents"] == [SHA] and len(c["digest"]) == 64 and c["can_decide"] is True
+    assert SENTENCE in c["sentence"] and c["file"] == "a1.txt" and c["slot"].casefold() == "monthly fee" and c["value"] == "USD 15,000"
+    assert c["model"]["kind"] == "model" and c["verification"] == "proposed"
+    assert c["verifier"]["version"] == "verifier-qc" and c["checks"]["status"] == "unresolved"
+    assert "proposed_only" in c["checks"]["uncertainty"] and c["binding"] == c["shown"]["binding"]
+    # the family documents the card binds, and the decision it is bound to
+    assert len(c["documents"]) == 2 and len(c["digest"]) == 64 and c["can_decide"] is True
     assert c["fact_ref"] == w.slot and len(c["resolution_version"]) == 64
 
 
@@ -138,7 +106,7 @@ def test_a_decision_records_the_session_person_and_the_servers_time_never_the_bo
     r = decide(w)
     assert r.status_code == 200, r.text
     [d] = w.fake.decisions
-    assert d.person == "local-owner" and d.decision == "confirm" and d.card["sentence"] == SENTENCE
+    assert d.person == "local-owner" and d.decision == "confirm" and SENTENCE in d.card["sentence"]
     at = _dt.datetime.strptime(d.at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=_dt.timezone.utc)
     assert before <= at <= _dt.datetime.now(_dt.timezone.utc)
     assert r.json()["record"]["binding"] == d.digest == card(w).json()["digest"]
@@ -150,19 +118,17 @@ def test_reject_is_recorded_too(w):
 
 
 def test_a_digest_that_is_not_the_current_card_is_refused(w):
-    shown = card(w).json()["digest"]
-    w.ctx, w.slot = _fact()                                         # same figure, but the context moved on (a new snapshot) ...
-    w.ctx = RV.ResolvedContext(_hash("f"), w.ctx.as_of, w.ctx.reader_scope, facts=())  # ... and the figure is gone
-    assert decide(w, digest=shown).status_code == 404
-    w.ctx, w.slot = _fact()
     r = decide(w, digest="0" * 64)
     assert r.status_code == 409 and r.json()["detail"]["code"] == "stale" and not w.fake.decisions
 
 
 def test_only_a_model_proposal_of_a_withheld_figure_can_be_decided(w):
-    assert card(w, candidate="reg:other#x").json()["detail"]["code"] == "not_a_candidate"
-    w.ctx, _ = _fact(sentence="something else entirely")                 # the sentence no longer re-grounds in the indexed document
-    assert card(w).json()["detail"]["code"] == "not_grounded"
+    assert card(w, candidate="reg:other#x", **answered(w)).json()["detail"]["code"] == "not_a_candidate"
+    other = next(f for f in w.post("/api/sidekick", {"ctx": {"project": "main"}, "text": "What Late Fee applies?"}).json()["contract_facts"]["facts"]
+                 if f["slot_ref"].endswith("#slot:late fee"))
+    r = w.get("/api/knowledge/fact-candidate", params={"slot": other["fact_ref"], "candidate": w.cand, "fact_ref": other["fact_ref"],
+                                                       "resolution_version": other["resolution_version"]})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "not_awaiting_confirmation"   # a figure in force waits for nobody
 
 
 def test_records_are_read_back_with_the_backends_state_and_nothing_else(w):
@@ -170,7 +136,7 @@ def test_records_are_read_back_with_the_backends_state_and_nothing_else(w):
     w.fake.state = "invalidated"
     rows = w.get("/api/knowledge/fact-confirmations", params=[("slot", w.slot)]).json()["records"]
     # stamped against the CURRENT decision of the fact (what the screen shows now); the version it was decided at is history
-    assert rows == [{"slot_ref": w.slot, "candidate_ref": CAND, "decision": "confirm", "person": "local-owner", "at": rows[0]["at"],
+    assert rows == [{"slot_ref": w.slot, "candidate_ref": w.cand, "decision": "confirm", "person": "local-owner", "at": rows[0]["at"],
                      "state": "invalidated", "reason": "document_changed", "fact_ref": w.slot,
                      "resolution_version": answered(w)["resolution_version"], "decided_at_resolution_version": None}]
 
@@ -179,7 +145,7 @@ def test_records_are_read_back_with_the_backends_state_and_nothing_else(w):
 def test_without_the_persons_session_every_route_is_refused(w):
     bare = TestClient(w.app, base_url=BASE, raise_server_exceptions=False)
     assert card(w, bare).status_code in (401, 403)
-    r = bare.post("/api/knowledge/fact-candidate/decision", json={"slot": w.slot, "candidate": CAND, "decision": "confirm", "digest": "0" * 64})
+    r = bare.post("/api/knowledge/fact-candidate/decision", json={"slot": w.slot, "candidate": w.cand, "decision": "confirm", "digest": "0" * 64})
     assert r.status_code in (401, 403)
     assert bare.get("/api/knowledge/fact-confirmations", params=[("slot", w.slot)]).status_code in (401, 403)
     assert not w.fake.decisions
@@ -193,7 +159,7 @@ def test_a_connected_agent_cannot_confirm_with_its_token(w):
     agent = w.connect_agent(["projects.read", "knowledge.read"])          # the most an agent can be given here
     c = TestClient(w.app, base_url=BASE, raise_server_exceptions=False)
     r = c.post("/api/knowledge/fact-candidate/decision", headers={"Authorization": f"Bearer {agent.token}"},
-               json={"slot": w.slot, "candidate": CAND, "decision": "confirm", "digest": card(w).json()["digest"]})
+               json={"slot": w.slot, "candidate": w.cand, "decision": "confirm", "digest": card(w).json()["digest"]})
     assert r.status_code in (401, 403) and not w.fake.decisions
     out = agent.invoke("knowledge.confirm_fact_candidate")                              # no such capability on the agent surface
     assert out.get("status") != "ok" and not w.fake.decisions
@@ -239,7 +205,7 @@ def test_the_backend_is_local_where_the_app_keeps_records(tmp_path):
 
 
 def test_a_card_names_the_answer_it_is_for_and_a_stale_one_is_refused(w):
-    assert w.get("/api/knowledge/fact-candidate", None, params={"slot": w.slot, "candidate": CAND}).status_code == 422
+    assert w.get("/api/knowledge/fact-candidate", None, params={"slot": w.slot, "candidate": w.cand}).status_code == 422
     good = answered(w)
     assert card(w, **good).status_code == 200
     stale = dict(good, resolution_version=("0" if good["resolution_version"][0] != "0" else "1") + good["resolution_version"][1:])

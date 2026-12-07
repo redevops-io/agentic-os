@@ -123,11 +123,10 @@ def test_a_citation_of_a_chosen_line_is_the_line_exactly_and_marks_where_it_skip
     from runtime_contracts.graph import x_contracts as X
     from runtime_contracts.graph.resolved import ResolvedContext
     from agentic_os.knowledge import facts, facts_render
-    ctx = ResolvedContext("rcv1:" + "0" * 64, "2026-12-06", X.ReaderScope((ScopeRef("local", ScopeKind.SESSION_DOCUMENT, "r"),)))
-    from agentic_os.knowledge import decision_adapter
-    from tests._cr_decisions_standin import producer
-    env = producer()(ctx)                                        # a valid response with no contract fact in it
-    res = facts.from_response(env, context=ctx)
+    ctx = ResolvedContext("rcv1:" + "0" * 64, "2026-12-06", X.ReaderScope((ScopeRef("local", ScopeKind.SESSION_DOCUMENT, "r"),)), analysis=())
+    from context_runtime.contracts import resolution_response
+    env = resolution_response(ctx)                               # Context Runtime's valid response with no contract fact in it
+    res = facts.from_response(env, verifier_version=facts.approved_verifier(), context=ctx)
     [c] = facts_render.render(res, ps, {1: lines}).citations
     assert c["passage"] == "alpha one\n\n[...]\n\ngamma three\n\ndelta four" and c["excerpt"] is True and c["lines"] == ["1.1", "1.3", "1.4"]
     whole = facts_render.render(res, ps, {1: answer.lines_of(ps[0])}).citations[0]

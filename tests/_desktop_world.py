@@ -65,14 +65,6 @@ class DesktopWorld:
         # document answers are off for people until their qualification passes (agentic_os/knowledge/facts.py); the tests qualify them, so they turn
         # them on unless a test asks for the shipped default (env={"AGENTIC_OS_DOCUMENT_ANSWERS": "0"})
         monkeypatch.setenv("AGENTIC_OS_DOCUMENT_ANSWERS", "1")
-        # Context Runtime #117 (the authoritative decision per fact) is not released: these tests stand it in with runtime-contracts #55's
-        # own producer functions (tests/_cr_decisions_standin.py). Production has none and withholds every answer.
-        try:
-            from agentic_os.knowledge import decision_adapter
-            from tests._cr_decisions_standin import producer
-            monkeypatch.setattr(decision_adapter, "PRODUCER", producer())
-        except ImportError:                                     # no context-runtime / resolution contract here: answers are withheld
-            pass
         for k, v in (env or {}).items():
             monkeypatch.setenv(k, v)
         self.mp = monkeypatch

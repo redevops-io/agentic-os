@@ -67,7 +67,7 @@ file belongs to exactly one row). This schedule states the owner's intent; it do
 | B3 | third-party texts kept verbatim in this repository | category 3: their own licences | `packaging/notices/texts/`, `docs/legal/sources/`, `packaging/ui-artifacts/` (the React, ReactDOM and scheduler part is MIT) |
 | B4 | the standard licence texts | the FSF text of the GNU AGPL version 3 and the Commons Clause v1.0 text, unchanged | `LICENSE`, `LICENSE-COMMONS-CLAUSE` |
 
-**Schedule C: separate repositories whose code the artifacts contain.** `runtime-contracts` (v0.3.19; on this branch, interim: PR #55 commit 45522fe1), `discovery-runtime` (v0.1.25), `context-runtime` (v0.6.0, owner decision D-A2),
+**Schedule C: separate repositories whose code the artifacts contain.** `runtime-contracts` (v0.3.19; on this branch, interim: PR #55 commit eb10e31e), `discovery-runtime` (v0.1.28), `context-runtime` (interim: PR #117 commit 509ff34f, owner decision D-A2),
 `redevops-connectors` (v0.1.1) and `knowledge-frontier` (v0.2.1) are pinned in `packaging/git-pins.json`. Each declares its own licence in
 its own repository (the inventory lists what each declares). The statement in section 1 is not a statement about them, and cannot supply a
 licence file that a pinned tag lacks (`[OWNER DECISION D-LIC-2]`). The v0.1.1 and v0.2.1 tags are the earlier pinned tags plus licence files only (AGPL-3.0-or-later with the Commons Clause, as the owner stated for D-LIC-2); they exist in the workspace mirror and must be pushed to the public repositories before a binary is distributed.

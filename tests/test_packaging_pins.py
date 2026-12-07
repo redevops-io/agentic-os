@@ -62,16 +62,16 @@ def test_pyproject_git_dependencies_are_tag_pinned_not_branch_pinned():
     git = [d for d in built if "git+" in d]
     assert git, "no git dependencies found"
     interim = {p["name"]: p["commit"] for p in json.loads((PK / "git-pins.json").read_text())["dependencies"] if p.get("unreleased")}
-    assert set(interim) <= {"runtime-contracts"}             # the ONE interim commit pin (runtime-contracts PR #55); verify-pins refuses it for a release
+    assert set(interim) <= {"runtime-contracts", "context-runtime"}   # the interim commit pins (runtime-contracts #55, context-runtime #117); verify-pins refuses them for a release
     for d in git:
-        if any(d.startswith(n + " @") and d.endswith("@" + c) for n, c in interim.items()):
+        if any(d.startswith(n + " @") and d.split(";")[0].strip().endswith("@" + c) for n, c in interim.items()):
             continue
         assert re.search(r"@v\d+\.\d+\.\d+(\s*;\s*python_version\s*>=\s*'3\.12')?$", d), f"{d} is not pinned to a release tag"
     text = " ".join(git)
     # the converged trunk follows origin/main's first-party pins (the RC line's v0.3.4 / v0.1.0 are superseded; packaging/PINS.md)
-    assert "runtime-contracts.git@45522fe18a86b421df6286043533f70292c97048" in text     # INTERIM: runtime-contracts PR #55 head
-    assert "discovery-runtime.git@v0.1.25" in text
-    assert "context-runtime.git@v0.6.0" in text
+    assert "runtime-contracts.git@eb10e31e448c0d33982e71541f564a9d8c82e26d" in text     # INTERIM: runtime-contracts PR #55 head
+    assert "discovery-runtime.git@v0.1.28" in text
+    assert "context-runtime.git@509ff34f9db11225c638344da75dd480ee32d85d" in text     # INTERIM: context-runtime PR #117 head
     assert "knowledge-frontier.git@v0.2.1" in text
     assert "redevops-connectors.git@v0.1.1" in text
     assert "redevops-connectors.git@main" not in (ROOT / "pyproject.toml").read_text()
@@ -80,14 +80,13 @@ def test_pyproject_git_dependencies_are_tag_pinned_not_branch_pinned():
 def test_git_pins_record_tag_object_and_commit():
     pins = {p["name"]: p for p in json.loads((PK / "git-pins.json").read_text())["dependencies"]}
     assert pins["redevops-connectors"]["commit"] == "4358493c8c58c75bc7dd2c29bd12df7be5eccb0f"
-    assert pins["runtime-contracts"]["commit"] == "45522fe18a86b421df6286043533f70292c97048"
+    assert pins["runtime-contracts"]["commit"] == "eb10e31e448c0d33982e71541f564a9d8c82e26d"
     assert pins["runtime-contracts"]["unreleased"] and pins["runtime-contracts"]["tag"] == ""          # INTERIM (PR #55): not releasable
-    assert pins["discovery-runtime"]["tag"] == "v0.1.25"
-    assert pins["discovery-runtime"]["tag_object"] == "817cd238831912d4a6dbd8ed0e2ab6a133e1024a"
-    assert pins["discovery-runtime"]["commit"] == "dadd634a365b98ff5839e5b4aa7c43782459caf5"
-    assert pins["context-runtime"]["tag"] == "v0.6.0"
-    assert pins["context-runtime"]["tag_object"] == "415b3a64e0e7ac8b48ec1f79ff10324256dda99f"
-    assert pins["context-runtime"]["commit"] == "833cf7e86f8e1cc4099cce216420f2a79b537f78"
+    assert pins["discovery-runtime"]["tag"] == "v0.1.28"
+    assert pins["discovery-runtime"]["tag_object"] == "6a9cb7bcdf2e4636429eebdcb43509c97aa846b0"
+    assert pins["discovery-runtime"]["commit"] == "5f07e305e9d3ff5e1719f1ed9583b03270b74e2b"
+    assert pins["context-runtime"]["tag"] == "" and pins["context-runtime"]["unreleased"]
+    assert pins["context-runtime"]["commit"] == "509ff34f9db11225c638344da75dd480ee32d85d"
     assert pins["knowledge-frontier"]["commit"].startswith("ed224d73")
     assert pins["runtime-contracts"]["committed_build_dirs"] == []     # v0.3.19 (like v0.3.14) carries no stale build/lib
     for p in pins.values():
@@ -111,7 +110,7 @@ def test_uv_lock_agrees_with_the_first_party_pins(lock):
         assert f'source = {{ git = "{p["url"]}?rev={rev}#{p["commit"]}" }}' in text, (lock, name)
         assert f'name = "{name}"\nversion = "{p["version"]}"\n' in text, (lock, name)
         assert f'{{ name = "{name}", git = "{p["url"]}?rev={rev}" }}' in text, (lock, name)   # the requires-dist edge names the same ref
-    assert pins["runtime-contracts"]["commit"] == "45522fe18a86b421df6286043533f70292c97048"
+    assert pins["runtime-contracts"]["commit"] == "eb10e31e448c0d33982e71541f564a9d8c82e26d"
 
 
 @pytest.mark.parametrize("os_name", ["macos", "windows", "linux"])

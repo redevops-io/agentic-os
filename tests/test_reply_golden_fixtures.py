@@ -1,11 +1,11 @@
 """Golden replies of the contract-fact surfaces, made by the real projects_api code paths (owner directive after the fourth #58 review).
 
-The files in ``tests/fixtures/reply_shapes/`` are the exact JSON the installed app returns: a Sidekick reply, a connected agent's
-knowledge.search, a confirmation card, a decision, the records and an answer export. Nothing that feeds a hash is substituted: the clock,
-record and receipt ids and approval-token nonces are made deterministic BEFORE anything is computed (a fixed clock, counted uuids, a seeded
-nonce), so bindings, resolution versions and signatures in the files are the real ones and recompute. The only substitution is the
-registration id of the test's temporary folder (``src-<12 hex>-<n>``, derived from the folder's path; it feeds no hash). The Projects
-UI's tests (P3b) read these same files, so a change of shape fails on both sides.
+The files in ``tests/fixtures/reply_shapes/`` are the exact JSON the installed app returns over the real Context Runtime (a scripted model
+proposes the amendment's Monthly Fee; a person confirms it; Context Runtime applies it): a Sidekick reply and a connected agent's
+knowledge.search while the figure waits for a person, the confirmation card, the decision, the records and an answer export once the
+figure is in force. Nothing is substituted: the clock, record and receipt ids, approval-token nonces and the folder's registration id
+are made deterministic BEFORE anything is computed, so bindings, resolution versions and signatures in the files are the real ones and
+recompute. The Projects UI's tests (P3b) read these same files, so a change of shape fails on both sides.
 
 """
 from __future__ import annotations
@@ -19,12 +19,11 @@ import pytest
 
 pytest.importorskip("context_runtime.contracts", reason="needs the projects extra (context-runtime) on Python 3.12+")
 
-from tests.test_fact_confirmation_lifecycle import Q, answered, w, world_ctx  # noqa: E402,F401 - w is the fixture
+from tests.test_fact_confirmation_lifecycle import MSA, Q, SENTENCE, am, answered, fact  # noqa: E402
+from tests._scripted_proposer import proposer, set_value  # noqa: E402
 
 DIR = Path(__file__).resolve().parent / "fixtures" / "reply_shapes"
-#: the registration ids of the test's temporary folders (from the folder's path, which differs per run; no hash is computed over it)
-_VOLATILE_TEXT = ((re.compile(r"\bsrc-[0-9a-f]{12}-\d+\b"), "src-<volatile>"),)
-FROZEN_AT = 1796601600.0                                                   # 2026-12-06T12:00:00Z
+FROZEN_AT = 1796601600.0                                                   # 2026-12-07T00:00:00Z
 
 #: the members a reply from the person's documents carries, and nothing else beside the envelope (the UI withholds everything otherwise)
 SIDEKICK_MEMBERS = {"text", "topic", "grounded", "extractive", "model_selected", "citations", "notes", "provenance", "app_state", "contract_facts",
@@ -38,9 +37,6 @@ def _scrub(x):
         return {k: _scrub(v) for k, v in x.items()}
     if isinstance(x, list):
         return [_scrub(v) for v in x]
-    if isinstance(x, str):
-        for rx, to in _VOLATILE_TEXT:
-            x = rx.sub(to, x)
     return x
 
 
@@ -87,9 +83,37 @@ def frozen(monkeypatch):
     monkeypatch.setattr(uuid, "uuid4", lambda: uuid.UUID(int=next(counter)))
     nonce = itertools.count(1)
     monkeypatch.setattr(approval._secrets, "token_hex", lambda n=16: format(next(nonce), "0%dx" % (2 * n)))
+    # Context Runtime's clocks (the analysis and record times) and the date a question is asked on
+    from context_runtime.contracts import confirm as cr_confirm, graph as cr_graph, index as cr_index, scope as cr_scope
+    stamp = dt.datetime.fromtimestamp(FROZEN_AT, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    for mod in (cr_confirm, cr_graph, cr_index):
+        monkeypatch.setattr(mod, "_now", lambda: stamp)
+    for mod in (cr_graph, cr_scope):
+        monkeypatch.setattr(mod, "datetime", _DT)
+    from agentic_os.knowledge import facts
+    monkeypatch.setattr(facts, "today", lambda: stamp[:10])
+    from agentic_os import desktop_sources
+    import hashlib
+    monkeypatch.setattr(desktop_sources, "registration_ident",            # the folder's id from its name, not its temporary path
+                        lambda project_id, real_path: hashlib.sha256(f"{project_id}\n{os.path.basename(real_path)}".encode()).hexdigest()[:12])
 
 
-def test_the_golden_replies_are_what_the_real_routes_return(w, frozen):
+@pytest.fixture
+def w(tmp_path, monkeypatch, frozen):
+    from agentic_os.knowledge import facts
+    monkeypatch.setattr(facts, "PROPOSER", proposer(set_value("monthly fee", "USD 15,000")))
+    facts.forget_readers()
+    from tests._desktop_world import DesktopWorld
+    world = DesktopWorld(tmp_path, monkeypatch, apps=True)
+    world.dir = world.folder("contracts", {"msa.txt": MSA, "a1.txt": am(SENTENCE)})
+    world.register(world.dir)
+    rec = fact(world)
+    world.slot, world.cand = rec["fact_ref"], rec["confirmation"]["proposed"][0]["ref"]
+    yield world
+    facts.forget_readers()
+
+
+def test_the_golden_replies_are_what_the_real_routes_return(w):
     from agentic_os.knowledge import facts
     r = w.post("/api/sidekick", {"ctx": {"project": "main"}, "text": Q})
     assert r.status_code == 200, r.text[:500]
@@ -117,13 +141,14 @@ def test_the_golden_replies_are_what_the_real_routes_return(w, frozen):
     _check("decision", decision.json())
     # the hashed members in the files are real: the card's binding recomputes from what it carries, and the decision's approval token
     # verifies over its record
-    from agentic_os.knowledge.confirmations import binding_of
+    from context_runtime.contracts.confirm import Shown, binding_of
     card_file = json.loads((DIR / "card.json").read_text(encoding="utf-8"))
     decision_file = json.loads((DIR / "decision.json").read_text(encoding="utf-8"))
-    assert binding_of(card_file) == card_file["binding"] == decision_file["record"]["binding"]
+    sh = card_file["shown"]
+    shown = Shown(**{**sh, "extractor": tuple(sh["extractor"]), "family_documents": tuple(tuple(x) for x in sh["family_documents"])})
+    assert binding_of(shown) == card_file["binding"] == decision_file["record"]["binding"]
     assert w.app.state.fact_confirmations.signature_ok(decision_file["record"])
 
-    w.state["ctx"] = world_ctx(w=w, status="in_force")[0]                    # Context Runtime applied the person's confirmation
     recs = w.get("/api/knowledge/fact-confirmations", params={"slot": w.slot})
     assert recs.status_code == 200
     _check("records", recs.json())

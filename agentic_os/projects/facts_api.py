@@ -55,6 +55,15 @@ def mount(app: Any, *, backend: Any = None, clock: Optional[Callable[[], str]] =
     from agentic_os.knowledge import confirmations as K
     from agentic_os.knowledge import facts
     app.state.fact_confirmations = backend
+    path = getattr(backend, "path", None)
+    if isinstance(path, str) and path:
+        try:                                                      # Context Runtime's own decision store, next to the signed records
+            facts.CONFIRMATION_STORE = facts.open_confirmation_store(path + ".runtime")
+            facts.forget_readers()
+        except ImportError:
+            facts.CONFIRMATION_STORE = None
+    else:
+        facts.CONFIRMATION_STORE = None
     from agentic_os.knowledge import facts_render as _fr
     _fr.CONFIRMATIONS = backend                                  # every consumer re-verifies a person's confirmation at use against this issuer
     now = clock or _utc_now
@@ -103,7 +112,11 @@ def mount(app: Any, *, backend: Any = None, clock: Optional[Callable[[], str]] =
                 names[fi.registration_id] = name
         rec = facts_render.fact_record(fact, verdict) if fact is not None else None
         if rec is not None:
-            rec["_fact"] = fact                                   # the resolved fact the binding is computed over (never serialised)
+            try:                                                  # Context Runtime's cards of this reader scope (never serialised)
+                rec["_cards"] = facts.cards(authority.indexer, [(s, p, i) for s, p, i, _n in readable])
+            except facts.FactsUnavailable:
+                rec["_cards"] = []
+            rec["_readable"] = [(s, p, i) for s, p, i, _n in readable]
         return rec, res.texts, res.context.snapshot_id, names
 
     def current_inputs(project: str, as_of: Optional[str] = None):
@@ -112,7 +125,7 @@ def mount(app: Any, *, backend: Any = None, clock: Optional[Callable[[], str]] =
                 rec, texts, _sid, _n = resolution_for(project, slot, as_of)
             except HTTPException:
                 return None
-            return K.binding_view(rec, candidate, rec.get("_fact")) if rec is not None else None
+            return K.binding_view(rec, candidate, rec.get("_cards") or ()) if rec is not None else None
         return read
 
     def card_for(project: str, slot: str, candidate: str, as_of: Optional[str] = None, snapshot: Optional[str] = None,
@@ -127,7 +140,7 @@ def mount(app: Any, *, backend: Any = None, clock: Optional[Callable[[], str]] =
                 or (version is not None and version != rec.get("resolution_version")):
             raise _refused(409, "stale", "This changed since you looked at it. Look at it again before deciding.")
         try:
-            return K.candidate_card(rec, candidate, texts, snapshot_id, names, rec.get("_fact"))
+            return K.candidate_card(rec, candidate, texts, snapshot_id, names, rec.get("_cards") or ())
         except K.ConfirmationRefused as e:
             raise _refused(e.status, e.code, e.words) from None
 
@@ -166,6 +179,20 @@ def mount(app: Any, *, backend: Any = None, clock: Optional[Callable[[], str]] =
         backend = app.state.fact_confirmations
         if hasattr(backend, "current"):
             backend.current = current_inputs(ref(body.get("project", "main"), "project"), as_of)
+        if hasattr(backend, "handover"):
+            # the signed decision goes to Context Runtime's confirmation API for the person's reader scope; it decides what it activates
+            authority = app.state.desktop_sources
+
+            from agentic_os.mission.approval import fact_signature_ref
+
+            def handover(record: Dict[str, Any], authorise: Any, _readable=rec.get("_readable") or []) -> None:
+                service = facts.confirmation_service(authority.indexer, _readable, authorise)
+                if service is None:
+                    return
+                service.submit(record["binding"], "accept" if record["decision"] == "confirm" else "reject", person=record["person"],
+                               approval_ref=record["approval_ref"], signature_ref=fact_signature_ref(record["approval_token"]),
+                               at=record["at"])
+            backend.handover = handover
         try:
             return {"record": backend.decide(decision)}
         except K.ConfirmationRefused as e:

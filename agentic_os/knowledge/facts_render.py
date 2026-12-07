@@ -286,8 +286,10 @@ def _current_binding(f: Any, v: Any, texts: Dict[Any, str]) -> Optional[str]:
     elif not text or hashlib.sha256(text.encode("utf-8")).hexdigest() != ev.source_version or not (0 <= sp[1] < sp[2] <= len(text)) \
             or not ev.span.matches(text[sp[1]:sp[2]]):
         return None
-    return rc_binding(slot=f.slot, item=ev, relation=relation_of(f, ev.ref), verifier_version=inputs.get("verifier_version", ""),
-                      documents=inputs.get("documents") or [])
+    conf = getattr(ev, "confirmation", None)                   # the documents and verifier the person's record bound
+    return rc_binding(slot=f.slot, item=ev, relation=relation_of(f, ev.ref),
+                      verifier_version=getattr(conf, "verifier_version", None) or inputs.get("verifier_version", ""),
+                      documents=list(getattr(conf, "documents", ()) or ()) or inputs.get("documents") or [])
 
 
 _WHY["confirmation_mismatch"] = "the person's confirmation it rests on is not one this app issued and signed over the current evidence"
@@ -299,6 +301,15 @@ _WHY.update({
 })
 
 
+def _confirmation_obj(f: Any, binding: Any) -> Any:
+    """The person's record (``HumanConfirmation``) with ``binding`` as the fact's evidence carries it, or None."""
+    for ev in getattr(f, "evidence", ()) or ():
+        c = getattr(ev, "confirmation", None)
+        if c is not None and getattr(c, "binding", None) == binding:
+            return c
+    return None
+
+
 def _confirmation_of(f: Any, binding: Any) -> Optional[Dict[str, Any]]:
     """The person's confirmation with ``binding`` as the fact's evidence carries it (None: only the binding is known)."""
     for ev in getattr(f, "evidence", ()) or ():
@@ -308,7 +319,7 @@ def _confirmation_of(f: Any, binding: Any) -> Optional[Dict[str, Any]]:
     return None
 
 
-def person_confirmation_failures(presented: Any, ctx: Any, texts: Optional[Dict[Any, str]] = None) -> Dict[str, str]:
+def person_confirmation_failures(presented: Any, ctx: Any, texts: Optional[Dict[Any, str]] = None, verifier: Any = None) -> Dict[str, str]:
     """Re-verify, at use, every person's confirmation a presentable decision applied (its ``confirmations`` entries): each must be issued
     and signed here over a binding that recomputes from the current, source-verified evidence. Slot ref -> the reason class why not."""
     out: Dict[str, str] = {}
@@ -319,14 +330,21 @@ def person_confirmation_failures(presented: Any, ctx: Any, texts: Optional[Dict[
             continue
         f = ctx.fact(ref)
         for e in v.entries("confirmation"):
-            if CONFIRMATIONS is None:
-                out[ref] = "confirmation_mismatch"
-                break
             current = _current_binding(f, v, texts or {}) if f is not None else None
-            try:
-                why = CONFIRMATIONS.binding_holds(ref, e.get("ref"), v, current, confirmation=_confirmation_of(f, e.get("ref")))
-            except Exception:                                  # noqa: BLE001 - unreadable or damaged records: nothing rests on them
+            if verifier is not None:                           # the caller's approvals check (from_response(confirmation_verifier=))
+                conf = _confirmation_obj(f, e.get("ref"))
+                try:
+                    ok = conf is not None and verifier(conf, e.get("ref")) is True
+                except Exception:                              # noqa: BLE001
+                    ok = False
+                why = "" if ok and current == e.get("ref") else "confirmation_mismatch"
+            elif CONFIRMATIONS is None:
                 why = "confirmation_mismatch"
+            else:
+                try:
+                    why = CONFIRMATIONS.binding_holds(ref, e.get("ref"), v, current, confirmation=_confirmation_of(f, e.get("ref")))
+                except Exception:                              # noqa: BLE001 - unreadable or damaged records: nothing rests on them
+                    why = "confirmation_mismatch"
             if why:
                 out[ref] = why if why in _WHY else "confirmation_mismatch"
                 break
@@ -371,7 +389,7 @@ def render(resolution: Resolution, passages: Sequence[Any], shown: Optional[Dict
         for f in (ctx.facts if ctx is not None else ()):
             out.facts.append(fact_record(f, None, WITHHELD_ALL_WORDS.get(why, why)))
         return out
-    stale = person_confirmation_failures(presented, ctx, resolution.texts)
+    stale = person_confirmation_failures(presented, ctx, resolution.texts, getattr(resolution, "confirmation_verifier", None))
     env_analysis = {}
     for fw in ((envelope or {}).get("context") or {}).get("facts") or []:
         if isinstance(fw, dict) and isinstance(fw.get("slot"), dict):
