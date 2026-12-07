@@ -98,8 +98,17 @@ def w(tmp_path, monkeypatch):
     return world
 
 
+def answered(w):
+    """How the screen names the answer a card is for: the fact_ref and resolution_version of its verdict (reply.verdict)."""
+    from agentic_os.knowledge import facts
+    res = facts.resolve(None, [], [w.slot], [])
+    v = res.presented.verdict(w.slot) if res.presented is not None else None
+    return {"fact_ref": w.slot, "resolution_version": ((v.decision or {}) if v is not None else {}).get("resolution_version") or "0" * 64}
+
+
 def card(w, client=None, **q):
-    params = {"slot": w.slot, "candidate": CAND, **q}
+    named = {k: v for k, v in q.items() if k in ("fact_ref", "resolution_version", "as_of", "snapshot_id")}
+    params = {"slot": w.slot, "candidate": CAND, **({} if named else answered(w)), **q}
     return w.get("/api/knowledge/fact-candidate", client, params=params)
 
 
@@ -160,8 +169,10 @@ def test_records_are_read_back_with_the_backends_state_and_nothing_else(w):
     decide(w)
     w.fake.state = "invalidated"
     rows = w.get("/api/knowledge/fact-confirmations", params=[("slot", w.slot)]).json()["records"]
+    # stamped against the CURRENT decision of the fact (what the screen shows now); the version it was decided at is history
     assert rows == [{"slot_ref": w.slot, "candidate_ref": CAND, "decision": "confirm", "person": "local-owner", "at": rows[0]["at"],
-                     "state": "invalidated", "reason": "document_changed"}]
+                     "state": "invalidated", "reason": "document_changed", "fact_ref": w.slot,
+                     "resolution_version": answered(w)["resolution_version"], "decided_at_resolution_version": None}]
 
 
 # ── authorization: enforced by the server, not by a hidden button ─────────────────────────────────────────────────────────────
@@ -225,3 +236,16 @@ def test_the_backend_is_local_where_the_app_keeps_records(tmp_path):
     from agentic_os.knowledge import confirmations
     assert confirmations.default_backend() is None
     assert isinstance(confirmations.default_backend(str(tmp_path / "fact-decisions.jsonl")), confirmations.LocalConfirmationBackend)
+
+
+def test_a_card_names_the_answer_it_is_for_and_a_stale_one_is_refused(w):
+    assert w.get("/api/knowledge/fact-candidate", None, params={"slot": w.slot, "candidate": CAND}).status_code == 422
+    good = answered(w)
+    assert card(w, **good).status_code == 200
+    stale = dict(good, resolution_version=("0" if good["resolution_version"][0] != "0" else "1") + good["resolution_version"][1:])
+    r = card(w, **stale)
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "stale"
+    # by the answer's date and snapshot: the snapshot of another state of the documents is stale
+    r = card(w, as_of="2026-12-06", snapshot_id="rcv1:" + "0" * 64)
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "stale"
+    assert card(w, as_of="not-a-date", snapshot_id="x").status_code == 422

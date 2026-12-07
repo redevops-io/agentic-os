@@ -806,7 +806,7 @@ def status_check(case: dict, reply: dict, folder: str) -> dict:
     for dirpath, _d, names in os.walk(folder):
         for n in names:
             own.add(os.path.relpath(os.path.join(dirpath, n), folder).replace(os.sep, "/"))
-    for fact in (reply.get("resolved_context") or {}).get("facts") or []:
+    for fact in ((reply.get("resolution") or {}).get("context") or {}).get("facts") or []:
         for ev in fact.get("evidence") or []:
             path = str((ev.get("span") or {}).get("locator") or "").rsplit("#c", 1)[0]
             if path and path not in own:

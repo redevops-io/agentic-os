@@ -1,0 +1,26 @@
+{
+  "records": [
+    {
+      "approval_ref": "<volatile>",
+      "at": "<volatile>",
+      "binding": "d6196b35cce4673c51c033dde67ad0b2b183684a5ffdf9a523cf929093b4dd85",
+      "candidate_ref": "reg:reg-1/A2.txt@68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4#p1#c1",
+      "decided_at_resolution_version": "033fa39afe76410e7857698da687a9419656066c4e8e6d241d7752899f3b23d2",
+      "decision": "confirm",
+      "documents": [
+        "68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4"
+      ],
+      "fact_ref": "fam:cccccccccccccccc#slot:monthly fee",
+      "file": "A2.txt",
+      "id": "<volatile>",
+      "person": "local-owner",
+      "relation": null,
+      "resolution_version": "907aae78fd5c3a85bb09b48073e80c5387061ff540ab13bcf928d902470cc50a",
+      "runtime": "<volatile>",
+      "slot_ref": "fam:cccccccccccccccc#slot:monthly fee",
+      "state": "active",
+      "value": "USD 15,000",
+      "verifier_version": "context-runtime 0.6.0"
+    }
+  ]
+}

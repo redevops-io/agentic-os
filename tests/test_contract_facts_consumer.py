@@ -261,7 +261,7 @@ def test_no_consumer_bypasses_the_resolved_context(tmp_path, monkeypatch, consum
         r = run()
         cites = r["passages"] if agent is not None else r["citations"]
         assert cites and rendered and cites == rendered[-1].citations
-        assert (r.get("resolved_context") or {}).get("schema") == "aos.resolved-context/v1"
+        assert "resolved_context" not in r and (r.get("resolution") or {}).get("schema") == "aos.resolution-response/v1"
         # resolution unavailable: nothing of the documents is shown, by any consumer
         def boom(*a, **kw):
             raise facts.FactsUnavailable("error")

@@ -58,6 +58,10 @@ the Context Runtime this build ships). Each reply carries the envelope (`aos.res
 * its applied changes are verified;
 * its displayed `raw` states its value.
 
+The decision body may name the answer's `as_of` too. Replies carry exactly `contract_facts`, `resolution` and `verdict` as contract members (no
+`resolved_context`). Golden replies made by these routes are in `tests/fixtures/reply_shapes/` (`tests/test_reply_golden_fixtures.py`;
+`AOS_WRITE_REPLY_GOLDENS=1` rewrites them); the Projects UI's tests read the same files.
+
 `POST /api/knowledge/answer-export {project?, question}` returns the same answer as a record to keep (`answer_export` in `/api/desktop`). Every `line_status`
 row carries `ref`, `fact_ref` and `resolution_version`.
 
@@ -87,9 +91,9 @@ The installed app has three routes for the person to confirm or reject a propose
 
 | route | what it does |
 |---|---|
-| `GET /api/knowledge/fact-candidate?project=&slot=&candidate=` | The card the person reviews first, bound to the decision's `fact_ref` and `resolution_version`: the sentence exactly as the document has it (checked against the evidence span), the document, the slot, the proposed value, the model, the verifier, and the date, condition, conflict and completeness results as Context Runtime returned them. It carries a digest of exactly what is shown. |
+| `GET /api/knowledge/fact-candidate?project=&slot=&candidate=` plus the answer it is for: `as_of=&snapshot_id=` (from `reply.resolution.context`) or `fact_ref=&resolution_version=` (from `reply.verdict`) | Without them the request is `422`. The card is resolved for that date, and when the resolution now differs from the one named the request is `409 stale`; it is never silently resolved for another date. The card the person reviews first, bound to the decision's `fact_ref` and `resolution_version`: the sentence exactly as the document has it (checked against the evidence span), the document, the slot, the proposed value, the model, the verifier, and the date, condition, conflict and completeness results as Context Runtime returned them. It carries a digest of exactly what is shown. |
 | `POST /api/knowledge/fact-candidate/decision` `{project, slot, candidate, decision, digest, fact_ref, resolution_version}` | Records `confirm` or `reject` and returns `{record}`. A card of another fact or resolution version is `409 stale`. The person is the session the local gate validated and the time is the server's clock; the body cannot name either. A digest that is not the current card's is refused with `409 stale`. When a decision about the same proposal already exists and still binds, the request is refused with `409 already_decided`: the first recorded decision wins. The route is `human_only`: an agent or a service never decides here. |
-| `GET /api/knowledge/fact-confirmations?slot=` | The recorded decisions about these figures, re-verified now. Each one is `active` (a confirmation that still binds), `rejected`, or `invalidated` with a reason: `document_changed`, `verifier_changed`, `candidate_gone` or `binding_changed`. |
+| `GET /api/knowledge/fact-confirmations?slot=&as_of=` | The recorded decisions about these figures, re-verified now. Each record carries the CURRENT decision's `fact_ref` and `resolution_version` (what the screen shows now) and `decided_at_resolution_version` (history): a rejection stays on its proposal until the evidence changes, and an invalidation is drawn on the current figure. Each one is `active` (a confirmation that still binds), `rejected`, or `invalidated` with a reason: `document_changed`, `verifier_changed`, `candidate_gone` or `binding_changed`. |
 
 Confirmations are issued and verified here (`agentic_os/knowledge/confirmations.py`, `LocalConfirmationBackend`).
 

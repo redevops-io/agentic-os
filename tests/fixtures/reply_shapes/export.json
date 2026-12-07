@@ -1,0 +1,465 @@
+{
+  "citations": [
+    {
+      "excerpt": false,
+      "file_sections": 1,
+      "lines": [
+        "1.1"
+      ],
+      "locator": "B0.txt:1",
+      "n": 1,
+      "passage": "MASTER SERVICES AGREEMENT. The Monthly Fee applies monthly.",
+      "source": "contracts (this session only)",
+      "source_id": "src-<volatile>"
+    },
+    {
+      "added_by_app": true,
+      "excerpt": false,
+      "line_status": [
+        {
+          "line": "",
+          "statuses": [
+            {
+              "fact_ref": "fam:cccccccccccccccc#slot:monthly fee",
+              "note": "Monthly Fee: in force as of 2026-12-06: USD 15,000",
+              "ref": "reg:reg-1/A2.txt@68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4#p1#c1",
+              "resolution_version": "907aae78fd5c3a85bb09b48073e80c5387061ff540ab13bcf928d902470cc50a",
+              "slot": "Monthly Fee",
+              "status": "in_force"
+            }
+          ]
+        }
+      ],
+      "locator": "A2.txt:3",
+      "passage": "The recurring monthly charge is USD 15,000.",
+      "source": "",
+      "source_id": "",
+      "why": "controlling"
+    }
+  ],
+  "contract_facts": {
+    "added_by_app": 1,
+    "added_locators": [
+      "A2.txt:3"
+    ],
+    "analysis": [
+      {
+        "complete": true,
+        "reasons": [],
+        "source_id": "reg-1",
+        "source_version": "68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4"
+      }
+    ],
+    "as_of": "2026-12-06",
+    "complete": true,
+    "context_gaps": [],
+    "facts": [
+      {
+        "analysis": {
+          "analysed_at": "2099-01-01T00:00:00Z",
+          "complete": true,
+          "documents": [
+            {
+              "complete": true,
+              "reasons": [],
+              "source_id": "reg-1",
+              "source_version": "68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4"
+            }
+          ],
+          "reasons": [],
+          "verifier_version": "context-runtime 0.6.0"
+        },
+        "analysis_complete": true,
+        "as_of": "2026-12-06",
+        "candidates": [],
+        "citations": [
+          {
+            "fact_ref": "fam:cccccccccccccccc#slot:monthly fee",
+            "kind": "citation",
+            "label": "not_stated",
+            "ref": "reg:reg-1/A2.txt@68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4#h",
+            "resolution_version": "907aae78fd5c3a85bb09b48073e80c5387061ff540ab13bcf928d902470cc50a"
+          },
+          {
+            "fact_ref": "fam:cccccccccccccccc#slot:monthly fee",
+            "kind": "citation",
+            "label": "in_force",
+            "ref": "reg:reg-1/A2.txt@68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4#p1#c1",
+            "resolution_version": "907aae78fd5c3a85bb09b48073e80c5387061ff540ab13bcf928d902470cc50a"
+          }
+        ],
+        "completeness": {
+          "complete": true,
+          "coverage": [
+            {
+              "relation_type": "x-contracts.changes",
+              "source_id": "reg-1",
+              "source_version": "68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4",
+              "status": "complete"
+            }
+          ],
+          "exhaustive": true,
+          "reasons": [],
+          "unresolved_seeds": []
+        },
+        "confirmation": {
+          "bindings": [
+            "d6196b35cce4673c51c033dde67ad0b2b183684a5ffdf9a523cf929093b4dd85"
+          ],
+          "state": "confirmed_by_person"
+        },
+        "confirmations": [
+          {
+            "fact_ref": "fam:cccccccccccccccc#slot:monthly fee",
+            "kind": "confirmation",
+            "label": "confirmed",
+            "ref": "d6196b35cce4673c51c033dde67ad0b2b183684a5ffdf9a523cf929093b4dd85",
+            "resolution_version": "907aae78fd5c3a85bb09b48073e80c5387061ff540ab13bcf928d902470cc50a"
+          }
+        ],
+        "documents": [
+          "68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4"
+        ],
+        "evidence": [
+          {
+            "confirmation": null,
+            "content_hash": "rcv1:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "effective_from": "",
+            "extractor": {
+              "id": "<volatile>",
+              "kind": "rule",
+              "version": "1"
+            },
+            "file": "A2.txt",
+            "ref": "reg:reg-1/A2.txt@68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4#h",
+            "registration": "reg-1",
+            "role": "membership",
+            "source_version": "68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4",
+            "span": {
+              "locator": "A2.txt#c0-15",
+              "quote_hash": "rcv1:6e600f7d834bb4eeeb0d4cfb31b78e438bf1674953c0cc280c0261446be14c44"
+            },
+            "verification": "verified_rule"
+          },
+          {
+            "confirmation": {
+              "approval_ref": "<volatile>",
+              "at": "<volatile>",
+              "binding": "d6196b35cce4673c51c033dde67ad0b2b183684a5ffdf9a523cf929093b4dd85",
+              "documents": [
+                "68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4"
+              ],
+              "person": "local-owner",
+              "verifier_version": "context-runtime 0.6.0"
+            },
+            "content_hash": "rcv1:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "effective_from": "",
+            "extractor": {
+              "id": "<volatile>",
+              "kind": "model",
+              "version": "p5-relations-1"
+            },
+            "file": "A2.txt",
+            "ref": "reg:reg-1/A2.txt@68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4#p1#c1",
+            "registration": "reg-1",
+            "role": "controlling",
+            "source_version": "68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4",
+            "span": {
+              "locator": "A2.txt#c38-81",
+              "quote_hash": "rcv1:7fd7caf3246312c2185d4985adc06d52d703987dbdd23c342fa2821d57bd9dfc"
+            },
+            "verification": "verified_human"
+          }
+        ],
+        "fact_ref": "fam:cccccccccccccccc#slot:monthly fee",
+        "gaps": [],
+        "history": [],
+        "may_present_value_as_current": true,
+        "presentable": true,
+        "reasons": [],
+        "resolution_version": "907aae78fd5c3a85bb09b48073e80c5387061ff540ab13bcf928d902470cc50a",
+        "slot": "Monthly Fee",
+        "slot_ref": "fam:cccccccccccccccc#slot:monthly fee",
+        "status": "in_force",
+        "uncertainty": [],
+        "value": "USD 15,000",
+        "value_wire": {
+          "amount_minor": 1500000,
+          "currency": "USD",
+          "kind": "money",
+          "minor_exponent": 2,
+          "raw": "USD 15,000"
+        },
+        "verifier_version": "context-runtime 0.6.0",
+        "withheld_reason": ""
+      }
+    ],
+    "line_statuses": {},
+    "snapshot_id": "rcv1:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "status_override_prevented": 0,
+    "unavailable": "",
+    "withheld_lines": []
+  },
+  "facts": [
+    "Monthly Fee: in force as of 2026-12-06: USD 15,000 (from “A2.txt”) (a model's candidate, confirmed by a person)."
+  ],
+  "question": "What Monthly Fee applies under the agreement?",
+  "resolution": {
+    "context": {
+      "analysis": [
+        {
+          "complete": true,
+          "reasons": [],
+          "source_id": "reg-1",
+          "source_version": "68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4"
+        }
+      ],
+      "as_of": "2026-12-06",
+      "facts": [
+        {
+          "alternatives": [],
+          "analysis": {
+            "analysed_at": "2099-01-01T00:00:00Z",
+            "complete": true,
+            "documents": [
+              {
+                "complete": true,
+                "reasons": [],
+                "source_id": "reg-1",
+                "source_version": "68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4"
+              }
+            ],
+            "reasons": [],
+            "verifier_version": "context-runtime 0.6.0"
+          },
+          "as_of": "2026-12-06",
+          "basis": [
+            {
+              "kind": "later_effective",
+              "ref": "reg:reg-1/A2.txt@68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4#p1#c1"
+            }
+          ],
+          "chain": [
+            {
+              "change": "reg:reg-1/A2.txt@68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4#p1#c1",
+              "condition_state": "n/a",
+              "confirmation": {
+                "approval_ref": "<volatile>",
+                "at": "<volatile>",
+                "binding": "d6196b35cce4673c51c033dde67ad0b2b183684a5ffdf9a523cf929093b4dd85",
+                "documents": [
+                  "68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4"
+                ],
+                "person": "local-owner",
+                "verifier_version": "context-runtime 0.6.0"
+              },
+              "op": "set",
+              "spans": [
+                {
+                  "kind": "session_document",
+                  "subject": "reg-1",
+                  "tenant": "local"
+                }
+              ],
+              "verification": "verified_human"
+            }
+          ],
+          "completeness": {
+            "complete": true,
+            "coverage": [
+              {
+                "relation_type": "x-contracts.changes",
+                "source_id": "reg-1",
+                "source_version": "68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4",
+                "status": "complete"
+              }
+            ],
+            "exhaustive": true,
+            "unresolved_seeds": []
+          },
+          "evidence": [
+            {
+              "content_hash": "rcv1:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+              "extractor": {
+                "id": "<volatile>",
+                "kind": "rule",
+                "version": "1"
+              },
+              "kind": "heading",
+              "ref": "reg:reg-1/A2.txt@68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4#h",
+              "role": "membership",
+              "scope": {
+                "kind": "session_document",
+                "subject": "reg-1",
+                "tenant": "local"
+              },
+              "source_id": "reg-1",
+              "source_version": "68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4",
+              "span": {
+                "locator": "A2.txt#c0-15",
+                "quote_hash": "rcv1:6e600f7d834bb4eeeb0d4cfb31b78e438bf1674953c0cc280c0261446be14c44"
+              },
+              "status": "not_stated",
+              "verification": "verified_rule"
+            },
+            {
+              "confirmation": {
+                "approval_ref": "<volatile>",
+                "at": "<volatile>",
+                "binding": "d6196b35cce4673c51c033dde67ad0b2b183684a5ffdf9a523cf929093b4dd85",
+                "documents": [
+                  "68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4"
+                ],
+                "person": "local-owner",
+                "verifier_version": "context-runtime 0.6.0"
+              },
+              "content_hash": "rcv1:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "extractor": {
+                "id": "<volatile>",
+                "kind": "model",
+                "version": "p5-relations-1"
+              },
+              "kind": "change",
+              "ref": "reg:reg-1/A2.txt@68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4#p1#c1",
+              "role": "controlling",
+              "scope": {
+                "kind": "session_document",
+                "subject": "reg-1",
+                "tenant": "local"
+              },
+              "source_id": "reg-1",
+              "source_version": "68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4",
+              "span": {
+                "locator": "A2.txt#c38-81",
+                "quote_hash": "rcv1:7fd7caf3246312c2185d4985adc06d52d703987dbdd23c342fa2821d57bd9dfc"
+              },
+              "status": "in_force",
+              "value": {
+                "amount_minor": 1500000,
+                "currency": "USD",
+                "kind": "money",
+                "minor_exponent": 2,
+                "raw": "USD 15,000"
+              },
+              "verification": "verified_human"
+            }
+          ],
+          "gaps": [],
+          "reader_scope": {
+            "digest": "rcv1:fc0f2d6514061bf21b1fb215195f1bbd2cbf8894aa9cc0fe91d136c56023a32d",
+            "scopes": [
+              {
+                "kind": "session_document",
+                "subject": "reg-1",
+                "tenant": "local"
+              }
+            ]
+          },
+          "schema": "aos.resolved-fact/v2",
+          "slot": {
+            "family": "fam:cccccccccccccccc",
+            "key": "monthly fee",
+            "label": "Monthly Fee"
+          },
+          "snapshot_id": "rcv1:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "status": "in_force",
+          "uncertainty": [],
+          "value": {
+            "amount_minor": 1500000,
+            "currency": "USD",
+            "kind": "money",
+            "minor_exponent": 2,
+            "raw": "USD 15,000"
+          }
+        }
+      ],
+      "gaps": [],
+      "line_annotations": [],
+      "passages": [],
+      "reader_scope": {
+        "digest": "rcv1:fc0f2d6514061bf21b1fb215195f1bbd2cbf8894aa9cc0fe91d136c56023a32d",
+        "scopes": [
+          {
+            "kind": "session_document",
+            "subject": "reg-1",
+            "tenant": "local"
+          }
+        ]
+      },
+      "schema": "aos.resolved-context/v2",
+      "snapshot_id": "rcv1:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    },
+    "contract_version": "aos.resolution-contract/1",
+    "decisions": [
+      {
+        "analysis_complete": true,
+        "as_of": "2026-12-06",
+        "candidates": [],
+        "citations": [
+          {
+            "fact_ref": "fam:cccccccccccccccc#slot:monthly fee",
+            "kind": "citation",
+            "label": "not_stated",
+            "ref": "reg:reg-1/A2.txt@68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4#h",
+            "resolution_version": "907aae78fd5c3a85bb09b48073e80c5387061ff540ab13bcf928d902470cc50a"
+          },
+          {
+            "fact_ref": "fam:cccccccccccccccc#slot:monthly fee",
+            "kind": "citation",
+            "label": "in_force",
+            "ref": "reg:reg-1/A2.txt@68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4#p1#c1",
+            "resolution_version": "907aae78fd5c3a85bb09b48073e80c5387061ff540ab13bcf928d902470cc50a"
+          }
+        ],
+        "confirmations": [
+          {
+            "fact_ref": "fam:cccccccccccccccc#slot:monthly fee",
+            "kind": "confirmation",
+            "label": "confirmed",
+            "ref": "d6196b35cce4673c51c033dde67ad0b2b183684a5ffdf9a523cf929093b4dd85",
+            "resolution_version": "907aae78fd5c3a85bb09b48073e80c5387061ff540ab13bcf928d902470cc50a"
+          }
+        ],
+        "contract_version": "aos.resolution-contract/1",
+        "fact_ref": "fam:cccccccccccccccc#slot:monthly fee",
+        "history": [],
+        "inputs": {
+          "confirmations": [
+            "d6196b35cce4673c51c033dde67ad0b2b183684a5ffdf9a523cf929093b4dd85"
+          ],
+          "documents": [
+            "68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4"
+          ],
+          "extractor_version": "context-runtime 0.6.0",
+          "linker_version": "context-runtime 0.6.0",
+          "verifier_version": "context-runtime 0.6.0"
+        },
+        "presentable_current": true,
+        "reasons": [],
+        "resolution_version": "907aae78fd5c3a85bb09b48073e80c5387061ff540ab13bcf928d902470cc50a",
+        "schema": "aos.fact-decision/v1",
+        "snapshot_id": "rcv1:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "status": "in_force",
+        "value": {
+          "amount_minor": 1500000,
+          "currency": "USD",
+          "kind": "money",
+          "minor_exponent": 2,
+          "raw": "USD 15,000"
+        }
+      }
+    ],
+    "schema": "aos.resolution-response/v1"
+  },
+  "schema": "agentic-os.answer-export/v1",
+  "verdict": {
+    "facts": {
+      "fam:cccccccccccccccc#slot:monthly fee": {
+        "presentable": true,
+        "reasons": [],
+        "resolution_version": "907aae78fd5c3a85bb09b48073e80c5387061ff540ab13bcf928d902470cc50a"
+      }
+    },
+    "withheld_all": null
+  }
+}

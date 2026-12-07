@@ -48,9 +48,10 @@ def _h(c):
 
 
 def world_ctx(status="unresolved", sha=SHA1, slot_key="monthly fee", label="Monthly Fee", value="USD 15,000",
-              verifier="context-runtime 0.6.0", content=None, binding=None, w=None):
+              verifier="context-runtime 0.6.0", content=None, binding=None, w=None, snap=None):
     """A resolved context of one slot. ``unresolved``: withheld, the model's proposal is a candidate. ``in_force``: the same proposal, confirmed
     by a person, controls. ``conditional`` / ``conflicted`` / ``incomplete``: Context Runtime's other withheld statuses."""
+    snap = snap or _h("e")
     scope = GM.ScopeRef("local", GM.ScopeKind.SESSION_DOCUMENT, REG)
     reader = X.ReaderScope((scope,))
     cov = GM.Completeness((GM.CoverageRecord(REG, sha, "x-contracts.changes", "complete"),), True)
@@ -78,12 +79,12 @@ def world_ctx(status="unresolved", sha=SHA1, slot_key="monthly fee", label="Mont
                                confirmation=conf)
         mem = RV.EvidenceItem(f"reg:{REG}/{PATH}@{sha}#h", "membership", "not_stated", "heading", scope, REG, sha, _h("f"),
                               EvidenceSpan.of_quote(f"{PATH}#c0-15", DOC[:15]), RULE, "verified_rule")
-        f = RV.ResolvedFact(slot, "2026-12-06", "in_force", (ctrl, mem), cov, _h("e"), reader, value=v,
+        f = RV.ResolvedFact(slot, "2026-12-06", "in_force", (ctrl, mem), cov, snap, reader, value=v,
                             chain=(RV.ChainStep(cand_ref, "set", "verified_human", (scope,), "", confirmation=conf),),
                             basis=(RV.ResolutionBasis("later_effective", cand_ref),))
     elif status == "incomplete":
         item = RV.EvidenceItem(cand_ref, "context", "incomplete", "change", scope, REG, sha, _h("d"), span, MODEL, "proposed", v)
-        f = RV.ResolvedFact(slot, "2026-12-06", "incomplete", (item,), cov, _h("e"), reader, basis=(RV.ResolutionBasis("partial_coverage"),),
+        f = RV.ResolvedFact(slot, "2026-12-06", "incomplete", (item,), cov, snap, reader, basis=(RV.ResolutionBasis("partial_coverage"),),
                             uncertainty=("partial_coverage",))
     else:
         unc = {"unresolved": ("proposed_only",), "conditional": ("condition_state_unknown",), "conflicted": ("conflicting_changes",)}[status]
@@ -96,11 +97,11 @@ def world_ctx(status="unresolved", sha=SHA1, slot_key="monthly fee", label="Mont
             chain = (RV.ChainStep(cand_ref, "set", "proposed", (scope,), "", RV.ConditionState.UNKNOWN),)
         if status == "conflicted":
             other = RV.EvidenceItem(cand_ref + "x", "candidate", status, "change", scope, REG, sha, _h("9"), span, MODEL, "proposed", parse_money("USD 9"))
-            f = RV.ResolvedFact(slot, "2026-12-06", status, (cand, other), cov, _h("e"), reader,
+            f = RV.ResolvedFact(slot, "2026-12-06", status, (cand, other), cov, snap, reader,
                                 alternatives=alts + (RV.Alternative((cand_ref + "x",), "same_day_conflict", parse_money("USD 9")),), uncertainty=unc)
-            return RV.ResolvedContext(_h("e"), "2026-12-06", reader, facts=(f,)), slot.ref, cand_ref
-        f = RV.ResolvedFact(slot, "2026-12-06", status, (cand,), cov, _h("e"), reader, alternatives=alts, uncertainty=unc, chain=chain)
-    return RV.ResolvedContext(_h("e"), "2026-12-06", reader, facts=(f,)), slot.ref, cand_ref
+            return RV.ResolvedContext(snap, "2026-12-06", reader, facts=(f,)), slot.ref, cand_ref
+        f = RV.ResolvedFact(slot, "2026-12-06", status, (cand,), cov, snap, reader, alternatives=alts, uncertainty=unc, chain=chain)
+    return RV.ResolvedContext(snap, "2026-12-06", reader, facts=(f,)), slot.ref, cand_ref
 
 
 @pytest.fixture
@@ -125,8 +126,15 @@ def w(tmp_path, monkeypatch):
     return world
 
 
+def answered(w):
+    """How the screen names the answer a card is for: the verdict of the fact in the reply it came from (reply.verdict)."""
+    reply = w.post("/api/sidekick", {"ctx": {"project": "main"}, "text": Q}).json()
+    v = ((reply.get("verdict") or {}).get("facts") or {}).get(w.slot) or {}
+    return {"fact_ref": w.slot, "resolution_version": v.get("resolution_version", "")}
+
+
 def card(w, client=None):
-    return w.get("/api/knowledge/fact-candidate", client, params={"slot": w.slot, "candidate": w.cand})
+    return w.get("/api/knowledge/fact-candidate", client, params={"slot": w.slot, "candidate": w.cand, **answered(w)})
 
 
 def decide(w, decision="confirm", digest=None, client=None, csrf=None, bound=None):
@@ -310,7 +318,7 @@ def test_sidekick_agents_and_records_say_the_same_status_value_and_reasons(w, st
     recs, side, out = consumers(w)
     keys = ("status", "value", "may_present_value_as_current", "gaps", "uncertainty", "completeness", "analysis", "candidates", "confirmation")
     assert {k: recs["sidekick"][k] for k in keys} == {k: recs["agent"][k] for k in keys}
-    assert side["resolved_context"] == out["resolved_context"]
+    assert side["resolution"] == out["resolution"] and side["verdict"] == out["verdict"]
 
 
 # ── the shared contract checks run on every consumer path ───────────────────────────────────────────────────────────────────────
@@ -456,3 +464,24 @@ def test_from_response_hands_the_approvals_check_to_present(w, monkeypatch):
     monkeypatch.setattr(V, "present", present)
     facts.from_response({"schema": "aos.resolution-response/v1", "contract_version": None, "context": None, "decisions": []})
     assert callable(seen["cb"]) and seen["cb"](conf, conf.binding) is True
+
+
+# ── records are drawn on the figure shown NOW ───────────────────────────────────────────────────────────────────────────────────
+def test_a_rejection_stays_on_the_same_proposal_when_the_resolution_moves_on(w):
+    assert decide(w, "reject").status_code == 200
+    decided = records(w)[0]["decided_at_resolution_version"]
+    w.state["ctx"] = world_ctx(snap=_h("1"))[0]                                     # a new snapshot, the same evidence
+    now = answered(w)["resolution_version"]
+    rec = records(w)[0]
+    assert now and now != decided
+    assert rec["state"] == "rejected" and rec["resolution_version"] == now and rec["decided_at_resolution_version"] == decided
+    assert rec["fact_ref"] == w.slot
+
+
+def test_an_invalidation_is_drawn_on_the_current_figure(w):
+    assert decide(w).status_code == 200
+    w.state["ctx"] = world_ctx(w=w, status="in_force", sha=SHA2)[0]
+    w.state["doc"] = DOC2
+    rec = records(w)[0]
+    assert rec["state"] == "invalidated" and rec["resolution_version"] == answered(w)["resolution_version"]
+    assert rec["decided_at_resolution_version"] != rec["resolution_version"]

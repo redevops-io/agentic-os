@@ -44,7 +44,7 @@ QUOTE_MAX = 1200
 DECISIONS = ("confirm", "reject")
 #: what a record read back from the backend carries; the screen shows exactly these (TODO(P5): align with Context Runtime's record)
 RECORD_FIELDS = ("id", "slot_ref", "candidate_ref", "decision", "person", "at", "state", "reason", "value", "file", "binding", "verifier_version",
-                 "documents", "approval_ref", "runtime", "fact_ref", "resolution_version")
+                 "documents", "approval_ref", "runtime", "fact_ref", "resolution_version", "decided_at_resolution_version", "relation")
 #: states of a recorded decision, as the backend reports them (the app never computes one)
 RECORD_STATES = ("active", "rejected", "invalidated")
 

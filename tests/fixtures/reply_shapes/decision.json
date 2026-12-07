@@ -1,0 +1,32 @@
+{
+  "record": {
+    "approval_ref": "<volatile>",
+    "approval_token": "<volatile>",
+    "at": "<volatile>",
+    "binding": "d6196b35cce4673c51c033dde67ad0b2b183684a5ffdf9a523cf929093b4dd85",
+    "candidate_ref": "reg:reg-1/A2.txt@68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4#p1#c1",
+    "decision": "confirm",
+    "digest": "7e4562cf82d6d12fdd28512dcbaaeb98549b4e0c9b4868e6868d14a6f4f67f0e",
+    "documents": [
+      "68f6fa70866e3e51627b87bad5aeb12badf354591275c22c1bb0dabe5a1c1aa4"
+    ],
+    "fact_ref": "fam:cccccccccccccccc#slot:monthly fee",
+    "family": "fam:cccccccccccccccc",
+    "file": "A2.txt",
+    "id": "<volatile>",
+    "person": "local-owner",
+    "relation": null,
+    "resolution_version": "033fa39afe76410e7857698da687a9419656066c4e8e6d241d7752899f3b23d2",
+    "runtime": "<volatile>",
+    "schema": "agentic-os.fact-decision-record/v1",
+    "slot_ref": "fam:cccccccccccccccc#slot:monthly fee",
+    "span": {
+      "locator": "A2.txt#c38-81",
+      "quote_hash": "rcv1:7fd7caf3246312c2185d4985adc06d52d703987dbdd23c342fa2821d57bd9dfc"
+    },
+    "state": "active",
+    "tenant": "local",
+    "value": "USD 15,000",
+    "verifier_version": "context-runtime 0.6.0"
+  }
+}

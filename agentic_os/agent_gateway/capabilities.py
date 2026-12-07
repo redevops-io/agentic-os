@@ -208,7 +208,7 @@ def build_read_registry(*, projections: Optional[ProjectionsReadPort] = None,
         # content, not references: only for a caller that holds knowledge.read, and (like sources) only where it may see every project
         def _passages(req, env) -> HandlerResult:
             if not _all_projects(req):
-                return _ok({"passages": [], "facts": [], "contract_facts": None, "resolved_context": None}, (DataClass.CUSTOMER_CONTENT,))
+                return _ok({"passages": [], "facts": [], "contract_facts": None, "resolution": None, "verdict": None}, (DataClass.CUSTOMER_CONTENT,))
             agent = req.principal.subject
             found = knowledge.search(str(req.arguments.get("query", "")), max(1, min(int(req.arguments.get("limit", 4) or 4), 4)), agent=agent)
             why = getattr(knowledge, "note", None)
