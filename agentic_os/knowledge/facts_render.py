@@ -151,6 +151,9 @@ def fact_sentence(f: Any) -> str:
             where = f" (from {quoted(_file(sp[0]))})" if sp else ""
         chain = " -> ".join(f"{_value(e.value) or s.op}" + (f" from {s.effective_from}" if s.effective_from else "")
                             for s in f.chain for e in [_evidence(f, s.change)] if e is not None)
+        conf = confirmation(f)
+        if conf["state"] == "confirmed_by_person":
+            where += " (a model's candidate, confirmed by " + ", ".join(b["id"] for b in conf["by"]) + ")"
         head = (f"{label}: in force as of {as_of}: {_value(f.value)}{where}." if st == "in_force"
                 else f"{label}: deleted{where}; no value applies as of {as_of}.")
         tail = f" Changes applied: {chain}." if chain else ""
@@ -165,6 +168,12 @@ def fact_sentence(f: Any) -> str:
         alts = "; ".join(_value(a.value) for a in f.alternatives if a.value is not None)
         return (f"{label}: no value is given as of {as_of}. Your documents change this differently and nothing in them says which "
                 f"prevails" + (f" (candidates: {alts})" if alts else "") + ".")
+    if st == "unresolved" and confirmation(f)["state"] == "awaiting_confirmation":
+        props = [e for e in f.evidence if e.verification.value == "proposed"]
+        cand = "; ".join(f"{_value(e.value)} (from {quoted(_file(span_of(e.span.locator)[0]))})" for e in props
+                         if e.value is not None and span_of(e.span.locator))
+        return (f"{label}: no value is given as of {as_of}. A model proposed " + (cand or "a change") +
+                "; it is not in force until a person confirms it.")
     if st == "unresolved":
         why = " ".join(f"{g[:1].upper()}{g[1:]}." for g in f.gaps[:3]) or "A change may apply to this; which provision it changes cannot be told."
         return f"{label}: no value is given as of {as_of}. {why}"
@@ -174,10 +183,39 @@ def fact_sentence(f: Any) -> str:
     return ""
 
 
+def _evidence_summary(e: Any) -> Dict[str, Any]:
+    sp = span_of(e.span.locator)
+    return {"ref": e.ref, "role": e.role.value, "status": e.status.value, "verification": e.verification.value,
+            "extractor": {"kind": e.extractor.kind.value, "id": e.extractor.id, "version": e.extractor.version},
+            "file": sp[0] if sp else "", "value": _value(e.value) if e.value is not None else None, "effective_from": e.effective_from}
+
+
+def confirmation(f: Any) -> Dict[str, Any]:
+    """Whether a person confirmed what makes this fact, from the evidence's verification state (owner decision D-A7: a model-proposed figure
+    is in force only after a named person confirms it). ``awaiting_confirmation``: a model proposed a value, nobody confirmed it, the value is
+    withheld and the candidate is listed; ``confirmed_by_person``: a controlling item is ``verified_human``, with the confirming extractor's id
+    and version (who and which confirmation); ``not_needed``: rule-verified only."""
+    unc = {u.value for u in f.uncertainty}
+    human = [e for e in f.evidence if e.role.value == "controlling" and e.verification.value == "verified_human"]
+    if human:
+        return {"state": "confirmed_by_person", "by": [{"id": e.extractor.id, "version": e.extractor.version, "ref": e.ref} for e in human]}
+    proposed = [e for e in f.evidence if e.verification.value == "proposed"]
+    if "proposed_only" in unc or proposed:
+        return {"state": "awaiting_confirmation", "proposed": [_evidence_summary(e) for e in proposed]}
+    return {"state": "not_needed"}
+
+
 def _structured(f: Any) -> Dict[str, Any]:
+    """One fact for a consumer: status and value (only in force / deleted), the candidates of a withheld fact with their sources (never
+    flattened into a bare "withheld"), the uncertainty, the confirmation state and the evidence with its verification state."""
     return {"slot": f.slot.label, "slot_ref": f.slot.ref, "status": f.status.value, "as_of": f.as_of,
             "value": _value(f.value) if f.status.value in ("in_force", "deleted") else None,
-            "may_present_value_as_current": f.presents_value_as_current, "gaps": list(f.gaps)}
+            "may_present_value_as_current": f.presents_value_as_current, "gaps": list(f.gaps),
+            "uncertainty": [u.value for u in f.uncertainty],
+            "candidates": [{"value": _value(a.value) if a.value is not None else None, "refs": list(a.refs), "basis": a.basis.value,
+                            "applies_from": a.applies_from} for a in f.alternatives],
+            "confirmation": confirmation(f),
+            "evidence": [_evidence_summary(e) for e in f.evidence]}
 
 
 def unavailable(err: FactsUnavailable) -> Rendered:

@@ -570,3 +570,46 @@ def test_the_gate_sets_aside_only_the_clauses_and_withheld_lines_the_reply_decla
     not_chosen = json.loads(json.dumps(reply))
     not_chosen["contract_facts"]["withheld_lines"] = ["9.9"]
     assert g.verify_choice(not_chosen, ["1.1", "1.2"], offered)
+
+
+# ── owner decision D-A7: a model-proposed figure is withheld with its candidate until a person confirms it ───────────────────────────
+def _fake_fact(status, verification, *, role="candidate", uncertainty=("proposed_only",), value="USD 15,000", alternatives=()):
+    from types import SimpleNamespace as N
+    from runtime_contracts.graph.typed_value import parse_money
+    v = parse_money(value)
+    ev = N(ref="reg:r/A2.txt@x#p1", role=N(value=role), status=N(value=status), verification=N(value=verification),
+           extractor=N(kind=N(value="model" if verification == "proposed" else "human"), id="p5-proposer" if verification == "proposed" else "person:alex", version="1"),
+           span=N(locator="A2.txt#c10-60"), value=v, effective_from="2024-01-01", superseded_by="")
+    return N(slot=N(label="Monthly Fee", ref="fam:x#slot:monthly fee"), status=N(value=status), as_of="2026-12-06",
+             value=v if status == "in_force" else None, presents_value_as_current=status == "in_force", gaps=(), chain=(),
+             uncertainty=tuple(N(value=u) for u in uncertainty), alternatives=alternatives, evidence=(ev,))
+
+
+def test_a_model_proposed_figure_is_carried_as_a_labelled_candidate_not_a_bare_withhold():
+    from agentic_os.knowledge import facts_render as R
+    f = _fake_fact("unresolved", "proposed")
+    s = R._structured(f)
+    assert s["value"] is None and s["may_present_value_as_current"] is False and s["uncertainty"] == ["proposed_only"]
+    assert s["confirmation"]["state"] == "awaiting_confirmation"
+    [p] = s["confirmation"]["proposed"]
+    assert p["value"] == "USD 15,000" and p["file"] == "A2.txt" and p["verification"] == "proposed" and p["extractor"]["kind"] == "model"
+    words = R.fact_sentence(f)
+    assert "A model proposed USD 15,000" in words and "A2.txt" in words and "until a person confirms it" in words
+
+
+def test_a_person_confirmed_candidate_is_in_force_with_who_confirmed_it():
+    from agentic_os.knowledge import facts_render as R
+    f = _fake_fact("in_force", "verified_human", role="controlling", uncertainty=())
+    s = R._structured(f)
+    assert s["value"] == "USD 15,000" and s["confirmation"] == {"state": "confirmed_by_person", "by": [{"id": "person:alex", "version": "1", "ref": "reg:r/A2.txt@x#p1"}]}
+    assert "confirmed by person:alex" in R.fact_sentence(f)
+
+
+def test_every_consumer_carries_the_full_fact_record(w):
+    w.register(w.folder("contracts", FAMILY))
+    r = ask(w, Q_ALL)
+    out = agent_search(agent_view(w), Q_ALL)
+    for fm in (facts_of(r), facts_of(out)):
+        cond = fm["warranty period"]
+        assert cond["status"] == "conditional" and cond["candidates"] and cond["confirmation"]["state"] == "not_needed"
+        assert all({"verification", "extractor", "file", "role"} <= set(e) for e in cond["evidence"])

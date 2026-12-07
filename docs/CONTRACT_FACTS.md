@@ -45,6 +45,19 @@ is labelled superseded, and the clause in force is added beside it (`status_over
 contract is withheld. If every line a question found is withheld, no model is called. If facts cannot be resolved at all (component not
 installed, the documents changed twice during the answer, an error), no line is shown, and the reply says why.
 
+## Model-proposed figures (owner decision D-A7)
+
+A figure that a model proposed (Context Runtime's model-assisted extraction) is never in force by itself. Until a named person confirms it,
+its slot is withheld. The fact still carries the proposed candidate: its value, the document and sentence it comes from, and its
+verification state (`proposed`). The confirmation state is `awaiting_confirmation`. Once a person confirms it, the slot is in force,
+the controlling evidence is `verified_human`, and the confirmation state is `confirmed_by_person`, with the confirming id. Context
+Runtime voids a confirmation when a family document or the verifier version changes. This application only renders what it is given.
+
+Every consumer carries this record: Sidekick (`contract_facts.facts`), the closest passages and `knowledge.search`. Each fact holds
+`candidates`, `uncertainty`, `confirmation` and `evidence`, with each item's verification state and extractor. The full
+`ResolvedContext` is passed alongside. No consumer reduces such a fact to a bare "withheld". No export, record or approval card
+quotes document text. The screen where a person confirms a candidate comes later (P3b).
+
 ## Scope
 
 A relation between documents exists only inside one contract family. A document joins a family only by its own words: the title and date of
