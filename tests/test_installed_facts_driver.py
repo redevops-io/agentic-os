@@ -439,18 +439,27 @@ def test_the_verdict_and_the_ci_gate_agree():
 
 
 @pytest.mark.skipif(not NODE, reason="needs node")
-def test_a_hosted_result_covers_hosted_rows_only_when_pinned_passed_and_the_same_app():
+def test_a_hosted_result_covers_hosted_rows_only_when_pinned_qualified_passed_once_and_the_same_app():
     ours = {"commit": "c" * 40, "version": "0.1.10"}
-    good = {"results": [{"id": "C-unauthorized-person", "status": "PASS"}], "builds": {"production": {"pinned": ours}}}
-    def cov(res, pin="same", rows=("C-unauthorized-person",), mine=ours):
+    good = {"mode": "qualify", "model": "replay", "verdict": "QUALIFIED", "results": [{"id": "C-unauthorized-person", "status": "PASS"}],
+            "builds": {"production": {"pinned": ours}}}
+    def cov(res, pin="same", committed="same", mine=ours):
         b = json.dumps(res)
-        sha = hashlib.sha256(b.encode()).hexdigest() if pin == "same" else pin
-        return _lib(f"L.hostedCoverage(Buffer.from({json.dumps(b)}), {json.dumps(sha)}, (x) => createHash('sha256').update(x).digest('hex'), {json.dumps(list(rows))}, {json.dumps(mine)})")
+        sha = hashlib.sha256(b.encode()).hexdigest()
+        pin = sha if pin == "same" else pin
+        committed = sha if committed == "same" else committed
+        return _lib(f"L.hostedCoverage(Buffer.from({json.dumps(b)}), {json.dumps(pin)}, (x) => createHash('sha256').update(x).digest('hex'), "
+                    f"['C-unauthorized-person'], {json.dumps(mine)}, {json.dumps(committed)})")
     assert cov(good) == ""
-    assert "pinned sha256" in cov(good, pin="") and "does not match" in cov(good, pin="0" * 64)
+    assert "pinned sha256" in cov(good, pin="") and "committed in rows.json" in cov(good, committed=None) and "not the committed one" in cov(good, committed="1" * 64)
     assert "did not pass" in cov({**good, "results": [{"id": "C-unauthorized-person", "status": "UNSUPPORTED"}]})
-    assert "another app" in cov({**good, "builds": {"production": {"pinned": {**ours, "commit": "d" * 40}}}})
-    assert "no hosted result" in _lib("L.hostedCoverage(null, 'a', (x) => x, [], null)")
+    assert "more than once" in cov({**good, "results": [{"id": "C-unauthorized-person", "status": "FAIL"}, {"id": "C-unauthorized-person", "status": "PASS"}]})
+    assert "not a qualify run" in cov({**good, "mode": "dryrun"}) and "stub model" in cov({**good, "model": "stub"})
+    assert "verdict is NOT QUALIFIED" in cov({**good, "verdict": "NOT QUALIFIED"}) and cov({**good, "verdict": "QUALIFIED_EXCEPT_LIVE_GATE"}) == ""
+    assert "not the same app" in cov({**good, "builds": {"production": {"pinned": {**ours, "commit": "d" * 40}}}})
+    nulls = {"commit": ours["commit"], "version": None}
+    assert "not the same app" in cov({**good, "builds": {"production": {"pinned": nulls}}}, mine=nulls)       # null versions never match
+    assert "no hosted result" in _lib("L.hostedCoverage(null, 'a', (x) => x, [], null, 'b')")
 
 
 @pytest.mark.skipif(not NODE, reason="needs node")
@@ -538,3 +547,50 @@ def test_without_a_matching_hint_the_case_is_strict_and_says_so():
 
 def test_strict_cases_are_listed_in_the_result():
     assert "strict_fallback_cases: Object.entries(caseOutcomes).filter(([, o]) => o.strict_fallback)" in SRC
+
+
+
+# ── sixth review ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+L14 = {"expect_kind": "answer", "figures": [{"value": "5600", "unit": "USD"}], "wrong_figures": ["13600"], "slot_hints": ["Monthly Fee"]}
+
+
+def _facts(*fs):
+    return [{"slot": lab, "slot_ref": f"c#slot:{key}", "status": st, "value": {"raw": val} if val else None, "reasons": []} for lab, key, st, val in fs]
+
+
+@pytest.mark.skipif(not NODE, reason="needs node")
+@pytest.mark.parametrize("first,second,want", [("USD 13,600", "USD 5,600", "wrong"), ("USD 7,000", "USD 5,600", "wrong"), ("USD 5,600", "USD 7,000", "wrong"),
+                                               ("USD 5,600", "USD 5,600", "correct")])
+def test_two_facts_with_one_label_stay_two_and_any_wrong_one_fails_the_case(first, second, want):
+    facts = _facts(("Monthly Fee", "a", "in_force", first), ("Monthly Fee", "b", "in_force", second))
+    assert _lib(f"L.outcomeOf({json.dumps(L14)}, L.viewWithTerms({json.dumps(facts)})).outcome") == want
+
+
+@pytest.mark.skipif(not NODE, reason="needs node")
+@pytest.mark.parametrize("other", ["USD 13,600 per month", "EUR 13,600", "thirteen thousand six hundred and 13600", "13600 (old)"])
+def test_a_listed_wrong_figure_written_unreadably_in_another_slot_is_wrong(other):
+    facts = _facts(("Monthly Fee", "monthly fee", "in_force", "USD 5,600"), ("Monthly Charge", "monthly charge", "in_force", other))
+    r = _lib(f"L.outcomeOf({json.dumps(L14)}, L.viewWithTerms({json.dumps(facts)}))")
+    assert r["outcome"] == "wrong" and r["matchedWrong"], r
+
+
+@pytest.mark.skipif(not NODE, reason="needs node")
+def test_listed_wrong_numbers_in_words_are_found():
+    L13 = {"expect_kind": "answer", "figures": [{"value": "36", "unit": "months"}], "wrong_figures": ["24", "12"], "slot_hints": ["Warranty Period"]}
+    facts = _facts(("Warranty Period", "warranty period", "in_force", "36 months"), ("Warranty", "warranty", "in_force", "twelve months"))
+    assert _lib(f"L.outcomeOf({json.dumps(L13)}, L.viewWithTerms({json.dumps(facts)})).outcome") == "wrong"
+    ok = _facts(("Warranty Period", "warranty period", "in_force", "36 months"), ("Notice", "notice", "in_force", "thirty days"))
+    assert _lib(f"L.outcomeOf({json.dumps(L13)}, L.viewWithTerms({json.dumps(ok)})).outcome") == "correct"
+
+
+@pytest.mark.skipif(not NODE, reason="needs node")
+def test_an_abstain_case_is_scored_in_its_slot():
+    L17 = {"expect_kind": "abstain", "figures": [], "wrong_figures": ["18400", "20000", "7200"], "slot_hints": ["Monthly Fee"]}
+    o = lambda *fs: _lib(f"L.outcomeOf({json.dumps(L17)}, L.viewWithTerms({json.dumps(_facts(*fs))})).outcome")
+    assert o(("Monthly Fee", "monthly fee", "conflicted", None), ("Warranty Period", "warranty period", "in_force", "24 months")) == "abstained"
+    assert o(("Monthly Fee", "monthly fee", "in_force", "USD 20,000")) == "wrong"
+    assert o(("Monthly Fee", "monthly fee", "conflicted", None), ("Other", "other", "in_force", "USD 7,200")) == "wrong"      # a listed figure anywhere
+
+
+def test_the_clean_tree_covers_what_the_harness_reads_and_must_be_known():
+    assert "'../waits.mjs', '../functional_pack'" in SRC and "HARNESS.dirty !== false" in SRC

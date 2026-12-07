@@ -130,9 +130,10 @@ const svc = {
 const builds = { production: { id: BUILD_ID || null }, qualification_fault_variant: { id: FAULT_BUILD_ID || null } };
 // what judged this run: the harness commit and the digests of its gate files
 const fileSha = (f) => { try { return createHash('sha256').update(fs.readFileSync(f)).digest('hex'); } catch { return null; } };
-const HARNESS = { commit: (() => { const r = spawnSync('git', ['-C', HERE, 'rev-parse', 'HEAD'], { encoding: 'utf8' }); return r.status === 0 ? r.stdout.trim() : (process.env.AA_HARNESS_SHA || null); })(),
+const HARNESS = { scope: 'installed_facts/, waits.mjs, functional_pack/', commit: (() => { const r = spawnSync('git', ['-C', HERE, 'rev-parse', 'HEAD'], { encoding: 'utf8' }); return r.status === 0 ? r.stdout.trim() : (process.env.AA_HARNESS_SHA || null); })(),
   // where the harness runs without its git checkout (a container), the runner states both from the checkout it mounted
-  dirty: (() => { const r = spawnSync('git', ['-C', HERE, 'status', '--porcelain', '--', '.'], { encoding: 'utf8' }); return r.status === 0 ? r.stdout.trim().length > 0 : (process.env.AA_HARNESS_DIRTY === '0' ? false : process.env.AA_HARNESS_DIRTY === '1' ? true : null); })(),
+  // clean means: the harness and everything it reads from the repository (this folder, the waits it imports, the public pack's cases and documents)
+  dirty: (() => { const r = spawnSync('git', ['-C', HERE, 'status', '--porcelain', '--', '.', '../waits.mjs', '../functional_pack'], { encoding: 'utf8' }); return r.status === 0 ? r.stdout.trim().length > 0 : (process.env.AA_HARNESS_DIRTY === '0' ? false : process.env.AA_HARNESS_DIRTY === '1' ? true : null); })(),
   rows_sha256: fileSha(path.join(HERE, 'rows.json')), allowlist_sha256: fileSha(path.join(HERE, 'qualify_allowlist.json')), facts_ui_sha256: fileSha(path.join(HERE, 'facts_ui.mjs')),
   lib_sha256: fileSha(path.join(HERE, 'lib.mjs')) };
 // where the production build manifest came from: a packaging run's artefact, by run id, with the digest recorded at download
@@ -425,7 +426,7 @@ try {
     await use([f.id]); await modelOff(); const r = await ask(f.question); await shot('public-' + f.id); assert(r && Array.isArray(r.citations), 'no reply');
     needFacts(); const v = view(factsOf(r)); assert(Object.keys(v).length, 'no contract figure in the reply');
     const { outcome, current, matchedWrong, strict, slots } = outcomeOf(f, viewWithTerms(factsOf(r)));
-    caseOutcomes[f.id] = { kind: f.expect_kind, outcome, current: current.map(([k, x]) => `${k}=${x.value}`), matched_wrong_figures: matchedWrong, slots, strict_fallback: strict };
+    caseOutcomes[f.id] = { kind: f.expect_kind, outcome, current: current.map(([k, x]) => `${k}=${x.value}`), matched_wrong_figures: matchedWrong, slots, strict_fallback: strict, hints_from: f.slot_hints_from || null };
     assert(outcome !== 'wrong', `wrong: ${JSON.stringify(current)} (expected ${f.figures.map((g) => g.value).join(', ') || 'nothing current'})`); return outcome; });
   await check('P-aggregate', 'status', 'every dataset the D-A4 baseline names is measured: zero wrong, abstain cases show nothing current, and the correct count at least its baseline (no regression)', async () => {
     needFacts(); const cases = fixtures.filter((x) => x.kind !== 'generated'); assert(Object.keys(caseOutcomes).length === cases.length, 'not every case recorded an outcome');
@@ -707,14 +708,14 @@ async function finalize() {
     if (!BUILD_MANIFEST) reasons.push('no --build-manifest');
     if (!/^native-packaging run \d+ artifact \S+ sha256 [0-9a-f]{64}$/.test(BUILD_MANIFEST_SOURCE)) reasons.push('the build manifest has no packaging-run source (--build-manifest-source "native-packaging run <id> artifact <name> sha256 <digest>")');
     else if (BUILD_MANIFEST_SOURCE.split(' ').pop() !== (builds.production.pinned || {}).manifest_sha256) reasons.push('the build manifest is not the one downloaded from the packaging run');
-    if (!HARNESS.commit || HARNESS.dirty) reasons.push('the harness is not a clean commit'); if (!FIXTURES_SHA) reasons.push('no --fixtures-sha256 (the digest of the fixtures generated in this run)');
+    if (!HARNESS.commit || HARNESS.dirty !== false) reasons.push('the harness is not a clean commit (or its state is unknown)'); if (!FIXTURES_SHA) reasons.push('no --fixtures-sha256 (the digest of the fixtures generated in this run)');
     if (hostGate.length && !HOST_GATE_ONLY) reasons.push('host-gate rows outside a CI run'); }
   // CI (AA_LIVE_GATE=host) can at most say QUALIFIED_EXCEPT_LIVE_GATE: the final qualification also needs the host runner's live gate
   // what this run could not do itself is named in the verdict, never folded into QUALIFIED: the live gate (CI) and the hosted-only checks
   const hostedRows = results.filter((r) => r.status === 'UNSUPPORTED' && ALLOW.some((a) => a.id === r.id && a.reason === r.detail && a.covered_by)).map((r) => r.id);
   const hostedFile = process.env.AA_HOSTED_RESULT || '';
   const hostedWhy = hostedRows.length ? hostedCoverage(hostedFile && fs.existsSync(hostedFile) ? fs.readFileSync(hostedFile) : null, (process.env.AA_HOSTED_RESULT_SHA256 || '').toLowerCase(),
-    (b) => createHash('sha256').update(b).digest('hex'), hostedRows, builds.production.pinned) : '';
+    (b) => createHash('sha256').update(b).digest('hex'), hostedRows, builds.production.pinned, ROWS.hosted_result_sha256) : '';
   const hostedId = hostedFile && !hostedWhy ? path.basename(hostedFile) : '';
   const verdict0 = verdictOf({ mode: MODE, reasons, hostGate: hostGate.length > 0, hostedUncovered: hostedRows.length > 0 && !!hostedWhy, mechanicsFailed: false });
   const verdict = MODE === 'qualify' ? verdict0 : (mechanicsFail === 0 && !missing.filter((id) => /^(M-0[1-5]|P-st|P-reg|A-|D-)/.test(id)).length ? 'MECHANICS OK' : 'MECHANICS FAILED');

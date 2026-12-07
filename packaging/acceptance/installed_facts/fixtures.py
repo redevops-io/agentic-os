@@ -201,9 +201,19 @@ def _big(mb: int) -> bytes:
     return line * ((mb * 1024 * 1024) // len(line) + 1)
 
 
+def _slot_hints(e: dict) -> tuple:
+    """The slot a case's figure belongs to: the explicit "slot" of its expected facts ("slot"), else the facts' phrases ("phrases"), which are
+    mostly answer text, so such a case usually falls back to strict scoring. Returns (hints, where they came from)."""
+    named = sorted({f["slot"] for f in e.get("facts", []) if isinstance(f.get("slot"), str) and f["slot"]})
+    if named:
+        return named, "slot"
+    phrases = [h for f in e.get("facts", []) for h in (f.get("any") or []) if isinstance(h, str)]
+    return phrases, "phrases" if phrases else "none"
+
+
 def _pack(guard, root: str, label: str, folders, out: list, *, required: bool) -> None:
-    taken = {f["id"] for f in out}
     """Copy each case's documents. A required (--pack) pack must exist, have cases/legal and contribute every one of its cases."""
+    taken = {f["id"] for f in out}
     if not os.path.isdir(root):
         raise Refused(f"refused: the pack {root} does not exist or is not a folder")
     n0 = len(out)
@@ -239,8 +249,7 @@ def _pack(guard, root: str, label: str, folders, out: list, *, required: bool) -
                             "expect_kind": e.get("kind", "answer"), "figures": e.get("figures", []),
                             # the slot the expected figure belongs to: the explicit "slot" of each expected fact where the case names it,
                             # else the fact's phrases (most are answer text, not slot labels: such a case usually falls back to strict scoring)
-                            "slot_hints": sorted({fact["slot"] for fact in e.get("facts", []) if isinstance(fact.get("slot"), str) and fact["slot"]})
-                                          or [h for fact in e.get("facts", []) for h in (fact.get("any") or []) if isinstance(h, str)],
+                            "slot_hints": _slot_hints(e)[0], "slot_hints_from": _slot_hints(e)[1],
                             "expect_deleted": e.get("kind") == "deleted" or any(str(g.get("value", "")).lower() == "deleted" for g in e.get("figures", [])),
                             "wrong_figures": [w.get("value") for w in e.get("wrong_figures", [])],
                             "slots": {}, "lines": []})
