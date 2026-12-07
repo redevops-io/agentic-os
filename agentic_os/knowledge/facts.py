@@ -334,6 +334,7 @@ class _WireContext:
     def __init__(self, wire: Dict[str, Any], facts: Tuple[Any, ...]) -> None:
         self._wire, self.facts = wire, facts
         self.as_of = str(wire.get("as_of") or "")
+        self.snapshot_id = str(wire.get("snapshot_id") or "")
 
     @classmethod
     def of(cls, response: Any) -> Optional["_WireContext"]:
