@@ -190,6 +190,8 @@ def test_agentic_os_holds_no_extractor_vocabulary_or_resolution_rule():
     for p in _py_files():
         text = p.read_text(encoding="utf-8")
         for pat in forbidden + (in_answer_path if answer_path(p) else []):
+            if p.name == "decision_adapter.py" and "resolved" in pat:
+                continue                                            # the adapter parses the contract's own records for its validator
             if re.search(pat, text):
                 hits.append(f"{p.relative_to(ROOT)}: {pat}")
     assert not hits, hits
@@ -280,11 +282,11 @@ def test_no_consumer_bypasses_the_resolved_context(tmp_path, monkeypatch, consum
 CASES = [
     # (folder files, question, slot, status, value shown as current or None, a line that states it, that line's status)
     (FAMILY, Q_ALL, "monthly fee", "in_force", "USD 16400", "USD 16400", "in_force"),
-    (FAMILY, Q_ALL, "monthly fee", "in_force", "USD 16400", "USD 47200", "superseded"),
+    (FAMILY, Q_ALL, "monthly fee", "in_force", "USD 16400", "USD 47200", "not_currently_applicable"),   # history, never current
     (FAMILY, Q_ALL, "late fee", "deleted", "deleted", "Late Fee is deleted", "deleted"),
-    (FAMILY, Q_ALL, "warranty period", "conditional", None, "12 months", "conditional"),
-    (FAMILY, Q_ALL, "termination notice", "conflicted", None, "60 days", "conflicted"),
-    (AMBIGUOUS, "What Notice Period applies under the Master Services Agreement?", "notice period", "unresolved", None, "45 days", "unresolved"),
+    (FAMILY, Q_ALL, "warranty period", "conditional", None, "12 months", "candidate"),
+    (FAMILY, Q_ALL, "termination notice", "conflicted", None, "60 days", "candidate"),
+    (AMBIGUOUS, "What Notice Period applies under the Master Services Agreement?", "notice period", "unresolved", None, "45 days", "candidate"),
     (RESTATED, "What Late Fee and Monthly Fee apply under the Master Services Agreement?", "late fee", "not_stated", None, "USD 500", "not_stated"),
     (PARTIAL, "What Monthly Fee applies under the Master Services Agreement?", "monthly fee", "incomplete", None, None, None),
 ]
@@ -365,7 +367,7 @@ def test_a_chosen_superseded_line_is_marked_and_the_controlling_clause_added(tmp
         c.answer = json.dumps({"lines": [target]})
         r = ask(w, "What Monthly Fee applies?")
         assert r["model_selected"] is True
-        assert "superseded" in status_of_line(r["citations"], "USD 47200")
+        assert "not_currently_applicable" in status_of_line(r["citations"], "USD 47200")
         added = [x for x in r["citations"] if x.get("added_by_app")]
         assert any("USD 16400" in x["passage"] and x["why"] == "controlling" for x in added)
         assert r["contract_facts"]["status_override_prevented"] >= 1 and r["contract_facts"]["added_locators"] == [x["locator"] for x in added]
@@ -392,7 +394,7 @@ def test_restatements_inherit_the_slot_status_in_every_consumer(w):
         assert fm["monthly fee"]["status"] == "in_force" and fm["monthly fee"]["value"] == "USD 9500"
         for text, sts in line_statuses(cites):
             if "USD 9000" in text:
-                assert sts and all(s == "superseded" for s in sts), (text, sts)
+                assert sts and all(s == "not_currently_applicable" for s in sts), (text, sts)
 
 
 # ── scoping: cross-folder only for a reader of both; no interference ─────────────────────────────────────────────────────────────────
@@ -581,41 +583,6 @@ def test_the_gate_sets_aside_only_the_clauses_and_withheld_lines_the_reply_decla
     assert g.verify_choice(not_chosen, ["1.1", "1.2"], offered)
 
 
-# ── owner decision D-A7: a model-proposed figure is withheld with its candidate until a person confirms it ───────────────────────────
-def _fake_fact(status, verification, *, role="candidate", uncertainty=("proposed_only",), value="USD 15,000", alternatives=()):
-    from types import SimpleNamespace as N
-    from runtime_contracts.graph.typed_value import parse_money
-    v = parse_money(value)
-    ev = N(ref="reg:r/A2.txt@x#p1", role=N(value=role), status=N(value=status), verification=N(value=verification),
-           extractor=N(kind=N(value="model" if verification == "proposed" else "human"), id="p5-proposer" if verification == "proposed" else "person:alex", version="1"),
-           span=N(locator="A2.txt#c10-60"), value=v, effective_from="2024-01-01", superseded_by="")
-    comp = N(to_dict=lambda: {"coverage": [], "exhaustive": True, "unresolved_seeds": [], "complete": status == "in_force"},
-             gaps=() if status == "in_force" else ("changes partial for r@x",))
-    return N(slot=N(label="Monthly Fee", ref="fam:x#slot:monthly fee"), status=N(value=status), as_of="2026-12-06", completeness=comp,
-             value=v if status == "in_force" else None, presents_value_as_current=status == "in_force", gaps=(), chain=(),
-             uncertainty=tuple(N(value=u) for u in uncertainty), alternatives=alternatives, evidence=(ev,))
-
-
-def test_a_model_proposed_figure_is_carried_as_a_labelled_candidate_not_a_bare_withhold():
-    from agentic_os.knowledge import facts_render as R
-    f = _fake_fact("unresolved", "proposed")
-    s = R.fact_record(f)
-    assert s["value"] is None and s["may_present_value_as_current"] is False and s["uncertainty"] == ["proposed_only"]
-    assert s["confirmation"]["state"] == "awaiting_confirmation"
-    [p] = s["confirmation"]["proposed"]
-    assert p["value"] == "USD 15,000" and p["file"] == "A2.txt" and p["verification"] == "proposed" and p["extractor"]["kind"] == "model"
-    words = R.fact_sentence(f)
-    assert "A model proposed USD 15,000" in words and "A2.txt" in words and "until a person confirms it" in words
-
-
-def test_a_person_confirmed_candidate_is_in_force_with_who_confirmed_it():
-    from agentic_os.knowledge import facts_render as R
-    f = _fake_fact("in_force", "verified_human", role="controlling", uncertainty=())
-    s = R.fact_record(f)
-    assert s["value"] == "USD 15,000" and s["confirmation"] == {"state": "confirmed_by_person", "by": [{"id": "person:alex", "version": "1", "ref": "reg:r/A2.txt@x#p1", "confirmation": None}]}
-    assert "confirmed by person:alex" in R.fact_sentence(f)
-
-
 def test_every_consumer_carries_the_full_fact_record(w):
     w.register(w.folder("contracts", FAMILY))
     r = ask(w, Q_ALL)
@@ -648,7 +615,7 @@ def test_only_fact_record_reads_resolved_fact_fields():
     """One mapping from the contract's shape: no other module of agentic-os reads a ResolvedFact's fields."""
     hits = []
     for p in _py_files():
-        if p.name in ("facts_render.py",):
+        if p.name in ("facts_render.py", "decision_adapter.py"):
             continue
         if p.name == "facts.py":                       # reads only the evidence locators, to fetch their documents' text under the readers' leases
             text = p.read_text(encoding="utf-8")
@@ -667,45 +634,16 @@ ANALYSIS = {"documents": [{"source_id": "r", "source_version": "x", "path": "A2.
 CONFIRMATION = {"person": "person:alex", "at": "2026-12-06T12:00:00Z", "binding": "0" * 64, "verifier_version": "2", "documents": ["x"]}
 
 
-def test_fact_record_carries_analysis_confirmation_and_gaps_unchanged():
-    from types import SimpleNamespace as N
-    from agentic_os.knowledge import facts_render as R
-    f = _fake_fact("in_force", "verified_human", role="controlling", uncertainty=())
-    f.analysis = N(to_dict=lambda: ANALYSIS)
-    f.gaps = ("model not used: amendments written without change wording may not be recognised",)
-    f.evidence[0].confirmation = N(to_dict=lambda: CONFIRMATION)
-    rec = R.fact_record(f)
-    assert rec["analysis"] == ANALYSIS and rec["evidence"][0]["confirmation"] == CONFIRMATION
-    assert rec["confirmation"]["by"][0]["confirmation"] == CONFIRMATION
-    assert rec["gaps"] == list(f.gaps)
-
-
-@pytest.mark.parametrize("consumer", ["closest", "model", "agent"])
-def test_every_consumer_preserves_analysis_reasons_and_counts(tmp_path, monkeypatch, consumer):
-    """Whatever the contract's analysis says reaches each consumer as it is: reasons, counts, completeness; and the reply is not complete."""
-    from agentic_os.knowledge import facts, facts_render
-    facts.forget_readers()
-    real = facts_render.fact_record
-
-    def with_analysis(f):
-        rec = real(f)
-        rec["analysis"] = ANALYSIS
-        return rec
-    monkeypatch.setattr(facts_render, "fact_record", with_analysis)
-    c = None
-    if consumer == "model":
-        w, c = _model_world(tmp_path, monkeypatch, '{"lines": ["1.1"]}')
-    else:
-        w = DesktopWorld(tmp_path, monkeypatch, apps=True)
-    try:
-        w.register(w.folder("contracts", FAMILY))
-        r = agent_search(agent_view(w), Q_ALL) if consumer == "agent" else ask(w, Q_ALL)
-        recs = r["contract_facts"]["facts"]
-        assert recs and all(x["analysis"] == ANALYSIS for x in recs)
-        assert r["contract_facts"]["complete"] is False
-    finally:
-        if c is not None:
-            c.close()
+def test_every_consumer_carries_the_analysis_of_the_decision_unchanged(w):
+    """The fact's analysis as the response carries it reaches each consumer unchanged; the envelope is forwarded with the verdicts."""
+    w.register(w.folder("contracts", FAMILY))
+    r = ask(w, Q_ALL)
+    out = agent_search(agent_view(w), Q_ALL)
+    env_facts = {f["slot"]["family"] + "#slot:" + f["slot"]["key"]: f for f in r["resolution"]["envelope"]["context"]["facts"]}
+    for reply in (r, out):
+        assert reply["resolution"]["envelope"]["schema"] == "aos.resolution-response/v1" and reply["resolution"]["verdicts"]["withheld_all"] is None
+        for rec in reply["contract_facts"]["facts"]:
+            assert rec["analysis"] == env_facts[rec["fact_ref"]]["analysis"]
 
 
 # ── one decision per slot: every line label agrees with its fact, in every consumer (review of redevops-projects #58) ──────────────
@@ -724,13 +662,23 @@ def _labels_agree(facts_list, citations):
 
 @pytest.mark.parametrize("analysis_contract", [False, True])
 def test_line_labels_records_and_every_consumer_follow_the_same_decision(tmp_path, monkeypatch, analysis_contract):
+    # analysis_contract=True: the Monthly Fee's decision claims an incomplete analysis its fact does not have (a tampered or inconsistent
+    # record): the shared validator withholds that fact, everywhere
     """With the analysis contract (runtime-contracts #55) in force, a fact with no analysis is withheld (fail closed): its lines are not
     labelled in force anywhere. Without it, the contract's own statuses. Either way Sidekick (closest passages and a model's choice) and a
     connected agent give the same status, value and labels."""
-    from agentic_os.knowledge import facts, facts_render
+    from agentic_os.knowledge import decision_adapter, facts
+    from tests._cr_decisions_standin import producer
     facts.forget_readers()
-    monkeypatch.setattr(facts_render, "_contract_has_analysis", lambda: analysis_contract)
     w, c = _model_world(tmp_path, monkeypatch, '{"lines": ["1.1", "1.2", "1.3", "1.4", "1.5", "2.1"]}')
+    if analysis_contract:
+        def tamper(env):
+            for d in env["decisions"]:
+                if d["fact_ref"].endswith("#slot:monthly fee"):
+                    d["analysis_complete"], d["presentable_current"] = False, False
+                    d.pop("value", None)
+            return env
+        monkeypatch.setattr(decision_adapter, "PRODUCER", producer(mutate=tamper))
     try:
         w.register(w.folder("contracts", FAMILY))
         model = ask(w, Q_ALL)
@@ -742,7 +690,7 @@ def test_line_labels_records_and_every_consumer_follow_the_same_decision(tmp_pat
         assert keyed(model) == keyed(out)
         mf = facts_of(out)["monthly fee"]
         if analysis_contract:
-            assert mf["status"] == "incomplete" and mf["value"] is None and mf["contract_status"] == "in_force"
+            assert mf["value"] is None and mf["presentable"] is False and "contradictory_status" in mf["reasons"]
             assert "16400" not in json.dumps(out["passages"]) and "16400" not in json.dumps(model["citations"])
         else:
             assert mf["status"] == "in_force" and mf["value"] == "USD 16400"

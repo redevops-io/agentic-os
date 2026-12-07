@@ -85,12 +85,14 @@ def mount(app: Any, *, backend: Any = None, clock: Optional[Callable[[], str]] =
         except facts.FactsUnavailable as e:
             raise _refused(409, e.reason, f"The figure cannot be checked now: {e.words}.") from None
         fact = res.context.fact(slot)
+        presented = getattr(res, "presented", None)
+        verdict = presented.verdict(slot) if presented is not None else None
         names = {}
         for _s, pid, sid, name in readable:
             fi = authority.indexer.facts_of(pid, sid) if hasattr(authority.indexer, "facts_of") else None
             if fi is not None:
                 names[fi.registration_id] = name
-        return (facts_render.fact_record(fact) if fact is not None else None), res.texts, res.context.snapshot_id, names
+        return (facts_render.fact_record(fact, verdict) if fact is not None else None), res.texts, res.context.snapshot_id, names
 
     def current_inputs(project: str):
         def read(slot: str, candidate: str):
@@ -98,7 +100,7 @@ def mount(app: Any, *, backend: Any = None, clock: Optional[Callable[[], str]] =
                 rec, texts, _sid, _n = resolution_for(project, slot)
             except HTTPException:
                 return None
-            return K.binding_inputs(rec, candidate, texts) if rec is not None else None
+            return K.binding_view(rec, candidate) if rec is not None else None
         return read
 
     def card_for(project: str, slot: str, candidate: str) -> Dict[str, Any]:
@@ -120,11 +122,13 @@ def mount(app: Any, *, backend: Any = None, clock: Optional[Callable[[], str]] =
     def _decide(request: Request, body: Dict[str, Any] = Body(default={})) -> Dict[str, Any]:
         require_local_person(request)                              # the person's own session, before anything else (human_only route)
         person = gate(request)
-        if set(body) - {"project", "slot", "candidate", "decision", "digest"} or body.get("decision") not in K.DECISIONS:
-            raise HTTPException(422, {"error": "invalid", "detail": "body: {project?, slot, candidate, decision: confirm|reject, digest}"})
+        if set(body) - {"project", "slot", "candidate", "decision", "digest", "fact_ref", "resolution_version"} or body.get("decision") not in K.DECISIONS:
+            raise HTTPException(422, {"error": "invalid", "detail": "body: {project?, slot, candidate, decision: confirm|reject, digest, fact_ref, resolution_version}"})
         slot, candidate, digest = ref(body.get("slot"), "slot"), ref(body.get("candidate"), "candidate"), ref(body.get("digest"), "digest")
         card = card_for(ref(body.get("project", "main"), "project"), slot, candidate)
-        if card["digest"] != digest:
+        # the card is bound to the decision it was built from: another fact or resolution version is a stale card
+        fact_ref, version = ref(body.get("fact_ref"), "fact_ref"), ref(body.get("resolution_version"), "resolution_version")
+        if card["digest"] != digest or fact_ref != card["fact_ref"] or version != card["resolution_version"]:
             raise _refused(409, "stale", "This changed since you looked at it. Look at it again before deciding.")
         decision = K.Decision(person=person.principal, at=now(), decision=body["decision"], slot_ref=slot, candidate_ref=candidate,
                               digest=digest, card=card)
@@ -150,4 +154,13 @@ def mount(app: Any, *, backend: Any = None, clock: Optional[Callable[[], str]] =
         return {"records": [{k: r.get(k) for k in K.RECORD_FIELDS if k in r} for r in rows]}
 
     app.state.fact_confirmation_offered = offered
-    return policies()
+    from agentic_os.knowledge import test_faults
+    pols = policies()
+    if test_faults.build_enabled():                             # a fault-injection TEST build only: never mounted in a production build
+        @app.post("/api/test/fact-faults")
+        def _faults(request: Request, body: Dict[str, Any] = Body(default={})) -> Dict[str, Any]:
+            require_local_person(request)
+            return {"faults": sorted(test_faults.set_faults(body.get("faults") or []))}
+        pols["POST /api/test/fact-faults"] = RoutePolicy("knowledge.test_fact_faults", "human_only", permission="writes:decide",
+                                                         rationale="test builds only: makes answers fail as timeout or not_processed")
+    return pols

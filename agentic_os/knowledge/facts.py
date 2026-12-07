@@ -67,6 +67,8 @@ class FactsUnavailable(Exception):
         "not_installed": "the contract-facts component is not installed in this build",
         "snapshot_changed": "your documents or your access changed twice while this answer was prepared; ask again",
         "not_indexed": "a registered folder has not been read completely",
+        "not_processed": "a document of your folders changed and is being read again; ask again in a moment",
+        "timeout": "reading the facts of your documents took too long",
         "error": "the contract facts of your documents could not be resolved",
     }
 
@@ -103,7 +105,8 @@ class FactsIndex:
     read. An unreadable file (a limit, a failed extraction) may be an amendment, so the registration's facts are then reported
     unavailable, which makes every fact of a reader scope containing it ``incomplete``: never an earlier value in force."""
 
-    def __init__(self, registration_id: str, directory: str, text_of: Optional[Callable[[str], Optional[str]]] = None) -> None:
+    def __init__(self, registration_id: str, directory: str, text_of: Optional[Callable[[str], Optional[str]]] = None,
+                 fresh: Optional[Callable[[], bool]] = None) -> None:
         C, GraphScope, ScopeKind, _SR, SqliteGraphProvider, X = _contracts()
         self.registration_id = registration_id
         self.directory = directory
@@ -113,6 +116,7 @@ class FactsIndex:
         self._unread: Tuple[str, ...] = ()
         self._lock = threading.RLock()
         self._text_of = text_of
+        self._fresh = fresh
         self.last_report: Any = None
 
     def document_text(self, path: str) -> Optional[str]:
@@ -126,10 +130,14 @@ class FactsIndex:
             self._unread = tuple(sorted(unread))
             return self.last_report
 
-    def invalidate(self) -> None:
-        """The indexing pass failed: until the next complete pass this registration's facts are unavailable."""
+    def invalidate(self, why: str = "(indexing did not complete)") -> None:
+        """Until the next complete pass this registration's facts are unavailable (a failed pass, or a document changed on disk)."""
         with self._lock:
-            self._unread = ("(indexing did not complete)",)
+            self._unread = (why,)
+
+    def fresh(self) -> bool:
+        """Whether every document is as it was indexed (the store checks, and starts a re-index of a changed one)."""
+        return self._fresh() if self._fresh is not None else True
 
     def snapshot_id(self) -> str:
         """The graph scope's snapshot id; when files were not read, a different id (so a reader scope is linked again)."""
@@ -190,6 +198,10 @@ class Resolution:
     context: Any
     texts: Dict[Tuple[str, str], str]
     passage_ids: Dict[int, str]                                 # search.Passage.n -> the ResolvedContext passage id
+    #: the response envelope (aos.resolution-response/v1) and the shared validator's verdicts on it (decision_adapter.present): the ONLY
+    #: source of what a consumer may show as current
+    envelope: Any = None
+    presented: Any = None
 
 
 def today() -> str:
@@ -237,6 +249,12 @@ def resolve(indexer: Any, readable: Sequence[Tuple[Any, str, str]], question: An
             fi = indexer.facts_of(pid, sid)
             if fi is None:
                 raise FactsUnavailable("not_indexed")
+            if not fi.fresh():                                  # a document changed on disk: withheld until it is read again
+                raise FactsUnavailable("not_processed")
+            from .test_faults import active as _fault        # a fault-injection TEST build only; always None in a production build
+            injected = _fault()
+            if injected:
+                raise FactsUnavailable(injected)
             members[scope_ref(fi.registration_id).key()] = fi
             leases.append(lease)
         if not members:
@@ -268,7 +286,9 @@ def resolve(indexer: Any, readable: Sequence[Tuple[Any, str, str]], question: An
         for lease in leases:                                    # every registration still the same live one, or nothing is shown
             if lease is not None and hasattr(lease, "check"):
                 lease.check()
-        return Resolution(ctx, texts, ids)
+        from . import decision_adapter
+        envelope = decision_adapter.envelope_of(ctx)
+        return Resolution(ctx, texts, ids, envelope, decision_adapter.present(envelope))
     except FactsUnavailable:
         raise
     except SourceRevoked:
