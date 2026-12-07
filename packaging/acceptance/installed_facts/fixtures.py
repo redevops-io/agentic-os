@@ -245,11 +245,12 @@ def _pack(guard, root: str, label: str, folders, out: list, *, required: bool) -
                 with docs.sub(cid) as d, folders.mkdir(fid) as dst:
                     files = d.copy_to(dst)
                 e = case.get("expect") or {}
+                hints, hints_from = _slot_hints(e)
                 out.append({"id": fid, "kind": label, "dataset": label, "files": files, "question": case["question"], "purpose": e.get("notes", ""),
                             "expect_kind": e.get("kind", "answer"), "figures": e.get("figures", []),
                             # the slot the expected figure belongs to: the explicit "slot" of each expected fact where the case names it,
                             # else the fact's phrases (most are answer text, not slot labels: such a case usually falls back to strict scoring)
-                            "slot_hints": _slot_hints(e)[0], "slot_hints_from": _slot_hints(e)[1],
+                            "slot_hints": hints, "slot_hints_from": hints_from,
                             "expect_deleted": e.get("kind") == "deleted" or any(str(g.get("value", "")).lower() == "deleted" for g in e.get("figures", [])),
                             "wrong_figures": [w.get("value") for w in e.get("wrong_figures", [])],
                             "slots": {}, "lines": []})

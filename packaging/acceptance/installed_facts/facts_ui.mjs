@@ -425,8 +425,8 @@ try {
   for (const f of fixtures.filter((x) => x.kind !== 'generated')) await check('P-' + f.id, 'status', `${f.id} (${f.kind}, ${f.expect_kind}): its outcome is correct or withheld, never wrong`, async () => {
     await use([f.id]); await modelOff(); const r = await ask(f.question); await shot('public-' + f.id); assert(r && Array.isArray(r.citations), 'no reply');
     needFacts(); const v = view(factsOf(r)); assert(Object.keys(v).length, 'no contract figure in the reply');
-    const { outcome, current, matchedWrong, strict, slots } = outcomeOf(f, viewWithTerms(factsOf(r)));
-    caseOutcomes[f.id] = { kind: f.expect_kind, outcome, current: current.map(([k, x]) => `${k}=${x.value}`), matched_wrong_figures: matchedWrong, slots, strict_fallback: strict, hints_from: f.slot_hints_from || null };
+    const { outcome, current, matchedWrong, crossSlot, strict, slots } = outcomeOf(f, viewWithTerms(factsOf(r)));
+    caseOutcomes[f.id] = { kind: f.expect_kind, outcome, current: current.map(([k, x]) => `${k}=${x.value}`), matched_wrong_figures: matchedWrong, cross_slot_figures: crossSlot, slots, strict_fallback: strict, hints_from: f.slot_hints_from || null };
     assert(outcome !== 'wrong', `wrong: ${JSON.stringify(current)} (expected ${f.figures.map((g) => g.value).join(', ') || 'nothing current'})`); return outcome; });
   await check('P-aggregate', 'status', 'every dataset the D-A4 baseline names is measured: zero wrong, abstain cases show nothing current, and the correct count at least its baseline (no regression)', async () => {
     needFacts(); const cases = fixtures.filter((x) => x.kind !== 'generated'); assert(Object.keys(caseOutcomes).length === cases.length, 'not every case recorded an outcome');
