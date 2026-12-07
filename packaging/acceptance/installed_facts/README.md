@@ -9,7 +9,7 @@ browser and checks what a person sees about contract figures. `fixtures.py` buil
 |---|---|
 | Mechanics | the installed service starts in a throwaway profile, the browser signs in with the one-time link, every fixture folder registers through the product routes, Sidekick answers through the real box, screenshots in light, dark and 400 px |
 | Statuses | in force, deleted, superseded (line), conditional, conflicted, unresolved, incomplete and not stated, in the reply (`contract_facts`), in each quoted line's status (the line must be quoted) and on the screen (badge, accessible name, a current value only where the status allows one); in the public pack's legal folders the expected figure is quoted and no superseded figure is shown as current |
-| Analysis reasons | `model_not_used` (no model), `model_unavailable` (an authorized endpoint that does not answer), `unconfirmed` (a model's proposal), `model_negative` (a model's "no change" reading), `truncated` (a document over the extraction limit), `timeout` and `not_processed` (the app's test-only fault control, named by `AA_FACT_FAULT_ENV`): each one withholds the figure, with the reason in the reply and in words on the screen |
+| Analysis reasons | `model_not_used` (no model), `model_unavailable` (an authorized endpoint that does not answer), `unconfirmed` (a model's proposal), `model_negative` (a model's "no change" reading), `truncated` (a document over the extraction limit), `timeout` and `not_processed` (the qualification build variant with its compiled-in fault flag): each one withholds the figure, with the reason in the reply and in words on the screen |
 | Provenance | a clause added by the app beside a chosen superseded line; a model's proposal listed with its model id and version, never as the current value |
 | Confirmation | review (every field shown); refusal of a request without the session, with a wrong CSRF token, from a connected agent and from a person who is not the owner, each leaving no record; a stale card refused with code `stale`; confirm and reject (well-formed records; the original figure is not made current); two decisions at once (exactly one recorded); confirming every proposal never makes a conflicted, unresolved or incompletely read figure current; invalidation after the document changes, followed by Sidekick, a connected agent and the export |
 | Accessibility | axe (WCAG 2 A/AA, no serious or critical violation) in light and dark and the 400 px check on the answer, the proposal list, the review dialog and the invalidation notice; the accessibility tree of the Sidekick panel is saved |
@@ -33,7 +33,8 @@ budget.
 `--mode qualify` passes only when:
 * every row listed in `rows.json` ran (and every row of an extra `--pack` folder), and none failed or was ABSENT;
 * no row was UNSUPPORTED unless `qualify_allowlist.json` lists it (the list is empty; an entry needs the owner's decision);
-* the model was `replay` or `live`, never `stub`, and it received no prompt the replay does not hold (`model-prompts-unrecognised.json` is empty).
+* the model was `replay` or `live`, never `stub`, and it received no prompt the replay does not hold (`model-prompts-unrecognised.json` is empty);
+* every `live_gate` row used the live local Qwen for its line choices, and `--build-id` was given.
 
 ## The model
 
@@ -41,11 +42,19 @@ budget.
 
 * `stub` (default, dry runs only): chooses lines for the line-choosing prompt and refuses every other prompt with an error (it never invents
   a reading).
-* `replay`: recorded, sanitized answers of the real local model. `--model-replay <dir>` holds `index.json`
-  (`{"model": "<model id>", "records": {"<key>": "<file>"}}`) and one `{"content": ...}` file per record. The key is the SHA-256 of the
-  canonical JSON of the request's `model` and `messages`. A request with no record is refused and listed.
-* `live`: requests are forwarded to `AA_MODEL_LIVE_URL`, which must be a local address whose `/v1/models` lists a Qwen model and no Grok
-  model; ports in `AA_MODEL_DENY_PORTS` are refused.
+* `replay`: recorded, sanitized answers of the real local model, looked up by P5's own cache key (document hash, model id or fingerprint,
+  prompt version and request). `--model-replay <dir>` holds `index.json`
+  (`{"model": "<model id>", "key_function": "<module:function>", "records": {"<key>": "<file>"}}`) and one `{"content": ...}` file per record;
+  `key_helper.py` calls that function (with `AA_PYTHON`), and a replay whose function cannot be imported is refused. Line-choosing prompts
+  are not in the recordings: with `AA_MODEL_LIVE_URL` set they go to the live local Qwen, and the rows listed under `live_gate` in
+  `rows.json` must show it. A request with no record is refused and listed.
+* `live`: requests are forwarded to `AA_MODEL_LIVE_URL`, which must be a local address on an allowed port (`AA_MODEL_LIVE_PORTS`, default
+  8000, the port with no fallback) whose `/v1/models` lists a Qwen model and no Grok model. Ports 8010 and 8011, which fall back to Grok, are
+  always refused.
+
+The timeout and not_processed rows run on the qualification build variant, identical to the production build but for a compiled-in fault
+flag: `--fault-sidecar <path>` (or the controller's `fault` variant), with `--build-id` and `--fault-build-id`, which `result.json` records
+side by side. `AA_FACT_FAULT_ENV` stands for how that build is told which fault to make until the control is named.
 
 ## Fixtures
 
@@ -79,7 +88,7 @@ With `--controller "<command>"` the service runs on another machine. The driver 
 
 | Verb | Does | Prints |
 |---|---|---|
-| `start '<json env>'` | starts the installed service in a throwaway profile with these extra variables, and records its process ids | `{"url", "docs_root", "sep", "platform", "model_host"?}` |
+| `start '<json env>' [production\|fault]` | starts the installed service (or the qualification build variant) in a throwaway profile with these extra variables, and records its process ids | `{"url", "docs_root", "sep", "platform", "variant", "model_host"?}` |
 | `stop` | closes the service's stdin, by the recorded process id, and fails if it is still running after 40 s | |
 | `log` | prints the service's output | the log |
 | `push <local dir>` | copies the fixture folders into `docs_root` | |

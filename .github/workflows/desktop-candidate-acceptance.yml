@@ -321,10 +321,11 @@ jobs:
           PW_ROOT: ${{ github.workspace }}/uiroot
           FACTS_MODE: ${{ inputs.installed_facts_mode }}
           FACTS_REPLAY: ${{ inputs.installed_facts_model_replay }}
+          FACTS_BUILD: native-packaging-${{ inputs.run_id }}
         run: |
           python packaging/acceptance/installed_facts/fixtures.py installed-facts-fixtures
           if [ -n "$FACTS_REPLAY" ]; then export AA_MODEL=replay; set -- --model-replay "$FACTS_REPLAY"; else export AA_MODEL=stub; set --; fi
-          node packaging/acceptance/installed_facts/facts_ui.mjs --sidecar "$SIDECAR" --fixtures installed-facts-fixtures --out installed-facts-evidence --mode "$FACTS_MODE" "$@"
+          node packaging/acceptance/installed_facts/facts_ui.mjs --sidecar "$SIDECAR" --fixtures installed-facts-fixtures --out installed-facts-evidence --mode "$FACTS_MODE" --build-id "$FACTS_BUILD" "$@"
       - name: macOS - the same open-screen run in WebKit
         if: runner.os == 'macOS'
         shell: bash

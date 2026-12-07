@@ -7,7 +7,13 @@
 //                     [--model-replay <dir>]           with AA_MODEL=replay
 //   node facts_ui.mjs --controller "<command>" ...      the service runs on another machine; see README.md (controller protocol)
 //   AA_MODEL=stub|replay|live (default stub). qualify refuses stub. live: AA_MODEL_LIVE_URL, the authorized local Qwen endpoint.
-//   AA_FACT_FAULT_ENV: the name of the app's test-only fault control (P3a); without it the timeout / not_processed rows are UNSUPPORTED.
+//   --fault-sidecar <path> --build-id <id> --fault-build-id <id>: the qualification build variant (identical but for the compiled-in fault
+//     flag) runs the timeout / not_processed rows; both build ids go into result.json. AA_FACT_FAULT_ENV is a placeholder for how that build
+//     is told which fault to make, until P3a names the control. Without the variant those rows are UNSUPPORTED.
+//   replay: index.json names P5's cache-key function ("key_function", module:function), called through key_helper.py (AA_PYTHON);
+//     line-choosing prompts, which the recordings do not hold, go to the live local Qwen when AA_MODEL_LIVE_URL is set (rows say replay+live).
+//   live: AA_MODEL_LIVE_URL; ports 8010 and 8011 (the shim ports that fall back to Grok) are always refused; only AA_MODEL_LIVE_PORTS
+//     (default 8000, the no-fallback port) is allowed.
 //   needs: playwright (or @playwright/test) and axe-core resolvable from $PW_ROOT; AA_BROWSER=chromium|webkit (default chromium)
 //
 // Row statuses: PASS, FAIL, ABSENT (the build does not offer what the row checks), UNSUPPORTED (cannot be exercised here; reason recorded).
@@ -25,6 +31,7 @@ const argv = process.argv.slice(2); const arg = (k, d) => { const i = argv.index
 const SIDECAR = arg('--sidecar'), CONTROLLER = arg('--controller'), FIX = arg('--fixtures'), OUT = arg('--out'), MODE = arg('--mode', 'dryrun');
 const REPLAY_DIR = arg('--model-replay'); const MODEL_KIND = process.env.AA_MODEL || 'stub';
 const BROWSER = process.env.AA_BROWSER || 'chromium'; const FAULT_ENV = process.env.AA_FACT_FAULT_ENV || '';
+const FAULT_SIDECAR = arg('--fault-sidecar'), BUILD_ID = arg('--build-id', ''), FAULT_BUILD_ID = arg('--fault-build-id', '');
 if ((!SIDECAR && !CONTROLLER) || !FIX || !OUT || !['dryrun', 'qualify'].includes(MODE) || !['stub', 'replay', 'live'].includes(MODEL_KIND)) {
   console.error('usage: see the header of facts_ui.mjs'); process.exit(2); }
 fs.mkdirSync(path.join(OUT, 'screens'), { recursive: true });
@@ -69,13 +76,13 @@ const redact = (t) => String(t).replace(/#lc=[A-Za-z0-9_-]+/g, '#lc=<redacted>')
 let proc = null, svcLog = '', remote = null, stopping = false;
 let svcDown = true;                     // from a deliberate stop until a new page has signed in: the old page's polls are expected to fail
 const svc = {
-  async start(extraEnv = {}) {
-    if (!local) { remote = JSON.parse(ctl('start', JSON.stringify(extraEnv))); return remote.url; }
+  async start(extraEnv = {}, variant = 'production') {
+    if (!local) { remote = JSON.parse(ctl('start', JSON.stringify(extraEnv), variant)); assert((remote.variant || 'production') === variant, `the controller started ${remote.variant || 'production'}, not ${variant}`); return remote.url; }
     const env = { PATH: process.env.PATH, HOME: home, USERPROFILE: home, LOCALAPPDATA: path.join(home, 'Local'), APPDATA: path.join(home, 'AppData'),
       XDG_STATE_HOME: path.join(home, 'state'), XDG_DATA_HOME: path.join(home, 'share'), XDG_CONFIG_HOME: path.join(home, 'config'),
       TMPDIR: process.env.TMPDIR || os.tmpdir(), TEMP: process.env.TEMP || os.tmpdir(), TMP: process.env.TMP || os.tmpdir(), SYSTEMROOT: process.env.SYSTEMROOT || '',
       LANG: 'C.UTF-8', PROJECTS_PORT: String(PORT), AGENTIC_OS_DOCUMENT_ANSWERS: '1', REDEVOPS_SECRETS_NO_KEYRING: '1', PYTHON_KEYRING_BACKEND: 'keyring.backends.null.Keyring', ...extraEnv };
-    svcLog = ''; stopping = false; proc = spawn(SIDECAR, ['serve', '--exit-on-stdin-eof'], { env, stdio: ['pipe', 'pipe', 'pipe'], cwd: home });
+    svcLog = ''; stopping = false; proc = spawn(variant === 'fault' ? FAULT_SIDECAR : SIDECAR, ['serve', '--exit-on-stdin-eof'], { env, stdio: ['pipe', 'pipe', 'pipe'], cwd: home });
     proc.stdout.on('data', (d) => svcLog += d); proc.stderr.on('data', (d) => svcLog += d);
     proc.on('exit', (code, sig) => { if (!stopping) failed.push(`the service exited by itself (code ${code}, signal ${sig})`); });
     return await waitFor('the sign-in link the service prints', () => { if (proc.exitCode !== null) throw new Error('the service exited: ' + redact(svcLog.slice(-600))); const m = svcLog.match(/https?:\/\/127\.0\.0\.1:\d+\/#lc=[A-Za-z0-9_-]+/); return m && m[0]; }, { timeoutMs: 180000, intervalMs: 300 });
@@ -101,21 +108,30 @@ for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { killChild(); pr
 // ── the model the app may be authorized to use: stub (dry runs only), replay (P5's recorded real-model answers), live (local Qwen, proxied) ─
 const model = { name: 'facts-acceptance-model', calls: 0, unknownAll: [], lines: true };
 const canon = (v) => Array.isArray(v) ? '[' + v.map(canon).join(',') + ']' : v && typeof v === 'object' ? '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + canon(v[k])).join(',') + '}' : JSON.stringify(v);
-const requestKey = (j) => createHash('sha256').update(canon({ model: j.model, messages: j.messages }), 'utf8').digest('hex');
-let replay = null, liveUrl = null;
-const unknown = (text, j) => { const u = { key: requestKey(j), prompt: text.slice(0, 4000) }; rowCtx.unknown.push(u); model.unknownAll.push(u); };
+const digestOf = (j) => createHash('sha256').update(canon({ model: j.model, messages: j.messages }), 'utf8').digest('hex');   // evidence only
+let replay = null, liveUrl = null, keyFunction = null;
+// P5's own cache key, never a second definition: computed by its function through key_helper.py
+const requestKey = (j) => { const r = spawnSync(process.env.AA_PYTHON || 'python3', [path.join(HERE, 'key_helper.py'), keyFunction], { input: JSON.stringify(j), encoding: 'utf8', timeout: 30000 });
+  if (r.status !== 0) throw new Error('P5 key function failed: ' + (r.stderr || '').slice(-300)); return r.stdout.trim(); };
+const isLinePrompt = (text) => /identifiers of the lines|\{"lines"/.test(text);
+const forward = async (req, b, res) => { const r = await fetch(liveUrl.replace(/\/$/, '') + req.url, { method: req.method, headers: { 'content-type': 'application/json' }, body: req.method === 'GET' ? undefined : b });
+  model.calls++; res.writeHead(r.status, { 'content-type': 'application/json' }); res.end(Buffer.from(await r.arrayBuffer())); };
+const unknown = (text, j) => { const u = { digest: digestOf(j), prompt: text.slice(0, 4000) }; rowCtx.unknown.push(u); model.unknownAll.push(u); };
 const modelSrv = http.createServer((req, res) => { let b = ''; req.on('data', (d) => b += d); req.on('end', async () => {
   const send = (code, o) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)); };
-  if (liveUrl) {                                   // live: forwarded as it came, answered as the model answered
-    try { const r = await fetch(liveUrl.replace(/\/$/, '') + req.url.replace(/^\/v1/, '/v1'), { method: req.method, headers: { 'content-type': 'application/json' }, body: req.method === 'GET' ? undefined : b });
-      model.calls++; res.writeHead(r.status, { 'content-type': 'application/json' }); res.end(Buffer.from(await r.arrayBuffer())); } catch (e) { send(502, { error: String(e.message) }); }
-    return; }
+  if (liveUrl && !replay) {                       // live: forwarded as it came, answered as the model answered
+    rowCtx.models.add('live'); try { await forward(req, b, res); } catch (e) { send(502, { error: String(e.message) }); } return; }
   if (req.url.endsWith('/models')) return send(200, { data: [{ id: model.name }] });
   let j = {}; try { j = JSON.parse(b || '{}'); } catch { }
   const text = (j.messages || []).map((m) => typeof m.content === 'string' ? m.content : JSON.stringify(m.content)).join('\n'); model.calls++;
   const reply = (content) => send(200, { id: 'x', object: 'chat.completion', model: model.name, choices: [{ index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' }] });
-  if (replay) { const c = replay.get(requestKey(j)); if (c !== undefined) return reply(c); unknown(text, j); return send(500, { error: 'not in the replay' }); }
-  if (/identifiers of the lines|\{"lines"/.test(text)) { const ids = [...new Set([...text.matchAll(/\[(\d{1,3}\.\d{1,4})\]/g)].map((m) => m[1]))]; return reply(JSON.stringify({ lines: ids.slice(0, 6) })); }
+  if (replay) {
+    if (isLinePrompt(text)) {                      // the recordings hold model readings, not line choices: those go to the live local Qwen gate
+      if (liveUrl) { rowCtx.models.add('live'); try { return await forward(req, b, res); } catch (e) { return send(502, { error: String(e.message) }); } }
+      unknown(text, j); return send(500, { error: 'line choice: no live gate configured' }); }
+    let k; try { k = requestKey(j); } catch (e) { unknown(text, j); return send(500, { error: e.message }); }
+    const c = replay.get(k); if (c !== undefined) { rowCtx.models.add('replay'); return reply(c); } unknown(text, j); return send(500, { error: 'not in the replay' }); }
+  if (isLinePrompt(text)) { const ids = [...new Set([...text.matchAll(/\[(\d{1,3}\.\d{1,4})\]/g)].map((m) => m[1]))]; return reply(JSON.stringify({ lines: ids.slice(0, 6) })); }
   unknown(text, j); send(500, { error: 'the stub answers only line choices' });                    // never an invented reading
 }); });
 
@@ -187,7 +203,7 @@ const use = async (fids) => { for (const f of Object.keys(sourceIds)) if (!fids.
 const authorizeModel = async (url) => { const g = (await api('GET', '/api/model-egress')).json || {}; for (const a of g.authorizations || g.endpoints || []) await api('DELETE', '/api/model-egress/' + a.id);
   if (!url) return null; const r = await api('POST', '/api/model-egress', { url, categories: ['question', 'knowledge'], model: model.name, note: 'facts acceptance' });
   assert(r.status === 200, 'model authorization: ' + JSON.stringify(r.json).slice(0, 200)); return r.json.authorization; };
-const modelOn = async () => { const mu = svc.modelUrl(MODEL_PORT); if (!mu) throw new Unsupported('no model endpoint reachable from the target machine'); rowCtx.models.add(MODEL_KIND); await authorizeModel(mu); };
+const modelOn = async () => { const mu = svc.modelUrl(MODEL_PORT); if (!mu) throw new Unsupported('no model endpoint reachable from the target machine'); if (MODEL_KIND === 'stub') rowCtx.models.add('stub'); await authorizeModel(mu); };
 const modelOff = () => authorizeModel(null);
 const needProposals = () => { if (MODEL_KIND === 'stub') throw new Unsupported('the stub never answers a reading prompt: run with AA_MODEL=replay (P5 recordings) or live'); };
 const docAnswers = () => features.documentAnswers; const factUi = () => features.factUi; const confirmUi = () => features.confirm;
@@ -232,16 +248,23 @@ try {
   if (MODEL_KIND === 'replay') {
     assert(REPLAY_DIR && fs.existsSync(path.join(REPLAY_DIR, 'index.json')), 'AA_MODEL=replay needs --model-replay <dir> with index.json');
     const idx = JSON.parse(fs.readFileSync(path.join(REPLAY_DIR, 'index.json'), 'utf8')); model.name = idx.model; replay = new Map();
+    keyFunction = idx.key_function; assert(keyFunction && /^[A-Za-z0-9_.]+:[A-Za-z0-9_]+$/.test(keyFunction), 'index.json must name P5\'s cache-key function ("key_function": "module:function")');
+    const probe = spawnSync(process.env.AA_PYTHON || 'python3', ['-c', `import importlib;m,f='${keyFunction}'.split(':');getattr(importlib.import_module(m),f)`], { encoding: 'utf8' });
+    assert(probe.status === 0, `P5's key function ${keyFunction} cannot be imported (AA_PYTHON): ${(probe.stderr || '').slice(-200)}`);
+    if (process.env.AA_MODEL_LIVE_URL) liveUrl = process.env.AA_MODEL_LIVE_URL;
     for (const [k, f] of Object.entries(idx.records)) { const rec = JSON.parse(fs.readFileSync(path.join(REPLAY_DIR, path.basename(f)), 'utf8')); replay.set(k, rec.content); }
     assert(model.name && replay.size, 'empty replay'); evidence.replay = { model: model.name, records: replay.size };
   }
-  if (MODEL_KIND === 'live') {
-    liveUrl = process.env.AA_MODEL_LIVE_URL || ''; const u = new URL(liveUrl); const deny = (process.env.AA_MODEL_DENY_PORTS || '').split(',').filter(Boolean);
+  if (MODEL_KIND === 'live') liveUrl = process.env.AA_MODEL_LIVE_URL || '';
+  if (liveUrl) {
+    const u = new URL(liveUrl); const deny = ['8010', '8011', ...(process.env.AA_MODEL_DENY_PORTS || '').split(',').filter(Boolean)];
+    const allowPorts = (process.env.AA_MODEL_LIVE_PORTS || '8000').split(',').filter(Boolean);
+    assert(allowPorts.includes(u.port), `port ${u.port || '(default)'} is not an authorized no-fallback port (${allowPorts.join(',')})`);
     assert(/^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|localhost$)/.test(u.hostname), 'live model must be a local endpoint: ' + u.hostname);
     assert(!deny.includes(u.port), `port ${u.port} is a denied fallback port`);
     const ids = ((await (await fetch(liveUrl.replace(/\/$/, '') + '/v1/models')).json()).data || []).map((x) => String(x.id || ''));
     assert(ids.some((i) => /qwen/i.test(i)) && !ids.some((i) => /grok/i.test(i)), 'live endpoint is not the local Qwen: ' + ids.join(', '));
-    model.name = ids.find((i) => /qwen/i.test(i)); evidence.live = { url: `${u.hostname}:${u.port}`, model: model.name };
+    if (!replay) model.name = ids.find((i) => /qwen/i.test(i)); evidence.live = { url: `${u.hostname}:${u.port}`, model: ids.find((i) => /qwen/i.test(i)) };
   }
   await new Promise((r) => modelSrv.listen(0, process.env.AA_MODEL_BIND || '127.0.0.1', r)); MODEL_PORT = modelSrv.address().port;
   browser = await pw[BROWSER].launch();
@@ -459,8 +482,9 @@ try {
 
   // ── R (faults): reasons only a fault control can produce; the service restarts with it, then without it ───────────────────────
   for (const [rs, why] of Object.entries(manifest.unproducible_reasons)) await check('R-' + rs, 'reason', `reason ${rs}: with the fault in force the folder's figures are withheld with it, in the reply and in words`, async () => {
-    needFacts(); if (!FAULT_ENV) throw new Unsupported(`${why}; set AA_FACT_FAULT_ENV to the app's fault control`);
-    try { await restart({ [FAULT_ENV]: rs }); await use([first.id]); const r = await ask(first.question); await shot('reason-' + rs); const v = view(factsOf(r)); assert(Object.keys(v).length, 'no figure in the reply');
+    needFacts(); if (!(local ? FAULT_SIDECAR : process.env.AA_FAULT_VARIANT === '1') || !FAULT_BUILD_ID) throw new Unsupported(`${why}; needs the qualification build variant with the compiled-in fault flag (--fault-sidecar, --fault-build-id)`);
+    if (!FAULT_ENV) throw new Unsupported('P3a has not named how the qualification build is told which fault to make (AA_FACT_FAULT_ENV is a placeholder)');
+    try { await svc.stop(); const fu = await svc.start({ [FAULT_ENV]: rs }, 'fault'); await open(fu); for (const k of Object.keys(sourceIds)) delete sourceIds[k]; await use([first.id]); const r = await ask(first.question); await shot('reason-' + rs); const v = view(factsOf(r)); assert(Object.keys(v).length, 'no figure in the reply');
       for (const [slot, x] of Object.entries(v)) assert(!x.value && x.status === 'incomplete' && x.reasons.includes(rs), `${slot}: ${JSON.stringify(x)}`);
       needUi(); const ui = await uiView(); assert(ui.some((u) => u.reasonsText.some((t) => t.includes(REASON_WORDS[rs].slice(0, 25)))), `no words for ${rs}`); return `${Object.keys(v).length} figures withheld with ${rs}`; }
     finally { await restart({}); } });
@@ -497,9 +521,13 @@ finally {
   const mechanicsFail = results.filter((r) => r.status === 'FAIL' && ['mechanics', 'harness', 'restart', 'permissions', 'documents'].includes(r.area) && r.id !== 'P-figures').length;
   const reasons = [];
   if (MODE === 'qualify') { if (count('FAIL')) reasons.push(`${count('FAIL')} failed`); if (count('ABSENT')) reasons.push(`${count('ABSENT')} absent`); if (badUnsupported.length) reasons.push('unsupported, not allowed: ' + badUnsupported.join(','));
-    if (missing.length) reasons.push('never ran: ' + missing.join(',')); if (model.unknownAll.length) reasons.push(`${model.unknownAll.length} model prompt(s) not recognised`); if (MODEL_KIND === 'stub') reasons.push('stub model'); }
+    if (missing.length) reasons.push('never ran: ' + missing.join(',')); if (model.unknownAll.length) reasons.push(`${model.unknownAll.length} model prompt(s) not recognised`); if (MODEL_KIND === 'stub') reasons.push('stub model'); if (!BUILD_ID) reasons.push('no --build-id');
+    const liveRows = JSON.parse(fs.readFileSync(path.join(HERE, 'rows.json'), 'utf8')).live_gate || [];
+    const notLive = results.filter((r) => liveRows.includes(r.id) && r.status === 'PASS' && !String(r.model).includes('live')).map((r) => r.id);
+    if (notLive.length) reasons.push('rows that need the live local-Qwen gate ran without it: ' + notLive.join(',')); }
   const verdict = MODE === 'qualify' ? (reasons.length ? 'NOT QUALIFIED' : 'QUALIFIED') : (mechanicsFail === 0 && !missing.filter((id) => /^(M-0[1-5]|P-st|P-reg|A-|D-)/.test(id)).length ? 'MECHANICS OK' : 'MECHANICS FAILED');
-  const summary = { schema: 'aos.installed-facts-result/v2', mode: MODE, verdict, why: reasons, model: MODEL_KIND, platform: `${os.platform()} ${os.arch()} ${os.release()}`, browser: BROWSER, node: process.version,
+  const summary = { schema: 'aos.installed-facts-result/v2', mode: MODE, verdict, why: reasons, model: MODEL_KIND,
+    builds: { production: BUILD_ID || null, qualification_fault_variant: FAULT_BUILD_ID || null }, platform: `${os.platform()} ${os.arch()} ${os.release()}`, browser: BROWSER, node: process.version,
     target: local ? { sidecar: SIDECAR } : { controller: true }, features, seconds: Math.round((Date.now() - t00) / 1000), missing_rows: missing, unsupported_not_allowed: badUnsupported,
     pass: count('PASS'), fail: count('FAIL'), absent: count('ABSENT'), unsupported: count('UNSUPPORTED'), screenshots: shotN, model_calls: model.calls, errors: { failed, console: consoleErrors }, evidence, results };
   fs.writeFileSync(path.join(OUT, 'result.json'), JSON.stringify(summary, null, 1));
