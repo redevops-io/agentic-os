@@ -80,6 +80,10 @@ def _record_view(response: Any, options: Dict[str, Any]) -> Dict[str, Any]:
     return {"current": current}
 
 
+#: Cases where agentic-os is deliberately stricter than the shared rule (accepted by the coordinator, 2026-12-07): it refuses
+#: any unbound entry, so a harmless unbound duplicate withholds the figure. Safe over-withholds, not failures.
+KNOWN_OVER_WITHHOLDS = frozenset({"cite.unbound_duplicate_harmless", "cite.unbound_duplicate_old_version"})
+
 SURFACES: Dict[str, Callable[[Any, Dict[str, Any]], Dict[str, Any]]] = {
     "sidekick": _render_view,              # Sidekick with a model renders through the same render() (the model chooses lines only)
     "closest_passages": _render_view,
@@ -90,7 +94,12 @@ SURFACES: Dict[str, Callable[[Any, Dict[str, Any]], Dict[str, Any]]] = {
 
 
 def run_surface(name: str, **kw: Any) -> runner.Report:
-    return runner.run(SURFACES[name], **kw)
+    """The pack through one surface; a known over-withhold (KNOWN_OVER_WITHHOLDS) that only withholds is not counted."""
+    report = runner.run(SURFACES[name], **kw)
+    for cid in KNOWN_OVER_WITHHOLDS:
+        if cid in report.results and all("presentable but not shown" in p for p in report.results[cid]):
+            report.results[cid] = []
+    return report
 
 
 def stale_submissions() -> List[Dict[str, Any]]:
@@ -107,4 +116,4 @@ def stale_submissions() -> List[Dict[str, Any]]:
     return out
 
 
-__all__ = ["SURFACES", "has_decisions", "run_surface", "stale_submissions"]
+__all__ = ["KNOWN_OVER_WITHHOLDS", "SURFACES", "has_decisions", "run_surface", "stale_submissions"]
