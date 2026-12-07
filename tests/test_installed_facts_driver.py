@@ -363,6 +363,8 @@ def test_the_key_helper_finds_the_one_recorded_document_with_p5s_function(tmp_pa
             return hashlib.sha256(json.dumps([document_sha, model_root, artifact_digest, model_revision, max_tokens, messages,
                                               response_format], sort_keys=True).encode()).hexdigest()
     '''))
+    for m in [m for m in sys.modules if m == "context_runtime" or m.startswith("context_runtime.")]:
+        del sys.modules[m]                                   # an installed Context Runtime imported earlier must not stand in for the stub
     sys.path.insert(0, str(tmp_path / "site"))
     try:
         from context_runtime.contracts.relations import request_key
