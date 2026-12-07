@@ -9,7 +9,7 @@ Two images are published for each release, for `linux/amd64` and `linux/arm64`:
 
 `X.Y.Z` is the release you run, without the `v` (a release candidate is `X.Y.ZrcN`); the commands below take it from `VERSION`. Each
 image runs as uid 10001 and **exits at start unless `AGENTIC_OS_PROFILE` is set**: `development` for an evaluation, or `production` for
-anything that acts on real systems. The commands below were last run with the `0.8.0rc1` images. To upgrade an existing installation,
+anything that acts on real systems. The commands below were last run with the `0.8.0` images. To upgrade an existing installation,
 follow [UPGRADING.md](UPGRADING.md) first.
 
 ```sh
