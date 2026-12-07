@@ -39,5 +39,8 @@ def set_value(term: str, value: str) -> Callable[[str, Dict[str, str]], List[Dic
 
 def proposer(answer: Callable[[str, Dict[str, str]], List[Dict[str, Any]]], **kw: Any) -> Any:
     from context_runtime.contracts.relations import LocalModelProposer
+    import inspect
     kw.setdefault("artifact_digest", "test-artifact")
+    if "test_transport" in inspect.signature(LocalModelProposer).parameters:
+        kw.setdefault("test_transport", True)          # Context Runtime refuses an unidentified endpoint unless a test says so
     return LocalModelProposer(Scripted(answer), "scripted", model_root="scripted-model", **kw)

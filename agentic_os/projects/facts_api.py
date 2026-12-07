@@ -58,7 +58,9 @@ def mount(app: Any, *, backend: Any = None, clock: Optional[Callable[[], str]] =
     path = getattr(backend, "path", None)
     if isinstance(path, str) and path:
         try:                                                      # Context Runtime's own decision store, next to the signed records
-            facts.CONFIRMATION_STORE = facts.open_confirmation_store(path + ".runtime")
+            def verify_record(c: Any, _b=backend) -> bool:       # the approvals check of a decision Context Runtime holds
+                return _b.verify(c.record(), None, binding=c.binding) == ""
+            facts.CONFIRMATION_STORE = facts.open_confirmation_store(path + ".runtime", verify_record)
             facts.forget_readers()
         except ImportError:
             facts.CONFIRMATION_STORE = None

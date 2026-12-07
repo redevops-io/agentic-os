@@ -106,7 +106,8 @@ Confirmations are issued and verified here (`agentic_os/knowledge/confirmations.
 * **Context Runtime.** A confirmation establishes the relationship only. Context Runtime decides activation and the value in force,
   and the effective-date, condition, conflict and authorization checks still apply. The signed decision is handed to Context Runtime's
   confirmation API (`ConfirmationService.submit`, with the approvals layer's `authorise` check), which stores it next to the app's
-  records (`fact-decisions.jsonl.runtime`). The confirmation it then carries names the approval reference and the signature reference
+  records (`fact-decisions.jsonl.runtime`); Context Runtime applies a stored acceptance only when the approvals check of that store
+  (`verify_record`) accepts it, so a decision written into the store by anything else never takes effect. The confirmation it then carries names the approval reference and the signature reference
   (`fact-signature-` and the token's SHA-256, digit-free). If Context Runtime refuses the decision, the app does not take it: a stale
   card (`409 stale`), an earlier decision (`409 already_decided`), or the approvals check (`403 not_authorised`).
 * **A rejection** never makes the earlier figure current.

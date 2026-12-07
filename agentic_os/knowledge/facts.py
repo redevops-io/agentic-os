@@ -341,9 +341,14 @@ def _reader_of(indexer: Any, readable: Sequence[Tuple[Any, str, str]]) -> Tuple[
     return _reader_for(reader_scope, members), members, leases
 
 
-def open_confirmation_store(path: str) -> Any:
-    """Context Runtime's decision store at ``path`` (``confirm.JsonlConfirmationStore``: shared by processes, first decision wins)."""
+def open_confirmation_store(path: str, verify_record: Any = None) -> Any:
+    """Context Runtime's decision store at ``path`` (``confirm.JsonlConfirmationStore``: shared by processes, first decision wins).
+    ``verify_record(confirmation) -> bool``: the approvals layer's check of a stored decision; Context Runtime applies an acceptance
+    only when it returns True (without it, none applies)."""
+    import inspect
     from context_runtime.contracts.confirm import JsonlConfirmationStore
+    if "verify_record" in inspect.signature(JsonlConfirmationStore).parameters:
+        return JsonlConfirmationStore(path, verify_record=verify_record)
     return JsonlConfirmationStore(path)
 
 

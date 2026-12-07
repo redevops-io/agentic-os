@@ -281,7 +281,13 @@ def test_a_confirmation_context_runtime_holds_but_this_app_never_issued_is_withh
                      "family_documents": tuple(tuple(x) for x in c["shown"]["family_documents"])})
     cr_decide(facts.CONFIRMATION_STORE, shown, "local-owner", "accept", approval_ref="fact-approval-ghij", signature_ref="forged")
     facts.forget_readers()
-    _withheld_everywhere(w, "confirmation_mismatch")
+    # Context Runtime asks the approvals layer before it applies a stored acceptance (its store's verify_record): it does not apply this
+    # one, and even if it did, every consumer would refuse the record at use (confirmation_mismatch)
+    recs, side, _out = consumers(w)
+    for x in recs.values():
+        assert x["value"] is None and x["may_present_value_as_current"] is False, x
+        assert x["status"] == "unresolved" or "confirmation_mismatch" in x["reasons"], x
+    assert "USD 15,000" not in side["text"]
 
 
 def test_a_revoked_confirmation_no_longer_holds_anywhere(w):
