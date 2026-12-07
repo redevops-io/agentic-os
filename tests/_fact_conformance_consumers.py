@@ -1,27 +1,31 @@
 """agentic-os runner of the shared fact-resolution conformance pack (runtime-contracts golden/conformance, vendored in
 ``tests/fact_conformance``).
 
-Every agentic-os surface that can show a contract figure renders the same pack answers, and each must show a figure as current
-for exactly the facts the pack marks presentable, with exactly that figure:
+Every agentic-os surface that can show a contract figure renders the same pack answers through the ONE entry point,
+``agentic_os.knowledge.facts.from_response(response, verifier_version=...)``, and each must show a figure as current for exactly
+the facts the pack marks presentable, with exactly that figure:
 
 * ``sidekick``, ``closest_passages``, ``knowledge_search`` (connected agents): ``facts_render.render`` records;
-* ``records`` and ``exports``: ``facts_render.fact_record`` per fact (what the records API and exports carry);
-* the confirmation endpoint's stale check: :func:`stale_submissions` yields, per pack answer, a submission bound to the current
-  resolution version and one bound to an older one. The endpoint must refuse the older one.
+* ``records`` and ``exports``: the same records (what the records API and exports carry), taken from the rendered reply.
 
-API (P3a wires the envelope entry point and the endpoint):
+The confirmation backend (owner directive: confirmations are issued and signed by agentic-os's approvals layer) is a fixture here:
+:func:`confirmation_backend` signs, with a test key, exactly the confirmations the pack's VALID base responses carry, as if a person had
+confirmed them in this app. A mutated response whose confirmation was forged, re-bound over altered evidence or replayed onto other
+documents carries a binding that was never signed here, or one that does not recompute from its evidence, and must be withheld.
+Context Runtime's source verifier (P5) is stood in by :func:`source_verifier`: it attests only evidence identical to the base
+responses' evidence.
+
+API:
 
 * ``SURFACES``: surface name -> ``show(response, options) -> view`` (the runner's view form).
 * ``run_surface(name, **kw) -> runner.Report``: the whole pack through one surface.
 * ``stale_submissions() -> list[dict]``: ``{"case", "response", "fact_ref", "current", "stale"}``.
-
-Entry point: ``agentic_os.knowledge.facts.from_response(response, verifier_version=...)`` when it exists (P3a: the envelope,
-decisions included), returning a ``Resolution``. Until then the runner falls back to the ``ResolvedContext`` path agentic-os
-uses today, which ignores the decisions; the pack shows where that differs.
 """
 from __future__ import annotations
 
 import importlib.util
+import tempfile
+import uuid
 from typing import Any, Callable, Dict, List
 
 from tests.fact_conformance import runner
@@ -31,51 +35,101 @@ def has_decisions() -> bool:
     return importlib.util.find_spec("runtime_contracts.graph.decision") is not None
 
 
+def _base_evidence() -> Dict[str, Any]:
+    out = {}
+    for base in runner.load(runner.FIXTURES)["bases"].values():
+        for f in (base.get("context") or {}).get("facts") or []:
+            for e in f.get("evidence") or []:
+                out[e["ref"]] = e
+    return out
+
+
+def source_verifier(ev: Any) -> bool:
+    """Stand-in for Context Runtime's source verifier: the evidence is exactly one the valid base responses carry."""
+    want = _BASE_EVIDENCE.get(ev.ref) if _BASE_EVIDENCE is not None else None
+    if want is None:
+        return False
+    return (want.get("source_version") == ev.source_version and want.get("content_hash") == ev.content_hash
+            and (want.get("span") or {}).get("quote_hash") == ev.span.quote_hash and (want.get("span") or {}).get("locator") == ev.span.locator)
+
+
+_BASE_EVIDENCE = None
+_BACKEND = None
+
+
+def confirmation_backend():
+    """The app's own backend with a test signing key, holding a signed record for every confirmation of the valid base responses."""
+    global _BACKEND
+    if _BACKEND is not None:
+        return _BACKEND
+    from agentic_os.evidence_query.audit import MemoryAuditSink, new_receipt
+    from agentic_os.knowledge.confirmations import LocalConfirmationBackend
+    b = LocalConfirmationBackend(tempfile.mkdtemp(prefix="fact-conformance-") + "/fact-decisions.jsonl", audit=MemoryAuditSink())
+    b._secret = lambda: b"fact-conformance-test-approval-key"
+    b.authorised = lambda person, tenant, family, at: True      # the pack's persons stand for people allowed to decide here
+    for base in runner.load(runner.FIXTURES)["bases"].values():
+        decisions = {d.get("fact_ref"): d for d in base.get("decisions") or []}
+        for f in (base.get("context") or {}).get("facts") or []:
+            ref = f"{f['slot']['family']}#slot:{f['slot']['key']}"
+            d = decisions.get(ref) or {}
+            inputs = d.get("inputs") or {}
+            for e in f.get("evidence") or []:
+                conf = e.get("confirmation")
+                if not conf:
+                    continue
+                receipt = new_receipt("knowledge.fact_decision", conf["person"], "local", action="confirm", binding=conf["binding"])
+                if conf.get("approval_ref"):
+                    receipt["receipt_id"] = conf["approval_ref"]
+                b.audit.append(receipt)
+                rec = {"schema": "agentic-os.fact-decision-record/v1", "id": "fc-" + uuid.uuid4().hex, "slot_ref": ref, "fact_ref": ref,
+                       "candidate_ref": e["ref"], "decision": "confirm", "person": conf["person"], "at": conf["at"],
+                       "binding": conf["binding"], "documents": sorted(inputs.get("documents") or []),
+                       "verifier_version": inputs.get("verifier_version"), "resolution_version": d.get("resolution_version"),
+                       "tenant": b.tenant, "family": ref.split("#", 1)[0], "approval_ref": receipt["receipt_id"]}
+                rec["approval_token"] = b._sign(rec)
+                b._sink().append(rec)
+    _BACKEND = b
+    return b
+
+
 def _resolution(response: Any, options: Dict[str, Any]):
-    """The Resolution agentic-os renders for an envelope, or None (everything withheld)."""
-    from agentic_os.knowledge import facts
-    entry = getattr(facts, "from_response", None)
+    """The Resolution agentic-os renders for an envelope: facts.from_response, the one entry point (fails closed: None)."""
+    global _BASE_EVIDENCE
+    from agentic_os.knowledge import facts, facts_render
+    if _BASE_EVIDENCE is None:
+        _BASE_EVIDENCE = _base_evidence()
+    facts_render.CONFIRMATIONS = confirmation_backend()
+    facts_render.SOURCE_VERIFIER = source_verifier
     try:
-        if entry is not None:
-            return entry(response, **options)
-        from runtime_contracts.graph.resolved import ResolvedContext
-        ctx = ResolvedContext.from_dict(response["context"])
-        facts.validate_context(ctx)
-        return facts.Resolution(ctx, {}, {})
+        return facts.from_response(response, **options)
     except Exception:  # noqa: BLE001 - agentic-os fails closed: nothing shown
         return None
 
 
-def _value_of(rec: Dict[str, Any]) -> Any:
-    return rec.get("value")
+def _render(response: Any, options: Dict[str, Any]):
+    from agentic_os.knowledge import facts_render
+    res = _resolution(response, options)
+    return None if res is None else facts_render.render(res, [], None, {}, "")
 
 
 def _render_view(response: Any, options: Dict[str, Any]) -> Dict[str, Any]:
-    from agentic_os.knowledge import facts_render
-    res = _resolution(response, options)
-    if res is None:
+    out = _render(response, options)
+    if out is None:
         return {"current": {}}
-    out = facts_render.render(res, [], None, {}, "")
-    current = {r["slot_ref"]: _value_of(r) for r in out.facts
+    current = {r["slot_ref"]: r.get("value_wire") or r.get("value") for r in out.facts
                if r.get("may_present_value_as_current") and r.get("value") not in (None, "")}
-    withheld = {r["slot_ref"]: [x for x in (r.get("withheld_reason"), r.get("status")) if x] for r in out.facts
-                if r["slot_ref"] not in current}
+    withheld = {r["slot_ref"]: list(r.get("reasons") or []) for r in out.facts if r["slot_ref"] not in current}
     return {"current": current, "withheld": withheld}
 
 
 def _record_view(response: Any, options: Dict[str, Any]) -> Dict[str, Any]:
-    from agentic_os.knowledge import facts_render
-    res = _resolution(response, options)
-    if res is None:
+    """What the records API and exports carry: the reply's fact records (``contract_facts.facts``), unchanged."""
+    out = _render(response, options)
+    if out is None:
         return {"current": {}}
-    decided = facts_render.decisions(res.context, res.texts)
-    current = {}
-    for f in res.context.facts:
-        rec = facts_render.fact_record(f)
-        if f.slot.ref in decided:
-            continue
-        if rec.get("may_present_value_as_current") and rec.get("value") not in (None, ""):
-            current[rec["slot_ref"]] = rec["value"]
+    summary = out.summary()
+    current = {r["fact_ref"]: r.get("value_wire") or r.get("value") for r in summary["facts"]
+               if r.get("may_present_value_as_current") and r.get("value") not in (None, "")}
     return {"current": current}
 
 
@@ -102,8 +156,8 @@ def stale_submissions() -> List[Dict[str, Any]]:
             if len(rv) == 64:
                 stale = ("0" if rv[0] != "0" else "1") + rv[1:]
                 out.append({"case": case.id, "response": case.response, "fact_ref": d["fact_ref"], "current": rv,
-                            "stale": stale})
+                            "stale": stale, "options": case.options})
     return out
 
 
-__all__ = ["SURFACES", "has_decisions", "run_surface", "stale_submissions"]
+__all__ = ["SURFACES", "confirmation_backend", "has_decisions", "run_surface", "source_verifier", "stale_submissions"]

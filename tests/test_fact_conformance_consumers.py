@@ -44,3 +44,29 @@ def test_every_surface_shows_the_valid_figures(surface):
 def test_stale_submissions_are_generated_for_the_confirmation_endpoint():
     subs = fc.stale_submissions()
     assert subs and all(s["current"] != s["stale"] for s in subs)
+
+
+@needs_decisions
+def test_the_confirmation_endpoint_refuses_every_stale_submission(tmp_path, monkeypatch):
+    """Each pack answer with a decision, served as the current resolution: a decision naming an older resolution version of the fact
+    is refused as ``stale`` (409) before anything else about it is looked at."""
+    from agentic_os.knowledge import facts
+    from tests._desktop_world import DesktopWorld
+    from tests.test_contract_facts_consumer import A1, MSA
+    facts.forget_readers()
+    w = DesktopWorld(tmp_path, monkeypatch, apps=True)
+    w.register(w.folder("contracts", {"B0_Master_Services_Agreement.txt": MSA, "A1_Amendment_No_1.txt": A1}))
+    subs = fc.stale_submissions()
+    assert subs
+    checked = 0
+    for s in subs:
+        res = fc._resolution(s["response"], s.get("options") or {})
+        if res is None or res.context.fact(s["fact_ref"]) is None:
+            continue
+        monkeypatch.setattr(facts, "resolve", lambda *a, _r=res, **k: _r)
+        r = w.post("/api/knowledge/fact-candidate/decision",
+                   {"slot": s["fact_ref"], "candidate": "c", "decision": "confirm", "digest": "0" * 64,
+                    "fact_ref": s["fact_ref"], "resolution_version": s["stale"]})
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "stale", (s["case"], r.status_code, r.text[:200])
+        checked += 1
+    assert checked, "no pack answer could be served as the current resolution"
