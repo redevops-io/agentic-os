@@ -67,6 +67,7 @@ const ctl = (verb, ...a) => { const r = ctlRun([verb, ...a]);
   if (r.status !== 0) throw new Error(`controller ${verb}: exit ${r.status}: ${(r.stderr || r.stdout || '').slice(-500)}`); return r.stdout; };
 const redact = (t) => String(t).replace(/#lc=[A-Za-z0-9_-]+/g, '#lc=<redacted>');
 let proc = null, svcLog = '', remote = null, stopping = false;
+let svcDown = true;                     // from a deliberate stop until a new page has signed in: the old page's polls are expected to fail
 const svc = {
   async start(extraEnv = {}) {
     if (!local) { remote = JSON.parse(ctl('start', JSON.stringify(extraEnv))); return remote.url; }
@@ -80,6 +81,7 @@ const svc = {
     return await waitFor('the sign-in link the service prints', () => { if (proc.exitCode !== null) throw new Error('the service exited: ' + redact(svcLog.slice(-600))); const m = svcLog.match(/https?:\/\/127\.0\.0\.1:\d+\/#lc=[A-Za-z0-9_-]+/); return m && m[0]; }, { timeoutMs: 180000, intervalMs: 300 });
   },
   async stop() {
+    svcDown = true;
     if (!local) { if (!remote) return true; stopping = true; try { fs.appendFileSync(path.join(OUT, 'service.log'), redact(ctl('log'))); } catch (e) { failed.push('service log not fetched: ' + e.message); } ctl('stop'); remote = null; return true; }
     if (!proc) return true; stopping = true; try { proc.stdin.end(); } catch { }
     const ok = await exited(proc, { timeoutMs: 30000 }); if (!ok) { try { proc.kill(); } catch { } await exited(proc, { timeoutMs: 15000 }); }
@@ -126,10 +128,11 @@ const open = async (url) => {
   origin = new URL(url).origin;
   p.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text().slice(0, 200)); });
   p.on('pageerror', (e) => consoleErrors.push('pageerror: ' + String(e).slice(0, 200)));
-  p.on('response', (r) => { if (r.status() >= 500 && r.url().startsWith(origin)) failed.push(r.status() + ' ' + new URL(r.url()).pathname); });
-  p.on('requestfailed', (r) => { if (r.url().startsWith(origin) && !/aborted/i.test(r.failure()?.errorText || '')) failed.push('request failed ' + new URL(r.url()).pathname + ' ' + (r.failure()?.errorText || '')); });
+  const at = origin;                                   // each page reports against its own service; nothing while the service is deliberately down
+  p.on('response', (r) => { if (!svcDown && r.status() >= 500 && r.url().startsWith(at)) failed.push(r.status() + ' ' + new URL(r.url()).pathname); });
+  p.on('requestfailed', (r) => { if (!svcDown && r.url().startsWith(at) && !/aborted/i.test(r.failure()?.errorText || '')) failed.push('request failed ' + new URL(r.url()).pathname + ' ' + (r.failure()?.errorText || '')); });
   // watched only after the navigation: WebKit never reports the document request of a page opened with a #fragment as finished
-  await p.goto(url); await p.waitForLoadState('networkidle'); watch(p); await settled(p, 'the first screen', { quietMs: 500 });
+  await p.goto(url); await p.waitForLoadState('networkidle'); watch(p); svcDown = false; await settled(p, 'the first screen', { quietMs: 500 });
 };
 const api = (method, route, body) => p.evaluate(async ([m, r, b]) => { const x = await fetch(r, { method: m, headers: { 'content-type': 'application/json' }, body: b === undefined ? undefined : JSON.stringify(b) });
   let j = null; try { j = await x.json(); } catch { } return { status: x.status, json: j }; }, [method, route, body]);
