@@ -51,3 +51,13 @@ export const coverageErrors = (per, baselineBytes, pinnedSha, sha256) => {
   if (!Object.keys(per).length) errs.push('no dataset measured');
   return errs;
 };
+
+// the reply shapes are agentic-os #1070's (tests/fixtures/reply_shapes): contract_facts.facts[i] = {slot (its label), slot_ref, status, value,
+// reasons, uncertainty, analysis {reasons, documents[{reasons}]}, confirmation {proposed[], state}, fact_ref, resolution_version, ...}
+export const reasonsOf = (f) => [...new Set([...(f.reasons || []), ...((f.analysis || {}).reasons || []),
+  ...(((f.analysis || {}).documents) || []).flatMap((d) => d.reasons || []), ...(f.uncertainty || [])])].sort();
+export const valueOf = (v) => v && typeof v === 'object' ? (v.raw ?? null) : (v ?? null);
+export const view = (facts) => Object.fromEntries((facts || []).map((f) => [String(f.slot && f.slot.label || f.slot).toLowerCase(),
+  { status: f.status, value: valueOf(f.value), reasons: reasonsOf(f) }]));
+export const proposalsOf = (facts) => (facts || []).flatMap((x) => ((x.confirmation || {}).proposed || [])
+  .filter((c) => (c.extractor || {}).kind === 'model' && c.verification === 'proposed'));

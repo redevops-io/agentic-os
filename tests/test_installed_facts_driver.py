@@ -81,7 +81,7 @@ def test_the_real_routes_and_the_test_build_fault_control_are_used():
     for r in ("'/api/knowledge/fact-candidate'", "'/api/knowledge/fact-candidate/decision'", "'/api/knowledge/fact-confirmations'",
               "'/api/knowledge/answer-export'", "'/api/test/fact-faults'"):
         assert r in SRC
-    assert "fact_ref: c.card.fact_ref, resolution_version: c.card.resolution_version" in SRC
+    assert "fact_ref: c.card.fact_ref," in SRC and "resolution_version: c.card.resolution_version" in SRC
     assert "['already_decided', 'stale'].includes(refusal(lost))" in SRC and "refusal(d) === 'stale'" in SRC
     fault = SRC[SRC.index("await check('R-fault-control-production'"):SRC.index("// ── P: restart")]
     assert "[404, 405].includes(r.status)" in fault and "pb !== fb" in fault and "AA_FACT_FAULT_ENV" not in SRC
@@ -263,3 +263,28 @@ def test_build_identity_is_computed_before_it_is_checked():
     pin_line = next(i for i, l in enumerate(lines) if "assert(b.sha256 === pinSha" in l)
     assert sha_line < pin_line and "//" not in lines[sha_line].split("b.sha256 = sha256File(bin)")[0]   # not inside a comment
     assert "String((which === 'production' ? process.env.AA_BUILD_SHA256 : process.env.AA_FAULT_BUILD_SHA256) || '')" in fn
+
+
+# the shape of a document answer as agentic-os #1070 (f790e367) returns it: tests/fixtures/reply_shapes/sidekick_reply.json there, trimmed
+REPLY_FACT = {"slot": "Monthly Fee", "slot_ref": "fam:c#slot:monthly fee", "status": "unresolved", "value": None, "reasons": ["proposed_only"],
+              "uncertainty": ["proposed_only"], "presentable": False, "fact_ref": "fam:c#slot:monthly fee", "resolution_version": "033f",
+              "analysis": {"complete": True, "documents": [{"complete": True, "reasons": [], "source_id": "reg-1"}], "reasons": []},
+              "candidates": [{"kind": "candidate", "value": {"kind": "money", "raw": "USD 15,000", "currency": "USD"}}],
+              "confirmation": {"state": "awaiting_confirmation", "proposed": [{"extractor": {"id": "qwen", "kind": "model", "version": "p5-relations-1"},
+                                                                                  "verification": "proposed", "value": "USD 15,000", "file": "A2.txt"}]}}
+
+
+@pytest.mark.skipif(not NODE, reason="needs node")
+def test_the_driver_reads_the_real_reply_shape():
+    v = _lib(f"L.view([{json.dumps(REPLY_FACT)}])")
+    assert v == {"monthly fee": {"status": "unresolved", "value": None, "reasons": ["proposed_only"]}}
+    assert _lib(f"L.proposalsOf([{json.dumps(REPLY_FACT)}]).length") == 1
+    assert _lib('L.view([{"slot": "Late Fee", "status": "in_force", "value": {"raw": "USD 500"}, "reasons": []}])')["late fee"]["value"] == "USD 500"
+
+
+def test_the_card_is_named_by_its_answer_and_the_decision_carries_the_resolution():
+    rev = SRC[SRC.index("await check('C-review'"):SRC.index("const noDecision")]
+    assert "as_of: c.as_of, snapshot_id: c.snapshot_id" in rev and "fact_ref: c.fact_ref, resolution_version: c.resolution_version" in rev
+    assert "none.status === 422" in rev and "other.status === 409 && refusal(other) === 'stale'" in rev
+    assert "resolution_version: c.card.resolution_version, as_of: c.card.as_of" in SRC and "'decided_at_resolution_version'" in SRC
+    assert "!('resolved_context' in r0)" in SRC

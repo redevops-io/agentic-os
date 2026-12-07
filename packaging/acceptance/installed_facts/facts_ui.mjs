@@ -32,7 +32,7 @@ import { createHash } from 'node:crypto';
 import http from 'node:http'; import net from 'node:net'; import readline from 'node:readline';
 import os from 'node:os'; import fs from 'node:fs'; import path from 'node:path'; import { fileURLToPath } from 'node:url';
 import { waitFor, watch, settled, exited } from '../waits.mjs';
-import { canon, outcomeOf, refusalCode, coverageErrors } from './lib.mjs';
+import { canon, outcomeOf, refusalCode, coverageErrors, reasonsOf, valueOf, view, proposalsOf } from './lib.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2); const arg = (k, d) => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : d; };
@@ -225,8 +225,6 @@ const REASON_WORDS = { truncated: 'a length, count or work limit stopped the rea
   unread_candidates: 'sentences that could change this were read by no rule', model_negative: "only a model's \"no change\" answer", unconfirmed: 'a model-proposed change waits for a person',
   model_unavailable: 'model-assisted reading was configured and gave no answer', model_not_used: 'model-assisted reading is not configured' };
 const factsOf = (reply) => (reply && (reply.contract_facts || {}).facts) || null;
-const reasonsOf = (f) => [...new Set([...((f.analysis || {}).reasons || []), ...(((f.analysis || {}).documents) || []).flatMap((d) => d.reasons || []), ...(f.uncertainty || [])])].sort();
-const view = (facts) => Object.fromEntries((facts || []).map((f) => [String(f.slot && f.slot.label || f.slot).toLowerCase(), { status: f.status, value: f.value ?? null, reasons: reasonsOf(f) }]));
 const uiView = async () => sk().locator('[data-testid="fact"]').evaluateAll((els) => els.map((e) => {
   const label = (e.querySelector('.fact-hd b') || {}).textContent || ''; const badge = e.querySelector('.fact-badge');
   const cur = e.querySelector('[data-testid="current-value"] b'); return { label: label.trim().toLowerCase(), status: badge && badge.dataset.status, value: cur ? cur.textContent.trim() : null,
@@ -271,8 +269,9 @@ const R_CARD = '/api/knowledge/fact-candidate', R_DECIDE = '/api/knowledge/fact-
   R_EXPORT = '/api/knowledge/answer-export', R_FAULTS = '/api/test/fact-faults';
 const GATE_CODES = ['auth_required', 'csrf_invalid', 'agent_auth_required'];     // the local gate's refusals: before any route runs
 const exportOf = async (q) => { const r = await api('POST', R_EXPORT, { project: 'main', question: q }); assert(r.status === 200 && r.json && r.json.schema === 'agentic-os.answer-export/v1', 'export: ' + r.status + ' ' + JSON.stringify(r.json).slice(0, 200)); return r.json; };
-const decisionBody = (c, decision) => ({ project: 'main', slot: c.slot, candidate: c.candidate, decision, digest: c.card.digest, fact_ref: c.card.fact_ref, resolution_version: c.card.resolution_version });
-const RECORD_FIELDS = ['slot_ref', 'candidate_ref', 'decision', 'person', 'at', 'state'];
+const decisionBody = (c, decision) => ({ project: 'main', slot: c.slot, candidate: c.candidate, decision, digest: c.card.digest, fact_ref: c.card.fact_ref,
+  resolution_version: c.card.resolution_version, as_of: c.card.as_of });
+const RECORD_FIELDS = ['slot_ref', 'candidate_ref', 'decision', 'person', 'at', 'state', 'fact_ref', 'resolution_version', 'decided_at_resolution_version'];
 const recordsFor = async (slot) => { const r = await api('GET', `${R_RECORDS}?project=main&slot=${encodeURIComponent(slot)}`);
   assert(r.status === 200 && r.json && Array.isArray(r.json.records), `records route: ${r.status} ${JSON.stringify(r.json).slice(0, 200)}`);
   for (const x of r.json.records) for (const k of RECORD_FIELDS) assert(x && typeof x[k] === 'string' && x[k], `a record without ${k}: ${JSON.stringify(x).slice(0, 200)}`);
@@ -354,7 +353,7 @@ try {
   const first = byId['gen-family'];
   await check('M-04', 'mechanics', 'Sidekick answers a question through the real box with the folder\'s passages (no model)', async () => { await use([first.id]); const r0 = await ask(first.question);
     assert(r0 && Array.isArray(r0.citations) && r0.citations.length, 'no citations: ' + JSON.stringify(r0).slice(0, 300)); assert(JSON.stringify(r0.citations).includes('USD'), 'the folder\'s figures are not quoted');
-    features.documentAnswers = !!(r0.contract_facts || r0.resolved_context); features.factUi = (await sk().locator('[data-testid="fact"]').count()) > 0; evidence.first_reply_keys = Object.keys(r0);
+    features.documentAnswers = !!r0.contract_facts; if (features.documentAnswers) assert(r0.resolution && r0.verdict && !('resolved_context' in r0), 'a document answer without resolution and verdict: ' + Object.keys(r0).join(',')); features.factUi = (await sk().locator('[data-testid="fact"]').count()) > 0; evidence.first_reply_keys = Object.keys(r0);
     return `citations ${r0.citations.length}; contract_facts ${features.documentAnswers}; fact section ${features.factUi}`; });
   for (const [label, o] of [['light-1280', { scheme: 'light', w: 1280 }], ['dark-1280', { scheme: 'dark', w: 1280 }], ['light-400', { scheme: 'light', w: 400 }]]) {
     await check('M-05-' + label, 'mechanics', `a screenshot of the answer in ${label}`, async () => { await p.emulateMedia({ colorScheme: o.scheme }); await p.setViewportSize({ width: o.w, height: 900 });
@@ -433,11 +432,12 @@ try {
   await check('V-added', 'provenance', 'a clause the app added beside a chosen superseded line is marked "added by the app" in the reply and on the screen', async () => {
     await use([first.id]); await modelOn(); const r = await ask(first.question); await shot('provenance-added'); await modelOff();
     assert(r.model_selected === true, `the model path was not used (model calls ${model.calls}; withheld: ${JSON.stringify(r.model_answer_withheld ?? null).slice(0, 200)})`); needFacts();
-    const added = (r.citations || []).filter((c) => c.added_by_app); assert(added.length, 'no added_by_app citation'); needUi();
+    const added = (r.citations || []).filter((c) => c.added_by_app); assert(added.length, 'no added_by_app citation');
+    assert(JSON.stringify(added.map((c) => c.locator).sort()) === JSON.stringify([...(r.contract_facts.added_locators || [])].sort()), 'added citations and added_locators disagree'); needUi();
     assert(await sk().getByText(/Added by the app/).count(), 'no "Added by the app" mark on the screen'); return added.map((c) => c.locator).join(', '); });
   await check('V-proposal', 'provenance', 'a model\'s proposal is listed labelled (model id and version, not confirmed), never as the current value; the list passes axe and 400 px', async () => {
     const f = byId['gen-unread']; await use([f.id]); await modelOn(); const r = await ask(f.question); await shot('provenance-proposal'); needFacts(); needProposals();
-    const props = (factsOf(r) || []).flatMap((x) => (x.candidates || []).filter((c) => (c.extractor || {}).kind === 'model' || c.verification === 'proposed'));
+    const props = proposalsOf(factsOf(r));
     assert(props.length, 'no model-proposed candidate in the reply'); for (const c of props) assert((c.extractor || {}).id && (c.extractor || {}).version, 'a proposal without its model id and version: ' + JSON.stringify(c).slice(0, 200));
     needUi(); assert(await sk().locator('[data-testid="fact-candidate"]').filter({ hasText: "Model's proposal, not confirmed" }).count(), 'no labelled proposal');
     for (const u of await uiView()) assert(!u.value, `a current value "${u.value}" while only a proposal exists`); const a = await a11y('proposal-list'); await modelOff(); return `${props.length} proposal(s); ${a}`; });
@@ -446,7 +446,14 @@ try {
   let cardA = null;
   await check('C-review', 'confirmation', 'Review shows the sentence, document, value, model and verifier before any decision; the dialog passes axe and 400 px', async () => {
     needConfirm(); needProposals(); cardA = await openReview('gen-unread'); const c = cardA.card; cards[cardA.slot] = cardA;
-    for (const k of ['sentence', 'file', 'value', 'digest']) assert(c[k], `the card has no ${k}`); assert((c.model || {}).id && (c.verifier || {}).name, 'the card names no model or verifier');
+    for (const k of ['sentence', 'file', 'value', 'digest', 'fact_ref', 'resolution_version', 'as_of', 'snapshot_id']) assert(c[k], `the card has no ${k}`);
+    assert((c.model || {}).id && (c.model || {}).version && (c.item || {}).verification, 'the card names no model or verification state');
+    // the card is bound to the answer it came from: named by as_of + snapshot_id or fact_ref + resolution_version, neither is refused (422)
+    const q = (o) => `${R_CARD}?${new URLSearchParams({ project: 'main', slot: cardA.slot, candidate: cardA.candidate, ...o })}`; rowCtx.expected.push(/fact-candidate\?/);
+    const byAnswer = await api('GET', q({ as_of: c.as_of, snapshot_id: c.snapshot_id })), byFact = await api('GET', q({ fact_ref: c.fact_ref, resolution_version: c.resolution_version }));
+    assert(byAnswer.status === 200 && byAnswer.json.digest === c.digest && byFact.status === 200 && byFact.json.digest === c.digest, `the card by its answer: ${byAnswer.status}/${byFact.status}`);
+    const none = await api('GET', q({})); assert(none.status === 422, 'a card without its answer named: ' + none.status);
+    const other = await api('GET', q({ fact_ref: c.fact_ref, resolution_version: '0'.repeat(64) })); assert(other.status === 409 && refusal(other) === 'stale', 'a card for another resolution: ' + other.status);
     const g = await sk().locator('.fact-review').innerText(); for (const t of [c.sentence, c.file, c.value, c.model.id]) assert(g.includes(t), `the review does not show "${t}"`);
     return await a11y('review'); });
   const noDecision = async (fn) => { assert(cardA, 'no card was reviewed'); const before = await recordsFor(cardA.slot); const r = await fn(); const after = await recordsFor(cardA.slot);
