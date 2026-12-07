@@ -21,14 +21,13 @@ shown, verifier_version, documents) plus the decision and its current state.
 
 Confirmations are issued and verified HERE (owner scope, 2026-12-06): :class:`LocalConfirmationBackend` authorizes nothing itself (the
 routes do: the person's own session, ``human_only``), issues the record with the server's identity and clock, binds it to exactly what
-was shown (:func:`binding_of`, the stable part of the card; runtime-contracts PR #55 will publish the normative recipe and a
-``verify_binding`` helper, and :func:`binding_of` is the one place to switch to them), stores it in a hash-chained, anchored log with a
-reference to the person's approval record in the desktop audit log, and re-verifies it whenever it is used (:meth:`state`): a changed
-document, a changed verifier, a binding that no longer matches or a candidate that is gone invalidates it, and the figure is withheld again.
+was shown (Context Runtime's card, ``confirm.Shown``, and its binding: runtime-contracts' v3 recipe), stores it in a hash-chained,
+anchored log with a reference to the person's approval record in the desktop audit log, and re-verifies it whenever it is used
+(:meth:`state`): a changed document, a changed verifier, a binding that no longer matches or a candidate that is gone invalidates it,
+and the figure is withheld again.
 
-Context Runtime's confirmation API is not released (context-runtime PR #117 and its follow-up). :func:`hand_to_runtime` is where an issued
-confirmation is passed to it; until then it records that nothing was handed over, and a confirmation has no effect on resolution: the
-figure stays withheld with its candidate (D-A7 holds either way).
+The signed decision is handed to Context Runtime's confirmation API (``ConfirmationService.submit``, with :meth:`authorise_for` as the
+approvals layer's check), which decides what it activates; Context Runtime refusing it refuses the decision (D-A7 holds either way).
 """
 from __future__ import annotations
 
