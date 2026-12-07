@@ -316,3 +316,10 @@ def test_public_cases_carry_their_slot_hints(fx, tmp_path):
     m = fx.build(str(_out(tmp_path)), [])
     l18 = next(f for f in m["fixtures"] if f["id"] == "public-L18")
     assert l18["slot_hints"] == ["cure period"]
+
+
+def test_the_public_cases_name_the_slot_of_their_figure(fx, tmp_path):
+    m = {f["id"]: f for f in fx.build(str(_out(tmp_path)), [])["fixtures"]}
+    assert m["public-L13"]["slot_hints"] == ["Warranty Period"] and m["public-L14"]["slot_hints"] == ["Monthly Fee"]
+    assert m["public-L15"]["slot_hints"] == ["Liability Cap"] and m["public-L16"]["slot_hints"] == ["Monthly Fee"]
+    assert m["public-L18"]["slot_hints"] == ["cure period"]                                   # no explicit slot: its phrase is the clause term
