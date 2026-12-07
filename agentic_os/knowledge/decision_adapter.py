@@ -9,11 +9,11 @@ renders ONLY from what :func:`present` returns here:
 * a current figure comes only from :func:`presentable_value`; nothing else in agentic-os reads a fact's value or status;
 * line labels come from the decision's citation, candidate and history entries bound to its ``fact_ref`` and ``resolution_version``;
   history is labelled ``not_currently_applicable``;
-* a missing, malformed, unsupported-version or incomplete decision is withheld. There is NO fallback: an answer without decisions (the
-  runtime-contracts v0.3.19 / Context Runtime 0.6.0 shape this build pins) is withheld as a whole (``unsupported_version``).
+* a missing, malformed, unsupported-version or incomplete decision is withheld. There is NO fallback: an answer without decisions is
+  withheld as a whole (``unsupported_version``).
 
-agentic-os pins runtime-contracts at the #55 head commit until it is tagged. Context Runtime #117 (which produces the envelope) is not
-released: :data:`PRODUCER` is where its response comes from, None in this build, so every answer is withheld.
+agentic-os pins runtime-contracts #55 and Context Runtime #117 at their final head commits until they are tagged; Context Runtime
+produces the envelope (``ReaderScopeResolver.response``).
 """
 from __future__ import annotations
 
@@ -90,19 +90,11 @@ def _rc():
     return D, V
 
 
-#: Where Context Runtime's response envelope comes from. Context Runtime #117 produces it; this build pins Context Runtime 0.6.0, which
-#: does not, so PRODUCER is None in production and every answer is withheld (``unsupported_version``): no fallback. Tests set a
-#: stand-in of #117 (tests/_cr_decisions_standin.py).
-PRODUCER: Optional[Callable[[Any], Dict[str, Any]]] = None
-
-
 def envelope_of(result: Any) -> Dict[str, Any]:
-    """The response envelope Context Runtime returned. A result that is not one (a bare ``ResolvedContext``: the shape this build pins)
-    becomes an envelope with no decisions and no contract version, which :func:`present` withholds as a whole: no fallback."""
+    """The response envelope Context Runtime returned (``ReaderScopeResolver.response``). A result that is not one (a bare
+    ``ResolvedContext``) becomes an envelope with no decisions and no contract version, which :func:`present` withholds as a whole."""
     if isinstance(result, dict) and result.get("schema") == ENVELOPE_SCHEMA:
         return result
-    if PRODUCER is not None:
-        return PRODUCER(result)
     to_response = getattr(result, "to_response", None)
     if callable(to_response):
         return to_response()
@@ -115,6 +107,9 @@ def present(envelope: Any, verifier_version: Optional[str] = None, confirmation_
     ``decision.presentable_value``. Any error withholds the whole response; nothing is rendered past it."""
     if isinstance(envelope, dict) and set(envelope) - {"schema", "contract_version", "context", "decisions"}:
         return Presented("malformed", {}, envelope)            # nothing travels beside the envelope's own members
+    from .facts import has_digit
+    if verifier_version is not None and (not verifier_version or has_digit(verifier_version)):
+        return Presented("unsupported_version", {}, envelope if isinstance(envelope, dict) else None)   # versions are digit-free
     try:
         D, V = _rc()
     except ImportError:                                        # a runtime-contracts without the resolution contract: no fallback
@@ -148,7 +143,10 @@ def present(envelope: Any, verifier_version: Optional[str] = None, confirmation_
                 v = None
             elif "verifier_version" in inspect.signature(D.presentable_value).parameters:   # #55 after f13ee4fb
                 docs = [d.get("source_version") for d in ((envelope.get("context") or {}).get("analysis") or []) if isinstance(d, dict)]
-                v = D.presentable_value(decision, fact, verifier_version=verifier_version, context_documents=docs) if verifier_version else None
+                pkw: Dict[str, Any] = {"verifier_version": verifier_version, "context_documents": docs}
+                if "confirmation_verifier" in inspect.signature(D.presentable_value).parameters:
+                    pkw["confirmation_verifier"] = confirmation_verifier   # a person's record counts only once the approvals check holds
+                v = D.presentable_value(decision, fact, **pkw) if verifier_version else None
             else:
                 v = D.presentable_value(decision, fact)
         except Exception:                                      # noqa: BLE001 - the check refused it: withhold
@@ -161,6 +159,10 @@ def present(envelope: Any, verifier_version: Optional[str] = None, confirmation_
         raw_d = [x for x in (envelope.get("decisions") or []) if isinstance(x, dict) and x.get("fact_ref") == ref]
         if v is not None and (len(raw_d) != 1 or not _entries_cover(raw_d[0], fact, envelope)):   # the decision as SENT, not as re-read    # every line label must come from a bound entry, for all evidence
             v, value, reasons = None, None, ("contradictory_status",) + reasons
+        # the versions a decision was resolved under are digit-free (runtime-contracts' strict free text); one with a digit is not presented
+        ins = (dw or {}).get("inputs") or {}
+        if value is not None and any(has_digit(ins.get(k)) for k in ("extractor_version", "linker_version", "verifier_version")):
+            value, reasons = None, ("unsupported_version",) + reasons
         # the approved verifier (configuration): a decision resolved under another verifier is not presented
         if value is not None and verifier_version is not None and ((dw or {}).get("inputs") or {}).get("verifier_version") != verifier_version:
             value, reasons = None, ("stale_confirmation" if (dw or {}).get("confirmations") else "unsupported_version",) + reasons
@@ -187,8 +189,13 @@ def _entries_cover(dw: Optional[Dict[str, Any]], fact: Any, envelope: Dict[str, 
         ev = by_ref.get(step.change)
         if ev is None or ev.verification.value not in ("verified_rule", "verified_human"):
             return False
+        # what a step applies is a change, never a heading, recital or listing (a relabelled item would hide what changed the value)
+        if getattr(ev.kind, "value", ev.kind) != "change" or getattr(ev.role, "value", ev.role) == "membership":
+            return False
     vkind = ((dw.get("value") or {}) if isinstance(dw.get("value"), dict) else {}).get("kind")
-    kinds = {getattr(getattr(e.value, "kind", None), "value", None) for e in fact.evidence if getattr(e, "value", None) is not None}
+    relative = {st.change for st in getattr(fact, "chain", ()) or () if getattr(getattr(st, "op", None), "value", getattr(st, "op", None)) == "relative"}
+    kinds = {getattr(getattr(e.value, "kind", None), "value", None) for e in fact.evidence
+             if getattr(e, "value", None) is not None and e.ref not in relative}   # a relative change states a rate, not the value
     if vkind not in (None, "none") and kinds - {None, "none", vkind}:   # a value of another kind than the statements of its slot
         return False
     kind = ((dw.get("value") or {}) if isinstance(dw.get("value"), dict) else {}).get("kind")

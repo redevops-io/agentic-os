@@ -30,7 +30,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from agentic_os.quoting import quoted
 
 from .answer import Line, lines_of
-from .facts import FactsUnavailable, Resolution, span_of
+from .facts import FactsUnavailable, Resolution, evidence_span
 
 #: words of a question and of a slot label: only to order which deciding clauses are quoted in full (never a status)
 _WORDS = re.compile(r"[^\W\d_]+")
@@ -171,7 +171,7 @@ def fact_sentence(f: Any, verdict: Any = None, as_of: str = "", reason: str = ""
         where = ""
         if ctrl:
             ev = _evidence(f, ctrl[0].get("ref"))
-            sp = span_of(ev.span.locator) if ev is not None else None
+            sp = evidence_span(ev) if ev is not None else None
             where = f" (from {quoted(_file(sp[0]))})" if sp else ""
         conf = confirmation(f, verdict)
         if conf["state"] == "confirmed_by_person":
@@ -183,7 +183,7 @@ def fact_sentence(f: Any, verdict: Any = None, as_of: str = "", reason: str = ""
     cands = []
     for e in verdict.entries("candidate"):
         ev = _evidence(f, e.get("ref"))
-        sp = span_of(ev.span.locator) if ev is not None else None
+        sp = evidence_span(ev) if ev is not None else None
         v = (e.get("value") or {}).get("raw") if isinstance(e.get("value"), dict) else None
         if v:
             cands.append(f"{v}" + (f" (from {quoted(_file(sp[0]))})" if sp else ""))
@@ -201,13 +201,15 @@ def _wire(obj: Any) -> Any:
 
 def _evidence_summary(e: Any) -> Dict[str, Any]:
     """Where an evidence item was read and how it was verified (never its status or value: those come from the decision)."""
-    sp = span_of(e.span.locator)
+    sp = evidence_span(e)
     return {"confirmation": _wire(getattr(e, "confirmation", None)),
             "ref": e.ref, "role": e.role.value, "verification": e.verification.value,
             "extractor": {"kind": e.extractor.kind.value, "id": e.extractor.id, "version": e.extractor.version},
             "file": sp[0] if sp else "", "effective_from": e.effective_from,
             "registration": getattr(getattr(e, "scope", None), "subject", ""), "source_version": getattr(e, "source_version", ""),
-            "content_hash": getattr(e, "content_hash", ""), "span": {"locator": e.span.locator, "quote_hash": getattr(e.span, "quote_hash", "")}}
+            "content_hash": getattr(e, "content_hash", ""), "span": {"locator": e.span.locator, "quote_hash": getattr(e.span, "quote_hash", "")},
+            # where its controlling text lies (v2: the authority for its position; offsets only, never the text, which states the value)
+            **({"text": {"start": e.text.start, "end": e.text.end}} if getattr(e, "text", None) is not None else {})}
 
 
 def confirmation(f: Any, verdict: Any = None) -> Dict[str, Any]:
@@ -276,7 +278,7 @@ def _current_binding(f: Any, v: Any, texts: Dict[Any, str]) -> Optional[str]:
     ev = next((e for e in f.evidence if e.role.value == "controlling" and e.verification.value == "verified_human"), None)
     if ev is None or value is None:
         return None
-    sp = span_of(ev.span.locator)
+    sp = evidence_span(ev)
     text = texts.get((ev.scope.subject, sp[0])) if sp else None
     if text is None and SOURCE_VERIFIER is not None:
         if not SOURCE_VERIFIER(ev):                             # Context Runtime's source verifier attests the evidence (P5)
@@ -284,8 +286,10 @@ def _current_binding(f: Any, v: Any, texts: Dict[Any, str]) -> Optional[str]:
     elif not text or hashlib.sha256(text.encode("utf-8")).hexdigest() != ev.source_version or not (0 <= sp[1] < sp[2] <= len(text)) \
             or not ev.span.matches(text[sp[1]:sp[2]]):
         return None
-    return rc_binding(slot=f.slot, item=ev, relation=relation_of(f, ev.ref), verifier_version=inputs.get("verifier_version", ""),
-                      documents=inputs.get("documents") or [])
+    conf = getattr(ev, "confirmation", None)                   # the documents and verifier the person's record bound
+    return rc_binding(slot=f.slot, item=ev, relation=relation_of(f, ev.ref),
+                      verifier_version=getattr(conf, "verifier_version", None) or inputs.get("verifier_version", ""),
+                      documents=list(getattr(conf, "documents", ()) or ()) or inputs.get("documents") or [])
 
 
 _WHY["confirmation_mismatch"] = "the person's confirmation it rests on is not one this app issued and signed over the current evidence"
@@ -297,6 +301,15 @@ _WHY.update({
 })
 
 
+def _confirmation_obj(f: Any, binding: Any) -> Any:
+    """The person's record (``HumanConfirmation``) with ``binding`` as the fact's evidence carries it, or None."""
+    for ev in getattr(f, "evidence", ()) or ():
+        c = getattr(ev, "confirmation", None)
+        if c is not None and getattr(c, "binding", None) == binding:
+            return c
+    return None
+
+
 def _confirmation_of(f: Any, binding: Any) -> Optional[Dict[str, Any]]:
     """The person's confirmation with ``binding`` as the fact's evidence carries it (None: only the binding is known)."""
     for ev in getattr(f, "evidence", ()) or ():
@@ -306,7 +319,7 @@ def _confirmation_of(f: Any, binding: Any) -> Optional[Dict[str, Any]]:
     return None
 
 
-def person_confirmation_failures(presented: Any, ctx: Any, texts: Optional[Dict[Any, str]] = None) -> Dict[str, str]:
+def person_confirmation_failures(presented: Any, ctx: Any, texts: Optional[Dict[Any, str]] = None, verifier: Any = None) -> Dict[str, str]:
     """Re-verify, at use, every person's confirmation a presentable decision applied (its ``confirmations`` entries): each must be issued
     and signed here over a binding that recomputes from the current, source-verified evidence. Slot ref -> the reason class why not."""
     out: Dict[str, str] = {}
@@ -317,14 +330,21 @@ def person_confirmation_failures(presented: Any, ctx: Any, texts: Optional[Dict[
             continue
         f = ctx.fact(ref)
         for e in v.entries("confirmation"):
-            if CONFIRMATIONS is None:
-                out[ref] = "confirmation_mismatch"
-                break
             current = _current_binding(f, v, texts or {}) if f is not None else None
-            try:
-                why = CONFIRMATIONS.binding_holds(ref, e.get("ref"), v, current, confirmation=_confirmation_of(f, e.get("ref")))
-            except Exception:                                  # noqa: BLE001 - unreadable or damaged records: nothing rests on them
+            if verifier is not None:                           # the caller's approvals check (from_response(confirmation_verifier=))
+                conf = _confirmation_obj(f, e.get("ref"))
+                try:
+                    ok = conf is not None and verifier(conf, e.get("ref")) is True
+                except Exception:                              # noqa: BLE001
+                    ok = False
+                why = "" if ok and current == e.get("ref") else "confirmation_mismatch"
+            elif CONFIRMATIONS is None:
                 why = "confirmation_mismatch"
+            else:
+                try:
+                    why = CONFIRMATIONS.binding_holds(ref, e.get("ref"), v, current, confirmation=_confirmation_of(f, e.get("ref")))
+                except Exception:                              # noqa: BLE001 - unreadable or damaged records: nothing rests on them
+                    why = "confirmation_mismatch"
             if why:
                 out[ref] = why if why in _WHY else "confirmation_mismatch"
                 break
@@ -369,7 +389,7 @@ def render(resolution: Resolution, passages: Sequence[Any], shown: Optional[Dict
         for f in (ctx.facts if ctx is not None else ()):
             out.facts.append(fact_record(f, None, WITHHELD_ALL_WORDS.get(why, why)))
         return out
-    stale = person_confirmation_failures(presented, ctx, resolution.texts)
+    stale = person_confirmation_failures(presented, ctx, resolution.texts, getattr(resolution, "confirmation_verifier", None))
     env_analysis = {}
     for fw in ((envelope or {}).get("context") or {}).get("facts") or []:
         if isinstance(fw, dict) and isinstance(fw.get("slot"), dict):
@@ -378,7 +398,7 @@ def render(resolution: Resolution, passages: Sequence[Any], shown: Optional[Dict
     spans: Dict[Tuple[str, str], List[Tuple[int, int, str, str]]] = {}
     for f in ctx.facts:
         for e in f.evidence:
-            sp = span_of(e.span.locator)
+            sp = evidence_span(e)
             if sp is not None:
                 spans.setdefault((e.scope.subject, sp[0]), []).append((sp[1], sp[2], f.slot.ref, e.ref))
     sources = dict(sources or {})
@@ -485,7 +505,7 @@ def render(resolution: Resolution, passages: Sequence[Any], shown: Optional[Dict
             if out.added >= MAX_ADDED or priority(f) > 1:
                 break
             ev = _evidence(f, e.get("ref"))
-            sp = span_of(ev.span.locator) if ev is not None else None
+            sp = evidence_span(ev) if ev is not None else None
             if sp is None:
                 continue
             path, a, b = sp

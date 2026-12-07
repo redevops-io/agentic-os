@@ -1,0 +1,125 @@
+{
+  "as_of": "2026-12-07",
+  "binding": "c16a0582e60b728c4dad5b8f6439c901946ffd9664629306118733e4f84bc008",
+  "can_decide": true,
+  "candidate_ref": "reg:main_src-9cada784c346-1/a1.txt@273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa#1#pc250",
+  "checks": {
+    "candidates": [
+      {
+        "fact_ref": "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:monthly fee",
+        "kind": "candidate",
+        "label": "candidate",
+        "ref": "reg:main_src-9cada784c346-1/a1.txt@273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa#1#pc250",
+        "resolution_version": "470a526788b81ff71a8f5278aa705c31758a14509f9c449b575476791b402c2d"
+      }
+    ],
+    "completeness": {
+      "complete": false,
+      "reasons": [
+        "proposed_only",
+        "unconfirmed",
+        "unread_candidates"
+      ]
+    },
+    "gaps": [
+      "a change in ... may apply to this; it was proposed by a model and is not verified"
+    ],
+    "status": "unresolved",
+    "uncertainty": [
+      "proposed_only",
+      "unconfirmed",
+      "unread_candidates"
+    ]
+  },
+  "content_hash": "rcv1:e18e4369d8992b60e0f6984e72f0f40746309fd66b4ac9f2ca888c761493a2fe",
+  "digest": "85a5424409c8e73d7477aea78dbe4a27f9c0f90a98cd3c2183c702306ef12b8b",
+  "document_version": "273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa",
+  "documents": [
+    "273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa",
+    "bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc"
+  ],
+  "effective_from": "",
+  "fact_ref": "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:monthly fee",
+  "file": "a1.txt",
+  "model": {
+    "id": "context_runtime.contracts.relations/scripted-model",
+    "kind": "model",
+    "version": "pqf-relations-qb+aaqfdbqjbqbqiqgbqebqcqiqgqh"
+  },
+  "relation": {
+    "change": "reg:main_src-9cada784c346-1/a1.txt@273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa#1#pc250h",
+    "condition_state": "n/a",
+    "effective_from": "2022-06-01",
+    "op": "set",
+    "spans": [
+      {
+        "kind": "session_document",
+        "subject": "main_src-9cada784c346-1",
+        "tenant": "local"
+      }
+    ]
+  },
+  "resolution_version": "470a526788b81ff71a8f5278aa705c31758a14509f9c449b575476791b402c2d",
+  "schema": "aos.fact-candidate-card/v1",
+  "sentence": "The Monthly Fees are USD 15,000.",
+  "shown": {
+    "binding": "c16a0582e60b728c4dad5b8f6439c901946ffd9664629306118733e4f84bc008",
+    "content_hash": "rcv1:e18e4369d8992b60e0f6984e72f0f40746309fd66b4ac9f2ca888c761493a2fe",
+    "end": 282,
+    "extractor": [
+      "model",
+      "context_runtime.contracts.relations/scripted-model",
+      "p5-relations-1+aa5db9b186b4b2867"
+    ],
+    "family_documents": [
+      [
+        "main_src-9cada784c346-1",
+        "a1.txt",
+        "273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa"
+      ],
+      [
+        "main_src-9cada784c346-1",
+        "msa.txt",
+        "bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc"
+      ]
+    ],
+    "item_wire": "{\"content_hash\": \"rcv1:e18e4369d8992b60e0f6984e72f0f40746309fd66b4ac9f2ca888c761493a2fe\", \"effective_from\": \"2022-06-01\", \"extractor\": {\"id\": \"context_runtime.contracts.relations/scripted-model\", \"kind\": \"model\", \"version\": \"pqf-relations-qb+aaqfdbqjbqbqiqgbqebqcqiqgqh\"}, \"kind\": \"change\", \"ref\": \"reg:main_src-9cada784c346-1/a1.txt@273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa#1#pc250h\", \"scope\": {\"kind\": \"session_document\", \"subject\": \"main_src-9cada784c346-1\", \"tenant\": \"local\"}, \"signed\": \"2022-06-01\", \"source_id\": \"main_src-9cada784c346-1\", \"source_version\": \"273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa\", \"span\": {\"locator\": \"span-dgjjjikdekmmlpaf\", \"quote_hash\": \"rcv1:dae8e8281aa542de0fee9cd60c7ab647b0e3d5bad22b391cb5a5038cefae7d38\"}, \"text\": {\"end\": 282, \"start\": 250, \"text\": \"The Monthly Fees are USD 15,000.\"}, \"value\": {\"amount_minor\": 1500000, \"currency\": \"USD\", \"kind\": \"money\", \"minor_exponent\": 2, \"raw\": \"USD 15,000\"}}",
+    "op": "set",
+    "path": "a1.txt",
+    "quote": "The Monthly Fees are USD 15,000.",
+    "registration_id": "main_src-9cada784c346-1",
+    "relation_wire": "{\"change\": \"reg:main_src-9cada784c346-1/a1.txt@273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa#1#pc250h\", \"condition_state\": \"n/a\", \"effective_from\": \"2022-06-01\", \"op\": \"set\", \"spans\": [{\"kind\": \"session_document\", \"subject\": \"main_src-9cada784c346-1\", \"tenant\": \"local\"}]}",
+    "sha256": "273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa",
+    "slot_key": "monthly fee",
+    "slot_label": "MONTHLY FEE",
+    "slot_ref": "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:monthly fee",
+    "slot_wire": "{\"family\": \"fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9\", \"key\": \"monthly fee\", \"label\": \"MONTHLY FEE\"}",
+    "start": 250,
+    "target_evidence": "label",
+    "value": "USD 15,000",
+    "value_key": "{\"amount\": \"15000\", \"currency\": \"USD\", \"kind\": \"money\"}",
+    "value_wire": "{\"amount_minor\": 1500000, \"currency\": \"USD\", \"kind\": \"money\", \"minor_exponent\": 2, \"raw\": \"USD 15,000\"}",
+    "verifier_version": "verifier-qc"
+  },
+  "slot": "MONTHLY FEE",
+  "slot_ref": "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:monthly fee",
+  "snapshot_id": "rcv1:b2cbad036f8222cd4ede7011318eeae44e1ef40068f49b0c04fd7999d64f3b8b",
+  "source": "contracts (this session only)",
+  "span": {
+    "locator": "span-dgjjjikdekmmlpaf",
+    "quote_hash": "rcv1:dae8e8281aa542de0fee9cd60c7ab647b0e3d5bad22b391cb5a5038cefae7d38"
+  },
+  "value": "USD 15,000",
+  "value_wire": {
+    "amount_minor": 1500000,
+    "currency": "USD",
+    "kind": "money",
+    "minor_exponent": 2,
+    "raw": "USD 15,000"
+  },
+  "verification": "proposed",
+  "verifier": {
+    "name": "Context Runtime verifier",
+    "version": "verifier-qc"
+  }
+}

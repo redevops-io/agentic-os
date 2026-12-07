@@ -49,7 +49,8 @@ that wants to mark an earlier answer as old.
 * `citations`: for each passage, the text exactly as the file has it. When a model chose lines, only those lines of each passage, in document order, with `[...]`
   where lines are skipped; `excerpt` is true and `lines` names them. `line_status` gives each line that states a contract term its status; a line of an
   incompletely read contract is withheld (`[...]`); a clause that decides a quoted term and is not among the passages is added with `added_by_app`.
-* `contract_facts` (the resolved facts, withheld lines, added clauses) and `resolved_context` (the runtime-contracts `ResolvedContext` itself).
+* `contract_facts` (the resolved facts, withheld lines, added clauses), `resolution` (the `aos.resolution-response/v1` envelope, unchanged) and
+  `verdict` (the server's verdicts). No other contract member travels beside the envelope.
 * `model_selected`, `model_selection`, `model_answer_withheld` (why a choice was not used), `provenance` (class `evidence`, or `app_help`), `app_state`.
 
 ## Why a chooser, and not labelled prose

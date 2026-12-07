@@ -1,16 +1,17 @@
-"""The confirmation lifecycle, issued and verified in agentic-os (owner directives 2026-12-06: integration, D-A7), against the app's own
-backend (agentic_os/knowledge/confirmations.py ``LocalConfirmationBackend``) and every consumer.
+"""The confirmation lifecycle end to end (owner directives 2026-12-06: integration, D-A7), against the real Context Runtime and the app's
+own backend (agentic_os/knowledge/confirmations.py ``LocalConfirmationBackend``) through every consumer.
 
-Context Runtime's confirmation API is not released, so Context Runtime's side is stood in by the resolved context the tests hand to
-``facts.resolve`` (a real runtime-contracts ``ResolvedContext``, checked by its own constructors): a withheld figure with a model's
-candidate before any decision, and the same figure in force on a person-confirmed model item (what Context Runtime will return after it
-accepts a confirmation). What is pinned is agentic-os's part: who may decide, what is issued and recorded, that the first decision wins,
-that a decision never changes a status by itself, and that a confirmation is re-verified at every use by every consumer.
+A scripted local model (tests/_scripted_proposer.py: Context Runtime's own ``LocalModelProposer`` over a fake endpoint) proposes that
+the amendment sets the Monthly Fee. Context Runtime withholds the figure and offers a card (``confirm.Shown``). A person decides through the
+app: the app issues the decision (approvals-layer signature, audit receipt, digit-free approval reference) and hands it to Context Runtime's
+confirmation API, which decides what it activates. Every consumer then re-verifies the person's record at use.
 """
 from __future__ import annotations
 
 import json
+import os
 import threading
+import time
 
 import pytest
 
@@ -18,115 +19,59 @@ from tests._desktop_world import DesktopWorld
 
 pytest.importorskip("context_runtime.contracts", reason="needs the projects extra (context-runtime) on Python 3.12+")
 
-from runtime_contracts.graph import EvidenceSpan  # noqa: E402
-from runtime_contracts.graph import models as GM  # noqa: E402
-from runtime_contracts.graph import resolved as RV  # noqa: E402
-from runtime_contracts.graph import x_contracts as X  # noqa: E402
-from runtime_contracts.graph.typed_value import parse_money  # noqa: E402
+from tests._scripted_proposer import proposer, set_value  # noqa: E402
 
-REG, PATH = "reg-1", "A2.txt"
-DOC = "AMENDMENT NO. 2 between the parties.\n\nThe recurring monthly charge is USD 15,000.\n"
-SENTENCE = "The recurring monthly charge is USD 15,000."
-A, B = DOC.index(SENTENCE), DOC.index(SENTENCE) + len(SENTENCE)
-FAM = "fam:" + "c" * 16
-DOC2 = DOC + "\nSchedule: unchanged.\n"                         # a new version of the amendment (the sentence stays where it was)
-import hashlib as _hashlib  # noqa: E402
+PA, PB = "Alder Systems Ltd", "Brook Logistics Inc"
+MSA = (f"MASTER SERVICES AGREEMENT between {PA} (\"Supplier\") and {PB} (\"Customer\"), made on 2022-01-10.\n\n"
+       "3.1 MONTHLY FEE: Customer shall pay Supplier a Monthly Fee of USD 13,600 each month.\n\n"
+       "7.1 LATE FEE: A Late Fee of USD 100 applies to each late invoice.\n")
+RECITAL = "WHEREAS the parties are bound by the Master Services Agreement made on 2022-01-10 and now agree as follows."
+SENTENCE = "The Monthly Fees are USD 15,000."
 
 
-def sha_of(text):
-    return _hashlib.sha256(text.encode("utf-8")).hexdigest()
+def am(*body: str, dated: str = "2022-06-01", applies: str = "apply from the date of signature") -> str:
+    paras = [f"AMENDMENT NO. 1 between {PA} and {PB}, dated {dated}; the changes below {applies}.", RECITAL]
+    return "\n\n".join(paras + [f"{k}. {s}" for k, s in enumerate(body, 1)])
 
 
-SHA1, SHA2 = sha_of(DOC), sha_of(DOC2)
-MODEL = GM.Extractor("model", "qwen-local", "p5-relations-1")
-RULE = GM.Extractor("rule", "context-runtime", "1")
-Q = "What Monthly Fee applies under the agreement?"
-
-
-def _h(c):
-    return "rcv1:" + c * 64
-
-
-def world_ctx(status="unresolved", sha=SHA1, slot_key="monthly fee", label="Monthly Fee", value="USD 15,000",
-              verifier="context-runtime 0.6.0", content=None, binding=None, w=None):
-    """A resolved context of one slot. ``unresolved``: withheld, the model's proposal is a candidate. ``in_force``: the same proposal, confirmed
-    by a person, controls. ``conditional`` / ``conflicted`` / ``incomplete``: Context Runtime's other withheld statuses."""
-    scope = GM.ScopeRef("local", GM.ScopeKind.SESSION_DOCUMENT, REG)
-    reader = X.ReaderScope((scope,))
-    cov = GM.Completeness((GM.CoverageRecord(REG, sha, "x-contracts.changes", "complete"),), True)
-    cand_ref = f"reg:{REG}/{PATH}@{sha}#p1#c1"
-    span = EvidenceSpan.of_quote(f"{PATH}#c{A}-{B}", SENTENCE)
-    v = parse_money(value)
-    slot = RV.SlotRef(FAM, slot_key, label)
-    if status == "in_force":
-        # Context Runtime applied a person's confirmation: the model item carries it, bound by runtime-contracts' own recipe (through
-        # agentic-os's one call of it), over the item as proposed and the relationship that applies it
-        import inspect
-        from runtime_contracts.graph.analysis import HumanConfirmation
-        from agentic_os.knowledge.confirmations import binding_v3, rc_binding
-        content = content or _h("d")
-        proposed = RV.EvidenceItem(cand_ref, "candidate", "unresolved", "change", scope, REG, sha, content, span, MODEL, "proposed", v)
-        relation = RV.step_content(RV.ChainStep(cand_ref, "set", "proposed", (scope,), "")) if binding_v3() else None
-        binding = binding or rc_binding(slot=slot, item=proposed, relation=relation, verifier_version=verifier, documents=[sha])
-        # the approval reference this app issued for the person's decision (``w``), as Context Runtime would carry it back
-        issued = [r for r in (w.app.state.fact_confirmations._all() if w is not None else []) if r.get("decision") == "confirm"]
-        person, at, ref, sig = (issued[-1]["person"], issued[-1]["at"], issued[-1]["approval_ref"], issued[-1]["approval_token"]) if issued \
-            else ("local-owner", "2026-12-06T00:00:00Z", "fact-approval-none", "unsigned")
-        extra = {"signature_ref": sig, "relation": relation} if "signature_ref" in inspect.signature(HumanConfirmation).parameters else {}
-        conf = HumanConfirmation(person=person, at=at, binding=binding, verifier_version=verifier, documents=(sha,), approval_ref=ref, **extra)
-        ctrl = RV.EvidenceItem(cand_ref, "controlling", "in_force", "change", scope, REG, sha, content, span, MODEL, "verified_human", v,
-                               confirmation=conf)
-        mem = RV.EvidenceItem(f"reg:{REG}/{PATH}@{sha}#h", "membership", "not_stated", "heading", scope, REG, sha, _h("f"),
-                              EvidenceSpan.of_quote(f"{PATH}#c0-15", DOC[:15]), RULE, "verified_rule")
-        f = RV.ResolvedFact(slot, "2026-12-06", "in_force", (ctrl, mem), cov, _h("e"), reader, value=v,
-                            chain=(RV.ChainStep(cand_ref, "set", "verified_human", (scope,), "", confirmation=conf),),
-                            basis=(RV.ResolutionBasis("later_effective", cand_ref),))
-    elif status == "incomplete":
-        item = RV.EvidenceItem(cand_ref, "context", "incomplete", "change", scope, REG, sha, _h("d"), span, MODEL, "proposed", v)
-        f = RV.ResolvedFact(slot, "2026-12-06", "incomplete", (item,), cov, _h("e"), reader, basis=(RV.ResolutionBasis("partial_coverage"),),
-                            uncertainty=("partial_coverage",))
-    else:
-        unc = {"unresolved": ("proposed_only",), "conditional": ("condition_state_unknown",), "conflicted": ("conflicting_changes",)}[status]
-        cand = RV.EvidenceItem(cand_ref, "candidate", status, "change", scope, REG, sha, _h("d"), span, MODEL, "proposed", v)
-        alts = (RV.Alternative((cand_ref,), "proposed_only", v),)
-        chain = ()
-        if status == "unresolved":
-            chain = (RV.ChainStep(cand_ref, "set", "proposed", (scope,), ""),)
-        if status == "conditional":
-            chain = (RV.ChainStep(cand_ref, "set", "proposed", (scope,), "", RV.ConditionState.UNKNOWN),)
-        if status == "conflicted":
-            other = RV.EvidenceItem(cand_ref + "x", "candidate", status, "change", scope, REG, sha, _h("9"), span, MODEL, "proposed", parse_money("USD 9"))
-            f = RV.ResolvedFact(slot, "2026-12-06", status, (cand, other), cov, _h("e"), reader,
-                                alternatives=alts + (RV.Alternative((cand_ref + "x",), "same_day_conflict", parse_money("USD 9")),), uncertainty=unc)
-            return RV.ResolvedContext(_h("e"), "2026-12-06", reader, facts=(f,)), slot.ref, cand_ref
-        f = RV.ResolvedFact(slot, "2026-12-06", status, (cand,), cov, _h("e"), reader, alternatives=alts, uncertainty=unc, chain=chain)
-    return RV.ResolvedContext(_h("e"), "2026-12-06", reader, facts=(f,)), slot.ref, cand_ref
+Q = "What Monthly Fee applies?"
 
 
 @pytest.fixture
 def w(tmp_path, monkeypatch):
-    """The installed app with its own confirmation backend, a registered folder (so Sidekick and agents answer), and Context Runtime's
-    answer stood in by ``world.state['ctx']``."""
+    """The installed app with its confirmation backend and a registered folder whose amendment a model reads."""
     from agentic_os.knowledge import facts
+    monkeypatch.setattr(facts, "PROPOSER", proposer(set_value("monthly fee", "USD 15,000")))
     facts.forget_readers()
     world = DesktopWorld(tmp_path, monkeypatch, apps=True)
-    world.register(world.folder("contracts", {"A2.txt": DOC, "B0.txt": "MASTER SERVICES AGREEMENT. The Monthly Fee applies monthly.\n"}))
-    world.state = {"ctx": None}
-    world.state["ctx"], world.slot, world.cand = world_ctx()
+    world.dir = world.folder("contracts", {"msa.txt": MSA, "a1.txt": am(SENTENCE)})
+    world.register(world.dir)
+    rec = fact(world)
+    world.slot = rec["fact_ref"]
+    world.cand = rec["confirmation"]["proposed"][0]["ref"]
+    yield world
+    facts.forget_readers()
 
-    def resolve(indexer, readable, question, passages, **kw):
-        from agentic_os.knowledge import decision_adapter
-        from tests._cr_decisions_standin import producer
-        facts.validate_context(world.state["ctx"])
-        env = producer(verifier=world.state.get("verifier", "context-runtime 0.6.0"))(world.state["ctx"])   # Context Runtime #117 stood in
-        return facts.from_response(env, verifier_version=world.state.get("verifier", facts.approved_verifier()),
-                                   texts={(REG, PATH): world.state.get("doc", DOC)}, context=world.state["ctx"])
-    monkeypatch.setattr(facts, "resolve", resolve)
-    return world
+
+def ask(w):
+    r = w.post("/api/sidekick", {"ctx": {"project": "main"}, "text": Q})
+    assert r.status_code == 200, r.text[:300]
+    return r.json()
+
+
+def fact(w, reply=None):
+    reply = reply or ask(w)
+    return next(f for f in reply["contract_facts"]["facts"] if f["slot_ref"].endswith("#slot:monthly fee"))
+
+
+def answered(w):
+    """How the screen names the answer a card is for: the verdict of the fact in the reply it came from (reply.verdict)."""
+    v = ((ask(w).get("verdict") or {}).get("facts") or {}).get(w.slot) or {}
+    return {"fact_ref": w.slot, "resolution_version": v.get("resolution_version", "")}
 
 
 def card(w, client=None):
-    return w.get("/api/knowledge/fact-candidate", client, params={"slot": w.slot, "candidate": w.cand})
+    return w.get("/api/knowledge/fact-candidate", client, params={"slot": w.slot, "candidate": w.cand, **answered(w)})
 
 
 def decide(w, decision="confirm", digest=None, client=None, csrf=None, bound=None):
@@ -142,317 +87,315 @@ def records(w):
 
 
 def consumers(w):
-    """The same question through Sidekick (closest passages: no model is authorized here), a connected agent's knowledge.search, and the
-    recorded decisions: each one's record of the figure."""
+    """The same question through Sidekick (closest passages) and a connected agent's knowledge.search: each one's record of the figure."""
     agent = w.connect_agent(["projects.read", "knowledge.read"])
     w.allow(agent)
-    side = w.post("/api/sidekick", {"ctx": {"project": "main"}, "text": Q}).json()
+    side = ask(w)
     out = agent.invoke("knowledge.search", query=Q)["output"]
     pick = lambda r: next(f for f in r["contract_facts"]["facts"] if f["slot_ref"] == w.slot)   # noqa: E731
     return {"sidekick": pick(side), "agent": pick(out)}, side, out
 
 
-# ── issued, recorded, bound ────────────────────────────────────────────────────────────────────────────────────────────────────
+def edit(w, name, text):
+    """Change a registered document and wait until it is read again (the app withholds it meanwhile)."""
+    from agentic_os.knowledge import facts
+    p = w.dir / name
+    p.write_text(text)
+    st = p.stat()
+    os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000_000))
+    end = time.time() + 20
+    while time.time() < end:
+        r = ask(w)
+        if not r.get("contract_facts_withheld"):
+            store = next(iter(w.authority.indexer._stores.values()))
+            if not store._reindexing.is_set():
+                break
+        time.sleep(0.05)
+    facts.forget_readers()
+
+
+def confirmed(w):
+    assert decide(w).status_code == 200
+    recs, _s, _o = consumers(w)
+    return recs
+
+
+# ── before any decision ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+def test_before_a_decision_the_figure_is_withheld_and_the_card_is_context_runtimes(w):
+    rec = fact(w)
+    assert rec["status"] == "unresolved" and rec["value"] is None and rec["confirmation"]["state"] == "awaiting_confirmation"
+    c = card(w)
+    assert c.status_code == 200, c.text
+    c = c.json()
+    assert c["value"] == "USD 15,000" and SENTENCE in c["sentence"] and c["shown"]["binding"] == c["binding"]
+    from context_runtime.contracts.confirm import Shown, binding_of
+    shown = Shown(**{**c["shown"], "extractor": tuple(c["shown"]["extractor"]),
+                     "family_documents": tuple(tuple(x) for x in c["shown"]["family_documents"])})
+    assert binding_of(shown) == c["binding"]                                    # Context Runtime's binding, recomputed from the card
+
+
+# ── issued, recorded, bound, handed over ────────────────────────────────────────────────────────────────────────────────────────
 def test_a_confirmation_is_issued_with_its_binding_and_recorded_with_an_approval_reference(w):
     c = card(w).json()
-    assert c["can_decide"] is True and c["sentence"] == SENTENCE and c["verifier"]["version"].startswith("context-runtime ")
     r = decide(w)
     assert r.status_code == 200, r.text
     rec = r.json()["record"]
-    assert rec["person"] == "local-owner" and rec["decision"] == "confirm" and rec["state"] == "active"
-    assert rec["binding"] == c["binding"] and len(rec["binding"]) == 64 and rec["documents"] == c["documents"]
-    assert rec["approval_ref"] and rec["runtime"].startswith("not_handed_over")
-    audit = (w.audit_path).read_text()
+    assert rec["binding"] == c["binding"] and rec["person"] == "local-owner" and rec["runtime"] == "handed_over"
+    assert rec["approval_ref"].startswith("fact-approval-") and not any(ch.isdigit() for ch in rec["approval_ref"])
+    from runtime_contracts.graph.resolved import free_text_problem
+    assert free_text_problem(rec["approval_ref"]) == ""
     from agentic_os.mission.approval import fact_approval_receipt
+    audit = open(w.authority.audit.path, encoding="utf-8").read()
     assert fact_approval_receipt(rec["approval_ref"]) in audit and "knowledge.fact_decision" in audit
-    # runtime-contracts' strict free-text rule: an approval reference has no digit, no hex and no number word
-    assert not any(ch.isdigit() for ch in rec["approval_ref"]) and not any(ch in "abcdef" for ch in rec["approval_ref"].split("-")[-1])
-    try:
-        from runtime_contracts.graph.resolved import free_text_problem
-    except ImportError:
-        free_text_problem = None
-    if free_text_problem is not None:
-        assert free_text_problem(rec["approval_ref"]) == ""
-    from agentic_os.knowledge.confirmations import binding_v3
-    if binding_v3():                                              # v3: the relationship the person saw is recorded with the decision
-        assert rec["relation"] is not None
+    assert rec["relation"] == c["relation"]
 
 
-# ── who may decide ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+def test_an_accepted_proposal_is_in_force_everywhere_with_the_persons_record(w):
+    recs = confirmed(w)
+    for x in recs.values():
+        assert x["status"] == "in_force" and x["value"] == "USD 15,000" and x["may_present_value_as_current"], x
+        assert x["confirmation"]["state"] == "confirmed_by_person"
+    assert records(w)[0]["state"] == "active"
+    _r, side, _o = consumers(w)
+    f = next(f for f in side["resolution"]["context"]["facts"] if f["slot"]["key"] == "monthly fee")
+    ctrl = [e for e in f["evidence"] if e["role"] == "controlling"]
+    assert len(ctrl) == 1 and ctrl[0]["verification"] == "verified_human"
+    conf = ctrl[0]["confirmation"]
+    rec = records(w)[0]
+    assert conf["person"] == "local-owner" and conf["approval_ref"] == rec["approval_ref"] and conf["binding"] == rec["binding"]
+
+
 def test_unauthorized_callers_cannot_confirm_or_reject(w):
     from fastapi.testclient import TestClient
     from tests._desktop_world import BASE
-    digest = card(w).json()["digest"]
+    c = card(w).json()
+    body = {"slot": w.slot, "candidate": w.cand, "digest": c["digest"], "fact_ref": c["fact_ref"], "resolution_version": c["resolution_version"]}
     anon = TestClient(w.app, base_url=BASE, raise_server_exceptions=False)
     for decision in ("confirm", "reject"):
-        assert anon.post("/api/knowledge/fact-candidate/decision", json={"slot": w.slot, "candidate": w.cand, "decision": decision,
-                                                                         "digest": digest}).status_code in (401, 403)
+        assert anon.post("/api/knowledge/fact-candidate/decision", json={**body, "decision": decision}).status_code in (401, 403)
         agent = w.connect_agent(["projects.read", "knowledge.read"])
-        c = TestClient(w.app, base_url=BASE, raise_server_exceptions=False)
-        r = c.post("/api/knowledge/fact-candidate/decision", json={"slot": w.slot, "candidate": w.cand, "decision": decision, "digest": digest},
-                   headers={"Authorization": f"Bearer {agent.token}"})
+        cl = TestClient(w.app, base_url=BASE, raise_server_exceptions=False)
+        r = cl.post("/api/knowledge/fact-candidate/decision", json={**body, "decision": decision},
+                    headers={"Authorization": f"Bearer {agent.token}"})
         assert r.status_code in (401, 403)
-        assert decide(w, decision, digest, csrf="wrong").status_code in (401, 403)
+        assert decide(w, decision, c["digest"], csrf="wrong").status_code in (401, 403)
     assert records(w) == []
 
 
 # ── stale, reused, concurrent ───────────────────────────────────────────────────────────────────────────────────────────────────
 def test_a_card_from_before_a_document_changed_cannot_be_submitted(w):
-    digest = card(w).json()["digest"]
-    w.state["ctx"], w.slot, w.cand = world_ctx(sha=SHA2)                         # a new version of the amendment
-    w.state["doc"] = DOC2
-    r = decide(w, digest=digest)
-    assert r.status_code == 404 or (r.status_code == 409 and r.json()["detail"]["code"] in ("stale", "not_a_candidate"))
+    c = card(w).json()
+    edit(w, "a1.txt", am(SENTENCE, "This instrument is signed in two counterparts."))
+    r = w.post("/api/knowledge/fact-candidate/decision", {"slot": w.slot, "candidate": w.cand, "decision": "confirm", "digest": c["digest"],
+                                                          "fact_ref": c["fact_ref"], "resolution_version": c["resolution_version"]})
+    assert r.status_code in (404, 409), r.text
     assert records(w) == []
 
 
-def test_a_decision_cannot_be_reused_for_another_slot_or_value(w):
-    digest = card(w).json()["digest"]
-    other, other_slot, other_cand = world_ctx(slot_key="late fee", label="Late Fee")
-    w.state["ctx"] = other
-    r = w.post("/api/knowledge/fact-candidate/decision", {"slot": other_slot, "candidate": other_cand, "decision": "confirm", "digest": digest,
-                                                          "fact_ref": other_slot, "resolution_version": "0" * 64})
+def test_a_decision_cannot_be_reused_for_another_value(w):
+    c = card(w).json()
+    r = w.post("/api/knowledge/fact-candidate/decision", {"slot": w.slot, "candidate": w.cand, "decision": "confirm", "digest": "0" * 64,
+                                                          "fact_ref": c["fact_ref"], "resolution_version": c["resolution_version"]})
     assert r.status_code == 409 and r.json()["detail"]["code"] == "stale"
-    w.state["ctx"], w.slot, w.cand = world_ctx(value="USD 16,000")               # the same proposal, another value
-    assert decide(w, digest=digest).status_code == 409
-    # and a recorded confirmation binds to its slot and value only
-    w.state["ctx"], w.slot, w.cand = world_ctx()
-    assert decide(w).status_code == 200
-    # Context Runtime applying a confirmation of ANOTHER value (or slot): its binding was never issued here, so every consumer withholds it
-    w.state["ctx"] = world_ctx(w=w, status="in_force", value="USD 16,000")[0]
-    recs, _s, _o = consumers(w)
-    assert all(x["value"] is None and x["confirmation"]["state"] == "invalidated" for x in recs.values())
-    w.state["ctx"] = world_ctx(w=w, status="in_force", slot_key="late fee", label="Late Fee")[0]
-    w.slot = world_ctx(slot_key="late fee", label="Late Fee")[1]
-    recs, _s, _o = consumers(w)
-    assert all(x["value"] is None for x in recs.values())
+    assert records(w) == []
 
 
 def test_concurrent_decisions_the_first_recorded_wins_the_other_is_a_conflict(w):
-    digest = card(w).json()["digest"]
+    c = card(w).json()
     out = []
 
     def go(decision):
-        out.append(decide(w, decision, digest).status_code)
+        r = w.post("/api/knowledge/fact-candidate/decision", {"slot": w.slot, "candidate": w.cand, "decision": decision, "digest": c["digest"],
+                                                              "fact_ref": c["fact_ref"], "resolution_version": c["resolution_version"]})
+        out.append(r.status_code)
     ts = [threading.Thread(target=go, args=(d,)) for d in ("confirm", "reject", "confirm", "reject")]
     for t in ts:
         t.start()
     for t in ts:
         t.join()
-    assert sorted(out) == [200, 409, 409, 409], out
+    assert sorted(out)[0] == 200 and out.count(200) == 1 and all(s == 409 for s in out if s != 200), out
     assert len(records(w)) == 1
 
 
-# ── a decision changes no status by itself ──────────────────────────────────────────────────────────────────────────────────────
+# ── what a decision does and does not do ────────────────────────────────────────────────────────────────────────────────────────
 def test_a_rejection_does_not_make_the_original_figure_current(w):
     assert decide(w, "reject").status_code == 200
     assert records(w)[0]["state"] == "rejected"
-    recs, side, out = consumers(w)
+    recs, _side, _out = consumers(w)
     for r in recs.values():
         assert r["status"] == "unresolved" and r["value"] is None and r["may_present_value_as_current"] is False
-    assert "USD 15,000" not in json.dumps(side["citations"]) or True                 # the candidate may be quoted as a labelled candidate only
 
 
-@pytest.mark.parametrize("status", ["conditional", "conflicted", "incomplete"])
-def test_a_confirmation_cannot_override_conditions_conflicts_or_incomplete_analysis(w, status):
-    w.state["ctx"], w.slot, w.cand = world_ctx(status=status)
-    r = card(w)
-    assert r.status_code == 409 and r.json()["detail"]["code"] == "not_awaiting_confirmation"
-    assert decide(w, digest="0" * 64).status_code == 409
-    recs, _s, _o = consumers(w)
-    assert all(x["status"] == status and x["value"] is None for x in recs.values())
-
-
-def test_a_confirmation_leaves_the_status_to_context_runtime(w):
-    assert decide(w).status_code == 200
-    recs, _s, _o = consumers(w)                                                      # Context Runtime has not been handed it: still withheld
-    assert all(x["status"] == "unresolved" and x["value"] is None for x in recs.values())
-
-
-# ── re-verified at every use, by every consumer ─────────────────────────────────────────────────────────────────────────────────
-def test_an_active_confirmation_lets_the_runtimes_in_force_value_through_and_an_invalidation_reaches_every_consumer(w, monkeypatch):
-    assert decide(w).status_code == 200
-    w.state["ctx"] = world_ctx(w=w, status="in_force")[0]                               # Context Runtime applied the person's confirmation
-    recs, side, out = consumers(w)
-    assert all(x["status"] == "in_force" and x["value"] == "USD 15,000" and x["confirmation"]["state"] == "confirmed_by_person"
-               for x in recs.values())
-    assert records(w)[0]["state"] == "active"
-    # a document of the family changes: every consumer withholds the figure again, and the record says why
-    w.state["ctx"] = world_ctx(w=w, status="in_force", sha=SHA2)[0]
-    w.state["doc"] = DOC2
-    recs, side, out = consumers(w)
-    for x in recs.values():
-        assert x["value"] is None and x["may_present_value_as_current"] is False
-        assert x["confirmation"]["state"] == "invalidated" and "document" in x["confirmation"]["reason"]
-    assert "USD 15,000" not in side["text"] and not any("in force" in s and "15,000" in s for s in out["facts"])
-    assert [r["state"] for r in records(w)] == ["invalidated"] and records(w)[0]["reason"] in ("document_changed", "candidate_gone")
-    # the verifier changes: invalidated too
-    w.state["ctx"] = world_ctx(w=w, status="in_force", verifier="context-runtime 9.9.9")[0]     # Context Runtime resolved with another verifier
-    w.state["doc"] = DOC
-    w.state["verifier"] = "context-runtime 9.9.9"
-    recs, _s, _o = consumers(w)
-    assert all(x["value"] is None and "verifier" in x["confirmation"]["reason"] for x in recs.values())
-    assert records(w)[0]["reason"] == "verifier_changed"
-
-
-def test_a_person_confirmed_figure_with_no_record_here_is_withheld(w):
-    w.state["ctx"] = world_ctx(w=w, status="in_force")[0]                               # nobody confirmed it in this app
-    recs, _s, _o = consumers(w)
-    assert all(x["value"] is None and x["confirmation"]["state"] == "invalidated" for x in recs.values())
-
-
-# ── one figure, one answer, whatever the consumer ───────────────────────────────────────────────────────────────────────────────
-@pytest.mark.parametrize("status", ["unresolved", "conditional", "conflicted", "incomplete", "in_force"])
-def test_sidekick_agents_and_records_say_the_same_status_value_and_reasons(w, status):
-    if status == "in_force":
-        assert decide(w).status_code == 200
-    w.state["ctx"] = world_ctx(w=w, status=status)[0]
-    recs, side, out = consumers(w)
-    keys = ("status", "value", "may_present_value_as_current", "gaps", "uncertainty", "completeness", "analysis", "candidates", "confirmation")
-    assert {k: recs["sidekick"][k] for k in keys} == {k: recs["agent"][k] for k in keys}
-    assert side["resolved_context"] == out["resolved_context"]
-
-
-# ── the shared contract checks run on every consumer path ───────────────────────────────────────────────────────────────────────
-def test_every_consumer_path_runs_the_shared_validator(tmp_path, monkeypatch):
-    """Static: the one resolution path validates. Dynamic: a context the validator refuses is never rendered by any consumer."""
-    import inspect
+def test_a_confirmation_cannot_override_a_condition(tmp_path, monkeypatch):
     from agentic_os.knowledge import facts
-    src = inspect.getsource(facts.resolve)
-    assert src.index("validate_context(ctx)") < src.index("return from_response(")
+    monkeypatch.setattr(facts, "PROPOSER", proposer(set_value("monthly fee", "USD 15,000")))
     facts.forget_readers()
     w = DesktopWorld(tmp_path, monkeypatch, apps=True)
-    from tests.test_contract_facts_consumer import FAMILY, Q_ALL
-    w.register(w.folder("contracts", FAMILY))
-    monkeypatch.setattr(facts, "validate_context", lambda ctx: (_ for _ in ()).throw(facts.FactsUnavailable("error")))
-    side = w.post("/api/sidekick", {"ctx": {"project": "main"}, "text": Q_ALL}).json()
-    agent = w.connect_agent(["projects.read", "knowledge.read"])
-    w.allow(agent)
-    out = agent.invoke("knowledge.search", query=Q_ALL)["output"]
-    assert side["citations"] == [] and out["passages"] == [] and "47200" not in json.dumps([side, out])
+    w.dir = w.folder("contracts", {"msa.txt": MSA, "a1.txt": am(SENTENCE, applies="apply from 30 days after the date of the Consent Notice")})
+    w.register(w.dir)
+    rec = fact(w)
+    w.slot, w.cand = rec["fact_ref"], rec["confirmation"]["proposed"][0]["ref"]
+    assert decide(w).status_code == 200
+    recs, _s, _o = consumers(w)
+    for r in recs.values():
+        assert r["status"] == "conditional" and r["value"] is None and r["may_present_value_as_current"] is False
 
 
-# ── the approvals layer's signature: a producer that can recompute binding_of cannot forge, re-bind or replay a confirmation ─────────
-def _withheld_everywhere(w, cls="confirmation_mismatch"):
-    recs, side, out = consumers(w)
+def test_a_changed_document_voids_the_confirmation_everywhere(w):
+    confirmed(w)
+    edit(w, "a1.txt", am(SENTENCE, "This instrument is signed in two counterparts."))
+    recs, side, _o = consumers(w)
+    for x in recs.values():
+        assert x["value"] is None and x["may_present_value_as_current"] is False
+    assert "USD 15,000" not in side["text"]
+    assert records(w)[0]["state"] == "invalidated"
+
+
+def test_sidekick_agents_and_records_say_the_same_status_value_and_reasons(w):
+    keys = ("status", "value", "may_present_value_as_current", "gaps", "uncertainty", "completeness", "analysis", "candidates", "confirmation")
+    for stage in ("before", "after"):
+        if stage == "after":
+            assert decide(w).status_code == 200
+        recs, side, out = consumers(w)
+        assert {k: recs["sidekick"][k] for k in keys} == {k: recs["agent"][k] for k in keys}
+        assert side["resolution"] == out["resolution"] and side["verdict"] == out["verdict"]
+
+
+# ── the approvals layer: forged, revoked, replayed, unauthorised ────────────────────────────────────────────────────────────────
+def _withheld_everywhere(w, cls):
+    recs, side, _out = consumers(w)
     for x in recs.values():
         assert x["value"] is None and x["may_present_value_as_current"] is False, x
-        assert cls in x["reasons"] or x["status"] != "in_force" or not x["presentable"], x
-    assert "15,000" not in side["text"] and "99,999" not in side["text"]
+        assert cls in x["reasons"], x
+    assert "USD 15,000" not in side["text"]
     return recs
 
 
-def test_a_forged_confirmation_record_is_withheld(w):
-    """A record in the store whose signature is not the approvals layer's (here: appended with a made-up token) is not a confirmation."""
-    assert decide(w).status_code == 200
-    forged_ctx = world_ctx(w=w, status="in_force", value="USD 99,999")[0]
-    backend = w.app.state.fact_confirmations
-    binding = next(e for e in forged_ctx.facts[0].evidence if e.role.value == "controlling").confirmation.binding
-    rec = dict(backend._all()[-1], id="fc-forged", binding=binding, value="USD 99,999", approval_token="AAAA.BBBB")
-    backend._sink().append(rec)
-    w.state["ctx"] = forged_ctx
-    recs = _withheld_everywhere(w)
-    assert all("confirmation_mismatch" in x["reasons"] for x in recs.values())
-
-
-def test_a_confirmation_re_bound_over_altered_evidence_is_withheld(w):
-    """The producer alters the evidence (another content version) and recomputes the public binding over it: nothing here signed that."""
-    assert decide(w).status_code == 200
-    w.state["ctx"] = world_ctx(w=w, status="in_force", content=_h("7"))[0]
-    recs = _withheld_everywhere(w, "confirmation_replayed")
-    # the approval reference issued here, carried over onto a binding it was not given for: a replay
-    assert all("confirmation_replayed" in x["reasons"] for x in recs.values())
-
-
-def test_a_valid_confirmation_replayed_after_a_document_change_is_withheld(w):
-    """The signed binding is replayed onto the new version of the document: it does not recompute from the current evidence."""
-    assert decide(w).status_code == 200
-    old = records(w)[0]["binding"]
-    w.state["doc"] = DOC2
-    try:
-        w.state["ctx"] = world_ctx(w=w, status="in_force", sha=SHA2, binding=old)[0]
-    except Exception:                                            # runtime-contracts itself refuses a confirmation not bound to the documents
-        return
-    _withheld_everywhere(w)
-
-
-# ── the approvals check (agentic_os.mission.approval.verify_fact_confirmation): one function, used by every consumer and by
-#    runtime-contracts present(confirmation_verifier=) ─────────────────────────────────────────────────────────────────────────────
-def _confirmed(w):
-    assert decide(w).status_code == 200
-    w.state["ctx"] = world_ctx(w=w, status="in_force")[0]
-    backend = w.app.state.fact_confirmations
-    conf = next(e for e in w.state["ctx"].facts[0].evidence if e.role.value == "controlling").confirmation
-    return backend, conf
-
-
-def _verify(backend, conf, fact_ref, **kw):
-    return backend.verify(conf, fact_ref, documents=list(conf.documents), verifier_version=conf.verifier_version, **kw)
-
-
-def test_the_approvals_check_holds_for_the_confirmation_issued_here(w):
-    backend, conf = _confirmed(w)
-    assert _verify(backend, conf, w.slot) == ""
-    assert backend.confirmation_verifier()(conf, conf.binding) is True      # runtime-contracts calls it (confirmation, binding)
-    assert backend.confirmation_verifier()(conf, "0" * 64) is False
-    assert consumers(w)[0]["sidekick"]["value"] == "USD 15,000"
+def test_a_confirmation_context_runtime_holds_but_this_app_never_issued_is_withheld(w):
+    """A decision written straight into Context Runtime's store (not issued and signed here): Context Runtime applies it, the approvals
+    check refuses it at use, so no consumer shows the figure."""
+    from agentic_os.knowledge import facts
+    from context_runtime.contracts.confirm import Shown, decide as cr_decide
+    c = card(w).json()
+    shown = Shown(**{**c["shown"], "extractor": tuple(c["shown"]["extractor"]),
+                     "family_documents": tuple(tuple(x) for x in c["shown"]["family_documents"])})
+    cr_decide(facts.CONFIRMATION_STORE, shown, "local-owner", "accept", approval_ref="fact-approval-ghij", signature_ref="forged")
+    facts.forget_readers()
+    _withheld_everywhere(w, "confirmation_mismatch")
 
 
 def test_a_revoked_confirmation_no_longer_holds_anywhere(w):
-    backend, conf = _confirmed(w)
-    backend.revoke(conf.approval_ref, "local-owner", "2026-12-07T00:00:00Z", "entered by mistake")
-    assert _verify(backend, conf, w.slot) == "confirmation_revoked"
-    assert backend.confirmation_verifier()(conf, conf.binding) is False
-    recs = _withheld_everywhere(w, "confirmation_revoked")
-    assert all("confirmation_revoked" in x["reasons"] for x in recs.values())
+    confirmed(w)
+    rec = records(w)[0]
+    backend = w.app.state.fact_confirmations
+    conf = _record_of(w)
+    backend.revoke(rec["approval_ref"], "local-owner", "2026-12-07T00:00:00Z", "entered by mistake")
+    assert backend.verify(conf, w.slot) == "confirmation_revoked"
+    _withheld_everywhere(w, "confirmation_mismatch")          # runtime-contracts withholds it: the approvals check refused the record
 
 
-def test_a_confirmation_replayed_onto_another_fact_is_refused(w):
-    backend, conf = _confirmed(w)
-    assert _verify(backend, conf, w.slot.replace("monthly fee", "late fee")) == "confirmation_replayed"
+def _record_of(w):
+    _r, side, _o = consumers(w)
+    f = next(f for f in side["resolution"]["context"]["facts"] if f["slot"]["key"] == "monthly fee")
+    from runtime_contracts.graph.analysis import HumanConfirmation
+    return HumanConfirmation.from_dict(next(e for e in f["evidence"] if e["role"] == "controlling")["confirmation"])
+
+
+def test_the_approvals_check_of_the_record_context_runtime_carries(w):
     import dataclasses
-    other_person = dataclasses.replace(conf, person="someone-else")
-    assert _verify(backend, other_person, w.slot) == "confirmation_replayed"
-
-
-def test_a_confirmation_needs_its_approval_receipt_and_the_signature_over_it(w):
-    import dataclasses
-    backend, conf = _confirmed(w)
-    assert _verify(backend, dataclasses.replace(conf, approval_ref="0" * 32), w.slot) == "confirmation_mismatch"
-    backend.audit = None                                          # the approval record cannot be looked up: nothing rests on it
-    assert _verify(backend, conf, w.slot) == "confirmation_mismatch"
-
-
-def test_a_person_not_authorised_for_the_tenant_or_family_is_refused(w):
-    backend, conf = _confirmed(w)
-    backend.authorised = lambda person, tenant, family, at: family != w.slot.split("#", 1)[0]
-    assert _verify(backend, conf, w.slot) == "confirmation_unauthorised"
+    confirmed(w)
+    backend = w.app.state.fact_confirmations
+    conf = _record_of(w)
+    assert backend.verify(conf, w.slot) == ""
+    assert backend.confirmation_verifier()(conf, conf.binding) is True
+    assert backend.confirmation_verifier()(conf, "0" * 64) is False
+    assert backend.verify(conf, w.slot.replace("monthly fee", "late fee")) == "confirmation_replayed"
+    assert backend.verify(dataclasses.replace(conf, person="someone-else"), w.slot) == "confirmation_replayed"
+    assert backend.verify(dataclasses.replace(conf, approval_ref="fact-approval-ghij"), w.slot) == "confirmation_mismatch"
+    assert backend.verify(dataclasses.replace(conf, signature_ref="forged"), w.slot) == "confirmation_mismatch"
+    backend.authorised = lambda person, tenant, family, at: False
+    assert backend.verify(conf, w.slot) == "confirmation_unauthorised"
     backend.authorised = None
-    backend.tenant = "another-tenant"                            # the signature binds the tenant the decision was made for
-    assert _verify(backend, conf, w.slot) == "confirmation_mismatch"
-
-
-def test_a_later_rejection_supersedes_the_confirmation(w):
-    backend, conf = _confirmed(w)
-    rec = [r for r in backend._all() if r.get("approval_ref") == conf.approval_ref][0]
-    later = dict(rec, id="fc-later", decision="reject", approval_ref=rec["approval_ref"] + "-rr")
-    later["approval_token"] = backend._sign(later)
-    backend._sink().append(later)
-    assert _verify(backend, conf, w.slot) == "confirmation_superseded"
+    backend.tenant = "another-tenant"
+    assert backend.verify(conf, w.slot) == "confirmation_mismatch"
 
 
 def test_from_response_hands_the_approvals_check_to_present(w, monkeypatch):
-    """When runtime-contracts present() takes ``confirmation_verifier``, from_response passes the backend's approvals check."""
-    from agentic_os.knowledge import decision_adapter, facts
-    backend, conf = _confirmed(w)
-    seen = {}
+    from agentic_os.knowledge import decision_adapter
+    confirmed(w)
+    seen = []
     D, V = decision_adapter._rc()
     real = V.present
 
-    def present(envelope, verifier_version=None, confirmation_verifier=None):
-        seen["cb"] = confirmation_verifier
-        return real(envelope, verifier_version=verifier_version) if "verifier_version" in __import__("inspect").signature(real).parameters \
-            else real(envelope)
+    def present(envelope, *, verifier_version=None, verifiers=None, confirmation_verifier=None):
+        seen.append(confirmation_verifier)
+        return real(envelope, verifier_version=verifier_version, verifiers=verifiers, confirmation_verifier=confirmation_verifier)
     monkeypatch.setattr(V, "present", present)
-    facts.from_response({"schema": "aos.resolution-response/v1", "contract_version": None, "context": None, "decisions": []})
-    assert callable(seen["cb"]) and seen["cb"](conf, conf.binding) is True
+    consumers(w)
+    conf = _record_of(w)
+    assert seen and all(callable(cb) for cb in seen) and seen[-1](conf, conf.binding) is True
+
+
+def test_every_consumer_path_runs_the_shared_validator(w, monkeypatch):
+    """The one resolution path validates (runtime-contracts present, via from_response): a response it refuses is never rendered."""
+    from agentic_os.knowledge import decision_adapter
+    monkeypatch.setattr(decision_adapter, "present",
+                        lambda envelope, *a, **kw: decision_adapter.Presented("malformed", {}, envelope))
+    recs, side, out = consumers(w)
+    assert side["citations"] == [] and out["passages"] == [] and all(x["value"] is None for x in recs.values())
+
+
+# ── records are drawn on the figure shown NOW ───────────────────────────────────────────────────────────────────────────────────
+def test_a_rejection_stays_on_the_same_proposal_when_the_resolution_moves_on(w):
+    assert decide(w, "reject").status_code == 200
+    decided = records(w)[0]["decided_at_resolution_version"]
+    # the same documents asked about another date: another resolution of the same fact, the same proposal
+    rec = w.get("/api/knowledge/fact-confirmations", params={"slot": w.slot, "as_of": "2023-01-01"}).json()["records"][0]
+    assert rec["state"] == "rejected" and rec["fact_ref"] == w.slot and rec["decided_at_resolution_version"] == decided
+    assert rec["resolution_version"] not in (None, decided)
+
+
+def test_an_invalidation_is_drawn_on_the_current_figure(w):
+    confirmed(w)
+    edit(w, "a1.txt", am(SENTENCE, "This instrument is signed in two counterparts."))
+    rec = records(w)[0]
+    assert rec["state"] == "invalidated" and rec["resolution_version"] == answered(w)["resolution_version"]
+    assert rec["decided_at_resolution_version"] != rec["resolution_version"]
+
+
+# ── versions and positions ──────────────────────────────────────────────────────────────────────────────────────────────────────
+def test_versions_are_digit_free_and_one_with_a_digit_is_never_approved(w, monkeypatch):
+    from agentic_os.knowledge import decision_adapter, facts
+    assert facts.digit_free("0.6.0") == "qa.qg.qa" and facts.digit_free("q1") == "qqqb" and not facts.has_digit(facts.verifier_version())
+    monkeypatch.setattr(facts, "verifier_version", lambda: "context-runtime 0.6.0")
+    assert facts.approved_verifier() == ""
+    env = {"schema": "aos.resolution-response/v1", "contract_version": None, "context": None, "decisions": []}
+    assert decision_adapter.present(env, "context-runtime 0.6.0").withheld_all == "unsupported_version"
+
+
+def test_a_position_comes_from_the_controlling_text_when_the_item_has_one():
+    from agentic_os.knowledge.facts import evidence_span
+    assert evidence_span({"span": {"locator": "A2.txt#clause-fee"}, "text": {"start": 38, "end": 81}}) == ("A2.txt", 38, 81)
+    assert evidence_span({"span": {"locator": "A2.txt#c38-81"}}) == ("A2.txt", 38, 81)        # a pre-v2 locator
+    assert evidence_span({"span": {"locator": "A2.txt#clause-fee"}}) is None
+
+
+def test_the_verifier_version_is_context_runtimes_published_constant():
+    """The verifier version names the verifier LOGIC: Context Runtime's published ``contracts.VERIFIER_VERSION``, digit-free and a fixed
+    point of runtime-contracts' encoder (it reads back and spells the same)."""
+    from agentic_os.knowledge import facts
+    from context_runtime import contracts as crc
+    from runtime_contracts.graph import resolved as RV
+    published = crc.VERIFIER_VERSION
+    assert isinstance(published, str) and published and not facts.has_digit(published)
+    assert RV.digit_free(RV.digit_spelled(published)) == published
+    assert facts.verifier_version() == facts.approved_verifier() == published
+    assert facts.digit_free("q1 0.6.0") == RV.digit_free("q1 0.6.0") == "qqqb qa.qg.qa"
+
+
+def test_without_a_published_verifier_version_under_the_final_contract_nothing_is_approved(monkeypatch):
+    from agentic_os.knowledge import facts
+    from context_runtime import contracts as crc
+    from runtime_contracts.graph import resolved as RV
+    monkeypatch.delattr(crc, "VERIFIER_VERSION", raising=False)
+    assert facts.verifier_version() == "" and facts.approved_verifier() == ""

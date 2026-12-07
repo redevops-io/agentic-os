@@ -37,39 +37,67 @@ import json
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Protocol, Sequence
 
-from .facts import span_of
+from .facts import evidence_span
 
 CARD_SCHEMA = "aos.fact-candidate-card/v1"
 QUOTE_MAX = 1200
 DECISIONS = ("confirm", "reject")
 #: what a record read back from the backend carries; the screen shows exactly these (TODO(P5): align with Context Runtime's record)
 RECORD_FIELDS = ("id", "slot_ref", "candidate_ref", "decision", "person", "at", "state", "reason", "value", "file", "binding", "verifier_version",
-                 "documents", "approval_ref", "runtime", "fact_ref", "resolution_version")
+                 "documents", "approval_ref", "runtime", "fact_ref", "resolution_version", "decided_at_resolution_version", "relation")
 #: states of a recorded decision, as the backend reports them (the app never computes one)
 RECORD_STATES = ("active", "rejected", "invalidated")
 
 
-def binding_view(record: Dict[str, Any], candidate_ref: str, fact: Any = None) -> Optional[Dict[str, Any]]:
-    """The binding fields of a model proposal as the documents stand NOW, from a fact record in any state (withheld, or in force after
-    Context Runtime applied a confirmation): the same proposal by ref, or, after a document changed (a new ref), the model item read from
-    the same place. None: it is gone."""
+def _candidate_evidence(record: Dict[str, Any], candidate_ref: str) -> Optional[Dict[str, Any]]:
+    """The model item ``candidate_ref`` names in a fact record, or after a document changed (a new ref) the model item read from the same
+    place. None: it is gone."""
     evs = [e for e in record.get("evidence") or [] if (e.get("extractor") or {}).get("kind") == "model"]
     ev = next((e for e in evs if e.get("ref") == candidate_ref), None)
     if ev is None:
         loc = candidate_ref.split("@", 1)[0]
         ev = next((e for e in evs if str(e.get("ref", "")).split("@", 1)[0] == loc), None)
+    return ev
+
+
+def shown_for(cards: Sequence[Any], record: Dict[str, Any], candidate_ref: str) -> Any:
+    """Context Runtime's card (``confirm.Shown``) of the model reading ``candidate_ref`` of the fact ``record``: the card of the same slot
+    whose sentence holds the item's controlling text. None: Context Runtime offers no card for it."""
+    ev = _candidate_evidence(record, candidate_ref)
     if ev is None:
         return None
-    entry = next((e for e in (record.get("candidates") or []) + (record.get("citations") or []) if e.get("ref") == ev.get("ref")), {})
-    value = entry.get("value")
-    if value is None and record.get("presentable") and ev.get("role") == "controlling":
-        value = record.get("value_wire")                        # the figure Context Runtime put in force from it
-    view = {"slot_ref": record.get("slot_ref", ""), "value_wire": value, "span": dict(ev.get("span") or {}),
-            "content_hash": ev.get("content_hash", ""), "model": dict(ev.get("extractor") or {}),
-            "verifier": {"version": record.get("verifier_version", "")}, "documents": list(record.get("documents") or []),
-            **binding_inputs(fact, ev.get("ref"))}
-    view["binding"] = binding_of(view)
-    return view
+    sp = evidence_span(ev)
+    if sp is None:
+        return None
+    path, a, b = sp
+    for c in cards or ():
+        if c.registration_id == ev.get("registration") and c.path == path and c.start <= a and b <= c.end and \
+                c.slot_ref == record.get("slot_ref"):
+            return c
+    return None
+
+
+def _card_fields(shown: Any) -> Dict[str, Any]:
+    """What a card binds, from Context Runtime's card: its binding (Context Runtime's, runtime-contracts' recipe), the family documents, the
+    verifier, the relationship and the value as written and bound."""
+    import json as _json
+    return {"binding": shown.binding, "documents": sorted({d[2] for d in shown.family_documents}),
+            "verifier": {"name": "Context Runtime verifier", "version": shown.verifier_version},
+            "relation": _json.loads(shown.relation_wire) if shown.relation_wire else None,
+            "value": shown.value, "value_wire": _json.loads(shown.value_wire) if shown.value_wire else None,
+            "shown": shown.to_dict()}
+
+
+def binding_view(record: Dict[str, Any], candidate_ref: str, cards: Sequence[Any] = ()) -> Optional[Dict[str, Any]]:
+    """The binding of a model proposal as the documents stand NOW (Context Runtime's current card of the same reading, decided or not):
+    ``{binding, documents, verifier}``. None: it is gone."""
+    shown = shown_for(cards, record, candidate_ref)
+    if shown is None:
+        return None
+    f = _card_fields(shown)
+    return {"binding": f["binding"], "documents": f["documents"], "verifier": f["verifier"]}
+
+
 #: why a recorded confirmation no longer applies (re-verified at every use)
 INVALID_REASONS = ("document_changed", "verifier_changed", "candidate_gone", "binding_changed")
 
@@ -123,7 +151,7 @@ def _sentence(texts: Dict[Any, str], ev: Dict[str, Any]) -> str:
     """The text of the candidate's span exactly as the indexed document has it, or "" when it no longer re-grounds."""
     from runtime_contracts.graph import EvidenceSpan
     span = ev.get("span") or {}
-    sp = span_of(str(span.get("locator") or ""))
+    sp = evidence_span(ev)
     if sp is None:
         return ""
     path, a, b = sp
@@ -139,7 +167,7 @@ def _sentence(texts: Dict[Any, str], ev: Dict[str, Any]) -> str:
 
 
 def candidate_card(record: Dict[str, Any], candidate_ref: str, texts: Dict[Any, str], snapshot_id: str,
-                   source_names: Optional[Dict[str, str]] = None, fact: Any = None) -> Dict[str, Any]:
+                   source_names: Optional[Dict[str, str]] = None, cards: Sequence[Any] = ()) -> Dict[str, Any]:
     """The card a person reviews before confirming or rejecting ``candidate_ref`` of the fact ``record`` (``facts_render.fact_record``,
     derived from the fact's validated decision).
 
@@ -159,28 +187,26 @@ def candidate_card(record: Dict[str, Any], candidate_ref: str, texts: Dict[Any, 
     if not sentence:
         raise ConfirmationRefused("not_grounded", "The sentence of this proposal could not be found exactly as it was read; ask again.")
     names = source_names or {}
-    entry = next((e for e in record.get("candidates") or [] if e.get("ref") == candidate_ref), {})
+    shown = shown_for(cards, record, candidate_ref)
+    if shown is None:
+        raise ConfirmationRefused("not_confirmable", "Context Runtime offers no confirmation for this proposal now; ask again.")
+    bound = _card_fields(shown)
     card = {
         "schema": CARD_SCHEMA,
         "fact_ref": record.get("fact_ref", ""), "resolution_version": record.get("resolution_version", ""),
         "slot": record.get("slot", ""), "slot_ref": record.get("slot_ref", ""), "as_of": record.get("as_of", ""),
-        "candidate_ref": candidate_ref, "value": ev.get("value"), "value_wire": entry.get("value"), "file": ev.get("file", ""),
+        "candidate_ref": candidate_ref, "file": ev.get("file", ""),
         "source": names.get(ev.get("registration", ""), ""), "sentence": sentence, "effective_from": ev.get("effective_from", ""),
         "model": dict(ev.get("extractor") or {}), "verification": ev.get("verification", ""),
-        "verifier": {"name": "Context Runtime deterministic verifier", "version": record.get("verifier_version") or _verifier()},
         # the checks exactly as the decision gives them: a confirmation does not bypass any of them
         "checks": {"status": record.get("status", ""), "uncertainty": list(record.get("reasons") or []),
                    "candidates": list(record.get("candidates") or []), "gaps": list(record.get("gaps") or []),
                    "completeness": {"complete": record.get("analysis_complete"), "reasons": list(record.get("reasons") or [])}},
         "document_version": ev.get("source_version", ""), "content_hash": ev.get("content_hash", ""),
-        "documents": list(record.get("documents") or []),
         "span": dict(ev.get("span") or {}), "snapshot_id": snapshot_id,
-        # what the binding is computed over (the slot, the whole item, the confirmed relationship): recorded with the decision
-        **binding_inputs(fact, candidate_ref),
+        # what is bound (Context Runtime's card: its binding, the family documents, the verifier, the relationship, the value)
+        **bound,
     }
-    card["binding"] = binding_of(card)
-    if not card["binding"]:
-        raise ConfirmationRefused("not_grounded", "This proposal could not be bound to what the documents say; ask again.")
     card["digest"] = card_digest(card)
     return card
 
@@ -190,65 +216,28 @@ def _verifier() -> str:
     return verifier_version()
 
 
-def binding_v3() -> bool:
-    """runtime-contracts carries the v3 binding recipe (``resolved.binding_of_item`` with the confirmed relationship)."""
-    import inspect
-    from runtime_contracts.graph import resolved as RV
-    f = getattr(RV, "binding_of_item", None)
-    return f is not None and "relation" in inspect.signature(f).parameters
-
-
 def relation_of(fact: Any, item_ref: str) -> Optional[Dict[str, Any]]:
-    """The confirmed relationship of an item (v3): runtime-contracts ``step_content`` of the chain step that applies it, or None."""
-    if fact is None or not binding_v3():
+    """The confirmed relationship of an item: runtime-contracts ``step_content`` of the chain step that applies it, or None."""
+    if fact is None:
         return None
     from runtime_contracts.graph import resolved as RV
-    step = next((st for st in getattr(fact, "chain", ()) or () if getattr(st, "ref", None) == item_ref), None)
+    step = next((st for st in getattr(fact, "chain", ()) or () if (getattr(st, "change", None) or getattr(st, "ref", None)) == item_ref), None)
     return RV.step_content(step) if step is not None else None
 
 
 def rc_binding(*, slot: Any, item: Any, relation: Optional[Dict[str, Any]], verifier_version: str, documents: Any) -> str:
-    """THE one call of runtime-contracts' binding recipe in agentic-os: the card's binding and the binding recomputed at use both come
-    from here, never computed by hand. ``slot``: a ``SlotRef`` or its wire form; ``item``: an ``EvidenceItem`` or its wire form;
-    ``relation``: the confirmed relationship (``step_content``), v3 only. v3 (#55 ``deba019c``): ``resolved.binding_of_item``, a hash
-    over the slot, the canonical whole item and the relationship. Before it: ``analysis.binding_of`` over the item's value, span,
-    document version and extractor."""
+    """THE one call of runtime-contracts' binding recipe in agentic-os (``resolved.binding_of_item``, binding v3: the slot, the whole item
+    and the confirmed relationship), never computed by hand: the binding recomputed at use from the current evidence. A card's binding
+    is Context Runtime's (its ``confirm.Shown``), over the same recipe."""
     from runtime_contracts.graph import resolved as RV
     slot_ref = slot if hasattr(slot, "ref") else RV.SlotRef.from_dict(slot)
-    if binding_v3():
-        return RV.binding_of_item(slot_ref, item, relation=relation, verifier_version=verifier_version, documents=list(documents or []))
-    from runtime_contracts.graph.analysis import binding_of as rc
-    from runtime_contracts.graph.typed_value import TypedValue
-    w = item.to_dict() if hasattr(item, "to_dict") else dict(item or {})
-    vw = w.get("value")
-    span = w.get("span") or {}
-    return rc(slot_ref=slot_ref.ref, value_key=TypedValue.from_dict(vw).value_key() if isinstance(vw, dict) else None,
-              locator=span.get("locator", ""), quote_hash=span.get("quote_hash", ""), content_hash=w.get("content_hash", ""),
-              extractor=w.get("extractor") or {}, verifier_version=verifier_version, documents=list(documents or []))
-
-
-def binding_inputs(fact: Any, item_ref: str) -> Dict[str, Any]:
-    """What a binding is computed over, from the resolved fact: the slot and the whole item (wire forms) and the confirmed relationship.
-    Empty when the fact has no such item."""
-    item = next((e for e in getattr(fact, "evidence", ()) or () if e.ref == item_ref), None) if fact is not None else None
-    if item is None:
-        return {}
-    return {"slot_wire": fact.slot.to_dict(), "item": item.to_dict(), "relation": relation_of(fact, item_ref)}
-
-
-def binding_of(card: Dict[str, Any]) -> str:
-    """The normative binding of what the card (or a binding view) shows, over the item it carries (:func:`binding_inputs`): "" when
-    it carries none (nothing can be bound, so nothing is decided)."""
-    if not card.get("item") or not card.get("slot_wire"):
-        return ""
-    return rc_binding(slot=card["slot_wire"], item=card["item"], relation=card.get("relation"),
-                      verifier_version=(card.get("verifier") or {}).get("version", ""), documents=card.get("documents") or [])
+    return RV.binding_of_item(slot_ref, item, relation=relation, verifier_version=verifier_version, documents=list(documents or []))
 
 
 def hand_to_runtime(record: Dict[str, Any]) -> str:
-    """Pass an issued confirmation to Context Runtime's confirmation API. TODO(P5, context-runtime #117 follow-up): not released, so nothing is
-    handed over and the figure stays withheld; the returned word is stored with the record."""
-    return "not_handed_over: Context Runtime has no confirmation API in this build"
+    """Without Context Runtime's confirmation API (no store, or no reader scope to submit in): nothing is handed over, and the figure
+    stays withheld; the word is stored with the record."""
+    return "not_handed_over: no Context Runtime confirmation API for this request"
 
 
 class LocalConfirmationBackend:
@@ -271,6 +260,8 @@ class LocalConfirmationBackend:
         self._lock = threading.Lock()
         #: how the CURRENT card of a recorded candidate is read (the routes set it, with the person's reader scope): (slot, candidate) -> card|None
         self.current: Optional[Any] = None
+        #: hands a signed decision to Context Runtime (the routes set it, for the person's reader scope): (record, authorise) -> None
+        self.handover: Optional[Any] = None
 
     def _sink(self):
         from agentic_os.evidence_query.audit import JsonlAuditSink
@@ -286,6 +277,8 @@ class LocalConfirmationBackend:
                   "value": card.get("value"), "file": card.get("file", ""), "tenant": self.tenant,
                   "family": str(card.get("fact_ref") or d.slot_ref).split("#", 1)[0],
                   "span": dict(card.get("span") or {}), "relation": card.get("relation")}
+        if not record["binding"]:
+            raise ConfirmationRefused("not_confirmable", "This proposal cannot be bound to what the documents say; ask again.")
         with self._lock:
             # concurrent decisions: the first one recorded wins; a decision about a candidate that already has one that still binds is a
             # conflict (409), whatever it says. One that no longer binds (a document or the verifier changed) can be made again.
@@ -309,12 +302,50 @@ class LocalConfirmationBackend:
             if token is None:
                 raise ConfirmationRefused("not_signed", "The decision could not be signed by the approvals layer, so it was not taken.", 503)
             record["approval_token"] = token
-            record["runtime"] = hand_to_runtime(record) if d.decision == "confirm" else ""
+            record["runtime"] = self._hand_over(record)
             try:
                 self._sink().append(record)
             except OSError:
                 raise ConfirmationRefused("not_recorded", "The decision could not be recorded, so it was not taken.", 503) from None
         return {**record, **self.state(record, card)}
+
+    def _hand_over(self, record: Dict[str, Any]) -> str:
+        """Hand the signed decision to Context Runtime's confirmation API (``self.handover``: the route sets it for the person's reader
+        scope; it calls ``ConfirmationService.submit``). Context Runtime refusing it refuses the decision: a stale card (409 stale), an
+        earlier decision (409 already_decided) or the approvals check (403 not_authorised). Without the API: ``not_handed_over``."""
+        if not callable(self.handover):
+            return hand_to_runtime(record)
+        try:
+            self.handover(record, self.authorise_for(record))
+        except Exception as e:                                  # noqa: BLE001 - Context Runtime's refusal, by its class
+            name = type(e).__name__
+            if name == "StaleConfirmation":
+                raise ConfirmationRefused("stale", "This changed since you looked at it. Look at it again before deciding.", 409) from None
+            if name == "DecisionConflict":
+                raise ConfirmationRefused("already_decided", "Someone already decided on this proposal. Look at it again.", 409) from None
+            if name == "NotAuthorised":
+                raise ConfirmationRefused("not_authorised", "The approvals layer did not authorise this decision.", 403) from None
+            raise ConfirmationRefused("not_handed_over", "Context Runtime could not take the decision, so it was not taken.", 503) from None
+        return "handed_over"
+
+    def authorise_for(self, record: Dict[str, Any]) -> Any:
+        """Context Runtime's ``authorise(person, shown, approval_ref)``: the approvals check of the decision being handed over (accept or
+        reject): this record, signed by the approvals layer, with its approval receipt, by a person authorised for the tenant and the
+        contract family, for exactly the card Context Runtime holds."""
+        def authorise(person: str, shown: Any, approval_ref: str) -> bool:
+            try:
+                if getattr(shown, "binding", None) != record.get("binding") or approval_ref != record.get("approval_ref"):
+                    return False
+                if person != record.get("person") or not self.signature_ok(record):
+                    return False
+                receipt = self.approval_record(approval_ref)
+                if not receipt or receipt.get("binding") != record.get("binding") or receipt.get("principal") != person:
+                    return False
+                from agentic_os.mission.approval import local_fact_authority
+                return bool((self.authorised or local_fact_authority)(person, self.tenant, record.get("family", ""), record.get("at", "")))
+            except Exception:                                   # noqa: BLE001 - anything unreadable: not authorised
+                return False
+        return authorise
 
     def _key(self) -> bytes:
         if callable(self._secret):

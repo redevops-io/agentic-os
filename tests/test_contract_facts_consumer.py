@@ -167,7 +167,9 @@ def test_only_facts_py_imports_context_runtime_and_only_its_public_contract_api(
                     importers.setdefault(str(p.relative_to(ROOT)), set()).add(m)
     # (agentic_os/app_gate.py and tool_actions.py import Context Runtime's tool and console integrations, which are not contract facts)
     # (the bare package: only its version string, bound into a person's confirmation as the verifier version)
-    assert importers == {"agentic_os/knowledge/facts.py": {"context_runtime", "context_runtime.contracts"}}, importers
+    # context_runtime.contracts.confirm: Context Runtime's confirmation API (the card, the decision store, the service P3a calls)
+    assert importers == {"agentic_os/knowledge/facts.py": {"context_runtime", "context_runtime.contracts",
+                                                           "context_runtime.contracts.confirm"}}, importers
     # and only names of the package's public API, through its top-level module (no resolver, linker, scope or extractor internals)
     src = (ROOT / "agentic_os/knowledge/facts.py").read_text(encoding="utf-8")
     used = set(re.findall(r"\bC\.([A-Za-z_]+)", src))
@@ -261,7 +263,7 @@ def test_no_consumer_bypasses_the_resolved_context(tmp_path, monkeypatch, consum
         r = run()
         cites = r["passages"] if agent is not None else r["citations"]
         assert cites and rendered and cites == rendered[-1].citations
-        assert (r.get("resolved_context") or {}).get("schema") == "aos.resolved-context/v1"
+        assert "resolved_context" not in r and (r.get("resolution") or {}).get("schema") == "aos.resolution-response/v1"
         # resolution unavailable: nothing of the documents is shown, by any consumer
         def boom(*a, **kw):
             raise facts.FactsUnavailable("error")
@@ -514,7 +516,10 @@ def test_an_in_force_answer_carries_no_caveat_text_and_keeps_the_contracts_gaps_
     w.register(w.folder("contracts", FAMILY))
     r = ask(w, "What Monthly Fee applies?")
     assert "disclosed limit" not in r["text"]
-    assert any("disclosed limit" in g for g in facts_of(r)["monthly fee"]["gaps"])
+    wire = next(f for f in r["resolution"]["context"]["facts"] if f["slot"]["key"] == "monthly fee")
+    assert facts_of(r)["monthly fee"]["gaps"] == list(wire.get("gaps") or [])        # carried unchanged, never shown as caveat text
+    for g in wire.get("gaps") or []:
+        assert g not in r["text"]
 
 
 def test_the_as_of_date_of_the_question_is_used():
@@ -669,17 +674,20 @@ def test_line_labels_records_and_every_consumer_follow_the_same_decision(tmp_pat
     labelled in force anywhere. Without it, the contract's own statuses. Either way Sidekick (closest passages and a model's choice) and a
     connected agent give the same status, value and labels."""
     from agentic_os.knowledge import decision_adapter, facts
-    from tests._cr_decisions_standin import producer
     facts.forget_readers()
     w, c = _model_world(tmp_path, monkeypatch, '{"lines": ["1.1", "1.2", "1.3", "1.4", "1.5", "2.1"]}')
     if analysis_contract:
-        def tamper(env):
+        from context_runtime.contracts import context as crx
+        real = crx.resolve_response
+
+        def tamper(*a, **kw):                                  # Context Runtime's answer, altered on the way
+            env = real(*a, **kw)
             for d in env["decisions"]:
                 if d["fact_ref"].endswith("#slot:monthly fee"):
                     d["analysis_complete"], d["presentable_current"] = False, False
                     d.pop("value", None)
             return env
-        monkeypatch.setattr(decision_adapter, "PRODUCER", producer(mutate=tamper))
+        monkeypatch.setattr(crx, "resolve_response", tamper)
     try:
         w.register(w.folder("contracts", FAMILY))
         model = ask(w, Q_ALL)

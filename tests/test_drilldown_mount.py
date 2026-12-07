@@ -124,8 +124,9 @@ def test_the_drilldown_routes_are_registered_ahead_of_the_ui_mount(tmp_path, mon
 
 
 def test_the_mount_adds_no_write_route_so_the_route_policy_registry_is_unchanged(tmp_path, monkeypatch):
+    from agentic_os.projects import facts_api                     # the installed app's contract-fact routes have their own table
     w = world(tmp_path, monkeypatch)
-    assert unclassified(w.app, POLICIES) == []
+    assert unclassified(w.app, {**POLICIES, **facts_api.policies()}) == []
     assert sorted(set(POLICIES) - set(write_routes(w.app))) == []
     mine = [x for x in flat(w.app) if "drilldown" in x[3] or x[1] == "/api/ui-config"]
     assert len(mine) == 4

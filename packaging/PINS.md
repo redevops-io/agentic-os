@@ -207,13 +207,15 @@ Tests:
 * **The sidecar does not depend on where the build interpreter is installed.** `packaging/tools/normalise_sysconfigdata.py` (called from the spec) replaces the interpreter prefix inside `_sysconfigdata__<platform>`. Test: `tests/test_sidecar_sysconfigdata_normalised.py`.
 * **A bad `PROJECTS_DRILLDOWN_*` configuration prints one line.** `agentic_os/projects_entry.py` is the entry of `serve` and `agentic-os-projects`. Test: `tests/test_projects_entry_refusal.py`.
 
-## INTERIM: runtime-contracts at PR #55 commit 45522fe1, discovery-runtime v0.1.25 (2026-12-06)
+## INTERIM: runtime-contracts PR #55 eb10e31e, context-runtime PR #117 509ff34f, discovery-runtime v0.1.28 (2026-12-07)
 
-The resolution contract (FactDecision, the `aos.resolution-response/v1` envelope, `validate_resolved.present`) is in runtime-contracts
-PR #55, not yet tagged. This branch pins its head commit `45522fe1` in `pyproject.toml`, both uv locks and `git-pins.json`, where the
-entry is marked `unreleased` and has no tag. `verify-pins.py` prints a WARNING for it, and with `RELEASE_PINS=1` it refuses it, so no
-release can carry it. discovery-runtime v0.1.25 (tag object `817cd238`, commit `dadd634a`) changes only that pin and its version
-strings, because it pins runtime-contracts exactly. Both move to the tag that carries #55 before any release.
+The final heads of the resolution contract (runtime-contracts PR #55: FactDecision, the `aos.resolution-response/v1` envelope,
+`validate_resolved.present` with the required `confirmation_verifier`, binding v3, the strict free-text rule) and of Context Runtime's
+producer (PR #117: resolution responses, `contracts.VERIFIER_VERSION`) are not yet tagged. This branch pins both head commits in
+`pyproject.toml`, both uv locks and `git-pins.json`, where the entries are marked `unreleased` and have no tag. `verify-pins.py` prints a
+WARNING for them, and with `RELEASE_PINS=1` it refuses them, so no release can carry them. discovery-runtime v0.1.28 (tag object
+`6a9cb7bc`, commit `5f07e305`) changes only its runtime-contracts pin and version strings, because it pins runtime-contracts exactly.
+All three move to the tags that carry them before any release.
 
 ## runtime-contracts v0.3.19, discovery-runtime v0.1.23 and context-runtime v0.6.0 (2026-12-06)
 

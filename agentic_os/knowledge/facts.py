@@ -28,6 +28,7 @@ import datetime as _dt
 import logging
 import os
 import re
+import unicodedata
 import shutil
 import threading
 from collections import OrderedDict
@@ -44,15 +45,32 @@ MAX_READERS = 32
 #: The relation proposer Context Runtime links each reader scope with (``ReaderScopeResolver(..., proposer=...)``): a model behind an
 #: egress-authorized endpoint, wired by P5. None (the release default) means rules only. Tests set a fake one.
 PROPOSER: Any = None
+#: Context Runtime's store of persons' decisions on model proposals (``context_runtime.contracts.confirm``; a
+#: ``JsonlConfirmationStore`` next to the app's own signed records). Every reader scope is linked with it, so an accepted proposal
+#: is applied by Context Runtime (and only while its binding holds). Set when the confirmation routes are mounted; None: none applies.
+CONFIRMATION_STORE: Any = None
+
+
+def digit_free(text: str) -> str:
+    """runtime-contracts' lossless digit-free spelling (``resolved.digit_free``: "q" is "qq", each digit d is "q" + "abcdefghij"[d])."""
+    from runtime_contracts.graph import resolved as _RV
+    return _RV.digit_free(text)
+
+
+def has_digit(text: Any) -> bool:
+    return any(unicodedata.category(ch) in ("Nd", "No", "Nl") for ch in str(text or ""))
 
 
 def verifier_version() -> str:
-    """The version of what verified and resolved the facts (Context Runtime), bound into every person's confirmation: a confirmation made
-    under another version is stale (owner decision D-A7)."""
-    C = _contracts()[0]
-    import context_runtime                                      # the package's own version string; nothing else of it
-    return f"context-runtime {getattr(context_runtime, '__version__', '?')}"
-
+    """The version of the verifier LOGIC that verified and resolved the facts, bound into every person's confirmation (owner decision D-A7):
+    Context Runtime's published ``contracts.VERIFIER_VERSION`` (digit-free). It names the logic, not the package release, so a Context
+    Runtime release that does not change verification does not void confirmations. Missing: "" and every figure is withheld."""
+    try:
+        from context_runtime import contracts as _crc
+    except Exception:                                          # noqa: BLE001 - absent: nothing was verified
+        return ""
+    published = getattr(_crc, "VERIFIER_VERSION", None)
+    return published if isinstance(published, str) and published else ""
 
 def document_answers_enabled(env: Optional[Dict[str, str]] = None) -> bool:
     """Off unless ``AGENTIC_OS_DOCUMENT_ANSWERS`` is ``1`` / ``true`` / ``yes``."""
@@ -204,6 +222,8 @@ class Resolution:
     presented: Any = None
     #: made by :func:`from_response` (the renderer refuses anything else: no surface bypasses the decisions)
     from_response: bool = False
+    #: the approvals check a caller handed to :func:`from_response` (None: the app's own confirmation backend)
+    confirmation_verifier: Any = None
 
 
 def today() -> str:
@@ -240,29 +260,10 @@ def resolve(indexer: Any, readable: Sequence[Tuple[Any, str, str]], question: An
     through the indexer's own lease (``authorize``), before and after, like a retrieval: a registration removed meanwhile makes the
     whole answer fail closed. ``passages``: ``search.Passage`` objects with their document span."""
     C, _GS, _SK, _SR, _P, X = _contracts()
-    from agentic_os.desktop_sources import SourceRevoked, acting_as
+    from agentic_os.desktop_sources import SourceRevoked
     as_of = as_of or (as_of_of(question) if isinstance(question, str) else None) or today()
-    members: Dict[str, FactsIndex] = {}
-    leases = []
     try:
-        for sess, pid, sid in readable:
-            with acting_as(sess):
-                lease = indexer.authorize(pid, sid) if getattr(indexer, "authorize", None) is not None else None
-            fi = indexer.facts_of(pid, sid)
-            if fi is None:
-                raise FactsUnavailable("not_indexed")
-            if not fi.fresh():                                  # a document changed on disk: withheld until it is read again
-                raise FactsUnavailable("not_processed")
-            from .test_faults import active as _fault        # a fault-injection TEST build only; always None in a production build
-            injected = _fault()
-            if injected:
-                raise FactsUnavailable(injected)
-            members[scope_ref(fi.registration_id).key()] = fi
-            leases.append(lease)
-        if not members:
-            raise FactsUnavailable("not_indexed")
-        reader_scope = X.ReaderScope(tuple(scope_ref(fi.registration_id) for fi in members.values()))
-        reader = _reader_for(reader_scope, members)
+        reader, members, leases = _reader_of(indexer, readable)
         refs = []
         ids: Dict[int, str] = {}
         for p in passages:
@@ -272,13 +273,25 @@ def resolve(indexer: Any, readable: Sequence[Tuple[Any, str, str]], question: An
             pid_ = f"p{p.n}"
             ids[p.n] = pid_
             refs.append(C.PassageRef(pid_, reg, path, start, end))
-        ctx = reader.resolver.context(question if not isinstance(question, str) else (question or ""), as_of, refs)   # a question, or slot refs
-        validate_context(ctx)                                   # the shared contract checks, on every consumer path (this is the only path)
+        from . import decision_adapter
+        selector = question if not isinstance(question, str) else (question or "")      # a question, or slot refs
+        if callable(getattr(reader.resolver, "response", None)):
+            # Context Runtime's own answer (#117): the envelope, every fact already checked against the stored documents. The shared
+            # contract checks run on it in present(); the context is read fact by fact from it
+            envelope = reader.resolver.response(selector, as_of, refs)
+            ctx = _WireContext.of(envelope)
+            if ctx is None:
+                raise FactsUnavailable("error")
+        else:                                                   # a Context Runtime without responses: its context, checked here
+            ctx = reader.resolver.context(selector, as_of, refs)
+            validate_context(ctx)                               # the shared contract checks, on every consumer path (this is the only path)
+            envelope = decision_adapter.envelope_of(ctx)
         texts: Dict[Tuple[str, str], str] = {}
         wanted = {(r.registration_id, r.path) for r in refs}
         for f in ctx.facts:
             for e in f.evidence:
-                wanted.add((e.scope.subject, _path_of(e.span.locator)))
+                sp = evidence_span(e)
+                wanted.add((e.scope.subject, sp[0] if sp else _path_of(e.span.locator)))
         by_reg = {fi.registration_id: fi for fi in members.values()}
         for reg, path in wanted:
             fi = by_reg.get(reg)
@@ -288,9 +301,8 @@ def resolve(indexer: Any, readable: Sequence[Tuple[Any, str, str]], question: An
         for lease in leases:                                    # every registration still the same live one, or nothing is shown
             if lease is not None and hasattr(lease, "check"):
                 lease.check()
-        from . import decision_adapter
-        return from_response(decision_adapter.envelope_of(ctx), verifier_version=approved_verifier(), texts=texts, passage_ids=ids,
-                             context=ctx)
+        return from_response(envelope, verifier_version=approved_verifier(), texts=texts, passage_ids=ids,
+                             context=ctx if not isinstance(ctx, _WireContext) else None)
     except FactsUnavailable:
         raise
     except SourceRevoked:
@@ -302,13 +314,66 @@ def resolve(indexer: Any, readable: Sequence[Tuple[Any, str, str]], question: An
         raise FactsUnavailable("error") from e
 
 
+def _reader_of(indexer: Any, readable: Sequence[Tuple[Any, str, str]]) -> Tuple["_Reader", Dict[str, "FactsIndex"], List[Any]]:
+    """The linked reader of ``readable`` (each registration read AS its session through the indexer's lease), its members and the leases.
+    ``FactsUnavailable`` when a member is not indexed, not current, or a test-build fault is on."""
+    X = _contracts()[5]
+    from agentic_os.desktop_sources import acting_as
+    members: Dict[str, FactsIndex] = {}
+    leases = []
+    for sess, pid, sid in readable:
+        with acting_as(sess):
+            lease = indexer.authorize(pid, sid) if getattr(indexer, "authorize", None) is not None else None
+        fi = indexer.facts_of(pid, sid)
+        if fi is None:
+            raise FactsUnavailable("not_indexed")
+        if not fi.fresh():                                      # a document changed on disk: withheld until it is read again
+            raise FactsUnavailable("not_processed")
+        from .test_faults import active as _fault            # a fault-injection TEST build only; always None in a production build
+        injected = _fault()
+        if injected:
+            raise FactsUnavailable(injected)
+        members[scope_ref(fi.registration_id).key()] = fi
+        leases.append(lease)
+    if not members:
+        raise FactsUnavailable("not_indexed")
+    reader_scope = X.ReaderScope(tuple(scope_ref(fi.registration_id) for fi in members.values()))
+    return _reader_for(reader_scope, members), members, leases
+
+
+def open_confirmation_store(path: str) -> Any:
+    """Context Runtime's decision store at ``path`` (``confirm.JsonlConfirmationStore``: shared by processes, first decision wins)."""
+    from context_runtime.contracts.confirm import JsonlConfirmationStore
+    return JsonlConfirmationStore(path)
+
+
+def cards(indexer: Any, readable: Sequence[Tuple[Any, str, str]]) -> List[Any]:
+    """Context Runtime's confirmation cards of the reader's current snapshot (``confirm.Shown``), decided or not: exactly what a person is
+    shown for each confirmable model reading, with Context Runtime's binding. Empty without the confirmation API."""
+    reader, _m, _l = _reader_of(indexer, readable)
+    snap = reader.resolver.snapshot()
+    return [c[0] if isinstance(c, tuple) else c for c in getattr(snap, "confirmable", ()) or ()]
+
+
+def confirmation_service(indexer: Any, readable: Sequence[Tuple[Any, str, str]], authorise: Any) -> Any:
+    """Context Runtime's confirmation API for the reader (``confirm.ConfirmationService``), with the approvals layer's ``authorise``. None
+    without a store (nothing can be handed over)."""
+    if CONFIRMATION_STORE is None:
+        return None
+    from context_runtime.contracts.confirm import ConfirmationService
+    reader, _m, _l = _reader_of(indexer, readable)
+    return ConfirmationService(reader.resolver, CONFIRMATION_STORE, authorise)
+
+
 def approved_verifier() -> str:
-    """The verifier version this installation accepts decisions from (configuration: the Context Runtime it ships)."""
-    return verifier_version()
+    """The verifier version this installation accepts decisions from (configuration: the Context Runtime it ships). A version with a
+    digit is never approved (runtime-contracts' strict free text): "" then, and every decision is withheld."""
+    v = verifier_version()
+    return "" if has_digit(v) else v
 
 
 def from_response(response: Any, verifier_version: Optional[str] = None, *, texts: Optional[Dict[Tuple[str, str], str]] = None,
-                  passage_ids: Optional[Dict[int, str]] = None, context: Any = None) -> "Resolution":
+                  passage_ids: Optional[Dict[int, str]] = None, context: Any = None, confirmation_verifier: Any = None) -> "Resolution":
     """THE entry point every surface renders from: a resolution response (``aos.resolution-response/v1``) -> a :class:`Resolution` whose
     verdicts are runtime-contracts ``present()``'s on that response, with the decisions resolved under another verifier than
     ``verifier_version`` (the approved one) withheld. ``context``: the producer's context object when the caller has it; otherwise the
@@ -316,15 +381,18 @@ def from_response(response: Any, verifier_version: Optional[str] = None, *, text
     from . import decision_adapter
     from runtime_contracts.graph import resolved as RV
     from . import facts_render
-    backend = facts_render.CONFIRMATIONS                       # the approvals layer's check of a person's confirmation (None: none holds)
-    presented = decision_adapter.present(response, verifier_version,
-                                         backend.confirmation_verifier() if hasattr(backend, "confirmation_verifier") else None)
+    # the approvals layer's check of a person's confirmation: the app's own backend (None: none holds), or one the caller hands in
+    # (``confirmation_verifier(confirmation, binding) -> bool``: a qualification harness standing in for the approvals layer)
+    backend = facts_render.CONFIRMATIONS
+    check = confirmation_verifier if confirmation_verifier is not None else (
+        backend.confirmation_verifier() if hasattr(backend, "confirmation_verifier") else None)
+    presented = decision_adapter.present(response, verifier_version, check)
     ctx = context
     if ctx is None:
         ctx = _WireContext.of(response)
         if ctx is None:                                        # no readable context at all: nothing of it can be shown
             presented = decision_adapter.Presented("malformed", {}, response if isinstance(response, dict) else None)
-    return Resolution(ctx, dict(texts or {}), dict(passage_ids or {}), response, presented, True)
+    return Resolution(ctx, dict(texts or {}), dict(passage_ids or {}), response, presented, True, confirmation_verifier)
 
 
 class _WireContext:
@@ -383,8 +451,35 @@ def validate_context(ctx: Any) -> None:
 
 
 def _path_of(locator: str) -> str:
-    """``<path>#c<start>-<end>`` (Context Runtime's span locator) -> ``<path>``."""
-    return locator.rsplit("#c", 1)[0] if "#c" in locator else locator
+    """A span locator's document path: what is before ``#`` (a pre-v2 ``<path>#c<start>-<end>`` too)."""
+    return locator.split("#", 1)[0]
+
+
+def evidence_span(ev: Any) -> Optional[Tuple[str, int, int]]:
+    """Where an evidence item lies in its document: ``(path, start, end)``. From the item's controlling text (runtime-contracts #55 v2:
+    ``EvidenceText`` start/end, the authority) when it has one, its document path being the locator before ``#``; otherwise from a
+    pre-v2 locator ``path#cSTART-END``. ``ev``: an ``EvidenceItem`` or a wire/summary dict. None: no position."""
+    if isinstance(ev, dict):
+        text, locator, ref = ev.get("text"), str((ev.get("span") or {}).get("locator") or ""), str(ev.get("ref") or "")
+        start, end = ((text or {}).get("start"), (text or {}).get("end")) if isinstance(text, dict) else (None, None)
+    else:
+        t = getattr(ev, "text", None)
+        locator, ref = str(getattr(getattr(ev, "span", None), "locator", "") or ""), str(getattr(ev, "ref", "") or "")
+        start, end = (getattr(t, "start", None), getattr(t, "end", None)) if t is not None else (None, None)
+    if isinstance(start, int) and isinstance(end, int) and not isinstance(start, bool):
+        path = document_path(ref) or (locator.split("#", 1)[0] if "#" in locator else "")
+        return (path, start, end) if path else None
+    return span_of(locator)
+
+
+_ITEM_REF = re.compile(r"^reg:[^/]+/(?P<path>.+)@[0-9a-f]{64}(?:#.*)?$")
+
+
+def document_path(item_ref: str) -> str:
+    """The document path an evidence item's ref names (Context Runtime: ``reg:<registration>/<path>@<content sha256>#...``), or "".
+    The v2 span locator is opaque (digit-free), so the path is read from the ref."""
+    m = _ITEM_REF.match(str(item_ref or ""))
+    return m.group("path") if m else ""
 
 
 def span_of(locator: str) -> Optional[Tuple[str, int, int]]:
@@ -402,7 +497,7 @@ def _reader_for(reader_scope: Any, members: Dict[str, "FactsIndex"]) -> _Reader:
     """The cached resolver of one reader scope. Its ``sources`` and ``current`` callables read the members given for THIS answer, so
     the linked snapshot is rebuilt only when the set or a member's snapshot changed (Context Runtime decides; ``relinks`` counts)."""
     C = _contracts()[0]
-    key = reader_scope.digest
+    key = f"{reader_scope.digest}:{id(PROPOSER)}:{id(CONFIRMATION_STORE)}"
     with _READERS_LOCK:
         r = _READERS.get(key)
         if r is None:
@@ -413,7 +508,9 @@ def _reader_for(reader_scope: Any, members: Dict[str, "FactsIndex"]) -> _Reader:
 
             def current(h=holder) -> Dict[str, str]:
                 return {k: fi.snapshot_id() for k, fi in h["members"].items()}
-            opts = {"proposer": PROPOSER} if PROPOSER is not None else {}
+            opts: Dict[str, Any] = {"proposer": PROPOSER} if PROPOSER is not None else {}
+            if CONFIRMATION_STORE is not None:
+                opts["confirmations"] = CONFIRMATION_STORE
             r = _Reader(C.ReaderScopeResolver(reader_scope, sources, current, **opts))
             r.members = holder
             _READERS[key] = r

@@ -47,7 +47,7 @@ jobs:
       - name: Install only what the core needs
         run: |
           python -m pip install --upgrade pip
-          python -m pip install "pytest>=8.0" "cryptography>=42" "pyyaml>=6.0" "runtime-contracts @ git+https://github.com/redevops-io/runtime-contracts.git@45522fe18a86b421df6286043533f70292c97048"
+          python -m pip install "pytest>=8.0" "cryptography>=42" "pyyaml>=6.0" "runtime-contracts @ git+https://github.com/redevops-io/runtime-contracts.git@eb10e31e448c0d33982e71541f564a9d8c82e26d"
       - name: The module and test lists match the code (no installs, no network)
         run: python scripts/native_core.py --check
       - name: Governance core tests

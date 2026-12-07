@@ -28,6 +28,7 @@ from .desktop_api import require_local_person
 
 WHY = "only the person who opened the installed app from its launcher: the session the local gate validated; an agent never confirms a figure"
 DECISION_ROUTE = "POST /api/knowledge/fact-candidate/decision"
+EXPORT_ROUTE = "POST /api/knowledge/answer-export"
 _REF = re.compile(r"^[^\x00-\x1f]{1,1000}$")
 MAX_SLOTS = 50
 
@@ -36,7 +37,9 @@ UNAVAILABLE_WORDS = "Confirming a model's proposal is not available in this vers
 
 
 def policies() -> Dict[str, RoutePolicy]:
-    return {DECISION_ROUTE: RoutePolicy("knowledge.confirm_fact_candidate", "human_only", permission="writes:decide", rationale=WHY)}
+    return {DECISION_ROUTE: RoutePolicy("knowledge.confirm_fact_candidate", "human_only", permission="writes:decide", rationale=WHY),
+            EXPORT_ROUTE: RoutePolicy("knowledge.answer_export", "read_only",
+                                      rationale="renders an answer for the person to keep; nothing is stored or changed")}
 
 
 def _refused(status: int, code: str, words: str) -> HTTPException:
@@ -52,6 +55,15 @@ def mount(app: Any, *, backend: Any = None, clock: Optional[Callable[[], str]] =
     from agentic_os.knowledge import confirmations as K
     from agentic_os.knowledge import facts
     app.state.fact_confirmations = backend
+    path = getattr(backend, "path", None)
+    if isinstance(path, str) and path:
+        try:                                                      # Context Runtime's own decision store, next to the signed records
+            facts.CONFIRMATION_STORE = facts.open_confirmation_store(path + ".runtime")
+            facts.forget_readers()
+        except ImportError:
+            facts.CONFIRMATION_STORE = None
+    else:
+        facts.CONFIRMATION_STORE = None
     from agentic_os.knowledge import facts_render as _fr
     _fr.CONFIRMATIONS = backend                                  # every consumer re-verifies a person's confirmation at use against this issuer
     now = clock or _utc_now
@@ -67,12 +79,18 @@ def mount(app: Any, *, backend: Any = None, clock: Optional[Callable[[], str]] =
             raise _refused(503, "unavailable", UNAVAILABLE_WORDS)
         return person
 
+    def day(v: Any) -> str:
+        import re as _re
+        if not isinstance(v, str) or not _re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
+            raise HTTPException(422, {"error": "invalid", "detail": "as_of is a date, YYYY-MM-DD"})
+        return v
+
     def ref(v: Any, name: str) -> str:
         if not isinstance(v, str) or not _REF.match(v):
             raise HTTPException(422, {"error": "invalid", "detail": f"{name} is required"})
         return v
 
-    def resolution_for(project: str, slot: str):
+    def resolution_for(project: str, slot: str, as_of: Optional[str] = None):
         """(the fact record of ``slot`` in the person's reader scope now, the document texts, the snapshot id, source names)."""
         from agentic_os.desktop_sources import current_session
         from agentic_os.knowledge import facts_render
@@ -81,7 +99,7 @@ def mount(app: Any, *, backend: Any = None, clock: Optional[Callable[[], str]] =
             raise _refused(503, "unavailable", UNAVAILABLE_WORDS)
         readable = facts.reader_registrations_for_person(authority, current_session.get(), project)
         try:
-            res = facts.resolve(authority.indexer, [(s, p, i) for s, p, i, _n in readable], [slot], [])
+            res = facts.resolve(authority.indexer, [(s, p, i) for s, p, i, _n in readable], [slot], [], as_of=as_of)
         except facts.FactsUnavailable as e:
             raise _refused(409, e.reason, f"The figure cannot be checked now: {e.words}.") from None
         fact = res.context.fact(slot)
@@ -94,48 +112,65 @@ def mount(app: Any, *, backend: Any = None, clock: Optional[Callable[[], str]] =
                 names[fi.registration_id] = name
         rec = facts_render.fact_record(fact, verdict) if fact is not None else None
         if rec is not None:
-            rec["_fact"] = fact                                   # the resolved fact the binding is computed over (never serialised)
+            try:                                                  # Context Runtime's cards of this reader scope (never serialised)
+                rec["_cards"] = facts.cards(authority.indexer, [(s, p, i) for s, p, i, _n in readable])
+            except facts.FactsUnavailable:
+                rec["_cards"] = []
+            rec["_readable"] = [(s, p, i) for s, p, i, _n in readable]
         return rec, res.texts, res.context.snapshot_id, names
 
-    def current_inputs(project: str):
+    def current_inputs(project: str, as_of: Optional[str] = None):
         def read(slot: str, candidate: str):
             try:
-                rec, texts, _sid, _n = resolution_for(project, slot)
+                rec, texts, _sid, _n = resolution_for(project, slot, as_of)
             except HTTPException:
                 return None
-            return K.binding_view(rec, candidate, rec.get("_fact")) if rec is not None else None
+            return K.binding_view(rec, candidate, rec.get("_cards") or ()) if rec is not None else None
         return read
 
-    def card_for(project: str, slot: str, candidate: str) -> Dict[str, Any]:
-        rec, texts, snapshot_id, names = resolution_for(project, slot)
+    def card_for(project: str, slot: str, candidate: str, as_of: Optional[str] = None, snapshot: Optional[str] = None,
+                 fact_ref: Optional[str] = None, version: Optional[str] = None) -> Dict[str, Any]:
+        """The card of ``candidate``, resolved for the date the answer was given for (``as_of``). The answer it came from is named by its
+        snapshot or by the decision's fact_ref and resolution_version; when the resolution now is another one, the card is stale (409):
+        it is never silently resolved for another date or state of the documents."""
+        rec, texts, snapshot_id, names = resolution_for(project, slot, as_of)
         if rec is None:
             raise _refused(404, "not_found", "This figure is not in the documents you can read now.")
+        if (snapshot is not None and snapshot != snapshot_id) or (fact_ref is not None and fact_ref != rec.get("fact_ref")) \
+                or (version is not None and version != rec.get("resolution_version")):
+            raise _refused(409, "stale", "This changed since you looked at it. Look at it again before deciding.")
         try:
-            return K.candidate_card(rec, candidate, texts, snapshot_id, names, rec.get("_fact"))
+            return K.candidate_card(rec, candidate, texts, snapshot_id, names, rec.get("_cards") or ())
         except K.ConfirmationRefused as e:
             raise _refused(e.status, e.code, e.words) from None
 
     @app.get("/api/knowledge/fact-candidate")
-    def _card(request: Request, slot: str = "", candidate: str = "", project: str = "main") -> Dict[str, Any]:
+    def _card(request: Request, slot: str = "", candidate: str = "", project: str = "main", as_of: str = "", snapshot_id: str = "",
+              fact_ref: str = "", resolution_version: str = "") -> Dict[str, Any]:
         gate(request)
-        card = card_for(ref(project, "project"), ref(slot, "slot"), ref(candidate, "candidate"))
+        if not ((as_of and snapshot_id) or (fact_ref and resolution_version)):
+            raise HTTPException(422, {"error": "invalid", "detail": "name the answer: as_of and snapshot_id, or fact_ref and resolution_version"})
+        card = card_for(ref(project, "project"), ref(slot, "slot"), ref(candidate, "candidate"), day(as_of) if as_of else None,
+                        ref(snapshot_id, "snapshot_id") if snapshot_id else None, ref(fact_ref, "fact_ref") if fact_ref else None,
+                        ref(resolution_version, "resolution_version") if resolution_version else None)
         return {**card, "can_decide": True}
 
     @app.post("/api/knowledge/fact-candidate/decision")
     def _decide(request: Request, body: Dict[str, Any] = Body(default={})) -> Dict[str, Any]:
         require_local_person(request)                              # the person's own session, before anything else (human_only route)
         person = gate(request)
-        if set(body) - {"project", "slot", "candidate", "decision", "digest", "fact_ref", "resolution_version"} or body.get("decision") not in K.DECISIONS:
-            raise HTTPException(422, {"error": "invalid", "detail": "body: {project?, slot, candidate, decision: confirm|reject, digest, fact_ref, resolution_version}"})
+        if set(body) - {"project", "slot", "candidate", "decision", "digest", "fact_ref", "resolution_version", "as_of"} or body.get("decision") not in K.DECISIONS:
+            raise HTTPException(422, {"error": "invalid", "detail": "body: {project?, slot, candidate, decision: confirm|reject, digest, fact_ref, resolution_version, as_of?}"})
+        as_of = day(body["as_of"]) if body.get("as_of") else None
         slot, candidate, digest = ref(body.get("slot"), "slot"), ref(body.get("candidate"), "candidate"), ref(body.get("digest"), "digest")
         fact_ref, version = ref(body.get("fact_ref"), "fact_ref"), ref(body.get("resolution_version"), "resolution_version")
         # first: the submission names the CURRENT decision of this fact (its fact_ref and resolution_version), whatever else it says
-        rec, _texts, _sid, _names = resolution_for(ref(body.get("project", "main"), "project"), slot)
+        rec, _texts, _sid, _names = resolution_for(ref(body.get("project", "main"), "project"), slot, as_of)
         if rec is None:
             raise _refused(404, "not_found", "This figure is not in the documents you can read now.")
         if fact_ref != rec.get("fact_ref") or version != rec.get("resolution_version"):
             raise _refused(409, "stale", "This changed since you looked at it. Look at it again before deciding.")
-        card = card_for(ref(body.get("project", "main"), "project"), slot, candidate)
+        card = card_for(ref(body.get("project", "main"), "project"), slot, candidate, as_of)
         # the card is bound to the decision it was built from: another fact or resolution version is a stale card
         if card["digest"] != digest or fact_ref != card["fact_ref"] or version != card["resolution_version"]:
             raise _refused(409, "stale", "This changed since you looked at it. Look at it again before deciding.")
@@ -143,7 +178,21 @@ def mount(app: Any, *, backend: Any = None, clock: Optional[Callable[[], str]] =
                               digest=digest, card=card)
         backend = app.state.fact_confirmations
         if hasattr(backend, "current"):
-            backend.current = current_inputs(ref(body.get("project", "main"), "project"))
+            backend.current = current_inputs(ref(body.get("project", "main"), "project"), as_of)
+        if hasattr(backend, "handover"):
+            # the signed decision goes to Context Runtime's confirmation API for the person's reader scope; it decides what it activates
+            authority = app.state.desktop_sources
+
+            from agentic_os.mission.approval import fact_signature_ref
+
+            def handover(record: Dict[str, Any], authorise: Any, _readable=rec.get("_readable") or []) -> None:
+                service = facts.confirmation_service(authority.indexer, _readable, authorise)
+                if service is None:
+                    return
+                service.submit(record["binding"], "accept" if record["decision"] == "confirm" else "reject", person=record["person"],
+                               approval_ref=record["approval_ref"], signature_ref=fact_signature_ref(record["approval_token"]),
+                               at=record["at"])
+            backend.handover = handover
         try:
             return {"record": backend.decide(decision)}
         except K.ConfirmationRefused as e:
@@ -154,13 +203,33 @@ def mount(app: Any, *, backend: Any = None, clock: Optional[Callable[[], str]] =
         gate(request)
         slots: List[str] = [ref(s, "slot") for s in request.query_params.getlist("slot")][:MAX_SLOTS]
         backend = app.state.fact_confirmations
+        _as_of = request.query_params.get("as_of")
         if hasattr(backend, "current"):
-            backend.current = current_inputs(ref(request.query_params.get("project", "main"), "project"))
+            backend.current = current_inputs(ref(request.query_params.get("project", "main"), "project"), day(_as_of) if _as_of else None)
         try:
             rows = backend.records(slots) if slots else []
         except K.ConfirmationRefused as e:
             raise _refused(e.status, e.code, e.words) from None
-        return {"records": [{k: r.get(k) for k in K.RECORD_FIELDS if k in r} for r in rows]}
+        # every record is stamped against the CURRENT decision of its fact (the version it was decided at is kept for history): a
+        # rejection stays on the same proposal until its evidence changes, and an invalidation is drawn on the figure shown now
+        project = ref(request.query_params.get("project", "main"), "project")
+        as_of_q = request.query_params.get("as_of")
+        current: Dict[str, Any] = {}
+        for slot in set(r.get("slot_ref") for r in rows):
+            try:
+                rec, _t, _s, _n = resolution_for(project, slot, day(as_of_q) if as_of_q else None)
+            except HTTPException:
+                rec = None
+            current[slot] = rec
+        out = []
+        for r in rows:
+            row = {k: r.get(k) for k in K.RECORD_FIELDS if k in r}
+            now = current.get(r.get("slot_ref"))
+            row["decided_at_resolution_version"] = r.get("resolution_version")
+            row["fact_ref"] = (now or {}).get("fact_ref") or r.get("fact_ref")
+            row["resolution_version"] = (now or {}).get("resolution_version")
+            out.append(row)
+        return {"records": out}
 
     app.state.fact_confirmation_offered = offered
     app.state.answer_export_offered = lambda: facts.document_answers_enabled()
@@ -189,8 +258,6 @@ def mount(app: Any, *, backend: Any = None, clock: Optional[Callable[[], str]] =
                 "contract_facts": rendered.summary(), "resolution": rendered.resolution(), "verdict": rendered.verdict()}
     from agentic_os.knowledge import test_faults
     pols = policies()
-    pols["POST /api/knowledge/answer-export"] = RoutePolicy("knowledge.answer_export", "read_only",
-                                                            rationale="renders an answer for the person to keep; nothing is stored or changed")
     if test_faults.build_enabled():                             # a fault-injection TEST build only: never mounted in a production build
         @app.post("/api/test/fact-faults")
         def _faults(request: Request, body: Dict[str, Any] = Body(default={})) -> Dict[str, Any]:

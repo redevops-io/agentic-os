@@ -45,7 +45,7 @@ gives that evidence, bound to the decision's `fact_ref` and `resolution_version`
 Failures withhold rather than fall back:
 
 * A response the validator withholds as a whole has no quoted line and no value. That covers a malformed response, an unsupported
-  contract version, and an answer without decisions (the shape of Context Runtime 0.6.0, which this build pins: no fallback).
+  contract version, and an answer without decisions (no fallback).
 * A fact-level failure withholds that fact.
 * A person's confirmation that a decision applied must be one issued here and still bind. Otherwise the figure is withheld again.
 
@@ -58,12 +58,15 @@ the Context Runtime this build ships). Each reply carries the envelope (`aos.res
 * its applied changes are verified;
 * its displayed `raw` states its value.
 
+The decision body may name the answer's `as_of` too. Replies carry exactly `contract_facts`, `resolution` and `verdict` as contract members (no
+`resolved_context`). Golden replies made by these routes are in `tests/fixtures/reply_shapes/` (`tests/test_reply_golden_fixtures.py`;
+`AOS_WRITE_REPLY_GOLDENS=1` rewrites them); the Projects UI's tests read the same files.
+
 `POST /api/knowledge/answer-export {project?, question}` returns the same answer as a record to keep (`answer_export` in `/api/desktop`). Every `line_status`
 row carries `ref`, `fact_ref` and `resolution_version`.
 
-Context Runtime #117, which produces the envelope, is not released. Until it is, `decision_adapter.PRODUCER` is None, and the installed
-app withholds every answer from documents. Document answers are off for people in any case. The tests stand #117 in with
-runtime-contracts' own producer functions (`tests/_cr_decisions_standin.py`).
+Context Runtime produces the envelope (`ReaderScopeResolver.response`, Context Runtime #117): every fact is checked against the stored
+documents before it is returned. Document answers are off for people until their qualification passes.
 `tests/test_resolution_conformance.py` pushes valid, mutated and randomly combined invalid responses through every consumer. It
 asserts that no consumer shows a figure as current unless `present` permits it. The shared runtime-contracts conformance pack plugs in
 through `AOS_RC_CONFORMANCE_DIR` when it is published.
@@ -87,22 +90,25 @@ The installed app has three routes for the person to confirm or reject a propose
 
 | route | what it does |
 |---|---|
-| `GET /api/knowledge/fact-candidate?project=&slot=&candidate=` | The card the person reviews first, bound to the decision's `fact_ref` and `resolution_version`: the sentence exactly as the document has it (checked against the evidence span), the document, the slot, the proposed value, the model, the verifier, and the date, condition, conflict and completeness results as Context Runtime returned them. It carries a digest of exactly what is shown. |
+| `GET /api/knowledge/fact-candidate?project=&slot=&candidate=` plus the answer it is for: `as_of=&snapshot_id=` (from `reply.resolution.context`) or `fact_ref=&resolution_version=` (from `reply.verdict`) | Without them the request is `422`. The card is resolved for that date, and when the resolution now differs from the one named the request is `409 stale`; it is never silently resolved for another date. The card the person reviews first, bound to the decision's `fact_ref` and `resolution_version`: the sentence exactly as the document has it (checked against the evidence span), the document, the slot, the proposed value, the model, the verifier, and the date, condition, conflict and completeness results as Context Runtime returned them. It carries a digest of exactly what is shown. |
 | `POST /api/knowledge/fact-candidate/decision` `{project, slot, candidate, decision, digest, fact_ref, resolution_version}` | Records `confirm` or `reject` and returns `{record}`. A card of another fact or resolution version is `409 stale`. The person is the session the local gate validated and the time is the server's clock; the body cannot name either. A digest that is not the current card's is refused with `409 stale`. When a decision about the same proposal already exists and still binds, the request is refused with `409 already_decided`: the first recorded decision wins. The route is `human_only`: an agent or a service never decides here. |
-| `GET /api/knowledge/fact-confirmations?slot=` | The recorded decisions about these figures, re-verified now. Each one is `active` (a confirmation that still binds), `rejected`, or `invalidated` with a reason: `document_changed`, `verifier_changed`, `candidate_gone` or `binding_changed`. |
+| `GET /api/knowledge/fact-confirmations?slot=&as_of=` | The recorded decisions about these figures, re-verified now. Each record carries the CURRENT decision's `fact_ref` and `resolution_version` (what the screen shows now) and `decided_at_resolution_version` (history): a rejection stays on its proposal until the evidence changes, and an invalidation is drawn on the current figure. Each one is `active` (a confirmation that still binds), `rejected`, or `invalidated` with a reason: `document_changed`, `verifier_changed`, `candidate_gone` or `binding_changed`. |
 
 Confirmations are issued and verified here (`agentic_os/knowledge/confirmations.py`, `LocalConfirmationBackend`).
 
-* **Issuing.** A confirmation is bound to the stable part of the card: slot, candidate, value, sentence, document, model, every
-  document version of the family, span and verifier. The binding is `binding_of`, which will switch to the normative recipe of
-  runtime-contracts #55 when it is released.
+* **Issuing.** The card is Context Runtime's (`context_runtime.contracts.confirm.Shown`): exactly what the person is shown, with
+  Context Runtime's binding (runtime-contracts' v3 recipe over the slot, the whole item, the relationship, the verifier and every family
+  document). The app adds the checks as the decision gives them and the answer it is for.
 * **Recording.** Each decision is written first to the desktop's audit log; its receipt id is kept as `approval_ref`. It is then
   stored in a hash-chained log next to it (`fact-decisions.jsonl`). A decision that cannot be recorded is not taken (`503`).
 * **Re-verifying.** Every consumer re-verifies a confirmation whenever a figure rests on one. A figure whose confirmation is not
   recorded here, or no longer binds, is withheld again, with the candidate listed.
 * **Context Runtime.** A confirmation establishes the relationship only. Context Runtime decides activation and the value in force,
-  and the effective-date, condition, conflict and authorization checks still apply. Its confirmation API is not released, so an
-  issued confirmation is recorded as `not_handed_over` and the figure stays withheld.
+  and the effective-date, condition, conflict and authorization checks still apply. The signed decision is handed to Context Runtime's
+  confirmation API (`ConfirmationService.submit`, with the approvals layer's `authorise` check), which stores it next to the app's
+  records (`fact-decisions.jsonl.runtime`). The confirmation it then carries names the approval reference and the signature reference
+  (`fact-signature-` and the token's SHA-256, digit-free). If Context Runtime refuses the decision, the app does not take it: a stale
+  card (`409 stale`), an earlier decision (`409 already_decided`), or the approvals check (`403 not_authorised`).
 * **A rejection** never makes the earlier figure current.
 * **Access.** Every route needs the person's session, and every route is off while document answers are off. `/api/desktop` reports
   `fact_confirmation: true` when the routes can be used.
@@ -167,6 +173,16 @@ check as `confirmation_verifier(confirmation, binding)`, and it returns `True` o
 An approval reference is `fact-approval-` followed by the audit receipt id, written one letter per hex digit (`g` to `v`). It has no
 digit, no hex and no number word, as runtime-contracts' strict free-text rule requires. It maps one-to-one to the receipt id, so the
 audit records keep their ids.
+
+### Versions and positions
+
+* Versions are digit-free, as runtime-contracts' strict free-text rule requires. The verifier version names the verifier logic, not the
+  package release (a confirmation binds it, so a release that does not change verification must not void confirmations): it is Context
+  Runtime's published `contracts.VERIFIER_VERSION`. Without it nothing is approved and every figure is withheld. A verifier, extractor
+  or linker version that contains a digit is never approved, and its decision is withheld (`unsupported_version`).
+* A passage's position comes from the evidence item's controlling text (`EvidenceText` start and end), and its document from the item's
+  ref (`reg:<registration>/<path>@<sha256>`); the span locator is opaque. Only a pre-v2 locator `path#cSTART-END` is parsed
+  (`facts.evidence_span`).
 
 ## Fault injection (test builds only)
 
