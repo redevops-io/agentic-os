@@ -119,9 +119,9 @@ node packaging/acceptance/installed_facts/facts_ui.mjs --sidecar <installed rede
 `AA_BROWSER=webkit` runs the same scenarios in WebKit. The candidate acceptance workflow (`desktop-candidate-acceptance.yml`) runs it on every
 installer variant (`installed_facts_mode`). In qualify it also builds the fault-injection test build from the packaging run's commit,
 installs context-runtime at `installed_facts_context_runtime_ref` for the key helper, and takes the replay (`installed_facts_model_replay`,
-`installed_facts_replay_manifest`, `installed_facts_qwen_id`) and the D-A4 baseline (`installed_facts_da4_baseline` and its sha256). The step is
-then a gate (with every pack the baseline names, `installed_facts_packs`; the packaging run's build manifest as the production pin; the
-fixtures digest; `installed_facts_hosted_result_id`), every later step still runs, and a last step fails the job unless the verdict is
+`installed_facts_replay_manifest`, `installed_facts_qwen_id`) and the D-A4 baseline (`installed_facts_da4_baseline` and its sha256). The step never stops the job
+(continue-on-error, so every other step keeps its own condition); it runs with every pack the baseline names (`installed_facts_packs`; the packaging run's build manifest as the production pin; the
+fixtures digest; the hosted result), and in qualify a last step fails the job unless the verdict is
 QUALIFIED or QUALIFIED_EXCEPT_ with only LIVE_GATE and HOSTED_CHECKS named: the live-gate rows (and the rows that depend on them) run on
 the host runners, and the final qualification needs both.
 

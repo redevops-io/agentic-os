@@ -341,13 +341,14 @@ jobs:
           PW_ROOT: ${{ github.workspace }}/uiroot
         run: node packaging/acceptance/capture_ui.mjs "$SIDECAR" capture_ui_result.json capture-evidence
       # Contract figures (statuses, analysis reasons, provenance, confirmation, themes, narrow window, accessibility, restart, document
-      # updates, revocation, consistency between consumers) on the installed candidate. Not in required_gates.json. dryrun: continue-on-error.
-      # qualify: a gate; every later step still runs (always()), and the last step passes only QUALIFIED, or QUALIFIED_EXCEPT_ naming
+      # updates, revocation, consistency between consumers) on the installed candidate. Not in required_gates.json. The step never stops the
+      # job (continue-on-error), so no other step's condition changes; in qualify the last step passes only QUALIFIED, or QUALIFIED_EXCEPT_ naming
       # LIVE_GATE and/or HOSTED_CHECKS (each once): the live local-Qwen rows run on the host runners and the hosted-only checks in the hosted
       # run, and the final qualification needs all of them.
       - name: Contract figures - the fault-injection TEST build of the candidate's commit, and the key helper's context-runtime
         id: installed-facts-prepare
         if: inputs.installed_facts_mode == 'qualify'
+        continue-on-error: true            # a failed fault build leaves the fault rows UNSUPPORTED: qualify then fails at the last step
         shell: bash
         timeout-minutes: 60
         env:
@@ -378,7 +379,8 @@ jobs:
         id: installed-facts
         # dryrun keeps the later steps running; qualify is a gate (the verdict step at the end of the job fails it as well)
         if: always()
-        continue-on-error: ${{ inputs.installed_facts_mode != 'qualify' }}
+        # never stops the job here, so every later step keeps its own condition and runs as before; in qualify the last step fails the job
+        continue-on-error: true
         shell: bash
         timeout-minutes: 60
         env:
@@ -408,7 +410,7 @@ jobs:
           set -- "$@" --fixtures-sha256 "$FIX_SHA"
           node packaging/acceptance/installed_facts/facts_ui.mjs --sidecar "$SIDECAR" --fixtures installed-facts-fixtures --out installed-facts-evidence --mode "$FACTS_MODE" --build-id "$FACTS_BUILD" "$@"
       - name: macOS - the same open-screen run in WebKit
-        if: always() && (runner.os == 'macOS')
+        if: runner.os == 'macOS'
         shell: bash
         timeout-minutes: 30
         env:
@@ -416,7 +418,7 @@ jobs:
           AA_BROWSER: webkit
         run: node packaging/acceptance/open_screens_ui.mjs "$SIDECAR" open_screens_ui_webkit_result.json open-screens-webkit-evidence
       - name: macOS - the damaged approval record run in WebKit
-        if: always() && (runner.os == 'macOS')
+        if: runner.os == 'macOS'
         shell: bash
         timeout-minutes: 15
         env:
@@ -425,19 +427,16 @@ jobs:
         run: node packaging/acceptance/approval_records_ui.mjs "$SIDECAR" approval_records_ui_webkit_result.json approval-records-webkit-evidence
 
       - name: What waits, asked with a configured model in every state it can be in on this machine (none; one that invents state; unreachable; cut off mid-answer), on the installed candidate (the real model is a hand-run gate)
-        if: always()
         id: model-pending
         shell: bash
         timeout-minutes: 8
         run: python packaging/acceptance/model_pending.py --sidecar "$SIDECAR" --out mp-evidence --gate-model-claims
       - name: A model that lies, streams, is cut off or answers while the state changes puts nothing of its own on the screen, and the app's sentence about approvals follows the shared reader, on the installed candidate
-        if: always()
         id: model-claims
         shell: bash
         timeout-minutes: 10
         run: python packaging/acceptance/model_claims.py --sidecar "$SIDECAR" --out mc-evidence
       - name: What a person sees when a model lies about the application, in a real browser against the installed candidate (the pinned UI, the real Ask Sidekick box)
-        if: always()
         id: model-claims-ui
         shell: bash
         timeout-minutes: 10
@@ -448,7 +447,6 @@ jobs:
       # continue-on-error only so that the launcher, uninstall and data-retention steps after it still run: the retention job fails the run
       # on this step's outcome and on its result file.
       - name: A damaged approval record on a throwaway profile of the installed candidate (explained, nothing starts, no file changes, nothing says nothing waits)
-        if: always()
         id: damaged-store
         continue-on-error: true
         shell: bash
@@ -496,7 +494,7 @@ jobs:
 
       - name: Windows - uninstall leaves nothing behind
         id: uninstall-msi
-        if: always() && (runner.os == 'Windows' && endsWith(env.NEW, '.msi'))
+        if: runner.os == 'Windows' && endsWith(env.NEW, '.msi')
         shell: pwsh
         run: |
           $p = Start-Process msiexec -ArgumentList '/x', (Resolve-Path $env:NEW), '/qn', '/norestart' -Wait -PassThru
@@ -504,13 +502,13 @@ jobs:
           if (Test-Path $env:SIDECAR) { throw 'the sidecar is still on disk after uninstall' }
       - name: Linux - uninstall the .deb
         id: uninstall-deb
-        if: always() && (runner.os == 'Linux' && endsWith(env.NEW, '.deb'))
+        if: runner.os == 'Linux' && endsWith(env.NEW, '.deb')
         run: |
           sudo apt-get remove -y "$(dpkg-deb -f "$NEW" Package)"
           test ! -e /usr/bin/redevops-sidecar
       - name: Windows - uninstall the NSIS installation
         id: uninstall-nsis
-        if: always() && (runner.os == 'Windows' && endsWith(env.NEW, '.exe'))
+        if: runner.os == 'Windows' && endsWith(env.NEW, '.exe')
         shell: pwsh
         run: |
           $un = Join-Path (Split-Path $env:SIDECAR) 'uninstall.exe'
@@ -520,19 +518,18 @@ jobs:
           if (Test-Path $env:SIDECAR) { throw 'the sidecar is still on disk after uninstall' }
       - name: Windows - uninstalling removed the install-location key, and the vendor key when it is empty (what is left of the install folder is listed in the job summary)
         id: registry-removed-windows
-        if: always() && (runner.os == 'Windows')
+        if: runner.os == 'Windows'
         shell: pwsh
         run: ./packaging/acceptance/registry_metadata.ps1 -Mode Removed -InstallDir (Split-Path $env:SIDECAR)
       - name: macOS and AppImage - remove the application (the way a person uninstalls it)
         id: remove-app
-        if: always() && (runner.os == 'macOS' || endsWith(env.NEW, '.AppImage'))
+        if: runner.os == 'macOS' || endsWith(env.NEW, '.AppImage')
         run: |
           # Removing these is deleting files, so "the file is gone" cannot fail. What can: a service left running from the removed copy.
           if pgrep -f "$SIDECAR" >/dev/null; then echo "a sidecar started from the installed copy is still running:"; pgrep -fl "$SIDECAR"; exit 1; fi
           if [ "$RUNNER_OS" = macOS ]; then rm -rf "$HOME"/aa-install/*.app; else rm -rf squashfs-root "$NEW"; fi
           test ! -e "$SIDECAR"
       - name: After uninstalling, the person's data is still there
-        if: always()
         id: retained
         shell: bash
         run: python packaging/acceptance/data_probe.py retained "$RUNNER_TEMP/aa-data" retained.json

@@ -127,15 +127,23 @@ def test_the_coverage_gate_needs_the_pinned_baseline_and_no_regression(tmp_path)
     assert call(per, base, sha, "1" * 64) == ["the D-A4 baseline digest given to the run is not the committed one"]
 
 
-def test_the_ci_step_is_a_gate_in_qualify_and_later_steps_always_run():
+def test_the_ci_steps_never_stop_the_job_and_the_last_step_is_the_gate():
+    """The installed_facts steps never stop the job (continue-on-error), so every other step of the job keeps its own condition and runs as
+    it did; in qualify the last step fails the job on the verdict. Only the steps this harness adds carry an `if:` of their own."""
+    import yaml
     wf = (ROOT / ".github/workflows/desktop-candidate-acceptance.yml").read_text()
+    steps = yaml.safe_load(wf)["jobs"]["candidate"]["steps"]
+    by_id = {s.get("id"): s for s in steps if s.get("id")}
+    assert by_id["installed-facts"]["continue-on-error"] is True and by_id["installed-facts-prepare"]["continue-on-error"] is True
+    gate = [s for s in steps if str(s.get("name", "")).startswith("Contract figures - a qualify run that did not qualify")]
+    assert len(gate) == 1 and gate[0]["if"] == "always() && inputs.installed_facts_mode == 'qualify'" and steps[-1] is gate[0]
+    ours = {"installed-facts", "installed-facts-prepare"}
+    for s in steps:
+        if s.get("id") in ours or s is gate[0]:
+            continue
+        assert "installed_facts" not in str(s.get("if", "")), s.get("name")
     step = wf[wf.index("- name: Contract figures in the installed app (installed_facts)"):]
-    assert "continue-on-error: ${{ inputs.installed_facts_mode != 'qualify' }}" in step[:800]
     assert "${{ inputs.installed_facts_mode }}" not in step[step.index("run: |"):step.index("run: |") + 1200]   # the mode reaches run: through env only
-    later = step[step.index("- name: macOS - the same open-screen run in WebKit"):wf.index("\n  upgrade:") - wf.index("- name: Contract figures in the installed app")]
-    for m in re.finditer(r"      - (?:name|uses): .*\n((?:        .*\n)*)", later):
-        ifs = [l for l in m.group(1).splitlines() if l.startswith("        if: ")]
-        assert ifs and ifs[0].startswith("        if: always()"), m.group(0)[:120]
     assert '<= {"LIVE_GATE", "HOSTED_CHECKS"}' in wf and "grep -Eq '^[0-9a-f]{40}$'" in wf and "--fixtures-sha256" in wf and "--build-manifest" in wf
 
 
