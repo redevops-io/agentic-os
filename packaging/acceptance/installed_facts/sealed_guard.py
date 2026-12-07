@@ -57,8 +57,8 @@ def _stable_inodes(path: str, what: str) -> None:
 
 class Guard:
     def __init__(self, roots, *, absent_ok: bool | None = None):
-        if absent_ok is None:
-            absent_ok = os.environ.get("AA_SEALED_ABSENT_OK") == "1"
+        if absent_ok is None:            # only a CI runner may say the set cannot exist there
+            absent_ok = os.environ.get("AA_SEALED_ABSENT_OK") == "1" and os.environ.get("GITHUB_ACTIONS") == "true"
         self.roots = [os.path.abspath(os.path.expanduser(r)) for r in roots if r]
         self.sealed = set()          # identity of each sealed root
         self.around = set()          # identity of each ancestor of a sealed root (a folder that contains the sealed set)
@@ -69,7 +69,7 @@ class Guard:
                 if absent_ok:
                     continue
                 raise Refused(f"refused to run: the sealed root {r} is missing or moved; identity checks need it "
-                              "(AA_SEALED_ABSENT_OK=1 only where the set cannot exist, such as a CI runner)") from None
+                              "(AA_SEALED_ABSENT_OK=1 is honoured only on a CI runner, GITHUB_ACTIONS=true)") from None
             except OSError as e:
                 raise Refused(f"refused to run: the sealed root {r} cannot be stat-ed ({e.strerror})") from None
             _stable_inodes(r, "the sealed root")
@@ -261,9 +261,23 @@ class OutDir:
 
     @classmethod
     def open(cls, guard: Guard, path: str) -> "OutDir":
+        """The output folder. Its parent must exist and pass every check first; only then is the folder itself made (through the parent's
+        descriptor), so nothing is created in a place that is refused."""
         if os.path.islink(path):
             raise Refused(f"refused: the output {path} is a symbolic link")
-        os.makedirs(path, exist_ok=True)
+        if not os.path.lexists(path):
+            parent, leaf = os.path.split(os.path.abspath(path))
+            if not os.path.isdir(parent):
+                raise Refused(f"refused: the output's parent {parent} does not exist")
+            if FD_WALK:
+                pfd = guard.open_dir(parent, "the output's parent")
+                try:
+                    os.mkdir(leaf, 0o755, dir_fd=pfd)
+                finally:
+                    os.close(pfd)
+            else:
+                guard.check_path(parent, "the output's parent")
+                os.mkdir(path, 0o755)
         if FD_WALK:
             fd = guard.open_dir(path, "the output")
             _stable_inodes(path, "the output")

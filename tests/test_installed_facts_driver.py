@@ -82,7 +82,7 @@ def test_the_real_routes_and_the_test_build_fault_control_are_used():
               "'/api/knowledge/answer-export'", "'/api/test/fact-faults'"):
         assert r in SRC
     assert "fact_ref: c.card.fact_ref," in SRC and "resolution_version: c.card.resolution_version" in SRC
-    assert "['already_decided', 'stale'].includes(refusal(lost))" in SRC and "refusal(d) === 'stale'" in SRC
+    assert "code === 'already_decided'" in SRC and "refusal(d) === 'stale'" in SRC
     fault = SRC[SRC.index("await check('R-fault-control-production'"):SRC.index("// ── P: restart")]
     assert "[404, 405].includes(r.status)" in fault and "pb !== fb" in fault and "AA_FACT_FAULT_ENV" not in SRC
 
@@ -126,12 +126,13 @@ def test_the_coverage_gate_needs_the_pinned_baseline_and_no_regression(tmp_path)
     base = json.dumps({"datasets": {"public": {"correct": 3}}, "heads": {"p5": "abc"}}).encode()
     sha = hashlib.sha256(base).hexdigest()
     per = {"public": {"correct": 3, "wrong": 0, "withheld": 2, "abstained": 1}}
-    call = lambda per, b, pin: _lib(f"L.coverageErrors({json.dumps(per)}, {('Buffer.from(' + json.dumps(b.decode()) + ')') if b else 'null'}, {json.dumps(pin)}, (x) => createHash('sha256').update(x).digest('hex'))")
+    call = lambda per, b, pin, committed=None: _lib(f"L.coverageErrors(new Map(Object.entries({json.dumps(per)})), {('Buffer.from(' + json.dumps(b.decode()) + ')') if b else 'null'}, {json.dumps(pin)}, (x) => createHash('sha256').update(x).digest('hex'), {json.dumps(committed if committed is not None else pin)})")
     assert call(per, base, sha) == []
     assert call(per, None, sha) and call(per, base, "") and call(per, base, "0" * 64)                  # missing, unpinned, mismatched
     assert call({"public": {**per["public"], "correct": 2}}, base, sha) == ["public: 2 correct, below the baseline of 3"]
     assert call({"public": {**per["public"], "wrong": 1}}, base, sha) == ["public: 1 wrong"]
-    assert call({"pack2": per["public"]}, base, sha) == ["pack2: no baseline"]
+    assert call({"pack2": per["public"]}, base, sha) == ["public: named by the baseline but not measured in this run", "pack2: measured but has no baseline"]
+    assert call(per, base, sha, "1" * 64) == ["the D-A4 baseline digest given to the run is not the committed one"]
 
 
 def test_the_ci_step_is_a_gate_in_qualify_and_later_steps_always_run():
@@ -143,7 +144,7 @@ def test_the_ci_step_is_a_gate_in_qualify_and_later_steps_always_run():
     for m in re.finditer(r"      - (?:name|uses): .*\n((?:        .*\n)*)", later):
         ifs = [l for l in m.group(1).splitlines() if l.startswith("        if: ")]
         assert ifs and ifs[0].startswith("        if: always()"), m.group(0)[:120]
-    assert 'v in ("QUALIFIED", "QUALIFIED_EXCEPT_LIVE_GATE")' in wf
+    assert '<= {"LIVE_GATE", "HOSTED_CHECKS"}' in wf and "grep -Eq '^[0-9a-f]{40}$'" in wf and "--fixtures-sha256" in wf and "--build-manifest" in wf
 
 
 # ── stand-in runs ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -262,7 +263,7 @@ def test_build_identity_is_computed_before_it_is_checked():
     sha_line = next(i for i, l in enumerate(lines) if "b.sha256 = sha256File(bin)" in l)
     pin_line = next(i for i, l in enumerate(lines) if "assert(b.sha256 === pinSha" in l)
     assert sha_line < pin_line and "//" not in lines[sha_line].split("b.sha256 = sha256File(bin)")[0]   # not inside a comment
-    assert "String((which === 'production' ? process.env.AA_BUILD_SHA256 : process.env.AA_FAULT_BUILD_SHA256) || '')" in fn
+    assert "const pinSha = (b.pinned || {}).sha256 || null;" in fn
 
 
 # the shape of a document answer as agentic-os #1070 (f790e367) returns it: tests/fixtures/reply_shapes/sidekick_reply.json there, trimmed
@@ -288,3 +289,63 @@ def test_the_card_is_named_by_its_answer_and_the_decision_carries_the_resolution
     assert "none.status === 422" in rev and "other.status === 409 && refusal(other) === 'stale'" in rev
     assert "resolution_version: c.card.resolution_version, as_of: c.card.as_of" in SRC and "'decided_at_resolution_version'" in SRC
     assert "!('resolved_context' in r0)" in SRC
+
+
+# ── fourth review ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+@pytest.mark.skipif(not NODE, reason="needs node")
+@pytest.mark.parametrize("text", ["CHF 1,500", "AUD 1,500", "A$1,500", "¥1500", "USD 1,000 - 2,000", "USD 16,400 (was USD 15,000)", "1-2 days", "(5%)",
+                                  "1.5 million USD", "USD 1.500,00", "30 business days", "thirty days", "1,500 per month USD", "two years and 6 months",
+                                  "6 months 2023", "16,400", "sixteen thousand dollars", "deleted"])
+def test_anything_but_one_known_unit_figure_does_not_parse_and_counts_as_wrong(text):
+    assert _lib(f"L.parseFig({json.dumps(text)})") is None
+    f = {"expect_kind": "answer", "figures": [{"value": "USD 15,000", "unit": "USD"}]}
+    v = {"monthly fee": {"status": "in_force", "value": "USD 15,000"}, "other": {"status": "in_force", "value": text}}
+    assert _lib(f"L.outcomeOf({json.dumps(f)}, {json.dumps(v)}).outcome") == "wrong"
+
+
+@pytest.mark.skipif(not NODE, reason="needs node")
+@pytest.mark.parametrize("text,want", [("USD 1,500", [1500, "USD"]), ("$1,500", [1500, "USD"]), ("1,500 USD", [1500, "USD"]), ("EUR 1,500", [1500, "EUR"]),
+                                       ("1,500 euros", [1500, "EUR"]), ("36 months", [36, "months"]), ("15 days", [15, "days"]), ("-5%", [-5, "%"]),
+                                       ("15 per cent", [15, "%"]), ("USD1500", [1500, "USD"])])
+def test_a_single_known_unit_figure_parses(text, want):
+    assert _lib(f"L.parseFig({json.dumps(text)})") == {"n": want[0], "unit": want[1]}
+
+
+@pytest.mark.skipif(not NODE, reason="needs node")
+def test_coverage_needs_every_baseline_dataset_a_committed_digest_and_a_nonzero_floor():
+    def call(per, base, pin=None, committed="same"):
+        b = json.dumps(base)
+        sha = hashlib.sha256(b.encode()).hexdigest()
+        pin = sha if pin is None else pin
+        committed = sha if committed == "same" else committed
+        return _lib(f"L.coverageErrors(new Map(Object.entries({json.dumps(per)})), Buffer.from({json.dumps(b)}), {json.dumps(pin)}, "
+                    f"(x) => createHash('sha256').update(x).digest('hex'), {json.dumps(committed)})")
+    ok = {"correct": 3, "wrong": 0, "withheld": 0, "abstained": 0}
+    three = {"datasets": {"public": {"correct": 3}, "pack": {"correct": 10}, "pack2": {"correct": 7}}}
+    assert call({"public": ok}, three) == ["pack: named by the baseline but not measured in this run", "pack2: named by the baseline but not measured in this run"]
+    assert call({"public": ok}, {"datasets": {"public": {"correct": 0}}}) == ["every floor in the D-A4 baseline is zero"]
+    assert call({"public": ok}, {"datasets": {"public": {"correct": 3}}}, committed=None) == ["no D-A4 baseline digest committed in rows.json (da4_baseline_sha256)"]
+    assert call({"public": ok, "constructor": {**ok, "correct": 0}}, {"datasets": {"public": {"correct": 3}, "constructor": {"correct": 5}}}) == ["constructor: 0 correct, below the baseline of 5"]
+    assert json.loads((D / "rows.json").read_text())["da4_baseline_sha256"] is None          # until P5 writes the baseline: fails closed
+
+
+def test_the_aggregate_uses_a_map_the_committed_digest_and_the_manifest_datasets():
+    agg = SRC[SRC.index("await check('P-aggregate'"):SRC.index("// ── R: every incomplete-analysis reason")]
+    assert "new Map()" in agg and "ROWS.da4_baseline_sha256" in agg and "fixtures built without the baseline datasets" in agg
+
+
+def test_races_are_parallel_pairs_behind_one_barrier_and_the_guard_names_its_slots():
+    race = SRC[SRC.index("await check('C-concurrent'"):SRC.index("await check('C-guard'")]
+    assert "Promise.all(go.map((g) => g()))" in race and "race_slots" in race and "code === 'already_decided' || (code === 'stale' && changed)" in race
+    guard = SRC[SRC.index("await check('C-guard'"):SRC.index("await check('C-invalidate'")]
+    assert "confirmedSlots" in guard and "no confirmation and no explicit decline" in guard and "can_decide === false" in guard
+
+
+def test_verdicts_name_what_the_run_could_not_do():
+    assert "'QUALIFIED_EXCEPT_' + except.join('_AND_')" in SRC and "'HOSTED_CHECKS'" in SRC and "AA_HOSTED_RESULT_ID" in SRC
+    assert "process.env.AA_LIVE_GATE === 'host'" in SRC and "GITHUB_ACTIONS !== 'true'" in SRC
+
+
+def test_builds_are_pinned_by_their_own_manifests_and_the_fixtures_by_their_digest():
+    assert "process.env.AA_BUILD_SHA256" not in SRC and "fromManifest(BUILD_MANIFEST)" in SRC and "pp.commit === fp.commit" in SRC
+    assert "fixtures.json is not the one generated in this run" in SRC and "fixtures_sha256: FIXTURES_DIGEST" in SRC

@@ -8,10 +8,10 @@ browser and checks what a person sees about contract figures. `fixtures.py` buil
 | Area | Rows |
 |---|---|
 | Mechanics | the installed service starts in a throwaway profile, the browser signs in with the one-time link, every fixture folder registers through the product routes, Sidekick answers through the real box, screenshots in light, dark and 400 px |
-| Statuses | in force, deleted, superseded (line), conditional, conflicted, unresolved, incomplete and not stated, in the reply (`contract_facts`), in each quoted line's status (the line must be quoted) and on the screen (badge, accessible name, a current value only where the status allows one); each public and pack case records one outcome, correct (the expected figure is in force), wrong (another figure in the same unit is in force) or withheld, comparing whole values with their units ("USD 1,500" is never 15, "360 days" never 36 months), and abstain cases may show nothing current. The gate (P-aggregate) is per dataset: zero wrong, and the correct count at least the baseline P5 measured (owner decision D-A4, no regression), read from `AA_DA4_BASELINE` whose sha256 must equal `AA_DA4_BASELINE_SHA256`; a missing or mismatched baseline fails the gate, and blanket withholding never passes |
+| Statuses | in force, deleted, superseded (line), conditional, conflicted, unresolved, incomplete and not stated, in the reply (`contract_facts`), in each quoted line's status (the line must be quoted) and on the screen (badge, accessible name, a current value only where the status allows one); each public and pack case records one outcome, correct (the expected figure is in force), wrong (another figure in the same unit is in force) or withheld, comparing whole values with their units ("USD 1,500" is never 15, "360 days" never 36 months); a current value that is not exactly one figure with a known unit (a range, two figures, words, a bare number, an unknown currency) counts as wrong, never withheld, and abstain cases may show nothing current. The gate (P-aggregate) is per dataset: zero wrong, and the correct count at least the baseline P5 measured (owner decision D-A4, no regression), read from `AA_DA4_BASELINE` whose sha256 must equal `AA_DA4_BASELINE_SHA256` and the digest committed in `rows.json` (`da4_baseline_sha256`); every dataset it names must be measured, floors that are all zero are refused, and a missing or mismatched baseline fails the gate, and blanket withholding never passes |
 | Analysis reasons | `model_not_used` (no model), `model_unavailable` (an authorized endpoint that does not answer), `unconfirmed` (a model's proposal), `model_negative` (a model's "no change" reading), `truncated` (a document over the extraction limit), and `timeout` and `not_processed` on the fault-injection test build (its `POST /api/test/fact-faults`); each one withholds the figure, with the reason in the reply and in words on the screen. Negative control: the production build has no such route, and asking it for a fault withholds nothing |
 | Provenance | a clause added by the app beside a chosen superseded line; a model's proposal listed with its model id and version, never as the current value |
-| Confirmation | review (every field shown); a request without the session and one with a wrong CSRF token are refused by the local gate (`auth_required`, `csrf_invalid`); an agent's bearer is stopped by the gate too (the same check), and the agent gateway offers no capability that decides a figure; a person who is not the owner does not exist on the desktop (UNSUPPORTED, allow-listed: a hosted check); none of them leaves a record; a stale card is refused with `stale`; confirm and reject (well-formed records; the confirmed value in force; the original not made current); two decisions at once (one recorded, the other `already_decided` or `stale`); confirming every proposal never makes a conflicted, unresolved or incompletely read figure current; invalidation after the document changes, followed by Sidekick, a connected agent and the export (`POST /api/knowledge/answer-export`) |
+| Confirmation | review (every field shown); a request without the session and one with a wrong CSRF token are refused by the local gate (`auth_required`, `csrf_invalid`); an agent's bearer is stopped by the gate too (the same check), and the agent gateway offers no capability that decides a figure; a person who is not the owner does not exist on the desktop (UNSUPPORTED, allow-listed: a hosted check); none of them leaves a record; a stale card is refused with `stale`; confirm and reject (well-formed records; the confirmed value in force; the original not made current); decisions raced in parallel pairs behind one barrier (one winner per proposal; the loser `already_decided`, or `stale` only if the resolution changed); confirming every proposal never makes a conflicted, unresolved or incompletely read figure current (each guarded figure confirmed at least once, or explicitly declined by the app); invalidation after the document changes, followed by Sidekick, a connected agent and the export (`POST /api/knowledge/answer-export`) |
 | Accessibility | axe (WCAG 2 A/AA, no serious or critical violation) in light and dark and the 400 px check on the answer, the proposal list, the review dialog and the invalidation notice; the accessibility tree of the Sidekick panel is saved |
 | Documents and permissions | a new version of an amendment, read after the folder is connected again (and what is shown before that); an agent reads nothing until allowed (an empty result), reads only its folders, sees the amended figure only when it may read both folders, loses a withdrawn folder at once, is refused after it is disconnected; a removed folder is not quoted |
 | Consistency | for every figure, status, value and reasons agree between Sidekick's closest passages, Sidekick with a model, the screen, a connected agent's `knowledge.search` and the export of document answers |
@@ -36,9 +36,15 @@ budget.
   (one entry: C-unauthorized-person, a hosted-only check);
 * the model was `replay` or `live`, never `stub`, and it received no prompt the replay does not hold (`model-prompts-unrecognised.json` is empty);
 * every `live_gate` row used the live local Qwen for its line choices, and every `live_gate_exempt` row made no model call;
-* `AA_MODEL_QWEN_ID` was given (and matches the replay and the live endpoint), and each build id is tied to its binary's pinned sha256
-  (`AA_BUILD_SHA256`, `AA_FAULT_BUILD_SHA256`); the fault test build is a different binary from the production one;
-* P-aggregate passed: per public/pack dataset, zero wrong and the correct count at least the D-A4 baseline (below).
+* `AA_MODEL_QWEN_ID` was given (and matches the replay and the live endpoint);
+* each build is pinned by its own build manifest (`--build-manifest`, `--fault-build-manifest`: the sidecar sha256, commit and version
+  written when it was built; a digest taken from the file under test is a measurement, never a pin): the installed binary matches its
+  manifest, and the fault test build has the production build's commit and version but a different binary;
+* the fixtures are the ones generated in this run (`--fixtures-sha256`; `result.json` records the digest);
+* P-aggregate passed: every dataset the D-A4 baseline names was measured, with zero wrong and the correct count at least its baseline (below).
+
+What a run could not do itself is named in the verdict, never folded into QUALIFIED: `QUALIFIED_EXCEPT_LIVE_GATE` (CI, see below) and
+`QUALIFIED_EXCEPT_HOSTED_CHECKS` (an allow-listed hosted-only row with no hosted run linked through `AA_HOSTED_RESULT_ID`), or both.
 
 ## The model
 
@@ -62,8 +68,9 @@ budget.
   IP literal; the model itself, with no gateway and no fallback). Its `/v1/models` must list only Qwen models. Ports 8010 and 8011, which fall
   back to Grok, are always refused, and redirects are refused. A row counts as answered live only for a 2xx chat completion whose response
   names the Qwen model. `result.json` records the endpoint.
-* `AA_LIVE_GATE=host` (CI): the `live_gate` rows are recorded `HOST-GATE` and not run. The best verdict is then
-  `QUALIFIED_EXCEPT_LIVE_GATE`. The final qualification needs that and a host-runner run with the live endpoint.
+* `AA_LIVE_GATE=host` (CI only: refused unless `GITHUB_ACTIONS=true`): the `live_gate` rows and the rows that depend on them are recorded
+  `HOST-GATE` and not run. The best verdict is then `QUALIFIED_EXCEPT_LIVE_GATE`. The final qualification needs that and a host-runner run
+  with the live endpoint.
 
 The timeout and not_processed rows run on the fault-injection test build: the same source built with
 `REDEVOPS_TEST_FAULT_BUILD=1 packaging/build-sidecar.sh`, passed as `--fault-sidecar <path>` with `--fault-build-id`. It has its own profile,
@@ -83,8 +90,9 @@ identity, not by name (`sealed_guard.py`): a pack or output that is, lies in or 
 firmlink, a link to it or to a folder inside it), checked along the path, along its realpath, and along the real ancestors of the opened
 folder (walked through `..` descriptors, which a race cannot redirect). A pack is read through directory descriptors without following
 links, any file with more than one hard link is refused, and everything is written through descriptors of the output folder and checked
-again afterwards. A missing sealed root, or a filesystem with zero or unstable inode numbers, stops the run (`AA_SEALED_ABSENT_OK=1` only
-where the set cannot exist, as on a CI runner). Packs are named datasets: `--pack NAME=DIR`. A `--pack` that is missing, has no `cases/legal`, or does not
+again afterwards; the output folder itself is made only after its parent passed every check. The sealed root is found from the account's
+own home (the password database), never from `$HOME`. A missing sealed root, or a filesystem with zero or unstable inode numbers, stops the
+run (`AA_SEALED_ABSENT_OK=1` is honoured only on a CI runner, `GITHUB_ACTIONS=true`). Pack names are datasets and may not be reserved words. Packs are named datasets: `--pack NAME=DIR`. A `--pack` that is missing, has no `cases/legal`, or does not
 contribute every one of its cases is refused. `tests/test_installed_facts_fixtures.py` covers these with stand-in folders.
 
 ## Running it
@@ -100,8 +108,10 @@ node packaging/acceptance/installed_facts/facts_ui.mjs --sidecar <installed rede
 installer variant (`installed_facts_mode`). In qualify it also builds the fault-injection test build from the packaging run's commit,
 installs context-runtime at `installed_facts_context_runtime_ref` for the key helper, and takes the replay (`installed_facts_model_replay`,
 `installed_facts_replay_manifest`, `installed_facts_qwen_id`) and the D-A4 baseline (`installed_facts_da4_baseline` and its sha256). The step is
-then a gate, every later step still runs, and a last step fails the job unless the verdict is QUALIFIED_EXCEPT_LIVE_GATE: the live-gate rows
-(and the rows that depend on them) run on the host runners, and the final qualification needs both.
+then a gate (with every pack the baseline names, `installed_facts_packs`; the packaging run's build manifest as the production pin; the
+fixtures digest; `installed_facts_hosted_result_id`), every later step still runs, and a last step fails the job unless the verdict is
+QUALIFIED or QUALIFIED_EXCEPT_ with only LIVE_GATE and HOSTED_CHECKS named: the live-gate rows (and the rows that depend on them) run on
+the host runners, and the final qualification needs both.
 
 ### Remote target (controller protocol)
 

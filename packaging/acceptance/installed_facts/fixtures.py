@@ -30,7 +30,16 @@ SG = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(SG)
 Refused = SG.Refused
 # The sealed blind set: the owner's folder always, plus any added with AA_SEALED_DIRS (os.pathsep-separated); never replaced.
-SEALED = [os.path.join("~", "qualification", "desktop-next", "blind-amendments-v1")] + [p for p in os.environ.get("AA_SEALED_DIRS", "").split(os.pathsep) if p]
+def _owner_home() -> str:
+    """The account's own home folder (the password database), never $HOME: a changed $HOME must not move the sealed set out of view."""
+    try:
+        import pwd
+        return pwd.getpwuid(os.getuid()).pw_dir
+    except (ImportError, KeyError):           # Windows: no password database; the profile folder
+        return os.environ.get("USERPROFILE") or os.path.expanduser("~")
+
+
+SEALED = [os.path.join(_owner_home(), "qualification", "desktop-next", "blind-amendments-v1")] + [p for p in os.environ.get("AA_SEALED_DIRS", "").split(os.pathsep) if p]
 CASE_ID = re.compile(r"^[A-Za-z0-9_-]+$")
 TEST_HOOK = None                      # tests only: called with (stage, path) between a check and the read it guards
 
@@ -122,6 +131,11 @@ GUARD = {
     "A3_Amendment_No_3.txt": amendment(3, "2023-06-15", "The Termination Notice is amended to read 30 days in the Agreement.", ("Linnet Works Ltd", "Tarn Foods plc"), "2021-03-01"),
     "A4_Amendment_No_4.txt": amendment(4, "2023-07-01", "The Late Fee is amended as set out in Schedule 9 for some of the services.", ("Linnet Works Ltd", "Tarn Foods plc"), "2021-03-01"),
 }
+# three model-proposed changes in one family, for decisions raced in parallel pairs
+RACE = {
+    "B0_Master_Services_Agreement.txt": GUARD["B0_Master_Services_Agreement.txt"].replace("Linnet Works Ltd", "Brock Systems Ltd").replace("Tarn Foods plc", "Cray Mills plc"),
+    "A1_Side_Letter.txt": GUARD["A1_Side_Letter.txt"].replace("Linnet Works Ltd", "Brock Systems Ltd").replace("Tarn Foods plc", "Cray Mills plc"),
+}
 Q_ALL = "What Monthly Fee, Late Fee, Warranty Period and Termination Notice apply under the Master Services Agreement?"
 Q_FEE = "What Monthly Fee applies under the Master Services Agreement?"
 Q_FEE_NOTICE = "What Monthly Fee and Termination Notice apply under the Master Services Agreement?"
@@ -153,7 +167,8 @@ GENERATED = [
      "slots": {"monthly fee": {"status": "incomplete", "value": None}}, "lines": [], "reasons_by_model": {"none": ["unread_candidates", "model_not_used"], "negative": ["model_negative"]}},
     {"id": "gen-unread-stale", "files": UNREAD, "question": Q_FEE_NOTICE, "purpose": "a decision on a card that changed since it was shown (stale)",
      "slots": {}, "lines": []},
-    {"id": "gen-unread-race", "files": UNREAD, "question": Q_FEE_NOTICE, "purpose": "two decisions on one proposal at once", "slots": {}, "lines": []},
+    {"id": "gen-unread-race", "files": RACE, "question": "What Monthly Fee, Late Fee and Termination Notice apply under the Master Services Agreement?",
+     "purpose": "decisions raced in parallel pairs (three proposals)", "slots": {}, "lines": [], "race_slots": ["monthly fee", "late fee", "termination notice"]},
     {"id": "gen-guard", "files": GUARD, "question": "What Monthly Fee, Late Fee and Termination Notice apply under the Master Services Agreement?",
      "purpose": "confirming every proposal never makes a conflicted, unresolved or incompletely read figure current", "slots": {}, "lines": [],
      "guarded": {"termination notice": ["conflicted", "unresolved", "incomplete"], "late fee": ["unresolved", "incomplete", "conflicted"]}},
@@ -246,6 +261,8 @@ def _safe_out(guard, out_dir: str) -> str:
 
 
 PACK_NAME = re.compile(r"^[a-z][a-z0-9_-]{0,30}$")
+RESERVED = {"public", "generated", "constructor", "prototype", "hasownproperty", "tostring", "valueof", "isprototypeof", "propertyisenumerable",
+            "tolocalestring", "__proto__", "__defineGetter__", "__definesetter__", "__lookupgetter__", "__lookupsetter__"}
 
 
 def build(out_dir: str, packs: list) -> dict:
@@ -254,8 +271,8 @@ def build(out_dir: str, packs: list) -> dict:
     guard = SG.Guard(SEALED)
     out_dir = _safe_out(guard, out_dir)
     for name, pk in packs:              # every pack is checked before anything is written or removed
-        if not PACK_NAME.match(name) or name in ("public", "generated"):
-            raise Refused(f"refused: pack name {name!r} (lower-case letters, digits, - or _; not public or generated)")
+        if not PACK_NAME.match(name) or name.lower() in RESERVED:
+            raise Refused(f"refused: pack name {name!r} (lower-case letters, digits, - or _; not a reserved name)")
         if not os.path.isdir(pk):
             raise Refused(f"refused: the pack {pk} does not exist or is not a folder")
         guard.check_path(pk, "the pack")

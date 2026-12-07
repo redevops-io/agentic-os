@@ -40,6 +40,9 @@ const SIDECAR = arg('--sidecar'), CONTROLLER = arg('--controller'), FIX = arg('-
 const REPLAY_DIR = arg('--model-replay'); const MODEL_KIND = process.env.AA_MODEL || 'stub';
 const BROWSER = process.env.AA_BROWSER || 'chromium';
 const FAULT_SIDECAR = arg('--fault-sidecar'), BUILD_ID = arg('--build-id', ''), FAULT_BUILD_ID = arg('--fault-build-id', '');
+// each build's identity comes from its own build manifest (packaging/dist/build-manifest.json, written when it was built): the sidecar's sha256,
+// the commit and the app version. A digest computed from the file under test is a measurement, never a pin.
+const BUILD_MANIFEST = arg('--build-manifest'), FAULT_BUILD_MANIFEST = arg('--fault-build-manifest'), FIXTURES_SHA = arg('--fixtures-sha256', '');
 if ((!SIDECAR && !CONTROLLER) || !FIX || !OUT || !['dryrun', 'qualify'].includes(MODE) || !['stub', 'replay', 'live'].includes(MODEL_KIND)) {
   console.error('usage: see the header of facts_ui.mjs'); process.exit(2); }
 fs.mkdirSync(path.join(OUT, 'screens'), { recursive: true });
@@ -51,6 +54,7 @@ const ALLOW = JSON.parse(fs.readFileSync(path.join(HERE, 'qualify_allowlist.json
 const ROWS = JSON.parse(fs.readFileSync(path.join(HERE, 'rows.json'), 'utf8'));
 const LIVE_GATE = ROWS.live_gate || [], LIVE_EXEMPT = ROWS.live_gate_exempt || [], HOST_DEPENDENTS = ROWS.host_gate_dependents || [];
 const HOST_GATE_ONLY = process.env.AA_LIVE_GATE === 'host';        // CI: the live local-Qwen rows run on the host runner, not here
+if (HOST_GATE_ONLY && process.env.GITHUB_ACTIONS !== 'true') { console.error('AA_LIVE_GATE=host is for a CI runner only (GITHUB_ACTIONS=true)'); process.exit(2); }
 
 // ── rows ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 const results = []; const t00 = Date.now(); let shotN = 0;
@@ -124,14 +128,18 @@ const svc = {
   modelUrl(port) { return local ? `http://127.0.0.1:${port}` : (remote && remote.model_host && process.env.AA_MODEL_BIND ? `http://${remote.model_host}:${port}` : null); },
 };
 const builds = { production: { id: BUILD_ID || null }, qualification_fault_variant: { id: FAULT_BUILD_ID || null } };
+const fromManifest = (file) => { if (!file) return null; const m = JSON.parse(fs.readFileSync(file, 'utf8')); const side = ((m.artifacts || {}).sidecar || {});
+  return { sha256: String(side.sha256 || '').toLowerCase() || null, commit: (m.source || {}).commit || null, version: (m.identity || {}).version || null,
+    manifest_sha256: createHash('sha256').update(fs.readFileSync(file)).digest('hex') }; };
+builds.production.pinned = fromManifest(BUILD_MANIFEST); builds.qualification_fault_variant.pinned = fromManifest(FAULT_BUILD_MANIFEST);
 const sha256File = (f) => { try { return createHash('sha256').update(fs.readFileSync(f)).digest('hex'); } catch { return null; } };
 // what the build itself says it is (its /api/version where it has one, else the version line it prints), with the binary's digest
 const describeBuild = async (which, bin) => { const b = builds[which];
   const envV = which === 'production' ? process.env.AA_APP_VERSION : process.env.AA_FAULT_APP_VERSION; if (envV) b.app_version = envV;   // from the package (Info.plist, dpkg, ProductVersion)
   if (local && bin) b.sha256 = sha256File(bin); else if (remote) { b.sha256 = remote.sha256 || null; b.app_version = remote.version || null; }
   try { const v = await raw('/api/version'); if (v.status === 200 && v.json) b.app_version = v.json.version || JSON.stringify(v.json).slice(0, 120); } catch { }   // outside the page: a 404 here is not the app's
-  const pinSha = String((which === 'production' ? process.env.AA_BUILD_SHA256 : process.env.AA_FAULT_BUILD_SHA256) || '').toLowerCase(); b.sha256_pinned = pinSha || null;
-  if (pinSha) assert(b.sha256 === pinSha, `${which}: the binary (${b.sha256}) is not the build ${b.id} (${pinSha})`);
+  const pinSha = (b.pinned || {}).sha256 || null; b.sha256_pinned = pinSha;
+  if (pinSha) assert(b.sha256 === pinSha, `${which}: the binary (${b.sha256}) is not the build ${b.id} its manifest names (${pinSha})`);
   if (!b.app_version) { const m = (svcLog || '').match(/(?:agentic[- ]os|version)[^\n]{0,40}?(\d+\.\d+\.\d+[\w.+-]*)/i); b.app_version = m ? m[1] : null; } };
 const killChild = () => { if (proc && proc.exitCode === null) { stopping = true; try { proc.kill(); } catch { } } };
 process.on('exit', killChild);
@@ -234,7 +242,9 @@ const lineStatuses = (cites) => { const out = []; for (const c of cites || []) {
   const parts = String(c.passage || '').split(/\n[ \t]*\n/).filter((s) => s.trim() && s.trim() !== '[...]'); (c.lines || []).forEach((id, i) => out.push([parts[i] || '', st[id] || [], false])); } return out; };
 const sameView = (a, b) => a && b && a.status === b.status && a.value === b.value && JSON.stringify(a.reasons) === JSON.stringify(b.reasons);
 
-const manifest = JSON.parse(fs.readFileSync(path.join(FIX, 'fixtures.json'), 'utf8'));
+const fixturesBytes = fs.readFileSync(path.join(FIX, 'fixtures.json')); const FIXTURES_DIGEST = createHash('sha256').update(fixturesBytes).digest('hex');
+if (FIXTURES_SHA && FIXTURES_SHA.toLowerCase() !== FIXTURES_DIGEST) { console.error(`fixtures.json is not the one generated in this run (${FIXTURES_DIGEST} vs ${FIXTURES_SHA})`); process.exit(2); }
+const manifest = JSON.parse(fixturesBytes.toString('utf8'));
 const fixtures = manifest.fixtures; const byId = Object.fromEntries(fixtures.map((f) => [f.id, f]));
 const sourceIds = {};
 const register = async (fid) => { const loc = svc.docsRoot() + svc.sep() + fid;
@@ -400,17 +410,19 @@ try {
     const { outcome, current } = outcomeOf(f, v);
     caseOutcomes[f.id] = { kind: f.expect_kind, outcome, current: current.map(([k, x]) => `${k}=${x.value}`) };
     assert(outcome !== 'wrong', `wrong: ${JSON.stringify(current)} (expected ${f.figures.map((g) => g.value).join(', ') || 'nothing current'})`); return outcome; });
-  await check('P-aggregate', 'status', 'per public/pack dataset: zero wrong, abstain cases show nothing current, and the correct count at least the D-A4 baseline (no regression)', async () => {
+  await check('P-aggregate', 'status', 'every dataset the D-A4 baseline names is measured: zero wrong, abstain cases show nothing current, and the correct count at least its baseline (no regression)', async () => {
     needFacts(); const cases = fixtures.filter((x) => x.kind !== 'generated'); assert(Object.keys(caseOutcomes).length === cases.length, 'not every case recorded an outcome');
-    const per = {}; for (const f of cases) { const d = per[f.dataset || f.kind] ||= { correct: 0, wrong: 0, withheld: 0, abstained: 0 }; d[caseOutcomes[f.id].outcome]++; }
-    const n = (k) => Object.values(per).reduce((a, d) => a + d[k], 0);
-    evidence.case_outcomes = { correct: n('correct'), wrong: n('wrong'), withheld: n('withheld'), abstained: n('abstained'), per_dataset: per, cases: caseOutcomes };
-    assert(n('wrong') === 0, `${n('wrong')} wrong`);
+    const per = new Map(); for (const f of cases) { const ds = f.dataset || f.kind; if (!per.has(ds)) per.set(ds, { correct: 0, wrong: 0, withheld: 0, abstained: 0 }); per.get(ds)[caseOutcomes[f.id].outcome]++; }
+    const n = (k) => [...per.values()].reduce((a, d) => a + d[k], 0);
+    evidence.case_outcomes = { correct: n('correct'), wrong: n('wrong'), withheld: n('withheld'), abstained: n('abstained'), per_dataset: Object.fromEntries(per), cases: caseOutcomes };
     const file = process.env.AA_DA4_BASELINE || '', pin = (process.env.AA_DA4_BASELINE_SHA256 || '').toLowerCase();
     const bytes = file && fs.existsSync(file) ? fs.readFileSync(file) : null;
-    const errs = coverageErrors(per, bytes, pin, (b) => createHash('sha256').update(b).digest('hex'));
-    const base = errs.length ? { datasets: {} } : JSON.parse(bytes.toString('utf8')); evidence.da4_baseline = { file: file ? path.basename(file) : null, sha256: pin || null, heads: base.heads || base.head_shas || null };
-    assert(!errs.length, errs.join('; ')); return Object.entries(per).map(([ds, d]) => `${ds} ${d.correct}/${(base.datasets[ds] || {}).correct}`).join(', ') + '; wrong 0'; });
+    const errs = coverageErrors(per, bytes, pin, (b) => createHash('sha256').update(b).digest('hex'), ROWS.da4_baseline_sha256);
+    let base = { datasets: {} }; if (!errs.length) base = JSON.parse(bytes.toString('utf8'));
+    const missing = Object.keys(base.datasets || {}).filter((ds) => !(manifest.datasets || []).includes(ds)); if (missing.length) errs.push('fixtures built without the baseline datasets: ' + missing.join(','));
+    evidence.da4_baseline = { file: file ? path.basename(file) : null, sha256: pin || null, committed: ROWS.da4_baseline_sha256 || null, heads: base.heads || base.head_shas || null };
+    assert(n('wrong') === 0 && !errs.length, [n('wrong') ? `${n('wrong')} wrong` : '', ...errs].filter(Boolean).join('; '));
+    return [...per].map(([ds, d]) => `${ds} ${d.correct}/${base.datasets[ds].correct}`).join(', ') + '; wrong 0'; });
 
   // ── R: every incomplete-analysis reason ───────────────────────────────────────────────────────────────────────────────────────
   const reasonRow = async (f, mm, reasons) => {
@@ -501,17 +513,41 @@ try {
     const recs = await recordsFor(slot); assert(recs.some((x) => x.candidate_ref === cand && x.decision === 'reject'), 'no reject record');
     const r = await ask(byId['gen-unread'].question); await shot('rejected'); const label = String(card.slot || '').toLowerCase(); const x = view(factsOf(r))[label];
     assert(x && x.status !== 'in_force' && !x.value, `after reject ${label}: ${JSON.stringify(x)}`); return JSON.stringify(x); });
-  await check('C-concurrent', 'confirmation', 'two decisions on one proposal at once: exactly one is recorded, the other refused', async () => {
-    needConfirm(); needProposals(); rowCtx.expected.push(/fact-candidate\/decision$/); const c = await openReview('gen-unread-race');
-    const [a, b] = await Promise.all(['confirm', 'reject'].map((d) => api('POST', R_DECIDE, decisionBody(c, d))));
-    const lost = a.status === 200 ? b : a; assert([a.status, b.status].sort().join() === '200,409' && ['already_decided', 'stale'].includes(refusal(lost)), `statuses ${a.status} ${b.status} ${refusal(lost)}`);
-    const recs = (await recordsFor(c.slot)).filter((x) => x.candidate_ref === c.candidate); assert(recs.length === 1, `${recs.length} records for one proposal`); await modelOff(); return `${a.status}/${b.status}`; });
+  await check('C-concurrent', 'confirmation', 'decisions raced in parallel pairs (one barrier): exactly one winner per proposal, the loser already_decided (stale only if the resolution changed)', async () => {
+    needConfirm(); needProposals(); rowCtx.expected.push(/fact-candidate\/decision$/, /fact-candidate\?/); const f = byId['gen-unread-race'];
+    const first = await openReview(f.id); const facts = factsOf(first.reply) || []; const pairs = [];
+    for (const fact of facts) for (const pr of (fact.confirmation || {}).proposed || []) {
+      const q = new URLSearchParams({ project: 'main', slot: fact.slot_ref, candidate: pr.ref, fact_ref: fact.fact_ref, resolution_version: fact.resolution_version });
+      const card = await api('GET', `${R_CARD}?${q}`); assert(card.status === 200, 'card ' + card.status); pairs.push({ slot: fact.slot_ref, candidate: pr.ref, card: card.json, label: String(fact.slot).toLowerCase() }); }
+    const slots = new Set(pairs.map((x) => x.label)); for (const want of f.race_slots) assert(slots.has(want), `no proposal for ${want}: the race fixture does not exercise it`);
+    // the barrier: every request of every pair is built first and started in one turn of the page's event loop
+    const bodies = pairs.flatMap((c) => ['confirm', 'reject'].map((d) => decisionBody(c, d)));
+    const outs = await p.evaluate(async ([route, bs]) => { const go = bs.map((b) => () => fetch(route, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) }));
+      const rs = await Promise.all(go.map((g) => g())); return Promise.all(rs.map(async (r) => ({ status: r.status, json: await r.json().catch(() => null) }))); }, [R_DECIDE, bodies]);
+    const errs = [];
+    for (let k = 0; k < pairs.length; k++) { const [a, b] = [outs[2 * k], outs[2 * k + 1]]; const won = [a, b].filter((x) => x.status === 200), lost = [a, b].filter((x) => x.status !== 200);
+      if (won.length !== 1 || lost.length !== 1 || lost[0].status !== 409) { errs.push(`${pairs[k].label}: ${a.status}/${b.status}`); continue; }
+      const recs = (await recordsFor(pairs[k].slot)).filter((x) => x.candidate_ref === pairs[k].candidate); if (recs.length !== 1) errs.push(`${pairs[k].label}: ${recs.length} records`);
+      const code = refusal(lost[0]); const changed = recs[0] && recs[0].resolution_version !== recs[0].decided_at_resolution_version;
+      if (!(code === 'already_decided' || (code === 'stale' && changed))) errs.push(`${pairs[k].label}: the loser got ${code}${code === 'stale' ? ' without a changed resolution' : ''}`); }
+    await modelOff(); assert(!errs.length, errs.join('; ')); return `${pairs.length} pairs, one winner each`; });
   await check('C-guard', 'confirmation', 'confirming every proposal never makes a conflicted, unresolved or incompletely read figure current', async () => {
     needConfirm(); needProposals(); const f = byId['gen-guard']; await use([f.id]); await modelOn(); const pre = view(factsOf(await ask(f.question)));
     for (const [slot, kinds] of Object.entries(f.guarded)) assert(pre[slot] && kinds.includes(pre[slot].status), `${slot} is ${pre[slot] && pre[slot].status} before any confirmation, not one of ${kinds}: the fixture does not exercise the guard`);
-    let n = 0; for (; n < 8; n++) { const btn = sk().getByRole('button', { name: 'Review to confirm or reject' }); if (!(await btn.count())) break; await btn.first().click();
-      await sk().getByRole('button', { name: 'Confirm this proposal' }).waitFor({ timeout: 15000 }); const d = await decideClick('Confirm this proposal'); assert(d.status === 200, 'confirm ' + d.status); }
-    assert(n > 0, 'no proposal was offered in the guarded family'); const post = view(factsOf(await ask(f.question))); await shot('guard'); const errs = [];
+    const confirmedSlots = new Map(); let n = 0;
+    for (; n < 8; n++) { const btn = sk().getByRole('button', { name: 'Review to confirm or reject' }); if (!(await btn.count())) break;
+      const [cr] = await Promise.all([p.waitForResponse((x) => x.url().includes(R_CARD + '?') && x.request().method() === 'GET', { timeout: 30000 }), btn.first().click()]); const card = await cr.json();
+      await sk().getByRole('button', { name: 'Confirm this proposal' }).waitFor({ timeout: 15000 }); const d = await decideClick('Confirm this proposal'); assert(d.status === 200, 'confirm ' + d.status);
+      const label = String(card.slot || '').toLowerCase(); confirmedSlots.set(label, (confirmedSlots.get(label) || 0) + 1); }
+    // every guarded slot: confirmed at least once, or the app declined explicitly (its card says it may not be decided, with the reason)
+    const unconfirmed = Object.keys(f.guarded).filter((sl) => !confirmedSlots.has(sl)); const declined = {};
+    for (const sl of unconfirmed) { const fact = (factsOf(await ask(f.question)) || []).find((x) => String(x.slot).toLowerCase() === sl);
+      const pr = fact && ((fact.confirmation || {}).proposed || [])[0]; if (!pr) continue;
+      const q = new URLSearchParams({ project: 'main', slot: fact.slot_ref, candidate: pr.ref, fact_ref: fact.fact_ref, resolution_version: fact.resolution_version });
+      rowCtx.expected.push(/fact-candidate\?/); const card = await api('GET', `${R_CARD}?${q}`);
+      if ((card.status === 200 && card.json.can_decide === false) || (card.status >= 400 && refusal(card))) declined[sl] = card.status === 200 ? 'can_decide false' : refusal(card); }
+    const notExercised = unconfirmed.filter((sl) => !declined[sl]); assert(!notExercised.length, `no confirmation and no explicit decline for: ${notExercised.join(', ')}`);
+    evidence.guard = { confirmed: Object.fromEntries(confirmedSlots), declined }; const post = view(factsOf(await ask(f.question))); await shot('guard'); const errs = [];
     for (const [slot, kinds] of Object.entries(f.guarded)) { const a = pre[slot], b = post[slot]; if (!a || !b) { errs.push(`${slot} missing`); continue; }
       if (kinds.includes(a.status) && (b.status === 'in_force' || b.value)) errs.push(`${slot}: ${a.status} became ${b.status} ${b.value}`); }
     await modelOff(); assert(!errs.length, errs.join('; ')); return `${n} confirmed; ` + JSON.stringify(post).slice(0, 160); });
@@ -597,6 +633,9 @@ try {
     try { await svc.stop(); const fu = await svc.start({}, 'fault'); await open(fu); for (const k of Object.keys(sourceIds)) delete sourceIds[k]; svc.push(path.join(FIX, 'folders'));
       await describeBuild('qualification_fault_variant', FAULT_SIDECAR);
       const pb = builds.production.sha256, fb = builds.qualification_fault_variant.sha256; assert(pb && fb && pb !== fb, `the fault build is not a different binary (${fb} vs ${pb})`);
+      const pp = builds.production.pinned, fp = builds.qualification_fault_variant.pinned;
+      assert(pp && fp && pp.commit && pp.commit === fp.commit && (!pp.version || !fp.version || pp.version === fp.version),
+        `the fault build is not the production build's source apart from the fault flag (commit ${fp && fp.commit} vs ${pp && pp.commit}, version ${fp && fp.version} vs ${pp && pp.version})`);
       const set = await api('POST', R_FAULTS, { faults: [rs] }); assert(set.status === 200 && (set.json.faults || []).includes(rs), 'the fault was not set: ' + set.status + ' ' + JSON.stringify(set.json));
       await use([first.id]); const r = await ask(first.question); await shot('reason-' + rs); const v = view(factsOf(r)); assert(Object.keys(v).length, 'no figure in the reply');
       for (const [slot, x] of Object.entries(v)) assert(!x.value && x.status === 'incomplete' && x.reasons.includes(rs), `${slot}: ${JSON.stringify(x)}`);
@@ -645,12 +684,17 @@ async function finalize() {
     const exemptUsed = results.filter((r) => LIVE_EXEMPT.includes(r.id) && r.status === 'PASS' && r.model !== 'none').map((r) => r.id);
     if (exemptUsed.length) reasons.push('rows listed as making no model call made one: ' + exemptUsed.join(','));
     if (['replay', 'live'].includes(MODEL_KIND) && !process.env.AA_MODEL_QWEN_ID) reasons.push('AA_MODEL_QWEN_ID not set');
-    for (const [k, b] of Object.entries(builds)) if (b.id && (!b.sha256 || b.sha256 !== b.sha256_pinned)) reasons.push(`${k}: build id not tied to a pinned binary sha256`);
+    for (const [k, b] of Object.entries(builds)) if (b.id && (!b.sha256 || b.sha256 !== b.sha256_pinned)) reasons.push(`${k}: build id not tied to the sha256 its build manifest names`);
+    if (!BUILD_MANIFEST) reasons.push('no --build-manifest'); if (!FIXTURES_SHA) reasons.push('no --fixtures-sha256 (the digest of the fixtures generated in this run)');
     if (hostGate.length && !HOST_GATE_ONLY) reasons.push('host-gate rows outside a CI run'); }
   // CI (AA_LIVE_GATE=host) can at most say QUALIFIED_EXCEPT_LIVE_GATE: the final qualification also needs the host runner's live gate
-  const verdict = MODE === 'qualify' ? (reasons.length ? 'NOT QUALIFIED' : hostGate.length ? 'QUALIFIED_EXCEPT_LIVE_GATE' : 'QUALIFIED') : (mechanicsFail === 0 && !missing.filter((id) => /^(M-0[1-5]|P-st|P-reg|A-|D-)/.test(id)).length ? 'MECHANICS OK' : 'MECHANICS FAILED');
+  // what this run could not do itself is named in the verdict, never folded into QUALIFIED: the live gate (CI) and the hosted-only checks
+  const hostedRows = results.filter((r) => r.status === 'UNSUPPORTED' && ALLOW.some((a) => a.id === r.id && a.reason === r.detail && a.covered_by)).map((r) => r.id);
+  const hostedId = process.env.AA_HOSTED_RESULT_ID || '';
+  const except = [...(hostGate.length ? ['LIVE_GATE'] : []), ...(hostedRows.length && !hostedId ? ['HOSTED_CHECKS'] : [])];
+  const verdict = MODE === 'qualify' ? (reasons.length ? 'NOT QUALIFIED' : except.length ? 'QUALIFIED_EXCEPT_' + except.join('_AND_') : 'QUALIFIED') : (mechanicsFail === 0 && !missing.filter((id) => /^(M-0[1-5]|P-st|P-reg|A-|D-)/.test(id)).length ? 'MECHANICS OK' : 'MECHANICS FAILED');
   const summary = { schema: 'aos.installed-facts-result/v2', mode: MODE, verdict, why: reasons, model: MODEL_KIND,
-    builds, host_gate_rows: hostGate, live_endpoint: evidence.live_endpoint || null, platform: `${os.platform()} ${os.arch()} ${os.release()}`, browser: BROWSER, node: process.version,
+    builds, host_gate_rows: hostGate, hosted_checks: { rows: hostedRows, hosted_result_id: hostedId || null }, fixtures_sha256: FIXTURES_DIGEST, fixtures_sha256_expected: FIXTURES_SHA || null, live_endpoint: evidence.live_endpoint || null, platform: `${os.platform()} ${os.arch()} ${os.release()}`, browser: BROWSER, node: process.version,
     target: local ? { sidecar: SIDECAR } : { controller: true }, features, seconds: Math.round((Date.now() - t00) / 1000), missing_rows: missing, unsupported_not_allowed: badUnsupported,
     case_outcomes: evidence.case_outcomes ? { correct: evidence.case_outcomes.correct, wrong: evidence.case_outcomes.wrong, withheld: evidence.case_outcomes.withheld, abstained: evidence.case_outcomes.abstained } : null,
     pass: count('PASS'), fail: count('FAIL'), absent: count('ABSENT'), unsupported: count('UNSUPPORTED'), host_gate: count('HOST-GATE'), screenshots: shotN, model_calls: model.calls, errors: { failed, console: consoleErrors }, evidence, results };
@@ -658,6 +702,6 @@ async function finalize() {
   console.log(`\nINSTALLED FACTS (${MODE}, model ${MODEL_KIND}): ${verdict}  host-gate ${summary.host_gate}  pass ${summary.pass}  fail ${summary.fail}  absent ${summary.absent}  unsupported ${summary.unsupported}  missing ${missing.length}  screenshots ${shotN}${reasons.length ? '  | ' + reasons.join('; ') : ''}`);
   if (local && home) for (const h of [home, faultHome]) try { fs.rmSync(h, { recursive: true, force: true }); } catch { }
   if (keyProc) try { keyProc.stdin.end(); } catch { }
-  process.exitCode = MODE === 'qualify' ? (['QUALIFIED', 'QUALIFIED_EXCEPT_LIVE_GATE'].includes(verdict) ? 0 : 1) : (verdict === 'MECHANICS OK' ? 0 : 1);
+  process.exitCode = MODE === 'qualify' ? (verdict.startsWith('QUALIFIED') ? 0 : 1) : (verdict === 'MECHANICS OK' ? 0 : 1);
   process.exit(process.exitCode);
 }

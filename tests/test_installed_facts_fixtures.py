@@ -227,6 +227,7 @@ def test_an_ancestor_swapped_after_the_name_checks_is_caught_by_the_descriptor_w
 
 
 def test_a_missing_sealed_root_stops_the_run_unless_its_absence_is_declared(fx, tmp_path, monkeypatch):
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
     monkeypatch.setattr(fx, "SEALED", [str(tmp_path / "gone")])
     monkeypatch.delenv("AA_SEALED_ABSENT_OK", raising=False)
     with pytest.raises(fx.Refused, match="missing"):
@@ -260,3 +261,41 @@ def test_packs_are_named_datasets(fx, tmp_path):
     for bad in ("public", "Pack", "../x"):
         with pytest.raises(fx.Refused):
             fx.build(str(_out(tmp_path, f"b{abs(hash(bad))}")), [(bad, str(pack))])
+
+
+# ── fourth review ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX password database")
+def test_the_sealed_root_comes_from_the_account_not_from_home(monkeypatch, tmp_path):
+    import pwd
+    monkeypatch.setenv("HOME", str(tmp_path / "elsewhere"))
+    mod = _load()
+    assert mod.SEALED[0] == os.path.join(pwd.getpwuid(os.getuid()).pw_dir, "qualification", "desktop-next", "blind-amendments-v1")
+
+
+def test_absence_is_honoured_only_on_a_ci_runner(fx, tmp_path, monkeypatch):
+    monkeypatch.setattr(fx, "SEALED", [str(tmp_path / "gone")])
+    monkeypatch.setenv("AA_SEALED_ABSENT_OK", "1")
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    with pytest.raises(fx.Refused, match="missing"):
+        fx.build(str(_out(tmp_path, "a")), [])
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    fx.build(str(_out(tmp_path, "b")), [])
+
+
+def test_a_refused_output_creates_nothing(fx, tmp_path):
+    inside = fx.sealed_dir / "new-out"
+    with pytest.raises(fx.Refused):
+        fx.build(str(inside), [])
+    assert not inside.exists()
+    lnk = tmp_path / "lnk2"
+    lnk.symlink_to(fx.sealed_dir, target_is_directory=True)
+    with pytest.raises(fx.Refused):
+        fx.build(str(lnk / "made-through-a-link"), [])
+    assert not (fx.sealed_dir / "made-through-a-link").exists()
+
+
+@pytest.mark.parametrize("name", ["constructor", "prototype", "hasownproperty", "tostring", "public", "generated"])
+def test_reserved_pack_names_are_refused(fx, tmp_path, name):
+    pack = _pack(tmp_path / "packs" / "p", "L90")
+    with pytest.raises(fx.Refused):
+        fx.build(str(_out(tmp_path)), [(name, str(pack))])

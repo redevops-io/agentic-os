@@ -52,7 +52,15 @@ on:
         required: false
         default: ""
       installed_facts_da4_baseline_sha256:
-        description: "qualify only: the pinned sha256 of that baseline file"
+        description: "qualify only: the pinned sha256 of that baseline file (must equal the digest committed in installed_facts/rows.json)"
+        required: false
+        default: ""
+      installed_facts_packs:
+        description: "qualify only: NAME=DIR,... (dirs in this checkout) for every pack dataset the D-A4 baseline names; a missing one fails the gate"
+        required: false
+        default: ""
+      installed_facts_hosted_result_id:
+        description: "qualify only: the id of the hosted run's result that covers the hosted-only checks; without it the verdict names HOSTED_CHECKS"
         required: false
         default: ""
 permissions:
@@ -348,10 +356,12 @@ jobs:
           (cd "$RUNNER_TEMP/fault-src" && pip install --quiet uv && bash packaging/build-wheelhouse.sh && REDEVOPS_TEST_FAULT_BUILD=1 bash packaging/build-sidecar.sh)
           S="$(ls "$RUNNER_TEMP"/fault-src/packaging/dist/redevops-sidecar* | head -1)"; [ -x "$S" ] || { echo "no fault test build"; exit 1; }
           echo "FAULT_SIDECAR=$S" >> "$GITHUB_ENV"; echo "FAULT_BUILD_ID=test-build-$HEAD_SHA" >> "$GITHUB_ENV"
-          echo "FAULT_SHA=$( (sha256sum "$S" 2>/dev/null || shasum -a 256 "$S") | cut -d' ' -f1)" >> "$GITHUB_ENV"
-          echo "PROD_SHA=$( (sha256sum "$SIDECAR" 2>/dev/null || shasum -a 256 "$SIDECAR") | cut -d' ' -f1)" >> "$GITHUB_ENV"
+          # each build's identity is its own build manifest (written when it was built), not a digest of the file under test
+          echo "FAULT_MANIFEST=$RUNNER_TEMP/fault-src/packaging/dist/build-manifest.json" >> "$GITHUB_ENV"
+          PM="$(find "$GITHUB_WORKSPACE/cand" -path '*packaging/dist/build-manifest.json' | head -1)"; [ -n "$PM" ] || { echo "the packaging run has no build manifest"; exit 1; }
+          echo "PROD_MANIFEST=$PM" >> "$GITHUB_ENV"
           # P5's request_key, pinned to the commit named in the dispatch
-          [ -n "$CR_REF" ] || { echo "installed_facts_context_runtime_ref is required in qualify"; exit 1; }
+          echo "$CR_REF" | grep -Eq '^[0-9a-f]{40}$' || { echo "installed_facts_context_runtime_ref must be a 40-character commit sha"; exit 1; }
           python -m venv "$RUNNER_TEMP/keyhelper"; KPY="$RUNNER_TEMP/keyhelper/bin/python"; [ -x "$KPY" ] || KPY="$RUNNER_TEMP/keyhelper/Scripts/python.exe"
           "$KPY" -m pip install --quiet "context-runtime @ git+https://github.com/redevops-io/context-runtime.git@$CR_REF"
           "$KPY" -I packaging/acceptance/installed_facts/key_helper.py --name
@@ -373,15 +383,21 @@ jobs:
           AA_MODEL_QWEN_ID: ${{ inputs.installed_facts_qwen_id }}
           AA_DA4_BASELINE: ${{ inputs.installed_facts_da4_baseline }}
           AA_DA4_BASELINE_SHA256: ${{ inputs.installed_facts_da4_baseline_sha256 }}
+          FACTS_PACKS: ${{ inputs.installed_facts_packs }}
+          AA_HOSTED_RESULT_ID: ${{ inputs.installed_facts_hosted_result_id }}
           # a CI runner has no sealed blind set (it exists only on the owner's machine): the guard is told so explicitly
           AA_SEALED_ABSENT_OK: "1"
           # the live local-Qwen rows run on the host runner (hosts/README in the qualification record); here they are HOST-GATE
           AA_LIVE_GATE: host
         run: |
-          python packaging/acceptance/installed_facts/fixtures.py installed-facts-fixtures
+          PACKS=(); IFS=',' read -ra PP <<< "${FACTS_PACKS:-}"; for x in "${PP[@]}"; do [ -n "$x" ] && PACKS+=(--pack "$x"); done
+          python packaging/acceptance/installed_facts/fixtures.py installed-facts-fixtures "${PACKS[@]}"
+          FIX_SHA="$( (sha256sum installed-facts-fixtures/fixtures.json 2>/dev/null || shasum -a 256 installed-facts-fixtures/fixtures.json) | cut -d' ' -f1)"
           set --
           if [ -n "$FACTS_REPLAY" ]; then export AA_MODEL=replay AA_PYTHON="${KEY_PY:-}"; set -- "$@" --model-replay "$FACTS_REPLAY"; else export AA_MODEL=stub; fi
-          if [ -n "${FAULT_SIDECAR:-}" ]; then export AA_FAULT_BUILD_SHA256="$FAULT_SHA" AA_BUILD_SHA256="$PROD_SHA"; set -- "$@" --fault-sidecar "$FAULT_SIDECAR" --fault-build-id "$FAULT_BUILD_ID"; fi
+          if [ -n "${PROD_MANIFEST:-}" ]; then set -- "$@" --build-manifest "$PROD_MANIFEST"; fi
+          if [ -n "${FAULT_SIDECAR:-}" ]; then set -- "$@" --fault-sidecar "$FAULT_SIDECAR" --fault-build-id "$FAULT_BUILD_ID" --fault-build-manifest "$FAULT_MANIFEST"; fi
+          set -- "$@" --fixtures-sha256 "$FIX_SHA"
           node packaging/acceptance/installed_facts/facts_ui.mjs --sidecar "$SIDECAR" --fixtures installed-facts-fixtures --out installed-facts-evidence --mode "$FACTS_MODE" --build-id "$FACTS_BUILD" "$@"
       - name: macOS - the same open-screen run in WebKit
         if: always() && (runner.os == 'macOS')
@@ -596,7 +612,8 @@ jobs:
           print("installed facts verdict:", v)
           # CI runs every row but the live local-Qwen gate (HOST-GATE): the most it can say is QUALIFIED_EXCEPT_LIVE_GATE. The final
           # qualification needs this AND the host runner's live gate.
-          sys.exit(0 if v in ("QUALIFIED", "QUALIFIED_EXCEPT_LIVE_GATE") else 1)
+          ok = v == "QUALIFIED" or (v.startswith("QUALIFIED_EXCEPT_") and set(v[len("QUALIFIED_EXCEPT_"):].split("_AND_")) <= {"LIVE_GATE", "HOSTED_CHECKS"})
+          sys.exit(0 if ok else 1)
           PY
   upgrade:
     name: upgrade ${{ matrix.variant.name }} from ${{ matrix.from }}
