@@ -17,14 +17,14 @@ dependencies = [
     # agentic_os/knowledge/facts.py renders, plus random credential grant handles and a registry that refuses a silent overwrite.
     # INTERIM (do not release): the commit of runtime-contracts PR #55 (FactDecision, the resolution response envelope and the shared
     # consumer validator `present`), until #55 is tagged. packaging/git-pins.json marks it unreleased; verify-pins.py says so.
-    "runtime-contracts @ git+https://github.com/redevops-io/runtime-contracts.git@45522fe18a86b421df6286043533f70292c97048",
+    "runtime-contracts @ git+https://github.com/redevops-io/runtime-contracts.git@deba019c82ef624dd016fc5c7d8df572577843ce",
     # The generic experience→lesson Learn engine ("a correction is not a rule"), consumed by
     # agentic_os.projects.workflow_learning. Pinned by tag like the other contracts — a branch can be
     # rebased under a consumer, and a contract that moves silently is not a contract. v0.1.13 is the
     # clean forward line carrying the learn contract (above the stray v0.1.11/v0.1.12). v0.1.23 pins
-    # runtime-contracts v0.3.19 (kept equal to the pin above: an exact mismatch makes pip reject the resolve). v0.1.25 pins the same
+    # runtime-contracts v0.3.19 (kept equal to the pin above: an exact mismatch makes pip reject the resolve). v0.1.27 pins the same
     # interim runtime-contracts commit (PR #55) as above.
-    "discovery-runtime @ git+https://github.com/redevops-io/discovery-runtime.git@v0.1.25",
+    "discovery-runtime @ git+https://github.com/redevops-io/discovery-runtime.git@v0.1.27",
     # The domain-neutral learn/teach-next primitive, shared with learnerbot.ai. `agentic_os.
     # knowledge_frontier` re-exports it; the apps-stack adapter stays in priority_engine.
     "knowledge-frontier @ git+https://github.com/redevops-io/knowledge-frontier.git@v0.2.1",
