@@ -120,7 +120,7 @@ const builds = { production: { id: BUILD_ID || null }, qualification_fault_varia
 const sha256File = (f) => { try { return createHash('sha256').update(fs.readFileSync(f)).digest('hex'); } catch { return null; } };
 // what the build itself says it is (its /api/version where it has one, else the version line it prints), with the binary's digest
 const describeBuild = async (which, bin) => { const b = builds[which]; if (local && bin) b.sha256 = sha256File(bin); else if (remote) { b.sha256 = remote.sha256 || null; b.app_version = remote.version || null; }
-  try { const v = await api('GET', '/api/version'); if (v.status === 200 && v.json) b.app_version = v.json.version || JSON.stringify(v.json).slice(0, 120); } catch { }
+  try { const v = await raw('/api/version'); if (v.status === 200 && v.json) b.app_version = v.json.version || JSON.stringify(v.json).slice(0, 120); } catch { }   // outside the page: a 404 here is not the app's
   if (!b.app_version) { const m = (svcLog || '').match(/(?:agentic[- ]os|version)[^\n]{0,40}?(\d+\.\d+\.\d+[\w.+-]*)/i); b.app_version = m ? m[1] : null; } };
 const killChild = () => { if (proc && proc.exitCode === null) { stopping = true; try { proc.kill(); } catch { } } };
 process.on('exit', killChild);
@@ -176,7 +176,7 @@ const open = async (url) => {
   origin = new URL(url).origin;
   // only the current page counts, and nothing while the service is deliberately down (a page from before a restart still polls the old session)
   const pg = p, at = origin; const live = () => pg === p && !svcDown;
-  pg.on('console', (m) => { if (live() && m.type() === 'error') consoleErrors.push(m.text().slice(0, 200)); });
+  pg.on('console', (m) => { if (live() && m.type() === 'error') { const l = m.location() || {}; consoleErrors.push((m.text().slice(0, 200) + (l.url ? ` [${l.url.replace(at, '')}]` : '')).slice(0, 300)); } });
   pg.on('pageerror', (e) => { if (live()) consoleErrors.push('pageerror: ' + String(e).slice(0, 200)); });
   pg.on('response', (r) => { if (live() && r.status() >= 500 && r.url().startsWith(at)) failed.push(r.status() + ' ' + new URL(r.url()).pathname); });
   pg.on('requestfailed', (r) => { if (live() && r.url().startsWith(at) && !/aborted/i.test(r.failure()?.errorText || '')) failed.push('request failed ' + new URL(r.url()).pathname + ' ' + (r.failure()?.errorText || '')); });
