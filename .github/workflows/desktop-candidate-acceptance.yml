@@ -35,6 +35,10 @@ on:
         description: "qualify only: directory (in this checkout) of the recorded, sanitized model responses the model rows replay (installed_facts README); without it qualify fails"
         required: false
         default: ""
+      installed_facts_fault_run_id:
+        description: "qualify only: native-packaging run of the qualification build variant (the same app with the compiled-in fault flag); without it the timeout / not_processed rows are UNSUPPORTED and qualify fails"
+        required: false
+        default: ""
 permissions:
   contents: read
   actions: read
@@ -310,10 +314,31 @@ jobs:
         run: node packaging/acceptance/capture_ui.mjs "$SIDECAR" capture_ui_result.json capture-evidence
       # Contract figures (statuses, analysis reasons, provenance, confirmation, themes, narrow window, accessibility, restart, document
       # updates, revocation, consistency between consumers) on the installed candidate. Not in required_gates.json until P3a/P3b/P5 are in
-      # the build; continue-on-error keeps the later steps running, and the result file is uploaded with the rest.
+      # the build. dryrun: continue-on-error. qualify: a gate; every later step still runs (always()), and the last step fails the job
+      # unless the verdict is QUALIFIED_EXCEPT_LIVE_GATE (CI) - the live local-Qwen rows run on the host runner, and the final
+      # qualification needs both.
+      - name: Contract figures - the qualification build variant (compiled-in fault flag), unpacked without installing it
+        id: installed-facts-fault
+        if: inputs.installed_facts_mode == 'qualify' && inputs.installed_facts_fault_run_id != ''
+        shell: bash
+        env:
+          FAULT_RUN: ${{ inputs.installed_facts_fault_run_id }}
+          FAULT_ART: ${{ matrix.artifact }}
+        run: |
+          mkdir -p fault-dl "$RUNNER_TEMP/fault"; gh run download "$FAULT_RUN" -R "$GITHUB_REPOSITORY" -n "$FAULT_ART" -D fault-dl
+          case "$RUNNER_OS:$FIND" in
+            macOS:*) F="$(find fault-dl -name '*.dmg' | head -1)"; hdiutil attach -nobrowse -readonly -mountpoint /tmp/aa-fault "$F"; cp -R /tmp/aa-fault/*.app "$RUNNER_TEMP/fault/"; hdiutil detach /tmp/aa-fault ;;
+            Linux:*.deb) F="$(find fault-dl -name '*.deb' | head -1)"; dpkg-deb -x "$F" "$RUNNER_TEMP/fault" ;;
+            Linux:*) F="$(find fault-dl -name '*.AppImage' | head -1)"; cp "$F" "$RUNNER_TEMP/fault/f.AppImage"; chmod +x "$RUNNER_TEMP/fault/f.AppImage"; (cd "$RUNNER_TEMP/fault" && ./f.AppImage --appimage-extract >/dev/null) ;;
+            Windows:*) F="$(find fault-dl -name '*.msi' | head -1)"; msiexec //a "$(cygpath -w "$F")" //qn TARGETDIR="$(cygpath -w "$RUNNER_TEMP/fault")" ;;
+          esac
+          [ -n "${F:-}" ] || { echo "the fault run has no installer for this variant"; exit 1; }
+          S="$(find "$RUNNER_TEMP/fault" -type f \( -name redevops-sidecar -o -name redevops-sidecar.exe \) | head -1)"; [ -n "$S" ] || { echo "no sidecar in the fault build"; exit 1; }
+          echo "FAULT_SIDECAR=$S" >> "$GITHUB_ENV"; (sha256sum "$S" 2>/dev/null || shasum -a 256 "$S")
       - name: Contract figures in the installed app (installed_facts)
         id: installed-facts
-        # dryrun keeps the later steps running; qualify is a gate (and the verdict step at the end of the job fails it as well)
+        # dryrun keeps the later steps running; qualify is a gate (the verdict step at the end of the job fails it as well)
+        if: always()
         continue-on-error: ${{ inputs.installed_facts_mode != 'qualify' }}
         shell: bash
         timeout-minutes: 60
@@ -322,12 +347,17 @@ jobs:
           FACTS_MODE: ${{ inputs.installed_facts_mode }}
           FACTS_REPLAY: ${{ inputs.installed_facts_model_replay }}
           FACTS_BUILD: native-packaging-${{ inputs.run_id }}
+          FACTS_FAULT_BUILD: ${{ inputs.installed_facts_fault_run_id }}
+          # the live local-Qwen rows run on the host runner (hosts/README in the qualification record); here they are HOST-GATE
+          AA_LIVE_GATE: host
         run: |
           python packaging/acceptance/installed_facts/fixtures.py installed-facts-fixtures
-          if [ -n "$FACTS_REPLAY" ]; then export AA_MODEL=replay; set -- --model-replay "$FACTS_REPLAY"; else export AA_MODEL=stub; set --; fi
+          set --
+          if [ -n "$FACTS_REPLAY" ]; then export AA_MODEL=replay AA_PYTHON="$SENT_PY"; set -- "$@" --model-replay "$FACTS_REPLAY"; else export AA_MODEL=stub; fi
+          if [ -n "${FAULT_SIDECAR:-}" ]; then set -- "$@" --fault-sidecar "$FAULT_SIDECAR" --fault-build-id "native-packaging-$FACTS_FAULT_BUILD"; fi
           node packaging/acceptance/installed_facts/facts_ui.mjs --sidecar "$SIDECAR" --fixtures installed-facts-fixtures --out installed-facts-evidence --mode "$FACTS_MODE" --build-id "$FACTS_BUILD" "$@"
       - name: macOS - the same open-screen run in WebKit
-        if: runner.os == 'macOS'
+        if: always() && (runner.os == 'macOS')
         shell: bash
         timeout-minutes: 30
         env:
@@ -335,7 +365,7 @@ jobs:
           AA_BROWSER: webkit
         run: node packaging/acceptance/open_screens_ui.mjs "$SIDECAR" open_screens_ui_webkit_result.json open-screens-webkit-evidence
       - name: macOS - the damaged approval record run in WebKit
-        if: runner.os == 'macOS'
+        if: always() && (runner.os == 'macOS')
         shell: bash
         timeout-minutes: 15
         env:
@@ -344,16 +374,19 @@ jobs:
         run: node packaging/acceptance/approval_records_ui.mjs "$SIDECAR" approval_records_ui_webkit_result.json approval-records-webkit-evidence
 
       - name: What waits, asked with a configured model in every state it can be in on this machine (none; one that invents state; unreachable; cut off mid-answer), on the installed candidate (the real model is a hand-run gate)
+        if: always()
         id: model-pending
         shell: bash
         timeout-minutes: 8
         run: python packaging/acceptance/model_pending.py --sidecar "$SIDECAR" --out mp-evidence --gate-model-claims
       - name: A model that lies, streams, is cut off or answers while the state changes puts nothing of its own on the screen, and the app's sentence about approvals follows the shared reader, on the installed candidate
+        if: always()
         id: model-claims
         shell: bash
         timeout-minutes: 10
         run: python packaging/acceptance/model_claims.py --sidecar "$SIDECAR" --out mc-evidence
       - name: What a person sees when a model lies about the application, in a real browser against the installed candidate (the pinned UI, the real Ask Sidekick box)
+        if: always()
         id: model-claims-ui
         shell: bash
         timeout-minutes: 10
@@ -364,6 +397,7 @@ jobs:
       # continue-on-error only so that the launcher, uninstall and data-retention steps after it still run: the retention job fails the run
       # on this step's outcome and on its result file.
       - name: A damaged approval record on a throwaway profile of the installed candidate (explained, nothing starts, no file changes, nothing says nothing waits)
+        if: always()
         id: damaged-store
         continue-on-error: true
         shell: bash
@@ -411,7 +445,7 @@ jobs:
 
       - name: Windows - uninstall leaves nothing behind
         id: uninstall-msi
-        if: runner.os == 'Windows' && endsWith(env.NEW, '.msi')
+        if: always() && (runner.os == 'Windows' && endsWith(env.NEW, '.msi'))
         shell: pwsh
         run: |
           $p = Start-Process msiexec -ArgumentList '/x', (Resolve-Path $env:NEW), '/qn', '/norestart' -Wait -PassThru
@@ -419,13 +453,13 @@ jobs:
           if (Test-Path $env:SIDECAR) { throw 'the sidecar is still on disk after uninstall' }
       - name: Linux - uninstall the .deb
         id: uninstall-deb
-        if: runner.os == 'Linux' && endsWith(env.NEW, '.deb')
+        if: always() && (runner.os == 'Linux' && endsWith(env.NEW, '.deb'))
         run: |
           sudo apt-get remove -y "$(dpkg-deb -f "$NEW" Package)"
           test ! -e /usr/bin/redevops-sidecar
       - name: Windows - uninstall the NSIS installation
         id: uninstall-nsis
-        if: runner.os == 'Windows' && endsWith(env.NEW, '.exe')
+        if: always() && (runner.os == 'Windows' && endsWith(env.NEW, '.exe'))
         shell: pwsh
         run: |
           $un = Join-Path (Split-Path $env:SIDECAR) 'uninstall.exe'
@@ -435,18 +469,19 @@ jobs:
           if (Test-Path $env:SIDECAR) { throw 'the sidecar is still on disk after uninstall' }
       - name: Windows - uninstalling removed the install-location key, and the vendor key when it is empty (what is left of the install folder is listed in the job summary)
         id: registry-removed-windows
-        if: runner.os == 'Windows'
+        if: always() && (runner.os == 'Windows')
         shell: pwsh
         run: ./packaging/acceptance/registry_metadata.ps1 -Mode Removed -InstallDir (Split-Path $env:SIDECAR)
       - name: macOS and AppImage - remove the application (the way a person uninstalls it)
         id: remove-app
-        if: runner.os == 'macOS' || endsWith(env.NEW, '.AppImage')
+        if: always() && (runner.os == 'macOS' || endsWith(env.NEW, '.AppImage'))
         run: |
           # Removing these is deleting files, so "the file is gone" cannot fail. What can: a service left running from the removed copy.
           if pgrep -f "$SIDECAR" >/dev/null; then echo "a sidecar started from the installed copy is still running:"; pgrep -fl "$SIDECAR"; exit 1; fi
           if [ "$RUNNER_OS" = macOS ]; then rm -rf "$HOME"/aa-install/*.app; else rm -rf squashfs-root "$NEW"; fi
           test ! -e "$SIDECAR"
       - name: After uninstalling, the person's data is still there
+        if: always()
         id: retained
         shell: bash
         run: python packaging/acceptance/data_probe.py retained "$RUNNER_TEMP/aa-data" retained.json
@@ -532,7 +567,9 @@ jobs:
           except Exception as e:  # noqa: BLE001
               sys.exit(f"no installed-facts result: {e}")
           print("installed facts verdict:", v)
-          sys.exit(0 if v == "QUALIFIED" else 1)
+          # CI runs every row but the live local-Qwen gate (HOST-GATE): the most it can say is QUALIFIED_EXCEPT_LIVE_GATE. The final
+          # qualification needs this AND the host runner's live gate.
+          sys.exit(0 if v in ("QUALIFIED", "QUALIFIED_EXCEPT_LIVE_GATE") else 1)
           PY
   upgrade:
     name: upgrade ${{ matrix.variant.name }} from ${{ matrix.from }}

@@ -72,12 +72,19 @@
   "V-added",
   "V-proposal",
   "C-review",
+  "C-unauthorized-anonymous",
+  "C-unauthorized-csrf",
+  "C-unauthorized-agent",
+  "C-unauthorized-person",
   "C-stale",
   "C-confirm",
+  "C-reject",
   "C-concurrent",
   "C-guard",
   "C-invalidate",
-  "K-consistency"
+  "C-invalidate-consumers",
+  "K-consistency",
+  "P-confirmations"
  ],
  "live_gate_why": "Asking Sidekick with a model authorized sends the line-choosing prompt, which P5's recordings do not hold. These rows are served by the replay for model readings and by the live local Qwen (no-fallback port) for line choices; in qualify a passing row here must show model replay+live or live."
 }

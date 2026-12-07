@@ -32,7 +32,7 @@ budget.
 
 `--mode qualify` passes only when:
 * every row listed in `rows.json` ran (and every row of an extra `--pack` folder), and none failed or was ABSENT;
-* no row was UNSUPPORTED unless `qualify_allowlist.json` lists it (the list is empty; an entry needs the owner's decision);
+* no row was UNSUPPORTED unless `qualify_allowlist.json` lists it with its id, the exact reason the run recorded and the owner who decided it (the list is empty);
 * the model was `replay` or `live`, never `stub`, and it received no prompt the replay does not hold (`model-prompts-unrecognised.json` is empty);
 * every `live_gate` row used the live local Qwen for its line choices, and `--build-id` was given.
 
@@ -42,19 +42,27 @@ budget.
 
 * `stub` (default, dry runs only): chooses lines for the line-choosing prompt and refuses every other prompt with an error (it never invents
   a reading).
-* `replay`: recorded, sanitized answers of the real local model, looked up by P5's own cache key (document hash, model id or fingerprint,
-  prompt version and request). `--model-replay <dir>` holds `index.json`
-  (`{"model": "<model id>", "key_function": "<module:function>", "records": {"<key>": "<file>"}}`) and one `{"content": ...}` file per record;
-  `key_helper.py` calls that function (with `AA_PYTHON`), and a replay whose function cannot be imported is refused. Line-choosing prompts
-  are not in the recordings: with `AA_MODEL_LIVE_URL` set they go to the live local Qwen, and the rows listed under `live_gate` in
-  `rows.json` must show it. A request with no record is refused and listed.
-* `live`: requests are forwarded to `AA_MODEL_LIVE_URL`, which must be a local address on an allowed port (`AA_MODEL_LIVE_PORTS`, default
-  8000, the port with no fallback) whose `/v1/models` lists a Qwen model and no Grok model. Ports 8010 and 8011, which fall back to Grok, are
-  always refused.
+* `replay`: recorded, sanitized answers of the real local model, looked up by P5's own cache key, the pinned function
+  `context_runtime.contracts.relations.request_key` (nothing else is imported). One long-lived `python -I key_helper.py` computes the keys.
+  `--model-replay <dir>` holds `index.json`: `{"model": "<Qwen id>", "key_function": "context_runtime.contracts.relations:request_key",
+  "source_run": "<the run that recorded it>", "records": {"<key>": {"file": "<name>", "sha256": "<digest>"}}, "manifest_sha256": "<digest of
+  the canonical records>"}`, and one `{"content": ...}` file per record. The model must be the Qwen id (and the live endpoint's, when one is
+  set), and every digest must match. A request with no record is refused and listed.
+* Line-choosing prompts come from agentic-os's own answer model: the endpoint the person authorized under model egress. The driver
+  authorizes only its own proxy there and checks that it is the one endpoint serving questions. The recordings do not hold these prompts.
+  With `AA_MODEL_LIVE_URL` set, the proxy forwards them to the approved endpoint, and the rows listed under `live_gate` in `rows.json` must
+  show that they were answered there.
+* `live`: requests are forwarded to `AA_MODEL_LIVE_URL`, which must be exactly the approved endpoint `AA_MODEL_LIVE_ENDPOINT` (host:port, an
+  IP literal; the model itself, with no gateway and no fallback). Its `/v1/models` must list only Qwen models. Ports 8010 and 8011, which fall
+  back to Grok, are always refused, and redirects are refused. A row counts as answered live only for a 2xx chat completion whose response
+  names the Qwen model. `result.json` records the endpoint.
+* `AA_LIVE_GATE=host` (CI): the `live_gate` rows are recorded `HOST-GATE` and not run. The best verdict is then
+  `QUALIFIED_EXCEPT_LIVE_GATE`. The final qualification needs that and a host-runner run with the live endpoint.
 
 The timeout and not_processed rows run on the qualification build variant, identical to the production build but for a compiled-in fault
-flag: `--fault-sidecar <path>` (or the controller's `fault` variant), with `--build-id` and `--fault-build-id`, which `result.json` records
-side by side. `AA_FACT_FAULT_ENV` stands for how that build is told which fault to make until the control is named.
+flag: `--fault-sidecar <path>` (or the controller's `fault` variant), with `--build-id` and `--fault-build-id`. The variant has its own
+profile. `result.json` records, for each build, its id, the digest of its binary and the version it reports. `AA_FACT_FAULT_ENV` stands for
+how that build is told which fault to make until the control is named.
 
 ## Fixtures
 
@@ -64,10 +72,12 @@ side by side. `AA_FACT_FAULT_ENV` stands for how that build is told which fault 
 * the legal folders of the public functional pack (`../functional_pack`, cases marked `public_safe`);
 * further packs given with `--pack`, laid out like the functional pack.
 
-The sealed blind set is refused by its real path (`AA_SEALED_DIRS`, default `~/qualification/desktop-next/blind-amendments-v1`): a pack
-that is it, lies in it or contains it is refused before anything is written, and so is any symbolic link in a pack, a case id that is not a
-plain name, a docs folder that resolves outside its pack, and an output directory that is the home folder, a filesystem root, a link or
-part of the sealed set. `tests/test_installed_facts_fixtures.py` covers these with stand-in folders.
+The sealed blind set (`~/qualification/desktop-next/blind-amendments-v1`, plus any folders added with `AA_SEALED_DIRS`) is kept out by
+identity, not by name (`sealed_guard.py`): a pack or output that is, lies in or contains it is refused whatever its spelling (letter case,
+firmlink, link). A pack is read through directory descriptors without following links, and any file with more than one hard link is
+refused. The copy is made file by file and checked again afterwards. A `--pack` that is missing, has no `cases/legal`, or does not
+contribute every one of its cases is refused. Answer cases may list `expected_withholding` (`[{slot, reasons}]`), agreed with the dataset
+owners. `tests/test_installed_facts_fixtures.py` covers these with stand-in folders.
 
 ## Running it
 

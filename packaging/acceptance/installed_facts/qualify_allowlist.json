@@ -1,5 +1,5 @@
 {
- "schema": "aos.installed-facts-allowlist/v1",
- "why": "--mode qualify fails on any UNSUPPORTED row that is not listed here. An entry needs the owner's decision, recorded in the reason.",
+ "schema": "aos.installed-facts-allowlist/v2",
+ "why": "--mode qualify fails on any UNSUPPORTED row unless an entry here has its id, the exact UNSUPPORTED reason the run recorded, and the owner who decided it. The list is empty; an entry needs the owner's decision.",
  "unsupported": []
 }

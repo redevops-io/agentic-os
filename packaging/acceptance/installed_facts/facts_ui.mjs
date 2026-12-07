@@ -10,19 +10,24 @@
 //   --fault-sidecar <path> --build-id <id> --fault-build-id <id>: the qualification build variant (identical but for the compiled-in fault
 //     flag) runs the timeout / not_processed rows; both build ids go into result.json. AA_FACT_FAULT_ENV is a placeholder for how that build
 //     is told which fault to make, until P3a names the control. Without the variant those rows are UNSUPPORTED.
-//   replay: index.json names P5's cache-key function ("key_function", module:function), called through key_helper.py (AA_PYTHON);
-//     line-choosing prompts, which the recordings do not hold, go to the live local Qwen when AA_MODEL_LIVE_URL is set (rows say replay+live).
-//   live: AA_MODEL_LIVE_URL; ports 8010 and 8011 (the shim ports that fall back to Grok) are always refused; only AA_MODEL_LIVE_PORTS
-//     (default 8000, the no-fallback port) is allowed.
+//   replay: --model-replay <dir> recorded by P5 from the real local Qwen, looked up by P5's pinned key function
+//     (context_runtime.contracts.relations.request_key, through one long-lived `python -I key_helper.py`); index.json carries the model,
+//     the source run and a manifest digest, all verified. Line-choosing prompts (agentic-os's own answer model, the person-authorized
+//     model-egress endpoint) are not in the recordings: they go to the live endpoint when AA_MODEL_LIVE_URL is set.
+//   live: AA_MODEL_LIVE_URL must be exactly the approved endpoint AA_MODEL_LIVE_ENDPOINT (host:port, an IP literal); 8010 and 8011, which
+//     fall back to Grok, are always refused. A row counts as live only for a 2xx chat completion answered by the Qwen model.
+//   AA_LIVE_GATE=host (CI): the live_gate rows of rows.json are recorded HOST-GATE; the best verdict is QUALIFIED_EXCEPT_LIVE_GATE.
+//   AA_SECOND_PERSON_SESSION: a signed-in non-owner person's session, for C-unauthorized-person (P3a says how one is made).
 //   needs: playwright (or @playwright/test) and axe-core resolvable from $PW_ROOT; AA_BROWSER=chromium|webkit (default chromium)
 //
-// Row statuses: PASS, FAIL, ABSENT (the build does not offer what the row checks), UNSUPPORTED (cannot be exercised here; reason recorded).
-// --mode dryrun passes when the mechanics, document, permission and restart rows pass. --mode qualify passes only when every row of rows.json
-// ran and passed: no FAIL, no ABSENT, no UNSUPPORTED outside qualify_allowlist.json, no model prompt that was not recognised, and never the stub.
+// Row statuses: PASS, FAIL, ABSENT (the build does not offer what the row checks), UNSUPPORTED (cannot be exercised here; reason recorded),
+// HOST-GATE (CI only). --mode dryrun passes when the mechanics, document, permission and restart rows pass. --mode qualify passes only when
+// every row of rows.json ran and passed: no FAIL, no ABSENT, no UNSUPPORTED outside qualify_allowlist.json (entries need an owner and the exact
+// reason), no unrecognised model prompt, never the stub, every live_gate row answered live, and --build-id given.
 import { createRequire } from 'node:module';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import http from 'node:http';
+import http from 'node:http'; import net from 'node:net'; import readline from 'node:readline';
 import os from 'node:os'; import fs from 'node:fs'; import path from 'node:path'; import { fileURLToPath } from 'node:url';
 import { waitFor, watch, settled, exited } from '../waits.mjs';
 
@@ -37,7 +42,11 @@ if ((!SIDECAR && !CONTROLLER) || !FIX || !OUT || !['dryrun', 'qualify'].includes
 fs.mkdirSync(path.join(OUT, 'screens'), { recursive: true });
 const SHOTS = path.join(OUT, 'screens');
 const INVENTORY = JSON.parse(fs.readFileSync(path.join(HERE, 'rows.json'), 'utf8')).rows;
-const ALLOW = JSON.parse(fs.readFileSync(path.join(HERE, 'qualify_allowlist.json'), 'utf8')).unsupported.map((x) => x.id || x);
+// an allow-list entry is {id, reason, owner}: it covers a row only when the row's recorded UNSUPPORTED reason is exactly that reason
+const ALLOW = JSON.parse(fs.readFileSync(path.join(HERE, 'qualify_allowlist.json'), 'utf8')).unsupported.filter((x) => x && x.id && x.reason && x.owner);
+const LIVE_GATE = JSON.parse(fs.readFileSync(path.join(HERE, 'rows.json'), 'utf8')).live_gate || [];
+const HOST_GATE_ONLY = process.env.AA_LIVE_GATE === 'host';        // CI: the live local-Qwen rows run on the host runner, not here
+const SECOND_PERSON = process.env.AA_SECOND_PERSON_SESSION || '';   // a signed-in non-owner person's session (P3a), for C-unauthorized-person
 
 // ── rows ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 const results = []; const t00 = Date.now(); let shotN = 0;
@@ -46,15 +55,18 @@ const row = (id, area, name, status, detail = '', extra = {}) => { results.push(
 class Absent extends Error {} class Unsupported extends Error {}
 const assert = (c, m) => { if (!c) throw new Error(m); };
 const absent = (m) => { throw new Absent(m); };
-let rowCtx = { models: new Set(), unknown: [] };
+let rowCtx = { id: 0, models: new Set(), unknown: [] }; let rowSeq = 0; const credits = new Map();   // row seq -> Set of models that really answered
 const BUDGET = { mechanics: 300000, status: 300000, reason: 420000, provenance: 420000, confirmation: 480000, documents: 360000, permissions: 300000, consistency: 420000, restart: 600000 };
-const check = async (id, area, name, fn) => { const t = Date.now(); rowCtx = { models: new Set(), unknown: [] }; const budget = BUDGET[area] || 300000; let timer;
+const credit = (rid, what) => { if (!credits.has(rid)) credits.set(rid, new Set()); credits.get(rid).add(what); };
+const check = async (id, area, name, fn) => { const t = Date.now(); rowCtx = { id: ++rowSeq, models: new Set(), unknown: [] }; const budget = BUDGET[area] || 300000; let timer;
+  const modelOf = (c) => [...new Set([...c.models, ...(credits.get(c.id) || [])])].sort().join('+') || 'none'; const ctxNow = rowCtx;
+  if (HOST_GATE_ONLY && LIVE_GATE.includes(id)) { row(id, area, name, 'HOST-GATE', 'runs in the live local-Qwen gate on the host runner', { ms: 0, model: 'none' }); return false; }
   try {
     const d = await Promise.race([fn(), new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(`over this row's time budget (${budget / 1000} s)`)), budget); })]);
-    if (MODE === 'qualify' && rowCtx.unknown.length) throw new Error(`the model received ${rowCtx.unknown.length} prompt(s) the replay does not hold`);
-    row(id, area, name, 'PASS', d, { ms: Date.now() - t, model: [...rowCtx.models].join('+') || 'none' }); return true;
+    if (MODE === 'qualify' && unknownRows.has(ctxNow.id)) throw new Error('the model received prompt(s) the replay does not hold (model-prompts-unrecognised.json)');
+    row(id, area, name, 'PASS', d, { ms: Date.now() - t, model: modelOf(ctxNow) }); return true;
   } catch (e) { const st = e instanceof Absent ? 'ABSENT' : e instanceof Unsupported ? 'UNSUPPORTED' : 'FAIL';
-    row(id, area, name, st, e && e.message || e, { ms: Date.now() - t, model: [...rowCtx.models].join('+') || 'none' }); return false; }
+    row(id, area, name, st, e && e.message || e, { ms: Date.now() - t, model: modelOf(ctxNow) }); return false; }
   finally { clearTimeout(timer); } };
 
 // ── session-wide error collection (every page, every direct request, the service itself) ──────────────────────────────────────────
@@ -68,6 +80,7 @@ const bearer = (route, token, body) => raw(route, { method: 'POST', headers: { '
 const local = !CONTROLLER;
 const PORT = 29000 + Math.floor(Math.random() * 900);                // never the app's default port: a person's own copy may be running
 const home = local ? fs.mkdtempSync(path.join(os.tmpdir(), 'aa-facts-')) : null;
+const faultHome = local ? fs.mkdtempSync(path.join(os.tmpdir(), 'aa-facts-fault-')) : null;   // the fault build never shares the production profile
 if (local && (path.resolve(home) === path.resolve(os.homedir()) || path.resolve(os.homedir()).startsWith(path.resolve(home)))) { console.error('the throwaway profile is the real home'); process.exit(9); }
 const ctlRun = (args, input) => spawnSync('/bin/sh', ['-c', CONTROLLER + ' "$@"', 'controller', ...args], { encoding: 'utf8', input, maxBuffer: 64 << 20, timeout: 900000 });
 const ctl = (verb, ...a) => { const r = ctlRun([verb, ...a]);
@@ -76,13 +89,15 @@ const redact = (t) => String(t).replace(/#lc=[A-Za-z0-9_-]+/g, '#lc=<redacted>')
 let proc = null, svcLog = '', remote = null, stopping = false;
 let svcDown = true;                     // from a deliberate stop until a new page has signed in: the old page's polls are expected to fail
 const svc = {
-  async start(extraEnv = {}, variant = 'production') {
+  variant: 'production',
+  async start(extraEnv = {}, variant = 'production') { this.variant = variant;
     if (!local) { remote = JSON.parse(ctl('start', JSON.stringify(extraEnv), variant)); assert((remote.variant || 'production') === variant, `the controller started ${remote.variant || 'production'}, not ${variant}`); return remote.url; }
-    const env = { PATH: process.env.PATH, HOME: home, USERPROFILE: home, LOCALAPPDATA: path.join(home, 'Local'), APPDATA: path.join(home, 'AppData'),
-      XDG_STATE_HOME: path.join(home, 'state'), XDG_DATA_HOME: path.join(home, 'share'), XDG_CONFIG_HOME: path.join(home, 'config'),
+    const h = variant === 'fault' ? faultHome : home;
+    const env = { PATH: process.env.PATH, HOME: h, USERPROFILE: h, LOCALAPPDATA: path.join(h, 'Local'), APPDATA: path.join(h, 'AppData'),
+      XDG_STATE_HOME: path.join(h, 'state'), XDG_DATA_HOME: path.join(h, 'share'), XDG_CONFIG_HOME: path.join(h, 'config'),
       TMPDIR: process.env.TMPDIR || os.tmpdir(), TEMP: process.env.TEMP || os.tmpdir(), TMP: process.env.TMP || os.tmpdir(), SYSTEMROOT: process.env.SYSTEMROOT || '',
       LANG: 'C.UTF-8', PROJECTS_PORT: String(PORT), AGENTIC_OS_DOCUMENT_ANSWERS: '1', REDEVOPS_SECRETS_NO_KEYRING: '1', PYTHON_KEYRING_BACKEND: 'keyring.backends.null.Keyring', ...extraEnv };
-    svcLog = ''; stopping = false; proc = spawn(variant === 'fault' ? FAULT_SIDECAR : SIDECAR, ['serve', '--exit-on-stdin-eof'], { env, stdio: ['pipe', 'pipe', 'pipe'], cwd: home });
+    svcLog = ''; stopping = false; proc = spawn(variant === 'fault' ? FAULT_SIDECAR : SIDECAR, ['serve', '--exit-on-stdin-eof'], { env, stdio: ['pipe', 'pipe', 'pipe'], cwd: h });
     proc.stdout.on('data', (d) => svcLog += d); proc.stderr.on('data', (d) => svcLog += d);
     proc.on('exit', (code, sig) => { if (!stopping) failed.push(`the service exited by itself (code ${code}, signal ${sig})`); });
     return await waitFor('the sign-in link the service prints', () => { if (proc.exitCode !== null) throw new Error('the service exited: ' + redact(svcLog.slice(-600))); const m = svcLog.match(/https?:\/\/127\.0\.0\.1:\d+\/#lc=[A-Za-z0-9_-]+/); return m && m[0]; }, { timeoutMs: 180000, intervalMs: 300 });
@@ -94,13 +109,19 @@ const svc = {
     const ok = await exited(proc, { timeoutMs: 30000 }); if (!ok) { try { proc.kill(); } catch { } await exited(proc, { timeoutMs: 15000 }); }
     fs.appendFileSync(path.join(OUT, 'service.log'), redact(svcLog)); proc = null; return ok;
   },
-  docsRoot() { return local ? path.join(home, 'contracts') : remote.docs_root; },
+  docsRoot() { return local ? path.join(this.variant === 'fault' ? faultHome : home, 'contracts') : remote.docs_root; },
   sep() { return local ? path.sep : (remote.sep || '\\'); },
   push(localDir) { if (local) { fs.cpSync(localDir, this.docsRoot(), { recursive: true }); return; } ctl('push', localDir); },
   write(rel, text) { if (local) { fs.writeFileSync(path.join(this.docsRoot(), rel), text); return; } const r = ctlRun(['write', rel], text); if (r.status !== 0) throw new Error('controller write: ' + (r.stderr || r.stdout).slice(-300)); },
   read(abs) { return local ? fs.readFileSync(abs, 'utf8') : ctl('read', abs); },
   modelUrl(port) { return local ? `http://127.0.0.1:${port}` : (remote && remote.model_host && process.env.AA_MODEL_BIND ? `http://${remote.model_host}:${port}` : null); },
 };
+const builds = { production: { id: BUILD_ID || null }, qualification_fault_variant: { id: FAULT_BUILD_ID || null } };
+const sha256File = (f) => { try { return createHash('sha256').update(fs.readFileSync(f)).digest('hex'); } catch { return null; } };
+// what the build itself says it is (its /api/version where it has one, else the version line it prints), with the binary's digest
+const describeBuild = async (which, bin) => { const b = builds[which]; if (local && bin) b.sha256 = sha256File(bin); else if (remote) { b.sha256 = remote.sha256 || null; b.app_version = remote.version || null; }
+  try { const v = await api('GET', '/api/version'); if (v.status === 200 && v.json) b.app_version = v.json.version || JSON.stringify(v.json).slice(0, 120); } catch { }
+  if (!b.app_version) { const m = (svcLog || '').match(/(?:agentic[- ]os|version)[^\n]{0,40}?(\d+\.\d+\.\d+[\w.+-]*)/i); b.app_version = m ? m[1] : null; } };
 const killChild = () => { if (proc && proc.exitCode === null) { stopping = true; try { proc.kill(); } catch { } } };
 process.on('exit', killChild);
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { killChild(); process.exit(130); });
@@ -109,30 +130,41 @@ for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { killChild(); pr
 const model = { name: 'facts-acceptance-model', calls: 0, unknownAll: [], lines: true };
 const canon = (v) => Array.isArray(v) ? '[' + v.map(canon).join(',') + ']' : v && typeof v === 'object' ? '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + canon(v[k])).join(',') + '}' : JSON.stringify(v);
 const digestOf = (j) => createHash('sha256').update(canon({ model: j.model, messages: j.messages }), 'utf8').digest('hex');   // evidence only
-let replay = null, liveUrl = null, keyFunction = null;
-// P5's own cache key, never a second definition: computed by its function through key_helper.py
-const requestKey = (j) => { const r = spawnSync(process.env.AA_PYTHON || 'python3', [path.join(HERE, 'key_helper.py'), keyFunction], { input: JSON.stringify(j), encoding: 'utf8', timeout: 30000 });
-  if (r.status !== 0) throw new Error('P5 key function failed: ' + (r.stderr || '').slice(-300)); return r.stdout.trim(); };
+let replay = null, liveUrl = null, LIVE_QWEN = '';
+// P5's own cache key, pinned (key_helper.py imports only that function), computed by one long-lived `python -I key_helper.py`
+const KEY_FUNCTION = 'context_runtime.contracts.relations:request_key';
+let keyProc = null; const keyWaiters = [];
+const startKeyHelper = async () => { keyProc = spawn(process.env.AA_PYTHON || 'python3', ['-I', path.join(HERE, 'key_helper.py')], { stdio: ['pipe', 'pipe', 'pipe'] });
+  let err = ''; keyProc.stderr.on('data', (d) => err += d); const rl = readline.createInterface({ input: keyProc.stdout });
+  const ready = new Promise((res, rej) => { keyProc.once('exit', (c) => rej(new Error(`the key helper exited (${c}): ${err.slice(-300)}`)));
+    rl.once('line', (l) => { try { const m = JSON.parse(l); if (m.ready === KEY_FUNCTION) res(); else rej(new Error('the key helper is not the pinned one: ' + l)); } catch (e) { rej(e); } }); });
+  await ready; rl.on('line', (l) => { const w = keyWaiters.shift(); if (w) { try { const m = JSON.parse(l); m.key ? w.res(m.key) : w.rej(new Error(m.error || 'no key')); } catch (e) { w.rej(e); } } }); };
+const requestKey = (j) => new Promise((res, rej) => { if (!keyProc || keyProc.exitCode !== null) return rej(new Error('the key helper is not running')); keyWaiters.push({ res, rej }); keyProc.stdin.write(JSON.stringify(j) + '\n'); });
 const isLinePrompt = (text) => /identifiers of the lines|\{"lines"/.test(text);
-const forward = async (req, b, res) => { const r = await fetch(liveUrl.replace(/\/$/, '') + req.url, { method: req.method, headers: { 'content-type': 'application/json' }, body: req.method === 'GET' ? undefined : b });
-  model.calls++; res.writeHead(r.status, { 'content-type': 'application/json' }); res.end(Buffer.from(await r.arrayBuffer())); };
-const unknown = (text, j) => { const u = { digest: digestOf(j), prompt: text.slice(0, 4000) }; rowCtx.unknown.push(u); model.unknownAll.push(u); };
-const modelSrv = http.createServer((req, res) => { let b = ''; req.on('data', (d) => b += d); req.on('end', async () => {
+// forwarded to the live endpoint with redirects refused; credited to the row that sent it only for a 2xx chat completion by the Qwen model
+const forward = async (req, b, res, rid) => { const r = await fetch(liveUrl.replace(/\/$/, '') + req.url, { method: req.method, redirect: 'manual', headers: { 'content-type': 'application/json' }, body: req.method === 'GET' ? undefined : b });
+  model.calls++; const buf = Buffer.from(await r.arrayBuffer());
+  if (r.status >= 300 && r.status < 400) { res.writeHead(502, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ error: 'the live endpoint redirected; refused' })); }
+  if (r.status >= 200 && r.status < 300 && /\/chat\/completions$/.test(req.url)) { try { if (JSON.parse(buf.toString('utf8')).model === LIVE_QWEN) credit(rid, 'live'); } catch { } }
+  res.writeHead(r.status, { 'content-type': 'application/json' }); res.end(buf); };
+const unknown = (text, j, rid) => { const u = { row: rid, digest: digestOf(j), prompt: text.slice(0, 4000) }; unknownRows.add(rid); model.unknownAll.push(u); };
+const unknownRows = new Set();
+const modelSrv = http.createServer((req, res) => { const rid = rowCtx.id; let b = ''; req.on('data', (d) => b += d); req.on('end', async () => {
   const send = (code, o) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)); };
   if (liveUrl && !replay) {                       // live: forwarded as it came, answered as the model answered
-    rowCtx.models.add('live'); try { await forward(req, b, res); } catch (e) { send(502, { error: String(e.message) }); } return; }
+    try { await forward(req, b, res, rid); } catch (e) { send(502, { error: String(e.message) }); } return; }
   if (req.url.endsWith('/models')) return send(200, { data: [{ id: model.name }] });
   let j = {}; try { j = JSON.parse(b || '{}'); } catch { }
   const text = (j.messages || []).map((m) => typeof m.content === 'string' ? m.content : JSON.stringify(m.content)).join('\n'); model.calls++;
   const reply = (content) => send(200, { id: 'x', object: 'chat.completion', model: model.name, choices: [{ index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' }] });
   if (replay) {
     if (isLinePrompt(text)) {                      // the recordings hold model readings, not line choices: those go to the live local Qwen gate
-      if (liveUrl) { rowCtx.models.add('live'); try { return await forward(req, b, res); } catch (e) { return send(502, { error: String(e.message) }); } }
-      unknown(text, j); return send(500, { error: 'line choice: no live gate configured' }); }
-    let k; try { k = requestKey(j); } catch (e) { unknown(text, j); return send(500, { error: e.message }); }
-    const c = replay.get(k); if (c !== undefined) { rowCtx.models.add('replay'); return reply(c); } unknown(text, j); return send(500, { error: 'not in the replay' }); }
-  if (isLinePrompt(text)) { const ids = [...new Set([...text.matchAll(/\[(\d{1,3}\.\d{1,4})\]/g)].map((m) => m[1]))]; return reply(JSON.stringify({ lines: ids.slice(0, 6) })); }
-  unknown(text, j); send(500, { error: 'the stub answers only line choices' });                    // never an invented reading
+      if (liveUrl) { try { return await forward(req, b, res, rid); } catch (e) { return send(502, { error: String(e.message) }); } }
+      unknown(text, j, rid); return send(500, { error: 'line choice: no live gate configured' }); }
+    let k; try { k = await requestKey(j); } catch (e) { unknown(text, j, rid); return send(500, { error: e.message }); }
+    const c = replay.get(k); if (c !== undefined) { credit(rid, 'replay'); return reply(c); } unknown(text, j, rid); return send(500, { error: 'not in the replay' }); }
+  if (isLinePrompt(text)) { credit(rid, 'stub'); const ids = [...new Set([...text.matchAll(/\[(\d{1,3}\.\d{1,4})\]/g)].map((m) => m[1]))]; return reply(JSON.stringify({ lines: ids.slice(0, 6) })); }
+  unknown(text, j, rid); send(500, { error: 'the stub answers only line choices' });                    // never an invented reading
 }); });
 
 // ── the browser ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -148,8 +180,9 @@ const open = async (url) => {
   pg.on('pageerror', (e) => { if (live()) consoleErrors.push('pageerror: ' + String(e).slice(0, 200)); });
   pg.on('response', (r) => { if (live() && r.status() >= 500 && r.url().startsWith(at)) failed.push(r.status() + ' ' + new URL(r.url()).pathname); });
   pg.on('requestfailed', (r) => { if (live() && r.url().startsWith(at) && !/aborted/i.test(r.failure()?.errorText || '')) failed.push('request failed ' + new URL(r.url()).pathname + ' ' + (r.failure()?.errorText || '')); });
-  // watched only after the navigation: WebKit never reports the document request of a page opened with a #fragment as finished
-  await p.goto(url); await p.waitForLoadState('networkidle'); watch(p); svcDown = false; await settled(p, 'the first screen', { quietMs: 500 });
+  // errors count from the first load on (svcDown is cleared before the navigation); requests are watched only after it, because WebKit never
+  // reports the document request of a page opened with a #fragment as finished
+  svcDown = false; await p.goto(url); await p.waitForLoadState('networkidle'); watch(p); await settled(p, 'the first screen', { quietMs: 500 });
 };
 const api = (method, route, body) => p.evaluate(async ([m, r, b]) => { const x = await fetch(r, { method: m, headers: { 'content-type': 'application/json' }, body: b === undefined ? undefined : JSON.stringify(b) });
   let j = null; try { j = await x.json(); } catch { } return { status: x.status, json: j }; }, [method, route, body]);
@@ -202,8 +235,13 @@ const use = async (fids) => { for (const f of Object.keys(sourceIds)) if (!fids.
   for (const f of fids) if (!sourceIds[f]) await register(f); };
 const authorizeModel = async (url) => { const g = (await api('GET', '/api/model-egress')).json || {}; for (const a of g.authorizations || g.endpoints || []) await api('DELETE', '/api/model-egress/' + a.id);
   if (!url) return null; const r = await api('POST', '/api/model-egress', { url, categories: ['question', 'knowledge'], model: model.name, note: 'facts acceptance' });
-  assert(r.status === 200, 'model authorization: ' + JSON.stringify(r.json).slice(0, 200)); return r.json.authorization; };
-const modelOn = async () => { const mu = svc.modelUrl(MODEL_PORT); if (!mu) throw new Unsupported('no model endpoint reachable from the target machine'); if (MODEL_KIND === 'stub') rowCtx.models.add('stub'); await authorizeModel(mu); };
+  assert(r.status === 200, 'model authorization: ' + JSON.stringify(r.json).slice(0, 200));
+  // the line-choosing prompts come from agentic-os's own answer model (projects_api -> knowledge_model(): the person-authorized model egress
+  // endpoint), not from Context Runtime: that path must reach nothing but this proxy, which forwards only to the approved endpoint
+  const now = (await api('GET', '/api/model-egress')).json || {}; const auth = now.authorizations || now.endpoints || [];
+  assert(auth.length === 1 && String(auth[0].url).replace(/\/$/, '') === url.replace(/\/$/, '') && now.serving === auth[0].id, 'the app\'s model egress is not only this proxy: ' + JSON.stringify(auth).slice(0, 200));
+  return r.json.authorization; };
+const modelOn = async () => { const mu = svc.modelUrl(MODEL_PORT); if (!mu) throw new Unsupported('no model endpoint reachable from the target machine'); await authorizeModel(mu); };
 const modelOff = () => authorizeModel(null);
 const needProposals = () => { if (MODEL_KIND === 'stub') throw new Unsupported('the stub never answers a reading prompt: run with AA_MODEL=replay (P5 recordings) or live'); };
 const docAnswers = () => features.documentAnswers; const factUi = () => features.factUi; const confirmUi = () => features.confirm;
@@ -245,26 +283,36 @@ try {
   try { pw = require('@playwright/test'); } catch { pw = require('playwright'); }
   axeSrc = fs.readFileSync(require.resolve('axe-core/axe.min.js'), 'utf8');
   if (MODE === 'qualify' && MODEL_KIND === 'stub') throw new Error('qualify refuses the stub model: AA_MODEL=replay (with --model-replay) or AA_MODEL=live');
+  if (MODEL_KIND === 'live' || (MODEL_KIND === 'replay' && process.env.AA_MODEL_LIVE_URL)) liveUrl = process.env.AA_MODEL_LIVE_URL || '';
+  if (liveUrl) {
+    // exactly the approved endpoint (P5's approved-endpoint entry: the model itself, no gateway, no fallback), given as host:port in
+    // AA_MODEL_LIVE_ENDPOINT (kept out of this repository); an IP literal, never a name; the shim ports that fall back to Grok are refused
+    const u = new URL(liveUrl); const host = u.hostname.replace(/^\[|\]$/g, ''); const approved = process.env.AA_MODEL_LIVE_ENDPOINT || '';
+    assert(approved, 'AA_MODEL_LIVE_ENDPOINT (host:port of the approved model endpoint) is not set');
+    assert(u.protocol === 'http:' && !u.username && !u.password && (u.pathname === '/v1' || u.pathname === '/v1/' || u.pathname === '/'), 'live model: plain http to the endpoint\'s /v1, no credentials in the URL');
+    assert(net.isIP(host), 'live model must be an IP literal, not a name: ' + u.hostname);
+    assert(!['8010', '8011'].includes(u.port), `port ${u.port} falls back to Grok: refused`);
+    assert(`${host}:${u.port}` === approved, `${host}:${u.port} is not the approved endpoint`); liveUrl = `http://${approved}`; evidence.live_endpoint = approved;
+    const mr = await fetch(liveUrl.replace(/\/$/, '') + '/v1/models', { redirect: 'manual' }); assert(mr.status === 200, 'live /v1/models: ' + mr.status);
+    const ids = ((await mr.json()).data || []).map((x) => String(x.id || ''));
+    assert(ids.length && ids.every((i) => /qwen/i.test(i)) && !ids.some((i) => /grok/i.test(i)), 'live endpoint is not the local Qwen alone: ' + ids.join(', '));
+    LIVE_QWEN = ids[0]; if (MODEL_KIND === 'live') model.name = LIVE_QWEN; evidence.live = { endpoint: approved, model: LIVE_QWEN };
+  }
   if (MODEL_KIND === 'replay') {
     assert(REPLAY_DIR && fs.existsSync(path.join(REPLAY_DIR, 'index.json')), 'AA_MODEL=replay needs --model-replay <dir> with index.json');
-    const idx = JSON.parse(fs.readFileSync(path.join(REPLAY_DIR, 'index.json'), 'utf8')); model.name = idx.model; replay = new Map();
-    keyFunction = idx.key_function; assert(keyFunction && /^[A-Za-z0-9_.]+:[A-Za-z0-9_]+$/.test(keyFunction), 'index.json must name P5\'s cache-key function ("key_function": "module:function")');
-    const probe = spawnSync(process.env.AA_PYTHON || 'python3', ['-c', `import importlib;m,f='${keyFunction}'.split(':');getattr(importlib.import_module(m),f)`], { encoding: 'utf8' });
-    assert(probe.status === 0, `P5's key function ${keyFunction} cannot be imported (AA_PYTHON): ${(probe.stderr || '').slice(-200)}`);
-    if (process.env.AA_MODEL_LIVE_URL) liveUrl = process.env.AA_MODEL_LIVE_URL;
-    for (const [k, f] of Object.entries(idx.records)) { const rec = JSON.parse(fs.readFileSync(path.join(REPLAY_DIR, path.basename(f)), 'utf8')); replay.set(k, rec.content); }
-    assert(model.name && replay.size, 'empty replay'); evidence.replay = { model: model.name, records: replay.size };
-  }
-  if (MODEL_KIND === 'live') liveUrl = process.env.AA_MODEL_LIVE_URL || '';
-  if (liveUrl) {
-    const u = new URL(liveUrl); const deny = ['8010', '8011', ...(process.env.AA_MODEL_DENY_PORTS || '').split(',').filter(Boolean)];
-    const allowPorts = (process.env.AA_MODEL_LIVE_PORTS || '8000').split(',').filter(Boolean);
-    assert(allowPorts.includes(u.port), `port ${u.port || '(default)'} is not an authorized no-fallback port (${allowPorts.join(',')})`);
-    assert(/^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|localhost$)/.test(u.hostname), 'live model must be a local endpoint: ' + u.hostname);
-    assert(!deny.includes(u.port), `port ${u.port} is a denied fallback port`);
-    const ids = ((await (await fetch(liveUrl.replace(/\/$/, '') + '/v1/models')).json()).data || []).map((x) => String(x.id || ''));
-    assert(ids.some((i) => /qwen/i.test(i)) && !ids.some((i) => /grok/i.test(i)), 'live endpoint is not the local Qwen: ' + ids.join(', '));
-    if (!replay) model.name = ids.find((i) => /qwen/i.test(i)); evidence.live = { url: `${u.hostname}:${u.port}`, model: ids.find((i) => /qwen/i.test(i)) };
+    const idx = JSON.parse(fs.readFileSync(path.join(REPLAY_DIR, 'index.json'), 'utf8'));
+    assert(idx.key_function === KEY_FUNCTION, `the replay must be keyed by P5's pinned function ${KEY_FUNCTION}, not ${idx.key_function}`);
+    assert(typeof idx.model === 'string' && /qwen/i.test(idx.model) && !/grok/i.test(idx.model), 'the replay was not recorded from the Qwen model: ' + idx.model);
+    if (LIVE_QWEN) assert(idx.model === LIVE_QWEN, `the replay's model ${idx.model} is not the live endpoint's ${LIVE_QWEN}`);
+    if (process.env.AA_MODEL_QWEN_ID) assert(idx.model === process.env.AA_MODEL_QWEN_ID, `the replay's model is not ${process.env.AA_MODEL_QWEN_ID}`);
+    assert(idx.source_run && typeof idx.source_run === 'string', 'the replay names no source run');
+    const recs = idx.records || {}; const sha = (b) => createHash('sha256').update(b).digest('hex');
+    assert(sha(canon(recs)) === idx.manifest_sha256, 'the replay manifest digest does not match its records');
+    replay = new Map();
+    for (const [k, r] of Object.entries(recs)) { assert(r && /^[A-Za-z0-9._-]+$/.test(r.file || ''), 'a record file name that is not plain: ' + JSON.stringify(r));
+      const buf = fs.readFileSync(path.join(REPLAY_DIR, r.file)); assert(sha(buf) === r.sha256, `record ${r.file} does not match its digest`); replay.set(k, JSON.parse(buf.toString('utf8')).content); }
+    assert(replay.size, 'empty replay'); model.name = idx.model; await startKeyHelper();
+    evidence.replay = { model: idx.model, records: replay.size, source_run: idx.source_run, manifest_sha256: idx.manifest_sha256, key_function: KEY_FUNCTION };
   }
   await new Promise((r) => modelSrv.listen(0, process.env.AA_MODEL_BIND || '127.0.0.1', r)); MODEL_PORT = modelSrv.address().port;
   browser = await pw[BROWSER].launch();
@@ -275,7 +323,7 @@ try {
   await check('M-01', 'mechanics', 'the installed service starts in a throwaway profile and prints its one-time sign-in link', async () => { url = await svc.start(); return redact(url); });
   if (!url) throw new Error('the service did not start; nothing after this can be judged');
   await check('M-02', 'mechanics', 'the browser signs in with the link and the app answers /api/desktop', async () => { await open(url);
-    const f = await api('GET', '/api/desktop'); assert(f.status === 200 && f.json && typeof f.json === 'object', 'GET /api/desktop: ' + f.status); features.desktop = f.json; features.confirm = f.json.fact_confirmation === true; return JSON.stringify(f.json); });
+    const f = await api('GET', '/api/desktop'); assert(f.status === 200 && f.json && typeof f.json === 'object', 'GET /api/desktop: ' + f.status); await describeBuild('production', SIDECAR); features.desktop = f.json; features.confirm = f.json.fact_confirmation === true; return JSON.stringify(f.json); });
   await check('M-03', 'mechanics', 'every fixture folder (generated, public, pack) is pushed to the target and registered through the product routes', async () => {
     svc.push(path.join(FIX, 'folders')); const st = {}; for (const f of fixtures) st[f.id] = await register(f.id); evidence.registration = st;
     const ls = (await api('GET', '/api/projects/main/sources')).json || []; assert(ls.length >= fixtures.length, `listed ${ls.length} of ${fixtures.length}`); return `${fixtures.length} folders registered`; });
@@ -319,16 +367,20 @@ try {
   await check('S-all', 'status', 'every status of the contract is produced by some fixture (superseded at least as a line status)', async () => { needFacts();
     const seen = new Set(); for (const r of Object.values(replies)) { for (const f of factsOf(r) || []) seen.add(f.status); for (const [, st] of lineStatuses(r.citations)) st.forEach((s) => seen.add(s)); }
     const miss = manifest.statuses.filter((s) => !seen.has(s)); assert(!miss.length, 'not produced: ' + miss.join(', ')); return [...seen].sort().join(', '); });
-  for (const f of fixtures.filter((x) => x.kind !== 'generated')) await check('P-' + f.id, 'status', `${f.id} (${f.kind}): the expected figure is present and no superseded figure is shown as current`, async () => {
+  // Abstain cases: no figure may be current. Answer cases: the expected figure is the current (in force) value, or the figure is withheld in a
+  // way the case itself says is expected (expected_withholding: [{slot, reasons}], agreed with the dataset owners). Quoting it is not enough.
+  for (const f of fixtures.filter((x) => x.kind !== 'generated')) await check('P-' + f.id, 'status', `${f.id} (${f.kind}): ${f.expect_kind} case: the expected figure is current, or withheld as the case expects; nothing superseded is current`, async () => {
     await use([f.id]); await modelOff(); const r = await ask(f.question); await shot('public-' + f.id); assert(r && Array.isArray(r.citations), 'no reply');
-    const norm = (t) => String(t).replace(/[,\u00a0\u202f]/g, ''); const all = norm(JSON.stringify(r.citations));
-    if (f.expect_kind === 'abstain') assert(!f.figures.length, 'an abstain case with an expected figure');      // nothing may be current: checked below
-    else { assert(f.figures.length, 'the case names no expected figure');
-      for (const g of f.figures) assert(all.includes(norm(g.value)), `the expected figure ${g.value} ${g.unit || ''} is not among the quoted lines (the deciding document was not retrieved)`); }
-    needFacts(); const v = view(factsOf(r)); assert(Object.keys(v).length, 'no contract figure in the reply');
-    const wrong = Object.values(v).filter((x) => x.status === 'in_force' && (f.expect_kind === 'abstain' ? f.wrong_figures.some((w) => norm(x.value || '').includes(norm(w)))
-      : f.wrong_figures.some((w) => norm(x.value || '').includes(norm(w)) && !f.figures.some((g) => norm(x.value || '').includes(norm(g.value))))));
-    assert(!wrong.length, 'a superseded figure shown as current: ' + JSON.stringify(wrong)); return JSON.stringify(v).slice(0, 200); });
+    needFacts(); const norm = (t) => String(t).replace(/[,\u00a0\u202f\s]/g, '').toLowerCase(); const v = view(factsOf(r)); assert(Object.keys(v).length, 'no contract figure in the reply');
+    const current = Object.entries(v).filter(([, x]) => ['in_force', 'deleted'].includes(x.status) && x.value);
+    if (f.expect_kind === 'abstain') { assert(!f.figures.length, 'an abstain case with an expected figure'); assert(!current.length, 'an abstain case shows a current value: ' + JSON.stringify(current)); return 'nothing current'; }
+    assert(f.figures.length, 'the case names no expected figure');
+    const wrong = current.filter(([, x]) => f.wrong_figures.some((w) => norm(x.value).includes(norm(w))) && !f.figures.some((g) => norm(x.value).includes(norm(g.value))));
+    assert(!wrong.length, 'a superseded figure shown as current: ' + JSON.stringify(wrong));
+    const hits = f.figures.filter((g) => current.some(([, x]) => x.status === 'in_force' && norm(x.value).includes(norm(g.value))));
+    if (hits.length === f.figures.length) return 'current: ' + JSON.stringify(current).slice(0, 160);
+    const ok = (f.expected_withholding || []).length && f.expected_withholding.every((w) => { const x = v[String(w.slot).toLowerCase()]; return x && !x.value && (w.reasons || []).every((rs) => x.reasons.includes(rs)); });
+    assert(ok, `the expected figure ${f.figures.map((g) => g.value).join(', ')} is not current and no expected withholding applies: ${JSON.stringify(v).slice(0, 200)}`); return 'withheld as expected'; });
 
   // ── R: every incomplete-analysis reason ───────────────────────────────────────────────────────────────────────────────────────
   const reasonRow = async (f, mm, reasons) => {
@@ -377,8 +429,10 @@ try {
     assert([401, 403].includes(r.status) && refusal(r), `status ${r.status} ${JSON.stringify(r.json)}`); return `${r.status} ${refusal(r)}`; });
   await check('C-unauthorized-agent', 'confirmation', 'a connected agent cannot decide: the decision route itself refuses it', async () => { needConfirm(); needProposals(); agent = agent || await connectAgent('facts agent');
     const r = await noDecision(() => bearer(R_DECIDE, agent.tok, JSON.parse(body()))); assert([401, 403].includes(r.status) && refusal(r), `status ${r.status} ${JSON.stringify(r.json)}`); return `${r.status} ${refusal(r)}`; });
-  await check('C-unauthorized-person', 'confirmation', 'a signed-in person who is not the owner cannot decide', async () => { needConfirm(); needProposals();
-    if (!(features.desktop || {}).people) throw new Unsupported('the installed app signs in one local person; P3a must say how a second (non-owner) person is represented'); return 'n/a'; });
+  await check('C-unauthorized-person', 'confirmation', 'a signed-in person who is not the owner cannot decide: the request is sent with that person\'s session and refused', async () => { needConfirm(); needProposals();
+    if (!SECOND_PERSON) throw new Unsupported('no second (non-owner) person: P3a must say how one is represented; set AA_SECOND_PERSON_SESSION to that person\'s session');
+    const r = await noDecision(() => raw(R_DECIDE, { method: 'POST', headers: { 'content-type': 'application/json', 'x-agentic-session': SECOND_PERSON, origin }, body: body() }));
+    assert([401, 403].includes(r.status) && refusal(r), `status ${r.status} ${JSON.stringify(r.json)}`); return `${r.status} ${refusal(r)}`; });
   await check('C-stale', 'confirmation', 'a decision on a card whose document changed is refused as stale (409, code "stale") and the screen says to look again', async () => {
     needConfirm(); needProposals(); const f = byId['gen-unread-stale']; const c = await openReview(f.id); const file = 'A1_Side_Letter.txt';
     svc.write(`${f.id}${svc.sep()}${file}`, fs.readFileSync(path.join(FIX, 'folders', f.id, file), 'utf8').replace('USD 15,000', 'USD 15,200')); await register(f.id);
@@ -391,7 +445,10 @@ try {
     assert(d.status === 200 && d.json && d.json.record, `decision: ${d.status} ${JSON.stringify(d.json).slice(0, 200)}`);
     const recs = await recordsFor(c.slot); assert(recs.some((x) => x.candidate_ref === c.candidate && x.decision === 'confirm' && x.state === 'active'), 'no active confirm record: ' + JSON.stringify(recs));
     const r = await ask(byId['gen-unread'].question); await shot('confirmed'); assert(await sk().getByText(/Confirmed by/).count(), 'no "Confirmed by" after confirming');
-    evidence.confirmed = view(factsOf(r)); return JSON.stringify(evidence.confirmed).slice(0, 200); });
+    evidence.confirmed = view(factsOf(r)); const label = String(c.card.slot || '').toLowerCase(); const x = evidence.confirmed[label];
+    assert(x && x.status === 'in_force' && x.value && String(x.value).replace(/[,\s]/g, '') === String(c.card.value).replace(/[,\s]/g, ''),
+      `after confirming ${c.card.value} for ${label} (nothing else open in this family) it is not the value in force: ${JSON.stringify(x)}`);
+    const u = (await uiView()).find((y) => y.label === label); assert(u && u.status === 'in_force' && u.value, 'the screen does not show it in force: ' + JSON.stringify(u)); return JSON.stringify(x); });
   await check('C-reject', 'confirmation', 'Reject is recorded and leaves the figure without a current value: neither the original nor the proposal is made current', async () => {
     needConfirm(); needProposals(); const btn = sk().getByRole('button', { name: 'Review to confirm or reject' }); assert(await btn.count(), 'no second proposal to reject');
     const [resp] = await Promise.all([p.waitForResponse((x) => x.url().includes(R_CARD + '?'), { timeout: 30000 }), btn.first().click()]); const u = new URL(resp.url()); const card = await resp.json();
@@ -407,6 +464,7 @@ try {
     const recs = (await recordsFor(c.slot)).filter((x) => x.candidate_ref === c.candidate); assert(recs.length === 1, `${recs.length} records for one proposal`); await modelOff(); return `${a.status}/${b.status}`; });
   await check('C-guard', 'confirmation', 'confirming every proposal never makes a conflicted, unresolved or incompletely read figure current', async () => {
     needConfirm(); needProposals(); const f = byId['gen-guard']; await use([f.id]); await modelOn(); const pre = view(factsOf(await ask(f.question)));
+    for (const [slot, kinds] of Object.entries(f.guarded)) assert(pre[slot] && kinds.includes(pre[slot].status), `${slot} is ${pre[slot] && pre[slot].status} before any confirmation, not one of ${kinds}: the fixture does not exercise the guard`);
     let n = 0; for (; n < 8; n++) { const btn = sk().getByRole('button', { name: 'Review to confirm or reject' }); if (!(await btn.count())) break; await btn.first().click();
       await sk().getByRole('button', { name: 'Confirm this proposal' }).waitFor({ timeout: 15000 }); const d = await decideClick('Confirm this proposal'); assert(d.status === 200, 'confirm ' + d.status); }
     assert(n > 0, 'no proposal was offered in the guarded family'); const post = view(factsOf(await ask(f.question))); await shot('guard'); const errs = [];
@@ -475,16 +533,20 @@ try {
     assert(Object.keys(closest).length >= 1, 'no figure to compare'); await modelOn(); const withModel = view(factsOf(await ask(q))); await modelOff();
     const ag = await connectAgent('consistency agent'); await allow(ag, [first.id]); const agentV = view(factsOf(outOf(await search(ag.tok, q))));
     needExport(); const expV = view(factsOf((await api('GET', `${R_EXPORT}?project=main&q=${encodeURIComponent(q)}`)).json));
-    const errs = []; for (const [slot, c] of Object.entries(closest)) { for (const [name, o] of [['model', withModel], ['agent', agentV], ['export', expV]]) if (!sameView(o[slot], c)) errs.push(`${slot}: ${name} ${JSON.stringify(o[slot])} vs ${JSON.stringify(c)}`);
-      const u = ui.find((y) => y.label === slot); if (!u || u.status !== c.status || (c.value && u.value !== c.value)) errs.push(`${slot}: screen ${JSON.stringify(u)} vs ${c.status}`); }
+    const slots = [...new Set([closest, withModel, agentV, expV].flatMap((o) => Object.keys(o)).concat(ui.map((y) => y.label)))].sort(); const errs = [];
+    for (const slot of slots) { const c = closest[slot]; if (!c) { errs.push(`${slot}: missing from the closest passages`); continue; }
+      for (const [name, o] of [['model', withModel], ['agent', agentV], ['export', expV]]) if (!sameView(o[slot], c)) errs.push(`${slot}: ${name} ${JSON.stringify(o[slot])} vs ${JSON.stringify(c)}`);
+      const u = ui.find((y) => y.label === slot); if (!u || u.status !== c.status || (c.value && u.value !== c.value)) errs.push(`${slot}: screen ${JSON.stringify(u)} vs ${c.status}`);
+      if (u) for (const rs of c.reasons.filter((x) => REASON_WORDS[x])) if (!u.reasonsText.some((t) => t.includes(REASON_WORDS[rs].slice(0, 25)))) errs.push(`${slot}: the screen does not say ${rs}`); }
     fs.writeFileSync(path.join(OUT, 'consistency.json'), JSON.stringify({ closest, withModel, agent: agentV, export: expV, screen: ui }, null, 1));
-    assert(!errs.length, errs.join('; ')); return `${Object.keys(closest).length} figures agree in 5 consumers`; });
+    assert(!errs.length, errs.join('; ')); return `${slots.length} figures agree in 5 consumers`; });
 
   // ── R (faults): reasons only a fault control can produce; the service restarts with it, then without it ───────────────────────
   for (const [rs, why] of Object.entries(manifest.unproducible_reasons)) await check('R-' + rs, 'reason', `reason ${rs}: with the fault in force the folder's figures are withheld with it, in the reply and in words`, async () => {
     needFacts(); if (!(local ? FAULT_SIDECAR : process.env.AA_FAULT_VARIANT === '1') || !FAULT_BUILD_ID) throw new Unsupported(`${why}; needs the qualification build variant with the compiled-in fault flag (--fault-sidecar, --fault-build-id)`);
     if (!FAULT_ENV) throw new Unsupported('P3a has not named how the qualification build is told which fault to make (AA_FACT_FAULT_ENV is a placeholder)');
-    try { await svc.stop(); const fu = await svc.start({ [FAULT_ENV]: rs }, 'fault'); await open(fu); for (const k of Object.keys(sourceIds)) delete sourceIds[k]; await use([first.id]); const r = await ask(first.question); await shot('reason-' + rs); const v = view(factsOf(r)); assert(Object.keys(v).length, 'no figure in the reply');
+    try { await svc.stop(); const fu = await svc.start({ [FAULT_ENV]: rs }, 'fault'); await open(fu); for (const k of Object.keys(sourceIds)) delete sourceIds[k]; svc.push(path.join(FIX, 'folders'));
+      await describeBuild('qualification_fault_variant', FAULT_SIDECAR); await use([first.id]); const r = await ask(first.question); await shot('reason-' + rs); const v = view(factsOf(r)); assert(Object.keys(v).length, 'no figure in the reply');
       for (const [slot, x] of Object.entries(v)) assert(!x.value && x.status === 'incomplete' && x.reasons.includes(rs), `${slot}: ${JSON.stringify(x)}`);
       needUi(); const ui = await uiView(); assert(ui.some((u) => u.reasonsText.some((t) => t.includes(REASON_WORDS[rs].slice(0, 25)))), `no words for ${rs}`); return `${Object.keys(v).length} figures withheld with ${rs}`; }
     finally { await restart({}); } });
@@ -517,22 +579,25 @@ finally {
   const count = (s) => results.filter((r) => r.status === s).length;
   const ran = new Set(results.map((r) => r.id)); const extraRequired = fixtures.filter((f) => f.kind.startsWith('pack')).map((f) => 'P-' + f.id);
   const missing = [...INVENTORY, ...extraRequired].filter((id) => !ran.has(id));
-  const badUnsupported = results.filter((r) => r.status === 'UNSUPPORTED' && !ALLOW.includes(r.id)).map((r) => r.id);
+  const badUnsupported = results.filter((r) => r.status === 'UNSUPPORTED' && !ALLOW.some((a) => a.id === r.id && a.reason === r.detail)).map((r) => r.id);
+  const hostGate = results.filter((r) => r.status === 'HOST-GATE').map((r) => r.id);
   const mechanicsFail = results.filter((r) => r.status === 'FAIL' && ['mechanics', 'harness', 'restart', 'permissions', 'documents'].includes(r.area) && r.id !== 'P-figures').length;
   const reasons = [];
   if (MODE === 'qualify') { if (count('FAIL')) reasons.push(`${count('FAIL')} failed`); if (count('ABSENT')) reasons.push(`${count('ABSENT')} absent`); if (badUnsupported.length) reasons.push('unsupported, not allowed: ' + badUnsupported.join(','));
     if (missing.length) reasons.push('never ran: ' + missing.join(',')); if (model.unknownAll.length) reasons.push(`${model.unknownAll.length} model prompt(s) not recognised`); if (MODEL_KIND === 'stub') reasons.push('stub model'); if (!BUILD_ID) reasons.push('no --build-id');
-    const liveRows = JSON.parse(fs.readFileSync(path.join(HERE, 'rows.json'), 'utf8')).live_gate || [];
-    const notLive = results.filter((r) => liveRows.includes(r.id) && r.status === 'PASS' && !String(r.model).includes('live')).map((r) => r.id);
-    if (notLive.length) reasons.push('rows that need the live local-Qwen gate ran without it: ' + notLive.join(',')); }
-  const verdict = MODE === 'qualify' ? (reasons.length ? 'NOT QUALIFIED' : 'QUALIFIED') : (mechanicsFail === 0 && !missing.filter((id) => /^(M-0[1-5]|P-st|P-reg|A-|D-)/.test(id)).length ? 'MECHANICS OK' : 'MECHANICS FAILED');
+    const notLive = results.filter((r) => LIVE_GATE.includes(r.id) && r.status === 'PASS' && !String(r.model).split('+').includes('live')).map((r) => r.id);
+    if (notLive.length) reasons.push('rows that need the live local-Qwen gate ran without it: ' + notLive.join(','));
+    if (hostGate.length && !HOST_GATE_ONLY) reasons.push('host-gate rows outside a CI run'); }
+  // CI (AA_LIVE_GATE=host) can at most say QUALIFIED_EXCEPT_LIVE_GATE: the final qualification also needs the host runner's live gate
+  const verdict = MODE === 'qualify' ? (reasons.length ? 'NOT QUALIFIED' : hostGate.length ? 'QUALIFIED_EXCEPT_LIVE_GATE' : 'QUALIFIED') : (mechanicsFail === 0 && !missing.filter((id) => /^(M-0[1-5]|P-st|P-reg|A-|D-)/.test(id)).length ? 'MECHANICS OK' : 'MECHANICS FAILED');
   const summary = { schema: 'aos.installed-facts-result/v2', mode: MODE, verdict, why: reasons, model: MODEL_KIND,
-    builds: { production: BUILD_ID || null, qualification_fault_variant: FAULT_BUILD_ID || null }, platform: `${os.platform()} ${os.arch()} ${os.release()}`, browser: BROWSER, node: process.version,
+    builds, host_gate_rows: hostGate, live_endpoint: evidence.live_endpoint || null, platform: `${os.platform()} ${os.arch()} ${os.release()}`, browser: BROWSER, node: process.version,
     target: local ? { sidecar: SIDECAR } : { controller: true }, features, seconds: Math.round((Date.now() - t00) / 1000), missing_rows: missing, unsupported_not_allowed: badUnsupported,
-    pass: count('PASS'), fail: count('FAIL'), absent: count('ABSENT'), unsupported: count('UNSUPPORTED'), screenshots: shotN, model_calls: model.calls, errors: { failed, console: consoleErrors }, evidence, results };
+    pass: count('PASS'), fail: count('FAIL'), absent: count('ABSENT'), unsupported: count('UNSUPPORTED'), host_gate: count('HOST-GATE'), screenshots: shotN, model_calls: model.calls, errors: { failed, console: consoleErrors }, evidence, results };
   fs.writeFileSync(path.join(OUT, 'result.json'), JSON.stringify(summary, null, 1));
-  console.log(`\nINSTALLED FACTS (${MODE}, model ${MODEL_KIND}): ${verdict}  pass ${summary.pass}  fail ${summary.fail}  absent ${summary.absent}  unsupported ${summary.unsupported}  missing ${missing.length}  screenshots ${shotN}${reasons.length ? '  | ' + reasons.join('; ') : ''}`);
-  if (local && home) try { fs.rmSync(home, { recursive: true, force: true }); } catch { }
-  process.exitCode = MODE === 'qualify' ? (verdict === 'QUALIFIED' ? 0 : 1) : (verdict === 'MECHANICS OK' ? 0 : 1);
+  console.log(`\nINSTALLED FACTS (${MODE}, model ${MODEL_KIND}): ${verdict}  host-gate ${summary.host_gate}  pass ${summary.pass}  fail ${summary.fail}  absent ${summary.absent}  unsupported ${summary.unsupported}  missing ${missing.length}  screenshots ${shotN}${reasons.length ? '  | ' + reasons.join('; ') : ''}`);
+  if (local && home) for (const h of [home, faultHome]) try { fs.rmSync(h, { recursive: true, force: true }); } catch { }
+  if (keyProc) try { keyProc.stdin.end(); } catch { }
+  process.exitCode = MODE === 'qualify' ? (['QUALIFIED', 'QUALIFIED_EXCEPT_LIVE_GATE'].includes(verdict) ? 0 : 1) : (verdict === 'MECHANICS OK' ? 0 : 1);
   process.exit(process.exitCode);
 }

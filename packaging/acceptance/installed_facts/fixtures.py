@@ -10,11 +10,13 @@ Only three kinds of data are used:
     rules read (the same families tests/test_contract_facts_consumer.py qualifies against the resolver);
   * public: the legal folders of the public functional pack (packaging/acceptance/functional_pack, cases marked public_safe);
   * pack: further pack directories given with --pack, laid out like the functional pack (cases/<domain>/<id>.json + docs/<id>/).
-The sealed blind set is never read: a --pack whose real path is the blind set or lies under it is refused, and so is any symbolic link,
-any case id that is not a plain name, and any docs folder that resolves outside its pack (see _safe_pack).
+The sealed blind set is kept out by identity, never by name (sealed_guard.py): a pack or output that is, lies in or contains it is refused,
+a pack is read through directory descriptors without following links, files with several hard links are refused, and the written tree is
+checked again. A --pack that is missing, has no cases/legal, or contributes no case is refused, and every one of its cases must contribute.
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
@@ -23,33 +25,15 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PUBLIC_PACK = os.path.join(os.path.dirname(HERE), "functional_pack")
-# The sealed blind set, by identity: its real path (and everything under it), whatever a pack, a link or a name says.
-SEALED = [os.path.realpath(os.path.expanduser(p)) for p in
-          (os.environ.get("AA_SEALED_DIRS") or os.path.join("~", "qualification", "desktop-next", "blind-amendments-v1")).split(os.pathsep) if p]
+_spec = importlib.util.spec_from_file_location("installed_facts_sealed_guard", os.path.join(HERE, "sealed_guard.py"))   # works under python -I
+SG = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(SG)
+Refused = SG.Refused
+# The sealed blind set: the owner's folder always, plus any added with AA_SEALED_DIRS (os.pathsep-separated); never replaced.
+SEALED = [os.path.join("~", "qualification", "desktop-next", "blind-amendments-v1")] + [p for p in os.environ.get("AA_SEALED_DIRS", "").split(os.pathsep) if p]
 CASE_ID = re.compile(r"^[A-Za-z0-9_-]+$")
+TEST_HOOK = None                      # tests only: called with (stage, path) between a check and the read it guards
 
-
-class Refused(SystemExit):
-    """A pack, folder or output directory this harness will not read or write."""
-
-
-def _under(path: str, root: str) -> bool:
-    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
-
-
-def _sealed(path: str) -> bool:
-    real = os.path.realpath(path)
-    return any(_under(real, s) or _under(s, real) for s in SEALED)     # the blind set itself, inside it, or a folder that contains it
-
-
-def _no_links(root: str) -> None:
-    """No symbolic link anywhere under root (a link could lead into the blind set after every name check)."""
-    if os.path.islink(root):
-        raise Refused(f"refused: {root} is a symbolic link")
-    for d, dirs, files in os.walk(root, followlinks=False):
-        for n in dirs + files:
-            if os.path.islink(os.path.join(d, n)):
-                raise Refused(f"refused: {os.path.join(d, n)} is a symbolic link")
 
 # ── generated families ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
 MSA = """MASTER SERVICES AGREEMENT between Dunmore Retail plc ("Supplier") and Ivel Freight Ltd ("Customer"), made on 2022-10-16.
@@ -207,66 +191,79 @@ def _big(path: str, mb: int) -> None:
             f.write(line); n += len(line)
 
 
-def _safe_pack(root: str) -> str:
-    """The pack's real root, refused when it is (or contains, or lies in) the sealed blind set or holds a symbolic link."""
-    if os.path.islink(root):
-        raise Refused(f"refused: {root} is a symbolic link")
-    real = os.path.realpath(root)
-    if _sealed(real):
-        raise Refused(f"refused: {root} is the sealed blind set or overlaps it; this harness never reads it")
-    if os.path.isdir(real):
-        _no_links(real)
-    return real
+def _pack(guard, root: str, label: str, folders: str, out: list, *, required: bool) -> None:
+    """Copy each case's documents. A required (--pack) pack must exist, have cases/legal and contribute every one of its cases."""
+    if not os.path.isdir(root):
+        raise Refused(f"refused: the pack {root} does not exist or is not a folder")
+    n0 = len(out)
+    with guard.open_root(root) as pk:
+        if not (pk.exists_dir("cases") and pk.exists_dir("docs")):
+            raise Refused(f"refused: {root} has no cases/ and docs/ folders (not a pack)")
+        with pk.sub("cases") as cs:
+            if not cs.exists_dir("legal"):
+                raise Refused(f"refused: {root} has no cases/legal")
+            with cs.sub("legal") as lg:
+                cases = [(n, json.loads(lg.read(n).decode("utf-8"))) for n in lg.names() if n.endswith(".json") and lg.kind(n) == "file"]
+        with pk.sub("docs") as docs:
+            for name, case in cases:
+                if label == "public" and not case.get("public_safe"):
+                    continue
+                cid = str(case.get("id", ""))
+                if not CASE_ID.match(cid):
+                    raise Refused(f"refused: case id {cid!r} in {name} is not a plain name")
+                if not docs.exists_dir(cid):
+                    if required:
+                        raise Refused(f"refused: case {cid} of {root} has no docs/{cid} folder")
+                    continue
+                fid = f"{label}-{cid}"
+                if TEST_HOOK:
+                    TEST_HOOK("before-copy", os.path.join(root, "docs", cid))
+                with docs.sub(cid) as d:
+                    files = d.copy_to(os.path.join(folders, fid))
+                e = case.get("expect") or {}
+                out.append({"id": fid, "kind": label, "files": files, "question": case["question"], "purpose": e.get("notes", ""),
+                            "expect_kind": e.get("kind", "answer"), "figures": e.get("figures", []),
+                            "wrong_figures": [w.get("value") for w in e.get("wrong_figures", [])],
+                            "expected_withholding": e.get("expected_withholding", []), "slots": {}, "lines": []})
+    if required and (not cases or len(out) - n0 != len(cases)):
+        raise Refused(f"refused: {root} contributed {len(out) - n0} of {len(cases)} cases (a pack must contribute every case, and at least one)")
 
 
-def _pack(root: str, label: str, folders: str, out: list) -> None:
-    root = _safe_pack(root)
-    cases = os.path.join(root, "cases", "legal")
-    if not os.path.isdir(cases):
-        return
-    for name in sorted(os.listdir(cases)):
-        if not name.endswith(".json"):
-            continue
-        case = json.load(open(os.path.join(cases, name), encoding="utf-8"))
-        if label == "public" and not case.get("public_safe"):
-            continue
-        cid = str(case.get("id", ""))
-        if not CASE_ID.match(cid):
-            raise Refused(f"refused: case id {cid!r} in {name} is not a plain name")
-        docs = os.path.realpath(os.path.join(root, "docs", cid))
-        if not _under(docs, root) or _sealed(docs):
-            raise Refused(f"refused: the documents of {cid} resolve outside the pack ({docs})")
-        if not os.path.isdir(docs):
-            continue
-        fid = f"{label}-{cid}"
-        dst = os.path.join(folders, fid)
-        shutil.copytree(docs, dst, symlinks=True, dirs_exist_ok=True)       # links are copied as links (and there are none: _no_links)
-        e = case.get("expect") or {}
-        out.append({"id": fid, "kind": label, "files": sorted(os.listdir(dst)), "question": case["question"], "purpose": e.get("notes", ""),
-                    "expect_kind": e.get("kind", "answer"), "figures": e.get("figures", []), "wrong_figures": [w.get("value") for w in e.get("wrong_figures", [])], "slots": {}, "lines": []})
-
-
-def _safe_out(out_dir: str) -> str:
-    """The output directory: never the home folder, a filesystem root, a pack, or anything overlapping the sealed set."""
+def _safe_out(guard, out_dir: str) -> str:
+    """The output directory: never a link, the home folder, a filesystem root, the public pack, or the sealed set (by identity)."""
     if os.path.islink(out_dir):
         raise Refused(f"refused: output {out_dir} is a symbolic link")
-    real = os.path.realpath(out_dir)
+    out_dir = os.path.abspath(out_dir)
+    guard.check_path(out_dir, "the output")
     home = os.path.realpath(os.path.expanduser("~"))
-    if real in (os.path.realpath(os.sep), home) or _under(home, real) or _sealed(real) or _under(real, os.path.realpath(PUBLIC_PACK)) or len(real.split(os.sep)) < 3:
+    real = os.path.realpath(out_dir)
+    def same(a, b):
+        try:
+            return SG.ident(os.stat(a)) == SG.ident(os.stat(b))
+        except FileNotFoundError:
+            return False
+    if same(out_dir, home) or same(out_dir, os.sep) or real.startswith(os.path.realpath(PUBLIC_PACK)) or len(real.split(os.sep)) < 3:
         raise Refused(f"refused: {out_dir} is not a directory this harness may replace")
-    folders = os.path.join(real, "folders")
-    if os.path.isdir(folders):
-        _no_links(folders)
-    return real
+    if os.path.exists(out_dir) and not os.path.isdir(out_dir):
+        raise Refused(f"refused: output {out_dir} is not a folder")
+    return out_dir
 
 
 def build(out_dir: str, packs: list) -> dict:
-    out_dir = _safe_out(out_dir)
+    guard = SG.Guard(SEALED)
+    out_dir = _safe_out(guard, out_dir)
     for pk in packs:                    # every pack is checked before anything is written or removed
-        _safe_pack(pk)
+        if not os.path.isdir(pk):
+            raise Refused(f"refused: the pack {pk} does not exist or is not a folder")
+        guard.check_path(pk, "the pack")
     folders = os.path.join(out_dir, "folders")
-    if os.path.isdir(folders):
+    if os.path.lexists(folders):
+        if os.path.islink(folders):
+            raise Refused(f"refused: {folders} is a symbolic link")
+        SG.recheck_tree(guard, folders)
         shutil.rmtree(folders)
+    os.makedirs(out_dir, exist_ok=True)
+    guard.check_path(out_dir, "the output")
     fixtures = []
     for g in GENERATED:
         d = os.path.join(folders, g["id"])
@@ -274,13 +271,16 @@ def build(out_dir: str, packs: list) -> dict:
         if g.get("big"):
             _big(os.path.join(d, g["big"]["name"]), g["big"]["mb"]); files.append(g["big"]["name"])
         fixtures.append({**{k: v for k, v in g.items() if k not in ("files", "big")}, "kind": "generated", "files": files})
-    _pack(PUBLIC_PACK, "public", folders, fixtures)
+    _pack(guard, PUBLIC_PACK, "public", folders, fixtures, required=False)
     for i, p in enumerate(packs):
-        _pack(os.path.abspath(p), f"pack{i + 1}", folders, fixtures)
+        _pack(guard, os.path.abspath(p), f"pack{i + 1}", folders, fixtures, required=True)
+    SG.recheck_tree(guard, folders)
     manifest = {"schema": "aos.installed-facts-fixtures/v1", "statuses": ALL_STATUSES, "reasons": ALL_REASONS,
                 "unproducible_reasons": UNPRODUCIBLE_REASONS, "fixtures": fixtures}
-    with open(os.path.join(out_dir, "fixtures.json"), "w", encoding="utf-8") as f:
-        json.dump(manifest, f, indent=1)
+    if os.path.lexists(os.path.join(out_dir, "fixtures.json.new")):
+        os.remove(os.path.join(out_dir, "fixtures.json.new"))
+    SG.write_new(os.path.join(out_dir, "fixtures.json.new"), json.dumps(manifest, indent=1).encode("utf-8"))
+    os.replace(os.path.join(out_dir, "fixtures.json.new"), os.path.join(out_dir, "fixtures.json"))
     return manifest
 
 
