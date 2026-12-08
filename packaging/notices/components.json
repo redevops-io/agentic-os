@@ -29,7 +29,7 @@
   },
   "pypi:context-runtime": {
    "decision": "D-A2",
-   "note": "Context Runtime core (contract-fact extraction and resolution, context_runtime.contracts), shipped in the desktop sidecar by owner decision D-A2 (2026-12-06). Family licence (AGPL-3.0-or-later with the Commons Clause) per its own LICENSE.md. Its base dependency agent-harness is not shipped: nothing the sidecar imports from it imports agent-harness."
+   "note": "Context Runtime core (contract-fact extraction and resolution, context_runtime.contracts), shipped in the desktop sidecar by owner decision D-A2 (2026-12-06). Family licence (AGPL-3.0-or-later with the Commons Clause) per its own LICENSE.md. agent-harness is not shipped: it is Context Runtime's optional `agents` extra (the tool layer) from 0.7.1, which the sidecar does not install, and context_runtime.contracts does not import it."
   },
   "pypi:duckdb": {
    "decision": "D-LIC-6",

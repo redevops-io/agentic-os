@@ -47,14 +47,14 @@
     },
     {
       "name": "context-runtime",
-      "version": "0.7.0",
+      "version": "0.7.1",
       "url": "https://github.com/redevops-io/context-runtime.git",
-      "tag": "v0.7.0",
-      "tag_object": "fa3d1fede6f12a4a8ec1750914eaf967a41fbc49",
-      "commit": "22610d44e3b58e9b05ca6e7e394ccfdb144d6ec4",
+      "tag": "v0.7.1",
+      "tag_object": "0ed4c5c062eecce0729ab203ba4ac3b196f5c5de",
+      "commit": "a5169ba8935ed84128e1164a1125f61d116e9722",
       "build_backend": "hatchling",
       "committed_build_dirs": [],
-      "note": "v0.7.0 (2026-12-08) carries the resolution responses, the confirmation API and the published versions (#117). Owner decision D-A2 (2026-12-06): Context Runtime core ships in the desktop sidecar; it owns contract-fact extraction and resolution (context_runtime.contracts). Family licence (AGPL-3.0-or-later with the Commons Clause) per its own LICENSE.md. Its base dependency agent-harness is not built into the wheelhouse: nothing the sidecar imports from Context Runtime imports it (tests/test_contract_facts_consumer.py pins the import closure), and every install is --no-deps."
+      "note": "v0.7.1 (2026-12-08) = v0.7.0 (the resolution responses, the confirmation API and the published versions, #117) with agent-harness moved from its base dependencies to the optional `agents` extra (#122). Owner decision D-A2 (2026-12-06): Context Runtime core ships in the desktop sidecar; it owns contract-fact extraction and resolution (context_runtime.contracts). Family licence (AGPL-3.0-or-later with the Commons Clause) per its own LICENSE.md. agent-harness is not a dependency of the shipped install: from 0.7.1 it is Context Runtime's optional `agents` extra (its tool layer, context_runtime.tools), which the projects extra does not request, so it is neither built into the wheelhouse nor shipped; context_runtime.contracts does not import it (tests/test_contract_facts_consumer.py pins the import closure; tests/test_wheelhouse_covers_the_lock.py checks the lock closure against the wheelhouse inputs)."
     }
   ]
 }
