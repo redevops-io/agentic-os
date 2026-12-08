@@ -14,8 +14,11 @@ No curated changelog is kept. History:
 - Release procedure and known drift between `pyproject.toml`, tags and release objects: [docs/RELEASING.md](docs/RELEASING.md).
 - Downstream pins: `mission-sdk` `COMPATIBILITY.md`.
 
-## Desktop 0.1.10 (the screens follow what waits; failure states are said)
+## Desktop 0.1.10 (answers from your documents say which figure is current; the screens follow what waits)
 
+- **Answers from your documents state the current contract figure, or say why they do not** (kernel v0.8.1, Projects UI 0.5.8). Sidekick, its closest passages, connected agents (`knowledge.search`) and exports show each quoted contract figure with the status Context Runtime resolved: in force, superseded (history), deleted, conditional, conflicting, unresolved or not stated. Supported: standard agreements and their amendments, common changes to fees, rates, dates and obligations, statements of work and ordinary attachments, and values derived directly from them. Everything else is withheld with its reason, and the quoted text is still shown. A withheld figure is not an error. See `docs/CONTRACT_FACTS.md`.
+- **Model-assisted proposals are not enabled in this build.** Figures come from Context Runtime's rules only; a model never proposes a figure, and nothing waits for you to confirm. An authorized model still answers questions about the quoted passages and never makes a figure current.
+- **Known limits:** coverage of real-world contract language is still small, so many figures in your own agreements are quoted and withheld rather than stated as current; a folder with a file that was not read completely is withheld as a whole; an amended-and-restated agreement may be withheld; retrieval may not offer the superseded provision that decides an answer (L13/L14), in which case the figure is withheld or quoted without it. The screen words a whole-answer withhold ("not read completely", "being read again") as a malformed record; the reply's reason is the correct one.
 - **Projects UI 0.5.5:** the screens follow what waits for you (Today, Approvals, Attention), failure states are shown instead of an empty screen, approval records from outside are shown as untrusted, and Sidekick quotations say where they come from.
 - **Health and counts:** a real installation shows no invented remediation, health has explicit states, and a count says when it is not known (#980).
 - **Damaged records:** a damaged approval record or capture store is explained and left as it is, an unreadable one is a typed unavailable state, and a saved reminder shows after a restart (#985, #995).
@@ -81,6 +84,16 @@ No curated changelog is kept. History:
 The release notes for the permissions and authorization work are in [RELEASE_NOTES_security.md](RELEASE_NOTES_security.md) (what the release claims and does not claim, the exact configuration for a reachable deployment, the privacy portal exception, known limitations).
 
 - Making the strict permission setting the default (an unset `AGENTIC_OS_PERMISSIONS` refuses to start, `=off` for development) is planned for the next compatibility-breaking release. Until then: the permissions plane and the app execution paths were reviewed in a multi-stage, AI-assisted security review with separate reviewer agents working from the code diff; this is not an external audit or third-party certification. Deployment configuration may still run unenforced when the setting is absent. The app reports `authorization: unenforced` on `/health`; see `docs/PERMISSIONS_MIGRATION.md` section 28 for the exact configuration of an externally reachable deployment.
+
+## v0.8.1 (after v0.8.0: answers from documents state the current contract figure)
+
+- The app images build on this kernel (`KERNEL_REF=v0.8.1`). Nothing has to be migrated from v0.8.0 ([docs/UPGRADING.md](docs/UPGRADING.md)).
+- **Answers from documents are on, with contract figures resolved by Context Runtime.** Every reply that quotes a person's documents carries the status Context Runtime v0.7.1 (runtime-contracts v0.3.20, discovery-runtime v0.1.31) resolved for each contract term a quoted line states; a figure is shown as current only when its validated decision permits it, and everything else is withheld with its reason. Sidekick, Sidekick's closest passages, `knowledge.search` for connected agents and exports render the same decision. Supported: standard agreements and amendments, common fee, rate, date and obligation changes, statements of work and ordinary attachments, and directly derived values. The operator's kill switch is `AGENTIC_OS_DOCUMENT_ANSWERS=0`. See [docs/CONTRACT_FACTS.md](docs/CONTRACT_FACTS.md).
+- **Model-assisted proposals are not enabled in this build.** There is no model proposer: figures come from the rules only, and no figure waits for a person's confirmation. The confirmation routes exist and refuse every decision (`409 not_awaiting_confirmation`).
+- **Fix:** a folder in which a file was not read (too large, unreadable) now withholds its whole answer as `not_indexed` ("a registered folder has not been read completely") before any model call. It answered with reason `error` before. A regression test covers both causes.
+- Projects UI v0.5.8 (contract figures and their statuses on the screen).
+- Tests: the shared runtime-contracts fact-resolution conformance pack runs against every consumer; desktop candidate acceptance runs the installed-app contract-figure scenarios (`packaging/acceptance/installed_facts/`) on every installer variant, with a D-A4 public baseline measured at Context Runtime v0.7.1.
+- **Known limits:** coverage of real-world contract language is small in this release (the public pack: 0 figures resolved as current, 0 wrong, 5 withheld, 1 correctly abstained); retrieval may not offer the superseded provision that decides an answer (L13/L14), in which case the answer withholds or quotes without it; delivery is not exactly-once.
 
 ## v0.8.0 (after v0.7.0)
 

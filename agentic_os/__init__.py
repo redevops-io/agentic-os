@@ -16,4 +16,4 @@ from .fleet import Fleet
 _otel_compat.apply()
 
 __all__ = ["Module", "Registry", "Router", "Tier", "Task", "Context", "Approval", "Fleet"]
-__version__ = "0.8.0"
+__version__ = "0.8.1"

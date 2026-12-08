@@ -1,6 +1,6 @@
 # Upgrading
 
-This page covers moving to `v0.8.0` from:
+This page covers moving to `v0.8.0` (and `v0.8.1`) from:
 
 | You run | Called below |
 |---|---|
@@ -10,6 +10,12 @@ This page covers moving to `v0.8.0` from:
 | desktop `r0prime-v0.1.8` | **desktop** |
 
 The desktop app keeps its own version number.
+
+## From 0.8.0 to 0.8.1
+
+Replace the code or the image; nothing is migrated. Answers from documents are on in 0.8.1 and carry resolved contract figures; set
+`AGENTIC_OS_DOCUMENT_ANSWERS=0` to keep them off. The contract-figure index is written in the same pass that indexes a registered folder's passages. From any
+other version, follow the sections below for `v0.8.0` first.
 
 ## From 0.7
 
