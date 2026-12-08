@@ -1,8 +1,8 @@
 {
  "_comment": "What names the candidate. Left as placeholders in the repository; set at FREEZE, in the same change that sets BUILD_COMMIT, TREE_PREFIX, PRODUCT_SLUG and PRODUCT_VERSION in the five workflows listed in check_freeze.py (the checklist is in SIGNING-PROCEDURE-R0PRIME.md). check_freeze.py refuses a run if any pin is a placeholder or differs from this file or from the commit.",
- "build_commit": "15b8afb91671c908cdd6434bc4448166e85494fc",
- "tree": "32478bcb155d1797a1df9c897a1ae05b87bd35f2",
- "tree_prefix": "32478bcb",
+ "build_commit": "9d8d2f9af46dafaefa22429a034e247abb76be4f",
+ "tree": "a9851a0a5fdbee8e91a691aa85baba6c239a5c00",
+ "tree_prefix": "a9851a0a",
  "product_slug": "Agentic Apps R0-prime_0.1.10",
  "product_version": "0.1.10"
 }
