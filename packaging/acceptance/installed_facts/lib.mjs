@@ -193,5 +193,12 @@ export const verdictOf = ({ mode, reasons, hostGate, hostedUncovered, mechanicsF
   return except.length ? 'QUALIFIED_EXCEPT_' + except.join('_AND_') : 'QUALIFIED';
 };
 // what the CI gate accepts: QUALIFIED, or QUALIFIED_EXCEPT_ naming only LIVE_GATE and HOSTED_CHECKS, each once, at least one
+// the binary under test is the build its manifest names: the frozen sidecar itself, or a copy of it the same build shipped inside one of its
+// bundles (the AppImage bundler patches the sidecar it copies, so that copy has its own digest, recorded in the same manifest's
+// launcher_bundles). Any other digest is refused. Returns the file the digest was matched against, or null.
+export const shippedSidecar = (manifest, sha) => { const a = (manifest || {}).artifacts || {}; const s = String(sha || '').toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(s)) return null; if (String((a.sidecar || {}).sha256 || '').toLowerCase() === s) return 'sidecar';
+  const hit = Object.entries((a.launcher_bundles || {}).sha256_by_file || {}).find(([f, h]) => /(^|\/)redevops-sidecar(\.exe)?$/.test(f) && String(h).toLowerCase() === s);
+  return hit ? 'launcher_bundles:' + hit[0] : null; };
 export const ciAccepts = (v) => { if (v === 'QUALIFIED') return true; if (!v.startsWith('QUALIFIED_EXCEPT_')) return false;
   const parts = v.slice('QUALIFIED_EXCEPT_'.length).split('_AND_'); return parts.length > 0 && new Set(parts).size === parts.length && parts.every((x) => ['LIVE_GATE', 'HOSTED_CHECKS'].includes(x)); };

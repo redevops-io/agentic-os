@@ -32,7 +32,7 @@ import { createHash } from 'node:crypto';
 import http from 'node:http'; import net from 'node:net'; import readline from 'node:readline';
 import os from 'node:os'; import fs from 'node:fs'; import path from 'node:path'; import { fileURLToPath } from 'node:url';
 import { waitFor, watch, settled, exited } from '../waits.mjs';
-import { canon, outcomeOf, refusalCode, coverageErrors, reasonsOf, valueOf, view, viewWithTerms, proposalsOf, liveCreditable, replayManifestDigest, decisionBody, hostedCoverage, verdictOf } from './lib.mjs';
+import { canon, outcomeOf, refusalCode, coverageErrors, reasonsOf, valueOf, view, viewWithTerms, proposalsOf, liveCreditable, replayManifestDigest, decisionBody, hostedCoverage, verdictOf, shippedSidecar } from './lib.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2); const arg = (k, d) => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : d; };
@@ -140,7 +140,7 @@ const HARNESS = { scope: 'installed_facts/, waits.mjs, functional_pack/', commit
 const BUILD_MANIFEST_SOURCE = arg('--build-manifest-source', '');
 const fromManifest = (file) => { if (!file) return null; const m = JSON.parse(fs.readFileSync(file, 'utf8')); const side = ((m.artifacts || {}).sidecar || {});
   return { sha256: String(side.sha256 || '').toLowerCase() || null, commit: (m.source || {}).commit || null, version: (m.identity || {}).version || null,
-    manifest_sha256: createHash('sha256').update(fs.readFileSync(file)).digest('hex') }; };
+    manifest_sha256: createHash('sha256').update(fs.readFileSync(file)).digest('hex'), shipped: (sha) => shippedSidecar(m, sha) }; };
 builds.production.pinned = fromManifest(BUILD_MANIFEST); builds.qualification_fault_variant.pinned = fromManifest(FAULT_BUILD_MANIFEST);
 const sha256File = (f) => { try { return createHash('sha256').update(fs.readFileSync(f)).digest('hex'); } catch { return null; } };
 // what the build itself says it is (its /api/version where it has one, else the version line it prints), with the binary's digest
@@ -148,8 +148,9 @@ const describeBuild = async (which, bin) => { const b = builds[which];
   const envV = which === 'production' ? process.env.AA_APP_VERSION : process.env.AA_FAULT_APP_VERSION; if (envV) b.app_version = envV;   // from the package (Info.plist, dpkg, ProductVersion)
   if (local && bin) b.sha256 = sha256File(bin); else if (remote) { b.sha256 = remote.sha256 || null; b.app_version = remote.version || null; }
   try { const v = await raw('/api/version'); if (v.status === 200 && v.json) b.app_version = v.json.version || JSON.stringify(v.json).slice(0, 120); } catch { }   // outside the page: a 404 here is not the app's
-  const pinSha = (b.pinned || {}).sha256 || null; b.sha256_pinned = pinSha;
-  if (pinSha) assert(b.sha256 === pinSha, `${which}: the binary (${b.sha256}) is not the build ${b.id} its manifest names (${pinSha})`);
+  const pinSha = (b.pinned || {}).sha256 || null; const as = pinSha && b.pinned.shipped ? b.pinned.shipped(b.sha256) : null;
+  b.sha256_pinned = as ? b.sha256 : pinSha; if (as) b.pinned_as = as;   // the frozen sidecar, or the copy of it a bundle of the same build shipped
+  if (pinSha) assert(b.sha256 === pinSha || as, `${which}: the binary (${b.sha256}) is not the build ${b.id} its manifest names (${pinSha})`);
   if (!b.app_version) { const m = (svcLog || '').match(/(?:agentic[- ]os|version)[^\n]{0,40}?(\d+\.\d+\.\d+[\w.+-]*)/i); b.app_version = m ? m[1] : null; } };
 const killChild = () => { if (proc && proc.exitCode === null) { stopping = true; try { proc.kill(); } catch { } } };
 process.on('exit', killChild);
