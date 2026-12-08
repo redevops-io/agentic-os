@@ -1511,7 +1511,7 @@ def _knowledge_reply(context: Any, text: str, ctx: Dict[str, Any], provider: Any
     return reply
 
 
-DOCUMENT_ANSWERS_OFF = ("Answers from the documents you registered are turned off in this version while they are being qualified. Your folders stay "
+DOCUMENT_ANSWERS_OFF = ("Answers from the documents you registered are turned off on this installation. Your folders stay "
                         "registered; nothing from them was shown or sent anywhere.")
 FACTS_HEAD = ("Checked against the later documents in the folders you registered, as of {as_of} (a quoted line that a later document replaced is "
               "marked, and is not the current value):")
@@ -2057,7 +2057,7 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
         """Passages of the documents the person authorized for THIS agent, for a connected agent that holds knowledge.read (agentic_os/knowledge/search.py)."""
         NONE_AUTHORIZED = "no source is authorized for this agent; the person chooses which of their sources an agent may read, in the app"
 
-        OFF = "answers from the person's documents are turned off in this version while they are being qualified"
+        OFF = "answers from the person's documents are turned off on this installation"
 
         def search(self, query, limit=4, agent=""):
             """Passages, each line with the status of the contract fact it states, and the resolved facts, over THIS agent's reader scope

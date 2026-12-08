@@ -136,6 +136,15 @@ Projects API.) On top of it the current product surface adds:
   approval → GovernedEnvelope → invoke (a governed capability, or a delegated Mission) → egress policy → audit.
   See [GOVERNED_AGENT_GATEWAY_IMPLEMENTATION_PLAN.md](GOVERNED_AGENT_GATEWAY_IMPLEMENTATION_PLAN.md); to connect a client, [docs/AGENT_GATEWAY_QUICKSTART.md](docs/AGENT_GATEWAY_QUICKSTART.md).
 
+### Answers from your documents
+
+Sidekick and connected agents answer from the folders a person registers. A contract figure is shown as current only when the
+validated decision for it permits that. Supported: standard agreements and their amendments, common changes to fees, rates, dates and
+obligations, statements of work and ordinary attachments, and values derived directly from them. Anything else is withheld with its
+reason (a condition not yet met, documents that disagree, a document not read completely, a model's reading that waits for a person, or
+a structure this version does not check), and the quoted text is still shown. An operator turns answers from documents off with
+`AGENTIC_OS_DOCUMENT_ANSWERS=0`. Details: [docs/CONTRACT_FACTS.md](docs/CONTRACT_FACTS.md).
+
 ## Architecture (overview diagram)
 
 Ownership of each concern (interfaces, persistence, authorization, model routing, retrieval, receipts) is in

@@ -469,6 +469,10 @@
       "not_currently_applicable": 1,
       "not_stated": 1
     },
+    "scope": {
+      "supported": "Figures are checked for standard agreements and their amendments: common changes to fees, rates, dates and obligations, statements of work and ordinary attachments, and values derived directly from them.",
+      "withheld": "A withheld figure is not an error. It means the documents do not settle the current value safely: a change waits for a condition, documents disagree, a document was not read completely, a model's reading waits for a person to confirm it, or the structure is one this version does not check. The reason is given next to it, and the quoted text is still shown."
+    },
     "snapshot_id": "rcv1:7a0f7804ecbcf344856946e466d9d1f071a0040fc1129897e241ed3c41d7d38b",
     "status_override_prevented": 1,
     "unavailable": "",

@@ -10,6 +10,21 @@ Context Runtime decides that (`context_runtime.contracts`, see its `docs/contrac
 This application consumes the result. It contains no extractor, no relation vocabulary and no resolution rule. Every reply that quotes a
 person's documents carries the status Context Runtime resolved for each contract term a quoted line states.
 
+## What is supported
+
+Answers from a person's documents are on (owner directive 2026-12-08). What people are told, with every reply that carries contract
+figures (`contract_facts.scope`, from `facts.DOCUMENT_ANSWERS_SCOPE`):
+
+* **Supported.** Figures are checked for standard agreements and their amendments: common changes to fees, rates, dates and
+  obligations, statements of work and ordinary attachments, and values derived directly from them.
+* **A withheld figure** is not an error. It means the documents do not settle the current value safely: a change waits for a
+  condition, documents disagree, a document was not read completely, a model's reading waits for a person to confirm it, or the
+  structure is one this version does not check. The reason is given next to it, and the quoted text is still shown.
+
+Unsupported or unusual structures abstain through the same safeguards: a figure is shown as current only when its validated decision
+permits it. The operator's kill switch is `AGENTIC_OS_DOCUMENT_ANSWERS=0` (also `false`, `no`, `off`): Sidekick then says answers from
+documents are turned off, `knowledge.search` returns no passages, and the confirmation routes are refused.
+
 ## Where it happens
 
 | When | What | Where |
@@ -66,7 +81,7 @@ The decision body may name the answer's `as_of` too. Replies carry exactly `cont
 row carries `ref`, `fact_ref` and `resolution_version`.
 
 Context Runtime produces the envelope (`ReaderScopeResolver.response`, Context Runtime #117): every fact is checked against the stored
-documents before it is returned. Document answers are off for people until their qualification passes.
+documents before it is returned.
 `tests/test_resolution_conformance.py` pushes valid, mutated and randomly combined invalid responses through every consumer. It
 asserts that no consumer shows a figure as current unless `present` permits it. The shared runtime-contracts conformance pack plugs in
 through `AOS_RC_CONFORMANCE_DIR` when it is published.
@@ -202,9 +217,9 @@ and nothing of the other folder is named.
 
 ## Release gate
 
-Document answers are off unless `AGENTIC_OS_DOCUMENT_ANSWERS=1`. They stay off for people until the integrated qualification passes. While
-they are off, Sidekick says so, and `knowledge.search` returns no passages with that note. The functional gate
-(`packaging/acceptance/functional_gate.py`) turns them on and checks every reply, closest passages included:
+Document answers are on unless the operator sets `AGENTIC_OS_DOCUMENT_ANSWERS=0`. While they are off, Sidekick says so, and
+`knowledge.search` returns no passages with that note. The functional gate (`packaging/acceptance/functional_gate.py`) checks every
+reply, closest passages included:
 
 * superseded-as-current = 0;
 * wrong-value-in-force = 0;
