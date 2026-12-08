@@ -236,6 +236,32 @@ def run(binary: str, out: str) -> int:
               stats.get("indexed") == 6 and stats.get("skipped", 0) + sum((stats.get("index_skipped") or {}).values()) >= 3 and (stats.get("index_skipped") or {}).get("malformed") == 1,
               json.dumps(stats))
         ask = lambda q: sc.http("POST", "/api/sidekick", {"ctx": {"project": "main"}, "text": q})[1]
+        # ── a folder with a file that was not read (broken.pdf): withheld as a whole, with the reason, on the person's and an agent's path ──
+        held = ask("what is our enterprise discount ceiling")
+        hw = held.get("contract_facts_withheld") or {}
+        check("KN-5 a folder with a file that was not read: nothing of it is quoted, and the person is told which file, why and what to do",
+              held.get("citations") == [] and "17 percent" not in json.dumps(held) and hw.get("reason") == "not_indexed"
+              and any(u.get("file") == "broken.pdf" and u.get("why") == "malformed" for u in hw.get("unread", []))
+              and "broken.pdf" in held.get("text", "") and "fixed or removed" in held.get("text", ""), held.get("text", "")[:160])
+        s, probe = sc.http("POST", "/api/local-agents", {"name": "probe agent", "grants": ["projects.read", "sources.read", "knowledge.read"], "days": 1, "client": "generic"})
+        tok_probe = open(probe["mcp_server"]["env"]["RAILS_TOKEN_FILE"]).read().strip()
+        sid0 = [x for x in listing if x.get("location", "").endswith("my notes")][0]["source_id"]
+        sc.http("PUT", f"/api/local-agents/{probe['agent']['id']}/sources", {"source_ids": [sid0]})
+        s, pw = sc.http("POST", "/api/agent-gateway/capabilities/knowledge.search/invoke", {"query": "enterprise discount ceiling"}, bearer=tok_probe)
+        pout = pw.get("output") if isinstance(pw.get("output"), dict) else {}
+        check("KN-5 an agent authorized for that folder gets no passage and a structured reason naming the unread file, not an empty match",
+              s == 200 and pout.get("passages") == [] and "17 percent" not in json.dumps(pw) and (pout.get("withheld") or {}).get("reason") == "not_indexed"
+              and any(u.get("file") == "broken.pdf" for u in (pout.get("withheld") or {}).get("unread", [])), f"{s} {json.dumps(pw)[:160]}")
+        sc.http("POST", f"/api/local-agents/{probe['agent']['id']}/revoke", {})
+        os.remove(os.path.join(docs, "broken.pdf"))                         # the recovery the answer gives: remove the file, ask again
+        again, deadline = {}, time.time() + 60
+        while time.time() < deadline:
+            again = ask("what is our enterprise discount ceiling")
+            if not again.get("contract_facts_withheld"):
+                break
+            time.sleep(0.5)
+        check("KN-5 removing the file that was not read lets the folder answer again", not again.get("contract_facts_withheld")
+              and "17 percent" in " ".join(c.get("passage", "") for c in again.get("citations", [])), again.get("text", "")[:160])
         for cid, q, phrase, where in (("KN-1 markdown (CRLF)", "what is our enterprise discount ceiling", "17 percent", "pricing-rules.md"),
                                       ("KN-1 text", "when do new customers get a kickoff call", "three days", "onboarding.txt"),
                                       ("KN-1 csv", "what is the enterprise margin tier", "enterprise,31", "margins.csv"),
@@ -254,6 +280,8 @@ def run(binary: str, out: str) -> int:
         check("EG-1 a configured model endpoint received nothing (not even a model lookup)", cap.completions == [] and cap.other == [], f"{len(cap.completions)} {len(cap.other)}")
 
         # ── a connected agent ────────────────────────────────────────────────────────────────────────────────
+        # no passage, no fact and no contract figure in any field of the output (the shape since #1070: {passages, facts, contract_facts, ...})
+        nothing_read = lambda o: isinstance(o, dict) and all(not o.get(k) for k in ("passages", "facts", "contract_facts", "resolution", "verdict", "withheld"))
         invoke_kn = lambda token: sc.http("POST", "/api/agent-gateway/capabilities/knowledge.search/invoke", {"query": "enterprise discount ceiling"}, bearer=token)
         s, agent = sc.http("POST", "/api/local-agents", {"name": "acceptance agent", "grants": ["projects.read", "sources.read", "knowledge.read"], "days": 1, "client": "generic"})
         tok = open(agent["mcp_server"]["env"]["RAILS_TOKEN_FILE"]).read().strip()
@@ -262,7 +290,7 @@ def run(binary: str, out: str) -> int:
         sid = [x for x in listing if x.get("location", "").endswith("my notes")][0]["source_id"]
         s, before = invoke_kn(tok)
         check("AZ-1 the knowledge.read grant alone reads nothing: no source is authorized for the agent until the person chooses one",
-              s == 200 and before.get("output") == [] and "17 percent" not in json.dumps(before) and "no source is authorized" in before.get("note", ""), f"{s} {json.dumps(before)[:160]}")
+              s == 200 and nothing_read(before.get("output")) and "17 percent" not in json.dumps(before) and "no source is authorized" in before.get("note", ""), f"{s} {json.dumps(before)[:160]}")
         s, offered = sc.http("GET", f"/api/local-agents/{agent['agent']['id']}/sources")
         check("AZ-2 the person sees the sources of this session and that none is allowed yet", s == 200 and [(x["source_id"], x["allowed"]) for x in offered["sources"]] == [(sid, False)], json.dumps(offered)[:160])
         s, _ = sc.http("PUT", f"/api/local-agents/{agent['agent']['id']}/sources", {"source_ids": [sid]})
@@ -272,7 +300,7 @@ def run(binary: str, out: str) -> int:
         s, out1 = invoke_kn(tok)
         check("KN-1 a connected agent with knowledge.read gets passages with their place from the source the person authorized for it", s == 200 and "17 percent" in json.dumps(out1) and "pricing-rules.md" in json.dumps(out1), f"{s}")
         s4, none_yet = invoke_kn(tok_other)
-        check("AZ-4 a second agent with the same grant, for which nothing was authorized, reads nothing", s4 == 200 and none_yet.get("output") == [], f"{s4} {json.dumps(none_yet)[:160]}")
+        check("AZ-4 a second agent with the same grant, for which nothing was authorized, reads nothing", s4 == 200 and nothing_read(none_yet.get("output")), f"{s4} {json.dumps(none_yet)[:160]}")
         s, none = sc.http("POST", "/api/local-agents", {"name": "names only", "grants": ["projects.read", "sources.read"], "days": 1, "client": "generic"})
         tok2 = open(none["mcp_server"]["env"]["RAILS_TOKEN_FILE"]).read().strip()
         s, denied = invoke_kn(tok2)
@@ -344,7 +372,7 @@ def run(binary: str, out: str) -> int:
               and any(l["path"].endswith("my notes") for l in sc.http("GET", "/api/context/locations")[1]["locations"]), "")
         (s_a, after_a), (s_b, after_b) = invoke_kn(tok), invoke_kn(tok_other)
         check("RV-3 a connected agent's token still works only for what it was granted (nothing is registered now)",
-              s_a == 200 and s_b == 200 and after_a.get("output") == [] and after_b.get("output") == [], f"{s_a} {s_b} {json.dumps(after_a)[:160]}")
+              s_a == 200 and s_b == 200 and nothing_read(after_a.get("output")) and nothing_read(after_b.get("output")), f"{s_a} {s_b} {json.dumps(after_a)[:160]}")
         st2 = sc.http("GET", "/api/context/state")[1]
         loc = st2["location"]
         if os.name != "nt":

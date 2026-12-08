@@ -1475,10 +1475,16 @@ def _knowledge_reply(context: Any, text: str, ctx: Dict[str, Any], provider: Any
     if res is None or closest.all_withheld:
         # nothing may be shown: decided before any model call (the model is never offered lines the app would withhold)
         reason = closest.unavailable or "incomplete"
-        body = answer.document_text(lead, "From your documents: nothing is quoted.", [*facts_block, *notes])
+        withheld_all = {"reason": reason, "before_any_model_call": True}
+        why = [f"From your documents: nothing is quoted, because {facts.FactsUnavailable.WORDS.get(reason, 'the figures could not be checked')}."]
+        unread = facts.unread_in(authority.indexer, readable) if reason == "not_indexed" else []
+        if unread:
+            withheld_all["unread"] = unread
+            why += [f"Not read in {u['folder']}: {u['file']} ({u['why_words']})." for u in unread] + [facts.UNREAD_RECOVERY]
+        body = answer.document_text(lead, "\n".join(why), [*facts_block, *notes])
         return {"text": body, "topic": "Your documents", "grounded": False, "extractive": True, "model_selected": False, "citations": [], "notes": notes,
                 "provenance": answer.provenance("evidence"), "app_state": state, "contract_facts": closest.summary(), "resolution": closest.resolution(), "verdict": closest.verdict(),
-                "contract_facts_withheld": {"reason": reason, "before_any_model_call": True}}
+                "contract_facts_withheld": withheld_all}
     model, lines = context.knowledge_model()
     # A model only CHOOSES lines of the person's passages (it answers with their numbers; nothing else it writes is read or shown). What the app says about
     # approvals is read AFTER the model has answered, so a change during a slow answer is what the person sees, and it is the app's own sentence from the one
@@ -2075,8 +2081,16 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
                 return empty
             readable = _facts.reader_registrations_for_agent(desktop, default_pid, agent)
             _res, rendered = _render.resolve_and_render(desktop.indexer, readable, query, passages)
-            return {"passages": rendered.citations, "facts": rendered.fact_lines, "contract_facts": rendered.summary(),
-                    "resolution": rendered.resolution(), "verdict": rendered.verdict()}
+            out = {"passages": rendered.citations, "facts": rendered.fact_lines, "contract_facts": rendered.summary(),
+                   "resolution": rendered.resolution(), "verdict": rendered.verdict()}
+            if rendered.all_withheld:                       # passages matched but none may be shown: say so, distinct from "nothing matched"
+                reason = rendered.unavailable or "incomplete"
+                w = {"reason": reason, "words": _facts.FactsUnavailable.WORDS.get(reason, "the figures could not be checked")}
+                unread = _facts.unread_in(desktop.indexer, readable) if reason == "not_indexed" else []
+                if unread:
+                    w["unread"], w["recovery"] = unread, _facts.UNREAD_RECOVERY
+                out["withheld"] = w
+            return out
 
         def note(self, agent=""):
             desktop = getattr(app.state, "desktop_sources", None)

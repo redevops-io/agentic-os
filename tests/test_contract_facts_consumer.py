@@ -529,8 +529,41 @@ def test_a_file_of_the_folder_that_was_not_read_withholds_the_answer_as_not_read
     monkeypatch.setattr(fts_store.FtsStore, "_extract", skipping)
     w.register(w.folder("contracts", {"B0_Master_Services_Agreement.txt": MSA, "A1_Amendment_No_1.txt": A1, "Z9_Schedule_Archive.txt": "archive"}))
     r = ask(w, "What Monthly Fee applies under the Master Services Agreement?")
-    assert r["contract_facts_withheld"] == {"reason": "not_indexed", "before_any_model_call": True}
+    words = {"too_large": "it is too large to read safely", "unreadable": "it could not be opened"}[why]
+    assert r["contract_facts_withheld"] == {"reason": "not_indexed", "before_any_model_call": True,
+                                            "unread": [{"folder": "contracts (this session only)", "file": "Z9_Schedule_Archive.txt", "why": why, "why_words": words}]}
     assert "47200" not in json.dumps(r) and "16400" not in json.dumps(r["citations"])
+    # (a) the person is told why, which file, and how to recover: in the reply's own words, not only a code
+    assert "a registered folder has not been read completely" in r["text"] and f"Not read in contracts (this session only): Z9_Schedule_Archive.txt ({words})." in r["text"]
+    assert "fixed or removed from the folder" in r["text"] and "could be an amendment" in r["text"]
+
+
+def test_an_agent_is_told_a_folder_was_withheld_and_which_file_was_not_read_not_that_nothing_matched(w, monkeypatch):
+    """(b) knowledge.search: when passages matched but the folder has an unread file, the output says withheld, with the reason and the
+    unread files; when nothing matched, there is no "withheld" member. An agent can tell the two apart."""
+    from agentic_os.knowledge import fts_store
+    from agentic_os.knowledge.extract import ExtractResult
+    real = fts_store.FtsStore._extract
+
+    def skipping(self, full, ext, budget=None):
+        return ExtractResult("skipped", "no_text_layer") if full.endswith("Z9_Scan.txt") else real(self, full, ext, budget)
+    monkeypatch.setattr(fts_store.FtsStore, "_extract", skipping)
+    w.register(w.folder("contracts", {"B0_Master_Services_Agreement.txt": MSA, "A1_Amendment_No_1.txt": A1, "Z9_Scan.txt": "scan"}))
+    agent = agent_view(w)
+    out = agent_search(agent, "Monthly Fee Master Services Agreement")
+    assert out["passages"] == [] and "47200" not in json.dumps(out) and "16400" not in json.dumps(out)
+    assert out["withheld"]["reason"] == "not_indexed" and out["withheld"]["words"] == "a registered folder has not been read completely"
+    assert out["withheld"]["unread"] == [{"folder": "contracts (this session only)", "file": "Z9_Scan.txt", "why": "no_text_layer", "why_words": "it is scanned (no text layer)"}]
+    assert "fixed or removed" in out["withheld"]["recovery"]
+    nothing = agent_search(agent, "quokka zeppelin")
+    assert nothing["passages"] == [] and "withheld" not in nothing
+
+
+def test_every_skip_reason_a_person_can_meet_has_words():
+    from agentic_os.knowledge.extract import SKIP_REASONS
+    from agentic_os.knowledge.fts_store import FtsStore
+    from agentic_os.knowledge.facts import UNREAD_WHY
+    assert set(SKIP_REASONS) - set(FtsStore.QUIET_SKIPS) <= set(UNREAD_WHY)
 
 
 # ── on by default; the operator's kill switch turns it off ───────────────────────────────────────────────────────────────────────
