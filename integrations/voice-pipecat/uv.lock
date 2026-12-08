@@ -31,10 +31,10 @@ requires-dist = [
     { name = "agentic-os", extras = ["projects"], marker = "extra == 'google'" },
     { name = "agentic-os", extras = ["projects"], marker = "extra == 'microsoft'" },
     { name = "agentic-os", extras = ["projects"], marker = "extra == 'slack'" },
-    { name = "context-runtime", marker = "python_full_version >= '3.12' and extra == 'dev'", git = "https://github.com/redevops-io/context-runtime.git?rev=fec8e28135467640eb28b1732c184780da210391" },
-    { name = "context-runtime", marker = "python_full_version >= '3.12' and extra == 'projects'", git = "https://github.com/redevops-io/context-runtime.git?rev=fec8e28135467640eb28b1732c184780da210391" },
+    { name = "context-runtime", marker = "python_full_version >= '3.12' and extra == 'dev'", git = "https://github.com/redevops-io/context-runtime.git?rev=dabc3921d1f2c7e920f590c3b80ed35374280098" },
+    { name = "context-runtime", marker = "python_full_version >= '3.12' and extra == 'projects'", git = "https://github.com/redevops-io/context-runtime.git?rev=dabc3921d1f2c7e920f590c3b80ed35374280098" },
     { name = "cryptography", specifier = ">=42" },
-    { name = "discovery-runtime", git = "https://github.com/redevops-io/discovery-runtime.git?rev=v0.1.30" },
+    { name = "discovery-runtime", git = "https://github.com/redevops-io/discovery-runtime.git?rev=v0.1.31" },
     { name = "duckdb", marker = "extra == 'dev'", specifier = "==1.5.5" },
     { name = "duckdb", marker = "extra == 'duckdb'", specifier = "==1.5.5" },
     { name = "fastapi", specifier = ">=0.110" },
@@ -54,7 +54,7 @@ requires-dist = [
     { name = "redevops-connectors", marker = "extra == 'projects'", git = "https://github.com/redevops-io/redevops-connectors.git?rev=v0.1.1" },
     { name = "redevops-rag", marker = "extra == 'rag'", git = "https://github.com/redevops-io/redevops-rag.git?rev=v0.4.0" },
     { name = "requests", marker = "extra == 'gsc'", specifier = ">=2.28" },
-    { name = "runtime-contracts", git = "https://github.com/redevops-io/runtime-contracts.git?rev=5e9d5713b09f6e9fb05987b6764f48e5ddacb8e0" },
+    { name = "runtime-contracts", git = "https://github.com/redevops-io/runtime-contracts.git?rev=v0.3.20" },
     { name = "uvicorn", specifier = ">=0.29" },
 ]
 provides-extras = ["dev", "documents", "duckdb", "gsc", "postgres", "rag", "connectors", "projects", "google", "microsoft", "slack", "office", "mcp"]
@@ -566,8 +566,8 @@ wheels = [
 
 [[package]]
 name = "discovery-runtime"
-version = "0.1.30"
-source = { git = "https://github.com/redevops-io/discovery-runtime.git?rev=v0.1.30#17deb39c9ee86c4c8cac4259dbb0a55f36733836" }
+version = "0.1.31"
+source = { git = "https://github.com/redevops-io/discovery-runtime.git?rev=v0.1.31#619f607980747425598deac0d7542f6e9514a230" }
 dependencies = [
     { name = "runtime-contracts" },
 ]
@@ -2034,8 +2034,8 @@ wheels = [
 
 [[package]]
 name = "runtime-contracts"
-version = "0.3.19"
-source = { git = "https://github.com/redevops-io/runtime-contracts.git?rev=5e9d5713b09f6e9fb05987b6764f48e5ddacb8e0#5e9d5713b09f6e9fb05987b6764f48e5ddacb8e0" }
+version = "0.3.20"
+source = { git = "https://github.com/redevops-io/runtime-contracts.git?rev=v0.3.20#2066732a99b6a88a40a14c659d3d44f71b5a9ca5" }
 dependencies = [
     { name = "pyyaml" },
 ]
