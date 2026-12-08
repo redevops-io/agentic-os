@@ -3,26 +3,25 @@
   "dependencies": [
     {
       "name": "runtime-contracts",
-      "version": "0.3.19",
+      "version": "0.3.20",
       "url": "https://github.com/redevops-io/runtime-contracts.git",
-      "tag": "",
-      "tag_object": "",
-      "commit": "5e9d5713b09f6e9fb05987b6764f48e5ddacb8e0",
+      "tag": "v0.3.20",
+      "tag_object": "5724d576b33b604b5b8c70b0067e8d1a4c6bf5a2",
+      "commit": "2066732a99b6a88a40a14c659d3d44f71b5a9ca5",
       "build_backend": "setuptools",
       "committed_build_dirs": [],
-      "note": "INTERIM commit pin of PR #55 head 5e9d5713 (reported version 0.3.19); v0.3.14 was the first tag without the stale committed build/lib that earlier tags ship (checked 2026-11-06); v0.3.17 (checked 2026-11-10 from the read-only mirror: tree 239dae0a, no committed build/ or dist/) keeps that. v0.3.15 added the credential tenant-binding gate. v0.3.19 (2026-12-06) adds the contract-facts contracts (runtime_contracts.graph.typed_value, .x_contracts, .resolved) and the secrets_local changes (random grant ids and handles, namespace-scoped env store, registry refuses a silent overwrite); no committed build/ or dist/.",
-      "unreleased": "runtime-contracts final head (the commit Context Runtime pins); replace with the tag that carries it before any release"
+      "note": "v0.3.14 was the first tag without the stale committed build/lib that earlier tags ship (checked 2026-11-06); v0.3.17 (checked 2026-11-10 from the read-only mirror: tree 239dae0a, no committed build/ or dist/) keeps that. v0.3.15 added the credential tenant-binding gate. v0.3.19 (2026-12-06) adds the contract-facts contracts (runtime_contracts.graph.typed_value, .x_contracts, .resolved) and the secrets_local changes (random grant ids and handles, namespace-scoped env store, registry refuses a silent overwrite); no committed build/ or dist/. v0.3.20 (2026-12-08) adds the resolution contract (FactDecision, the aos.resolution-response/v1 envelope, present with the required confirmation_verifier, binding v3); no committed build/ or dist/."
     },
     {
       "name": "discovery-runtime",
-      "version": "0.1.30",
+      "version": "0.1.31",
       "url": "https://github.com/redevops-io/discovery-runtime.git",
-      "tag": "v0.1.30",
-      "tag_object": "ec8283b00334299a5763e574792837b0d15f6895",
-      "commit": "17deb39c9ee86c4c8cac4259dbb0a55f36733836",
+      "tag": "v0.1.31",
+      "tag_object": "ed663fb867581357507ee3e834411fe56e54668f",
+      "commit": "619f607980747425598deac0d7542f6e9514a230",
       "build_backend": "setuptools",
       "committed_build_dirs": [],
-      "note": "v0.1.30 = v0.1.23 + an interim pin of runtime-contracts at PR #55 commit 5e9d5713 (version strings only). Licence status of this component is not decided here."
+      "note": "v0.1.31 = v0.1.23 + a pin of runtime-contracts v0.3.20 (version strings only). Licence status of this component is not decided here."
     },
     {
       "name": "knowledge-frontier",
@@ -48,15 +47,15 @@
     },
     {
       "name": "context-runtime",
-      "version": "0.5.2",
+      "version": "0.6.0",
       "url": "https://github.com/redevops-io/context-runtime.git",
       "tag": "",
       "tag_object": "",
-      "commit": "fec8e28135467640eb28b1732c184780da210391",
+      "commit": "dabc3921d1f2c7e920f590c3b80ed35374280098",
       "build_backend": "hatchling",
       "committed_build_dirs": [],
-      "note": "INTERIM commit pin of context-runtime PR #117 head fec8e281 (reported version 0.5.2). Owner decision D-A2 (2026-12-06): Context Runtime core ships in the desktop sidecar; it owns contract-fact extraction and resolution (context_runtime.contracts). Family licence (AGPL-3.0-or-later with the Commons Clause) per its own LICENSE.md. Its base dependency agent-harness is not built into the wheelhouse: nothing the sidecar imports from Context Runtime imports it (tests/test_contract_facts_consumer.py pins the import closure), and every install is --no-deps.",
-      "unreleased": "context-runtime final head (resolution responses, confirmation API, published versions); replace with the tag that carries it before any release"
+      "note": "INTERIM commit pin of context-runtime main dabc3921 (PR #117 merged; reported version 0.6.0). Owner decision D-A2 (2026-12-06): Context Runtime core ships in the desktop sidecar; it owns contract-fact extraction and resolution (context_runtime.contracts). Family licence (AGPL-3.0-or-later with the Commons Clause) per its own LICENSE.md. Its base dependency agent-harness is not built into the wheelhouse: nothing the sidecar imports from Context Runtime imports it (tests/test_contract_facts_consumer.py pins the import closure), and every install is --no-deps.",
+      "unreleased": "context-runtime main after #117 (resolution responses, confirmation API, published versions); replace with the v0.7.0 tag before any release"
     }
   ]
 }

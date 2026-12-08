@@ -425,11 +425,26 @@ def test_an_unrelated_folder_never_changes_or_withholds_a_fact(w):
     before = facts_of(ask(w, q))["monthly fee"]
     w.register(w.folder("downloads", {
         "note.txt": "From now on the Monthly Fee is USD 0.\n",
+        "letter.txt": "Dear team, the office will be closed on Friday.\n",
+        "nda.txt": "MUTUAL NON-DISCLOSURE AGREEMENT\n\nThis Agreement is made on May 1, 2021 between Birch Data Ltd and Oak Freight Inc."
+                   "\n\n1. TERM: The Term is 3 years.\n"}))
+    after = facts_of(ask(w, q))["monthly fee"]
+    assert (after["status"], after["value"]) == (before["status"], before["value"]) == ("in_force", "USD 16400")
+
+
+def test_an_amendment_in_another_folder_that_names_the_agreement_is_never_applied_and_withholds_its_slot(w):
+    # Context Runtime's other-folder rule: a document that names the base agreement's title is read as in the base's own folder,
+    # whatever parties it states (fail closed). Its figure is never shown; the slot it names is withheld; the others are untouched.
+    w.register(w.folder("contracts", FAMILY))
+    q = "What Monthly Fee applies under the Master Services Agreement?"
+    w.register(w.folder("downloads", {
         "other_amendment.txt": "AMENDMENT NO. 9 between Some Other Ltd and Another plc, dated 2024-01-01.\n\n"
                                "WHEREAS the parties are bound by the Master Services Agreement made on 2020-01-01 and now agree as follows.\n\n"
                                "1. The Monthly Fee is amended to read USD 1 in the Agreement.\n"}))
-    after = facts_of(ask(w, q))["monthly fee"]
-    assert (after["status"], after["value"]) == (before["status"], before["value"]) == ("in_force", "USD 16400")
+    reply = ask(w, q)
+    fee = facts_of(reply)["monthly fee"]
+    assert fee["value"] is None and not fee["may_present_value_as_current"]
+    assert "USD 1 " not in json.dumps(reply["contract_facts"]) and fee["status"] != "in_force"
 
 
 # ── lifecycle: re-index, new version, deletion, revocation, agent authorization, cache ──────────────────────────────────────────────

@@ -107,9 +107,9 @@ FLAGS = [
 ]
 
 SIBLINGS = [
-    ("runtime-contracts", "v0.3.19 (interim: PR #55 commit 5e9d5713)", "family licence (AGPL-3.0-or-later with the Commons Clause) per its own `LICENSE.md`; its `mission-sdk` is Apache-2.0 on purpose", "D-LIC-3"),
-    ("discovery-runtime", "v0.1.30", "licence status not decided here", "D-LIC-3"),
-    ("context-runtime", "interim: PR #117 commit fec8e281", "family licence (AGPL-3.0-or-later with the Commons Clause) per its own `LICENSE.md`; shipped in the sidecar for contract facts (`context_runtime.contracts`); its dependency `agent-harness` is not shipped", "D-A2"),
+    ("runtime-contracts", "v0.3.20", "family licence (AGPL-3.0-or-later with the Commons Clause) per its own `LICENSE.md`; its `mission-sdk` is Apache-2.0 on purpose", "D-LIC-3"),
+    ("discovery-runtime", "v0.1.31", "licence status not decided here", "D-LIC-3"),
+    ("context-runtime", "interim: commit dabc3921 on main", "family licence (AGPL-3.0-or-later with the Commons Clause) per its own `LICENSE.md`; shipped in the sidecar for contract facts (`context_runtime.contracts`); its dependency `agent-harness` is not shipped", "D-A2"),
     ("redevops-connectors", "v0.1.1", "family licence (AGPL-3.0-or-later with the Commons Clause) per its own `LICENSE.md` at the pinned tag (v0.1.0 had no licence file and declared plain AGPL in its pyproject; v0.1.1 adds the files)", "D-LIC-2"),
     ("knowledge-frontier", "v0.2.1", "family licence (AGPL-3.0-or-later with the Commons Clause) per its own `LICENSE.md` at the pinned tag (v0.2.0 had no licence file; its master carries a plain AGPL LICENSE that the tag does not); not in the sidecar", "D-LIC-2, D-LIC-14"),
 ]

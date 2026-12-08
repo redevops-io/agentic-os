@@ -207,16 +207,15 @@ Tests:
 * **The sidecar does not depend on where the build interpreter is installed.** `packaging/tools/normalise_sysconfigdata.py` (called from the spec) replaces the interpreter prefix inside `_sysconfigdata__<platform>`. Test: `tests/test_sidecar_sysconfigdata_normalised.py`.
 * **A bad `PROJECTS_DRILLDOWN_*` configuration prints one line.** `agentic_os/projects_entry.py` is the entry of `serve` and `agentic-os-projects`. Test: `tests/test_projects_entry_refusal.py`.
 
-## INTERIM: runtime-contracts 5e9d5713, context-runtime fec8e281, discovery-runtime v0.1.30 (2026-12-08)
+## runtime-contracts v0.3.20, discovery-runtime v0.1.31; INTERIM: context-runtime dabc3921 (2026-12-08)
 
-The final heads of the resolution contract (runtime-contracts: FactDecision, the `aos.resolution-response/v1` envelope, `present` with the
-required `confirmation_verifier`, binding v3, the strict free-text rule, lifecycle meaning derived from the evidence) and of Context
-Runtime's producer (resolution responses, the confirmation API, `VERIFIER_VERSION` verifier-qc, extractor-qd, linker-qc, resolver-qb),
-before they are merged and tagged. runtime-contracts is pinned at `5e9d5713`, the commit Context Runtime itself pins. Both are pinned by
-commit in `pyproject.toml`, both uv locks and `git-pins.json`, where the entries are marked `unreleased` and have no tag. `verify-pins.py`
-prints a WARNING for them, and with `RELEASE_PINS=1` it refuses them, so no release can carry them. discovery-runtime v0.1.30 (tag object
-`ec8283b0`, commit `17deb39c`) changes only its runtime-contracts pin and version strings. All three move to the tags that carry them
-before the release.
+runtime-contracts moves to **v0.3.20** (tag object `5724d576`, commit `2066732a`; no committed `build/` or `dist/`): it carries the resolution
+contract (FactDecision, the `aos.resolution-response/v1` envelope, `present` with the required `confirmation_verifier`, binding v3, the strict
+free-text rule, lifecycle meaning derived from the evidence). discovery-runtime moves to **v0.1.31** (tag object `ed663fb8`, commit `619f6079`),
+which changes only its runtime-contracts pin (v0.3.20) and version strings. context-runtime is pinned at commit `dabc3921`, its main after #117
+(resolution responses, the confirmation API, `VERIFIER_VERSION` verifier-qc, extractor-qd, linker-qc, resolver-qb), which itself pins
+runtime-contracts v0.3.20. That entry is marked `unreleased` in `git-pins.json`: `verify-pins.py` prints a WARNING for it, and with
+`RELEASE_PINS=1` it refuses it, so no release can carry it. It moves to the v0.7.0 tag before the release.
 
 ## runtime-contracts v0.3.19, discovery-runtime v0.1.23 and context-runtime v0.6.0 (2026-12-06)
 

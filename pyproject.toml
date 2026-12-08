@@ -15,16 +15,15 @@ dependencies = [
     # v0.3.15 added the credential tenant-binding gate (a secret namespace must equal the request tenant; see agentic_os/secrets/resolve.py).
     # v0.3.19 adds the contract-facts contracts (TypedValue, the x-contracts vocabulary, ResolvedFact / ResolvedContext) that
     # agentic_os/knowledge/facts.py renders, plus random credential grant handles and a registry that refuses a silent overwrite.
-    # INTERIM (do not release): the commit of runtime-contracts PR #55 (FactDecision, the resolution response envelope and the shared
-    # consumer validator `present`), until #55 is tagged. packaging/git-pins.json marks it unreleased; verify-pins.py says so.
-    "runtime-contracts @ git+https://github.com/redevops-io/runtime-contracts.git@5e9d5713b09f6e9fb05987b6764f48e5ddacb8e0",
+    # v0.3.20 adds FactDecision, the resolution response envelope and the shared consumer validator `present`.
+    "runtime-contracts @ git+https://github.com/redevops-io/runtime-contracts.git@v0.3.20",
     # The generic experience→lesson Learn engine ("a correction is not a rule"), consumed by
     # agentic_os.projects.workflow_learning. Pinned by tag like the other contracts — a branch can be
     # rebased under a consumer, and a contract that moves silently is not a contract. v0.1.13 is the
     # clean forward line carrying the learn contract (above the stray v0.1.11/v0.1.12). v0.1.23 pins
-    # runtime-contracts v0.3.19 (kept equal to the pin above: an exact mismatch makes pip reject the resolve). v0.1.30 pins the same
-    # interim runtime-contracts commit (PR #55) as above.
-    "discovery-runtime @ git+https://github.com/redevops-io/discovery-runtime.git@v0.1.30",
+    # runtime-contracts v0.3.19 (kept equal to the pin above: an exact mismatch makes pip reject the resolve). v0.1.31 pins
+    # runtime-contracts v0.3.20, as above.
+    "discovery-runtime @ git+https://github.com/redevops-io/discovery-runtime.git@v0.1.31",
     # The domain-neutral learn/teach-next primitive, shared with learnerbot.ai. `agentic_os.
     # knowledge_frontier` re-exports it; the apps-stack adapter stays in priority_engine.
     "knowledge-frontier @ git+https://github.com/redevops-io/knowledge-frontier.git@v0.2.1",
@@ -43,7 +42,7 @@ dependencies = [
 # context-runtime: the contract-facts tests (tests/test_contract_facts_consumer.py) and every document-answer test need it, as the
 # projects extra does at run time (Python 3.12+; on 3.11 document answers fail closed and those tests skip).
 dev = ["pytest>=8.0", "jsonschema>=4.18,<5", "duckdb==1.5.5", "httpx2", "pypdf==7.2.0",
-       "context-runtime @ git+https://github.com/redevops-io/context-runtime.git@fec8e28135467640eb28b1732c184780da210391 ; python_version >= '3.12'"]
+       "context-runtime @ git+https://github.com/redevops-io/context-runtime.git@dabc3921d1f2c7e920f590c3b80ed35374280098 ; python_version >= '3.12'"]
 # Durable event-store backends (the event log is also the audit log). Optional: the default
 # store is zero-dependency in-memory/JSONL. See agentic_os.mission.event_backends.
 # Text extraction from the PDFs a person registers as documents (agentic_os.knowledge). Pure Python, BSD-3-Clause, no dependencies on Python 3.12. Pinned to the
@@ -71,7 +70,7 @@ connectors = ["redevops-connectors @ git+https://github.com/redevops-io/redevops
 # answers are withheld (fail closed), everything else works.
 projects = [
     "redevops-connectors @ git+https://github.com/redevops-io/redevops-connectors.git@v0.1.1",
-    "context-runtime @ git+https://github.com/redevops-io/context-runtime.git@fec8e28135467640eb28b1732c184780da210391 ; python_version >= '3.12'",
+    "context-runtime @ git+https://github.com/redevops-io/context-runtime.git@dabc3921d1f2c7e920f590c3b80ed35374280098 ; python_version >= '3.12'",
 ]
 # Per-app extras. The base install is already minimal — the connector plugin is stdlib-only
 # (urllib), so an app extra is about *selecting/enabling* an app, not shrinking a download.

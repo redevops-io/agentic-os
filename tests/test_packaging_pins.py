@@ -69,9 +69,9 @@ def test_pyproject_git_dependencies_are_tag_pinned_not_branch_pinned():
         assert re.search(r"@v\d+\.\d+\.\d+(\s*;\s*python_version\s*>=\s*'3\.12')?$", d), f"{d} is not pinned to a release tag"
     text = " ".join(git)
     # the converged trunk follows origin/main's first-party pins (the RC line's v0.3.4 / v0.1.0 are superseded; packaging/PINS.md)
-    assert "runtime-contracts.git@5e9d5713b09f6e9fb05987b6764f48e5ddacb8e0" in text     # INTERIM: runtime-contracts PR #55 head
-    assert "discovery-runtime.git@v0.1.30" in text
-    assert "context-runtime.git@fec8e28135467640eb28b1732c184780da210391" in text     # INTERIM: context-runtime PR #117 head
+    assert "runtime-contracts.git@v0.3.20" in text
+    assert "discovery-runtime.git@v0.1.31" in text
+    assert "context-runtime.git@dabc3921d1f2c7e920f590c3b80ed35374280098" in text     # INTERIM: context-runtime main until tagged
     assert "knowledge-frontier.git@v0.2.1" in text
     assert "redevops-connectors.git@v0.1.1" in text
     assert "redevops-connectors.git@main" not in (ROOT / "pyproject.toml").read_text()
@@ -80,15 +80,16 @@ def test_pyproject_git_dependencies_are_tag_pinned_not_branch_pinned():
 def test_git_pins_record_tag_object_and_commit():
     pins = {p["name"]: p for p in json.loads((PK / "git-pins.json").read_text())["dependencies"]}
     assert pins["redevops-connectors"]["commit"] == "4358493c8c58c75bc7dd2c29bd12df7be5eccb0f"
-    assert pins["runtime-contracts"]["commit"] == "5e9d5713b09f6e9fb05987b6764f48e5ddacb8e0"
-    assert pins["runtime-contracts"]["unreleased"] and pins["runtime-contracts"]["tag"] == ""          # INTERIM (PR #55): not releasable
-    assert pins["discovery-runtime"]["tag"] == "v0.1.30"
-    assert pins["discovery-runtime"]["tag_object"] == "ec8283b00334299a5763e574792837b0d15f6895"
-    assert pins["discovery-runtime"]["commit"] == "17deb39c9ee86c4c8cac4259dbb0a55f36733836"
+    assert pins["runtime-contracts"]["tag"] == "v0.3.20"
+    assert pins["runtime-contracts"]["tag_object"] == "5724d576b33b604b5b8c70b0067e8d1a4c6bf5a2"
+    assert pins["runtime-contracts"]["commit"] == "2066732a99b6a88a40a14c659d3d44f71b5a9ca5"
+    assert pins["discovery-runtime"]["tag"] == "v0.1.31"
+    assert pins["discovery-runtime"]["tag_object"] == "ed663fb867581357507ee3e834411fe56e54668f"
+    assert pins["discovery-runtime"]["commit"] == "619f607980747425598deac0d7542f6e9514a230"
     assert pins["context-runtime"]["tag"] == "" and pins["context-runtime"]["unreleased"]
-    assert pins["context-runtime"]["commit"] == "fec8e28135467640eb28b1732c184780da210391"
+    assert pins["context-runtime"]["commit"] == "dabc3921d1f2c7e920f590c3b80ed35374280098"
     assert pins["knowledge-frontier"]["commit"].startswith("ed224d73")
-    assert pins["runtime-contracts"]["committed_build_dirs"] == []     # v0.3.19 (like v0.3.14) carries no stale build/lib
+    assert pins["runtime-contracts"]["committed_build_dirs"] == []     # v0.3.20 (like v0.3.14) carries no stale build/lib
     for p in pins.values():
         if p.get("unreleased"):                 # the interim commit pin has no tag yet
             assert re.fullmatch(r"[0-9a-f]{40}", p["commit"])
@@ -110,7 +111,7 @@ def test_uv_lock_agrees_with_the_first_party_pins(lock):
         assert f'source = {{ git = "{p["url"]}?rev={rev}#{p["commit"]}" }}' in text, (lock, name)
         assert f'name = "{name}"\nversion = "{p["version"]}"\n' in text, (lock, name)
         assert f'{{ name = "{name}", git = "{p["url"]}?rev={rev}" }}' in text, (lock, name)   # the requires-dist edge names the same ref
-    assert pins["runtime-contracts"]["commit"] == "5e9d5713b09f6e9fb05987b6764f48e5ddacb8e0"
+    assert pins["runtime-contracts"]["commit"] == "2066732a99b6a88a40a14c659d3d44f71b5a9ca5"
 
 
 @pytest.mark.parametrize("os_name", ["macos", "windows", "linux"])
