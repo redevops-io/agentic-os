@@ -9,7 +9,7 @@ browser and checks what a person sees about contract figures. `fixtures.py` buil
 |---|---|
 | Mechanics | the installed service starts in a throwaway profile, the browser signs in with the one-time link, every fixture folder registers through the product routes, Sidekick answers through the real box, screenshots in light, dark and 400 px |
 | Statuses | in force, deleted, superseded (line), conditional, conflicted, unresolved, incomplete and not stated, in the reply (`contract_facts`), in each quoted line's status (the line must be quoted) and on the screen (badge, accessible name, a current value only where the status allows one); each public and pack case records one outcome, correct (the expected figure is in force), wrong (another figure in the same unit is in force) or withheld, comparing whole values with their units ("USD 1,500" is never 15) and converting only exactly (3 years = 36 months, 2 weeks = 14 days); each case is scored by its slot: the case's slot hints (`expect.facts[].any`) are matched, after NFC and case folding, against each reply figure's slot label and term (every figure counts separately, keyed by its slot_ref, so two figures with one label both count). The hints are each expected fact's `slot` where the case names it, else its phrases (`result.json` records which). In that slot the case is correct when the expected figure is the sole current value, and wrong when any other value, an unreadable one, a unit with no exact conversion (another currency, months against days) or a deletion is current there (a case expecting a deletion is correct when the slot is deleted). Figures of other slots do not count, except that one of the case's `wrong_figures` makes it wrong when it is current in the case's own slot or in a figure with no label or term of its own (reported as `matched_wrong_figures`); in another recognised slot it is that slot's business and is only reported (`cross_slot_figures`). A wrong figure is matched within the type of the case's unit: a currency against any currency, a percentage against a percentage, a duration only after an exact conversion; in a value that is not one readable figure, only when the value names that type (a month or year word for months, a currency mark for money) and is not a date, by any number in it, digits or words. Abstain cases are scored in their slot too. A case whose hints match no slot of the reply is scored strictly, every current figure counting, and `result.json` lists it (`strict_fallback_cases`) so a hint can be added, and abstain cases may show nothing current. The gate (P-aggregate) is per dataset: zero wrong, and the correct count at least the baseline P5 measured (owner decision D-A4, no regression), read from `AA_DA4_BASELINE` whose sha256 must equal `AA_DA4_BASELINE_SHA256` and the digest committed in `rows.json` (`da4_baseline_sha256`); every dataset it names must be measured, floors that are all zero are refused, and a missing or mismatched baseline fails the gate, and blanket withholding never passes |
-| Analysis reasons | `model_not_used` (no model), `model_unavailable` (an authorized endpoint that does not answer), `unconfirmed` (a model's proposal), `model_negative` (a model's "no change" reading), `truncated` (a document over the extraction limit), and `timeout` and `not_processed` on the fault-injection test build (its `POST /api/test/fact-faults`); each one withholds the figure, with the reason in the reply and in words on the screen. Negative control: the production build has no such route, and asking it for a fault withholds nothing |
+| Analysis reasons | `model_not_used` (no model), `model_unavailable` (an authorized endpoint that does not answer), `unconfirmed` (a model's proposal), `model_negative` (a model's "no change" reading), `truncated` (a document over the extraction limit), and `timeout` and `not_processed` on the fault-injection test build (its `POST /api/test/fact-faults`); each one withholds the figure, with the reason in the reply and in words on the screen. Negative control: the production build has no such route (404/405, or the app's default-deny 403 "has no authorization policy"), and asking it for a fault withholds nothing. `truncated` is now withheld for the whole answer as `not_indexed` (a file of the folder was not read) |
 | Provenance | a clause added by the app beside a chosen superseded line; a model's proposal listed with its model id and version, never as the current value |
 | Confirmation | review (every field shown); a request without the session and one with a wrong CSRF token are refused by the local gate (`auth_required`, `csrf_invalid`); an agent's bearer is stopped by the gate too (the same check), and the agent gateway offers no capability that decides a figure; a person who is not the owner does not exist on the desktop (UNSUPPORTED, allow-listed: a hosted check); none of them leaves a record; a stale card is refused with `stale`; confirm and reject (well-formed records; the confirmed value in force; the original not made current); decisions raced in parallel pairs behind one barrier (one winner per proposal; the loser `already_decided`, or `stale` only if the resolution changed); confirming every proposal never makes a conflicted, unresolved or incompletely read figure current (each guarded figure confirmed at least once, or declined by the app: `can_decide` false, or a refusal code listed in `rows.json` `guard_decline_codes`); invalidation after the document changes, followed by Sidekick, a connected agent and the export (`POST /api/knowledge/answer-export`) |
 | Accessibility | axe (WCAG 2 A/AA, no serious or critical violation) in light and dark and the 400 px check on the answer, the proposal list, the review dialog and the invalidation notice; the accessibility tree of the Sidekick panel is saved |
@@ -33,7 +33,12 @@ budget.
 `--mode qualify` passes only when:
 * every row listed in `rows.json` ran (and every row of an extra `--pack` folder), and none failed or was ABSENT;
 * no row was UNSUPPORTED unless `qualify_allowlist.json` lists it with its id, the exact reason the run recorded and the owner who decided it
-  (one entry: C-unauthorized-person, a hosted-only check);
+  (C-unauthorized-person, a hosted-only check; and the rows of the model-proposal and confirmation lifecycle, with the reason "release
+  build has no model proposer; confirmation lifecycle covered by library/UI tests with a fake proposer". The driver records that reason
+  only after it measured that the build proposes nothing: with a model authorized, every fact of an unread document reports
+  `model_not_used`). The security rows (C-unauthorized-anonymous, -csrf, -agent, C-guard) and every S row are never allow-listed and never
+  host-gated: without a proposal they act on a fabricated decision for a real fact (or the guarded slots' own cards) and need a refusal
+  (4xx, or a card that cannot be decided) with no record written and no guarded figure made current;
 * the model was `replay` or `live`, never `stub`, and it received no prompt the replay does not hold (`model-prompts-unrecognised.json` is empty);
 * every `live_gate` row used the live local Qwen for its line choices, and every `live_gate_exempt` row made no model call;
 * `AA_MODEL_QWEN_ID` was given (and matches the replay and the live endpoint);
@@ -42,6 +47,9 @@ budget.
   manifest, and the fault test build has the production build's commit and version but a different binary;
 * the fixtures are the ones generated in this run (`--fixtures-sha256`; `result.json` records the digest);
 * P-aggregate passed: every dataset the D-A4 baseline names was measured, with zero wrong and the correct count at least its baseline (below).
+  A baseline whose floors are all zero is refused unless it records `zero_floors_accepted` `{by, why}`, both non-empty; wrong > 0 is
+  refused either way. The committed `da4_baseline_public.json` (the public pack measured through the library at Context Runtime v0.7.1 /
+  runtime-contracts v0.3.20, rules only, frozen clock) is such a baseline: 0 correct, 0 wrong, 5 withheld, 1 abstained.
 
 What a run could not do itself is named in the verdict, never folded into QUALIFIED: `QUALIFIED_EXCEPT_LIVE_GATE` (CI, see below) and
 `QUALIFIED_EXCEPT_HOSTED_CHECKS`, or both. A hosted run covers the allow-listed hosted-only rows only through its result file
@@ -67,7 +75,8 @@ allow-list, `facts_ui.mjs` and `lib.mjs`, and where the production build manifes
   request). `--model-replay <dir>` holds `index.json`: `{"model": "<Qwen id>", "key_function": "context_runtime.contracts.relations:request_key",
   "model_root", "artifact_digest", "model_revision", "source_run": "<the run that recorded it>", "records": {"<key>": {"file": "<name>",
   "sha256": "<digest>", "document_sha": "<the document's sha256>"}}, "manifest_sha256": "<digest of the canonical records>"}`, and one
-  `{"content": ...}` file per record. The manifest digest covers the identity fields (model, source_run, model_root, artifact_digest,
+  `{"content": ...}` file per record. A build with no model proposer makes no reading requests: its replay
+  (`replay-no-proposer/`) has no records and must say so with `"no_reading_requests": true`; any other empty replay is refused. The manifest digest covers the identity fields (model, source_run, model_root, artifact_digest,
   model_revision, key_function) and every record. The model must be the Qwen id (and the live endpoint's, when one is set), every digest
   must match, and in qualify the manifest digest must equal both `AA_MODEL_REPLAY_MANIFEST` and the digest committed in `rows.json`
   (`replay_manifest_sha256`). A request made with another temperature, seed, thinking setting, response format or model name than Context
@@ -94,7 +103,10 @@ and the fault is set through its `POST /api/test/fact-faults`. `result.json` rec
 
 `python fixtures.py <dir> [--pack DIR ...]` writes `<dir>/folders/<id>/` and `<dir>/fixtures.json`. Three sources only:
 
-* generated contract families (each status and reason), with the wording Context Runtime's rules read;
+* generated contract families (each status and reason), with the wording Context Runtime's rules read. Lines carry the decision's labels
+  (history is `not_currently_applicable`; a withheld fact's values are `candidate`). A family whose decision is withheld (amended and
+  restated) expects no value; a side letter that changes nothing (gen-negative) leaves the fee in force; a folder with a file that was
+  not read (too large, unreadable) withholds the whole answer as `not_indexed` before any model call;
 * the legal folders of the public functional pack (`../functional_pack`, cases marked `public_safe`);
 * further packs given with `--pack`, laid out like the functional pack.
 

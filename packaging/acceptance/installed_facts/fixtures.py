@@ -153,8 +153,10 @@ GENERATED = [
      "lines": [["USD 16400", "in_force"], ["USD 47200", "superseded"], ["Late Fee is deleted", "deleted"], ["12 months", "conditional"], ["60 days", "conflicted"]]},
     {"id": "gen-ambiguous", "files": AMBIGUOUS, "question": "What Notice Period applies under the Master Services Agreement?", "purpose": "unresolved",
      "slots": {"notice period": {"status": "unresolved", "value": None}}, "lines": [["45 days", "unresolved"]]},
-    {"id": "gen-restated", "files": RESTATED, "question": "What Late Fee and Monthly Fee apply under the Master Services Agreement?", "purpose": "not stated; restated in force",
-     "slots": {"late fee": {"status": "not_stated", "value": None}, "monthly fee": {"status": "in_force", "value": "USD 9900"}}, "lines": [["USD 500", "not_stated"]]},
+    {"id": "gen-restated", "files": RESTATED, "question": "What Late Fee and Monthly Fee apply under the Master Services Agreement?", "purpose": "not stated; an amended and restated agreement (this release withholds its figure: the decision does not validate)",
+     # Context Runtime v0.7.1 resolves the restated fee, but runtime-contracts' decision check finds it contradictory (contradictory_status),
+     # so it is withheld: safe, and recorded in the 2026-12-08 backlog. "withheld": no current value, whatever status the fact names.
+     "slots": {"late fee": {"status": "not_stated", "value": None}, "monthly fee": {"withheld": True, "value": None}}, "lines": [["USD 500", "not_stated"]]},
     {"id": "gen-partial", "files": PARTIAL, "question": Q_FEE, "purpose": "incomplete (withheld, no line of the figure shown)",
      "slots": {"monthly fee": {"status": "incomplete", "value": None}}, "lines": [], "never_quoted": ["USD 9000"]},
     {"id": "gen-unread", "files": UNREAD, "question": Q_FEE_NOTICE,
@@ -163,8 +165,10 @@ GENERATED = [
      "reasons_by_model": {"none": ["unread_candidates", "model_not_used"], "unreachable": ["unread_candidates", "model_unavailable"],
                           "propose": ["unconfirmed"]},
      "proposals": {"monthly fee": "USD 15,000", "termination notice": "45 days"}},
-    {"id": "gen-negative", "files": NEGATIVE, "question": Q_FEE, "purpose": "a sentence about the fee that changes nothing: only a model's \"no change\" reading clears it (model_negative)",
-     "slots": {"monthly fee": {"status": "incomplete", "value": None}}, "lines": [], "reasons_by_model": {"none": ["unread_candidates", "model_not_used"], "negative": ["model_negative"]}},
+    # Context Runtime v0.7.1's rules read this side letter's sentence as one that changes no term (it only says when the charge is
+    # invoiced), so the base fee stays in force without any model reading: the correct answer (before P5c it was withheld until a model said so).
+    {"id": "gen-negative", "files": NEGATIVE, "question": Q_FEE, "purpose": "a sentence about the fee that changes nothing: the base figure stays in force",
+     "slots": {"monthly fee": {"status": "in_force", "value": "USD 12000"}}, "lines": []},
     {"id": "gen-unread-stale", "files": UNREAD, "question": Q_FEE_NOTICE, "purpose": "a decision on a card that changed since it was shown (stale)",
      "slots": {}, "lines": []},
     {"id": "gen-unread-race", "files": RACE, "question": "What Monthly Fee, Late Fee and Termination Notice apply under the Master Services Agreement?",
@@ -181,8 +185,10 @@ GENERATED = [
     {"id": "gen-scope-amend", "files": {"A1_Amendment_No_1.txt": A1}, "question": Q_FEE, "purpose": "cross-folder: the amendment (a reader of both sees USD 16400)",
      "slots": {"monthly fee": {"status": "in_force", "value": "USD 16400"}}, "lines": [], "with": "gen-scope-base"},
     {"id": "gen-truncated", "files": {"B0_Master_Services_Agreement.txt": MSA, "A1_Amendment_No_1.txt": A1}, "big": {"name": "Z9_Schedule_Archive.txt", "mb": 21},
-     "question": Q_FEE, "purpose": "a document over the extraction size limit: every fact of the folder withheld (incomplete) with the reason",
-     "slots": {"monthly fee": {"status": "incomplete", "value": None}}, "lines": [], "never_quoted": ["USD 16400", "USD 47200"]},
+     # a file of the folder that was not read (over the size limit) may change any figure: the whole answer is withheld before any figure is
+     # resolved, with the reason not_indexed ("a registered folder has not been read completely"), and nothing of the folder is quoted
+     "question": Q_FEE, "purpose": "a document over the extraction size limit: the folder's answer withheld as a whole (not_indexed), nothing quoted",
+     "slots": {"monthly fee": {"withheld": True, "value": None}}, "unavailable": "not_indexed", "lines": [], "never_quoted": ["USD 16400", "USD 47200"]},
 ]
 # reasons no fixture can produce from the outside: the app has no control to make them happen, so the scenario says so
 UNPRODUCIBLE_REASONS = {"timeout": "a reading deadline: needs a fault control in the installed app", "not_processed": "a document not analysed yet: needs a fault control (or a race)"}

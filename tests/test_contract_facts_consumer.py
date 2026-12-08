@@ -509,7 +509,28 @@ def test_an_unreadable_file_makes_every_fact_incomplete_never_an_old_value(w, mo
     w.register(w.folder("contracts", {"B0_Master_Services_Agreement.txt": MSA, "A1_Amendment_No_1.txt": A1}))
     r = ask(w, "What Monthly Fee applies under the Master Services Agreement?")
     assert "47200" not in json.dumps(r["citations"])
-    assert all(f["status"] == "incomplete" for f in r["contract_facts"]["facts"])
+    # the whole answer is withheld before any figure is resolved, with the reason the person is told (not a generic error)
+    assert r["contract_facts_withheld"]["reason"] == "not_indexed" and r["contract_facts_withheld"]["before_any_model_call"] is True
+    assert not any(f.get("value") for f in (r.get("contract_facts") or {}).get("facts") or [])
+
+
+@pytest.mark.parametrize("why", ["too_large", "unreadable"])
+def test_a_file_of_the_folder_that_was_not_read_withholds_the_answer_as_not_read_completely(w, monkeypatch, why):
+    """A file the indexer skipped (over the size limit, or unreadable) that is not the amendment: the answer is still withheld as a whole,
+    with the reason 'a registered folder has not been read completely', never a generic error and never the base or amended figure."""
+    from agentic_os.knowledge import fts_store
+    from agentic_os.knowledge.extract import ExtractResult
+    real = fts_store.FtsStore._extract
+
+    def skipping(self, full, ext, budget=None):
+        if full.endswith("Z9_Schedule_Archive.txt"):
+            return ExtractResult("skipped", why)
+        return real(self, full, ext, budget)
+    monkeypatch.setattr(fts_store.FtsStore, "_extract", skipping)
+    w.register(w.folder("contracts", {"B0_Master_Services_Agreement.txt": MSA, "A1_Amendment_No_1.txt": A1, "Z9_Schedule_Archive.txt": "archive"}))
+    r = ask(w, "What Monthly Fee applies under the Master Services Agreement?")
+    assert r["contract_facts_withheld"] == {"reason": "not_indexed", "before_any_model_call": True}
+    assert "47200" not in json.dumps(r) and "16400" not in json.dumps(r["citations"])
 
 
 # ── on by default; the operator's kill switch turns it off ───────────────────────────────────────────────────────────────────────

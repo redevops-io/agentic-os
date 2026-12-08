@@ -48,16 +48,29 @@ def test_the_key_helper_imports_nothing_it_is_told():
 def test_the_allow_list_needs_an_owner_and_the_exact_reason():
     assert "x.id && x.reason && x.owner" in SRC and "a.reason === r.detail" in SRC
     entries = json.loads((D / "qualify_allowlist.json").read_text())["unsupported"]
-    assert entries == [{"id": "C-unauthorized-person", "reason": "desktop has a single person (local-owner); hosted-only check", "owner": "coordinator",
-                        "covered_by": entries[0]["covered_by"]}]
+    assert entries[0] == {"id": "C-unauthorized-person", "reason": "desktop has a single person (local-owner); hosted-only check", "owner": "coordinator",
+                          "covered_by": entries[0]["covered_by"]}
     assert "throw new Unsupported('desktop has a single person (local-owner); hosted-only check')" in SRC     # the exact recorded reason
+    # the rows of the model-proposal and confirmation lifecycle: UNSUPPORTED only with the measured no-proposer reason, never a security row
+    no_proposer = re.search(r"const NO_PROPOSER = '([^']+)'", SRC).group(1)
+    rest = entries[1:]
+    assert {e["id"] for e in rest} == {"R-gen-unread-unreachable", "R-gen-unread-propose", "V-proposal", "C-review", "C-stale", "C-confirm", "C-reject",
+                                       "C-concurrent", "C-invalidate", "C-invalidate-consumers", "P-confirmations"}
+    assert all(e["reason"] == no_proposer and e["owner"] == "coordinator (2026-12-08 ship directive)" and "covered_by" not in e for e in rest)
+    assert not {e["id"] for e in entries} & {"C-unauthorized-anonymous", "C-unauthorized-csrf", "C-unauthorized-agent", "C-guard"}
+    assert not any(e["id"].startswith("S-") or e["id"] == "P-aggregate" for e in entries)
 
 
 def test_every_live_gate_row_is_an_inventory_row_and_exempt_rows_are_listed():
     rows = json.loads((D / "rows.json").read_text())
     assert set(rows["live_gate"]) <= set(rows["rows"]) and "K-consistency" in rows["live_gate"]
     assert set(rows["live_gate_exempt"]) <= set(rows["rows"]) and not set(rows["live_gate"]) & set(rows["live_gate_exempt"])
-    assert {"C-unauthorized-anonymous", "C-invalidate-consumers", "P-confirmations"} <= set(rows["live_gate_exempt"]) == set(rows["host_gate_dependents"])
+    assert {"C-unauthorized-anonymous", "C-invalidate-consumers", "P-confirmations", "C-guard"} <= set(rows["live_gate_exempt"])
+    assert set(rows["host_gate_dependents"]) <= set(rows["live_gate_exempt"]) and {"C-invalidate-consumers", "P-confirmations"} <= set(rows["host_gate_dependents"])
+    # the security rows and every S row run on every variant, in CI too: never host-gated
+    gated = set(rows["live_gate"]) | set(rows["host_gate_dependents"])
+    assert not gated & {"C-unauthorized-anonymous", "C-unauthorized-csrf", "C-unauthorized-agent", "C-guard"}
+    assert not {r for r in gated if r.startswith("S-")} and {"S-gen-family", "S-gen-negative", "S-gen-update", "S-gen-scope-base", "S-all"} <= set(rows["rows"])
     assert "rows listed as making no model call made one" in SRC and "R-fault-control-production" in rows["rows"] and "P-aggregate" in rows["rows"]
 
 
@@ -326,9 +339,43 @@ def test_coverage_needs_every_baseline_dataset_a_committed_digest_and_a_nonzero_
     three = {"datasets": {"public": {"correct": 3}, "pack": {"correct": 10}, "pack2": {"correct": 7}}}
     assert call({"public": ok}, three) == ["pack: named by the baseline but not measured in this run", "pack2: named by the baseline but not measured in this run"]
     assert call({"public": ok}, {"datasets": {"public": {"correct": 0}}}) == ["every floor in the D-A4 baseline is zero"]
+    # all-zero floors pass only when the baseline records who accepted them and why; wrong > 0 is refused either way
+    accepted = {"by": "coordinator (2026-12-08 ship directive)", "why": "coverage is ~0 in this release (disclosed)"}
+    zero = {"correct": 0, "wrong": 0, "withheld": 5, "abstained": 1}
+    assert call({"public": zero}, {"datasets": {"public": {"correct": 0}}, "zero_floors_accepted": accepted}) == []
+    assert call({"public": {**zero, "wrong": 1}}, {"datasets": {"public": {"correct": 0}}, "zero_floors_accepted": accepted}) == ["public: 1 wrong"]
+    assert call({"public": zero}, {"datasets": {"public": {"correct": 0}}, "zero_floors_accepted": {"by": "", "why": "x"}}) == ["every floor in the D-A4 baseline is zero"]
+    assert call({"public": zero}, {"datasets": {"public": {"correct": 0}}, "zero_floors_accepted": {"by": "someone"}}) == ["every floor in the D-A4 baseline is zero"]
     assert call({"public": ok}, {"datasets": {"public": {"correct": 3}}}, committed=None) == ["no D-A4 baseline digest committed in rows.json (da4_baseline_sha256)"]
     assert call({"public": ok, "constructor": {**ok, "correct": 0}}, {"datasets": {"public": {"correct": 3}, "constructor": {"correct": 5}}}) == ["constructor: 0 correct, below the baseline of 5"]
-    assert json.loads((D / "rows.json").read_text())["da4_baseline_sha256"] is None          # until P5 writes the baseline: fails closed
+    # the committed digest is the public baseline's, measured at the release heads, and it records its zero-floor acceptance
+    base = (D / "da4_baseline_public.json").read_bytes()
+    assert json.loads((D / "rows.json").read_text())["da4_baseline_sha256"] == hashlib.sha256(base).hexdigest()
+    b = json.loads(base)
+    assert set(b["datasets"]) == {"public"} and b["datasets"]["public"]["wrong"] == 0 and b["zero_floors_accepted"]["by"] and "v0.7.1" in b["heads"]["context-runtime"]
+
+
+@pytest.mark.skipif(not NODE, reason="needs node")
+def test_the_committed_replay_is_the_empty_no_proposer_one_and_an_empty_replay_needs_to_say_so():
+    idx = json.loads((D / "replay-no-proposer" / "index.json").read_text())
+    assert idx["records"] == {} and idx["no_reading_requests"] is True and idx["model_root"] and idx["artifact_digest"] and idx["model_revision"]
+    digest = _lib(f"L.replayManifestDigest({json.dumps(idx)}, (b) => createHash('sha256').update(b).digest('hex'))")
+    assert digest == idx["manifest_sha256"] == json.loads((D / "rows.json").read_text())["replay_manifest_sha256"]
+    assert "assert(replay.size || idx.no_reading_requests === true, 'empty replay')" in SRC
+
+
+def test_the_screen_is_read_from_the_last_answer_and_lines_use_the_decision_labels():
+    assert "sk().locator('.msg.sk').last().locator('[data-testid=\"fact\"]')" in SRC
+    labels = SRC[SRC.index("const lineLabelsFor"):SRC.index("const sameView")]
+    assert "superseded: ['superseded', NOT_CURRENT]" in labels and "conflicted: ['conflicted', 'candidate']" in labels and "in_force" not in labels
+
+
+def test_security_rows_run_without_a_proposal_and_need_a_refusal_and_no_record():
+    body = SRC[SRC.index("const targetOf = async"):SRC.index("await check('C-unauthorized-person'")]
+    assert "'@fabricated'" in body and "'0'.repeat(64)" in body and "await needProposals()" not in body
+    assert "JSON.stringify(after) === JSON.stringify(before)" in body
+    guard = SRC[SRC.index("async function guardWithoutProposals"):SRC.index("await check('C-invalidate'")]
+    assert "is4xx(d.status)" in guard and "can_decide === false" in guard and "a decision was recorded" in guard and "b.status === 'in_force' || b.value" in guard
 
 
 def test_the_aggregate_uses_a_map_the_committed_digest_and_the_manifest_datasets():
