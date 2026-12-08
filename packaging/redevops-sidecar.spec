@@ -32,7 +32,8 @@ BUILD_ONLY = ("setuptools", "pkg_resources", "_distutils_hack", "packaging")
 # the exclusion); on an interpreter without it, `import site` raises ImportError and trusted_import falls back to sysconfig alone.
 # (packaging/probes/trusted_import_probe.py, tests/test_frozen_trusted_import.py)
 SITE_NOT_FROZEN = ("site",)
-for opt in ("redevops_connectors", "duckdb", "pypdf"):      # pypdf: PDF text of registered documents (agentic_os/knowledge/extract.py imports it inside a function)
+# context_runtime.contracts: contract facts of registered documents (agentic_os/knowledge/facts.py imports it inside a function; owner decision D-A2)
+for opt in ("redevops_connectors", "duckdb", "pypdf", "context_runtime.contracts"):      # pypdf: PDF text of registered documents (agentic_os/knowledge/extract.py imports it inside a function)
     try:
         hidden += collect_submodules(opt)
     except Exception:

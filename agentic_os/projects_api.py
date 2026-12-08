@@ -1442,11 +1442,17 @@ _ASKS_ABOUT_THEIR_CONTENT = re.compile(r"\b(my|our)\s+(notes?|docs?|documents?|f
 
 def _knowledge_reply(context: Any, text: str, ctx: Dict[str, Any], provider: Any) -> Optional[Dict[str, Any]]:
     """An answer from the documents the person registered, with where each passage came from. None: not about them, or nothing to read here.
-    Extractive unless the person authorized a model endpoint for their question and their passages (agentic_os/model_egress.py)."""
+    Extractive unless the person authorized a model endpoint for their question and their passages (agentic_os/model_egress.py).
+
+    Every line shown carries the status Context Runtime resolved for the contract fact it states, over the person's own reader scope
+    (agentic_os/knowledge/facts.py, rendered by agentic_os/knowledge/facts_render.py): a value later documents replaced is never shown as
+    current, a line of an incompletely read contract is withheld. Document answers are off unless AGENTIC_OS_DOCUMENT_ANSWERS is set
+    (owner decision: they stay off for people until their qualification passes)."""
     authority = context.authority() if context is not None else None
     if authority is None:
         return None
-    from agentic_os.knowledge import answer, search
+    from agentic_os.desktop_sources import current_session
+    from agentic_os.knowledge import answer, facts, facts_render, search
     from agentic_os.projects import app_state
     pid = str(ctx.get("project") or ((provider.projects() or [{}])[0].get("id") if provider is not None else "") or "main")
     if not search.has_sources(authority, pid):
@@ -1454,32 +1460,71 @@ def _knowledge_reply(context: Any, text: str, ctx: Dict[str, Any], provider: Any
     passages = search.search_as_person(authority, pid, text)
     if not passages:
         if _ASKS_ABOUT_THEIR_CONTENT.search(text or ""):
+            if not facts.document_answers_enabled():
+                return {"text": DOCUMENT_ANSWERS_OFF, "topic": "Your documents", "citations": [], "document_answers": "off"}
             return {"text": "I looked in the documents you registered and found nothing about that. Nothing was guessed.", "topic": "Your documents", "citations": []}
         return None
-    model, lines = context.knowledge_model()
+    if not facts.document_answers_enabled():
+        return {"text": DOCUMENT_ANSWERS_OFF, "topic": "Your documents", "citations": [], "document_answers": "off"}
+    readable = facts.reader_registrations_for_person(authority, current_session.get(), pid)
+    res, closest = facts_render.resolve_and_render(authority.indexer, readable, text, passages)
     notes = answer.notes_for(text, passages)
+    sentence, state = app_state.statement(provider)
+    lead = [sentence, app_state.ONE_VOICE]
+    facts_block = ([FACTS_HEAD.format(as_of=(closest.context or {}).get("as_of", ""))] + closest.fact_lines) if closest.fact_lines else []
+    if res is None or closest.all_withheld:
+        # nothing may be shown: decided before any model call (the model is never offered lines the app would withhold)
+        reason = closest.unavailable or "incomplete"
+        body = answer.document_text(lead, "From your documents: nothing is quoted.", [*facts_block, *notes])
+        return {"text": body, "topic": "Your documents", "grounded": False, "extractive": True, "model_selected": False, "citations": [], "notes": notes,
+                "provenance": answer.provenance("evidence"), "app_state": state, "contract_facts": closest.summary(), "resolution": closest.resolution(), "verdict": closest.verdict(),
+                "contract_facts_withheld": {"reason": reason, "before_any_model_call": True}}
+    model, lines = context.knowledge_model()
     # A model only CHOOSES lines of the person's passages (it answers with their numbers; nothing else it writes is read or shown). What the app says about
     # approvals is read AFTER the model has answered, so a change during a slow answer is what the person sees, and it is the app's own sentence from the one
     # reader of what waits. No document text and no model text is in ``text``: the quotations are only in ``citations``, where a screen shows them as quotations.
-    chosen = answer.select_lines(model, text, passages, lines) if model is not None else None
+    chosen = answer.select_lines(model, text, passages, lines, closest.fact_lines) if model is not None else None
     sentence, state = app_state.statement(provider)
     lead = [sentence, app_state.ONE_VOICE]
     withheld, picked = None, bool(chosen is not None and chosen.lines)
     if picked:
-        body, cites, kind = answer.selected_text(chosen, passages, text, lead), answer.selected_citations(passages, chosen.lines), "model_selection"
+        shown: Dict[int, list] = {}
+        for ln in chosen.lines:
+            shown.setdefault(ln.n, []).append(ln)
+        rendered = facts_render.render(res, passages, shown, _facts_sources(authority, readable), text)
+        body, kind = answer.selected_text(chosen, passages, text, lead), "model_selection"
     else:
+        rendered = closest
         extra = [chosen.note] if chosen is not None else []
         if chosen is not None:
             withheld = {"reason": chosen.reason, "note": chosen.note, "figures": []}
-        body, cites, kind = answer.extractive_text(passages, text, extra=extra, lead=lead), [p.public() for p in passages], "evidence"
-    reply = {"text": body, "topic": "Your documents", "grounded": False, "extractive": True, "model_selected": picked, "citations": cites, "notes": notes,
-             "provenance": answer.provenance(kind), "app_state": state,
+        body, kind = answer.extractive_text(passages, text, extra=extra, lead=lead), "evidence"
+    if facts_block:
+        body = body + "\n\n" + "\n".join(facts_block)
+    reply = {"text": body, "topic": "Your documents", "grounded": False, "extractive": True, "model_selected": picked, "citations": rendered.citations, "notes": notes,
+             "provenance": answer.provenance(kind), "app_state": state, "contract_facts": rendered.summary(), "resolution": rendered.resolution(), "verdict": rendered.verdict(),
              "actions": [{"label": "Where this came from", "kind": "explain", "ref": passages[0].locator or passages[0].source_name}]}
     if picked:
         reply["model_selection"] = {"offered": chosen.offered, "lines": chosen.ids}
     if withheld:
         reply["model_answer_withheld"] = withheld
     return reply
+
+
+DOCUMENT_ANSWERS_OFF = ("Answers from the documents you registered are turned off on this installation. Your folders stay "
+                        "registered; nothing from them was shown or sent anywhere.")
+FACTS_HEAD = ("Checked against the later documents in the folders you registered, as of {as_of} (a quoted line that a later document replaced is "
+              "marked, and is not the current value):")
+
+
+def _facts_sources(authority: Any, readable: list) -> Dict[str, tuple]:
+    out = {}
+    facts_of = getattr(authority.indexer, "facts_of", None)
+    for _s, pid, sid, name in readable:
+        fi = facts_of(pid, sid) if callable(facts_of) else None
+        if fi is not None:
+            out[fi.registration_id] = (sid, name)
+    return out
 
 
 def resolve_terms(entries: Any) -> Dict[str, str]:
@@ -2012,16 +2057,33 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
         """Passages of the documents the person authorized for THIS agent, for a connected agent that holds knowledge.read (agentic_os/knowledge/search.py)."""
         NONE_AUTHORIZED = "no source is authorized for this agent; the person chooses which of their sources an agent may read, in the app"
 
+        OFF = "answers from the person's documents are turned off on this installation"
+
         def search(self, query, limit=4, agent=""):
+            """Passages, each line with the status of the contract fact it states, and the resolved facts, over THIS agent's reader scope
+            (the registrations the person authorized for it): agentic_os/knowledge/facts.py, rendered by facts_render. A value later documents
+            replaced is marked, never presented as current; lines of an incompletely read contract are withheld."""
+            empty = {"passages": [], "facts": [], "contract_facts": None, "resolution": None, "verdict": None}
             desktop = getattr(app.state, "desktop_sources", None)
             if desktop is None:
-                return []
+                return empty
+            from agentic_os.knowledge import facts as _facts
+            from agentic_os.knowledge import facts_render as _render
             from agentic_os.knowledge import search as _ks
-            return [p.public() for p in _ks.search_as_agent(desktop, default_pid, query, agent, k=int(limit))]
+            passages = _ks.search_as_agent(desktop, default_pid, query, agent, k=int(limit))
+            if not passages or not _facts.document_answers_enabled():
+                return empty
+            readable = _facts.reader_registrations_for_agent(desktop, default_pid, agent)
+            _res, rendered = _render.resolve_and_render(desktop.indexer, readable, query, passages)
+            return {"passages": rendered.citations, "facts": rendered.fact_lines, "contract_facts": rendered.summary(),
+                    "resolution": rendered.resolution(), "verdict": rendered.verdict()}
 
         def note(self, agent=""):
             desktop = getattr(app.state, "desktop_sources", None)
-            return self.NONE_AUTHORIZED if desktop is not None and not desktop.agent_projections(default_pid, agent) else ""
+            if desktop is not None and not desktop.agent_projections(default_pid, agent):
+                return self.NONE_AUTHORIZED
+            from agentic_os.knowledge import facts as _facts
+            return "" if _facts.document_answers_enabled() else self.OFF
 
     class _StaticVerifier:
         """Maps the configured bearer to a read-only principal, or a connected local agent's token to that agent; anything else →
@@ -3493,6 +3555,15 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
         if LocalAgentStore.from_env() is not None:                  # an installed desktop (its per-user directory is set), as for the agent routes above
             _approval_policies = {**_approval_policies, **context_api.mount(
                 app, store=_ucs.from_env(), app_store=getattr(app.state, "app_store", None), registry=_caps)}
+        # a person confirms or rejects a model-proposed contract figure (owner decision D-A7); off with document answers, and offered only
+        # where a confirmation backend exists (agentic_os/knowledge/confirmations.py, TODO(P5))
+        from agentic_os.knowledge import confirmations as _confirmations
+        from agentic_os.projects import facts_api
+        import os as _os_fc
+        _desk = getattr(app.state, "desktop_sources", None)
+        _audit = getattr(_desk, "audit", None)
+        _approval_policies = {**_approval_policies, **facts_api.mount(app, backend=_confirmations.default_backend(
+            _os_fc.path.join(_os_fc.path.dirname(_os_fc.path.abspath(_audit.path)), "fact-decisions.jsonl") if _audit is not None else None, _audit))}
 
     else:
         _pages = getattr(app.state, "approval_pages", None)

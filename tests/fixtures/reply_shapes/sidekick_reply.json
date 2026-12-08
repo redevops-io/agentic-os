@@ -1,0 +1,969 @@
+{
+  "actions": [
+    {
+      "kind": "explain",
+      "label": "Where this came from",
+      "ref": "msa.txt:1-5"
+    }
+  ],
+  "app_state": {
+    "as_of": null,
+    "authoritative": true,
+    "cannot_tell": "",
+    "count": 0,
+    "dismissals": 0,
+    "notes": [],
+    "read_at": 1796601600.0,
+    "reason": "",
+    "sentence": "From this app, at 00:00:00 UTC: nothing is waiting for you in Approvals.",
+    "state": "ok"
+  },
+  "citations": [
+    {
+      "excerpt": false,
+      "file_sections": 1,
+      "line_status": [
+        {
+          "line": "1.1",
+          "statuses": [
+            {
+              "fact_ref": "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:late fee",
+              "note": "LATE FEE: not a checked statement of the current value",
+              "ref": "reg:main_src-9cada784c346-1/msa.txt@bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc#instrument_of",
+              "resolution_version": "413138381edc5fc5be62ec2058eaa03f4c35921ed55a44d781d6b6b298f9b732",
+              "slot": "LATE FEE",
+              "status": "not_stated"
+            }
+          ]
+        },
+        {
+          "line": "1.2",
+          "statuses": [
+            {
+              "fact_ref": "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:monthly fee",
+              "note": "MONTHLY FEE: a change may apply to this; which provision it changes cannot be told",
+              "ref": "reg:main_src-9cada784c346-1/msa.txt@bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc#3.1#a1",
+              "resolution_version": "aa889c44c09c4f907ff2124f035ad7292165e8ffd769e3d9598e52e7e07c6e3a",
+              "slot": "MONTHLY FEE",
+              "status": "unresolved"
+            }
+          ]
+        },
+        {
+          "line": "1.3",
+          "statuses": [
+            {
+              "fact_ref": "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:late fee",
+              "note": "LATE FEE: in force as of 2026-12-07: USD 100",
+              "ref": "reg:main_src-9cada784c346-1/msa.txt@bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc#7.1#a1",
+              "resolution_version": "413138381edc5fc5be62ec2058eaa03f4c35921ed55a44d781d6b6b298f9b732",
+              "slot": "LATE FEE",
+              "status": "in_force"
+            }
+          ]
+        }
+      ],
+      "lines": [
+        "1.1",
+        "1.2",
+        "1.3"
+      ],
+      "locator": "msa.txt:1-5",
+      "n": 1,
+      "passage": "MASTER SERVICES AGREEMENT between Alder Systems Ltd (\"Supplier\") and Brook Logistics Inc (\"Customer\"), made on 2022-01-10.\n\n3.1 MONTHLY FEE: Customer shall pay Supplier a Monthly Fee of USD 13,600 each month.\n\n7.1 LATE FEE: A Late Fee of USD 100 applies to each late invoice.",
+      "source": "contracts (this session only)",
+      "source_id": "src-9cada784c346-1"
+    },
+    {
+      "added_by_app": true,
+      "excerpt": false,
+      "line_status": [
+        {
+          "line": "",
+          "statuses": [
+            {
+              "fact_ref": "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:monthly fee",
+              "note": "MONTHLY FEE: a candidate, not a current value",
+              "ref": "reg:main_src-9cada784c346-1/a1.txt@273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa#1#pc250",
+              "resolution_version": "aa889c44c09c4f907ff2124f035ad7292165e8ffd769e3d9598e52e7e07c6e3a",
+              "slot": "MONTHLY FEE",
+              "status": "candidate"
+            }
+          ]
+        }
+      ],
+      "locator": "a1.txt:5",
+      "passage": "The Monthly Fees are USD 15,000.",
+      "source": "contracts (this session only)",
+      "source_id": "src-9cada784c346-1",
+      "why": "candidate"
+    }
+  ],
+  "contract_facts": {
+    "added_by_app": 1,
+    "added_locators": [
+      "a1.txt:5"
+    ],
+    "analysis": [
+      {
+        "complete": true,
+        "path": "...",
+        "reasons": [],
+        "source_id": "main_src-9cada784c346-1",
+        "source_version": "273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa"
+      },
+      {
+        "complete": true,
+        "path": "msa.txt",
+        "reasons": [],
+        "source_id": "main_src-9cada784c346-1",
+        "source_version": "bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc"
+      }
+    ],
+    "as_of": "2026-12-07",
+    "complete": false,
+    "context_gaps": [],
+    "facts": [
+      {
+        "analysis": {
+          "analysed_at": "2000-01-01T00:00:00Z",
+          "complete": false,
+          "documents": [
+            {
+              "complete": false,
+              "path": "...",
+              "pending_confirmations": 1,
+              "reasons": [
+                "unconfirmed",
+                "unread_candidates"
+              ],
+              "source_id": "main_src-9cada784c346-1",
+              "source_version": "273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa",
+              "unresolved_candidates": 1
+            },
+            {
+              "complete": true,
+              "path": "msa.txt",
+              "reasons": [],
+              "source_id": "main_src-9cada784c346-1",
+              "source_version": "bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc"
+            }
+          ],
+          "reasons": [],
+          "verifier_version": "verifier-qc"
+        },
+        "analysis_complete": false,
+        "as_of": "2026-12-07",
+        "candidates": [
+          {
+            "fact_ref": "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:monthly fee",
+            "kind": "candidate",
+            "label": "candidate",
+            "ref": "reg:main_src-9cada784c346-1/a1.txt@273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa#1#pc250",
+            "resolution_version": "aa889c44c09c4f907ff2124f035ad7292165e8ffd769e3d9598e52e7e07c6e3a"
+          }
+        ],
+        "citations": [
+          {
+            "fact_ref": "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:monthly fee",
+            "kind": "citation",
+            "label": "unresolved",
+            "ref": "reg:main_src-9cada784c346-1/a1.txt@273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa#1#pc250",
+            "resolution_version": "aa889c44c09c4f907ff2124f035ad7292165e8ffd769e3d9598e52e7e07c6e3a"
+          },
+          {
+            "fact_ref": "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:monthly fee",
+            "kind": "citation",
+            "label": "unresolved",
+            "ref": "reg:main_src-9cada784c346-1/msa.txt@bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc#3.1#a1",
+            "resolution_version": "aa889c44c09c4f907ff2124f035ad7292165e8ffd769e3d9598e52e7e07c6e3a"
+          }
+        ],
+        "completeness": {
+          "complete": true,
+          "coverage": [
+            {
+              "relation_type": "x-contracts.changes",
+              "source_id": "main_src-9cada784c346-1",
+              "source_version": "273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa",
+              "status": "complete"
+            },
+            {
+              "relation_type": "x-contracts.changes",
+              "source_id": "main_src-9cada784c346-1",
+              "source_version": "bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc",
+              "status": "complete"
+            }
+          ],
+          "exhaustive": true,
+          "reasons": [],
+          "unresolved_seeds": []
+        },
+        "confirmation": {
+          "proposed": [
+            {
+              "confirmation": null,
+              "content_hash": "rcv1:e18e4369d8992b60e0f6984e72f0f40746309fd66b4ac9f2ca888c761493a2fe",
+              "effective_from": "",
+              "extractor": {
+                "id": "context_runtime.contracts.relations/scripted-model",
+                "kind": "model",
+                "version": "pqf-relations-qb+aaqfdbqjbqbqiqgbqebqcqiqgqh"
+              },
+              "file": "a1.txt",
+              "ref": "reg:main_src-9cada784c346-1/a1.txt@273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa#1#pc250",
+              "registration": "main_src-9cada784c346-1",
+              "role": "candidate",
+              "source_version": "273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa",
+              "span": {
+                "locator": "span-dgjjjikdekmmlpaf",
+                "quote_hash": "rcv1:dae8e8281aa542de0fee9cd60c7ab647b0e3d5bad22b391cb5a5038cefae7d38"
+              },
+              "text": {
+                "end": 282,
+                "start": 250
+              },
+              "value": null,
+              "verification": "proposed"
+            }
+          ],
+          "state": "awaiting_confirmation"
+        },
+        "confirmations": [],
+        "documents": [
+          "273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa",
+          "bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc"
+        ],
+        "evidence": [
+          {
+            "confirmation": null,
+            "content_hash": "rcv1:e18e4369d8992b60e0f6984e72f0f40746309fd66b4ac9f2ca888c761493a2fe",
+            "effective_from": "",
+            "extractor": {
+              "id": "context_runtime.contracts.relations/scripted-model",
+              "kind": "model",
+              "version": "pqf-relations-qb+aaqfdbqjbqbqiqgbqebqcqiqgqh"
+            },
+            "file": "a1.txt",
+            "ref": "reg:main_src-9cada784c346-1/a1.txt@273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa#1#pc250",
+            "registration": "main_src-9cada784c346-1",
+            "role": "candidate",
+            "source_version": "273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa",
+            "span": {
+              "locator": "span-dgjjjikdekmmlpaf",
+              "quote_hash": "rcv1:dae8e8281aa542de0fee9cd60c7ab647b0e3d5bad22b391cb5a5038cefae7d38"
+            },
+            "text": {
+              "end": 282,
+              "start": 250
+            },
+            "verification": "proposed"
+          },
+          {
+            "confirmation": null,
+            "content_hash": "rcv1:116f0a8667989ac7c522111cc160acde0141ff747087bd90cf974fc870082629",
+            "effective_from": "",
+            "extractor": {
+              "id": "context_runtime.contracts.rules",
+              "kind": "rule",
+              "version": "extractor-qd"
+            },
+            "file": "msa.txt",
+            "ref": "reg:main_src-9cada784c346-1/msa.txt@bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc#3.1#a1",
+            "registration": "main_src-9cada784c346-1",
+            "role": "context",
+            "source_version": "bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc",
+            "span": {
+              "locator": "span-ecknmcgklofjagpc",
+              "quote_hash": "rcv1:8a8621d8774eb6fb46d462f0d29814b1656b699b1fe592920c46cd8ce1b1f66b"
+            },
+            "text": {
+              "end": 208,
+              "start": 124
+            },
+            "verification": "verified_rule"
+          }
+        ],
+        "fact_ref": "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:monthly fee",
+        "gaps": [
+          "a change in ... may apply to this; it was proposed by a model and is not verified"
+        ],
+        "history": [],
+        "may_present_value_as_current": false,
+        "presentable": false,
+        "reasons": [
+          "proposed_only",
+          "unconfirmed",
+          "unread_candidates"
+        ],
+        "resolution_version": "aa889c44c09c4f907ff2124f035ad7292165e8ffd769e3d9598e52e7e07c6e3a",
+        "slot": "MONTHLY FEE",
+        "slot_ref": "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:monthly fee",
+        "status": "unresolved",
+        "uncertainty": [
+          "proposed_only",
+          "unconfirmed",
+          "unread_candidates"
+        ],
+        "value": null,
+        "value_wire": null,
+        "verifier_version": "verifier-qc",
+        "withheld_reason": ""
+      },
+      {
+        "analysis": {
+          "analysed_at": "2000-01-01T00:00:00Z",
+          "complete": true,
+          "documents": [
+            {
+              "complete": true,
+              "path": "msa.txt",
+              "reasons": [],
+              "source_id": "main_src-9cada784c346-1",
+              "source_version": "bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc"
+            }
+          ],
+          "reasons": [],
+          "verifier_version": "verifier-qc"
+        },
+        "analysis_complete": true,
+        "as_of": "2026-12-07",
+        "candidates": [],
+        "citations": [
+          {
+            "fact_ref": "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:late fee",
+            "kind": "citation",
+            "label": "in_force",
+            "ref": "reg:main_src-9cada784c346-1/msa.txt@bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc#7.1#a1",
+            "resolution_version": "413138381edc5fc5be62ec2058eaa03f4c35921ed55a44d781d6b6b298f9b732"
+          },
+          {
+            "fact_ref": "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:late fee",
+            "kind": "citation",
+            "label": "not_stated",
+            "ref": "reg:main_src-9cada784c346-1/msa.txt@bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc#instrument_of",
+            "resolution_version": "413138381edc5fc5be62ec2058eaa03f4c35921ed55a44d781d6b6b298f9b732"
+          }
+        ],
+        "completeness": {
+          "complete": true,
+          "coverage": [
+            {
+              "relation_type": "x-contracts.changes",
+              "source_id": "main_src-9cada784c346-1",
+              "source_version": "273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa",
+              "status": "complete"
+            },
+            {
+              "relation_type": "x-contracts.changes",
+              "source_id": "main_src-9cada784c346-1",
+              "source_version": "bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc",
+              "status": "complete"
+            }
+          ],
+          "exhaustive": true,
+          "reasons": [],
+          "unresolved_seeds": []
+        },
+        "confirmation": {
+          "state": "not_needed"
+        },
+        "confirmations": [],
+        "documents": [
+          "273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa",
+          "bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc"
+        ],
+        "evidence": [
+          {
+            "confirmation": null,
+            "content_hash": "rcv1:116f0a8667989ac7c522111cc160acde0141ff747087bd90cf974fc870082629",
+            "effective_from": "2022-01-10",
+            "extractor": {
+              "id": "context_runtime.contracts.rules",
+              "kind": "rule",
+              "version": "extractor-qd"
+            },
+            "file": "msa.txt",
+            "ref": "reg:main_src-9cada784c346-1/msa.txt@bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc#7.1#a1",
+            "registration": "main_src-9cada784c346-1",
+            "role": "controlling",
+            "source_version": "bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc",
+            "span": {
+              "locator": "span-khokkgjbkgconfio",
+              "quote_hash": "rcv1:469006d9510c850a2d3de105e4b7e6ac5c94f79b904d3c5cdd3cd0ec888bb00c"
+            },
+            "text": {
+              "end": 275,
+              "start": 210
+            },
+            "verification": "verified_rule"
+          },
+          {
+            "confirmation": null,
+            "content_hash": "rcv1:116f0a8667989ac7c522111cc160acde0141ff747087bd90cf974fc870082629",
+            "effective_from": "",
+            "extractor": {
+              "id": "context_runtime.contracts.rules",
+              "kind": "rule",
+              "version": "extractor-qd"
+            },
+            "file": "msa.txt",
+            "ref": "reg:main_src-9cada784c346-1/msa.txt@bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc#instrument_of",
+            "registration": "main_src-9cada784c346-1",
+            "role": "membership",
+            "source_version": "bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc",
+            "span": {
+              "locator": "span-fapnlnloajfidahl",
+              "quote_hash": "rcv1:c3c7120a5dae30e7d2a0ab15a127c17524bf870315a44d8766e217334b17a00a"
+            },
+            "text": {
+              "end": 25,
+              "start": 0
+            },
+            "verification": "verified_rule"
+          }
+        ],
+        "fact_ref": "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:late fee",
+        "gaps": [],
+        "history": [],
+        "may_present_value_as_current": true,
+        "presentable": true,
+        "reasons": [],
+        "resolution_version": "413138381edc5fc5be62ec2058eaa03f4c35921ed55a44d781d6b6b298f9b732",
+        "slot": "LATE FEE",
+        "slot_ref": "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:late fee",
+        "status": "in_force",
+        "uncertainty": [],
+        "value": "USD 100",
+        "value_wire": {
+          "amount_minor": 10000,
+          "currency": "USD",
+          "kind": "money",
+          "minor_exponent": 2,
+          "raw": "USD 100"
+        },
+        "verifier_version": "verifier-qc",
+        "withheld_reason": ""
+      }
+    ],
+    "line_statuses": {
+      "in_force": 1,
+      "not_stated": 1,
+      "unresolved": 1
+    },
+    "scope": {
+      "supported": "Figures are checked for standard agreements and their amendments: common changes to fees, rates, dates and obligations, statements of work and ordinary attachments, and values derived directly from them.",
+      "withheld": "A withheld figure is not an error. It means the documents do not settle the current value safely: a change waits for a condition, documents disagree, a document was not read completely, a model's reading waits for a person to confirm it, or the structure is one this version does not check. The reason is given next to it, and the quoted text is still shown."
+    },
+    "snapshot_id": "rcv1:24173cf38df88653d5c4dc4a1c2dc2981d60dfad3f1bdf856c5efaedad40d494",
+    "status_override_prevented": 0,
+    "unavailable": "",
+    "withheld_lines": []
+  },
+  "extractive": true,
+  "grounded": false,
+  "model_selected": false,
+  "notes": [
+    "Figures are quoted as written. I do not add, convert or derive figures: a value that is not written in these passages is not given."
+  ],
+  "provenance": {
+    "checked": [
+      "the file and place of every passage"
+    ],
+    "class": "evidence",
+    "label": "Quoted from your documents",
+    "not_checked": [
+      "that the passages answer your question"
+    ]
+  },
+  "resolution": {
+    "context": {
+      "analysis": [
+        {
+          "complete": true,
+          "path": "...",
+          "reasons": [],
+          "source_id": "main_src-9cada784c346-1",
+          "source_version": "273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa"
+        },
+        {
+          "complete": true,
+          "path": "msa.txt",
+          "reasons": [],
+          "source_id": "main_src-9cada784c346-1",
+          "source_version": "bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc"
+        }
+      ],
+      "as_of": "2026-12-07",
+      "facts": [
+        {
+          "alternatives": [],
+          "analysis": {
+            "analysed_at": "2000-01-01T00:00:00Z",
+            "complete": true,
+            "documents": [
+              {
+                "complete": true,
+                "path": "msa.txt",
+                "reasons": [],
+                "source_id": "main_src-9cada784c346-1",
+                "source_version": "bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc"
+              }
+            ],
+            "reasons": [],
+            "verifier_version": "verifier-qc"
+          },
+          "as_of": "2026-12-07",
+          "basis": [
+            {
+              "kind": "sole_statement"
+            }
+          ],
+          "chain": [],
+          "completeness": {
+            "complete": true,
+            "coverage": [
+              {
+                "relation_type": "x-contracts.changes",
+                "source_id": "main_src-9cada784c346-1",
+                "source_version": "273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa",
+                "status": "complete"
+              },
+              {
+                "relation_type": "x-contracts.changes",
+                "source_id": "main_src-9cada784c346-1",
+                "source_version": "bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc",
+                "status": "complete"
+              }
+            ],
+            "exhaustive": true,
+            "unresolved_seeds": []
+          },
+          "evidence": [
+            {
+              "content_hash": "rcv1:116f0a8667989ac7c522111cc160acde0141ff747087bd90cf974fc870082629",
+              "effective_from": "2022-01-10",
+              "extractor": {
+                "id": "context_runtime.contracts.rules",
+                "kind": "rule",
+                "version": "extractor-qd"
+              },
+              "kind": "clause",
+              "ref": "reg:main_src-9cada784c346-1/msa.txt@bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc#7.1#a1",
+              "role": "controlling",
+              "scope": {
+                "kind": "session_document",
+                "subject": "main_src-9cada784c346-1",
+                "tenant": "local"
+              },
+              "signed": "2022-01-10",
+              "source_id": "main_src-9cada784c346-1",
+              "source_version": "bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc",
+              "span": {
+                "locator": "span-khokkgjbkgconfio",
+                "quote_hash": "rcv1:469006d9510c850a2d3de105e4b7e6ac5c94f79b904d3c5cdd3cd0ec888bb00c"
+              },
+              "status": "in_force",
+              "text": {
+                "end": 275,
+                "start": 210,
+                "text": "7.1 LATE FEE: A Late Fee of USD 100 applies to each late invoice."
+              },
+              "value": {
+                "amount_minor": 10000,
+                "currency": "USD",
+                "kind": "money",
+                "minor_exponent": 2,
+                "raw": "USD 100"
+              },
+              "verification": "verified_rule"
+            },
+            {
+              "content_hash": "rcv1:116f0a8667989ac7c522111cc160acde0141ff747087bd90cf974fc870082629",
+              "extractor": {
+                "id": "context_runtime.contracts.rules",
+                "kind": "rule",
+                "version": "extractor-qd"
+              },
+              "kind": "heading",
+              "ref": "reg:main_src-9cada784c346-1/msa.txt@bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc#instrument_of",
+              "role": "membership",
+              "scope": {
+                "kind": "session_document",
+                "subject": "main_src-9cada784c346-1",
+                "tenant": "local"
+              },
+              "source_id": "main_src-9cada784c346-1",
+              "source_version": "bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc",
+              "span": {
+                "locator": "span-fapnlnloajfidahl",
+                "quote_hash": "rcv1:c3c7120a5dae30e7d2a0ab15a127c17524bf870315a44d8766e217334b17a00a"
+              },
+              "status": "not_stated",
+              "text": {
+                "end": 25,
+                "start": 0,
+                "text": "MASTER SERVICES AGREEMENT"
+              },
+              "verification": "verified_rule"
+            }
+          ],
+          "gaps": [],
+          "reader_scope": {
+            "digest": "rcv1:761542f15c1460e27248ff3b4d1a736262b576d16b76f17c98403aefd1dfa455",
+            "scopes": [
+              {
+                "kind": "session_document",
+                "subject": "main_src-9cada784c346-1",
+                "tenant": "local"
+              }
+            ]
+          },
+          "schema": "aos.resolved-fact/v2",
+          "slot": {
+            "family": "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9",
+            "key": "late fee",
+            "label": "LATE FEE"
+          },
+          "snapshot_id": "rcv1:24173cf38df88653d5c4dc4a1c2dc2981d60dfad3f1bdf856c5efaedad40d494",
+          "status": "in_force",
+          "uncertainty": [],
+          "value": {
+            "amount_minor": 10000,
+            "currency": "USD",
+            "kind": "money",
+            "minor_exponent": 2,
+            "raw": "USD 100"
+          }
+        },
+        {
+          "alternatives": [],
+          "analysis": {
+            "analysed_at": "2000-01-01T00:00:00Z",
+            "complete": false,
+            "documents": [
+              {
+                "complete": false,
+                "path": "...",
+                "pending_confirmations": 1,
+                "reasons": [
+                  "unconfirmed",
+                  "unread_candidates"
+                ],
+                "source_id": "main_src-9cada784c346-1",
+                "source_version": "273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa",
+                "unresolved_candidates": 1
+              },
+              {
+                "complete": true,
+                "path": "msa.txt",
+                "reasons": [],
+                "source_id": "main_src-9cada784c346-1",
+                "source_version": "bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc"
+              }
+            ],
+            "reasons": [],
+            "verifier_version": "verifier-qc"
+          },
+          "as_of": "2026-12-07",
+          "basis": [
+            {
+              "kind": "proposed_only"
+            }
+          ],
+          "chain": [],
+          "completeness": {
+            "complete": true,
+            "coverage": [
+              {
+                "relation_type": "x-contracts.changes",
+                "source_id": "main_src-9cada784c346-1",
+                "source_version": "273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa",
+                "status": "complete"
+              },
+              {
+                "relation_type": "x-contracts.changes",
+                "source_id": "main_src-9cada784c346-1",
+                "source_version": "bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc",
+                "status": "complete"
+              }
+            ],
+            "exhaustive": true,
+            "unresolved_seeds": []
+          },
+          "evidence": [
+            {
+              "content_hash": "rcv1:e18e4369d8992b60e0f6984e72f0f40746309fd66b4ac9f2ca888c761493a2fe",
+              "extractor": {
+                "id": "context_runtime.contracts.relations/scripted-model",
+                "kind": "model",
+                "version": "pqf-relations-qb+aaqfdbqjbqbqiqgbqebqcqiqgqh"
+              },
+              "kind": "change",
+              "ref": "reg:main_src-9cada784c346-1/a1.txt@273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa#1#pc250",
+              "role": "candidate",
+              "scope": {
+                "kind": "session_document",
+                "subject": "main_src-9cada784c346-1",
+                "tenant": "local"
+              },
+              "signed": "2022-06-01",
+              "source_id": "main_src-9cada784c346-1",
+              "source_version": "273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa",
+              "span": {
+                "locator": "span-dgjjjikdekmmlpaf",
+                "quote_hash": "rcv1:dae8e8281aa542de0fee9cd60c7ab647b0e3d5bad22b391cb5a5038cefae7d38"
+              },
+              "status": "unresolved",
+              "text": {
+                "end": 282,
+                "start": 250,
+                "text": "The Monthly Fees are USD 15,000."
+              },
+              "value": {
+                "amount_minor": 1500000,
+                "currency": "USD",
+                "kind": "money",
+                "minor_exponent": 2,
+                "raw": "USD 15,000"
+              },
+              "verification": "proposed"
+            },
+            {
+              "content_hash": "rcv1:116f0a8667989ac7c522111cc160acde0141ff747087bd90cf974fc870082629",
+              "extractor": {
+                "id": "context_runtime.contracts.rules",
+                "kind": "rule",
+                "version": "extractor-qd"
+              },
+              "kind": "clause",
+              "ref": "reg:main_src-9cada784c346-1/msa.txt@bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc#3.1#a1",
+              "role": "context",
+              "scope": {
+                "kind": "session_document",
+                "subject": "main_src-9cada784c346-1",
+                "tenant": "local"
+              },
+              "signed": "2022-01-10",
+              "source_id": "main_src-9cada784c346-1",
+              "source_version": "bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc",
+              "span": {
+                "locator": "span-ecknmcgklofjagpc",
+                "quote_hash": "rcv1:8a8621d8774eb6fb46d462f0d29814b1656b699b1fe592920c46cd8ce1b1f66b"
+              },
+              "status": "unresolved",
+              "text": {
+                "end": 208,
+                "start": 124,
+                "text": "3.1 MONTHLY FEE: Customer shall pay Supplier a Monthly Fee of USD 13,600 each month."
+              },
+              "value": {
+                "amount_minor": 1360000,
+                "currency": "USD",
+                "kind": "money",
+                "minor_exponent": 2,
+                "raw": "USD 13,600"
+              },
+              "verification": "verified_rule"
+            }
+          ],
+          "gaps": [
+            "a change in ... may apply to this; it was proposed by a model and is not verified"
+          ],
+          "reader_scope": {
+            "digest": "rcv1:761542f15c1460e27248ff3b4d1a736262b576d16b76f17c98403aefd1dfa455",
+            "scopes": [
+              {
+                "kind": "session_document",
+                "subject": "main_src-9cada784c346-1",
+                "tenant": "local"
+              }
+            ]
+          },
+          "schema": "aos.resolved-fact/v2",
+          "slot": {
+            "family": "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9",
+            "key": "monthly fee",
+            "label": "MONTHLY FEE"
+          },
+          "snapshot_id": "rcv1:24173cf38df88653d5c4dc4a1c2dc2981d60dfad3f1bdf856c5efaedad40d494",
+          "status": "unresolved",
+          "uncertainty": [
+            "proposed_only"
+          ]
+        }
+      ],
+      "gaps": [],
+      "line_annotations": [
+        {
+          "line_id": "msa.txt:3",
+          "passage_id": "p1",
+          "ref": "reg:main_src-9cada784c346-1/msa.txt@bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc#3.1#a1",
+          "slot": "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:monthly fee",
+          "status": "unresolved"
+        },
+        {
+          "line_id": "msa.txt:5",
+          "passage_id": "p1",
+          "ref": "reg:main_src-9cada784c346-1/msa.txt@bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc#7.1#a1",
+          "slot": "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:late fee",
+          "status": "in_force"
+        }
+      ],
+      "passages": [
+        {
+          "id": "p1",
+          "scope": {
+            "kind": "session_document",
+            "subject": "main_src-9cada784c346-1",
+            "tenant": "local"
+          },
+          "source_id": "main_src-9cada784c346-1",
+          "source_version": "bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc",
+          "span": {
+            "locator": "span-mmhaimknfhhjbfno",
+            "quote_hash": "rcv1:c8520973ee6f425aad55345ee8b6a9f2370eff23ceab83fee5c7210262731818"
+          }
+        }
+      ],
+      "reader_scope": {
+        "digest": "rcv1:761542f15c1460e27248ff3b4d1a736262b576d16b76f17c98403aefd1dfa455",
+        "scopes": [
+          {
+            "kind": "session_document",
+            "subject": "main_src-9cada784c346-1",
+            "tenant": "local"
+          }
+        ]
+      },
+      "schema": "aos.resolved-context/v2",
+      "snapshot_id": "rcv1:24173cf38df88653d5c4dc4a1c2dc2981d60dfad3f1bdf856c5efaedad40d494"
+    },
+    "contract_version": "aos.resolution-contract/1",
+    "decisions": [
+      {
+        "analysis_complete": true,
+        "as_of": "2026-12-07",
+        "candidates": [],
+        "citations": [
+          {
+            "fact_ref": "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:late fee",
+            "kind": "citation",
+            "label": "in_force",
+            "ref": "reg:main_src-9cada784c346-1/msa.txt@bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc#7.1#a1",
+            "resolution_version": "413138381edc5fc5be62ec2058eaa03f4c35921ed55a44d781d6b6b298f9b732"
+          },
+          {
+            "fact_ref": "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:late fee",
+            "kind": "citation",
+            "label": "not_stated",
+            "ref": "reg:main_src-9cada784c346-1/msa.txt@bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc#instrument_of",
+            "resolution_version": "413138381edc5fc5be62ec2058eaa03f4c35921ed55a44d781d6b6b298f9b732"
+          }
+        ],
+        "confirmations": [],
+        "contract_version": "aos.resolution-contract/1",
+        "fact_ref": "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:late fee",
+        "history": [],
+        "inputs": {
+          "confirmations": [],
+          "documents": [
+            "273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa",
+            "bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc"
+          ],
+          "extractor_version": "rules:extractor-qqd+context_runtime.contracts.relations/scripted-model@pqf-relations-qb+aaqfdbqjbqbqiqgbqebqcqiqgqh",
+          "linker_version": "linker-qc+resolver-qb",
+          "verifier_version": "verifier-qc"
+        },
+        "presentable_current": true,
+        "reasons": [],
+        "resolution_version": "413138381edc5fc5be62ec2058eaa03f4c35921ed55a44d781d6b6b298f9b732",
+        "schema": "aos.fact-decision/v1",
+        "snapshot_id": "rcv1:24173cf38df88653d5c4dc4a1c2dc2981d60dfad3f1bdf856c5efaedad40d494",
+        "status": "in_force",
+        "value": {
+          "amount_minor": 10000,
+          "currency": "USD",
+          "kind": "money",
+          "minor_exponent": 2,
+          "raw": "USD 100"
+        }
+      },
+      {
+        "analysis_complete": false,
+        "as_of": "2026-12-07",
+        "candidates": [
+          {
+            "fact_ref": "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:monthly fee",
+            "kind": "candidate",
+            "label": "candidate",
+            "ref": "reg:main_src-9cada784c346-1/a1.txt@273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa#1#pc250",
+            "resolution_version": "aa889c44c09c4f907ff2124f035ad7292165e8ffd769e3d9598e52e7e07c6e3a"
+          }
+        ],
+        "citations": [
+          {
+            "fact_ref": "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:monthly fee",
+            "kind": "citation",
+            "label": "unresolved",
+            "ref": "reg:main_src-9cada784c346-1/a1.txt@273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa#1#pc250",
+            "resolution_version": "aa889c44c09c4f907ff2124f035ad7292165e8ffd769e3d9598e52e7e07c6e3a"
+          },
+          {
+            "fact_ref": "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:monthly fee",
+            "kind": "citation",
+            "label": "unresolved",
+            "ref": "reg:main_src-9cada784c346-1/msa.txt@bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc#3.1#a1",
+            "resolution_version": "aa889c44c09c4f907ff2124f035ad7292165e8ffd769e3d9598e52e7e07c6e3a"
+          }
+        ],
+        "confirmations": [],
+        "contract_version": "aos.resolution-contract/1",
+        "fact_ref": "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:monthly fee",
+        "history": [],
+        "inputs": {
+          "confirmations": [],
+          "documents": [
+            "273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa",
+            "bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc"
+          ],
+          "extractor_version": "rules:extractor-qqd+context_runtime.contracts.relations/scripted-model@pqf-relations-qb+aaqfdbqjbqbqiqgbqebqcqiqgqh",
+          "linker_version": "linker-qc+resolver-qb",
+          "verifier_version": "verifier-qc"
+        },
+        "presentable_current": false,
+        "reasons": [
+          "proposed_only",
+          "unconfirmed",
+          "unread_candidates"
+        ],
+        "resolution_version": "aa889c44c09c4f907ff2124f035ad7292165e8ffd769e3d9598e52e7e07c6e3a",
+        "schema": "aos.fact-decision/v1",
+        "snapshot_id": "rcv1:24173cf38df88653d5c4dc4a1c2dc2981d60dfad3f1bdf856c5efaedad40d494",
+        "status": "unresolved"
+      }
+    ],
+    "schema": "aos.resolution-response/v1"
+  },
+  "text": "From this app, at 00:00:00 UTC: nothing is waiting for you in Approvals.\nOnly that sentence says what is happening in the app (and only about approvals). Whatever is quoted below comes from your files, or was chosen by a model from them; it is not the app speaking.\n\nFrom your documents: the closest passages are quoted under \"Where this comes from\", exactly as your files have them. I cannot tell from them alone that they answer your question.\nFigures are quoted as written. I do not add, convert or derive figures: a value that is not written in these passages is not given.\n\nChecked against the later documents in the folders you registered, as of 2026-12-07 (a quoted line that a later document replaced is marked, and is not the current value):\nMONTHLY FEE: no current value is given as of 2026-12-07 (proposed_only, unconfirmed, unread_candidates).\nLATE FEE: in force as of 2026-12-07: USD 100 (from “msa.txt”).",
+  "topic": "Your documents",
+  "verdict": {
+    "facts": {
+      "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:late fee": {
+        "presentable": true,
+        "reasons": [],
+        "resolution_version": "413138381edc5fc5be62ec2058eaa03f4c35921ed55a44d781d6b6b298f9b732"
+      },
+      "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:monthly fee": {
+        "presentable": false,
+        "reasons": [
+          "proposed_only",
+          "unconfirmed",
+          "unread_candidates"
+        ],
+        "resolution_version": "aa889c44c09c4f907ff2124f035ad7292165e8ffd769e3d9598e52e7e07c6e3a"
+      }
+    },
+    "withheld_all": null
+  }
+}

@@ -45,7 +45,7 @@ def make_wheelhouse(tmp: Path, first: set[str], third: set[str]) -> Path:
 def test_first_party_names_are_the_pins_plus_this_checkout():
     names = fp.first_party_names()
     assert names == pin_names() | {"agentic-os"}
-    assert "discovery-runtime" in names and len(names) == 5
+    assert "discovery-runtime" in names and "context-runtime" in names and len(names) == 6
 
 
 def test_lock_names_are_normalised_distribution_names():
@@ -111,7 +111,7 @@ def test_consistent_wheelhouse_lists_exactly_the_first_party_wheels(tmp_path):
     wh = make_wheelhouse(tmp_path, fp.first_party_names(), lock_names())
     got = fp.select_first_party(sorted(p.name for p in wh.glob("*.whl")), fp.first_party_names(), lock_names())
     assert sorted(fp.dist_of(g) for g in got) == sorted(fp.first_party_names())
-    assert len(got) == 5
+    assert len(got) == 6
 
 
 def test_a_pin_without_a_wheel_is_refused_with_its_name(tmp_path):
@@ -134,7 +134,7 @@ def test_a_new_pin_changes_the_derived_list_with_no_script_edit(tmp_path):
     p = tmp_path / "pins.json"
     p.write_text(json.dumps(pins))
     names = fp.first_party_names(p)
-    assert "brand-new-lib" in names and len(names) == 6
+    assert "brand-new-lib" in names and len(names) == 7
     wh = make_wheelhouse(tmp_path, fp.first_party_names(), lock_names())     # wheel for the new pin missing
     with pytest.raises(fp.Inconsistent) as e:
         fp.select_first_party(sorted(p2.name for p2 in wh.glob("*.whl")), names, lock_names())
@@ -168,7 +168,7 @@ def test_cli_lists_wheel_file_names_one_per_line(tmp_path):
     r = run_tool("wheels", "--wheelhouse", str(wh), "--lock", str(PK / "locks/requirements-linux.lock"))
     assert r.returncode == 0, r.stderr
     lines = r.stdout.splitlines()
-    assert len(lines) == 5 and "discovery_runtime-1.0-py3-none-any.whl" in lines and all("/" not in x for x in lines)
+    assert len(lines) == 6 and "discovery_runtime-1.0-py3-none-any.whl" in lines and all("/" not in x for x in lines)
 
 
 def test_cli_fails_with_one_clear_message_and_no_output_on_inconsistency(tmp_path):
@@ -181,7 +181,7 @@ def test_cli_fails_with_one_clear_message_and_no_output_on_inconsistency(tmp_pat
 def test_cli_summary_counts(tmp_path):
     wh = make_wheelhouse(tmp_path, fp.first_party_names(), lock_names())
     r = run_tool("summary", "--wheelhouse", str(wh), "--lock", str(PK / "locks/requirements-linux.lock"))
-    assert r.returncode == 0 and r.stdout.strip() == "27 wheels = 22 third-party + 5 first-party"
+    assert r.returncode == 0 and r.stdout.strip() == "28 wheels = 22 third-party + 6 first-party"
 
 
 def test_cli_lock_with_a_missing_file_is_a_clear_error(tmp_path):
@@ -214,7 +214,7 @@ def test_shell_helper_sets_FIRST_to_the_five_first_party_wheel_paths(tmp_path):
     r = _helper(tmp_path, wh)
     assert r.returncode == 0, r.stderr
     paths = r.stdout.split()
-    assert len(paths) == 5 and all(p.startswith(str(wh) + "/") for p in paths)
+    assert len(paths) == 6 and all(p.startswith(str(wh) + "/") for p in paths)
     assert any("/discovery_runtime-" in p for p in paths)
 
 

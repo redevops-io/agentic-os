@@ -96,12 +96,12 @@ def test_an_agent_reads_passages_only_with_the_separate_explicit_grant(w):
     assert names_only.invoke("knowledge.search", query="enterprise discount ceiling")["status"] != "ok"
     reader = w.connect_agent(["projects.read", "knowledge.read"])
     none_yet = reader.invoke("knowledge.search", query="enterprise discount ceiling")      # the grant alone reads nothing: the person has not chosen a source for this agent
-    assert none_yet["status"] == "ok" and none_yet["output"] == [] and "no source is authorized" in none_yet["note"]
+    assert none_yet["status"] == "ok" and none_yet["output"]["passages"] == [] and "no source is authorized" in none_yet["note"]
     assert w.allow(reader).status_code == 200
     out = reader.invoke("knowledge.search", query="enterprise discount ceiling")
-    assert out["status"] == "ok" and "note" not in out and "17 percent" in json.dumps(out["output"]) and out["output"][0]["locator"].startswith("pricing-rules.md:")
-    assert reader.invoke("knowledge.search", query="")["output"] == []
-    assert len(reader.invoke("knowledge.search", query="enterprise customer discount call margin", limit=99)["output"]) <= 4
+    assert out["status"] == "ok" and "note" not in out and "17 percent" in json.dumps(out["output"]["passages"]) and out["output"]["passages"][0]["locator"].startswith("pricing-rules.md:")
+    assert reader.invoke("knowledge.search", query="")["output"]["passages"] == []
+    assert len(reader.invoke("knowledge.search", query="enterprise customer discount call margin", limit=99)["output"]["passages"]) <= 4
 
 
 def test_an_agents_access_ends_the_instant_the_persons_does(w):
@@ -109,15 +109,15 @@ def test_an_agents_access_ends_the_instant_the_persons_does(w):
     w.register(d)
     reader = w.connect_agent(["knowledge.read"])
     w.allow(reader)
-    assert reader.invoke("knowledge.search", query="enterprise discount ceiling")["output"]
+    assert reader.invoke("knowledge.search", query="enterprise discount ceiling")["output"]["passages"]
     w.remove(w.listing()[0]["source_id"])
-    assert reader.invoke("knowledge.search", query="enterprise discount ceiling")["output"] == []
+    assert reader.invoke("knowledge.search", query="enterprise discount ceiling")["output"]["passages"] == []
     w.register(d)
-    assert reader.invoke("knowledge.search", query="enterprise discount ceiling")["output"] == []       # a new registration is a new choice: the authorization did not come back
+    assert reader.invoke("knowledge.search", query="enterprise discount ceiling")["output"]["passages"] == []       # a new registration is a new choice: the authorization did not come back
     w.allow(reader)
-    assert reader.invoke("knowledge.search", query="enterprise discount ceiling")["output"]
+    assert reader.invoke("knowledge.search", query="enterprise discount ceiling")["output"]["passages"]
     w.signout()
-    assert reader.invoke("knowledge.search", query="enterprise discount ceiling")["output"] == []
+    assert reader.invoke("knowledge.search", query="enterprise discount ceiling")["output"]["passages"] == []
 
 
 def test_a_revoked_agent_reads_nothing_and_the_grant_is_never_a_default(w):
@@ -126,7 +126,7 @@ def test_a_revoked_agent_reads_nothing_and_the_grant_is_never_a_default(w):
     w.register(docs(w))
     reader = w.connect_agent(["knowledge.read"])
     w.allow(reader)
-    assert reader.invoke("knowledge.search", query="enterprise discount ceiling")["output"]
+    assert reader.invoke("knowledge.search", query="enterprise discount ceiling")["output"]["passages"]
     from agentic_os.local_agents import LocalAgentStore
     LocalAgentStore(w.agents_dir).revoke(reader.record.id)
     after = reader.invoke("knowledge.search", query="enterprise discount ceiling")

@@ -61,12 +61,17 @@ def test_pyproject_git_dependencies_are_tag_pinned_not_branch_pinned():
     built = list(proj["dependencies"]) + proj["optional-dependencies"]["projects"] + proj["optional-dependencies"]["duckdb"]
     git = [d for d in built if "git+" in d]
     assert git, "no git dependencies found"
+    interim = {p["name"]: p["commit"] for p in json.loads((PK / "git-pins.json").read_text())["dependencies"] if p.get("unreleased")}
+    assert set(interim) <= {"runtime-contracts", "context-runtime"}   # the interim commit pins (runtime-contracts #55, context-runtime #117); verify-pins refuses them for a release
     for d in git:
-        assert re.search(r"@v\d+\.\d+\.\d+$", d), f"{d} is not pinned to a release tag"
+        if any(d.startswith(n + " @") and d.split(";")[0].strip().endswith("@" + c) for n, c in interim.items()):
+            continue
+        assert re.search(r"@v\d+\.\d+\.\d+(\s*;\s*python_version\s*>=\s*'3\.12')?$", d), f"{d} is not pinned to a release tag"
     text = " ".join(git)
     # the converged trunk follows origin/main's first-party pins (the RC line's v0.3.4 / v0.1.0 are superseded; packaging/PINS.md)
-    assert "runtime-contracts.git@v0.3.17" in text
-    assert "discovery-runtime.git@v0.1.21" in text
+    assert "runtime-contracts.git@v0.3.20" in text
+    assert "discovery-runtime.git@v0.1.31" in text
+    assert "context-runtime.git@v0.7.0" in text
     assert "knowledge-frontier.git@v0.2.1" in text
     assert "redevops-connectors.git@v0.1.1" in text
     assert "redevops-connectors.git@main" not in (ROOT / "pyproject.toml").read_text()
@@ -75,15 +80,21 @@ def test_pyproject_git_dependencies_are_tag_pinned_not_branch_pinned():
 def test_git_pins_record_tag_object_and_commit():
     pins = {p["name"]: p for p in json.loads((PK / "git-pins.json").read_text())["dependencies"]}
     assert pins["redevops-connectors"]["commit"] == "4358493c8c58c75bc7dd2c29bd12df7be5eccb0f"
-    assert pins["runtime-contracts"]["commit"] == "f465e50185c3dbe99860bb4a29fc1ddd0d5cdafa"
-    assert pins["runtime-contracts"]["tag"] == "v0.3.17"
-    assert pins["runtime-contracts"]["tag_object"] == "977f553286bdb56ec392788aa54afb1ad397286c"
-    assert pins["discovery-runtime"]["tag"] == "v0.1.21"
-    assert pins["discovery-runtime"]["tag_object"] == "043117dc9026e96d760e90b5b9a541879932ccc0"
-    assert pins["discovery-runtime"]["commit"] == "3856bca7440ed4af80718c78a9c3f85d996c3a50"
+    assert pins["runtime-contracts"]["tag"] == "v0.3.20"
+    assert pins["runtime-contracts"]["tag_object"] == "5724d576b33b604b5b8c70b0067e8d1a4c6bf5a2"
+    assert pins["runtime-contracts"]["commit"] == "2066732a99b6a88a40a14c659d3d44f71b5a9ca5"
+    assert pins["discovery-runtime"]["tag"] == "v0.1.31"
+    assert pins["discovery-runtime"]["tag_object"] == "ed663fb867581357507ee3e834411fe56e54668f"
+    assert pins["discovery-runtime"]["commit"] == "619f607980747425598deac0d7542f6e9514a230"
+    assert pins["context-runtime"]["tag"] == "v0.7.0" and not pins["context-runtime"].get("unreleased")
+    assert pins["context-runtime"]["tag_object"] == "fa3d1fede6f12a4a8ec1750914eaf967a41fbc49"
+    assert pins["context-runtime"]["commit"] == "22610d44e3b58e9b05ca6e7e394ccfdb144d6ec4"
     assert pins["knowledge-frontier"]["commit"].startswith("ed224d73")
-    assert pins["runtime-contracts"]["committed_build_dirs"] == []     # v0.3.17 (like v0.3.14) carries no stale build/lib
+    assert pins["runtime-contracts"]["committed_build_dirs"] == []     # v0.3.20 (like v0.3.14) carries no stale build/lib
     for p in pins.values():
+        if p.get("unreleased"):                 # the interim commit pin has no tag yet
+            assert re.fullmatch(r"[0-9a-f]{40}", p["commit"])
+            continue
         assert re.fullmatch(r"[0-9a-f]{40}", p["tag_object"]) and re.fullmatch(r"[0-9a-f]{40}", p["commit"])
         assert p["tag_object"] != p["commit"]   # annotated tags: the two differ
 
@@ -97,10 +108,11 @@ def test_uv_lock_agrees_with_the_first_party_pins(lock):
     names = ("runtime-contracts", "discovery-runtime") + (("knowledge-frontier",) if lock == "uv.lock" else ())
     for name in names:
         p = pins[name]
-        assert f'source = {{ git = "{p["url"]}?rev={p["tag"]}#{p["commit"]}" }}' in text, (lock, name)
+        rev = p["commit"] if p.get("unreleased") else p["tag"]
+        assert f'source = {{ git = "{p["url"]}?rev={rev}#{p["commit"]}" }}' in text, (lock, name)
         assert f'name = "{name}"\nversion = "{p["version"]}"\n' in text, (lock, name)
-        assert f'{{ name = "{name}", git = "{p["url"]}?rev={p["tag"]}" }}' in text, (lock, name)   # the requires-dist edge names the same tag
-    assert pins["runtime-contracts"]["tag"] == "v0.3.17"
+        assert f'{{ name = "{name}", git = "{p["url"]}?rev={rev}" }}' in text, (lock, name)   # the requires-dist edge names the same ref
+    assert pins["runtime-contracts"]["commit"] == "2066732a99b6a88a40a14c659d3d44f71b5a9ca5"
 
 
 @pytest.mark.parametrize("os_name", ["macos", "windows", "linux"])

@@ -241,6 +241,7 @@
   "tests/test_revenue_restart.py",
   "tests/test_router.py",
   "tests/test_rr05_missing_sidecar.py",
+  "tests/test_runtime_contracts_0319_credentials.py",
   "tests/test_runtime_meta.py",
   "tests/test_sandbox_required.py",
   "tests/test_sc05_sc13_store_transactions.py",

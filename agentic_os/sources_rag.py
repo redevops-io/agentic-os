@@ -153,6 +153,15 @@ class RagIndexer:
             except FileNotFoundError:
                 pass
 
+    def facts_of(self, project_id: str, source_id: str) -> Any:
+        """The contract facts (agentic_os/knowledge/facts.py ``FactsIndex``) of an indexed source, or None (never indexed, dropped, or a
+        store without facts). Never creates a store."""
+        with self._store_lock:
+            if (project_id, source_id) in self._dropped:
+                return None
+            store = self._stores.get((project_id, source_id))
+        return getattr(store, "facts", None) if store is not None else None
+
     # ── retrieval → query evidence (same shape as Postgres) ───────────────────────
     def retrieve(self, project_id: str, source_id: str, query: str, *, k: int = 5) -> RetrievedEvidence:
         """Retrieve content evidence for a query — one EvidenceRef per hit (``kind="chunk"``),
@@ -167,11 +176,19 @@ class RagIndexer:
         refs = tuple(
             EvidenceRef(source_id=source_id, ref=f"rag:{source_id}:{h.get('path') or h.get('filename', '?')}#{i}",
                         kind="chunk", summary=_snippet(h.get("text", "")), locator=_locator(h), passage=(h.get("text") or "")[:PASSAGE_MAX],
-                        file_chunks=int(h.get("file_chunks") or 0))
+                        file_chunks=int(h.get("file_chunks") or 0), doc_path=str(h.get("path") or ""),
+                        char_start=_int(h.get("char_start")), char_end=_int(h.get("char_end")))
             for i, h in enumerate(hits)
         )
         return RetrievedEvidence(source_id=source_id, table=source_id, query=query,
                                  record_count=len(refs), observed_at=self.clock(), refs=refs)
+
+
+def _int(v: Any) -> int:
+    try:
+        return int(v) if v is not None else -1
+    except (TypeError, ValueError):
+        return -1
 
 
 def _snippet(text: str, n: int = 90) -> str:

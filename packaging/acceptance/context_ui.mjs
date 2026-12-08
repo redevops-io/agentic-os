@@ -28,7 +28,8 @@ fs.writeFileSync(path.join(docs, 'pricing-rules.md'), '# Our pricing rules\nThe 
 const port = 29000 + Math.floor(Math.random() * 900);
 const env = { PATH: process.env.PATH, HOME: home, USERPROFILE: home, LOCALAPPDATA: path.join(home, 'Local'), APPDATA: path.join(home, 'AppData'), XDG_STATE_HOME: path.join(home, 'state'),
   XDG_DATA_HOME: path.join(home, 'share'), TMPDIR: process.env.TMPDIR || os.tmpdir(), TEMP: process.env.TEMP || os.tmpdir(), TMP: process.env.TMP || os.tmpdir(),
-  SYSTEMROOT: process.env.SYSTEMROOT || '', LANG: 'C.UTF-8', PROJECTS_PORT: String(port) };
+  SYSTEMROOT: process.env.SYSTEMROOT || '', LANG: 'C.UTF-8', PROJECTS_PORT: String(port),
+  AGENTIC_OS_DOCUMENT_ANSWERS: '1' };  // document answers are off for people until qualified; this check qualifies them
 if (uiDir) env.PROJECTS_UI_DIR = path.resolve(uiDir);
 const proc = spawn(side, ['serve', '--exit-on-stdin-eof'], { env, stdio: ['pipe', 'pipe', 'pipe'] });
 let log = ''; proc.stdout.on('data', (d) => log += d); proc.stderr.on('data', (d) => log += d);

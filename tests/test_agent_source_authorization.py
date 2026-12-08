@@ -52,7 +52,7 @@ def test_the_default_is_no_source_and_the_grant_alone_reads_nothing(w):
     w.register(folder(w))
     a = reader(w)
     out = a.invoke("knowledge.search", query=Q)
-    assert out["status"] == "ok" and out["output"] == [] and "no source is authorized" in out["note"] and FIGURE not in json.dumps(out)
+    assert out["status"] == "ok" and out["output"]["passages"] == [] and "no source is authorized" in out["note"] and FIGURE not in json.dumps(out)
     assert "my-notes" not in json.dumps(a.invoke("sources.search", query="notes")["output"])          # sources.read names nothing the person did not authorize
     listed = get(w, a).json()["sources"]
     assert len(listed) == 1 and listed[0]["allowed"] is False and set(listed[0]) == {"source_id", "name", "kind", "allowed"}

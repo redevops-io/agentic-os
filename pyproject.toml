@@ -13,13 +13,17 @@ dependencies = [
     # the Commons Clause — see LICENSE.md. v0.3.14 was the first tag without the stale committed
     # build/lib that earlier tags ship (pip could install it instead of the source from tarballs/COPY); v0.3.17 keeps that property.
     # v0.3.15 added the credential tenant-binding gate (a secret namespace must equal the request tenant; see agentic_os/secrets/resolve.py).
-    "runtime-contracts @ git+https://github.com/redevops-io/runtime-contracts.git@v0.3.17",
+    # v0.3.19 adds the contract-facts contracts (TypedValue, the x-contracts vocabulary, ResolvedFact / ResolvedContext) that
+    # agentic_os/knowledge/facts.py renders, plus random credential grant handles and a registry that refuses a silent overwrite.
+    # v0.3.20 adds FactDecision, the resolution response envelope and the shared consumer validator `present`.
+    "runtime-contracts @ git+https://github.com/redevops-io/runtime-contracts.git@v0.3.20",
     # The generic experience→lesson Learn engine ("a correction is not a rule"), consumed by
     # agentic_os.projects.workflow_learning. Pinned by tag like the other contracts — a branch can be
     # rebased under a consumer, and a contract that moves silently is not a contract. v0.1.13 is the
-    # clean forward line carrying the learn contract (above the stray v0.1.11/v0.1.12). v0.1.21 pins
-    # runtime-contracts v0.3.17 (kept equal to the pin above: an exact mismatch makes pip reject the resolve).
-    "discovery-runtime @ git+https://github.com/redevops-io/discovery-runtime.git@v0.1.21",
+    # clean forward line carrying the learn contract (above the stray v0.1.11/v0.1.12). v0.1.23 pins
+    # runtime-contracts v0.3.19 (kept equal to the pin above: an exact mismatch makes pip reject the resolve). v0.1.31 pins
+    # runtime-contracts v0.3.20, as above.
+    "discovery-runtime @ git+https://github.com/redevops-io/discovery-runtime.git@v0.1.31",
     # The domain-neutral learn/teach-next primitive, shared with learnerbot.ai. `agentic_os.
     # knowledge_frontier` re-exports it; the apps-stack adapter stays in priority_engine.
     "knowledge-frontier @ git+https://github.com/redevops-io/knowledge-frontier.git@v0.2.1",
@@ -35,7 +39,10 @@ dependencies = [
 # Test dependencies. jsonschema and the pinned duckdb are REQUIRED, not optional: the drill-down contract tests validate every response
 # against its JSON Schema and the durable-ledger / evidence tests run on the pinned embedded DuckDB. A missing one fails the suite
 # (tests/test_required_test_dependencies.py); it never skips a test.
-dev = ["pytest>=8.0", "jsonschema>=4.18,<5", "duckdb==1.5.5", "httpx2", "pypdf==7.2.0"]
+# context-runtime: the contract-facts tests (tests/test_contract_facts_consumer.py) and every document-answer test need it, as the
+# projects extra does at run time (Python 3.12+; on 3.11 document answers fail closed and those tests skip).
+dev = ["pytest>=8.0", "jsonschema>=4.18,<5", "duckdb==1.5.5", "httpx2", "pypdf==7.2.0",
+       "context-runtime @ git+https://github.com/redevops-io/context-runtime.git@v0.7.0 ; python_version >= '3.12'"]
 # Durable event-store backends (the event log is also the audit log). Optional: the default
 # store is zero-dependency in-memory/JSONL. See agentic_os.mission.event_backends.
 # Text extraction from the PDFs a person registers as documents (agentic_os.knowledge). Pure Python, BSD-3-Clause, no dependencies on Python 3.12. Pinned to the
@@ -58,7 +65,13 @@ connectors = ["redevops-connectors @ git+https://github.com/redevops-io/redevops
 # The served Projects app (UI + API on one origin). fastapi/uvicorn are already base deps and
 # the UI bundle ships in the wheel, so serving needs nothing extra; this pulls the connector
 # plugin so the running app can actually connect apps and sources (live), not just render.
-projects = ["redevops-connectors @ git+https://github.com/redevops-io/redevops-connectors.git@v0.1.1"]
+# It also pulls Context Runtime, which owns contract-fact extraction and resolution for the documents a person registers
+# (agentic_os/knowledge/facts.py consumes its public API only). Context Runtime needs Python 3.12 or later; on 3.11 document
+# answers are withheld (fail closed), everything else works.
+projects = [
+    "redevops-connectors @ git+https://github.com/redevops-io/redevops-connectors.git@v0.1.1",
+    "context-runtime @ git+https://github.com/redevops-io/context-runtime.git@v0.7.0 ; python_version >= '3.12'",
+]
 # Per-app extras. The base install is already minimal — the connector plugin is stdlib-only
 # (urllib), so an app extra is about *selecting/enabling* an app, not shrinking a download.
 # Each pulls the `projects` plugin (the plane the app connects through); pair it with

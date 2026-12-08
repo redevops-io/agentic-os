@@ -728,7 +728,8 @@ class Sidecar:
         os.makedirs(t, exist_ok=True)
         e = {"HOME": h, "USERPROFILE": h, "TMPDIR": t, "TEMP": t, "TMP": t, "LOCALAPPDATA": os.path.join(h, "AppData", "Local"), "APPDATA": os.path.join(h, "AppData", "Roaming"),
              "XDG_DATA_HOME": os.path.join(h, ".local", "share"), "XDG_STATE_HOME": os.path.join(h, ".local", "state"), "XDG_CONFIG_HOME": os.path.join(h, ".config"),
-             "PROJECTS_PORT": "0", "PROJECTS_HOST": "127.0.0.1", "PATH": "/usr/bin:/bin"}
+             "PROJECTS_PORT": "0", "PROJECTS_HOST": "127.0.0.1", "PATH": "/usr/bin:/bin",
+             "AGENTIC_OS_DOCUMENT_ANSWERS": "1"}   # document answers are off for people until qualified; this acceptance qualifies them
         if WINDOWS:
             root = os.environ.get("SystemRoot", r"C:\Windows")
             e.update({"SYSTEMROOT": root, "SystemRoot": root, "PATH": root + r"\System32;" + root, "COMSPEC": root + r"\System32\cmd.exe"})

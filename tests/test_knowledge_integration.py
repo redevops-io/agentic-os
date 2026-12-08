@@ -43,6 +43,13 @@ def _files(root):
     return [os.path.join(dp, n) for dp, _d, ns in os.walk(root) for n in ns]
 
 
+def _indexes(root):
+    """The passage databases (one per source); each has its contract facts beside it in ``<db>.facts`` (agentic_os/knowledge/facts.py)."""
+    dbs = [os.path.join(root, n) for n in os.listdir(root) if n.endswith(".sqlite")]
+    assert all(os.path.isdir(db + ".facts") for db in dbs), os.listdir(root)
+    return dbs
+
+
 def _register(w):
     r = w.register(_folder(w))
     assert r.status_code == 200, r.text
@@ -85,7 +92,7 @@ def test_after_revocation_retrieval_raises_and_the_database_files_are_gone(w, ho
     sid, idx = src["source_id"], w.authority.indexer
     sess = _session(w)
     directory = idx.directory
-    assert directory and len(_files(directory)) == 1
+    assert directory and len(_indexes(directory)) == 1
     with acting_as(sess):
         assert idx.retrieve(PROJECT, sid, "quokka").refs
     if how == "remove":
@@ -120,8 +127,8 @@ def test_removing_one_source_leaves_the_other_indexed(w):
     d2 = w.folder("second", {"b.md": "a second source about a zebra"})
     b = w.register(d2).json()[0]
     idx = w.authority.indexer
-    assert len(_files(idx.directory)) == 2
+    assert len(_indexes(idx.directory)) == 2
     w.remove(a["source_id"])
-    assert len(_files(idx.directory)) == 1
+    assert len(_indexes(idx.directory)) == 1 and len([n for n in os.listdir(idx.directory) if n.endswith(".facts")]) == 1
     with acting_as(_session(w)):
         assert idx.retrieve(PROJECT, b["source_id"], "zebra").refs

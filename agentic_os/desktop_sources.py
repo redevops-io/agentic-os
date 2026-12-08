@@ -107,6 +107,11 @@ class AuditUnavailable(RuntimeError):
     """The registration audit cannot be written."""
 
 
+def registration_ident(project_id: str, real_path: str) -> str:
+    """The stable part of a folder registration's id: from the project and the folder's real path (12 hex digits)."""
+    return hashlib.sha256(f"{project_id}\n{real_path.casefold()}".encode("utf-8", "replace")).hexdigest()[:12]
+
+
 class SourceAuditLog:
     """Hash-chained JSONL (``JsonlAuditSink``: ``prev`` and ``hash`` per line, fsync, 0600) plus an anchor file stating how far the chain had got
     (``AnchorFile``: count and head hash; with ``AGENTIC_OS_ANCHOR_KEY`` set, also a MAC). The directory is created private. The anchor is a second
@@ -744,7 +749,7 @@ class DesktopSourceAuthority:
                     scanned.append((connect(project_id, [s], confirmed_by), None, ""))
                     continue
                 from .sources import LocalFilesConnector, SourceConnectorRegistry
-                ident = hashlib.sha256(f"{project_id}\n{d.real.casefold()}".encode("utf-8", "replace")).hexdigest()[:12]
+                ident = registration_ident(project_id, d.real)
                 reg = SourceConnectorRegistry(id_prefix=f"src-{ident}").register(LocalFilesConnector(indexer=self._indexer))
                 scanned.append((connect(project_id, [dict(s, location=d.real)], confirmed_by, registry=reg), d,
                                 sfp.lexical_key(s.get("location", ""), home=home)))

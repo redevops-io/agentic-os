@@ -117,9 +117,19 @@ def test_a_model_that_chooses_nothing_or_fails_leaves_the_closest_passages_and_s
 def test_a_citation_of_a_chosen_line_is_the_line_exactly_and_marks_where_it_skips():
     ps = [passage(1, "alpha one\n\nbeta two\n\ngamma three\n\ndelta four")]
     lines = [ln for ln in answer.lines_of(ps[0]) if ln.i in (1, 3, 4)]
-    [c] = answer.selected_citations(ps, lines)
+    # the one renderer (agentic_os/knowledge/facts_render.py) quotes the chosen lines, over a resolved context that states no contract fact
+    pytest.importorskip("context_runtime.contracts")
+    from runtime_contracts.graph import ScopeKind, ScopeRef
+    from runtime_contracts.graph import x_contracts as X
+    from runtime_contracts.graph.resolved import ResolvedContext
+    from agentic_os.knowledge import facts, facts_render
+    ctx = ResolvedContext("rcv1:" + "0" * 64, "2026-12-06", X.ReaderScope((ScopeRef("local", ScopeKind.SESSION_DOCUMENT, "r"),)), analysis=())
+    from context_runtime.contracts import resolution_response
+    env = resolution_response(ctx)                               # Context Runtime's valid response with no contract fact in it
+    res = facts.from_response(env, verifier_version=facts.approved_verifier(), context=ctx)
+    [c] = facts_render.render(res, ps, {1: lines}).citations
     assert c["passage"] == "alpha one\n\n[...]\n\ngamma three\n\ndelta four" and c["excerpt"] is True and c["lines"] == ["1.1", "1.3", "1.4"]
-    whole = answer.selected_citations(ps, answer.lines_of(ps[0]))[0]
+    whole = facts_render.render(res, ps, {1: answer.lines_of(ps[0])}).citations[0]
     assert whole["passage"] == ps[0].text and whole["excerpt"] is False
 
 

@@ -19,7 +19,8 @@ The rule is structural. It does not depend on recognising a false sentence.
 
 | Part | Where |
 |------|-------|
-| Lines, the choice, how the reply is composed | `agentic_os/knowledge/answer.py` (`lines_of`, `select_lines`, `read_identifiers`, `selected_citations`, `selected_text`) |
+| Lines, the choice, how the reply is composed | `agentic_os/knowledge/answer.py` (`lines_of`, `select_lines`, `read_identifiers`, `selected_text`) |
+| The status of every quoted line (in force, superseded, conditional, conflicted, unresolved, deleted, incomplete) and the quoted lines themselves | `agentic_os/knowledge/facts.py` (Context Runtime's resolved context), `agentic_os/knowledge/facts_render.py` (the one renderer); see [CONTRACT_FACTS.md](CONTRACT_FACTS.md) |
 | Help entries chosen by identifier | `agentic_os/sidekick_assistant.py` (`GroundedSidekick`) |
 | The application's own sentence for each state of the reader | `agentic_os/projects/app_state.py` |
 | An agent's or a person's words named inside the application's sentence | `agentic_os/quoting.py` (`one_line`, `quoted`), used by the priorities answer and the coverage notes |
@@ -46,7 +47,10 @@ that wants to mark an earlier answer as old.
 * `text`: the application's sentence, one line saying that only that sentence states what is happening in the app, what the application says about the passages
   (the closest ones, not a checked answer; what it does not calculate; how much of a file it read), and, when a model chose, that the choice is not verified.
 * `citations`: for each passage, the text exactly as the file has it. When a model chose lines, only those lines of each passage, in document order, with `[...]`
-  where lines are skipped; `excerpt` is true and `lines` names them.
+  where lines are skipped; `excerpt` is true and `lines` names them. `line_status` gives each line that states a contract term its status; a line of an
+  incompletely read contract is withheld (`[...]`); a clause that decides a quoted term and is not among the passages is added with `added_by_app`.
+* `contract_facts` (the resolved facts, withheld lines, added clauses), `resolution` (the `aos.resolution-response/v1` envelope, unchanged) and
+  `verdict` (the server's verdicts). No other contract member travels beside the envelope.
 * `model_selected`, `model_selection`, `model_answer_withheld` (why a choice was not used), `provenance` (class `evidence`, or `app_help`), `app_state`.
 
 ## Why a chooser, and not labelled prose

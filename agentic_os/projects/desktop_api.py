@@ -67,7 +67,11 @@ def mount(app: Any, *, center: Optional[ApprovalCenter], pending: Optional[Any] 
     def _features(request: Request) -> Dict[str, Any]:
         require_local_person(request)
         return {"approvals": center is not None, "agents": agents is not None, "applications": app_store is not None,
-                "context": bool(getattr(app.state, "user_context", None) is not None)}
+                "context": bool(getattr(app.state, "user_context", None) is not None),
+                # a person may confirm a model-proposed contract figure here (agentic_os/projects/facts_api.py)
+                "fact_confirmation": bool(callable(getattr(app.state, "fact_confirmation_offered", None)) and app.state.fact_confirmation_offered()),
+                # an answer from documents can be exported with its envelope and verdicts (agentic_os/projects/facts_api.py)
+                "answer_export": bool(callable(getattr(app.state, "answer_export_offered", None)) and app.state.answer_export_offered())}
 
     # ── approvals: the shared center, as the signed-in pages use it ─────────────────────────────────────────────
     def _approval_routes() -> None:

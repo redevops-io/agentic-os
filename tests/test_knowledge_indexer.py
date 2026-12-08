@@ -108,7 +108,7 @@ def test_the_local_indexer_makes_a_private_directory_lazily_and_removes_it(tmp_p
     idx.index("p", "s", [str(_folder(tmp_path) / "data.csv")])
     d = idx.directory
     assert d and os.path.isdir(d) and (os.stat(d).st_mode & 0o077 == 0 or os.name == "nt")
-    assert len(os.listdir(d)) == 1 and os.listdir(d)[0].endswith(".sqlite")
+    assert sorted(os.listdir(d)) == ["p_s.sqlite", "p_s.sqlite.facts"]        # the passages, and the source's contract facts beside them
     idx.close()
     assert not os.path.exists(d) and idx.directory is None
     idx.index("p", "s", [str(_folder(tmp_path) / "data.csv")])     # usable again, in a new directory

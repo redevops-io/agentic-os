@@ -37,7 +37,8 @@ def environment(home: str, port: int) -> dict:
            "LOCALAPPDATA": os.path.join(home, "Local"), "XDG_STATE_HOME": os.path.join(home, ".local", "state"),
            "XDG_DATA_HOME": os.path.join(home, ".local", "share"), "TMPDIR": os.environ.get("TMPDIR", tempfile.gettempdir()),
            "TEMP": os.environ.get("TEMP", tempfile.gettempdir()), "TMP": os.environ.get("TMP", tempfile.gettempdir()),
-           "LANG": "C.UTF-8", "PROJECTS_PORT": str(port)}
+           "LANG": "C.UTF-8", "PROJECTS_PORT": str(port),
+           "AGENTIC_OS_DOCUMENT_ANSWERS": "1"}   # document answers are off for people until qualified; this probe qualifies them
     if os.environ.get("SYSTEMROOT"):
         env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
     return env

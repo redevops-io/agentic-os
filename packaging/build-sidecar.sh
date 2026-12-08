@@ -42,6 +42,13 @@ first_party_wheels "$FPY" "$WH"
 "$FPY" -m pip install --quiet --no-index --find-links "$WH" --no-deps $FIRST
 "$FPY" -m pip check
 
+# A fault-injection TEST build (the installed-app harness only): REDEVOPS_TEST_FAULT_BUILD=1 at BUILD time adds the module that switches on
+# agentic_os/knowledge/test_faults.py. No release workflow sets it; without it the module does not exist and nothing can switch faults on.
+if [ "${REDEVOPS_TEST_FAULT_BUILD:-}" = "1" ]; then
+    "$FPY" -I -c 'import pathlib, agentic_os.knowledge as k; pathlib.Path(k.__file__).with_name("_test_build.py").write_text("ENABLED = True\n")'
+    echo "   WARNING: fault-injection TEST build (agentic_os/knowledge/_test_build.py); never ship this binary"
+fi
+
 echo "== install PyInstaller $PYINSTALLER_VERSION + dependencies (build tool; hash-locked, from the index) =="
 "$FPY" -m pip install --quiet --require-hashes --no-deps -r "$LOCKS/build-tools-$OS.lock"
 "$FBIN/pyinstaller" --version | strip_cr | grep -qx "$PYINSTALLER_VERSION" || { echo "pyinstaller is not $PYINSTALLER_VERSION"; exit 1; }
