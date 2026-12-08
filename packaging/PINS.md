@@ -207,6 +207,17 @@ Tests:
 * **The sidecar does not depend on where the build interpreter is installed.** `packaging/tools/normalise_sysconfigdata.py` (called from the spec) replaces the interpreter prefix inside `_sysconfigdata__<platform>`. Test: `tests/test_sidecar_sysconfigdata_normalised.py`.
 * **A bad `PROJECTS_DRILLDOWN_*` configuration prints one line.** `agentic_os/projects_entry.py` is the entry of `serve` and `agentic-os-projects`. Test: `tests/test_projects_entry_refusal.py`.
 
+## context-runtime v0.7.1: agent-harness is not a shipped dependency (2026-12-08)
+
+context-runtime moves to **v0.7.1** (tag object `0ed4c5c0`, commit `a5169ba8`). It is v0.7.0 with agent-harness moved from its base
+dependencies to its optional `agents` extra (context-runtime #122). The 0.7.0 wheel declared agent-harness as a base requirement, while
+the wheelhouse (by design, see the context-runtime note in `git-pins.json`) did not build it. So `pip check` in `build-wheelhouse.sh` step 4
+and in `build-sidecar.sh` failed: "context-runtime 0.7.0 requires agent-harness, which is not installed". With 0.7.1 the `projects` extra,
+which ships, installs context-runtime without `agents`, and `pip check` passes. The `dev` extra installs `context-runtime[agents]`, because
+the kernel's app-gate, tool-action and permissions tests exercise Context Runtime's tool layer. That is the only edge that keeps
+agent-harness in `uv.lock`. `tests/test_wheelhouse_covers_the_lock.py` walks `uv.lock` for agentic-os with the built extras on each OS
+and fails when a distribution in the closure is neither in `locks/requirements-<os>.lock` nor in `git-pins.json` (and the reverse).
+
 ## runtime-contracts v0.3.20, discovery-runtime v0.1.31 and context-runtime v0.7.0 (2026-12-08)
 
 runtime-contracts moves to **v0.3.20** (tag object `5724d576`, commit `2066732a`; no committed `build/` or `dist/`): it carries the resolution
