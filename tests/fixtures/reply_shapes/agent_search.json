@@ -60,7 +60,7 @@
             "kind": "candidate",
             "label": "candidate",
             "ref": "reg:main_src-9cada784c346-1/a1.txt@273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa#1#pc250",
-            "resolution_version": "957dc870366e0cb503e3ccd2ed93d21e2fd6747126fda5ea0b29dd1cd3bdec01"
+            "resolution_version": "aa889c44c09c4f907ff2124f035ad7292165e8ffd769e3d9598e52e7e07c6e3a"
           }
         ],
         "citations": [
@@ -69,14 +69,14 @@
             "kind": "citation",
             "label": "unresolved",
             "ref": "reg:main_src-9cada784c346-1/a1.txt@273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa#1#pc250",
-            "resolution_version": "957dc870366e0cb503e3ccd2ed93d21e2fd6747126fda5ea0b29dd1cd3bdec01"
+            "resolution_version": "aa889c44c09c4f907ff2124f035ad7292165e8ffd769e3d9598e52e7e07c6e3a"
           },
           {
             "fact_ref": "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:monthly fee",
             "kind": "citation",
             "label": "unresolved",
             "ref": "reg:main_src-9cada784c346-1/msa.txt@bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc#3.1#a1",
-            "resolution_version": "957dc870366e0cb503e3ccd2ed93d21e2fd6747126fda5ea0b29dd1cd3bdec01"
+            "resolution_version": "aa889c44c09c4f907ff2124f035ad7292165e8ffd769e3d9598e52e7e07c6e3a"
           }
         ],
         "completeness": {
@@ -166,7 +166,7 @@
             "extractor": {
               "id": "context_runtime.contracts.rules",
               "kind": "rule",
-              "version": "extractor-qc"
+              "version": "extractor-qd"
             },
             "file": "msa.txt",
             "ref": "reg:main_src-9cada784c346-1/msa.txt@bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc#3.1#a1",
@@ -196,7 +196,7 @@
           "unconfirmed",
           "unread_candidates"
         ],
-        "resolution_version": "957dc870366e0cb503e3ccd2ed93d21e2fd6747126fda5ea0b29dd1cd3bdec01",
+        "resolution_version": "aa889c44c09c4f907ff2124f035ad7292165e8ffd769e3d9598e52e7e07c6e3a",
         "slot": "MONTHLY FEE",
         "slot_ref": "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:monthly fee",
         "status": "unresolved",
@@ -235,14 +235,14 @@
             "kind": "citation",
             "label": "in_force",
             "ref": "reg:main_src-9cada784c346-1/msa.txt@bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc#7.1#a1",
-            "resolution_version": "9a8a69873b4725c2e0efc7ca20419583e74a1889f0c74303de7ddd19872ed1d7"
+            "resolution_version": "413138381edc5fc5be62ec2058eaa03f4c35921ed55a44d781d6b6b298f9b732"
           },
           {
             "fact_ref": "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:late fee",
             "kind": "citation",
             "label": "not_stated",
             "ref": "reg:main_src-9cada784c346-1/msa.txt@bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc#instrument_of",
-            "resolution_version": "9a8a69873b4725c2e0efc7ca20419583e74a1889f0c74303de7ddd19872ed1d7"
+            "resolution_version": "413138381edc5fc5be62ec2058eaa03f4c35921ed55a44d781d6b6b298f9b732"
           }
         ],
         "completeness": {
@@ -281,7 +281,7 @@
             "extractor": {
               "id": "context_runtime.contracts.rules",
               "kind": "rule",
-              "version": "extractor-qc"
+              "version": "extractor-qd"
             },
             "file": "msa.txt",
             "ref": "reg:main_src-9cada784c346-1/msa.txt@bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc#7.1#a1",
@@ -305,7 +305,7 @@
             "extractor": {
               "id": "context_runtime.contracts.rules",
               "kind": "rule",
-              "version": "extractor-qc"
+              "version": "extractor-qd"
             },
             "file": "msa.txt",
             "ref": "reg:main_src-9cada784c346-1/msa.txt@bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc#instrument_of",
@@ -329,7 +329,7 @@
         "may_present_value_as_current": true,
         "presentable": true,
         "reasons": [],
-        "resolution_version": "9a8a69873b4725c2e0efc7ca20419583e74a1889f0c74303de7ddd19872ed1d7",
+        "resolution_version": "413138381edc5fc5be62ec2058eaa03f4c35921ed55a44d781d6b6b298f9b732",
         "slot": "LATE FEE",
         "slot_ref": "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:late fee",
         "status": "in_force",
@@ -355,7 +355,7 @@
       "supported": "Figures are checked for standard agreements and their amendments: common changes to fees, rates, dates and obligations, statements of work and ordinary attachments, and values derived directly from them.",
       "withheld": "A withheld figure is not an error. It means the documents do not settle the current value safely: a change waits for a condition, documents disagree, a document was not read completely, a model's reading waits for a person to confirm it, or the structure is one this version does not check. The reason is given next to it, and the quoted text is still shown."
     },
-    "snapshot_id": "rcv1:230a92c3ef9e6057933caf5211964bb4a82fc34f6a55691c8ea37133d184d4d8",
+    "snapshot_id": "rcv1:24173cf38df88653d5c4dc4a1c2dc2981d60dfad3f1bdf856c5efaedad40d494",
     "status_override_prevented": 0,
     "unavailable": "",
     "withheld_lines": []
@@ -376,7 +376,7 @@
               "fact_ref": "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:late fee",
               "note": "LATE FEE: not a checked statement of the current value",
               "ref": "reg:main_src-9cada784c346-1/msa.txt@bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc#instrument_of",
-              "resolution_version": "9a8a69873b4725c2e0efc7ca20419583e74a1889f0c74303de7ddd19872ed1d7",
+              "resolution_version": "413138381edc5fc5be62ec2058eaa03f4c35921ed55a44d781d6b6b298f9b732",
               "slot": "LATE FEE",
               "status": "not_stated"
             }
@@ -389,7 +389,7 @@
               "fact_ref": "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:monthly fee",
               "note": "MONTHLY FEE: a change may apply to this; which provision it changes cannot be told",
               "ref": "reg:main_src-9cada784c346-1/msa.txt@bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc#3.1#a1",
-              "resolution_version": "957dc870366e0cb503e3ccd2ed93d21e2fd6747126fda5ea0b29dd1cd3bdec01",
+              "resolution_version": "aa889c44c09c4f907ff2124f035ad7292165e8ffd769e3d9598e52e7e07c6e3a",
               "slot": "MONTHLY FEE",
               "status": "unresolved"
             }
@@ -402,7 +402,7 @@
               "fact_ref": "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:late fee",
               "note": "LATE FEE: in force as of 2026-12-07: USD 100",
               "ref": "reg:main_src-9cada784c346-1/msa.txt@bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc#7.1#a1",
-              "resolution_version": "9a8a69873b4725c2e0efc7ca20419583e74a1889f0c74303de7ddd19872ed1d7",
+              "resolution_version": "413138381edc5fc5be62ec2058eaa03f4c35921ed55a44d781d6b6b298f9b732",
               "slot": "LATE FEE",
               "status": "in_force"
             }
@@ -431,7 +431,7 @@
               "fact_ref": "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:monthly fee",
               "note": "MONTHLY FEE: a candidate, not a current value",
               "ref": "reg:main_src-9cada784c346-1/a1.txt@273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa#1#pc250",
-              "resolution_version": "957dc870366e0cb503e3ccd2ed93d21e2fd6747126fda5ea0b29dd1cd3bdec01",
+              "resolution_version": "aa889c44c09c4f907ff2124f035ad7292165e8ffd769e3d9598e52e7e07c6e3a",
               "slot": "MONTHLY FEE",
               "status": "candidate"
             }
@@ -515,7 +515,7 @@
               "extractor": {
                 "id": "context_runtime.contracts.rules",
                 "kind": "rule",
-                "version": "extractor-qc"
+                "version": "extractor-qd"
               },
               "kind": "clause",
               "ref": "reg:main_src-9cada784c346-1/msa.txt@bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc#7.1#a1",
@@ -552,7 +552,7 @@
               "extractor": {
                 "id": "context_runtime.contracts.rules",
                 "kind": "rule",
-                "version": "extractor-qc"
+                "version": "extractor-qd"
               },
               "kind": "heading",
               "ref": "reg:main_src-9cada784c346-1/msa.txt@bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc#instrument_of",
@@ -594,7 +594,7 @@
             "key": "late fee",
             "label": "LATE FEE"
           },
-          "snapshot_id": "rcv1:230a92c3ef9e6057933caf5211964bb4a82fc34f6a55691c8ea37133d184d4d8",
+          "snapshot_id": "rcv1:24173cf38df88653d5c4dc4a1c2dc2981d60dfad3f1bdf856c5efaedad40d494",
           "status": "in_force",
           "uncertainty": [],
           "value": {
@@ -703,7 +703,7 @@
               "extractor": {
                 "id": "context_runtime.contracts.rules",
                 "kind": "rule",
-                "version": "extractor-qc"
+                "version": "extractor-qd"
               },
               "kind": "clause",
               "ref": "reg:main_src-9cada784c346-1/msa.txt@bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc#3.1#a1",
@@ -755,7 +755,7 @@
             "key": "monthly fee",
             "label": "MONTHLY FEE"
           },
-          "snapshot_id": "rcv1:230a92c3ef9e6057933caf5211964bb4a82fc34f6a55691c8ea37133d184d4d8",
+          "snapshot_id": "rcv1:24173cf38df88653d5c4dc4a1c2dc2981d60dfad3f1bdf856c5efaedad40d494",
           "status": "unresolved",
           "uncertainty": [
             "proposed_only"
@@ -806,7 +806,7 @@
         ]
       },
       "schema": "aos.resolved-context/v2",
-      "snapshot_id": "rcv1:230a92c3ef9e6057933caf5211964bb4a82fc34f6a55691c8ea37133d184d4d8"
+      "snapshot_id": "rcv1:24173cf38df88653d5c4dc4a1c2dc2981d60dfad3f1bdf856c5efaedad40d494"
     },
     "contract_version": "aos.resolution-contract/1",
     "decisions": [
@@ -820,14 +820,14 @@
             "kind": "citation",
             "label": "in_force",
             "ref": "reg:main_src-9cada784c346-1/msa.txt@bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc#7.1#a1",
-            "resolution_version": "9a8a69873b4725c2e0efc7ca20419583e74a1889f0c74303de7ddd19872ed1d7"
+            "resolution_version": "413138381edc5fc5be62ec2058eaa03f4c35921ed55a44d781d6b6b298f9b732"
           },
           {
             "fact_ref": "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:late fee",
             "kind": "citation",
             "label": "not_stated",
             "ref": "reg:main_src-9cada784c346-1/msa.txt@bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc#instrument_of",
-            "resolution_version": "9a8a69873b4725c2e0efc7ca20419583e74a1889f0c74303de7ddd19872ed1d7"
+            "resolution_version": "413138381edc5fc5be62ec2058eaa03f4c35921ed55a44d781d6b6b298f9b732"
           }
         ],
         "confirmations": [],
@@ -840,15 +840,15 @@
             "273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa",
             "bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc"
           ],
-          "extractor_version": "rules:extractor-qqc+context_runtime.contracts.relations/scripted-model@pqf-relations-qb+aaqfdbqjbqbqiqgbqebqcqiqgqh",
-          "linker_version": "linker-qb+resolver-qa",
+          "extractor_version": "rules:extractor-qqd+context_runtime.contracts.relations/scripted-model@pqf-relations-qb+aaqfdbqjbqbqiqgbqebqcqiqgqh",
+          "linker_version": "linker-qc+resolver-qb",
           "verifier_version": "verifier-qc"
         },
         "presentable_current": true,
         "reasons": [],
-        "resolution_version": "9a8a69873b4725c2e0efc7ca20419583e74a1889f0c74303de7ddd19872ed1d7",
+        "resolution_version": "413138381edc5fc5be62ec2058eaa03f4c35921ed55a44d781d6b6b298f9b732",
         "schema": "aos.fact-decision/v1",
-        "snapshot_id": "rcv1:230a92c3ef9e6057933caf5211964bb4a82fc34f6a55691c8ea37133d184d4d8",
+        "snapshot_id": "rcv1:24173cf38df88653d5c4dc4a1c2dc2981d60dfad3f1bdf856c5efaedad40d494",
         "status": "in_force",
         "value": {
           "amount_minor": 10000,
@@ -867,7 +867,7 @@
             "kind": "candidate",
             "label": "candidate",
             "ref": "reg:main_src-9cada784c346-1/a1.txt@273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa#1#pc250",
-            "resolution_version": "957dc870366e0cb503e3ccd2ed93d21e2fd6747126fda5ea0b29dd1cd3bdec01"
+            "resolution_version": "aa889c44c09c4f907ff2124f035ad7292165e8ffd769e3d9598e52e7e07c6e3a"
           }
         ],
         "citations": [
@@ -876,14 +876,14 @@
             "kind": "citation",
             "label": "unresolved",
             "ref": "reg:main_src-9cada784c346-1/a1.txt@273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa#1#pc250",
-            "resolution_version": "957dc870366e0cb503e3ccd2ed93d21e2fd6747126fda5ea0b29dd1cd3bdec01"
+            "resolution_version": "aa889c44c09c4f907ff2124f035ad7292165e8ffd769e3d9598e52e7e07c6e3a"
           },
           {
             "fact_ref": "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:monthly fee",
             "kind": "citation",
             "label": "unresolved",
             "ref": "reg:main_src-9cada784c346-1/msa.txt@bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc#3.1#a1",
-            "resolution_version": "957dc870366e0cb503e3ccd2ed93d21e2fd6747126fda5ea0b29dd1cd3bdec01"
+            "resolution_version": "aa889c44c09c4f907ff2124f035ad7292165e8ffd769e3d9598e52e7e07c6e3a"
           }
         ],
         "confirmations": [],
@@ -896,8 +896,8 @@
             "273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa",
             "bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc"
           ],
-          "extractor_version": "rules:extractor-qqc+context_runtime.contracts.relations/scripted-model@pqf-relations-qb+aaqfdbqjbqbqiqgbqebqcqiqgqh",
-          "linker_version": "linker-qb+resolver-qa",
+          "extractor_version": "rules:extractor-qqd+context_runtime.contracts.relations/scripted-model@pqf-relations-qb+aaqfdbqjbqbqiqgbqebqcqiqgqh",
+          "linker_version": "linker-qc+resolver-qb",
           "verifier_version": "verifier-qc"
         },
         "presentable_current": false,
@@ -906,9 +906,9 @@
           "unconfirmed",
           "unread_candidates"
         ],
-        "resolution_version": "957dc870366e0cb503e3ccd2ed93d21e2fd6747126fda5ea0b29dd1cd3bdec01",
+        "resolution_version": "aa889c44c09c4f907ff2124f035ad7292165e8ffd769e3d9598e52e7e07c6e3a",
         "schema": "aos.fact-decision/v1",
-        "snapshot_id": "rcv1:230a92c3ef9e6057933caf5211964bb4a82fc34f6a55691c8ea37133d184d4d8",
+        "snapshot_id": "rcv1:24173cf38df88653d5c4dc4a1c2dc2981d60dfad3f1bdf856c5efaedad40d494",
         "status": "unresolved"
       }
     ],
@@ -919,7 +919,7 @@
       "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:late fee": {
         "presentable": true,
         "reasons": [],
-        "resolution_version": "9a8a69873b4725c2e0efc7ca20419583e74a1889f0c74303de7ddd19872ed1d7"
+        "resolution_version": "413138381edc5fc5be62ec2058eaa03f4c35921ed55a44d781d6b6b298f9b732"
       },
       "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:monthly fee": {
         "presentable": false,
@@ -928,7 +928,7 @@
           "unconfirmed",
           "unread_candidates"
         ],
-        "resolution_version": "957dc870366e0cb503e3ccd2ed93d21e2fd6747126fda5ea0b29dd1cd3bdec01"
+        "resolution_version": "aa889c44c09c4f907ff2124f035ad7292165e8ffd769e3d9598e52e7e07c6e3a"
       }
     },
     "withheld_all": null

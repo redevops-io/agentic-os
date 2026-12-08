@@ -5,7 +5,7 @@
       "at": "2026-12-07T00:00:00Z",
       "binding": "c16a0582e60b728c4dad5b8f6439c901946ffd9664629306118733e4f84bc008",
       "candidate_ref": "reg:main_src-9cada784c346-1/a1.txt@273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa#1#pc250",
-      "decided_at_resolution_version": "957dc870366e0cb503e3ccd2ed93d21e2fd6747126fda5ea0b29dd1cd3bdec01",
+      "decided_at_resolution_version": "aa889c44c09c4f907ff2124f035ad7292165e8ffd769e3d9598e52e7e07c6e3a",
       "decision": "confirm",
       "documents": [
         "273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa",
@@ -28,7 +28,7 @@
           }
         ]
       },
-      "resolution_version": "ab771f6914f5afc9f55054ec2c116bca7e9e97e49b659faebe83e9b4496b12ed",
+      "resolution_version": "e6fe44c72c34c736756c7b10d2c68cc863ff38c1fba1cb4d3bcf03c2d21ef40c",
       "runtime": "handed_over",
       "slot_ref": "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:monthly fee",
       "state": "active",
