@@ -14,7 +14,7 @@ source = { git = "https://github.com/redevops-io/agent-harness.git?rev=1259d1b33
 
 [[package]]
 name = "agentic-os"
-version = "0.8.0"
+version = "0.8.1"
 source = { editable = "." }
 dependencies = [
     { name = "cryptography" },
