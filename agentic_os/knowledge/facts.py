@@ -73,9 +73,23 @@ def verifier_version() -> str:
     return published if isinstance(published, str) and published else ""
 
 def document_answers_enabled(env: Optional[Dict[str, str]] = None) -> bool:
-    """Off unless ``AGENTIC_OS_DOCUMENT_ANSWERS`` is ``1`` / ``true`` / ``yes``."""
+    """On (owner directive 2026-12-08: enabled for the supported scenarios; a figure is shown as current only when its validated decision
+    permits it, everything else is withheld with its reason). The operator's kill switch: ``AGENTIC_OS_DOCUMENT_ANSWERS`` set to
+    ``0`` / ``false`` / ``no`` / ``off`` turns answers from documents off."""
     v = (env if env is not None else os.environ).get(ENV_FLAG, "")
-    return str(v).strip().lower() in ("1", "true", "yes")
+    return str(v).strip().lower() not in ("0", "false", "no", "off")
+
+
+#: What people are told about answers from their documents: served with every reply that carries contract figures
+#: (``contract_facts.scope``) and in docs/CONTRACT_FACTS.md.
+DOCUMENT_ANSWERS_SCOPE = {
+    "supported": ("Figures are checked for standard agreements and their amendments: common changes to fees, rates, dates and "
+                  "obligations, statements of work and ordinary attachments, and values derived directly from them."),
+    "withheld": ("A withheld figure is not an error. It means the documents do not settle the current value safely: a change waits for "
+                 "a condition, documents disagree, a document was not read completely, a model's reading waits for a person to confirm "
+                 "it, or the structure is one this version does not check. The reason is given next to it, and the quoted text is "
+                 "still shown."),
+}
 
 
 class FactsUnavailable(Exception):

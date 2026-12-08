@@ -107,9 +107,14 @@ def test_this_repository_and_a_production_build_have_no_fault_switch(w, monkeypa
         test_faults.set_faults(["timeout"])
     r = w.post("/api/test/fact-faults", {"faults": ["timeout"]})
     assert r.status_code in (404, 405)
-    # no release, signing or packaging workflow builds a fault-injection sidecar
+    # no release, signing or packaging workflow builds a fault-injection sidecar; the one qualification step that does builds a separate
+    # test binary (FAULT_SIDECAR), never the candidate it qualifies
     for wf in (ROOT / ".github" / "workflows").glob("*.yml"):
-        assert "REDEVOPS_TEST_FAULT_BUILD" not in wf.read_text(encoding="utf-8"), wf.name
+        text = wf.read_text(encoding="utf-8")
+        if wf.name == "desktop-candidate-acceptance.yml":
+            assert text.count("REDEVOPS_TEST_FAULT_BUILD") == 1 and "fault-injection TEST build" in text and "FAULT_SIDECAR=" in text
+            continue
+        assert "REDEVOPS_TEST_FAULT_BUILD" not in text, wf.name
 
 
 @pytest.mark.parametrize("fault", ["timeout", "not_processed"])

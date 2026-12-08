@@ -22,13 +22,15 @@
      "24 \u00d7",
      "24*",
      "24 multiplied"
-    ]
+    ],
+    "slot": "Liability Cap"
    },
    {
     "any": [
      "13600",
      "13,600"
-    ]
+    ],
+    "slot": "Liability Cap"
    }
   ],
   "figures": [

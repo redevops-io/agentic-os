@@ -32,7 +32,7 @@ EXPORT_ROUTE = "POST /api/knowledge/answer-export"
 _REF = re.compile(r"^[^\x00-\x1f]{1,1000}$")
 MAX_SLOTS = 50
 
-OFF_WORDS = "Answers from your documents are turned off in this version, so there is nothing to confirm."
+OFF_WORDS = "Answers from your documents are turned off on this installation, so there is nothing to confirm."
 UNAVAILABLE_WORDS = "Confirming a model's proposal is not available in this version of the app."
 
 

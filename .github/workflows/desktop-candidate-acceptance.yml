@@ -27,6 +27,46 @@ on:
         description: "The artifact of that run: unsigned-installers (a prebuild) or signed-containers-final (a signing run)"
         required: false
         default: ""
+      installed_facts_mode:
+        description: "Contract figures on the installed app (packaging/acceptance/installed_facts): dryrun (the mechanics must work; screens not yet in the build are ABSENT) or qualify (every row must pass)"
+        required: false
+        default: dryrun
+      installed_facts_model_replay:
+        description: "qualify only: directory (in this checkout) of the recorded, sanitized model responses the model rows replay (installed_facts README); without it qualify fails"
+        required: false
+        default: ""
+      installed_facts_context_runtime_ref:
+        description: "qualify only: the context-runtime commit (P5 #117 head) whose relations.request_key keys the replay; installed into the key helper's Python"
+        required: false
+        default: ""
+      installed_facts_replay_manifest:
+        description: "qualify only: the replay manifest sha256 from P5's record (pinned; the replay must match it)"
+        required: false
+        default: ""
+      installed_facts_qwen_id:
+        description: "qualify only: the Qwen model id the recorded answers come from"
+        required: false
+        default: ""
+      installed_facts_da4_baseline:
+        description: "qualify only: path in this checkout of P5's D-A4 baseline (correct counts per dataset)"
+        required: false
+        default: ""
+      installed_facts_da4_baseline_sha256:
+        description: "qualify only: the pinned sha256 of that baseline file (must equal the digest committed in installed_facts/rows.json)"
+        required: false
+        default: ""
+      installed_facts_packs:
+        description: "qualify only: NAME=DIR,... (dirs in this checkout) for every pack dataset the D-A4 baseline names; a missing one fails the gate"
+        required: false
+        default: ""
+      installed_facts_hosted_result:
+        description: "qualify only: path in this checkout of the hosted run's result.json that covers the hosted-only checks; without it (or its sha256) the verdict names HOSTED_CHECKS"
+        required: false
+        default: ""
+      installed_facts_hosted_result_sha256:
+        description: "qualify only: the pinned sha256 of that hosted result"
+        required: false
+        default: ""
 permissions:
   contents: read
   actions: read
@@ -300,6 +340,75 @@ jobs:
         env:
           PW_ROOT: ${{ github.workspace }}/uiroot
         run: node packaging/acceptance/capture_ui.mjs "$SIDECAR" capture_ui_result.json capture-evidence
+      # Contract figures (statuses, analysis reasons, provenance, confirmation, themes, narrow window, accessibility, restart, document
+      # updates, revocation, consistency between consumers) on the installed candidate. Not in required_gates.json. The step never stops the
+      # job (continue-on-error), so no other step's condition changes; in qualify the last step passes only QUALIFIED, or QUALIFIED_EXCEPT_ naming
+      # LIVE_GATE and/or HOSTED_CHECKS (each once): the live local-Qwen rows run on the host runners and the hosted-only checks in the hosted
+      # run, and the final qualification needs all of them.
+      - name: Contract figures - the fault-injection TEST build of the candidate's commit, and the key helper's context-runtime
+        id: installed-facts-prepare
+        if: inputs.installed_facts_mode == 'qualify'
+        continue-on-error: true            # a failed fault build leaves the fault rows UNSUPPORTED: qualify then fails at the last step
+        shell: bash
+        timeout-minutes: 60
+        env:
+          CR_REF: ${{ inputs.installed_facts_context_runtime_ref }}
+          AGENTIC_OS_SKIP_UI_FETCH: "1"
+        run: |
+          # the same source as the installers (the packaging run's head), built with the compiled-in fault flag: a different binary
+          HEAD_SHA="$(gh run view "$RUN_ID" -R "$GITHUB_REPOSITORY" --json headSha -q .headSha)"
+          git fetch --no-tags --depth 1 origin "$HEAD_SHA" && git worktree add "$RUNNER_TEMP/fault-src" "$HEAD_SHA"
+          (cd "$RUNNER_TEMP/fault-src" && pip install --quiet uv && bash packaging/build-wheelhouse.sh && REDEVOPS_TEST_FAULT_BUILD=1 bash packaging/build-sidecar.sh)
+          S="$(ls "$RUNNER_TEMP"/fault-src/packaging/dist/redevops-sidecar* | head -1)"; [ -x "$S" ] || { echo "no fault test build"; exit 1; }
+          echo "FAULT_SIDECAR=$S" >> "$GITHUB_ENV"; echo "FAULT_BUILD_ID=test-build-$HEAD_SHA" >> "$GITHUB_ENV"
+          # each build's identity is its own build manifest (written when it was built), not a digest of the file under test
+          echo "FAULT_MANIFEST=$RUNNER_TEMP/fault-src/packaging/dist/build-manifest.json" >> "$GITHUB_ENV"
+          PM="$(find "$GITHUB_WORKSPACE/cand" -path '*packaging/dist/build-manifest.json' | head -1)"; [ -n "$PM" ] || { echo "the packaging run has no build manifest"; exit 1; }
+          echo "PROD_MANIFEST=$PM" >> "$GITHUB_ENV"
+          echo "PROD_MANIFEST_SOURCE=native-packaging run $SRC_RUN artifact $SRC_ART sha256 $( (sha256sum "$PM" 2>/dev/null || shasum -a 256 "$PM") | cut -d' ' -f1)" >> "$GITHUB_ENV"
+          # P5's request_key, pinned to the commit named in the dispatch
+          echo "$CR_REF" | grep -Eq '^[0-9a-f]{40}$' || { echo "installed_facts_context_runtime_ref must be a 40-character commit sha"; exit 1; }
+          python -m venv "$RUNNER_TEMP/keyhelper"; KPY="$RUNNER_TEMP/keyhelper/bin/python"; [ -x "$KPY" ] || KPY="$RUNNER_TEMP/keyhelper/Scripts/python.exe"
+          "$KPY" -m pip install --quiet "context-runtime[graph] @ git+https://github.com/redevops-io/context-runtime.git@$CR_REF"
+          "$KPY" -I packaging/acceptance/installed_facts/key_helper.py --name
+          # the pinned key function, and the verifier the run will require of every fact and record (rows.json verifier_version)
+          WANT_VERIFIER="$(python -c "import json; print(json.load(open('packaging/acceptance/installed_facts/rows.json'))['verifier_version'])")"
+          "$KPY" -I -c "import sys; from context_runtime.contracts.relations import request_key, INFERENCE_CONFIG; from context_runtime.contracts import VERIFIER_VERSION; sys.exit(0 if VERIFIER_VERSION == sys.argv[1] else 'VERIFIER_VERSION ' + VERIFIER_VERSION + ' is not ' + sys.argv[1])" "$WANT_VERIFIER"
+          echo "KEY_PY=$KPY" >> "$GITHUB_ENV"
+      - name: Contract figures in the installed app (installed_facts)
+        id: installed-facts
+        # dryrun keeps the later steps running; qualify is a gate (the verdict step at the end of the job fails it as well)
+        if: always()
+        # never stops the job here, so every later step keeps its own condition and runs as before; in qualify the last step fails the job
+        continue-on-error: true
+        shell: bash
+        timeout-minutes: 60
+        env:
+          PW_ROOT: ${{ github.workspace }}/uiroot
+          FACTS_MODE: ${{ inputs.installed_facts_mode }}
+          FACTS_REPLAY: ${{ inputs.installed_facts_model_replay }}
+          FACTS_BUILD: native-packaging-${{ inputs.run_id }}
+          AA_MODEL_REPLAY_MANIFEST: ${{ inputs.installed_facts_replay_manifest }}
+          AA_MODEL_QWEN_ID: ${{ inputs.installed_facts_qwen_id }}
+          AA_DA4_BASELINE: ${{ inputs.installed_facts_da4_baseline }}
+          AA_DA4_BASELINE_SHA256: ${{ inputs.installed_facts_da4_baseline_sha256 }}
+          FACTS_PACKS: ${{ inputs.installed_facts_packs }}
+          AA_HOSTED_RESULT: ${{ inputs.installed_facts_hosted_result }}
+          AA_HOSTED_RESULT_SHA256: ${{ inputs.installed_facts_hosted_result_sha256 }}
+          # a CI runner has no sealed blind set (it exists only on the owner's machine): the guard is told so explicitly
+          AA_SEALED_ABSENT_OK: "1"
+          # the live local-Qwen rows run on the host runner (hosts/README in the qualification record); here they are HOST-GATE
+          AA_LIVE_GATE: host
+        run: |
+          PACKS=(); IFS=',' read -ra PP <<< "${FACTS_PACKS:-}"; for x in "${PP[@]}"; do [ -n "$x" ] && PACKS+=(--pack "$x"); done
+          python packaging/acceptance/installed_facts/fixtures.py installed-facts-fixtures "${PACKS[@]}"
+          FIX_SHA="$( (sha256sum installed-facts-fixtures/fixtures.json 2>/dev/null || shasum -a 256 installed-facts-fixtures/fixtures.json) | cut -d' ' -f1)"
+          set --
+          if [ -n "$FACTS_REPLAY" ]; then export AA_MODEL=replay AA_PYTHON="${KEY_PY:-}"; set -- "$@" --model-replay "$FACTS_REPLAY"; else export AA_MODEL=stub; fi
+          if [ -n "${PROD_MANIFEST:-}" ]; then set -- "$@" --build-manifest "$PROD_MANIFEST" --build-manifest-source "$PROD_MANIFEST_SOURCE"; fi
+          if [ -n "${FAULT_SIDECAR:-}" ]; then set -- "$@" --fault-sidecar "$FAULT_SIDECAR" --fault-build-id "$FAULT_BUILD_ID" --fault-build-manifest "$FAULT_MANIFEST"; fi
+          set -- "$@" --fixtures-sha256 "$FIX_SHA"
+          node packaging/acceptance/installed_facts/facts_ui.mjs --sidecar "$SIDECAR" --fixtures installed-facts-fixtures --out installed-facts-evidence --mode "$FACTS_MODE" --build-id "$FACTS_BUILD" "$@"
       - name: macOS - the same open-screen run in WebKit
         if: runner.os == 'macOS'
         shell: bash
@@ -475,6 +584,12 @@ jobs:
             approval_records_ui_result.json
             capture_ui_result.json
             capture-evidence/*.png
+            installed-facts-evidence/result.json
+            installed-facts-evidence/consistency.json
+            installed-facts-evidence/aria-sidekick-answer.txt
+            installed-facts-evidence/screens/*.png
+            installed-facts-evidence/axe-*.json
+            installed-facts-evidence/model-prompts-unrecognised.json
             approval_records_ui_webkit_result.json
             approval-records-evidence/*.png
             approval-records-webkit-evidence/*.png
@@ -489,6 +604,23 @@ jobs:
           if-no-files-found: warn
 
   # ── upgrade, with approvals in flight, from the last generally available release and from the newest published prerelease ─────────────
+      - name: Contract figures - a qualify run that did not qualify fails the job
+        if: always() && inputs.installed_facts_mode == 'qualify'
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json, sys
+          try:
+              v = json.load(open("installed-facts-evidence/result.json"))["verdict"]
+          except Exception as e:  # noqa: BLE001
+              sys.exit(f"no installed-facts result: {e}")
+          print("installed facts verdict:", v)
+          # CI runs every row but the live local-Qwen gate (HOST-GATE): the most it can say is QUALIFIED_EXCEPT_LIVE_GATE. The final
+          # qualification needs this AND the host runner's live gate.
+          parts = v[len("QUALIFIED_EXCEPT_"):].split("_AND_") if v.startswith("QUALIFIED_EXCEPT_") else []
+          ok = v == "QUALIFIED" or (bool(parts) and len(set(parts)) == len(parts) and set(parts) <= {"LIVE_GATE", "HOSTED_CHECKS"})
+          sys.exit(0 if ok else 1)
+          PY
   upgrade:
     name: upgrade ${{ matrix.variant.name }} from ${{ matrix.from }}
     strategy:

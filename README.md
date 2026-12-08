@@ -29,14 +29,14 @@ Needs Python 3.11+, [`uv`](https://docs.astral.sh/uv/) and `git`. No model key i
 
 ```bash
 git clone https://github.com/redevops-io/agentic-os && cd agentic-os
-git checkout v0.7.0                   # install from a tag; no ReDevOps package is published on PyPI
+git checkout v0.8.0                   # install from a tag; no ReDevOps package is published on PyPI
 uv sync                               # or: pip install -e .
 uv run agentic-os modules             # lists the 22 modules in modules.yaml (no network, no key)
 ```
 
 Next steps (need Docker and your own model endpoints): the container steps in [Quickstart](#quickstart) below, then
-`curl localhost:8080/health`. The 22-module output and the container steps were run at `v0.7.0` on 2026-12-05
-(macOS arm64; the containers on Linux arm64).
+`curl localhost:8080/health`. The 22-module output and the container steps were run at `v0.8.0` on 2026-12-06
+(macOS arm64, Docker Desktop).
 
 ## Evidence
 
@@ -136,6 +136,15 @@ Projects API.) On top of it the current product surface adds:
   approval → GovernedEnvelope → invoke (a governed capability, or a delegated Mission) → egress policy → audit.
   See [GOVERNED_AGENT_GATEWAY_IMPLEMENTATION_PLAN.md](GOVERNED_AGENT_GATEWAY_IMPLEMENTATION_PLAN.md); to connect a client, [docs/AGENT_GATEWAY_QUICKSTART.md](docs/AGENT_GATEWAY_QUICKSTART.md).
 
+### Answers from your documents
+
+Sidekick and connected agents answer from the folders a person registers. A contract figure is shown as current only when the
+validated decision for it permits that. Supported: standard agreements and their amendments, common changes to fees, rates, dates and
+obligations, statements of work and ordinary attachments, and values derived directly from them. Anything else is withheld with its
+reason (a condition not yet met, documents that disagree, a document not read completely, a model's reading that waits for a person, or
+a structure this version does not check), and the quoted text is still shown. An operator turns answers from documents off with
+`AGENTIC_OS_DOCUMENT_ANSWERS=0`. Details: [docs/CONTRACT_FACTS.md](docs/CONTRACT_FACTS.md).
+
 ## Architecture (overview diagram)
 
 Ownership of each concern (interfaces, persistence, authorization, model routing, retrieval, receipts) is in
@@ -174,7 +183,7 @@ Ownership of each concern (interfaces, persistence, authorization, model routing
 ## Quickstart
 
 ```bash
-git clone --branch v0.7.0 https://github.com/redevops-io/agentic-os && cd agentic-os
+git clone --branch v0.8.0 https://github.com/redevops-io/agentic-os && cd agentic-os
 cp .env.example .env          # set your model endpoints + (optional) premium keys
 make install                  # uv sync
 agentic-os modules            # list the module catalog
@@ -203,7 +212,7 @@ Or self-host just the **Projects + Sidekick** app (UI + API on one origin — ne
 
 ```bash
 # Not on PyPI: no ReDevOps package is published there. Install from a git tag (needs git on PATH):
-pip install 'agentic-os[projects] @ git+https://github.com/redevops-io/agentic-os.git@v0.7.0'   # add [office] for the productivity plane
+pip install 'agentic-os[projects] @ git+https://github.com/redevops-io/agentic-os.git@v0.8.0'   # add [office] for the productivity plane
 agentic-os-projects                   # serves the Projects UI + API on :8787
 # hosted reference: https://demo.redevops.io/projects  (a public demo; not verified here)
 ```

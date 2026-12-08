@@ -497,8 +497,8 @@ def test_an_unreadable_file_makes_every_fact_incomplete_never_an_old_value(w, mo
     assert all(f["status"] == "incomplete" for f in r["contract_facts"]["facts"])
 
 
-# ── the release gate: off for people unless set ─────────────────────────────────────────────────────────────────────────────────────
-def test_document_answers_are_off_by_default(tmp_path, monkeypatch):
+# ── on by default; the operator's kill switch turns it off ───────────────────────────────────────────────────────────────────────
+def test_the_operators_kill_switch_turns_document_answers_off(tmp_path, monkeypatch):
     w = DesktopWorld(tmp_path, monkeypatch, apps=True, env={"AGENTIC_OS_DOCUMENT_ANSWERS": "0"})
     w.register(w.folder("contracts", FAMILY))
     r = ask(w, Q_ALL)
@@ -507,7 +507,10 @@ def test_document_answers_are_off_by_default(tmp_path, monkeypatch):
     out = agent.invoke("knowledge.search", query=Q_ALL)
     assert out["output"]["passages"] == [] and "turned off" in out["note"]
     from agentic_os.knowledge.facts import document_answers_enabled
-    assert document_answers_enabled({}) is False and document_answers_enabled({"AGENTIC_OS_DOCUMENT_ANSWERS": "1"}) is True
+    assert document_answers_enabled({}) is True                                       # on by default (owner directive 2026-12-08)
+    for off in ("0", "false", "no", "off", " OFF "):                                    # the operator's kill switch
+        assert document_answers_enabled({"AGENTIC_OS_DOCUMENT_ANSWERS": off}) is False
+    assert document_answers_enabled({"AGENTIC_OS_DOCUMENT_ANSWERS": "1"}) is True
 
 
 def test_an_in_force_answer_carries_no_caveat_text_and_keeps_the_contracts_gaps_in_its_record(w):
@@ -705,3 +708,13 @@ def test_line_labels_records_and_every_consumer_follow_the_same_decision(tmp_pat
             assert mf["status"] == "in_force" and mf["value"] == "USD 16400"
     finally:
         c.close()
+
+
+def test_every_reply_with_contract_figures_says_what_is_supported_and_what_withheld_means(w):
+    from agentic_os.knowledge.facts import DOCUMENT_ANSWERS_SCOPE
+    w.register(w.folder("contracts", FAMILY))
+    r = ask(w, Q_ALL)
+    out = agent_search(agent_view(w), Q_ALL)
+    for reply in (r, out):
+        assert reply["contract_facts"]["scope"] == DOCUMENT_ANSWERS_SCOPE
+    assert "amendments" in DOCUMENT_ANSWERS_SCOPE["supported"] and "not an error" in DOCUMENT_ANSWERS_SCOPE["withheld"]

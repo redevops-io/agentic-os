@@ -6,7 +6,7 @@
     "binding": "c16a0582e60b728c4dad5b8f6439c901946ffd9664629306118733e4f84bc008",
     "candidate_ref": "reg:main_src-9cada784c346-1/a1.txt@273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa#1#pc250",
     "decision": "confirm",
-    "digest": "789cb5f1c8e15c2b117add3fe320c18dafac1cd0f5ed33b961b409b30eeb0a56",
+    "digest": "7965f3eee3e595c28b4c812ec1873e7c056faa1b82cbcb3feee74996a0157620",
     "documents": [
       "273cd1f81fffad071e0bbdb4977ba85c054833a782aa7319afe8c33f57a49eaa",
       "bd74304a574b7a657e835e92bb4758e731bfc2680f55ccb2613f4c78bdbfb5bc"
@@ -29,7 +29,7 @@
         }
       ]
     },
-    "resolution_version": "957dc870366e0cb503e3ccd2ed93d21e2fd6747126fda5ea0b29dd1cd3bdec01",
+    "resolution_version": "aa889c44c09c4f907ff2124f035ad7292165e8ffd769e3d9598e52e7e07c6e3a",
     "runtime": "handed_over",
     "schema": "agentic-os.fact-decision-record/v1",
     "slot_ref": "fam:41b73ebdda12d0d9abe5f54aad1bb2a84f5f7822baf2007a3e6a7af0bb8330c9#slot:monthly fee",

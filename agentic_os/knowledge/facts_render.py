@@ -71,7 +71,7 @@ class Rendered:
                 "facts": self.facts, "withheld_lines": list(self.withheld_lines), "added_by_app": self.added,
                 "added_locators": list(self.added_locators),
                 "status_override_prevented": self.override_prevented, "line_statuses": dict(self.statuses),
-                "unavailable": self.unavailable}
+                "unavailable": self.unavailable, "scope": dict(_scope())}
 
     def resolution(self) -> Dict[str, Any]:
         """The envelope (aos.resolution-response/v1), forwarded unchanged: reply ``resolution``."""
@@ -349,6 +349,11 @@ def person_confirmation_failures(presented: Any, ctx: Any, texts: Optional[Dict[
                 out[ref] = why if why in _WHY else "confirmation_mismatch"
                 break
     return out
+
+
+def _scope() -> Dict[str, str]:
+    from .facts import DOCUMENT_ANSWERS_SCOPE
+    return DOCUMENT_ANSWERS_SCOPE
 
 
 def unavailable(err: FactsUnavailable) -> Rendered:
