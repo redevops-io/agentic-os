@@ -19,8 +19,9 @@ Every consumer that shows document text renders that ``ResolvedContext`` with ``
 Sidekick's closest passages, ``knowledge.search`` for connected agents). Any failure fails closed: the consumer withholds the
 document lines and says why, it never shows them without their statuses.
 
-Document answers stay off for people until the integrated qualification passes (owner decisions D-A8 and 2026-12-06):
-:func:`document_answers_enabled` reads ``AGENTIC_OS_DOCUMENT_ANSWERS`` (``1`` turns them on, for qualification runs).
+Document answers are on for the supported scenarios (owner directive 2026-12-08); :func:`document_answers_enabled` reads the
+operator's kill switch ``AGENTIC_OS_DOCUMENT_ANSWERS`` (``0`` turns them off). This release has no model proposer (``PROPOSER`` is
+None): figures come from Context Runtime's rules only, and a model never proposes a reading for a person to confirm.
 """
 from __future__ import annotations
 
@@ -166,6 +167,11 @@ class FactsIndex:
         """Until the next complete pass this registration's facts are unavailable (a failed pass, or a document changed on disk)."""
         with self._lock:
             self._unread = (why,)
+
+    def unread(self) -> Tuple[str, ...]:
+        """The files of the last pass that were not read (empty: every document was read); a failed pass names itself here."""
+        with self._lock:
+            return tuple(self._unread)
 
     def fresh(self) -> bool:
         """Whether every document is as it was indexed (the store checks, and starts a re-index of a changed one)."""
@@ -343,6 +349,8 @@ def _reader_of(indexer: Any, readable: Sequence[Tuple[Any, str, str]]) -> Tuple[
             raise FactsUnavailable("not_indexed")
         if not fi.fresh():                                      # a document changed on disk: withheld until it is read again
             raise FactsUnavailable("not_processed")
+        if fi.unread():                                         # a file of this folder was not read (too large, unreadable): any of it may
+            raise FactsUnavailable("not_indexed")              # change a figure, so nothing of the folder's figures is resolved or quoted
         from .test_faults import active as _fault            # a fault-injection TEST build only; always None in a production build
         injected = _fault()
         if injected:

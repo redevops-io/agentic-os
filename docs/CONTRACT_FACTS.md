@@ -25,6 +25,22 @@ Unsupported or unusual structures abstain through the same safeguards: a figure 
 permits it. The operator's kill switch is `AGENTIC_OS_DOCUMENT_ANSWERS=0` (also `false`, `no`, `off`): Sidekick then says answers from
 documents are turned off, `knowledge.search` returns no passages, and the confirmation routes are refused.
 
+**In this release, model-assisted proposals are not enabled.** The desktop build has no model proposer (`facts.PROPOSER` is None):
+every figure comes from Context Runtime's rules, a model never proposes a reading, and so no figure waits for a person to confirm it.
+An authorized model endpoint still answers questions about the quoted passages; it never makes a figure current. The confirmation
+routes below exist, refuse every decision (there is no proposal to decide: `409 not_awaiting_confirmation`), and are covered by the
+library and UI tests with a fake proposer.
+
+**What is withheld rather than answered in this release:**
+
+* a change that waits for a condition, documents that disagree, and a value no document settles (the reason is given);
+* an amended-and-restated agreement whose restatement Context Runtime cannot validate (the figure is withheld, not guessed);
+* a folder in which a file was not read (too large, unreadable, or a reader stopped): the whole answer from that folder is withheld as
+  "a registered folder has not been read completely" (`not_indexed`), before any model call, because the unread file may change any of its
+  figures;
+* contract language the rules do not recognise: real-language coverage is still small in this release, so many figures in your own
+  agreements are quoted with their passages and withheld rather than stated as current.
+
 ## Where it happens
 
 | When | What | Where |

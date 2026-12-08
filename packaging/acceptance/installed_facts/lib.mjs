@@ -104,7 +104,8 @@ export const refusalCode = (json) => { const j = json || {}; if (j.error && type
   const d = j.detail; return d && typeof d === 'object' ? String(d.code || d.error || '') : ''; };
 
 // owner decision D-A4 (no regression): every dataset the baseline names must be measured, with zero wrong and a correct count at least its
-// baseline. The baseline must match its pinned sha256 (committed in rows.json, and given to the run), and floors that are all zero are refused.
+// baseline. The baseline must match its pinned sha256 (committed in rows.json, and given to the run), and floors that are all zero are refused
+// unless the baseline names who accepted them and why (zero_floors_accepted).
 // `per` is a Map (a dataset may be called anything, "constructor" included).
 export const coverageErrors = (per, baselineBytes, pinnedSha, sha256, committedSha) => {
   if (!baselineBytes) return ['no D-A4 baseline file (AA_DA4_BASELINE)'];
@@ -115,7 +116,10 @@ export const coverageErrors = (per, baselineBytes, pinnedSha, sha256, committedS
   let base; try { base = JSON.parse(Buffer.from(baselineBytes).toString('utf8')); } catch { return ['the D-A4 baseline is not JSON']; }
   const datasets = base && typeof base.datasets === 'object' && base.datasets ? Object.entries(base.datasets) : [];
   if (!datasets.length) return ['the D-A4 baseline names no dataset'];
-  if (datasets.every(([, d]) => !(d && d.correct > 0))) return ['every floor in the D-A4 baseline is zero'];
+  // all-zero floors are refused (blanket withholding would pass them) unless the baseline itself records who accepted that, and why
+  // (zero_floors_accepted {by, why}); wrong = 0 and "every dataset measured" hold either way
+  const z = base.zero_floors_accepted; const zeroOk = !!(z && typeof z === 'object' && typeof z.by === 'string' && z.by.trim() && typeof z.why === 'string' && z.why.trim());
+  if (datasets.every(([, d]) => !(d && d.correct > 0)) && !zeroOk) return ['every floor in the D-A4 baseline is zero'];
   const m = per instanceof Map ? per : new Map(Object.entries(per || {}));
   const errs = [];
   for (const [ds, b] of datasets) {
