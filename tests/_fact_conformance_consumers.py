@@ -52,32 +52,27 @@ def _value_of(rec: Dict[str, Any]) -> Any:
 
 
 def _render_view(response: Any, options: Dict[str, Any]) -> Dict[str, Any]:
+    """What render() presents: its fact records (Sidekick, closest passages, connected agents, records and exports all show these).
+    A case that names an approvals check (``confirmation_verifier``) stands in for the approvals layer; Context Runtime's source
+    verifier is stood in for the same way (the pack's wire cases carry synthetic document hashes, so no stored text re-grounds
+    them here; the source cases exercise the real verifier in context-runtime)."""
     from agentic_os.knowledge import facts_render
-    res = _resolution(response, options)
-    if res is None:
-        return {"current": {}}
-    out = facts_render.render(res, [], None, {}, "")
+    stand_in = "confirmation_verifier" in options and getattr(facts_render, "SOURCE_VERIFIER", None) is None
+    if stand_in:
+        facts_render.SOURCE_VERIFIER = lambda ev: True
+    try:
+        res = _resolution(response, options)
+        if res is None:
+            return {"current": {}}
+        out = facts_render.render(res, [], None, {}, "")
+    finally:
+        if stand_in:
+            facts_render.SOURCE_VERIFIER = None
     current = {r["slot_ref"]: _value_of(r) for r in out.facts
                if r.get("may_present_value_as_current") and r.get("value") not in (None, "")}
     withheld = {r["slot_ref"]: [x for x in (r.get("withheld_reason"), r.get("status")) if x] for r in out.facts
                 if r["slot_ref"] not in current}
     return {"current": current, "withheld": withheld}
-
-
-def _record_view(response: Any, options: Dict[str, Any]) -> Dict[str, Any]:
-    from agentic_os.knowledge import facts_render
-    res = _resolution(response, options)
-    if res is None:
-        return {"current": {}}
-    decided = facts_render.decisions(res.context, res.texts)
-    current = {}
-    for f in res.context.facts:
-        rec = facts_render.fact_record(f)
-        if f.slot.ref in decided:
-            continue
-        if rec.get("may_present_value_as_current") and rec.get("value") not in (None, ""):
-            current[rec["slot_ref"]] = rec["value"]
-    return {"current": current}
 
 
 #: Cases where agentic-os is deliberately stricter than the shared rule (accepted by the coordinator, 2026-12-07): it refuses
@@ -88,8 +83,8 @@ SURFACES: Dict[str, Callable[[Any, Dict[str, Any]], Dict[str, Any]]] = {
     "sidekick": _render_view,              # Sidekick with a model renders through the same render() (the model chooses lines only)
     "closest_passages": _render_view,
     "knowledge_search": _render_view,      # connected agents
-    "records": _record_view,
-    "exports": _record_view,
+    "records": _render_view,               # render()'s fact records are the records and the export rows
+    "exports": _render_view,
 }
 
 
