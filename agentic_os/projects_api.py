@@ -1446,8 +1446,8 @@ def _knowledge_reply(context: Any, text: str, ctx: Dict[str, Any], provider: Any
 
     Every line shown carries the status Context Runtime resolved for the contract fact it states, over the person's own reader scope
     (agentic_os/knowledge/facts.py, rendered by agentic_os/knowledge/facts_render.py): a value later documents replaced is never shown as
-    current, a line of an incompletely read contract is withheld. Document answers are off unless AGENTIC_OS_DOCUMENT_ANSWERS is set
-    (owner decision: they stay off for people until their qualification passes)."""
+    current, a line of an incompletely read contract is withheld. Document answers are on; AGENTIC_OS_DOCUMENT_ANSWERS=0 is the
+    operator's kill switch (agentic_os/knowledge/facts.py document_answers_enabled)."""
     authority = context.authority() if context is not None else None
     if authority is None:
         return None

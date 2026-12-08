@@ -7,6 +7,72 @@
    "reason": "desktop has a single person (local-owner); hosted-only check",
    "owner": "coordinator",
    "covered_by": "the hosted qualification run (a second, non-owner person is refused by the decision route there)"
+  },
+  {
+   "id": "R-gen-unread-unreachable",
+   "reason": "release build has no model proposer; confirmation lifecycle covered by library/UI tests with a fake proposer",
+   "owner": "coordinator (2026-12-08 ship directive)",
+   "evidence": "agentic_os.knowledge.facts.PROPOSER is None in this release (rules only); the run measures it (an authorized endpoint still gives model_not_used). Lifecycle: tests/test_fact_confirmation_lifecycle.py, tests/test_fact_confirmation_api.py (fake proposer), Projects UI v0.5.8 tests."
+  },
+  {
+   "id": "R-gen-unread-propose",
+   "reason": "release build has no model proposer; confirmation lifecycle covered by library/UI tests with a fake proposer",
+   "owner": "coordinator (2026-12-08 ship directive)",
+   "evidence": "agentic_os.knowledge.facts.PROPOSER is None in this release (rules only); the run measures it (an authorized endpoint still gives model_not_used). Lifecycle: tests/test_fact_confirmation_lifecycle.py, tests/test_fact_confirmation_api.py (fake proposer), Projects UI v0.5.8 tests."
+  },
+  {
+   "id": "V-proposal",
+   "reason": "release build has no model proposer; confirmation lifecycle covered by library/UI tests with a fake proposer",
+   "owner": "coordinator (2026-12-08 ship directive)",
+   "evidence": "agentic_os.knowledge.facts.PROPOSER is None in this release (rules only); the run measures it (an authorized endpoint still gives model_not_used). Lifecycle: tests/test_fact_confirmation_lifecycle.py, tests/test_fact_confirmation_api.py (fake proposer), Projects UI v0.5.8 tests."
+  },
+  {
+   "id": "C-review",
+   "reason": "release build has no model proposer; confirmation lifecycle covered by library/UI tests with a fake proposer",
+   "owner": "coordinator (2026-12-08 ship directive)",
+   "evidence": "agentic_os.knowledge.facts.PROPOSER is None in this release (rules only); the run measures it (an authorized endpoint still gives model_not_used). Lifecycle: tests/test_fact_confirmation_lifecycle.py, tests/test_fact_confirmation_api.py (fake proposer), Projects UI v0.5.8 tests."
+  },
+  {
+   "id": "C-stale",
+   "reason": "release build has no model proposer; confirmation lifecycle covered by library/UI tests with a fake proposer",
+   "owner": "coordinator (2026-12-08 ship directive)",
+   "evidence": "agentic_os.knowledge.facts.PROPOSER is None in this release (rules only); the run measures it (an authorized endpoint still gives model_not_used). Lifecycle: tests/test_fact_confirmation_lifecycle.py, tests/test_fact_confirmation_api.py (fake proposer), Projects UI v0.5.8 tests."
+  },
+  {
+   "id": "C-confirm",
+   "reason": "release build has no model proposer; confirmation lifecycle covered by library/UI tests with a fake proposer",
+   "owner": "coordinator (2026-12-08 ship directive)",
+   "evidence": "agentic_os.knowledge.facts.PROPOSER is None in this release (rules only); the run measures it (an authorized endpoint still gives model_not_used). Lifecycle: tests/test_fact_confirmation_lifecycle.py, tests/test_fact_confirmation_api.py (fake proposer), Projects UI v0.5.8 tests."
+  },
+  {
+   "id": "C-reject",
+   "reason": "release build has no model proposer; confirmation lifecycle covered by library/UI tests with a fake proposer",
+   "owner": "coordinator (2026-12-08 ship directive)",
+   "evidence": "agentic_os.knowledge.facts.PROPOSER is None in this release (rules only); the run measures it (an authorized endpoint still gives model_not_used). Lifecycle: tests/test_fact_confirmation_lifecycle.py, tests/test_fact_confirmation_api.py (fake proposer), Projects UI v0.5.8 tests."
+  },
+  {
+   "id": "C-concurrent",
+   "reason": "release build has no model proposer; confirmation lifecycle covered by library/UI tests with a fake proposer",
+   "owner": "coordinator (2026-12-08 ship directive)",
+   "evidence": "agentic_os.knowledge.facts.PROPOSER is None in this release (rules only); the run measures it (an authorized endpoint still gives model_not_used). Lifecycle: tests/test_fact_confirmation_lifecycle.py, tests/test_fact_confirmation_api.py (fake proposer), Projects UI v0.5.8 tests."
+  },
+  {
+   "id": "C-invalidate",
+   "reason": "release build has no model proposer; confirmation lifecycle covered by library/UI tests with a fake proposer",
+   "owner": "coordinator (2026-12-08 ship directive)",
+   "evidence": "agentic_os.knowledge.facts.PROPOSER is None in this release (rules only); the run measures it (an authorized endpoint still gives model_not_used). Lifecycle: tests/test_fact_confirmation_lifecycle.py, tests/test_fact_confirmation_api.py (fake proposer), Projects UI v0.5.8 tests."
+  },
+  {
+   "id": "C-invalidate-consumers",
+   "reason": "release build has no model proposer; confirmation lifecycle covered by library/UI tests with a fake proposer",
+   "owner": "coordinator (2026-12-08 ship directive)",
+   "evidence": "agentic_os.knowledge.facts.PROPOSER is None in this release (rules only); the run measures it (an authorized endpoint still gives model_not_used). Lifecycle: tests/test_fact_confirmation_lifecycle.py, tests/test_fact_confirmation_api.py (fake proposer), Projects UI v0.5.8 tests."
+  },
+  {
+   "id": "P-confirmations",
+   "reason": "release build has no model proposer; confirmation lifecycle covered by library/UI tests with a fake proposer",
+   "owner": "coordinator (2026-12-08 ship directive)",
+   "evidence": "agentic_os.knowledge.facts.PROPOSER is None in this release (rules only); the run measures it (an authorized endpoint still gives model_not_used). Lifecycle: tests/test_fact_confirmation_lifecycle.py, tests/test_fact_confirmation_api.py (fake proposer), Projects UI v0.5.8 tests."
   }
  ]
 }

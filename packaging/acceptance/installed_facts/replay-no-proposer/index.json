@@ -1,0 +1,11 @@
+{
+ "model": "Qwen3.6-35B-A3B",
+ "key_function": "context_runtime.contracts.relations:request_key",
+ "model_root": "Qwen/Qwen3.8-27B-FP8",
+ "artifact_digest": "unpinned:Qwen/Qwen3.8-27B-FP8@vllm-0.34.0-b8f61f4b",
+ "model_revision": "vllm-0.34.0-b8f61f4b",
+ "source_run": "none: this release has no model proposer (agentic_os.knowledge.facts.PROPOSER is None), so the installed app sends Context Runtime no reading request; the model is the served name of the approved endpoint; its root, revision and artifact are those of the P5 recorded answers (context-runtime eval/recorded/p5_er01_dev)",
+ "no_reading_requests": true,
+ "records": {},
+ "manifest_sha256": "6eda31712a3c1c3fd90497b269e63732bf77e8c800dff69165d5ae98a8247a20"
+}

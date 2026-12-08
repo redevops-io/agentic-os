@@ -1,0 +1,23 @@
+{
+ "schema": "d-a4-baseline/v1",
+ "recorded_at": "2026-12-08",
+ "rule": "owner D-A4: no regression - per dataset correct >= baseline, wrong = 0",
+ "heads": {
+  "runtime-contracts": "v0.3.20 = 2066732a99b6a88a40a14c659d3d44f71b5a9ca5",
+  "context-runtime": "v0.7.1 = a5169ba8 (context_runtime/contracts identical to cdc95f05, P5's baseline head)"
+ },
+ "procedure": "context-runtime eval/corpus_cases_eval.py (rules only, --p5 off: this release has no model proposer) and eval/corpus_cases_score.py over the public functional pack L13-L18 laid out one family per case (the fixture folders fixtures.py writes), as_of from each question; frozen clock (no clock injected: the resolver's fixed epoch)",
+ "datasets": {
+  "public": {
+   "correct": 0,
+   "wrong": 0,
+   "withheld": 5,
+   "abstain_ok": 1
+  }
+ },
+ "zero_floors_accepted": {
+  "by": "coordinator (2026-12-08 ship directive)",
+  "why": "real-language contract-figure coverage is ~0 in this release (disclosed); no-regression is enforced on wrong=0 and on the S rows' positive answers"
+ },
+ "library_gate": "P5's baseline (the P5 D-A4 baseline record, sha256 0d88e386...7533, kept with the qualification evidence) stays the library gate; its contracts code is unchanged at v0.7.1 and independent v1.1 re-run at v0.7.1 gives the same 0/0/123/19"
+}
