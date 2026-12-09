@@ -181,6 +181,14 @@ class FactsUnavailable(Exception):
         "error": "the contract facts of your documents could not be resolved",
     }
 
+    #: what the person does about it, where the words above do not already say so (a changed document is read again by itself:
+    #: ``fts_store.ensure_fresh`` starts that when the answer finds the change); "" when there is nothing to do but look at the document
+    RECOVERY = {
+        "not_processed": "The app reads the changed document again by itself; nothing else is needed.",
+        "timeout": "Ask again.",
+        "not_indexed": "Fix the files that were not read, or remove them from their folders; then ask again.",
+    }
+
     def __init__(self, reason: str) -> None:
         self.reason = reason if reason in self.WORDS else "error"
         super().__init__(self.WORDS[self.reason])

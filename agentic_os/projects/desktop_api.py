@@ -125,7 +125,6 @@ def mount(app: Any, *, center: Optional[ApprovalCenter], pending: Optional[Any] 
         def _connect(request: Request, body: Dict[str, Any] = Body(default={})) -> Dict[str, Any]:
             require_local_person(request)
             from agentic_os import local_agents as L  # noqa: PLC0415
-            store = agents
             name, grants, days, client = body.get("name"), body.get("grants"), body.get("days", L.DEFAULT_DAYS), body.get("client", "generic")
             if (set(body) - {"name", "grants", "days", "client"} or not isinstance(name, str) or not isinstance(grants, list)
                     or not all(isinstance(g, str) for g in grants) or isinstance(days, bool) or not isinstance(days, (int, float))
@@ -135,7 +134,10 @@ def mount(app: Any, *, center: Optional[ApprovalCenter], pending: Optional[Any] 
                 made = L.connect_agent(name, grants=grants, client=client, days=days, allowed=tuple(grantable()))
             except L.LocalAgentError as e:
                 raise HTTPException(422, {"error": "invalid", "detail": str(e)}) from None
-            made["mcp_server"] = L.mcp_server_config(made["token_file"], str(store.dir))
+            except L.ConnectFailed as e:
+                # what was stored is taken back, or the sentence says the agent may still be connected and how to disconnect it
+                raise HTTPException(500, {"error": "connect_failed", "detail": str(e), "may_be_connected": e.may_be_connected,
+                                          **({"agent_id": e.agent_id} if e.may_be_connected else {})}) from None
             return made
         changing("POST /api/local-agents", "desktop.connect_agent")
 

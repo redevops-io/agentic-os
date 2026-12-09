@@ -178,6 +178,13 @@ through the same pass; Context Runtime's indexer re-reads only the changed docum
 version: a new snapshot gives new decisions, and confirmations are re-verified. An edited document is never answered from its old
 text.
 
+While it is withheld, the reply says so in words and says what to do: `contract_facts_withheld` (Sidekick) and `withheld`
+(`knowledge.search`) carry the `reason`, its `words` (`FactsUnavailable.WORDS`) and the `recovery` (`FactsUnavailable.RECOVERY`), and the
+reply text states both. For a changed document the recovery is that the app reads it again by itself; after a `timeout` it is to ask again;
+for unread files it is to fix them or remove them from their folders. These replies carry no envelope (`resolution` is null), so a screen
+takes the reason from these members; Projects UI 0.5.10 shows the words on the card and in the answer
+(`tests/fixtures/reply_shapes/sidekick_reply_withheld_*.json` are the golden replies).
+
 ## Signed confirmations
 
 `binding_of` is a public recipe, so a producer could recompute a binding over altered evidence. The approvals layer therefore signs

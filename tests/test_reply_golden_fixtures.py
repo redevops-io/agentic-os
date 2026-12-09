@@ -158,3 +158,37 @@ def test_the_golden_replies_are_what_the_real_routes_return(w):
     assert set(export.json()) == EXPORT_MEMBERS
     _check("export", export.json())
     assert facts.document_answers_enabled()
+
+
+def test_the_golden_replies_withheld_before_any_check_say_the_reason_and_what_to_do(w, monkeypatch):
+    """The reply the person gets when every figure is withheld before any is checked: a document changed on disk (the real path), and the
+    fault-injection build's timeout. Both carry no envelope (``resolution`` is null), so a screen must take the reason from
+    ``contract_facts_withheld`` (its words and recovery), not from an envelope check (the Projects UI's P3b tests read these files)."""
+    import sys
+    import types
+    from agentic_os.knowledge import test_faults
+    (w.dir / "a1.txt").write_text(am(SENTENCE).replace("Monthly Fee", "Monthly Fee (as amended)"), encoding="utf-8")
+    r = w.post("/api/sidekick", {"ctx": {"project": "main"}, "text": Q})
+    assert r.status_code == 200, r.text[:500]
+    side = r.json()
+    assert side["resolution"] is None and side["contract_facts_withheld"]["reason"] == "not_processed", side.get("contract_facts_withheld")
+    held = side["contract_facts_withheld"]
+    assert held["words"] in side["text"] and held["recovery"] and held["recovery"] in side["text"]
+    _check("sidekick_reply_withheld_not_processed", side)
+
+    mod = types.ModuleType("agentic_os.knowledge._test_build")
+    mod.ENABLED = True
+    monkeypatch.setitem(sys.modules, "agentic_os.knowledge._test_build", mod)
+    import time as _t
+    for _ in range(100):                                                 # the changed document is read again in the background first
+        if w.post("/api/sidekick", {"ctx": {"project": "main"}, "text": Q}).json().get("contract_facts_withheld") is None:
+            break
+        _t.sleep(0.1)
+    test_faults.set_faults(["timeout"])
+    try:
+        side = w.post("/api/sidekick", {"ctx": {"project": "main"}, "text": Q}).json()
+    finally:
+        test_faults.set_faults([])
+    assert side["resolution"] is None and side["contract_facts_withheld"]["reason"] == "timeout"
+    assert side["contract_facts_withheld"]["recovery"] == "Ask again." and "Ask again." in side["text"]
+    _check("sidekick_reply_withheld_timeout", side)

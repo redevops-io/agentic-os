@@ -169,6 +169,24 @@ def test_a_revocation_holds_from_the_next_request(app):
     assert call(app["url"] + "/api/agent-gateway/capabilities/projects.list/invoke", token=token, method="POST", body={})[0] == 401
 
 
+def test_an_agent_whose_record_was_lost_is_nobody_though_its_token_file_and_authority_remain(app):
+    """A connect whose agents.json record is overwritten by a concurrent write (two processes writing the file at once) leaves its token
+    file and its authority envelope behind. Neither admits anything: a token authenticates only through an active record with its
+    hash (the capability gate and the gateway both ask LocalAgentStore.verify), and authorization reads the active record's grants."""
+    from agentic_os import local_agents as L
+    out = connect_agent("lost to a concurrent write", grants=["projects.read"], env=app["env"])
+    aid, path = out["agent"]["id"], Path(out["token_file"])
+    token = path.read_text().strip()
+    assert call(app["url"] + "/api/agent-gateway/capabilities", token=token)[0] == 200
+    store = app["agents"]
+    with L._store_lock(store.dir):                                       # what the other writer's save leaves: every record but this one
+        store._save([r for r in store._load() if r.id != aid])
+    assert path.exists() and not L._authority_revoked(aid, app["env"]["AGENTIC_OS_AUTHORITY_DB"])   # the orphan's material is all there
+    assert all(r.id != aid for r in store.list()) and store.verify(token, touch=False) is None
+    assert call(app["url"] + "/api/agent-gateway/capabilities", token=token)[0] == 401
+    assert call(app["url"] + "/api/agent-gateway/capabilities/projects.list/invoke", token=token, method="POST", body={})[0] == 401
+
+
 def test_a_token_without_an_authority_envelope_is_admitted_to_the_gateway_and_then_denied_every_call(app):
     """The production profile runs the gateway fail-closed: a credential alone (no envelope, or an expired or revoked one) does nothing."""
     rec, path = app["agents"].connect("credential only")                 # the store alone: no authority was issued
