@@ -566,6 +566,97 @@ def test_every_skip_reason_a_person_can_meet_has_words():
     assert set(SKIP_REASONS) - set(FtsStore.QUIET_SKIPS) <= set(UNREAD_WHY)
 
 
+# ── decision B1: the unit of withholding passages is the registration; contract facts stay withheld over the whole scope ──────────
+GULLS = "The lighthouse keeper logs seventeen gulls every morning.\n"
+
+
+def _skip_scans(monkeypatch, names=("Z9_Scan.txt",)):
+    from agentic_os.knowledge import fts_store
+    from agentic_os.knowledge.extract import ExtractResult
+    real = fts_store.FtsStore._extract
+
+    def skipping(self, full, ext, budget=None):
+        return ExtractResult("skipped", "no_text_layer") if full.endswith(names) else real(self, full, ext, budget)
+    monkeypatch.setattr(fts_store.FtsStore, "_extract", skipping)
+
+
+def test_a_folder_read_in_full_is_quoted_while_a_folder_with_an_unread_file_is_withheld_and_every_figure_too(w, monkeypatch):
+    """The two-folder reproduction (acceptance 2026-12-09): one unreadable file must not switch off every document answer. The clean
+    folder is quoted; the folder with the unread file quotes nothing (even its readable files); every contract figure is withheld, in
+    every folder, and the reply says so in words that are true here."""
+    _skip_scans(monkeypatch)
+    w.register(w.folder("notes", {"probe.txt": GULLS}))
+    w.register(w.folder("contracts", {"B0_Master_Services_Agreement.txt": MSA, "A1_Amendment_No_1.txt": A1}))
+    w.register(w.folder("scans", {"gulls-copy.txt": GULLS, "Z9_Scan.txt": "scan"}))
+    r = ask(w, "how many gulls does the lighthouse keeper log")
+    assert "contract_facts_withheld" not in r
+    assert [c["source"] for c in r["citations"]] and all(c["source"].startswith("notes") for c in r["citations"])
+    assert any("seventeen gulls" in c["passage"] for c in r["citations"])
+    assert r["contract_facts_partial"]["unread"] == [{"folder": "scans (this session only)", "file": "Z9_Scan.txt", "why": "no_text_layer",
+                                                       "why_words": "it is scanned (no text layer)"}]
+    assert [q["folder"] for q in r["contract_facts_partial"]["quoted"]] == ["notes (this session only)"]
+    text = r["text"]
+    assert "Not read in scans (this session only): Z9_Scan.txt (it is scanned (no text layer))." in text
+    assert "nothing from that folder is quoted until the file is fixed or removed from the folder" in text
+    assert "Every contract figure is withheld, in every folder, until Z9_Scan.txt is fixed or removed" in text
+    assert "could amend a contract in another folder" in text and "nothing is quoted" not in text
+    # every contract figure withheld, also from the folder read in full: no fact, no decision, no envelope, no status line, no figure
+    fee = ask(w, "What Monthly Fee applies under the Master Services Agreement?")
+    dumped = json.dumps(fee)
+    assert "47200" not in dumped and "16400" not in dumped
+    assert not (fee.get("contract_facts") or {}).get("facts") and fee.get("resolution") is None
+    assert (fee.get("verdict") or {}).get("withheld_all") == "not_indexed"
+    assert not any(c.get("source", "").startswith("scans") for c in fee.get("citations") or [])
+    assert not any(c.get("line_status") or c.get("added_by_app") for c in fee.get("citations") or [])
+
+
+def test_an_agent_sees_which_folders_were_quoted_and_which_were_withheld_with_their_unread_files(w, monkeypatch):
+    _skip_scans(monkeypatch)
+    w.register(w.folder("notes", {"probe.txt": GULLS}))
+    w.register(w.folder("scans", {"gulls-copy.txt": GULLS, "Z9_Scan.txt": "scan"}))
+    out = agent_search(agent_view(w), "lighthouse keeper gulls")
+    assert out["passages"] and all(p["source"].startswith("notes") for p in out["passages"])
+    wh = out["withheld"]
+    assert wh["reason"] == "not_indexed" and [q["folder"] for q in wh["quoted"]] == ["notes (this session only)"]
+    assert [u["file"] for u in wh["unread"]] == ["Z9_Scan.txt"] and "Every contract figure is withheld" in wh["recovery"]
+    assert out["facts"] == [] and out["resolution"] is None
+
+
+def test_two_folders_with_unread_files_are_named_as_those_folders(w, monkeypatch):
+    _skip_scans(monkeypatch, ("Z9_Scan.txt", "Y8_Scan.txt"))
+    w.register(w.folder("notes", {"probe.txt": GULLS}))
+    w.register(w.folder("scans", {"Z9_Scan.txt": "scan"}))
+    w.register(w.folder("more scans", {"Y8_Scan.txt": "scan"}))
+    text = ask(w, "how many gulls does the lighthouse keeper log")["text"]
+    assert "nothing from those folders is quoted until those files are fixed or removed from their folders" in text and "that folder" not in text
+    assert "until Z9_Scan.txt and Y8_Scan.txt are fixed or removed" in text or "until Y8_Scan.txt and Z9_Scan.txt are fixed or removed" in text
+
+
+def test_control_with_no_unread_file_facts_flow_as_before_across_folders(w):
+    """Control: no registration has an unread file, so nothing changes: figures resolve and are shown, and no partial note is added."""
+    w.register(w.folder("notes", {"probe.txt": GULLS}))
+    w.register(w.folder("contracts", {"B0_Master_Services_Agreement.txt": MSA, "A1_Amendment_No_1.txt": A1}))
+    r = ask(w, "What Monthly Fee applies under the Master Services Agreement?")
+    assert "contract_facts_partial" not in r and "contract_facts_withheld" not in r
+    assert (r.get("contract_facts") or {}).get("facts") and r.get("resolution") is not None
+    assert (r.get("verdict") or {}).get("withheld_all") is None
+    assert "Every contract figure is withheld" not in r["text"]
+
+
+def test_the_unread_sentences_say_that_folder_only_for_one_folder_and_the_figures_line_only_when_others_are_quoted():
+    from agentic_os.knowledge.facts import UNREAD_RECOVERY, unread_sentences
+    one = [{"folder": "scans", "file": "a.pdf", "why_words": "x"}]
+    assert unread_sentences([], quoted=True) == []
+    assert unread_sentences(one, quoted=False) == ["Not read in scans: a.pdf (x).", UNREAD_RECOVERY]
+    two_files = one + [{"folder": "scans", "file": "b.pdf", "why_words": "y"}]
+    s = " ".join(unread_sentences(two_files, quoted=True))
+    assert "nothing from that folder is quoted until those files are fixed or removed from the folder" in s and "until a.pdf and b.pdf are fixed" in s
+    two_folders = one + [{"folder": "old", "file": "c.pdf", "why_words": "z"}]
+    s = " ".join(unread_sentences(two_folders, quoted=False))
+    assert "those folders" in s and "that folder" not in s and "Every contract figure" not in s
+    assert "Every contract figure is withheld, in every folder, until a.pdf is fixed or removed" in " ".join(unread_sentences(one, quoted=True))
+
+
 # ── on by default; the operator's kill switch turns it off ───────────────────────────────────────────────────────────────────────
 def test_the_operators_kill_switch_turns_document_answers_off(tmp_path, monkeypatch):
     w = DesktopWorld(tmp_path, monkeypatch, apps=True, env={"AGENTIC_OS_DOCUMENT_ANSWERS": "0"})

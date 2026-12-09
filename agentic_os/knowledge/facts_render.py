@@ -57,6 +57,8 @@ class Rendered:
     statuses: Dict[str, int] = field(default_factory=dict)       # line status -> count of shown lines
     all_withheld: bool = False
     unavailable: str = ""
+    #: registrations with a file that was not read (Resolution.withheld_for): nothing of theirs is quoted, and no contract fact is shown
+    facts_withheld_for: List[str] = field(default_factory=list)
 
     def summary(self) -> Dict[str, Any]:
         ctx = self.context or {}
@@ -71,7 +73,8 @@ class Rendered:
                 "facts": self.facts, "withheld_lines": list(self.withheld_lines), "added_by_app": self.added,
                 "added_locators": list(self.added_locators),
                 "status_override_prevented": self.override_prevented, "line_statuses": dict(self.statuses),
-                "unavailable": self.unavailable, "scope": dict(_scope())}
+                "unavailable": self.unavailable, "scope": dict(_scope()),
+                **({"facts_withheld": {"reason": "not_indexed", "registrations": list(self.facts_withheld_for)}} if self.facts_withheld_for else {})}
 
     def resolution(self) -> Dict[str, Any]:
         """The envelope (aos.resolution-response/v1), forwarded unchanged: reply ``resolution``."""
@@ -384,14 +387,21 @@ def render(resolution: Resolution, passages: Sequence[Any], shown: Optional[Dict
     envelope = resolution.envelope
     if not getattr(resolution, "from_response", False):        # every surface goes through facts.from_response: nothing else renders
         presented = decision_adapter.Presented("malformed", {}, envelope if isinstance(envelope, dict) else None)
-    out = Rendered(context=ctx.to_dict() if ctx is not None else None, envelope=envelope,
-                   verdicts=(presented.public() if presented is not None else None))
+    held = tuple(getattr(resolution, "withheld_for", ()) or ())
+    if held:
+        # a file of another registration was not read: it could amend any contract of the scope, so no fact is shown (no envelope, no
+        # decision, no figure, no status line); passages of the registrations read in full are quoted, each line that states a fact withheld
+        passages = [p for p in passages if getattr(p, "registration_id", "") not in held]
+        out = Rendered(verdicts={"withheld_all": "not_indexed", "facts": {}}, facts_withheld_for=list(held))
+    else:
+        out = Rendered(context=ctx.to_dict() if ctx is not None else None, envelope=envelope,
+                       verdicts=(presented.public() if presented is not None else None))
     as_of = ctx.as_of if ctx is not None else ""
     if ctx is None or presented is None or presented.withheld_all:
         why = (presented.withheld_all if presented is not None else "unsupported_version") or "malformed"
         out.all_withheld, out.unavailable = True, why
         out.fact_lines = [UNAVAILABLE_WITHHELD.format(why=WITHHELD_ALL_WORDS.get(why, why))]
-        for f in (ctx.facts if ctx is not None else ()):
+        for f in (ctx.facts if ctx is not None and not held else ()):
             out.facts.append(fact_record(f, None, WITHHELD_ALL_WORDS.get(why, why)))
         return out
     stale = person_confirmation_failures(presented, ctx, resolution.texts, getattr(resolution, "confirmation_verifier", None))
@@ -431,8 +441,8 @@ def render(resolution: Resolution, passages: Sequence[Any], shown: Optional[Dict
                 hits = [(slot, ref) for x, y, slot, ref in doc_spans if x < rng[1] and rng[0] < y]
             else:                                               # a line that cannot be placed: judged by every fact its passage states
                 hits = [(slot, ref) for x, y, slot, ref in doc_spans if x < p.end and p.start < y]
-            labels = []
-            for slot, ref in dict.fromkeys(hits):
+            labels: Optional[list] = None if (held and hits) else []   # every fact withheld: a line that states one is not shown
+            for slot, ref in (dict.fromkeys(hits) if labels is not None else ()):
                 v = presented.verdict(slot)
                 label = v.label_of(ref) if v is not None else None
                 f = ctx.fact(slot)
@@ -476,6 +486,10 @@ def render(resolution: Resolution, passages: Sequence[Any], shown: Optional[Dict
             d["line_status"] = statuses
         out.citations.append(d)
     out.all_withheld = total_lines > 0 and len(out.withheld_lines) == total_lines
+    if held:                                                    # no fact, no fact sentence, no clause added by the app
+        if out.all_withheld:
+            out.unavailable = "not_indexed"
+        return out
 
     qwords = {w for w in _WORDS.findall((question or "").casefold()) if len(w) >= 4}
 
@@ -547,10 +561,34 @@ def resolve_and_render(indexer: Any, readable: Sequence[Tuple[Any, str, str, str
     try:
         res = facts.resolve(indexer, [(s, p, i) for s, p, i, _n in readable], question, passages)
     except FactsUnavailable as e:
-        return None, unavailable(e)
+        res = _read_in_full_only(indexer, readable, question, passages, e)
+        if res is None:
+            return None, unavailable(e)
     names = {}
     for _s, pid, sid, name in readable:
         fi = indexer.facts_of(pid, sid) if hasattr(indexer, "facts_of") else None
         if fi is not None:
             names[fi.registration_id] = (sid, name)
     return res, render(res, passages, shown, names, question)
+
+
+def _read_in_full_only(indexer: Any, readable: Sequence[Tuple[Any, str, str, str]], question: str, passages: Sequence[Any],
+                       err: FactsUnavailable) -> Optional[Resolution]:
+    """When the scope failed only because some registrations have a file that was not read: the resolution of the registrations read in
+    full, marked ``withheld_for`` the others (their passages are not quoted and no fact is shown, see :func:`render`). None otherwise (the
+    whole answer stays withheld): another reason, no registration read in full, no passage of one, or the smaller scope fails too."""
+    from dataclasses import replace
+    from . import facts
+    if err.reason != "not_indexed":
+        return None
+    clean, held, held_ids = facts.split_unread(indexer, readable)
+    if not held or not clean:
+        return None
+    kept = [p for p in passages if getattr(p, "registration_id", "") not in set(held_ids)]
+    if not kept:
+        return None
+    try:
+        res = facts.resolve(indexer, [(s, p, i) for s, p, i, _n in clean], question, kept)
+    except FactsUnavailable:
+        return None
+    return replace(res, withheld_for=tuple(held_ids))

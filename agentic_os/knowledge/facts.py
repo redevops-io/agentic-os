@@ -104,6 +104,52 @@ UNREAD_RECOVERY = ("A file that was not read could change a figure (it could be 
                    "until the file is fixed or removed from the folder; then ask again.")
 
 
+def _names(items: Sequence[str]) -> str:
+    items = list(items)
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
+
+
+def unread_sentences(unread: Sequence[Dict[str, str]], quoted: bool) -> List[str]:
+    """What a person is told about files that were not read, true in every case: each file with its folder and why; then what is not
+    quoted ("that folder" only when exactly one folder has such a file) and how to recover; and, when ``quoted`` (passages ARE quoted
+    from other folders, read in full), that every contract figure is withheld until those files are fixed or removed."""
+    if not unread:
+        return []
+    out = [f"Not read in {u['folder']}: {u['file']} ({u['why_words']})." for u in unread]
+    folders = list(dict.fromkeys(u["folder"] for u in unread))
+    files = list(dict.fromkeys(u["file"] for u in unread))
+    if len(folders) == 1 and len(files) == 1:
+        out.append(UNREAD_RECOVERY)
+    elif len(folders) == 1:
+        out.append("A file that was not read could change a figure (it could be an amendment), so nothing from that folder is quoted "
+                   "until those files are fixed or removed from the folder; then ask again.")
+    else:
+        out.append("A file that was not read could change a figure (it could be an amendment), so nothing from those folders is quoted "
+                   "until those files are fixed or removed from their folders; then ask again.")
+    if quoted:
+        out.append(f"The passages quoted come only from folders that were read in full. Every contract figure is withheld, in every "
+                   f"folder, until {_names(files)} {'is' if len(files) == 1 else 'are'} fixed or removed: a file that was not read could amend "
+                   f"a contract in another folder.")
+    return out
+
+
+def split_unread(indexer: Any, readable: Sequence[Tuple[Any, ...]]) -> Tuple[List[Tuple[Any, ...]], List[Tuple[Any, ...]], List[str]]:
+    """``readable`` split into the registrations read in full and those with a file that was not read, and the registration ids of the
+    latter. A registration with no facts index counts as read in full here (resolving it then fails closed as before)."""
+    clean: List[Tuple[Any, ...]] = []
+    held: List[Tuple[Any, ...]] = []
+    ids: List[str] = []
+    facts_of = getattr(indexer, "facts_of", None)
+    for r in readable:
+        fi = facts_of(r[1], r[2]) if callable(facts_of) else None
+        if fi is not None and fi.unread():
+            held.append(r)
+            ids.append(fi.registration_id)
+        else:
+            clean.append(r)
+    return clean, held, ids
+
+
 def unread_in(indexer: Any, readable: Sequence[Tuple[Any, ...]], limit: int = 20) -> List[Dict[str, str]]:
     """The files of the reader's registrations that were not read: ``{"folder", "file", "why", "why_words"}`` each (at most ``limit``).
     ``readable`` as ``reader_registrations_for_person``/``_for_agent`` return it; a registration with no facts index is skipped."""
@@ -283,6 +329,9 @@ class Resolution:
     from_response: bool = False
     #: the approvals check a caller handed to :func:`from_response` (None: the app's own confirmation backend)
     confirmation_verifier: Any = None
+    #: registrations of the reader scope with a file that was not read: none of their passages is quoted, and because such a file could
+    #: amend a contract in another folder, every contract fact of this resolution is withheld (the resolution covers the others only)
+    withheld_for: Tuple[str, ...] = ()
 
 
 def today() -> str:

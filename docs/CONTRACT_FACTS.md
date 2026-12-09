@@ -36,12 +36,16 @@ library and UI tests with a fake proposer.
 * a change that waits for a condition, documents that disagree, and a value no document settles (the reason is given);
 * an amended-and-restated agreement whose restatement Context Runtime cannot validate (the figure is withheld, not guessed);
 * a folder in which a file was not read (damaged, scanned with no text layer, encrypted, too large, unreadable, or a reader stopped):
-  nothing from that folder is quoted, to the person or to an agent, as "a registered folder has not been read completely" (`not_indexed`),
-  before any model call, because the unread file could be an amendment that changes any of its figures. This is a change against the 0.1.9
-  desktop release, which still quoted the other files. The reply names the folder, each unread file and why
-  (`contract_facts_withheld.unread`); the screen lists them; `knowledge.search` returns `withheld` with the same reason and files, so an
-  agent can tell it from a search that matched nothing. Fixing or removing the file is noticed at the next question and the folder is read
-  again (the unread files are watched like the read ones);
+  nothing from that folder is quoted, to the person or to an agent, and every contract figure is withheld, in every folder, until the file
+  is fixed or removed, because the unread file could be an amendment that changes a figure of any contract in the reader's scope. Folders
+  that were read in full are still quoted, with each line that states a contract fact withheld. This is a change against the 0.1.9
+  desktop release, which still quoted the other files of such a folder. When no folder that was read in full matches, the whole answer is
+  withheld as "a registered folder has not been read completely" (`not_indexed`, `contract_facts_withheld.unread`), before any model call.
+  When passages are quoted from other folders, the reply names each unread file and its folder and says that every contract figure is withheld
+  until those files are fixed or removed (`contract_facts_partial`: `unread`, `quoted`, `recovery`). `knowledge.search` returns `withheld`
+  with the reason `not_indexed`, the unread files and the folders it quoted, so an agent can tell a withheld folder from a search that
+  matched nothing. Fixing or removing the file is noticed at the next question and the folder is read again (the unread files are watched
+  like the read ones);
 * contract language the rules do not recognise: real-language coverage is still small in this release, so many figures in your own
   agreements are quoted with their passages and withheld rather than stated as current.
 
