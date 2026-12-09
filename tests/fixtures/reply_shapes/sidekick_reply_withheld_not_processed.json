@@ -1,0 +1,62 @@
+{
+  "app_state": {
+    "as_of": null,
+    "authoritative": true,
+    "cannot_tell": "",
+    "count": 0,
+    "dismissals": 0,
+    "notes": [],
+    "read_at": 1796601600.0,
+    "reason": "",
+    "sentence": "From this app, at 00:00:00 UTC: nothing is waiting for you in Approvals.",
+    "state": "ok"
+  },
+  "citations": [],
+  "contract_facts": {
+    "added_by_app": 0,
+    "added_locators": [],
+    "analysis": [],
+    "as_of": "",
+    "complete": false,
+    "context_gaps": [],
+    "facts": [],
+    "line_statuses": {},
+    "scope": {
+      "supported": "Figures are checked for standard agreements and their amendments: common changes to fees, rates, dates and obligations, statements of work and ordinary attachments, and values derived directly from them.",
+      "withheld": "A withheld figure is not an error. It means the documents do not settle the current value safely: a change waits for a condition, documents disagree, a document was not read completely, a model's reading waits for a person to confirm it, or the structure is one this version does not check. The reason is given next to it, and the quoted text is still shown."
+    },
+    "snapshot_id": "",
+    "status_override_prevented": 0,
+    "unavailable": "not_processed",
+    "withheld_lines": []
+  },
+  "contract_facts_withheld": {
+    "before_any_model_call": true,
+    "reason": "not_processed",
+    "recovery": "The app reads the changed document again by itself; nothing else is needed.",
+    "words": "a document of your folders changed and is being read again; ask again in a moment"
+  },
+  "extractive": true,
+  "grounded": false,
+  "model_selected": false,
+  "notes": [
+    "Figures are quoted as written. I do not add, convert or derive figures: a value that is not written in these passages is not given."
+  ],
+  "provenance": {
+    "checked": [
+      "the file and place of every passage"
+    ],
+    "class": "evidence",
+    "label": "Quoted from your documents",
+    "not_checked": [
+      "that the passages answer your question"
+    ]
+  },
+  "resolution": null,
+  "text": "From this app, at 00:00:00 UTC: nothing is waiting for you in Approvals.\nOnly that sentence says what is happening in the app (and only about approvals). Whatever is quoted below comes from your files, or was chosen by a model from them; it is not the app speaking.\n\nFrom your documents: nothing is quoted, because a document of your folders changed and is being read again; ask again in a moment.\nThe app reads the changed document again by itself; nothing else is needed.\nChecked against the later documents in the folders you registered, as of  (a quoted line that a later document replaced is marked, and is not the current value):\nThe lines of your documents are not shown: a document of your folders changed and is being read again; ask again in a moment. Nothing from them is presented as current without the check of what later documents change.\nFigures are quoted as written. I do not add, convert or derive figures: a value that is not written in these passages is not given.",
+  "topic": "Your documents",
+  "verdict": {
+    "facts": {},
+    "withheld_all": "not_processed"
+  }
+}

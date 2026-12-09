@@ -531,6 +531,9 @@ def test_a_file_of_the_folder_that_was_not_read_withholds_the_answer_as_not_read
     r = ask(w, "What Monthly Fee applies under the Master Services Agreement?")
     words = {"too_large": "it is too large to read safely", "unreadable": "it could not be opened"}[why]
     assert r["contract_facts_withheld"] == {"reason": "not_indexed", "before_any_model_call": True,
+                                            "words": "a registered folder has not been read completely",
+                                            "recovery": "A file that was not read could change a figure (it could be an amendment), so nothing from that folder"
+                                                        " is quoted until the file is fixed or removed from the folder; then ask again.",
                                             "unread": [{"folder": "contracts (this session only)", "file": "Z9_Schedule_Archive.txt", "why": why, "why_words": words}]}
     assert "47200" not in json.dumps(r) and "16400" not in json.dumps(r["citations"])
     # (a) the person is told why, which file, and how to recover: in the reply's own words, not only a code

@@ -28,6 +28,7 @@ import hmac
 import json
 import os
 import secrets
+import threading
 import time
 import unicodedata
 from dataclasses import asdict, dataclass, field
@@ -54,6 +55,52 @@ GATEWAY_SCHEMA = "agentic-os.local-gateway/1"
 
 class LocalAgentError(ValueError):
     pass
+
+
+class ConnectFailed(Exception):
+    """Connecting an agent failed after something of it was stored. ``may_be_connected`` is False only when everything stored for it was
+    taken back (its record is revoked, its token file and every temporary copy are gone, its authority is revoked); otherwise the sentence
+    names the agent and how to disconnect it, and never says it was not connected."""
+
+    def __init__(self, sentence: str, *, may_be_connected: bool, agent_id: str = "", name: str = "") -> None:
+        super().__init__(sentence)
+        self.may_be_connected, self.agent_id, self.name = may_be_connected, agent_id, name
+
+
+#: Windows refuses to replace a file another handle has open (a sharing violation, raised as PermissionError) and a reader can be refused
+#: while a replace is under way. Both are retried a few times, under about 0.6 s in all; then the first error is raised.
+_WINDOWS = os.name == "nt"
+_RETRY_DELAYS = (0.02, 0.04, 0.08, 0.16, 0.32)
+
+
+def _windows_retry(fn):
+    first: Optional[BaseException] = None
+    for delay in (*_RETRY_DELAYS, None):
+        try:
+            return fn()
+        except PermissionError as exc:
+            if not _WINDOWS:
+                raise
+            first = first or exc
+            if delay is None:
+                raise first
+            time.sleep(delay)
+
+
+def _replace(src: Path, dst: Path) -> None:
+    _windows_retry(lambda: os.replace(src, dst))
+
+
+#: one lock per agents directory: every read-modify-write of agents.json in this process goes through it, so a connect, a revoke and a
+#: gateway call that records the agent's last use cannot overwrite each other's change.
+_STORE_LOCKS: Dict[str, threading.RLock] = {}
+_STORE_LOCKS_GUARD = threading.Lock()
+
+
+def _store_lock(directory: Path) -> threading.RLock:
+    key = os.path.normcase(os.path.abspath(str(directory)))
+    with _STORE_LOCKS_GUARD:
+        return _STORE_LOCKS.setdefault(key, threading.RLock())
 
 
 @dataclass
@@ -88,11 +135,28 @@ def _private_dir(path: Path) -> None:
 
 
 def _write_private(path: Path, text: str) -> None:
-    tmp = path.with_name(path.name + f".tmp-{os.getpid()}")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(text)
-    os.replace(tmp, path)
+    """Write ``text`` to ``path`` through a temporary file of this call only (never shared with another thread), replaced into place. On
+    any failure the temporary file is removed, so no copy of what was being written (a token) is left beside it."""
+    tmp = path.with_name(path.name + f".tmp-{os.getpid()}-{os.urandom(6).hex()}")
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        _replace(tmp, path)
+    except BaseException:
+        _remove(tmp)
+        raise
+
+
+def _remove(path: Path) -> bool:
+    """Remove ``path`` (retried like a replace on Windows); True when it is gone."""
+    try:
+        _windows_retry(lambda: path.unlink())
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return not path.exists()
+    return True
 
 
 def screen_key(name: Any) -> str:
@@ -139,7 +203,7 @@ class LocalAgentStore:
 
     def _load(self) -> List[AgentRecord]:
         try:
-            doc = json.loads(self._file.read_text(encoding="utf-8"))
+            doc = json.loads(_windows_retry(lambda: self._file.read_text(encoding="utf-8")))
         except FileNotFoundError:
             return []
         except (OSError, ValueError) as exc:
@@ -168,17 +232,40 @@ class LocalAgentStore:
             hint = (" (permissions for applications and media are given only on the app's own screen)"
                     if any(g in ACTING for g in unknown) else "")
             raise LocalAgentError(f"not grantable here: {unknown or 'nothing was named'}; grantable: {', '.join(offered)}{hint}")
-        records = self._load()
-        self._refuse_taken(name, records)
-        token = TOKEN_PREFIX + secrets.token_urlsafe(32)
-        rec = AgentRecord(id="agent-" + secrets.token_hex(6), name=name, grants=wanted, token_sha256=hashlib.sha256(token.encode()).hexdigest(),
-                          created_at=self._clock(), client=str(client)[:40])
-        records.append(rec)
-        self._save(records)
-        _private_dir(self.dir / "tokens")
-        path = self.dir / "tokens" / f"{rec.id}.token"
-        _write_private(path, token + "\n")
-        return rec, path
+        with _store_lock(self.dir):
+            records = self._load()
+            self._refuse_taken(name, records)
+            token = TOKEN_PREFIX + secrets.token_urlsafe(32)
+            rec = AgentRecord(id="agent-" + secrets.token_hex(6), name=name, grants=wanted, token_sha256=hashlib.sha256(token.encode()).hexdigest(),
+                              created_at=self._clock(), client=str(client)[:40])
+            records.append(rec)
+            self._save(records)                        # a failure here stored nothing (the temporary copy is removed): the error stands
+            path = self.dir / "tokens" / f"{rec.id}.token"
+            try:
+                _private_dir(self.dir / "tokens")
+                _write_private(path, token + "\n")
+            except Exception as exc:
+                # the record without its token: take the record back, so no agent is listed that was never handed a credential
+                self._undo_record(rec, exc)
+            return rec, path
+
+    def _undo_record(self, rec: AgentRecord, exc: BaseException) -> None:
+        why = f"{type(exc).__name__}: {exc}"[:200]
+        try:
+            _windows_retry(lambda: self._save([r for r in self._load() if r.id != rec.id]))
+            gone = _remove(self.dir / "tokens" / f"{rec.id}.token")
+        except Exception:                                  # noqa: BLE001 - reported below as "may still be listed"
+            gone = False
+        if gone and all(r.id != rec.id for r in self._load_or_empty()):
+            raise ConnectFailed(f"the agent was not connected: its credential could not be written ({why})", may_be_connected=False,
+                                agent_id=rec.id, name=rec.name) from exc
+        raise ConnectFailed(_may_be_connected(rec.name, rec.id, why), may_be_connected=True, agent_id=rec.id, name=rec.name) from exc
+
+    def _load_or_empty(self) -> List[AgentRecord]:
+        try:
+            return self._load()
+        except LocalAgentError:
+            return [AgentRecord(id="?", name="?", grants=(), token_sha256="", created_at=0.0)]   # unreadable: assume nothing was removed
 
     @staticmethod
     def _refuse_taken(name: str, records: List[AgentRecord], *, exclude: str = "") -> None:
@@ -214,18 +301,16 @@ class LocalAgentStore:
         return self.labels().get(agent_id, "")
 
     def revoke(self, agent_id: str) -> bool:
-        records = self._load()
-        hit = False
-        for r in records:
-            if r.id == agent_id and r.active:
-                r.revoked_at, hit = self._clock(), True
-        if hit:
-            self._save(records)
-        try:
-            (self.dir / "tokens" / f"{agent_id}.token").unlink()
-        except OSError:
-            pass
-        return hit
+        with _store_lock(self.dir):
+            records = self._load()
+            hit = False
+            for r in records:
+                if r.id == agent_id and r.active:
+                    r.revoked_at, hit = self._clock(), True
+            if hit:
+                self._save(records)
+            _remove(self.dir / "tokens" / f"{agent_id}.token")
+            return hit
 
     def list(self) -> List[AgentRecord]:
         return self._load()
@@ -244,23 +329,24 @@ class LocalAgentStore:
         if not isinstance(token, str) or not token.startswith(TOKEN_PREFIX) or len(token) > 200:
             return None
         digest = hashlib.sha256(token.encode()).hexdigest()
-        try:
-            records = self._load()
-        except LocalAgentError:
-            return None
-        found = None
-        for r in records:
-            if hmac.compare_digest(r.token_sha256, digest) and r.active:
-                found = r
-        if found is not None and touch:
-            now = self._clock()
-            if found.last_used_at is None or now - found.last_used_at > 60:        # not a disk write per call
-                found.last_used_at = now
-                try:
-                    self._save(records)
-                except OSError:
-                    pass
-        return found
+        with _store_lock(self.dir):
+            try:
+                records = self._load()
+            except LocalAgentError:
+                return None
+            found = None
+            for r in records:
+                if hmac.compare_digest(r.token_sha256, digest) and r.active:
+                    found = r
+            if found is not None and touch:
+                now = self._clock()
+                if found.last_used_at is None or now - found.last_used_at > 60:        # not a disk write per call
+                    found.last_used_at = now
+                    try:
+                        self._save(records)
+                    except OSError:
+                        pass
+            return found
 
     def grants_of(self, agent_id: str) -> Tuple[str, ...]:
         """The grants of an agent as they are NOW (so a revocation takes effect on the next call)."""
@@ -391,14 +477,52 @@ def connect_agent(name: str, *, grants: Iterable[str] = DEFAULT_GRANTS, client: 
         raise LocalAgentError("this is not an installed app profile: no agents directory or no authority store is configured")
     if not 0 < float(days) <= MAX_DAYS:
         raise LocalAgentError(f"an agent's authority lasts between a moment and {int(MAX_DAYS)} days")
-    rec, token_file = store.connect(name, grants=grants, client=client, allowed=allowed)
+    try:
+        rec, token_file = store.connect(name, grants=grants, client=client, allowed=allowed)
+    except (LocalAgentError, ConnectFailed):
+        raise
+    except Exception as exc:                              # nothing was stored (the store writes the record first, or not at all)
+        raise ConnectFailed(f"the agent was not connected: {type(exc).__name__}: {exc}"[:300], may_be_connected=False, name=str(name)) from exc
     try:
         digest = issue_authority(rec, db, days=days)
-    except Exception:
-        store.revoke(rec.id)                              # no credential without the authority that bounds it
-        raise
+        server = mcp_server_config(str(token_file), str(store.dir))
+        gateway = discover_gateway(store.dir)
+    except Exception as exc:
+        # no credential without the authority that bounds it, and no agent the person is told did not connect
+        _undo_connect(store, rec, db, exc)
     return {"agent": rec.public(), "token_file": str(token_file), "authority_digest": digest, "expires_in_days": float(days),
-            "gateway": discover_gateway(store.dir)}
+            "gateway": gateway, "mcp_server": server}
+
+
+def _may_be_connected(name: str, agent_id: str, why: str) -> str:
+    return (f"connecting the agent failed ({why}), and the agent {name!r} ({agent_id}) may still be connected. Disconnect it: Connections > "
+            f"Agents, Revoke on {name!r}; or run `redevops-sidecar agent disconnect {agent_id}`.")
+
+
+def _undo_connect(store: "LocalAgentStore", rec: AgentRecord, db: str, exc: BaseException) -> None:
+    """Take back everything a failed connect stored (record revoked, token file gone, authority revoked), retried within the same bound as a
+    replace; raises ``ConnectFailed`` saying which: not connected, or (when any part could not be taken back) possibly still connected."""
+    why = f"{type(exc).__name__}: {exc}"[:200]
+    undone = False
+    for delay in (*_RETRY_DELAYS, None):
+        try:
+            store.revoke(rec.id)
+            revoke_authority(rec.id, db)
+            gone = all(not r.active for r in store.list() if r.id == rec.id)
+            undone = gone and not (store.dir / "tokens" / f"{rec.id}.token").exists() and _authority_revoked(rec.id, db)
+        except Exception:                                  # noqa: BLE001 - tried again below, then reported
+            undone = False
+        if undone or delay is None:
+            break
+        time.sleep(delay)
+    if undone:
+        raise ConnectFailed(f"the agent was not connected: {why}", may_be_connected=False, agent_id=rec.id, name=rec.name) from exc
+    raise ConnectFailed(_may_be_connected(rec.name, rec.id, why), may_be_connected=True, agent_id=rec.id, name=rec.name) from exc
+
+
+def _authority_revoked(agent_id: str, db: str) -> bool:
+    from agentic_os.mission.authority import SqliteEnvelopeStore   # noqa: PLC0415
+    return bool(SqliteEnvelopeStore(db).is_revoked(envelope_key(agent_id)))
 
 
 def disconnect_agent(agent_id: str, *, env: Optional[Dict[str, str]] = None) -> bool:
@@ -434,9 +558,13 @@ def installed_bridge(agents_dir: "str | Path") -> Path:
     except OSError:
         pass
     _private_dir(dest.parent)
-    tmp = dest.with_suffix(".js.tmp")
-    tmp.write_bytes(data)
-    os.replace(tmp, dest)
+    tmp = dest.with_name(f"index.js.tmp-{os.getpid()}-{os.urandom(6).hex()}")
+    try:
+        tmp.write_bytes(data)
+        _replace(tmp, dest)
+    except BaseException:
+        _remove(tmp)
+        raise
     return dest
 
 
@@ -490,7 +618,6 @@ def cli(argv: List[str], *, env: Optional[Dict[str, str]] = None, out=None) -> i
             raise LocalAgentError("no agents directory is configured for this installation")
         if a.cmd == "connect":
             res = connect_agent(a.name, grants=[g for g in a.grants.split(",") if g.strip()], client=a.client, days=a.days, env=env)
-            res["mcp_server"] = mcp_server_config(res["token_file"], str(store.dir))
             if a.write_settings:
                 write_client_settings(a.write_settings, res["mcp_server"])
                 res["settings_written"] = str(a.write_settings)
@@ -502,6 +629,9 @@ def cli(argv: List[str], *, env: Optional[Dict[str, str]] = None, out=None) -> i
             res = discover_gateway(store.dir)
     except LocalAgentError as e:
         out.write(json.dumps({"error": str(e)}) + "\n")
+        return 1
+    except ConnectFailed as e:
+        out.write(json.dumps({"error": str(e), "may_be_connected": e.may_be_connected, **({"id": e.agent_id} if e.may_be_connected else {})}) + "\n")
         return 1
     out.write(json.dumps(res, indent=1) + "\n")
     return 0

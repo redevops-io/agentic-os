@@ -1478,12 +1478,17 @@ def _knowledge_reply(context: Any, text: str, ctx: Dict[str, Any], provider: Any
     if res is None or closest.all_withheld:
         # nothing may be shown: decided before any model call (the model is never offered lines the app would withhold)
         reason = closest.unavailable or "incomplete"
-        withheld_all = {"reason": reason, "before_any_model_call": True}
-        why = [f"From your documents: nothing is quoted, because {facts.FactsUnavailable.WORDS.get(reason, 'the figures could not be checked')}."]
+        words = facts.FactsUnavailable.WORDS.get(reason, "the figures could not be checked")
+        recovery = facts.FactsUnavailable.RECOVERY.get(reason, "")
+        withheld_all = {"reason": reason, "before_any_model_call": True, "words": words, "recovery": recovery}
+        why = [f"From your documents: nothing is quoted, because {words}."]
         unread = facts.unread_in(authority.indexer, readable) if reason == "not_indexed" else []
         if unread:
             withheld_all["unread"] = unread
             why += facts.unread_sentences(unread, quoted=False)
+            withheld_all["recovery"] = " ".join(why[1 + len(unread):])
+        elif recovery:
+            why.append(recovery)
         body = answer.document_text(lead, "\n".join(why), [*facts_block, *notes])
         return {"text": body, "topic": "Your documents", "grounded": False, "extractive": True, "model_selected": False, "citations": [], "notes": notes,
                 "provenance": answer.provenance("evidence"), "app_state": state, "contract_facts": closest.summary(), "resolution": closest.resolution(), "verdict": closest.verdict(),
@@ -2107,7 +2112,8 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
                    "resolution": rendered.resolution(), "verdict": rendered.verdict()}
             if rendered.all_withheld:                       # passages matched but none may be shown: say so, distinct from "nothing matched"
                 reason = rendered.unavailable or "incomplete"
-                w = {"reason": reason, "words": _facts.FactsUnavailable.WORDS.get(reason, "the figures could not be checked")}
+                w = {"reason": reason, "words": _facts.FactsUnavailable.WORDS.get(reason, "the figures could not be checked"),
+                     "recovery": _facts.FactsUnavailable.RECOVERY.get(reason, "")}
                 unread = _facts.unread_in(desktop.indexer, readable) if reason == "not_indexed" else []
                 if unread:
                     w["unread"], w["recovery"], w["quoted"] = unread, " ".join(_facts.unread_sentences(unread, quoted=False)[len(unread):]), []
