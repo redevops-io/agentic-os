@@ -138,3 +138,31 @@ def test_in_a_test_build_the_harness_can_make_answers_fail(tmp_path, monkeypatch
         assert facts_of(ask(w, Q))["monthly fee"]["value"] == "USD 16400"
     finally:
         test_faults._FAULTS.clear()
+
+
+@pytest.mark.parametrize("recover", ["remove", "fix"])
+def test_removing_or_fixing_a_file_that_was_not_read_reads_the_folder_again(w, monkeypatch, recover):
+    """The answer withheld for an unread file says: fix the file or remove it from the folder, then ask again. That advice holds: the
+    unread file is watched like a read one, and removing or fixing it reads the folder again."""
+    from agentic_os.knowledge import fts_store
+    from agentic_os.knowledge.extract import ExtractResult
+    real = fts_store.FtsStore._extract
+
+    def skipping(self, full, ext, budget=None):
+        if full.endswith("Z9_Scan.txt") and Path(full).read_text() == "scan":
+            return ExtractResult("skipped", "no_text_layer")
+        return real(self, full, ext, budget)
+    monkeypatch.setattr(fts_store.FtsStore, "_extract", skipping)
+    d = w.folder("contracts", {"B0_Master_Services_Agreement.txt": MSA, "A1_Amendment_No_1.txt": A1, "Z9_Scan.txt": "scan"})
+    w.register(d)
+    first = ask(w, Q)
+    assert first["contract_facts_withheld"]["reason"] == "not_indexed" and "Z9_Scan.txt" in first["text"]
+    if recover == "remove":
+        (d / "Z9_Scan.txt").unlink()
+    else:
+        _edit(d / "Z9_Scan.txt", "Schedule 9: archive of earlier invoices.")
+    second = ask(w, Q)
+    assert "16400" not in json.dumps(second.get("citations"))                  # never an answer from the pass that skipped the file
+    _wait_reindexed(w)
+    third = ask(w, Q)
+    assert "contract_facts_withheld" not in third and facts_of(third)["monthly fee"]["value"] == "USD 16400"

@@ -35,9 +35,13 @@ library and UI tests with a fake proposer.
 
 * a change that waits for a condition, documents that disagree, and a value no document settles (the reason is given);
 * an amended-and-restated agreement whose restatement Context Runtime cannot validate (the figure is withheld, not guessed);
-* a folder in which a file was not read (too large, unreadable, or a reader stopped): the whole answer from that folder is withheld as
-  "a registered folder has not been read completely" (`not_indexed`), before any model call, because the unread file may change any of its
-  figures;
+* a folder in which a file was not read (damaged, scanned with no text layer, encrypted, too large, unreadable, or a reader stopped):
+  nothing from that folder is quoted, to the person or to an agent, as "a registered folder has not been read completely" (`not_indexed`),
+  before any model call, because the unread file could be an amendment that changes any of its figures. This is a change against the 0.1.9
+  desktop release, which still quoted the other files. The reply names the folder, each unread file and why
+  (`contract_facts_withheld.unread`); the screen lists them; `knowledge.search` returns `withheld` with the same reason and files, so an
+  agent can tell it from a search that matched nothing. Fixing or removing the file is noticed at the next question and the folder is read
+  again (the unread files are watched like the read ones);
 * contract language the rules do not recognise: real-language coverage is still small in this release, so many figures in your own
   agreements are quoted with their passages and withheld rather than stated as current.
 

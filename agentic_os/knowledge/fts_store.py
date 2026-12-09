@@ -154,6 +154,7 @@ class FtsStore:
         # what the last pass read, to notice a document changed on disk before answering (``ensure_fresh``)
         self._last_pass: Optional[Tuple[str, List[str]]] = None
         self._fingerprints: Dict[str, Tuple[str, int, int, str]] = {}       # rel -> (abs path, mtime_ns, size, sha256 of the bytes)
+        self._unread_stats: Dict[str, Tuple[str, Optional[Tuple[int, int]]]] = {}   # rel -> (abs path, (mtime_ns, size) or None): files not read
         self._reindexing = threading.Event()
         if facts:
             from .facts import FactsIndex, FactsUnavailable
@@ -292,12 +293,16 @@ class FtsStore:
                     read.append((rel, res.text))
                     fingerprints[rel] = _fingerprint(full)
                 if self.facts is not None:                           # same pass, before the passages are committed
-                    unread = sorted({i["file"] for i in skips.items if i.get("reason") not in self.QUIET_SKIPS})
+                    why = {i["file"]: i.get("reason", "") for i in skips.items if i.get("reason") not in self.QUIET_SKIPS}
+                    unread = sorted(why)
                     if sum(n for r, n in skips.counts.items() if r not in self.QUIET_SKIPS) > len(unread):
                         unread.append("(more files)")
-                    self.facts.index(read, unread)
+                    self.facts.index(read, unread, why)
                 self._db.execute("COMMIT")
                 self._last_pass, self._fingerprints = (root, [os.path.abspath(x) for x in paths]), fingerprints
+                # a file that was not read is watched too: fixing or removing it re-reads the folder (the advice the answer gives)
+                self._unread_stats = {i["file"]: (os.path.join(root, *i["file"].split("/")), _stat_of(os.path.join(root, *i["file"].split("/"))))
+                                      for i in skips.items if i.get("reason") not in self.QUIET_SKIPS}
             except BaseException:
                 self._db.execute("ROLLBACK")
                 self._reset()
@@ -420,6 +425,9 @@ class FtsStore:
                 continue
             if (st.st_mtime_ns, st.st_size) != (mtime, size) and _fingerprint(full)[3] != sha:
                 out.append(rel)
+        for rel, (full, seen) in list(self._unread_stats.items()):     # a file that was not read: fixed (changed) or removed
+            if _stat_of(full) != seen:
+                out.append(rel)
         return out
 
     def ensure_fresh(self) -> bool:
@@ -479,6 +487,14 @@ class FtsStore:
                     os.remove(self.db_path + suffix)
                 except FileNotFoundError:
                     pass
+
+
+def _stat_of(full: str) -> Optional[Tuple[int, int]]:
+    try:
+        st = os.stat(full)
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
 
 
 def _fingerprint(full: str) -> Tuple[str, int, int, str]:

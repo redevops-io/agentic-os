@@ -93,6 +93,36 @@ DOCUMENT_ANSWERS_SCOPE = {
 }
 
 
+#: What a person is told about a file that was not read (extract.SKIP_REASONS); anything else is "could not be read".
+UNREAD_WHY = {"malformed": "the file is damaged or not a valid document", "no_text_layer": "it is scanned (no text layer)",
+              "encrypted": "it is encrypted or password-protected", "too_large": "it is too large to read safely",
+              "limit_exceeded": "a reading limit was reached before it was read", "unreadable": "it could not be opened",
+              "binary": "it is not a text document", "legacy_doc_unsupported": "old Word (.doc) files are not read",
+              "pdf_unavailable": "PDF reading is not available in this build"}
+
+UNREAD_RECOVERY = ("A file that was not read could change a figure (it could be an amendment), so nothing from that folder is quoted "
+                   "until the file is fixed or removed from the folder; then ask again.")
+
+
+def unread_in(indexer: Any, readable: Sequence[Tuple[Any, ...]], limit: int = 20) -> List[Dict[str, str]]:
+    """The files of the reader's registrations that were not read: ``{"folder", "file", "why", "why_words"}`` each (at most ``limit``).
+    ``readable`` as ``reader_registrations_for_person``/``_for_agent`` return it; a registration with no facts index is skipped."""
+    out: List[Dict[str, str]] = []
+    facts_of = getattr(indexer, "facts_of", None)
+    for r in readable:
+        pid, sid = r[1], r[2]
+        name = r[3] if len(r) > 3 else ""
+        fi = facts_of(pid, sid) if callable(facts_of) else None
+        if fi is None or not hasattr(fi, "unread_files"):
+            continue
+        for f, why in fi.unread_files():
+            if len(out) >= limit:
+                return out
+            out.append({"folder": str(name or sid), "file": f, "why": why or "unreadable",
+                        "why_words": UNREAD_WHY.get(why, "it could not be read")})
+    return out
+
+
 class FactsUnavailable(Exception):
     """Contract facts cannot be resolved for this answer; ``reason`` is a short code, ``words`` what the person is told."""
 
@@ -147,6 +177,7 @@ class FactsIndex:
         self._provider = SqliteGraphProvider(directory, vocabulary=X.contracts_vocabulary())
         self._indexer = C.ContractIndexer(registration_id)
         self._unread: Tuple[str, ...] = ()
+        self._unread_why: Dict[str, str] = {}
         self._lock = threading.RLock()
         self._text_of = text_of
         self._fresh = fresh
@@ -156,17 +187,25 @@ class FactsIndex:
         """The text of one indexed document exactly as it was indexed (the store's own copy), or None."""
         return self._text_of(path) if self._text_of is not None else None
 
-    def index(self, documents: Sequence[Tuple[str, str]], unread: Sequence[str] = ()) -> Any:
+    def index(self, documents: Sequence[Tuple[str, str]], unread: Sequence[str] = (), why: Optional[Dict[str, str]] = None) -> Any:
+        """``unread``: the files of this pass that were not read; ``why``: the skip reason of each (extract.SKIP_REASONS)."""
         C = _contracts()[0]
         with self._lock:
             self.last_report = self._indexer.index(self._provider, self.scope, [C.Document(p, t) for p, t in documents])
             self._unread = tuple(sorted(unread))
+            self._unread_why = {f: str((why or {}).get(f, "")) for f in self._unread}
             return self.last_report
 
     def invalidate(self, why: str = "(indexing did not complete)") -> None:
         """Until the next complete pass this registration's facts are unavailable (a failed pass, or a document changed on disk)."""
         with self._lock:
             self._unread = (why,)
+            self._unread_why = {}
+
+    def unread_files(self) -> List[Tuple[str, str]]:
+        """``(file, skip reason)`` of each file the last pass did not read (the reason is "" for a failed pass or "(more files)")."""
+        with self._lock:
+            return [(f, self._unread_why.get(f, "")) for f in self._unread]
 
     def unread(self) -> Tuple[str, ...]:
         """The files of the last pass that were not read (empty: every document was read); a failed pass names itself here."""
