@@ -16,6 +16,10 @@ release and not a statement that anything is cleared.
 * Promotion: the workflow uploads to edge and nothing else. Moving a revision to candidate or stable is the owner's own
   `snapcraft release railsapps <revision> <channel>`, once per architecture (each architecture has its own revision). Stable
   follows the desktop GA promotion, with the owner's go.
+* Re-publishing without a rebuild (2026-12-09): the workflow's optional `from_run` input names an earlier `snap-railsapps` run on
+  `release/0.6.0` whose two build jobs passed. The publish job then takes that run's snaps instead of building new ones, and
+  the privacy gate scans them here before upload. A rebuild changes the notices file (it names the SBOM sha256, which follows
+  the build commit and the sidecar bytes), so the exact PX-5 notices pins match only the snaps they were taken from.
 
 Status of the evidence: section 6 was built and run in a disposable Ubuntu 24.04 LTS **aarch64** VM (Lima, Apple Virtualization).
 Both architectures are now built by `.github/workflows/snap-railsapps.yml`, and the `amd64` revision was run on real hardware
