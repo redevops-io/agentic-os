@@ -89,6 +89,11 @@ The release notes for the permissions and authorization work are in [RELEASE_NOT
 
 - Making the strict permission setting the default (an unset `AGENTIC_OS_PERMISSIONS` refuses to start, `=off` for development) is planned for the next compatibility-breaking release. Until then: the permissions plane and the app execution paths were reviewed in a multi-stage, AI-assisted security review with separate reviewer agents working from the code diff; this is not an external audit or third-party certification. Deployment configuration may still run unenforced when the setting is absent. The app reports `authorization: unenforced` on `/health`; see `docs/PERMISSIONS_MIGRATION.md` section 28 for the exact configuration of an externally reachable deployment.
 
+## v0.8.2 (after v0.8.1: the projects image can be published)
+
+- Release tooling only; the code is the same as v0.8.1. The image workflow tells the privacy gate which image it scans, so the exact, owner-approved licence-paragraph pin (PX-5) applies to `redevops-projects`, whose v0.8.1 image could not be published. Everything said for v0.8.1 holds, including the preview disclosure for contract-figure answers and its known limits.
+- The app images build on this kernel (`KERNEL_REF=v0.8.2`). Nothing has to be migrated from v0.8.1 ([docs/UPGRADING.md](docs/UPGRADING.md)).
+
 ## v0.8.1 (after v0.8.0: answers from documents state the current contract figure)
 
 - **Contract-figure answers are a preview.** A figure is shown only when every sentence that could change it has been read and the document's membership in the contract is known. Otherwise it is withheld, with the reason. On a sealed blind set of unseen agreements and amendments (47 cases, scored by a separate scorer), this release showed no wrong figures. It also showed no answered figures: all 39 answer cases were withheld, mainly because amendment wording was unread or membership in the contract was unknown, and all 8 cases that should abstain did. Expect most real-world amendment wording to be withheld today. Document passages, Sidekick, agents and the rest of the app are unaffected.
