@@ -1,6 +1,6 @@
 # Upgrading
 
-This page covers moving to `v0.8.0` (and `v0.8.1`) from:
+This page covers moving to `v0.8.0` (and `v0.8.1`, `v0.8.2`) from:
 
 | You run | Called below |
 |---|---|
@@ -10,6 +10,10 @@ This page covers moving to `v0.8.0` (and `v0.8.1`) from:
 | desktop `r0prime-v0.1.8` | **desktop** |
 
 The desktop app keeps its own version number.
+
+## From 0.8.1 to 0.8.2
+
+Replace the code or the image; nothing is migrated and nothing behaves differently. v0.8.2 changes release tooling only.
 
 ## From 0.8.0 to 0.8.1
 
