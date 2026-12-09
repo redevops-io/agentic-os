@@ -358,7 +358,9 @@ jobs:
           # the same source as the installers (the packaging run's head), built with the compiled-in fault flag: a different binary
           HEAD_SHA="$(gh run view "$RUN_ID" -R "$GITHUB_REPOSITORY" --json headSha -q .headSha)"
           git fetch --no-tags --depth 1 origin "$HEAD_SHA" && git worktree add "$RUNNER_TEMP/fault-src" "$HEAD_SHA"
-          (cd "$RUNNER_TEMP/fault-src" && pip install --quiet uv && bash packaging/build-wheelhouse.sh && REDEVOPS_TEST_FAULT_BUILD=1 bash packaging/build-sidecar.sh)
+          # the pinned Projects UI first, as native-packaging's wheel build fetches it (AGENTIC_OS_SKIP_UI_FETCH is set for this step): the
+          # build manifest refuses a wheel whose UI bundle is not the pin (packaging/tools/build_manifest.py)
+          (cd "$RUNNER_TEMP/fault-src" && python scripts/fetch_projects_ui.py && pip install --quiet uv && bash packaging/build-wheelhouse.sh && REDEVOPS_TEST_FAULT_BUILD=1 bash packaging/build-sidecar.sh)
           S="$(ls "$RUNNER_TEMP"/fault-src/packaging/dist/redevops-sidecar* | head -1)"; [ -x "$S" ] || { echo "no fault test build"; exit 1; }
           echo "FAULT_SIDECAR=$S" >> "$GITHUB_ENV"; echo "FAULT_BUILD_ID=test-build-$HEAD_SHA" >> "$GITHUB_ENV"
           # each build's identity is its own build manifest (written when it was built), not a digest of the file under test
