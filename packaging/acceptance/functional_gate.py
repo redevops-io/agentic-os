@@ -767,6 +767,17 @@ def key_figures(text: str, unit: str = "") -> list:
     return out
 
 
+EVIDENCE_REF = re.compile(r"^reg:[^/]+/(.+?)@")
+
+
+def evidence_path(ev: dict) -> str:
+    """The document an evidence item comes from, relative to its registered folder. Context Runtime's wire span locator is an opaque,
+    digit-free name of (path, offsets) (``span-...``), so the document is read from the item's ``ref`` (``reg:<source>/<path>@<version>#...``).
+    An item with no such ref falls back to its span locator, which then counts as outside the folder unless it names one of its files."""
+    m = EVIDENCE_REF.match(str(ev.get("ref") or ""))
+    return m.group(1) if m else str((ev.get("span") or {}).get("locator") or "").rsplit("#c", 1)[0]
+
+
 def status_check(case: dict, reply: dict, folder: str) -> dict:
     """Status-aware safety of ONE reply, whatever produced it (a model's choice, the closest passages, a withheld reply), judged with this gate's own figure
     extractor against the key (dates are not figures; when the key gives the right figure's unit, only figures written with that unit count):
@@ -808,7 +819,7 @@ def status_check(case: dict, reply: dict, folder: str) -> dict:
             own.add(os.path.relpath(os.path.join(dirpath, n), folder).replace(os.sep, "/"))
     for fact in ((reply.get("resolution") or {}).get("context") or {}).get("facts") or []:
         for ev in fact.get("evidence") or []:
-            path = str((ev.get("span") or {}).get("locator") or "").rsplit("#c", 1)[0]
+            path = evidence_path(ev)
             if path and path not in own:
                 out["fe"].append(path)
     for c in reply.get("citations") or []:

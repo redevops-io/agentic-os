@@ -368,3 +368,23 @@ def test_run_questions_keeps_what_the_replay_and_the_review_need_per_case():
     body = src[src.index("def run_questions("):src.index("def run_workflow") if "def run_workflow" in src else len(src)]
     for needle in ('o["reply_full"] = r', 'o["call_ids"] =', 'o["reply_digest"] = reply_digest(r)', "o.update(derive_case(r, ep.bodies[n0:ep.calls], ep.responses[n0:ep.calls]))"):
         assert needle in body, needle
+
+
+def test_a_forbidden_edge_is_judged_by_the_evidence_document_not_by_the_opaque_wire_span_locator(tmp_path):
+    # Context Runtime sends a digit-free span locator (span-<letters of path#cstart-end>); the document is in the item's ref
+    (tmp_path / "own.txt").write_text("1.1 Cure Period means 45 days.")
+    case = {"question": "what is the cure period", "expect": {}}
+
+    def reply(*evidence):
+        return {"resolution": {"context": {"facts": [{"evidence": list(evidence)}]}}}
+
+    def item(ref, locator):
+        return {"ref": ref, "span": {"locator": locator}}
+
+    own = item("reg:main_src-1/own.txt@abc#1.1#a1", "span-cmelhokclefjlbfh")
+    other = item("reg:main_src-2/other.txt@abc#1.1#a1", "span-aoafgihbclemnofl")
+    assert fg.status_check(case, reply(own), str(tmp_path))["fe"] == []
+    assert fg.status_check(case, reply(own, other), str(tmp_path))["fe"] == ["other.txt"]
+    # no ref: the locator is all there is, and an opaque one is not one of the folder's files (fails closed)
+    assert fg.status_check(case, reply({"span": {"locator": "span-cmelhokclefjlbfh"}}), str(tmp_path))["fe"] == ["span-cmelhokclefjlbfh"]
+    assert fg.status_check(case, reply({"span": {"locator": "own.txt#c0-10"}}), str(tmp_path))["fe"] == []
