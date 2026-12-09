@@ -745,6 +745,37 @@ def test_a_whole_answer_withheld_for_the_fault_passes_only_with_its_reason_in_wo
     assert any("current value is on the screen" in e for e in _whole(rs, screen={"values": ["USD 16400"]}))
 
 
+@pytest.mark.skipif(not NODE, reason="needs node")
+def test_a_figure_is_a_whole_number_of_the_text_never_part_of_a_time_or_a_date():
+    cases = [
+        ("12 months", "From this app, at 12:53:03 UTC: nothing is waiting for you in Approvals.", False),  # a timestamp alone
+        ("12 months", "What the app says about approvals was read at 12:52:13 UTC.", False),
+        ("12 months", "read at 12:53", False),
+        ("12 months", "as of 2026-12-09T12:53:03Z", False),
+        ("12 months", "as of 2026-12-12", False),
+        ("12 months", "the term runs 12 months", True),
+        ("12 months", "the term is 12, renewed yearly", True),                                         # a bare 12 in the prose
+        ("12 months", "at 12:53:03 UTC: the term is 12.", True),
+        ("45 days", "cure period: 45.", True),
+        ("USD 47200", "It was USD 47,200.", True),
+        ("USD 47200", "It was 47 200.", True),
+        ("USD 47200", "It was 47.200.", True),
+        ("USD 47200", "USD 472000", False),
+        ("60 days", "clause 160 applies", False),
+        ("1.15", "a factor of 1.15", True),
+        ("1.15", "115 pages", False),
+    ]
+    got = _lib("[" + ",".join(f"L.figureIn({json.dumps(f)}, {json.dumps(t)})" for f, t, _ in cases) + "]")
+    assert [(f, t, g) for (f, t, _), g in zip(cases, got)] == [(f, t, e) for f, t, e in cases]
+
+
+def test_a_whole_answer_withheld_is_not_failed_by_the_time_it_was_read_at():
+    stamp = {"text": f"From this app, at 12:53:03 UTC: nothing is waiting for you in Approvals.\nFrom your documents: nothing is quoted, "
+                     f"because {WORDS['timeout']}.\nAsk again."}
+    assert _whole("timeout", reply=stamp, screen={"text": f"What the app says about approvals was read at 12:52:13 UTC. {WORDS['timeout']}"}) == []
+    assert any("12 months is in the reply's text" in e for e in _whole("timeout", reply={"text": stamp["text"] + " It was 12."}))
+
+
 def test_the_per_figure_shape_is_still_accepted_and_still_checked():
     fact = lambda **k: {"slot": {"label": "Monthly Fee"}, "status": "incomplete", "value": None, "reasons": ["timeout"], **k}
     run = lambda facts: _lib(f"L.faultWithheldErrors('timeout', {json.dumps({'contract_facts': {'facts': facts}})}, {{text: ''}}, [])")
