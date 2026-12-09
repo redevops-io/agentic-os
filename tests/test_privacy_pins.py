@@ -554,7 +554,7 @@ def test_the_file_pin_is_a_hash_and_is_written_where_the_scanner_documents_its_a
 
 
 def test_the_notices_pins_are_hashes_and_are_written_where_the_scanner_documents_its_allowances():
-    assert len(ps.NOTICES_FILE_PINS) == 5 and len({p.file_sha256 for p in ps.NOTICES_FILE_PINS}) == 5
+    assert len(ps.NOTICES_FILE_PINS) == 7 and len({p.file_sha256 for p in ps.NOTICES_FILE_PINS}) == 7
     assert ps.NOTICES_MEMBER == "Licenses/THIRD_PARTY_NOTICES.txt"
     section = doc()[doc().index("  PX-5 "):doc().index("Proposed and NOT approved")]
     assert "owner-approved 2026-12-09 (coordinator relay), like PX-3" in section
@@ -577,7 +577,7 @@ def test_the_pins_hold_no_name_no_pattern_and_no_private_word():
 
 
 def test_only_the_approved_exceptions_exist():
-    assert len(ps.NOTES_PINS) == 6 and len(ps.LICENCE_FILE_PINS) == 2 and len(ps.NOTICES_FILE_PINS) == 5
+    assert len(ps.NOTES_PINS) == 6 and len(ps.LICENCE_FILE_PINS) == 2 and len(ps.NOTICES_FILE_PINS) == 7
     for not_approved in ("dockerignore", "chromium", "generate_release_notes"):
         assert not any(not_approved in str(p).lower() for p in (*ps.NOTES_PINS, *ps.LICENCE_FILE_PINS, *ps.NOTICES_FILE_PINS))
     assert "NOT approved" in doc() and "PX-2" in doc() and "PX-4" in doc()
