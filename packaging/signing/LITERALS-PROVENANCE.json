@@ -113,15 +113,15 @@
       }
     },
     {
-      "value": "15b8afb91671c908cdd6434bc4448166e85494fc",
+      "value": "7e08307523d90ce7f2dc99ca96d4197856369e79",
       "kind": "git-commit",
-      "meaning": "build_commit of the 0.1.10 candidate named at freeze: the merge commit of pull request #1009 into release/0.6.0 (parents 58082c11 and a316bca4); packaging/identity.json at that commit says version 0.1.10",
-      "source": "this repository's git objects; freeze commit 4af9b2d0 set it in freeze.json and as BUILD_COMMIT in the five workflows listed in check_freeze.py; native-packaging run 47001636314 was dispatched on this commit",
+      "meaning": "build_commit of the 0.1.10 candidate named at freeze (2026-12-08): the merge commit of pull request #1081 into main, after the Release 0.8.1 pull request #1079 and the withheld-reason pull request #1082; packaging/identity.json at that commit says version 0.1.10",
+      "source": "this repository's git objects; the freeze pull request set it in freeze.json and as BUILD_COMMIT in the five workflows listed in check_freeze.py; release/0.6.0 is fast-forwarded to that pull request's merge commit",
       "check": [
         {
           "type": "git_commit_tree",
-          "commit": "15b8afb91671c908cdd6434bc4448166e85494fc",
-          "tree": "32478bcb155d1797a1df9c897a1ae05b87bd35f2"
+          "commit": "7e08307523d90ce7f2dc99ca96d4197856369e79",
+          "tree": "41458c731b6b1030017b74a3a001d7eec407a22c"
         },
         {
           "type": "repo_text_in_files",
@@ -136,14 +136,14 @@
       ]
     },
     {
-      "value": "32478bcb155d1797a1df9c897a1ae05b87bd35f2",
+      "value": "41458c731b6b1030017b74a3a001d7eec407a22c",
       "kind": "git-tree",
-      "meaning": "the tree of build_commit 15b8afb9 (freeze.json tree; the workflows pin its first eight characters as TREE_PREFIX)",
+      "meaning": "the tree of build_commit 7e083075 (freeze.json tree; the workflows pin its first eight characters as TREE_PREFIX)",
       "source": "`git rev-parse <build_commit>^{tree}` in this repository; check_freeze.py --require-frozen compares the same two values before any prebuild, signing or publication run",
       "check": {
         "type": "git_commit_tree",
-        "commit": "15b8afb91671c908cdd6434bc4448166e85494fc",
-        "tree": "32478bcb155d1797a1df9c897a1ae05b87bd35f2"
+        "commit": "7e08307523d90ce7f2dc99ca96d4197856369e79",
+        "tree": "41458c731b6b1030017b74a3a001d7eec407a22c"
       }
     }
   ],
