@@ -1,7 +1,9 @@
-"""The two exact pins of the publication privacy gate (scripts/release/privacy_scan.py, "EXACT PINS"), and every negative control that must still fail.
+"""The three exact pins of the publication privacy gate (scripts/release/privacy_scan.py, "EXACT PINS"), and every negative control that must still fail.
 
 PX-1  six old release-notes pages, by tag + release id + sha256 of the page + line, in `publish.py watch` only.
 PX-3  one licence paragraph of one dependency file inside the edge-sentinel image, by member path + file sha256 + paragraph offset and sha256, in the image gate only.
+PX-5  the same paragraph of context_runtime 0.7.1: (a) in the redevops-projects image (the PX-3 mechanism), (b) in the desktop notices file
+      Licenses/THIRD_PARTY_NOTICES.txt inside a published desktop installer, by path ending + whole-file sha256 + paragraph offset and sha256.
 
 Every name here is made up. The pins of the repository name real, public bytes by hash; the tests build synthetic bytes and a synthetic pin of the same
 shape, so the code under test is the production code, and check the production pins only for their shape and for being documented. Tokens are assembled
@@ -355,6 +357,116 @@ def test_px3_the_window_rule_needs_the_whole_file_not_just_the_paragraph_and_its
     assert rule_counts(s) == {"identity.denylist": 4}
 
 
+# ------------------------------------------------------------------------------------------------ PX-5 (b): the desktop notices file inside an installer
+NOTICES_HEAD = b"THIRD-PARTY NOTICES\n\n## some-package\n\nTerms that name nobody.\n\n## context-runtime\n\n"
+NOTICES_TAIL = b"\n\nThis file states the terms.\n\n## another-package\n\nMore terms.\n"
+NOTICES = NOTICES_HEAD + PARAGRAPH + NOTICES_TAIL
+NOTICES_PIN = ps.FilePin("", ps.NOTICES_MEMBER, sha(NOTICES), len(NOTICES), len(NOTICES_HEAD), len(PARAGRAPH), sha(PARAGRAPH), "PX-5")
+NOTICES_PATH = "usr/lib/Some App/Licenses/THIRD_PARTY_NOTICES.txt"
+
+
+def deb(files: dict[str, bytes]) -> bytes:
+    """A minimal .deb (ar: debian-binary, control.tar.gz, data.tar.gz): opened by the scanner itself, no external tool."""
+    def ar_member(name: str, data: bytes) -> bytes:
+        head = f"{name:<16}{0:<12}{0:<6}{0:<6}{100644:<8}{len(data):<10}`\n".encode()
+        return head + data + (b"\n" if len(data) & 1 else b"")
+    return b"!<arch>\n" + ar_member("debian-binary", b"2.0\n") + ar_member("control.tar.gz", layer({"./control": b"Package: x\n"})) + \
+        ar_member("data.tar.gz", layer(files))
+
+
+def scan_installer(tmp_path, files: dict[str, bytes], pins=(NOTICES_PIN,), today=BEFORE, label="Some.App_0.1.10_amd64.deb", image=None):
+    p = tmp_path / ("in-" + sha(json.dumps(sorted(files)).encode() + b"".join(files.values()))[:12])
+    p.write_bytes(deb(files))
+    s = ps.Scanner(identities(), None, True, frozenset(), notes_pins=(), file_pins=(), notices_pins=pins, today=today, image=image)
+    s.scan_file(p, label)
+    return s
+
+
+def test_px5_the_pinned_paragraph_in_the_notices_file_passes_in_both_passes(tmp_path):
+    s = scan_installer(tmp_path, {NOTICES_PATH: NOTICES})
+    assert s.findings == {} and s.not_opened == []
+    assert s.pins_applied == {"PX-5": 2}                                                   # the member itself and the raw pass over data.tar
+
+
+def test_px5_without_the_pin_the_same_installer_is_refused(tmp_path):
+    assert rule_counts(scan_installer(tmp_path, {NOTICES_PATH: NOTICES}, pins=())) == {"identity.denylist": 4}
+
+
+def test_px5_the_member_pass_works_for_a_windows_path_inside_a_bundled_executable(tmp_path):
+    s = ps.Scanner(identities(), None, True, frozenset(), notes_pins=(), file_pins=(), notices_pins=(NOTICES_PIN,), today=BEFORE)
+    s.files += 1
+    s.member(NOTICES, "Some.App_0.1.10_x64-setup.exe!redevops-sidecar.exe!Licenses\\THIRD_PARTY_NOTICES.txt", "Licenses\\THIRD_PARTY_NOTICES.txt",
+             "installer", 2)
+    assert s.findings == {} and s.pins_applied == {"PX-5": 1}
+
+
+def test_px5_negative_a_one_changed_byte_refuses(tmp_path):
+    for mutated in (NOTICES.replace(b"made up", b"made-up"),                               # inside the paragraph
+                    NOTICES.replace(b"More terms", b"More TERMS"),                         # elsewhere in the file
+                    NOTICES.replace(b"THIRD-PARTY", b"THIRD_PARTY")):                      # before the paragraph
+        assert mutated != NOTICES
+        s = scan_installer(tmp_path, {NOTICES_PATH: mutated})
+        assert rule_counts(s) == {"identity.denylist": 4} and s.pins_applied == {}
+
+
+def test_px5_negative_b_the_identity_in_another_file_refuses(tmp_path):
+    s = scan_installer(tmp_path, {NOTICES_PATH: NOTICES, "usr/share/doc/some-app/README": f"maintained by {NAME}\n".encode()})
+    assert rule_counts(s) == {"identity.denylist": 2} and s.pins_applied == {"PX-5": 2}    # the README, in the member pass and the raw pass
+    # the paragraph itself in another file: the dependency's own LICENSE.md inside the installer, or the notices bytes under another name
+    s = scan_installer(tmp_path, {"usr/lib/Some App/context_runtime-0.7.1.dist-info/licenses/LICENSE.md": FIRST + PARAGRAPH + LAST})
+    assert rule_counts(s) == {"identity.denylist": 4} and s.pins_applied == {}
+    s = scan_installer(tmp_path, {"usr/lib/Some App/Licenses/NOTICES.txt": NOTICES})
+    assert rule_counts(s) == {"identity.denylist": 2}                                      # the member pass refuses; only the raw window matched
+    s = scan_installer(tmp_path, {"usr/lib/Some App/THIRD_PARTY_NOTICES.txt": NOTICES})    # not under Licenses/
+    assert rule_counts(s) == {"identity.denylist": 2}
+
+
+def test_px5_negative_c_the_identity_elsewhere_in_the_same_file_refuses(tmp_path):
+    for extra in (f"contact {TERM}\n".encode(), f"## {NAME}'s package\n".encode()):
+        s = scan_installer(tmp_path, {NOTICES_PATH: NOTICES + extra})
+        # 3 in the member (it is no longer the pinned file: nothing blanked), 1 in the raw pass (the added line; the pinned window is a prefix)
+        assert rule_counts(s) == {"identity.denylist": 4} and s.pins_applied == {"PX-5": 1}
+
+
+def test_px5_negative_d_a_secret_in_the_paragraph_stays_a_finding(tmp_path):
+    token = "gh" + "p_" + "a1B2" * 9
+    para = PARAGRAPH + b"\n" + token.encode()
+    file = NOTICES_HEAD + para + NOTICES_TAIL
+    pin = ps.FilePin("", ps.NOTICES_MEMBER, sha(file), len(file), len(NOTICES_HEAD), len(para), sha(para), "PX-5")
+    s = scan_installer(tmp_path, {NOTICES_PATH: file}, pins=(pin,))
+    assert rule_counts(s) == {"secret.github-token": 1} and s.pins_applied == {"PX-5": 2}
+
+
+def test_px5_negative_e_not_in_evidence_release_assets_or_image_layers(tmp_path):
+    for label in ("THIRD_PARTY_NOTICES.txt", "Licenses/THIRD_PARTY_NOTICES.txt", "EVIDENCE.txt", "SHA256SUMS"):
+        p = tmp_path / label.replace("/", "_")
+        p.write_bytes(NOTICES)
+        s = ps.Scanner(identities(), None, True, frozenset(), notes_pins=(), file_pins=(), notices_pins=(NOTICES_PIN,), today=BEFORE)
+        s.scan_file(p, label)
+        assert sum(s.findings.values()) == 2 and s.pins_applied == {}, label
+    s = ps.Scanner(identities(), None, True, frozenset(), notes_pins=(), file_pins=(), notices_pins=(NOTICES_PIN,), today=BEFORE)
+    s.files += 1
+    s.member(layer({"app/" + ps.NOTICES_MEMBER: NOTICES}), "linux-amd64-05.layer", "linux-amd64-05.layer", "installer", 1)
+    assert rule_counts(s) == {"identity.denylist": 4} and s.pins_applied == {}             # an image layer, named or not, never gets (b)
+    assert rule_counts(scan_installer(tmp_path, {NOTICES_PATH: NOTICES}, image="ghcr.io/redevops-io/redevops-projects")) == {"identity.denylist": 4}
+    assert rule_counts(scan_installer(tmp_path, {NOTICES_PATH: NOTICES}, label="bundle.tar.gz")) == {"identity.denylist": 4}
+
+
+def test_px5_pins_stop_applying_on_the_review_date(tmp_path):
+    assert scan_installer(tmp_path, {NOTICES_PATH: NOTICES}, today=datetime.date(2027, 2, 28)).findings == {}
+    assert rule_counts(scan_installer(tmp_path, {NOTICES_PATH: NOTICES}, today=datetime.date(2027, 3, 1))) == {"identity.denylist": 4}
+
+
+def test_px5_the_projects_image_entry_applies_only_to_the_projects_image():
+    member = "usr/local/lib/python3.12/site-packages/context_runtime-0.7.1.dist-info/licenses/LICENSE.md"
+    pin = ps.FilePin("ghcr.io/redevops-io/redevops-projects", member, sha(FILE), len(FILE), len(FIRST), len(PARAGRAPH), sha(PARAGRAPH), "PX-5")
+    s = scan_layer({member: FILE}, image="ghcr.io/redevops-io/redevops-projects", pins=(pin,))
+    assert s.findings == {} and s.pins_applied == {"PX-5": 2}
+    for image in (IMAGE, "ghcr.io/redevops-io/redevops-runtime", None):
+        assert rule_counts(scan_layer({member: FILE}, image=image, pins=(pin,))) == {"identity.denylist": 4}, image
+    assert rule_counts(scan_layer({member: FILE + b"x"}, image="ghcr.io/redevops-io/redevops-projects", pins=(pin,))) == {"identity.denylist": 2}
+
+
 # ---- the image gate wiring
 def make_layout(tmp_path, files: dict[str, bytes], n=0) -> Path:
     blobs: dict[str, bytes] = {}
@@ -425,19 +537,39 @@ def test_every_notes_pin_is_a_hash_and_is_written_where_the_scanner_documents_it
 
 
 def test_the_file_pin_is_a_hash_and_is_written_where_the_scanner_documents_its_allowances():
-    (p,) = ps.LICENCE_FILE_PINS
+    p, projects = ps.LICENCE_FILE_PINS
     assert p.image == "ghcr.io/redevops-io/edge-sentinel" and p.member.endswith("context_runtime-0.4.1.dist-info/licenses/LICENSE.md")
     assert re.fullmatch(r"[0-9a-f]{64}", p.file_sha256) and re.fullmatch(r"[0-9a-f]{64}", p.paragraph_sha256)
     assert (p.size, p.offset, p.length) == (3168, 2506, 590) and p.offset + p.length < p.size
     for text in (p.image, p.member, p.file_sha256, p.paragraph_sha256, "2506", "3096", "3168", "590", "raw-layer-pass window rule"):
         assert text in doc(), text
     assert p.paragraph_sha256 not in ps.LICENSE_PASSAGE_SHA256                           # a third wording: the existing allowance does not cover it
+    assert p.pin == "PX-3" and projects.pin == "PX-5"
+    # PX-5 (a): context_runtime 0.7.1's LICENSE.md is byte for byte the PX-3 file; only the image and the member path differ
+    assert projects.image == "ghcr.io/redevops-io/redevops-projects"
+    assert projects.member == "usr/local/lib/python3.12/site-packages/context_runtime-0.7.1.dist-info/licenses/LICENSE.md"
+    assert (projects.file_sha256, projects.size, projects.offset, projects.length, projects.paragraph_sha256) == (
+        p.file_sha256, p.size, p.offset, p.length, p.paragraph_sha256)
+    assert projects.image in doc() and projects.member in doc()
+
+
+def test_the_notices_pins_are_hashes_and_are_written_where_the_scanner_documents_its_allowances():
+    assert len(ps.NOTICES_FILE_PINS) == 5 and len({p.file_sha256 for p in ps.NOTICES_FILE_PINS}) == 5
+    assert ps.NOTICES_MEMBER == "Licenses/THIRD_PARTY_NOTICES.txt"
+    section = doc()[doc().index("  PX-5 "):doc().index("Proposed and NOT approved")]
+    assert "owner-approved 2026-12-09 (coordinator relay), like PX-3" in section
+    for p in ps.NOTICES_FILE_PINS:
+        assert p.image == "" and p.member == ps.NOTICES_MEMBER and p.pin == "PX-5"
+        assert re.fullmatch(r"[0-9a-f]{64}", p.file_sha256) and p.length == 590 and p.offset + p.length < p.size
+        assert p.paragraph_sha256 == ps.LICENCE_FILE_PINS[0].paragraph_sha256                 # the one CR paragraph, nothing else
+        for text in (p.file_sha256, str(p.size), str(p.offset)):
+            assert text in section, text
 
 
 def test_the_pins_hold_no_name_no_pattern_and_no_private_word():
     source = (ROOT / "scripts" / "release" / "privacy_scan.py").read_text()
     pins = source[source.index("PINS_REVIEW_BY = "):source.index("ALLOWED_HOME_NAMES")]
-    section = doc()[doc().index("EXACT PINS (two"):doc().index("Standard library only")]
+    section = doc()[doc().index("EXACT PINS (three"):doc().index("Standard library only")]
     assert "re.compile" not in pins and "re.fullmatch" not in pins and "re.search" not in pins
     for text in (pins, section):
         for word in ("@gmail", "/users/", "/home/", "@hotmail"):
@@ -445,9 +577,9 @@ def test_the_pins_hold_no_name_no_pattern_and_no_private_word():
 
 
 def test_only_the_approved_exceptions_exist():
-    assert len(ps.NOTES_PINS) == 6 and len(ps.LICENCE_FILE_PINS) == 1
+    assert len(ps.NOTES_PINS) == 6 and len(ps.LICENCE_FILE_PINS) == 2 and len(ps.NOTICES_FILE_PINS) == 5
     for not_approved in ("dockerignore", "chromium", "generate_release_notes"):
-        assert not any(not_approved in str(p).lower() for p in (*ps.NOTES_PINS, *ps.LICENCE_FILE_PINS))
+        assert not any(not_approved in str(p).lower() for p in (*ps.NOTES_PINS, *ps.LICENCE_FILE_PINS, *ps.NOTICES_FILE_PINS))
     assert "NOT approved" in doc() and "PX-2" in doc() and "PX-4" in doc()
 
 

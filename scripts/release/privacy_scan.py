@@ -52,10 +52,10 @@ ALLOWANCES (all narrow, all here; evidence gets only the first three)
     scanner is checked out from; none at all if its own LICENSE.md carries neither): those bytes, and nothing else, are ignored. The same name
     anywhere else is still a finding. If the paragraph changes, the allowance stops applying until the pin is reviewed. Evidence gets none.
 
-EXACT PINS (two, approved one by one; there is no blanket exception and no pattern). A pin names bytes by their sha256. It is never a name, a
+EXACT PINS (three, approved one by one; there is no blanket exception and no pattern). A pin names bytes by their sha256. It is never a name, a
 shape or a rule switched off. Every pin is reviewed by PINS_REVIEW_BY (2027-03-01): from that day no pin applies (the check fails closed, the
-watch goes red) and tests/test_privacy_pins.py fails until the owner re-reviews. Changing a pin means changing this text, NOTES_PINS or
-LICENCE_FILE_PINS, and the tests, in one reviewed change. Nothing private is written here: only public tags, ids and hashes.
+watch goes red) and tests/test_privacy_pins.py fails until the owner re-reviews. Changing a pin means changing this text, NOTES_PINS,
+LICENCE_FILE_PINS or NOTICES_FILE_PINS, and the tests, in one reviewed change. Nothing private is written here: only public tags, ids and hashes.
 
   PX-1  Six old release-notes pages (the watch only).
     Reason: GitHub generated the notes of these six releases; each "What's Changed" line ends in " by @<login> in <pull request URL>", and the
@@ -96,6 +96,36 @@ LICENCE_FILE_PINS, and the tests, in one reviewed change. Nothing private is wri
     Review: any change of the context-runtime pin in apps/edge-sentinel (commit 69fcf6891e90c64ad40a2f0b62da27142f623a6d, archive sha256
     a705767b7710c29a7ab0f9d1f4d43467862882eeece690bd7d71761e5389887a), a new release of it, or any edit of its LICENSE.md (the pin then stops
     applying by itself); otherwise by PINS_REVIEW_BY.
+
+  PX-5  The same licence paragraph of context_runtime 0.7.1: in the redevops-projects image, and in the desktop 0.1.10 notices file.
+    Decision: owner-approved 2026-12-09 (coordinator relay), like PX-3. The kernel 0.8.x line and desktop 0.1.10 (build commit
+    3674c5b4312c712ec5f3e0549819ab5213e57767) pin context-runtime v0.7.1. Its LICENSE.md is byte for byte the file PX-3 pins (same sha256,
+    size and paragraph), so it carries the same deliberate authorship paragraph. The desktop build copies that file into
+    Licenses/THIRD_PARTY_NOTICES.txt of every installer, which the sidecar also bundles. The text is public (the dependency's repository)
+    and is licence text. The paragraph's words are not written here.
+    Only identity.* rules are affected: secret.* and every other rule read the unblanked bytes.
+    (a) The image (LICENCE_FILE_PINS, the PX-3 mechanism and its window rule, unchanged): image_gate.py with
+        --image ghcr.io/redevops-io/redevops-projects only. Without --image nothing is pinned.
+      member path          usr/local/lib/python3.12/site-packages/context_runtime-0.7.1.dist-info/licenses/LICENSE.md
+      file sha256, size    3c094c321c75672f73f9411d9227dd714495641fc45f81f1109d7d84c70013c8, 3168 bytes
+      blanked bytes        file offsets 2506 up to 3096 (590 bytes), paragraph sha256 96e690d3de93ee172eee3a062f7ec1e19f92be347801469ff6903dc859161368
+    (b) The desktop notices (NOTICES_FILE_PINS): only inside a published desktop installer (a top-level file named *.dmg, *.msi, *.exe,
+        *.deb, *.AppImage or *.snap), never in evidence, release notes, checksum lists, manifests, SBOMs or image layers. Match: ALL of
+        the member path ends in Licenses/THIRD_PARTY_NOTICES.txt (either separator), the whole member is one of the five frozen notices files
+        below (sha256 and size), and the 590 bytes at the listed offset hash to the paragraph sha256 above. The raw pass over a tar inside
+        such an installer (a .deb's data.tar) blanks the same 590 bytes only where the whole file's window hashes to the file sha256
+        (raw-layer-pass window rule, as PX-3).
+      platform        file sha256                                                        size     paragraph offset
+      windows-x64     85359f591b16ae2ae105bab53e8cd62f73c331163487ecd06f0838e5cc5a76f9  1210009  991510
+      windows-arm64   e8966b87485ca614c2251eee0387918825ca98597bdc1663e6b68d1327faec54  1194175  975676
+      macos-arm64     f1434e183527e4451936e4277ce1912fe54eed1ca0d6c479954e81fd69b90c35  1229292  1010743
+      linux-amd64     97e0f993cdaf5bd0d3d74f019b665ab69d7ef1634655b73c279a0997b91ac434  1272970  1054421
+      linux-arm64     3e687dde70551bf6922fcd0b2a792ff1f68fe97f52bbf29b2950144ad57d1243  1272970  1054421
+    Never applies to: any other file name or directory, any notices file that differs by one byte (another build, another candidate), the
+    paragraph in any other file (the dependency's own LICENSE.md inside an installer included), the identity anywhere else in the same
+    file, any secret rule, evidence or release assets, an image layer (an image only through (a)).
+    Review: a context-runtime release other than v0.7.1 in the desktop or kernel pins, any edit of its LICENSE.md, or a new desktop
+    candidate (a rebuilt notices file no longer matches and is refused until reviewed); otherwise by PINS_REVIEW_BY.
 
   Proposed and NOT approved, so not implemented: PX-2 (.dockerignore line for CODEOWNERS), PX-4 (key-shaped values in redevops-qa Chromium), and
   the change of the generated release notes in native-packaging.
@@ -161,7 +191,8 @@ class NotesPin:
 
 @dataclasses.dataclass(frozen=True)
 class FilePin:
-    """PX-3: one file inside one image, by image, exact member path, whole-file sha256, and the paragraph (offset, length, sha256) that is blanked."""
+    """PX-3/PX-5: one file, by image (empty: a desktop notices file, PX-5 (b)), exact member path (PX-5 (b): the path ending), whole-file sha256,
+    and the paragraph (offset, length, sha256) that is blanked."""
     image: str
     member: str
     file_sha256: str
@@ -169,6 +200,7 @@ class FilePin:
     offset: int
     length: int
     paragraph_sha256: str
+    pin: str = "PX-3"                    # the id the report names (module text, "EXACT PINS")
 
 
 NOTES_PINS = (
@@ -184,6 +216,21 @@ LICENCE_FILE_PINS = (
             "opt/venv/lib/python3.12/site-packages/context_runtime-0.4.1.dist-info/licenses/LICENSE.md",
             "3c094c321c75672f73f9411d9227dd714495641fc45f81f1109d7d84c70013c8", 3168, 2506, 590,
             "96e690d3de93ee172eee3a062f7ec1e19f92be347801469ff6903dc859161368"),
+    FilePin("ghcr.io/redevops-io/redevops-projects",
+            "usr/local/lib/python3.12/site-packages/context_runtime-0.7.1.dist-info/licenses/LICENSE.md",
+            "3c094c321c75672f73f9411d9227dd714495641fc45f81f1109d7d84c70013c8", 3168, 2506, 590,
+            "96e690d3de93ee172eee3a062f7ec1e19f92be347801469ff6903dc859161368", "PX-5"),
+)
+#: PX-5 (b): the desktop 0.1.10 notices files, one per platform. `image` is empty (never an image); `member` is the only path ending allowed.
+NOTICES_MEMBER = "Licenses/THIRD_PARTY_NOTICES.txt"
+DESKTOP_INSTALLER_SUFFIXES = (".dmg", ".msi", ".exe", ".deb", ".appimage", ".snap")
+_CR_071_PARAGRAPH = "96e690d3de93ee172eee3a062f7ec1e19f92be347801469ff6903dc859161368"
+NOTICES_FILE_PINS = (
+    FilePin("", NOTICES_MEMBER, "85359f591b16ae2ae105bab53e8cd62f73c331163487ecd06f0838e5cc5a76f9", 1210009, 991510, 590, _CR_071_PARAGRAPH, "PX-5"),
+    FilePin("", NOTICES_MEMBER, "e8966b87485ca614c2251eee0387918825ca98597bdc1663e6b68d1327faec54", 1194175, 975676, 590, _CR_071_PARAGRAPH, "PX-5"),
+    FilePin("", NOTICES_MEMBER, "f1434e183527e4451936e4277ce1912fe54eed1ca0d6c479954e81fd69b90c35", 1229292, 1010743, 590, _CR_071_PARAGRAPH, "PX-5"),
+    FilePin("", NOTICES_MEMBER, "97e0f993cdaf5bd0d3d74f019b665ab69d7ef1634655b73c279a0997b91ac434", 1272970, 1054421, 590, _CR_071_PARAGRAPH, "PX-5"),
+    FilePin("", NOTICES_MEMBER, "3e687dde70551bf6922fcd0b2a792ff1f68fe97f52bbf29b2950144ad57d1243", 1272970, 1054421, 590, _CR_071_PARAGRAPH, "PX-5"),
 )
 
 ALLOWED_HOME_NAMES = {b"runner", b"runneradmin", b"runner~1", b"shared", b"public", b"default", b"linuxbrew", b"...", "…".encode()}
@@ -457,7 +504,8 @@ def pin_spans(data: bytes, pin: FilePin, whole_file: bool) -> list[tuple[int, in
 
 class Scanner:
     def __init__(self, identities: list[tuple[str, re.Pattern, str]], passage: bytes | None = None, require_open: bool = False,
-                 public: frozenset = frozenset(), *, notes_pins=None, file_pins=None, today: datetime.date | None = None, image: str | None = None):
+                 public: frozenset = frozenset(), *, notes_pins=None, file_pins=None, notices_pins=None, today: datetime.date | None = None,
+                 image: str | None = None):
         self.identities = identities
         self.passage = passage
         self.require_open = require_open
@@ -465,6 +513,7 @@ class Scanner:
         #: exact pins (module text, "EXACT PINS"). Tests inject synthetic ones; callers name the image the layers belong to (None: no file pin applies).
         self.notes_pins = NOTES_PINS if notes_pins is None else tuple(notes_pins)
         self.file_pins = LICENCE_FILE_PINS if file_pins is None else tuple(file_pins)
+        self.notices_pins = NOTICES_FILE_PINS if notices_pins is None else tuple(notices_pins)
         self.today = today or datetime.datetime.now(datetime.timezone.utc).date()
         self.image = image
         self.pins_applied: dict[str, int] = {}
@@ -566,26 +615,35 @@ class Scanner:
             self.pins_applied["PX-1"] = self.pins_applied.get("PX-1", 0) + removed
         return removed
 
-    def _file_pin_spans(self, data: bytes, where: str, raw: bool) -> list[tuple[int, int]]:
-        """PX-3: the spans of the pinned paragraph in this member (raw=False) or in this layer's decompressed tar (raw=True); [] when no pin matches.
-        `where` is "<layer>.layer!decompressed" for the tar and "<layer>.layer!decompressed!<member path>" for a member of it."""
-        if not self.image or not self.file_pins or not self.pins_current():
+    def _file_pin_spans(self, data: bytes, where: str, raw: bool, profile: str = "evidence") -> list[tuple[int, int]]:
+        """PX-3/PX-5: the spans of a pinned paragraph in this member (raw=False) or in this tar's bytes (raw=True); [] when no pin matches.
+        Image layers: `where` is "<layer>.layer!decompressed" for the tar and "<layer>.layer!decompressed!<member path>" for a member of it.
+        Desktop installers (PX-5 (b)): `where` starts with the published installer's name; the member path must end in NOTICES_MEMBER."""
+        if not self.pins_current():
             return []
         parts = where.split("!")
-        if not parts[0].endswith(".layer") or parts[1:2] != ["decompressed"] or len(parts) != (2 if raw else 3):
-            return []
         spans: list[tuple[int, int]] = []
-        for pin in self.file_pins:
-            if pin.image == self.image and (raw or parts[2] == pin.member):
-                spans += pin_spans(data, pin, whole_file=not raw)
-        if spans:
-            self.pins_applied["PX-3"] = self.pins_applied.get("PX-3", 0) + len(spans)
+        if self.image:                                       # a named image: only its LICENCE_FILE_PINS, never a desktop notices pin
+            if self.file_pins and parts[0].endswith(".layer") and parts[1:2] == ["decompressed"] and len(parts) == (2 if raw else 3):
+                for pin in self.file_pins:
+                    if pin.image == self.image and (raw or parts[2] == pin.member):
+                        found = pin_spans(data, pin, whole_file=not raw)
+                        if found:
+                            self.pins_applied[pin.pin] = self.pins_applied.get(pin.pin, 0) + len(found)
+                        spans += found
+        elif (profile == "installer" and self.notices_pins and len(parts) >= 2 and parts[0].lower().endswith(DESKTOP_INSTALLER_SUFFIXES)
+              and (raw or parts[-1].replace("\\", "/").endswith("/" + NOTICES_MEMBER) or parts[-1].replace("\\", "/") == NOTICES_MEMBER)):
+            for pin in self.notices_pins:
+                found = pin_spans(data, pin, whole_file=not raw)
+                if found:
+                    self.pins_applied[pin.pin] = self.pins_applied.get(pin.pin, 0) + len(found)
+                spans += found
         return spans
 
     def apply(self, data: bytes, where: str, profile: str, licence_ok: bool, text: bool, only_identity: bool = False, blank=()) -> None:
         lower = data.lower()
         ident, ident_lower = data, lower
-        if blank:                                            # an exact pin (PX-3): identity rules do not see these bytes; secret rules still do
+        if blank:                                            # an exact pin (PX-3, PX-5): identity rules do not see these bytes; secret rules still do
             ident = blanked(data, blank)
             ident_lower = ident.lower()
         if licence_ok and self.passage:                      # the allowance exists only while LICENSE.md carries a pinned wording
@@ -658,7 +716,7 @@ class Scanner:
         if kind:
             # the container's own bytes: comments, headers and anything appended are seen by the identity rules
             self.apply(data, where + " [raw]", profile, licence_ok, text=False, only_identity=True,
-                       blank=self._file_pin_spans(data, where, raw=True) if kind == "tar" else ())
+                       blank=self._file_pin_spans(data, where, raw=True, profile=profile) if kind == "tar" else ())
             try:
                 getattr(self, "open_" + kind)(data, where, profile, depth)
             except Exception as e:  # noqa: BLE001 - any failure to open is a finding or a NOT OPENED, never silence
@@ -667,7 +725,7 @@ class Scanner:
         if _PYI_MAGIC in data and self.open_pyinstaller(data, where, profile, depth):
             self.apply(data, where + " [raw]", profile, licence_ok, text=False, only_identity=True)
             return
-        text = self.apply_all_encodings(data, where, profile, licence_ok, blank=self._file_pin_spans(data, where, raw=False))
+        text = self.apply_all_encodings(data, where, profile, licence_ok, blank=self._file_pin_spans(data, where, raw=False, profile=profile))
         if not text and profile == "evidence":
             self.unscannable(where, "unknown-binary")
 
