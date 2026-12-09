@@ -207,10 +207,29 @@ export const ciAccepts = (v) => { if (v === 'QUALIFIED') return true; if (!v.sta
 // a changed document, and a reading that took too long. The words are checked as the reply and the screen give them.
 export const WITHHELD_WORDS = { timeout: 'reading the facts of your documents took too long',
   not_processed: 'a document of your folders changed and is being read again' };
-const digitsOf = (s) => String(s || '').replace(/[^0-9]/g, '');
-// Is a figure of the folder anywhere in this text? As written, or as its digits with separators removed ("USD 47,200" is "USD 47200").
-export const figureIn = (fig, text) => { const t = String(text || ''); if (!fig) return false; if (t.includes(fig)) return true;
-  const d = digitsOf(fig); return d.length >= 2 && t.replace(/[,.\s '’]/g, '').includes(d); };
+// Times, dates and timestamps are not figures: the reply says when it read the approvals ("at 12:53:03 UTC"), the screen says "read at
+// 12:52:13 UTC", and an ISO date carries digits too. Only these tokens are taken out before the numbers are compared.
+const TIME_TOKENS = new RegExp([
+  String.raw`\b\d{4}-\d{2}-\d{2}(?:[T ]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?(?:Z|[+-]\d{2}:?\d{2})?(?:\s*(?:UTC|GMT))?`, // ISO date, date-time
+  String.raw`\b\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:\s*(?:UTC|GMT|Z|[AaPp]\.?[Mm]\.?))?`,                         // hh:mm(:ss), its zone
+].join('|'), 'g');
+// A whole number as written: groups of three digits may be separated (47,200 / 47 200 / 47.200 / 47'200, also with a no-break space);
+// a decimal part is kept, so 1.15 is not 115.
+const SEP = String.raw`[,. '’\u00a0\u202f]`;
+const NUMBER = new RegExp(String.raw`(?<![\d.,'’])\d{1,3}(?:${SEP}\d{3})+(?:[.,]\d+)?(?!\d)|(?<![\d.,'’])\d+(?:[.,]\d+)?(?!\d)`, 'g');
+const GROUPED = new RegExp(String.raw`^(\d{1,3}(?:${SEP}\d{3})+)([.,]\d+)?$`);
+const numberValue = (n) => { const m = n.match(GROUPED);
+  const x = m ? m[1].replace(/\D/g, '') + (m[2] ? '.' + m[2].slice(1) : '') : n.replace(',', '.');
+  return x.replace(/^0+(?=\d)/, ''); };
+const numbersOf = (t) => (String(t || '').replace(TIME_TOKENS, ' ').match(NUMBER) || []).map(numberValue);
+// Is a figure of the folder anywhere in this text? As written, or as its numbers, each a whole number of the text that is not part of a
+// time, a date or a timestamp: "USD 47,200" is "USD 47200", "12 months" is a bare "12" in the prose, never the 12 of "12:53:03 UTC".
+// as written counts only where it is not part of a longer number ("USD 47200" is not in "USD 472000")
+const asWritten = (fig, t) => { for (let i = t.indexOf(fig); i >= 0; i = t.indexOf(fig, i + 1)) {
+  if (!(/\d/.test(fig[0]) && /\d/.test(t[i - 1] || '')) && !(/\d/.test(fig.at(-1)) && /\d/.test(t[i + fig.length] || ''))) return true; } return false; };
+export const figureIn = (fig, text) => { const t = String(text || ''); if (!fig) return false; if (asWritten(fig, t)) return true;
+  const want = numbersOf(fig).filter((n) => n.replace('.', '').length >= 2); if (!want.length) return false;
+  const have = new Set(numbersOf(t)); return want.every((n) => have.has(n)); };
 // R-<reason> on the fault-injection test build, with the fault in force. Accepted in one of two shapes:
 //  per figure: every figure of the reply is 'incomplete', has no value and names the fault's reason;
 //  as a whole (no figure in the reply), only when ALL of these hold:
