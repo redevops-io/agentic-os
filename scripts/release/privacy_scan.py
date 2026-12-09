@@ -111,7 +111,7 @@ LICENCE_FILE_PINS or NOTICES_FILE_PINS, and the tests, in one reviewed change. N
       blanked bytes        file offsets 2506 up to 3096 (590 bytes), paragraph sha256 96e690d3de93ee172eee3a062f7ec1e19f92be347801469ff6903dc859161368
     (b) The desktop notices (NOTICES_FILE_PINS): only inside a published desktop installer (a top-level file named *.dmg, *.msi, *.exe,
         *.deb, *.AppImage or *.snap), never in evidence, release notes, checksum lists, manifests, SBOMs or image layers. Match: ALL of
-        the member path ends in Licenses/THIRD_PARTY_NOTICES.txt (either separator), the whole member is one of the five frozen notices files
+        the member path ends in Licenses/THIRD_PARTY_NOTICES.txt (either separator), the whole member is one of the seven frozen notices files
         below (sha256 and size), and the 590 bytes at the listed offset hash to the paragraph sha256 above. The raw pass over a tar inside
         such an installer (a .deb's data.tar) blanks the same 590 bytes only where the whole file's window hashes to the file sha256
         (raw-layer-pass window rule, as PX-3).
@@ -121,6 +121,9 @@ LICENCE_FILE_PINS or NOTICES_FILE_PINS, and the tests, in one reviewed change. N
       macos-arm64     f1434e183527e4451936e4277ce1912fe54eed1ca0d6c479954e81fd69b90c35  1229292  1010743
       linux-amd64     97e0f993cdaf5bd0d3d74f019b665ab69d7ef1634655b73c279a0997b91ac434  1272970  1054421
       linux-arm64     3e687dde70551bf6922fcd0b2a792ff1f68fe97f52bbf29b2950144ad57d1243  1272970  1054421
+      snap-amd64      4dad78171764d02594b25a2e102fe4d81de85b4e827b5beb2d16d16e1a580565  1272970  1054421
+      snap-arm64      803a02504db2dd998cd10d7a6558b0b9c32550bbfa0553389171c82715e358b8  1272970  1054421
+      (the two snap rows: the snap build of the same candidate; only the notices line naming its SBOM sha256 differs from the .deb files)
     Never applies to: any other file name or directory, any notices file that differs by one byte (another build, another candidate), the
     paragraph in any other file (the dependency's own LICENSE.md inside an installer included), the identity anywhere else in the same
     file, any secret rule, evidence or release assets, an image layer (an image only through (a)).
@@ -221,7 +224,7 @@ LICENCE_FILE_PINS = (
             "3c094c321c75672f73f9411d9227dd714495641fc45f81f1109d7d84c70013c8", 3168, 2506, 590,
             "96e690d3de93ee172eee3a062f7ec1e19f92be347801469ff6903dc859161368", "PX-5"),
 )
-#: PX-5 (b): the desktop 0.1.10 notices files, one per platform. `image` is empty (never an image); `member` is the only path ending allowed.
+#: PX-5 (b): the desktop 0.1.10 notices files, one per platform and one per snap architecture. `image` is empty (never an image); `member` is the only path ending allowed.
 NOTICES_MEMBER = "Licenses/THIRD_PARTY_NOTICES.txt"
 DESKTOP_INSTALLER_SUFFIXES = (".dmg", ".msi", ".exe", ".deb", ".appimage", ".snap")
 _CR_071_PARAGRAPH = "96e690d3de93ee172eee3a062f7ec1e19f92be347801469ff6903dc859161368"
@@ -231,6 +234,8 @@ NOTICES_FILE_PINS = (
     FilePin("", NOTICES_MEMBER, "f1434e183527e4451936e4277ce1912fe54eed1ca0d6c479954e81fd69b90c35", 1229292, 1010743, 590, _CR_071_PARAGRAPH, "PX-5"),
     FilePin("", NOTICES_MEMBER, "97e0f993cdaf5bd0d3d74f019b665ab69d7ef1634655b73c279a0997b91ac434", 1272970, 1054421, 590, _CR_071_PARAGRAPH, "PX-5"),
     FilePin("", NOTICES_MEMBER, "3e687dde70551bf6922fcd0b2a792ff1f68fe97f52bbf29b2950144ad57d1243", 1272970, 1054421, 590, _CR_071_PARAGRAPH, "PX-5"),
+    FilePin("", NOTICES_MEMBER, "4dad78171764d02594b25a2e102fe4d81de85b4e827b5beb2d16d16e1a580565", 1272970, 1054421, 590, _CR_071_PARAGRAPH, "PX-5"),
+    FilePin("", NOTICES_MEMBER, "803a02504db2dd998cd10d7a6558b0b9c32550bbfa0553389171c82715e358b8", 1272970, 1054421, 590, _CR_071_PARAGRAPH, "PX-5"),
 )
 
 ALLOWED_HOME_NAMES = {b"runner", b"runneradmin", b"runner~1", b"shared", b"public", b"default", b"linuxbrew", b"...", "…".encode()}
