@@ -66,6 +66,12 @@ leaves "Latest" where it is. `KERNEL_REF` and `apps/infra/requirements.txt` keep
 procedure: `cut_release.py publish` does not run it. Never use GitHub's generated notes (`--generate-notes`,
 `generate_release_notes`): they name the pull-request authors and are written after any scan.
 
+The scanner allows nothing by name. Its only exceptions are the exact, hash-pinned ones in the module text of
+`scripts/release/privacy_scan.py` ("EXACT PINS"), each approved one by one and reviewed by a fixed date. PX-5 was
+owner-approved 2026-12-09 (coordinator relay), like PX-3. It covers the authorship paragraph of the context-runtime v0.7.1
+licence, in the redevops-projects image and in the desktop 0.1.10 notices file
+(`Licenses/THIRD_PARTY_NOTICES.txt`, the five frozen files by sha256). Any other copy of the same identity is still refused.
+
 `publish` makes the release public only after the assets downloaded back from the draft match their checksum, hold what
 the tagged source builds and run in WebAssembly Python. It then builds and signs the images and waits for success. If the
 image run fails after publication, fix the cause and run `images vX.Y.Z` (the build is of the tag).
