@@ -32,7 +32,7 @@ import { createHash } from 'node:crypto';
 import http from 'node:http'; import net from 'node:net'; import readline from 'node:readline';
 import os from 'node:os'; import fs from 'node:fs'; import path from 'node:path'; import { fileURLToPath } from 'node:url';
 import { waitFor, watch, settled, exited } from '../waits.mjs';
-import { canon, outcomeOf, refusalCode, coverageErrors, reasonsOf, valueOf, view, viewWithTerms, proposalsOf, liveCreditable, replayManifestDigest, decisionBody, hostedCoverage, verdictOf, shippedSidecar } from './lib.mjs';
+import { canon, outcomeOf, refusalCode, coverageErrors, reasonsOf, valueOf, view, viewWithTerms, proposalsOf, liveCreditable, replayManifestDigest, decisionBody, hostedCoverage, verdictOf, shippedSidecar, WITHHELD_WORDS, faultWithheldErrors } from './lib.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2); const arg = (k, d) => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : d; };
@@ -226,6 +226,9 @@ const shot = async (label) => { const f = `${String(++shotN).padStart(3, '0')}-$
   const last = p.locator('aside[aria-label="Sidekick"] .msg.sk').last();
   if (await last.count()) { try { await last.scrollIntoViewIfNeeded(); await last.screenshot({ path: path.join(SHOTS, f + '-answer.png') }); } catch { } } return f + '.png'; };
 const sk = () => p.locator('aside[aria-label="Sidekick"]');
+// the last answer as the screen shows it: its text, and every current value it draws
+const lastAnswer = async () => { const m = sk().locator('.msg.sk').last(); return { text: await m.innerText().catch(() => ''),
+  values: await m.locator('[data-testid="current-value"] b').allInnerTexts().catch(() => []) }; };
 const ensureSidekick = async () => { if (await p.getByLabel('Ask Sidekick').count()) return;
   await p.locator('a,button').filter({ hasText: /Sidekick/ }).first().click(); await p.getByLabel('Ask Sidekick').waitFor({ timeout: 15000 }); };
 const ask = async (q) => { await ensureSidekick();
@@ -655,8 +658,11 @@ try {
   await check('D-update', 'documents', 'a new version of an amendment changes the next answer (passages, and the figure where figures are offered)', async () => {
     await use([upd.id]); await modelOff(); const before = await ask(upd.question); assert(JSON.stringify(before.citations).includes(upd.update.replace[0]), 'the original value is not quoted');
     svc.write(`${upd.id}${svc.sep()}${upd.update.file}`, fs.readFileSync(path.join(FIX, 'folders', upd.id, upd.update.file), 'utf8').replace(...upd.update.replace));
-    const unseen = await ask(upd.question); evidence.update_before_reconnect = { old_quoted: JSON.stringify(unseen.citations || []).includes(upd.update.replace[0]), new_quoted: JSON.stringify(unseen.citations || []).includes(upd.update.replace[1]),
-      figures: docAnswers() ? view(factsOf(unseen)) : null, withheld: (unseen.contract_facts_withheld || {}).reason || null };
+    const unseen = await ask(upd.question); const seen = await lastAnswer(); await shot('document-changed-before-reading-again');
+    evidence.update_before_reconnect = { old_quoted: JSON.stringify(unseen.citations || []).includes(upd.update.replace[0]), new_quoted: JSON.stringify(unseen.citations || []).includes(upd.update.replace[1]),
+      figures: docAnswers() ? view(factsOf(unseen)) : null, withheld: (unseen.contract_facts_withheld || {}).reason || null,
+      // what the person is told at that moment: the server's words, in the reply's text and on the screen
+      reply_says: String(unseen.text || '').includes(WITHHELD_WORDS.not_processed), screen_says: seen.text.includes(WITHHELD_WORDS.not_processed) };
     await register(upd.id);                                                   // connecting the folder again is how a person has it read again
     const after = await waitFor('the new version to be quoted', async () => { const x = await ask(upd.question); return JSON.stringify(x.citations || []).includes(upd.update.replace[1]) && x; }, { timeoutMs: 90000, intervalMs: 3000 });
     assert(!JSON.stringify(after.citations).includes(upd.update.replace[0]), 'the old version is still quoted'); await shot('document-updated');
@@ -667,6 +673,8 @@ try {
     const u = evidence.update_before_reconnect; assert(u, 'D-update did not measure it'); assert(!(u.old_quoted && u.new_quoted), 'old and new versions quoted together');
     // neither version quoted is correct only when the answer says why: the changed document is withheld until it is read again (not_processed)
     assert(u.old_quoted || u.new_quoted || u.withheld === 'not_processed', `neither version quoted, and the answer is not withheld as not_processed (${u.withheld})`);
+    // withheld: the person is told why, in the server's words, in the reply and on the screen (not "malformed")
+    if (!(u.old_quoted || u.new_quoted)) assert(u.reply_says && u.screen_says, `withheld as not_processed, but the ${u.reply_says ? 'screen' : 'reply'} does not say "${WITHHELD_WORDS.not_processed}"`);
     return u.new_quoted ? 'the change is read without reconnecting' : u.old_quoted ? 'the old version is answered until the folder is connected again' : 'withheld (not_processed) until the folder is read again'; });
 
   // ── A: connected agents, revocation, cross-folder scope ─────────────────────────────────────────────────────────────────────
@@ -726,9 +734,14 @@ try {
       assert(pp && fp && pp.commit && pp.commit === fp.commit && (!pp.version || !fp.version || pp.version === fp.version),
         `the fault build is not the production build's source apart from the fault flag (commit ${fp && fp.commit} vs ${pp && pp.commit}, version ${fp && fp.version} vs ${pp && pp.version})`);
       const set = await api('POST', R_FAULTS, { faults: [rs] }); assert(set.status === 200 && (set.json.faults || []).includes(rs), 'the fault was not set: ' + set.status + ' ' + JSON.stringify(set.json));
-      await use([first.id]); const r = await ask(first.question); await shot('reason-' + rs); const v = view(factsOf(r)); assert(Object.keys(v).length, 'no figure in the reply');
-      for (const [slot, x] of Object.entries(v)) assert(!x.value && x.status === 'incomplete' && x.reasons.includes(rs), `${slot}: ${JSON.stringify(x)}`);
-      needUi(); const ui = await uiView(); assert(ui.some((u) => u.reasonsText.some((t) => t.includes(REASON_WORDS[rs].slice(0, 25)))), `no words for ${rs}`); return `${Object.keys(v).length} figures withheld with ${rs}`; }
+      await use([first.id]); const r = await ask(first.question); await shot('reason-' + rs); const v = view(factsOf(r));
+      if (Object.keys(v).length) {                                   // per figure: each 'incomplete' with the fault's reason, and said on the screen
+        for (const [slot, x] of Object.entries(v)) assert(!x.value && x.status === 'incomplete' && x.reasons.includes(rs), `${slot}: ${JSON.stringify(x)}`);
+        needUi(); const ui = await uiView(); assert(ui.some((u) => u.reasonsText.some((t) => t.includes(REASON_WORDS[rs].slice(0, 25)))), `no words for ${rs}`); return `${Object.keys(v).length} figures withheld with ${rs}`; }
+      // as a whole: no figure anywhere, contract_facts.unavailable is the fault, and its words in the reply's text and on the screen (lib.mjs)
+      needUi(); const figures = first.lines.map((l) => l[0]).filter((t) => /[0-9]/.test(t));
+      const errs = faultWithheldErrors(rs, r, await lastAnswer(), figures); assert(!errs.length, errs.join('; '));
+      return `every figure withheld as a whole (${rs}), said in words in the reply and on the screen`; }
     finally { await restart({}); } });
 
   // ── P: restart ──────────────────────────────────────────────────────────────────────────────────────────────────────────────
