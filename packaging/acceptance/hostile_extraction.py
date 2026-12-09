@@ -1082,7 +1082,14 @@ def phase_budget(sc: Sidecar, home: str, timeout: int, q: Tuple[str, str]) -> No
     st = stats_of(body)
     ok, why = kill_budget_ok(st, npd)
     check("XP-1.3 after 3 killed children in one registration the remaining PDF and DOCX files are skipped (limit_exceeded, run_kill_budget), counted and named", s == 200 and ok, why)
-    check("XP-1.3 the plain text file of the same folder is still indexed and found", st.get("indexed", 0) >= 1 and "pelican ledger" in json.dumps(sc.ask("what does the budget docs note mention about a ledger")), "indexed=%s" % st.get("indexed"))
+    # decision B (2026-12-08): a folder with a file that was not read quotes nothing (that file could be an amendment); it says which file and why
+    held = sc.ask("what does the budget docs note mention about a ledger")
+    held = held if isinstance(held, dict) else {}
+    unread = ((held.get("contract_facts_withheld") or held.get("contract_facts_partial") or {}).get("unread")) or []
+    check("XP-1.3 the plain text file of the same folder is still indexed; the folder is withheld with the reason, naming its files that were not read",
+          st.get("indexed", 0) >= 1 and any(str(u.get("folder", "")).startswith("budget docs") and u.get("file") and u.get("why") for u in unread)
+          and not any(str(c.get("source", "")).startswith("budget docs") for c in held.get("citations") or []) and "budget docs" in str(held.get("text", "")),
+          "indexed=%s unread=%s" % (st.get("indexed"), json.dumps(unread)[:200]))
     check("XP-1.3 it cost about three clocks, not one per file (%d files)" % npd, seconds <= 3 * timeout + TIME_SLACK + 2 * timeout, "%.1fs (clock %ss)" % (seconds, timeout))
     check("XP-1.3 the sampler saw the extraction children that were killed (so 'no child' and 'no orphan' below mean something)", bool(sampler.top_seen),
           "%d samples, excluded %s %s" % (sampler.samples, list(sampler.excluded.values())[:3], sampler.error))

@@ -1468,6 +1468,9 @@ def _knowledge_reply(context: Any, text: str, ctx: Dict[str, Any], provider: Any
         return {"text": DOCUMENT_ANSWERS_OFF, "topic": "Your documents", "citations": [], "document_answers": "off"}
     readable = facts.reader_registrations_for_person(authority, current_session.get(), pid)
     res, closest = facts_render.resolve_and_render(authority.indexer, readable, text, passages)
+    held = set(closest.facts_withheld_for)
+    if held:                                                    # a folder with an unread file: none of its passages is offered, shown or noted
+        passages = [p for p in passages if getattr(p, "registration_id", "") not in held]
     notes = answer.notes_for(text, passages)
     sentence, state = app_state.statement(provider)
     lead = [sentence, app_state.ONE_VOICE]
@@ -1480,7 +1483,7 @@ def _knowledge_reply(context: Any, text: str, ctx: Dict[str, Any], provider: Any
         unread = facts.unread_in(authority.indexer, readable) if reason == "not_indexed" else []
         if unread:
             withheld_all["unread"] = unread
-            why += [f"Not read in {u['folder']}: {u['file']} ({u['why_words']})." for u in unread] + [facts.UNREAD_RECOVERY]
+            why += facts.unread_sentences(unread, quoted=False)
         body = answer.document_text(lead, "\n".join(why), [*facts_block, *notes])
         return {"text": body, "topic": "Your documents", "grounded": False, "extractive": True, "model_selected": False, "citations": [], "notes": notes,
                 "provenance": answer.provenance("evidence"), "app_state": state, "contract_facts": closest.summary(), "resolution": closest.resolution(), "verdict": closest.verdict(),
@@ -1507,6 +1510,12 @@ def _knowledge_reply(context: Any, text: str, ctx: Dict[str, Any], provider: Any
         body, kind = answer.extractive_text(passages, text, extra=extra, lead=lead), "evidence"
     if facts_block:
         body = body + "\n\n" + "\n".join(facts_block)
+    partial = None
+    if held:                                                    # quoted from the folders read in full; every figure withheld, and why
+        unread = facts.unread_in(authority.indexer, readable)
+        partial = {"reason": "not_indexed", "unread": unread, "quoted": _quoted_sources(rendered.citations),
+                   "recovery": facts.unread_sentences(unread, quoted=True)[len(unread):]}
+        body = body + "\n\n" + "\n".join(facts.unread_sentences(unread, quoted=True))
     reply = {"text": body, "topic": "Your documents", "grounded": False, "extractive": True, "model_selected": picked, "citations": rendered.citations, "notes": notes,
              "provenance": answer.provenance(kind), "app_state": state, "contract_facts": rendered.summary(), "resolution": rendered.resolution(), "verdict": rendered.verdict(),
              "actions": [{"label": "Where this came from", "kind": "explain", "ref": passages[0].locator or passages[0].source_name}]}
@@ -1514,7 +1523,20 @@ def _knowledge_reply(context: Any, text: str, ctx: Dict[str, Any], provider: Any
         reply["model_selection"] = {"offered": chosen.offered, "lines": chosen.ids}
     if withheld:
         reply["model_answer_withheld"] = withheld
+    if partial:
+        reply["contract_facts_partial"] = partial
     return reply
+
+
+def _quoted_sources(citations: list) -> list:
+    """The registrations a reply quotes from: ``{"folder", "source_id"}`` each, in order."""
+    out, seen = [], set()
+    for c in citations or []:
+        key = (c.get("source_id") or "", c.get("source") or "")
+        if key not in seen and any(key):
+            seen.add(key)
+            out.append({"folder": key[1], "source_id": key[0]})
+    return out
 
 
 DOCUMENT_ANSWERS_OFF = ("Answers from the documents you registered are turned off on this installation. Your folders stay "
@@ -2088,8 +2110,14 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
                 w = {"reason": reason, "words": _facts.FactsUnavailable.WORDS.get(reason, "the figures could not be checked")}
                 unread = _facts.unread_in(desktop.indexer, readable) if reason == "not_indexed" else []
                 if unread:
-                    w["unread"], w["recovery"] = unread, _facts.UNREAD_RECOVERY
+                    w["unread"], w["recovery"], w["quoted"] = unread, " ".join(_facts.unread_sentences(unread, quoted=False)[len(unread):]), []
                 out["withheld"] = w
+            elif rendered.facts_withheld_for:               # quoted from the folders read in full; the others and every contract fact withheld
+                unread = _facts.unread_in(desktop.indexer, readable)
+                out["withheld"] = {"reason": "not_indexed", "scope": "folders_with_unread_files_and_every_contract_fact",
+                                   "words": _facts.FactsUnavailable.WORDS["not_indexed"], "unread": unread,
+                                   "quoted": _quoted_sources(rendered.citations),
+                                   "recovery": " ".join(_facts.unread_sentences(unread, quoted=True)[len(unread):])}
             return out
 
         def note(self, agent=""):
