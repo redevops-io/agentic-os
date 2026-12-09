@@ -279,6 +279,21 @@ def test_build_identity_is_computed_before_it_is_checked():
     pin_line = next(i for i, l in enumerate(lines) if "assert(b.sha256 === pinSha" in l)
     assert sha_line < pin_line and "//" not in lines[sha_line].split("b.sha256 = sha256File(bin)")[0]   # not inside a comment
     assert "const pinSha = (b.pinned || {}).sha256 || null;" in fn
+    assert "assert(b.sha256 === pinSha || as," in fn and "b.pinned.shipped(b.sha256)" in fn
+
+
+@pytest.mark.skipif(not NODE, reason="needs node")
+def test_a_bundled_copy_of_the_sidecar_is_pinned_only_by_its_own_manifest_entry():
+    """The AppImage bundler patches the sidecar it copies (native-packaging 48174946660: 4f778f14... in the AppDir, c0fc8d23... frozen); the
+    manifest of the same build records that copy under launcher_bundles. Only those entries pin; any other digest is refused."""
+    frozen, copy, other = "c" * 64, "4" * 64, "e" * 64
+    m = {"artifacts": {"sidecar": {"sha256": frozen}, "launcher_bundles": {"sha256_by_file": {
+        "appimage/Agentic Apps R0-prime.AppDir/usr/bin/redevops-sidecar": copy, "deb/x/data/usr/bin/redevops-sidecar": frozen,
+        "appimage/Agentic Apps R0-prime.AppDir/usr/bin/agentic-r0prime": other, "appimage/x/usr/bin/redevops-sidecar.sig": other}}}}
+    call = lambda sha, man=m: _lib(f"L.shippedSidecar({json.dumps(man)}, {json.dumps(sha)})")
+    assert call(frozen) == "sidecar" and call(copy) == "launcher_bundles:appimage/Agentic Apps R0-prime.AppDir/usr/bin/redevops-sidecar"
+    assert call(other) is None and call("") is None and call(None) is None and call("C" * 63) is None
+    assert call(copy, {"artifacts": {"sidecar": {"sha256": frozen}}}) is None and call(frozen, {}) is None
 
 
 # the shape of a document answer as agentic-os #1070 (f790e367) returns it: tests/fixtures/reply_shapes/sidekick_reply.json there, trimmed
