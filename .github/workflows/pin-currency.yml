@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Pin matrix
         env:
           GH_TOKEN: ${{ secrets.PIN_CHECK_TOKEN || github.token }}
@@ -31,7 +31,7 @@ jobs:
             --max-behind "${{ inputs.max_behind || '0' }}" \
             --json pin-matrix.json --markdown pin-matrix.md | tee pin-matrix.txt
           cat pin-matrix.md >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: pin-matrix
