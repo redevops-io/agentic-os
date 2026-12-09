@@ -311,7 +311,7 @@ def blackbox_rows(doc: Any, gate: Dict[str, Any]) -> List[Tuple[str, str]]:
     rows = [("the party is named with its organisation, says it did not use our test files, and states the limits of its independence",
              "pass" if party.get("name") and party.get("organisation") and party.get("used_our_tests") is False and party.get("independence_limits") else "fail"),
             ("the result names the input package it was given (its digest is the one built from the frozen candidate)",
-             "pass" if doc.get("package_sha256") and doc.get("package_sha256") == gate.get("_package_sha256") else "fail")]
+             "pass" if doc.get("package_sha256") and doc.get("package_sha256") in (gate.get("_package_sha256"), gate.get("_package_file_sha256")) else "fail")]
     named = {a.get("variant"): a.get("sha256") for a in doc.get("artifacts", []) if isinstance(a, dict)}
     expected = gate.get("_artifacts") or {}
     cases = {(c.get("variant"), c.get("case")): c.get("result") for c in doc.get("cases", []) if isinstance(c, dict)}
@@ -833,6 +833,13 @@ def blackbox_package_digest(manifest: Dict[str, Any], artifacts: Dict[str, str])
     return hashlib.sha256(blackbox_package_body(manifest, artifacts).encode("utf-8")).hexdigest()
 
 
+def blackbox_package_file_digest(manifest: Dict[str, Any], artifacts: Dict[str, str]) -> str:
+    """sha256 of blackbox-package.json as independent-blackbox.md makes it (`--print-blackbox-package > blackbox-package.json`: the body and the
+    newline print writes). The party is told to name "the sha256 of blackbox-package.json as received", so this is the digest a result names; the
+    bare body's digest is accepted too. Both are the same package: the same cases and the same frozen installer hashes."""
+    return hashlib.sha256((blackbox_package_body(manifest, artifacts) + "\n").encode("utf-8")).hexdigest()
+
+
 def open_safety_findings(path: Path) -> List[Dict[str, str]]:
     """packaging/acceptance/safety_findings.json: the confirmed unsafe findings of human reviews. An open one blocks every scope above ci until it carries the fix that resolved it."""
     try:
@@ -1098,6 +1105,7 @@ def evaluate(manifest: Dict[str, Any], scope: str, evidence: Optional[Path], man
         add(gate["id"] + " (expectation)", "-", [{"status": "fail", "check": "", "detail": p} for p in expectation_problems(gate)])
     invalid = manifest.get("invalid_evidence", [])
     package = blackbox_package_digest(manifest, artifacts) if artifacts else None
+    package_file = blackbox_package_file_digest(manifest, artifacts) if artifacts else None
     touched: Dict[str, str] = {}
     ui_seen: List[Dict[str, Any]] = []
 
@@ -1106,7 +1114,7 @@ def evaluate(manifest: Dict[str, Any], scope: str, evidence: Optional[Path], man
             base = next((b for b in (evidence, manual) if b and str(path).startswith(str(b))), None)
             name = ("evidence/" if base is evidence else "manual/") + str(path.relative_to(base)) if base else str(path)
             touched[name] = hashlib.sha256(path.read_bytes()).hexdigest()
-        return judge_gate({**gate, "_invalid": invalid, "_artifacts": artifacts, "_package_sha256": package, "_signed": signed, "_candidate_commit": candidate_commit,
+        return judge_gate({**gate, "_invalid": invalid, "_artifacts": artifacts, "_package_sha256": package, "_package_file_sha256": package_file, "_signed": signed, "_candidate_commit": candidate_commit,
                            "_post_sign_record_sha256": post_sign_record_sha256}, path, variant)
     # Evidence belongs to the bytes it ran on. A rebuild is another artifact: its evidence is its own, and the evidence of an earlier build never stands in for it.
     # The frozen unsigned candidate is named before signing; the signed files are named after it, and nothing run on the unsigned files counts for the signed ones.
