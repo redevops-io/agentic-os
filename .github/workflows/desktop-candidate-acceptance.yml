@@ -593,6 +593,9 @@ jobs:
             installed-facts-evidence/screens/*.png
             installed-facts-evidence/axe-*.json
             installed-facts-evidence/model-prompts-unrecognised.json
+            installed-facts-evidence/replies/*.json
+            open-screens-evidence/sidecar.log
+            open-screens-webkit-evidence/sidecar.log
             approval_records_ui_webkit_result.json
             approval-records-evidence/*.png
             approval-records-webkit-evidence/*.png

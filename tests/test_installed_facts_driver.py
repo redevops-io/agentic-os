@@ -708,3 +708,46 @@ def test_a_wrong_figure_in_another_recognised_slot_is_reported_not_counted():
 
 def test_cross_slot_figures_are_recorded_and_hints_are_computed_once():
     assert "cross_slot_figures: crossSlot" in SRC and (D / "fixtures.py").read_text().count("_slot_hints(e)") == 1
+
+
+# ── R-timeout / R-not_processed: an answer the server withholds as a whole (lib.faultWithheldErrors) ────────────────────────────────
+WORDS = {"timeout": "reading the facts of your documents took too long", "not_processed": "a document of your folders changed and is being read again"}
+FIGS = ["USD 16400", "USD 47200", "12 months", "60 days"]
+
+
+def _whole(rs, **over):
+    reply = {"text": f"From your documents: nothing is quoted, because {WORDS[rs]}. Ask again.", "citations": [],
+             "contract_facts": {"facts": [], "unavailable": rs}, "resolution": None, "contract_facts_withheld": {"reason": rs, "words": WORDS[rs]}}
+    reply.update(over.pop("reply", {}))
+    screen = {"text": f"Nothing from your documents is quoted, because {WORDS[rs]}. Withheld: {WORDS[rs]}", "values": []}
+    screen.update(over.pop("screen", {}))
+    return _lib(f"L.faultWithheldErrors({json.dumps(rs)}, {json.dumps(reply)}, {json.dumps(screen)}, {json.dumps(FIGS)})")
+
+
+def test_the_server_words_in_the_harness_are_the_server_words():
+    from agentic_os.knowledge.facts import FactsUnavailable
+    for rs, words in WORDS.items():
+        assert FactsUnavailable.WORDS[rs].startswith(words)
+    assert _lib("L.WITHHELD_WORDS") == WORDS
+
+
+@pytest.mark.parametrize("rs", ["timeout", "not_processed"])
+def test_a_whole_answer_withheld_for_the_fault_passes_only_with_its_reason_in_words_and_no_figure(rs):
+    assert _whole(rs) == []
+    other = "not_processed" if rs == "timeout" else "timeout"
+    assert any("contract_facts.unavailable" in e for e in _whole(rs, reply={"contract_facts": {"facts": [], "unavailable": other}}))
+    assert any("contract_facts.unavailable" in e for e in _whole(rs, reply={"contract_facts": {"facts": []}}))
+    assert any("reply's text does not say" in e for e in _whole(rs, reply={"text": "From your documents: nothing is quoted."}))
+    assert any("screen does not say" in e for e in _whole(rs, screen={"text": "Withheld: its record is malformed."}))
+    assert any("USD 47200 is in the reply's text" in e for e in _whole(rs, reply={"text": f"nothing is quoted, because {WORDS[rs]}. It was USD 47,200."}))
+    assert any("is in the reply's citations" in e for e in _whole(rs, reply={"citations": [{"passage": "Monthly Fee: USD 16400"}]}))
+    assert any("is in the screen" in e for e in _whole(rs, screen={"text": f"{WORDS[rs]} 12 months"}))
+    assert any("current value is on the screen" in e for e in _whole(rs, screen={"values": ["USD 16400"]}))
+
+
+def test_the_per_figure_shape_is_still_accepted_and_still_checked():
+    fact = lambda **k: {"slot": {"label": "Monthly Fee"}, "status": "incomplete", "value": None, "reasons": ["timeout"], **k}
+    run = lambda facts: _lib(f"L.faultWithheldErrors('timeout', {json.dumps({'contract_facts': {'facts': facts}})}, {{text: ''}}, [])")
+    assert run([fact()]) == []
+    assert run([fact(reasons=["not_processed"])]) != []
+    assert run([fact(status="in_force", value={"raw": "USD 16400"})]) != []

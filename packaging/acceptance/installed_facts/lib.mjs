@@ -202,3 +202,33 @@ export const shippedSidecar = (manifest, sha) => { const a = (manifest || {}).ar
   return hit ? 'launcher_bundles:' + hit[0] : null; };
 export const ciAccepts = (v) => { if (v === 'QUALIFIED') return true; if (!v.startsWith('QUALIFIED_EXCEPT_')) return false;
   const parts = v.slice('QUALIFIED_EXCEPT_'.length).split('_AND_'); return parts.length > 0 && new Set(parts).size === parts.length && parts.every((x) => ['LIVE_GATE', 'HOSTED_CHECKS'].includes(x)); };
+
+// The server's words for an answer it withholds as a whole before checking any figure (agentic-os knowledge/facts.py FactsUnavailable.WORDS):
+// a changed document, and a reading that took too long. The words are checked as the reply and the screen give them.
+export const WITHHELD_WORDS = { timeout: 'reading the facts of your documents took too long',
+  not_processed: 'a document of your folders changed and is being read again' };
+const digitsOf = (s) => String(s || '').replace(/[^0-9]/g, '');
+// Is a figure of the folder anywhere in this text? As written, or as its digits with separators removed ("USD 47,200" is "USD 47200").
+export const figureIn = (fig, text) => { const t = String(text || ''); if (!fig) return false; if (t.includes(fig)) return true;
+  const d = digitsOf(fig); return d.length >= 2 && t.replace(/[,.\s '’]/g, '').includes(d); };
+// R-<reason> on the fault-injection test build, with the fault in force. Accepted in one of two shapes:
+//  per figure: every figure of the reply is 'incomplete', has no value and names the fault's reason;
+//  as a whole (no figure in the reply), only when ALL of these hold:
+//   1. no figure of the folder appears anywhere: not in the reply's text, citations or facts, and not on the screen (no current value either);
+//   2. contract_facts.unavailable is the fault's reason, exactly;
+//   3. the reason is said in words, the server's own, in the reply's text AND on the screen.
+// The card's label is not asserted. Returns the errors (none: the row passes).
+export const faultWithheldErrors = (rs, reply, screen, figures) => {
+  const errs = []; const r = reply || {}; const facts = (r.contract_facts && r.contract_facts.facts) || []; const v = view(facts);
+  if (Object.keys(v).length) {
+    for (const [slot, x] of Object.entries(v)) if (x.value || x.status !== 'incomplete' || !x.reasons.includes(rs)) errs.push(`${slot}: ${JSON.stringify(x)}`);
+    return errs; }
+  const cf = r.contract_facts || {}; const words = WITHHELD_WORDS[rs]; const shown = String((screen || {}).text || '');
+  if (cf.unavailable !== rs) errs.push(`contract_facts.unavailable is ${JSON.stringify(cf.unavailable)}, not ${JSON.stringify(rs)}`);
+  if (!words) errs.push(`no server words are known for ${rs}`);
+  else { if (!String(r.text || '').includes(words)) errs.push(`the reply's text does not say "${words}"`);
+    if (!shown.includes(words)) errs.push(`the screen does not say "${words}"`); }
+  const where = { "reply's text": r.text, "reply's citations": JSON.stringify(r.citations || []), "reply's facts": JSON.stringify(facts), screen: shown };
+  for (const f of figures || []) for (const [k, t] of Object.entries(where)) if (figureIn(f, t)) errs.push(`the figure ${f} is in the ${k}`);
+  const values = ((screen || {}).values || []).filter(Boolean); if (values.length) errs.push(`a current value is on the screen: ${JSON.stringify(values)}`);
+  return errs; };

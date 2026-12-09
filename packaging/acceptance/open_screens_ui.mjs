@@ -88,7 +88,7 @@ const watch = (p, who) => {
 // ── the person's other tab: it makes the changes, with the app's own buttons for every decision ──────────────────
 const actor = await ctx.newPage(); watch(actor, 'actor');
 const api = (method, route, body) => actor.evaluate(async ([m, r, b]) => { const x = await fetch(r, { method: m, headers: { 'content-type': 'application/json' }, body: b === undefined ? undefined : JSON.stringify(b) });
-  let j = null; try { j = await x.json(); } catch { } return { status: x.status, json: j }; }, [method, route, body]);
+  const raw = await x.text(); let j = null; try { j = JSON.parse(raw); } catch { } return { status: x.status, json: j, text: j === null ? raw.slice(0, 600) : '' }; }, [method, route, body]);
 let sessionItems = [];
 // the screen has drawn something that is not its loading line (a condition with a limit, never a fixed pause)
 const drawn = (p, ms = 20000) => p.waitForFunction(() => { const c = document.querySelector('section.content'); const t = (c?.innerText || '').trim(); return !!t && !/^(today\s*)?(loading|checking the deployment)/i.test(t); }, null, { timeout: ms }).catch(() => { });
@@ -113,10 +113,44 @@ const definition = (id, name) => ({ schema: 'aos.app-definition/v1', id, name, v
   state: { collections: [{ name: 'notes', max_records: 50, fields: [{ name: 'text', type: 'text', required: true }] }] },
   views: [{ id: 'main', title: name, blocks: [{ type: 'records', collection: 'notes', columns: ['text'] }, { type: 'approvals' }] }] });
 let keyN = 0;
-const connect = async (label) => { const r = await api('POST', '/api/local-agents', { name: label, grants: ['apps.use', 'apps.install'], days: 30 });
-  assert(r.status === 200, 'connect: ' + JSON.stringify(r.json)); return { id: r.json.agent.id, token: fs.readFileSync(r.json.token_file, 'utf8').trim() }; };
+// After every connect and revoke, the agent's state in all three places it lives: the app's list (GET /api/local-agents), its token file and its
+// authority envelope (the throwaway profile's authority.db, read-only). What the call answered must match all three: a connect that failed
+// leaves no agent anywhere, a connect that succeeded leaves all three, a revoke leaves none active. Each check is kept as evidence.
+const agentStates = [];
+const findUnder = (dir, test, depth = 8) => { if (depth < 0) return null; let es; try { es = fs.readdirSync(dir, { withFileTypes: true }); } catch { return null; }
+  for (const e of es) { const f = path.join(dir, e.name); if (test(e, f)) return f; if (e.isDirectory()) { const x = findUnder(f, test, depth - 1); if (x) return x; } } return null; };
+const authorityOf = async (agentId) => {
+  const db = findUnder(home, (e) => e.isFile() && e.name === 'authority.db'); if (!db) return { store: 'no authority.db in the profile' };
+  let sqlite; try { sqlite = await import('node:sqlite'); } catch { return { store: 'node:sqlite is not available to read it' }; }
+  const d = new sqlite.DatabaseSync(db, { readOnly: true });
+  try { const key = 'local:' + agentId;
+    return { envelopes: d.prepare('SELECT COUNT(*) AS n FROM envelopes WHERE mission_id = ?').get(key).n, revoked: d.prepare('SELECT COUNT(*) AS n FROM revoked WHERE mission_id = ?').get(key).n };
+  } catch (e) { return { store: 'unreadable: ' + String(e && e.message || e).slice(0, 160) }; } finally { d.close(); } };
+const agentState = async (call, status, { id = '', name = '' } = {}) => {
+  const ls = await api('GET', '/api/local-agents'); const rows = ((ls.json || {}).agents || []).filter((a) => (id && a.id === id) || (!id && name && a.name === name));
+  const ids = id ? [id] : rows.map((a) => a.id); const tokDir = findUnder(home, (e) => e.isDirectory() && e.name === 'tokens');
+  const leftovers = tokDir ? fs.readdirSync(tokDir).filter((f) => ids.some((x) => f.startsWith(x))) : [];
+  const st = { call, status, id: id || null, name: name || null, list_status: ls.status, listed: rows.map((a) => ({ id: a.id, active: a.active === true })),
+    token_files: leftovers, authority: {} };
+  for (const x of ids) st.authority[x] = await authorityOf(x);
+  agentStates.push(st); return st; };
+const consistent = (st, connected) => { const errs = []; const active = st.listed.filter((a) => a.active);
+  if (connected) { if (active.length !== 1) errs.push(`listed active ${active.length} times`); if (!st.token_files.some((f) => f.endsWith('.token'))) errs.push('no token file');
+    for (const [x, a] of Object.entries(st.authority)) if (a.envelopes === 0 || a.revoked) errs.push(`${x}: no live authority ${JSON.stringify(a)}`); }
+  else { if (active.length) errs.push(`still listed as connected: ${active.map((a) => a.id).join(', ')}`); if (st.token_files.length) errs.push(`token material left: ${st.token_files.join(', ')}`);
+    for (const [x, a] of Object.entries(st.authority)) if (a.envelopes > 0 && !a.revoked) errs.push(`${x}: authority still live`); }
+  return errs; };
 const connectFor = async (label, days) => { const r = await api('POST', '/api/local-agents', { name: label, grants: ['apps.use', 'apps.install'], days });
-  assert(r.status === 200, 'connect: ' + JSON.stringify(r.json)); return { id: r.json.agent.id, token: fs.readFileSync(r.json.token_file, 'utf8').trim() }; };
+  if (r.status !== 200) { const st = await agentState('connect', r.status, { name: label }); const errs = consistent(st, false);
+    if (errs.length) record(`agent state :: a connect that failed (${r.status}) left the agent "${label}" connected`, false, errs.join('; ') + ' | ' + JSON.stringify(st));
+    assert(false, 'connect: ' + r.status + ' ' + (JSON.stringify(r.json) || r.text) + ' | state after it: ' + JSON.stringify(st)); }
+  const st = await agentState('connect', 200, { id: r.json.agent.id }); const errs = consistent(st, true); if (errs.length) record(`agent state :: connected "${label}"`, false, errs.join('; '));
+  return { id: r.json.agent.id, token: fs.readFileSync(r.json.token_file, 'utf8').trim() }; };
+const connect = (label) => connectFor(label, 30);
+const revokeAgent = async (id) => { const r = await api('POST', `/api/local-agents/${id}/revoke`, {});
+  const st = await agentState('revoke', r.status, { id }); const errs = consistent(st, r.status !== 200);
+  if (errs.length) record(`agent state :: revoke answered ${r.status} for ${id}`, false, errs.join('; ') + ' | ' + JSON.stringify(st));
+  return r; };
 const propose = async (a, id, name) => { const x = await fetch(origin + '/api/agent-gateway/capabilities/apps.request_install/invoke', { method: 'POST',
   headers: { 'content-type': 'application/json', authorization: 'Bearer ' + a.token }, body: JSON.stringify({ definition: definition(id, name), idempotency_key: 'open-ui-' + (++keyN).toString().padStart(6, '0') }) });
   const j = await x.json(); assert(x.status === 200 && j.status === 'ok', 'propose ' + name + ': ' + JSON.stringify(j).slice(0, 300)); return Date.now(); };    // when the app had done it
@@ -757,7 +791,7 @@ try {
   const gone = await connect('agent to disconnect'); await propose(gone, 'late-app', 'Late app');
   await reopenDetail(C.title);
   await stage('5a waiting from a second agent', { waiting: [{ title: C.title }], decided: [A.title, B.title] }, ['today', 'attention', 'summary', 'approvals', 'dashboards']);
-  const revoked = await api('POST', `/api/local-agents/${gone.id}/revoke`, {}); const disconnected = Date.now(); assert(revoked.status === 200, 'revoke ' + revoked.status);
+  const revoked = await revokeAgent(gone.id); const disconnected = Date.now(); assert(revoked.status === 200, 'revoke ' + revoked.status);
   assert((await cardOf(C.title)).requires_dismissal === true, 'the app does not mark it for dismissal');
   await Promise.all([stage('5b agent disconnected', { waiting: [C], decided: [A.title, B.title] }, undefined, disconnected), detail('5b agent disconnected', 'dismissal', disconnected)]);
 
@@ -834,12 +868,16 @@ finally {
   await sleep(800); try { proc.kill(); } catch { }       // this run's own sidecar, by its own handle
   try { fs.rmSync(home, { recursive: true, force: true }); } catch { }
 }
+// the app's own output (its server log), kept with the evidence; a sign-in link's secret is cut out. A failed run prints its tail.
+const serverLog = log.replace(/#lc=[A-Za-z0-9_-]+/g, '#lc=…');
+if (evDir) fs.writeFileSync(path.join(evDir, 'sidecar.log'), serverLog);
+if (results.some((r) => r.status === 'FAIL')) console.log('--- the app\'s log, last 80 lines ---\n' + serverLog.split(/\r?\n/).slice(-80).join('\n'));
 const failed = results.filter((r) => r.status === 'FAIL'), skipped = results.filter((r) => r.status === 'UNSUPPORTED');
 const timed = lags.filter((l) => l.seconds !== null).map((l) => l.seconds).sort((a, b) => a - b);
 const latency = { bound_s: BOUND_S, measured: timed.length, never_followed: lags.length - timed.length, median_s: timed[Math.floor(timed.length / 2)] ?? null, p95_s: timed[Math.floor(timed.length * 0.95)] ?? null, max_s: timed.at(-1) ?? null,
   by_surface: Object.fromEntries([...new Set(lags.map((l) => l.surface))].map((n) => { const v = lags.filter((l) => l.surface === n); const t = v.filter((l) => l.seconds !== null).map((l) => l.seconds); return [n, { transitions: v.length, followed: t.length, max_s: t.length ? Math.max(...t) : null }]; })),
   rows: lags };
-const out = { browser: BROWSER, stage_deadline_s: DEADLINE_MS / 1000, ui, passed: results.length - failed.length - skipped.length, failed: failed.length, unsupported: skipped.length, latency, results, console_errors_outside_faults: consoleErrors };
+const out = { browser: BROWSER, stage_deadline_s: DEADLINE_MS / 1000, ui, passed: results.length - failed.length - skipped.length, failed: failed.length, unsupported: skipped.length, latency, results, console_errors_outside_faults: consoleErrors, agent_states: agentStates };
 if (outFile) fs.writeFileSync(outFile, JSON.stringify(out, null, 1));
 if (evDir) fs.writeFileSync(path.join(evDir, 'open_screens_ui_evidence.json'), JSON.stringify(out, null, 1));
 console.log('latency by surface (max seconds): ' + Object.entries(latency.by_surface).map(([n, v]) => `${n} ${v.max_s ?? 'never'}${v.followed < v.transitions ? ` (${v.transitions - v.followed} never)` : ''}`).join(', '));
