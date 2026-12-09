@@ -583,14 +583,26 @@ def test_only_the_approved_exceptions_exist():
     assert "NOT approved" in doc() and "PX-2" in doc() and "PX-4" in doc()
 
 
-def test_only_the_edge_sentinel_workflow_names_its_image_to_the_gate():
+def test_the_image_workflows_name_their_own_image_to_the_gate():
+    # Each image workflow names the image it scans, so an exact pin applies only to the image it was approved for (PX-3: edge-sentinel,
+    # PX-5: redevops-projects); the name comes from the job's own matrix or env, never from an input. Other image workflows (maintenance
+    # releases) name no image: no pin is approved for them.
+    seen = set()
     for f in sorted((ROOT / ".github" / "workflows").glob("oci-*.yml")):
         wf = yaml.safe_load(f.read_text())
         for job in wf["jobs"].values():
             for step in job.get("steps", []):
                 run = str(step.get("run") or "")
                 if "image_gate.py scan-layout" in run:
+                    if f.name not in ("oci-edge-sentinel.yml", "oci-release.yml"):
+                        assert "--image" not in run, f"{f.name}: no pin is approved for this workflow's images"
+                        continue
+                    assert '--image "ghcr.io/redevops-io/${NAME}"' in run, f"{f.name}: the gate must be told which image it scans"
+                    assert "inputs." not in run
+                    seen.add(f.name)
                     if f.name == "oci-edge-sentinel.yml":
-                        assert '--image "ghcr.io/redevops-io/${NAME}"' in run and job["env"]["NAME"] == "edge-sentinel"
+                        assert job["env"]["NAME"] == "edge-sentinel"
                     else:
-                        assert "--image" not in run, f"{f.name}: only edge-sentinel has a file pin"
+                        assert job["env"]["NAME"] == "${{ matrix.name }}"
+                        assert {m["name"] for m in job["strategy"]["matrix"]["include"]} == {"redevops-runtime", "redevops-projects"}
+    assert seen == {"oci-edge-sentinel.yml", "oci-release.yml"}
