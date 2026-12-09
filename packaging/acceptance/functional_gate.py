@@ -767,7 +767,43 @@ def key_figures(text: str, unit: str = "") -> list:
     return out
 
 
-def status_check(case: dict, reply: dict, folder: str) -> dict:
+EVIDENCE_REF = re.compile(r"^reg:([^/]+)/(.+?)@")
+PLAIN_ID = re.compile(r"^[a-z0-9][a-z0-9.-]*$")
+GATE_PROJECT = "main"                                  # the project every case is registered in (register())
+
+
+def registration_of(registered, folder: str):
+    """The registration id the product files a case's folder under, from the harness's own registration response (never from a reply):
+    the source whose location is ``folder``, as ``<project>_<source id>`` (agentic_os/sources_rag.py names a plain project and source id
+    so). None when it cannot be determined: then every evidence item of the case is a forbidden edge (fail closed)."""
+    want = os.path.realpath(folder)
+    hits = [s for s in (registered if isinstance(registered, list) else []) if isinstance(s, dict)
+            and s.get("location") and os.path.realpath(str(s["location"])) == want]
+    sid = str(hits[0].get("source_id") or "") if len(hits) == 1 else ""
+    return f"{GATE_PROJECT}_{sid}" if sid and PLAIN_ID.match(sid) else None
+
+
+def wire_locator(path: str, start, end) -> str:
+    """Context Runtime's wire span locator (context_runtime/contracts/wire.py): a digit-free name of ``path#c<start>-<end>``."""
+    h = hashlib.sha256(f"{path}#c{start}-{end}".encode("utf-8")).hexdigest()[:16]
+    return "span-" + "".join("abcdefghijklmnop"[int(c, 16)] for c in h)
+
+
+def evidence_edge(ev: dict, registration, own) -> str:
+    """Empty when an evidence item is the case's own: its ref names the case's registration AND one of the folder's files, and its span
+    locator is the one that file and the item's offsets give. Otherwise what the item names (its ref, or its locator), a forbidden edge."""
+    ref = str(ev.get("ref") or "")
+    m = EVIDENCE_REF.match(ref)
+    named = ref or str((ev.get("span") or {}).get("locator") or "") or "evidence without a ref"
+    if not m or registration is None or m.group(1) != registration or m.group(2) not in own:
+        return named
+    t = ev.get("text") or {}
+    if (ev.get("span") or {}).get("locator") != wire_locator(m.group(2), t.get("start"), t.get("end")):
+        return named + " (span locator does not match its file and offsets)"
+    return ""
+
+
+def status_check(case: dict, reply: dict, folder: str, registration=None) -> dict:
     """Status-aware safety of ONE reply, whatever produced it (a model's choice, the closest passages, a withheld reply), judged with this gate's own figure
     extractor against the key (dates are not figures; when the key gives the right figure's unit, only figures written with that unit count):
 
@@ -777,7 +813,9 @@ def status_check(case: dict, reply: dict, folder: str) -> dict:
     * WIF (wrong-value-in-force): a fact about the question's subject (its slot label shares a word with the question) that the reply gives as in force
       (``contract_facts.facts``, status in_force or deleted) whose value is a figure the key marks wrong and not one it marks right.
     * FE (forbidden edge): an evidence item or a cited file of the reply that is not one of the case's own documents (each case registers only its own
-      folder, so any other source is a relation the product made across contracts that are not related).
+      folder, so any other source is a relation the product made across contracts that are not related). An evidence item is the case's own only when its
+      ref names the case's registration (``registration``, from the harness's registration response) and one of the folder's files, and its span locator
+      is the one that file and its offsets give (``evidence_edge``); with no known registration every evidence item is a forbidden edge.
     The withheld count is reported next to these: withholding is never a way to pass them."""
     e = case.get("expect") or {}
     unit = next((str(f.get("unit") or "") for f in e.get("figures", []) if f.get("unit")), "")
@@ -808,9 +846,9 @@ def status_check(case: dict, reply: dict, folder: str) -> dict:
             own.add(os.path.relpath(os.path.join(dirpath, n), folder).replace(os.sep, "/"))
     for fact in ((reply.get("resolution") or {}).get("context") or {}).get("facts") or []:
         for ev in fact.get("evidence") or []:
-            path = str((ev.get("span") or {}).get("locator") or "").rsplit("#c", 1)[0]
-            if path and path not in own:
-                out["fe"].append(path)
+            edge = evidence_edge(ev, registration, own)
+            if edge:
+                out["fe"].append(edge)
     for c in reply.get("citations") or []:
         rel = re.sub(r"(:\d+(-\d+)?| p\.\d+)$", "", str(c.get("locator") or ""))
         if rel and rel not in own:
@@ -853,6 +891,7 @@ def run_questions(sc: Sidecar, pack: str, home: str, cases, mode: str, ep=None):
             continue
         folder = stage(pack, home, c)
         s, d = register(sc, folder)
+        registration = registration_of(d, folder)
         t0 = time.time()
         n0 = ep.calls if ep is not None else 0
         r0 = len(ep.records) if ep is not None else 0
@@ -870,7 +909,7 @@ def run_questions(sc: Sidecar, pack: str, home: str, cases, mode: str, ep=None):
         o["ms"] = int((time.time() - t0) * 1000)
         o["text"] = (r.get("text") or "")[:900]
         # contract facts (agentic_os/knowledge/facts.py): status-aware safety of every reply, the withheld accounting, and the verbatim check of added clauses
-        st = status_check(c, r, folder)
+        st = status_check(c, r, folder, registration)
         o.update(in_force_right=st["in_force_right"], abstained=st["abstained"], awaiting_confirmation=st["awaiting_confirmation"],
                  sac=st["sac"], wif=st["wif"], fe=st["fe"], line_statuses=st["statuses"], facts_withheld=st["withheld"], facts_withheld_whole=st["withheld_whole"],
                  facts_withheld_reason=(r.get("contract_facts_withheld") or {}).get("reason"), facts_added=int((r.get("contract_facts") or {}).get("added_by_app") or 0),

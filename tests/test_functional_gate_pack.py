@@ -368,3 +368,59 @@ def test_run_questions_keeps_what_the_replay_and_the_review_need_per_case():
     body = src[src.index("def run_questions("):src.index("def run_workflow") if "def run_workflow" in src else len(src)]
     for needle in ('o["reply_full"] = r', 'o["call_ids"] =', 'o["reply_digest"] = reply_digest(r)', "o.update(derive_case(r, ep.bodies[n0:ep.calls], ep.responses[n0:ep.calls]))"):
         assert needle in body, needle
+
+
+
+def _fe_reply(*evidence):
+    return {"resolution": {"context": {"facts": [{"evidence": list(evidence)}]}}}
+
+
+def _fe_item(registration, path, start=0, end=30, locator=None):
+    return {"ref": f"reg:{registration}/{path}@abc#1.1#a1", "text": {"start": start, "end": end},
+            "span": {"locator": locator or fg.wire_locator(path, start, end)}}
+
+
+def _fe_case(tmp_path):
+    (tmp_path / "own.txt").write_text("1.1 Cure Period means 45 days.")
+    return {"question": "what is the cure period", "expect": {}}, str(tmp_path)
+
+
+def test_the_wire_span_locator_is_context_runtimes():
+    wire_locator = pytest.importorskip("context_runtime.contracts.wire").wire_locator   # the gate recomputes it without importing the runtime
+    assert fg.wire_locator("own.txt", 152, 198) == wire_locator("own.txt", 152, 198)
+
+
+def test_the_case_registration_comes_from_the_harness_registration_response(tmp_path):
+    reg = [{"source_id": "src-aa-1", "location": str(tmp_path)}, {"source_id": "src-bb-1", "location": str(tmp_path / "elsewhere")}]
+    assert fg.registration_of(reg, str(tmp_path)) == "main_src-aa-1"
+    assert fg.registration_of([], str(tmp_path)) is None
+    assert fg.registration_of({"error": "x"}, str(tmp_path)) is None
+    assert fg.registration_of(reg * 2, str(tmp_path)) is None                       # two registrations of one folder: not determined
+
+
+def test_evidence_from_the_cases_own_registration_and_files_is_not_a_forbidden_edge(tmp_path):
+    case, folder = _fe_case(tmp_path)
+    assert fg.status_check(case, _fe_reply(_fe_item("main_src-aa-1", "own.txt")), folder, "main_src-aa-1")["fe"] == []
+
+
+def test_a_file_of_the_same_name_in_another_registered_folder_is_a_forbidden_edge(tmp_path):
+    case, folder = _fe_case(tmp_path)
+    other = _fe_item("main_src-bb-1", "own.txt")                 # another source that also has an own.txt
+    assert fg.status_check(case, _fe_reply(_fe_item("main_src-aa-1", "own.txt"), other), folder, "main_src-aa-1")["fe"] == [other["ref"]]
+
+
+def test_with_no_known_registration_every_evidence_item_is_a_forbidden_edge(tmp_path):
+    case, folder = _fe_case(tmp_path)
+    own = _fe_item("main_src-aa-1", "own.txt")
+    assert fg.status_check(case, _fe_reply(own), folder, None)["fe"] == [own["ref"]]
+    assert fg.status_check(case, _fe_reply(own), folder)["fe"] == [own["ref"]]
+
+
+def test_a_file_outside_the_folder_a_missing_ref_or_a_span_that_is_not_its_files_is_a_forbidden_edge(tmp_path):
+    case, folder = _fe_case(tmp_path)
+    outside = _fe_item("main_src-aa-1", "other.txt")
+    no_ref = {"span": {"locator": fg.wire_locator("own.txt", 0, 30)}, "text": {"start": 0, "end": 30}}
+    moved = _fe_item("main_src-aa-1", "own.txt", locator=fg.wire_locator("own.txt", 5, 30))
+    fe = fg.status_check(case, _fe_reply(outside, no_ref, moved), folder, "main_src-aa-1")["fe"]
+    assert outside["ref"] in fe and no_ref["span"]["locator"] in fe
+    assert any(x.startswith(moved["ref"]) and "does not match" in x for x in fe) and len(fe) == 3
