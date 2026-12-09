@@ -405,7 +405,7 @@
     "shared_stream_N_pages: the probes ran while it was being read (at least N)",
     "XP-1.9 after every hostile case, ordinary text, PDF and DOCX registered afterwards are indexed and found",
     "XP-1.3 after N killed children in one registration the remaining PDF and DOCX files are skipped (limit_exceeded, run_kill_budget), counted and named",
-    "XP-1.3 the plain text file of the same folder is still indexed and found",
+    "XP-1.3 the plain text file of the same folder is still indexed; the folder is withheld with the reason, naming its files that were not read",
     "XP-1.3 it cost about three clocks, not one per file (N files)",
     "XP-1.3 the sampler saw the extraction children that were killed (so 'no child' and 'no orphan' below mean something)",
     "XP-1.3 no extraction process is left",
@@ -3191,7 +3191,8 @@
   "approval-records-evidence",
   "approval-records-webkit-evidence",
   "open-screens-evidence",
-  "open-screens-webkit-evidence"
+  "open-screens-webkit-evidence",
+  "installed-facts-evidence"
  ],
  "manual_inputs": [],
  "negative_controls": [
