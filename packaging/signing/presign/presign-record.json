@@ -301,11 +301,11 @@
   "listed": 4
  },
  "produced_by": {
-  "created": "2026-12-10T02:04:22Z",
+  "created": "2026-12-10T06:24:53Z",
   "manifest_sha256": "9b4748a67a66dda826b7b4e883998b18ba2efb6ee8d8177bad183d9abc0b9c59",
   "scope": "presign",
   "tool": "gate_retention.py",
-  "tool_sha256": "ba1db1e3e0eed00e28c9984462bd1e4ac9f15cd05de76766c993108c78fb0ee0"
+  "tool_sha256": "0a94be5d6afa3d155be059b11bbcf97e02db3e7b202160c85b4be9c71c59ea90"
  },
  "satisfied_gates": [
   {
@@ -2520,7 +2520,12 @@
  ],
  "verdict": "QUALIFIED",
  "windows_arm64_inner": {},
- "windows_inner": {},
+ "windows_inner": {
+  "launcher-3cf8a23b1c399b6fe02f7838392a0e09e623a81d691e7dfb7741d32dbdc5b01c.exe": "3cf8a23b1c399b6fe02f7838392a0e09e623a81d691e7dfb7741d32dbdc5b01c",
+  "launcher-719ab0f4ba6eae7c69dd4f4423e2dcf7c7b904922e7b82912c971fb17017da49.exe": "719ab0f4ba6eae7c69dd4f4423e2dcf7c7b904922e7b82912c971fb17017da49",
+  "sidecar-ae6bac8cbd54c6368b3b2db7b372020f34317f9cd7bb9b54e32bfc2c0b2561eb.exe": "ae6bac8cbd54c6368b3b2db7b372020f34317f9cd7bb9b54e32bfc2c0b2561eb",
+  "uninstaller-4ffbe2c89d878e8842545fecf0e0d76fef826297b594ed5fa05dec2ebf2f5047.exe": "4ffbe2c89d878e8842545fecf0e0d76fef826297b594ed5fa05dec2ebf2f5047"
+ },
  "windows_payloads": [
   {
    "role": "launcher-1",
