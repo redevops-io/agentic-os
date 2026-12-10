@@ -2071,7 +2071,11 @@ _ABBREV = re.compile(r"(?<![0-9a-f])([0-9a-f]{8})\.\.\.([0-9a-f]{4})?(?![0-9a-z]
 
 
 def _signing_texts():
+    # The owner-signed records under presign/ (pre-sign, post-sign, release-gate report) are data, not procedure: every digest in them is bound by the
+    # owner's signature, which presign_record.py verifies in each signing workflow and in release-publish. They are not literals of the procedure.
     for p in sorted(SIGN.rglob("*")):
+        if p.parent == SIGN / "presign" and p.suffix == ".json":
+            continue
         if p.is_file() and p.name != "LITERALS-PROVENANCE.json" and p.suffix in (".sh", ".md", ".py", ".json", ""):
             yield p, p.read_text(errors="replace")
 

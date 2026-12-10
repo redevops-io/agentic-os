@@ -1,0 +1,68 @@
+{
+ "artifacts": {
+  "windows-arm64 (msi)": "d9e4273eeaabc95dbd31a4c8450f8e0ff8cd79323a27c84b69fa480b23c93b9c",
+  "windows-arm64 (nsis exe)": "98e06f7f4aa30d1b4ce33c2498722bb6308038dc1562bc79616b09b31546ac42"
+ },
+ "candidate": {
+  "commit": "3674c5b4312c712ec5f3e0549819ab5213e57767",
+  "requirements_lock_sha256": "4830d5ab6e38f25038ce09b8a019dbb265b1c1cb8452b04d786550ef14cf75f5",
+  "toolchain_env_sha256": "c1aec225b2e655e6de52e362ad1bab70d021e722cf90dda8d4f952b726fd3624",
+  "tree": "94883f2f05458a8dc9da9f9351ec7925b17d41b8",
+  "ui_lock_sha256": "a632bd81e5bb3020a7e5086826ff4a5b01119b8c1c8632deb8ff799f1bef58e3",
+  "uv_lock_sha256": "63525ffa87ffc6d1691d743b75ffd225c7f96afa3bce0361aa3d7a0c5bf17d33"
+ },
+ "presign_checks": {
+  "manifest_sha256": "366c5601f7f8ea7d9e04ec5b03c96095beb2ee3774df2a8481fa31ecb0d4bc78",
+  "msi_template": "Arm64;0",
+  "pe_machines": {
+   "launcher-1": "0xaa64",
+   "launcher-2": "0xaa64",
+   "sidecar": "0xaa64"
+  },
+  "results": [
+   {
+    "check": "MSI platform is Arm64",
+    "status": "pass"
+   },
+   {
+    "check": "launcher and sidecar are PE machine 0xAA64",
+    "status": "pass"
+   }
+  ],
+  "sha256": "9379ca7d654149209f7e8423074dac027ba12f02da0eaf4a34592e30c89078b2"
+ },
+ "produced_by": {
+  "tool": "presign_record.py make-arm64",
+  "tool_sha256": "b012225acdc885ee26eda9822d2aec6332a97a8caa723290d74094eb87dbf963"
+ },
+ "schema": "redevops.presign-record-arm64/2",
+ "stage": "presign",
+ "windows_arm64_inner": {
+  "launcher-116c2da153664e89d7fe1627a764bd5d38bb9f4a8fa47a787df97b69a18687b1.exe": "116c2da153664e89d7fe1627a764bd5d38bb9f4a8fa47a787df97b69a18687b1",
+  "launcher-eb20752f8fecd03259c83047b3f6816acc71e0243861e271b6e4bb2ed3484266.exe": "eb20752f8fecd03259c83047b3f6816acc71e0243861e271b6e4bb2ed3484266",
+  "sidecar-9a1a522419bb48b7f3ea070d987f8fab462fcdb77ab32bc24c70e52a8f51257a.exe": "9a1a522419bb48b7f3ea070d987f8fab462fcdb77ab32bc24c70e52a8f51257a",
+  "uninstaller-4ffbe2c89d878e8842545fecf0e0d76fef826297b594ed5fa05dec2ebf2f5047.exe": "4ffbe2c89d878e8842545fecf0e0d76fef826297b594ed5fa05dec2ebf2f5047"
+ },
+ "windows_arm64_payloads": [
+  {
+   "role": "launcher-1",
+   "sha256": "116c2da153664e89d7fe1627a764bd5d38bb9f4a8fa47a787df97b69a18687b1"
+  },
+  {
+   "role": "launcher-2",
+   "sha256": "eb20752f8fecd03259c83047b3f6816acc71e0243861e271b6e4bb2ed3484266"
+  },
+  {
+   "role": "sidecar",
+   "sha256": "9a1a522419bb48b7f3ea070d987f8fab462fcdb77ab32bc24c70e52a8f51257a"
+  },
+  {
+   "role": "nsis-uninstaller",
+   "sha256": "4ffbe2c89d878e8842545fecf0e0d76fef826297b594ed5fa05dec2ebf2f5047"
+  }
+ ],
+ "windows_arm64_prebuild": {
+  "manifest_sha256": "366c5601f7f8ea7d9e04ec5b03c96095beb2ee3774df2a8481fa31ecb0d4bc78",
+  "run_id": "48339096591"
+ }
+}
