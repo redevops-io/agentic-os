@@ -24,6 +24,10 @@ on:
       confirm:
         description: 'Type exactly: PUBLISH <tag> TO EDGE DESPITE SNAP-D1'
         required: true
+      from_run:
+        description: "Optional: the id of an earlier snap-railsapps run on release/0.6.0 whose two build jobs passed; its snaps are published instead of rebuilding (the privacy gate scans them here). Empty: build now."
+        required: false
+        default: ""
 permissions:
   contents: read
 concurrency:
@@ -31,6 +35,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   build:
+    if: inputs.from_run == ''
     strategy:
       fail-fast: false
       matrix:
@@ -93,6 +98,11 @@ jobs:
 
   publish:
     needs: build
+    # build is skipped only when from_run names earlier snaps; any other skip, failure or cancellation stops here
+    if: ${{ !cancelled() && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.from_run != '')) }}
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-24.04
     # Publishing credentials are reachable only through the protected `release` environment: its deployment policy admits
     # main, release/* and v* tags, so a run dispatched from any other branch stops before this job starts.
@@ -100,7 +110,26 @@ jobs:
     timeout-minutes: 30
     env:
       TAG: ${{ inputs.tag }}
+      CONFIRM: ${{ inputs.confirm }}
+      FROM_RUN: ${{ inputs.from_run }}
     steps:
+      - name: Check the confirmation, the branch and, when given, the earlier run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ "$CONFIRM" = "PUBLISH $TAG TO EDGE DESPITE SNAP-D1" ] || { echo "the confirmation does not match: type PUBLISH $TAG TO EDGE DESPITE SNAP-D1"; exit 1; }
+          [ "$GITHUB_REF" = "refs/heads/release/0.6.0" ] || { echo "dispatch from the protected branch release/0.6.0 only (got $GITHUB_REF)"; exit 1; }
+          [ -z "$FROM_RUN" ] && exit 0
+          [[ "$FROM_RUN" =~ ^[0-9]+$ ]] || { echo "from_run must be a run id"; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$FROM_RUN" \
+            -q '[.path, .head_branch, .event, .repository.full_name] | @tsv' > run.tsv
+          [ "$(cat run.tsv)" = "$(printf '.github/workflows/snap-railsapps.yml\trelease/0.6.0\tworkflow_dispatch\t%s' "$GITHUB_REPOSITORY")" ] \
+            || { echo "run $FROM_RUN is not a snap-railsapps dispatch on release/0.6.0 of this repository"; cat run.tsv; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$FROM_RUN/jobs?filter=latest" \
+            -q '[.jobs[] | select(.name | startswith("build (")) | .conclusion] | (length == 2 and all(. == "success"))' > builds.txt
+          [ "$(cat builds.txt)" = "true" ] || { echo "run $FROM_RUN does not have two passed build jobs"; exit 1; }
+          echo "publishing the snaps built by run $FROM_RUN"
+
       - name: Refuse without store credentials
         run: |
           if [ -z "${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}" ]; then
@@ -119,6 +148,8 @@ jobs:
           pattern: snap-*
           path: snaps
           merge-multiple: true
+          run-id: ${{ inputs.from_run || github.run_id }}
+          github-token: ${{ github.token }}
 
       - name: Privacy gate - no personal or secret data in any snap about to be published
         if: env.publish_skipped != '1'
@@ -129,6 +160,9 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq 7zip msitools squashfs-tools
           python3 -I scripts/release/privacy_scan.py scan --require-open --require-denylist snaps
           (cd snaps && sha256sum -- *.snap) > "$RUNNER_TEMP/scanned.sha256"
+          [ "$(cd snaps && ls -- *.snap | sort | tr '\n' ' ')" = "railsapps_${TAG}_amd64.snap railsapps_${TAG}_arm64.snap " ] \
+            || { echo "expected exactly the amd64 and arm64 snaps of $TAG"; ls snaps; exit 1; }
+          cat "$RUNNER_TEMP/scanned.sha256"
 
       - name: Install snapcraft
         if: env.publish_skipped != '1'
