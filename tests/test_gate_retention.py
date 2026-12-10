@@ -1049,6 +1049,19 @@ def test_an_independent_result_that_does_not_name_the_frozen_bytes_the_package_o
     assert any(f["gate"] == "independent-blackbox" and (why in f["check"] or why in f["detail"]) for f in r["blocking"]), [f for f in r["blocking"] if f["gate"] == "independent-blackbox"]
 
 
+def test_an_independent_result_may_name_the_package_file_as_the_documented_command_writes_it(tree):
+    """independent-blackbox.md: `--print-blackbox-package > blackbox-package.json`, and the result names "the sha256 of blackbox-package.json as
+    received": that file ends in the newline print writes. The 0.1.10 party named it so and was refused on that digest alone."""
+    ev, manual = tree
+    g = gate("independent-blackbox", "manual_gates")
+    edit_json(manual / g["dir"] / g["file"], lambda d: d.update(package_sha256=gr.blackbox_package_file_digest(MANIFEST, ARTIFACTS)))
+    assert gr.blackbox_package_file_digest(MANIFEST, ARTIFACTS) != gr.blackbox_package_digest(MANIFEST, ARTIFACTS)
+    assert not [f for f in run(ev, manual, "presign")["blocking"] if f["gate"] == "independent-blackbox"]
+    other = dict(ARTIFACTS, **{MAC: "9" * 64})                                      # the file of another package is still refused
+    edit_json(manual / g["dir"] / g["file"], lambda d: d.update(package_sha256=gr.blackbox_package_file_digest(MANIFEST, other)))
+    assert any(f["gate"] == "independent-blackbox" and "input package" in f["check"] for f in run(ev, manual, "presign")["blocking"])
+
+
 def test_presign_and_release_need_the_hashes_of_the_frozen_and_signed_files(tree):
     ev, manual = tree
     assert any(f["gate"] == "artifacts" for f in run(ev, manual, "presign", artifacts=None)["blocking"])
@@ -1093,8 +1106,10 @@ def test_the_printed_input_package_hashes_to_the_digest_the_result_must_name(tmp
     f = tmp_path / "frozen.json"
     f.write_text(json.dumps(ARTIFACTS))
     assert gr.main(["--print-blackbox-package", "--artifacts", str(f)]) == 0
-    body = capsys.readouterr().out.strip()
+    printed = capsys.readouterr().out                                    # the file the documented `> blackbox-package.json` writes, newline included
+    body = printed.strip()
     assert hashlib.sha256(body.encode()).hexdigest() == gr.blackbox_package_digest(MANIFEST, ARTIFACTS)
+    assert hashlib.sha256(printed.encode()).hexdigest() == gr.blackbox_package_file_digest(MANIFEST, ARTIFACTS)
     assert json.loads(body)["cases"] == gate("independent-blackbox", "manual_gates")["required_cases"]
     other = dict(ARTIFACTS, **{MAC: "9" * 64})
     assert gr.blackbox_package_digest(MANIFEST, other) != gr.blackbox_package_digest(MANIFEST, ARTIFACTS)
