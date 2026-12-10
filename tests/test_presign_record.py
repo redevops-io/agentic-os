@@ -110,6 +110,22 @@ def test_a_record_is_only_made_from_a_qualified_presign_report(world):
         gr.build_record(gr.evaluate(manifest, "presign", world.ev, world.manual, [], T.ARTIFACTS, T.SIGNED), manifest, T.ARTIFACTS, str(world.repo), world.commit, "0" * 40)
 
 
+def test_a_record_made_from_the_windows_prebuild_manifest_names_its_payloads_as_the_qualified_inner_files(world, tmp_path):
+    """2026-12-10: the record of candidate 3674c5b4 was made with --windows-manifest and came out with an EMPTY windows_inner (the dict literal wrote
+    "windows_inner": {} after **win), so the x64 signing guard refused every payload. The payloads of the prebuild must be the record's windows_inner."""
+    payloads = [{"role": "launcher-1", "name": "launcher-" + "1" * 64 + ".exe", "sha256": "1" * 64}, {"role": "launcher-2", "name": "launcher-" + "2" * 64 + ".exe", "sha256": "2" * 64},
+                {"role": "sidecar", "name": "sidecar-" + "3" * 64 + ".exe", "sha256": "3" * 64}, {"role": "nsis-uninstaller", "name": "uninstaller-" + "4" * 64 + ".exe", "sha256": "4" * 64}]
+    wm = {"arch": "x64", "source": {"commit": world.commit, "tree": world.tree}, "workflow": {"run_id": "123"}, "payloads": payloads,
+          "installers": {"msi": {"sha256": T.ARTIFACTS["windows-x64 (msi)"]}, "nsis": {"sha256": T.ARTIFACTS["windows-x64 (nsis exe)"]}}}
+    report = gr.evaluate(world.manifest, "presign", world.ev, world.manual, [], T.ARTIFACTS, T.SIGNED)
+    rec = gr.build_record(report, world.manifest, T.ARTIFACTS, str(world.repo), world.commit, world.tree, windows_manifest=wm, windows_manifest_sha256="5" * 64)
+    assert rec["windows_inner"] == {p["name"]: p["sha256"] for p in payloads}
+    assert rec["windows_payloads"] == [{"role": p["role"], "sha256": p["sha256"]} for p in payloads]
+    req = tmp_path / "REQUESTS.sha256"
+    req.write_text("".join(f"{p['sha256']}  requests-inner/{p['name']}\n" for p in payloads))
+    assert verify(world, rec, extra=["--inner", str(req)]) == 0
+
+
 def mutate(world, change):
     rec = copy.deepcopy(world.record)
     change(rec)
