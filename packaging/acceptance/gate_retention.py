@@ -907,7 +907,7 @@ def build_record(report: Dict[str, Any], manifest: Dict[str, Any], artifacts: Di
             raise Misconfigured("the Windows installers named in --artifacts are not the prebuild manifest's")
         win = {"windows_inner": {p["name"]: p["sha256"] for p in m["payloads"]}, "windows_payloads": [{"role": p["role"], "sha256": p["sha256"]} for p in m["payloads"]],
                "windows_prebuild": {"run_id": m["workflow"]["run_id"], "manifest_sha256": windows_manifest_sha256}}
-        windows_inner = None
+        windows_inner = win.pop("windows_inner")   # the prebuild's payloads ARE the qualified inner files; the key is written once, below (a **win entry would be overwritten there)
     return {**win, "schema": "redevops.presign-record/1", "stage": "presign",
             "produced_by": {"tool": "gate_retention.py", "tool_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(), "scope": "presign",
                             "manifest_sha256": manifest_digest(manifest), "created": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")},
