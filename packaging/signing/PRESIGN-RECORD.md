@@ -73,5 +73,9 @@ Decision: (a), now implemented (the owner approved it for x64 and arm64). The ch
 
 - The Windows workflows rebuild the unsigned files from source. If a rebuilt inner file differs from the qualified one, signing refuses: a rebuild is a different artifact. The next release has to qualify the bytes it signs (take the qualified inner files as the signing input, or run the whole acceptance on the rebuilt ones and record those).
 - The arm64 build is not one of the seven qualified variants. Unless the record names qualified `windows_arm64_inner` files, arm64 signing refuses.
+- The arm64 build has its own pre-sign record (`presign-record-arm64.json`, schema `redevops.presign-record-arm64/2`): its commit, installers, payloads and prebuild, plus the checks that can run on the
+  unsigned bytes (`presign_record.ARM64_PRESIGN`: MSI platform Arm64, launchers and sidecar PE machine 0xAA64), made by `windows_arm64_store_track.py presign`. The rows that need the signed files
+  (Authenticode, the signed content, the install smoke on a `windows-11-arm` runner) are made by the signing run's `install-smoke` job, which fails if any is not passed; the Store upload takes only a
+  run whose `arm64-store-track` results have every row passed. (Schema `/1` required all six rows before signing, which no run could produce; it is refused.)
 - Re-making a record is needed whenever the commit, any installer, the UI bundle, the locks, the gate list or the verifier changes.
 - Not covered here: the signing scripts' own scope files (they bind other hashes), and what the owner types at the terminal.

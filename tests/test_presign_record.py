@@ -339,23 +339,34 @@ def test_the_owners_signing_command_signs_a_record_with_a_throwaway_key_end_to_e
 # ── the Windows additions: the arm64 Store-track record, the signing link, the release manifest ────────────────────────────────
 def arm64_record(world):
     gr_ = world.record["candidate"]
-    return {"schema": "redevops.presign-record-arm64/1", "stage": "presign", "candidate": {"commit": world.commit, "tree": world.tree, **{k: v for k, v in gr_.items() if k.endswith("_sha256")}},
+    return {"schema": "redevops.presign-record-arm64/2", "stage": "presign", "candidate": {"commit": world.commit, "tree": world.tree, **{k: v for k, v in gr_.items() if k.endswith("_sha256")}},
             "artifacts": {"windows-arm64 (msi)": "a" * 64, "windows-arm64 (nsis exe)": "b" * 64}, "windows_arm64_inner": {"sidecar.exe": "c" * 64, "launcher.exe": "d" * 64},
             "windows_arm64_payloads": [{"role": "sidecar", "sha256": "c" * 64}], "windows_arm64_prebuild": {"run_id": "5", "manifest_sha256": "e" * 64},
-            "store_track": {"results": [{"check": n, "status": "pass"} for n in PR.ARM64_STORE_TRACK]}}
+            "presign_checks": {"manifest_sha256": "e" * 64, "results": [{"check": n, "status": "pass"} for n in PR.ARM64_PRESIGN]}}
+
+
+def test_the_arm64_pre_sign_rows_are_the_ones_checkable_on_unsigned_bytes_and_the_rest_stay_post_sign():
+    # the pre-sign record cannot carry rows that need the signed files (the signing run makes those itself): that was a circle no run could pass
+    assert set(PR.ARM64_PRESIGN) < set(PR.ARM64_STORE_TRACK)
+    assert not any("Authenticode" in n or "signed" in n or "installed" in n for n in PR.ARM64_PRESIGN)
+    assert {n for n in PR.ARM64_STORE_TRACK if "Authenticode" in n or "signed" in n or "installed" in n} == set(PR.ARM64_STORE_TRACK) - set(PR.ARM64_PRESIGN)
 
 
 def arm_verify(world, rec, extra=()):
     return verify(world, rec, extra=["--kind", "arm64", *extra])
 
 
-def test_the_arm64_record_is_separate_from_the_seven_variant_one_and_needs_its_own_store_track_results(world, capsys):
+def test_the_arm64_record_is_separate_from_the_seven_variant_one_and_needs_its_own_pre_sign_checks(world, capsys):
     rec = arm64_record(world)
     assert arm_verify(world, rec, ["--record-only"]) == 0
     assert arm_verify(world, rec, ["--artifact", "windows-arm64 (msi)=" + "a" * 64]) == 0
     for name, change in (("a seven-variant record offered as arm64", lambda r: r.update(schema="redevops.presign-record/1")),
-                         ("a Store-track check missing", lambda r: r["store_track"]["results"].pop()),
-                         ("a Store-track check failed", lambda r: r["store_track"]["results"][0].update(status="fail")),
+                         ("the old record shape, with post-sign rows", lambda r: r.update(schema="redevops.presign-record-arm64/1")),
+                         ("a pre-sign check missing", lambda r: r["presign_checks"]["results"].pop()),
+                         ("a pre-sign check failed", lambda r: r["presign_checks"]["results"][0].update(status="fail")),
+                         ("an extra row", lambda r: r["presign_checks"]["results"].append({"check": PR.ARM64_STORE_TRACK[0], "status": "pass"})),
+                         ("checks of another prebuild", lambda r: r["presign_checks"].update(manifest_sha256="9" * 64)),
+                         ("no pre-sign checks", lambda r: r.pop("presign_checks")),
                          ("another commit", lambda r: r["candidate"].update(commit="1" * 40)),
                          ("a seven-variant installer in it", lambda r: r["artifacts"].update({MAC: "f" * 64})),
                          ("an installer without a sha256", lambda r: r["artifacts"].update({"windows-arm64 (msi)": "x"})),
@@ -371,6 +382,33 @@ def test_the_arm64_record_is_separate_from_the_seven_variant_one_and_needs_its_o
     assert arm_verify(world, rec, ["--inner", str(ok)]) == 1
     # and the seven-variant verifier does not accept an arm64 record
     assert verify(world, rec, extra=["--record-only"]) == 1
+
+
+def test_make_arm64_takes_the_pre_sign_checks_of_the_unsigned_prebuild_and_the_guard_accepts_the_record(world, capsys):
+    """The arm64 signing guard verifies this record before anything is signed: make-arm64 must produce a record that passes it from pre-sign evidence alone."""
+    man = world.tmp / "arm64-manifest.json"
+    man.write_text(json.dumps({"schema": "redevops.windows-prebuild/1", "arch": "arm64", "source": {"commit": world.commit, "tree": world.tree},
+                               "installers": {"msi": {"name": "a.msi", "sha256": "a" * 64, "size": 1}, "nsis": {"name": "a-setup.exe", "sha256": "b" * 64, "size": 1}},
+                               "payloads": [{"role": "sidecar", "name": "sidecar.exe", "sha256": "c" * 64}], "workflow": {"run_id": "5"}}))
+    checks = world.tmp / "checks.json"
+
+    def make(rows, manifest_sha=None):
+        checks.write_text(json.dumps({"arch": "arm64", "stage": "presign", "manifest_sha256": manifest_sha or PR.sha256_file(str(man)), "msi_template": "Arm64;0",
+                                      "pe_machines": {"sidecar": "0xaa64"}, "results": rows}))
+        out = world.tmp / "rec-arm64.json"
+        rc = PR.main(["make-arm64", "--manifest", str(man), "--presign-checks", str(checks), "--repo", str(world.repo), "--commit", world.commit, "--tree", world.tree, "--out", str(out)])
+        return rc, (json.loads(out.read_text()) if rc == 0 else None)
+
+    good = [{"check": n, "status": "pass"} for n in PR.ARM64_PRESIGN]
+    rc, rec = make(good)
+    assert rc == 0 and rec["schema"] == "redevops.presign-record-arm64/2" and "store_track" not in rec
+    assert rec["presign_checks"]["sha256"] == PR.sha256_file(str(checks))
+    assert arm_verify(world, rec, ["--record-only"]) == 0
+    for name, rows, msha in (("a failed row", [dict(good[0], status="fail"), good[1]], None), ("a missing row", good[:1], None),
+                             ("a post-sign row offered at pre-sign", good + [{"check": PR.ARM64_STORE_TRACK[0], "status": "pass"}], None),
+                             ("checks of another prebuild", good, "9" * 64)):
+        assert make(rows, msha)[0] == 1, name
+    capsys.readouterr()
 
 
 def windows_link(world, manifest_sha="m" * 64):
