@@ -36,31 +36,31 @@ base: core24
 adopt-info: app
 summary: Local AI automation for business apps - you stay in control
 description: |
-  ## rAIls Apps — Local AI Automation for Business Applications
+  ## rAIls Apps: local AI automation for business applications
 
-  rAIls Apps brings AI-powered business automation to your own computer. Connect applications, coordinate
-  workflows across them, and run intelligent agents while retaining control over important decisions.
+  rAIls Apps brings AI-assisted business automation to your own computer. Connect applications, coordinate
+  workflows across them and let agents propose work, while you approve every consequential action.
 
-  Built on the Runtime Agentic Intelligence (rAIls) stack, it provides a local control plane accessible through
-  your web browser. The control plane listens only on 127.0.0.1, keeping its interface local to your machine.
-  Bring your own AI model and choose how your workflows operate.
+  The app runs a local control plane that you use in its own window or your web browser. It listens only on
+  127.0.0.1, so its interface stays on your machine. Bring your own AI model; nothing is sent to a model
+  address you have not authorized for that kind of content.
 
   **What you can do:**
 
-  - Connect business applications and coordinate cross-application workflows.
-  - Run AI-assisted missions with human approval for consequential actions.
+  - Approve or reject what connected agents propose, with scoped, expiring and revocable agent permissions.
+  - Ask Sidekick about your own documents: answers quote where they come from, and contract figures say
+    whether they are in force, superseded or withheld, and why.
+  - Install portable applications after approval and keep their records across restarts and upgrades.
   - Use your own AI models rather than depending on a single provider.
-  - Manage workflows through a browser-based local control plane.
-  - Optionally deploy a tested suite of business applications, including Twenty CRM, Metabase and Postiz, alongside
-    specialized agents for revenue, intelligence, content, finance, customer success, and security and compliance.
 
-  **Docker is optional.** The control plane runs without Docker. Deploying the additional business applications
-  requires Docker and access to the Snap's Docker interface, subject to Snap Store approval.
+  **Docker is optional.** The control plane runs without Docker. The optional business-application suite
+  (Twenty CRM, Metabase, Postiz and specialised agents) needs Docker and the snap's docker interface, which
+  the Snap Store has not approved yet, so that option is not available in the snap today.
 
-  rAIls Apps is designed to make agentic automation practical, transparent and controllable, connecting AI
-  reasoning with real business operations.
+  Version 0.1.10 is the current release. The same version is available for macOS (Apple silicon) and
+  Windows x64 at https://github.com/redevops-io/agentic-os/releases.
 
-  Private, unsigned build for testing; not yet a stable release.
+  Licence: source-available (family licence: AGPL-3.0-or-later with the Commons Clause). Not open source.
 grade: stable                       # owner decision 2026-12-06 ("Switch to stable"); CI still uploads to edge only, candidate/stable promotion is the owner's `snapcraft release`
 confinement: strict
 platforms:
