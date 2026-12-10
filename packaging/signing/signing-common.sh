@@ -370,7 +370,12 @@ r0p_about_check() {
   [ -x /usr/bin/python3 ] || { echo "ERROR: /usr/bin/python3 not found: the About record cannot be checked" >&2; return 1; }
   [ -n "${R0P_TMP:-}" ] || r0p_mktmp
   t="$R0P_TMP/about-check"
-  mkdir -p "$t/agentic_os" "$t/packaging/notices" || { echo "ERROR: cannot create the private work directory for the About check" >&2; return 1; }
+  mkdir -p "$t/agentic_os" "$t/packaging/notices" "$t/build-data" || { echo "ERROR: cannot create the private work directory for the About check" >&2; return 1; }
+  # DATA (identity, versions, product licence and legal texts) comes from the AUTHORIZED BUILD COMMIT's own tree, not from this checkout: the About
+  # record describes the build, and the procedure checkout may be later than the build (2026-12-10: build 3674c5b4 at 0.8.1, procedure at 0.8.2 after a
+  # version bump, so every DMG of that build was refused). The gate file and the signer list stay the scope-pinned copies of this checkout.
+  { [ -x /usr/bin/git ] && [ -x /usr/bin/tar ] && /usr/bin/git -C "$root" cat-file -e "$commit^{commit}" 2>/dev/null; } || { echo "ERROR: the build commit $commit is not in this repository: the About record cannot be checked against the build's own data" >&2; return 1; }
+  /usr/bin/git -C "$root" archive --format=tar "$commit" | /usr/bin/tar -x -f - -C "$t/build-data" || { echo "ERROR: cannot read the tree of the build commit $commit" >&2; return 1; }
   cat "$pk/notices/check_about.py"       > "$t/packaging/notices/check_about.py"       || return 1
   cat "$pk/notices/generate_about.py"    > "$t/packaging/notices/generate_about.py"    || return 1
   cat "$root/agentic_os/about_record.py" > "$t/agentic_os/about_record.py"             || return 1
@@ -382,11 +387,11 @@ r0p_about_check() {
   h="$(r0p_sha "$t/packaging/check-distribution-gate.py")"; [ "$h" = "$tsha" ] || { echo "ERROR: the private copy of the gate tool ($h) is not the one the scope binds" >&2; return 1; }
   h="$(r0p_sha "$t/packaging/legal-allowed-signers")";      [ "$h" = "$ssha" ] || { echo "ERROR: the private copy of legal-allowed-signers ($h) is not the one the scope binds" >&2; return 1; }
   if [ "$dist" = 1 ]; then
-    /usr/bin/python3 -I -B "$t/packaging/notices/check_about.py" --licenses-dir "$dir" --root "$root" --code-root "$t" \
-      --allowed-signers "$t/packaging/legal-allowed-signers" --expect-commit "$commit" --distribution || rc=$?
+    /usr/bin/python3 -I -B "$t/packaging/notices/check_about.py" --licenses-dir "$dir" --root "$t/build-data" --code-root "$t" \
+      --gate "$root/packaging/distribution-gate.json" --allowed-signers "$t/packaging/legal-allowed-signers" --expect-commit "$commit" --distribution || rc=$?
   else
-    /usr/bin/python3 -I -B "$t/packaging/notices/check_about.py" --licenses-dir "$dir" --root "$root" --code-root "$t" \
-      --allowed-signers "$t/packaging/legal-allowed-signers" --expect-commit "$commit" || rc=$?
+    /usr/bin/python3 -I -B "$t/packaging/notices/check_about.py" --licenses-dir "$dir" --root "$t/build-data" --code-root "$t" \
+      --gate "$root/packaging/distribution-gate.json" --allowed-signers "$t/packaging/legal-allowed-signers" --expect-commit "$commit" || rc=$?
   fi
   [ "$rc" -eq 0 ] || { echo "ERROR: the About record inside the artifact failed check_about.py (exit $rc)" >&2; return 1; }
   return 0

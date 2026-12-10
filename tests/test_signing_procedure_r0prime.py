@@ -165,6 +165,14 @@ def write_exec(path: Path, text: str) -> Path:
     return path
 
 
+def commit_all(root: Path, msg: str) -> str:
+    """Commit the working tree of a fixture repository (as a later procedure commit, or the decisions a build is made from); returns the new commit."""
+    env = {"PATH": "/usr/bin:/bin:/opt/homebrew/bin", "HOME": str(root), "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null"}
+    for args in (["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", msg]):
+        subprocess.run(["git", "-C", str(root), *args], check=True, env=env, capture_output=True)
+    return subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], check=True, env=env, capture_output=True, text=True).stdout.strip()
+
+
 # ====================================================================================================================
 # static properties of every script
 # ====================================================================================================================
@@ -2727,7 +2735,8 @@ def test_rc3_04_macos_distribution_signing_needs_a_distribution_record_and_valid
     r = mac.real(mac.scope(distribution="yes", gate_sha256=sha_file(gj)), "--distribution")
     assert r.returncode != 0 and "distribution gate: passed" in r.stdout and "failed check_about.py" in r.stderr
     assert "private-candidate record" in r.stderr and not mac.calls("codesign")
-    # a distribution record generated from the signed decisions passes the whole run
+    # a distribution record generated from the signed decisions passes the whole run (the build is made from a commit that holds them)
+    commit_all(root, "decisions")
     mac.lic = licenses_for(root, mac.tmp / "licwork-dist", distribution=True)
     mac.reset_fixture()
     r = mac.real(mac.scope(distribution="yes", gate_sha256=sha_file(gj)), "--distribution", out=mac.work / "out2")
@@ -2811,8 +2820,11 @@ def test_r2_02_about_record_py_changed_after_the_scope_is_refused(mac):
 
 
 def test_r2_02_the_record_commit_must_be_the_authorized_build_commit(mac):
-    r = mac.real(mac.scope(build_commit="d" * 40))
+    other = commit_all(mac.tree.parent, "another build")                                  # a real commit of the repository, but not the dmg's
+    r = mac.real(mac.scope(build_commit=other))
     assert r.returncode != 0 and "is not the commit of the build that was authorized" in r.stderr and not mac.calls("codesign")
+    r = mac.real(mac.scope(build_commit="d" * 40), out=mac.work / "out-absent")           # a commit the repository does not have
+    assert r.returncode != 0 and "is not in this repository" in r.stderr and not mac.calls("codesign")
     assert mac.real(mac.scope(), out=mac.work / "out-ok").returncode == 0           # the matching commit passes
 
 
@@ -2856,9 +2868,26 @@ def test_r2_02_windows_container_scope_binds_the_about_files(win, key):
 
 def test_r2_02_windows_container_refuses_a_record_of_another_build(win):
     m, hm = win.container()
-    sc = win.scope("container", [(m, hm)], build_commit="d" * 40)
+    other = commit_all(win.tree.parent, "another build")
+    sc = win.scope("container", [(m, hm)], build_commit=other)
     r = win.real("container", [(m, hm)], sc, outdir=win.tmp / "wout-commit")
     assert r.returncode == 2 and "is not the commit of the build that was authorized" in r.stderr
+    sc = win.scope("container", [(m, hm)], build_commit="d" * 40)
+    r = win.real("container", [(m, hm)], sc, outdir=win.tmp / "wout-absent")
+    assert r.returncode == 2 and "is not in this repository" in r.stderr
+
+
+def test_about_check_reads_the_build_commit_not_a_later_procedure_checkout(mac):
+    """2026-12-10: the build (0.8.1) was signed from a later procedure commit after a version bump (0.8.2); the About check compared the dmg with
+    the procedure checkout's pyproject.toml and refused every dmg of the build. The data comes from the authorized build commit's own tree."""
+    root = mac.tree.parent
+    for rel, pat in (("pyproject.toml", r'^(version\s*=\s*")([^"]+)(")'), ("agentic_os/__init__.py", r'^(__version__\s*=\s*")([^"]+)(")')):
+        f = root / rel
+        f.write_text(re.sub(pat, lambda m_: m_.group(1) + "99.0.0" + m_.group(3), f.read_text(), count=1, flags=re.M))
+    commit_all(root, "a later procedure commit: version bump")
+    r = mac.real(mac.scope())                                                              # build_commit = the dmg's commit, not HEAD
+    assert r.returncode == 0, (r.stdout[-1500:], r.stderr[-1500:])
+    assert mac.calls("codesign")
 
 
 def test_r2_02_template_documents_scope_version_3_and_the_pins():
