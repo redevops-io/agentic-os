@@ -315,6 +315,106 @@ def test_the_store_track_needs_every_post_sign_row_and_none_missing(tmp_path, ca
         capsys.readouterr()
 
 
+def make_msi(path, template: str, pad_to: int = 0):
+    """A minimal compound file (MS-CFB v3, 512-byte sectors) holding only a summary information stream whose Template (PID 7) is `template`.
+    Below 4096 bytes the stream lives in the mini stream (as in a real MSI); pad_to >= 4096 puts it in regular sectors."""
+    import struct
+    t = template.encode("latin-1") + b"\0"
+    t += b"\0" * (-len(t) % 4)
+    props = [(1, struct.pack("<IhH", 2, 1252, 0)), (7, struct.pack("<II", 0x1E, len(template) + 1) + t)]
+    body, offs = b"", []
+    for pid, val in props:
+        offs.append((pid, 8 + 8 * len(props) + len(body)))
+        body += val
+    section = struct.pack("<II", 8 + 8 * len(props) + len(body), len(props)) + b"".join(struct.pack("<II", p, o) for p, o in offs) + body
+    stream = struct.pack("<HHI", 0xFFFE, 0, 0x00020006) + b"\0" * 16 + struct.pack("<I", 1) + bytes(range(16)) + struct.pack("<I", 0x30) + section
+    stream = stream.ljust(pad_to, b"\0")
+    END, FREE, FATSECT = 0xFFFFFFFE, 0xFFFFFFFF, 0xFFFFFFFD
+    sec = lambda b: b.ljust(-(-len(b) // 512) * 512 or 512, b"\0")  # noqa: E731
+
+    def dirent(name, typ, start, size):
+        n = name.encode("utf-16-le") + b"\0\0"
+        e = bytearray(128)
+        e[:len(n)] = n
+        struct.pack_into("<H", e, 0x40, len(n))
+        e[0x42] = typ
+        struct.pack_into("<III", e, 0x44, FREE, FREE, 1 if typ == 5 else FREE)
+        struct.pack_into("<II", e, 0x74, start, size)
+        return bytes(e)
+
+    mini = len(stream) < 4096
+    if mini:
+        nmini = -(-len(stream) // 64)
+        container = stream.ljust(nmini * 64, b"\0")
+        ncont = -(-len(container) // 512)
+        fat = [FATSECT, END, END] + [4 + i for i in range(ncont - 1)] + [END]
+        minifat = [i + 1 for i in range(nmini - 1)] + [END]
+        dirs = dirent("Root Entry", 5, 3, len(container)) + dirent("\x05SummaryInformation", 2, 0, len(stream))
+        sectors = [None, sec(dirs), sec(b"".join(struct.pack("<I", x) for x in minifat + [FREE] * (128 - len(minifat)))), sec(container)]
+        minifat_start, nminifat = 2, 1
+    else:
+        n = -(-len(stream) // 512)
+        fat = [FATSECT, END] + [3 + i for i in range(n - 1)] + [END]
+        dirs = dirent("Root Entry", 5, END, 0) + dirent("\x05SummaryInformation", 2, 2, len(stream))
+        sectors = [None, sec(dirs), sec(stream)]
+        minifat_start, nminifat = END, 0
+    sectors[0] = b"".join(struct.pack("<I", x) for x in fat + [FREE] * (128 - len(fat)))
+    hdr = bytearray(512)
+    hdr[:8] = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1"
+    struct.pack_into("<HHHHH", hdr, 0x18, 0x3E, 3, 0xFFFE, 9, 6)
+    struct.pack_into("<IIIIIIIII", hdr, 0x28, 0, 1, 1, 0, 4096, minifat_start, nminifat, END, 0)
+    for i in range(109):
+        struct.pack_into("<I", hdr, 0x4C + 4 * i, 0 if i == 0 else FREE)
+    Path(path).write_bytes(bytes(hdr) + b"".join(sectors))
+
+
+@pytest.mark.parametrize("pad_to", [0, 4096])
+def test_the_msi_template_is_read_from_the_compound_file_itself(tmp_path, pad_to):
+    for template in ("Arm64;1033", "x64;0", "Intel;1033"):
+        make_msi(tmp_path / "a.msi", template, pad_to)
+        assert wat.msi_template(tmp_path / "a.msi") == template
+    (tmp_path / "not.msi").write_bytes(b"MZ" + b"\0" * 600)
+    with pytest.raises(wpm.Refuse):
+        wat.msi_template(tmp_path / "not.msi")
+
+
+def arm64_prebuild(tmp_path, template="Arm64;1033", machine=0xAA64):
+    import hashlib
+    inst, pay = tmp_path / "inst", tmp_path / "pay-unsigned"
+    inst.mkdir(exist_ok=True)
+    pay.mkdir(exist_ok=True)
+    make_msi(inst / "A_arm64.msi", template)
+    (inst / "A_arm64-setup.exe").write_bytes(b"nsis")
+    payloads = []
+    for role, name in (("launcher-1", "launcher-1.exe"), ("sidecar", "sidecar.exe"), ("nsis-uninstaller", "uninstaller.exe")):
+        data = bytearray(make_pe(role.encode()))
+        data[0x84:0x86] = (0x14C if role == "nsis-uninstaller" else machine).to_bytes(2, "little")         # the NSIS uninstaller stub is x86
+        (pay / name).write_bytes(bytes(data))
+        payloads.append({"role": role, "name": name, "sha256": hashlib.sha256(bytes(data)).hexdigest()})
+    sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()  # noqa: E731
+    man = tmp_path / "manifest.json"
+    man.write_text(json.dumps({"arch": "arm64", "installers": {"msi": {"name": "A_arm64.msi", "sha256": sha(inst / "A_arm64.msi")},
+                                                               "nsis": {"name": "A_arm64-setup.exe", "sha256": sha(inst / "A_arm64-setup.exe")}}, "payloads": payloads}))
+    return ["presign", "--manifest", str(man), "--installers", str(inst), "--payloads", str(pay), "--out", str(tmp_path / "checks.json")]
+
+
+def test_the_arm64_pre_sign_checks_run_on_the_unsigned_prebuild_and_fail_on_the_wrong_platform_or_machine(tmp_path, capsys):
+    import presign_record as pr
+    assert wat.main(arm64_prebuild(tmp_path)) == 0
+    out = json.loads((tmp_path / "checks.json").read_text())
+    assert [r["check"] for r in out["results"]] == list(pr.ARM64_PRESIGN) and all(r["status"] == "pass" for r in out["results"])
+    assert out["msi_template"] == "Arm64;1033" and out["pe_machines"] == {"launcher-1": "0xaa64", "sidecar": "0xaa64"}
+    assert wat.main(arm64_prebuild(tmp_path, template="x64;1033")) == 1
+    assert wat.main(arm64_prebuild(tmp_path, machine=0x8664)) == 1
+    args = arm64_prebuild(tmp_path)
+    (tmp_path / "pay-unsigned" / "sidecar.exe").write_bytes(b"another file")
+    assert wat.main(args) == 2                                                                                  # not the manifest's bytes: refused, no result
+    args = arm64_prebuild(tmp_path)
+    (tmp_path / "inst" / "A_arm64-setup.exe").write_bytes(b"another installer")
+    assert wat.main(args) == 2
+    capsys.readouterr()
+
+
 def test_the_post_sign_rows_the_release_gate_requires_are_the_rows_the_job_writes():
     gate = next(g for g in json.loads((Path(wps.__file__).resolve().parents[2] / "packaging" / "acceptance" / "required_gates.json").read_text())["manual_gates"] if g["id"] == "windows-signed-qualification")
     assert tuple(gate["required"]) == wpm.POST_SIGN_ROWS and gate["min_pass"] == len(wpm.POST_SIGN_ROWS)

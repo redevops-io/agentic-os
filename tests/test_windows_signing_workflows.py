@@ -153,6 +153,12 @@ def test_the_arm64_store_track_is_separate_from_the_seven_variants():
     a = text("windows-signing-r0prime-arm64.yml")
     assert "presign-record-arm64.json" in a and "presign-record.json" not in a.replace("presign-record-arm64.json", "") and "--kind arm64" in a
     assert "install-smoke" in a and "arm64-store-track" in a and "windows-arm64-store-track" not in text("windows-signing-r0prime.yml")
+    # the Store-track rows that need the signed files are made by this run, and a row not passed fails it (the assembler exits 1 under bash -e); the
+    # pre-sign record the guard reads carries only the rows checkable on the unsigned prebuild (presign_record.ARM64_PRESIGN)
+    assert "continue-on-error" not in a
+    step = a[a.index("- name: Assemble the Store-track results"):]
+    step = step[:step.index("- uses:")]
+    assert "shell: bash" in step and "windows_arm64_store_track.py --post-sign" in step and "|| true" not in step
     for g in manifest["manual_gates"]:
         assert "arm64" not in g["id"].replace("appimage-window-close-person-arm64", "").replace("linux", "") or g["id"].startswith("appimage")
     x = text("windows-signing-r0prime.yml")
