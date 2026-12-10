@@ -1,4 +1,4 @@
-# Snap Store packaging of Agentic Apps R0-prime (`railsapps`, edge channel)
+# Snap Store packaging of Agentic Apps R0-prime (`railsapps`)
 
 Purpose: say exactly what the Snap Store package is, what the store restricts, which parts of the app need which interface, and
 which steps only the owner can take with the real Snap Store account. Passing a snap build or the store review tools is not a
@@ -7,9 +7,10 @@ release and not a statement that anything is cleared.
 ## Store status and grade
 
 * Name: `railsapps`, registered by the owner (section 7).
-* Published: the **edge** channel only. The public channel map lists version `0.1.7` for `amd64` (revision 5) and `arm64`
-  (revision 6), both uploaded on 2026-11-30 by `.github/workflows/snap-railsapps.yml` (run 46347113245). Those two revisions
-  were built with `grade: devel`. Nothing is on the beta, candidate or stable channels.
+* Published (2026-12-10): version `0.1.10` (desktop release `r0prime-v0.1.11`) on **stable, candidate, beta and edge**, `amd64`
+  revision 7 and `arm64` revision 8 on every channel. The revisions were uploaded to edge by `.github/workflows/snap-railsapps.yml`
+  and built with `grade: stable`. They were promoted with `snapcraft release railsapps <rev> stable,candidate` when the desktop
+  release became the current one; the promotion did not rebuild anything. Earlier: `0.1.7` on edge only (revisions 5/6, 2026-11-30, `grade: devel`).
 * Grade: `snap/snapcraft.yaml` has `grade: stable` (owner decision 2026-12-06, "Switch to stable"), pinned by
   `tests/test_snap_packaging.py`. The grade only decides which channels the Store accepts a revision on; the Store refuses a
   `devel` revision on candidate and stable. The first revision built after this change is the first one that can be promoted.

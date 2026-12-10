@@ -1,5 +1,19 @@
 # ReDevOps Product Distribution — delivery matrix (2026-11-19)
 
+## Update 2026-12-10: Product A, desktop 0.1.10 (`r0prime-v0.1.11`) is the current release
+
+The tables below are the 2026-11-19 state. They are kept as written. For Product A, this section supersedes them.
+
+| Channel | State on 2026-12-10 | Evidence |
+|---|---|---|
+| GitHub release `r0prime-v0.1.11` (macOS arm64 dmg, Windows x64 msi/exe, Linux amd64/arm64 deb/AppImage) | **Available**: current release, GitHub Latest. Published as a prerelease by `release-publish.yml`, then promoted the same day with no rebuild; all 18 asset digests unchanged | Signed release-gate report (`packaging/signing/presign/`), Gate S 15/15, published-artifacts acceptance 9/9 (run 48628431385), `deploy/compat/releases.json` |
+| macOS signing | **Done, real**: Developer ID Application, Team Q8A92DM4T7, notarized and stapled | Gate S S2 |
+| Snap Store `railsapps` | **Available**: 0.1.10 on stable (amd64 rev 7, arm64 rev 8) | `docs/release/SNAP_STORE.md` |
+| Microsoft Store (S-A, MSI) | **Pending**: packages 99975916 (x64) and 79577958 (arm64) point at the 0.1.10 MSIs on R2; Microsoft validation and certification pending | `docs/release/MICROSOFT_STORE.md` |
+| Mac App Store | **Not offered**: needs App Sandbox and Mac App Store signing (`docs/release/MAC_APP_STORE.md`); feasibility being reassessed | — |
+| Windows arm64 direct download, Intel macOS | **Not offered** | — |
+
+
 Generated from real, verified state after plan milestones M1–M8 (see `.claude/plans/elegant-yawning-eclipse.md` for the
 full plan). Every row cites the evidence for its status; nothing here is aspirational. "Blocked on" names the next
 concrete action and who owns it.
