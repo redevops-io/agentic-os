@@ -206,3 +206,18 @@ def test_no_text_says_the_agent_images_are_public_or_need_no_login():
         assert "no login required" not in lowered and "no login needed" not in lowered, f"{name}: the agent images are private"
         assert "docker login ghcr.io" in text, f"{name}: must say a registry login is needed"
     assert "PUBLIC images on GHCR" not in COMPOSE_TEXT
+
+
+def test_every_file_the_compose_mounts_is_staged_into_the_snap():
+    """The snap runs compose.yml from its read-only $SNAP/apps, so a relative bind source that is not staged there makes
+    Docker try to create it on a read-only file system and the whole `up` fails (found 2026-12-11 in a real confined
+    run: ./dashboards.yaml for the always-on Projects service)."""
+    snapcraft = (ROOT / "snap" / "snapcraft.yaml").read_text(encoding="utf-8")
+    sources = set()
+    for svc in SERVICES.values():
+        for m in svc.get("volumes") or []:
+            if isinstance(m, str) and m.startswith("./"):
+                sources.add(m.split(":", 1)[0][2:])
+    assert sources, "expected relative bind mounts (Caddyfile, dashboards.yaml)"
+    for name in sorted(sources):
+        assert f'"$CRAFT_PART_SRC/deploy/apps/{name}" "$CRAFT_PART_INSTALL/apps/{name}"' in snapcraft, f"{name} is not staged into $SNAP/apps"

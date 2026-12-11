@@ -449,16 +449,25 @@ fn write_private(path: &std::path::Path, text: &str) -> Result<(), String> {
 }
 
 /// A failed image pull reads as a bare "denied" / "unauthorized" from the registry. The agent and console images
-/// are private, so say what is needed instead of leaving the user to guess. A docker socket "permission denied"
-/// (the `docker` interface not connected) is a different problem and is left as it is.
-fn with_registry_hint(err: String) -> String {
+/// are private, so say what is needed instead of leaving the user to guess. Inside the snap the bundled Docker client
+/// keeps its own login (under the snap's home), so a `docker login` run outside the snap is never sent with the pull:
+/// confirmed in a real confined run ("no basic auth credentials" after a host login, success after a login through
+/// `snap run --shell railsapps`). A docker socket "permission denied" is a different problem and is left as it is.
+fn with_registry_hint(err: String, in_snap: bool) -> String {
     let l = err.to_ascii_lowercase();
-    let pull_refused = l.contains("unauthorized") || l.contains("403 forbidden") || (l.contains("denied") && !l.contains("permission denied"));
-    if pull_refused {
-        format!("{err}\nThe agent and console images are private: run `docker login ghcr.io` with an account that has been granted read access to them, then apply again.")
-    } else {
-        err
+    let pull_refused = l.contains("unauthorized")
+        || l.contains("403 forbidden")
+        || l.contains("no basic auth credentials")
+        || (l.contains("denied") && !l.contains("permission denied"));
+    if !pull_refused {
+        return err;
     }
+    let how = if in_snap {
+        "sign in with the app's own Docker client: snap run --shell railsapps -c 'docker login ghcr.io' (a docker login outside the app is not used by it)"
+    } else {
+        "run `docker login ghcr.io`"
+    };
+    format!("{err}\nThe agent and console images are private: {how}, with an account that has been granted read access to them, then apply again.")
 }
 
 /// A writable `.env` for deploy/apps/compose.yml in $SNAP_USER_COMMON (writable, kept across snap revisions). The
@@ -551,7 +560,7 @@ fn apply_selected_apps(profiles: Vec<String>) -> Result<String, String> {
         }
         up_args.push("up".into());
         up_args.push("-d".into());
-        up_out = run_wait(Command::new(&prog).args(&up_args)).map_err(with_registry_hint)?;
+        up_out = run_wait(Command::new(&prog).args(&up_args)).map_err(|e| with_registry_hint(e, std::env::var_os("SNAP").is_some()))?;
     }
 
     let mut stop_out = String::new();
@@ -680,14 +689,16 @@ mod tests {
             "exit 1\n\n revenue-agent Error Head \"https://ghcr.io/v2/redevops-io/agentic-revenue-agent/manifests/stable\": denied",
             "Error response from daemon: unauthorized",
             "unexpected status: 403 Forbidden",
+            "pull access denied, repository does not exist or may require authorization: authorization failed: no basic auth credentials",
         ] {
-            assert!(with_registry_hint(refused.to_string()).contains("docker login ghcr.io"), "{refused}");
+            assert!(with_registry_hint(refused.to_string(), false).contains("`docker login ghcr.io`"), "{refused}");
+            assert!(with_registry_hint(refused.to_string(), true).contains("snap run --shell railsapps -c 'docker login ghcr.io'"), "{refused}");
         }
         for other in [
             "permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock",
             "required variable TWENTY_APP_SECRET is missing a value",
         ] {
-            assert_eq!(with_registry_hint(other.to_string()), other);
+            assert_eq!(with_registry_hint(other.to_string(), true), other);
         }
     }
 
