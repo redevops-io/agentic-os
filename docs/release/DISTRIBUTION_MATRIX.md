@@ -18,6 +18,32 @@ Generated from real, verified state after plan milestones M1–M8 (see `.claude/
 full plan). Every row cites the evidence for its status; nothing here is aspirational. "Blocked on" names the next
 concrete action and who owns it.
 
+## Public downloads and private agent images (2026-12-11)
+
+The desktop application is a public download. The business agents it can start are not: their container images are
+private, and pulling them needs an account that has been granted read access.
+
+| Piece | Where it comes from | Access |
+|---|---|---|
+| Desktop installers: macOS dmg, Windows msi/exe, Linux deb/AppImage | GitHub release `r0prime-v0.1.11` | Public download, no account |
+| Desktop snap `railsapps` | Snap Store, stable channel | Public install, no account |
+| Control plane and Projects inside the desktop app | Bundled in every installer | Public, part of the download |
+| `redevops-projects` image (Projects and dashboards) | GHCR, signed | Public pull |
+| OSS cores: Twenty, Metabase, Postiz, Postgres, Redis, Caddy | Docker Hub, pinned by digest | Public pull |
+| Six business agents and the operating console (`ghcr.io/redevops-io/agentic-*`) | GHCR | **Private.** An anonymous pull is refused (HTTP 401/403). Needs a GitHub account with read access to the packages and a registry login |
+
+Which desktop builds touch the private images: only the Linux snap, through its Apps screen (`deploy/apps/compose.yml`).
+The macOS, Windows, deb and AppImage builds have no Apps screen and contain no agent code. Without registry access the
+desktop app works fully; only the Apps screen cannot start agents, and it says why.
+
+Signing in to the registry:
+
+* Self-hosted `deploy/apps`: `docker login ghcr.io` on the Docker host.
+* The snap: the app's bundled Docker client keeps its own login, so a `docker login` outside the app is not used by it.
+  Sign in with `snap run --shell railsapps -c 'docker login ghcr.io'` (verified in a real confined run, 2026-12-11).
+  The snap also needs `sudo snap connect railsapps:docker docker:docker-daemon` (tested with the Docker snap; snapd's
+  own system slot for a host Docker was not tested) and the user in the `docker` group.
+
 ## Product A — rAIls Runtime + Apps Suite (Agentic Apps R0-prime)
 
 | Artifact | Build | Sign | Test | Publish | Store | Blocked on |
