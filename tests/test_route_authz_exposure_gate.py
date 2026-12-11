@@ -1,8 +1,9 @@
 """The route-policy enforcement posture: profile-gated today, plus an opt-in exposure gate.
 
 Background, measured rather than assumed. `route_authz` computes a policy for every write route and acts on it
-only under the production profile, while `deploy/apps/compose.yml` passes `AGENTIC_OS_PROFILE` through unset,
-whose documented meaning is "development, with a warning". Of the 81 write-route policies declared across the
+only under the production profile, while `deploy/apps/compose.yml` passed `AGENTIC_OS_PROFILE` through unset,
+whose documented meaning was "development, with a warning" (since 2026-12-11 it requires an explicit value and the
+desktop Apps screen chooses development). Of the 81 write-route policies declared across the
 kernel and the 17 apps, the 29 that can DENY (`authority_required`, `human_only`) deny nothing on a default
 `docker compose up`, and a write route with no policy at all is logged rather than refused. The other 52 are
 `stages_only`, `operator_boundary`, `read_only` and `public_intake`, which `decide()` never refuses — they are
