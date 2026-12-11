@@ -362,15 +362,71 @@ fn apps_compose_path() -> Result<String, String> {
     Err("the Apps screen needs RDO_APPS_COMPOSE (dev) or SNAP (the packaged snap build) set".to_string())
 }
 
+/// The profile the Apps screen runs the agents under: a local trial. `production` also needs an approval secret
+/// and durable stores for every agent, which this screen does not provision. The agent images refuse to start
+/// with no profile at all (exit 64), and compose.yml refuses to render without one.
+const APPS_DEFAULT_PROFILE_LINE: &str = "AGENTIC_OS_PROFILE=development";
+
+/// The value of an `AGENTIC_OS_PROFILE=` line (unquoted, inline ` #` comment dropped), or None for any other line.
+fn env_profile_value(line: &str) -> Option<&str> {
+    let v = line.trim_start().strip_prefix("AGENTIC_OS_PROFILE=")?;
+    Some(v.split(" #").next().unwrap_or("").trim().trim_matches(|c| c == '"' || c == '\''))
+}
+
+/// `Some(updated .env)` when the effective (last) AGENTIC_OS_PROFILE is missing or empty, `None` when the user
+/// already chose one (kept as is). An `.env` written by an earlier launcher has no such line at all, and without
+/// it every Compose call on the Apps screen fails after the update; empty lines are filled, a missing one appended.
+fn env_with_apps_profile(env: &str) -> Option<String> {
+    match env.lines().filter_map(env_profile_value).last() {
+        Some(v) if !v.is_empty() => None,
+        Some(_) => {
+            let mut out = String::with_capacity(env.len() + 16);
+            for line in env.lines() {
+                out.push_str(if env_profile_value(line) == Some("") { APPS_DEFAULT_PROFILE_LINE } else { line });
+                out.push('\n');
+            }
+            Some(out)
+        }
+        None => {
+            let mut out = env.to_string();
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str("# added by the launcher: the agent images do not start without a profile\n");
+            out.push_str(APPS_DEFAULT_PROFILE_LINE);
+            out.push('\n');
+            Some(out)
+        }
+    }
+}
+
+/// A failed image pull reads as a bare "denied" / "unauthorized" from the registry. The agent and console images
+/// are private, so say what is needed instead of leaving the user to guess. A docker socket "permission denied"
+/// (the `docker` interface not connected) is a different problem and is left as it is.
+fn with_registry_hint(err: String) -> String {
+    let l = err.to_ascii_lowercase();
+    let pull_refused = l.contains("unauthorized") || l.contains("403 forbidden") || (l.contains("denied") && !l.contains("permission denied"));
+    if pull_refused {
+        format!("{err}\nThe agent and console images are private: run `docker login ghcr.io` with an account that has been granted read access to them, then apply again.")
+    } else {
+        err
+    }
+}
+
 /// A writable `.env` for deploy/apps/compose.yml, generated once. The staged `.env.example` is a template with
 /// two required, no-default secrets (TWENTY_APP_SECRET, POSTIZ_JWT_SECRET) that Compose refuses to even
 /// interpolate without - confirmed: this breaks a plain `ps`, not just `up`. There is no terminal here for a
 /// user to `cp .env.example .env && edit`, so this generates them once into $SNAP_USER_COMMON (writable, kept
 /// across snap revisions), the same way bundle-bootstrap.sh generates the combined bundle's own credentials.
+/// The profile line is checked on every call (see `env_with_apps_profile`), so an existing file gains it once.
 fn apps_env_file() -> Result<String, String> {
     let common = std::env::var("SNAP_USER_COMMON").map_err(|_| "SNAP_USER_COMMON is not set".to_string())?;
     let env_path = std::path::Path::new(&common).join("apps").join(".env");
     if env_path.exists() {
+        let current = std::fs::read_to_string(&env_path).map_err(|e| e.to_string())?;
+        if let Some(updated) = env_with_apps_profile(&current) {
+            std::fs::write(&env_path, updated).map_err(|e| e.to_string())?;
+        }
         return Ok(env_path.to_string_lossy().into_owned());
     }
     let snap = std::env::var("SNAP").map_err(|_| "SNAP is not set".to_string())?;
@@ -391,6 +447,7 @@ fn apps_env_file() -> Result<String, String> {
             out.push('\n');
         }
     }
+    let out = env_with_apps_profile(&out).unwrap_or(out);
     if let Some(parent) = env_path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
@@ -464,7 +521,7 @@ fn apply_selected_apps(profiles: Vec<String>) -> Result<String, String> {
         }
         up_args.push("up".into());
         up_args.push("-d".into());
-        up_out = run_wait(Command::new(&prog).args(&up_args))?;
+        up_out = run_wait(Command::new(&prog).args(&up_args)).map_err(with_registry_hint)?;
     }
 
     let mut stop_out = String::new();
@@ -551,6 +608,43 @@ fn main() {
 mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
+
+    /// The Apps screen's `.env`: a new file (rendered from .env.example's empty line) gets the profile; an `.env`
+    /// from an earlier launcher, with no such line, gets it appended once; a value the user chose is never touched.
+    #[test]
+    fn apps_env_gets_a_profile_and_keeps_a_chosen_one() {
+        let from_example = "APPS_TAG=stable\nAGENTIC_OS_PROFILE=\nTENANT=x\n";
+        assert_eq!(env_with_apps_profile(from_example).unwrap(), "APPS_TAG=stable\nAGENTIC_OS_PROFILE=development\nTENANT=x\n");
+
+        let older = "APPS_TAG=stable\nTWENTY_APP_SECRET=abc";
+        let updated = env_with_apps_profile(older).unwrap();
+        assert!(updated.starts_with("APPS_TAG=stable\nTWENTY_APP_SECRET=abc\n"));
+        assert_eq!(updated.lines().filter_map(env_profile_value).collect::<Vec<_>>(), vec!["development"]);
+        assert_eq!(env_with_apps_profile(&updated), None, "a second call must change nothing");
+
+        for chosen in ["AGENTIC_OS_PROFILE=production\n", "A=1\nAGENTIC_OS_PROFILE=\"test\" # mine\n"] {
+            assert_eq!(env_with_apps_profile(chosen), None, "{chosen:?}: a chosen profile is kept");
+        }
+        assert_eq!(env_with_apps_profile("AGENTIC_OS_PROFILE=\"\"\n").unwrap(), "AGENTIC_OS_PROFILE=development\n");
+        assert_eq!(env_with_apps_profile("").unwrap().lines().last(), Some(APPS_DEFAULT_PROFILE_LINE));
+    }
+
+    #[test]
+    fn a_refused_pull_says_a_registry_login_is_needed_and_nothing_else_does() {
+        for refused in [
+            "exit 1\n\n revenue-agent Error Head \"https://ghcr.io/v2/redevops-io/agentic-revenue-agent/manifests/stable\": denied",
+            "Error response from daemon: unauthorized",
+            "unexpected status: 403 Forbidden",
+        ] {
+            assert!(with_registry_hint(refused.to_string()).contains("docker login ghcr.io"), "{refused}");
+        }
+        for other in [
+            "permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock",
+            "required variable TWENTY_APP_SECRET is missing a value",
+        ] {
+            assert_eq!(with_registry_hint(other.to_string()), other);
+        }
+    }
 
     /// The agent commands, end to end, through a REAL sidecar (the source entry under a CPython, or the frozen binary in `RDO_SIDECAR`):
     /// connect makes a private token file whose value is never in what the launcher returns, list shows the agent, disconnect revokes it
