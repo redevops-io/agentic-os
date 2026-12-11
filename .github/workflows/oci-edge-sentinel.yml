@@ -21,7 +21,68 @@ concurrency:
   group: oci-edge-sentinel
   cancel-in-progress: false
 jobs:
+  qualify:
+    # QUALIFICATION of the exact commit, before the protected `release` environment is asked for and before any job holds a publishing credential
+    # (read-only token). It resolves the product tag to ONE commit SHA that every later job uses (needs.qualify.outputs.sha: the tag is never resolved
+    # again), requires that commit to be contained in main, and requires the checks that main's ruleset makes mandatory to have concluded `success`
+    # on that exact commit. Anything else stops the run here, with nothing built, pushed or signed.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      checks: read
+    outputs:
+      sha: ${{ steps.q.outputs.sha }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REF: ${{ inputs.ref }}
+      CONFIRM: ${{ inputs.confirm }}
+      REQUIRED_CHECKS: |
+        pytest
+        native core (windows-latest)
+        native core (macos-15)
+        import every module (windows-latest)
+        import every module (macos-15)
+        gitleaks
+        docs
+    steps:
+      - name: The tag, its commit, main and the required checks
+        id: q
+        run: |
+          set -euo pipefail
+          [ "$CONFIRM" = "PUBLISH $REF" ] || { echo "::error::the confirmation does not match: type PUBLISH $REF"; exit 1; }
+          case "$REF" in edge-sentinel-v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "::error::ref must be a product release tag like edge-sentinel-v0.6.3"; exit 1;; esac
+          [ "$GITHUB_REF" = "refs/heads/main" ] || { echo "::error::dispatch from the protected branch main only (got $GITHUB_REF)"; exit 1; }
+          API="repos/${GITHUB_REPOSITORY}"
+          # the tag, through any annotated-tag objects, to the one commit it names
+          obj="$(gh api "$API/git/ref/tags/$REF" --jq '.object.type + " " + .object.sha')"
+          set -- $obj
+          while [ "$1" = tag ]; do
+            obj="$(gh api "$API/git/tags/$2" --jq '.object.type + " " + .object.sha')"
+            set -- $obj
+          done
+          [ "$1" = commit ] || { echo "::error::$REF does not name a commit"; exit 1; }
+          SHA="$2"
+          printf '%s\n' "$SHA" | grep -Eqx '[0-9a-f]{40}' || { echo "::error::not a commit SHA: $SHA"; exit 1; }
+          status="$(gh api "$API/compare/${SHA}...main" --jq .status)"
+          case "$status" in ahead|identical) ;; *) echo "::error::$REF ($SHA) is not contained in main (compare: $status)"; exit 1;; esac
+          bad=0
+          {
+            echo "### Qualification of ${SHA}"
+            echo "| required check | conclusion on this commit |"
+            echo "| --- | --- |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          while IFS= read -r check; do
+            [ -n "$check" ] || continue
+            # every run of that name on this exact commit (the latest of each check suite): all must have succeeded, and there must be one
+            got="$(gh api -X GET "$API/commits/$SHA/check-runs" -f check_name="$check" -F per_page=100 --jq '[.check_runs[] | (.conclusion // "pending")] | if length == 0 then "missing" else (unique | join(",")) end')"
+            echo "| $check | $got |" >> "$GITHUB_STEP_SUMMARY"
+            [ "$got" = success ] || { echo "::error::required check '$check' is '$got' on $SHA, not success"; bad=1; }
+          done <<< "$REQUIRED_CHECKS"
+          [ "$bad" = 0 ] || { echo "::error::$SHA is not qualified: nothing is built, pushed or signed"; exit 1; }
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
   image:
+    needs: qualify
     runs-on: ubuntu-latest
     # Publishing credentials are reachable only through the protected `release` environment: its deployment policy admits
     # main, release/* and v* tags, so a run dispatched from any other branch stops before this job starts.
@@ -37,6 +98,7 @@ jobs:
       FILE: apps/edge-sentinel/Dockerfile.standalone
       REF: ${{ inputs.ref }}
       CONFIRM: ${{ inputs.confirm }}
+      QUALIFIED_SHA: ${{ needs.qualify.outputs.sha }}
     steps:
       - name: Check the confirmation and the ref
         run: |
@@ -45,13 +107,14 @@ jobs:
           [ "$GITHUB_REF" = "refs/heads/main" ] || { echo "dispatch from the protected branch main only (got $GITHUB_REF)"; exit 1; }
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
         with:
-          ref: refs/tags/${{ inputs.ref }}
+          ref: ${{ needs.qualify.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Build inputs
         id: vars
         run: |
           COMMIT="$(git rev-parse HEAD)"
+          [ "$COMMIT" = "$QUALIFIED_SHA" ] || { echo "::error::checked out $COMMIT but the qualified commit is $QUALIFIED_SHA"; exit 1; }
           # the tag must sit on the main line: the image is built from main, never from the v0.6.x release line
           git fetch --no-tags origin main
           git merge-base --is-ancestor "$COMMIT" origin/main || { echo "tag $REF ($COMMIT) is not on main"; exit 1; }
@@ -156,6 +219,30 @@ jobs:
           subject-name: ghcr.io/redevops-io/${{ env.NAME }}
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
+      - name: Post-condition - the registry holds the built digest, signed and attested by this workflow, from the qualified commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          IMG="ghcr.io/redevops-io/${NAME}"
+          DIGEST="${{ steps.build.outputs.digest }}"
+          for t in "${{ steps.vars.outputs.version }}" "${{ steps.vars.outputs.version }}-${{ steps.vars.outputs.short }}"; do
+            pushed="$(docker buildx imagetools inspect "$IMG:$t" --format '{{.Manifest.Digest}}')"
+            [ "$pushed" = "$DIGEST" ] || { echo "::error::$IMG:$t is $pushed but this run built and signed $DIGEST"; exit 1; }
+          done
+          # the commit the image says it was built from is the qualified one
+          rev="$(docker buildx imagetools inspect --raw "$IMG@$DIGEST" | jq -r '.annotations["org.opencontainers.image.revision"] // empty')"
+          [ "$rev" = "$QUALIFIED_SHA" ] || { echo "::error::$IMG@$DIGEST says it was built from '$rev', the qualified commit is $QUALIFIED_SHA"; exit 1; }
+          cosign verify "$IMG@$DIGEST" \
+            --certificate-identity "https://github.com/${GITHUB_WORKFLOW_REF}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-github-workflow-sha "$GITHUB_SHA" \
+            --certificate-github-workflow-repository "$GITHUB_REPOSITORY" > /dev/null
+          # the provenance attestation is registry-side and can lag the push by a moment
+          for i in 1 2 3 4 5 6; do
+            gh attestation verify "oci://$IMG@$DIGEST" --repo "$GITHUB_REPOSITORY" --signer-workflow "${GITHUB_WORKFLOW_REF%@*}" --source-digest "$GITHUB_SHA" > /dev/null && ok=1 && break
+            sleep 10
+          done
+          [ "${ok:-0}" = 1 ] || { echo "::error::no valid provenance attestation for $IMG@$DIGEST at $GITHUB_SHA"; exit 1; }
       - name: Vulnerability scan report (information for the release record, read by a person)
         continue-on-error: true
         run: |

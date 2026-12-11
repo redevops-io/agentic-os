@@ -24,7 +24,69 @@ concurrency:
   group: oci-release
   cancel-in-progress: false
 jobs:
+  qualify:
+    # QUALIFICATION of the exact commit, before the protected `release` environment is asked for and before any job holds a publishing credential
+    # (read-only token). It resolves the release tag to ONE commit SHA that every later job uses (needs.qualify.outputs.sha: the tag is never
+    # resolved again), requires that commit to be contained in main, and requires the checks that main's ruleset makes mandatory to have
+    # concluded `success` on that exact commit. Anything else stops the run here, with nothing built, pushed or signed.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      checks: read
+    outputs:
+      sha: ${{ steps.q.outputs.sha }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REF: ${{ inputs.ref }}
+      CONFIRM: ${{ inputs.confirm }}
+      REQUIRED_CHECKS: |
+        pytest
+        native core (windows-latest)
+        native core (macos-15)
+        import every module (windows-latest)
+        import every module (macos-15)
+        gitleaks
+        docs
+    steps:
+      - name: The tag, its commit, main and the required checks
+        id: q
+        run: |
+          set -euo pipefail
+          [ "$CONFIRM" = "PUBLISH $REF" ] || { echo "::error::the confirmation does not match: type PUBLISH $REF"; exit 1; }
+          case "$REF" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "::error::ref must be a release tag like v0.6.1"; exit 1;; esac
+          [ "$GITHUB_REF" = "refs/tags/$REF" ] || { echo "::error::dispatch on the release tag itself (--ref $REF); got $GITHUB_REF"; exit 1; }
+          API="repos/${GITHUB_REPOSITORY}"
+          # the tag, through any annotated-tag objects, to the one commit it names
+          obj="$(gh api "$API/git/ref/tags/$REF" --jq '.object.type + " " + .object.sha')"
+          set -- $obj
+          while [ "$1" = tag ]; do
+            obj="$(gh api "$API/git/tags/$2" --jq '.object.type + " " + .object.sha')"
+            set -- $obj
+          done
+          [ "$1" = commit ] || { echo "::error::$REF does not name a commit"; exit 1; }
+          SHA="$2"
+          printf '%s\n' "$SHA" | grep -Eqx '[0-9a-f]{40}' || { echo "::error::not a commit SHA: $SHA"; exit 1; }
+          [ "$SHA" = "$GITHUB_SHA" ] || { echo "::error::this run is at $GITHUB_SHA but $REF is $SHA: dispatch on the tag"; exit 1; }
+          status="$(gh api "$API/compare/${SHA}...main" --jq .status)"
+          case "$status" in ahead|identical) ;; *) echo "::error::$REF ($SHA) is not contained in main (compare: $status): only reviewed, merged commits are released"; exit 1;; esac
+          bad=0
+          {
+            echo "### Qualification of ${SHA}"
+            echo "| required check | conclusion on this commit |"
+            echo "| --- | --- |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          while IFS= read -r check; do
+            [ -n "$check" ] || continue
+            # every run of that name on this exact commit (the latest of each check suite): all must have succeeded, and there must be one
+            got="$(gh api -X GET "$API/commits/$SHA/check-runs" -f check_name="$check" -F per_page=100 --jq '[.check_runs[] | (.conclusion // "pending")] | if length == 0 then "missing" else (unique | join(",")) end')"
+            echo "| $check | $got |" >> "$GITHUB_STEP_SUMMARY"
+            [ "$got" = success ] || { echo "::error::required check '$check' is '$got' on $SHA, not success"; bad=1; }
+          done <<< "$REQUIRED_CHECKS"
+          [ "$bad" = 0 ] || { echo "::error::$REF ($SHA) is not qualified: nothing is built, pushed or signed"; exit 1; }
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
   images:
+    needs: qualify
     runs-on: ubuntu-latest
     # Publishing credentials are reachable only through the protected `release` environment: its deployment policy admits
     # main, release/* and v* tags, so a run dispatched from any other branch stops before this job starts.
@@ -46,6 +108,7 @@ jobs:
       FILE: ${{ matrix.file }}
       REF: ${{ inputs.ref }}
       CONFIRM: ${{ inputs.confirm }}
+      QUALIFIED_SHA: ${{ needs.qualify.outputs.sha }}
     steps:
       - name: Check the confirmation and the ref
         run: |
@@ -54,7 +117,7 @@ jobs:
           [ "$GITHUB_REF" = "refs/tags/$REF" ] || { echo "dispatch on the release tag itself (--ref $REF); got $GITHUB_REF"; exit 1; }
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
         with:
-          ref: refs/tags/${{ inputs.ref }}
+          ref: ${{ needs.qualify.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Build inputs
@@ -63,6 +126,7 @@ jobs:
           COMMIT="$(git rev-parse HEAD)"
           # The signed provenance names GITHUB_SHA, the commit this workflow RAN FROM, not the tag it checked out. If the
           # two differ the image cannot be verified against its release, so nothing is built.
+          [ "$COMMIT" = "$QUALIFIED_SHA" ] || { echo "::error::checked out $COMMIT but the qualified commit is $QUALIFIED_SHA"; exit 1; }
           [ "$COMMIT" = "$GITHUB_SHA" ] || { echo "::error::this run is at $GITHUB_SHA but $REF is $COMMIT: dispatch on the tag"; exit 1; }
           git fetch --quiet origin main
           git merge-base --is-ancestor "$COMMIT" origin/main || { echo "::error::$REF ($COMMIT) is not contained in main: only reviewed, merged commits are released"; exit 1; }
@@ -143,6 +207,27 @@ jobs:
           subject-name: ghcr.io/redevops-io/${{ matrix.name }}
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
+      - name: Post-condition - the registry holds the built digest, signed and attested by this workflow for the qualified commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          IMG="ghcr.io/redevops-io/${NAME}"
+          DIGEST="${{ steps.build.outputs.digest }}"
+          for t in "${{ steps.vars.outputs.version }}" "${{ steps.vars.outputs.version }}-${{ steps.vars.outputs.short }}"; do
+            pushed="$(docker buildx imagetools inspect "$IMG:$t" --format '{{.Manifest.Digest}}')"
+            [ "$pushed" = "$DIGEST" ] || { echo "::error::$IMG:$t is $pushed but this run built and signed $DIGEST"; exit 1; }
+          done
+          cosign verify "$IMG@$DIGEST" \
+            --certificate-identity "https://github.com/${GITHUB_WORKFLOW_REF}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-github-workflow-sha "$QUALIFIED_SHA" \
+            --certificate-github-workflow-repository "$GITHUB_REPOSITORY" > /dev/null
+          # the provenance attestation is registry-side and can lag the push by a moment
+          for i in 1 2 3 4 5 6; do
+            gh attestation verify "oci://$IMG@$DIGEST" --repo "$GITHUB_REPOSITORY" --signer-workflow "${GITHUB_WORKFLOW_REF%@*}" --source-digest "$QUALIFIED_SHA" > /dev/null && ok=1 && break
+            sleep 10
+          done
+          [ "${ok:-0}" = 1 ] || { echo "::error::no valid provenance attestation for $IMG@$DIGEST at $QUALIFIED_SHA"; exit 1; }
       - name: Vulnerability scan report (information for the release record, read by a person)
         continue-on-error: true
         run: |
