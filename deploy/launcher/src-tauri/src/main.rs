@@ -362,96 +362,135 @@ fn apps_compose_path() -> Result<String, String> {
     Err("the Apps screen needs RDO_APPS_COMPOSE (dev) or SNAP (the packaged snap build) set".to_string())
 }
 
-/// The profile the Apps screen runs the agents under: a local trial. `production` also needs an approval secret
-/// and durable stores for every agent, which this screen does not provision. The agent images refuse to start
-/// with no profile at all (exit 64), and compose.yml refuses to render without one.
-const APPS_DEFAULT_PROFILE_LINE: &str = "AGENTIC_OS_PROFILE=development";
+/// How the Apps screen fills a required `.env` key that is missing or empty.
+#[derive(Clone, Copy)]
+enum EnvFill {
+    /// A fixed value: the profile. `development` = a local trial; `production` also needs durable stores for every
+    /// agent, which this screen does not provision. The agent images refuse to start with no profile (exit 64).
+    Fixed(&'static str),
+    /// 32 random bytes, hex.
+    Secret,
+    /// `operator:<32 random bytes, hex>`, the format of the operator sign-in (OUTREACH_BASIC_AUTH).
+    OperatorLogin,
+}
 
-/// The value of an `AGENTIC_OS_PROFILE=` line (unquoted, inline ` #` comment dropped), or None for any other line.
-fn env_profile_value(line: &str) -> Option<&str> {
-    let v = line.trim_start().strip_prefix("AGENTIC_OS_PROFILE=")?;
+/// Every key deploy/apps/compose.yml refuses to render without (`${KEY:?...}`), even for a plain `ps`. There is no
+/// terminal here for `./bootstrap-secrets.sh`, so the launcher generates them, once, the way that script does.
+/// `tests/test_apps_compose_profiles.py` checks this list against the compose file.
+const APPS_REQUIRED_ENV: &[(&str, EnvFill)] = &[
+    ("AGENTIC_OS_PROFILE", EnvFill::Fixed("development")),
+    ("TWENTY_APP_SECRET", EnvFill::Secret),
+    ("POSTIZ_JWT_SECRET", EnvFill::Secret),
+    ("TWENTY_DB_PASSWORD", EnvFill::Secret),
+    ("METABASE_DB_PASSWORD", EnvFill::Secret),
+    ("POSTIZ_DB_PASSWORD", EnvFill::Secret),
+    ("AGENTIC_OS_APPROVAL_SECRET", EnvFill::Secret),
+    ("OUTREACH_BASIC_AUTH", EnvFill::OperatorLogin),
+];
+
+/// The value of a `KEY=` line (unquoted, inline ` #` comment dropped), or None for any other line.
+fn env_value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    let v = line.trim_start().strip_prefix(key)?.strip_prefix('=')?;
     Some(v.split(" #").next().unwrap_or("").trim().trim_matches(|c| c == '"' || c == '\''))
 }
 
-/// `Some(updated .env)` when the effective (last) AGENTIC_OS_PROFILE is missing or empty, `None` when the user
-/// already chose one (kept as is). An `.env` written by an earlier launcher has no such line at all, and without
-/// it every Compose call on the Apps screen fails after the update; empty lines are filled, a missing one appended.
-fn env_with_apps_profile(env: &str) -> Option<String> {
-    match env.lines().filter_map(env_profile_value).last() {
-        Some(v) if !v.is_empty() => None,
-        Some(_) => {
-            let mut out = String::with_capacity(env.len() + 16);
-            for line in env.lines() {
-                out.push_str(if env_profile_value(line) == Some("") { APPS_DEFAULT_PROFILE_LINE } else { line });
-                out.push('\n');
-            }
-            Some(out)
+/// `Some(updated .env)` when any required key's effective (last) value is missing or empty, `None` when every one is
+/// set (nothing is written). Empty lines are filled in place, missing keys appended; a value already set is never
+/// changed, so a second call changes nothing. An `.env` written by an earlier launcher had only two of these.
+fn env_with_required(env: &str, secret: &mut dyn FnMut() -> String) -> Option<String> {
+    let mut lines: Vec<String> = env.lines().map(str::to_string).collect();
+    let mut appended = Vec::new();
+    for (key, fill) in APPS_REQUIRED_ENV {
+        if matches!(lines.iter().filter_map(|l| env_value(l, key)).last(), Some(v) if !v.is_empty()) {
+            continue;
         }
-        None => {
-            let mut out = env.to_string();
-            if !out.is_empty() && !out.ends_with('\n') {
-                out.push('\n');
+        let value = match fill {
+            EnvFill::Fixed(v) => (*v).to_string(),
+            EnvFill::Secret => secret(),
+            EnvFill::OperatorLogin => format!("operator:{}", secret()),
+        };
+        let mut filled = false;
+        for l in lines.iter_mut() {
+            if env_value(l, key) == Some("") {
+                *l = format!("{key}={value}");
+                filled = true;
             }
-            out.push_str("# added by the launcher: the agent images do not start without a profile\n");
-            out.push_str(APPS_DEFAULT_PROFILE_LINE);
-            out.push('\n');
-            Some(out)
+        }
+        if !filled {
+            appended.push(format!("{key}={value}"));
         }
     }
+    let changed = !appended.is_empty() || lines.iter().zip(env.lines()).any(|(a, b)| a != b);
+    if !changed {
+        return None;
+    }
+    if !appended.is_empty() {
+        lines.push("# added by the launcher: compose.yml does not render without these".to_string());
+        lines.extend(appended);
+    }
+    Some(lines.join("\n") + "\n")
+}
+
+fn random_hex() -> String {
+    let mut b = [0u8; 32];
+    getrandom::fill(&mut b).expect("system randomness");
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// Write the Apps `.env` readable by its owner only: it holds the generated secrets.
+fn write_private(path: &std::path::Path, text: &str) -> Result<(), String> {
+    std::fs::write(path, text).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 /// A failed image pull reads as a bare "denied" / "unauthorized" from the registry. The agent and console images
-/// are private, so say what is needed instead of leaving the user to guess. A docker socket "permission denied"
-/// (the `docker` interface not connected) is a different problem and is left as it is.
-fn with_registry_hint(err: String) -> String {
+/// are private, so say what is needed instead of leaving the user to guess. Inside the snap the bundled Docker client
+/// keeps its own login (under the snap's home), so a `docker login` run outside the snap is never sent with the pull:
+/// confirmed in a real confined run ("no basic auth credentials" after a host login, success after a login through
+/// `snap run --shell railsapps`). A docker socket "permission denied" is a different problem and is left as it is.
+fn with_registry_hint(err: String, in_snap: bool) -> String {
     let l = err.to_ascii_lowercase();
-    let pull_refused = l.contains("unauthorized") || l.contains("403 forbidden") || (l.contains("denied") && !l.contains("permission denied"));
-    if pull_refused {
-        format!("{err}\nThe agent and console images are private: run `docker login ghcr.io` with an account that has been granted read access to them, then apply again.")
-    } else {
-        err
+    let pull_refused = l.contains("unauthorized")
+        || l.contains("403 forbidden")
+        || l.contains("no basic auth credentials")
+        || (l.contains("denied") && !l.contains("permission denied"));
+    if !pull_refused {
+        return err;
     }
+    let how = if in_snap {
+        "sign in with the app's own Docker client: snap run --shell railsapps -c 'docker login ghcr.io' (a docker login outside the app is not used by it)"
+    } else {
+        "run `docker login ghcr.io`"
+    };
+    format!("{err}\nThe agent and console images are private: {how}, with an account that has been granted read access to them, then apply again.")
 }
 
-/// A writable `.env` for deploy/apps/compose.yml, generated once. The staged `.env.example` is a template with
-/// two required, no-default secrets (TWENTY_APP_SECRET, POSTIZ_JWT_SECRET) that Compose refuses to even
-/// interpolate without - confirmed: this breaks a plain `ps`, not just `up`. There is no terminal here for a
-/// user to `cp .env.example .env && edit`, so this generates them once into $SNAP_USER_COMMON (writable, kept
-/// across snap revisions), the same way bundle-bootstrap.sh generates the combined bundle's own credentials.
-/// The profile line is checked on every call (see `env_with_apps_profile`), so an existing file gains it once.
+/// A writable `.env` for deploy/apps/compose.yml in $SNAP_USER_COMMON (writable, kept across snap revisions). The
+/// staged `.env.example` is the template; every key in `APPS_REQUIRED_ENV` is filled in once (see
+/// `env_with_required`), on first use and again for an `.env` written by an earlier launcher that lacks some.
 fn apps_env_file() -> Result<String, String> {
     let common = std::env::var("SNAP_USER_COMMON").map_err(|_| "SNAP_USER_COMMON is not set".to_string())?;
     let env_path = std::path::Path::new(&common).join("apps").join(".env");
-    if env_path.exists() {
-        let current = std::fs::read_to_string(&env_path).map_err(|e| e.to_string())?;
-        if let Some(updated) = env_with_apps_profile(&current) {
-            std::fs::write(&env_path, updated).map_err(|e| e.to_string())?;
+    let current = if env_path.exists() {
+        std::fs::read_to_string(&env_path).map_err(|e| e.to_string())?
+    } else {
+        let snap = std::env::var("SNAP").map_err(|_| "SNAP is not set".to_string())?;
+        let example = std::fs::read_to_string(format!("{snap}/apps/.env.example")).map_err(|e| e.to_string())?;
+        if let Some(parent) = env_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
+        let text = env_with_required(&example, &mut random_hex).unwrap_or(example);
+        write_private(&env_path, &text)?;
         return Ok(env_path.to_string_lossy().into_owned());
-    }
-    let snap = std::env::var("SNAP").map_err(|_| "SNAP is not set".to_string())?;
-    let example = std::fs::read_to_string(format!("{snap}/apps/.env.example")).map_err(|e| e.to_string())?;
-    let gen_secret = || -> String {
-        let mut b = [0u8; 32];
-        getrandom::fill(&mut b).expect("system randomness");
-        b.iter().map(|x| format!("{x:02x}")).collect::<String>()
     };
-    let mut out = String::new();
-    for line in example.lines() {
-        if line.starts_with("TWENTY_APP_SECRET=") {
-            out.push_str(&format!("TWENTY_APP_SECRET={}\n", gen_secret()));
-        } else if line.starts_with("POSTIZ_JWT_SECRET=") {
-            out.push_str(&format!("POSTIZ_JWT_SECRET={}\n", gen_secret()));
-        } else {
-            out.push_str(line);
-            out.push('\n');
-        }
+    if let Some(updated) = env_with_required(&current, &mut random_hex) {
+        write_private(&env_path, &updated)?;
     }
-    let out = env_with_apps_profile(&out).unwrap_or(out);
-    if let Some(parent) = env_path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(&env_path, out).map_err(|e| e.to_string())?;
     Ok(env_path.to_string_lossy().into_owned())
 }
 
@@ -521,7 +560,7 @@ fn apply_selected_apps(profiles: Vec<String>) -> Result<String, String> {
         }
         up_args.push("up".into());
         up_args.push("-d".into());
-        up_out = run_wait(Command::new(&prog).args(&up_args)).map_err(with_registry_hint)?;
+        up_out = run_wait(Command::new(&prog).args(&up_args)).map_err(|e| with_registry_hint(e, std::env::var_os("SNAP").is_some()))?;
     }
 
     let mut stop_out = String::new();
@@ -609,24 +648,39 @@ mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
 
-    /// The Apps screen's `.env`: a new file (rendered from .env.example's empty line) gets the profile; an `.env`
-    /// from an earlier launcher, with no such line, gets it appended once; a value the user chose is never touched.
+    /// The Apps screen's `.env`: a new file (from .env.example's empty lines) gets every required key; an `.env` from
+    /// an earlier launcher (two secrets, no profile, no database passwords) gets the missing ones appended once; a value
+    /// already set, the user's or an earlier generated one, is never changed.
     #[test]
-    fn apps_env_gets_a_profile_and_keeps_a_chosen_one() {
-        let from_example = "APPS_TAG=stable\nAGENTIC_OS_PROFILE=\nTENANT=x\n";
-        assert_eq!(env_with_apps_profile(from_example).unwrap(), "APPS_TAG=stable\nAGENTIC_OS_PROFILE=development\nTENANT=x\n");
-
-        let older = "APPS_TAG=stable\nTWENTY_APP_SECRET=abc";
-        let updated = env_with_apps_profile(older).unwrap();
-        assert!(updated.starts_with("APPS_TAG=stable\nTWENTY_APP_SECRET=abc\n"));
-        assert_eq!(updated.lines().filter_map(env_profile_value).collect::<Vec<_>>(), vec!["development"]);
-        assert_eq!(env_with_apps_profile(&updated), None, "a second call must change nothing");
-
-        for chosen in ["AGENTIC_OS_PROFILE=production\n", "A=1\nAGENTIC_OS_PROFILE=\"test\" # mine\n"] {
-            assert_eq!(env_with_apps_profile(chosen), None, "{chosen:?}: a chosen profile is kept");
+    fn apps_env_gets_every_required_key_and_keeps_what_is_set() {
+        let mut n = 0;
+        let mut fake = || {
+            n += 1;
+            format!("gen{n}")
+        };
+        let example = "APPS_TAG=stable\nAGENTIC_OS_PROFILE=\nTWENTY_APP_SECRET=\nTWENTY_DB_PASSWORD=\nTENANT=x\n";
+        let new = env_with_required(example, &mut fake).unwrap();
+        let head: Vec<&str> = new.lines().take(5).collect();
+        assert_eq!(head[..3], ["APPS_TAG=stable", "AGENTIC_OS_PROFILE=development", "TWENTY_APP_SECRET=gen1"], "{new}");
+        assert!(head[3].starts_with("TWENTY_DB_PASSWORD=gen") && head[4] == "TENANT=x", "empty lines are filled in place: {new}");
+        for (key, _) in APPS_REQUIRED_ENV {
+            let vals: Vec<&str> = new.lines().filter_map(|l| env_value(l, key)).collect();
+            assert_eq!(vals.len(), 1, "{key}: exactly one line");
+            assert!(!vals[0].is_empty(), "{key}: filled");
         }
-        assert_eq!(env_with_apps_profile("AGENTIC_OS_PROFILE=\"\"\n").unwrap(), "AGENTIC_OS_PROFILE=development\n");
-        assert_eq!(env_with_apps_profile("").unwrap().lines().last(), Some(APPS_DEFAULT_PROFILE_LINE));
+        assert!(new.lines().any(|l| l.starts_with("OUTREACH_BASIC_AUTH=operator:gen")), "{new}");
+        assert_eq!(env_with_required(&new, &mut fake), None, "a second call must change nothing");
+
+        let older = "TWENTY_APP_SECRET=keep1\nPOSTIZ_JWT_SECRET=keep2";
+        let updated = env_with_required(older, &mut fake).unwrap();
+        assert!(updated.starts_with("TWENTY_APP_SECRET=keep1\nPOSTIZ_JWT_SECRET=keep2\n"), "{updated}");
+        assert_eq!(updated.lines().filter_map(|l| env_value(l, "AGENTIC_OS_PROFILE")).collect::<Vec<_>>(), vec!["development"]);
+
+        let chosen = "AGENTIC_OS_PROFILE=\"production\" # mine\n";
+        let kept = env_with_required(chosen, &mut fake).unwrap();
+        assert!(kept.starts_with(chosen), "the chosen profile line stays as written: {kept}");
+        assert_eq!(kept.lines().filter(|l| l.starts_with("AGENTIC_OS_PROFILE=")).count(), 1);
+        assert_eq!(env_value("TWENTY_APP_SECRET_OLD=x", "TWENTY_APP_SECRET"), None, "a longer key is not the key");
     }
 
     #[test]
@@ -635,14 +689,16 @@ mod tests {
             "exit 1\n\n revenue-agent Error Head \"https://ghcr.io/v2/redevops-io/agentic-revenue-agent/manifests/stable\": denied",
             "Error response from daemon: unauthorized",
             "unexpected status: 403 Forbidden",
+            "pull access denied, repository does not exist or may require authorization: authorization failed: no basic auth credentials",
         ] {
-            assert!(with_registry_hint(refused.to_string()).contains("docker login ghcr.io"), "{refused}");
+            assert!(with_registry_hint(refused.to_string(), false).contains("`docker login ghcr.io`"), "{refused}");
+            assert!(with_registry_hint(refused.to_string(), true).contains("snap run --shell railsapps -c 'docker login ghcr.io'"), "{refused}");
         }
         for other in [
             "permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock",
             "required variable TWENTY_APP_SECRET is missing a value",
         ] {
-            assert_eq!(with_registry_hint(other.to_string()), other);
+            assert_eq!(with_registry_hint(other.to_string(), true), other);
         }
     }
 

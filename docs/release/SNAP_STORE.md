@@ -289,3 +289,26 @@ need `docker login ghcr.io` with an account that has read access. Verified: unit
 `docker compose config` render with and without the profile, and boot tests of a revenue image built from the same
 source (empty profile exits 64; development serves `/health`; the state survives replacing the container). Not
 verified: a real snap run with a Docker daemon, which section 8 above still lacks.
+
+**Update 2026-12-11, later: first end-to-end run with a Docker daemon.** Ubuntu 24.04 (arm64 VM), the Docker snap,
+`sudo snap connect railsapps:docker docker:docker-daemon` (accepted for the Store-installed revision too), the user in
+the `docker` group. First the released 0.1.10 from the Store, then a snap built from the fix branch installed over it.
+
+* **Blocker in the released 0.1.10, fixed:** the Apps screen could not even list apps. Compose requires seven generated
+  values (three database passwords, the approval secret, the operator sign-in, the profile, two app secrets) and the
+  launcher wrote two. It now writes all of them (one table, `APPS_REQUIRED_ENV`, checked against compose.yml by a test).
+  Upgrading kept the two existing secrets, added the rest, and the file is now 0600.
+* **Blocker, fixed:** the always-on Projects service mounts `./dashboards.yaml`, which was not staged into the snap, so
+  `up` failed on the read-only snap after the revenue agent had started. Staged now; a test checks every relative mount.
+* **Blocker, documented:** the snap's bundled Docker client keeps its own registry login under the snap's home, so a
+  `docker login` outside the app is not used ("no basic auth credentials"). Signing in through the app works:
+  `snap run --shell railsapps -c 'docker login ghcr.io'`; the login is carried to the next revision. The refused-pull
+  message says so.
+* **Host setup, documented:** the Docker snap's socket is root-only until the user is in a `docker` group.
+* **Passed:** Apply started the revenue profile (Caddy, Projects healthy, console, revenue agent, Twenty and its
+  database and Redis); the status was read back correctly, also after closing and reopening the app; unticking stopped
+  only the revenue agent; ticking it again started it; its suppression list, approval and manual-send record (8 state
+  files) were byte-identical across the stop and restart. Profile `development`, sending disabled, shadow mode on.
+* **Not the real thing in this run:** the private images came from a throwaway registry with its own password, not
+  from GHCR (using the owner's GitHub credential in the test VM was not authorised), and the console image was a
+  placeholder (no arm64 console image was at hand). Pulling from GHCR goes through the same client-side login.

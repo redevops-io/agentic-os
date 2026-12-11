@@ -20,6 +20,16 @@ agent images are private: pulling them needs a registry account that has been
 granted read access (`docker login ghcr.io`). The runtimes + control plane underneath install
 separately (see `/projects/core-install`).
 
+## Registry access
+
+The desktop application and the public parts of this stack (Projects, the OSS cores, Caddy) need no account. The six
+agents and the console are **private images**: pulling them needs a GitHub account that has been granted read access to
+the `ghcr.io/redevops-io/agentic-*` packages. Without it, an anonymous pull is refused (HTTP 401/403).
+
+* On a Docker host (this README): `docker login ghcr.io` before the first `up`.
+* From the Linux snap's Apps screen: the app's own Docker client keeps its own login, so sign in through the app,
+  `snap run --shell railsapps -c 'docker login ghcr.io'`. A `docker login` outside the app is not used by it.
+
 ## Prerequisites
 
 - A host with **>= 32 GB RAM** and **Docker + Docker Compose v2** (Twenty +

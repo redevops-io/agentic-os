@@ -123,5 +123,6 @@ parts:
       sh "$CRAFT_PART_SRC/snap/local/build-payload.sh" "$CRAFT_PART_SRC" "$CRAFT_PART_BUILD" "$CRAFT_PART_INSTALL"
       install -Dm644 "$CRAFT_PART_SRC/deploy/apps/compose.yml" "$CRAFT_PART_INSTALL/apps/compose.yml"
       install -Dm644 "$CRAFT_PART_SRC/deploy/apps/Caddyfile" "$CRAFT_PART_INSTALL/apps/Caddyfile"
+      install -Dm644 "$CRAFT_PART_SRC/deploy/apps/dashboards.yaml" "$CRAFT_PART_INSTALL/apps/dashboards.yaml"
       install -Dm644 "$CRAFT_PART_SRC/deploy/apps/.env.example" "$CRAFT_PART_INSTALL/apps/.env.example"
       craftctl set version="$(python3 -I "$CRAFT_PART_SRC/packaging/tools/identity.py" get version)"
