@@ -139,9 +139,15 @@ def interpolate(value: str, env: dict[str, str]) -> str:
 
 
 def launcher_default_profile() -> str:
-    m = re.search(r'const APPS_DEFAULT_PROFILE_LINE: &str = "AGENTIC_OS_PROFILE=(\w+)";', LAUNCHER)
-    assert m, "main.rs must define APPS_DEFAULT_PROFILE_LINE"
+    m = re.search(r'\("AGENTIC_OS_PROFILE", EnvFill::Fixed\("(\w+)"\)\)', LAUNCHER)
+    assert m, "main.rs's APPS_REQUIRED_ENV must give AGENTIC_OS_PROFILE a fixed value"
     return m.group(1)
+
+
+def launcher_required_keys() -> set[str]:
+    m = re.search(r"const APPS_REQUIRED_ENV: &\[\(&str, EnvFill\)\] = &\[(.*?)\];", LAUNCHER, re.S)
+    assert m, "main.rs must define APPS_REQUIRED_ENV"
+    return set(re.findall(r'\("(\w+)", EnvFill::', m.group(1)))
 
 
 def test_every_profiled_image_requires_the_profile_instead_of_defaulting_it():
@@ -164,7 +170,22 @@ def test_the_launcher_generated_env_renders_a_valid_profile_for_every_agent():
     for svc in PROFILED_IMAGES:
         assert interpolate(env_entry(svc, "AGENTIC_OS_PROFILE"), {"AGENTIC_OS_PROFILE": profile}) == profile
     # and an existing .env from an earlier launcher (no line at all) is migrated, not left to fail
-    assert "if let Some(updated) = env_with_apps_profile(&current)" in LAUNCHER
+    assert "if let Some(updated) = env_with_required(&current, &mut random_hex)" in LAUNCHER
+
+
+def test_the_launcher_fills_every_key_the_compose_file_refuses_to_render_without():
+    """The Apps screen has no terminal for bootstrap-secrets: every `${KEY:?...}` in compose.yml must be in the
+    launcher's APPS_REQUIRED_ENV, or Compose refuses even `ps` (found 2026-12-11: five were missing since the database
+    passwords lost their defaults and Projects joined the file). Also the reverse, so the table carries nothing stale."""
+    required = set(re.findall(r"\$\{(\w+):\?", COMPOSE_TEXT))
+    assert required == launcher_required_keys(), (
+        f"missing from APPS_REQUIRED_ENV: {sorted(required - launcher_required_keys())}; "
+        f"not required by compose.yml: {sorted(launcher_required_keys() - required)}"
+    )
+    for line in ENV_EXAMPLE.splitlines():
+        key, sep, value = line.partition("=")
+        if sep and key in required:
+            assert value == "", f".env.example must leave {key} empty (generated per installation, never a shared default)"
 
 
 def test_revenue_agent_keeps_its_state_on_a_declared_named_volume():
