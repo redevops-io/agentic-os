@@ -158,8 +158,8 @@ def _rehydrate_manual(st: CaseStore) -> None:
         hs = history_store.get()
         for row in hs.rows("SELECT content FROM evidence WHERE kind = 'manual_request'"):
             manual_cases.ingest(st, json.loads(row["content"]))
-        for row in hs.rows("SELECT content FROM evidence WHERE kind = 'agent_event'"):
-            _agent_events.ingest_agent_event(st, json.loads(row["content"]), min_severity="info")
+        for row in hs.rows("SELECT content, acquired_at FROM evidence WHERE kind = 'agent_event'"):
+            _agent_events.ingest_agent_event(st, json.loads(row["content"]), min_severity="info", acquired_at=row["acquired_at"])
         # A finding case that a person closed on a passed re-test stays closed: the resolution record is evidence too, and it is applied
         # again on top of the rebuilt case (without it a restart would put the case back under investigation).
         from .evidence import CaseStatus, EvidenceArtifact
@@ -402,7 +402,8 @@ def _replay_proof(st: CaseStore, case) -> dict:
             proof = replay_case(st, doc)
             return {"deterministic": proof["case_id"] == case.case_id, "case_id": proof["case_id"]}
         fresh = CaseStore()
-        again = (manual_cases.ingest(fresh, doc) if ev.kind == "manual_request" else _agent_events.ingest_agent_event(fresh, doc, min_severity="info"))
+        again = (manual_cases.ingest(fresh, doc) if ev.kind == "manual_request"
+                 else _agent_events.ingest_agent_event(fresh, doc, min_severity="info", acquired_at=ev.acquired_at))
         return {"deterministic": again is not None and again.case_id == case.case_id, "case_id": again.case_id if again else ""}
     return {"deterministic": False, "detail": "no replayable evidence on this case"}
 
