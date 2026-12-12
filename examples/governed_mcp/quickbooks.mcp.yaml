@@ -1,0 +1,48 @@
+# Governed MCP declaration for Intuit's quickbooks-online-mcp-server (github.com/intuit/quickbooks-online-mcp-server), READ-ONLY.
+#
+# Data-use policy: the policy of record is the shared provider data-use registry, not this file. `provider` and `provider_capability` below must
+# name entries in connector_capabilities.yaml and provider_data_use.yaml; a capability the registry does not know is DENIED (fail closed). The
+# capability names here are registered there (accounting.company.read, accounting.report.read and accounting.invoice.create as MCP-only,
+# AVAILABLE_UNVERIFIED rows; accounting.invoice.read as the adapter's row), so they resolve. The `policy:`
+# block can only narrow what the registry allows.
+#
+# FIXTURE-TESTED ONLY: loaded and exercised against a fake server. Nothing was run against QuickBooks and no credential was used.
+#
+# The server is a local stdio process. The environment below turns its own write, update and delete tools OFF (QUICKBOOKS_DISABLE_WRITE,
+# _UPDATE, _DELETE): a second, independent control under the declaration. Credentials are ${secret:...} references the embedder resolves.
+# Use the sandbox company (QUICKBOOKS_ENVIRONMENT: sandbox) until the declaration has been reviewed against the real tool list.
+version: governed-mcp/v1
+servers:
+  quickbooks:
+    provider: quickbooks
+    timeout_s: 30
+    transport:
+      kind: stdio
+      command: ["node", "/opt/mcp/quickbooks-online-mcp-server/dist/index.js"]
+      env:
+        QUICKBOOKS_CLIENT_ID: "${secret:quickbooks/client-id}"
+        QUICKBOOKS_CLIENT_SECRET: "${secret:quickbooks/client-secret}"
+        QUICKBOOKS_REFRESH_TOKEN: "${secret:quickbooks/refresh-token}"
+        QUICKBOOKS_REALM_ID: "${secret:quickbooks/realm-id}"
+        QUICKBOOKS_ENVIRONMENT: sandbox
+        QUICKBOOKS_DISABLE_WRITE: "true"
+        QUICKBOOKS_DISABLE_UPDATE: "true"
+        QUICKBOOKS_DISABLE_DELETE: "true"
+    tools:
+      get_company_info:    &read {tier: read, description: "Read the company's QuickBooks profile.", provider_capability: accounting.company.read, data_classes: [financial], policy: {permitted_uses: [operational, inference], version: declared-2026-12}}
+      search_invoices:
+        <<: *read
+        description: "Search invoices."
+        provider_capability: accounting.invoice.read
+      get_invoice:
+        <<: *read
+        description: "Read one invoice."
+        provider_capability: accounting.invoice.read
+      get_profit_and_loss:
+        <<: *read
+        description: "Read the profit and loss report."
+        provider_capability: accounting.report.read
+      get_balance_sheet:
+        <<: *read
+        description: "Read the balance sheet report."
+        provider_capability: accounting.report.read

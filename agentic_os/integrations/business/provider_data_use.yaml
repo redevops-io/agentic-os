@@ -1,0 +1,564 @@
+# Provider data-use policy registry — the counterpart to connector_capabilities.yaml (which says what an adapter CAN do);
+# this file says what the PROVIDER'S TERMS let us do with the data. Read docs/PROVIDER_DATA_USE_POLICY.md first.
+#
+# Per dimension: {value, conditions, clause, confidence, note}.
+#   ALLOWED     allowed, no conditions. Only valid with legal_review >= REVIEWED and a CONFIRMED clause (>= CLARIFIED_IN_WRITING for
+#               runtime_adaptive_learning, model_training_fine_tuning, cross_customer_learning). No seed uses it.
+#   RESTRICTED  allowed only while every listed condition is attested by the enforcement point (closed vocabulary in data_use.CONDITIONS).
+#               On a HIGH-RISK dimension it is not honoured until legal_review >= REVIEWED (it then acts as UNKNOWN).
+#   PROHIBITED  denied.
+#   UNKNOWN     denied. The default for any dimension not listed, and for any provider/capability not in this file.
+# confidence: CONFIRMED = read on an official provider page in the research (URLs in the research notes below);
+#             UNCONFIRMED = third party, snippet, inference, or not found. UNCONFIRMED never yields ALLOWED.
+# A capability block may only TIGHTEN its provider block (strictest per dimension); loosening needs `loosen: true` plus its own
+# legal_review of REVIEWED or better.
+#
+# Sources: internal research notes on each provider's published terms (stripe, quickbooks, microsoft_graph, erpnext, xero, shopify, hubspot,
+# salesforce, sap, slack); the official URLs are cited per entry. last_reviewed is the date the terms were READ in that research;
+# legal_review is whether counsel has reviewed them. Every entry here is UNREVIEWED: nothing in this file is legal advice
+# and a lawyer must read the live terms. Where the research could not read a clause (JS portals, 403 pages), the value is UNKNOWN.
+
+contract_version: provider-data-use/v1
+audited_at: "2026-12-12"
+
+# Alternate names resolve to the registry id (case-insensitive). An alias never loosens anything: it is the same entry.
+aliases:
+  intuit: quickbooks
+  quickbooks_online: quickbooks
+  qbo: quickbooks
+  microsoft: microsoft_graph
+  microsoft_excel: microsoft_graph
+  excel: microsoft_graph
+  graph: microsoft_graph
+  sap_s4hana: sap
+  dynamics_365_business_central: business_central
+  d365_business_central: business_central
+  microsoft_dynamics_365_business_central: business_central
+
+# Providers that exist in connector_capabilities.yaml but whose terms have NOT been read: known, all dimensions UNKNOWN (deny).
+providers_unreviewed:
+  - gmail
+  - google_calendar
+  - polar
+  - apollo
+  - klaviyo
+  - postiz
+  - ayrshare
+  - blotato
+  - whatsapp_business
+  - whatsapp_waha
+  - web              # public web content: per-site terms; nothing is assumed
+  - woocommerce
+  - zendesk
+  - freshdesk
+  - intercom
+  - twilio
+  - docusign
+  - google_contacts
+
+providers:
+
+  stripe:
+    legal_review: UNREVIEWED
+    last_reviewed: "2026-12-12"
+    effective_date: null                     # no "last updated" date found in the portion of the SSA read
+    official_url: https://stripe.com/legal/ssa
+    source_clause: "Stripe Services Agreement §4.7 (Output Data), §1.7 (AI Agent), §5.3 (marks); https://stripe.com/legal/marks"
+    data_use:
+      operational_use:
+        value: RESTRICTED
+        conditions: [customer_authorised_connection, internal_business_purpose_only]
+        clause: "SSA §4.7: Output Data use limited to the user's own internal business purposes"
+        confidence: CONFIRMED
+        note: "The research quotes of §4.7 are truncated; the full clause has to be read on legal review."
+      inference_with_external_models:
+        value: UNKNOWN
+        clause: "SSA §4.7: whether sending objects to a hosted LLM is 'use of Output Data' is an open question (research B1)"
+        confidence: UNCONFIRMED
+      external_model_provider_disclosure:
+        value: UNKNOWN
+        clause: "SSA §4.7: Output Data may not be sold or transferred; whether a model provider is a transfer is open"
+        confidence: UNCONFIRMED
+      retention_persistent_copy: {value: UNKNOWN, note: "No retention clause found in the SSA text read."}
+      derived_aggregated_data: {value: UNKNOWN, note: "§4.7 also limits automated decision-making on Output Data; derived data is not addressed."}
+      runtime_adaptive_learning:
+        value: UNKNOWN
+        clause: "SSA §4.7(e) addresses training models that substitute for the Services; runtime adaptation is not addressed"
+        confidence: UNCONFIRMED
+      model_training_fine_tuning:
+        value: PROHIBITED
+        clause: "SSA §4.7(e): Output Data not to be used to develop, test, validate, train, enhance or deploy ML models or algorithms"
+        confidence: CONFIRMED
+        note: "The clause is limited to models that substitute for or resemble the Services; treated as PROHIBITED for all training (conservative) pending legal review."
+      cross_customer_learning: {value: UNKNOWN, note: "Output Data is limited to the user's own purposes (§4.7); cross-customer use is not addressed."}
+    agent_registration:
+      required: "NO"
+      status: NOT_APPLICABLE
+      clause: "docs.stripe.com/mcp: the key change is specific to Stripe MCP; the REST API with a restricted key is not affected"
+      confidence: CONFIRMED
+      by_channel:
+        mcp:
+          required: "YES"
+          status: UNREGISTERED
+          effective_date: "2027-01-11"
+          clause: "docs.stripe.com/mcp: from 2027-01-11 Stripe MCP accepts only an agent API key or OAuth, not full-access or non-agent restricted keys"
+          confidence: CONFIRMED
+          note: "OAuth refresh tokens expire after 14 days; agent keys get approval rules (refunds, payouts) requiring a designated reviewer."
+    metered_api:
+      mode: UNKNOWN
+      note: "No usage fee found in the pages read; API rate-limit numbers were not read."
+
+  quickbooks:                                # Intuit QuickBooks Online
+    legal_review: UNREVIEWED
+    last_reviewed: "2026-12-12"
+    effective_date: "2025-10-14"             # the static copy of the Developer Terms read is headed 'As of October 14, 2025'; the live terms may be newer
+    official_url: https://static.developer.intuit.com/output_html/tos/docs/tos.html
+    source_clause: "Intuit Developer Terms §7 (sandbox), §11.7 (NIST/AI), §12.2 (User Data, Responsible AI); newer AI-training wording UNCONFIRMED"
+    data_use:
+      operational_use:
+        value: RESTRICTED
+        conditions: [customer_authorised_connection, application_purpose_only]
+        clause: "Developer Terms §12.2: User Data use limited to providing the application to the user"
+        confidence: CONFIRMED
+        note: "Sandbox data is for internal evaluation and non-commercial testing only (§7), not for production purposes."
+      inference_with_external_models:
+        value: UNKNOWN
+        clause: "Developer Terms §11.7 (NIST standards for AI/LLM use) and §12.2; inference-only use is not clearly answered"
+        confidence: UNCONFIRMED
+      external_model_provider_disclosure:
+        value: RESTRICTED
+        conditions: [written_agreement_with_recipient, destination_no_training]
+        clause: "Developer Terms §12.2: a written agreement is required with third parties who access, store or process User Data"
+        confidence: CONFIRMED
+        note: "Honoured only after legal review (high-risk dimension); recipient must also be barred from training."
+      retention_persistent_copy: {value: UNKNOWN, note: "No retention clause found; do not persist QuickBooks responses into any dataset used to train or fine-tune models."}
+      derived_aggregated_data:
+        value: UNKNOWN
+        clause: "Reported (UNCONFIRMED, forum post 2026-11-25): Intuit Content and User Data, including data aggregated, derived or transformed, cannot be used to train, fine-tune or develop AI/ML models"
+        confidence: UNCONFIRMED
+      runtime_adaptive_learning:
+        value: UNKNOWN
+        clause: "Reported newer wording bars 'otherwise develop any AI or ML model' (UNCONFIRMED); the Oct 2025 copy has no explicit wording"
+        confidence: UNCONFIRMED
+      model_training_fine_tuning:
+        value: UNKNOWN
+        clause: "Reported newer wording bars training and fine-tuning (UNCONFIRMED, not read on an official page); §12.2 purpose limitation (CONFIRMED) already excludes it"
+        confidence: UNCONFIRMED
+        note: "Denied either way. Obtain the live Developer Terms (signed in) before recording PROHIBITED."
+      cross_customer_learning:
+        value: PROHIBITED
+        clause: "Developer Terms §12.2: User Data use limited to providing the application to the user; may not be sold or made available"
+        confidence: CONFIRMED
+        note: "An interpretation of §12.2 (CONFIRMED text); to be confirmed on legal review."
+    agent_registration: {required: UNKNOWN, status: UNKNOWN, note: "Production keys need Intuit's app assessment (UNCONFIRMED on an official page). Not an agent-registration scheme as such."}
+    metered_api:
+      mode: UNKNOWN
+      note: "Sandbox throttle 500 requests/minute (CONFIRMED, Sandbox FAQ); production limits and fees not found."
+    capabilities:
+      # A write adds a human approval on top of the provider-level conditions (a capability block may only tighten).
+      accounting.invoice.create:
+        data_use: {operational_use: {value: RESTRICTED, conditions: [customer_authorised_connection, application_purpose_only, human_approved], clause: "creating an invoice in the customer's books is a consequential action: approval-gated (on top of §12.2)", confidence: CONFIRMED}}
+
+  xero:
+    legal_review: UNREVIEWED
+    last_reviewed: "2026-12-12"
+    effective_date: "2026-03-02"             # for existing developers; the terms page was last updated 2025-12-04
+    official_url: https://developer.xero.com/xero-developer-platform-terms-conditions
+    source_clause: "Xero Developer Platform Terms and Conditions: preamble + cl. 7(b)(i) (no training/fine-tuning/adapting/enhancing AI Models), 7(b)(ii) (no passing API Data to a third party without the associated user's consent), cl. 8 (use cases must be approved by Xero), cl. 10 (written agreement before using Xero's brand or mentioning Xero in the promotion of the app), cl. 12 (user data includes data aggregated across users), cl. 14 (subcontractors), cl. 29 (no aggregating and supplying API Data to another app or third party; no bots that simulate user actions); Commercial Terms (last updated 2026-12-01); pricing https://developer.xero.com/pricing"
+    data_use:
+      operational_use:
+        value: RESTRICTED
+        conditions: [customer_authorised_connection, application_purpose_only, provider_use_case_approved]
+        clause: "cl. 7(b): API Data only for developing, testing and supporting the app's features in accordance with its APPROVED use case; cl. 8: the use case (and material changes) must be approved by Xero; cl. 29: API only, no bots simulating user actions"
+        confidence: CONFIRMED
+        note: "provider_use_case_approved is attested only once Xero has approved this use case (not yet requested). Reconciliation-ready postings are in scope; automating Xero's reconcile screen is not (cl. 29)."
+      inference_with_external_models:
+        value: UNKNOWN
+        clause: "cl. 7(b)(i) restricts training, fine-tuning, adapting and enhancing AI Models; inference-only use is not addressed (roadmap open item 10)"
+        confidence: UNCONFIRMED
+      external_model_provider_disclosure:
+        value: RESTRICTED
+        conditions: [customer_authorised_connection, associated_user_consent, written_agreement_with_recipient, destination_no_training, destination_zero_retention]
+        clause: "cl. 7(b)(ii): API Data shall not be passed to another third party without consent from the associated user; cl. 14: a subcontractor may only pass user data to us and we are responsible for it"
+        confidence: CONFIRMED
+        note: "High-risk dimension: not honoured until counsel has reviewed it, so today it denies. Open: whether an LLM vendor is a 'third party' needing consent or a subcontractor under cl. 14, and whether one consent in the customer terms suffices."
+      retention_persistent_copy: {value: UNKNOWN, note: "No retention period in the terms read; cl. 15 refers to Xero minimum security requirements (page not read)."}
+      derived_aggregated_data: {value: UNKNOWN, note: "API Data is defined 'whether in raw or processed form' and cl. 12 counts data aggregated across users as user data; cl. 29 bars aggregating and supplying it to another app or third party. Not resolved for internal derived data."}
+      runtime_adaptive_learning:
+        value: UNKNOWN
+        clause: "cl. 7(b)(i): 'adapt, or enhance any AI Models' may reach runtime adaptation; AI Models includes 'predictive analytics tools'; unresolved"
+        confidence: UNCONFIRMED
+      model_training_fine_tuning:
+        value: PROHIBITED
+        clause: "cl. 7(b)(i): API Data cannot be used to train, fine tune, adapt, or enhance any AI Models"
+        confidence: CONFIRMED
+      cross_customer_learning: {value: UNKNOWN, note: "cl. 12 treats data aggregated across multiple users as user data and cl. 29 bars aggregating and supplying it to another app or third party; no express cross-customer learning clause. Recorded UNKNOWN (denied), not PROHIBITED: the text is about supply to others."}
+    agent_registration: {required: UNKNOWN, status: UNKNOWN, note: "The pricing page lists an AI Toolkit; no agent registration rule was read. The approved-use-case gate (cl. 8) is the closest equivalent."}
+    metered_api:
+      mode: ACTIVE
+      clause: "https://developer.xero.com/pricing (tiered pricing, AUD ex tax); https://developer.xero.com/faq/pricing-and-policy-updates; limits https://developer.xero.com/faq/limits (5 concurrent, 60/min and 1,000 (free) or 5,000 (paid)/day per organisation, 10,000/min per app; HTTP 429 with Retry-After)"
+      confidence: CONFIRMED
+      note: "Starter free (5 connections, 1,000 calls/day/org); Core A$35/mo (50 connections, 10 GB egress, 5,000/day); Plus A$245 (certification); Advanced A$1,445 (certification and annual security assessment). Third-party figures differ (UNCONFIRMED)."
+      unit_costs:
+        - {name: egress_overage, amount: "2.40", currency: AUD, per: GB, note: "overage beyond the plan's included egress"}
+        - {name: core_plan, amount: "35", currency: AUD, per: month, note: "50 connections"}
+        - {name: plus_plan, amount: "245", currency: AUD, per: month, note: "1,000 connections; certification required"}
+        - {name: advanced_plan, amount: "1445", currency: AUD, per: month, note: "10,000 connections; certification and annual security assessment"}
+    capabilities:
+      # A write adds a human approval on top of the provider-level conditions (a capability block may only tighten).
+      accounting.bank_transaction.create:
+        data_use: {operational_use: {value: RESTRICTED, conditions: [customer_authorised_connection, application_purpose_only, provider_use_case_approved, human_approved], clause: "cl. 7(b), cl. 8; a posting that a person must then reconcile is a consequential action: approval-gated", confidence: CONFIRMED}}
+      accounting.payment.create:
+        data_use: {operational_use: {value: RESTRICTED, conditions: [customer_authorised_connection, application_purpose_only, provider_use_case_approved, human_approved], clause: "cl. 7(b), cl. 8; approval-gated write", confidence: CONFIRMED}}
+      accounting.manual_journal.create:
+        data_use: {operational_use: {value: RESTRICTED, conditions: [customer_authorised_connection, application_purpose_only, provider_use_case_approved, human_approved], clause: "cl. 7(b), cl. 8; approval-gated write", confidence: CONFIRMED}}
+      accounting.credit_note.create:
+        data_use: {operational_use: {value: RESTRICTED, conditions: [customer_authorised_connection, application_purpose_only, provider_use_case_approved, human_approved], clause: "cl. 7(b), cl. 8; approval-gated write", confidence: CONFIRMED}}
+
+  shopify:
+    legal_review: UNREVIEWED
+    last_reviewed: "2026-12-12"
+    effective_date: "2026-02-27"             # the AI/ML clause (PPA §9.15, FAQ); the API License and Terms of Use read were last updated 2026-10-07
+    official_url: https://www.shopify.com/legal/api-terms
+    source_clause: "Shopify API License and Terms of Use (last updated 2026-10-07) s.2 API Restrictions + s.6 Merchant Agreement/Privacy; Partner Program Agreement (2026-02-27) §9.15; https://help.shopify.com/en/partners/help-support/faq/ppa; read from the published terms in internal research notes (section numbers partly lost in text extraction)"
+    data_use:
+      operational_use:
+        value: RESTRICTED
+        conditions: [customer_authorised_connection, application_purpose_only]
+        clause: "API Terms s.6: Merchant Data may be used, stored or copied only as necessary to provide the Application services to the Merchant it relates to; per-store install"
+        confidence: CONFIRMED
+        note: "A Custom App may serve ONE Merchant only (API Terms s.2); serving several merchants needs a public app and Shopify's review. Request only payout and balance-transaction scopes: no protected customer data."
+      inference_with_external_models:
+        value: UNKNOWN
+        clause: "FAQ and API Terms are silent on inference; s.6 bars providing Merchant Data to any third party 'except as provided for in the Terms'; Shopify's own community thread (31610) asks and no official answer was found"
+        confidence: UNCONFIRMED
+      external_model_provider_disclosure:
+        value: UNKNOWN
+        clause: "API Terms s.6: not 'share, sell, disclose or otherwise provide' Merchant Data to any third party; whether a model provider is such a third party is open"
+        confidence: UNCONFIRMED
+      retention_persistent_copy:
+        value: RESTRICTED
+        conditions: [application_purpose_only]
+        max_retention_class: session
+        clause: "API Terms s.6: not 'store, or make copies of' Merchant Data except as necessary to provide the services; delete all copies within 30 days of uninstall or when no longer required"
+        confidence: CONFIRMED
+        note: "Interpreted as no persistent copy beyond what the application needs (session at most) plus a 30-day deletion duty on uninstall. Receipts that hold values are copies; minimised receipts (ids, hashes, verdicts) are an open question."
+      derived_aggregated_data:
+        value: UNKNOWN
+        clause: "API Terms s.2 and PPA §9.15 name 'anonymous, aggregate, or derived forms of data'; s.6 bars transferring 'aggregate or derived data' to a third party or another Application except as necessary for the services or with the Merchant's or Shopify's authorisation"
+        confidence: UNCONFIRMED
+        note: "Read as consent-only outside the single-merchant service loop; held at UNKNOWN (deny) until reviewed."
+      runtime_adaptive_learning:
+        value: UNKNOWN
+        clause: "API Terms s.2: no use of API-derived information, including anonymous, aggregate or derived forms, to 'create, develop, train, fine tune, or improve any machine learning or artificial intelligence systems, models, or technologies' without Shopify's or (merchant-specific data) the Merchant's prior written consent"
+        confidence: UNCONFIRMED
+        note: "'improve ... technologies' is wider than 'train'; whether a ranking table or bandit parameter is one is unresolved. The consent route is a legal outcome (written merchant consent), not a runtime condition."
+      model_training_fine_tuning:
+        value: PROHIBITED
+        clause: "API Terms s.2 and PPA §9.15: Merchant Data and Customer Data, including anonymous, aggregate or derived forms, may not be used to create, develop, train, fine tune or improve AI/ML systems, including LLMs, without Shopify's prior written consent or the Merchant's (merchant-specific data); FAQ effective 2026-02-27"
+        confidence: CONFIRMED
+        note: "The consent route (merchant's prior written consent) is a legal review outcome, not a runtime condition. Test fixtures are SYNTHETIC for this reason; never record a merchant store as a fixture or eval set."
+      cross_customer_learning:
+        value: PROHIBITED
+        clause: "API Terms s.6: not directly or indirectly transfer any data received from Shopify (including anonymous, aggregate or derived data) to any third party or any other Application you may own, except as necessary for the Application's services or if expressly authorised by the Merchant or Shopify; plus the s.2 AI clause"
+        confidence: CONFIRMED
+        note: "Treated as PROHIBITED absent Shopify consent."
+    agent_registration: {required: UNKNOWN, status: UNKNOWN, note: "No agent-identity registration requirement was found; Shopify's own dev-mcp is a docs/schema server with no store data and is not used."}
+    metered_api:
+      mode: UNKNOWN
+      note: "No per-call fee found. GraphQL Admin API is cost-based: restore rate 100 points/s and a 2,000 point bucket on a standard plan (200/4,000 advanced, 1,000/20,000 Plus); Shopify may also limit requests and the number of merchants served (API Terms s.2)."
+    capabilities:
+      # The payout, balance-transaction and dispute reads return financial detail about one merchant's sales (order names, amounts, fees,
+      # dispute reasons). Tighten retention to transient for each: the provider keeps only an in-memory per-instance cache and the ONLY
+      # sanctioned onward flow is the reconciliation entry posted to the SAME merchant's ledger (a customer_system export).
+      billing.payout.read: &shopify_read_block
+        source_clause: "API Terms s.6 (store/copy only as necessary); this connector keeps provider data in memory for the call only"
+        data_use:
+          retention_persistent_copy:
+            value: RESTRICTED
+            conditions: [application_purpose_only]
+            max_retention_class: transient
+            clause: "API Terms s.6: not 'store, or make copies of' Merchant Data except as necessary to provide the services"
+            confidence: CONFIRMED
+            note: "Stricter than the provider block on purpose: payout detail is persisted only as the entry in the merchant's own ledger."
+      billing.balance_transaction.list: *shopify_read_block
+      billing.dispute.read: *shopify_read_block
+
+  hubspot:
+    legal_review: UNREVIEWED
+    last_reviewed: "2026-12-12"
+    effective_date: "2026-05-04"
+    official_url: https://developers.hubspot.com/changelog/our-ecosystem-vision-for-the-agent-era-updated-developer-terms
+    source_clause: "HubSpot Developer Terms (https://legal.hubspot.com/developer-terms, 'Last Modified: May 4, 2026'): A.1, A.6, B.6, B.7, B.8, C.1; agentic/MCP solutions under the same terms"
+    # Declared for the deal-to-cash integration. Facts as READ on 2026-12-12; counsel has NOT reviewed them.
+    #  * Learning/ranking from HubSpot data is OFF: B.8 bars using Customer Data to "train, fine-tune, improve ... or generate labeled data,
+    #    calibrate model behavior, or improve model performance". The single-customer carve-out (B.8: train/fine-tune on ONE customer's data,
+    #    for that customer's exclusive benefit, with that customer's express permission, and nothing derived may benefit another customer) is
+    #    NOT used. Using it would need per-customer written permission, strict isolation of derived artefacts, and legal review; until then the
+    #    dimensions below stay PROHIBITED. Mission ordering is arithmetic on amounts and ages and learns nothing.
+    #  * Sharing with a third party (an external model, a log sink) needs the customer's express permission (C.1): stays UNKNOWN, i.e. denied.
+    #  * Copies: A.6 / B.6 allow storing Customer Data only for "reasonable and lawful periods" to provide the Solution: session at most.
+    data_use:
+      operational_use:
+        value: RESTRICTED
+        conditions: [customer_authorised_connection, application_purpose_only]
+        clause: "Developer Terms C.1: express permission from each Customer before accessing their HubSpot account or Customer Data; agentic and MCP solutions are subject to the same Developer Terms"
+        confidence: CONFIRMED
+      inference_with_external_models:
+        value: UNKNOWN
+        clause: "The restriction read is on training/improving AI/ML models; inference-only use is not addressed, and C.1 needs express permission before sharing data with third parties (roadmap open item 10)"
+        confidence: UNCONFIRMED
+      external_model_provider_disclosure:
+        value: UNKNOWN
+        clause: "Developer Terms C.1: 'express permission from each Customer before You share their data with any third parties'; whether a model provider acting as our processor is a third party is open"
+        confidence: UNCONFIRMED
+      retention_persistent_copy:
+        value: RESTRICTED
+        conditions: [application_purpose_only]
+        max_retention_class: session
+        clause: "Developer Terms B.6: 'You must not cache or store any Content or Customer Data other than for reasonable and lawful periods in order to provide your Solution'; A.6: do not store longer than you need to"
+        confidence: CONFIRMED
+        note: "Interpreted as session at most (the approval queue lives in process memory). A persistent queue or store is denied. Receipts are minimised to ids, digests and verdicts; whether that is outside B.6 is an open question."
+      derived_aggregated_data:
+        value: UNKNOWN
+        clause: "B.7 bars aggregating retrieved Content with third-party content so it cannot be attributed to HubSpot; derived data is otherwise not addressed"
+        confidence: UNCONFIRMED
+      runtime_adaptive_learning:
+        value: PROHIBITED
+        clause: "Developer Terms B.8: no use of Customer Data or Content to 'generate labeled data, calibrate model behavior, or improve model performance'"
+        confidence: CONFIRMED
+        note: "POLICY: ranking and learning from HubSpot data is OFF. Whether B.8 reaches a non-model ranking table is unclear; held PROHIBITED rather than UNKNOWN so it reads as a decision. Relax only after legal review or in writing from HubSpot."
+      model_training_fine_tuning:
+        value: PROHIBITED
+        clause: "Developer Terms B.8: no training, fine-tuning or improving AI/ML models on Customer Data or Content, except training/fine-tuning solely on a single Customer's data, for that Customer's exclusive benefit, with express permission"
+        confidence: CONFIRMED
+        note: "The single-customer carve-out is NOT exercised: it needs the customer's express permission and isolation of every derived artefact (B.8(b)); the Technology Partner Program exemption does not apply to us. PROHIBITED until legal review or HubSpot says otherwise in writing."
+      cross_customer_learning:
+        value: PROHIBITED
+        clause: "Developer Terms B.8(b): Customer Data, Content, or any model parameters, weights, representations or outputs derived from training must not benefit any other Customer or third party"
+        confidence: CONFIRMED
+    agent_registration:
+      required: UNKNOWN
+      status: UNKNOWN
+      note: "MCP auth apps are in public beta (UNCONFIRMED search extract); HubSpot's MCP server acts as the signed-in user and is not the primary path, so the mcp channel stays UNKNOWN (denied)."
+      by_channel:
+        rest:
+          required: "NO"
+          status: NOT_APPLICABLE
+          clause: "No agent-registration requirement appears in the Developer Terms read (OAuth install by the customer, C.1 permission); absence of a clause is not a confirmation"
+          confidence: UNCONFIRMED
+          note: "Set to UNKNOWN to block all REST calls until HubSpot confirms or legal review concludes. Private-app and OAuth REST access only."
+        mcp:
+          required: UNKNOWN
+          status: UNKNOWN
+          note: "Not used: the remote MCP server acts as the signed-in user (OAuth + PKCE), so it is not a governed integration identity."
+    metered_api:
+      mode: NONE
+      confidence: UNCONFIRMED
+      clause: "No per-call fee in the Developer Terms read; usage is limited, not billed (100-190 requests / 10 s private apps, 110 / 10 s per installing account for OAuth apps, 250,000-1,000,000 / day; Search API 5 / s). An API-limit increase is a purchased add-on."
+      note: "Rate limits from https://developers.hubspot.com/docs/api/usage-details (read 2026-12-12). No metering clause was found in the Developer Terms; the Usage Guidelines page was not read."
+
+  slack:
+    legal_review: UNREVIEWED
+    last_reviewed: "2026-12-12"
+    effective_date: null
+    official_url: null                       # the official Slack/Salesforce API terms were not located; only secondary sources
+    source_clause: "Salesforce Slack API terms (2025), reported by https://www.hunton.com/privacy-and-information-security-law/salesforce-locks-down-slack-data-time-to-review-your-slack-api-terms (UNCONFIRMED secondary source)"
+    data_use:
+      operational_use:
+        value: RESTRICTED
+        conditions: [customer_authorised_connection, application_purpose_only]
+        clause: "Slack app install by the workspace; the live API terms were not read"
+        confidence: UNCONFIRMED
+      inference_with_external_models:
+        value: UNKNOWN
+        clause: "Reported to bar LLM use of Slack data (UNCONFIRMED secondary source)"
+        confidence: UNCONFIRMED
+      external_model_provider_disclosure: {value: UNKNOWN, note: "Reported LLM restriction; unconfirmed."}
+      retention_persistent_copy:
+        value: UNKNOWN
+        clause: "Reported to bar bulk export and persistent copies (UNCONFIRMED secondary source)"
+        confidence: UNCONFIRMED
+      derived_aggregated_data: {value: UNKNOWN}
+      runtime_adaptive_learning: {value: UNKNOWN}
+      model_training_fine_tuning: {value: UNKNOWN, note: "Reported LLM restriction would cover it; unconfirmed."}
+      cross_customer_learning: {value: UNKNOWN}
+    agent_registration: {required: UNKNOWN, status: UNKNOWN}
+    metered_api: {mode: UNKNOWN}
+
+  salesforce:
+    legal_review: UNREVIEWED
+    last_reviewed: "2026-12-12"
+    effective_date: "2026-12-02"             # date of the pricing and packaging post, not of a contract
+    official_url: https://salesforce.com/news/stories/agents-pricing-packaging-update
+    source_clause: "Salesforce agents pricing and packaging update, 2026-12-02 (agent registration, Flex Credits metering); developer data-use terms not read"
+    data_use:
+      operational_use:
+        value: RESTRICTED
+        conditions: [customer_authorised_connection, agent_registered]
+        clause: "2026-12-02 post: every agent must identify itself on each request; disguising an agent as a standard integration is not permitted"
+        confidence: CONFIRMED
+      inference_with_external_models: {value: UNKNOWN, note: "Developer terms not read. Slack API terms from the same parent reportedly restrict LLM use (UNCONFIRMED)."}
+      external_model_provider_disclosure: {value: UNKNOWN}
+      retention_persistent_copy: {value: UNKNOWN}
+      derived_aggregated_data: {value: UNKNOWN}
+      runtime_adaptive_learning: {value: UNKNOWN}
+      model_training_fine_tuning: {value: UNKNOWN}
+      cross_customer_learning: {value: UNKNOWN}
+    agent_registration:
+      required: "YES"
+      status: UNAVAILABLE
+      effective_date: "2026-12-08"
+      clause: "2026-12-02 post: agent registration replaces External Client App setup; personal agents GA 2026-12-08, enterprise and partner agents targeted for February 2027"
+      confidence: CONFIRMED
+      note: "No registration path exists yet for a third-party enterprise agent; do not build on External Client Apps as if permanent."
+    metered_api:
+      mode: PLANNED
+      clause: "2026-12-02 post: agent actions via MCP/API are metered; metering not yet started and needs 30 days' written notice"
+      confidence: CONFIRMED
+      effective_date: null
+      note: "Customer carries the cost. A record-triggered Flow can turn a 'standard' write into an 'advanced' action. Included pooled allowance per licensed user per month: Enterprise/Unlimited 500, Starter/Pro Suite 200, Core/Advanced 5,000, Max/Agentforce 1 12,500. Discover/describe are free within fair use; failed calls are not charged."
+      unit_costs:
+        - {name: standard_action, amount: "0.01", currency: USD, per: action, note: "single-object CRUD; 2 Flex Credits"}
+        - {name: advanced_action, amount: "0.10", currency: USD, per: action, note: "multi-object or triggers Flow/Apex; 20 Flex Credits"}
+
+  sap:
+    legal_review: UNREVIEWED
+    last_reviewed: "2026-12-12"
+    effective_date: null                     # 'v.4.2026a'; the effective date was not recorded in the research
+    official_url: https://help.sap.com/doc/sap-api-policy/latest/en-US/API_Policy_latest.pdf
+    source_clause: "SAP API Policy v.4.2026a cl. 2.2.2 (autonomous/generative AI, extraction) and cl. 3 (throttling, circumvention via intermediaries)"
+    data_use:
+      operational_use:
+        value: PROHIBITED
+        clause: "SAP API Policy v.4.2026a cl. 2.2.2(a): API use for interaction or integration with (semi-)autonomous or generative AI systems that plan, select or execute sequences of API calls is prohibited, except through SAP-endorsed architectures"
+        confidence: CONFIRMED
+        note: "Relax only on SAP's written approval of the pathway (CLARIFIED_IN_WRITING). Cl. 3 bars circumvention through intermediary services, proxies or gateways: a governed bridge or MCP server does not route around this."
+      inference_with_external_models:
+        value: PROHIBITED
+        clause: "cl. 2.2.2(a): integration with generative AI systems"
+        confidence: CONFIRMED
+      external_model_provider_disclosure: {value: UNKNOWN}
+      retention_persistent_copy:
+        value: PROHIBITED
+        clause: "cl. 2.2.2(b): scraping, harvesting, or systematic and/or large-scale data extraction or replication"
+        confidence: CONFIRMED
+        note: "The clause targets large-scale extraction; applied to every persistent copy (conservative)."
+      derived_aggregated_data: {value: UNKNOWN}
+      runtime_adaptive_learning: {value: UNKNOWN}
+      model_training_fine_tuning: {value: UNKNOWN}
+      cross_customer_learning: {value: UNKNOWN}
+    agent_registration: {required: UNKNOWN, status: UNKNOWN, note: "SAP's stated acceptable routes (A2A into Joule, MCP Gateway in Integration Suite, Business Data Cloud) are UNCONFIRMED press analysis."}
+    metered_api: {mode: UNKNOWN, note: "Business One third-party access generally needs Indirect Access licences (UNCONFIRMED)."}
+
+  microsoft_graph:                           # Microsoft Graph, including the Excel workbook API; Excel .xlsx files on local disk have no provider terms
+    legal_review: UNREVIEWED
+    last_reviewed: "2026-12-12"
+    effective_date: "2025-10-01"             # Microsoft APIs Terms of Use, 'Last Updated: October 2025'
+    official_url: https://learn.microsoft.com/en-us/legal/microsoft-apis/terms-of-use
+    source_clause: "Microsoft APIs Terms of Use (Oct 2025) §3(b); no AI/ML clause found (CONFIRMED absence in the full text read); Microsoft 365 Developer Program FAQ"
+    data_use:
+      operational_use:
+        value: RESTRICTED
+        conditions: [customer_authorised_connection, application_purpose_only]
+        clause: "APIs Terms §3(b)5: request no more data or permissions than the minimum; §3(b)12: no use of API data for advertising or marketing"
+        confidence: CONFIRMED
+        note: "The developer-sandbox tenant is for application development only (Developer Program FAQ)."
+      inference_with_external_models:
+        value: UNKNOWN
+        clause: "No AI/ML clause in the Oct 2025 APIs Terms (CONFIRMED absence); absence is not treated as permission"
+        confidence: UNCONFIRMED
+      external_model_provider_disclosure:
+        value: UNKNOWN
+        clause: "APIs Terms §3(b)14: no redistributing, reselling or sublicensing API data; whether a model provider is a redistribution is open"
+        confidence: UNCONFIRMED
+      retention_persistent_copy:
+        value: RESTRICTED
+        conditions: [application_purpose_only]
+        max_retention_class: session
+        clause: "APIs Terms §3(b)4: no scraping or building databases of API data except as needed"
+        confidence: CONFIRMED
+        note: "Interpreted as no persistent copy beyond what the application needs (session at most). To be confirmed on legal review."
+      derived_aggregated_data:
+        value: UNKNOWN
+        clause: "APIs Terms §3(b)14 (redistribution); derived data is not addressed"
+        confidence: UNCONFIRMED
+      runtime_adaptive_learning: {value: UNKNOWN, note: "No AI/ML clause found; not treated as permission."}
+      model_training_fine_tuning: {value: UNKNOWN, note: "No AI/ML clause found; not treated as permission."}
+      cross_customer_learning:
+        value: UNKNOWN
+        clause: "APIs Terms §3(b)14 (no redistribution or resale of API data)"
+        confidence: UNCONFIRMED
+    agent_registration: {required: UNKNOWN, status: UNKNOWN, note: "Entra app registration is an application registration (APIs Terms §2b), not an agent registration scheme."}
+    metered_api:
+      mode: UNKNOWN
+      note: "Graph throttling: Excel 1,500 requests per 10 s per app per tenant (CONFIRMED). Dynamics 365 MCP tools carry charges (0.1 Copilot Credit per call for F&O) but are a different provider."
+
+  erpnext:                                   # Frappe ERPNext, self-hosted
+    legal_review: UNREVIEWED
+    last_reviewed: "2026-12-12"
+    effective_date: null
+    official_url: https://docs.frappe.io/legal/others/license-and-trademark.md
+    source_clause: "Frappe license and trademark page: ERPNext is GPL-3.0, Frappe framework MIT; the licence covers source code, not trademarks; no AI or data-use clause found"
+    data_use:
+      operational_use:
+        value: RESTRICTED
+        conditions: [customer_authorised_connection]
+        clause: "Self-hosted: the data is the customer's own instance; no vendor data terms were found"
+        confidence: UNCONFIRMED
+      inference_with_external_models: {value: UNKNOWN, note: "The customer's own policy governs a self-hosted instance; not assumed."}
+      external_model_provider_disclosure: {value: UNKNOWN}
+      retention_persistent_copy: {value: UNKNOWN}
+      derived_aggregated_data: {value: UNKNOWN}
+      runtime_adaptive_learning: {value: UNKNOWN}
+      model_training_fine_tuning: {value: UNKNOWN}
+      cross_customer_learning: {value: UNKNOWN}
+    agent_registration: {required: "NO", status: NOT_APPLICABLE, confidence: UNCONFIRMED, note: "Self-hosted API key or session on the customer's own instance."}
+    metered_api: {mode: NONE, confidence: UNCONFIRMED, note: "Self-managed; Frappe Cloud terms were not researched."}
+
+  business_central:                          # Microsoft Dynamics 365 Business Central (online API v2.0 and on-premises / container sandboxes)
+    legal_review: UNREVIEWED
+    last_reviewed: "2026-12-12"
+    effective_date: "2025-10-01"             # Microsoft APIs Terms of Use, 'Last Updated: October 2025'; the BC v2.0 reference links to it
+    official_url: https://learn.microsoft.com/en-us/legal/microsoft-apis/terms-of-use
+    source_clause: "Microsoft APIs Terms of Use (Oct 2025) §3(b); no AI/ML clause found in the full text read. Whether BC is a 'Microsoft API' under §1(d) or governed by Accompanying Terms (§2(a)(2)) is UNCONFIRMED. BC container images: EULA behind -accept_eula not read; Windows container supplemental licence (client host: test/development only) read at learn.microsoft.com/virtualization/windowscontainers/images-eula"
+    data_use:
+      operational_use:
+        value: RESTRICTED
+        conditions: [customer_authorised_connection, application_purpose_only]
+        clause: "APIs Terms §3(b)5: request no more data or permissions than the minimum; §3(b)11: no use outside the permissions the Customer granted; §3(b)12: no advertising or marketing use"
+        confidence: CONFIRMED
+        note: "A sandbox or trial tenant is for evaluation and development: do not point this connector at a customer's production data without the customer's written authorisation. §3(b)9 bars performance testing of a Microsoft offering through the APIs."
+      inference_with_external_models:
+        value: UNKNOWN
+        clause: "No AI/ML clause in the Oct 2025 APIs Terms (CONFIRMED absence); absence is not treated as permission. Microsoft also plans charges for Business Central MCP tools (CONFIRMED overview note, no figures); direct REST is not affected by that announcement"
+        confidence: UNCONFIRMED
+      external_model_provider_disclosure:
+        value: UNKNOWN
+        clause: "APIs Terms §3(b)14: no redistributing, reselling or sublicensing API data; whether a model provider is a redistribution is open"
+        confidence: UNCONFIRMED
+      retention_persistent_copy:
+        value: RESTRICTED
+        conditions: [application_purpose_only]
+        max_retention_class: session
+        clause: "APIs Terms §3(b)4: no scraping or building databases of API data except as necessary for the intended usage scenario; §5(c): retention and deletion policies, delete all data when the user abandons the application"
+        confidence: CONFIRMED
+        note: "Interpreted conservatively as session at most. To be confirmed on legal review."
+      derived_aggregated_data:
+        value: UNKNOWN
+        clause: "APIs Terms §3(b)12 covers aggregated/derived data for advertising only; other derived use is not addressed"
+        confidence: UNCONFIRMED
+      runtime_adaptive_learning: {value: UNKNOWN, note: "No AI/ML clause found; not treated as permission."}
+      model_training_fine_tuning: {value: UNKNOWN, note: "No AI/ML clause found; not treated as permission."}
+      cross_customer_learning:
+        value: UNKNOWN
+        clause: "APIs Terms §3(b)14 (no redistribution or resale of API data) and §3(b)11"
+        confidence: UNCONFIRMED
+    agent_registration: {required: UNKNOWN, status: UNKNOWN, note: "App-only access needs an Entra application registered on BC's 'Microsoft Entra Applications' page with least-privilege permission sets (CONFIRMED); that is an application registration, not an agent scheme. Licence cost of an unattended API identity: UNCONFIRMED."}
+    metered_api:
+      mode: UNKNOWN
+      note: "API v2.0 returns 429 with back-off (numeric limits not read). MCP tool charges are announced without figures (CONFIRMED). Partner Sandbox licence price not published on the page read."
+    capabilities:
+      # A write adds a human approval on top of the provider-level conditions (a capability block may only tighten).
+      accounting.journal.create:
+        data_use: {operational_use: {value: RESTRICTED, conditions: [customer_authorised_connection, application_purpose_only, human_approved], clause: "a journal entry posted to the customer's ledger is a consequential action: approval-gated", confidence: CONFIRMED}}

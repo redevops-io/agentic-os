@@ -1,0 +1,47 @@
+{
+  "_note": "SYNTHETIC FIXTURE: invented values written from Shopify's Admin GraphQL 2026-10 reference pages. Not captured from, and not run against, any Shopify store (payouts cannot exist on a development store). Proves the code honours the documented shape, not that Shopify behaves this way.",
+  "data": {
+    "shopifyPaymentsAccount": {
+      "id": "gid://shopify/ShopifyPaymentsAccount/1",
+      "disputes": {
+        "edges": [
+          {
+            "cursor": "d1",
+            "node": {
+              "id": "gid://shopify/ShopifyPaymentsDispute/920000001",
+              "legacyResourceId": "920000001",
+              "amount": {
+                "amount": "60.00",
+                "currencyCode": "USD"
+              },
+              "status": "NEEDS_RESPONSE",
+              "type": "CHARGEBACK",
+              "initiatedAt": "2026-11-18T09:00:00Z",
+              "finalizedOn": null,
+              "evidenceDueBy": "2026-12-02T00:00:00Z",
+              "reasonDetails": {
+                "reason": "FRAUDULENT",
+                "networkReasonCode": "10.4"
+              }
+            }
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false,
+          "endCursor": "d1"
+        }
+      }
+    }
+  },
+  "extensions": {
+    "cost": {
+      "requestedQueryCost": 255,
+      "actualQueryCost": 30,
+      "throttleStatus": {
+        "maximumAvailable": 2000.0,
+        "currentlyAvailable": 1970,
+        "restoreRate": 100.0
+      }
+    }
+  }
+}

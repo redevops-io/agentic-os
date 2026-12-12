@@ -3387,13 +3387,13 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
         return {"hosted": False, "authorize_url": None, "connected": prov.connect_app(provider)}
 
     @app.get("/api/apps/connect/callback", response_class=HTMLResponse)
-    def _connect_callback(code: str = "", state: str = ""):
+    def _connect_callback(code: str = "", state: str = "", realmId: str = ""):
         """The hosted redirect target: exchange the code, store the token, verify, and reflect
         the connection in the projections. Returns a small page the user closes."""
         hosted = _get_hosted()
         if hosted is None:
             return HTMLResponse("<p>Hosted OAuth is not configured on this deployment.</p>", status_code=400)
-        outcome = hosted.callback(code, state)
+        outcome = hosted.callback(code, state, {"realmId": realmId}) if realmId else hosted.callback(code, state)
         if outcome.connected:
             prov.connect_app(outcome.provider)  # reflect in /apps + template readiness
             body = (f"<h2>&#10003; Connected {_html.escape(str(outcome.provider))}</h2>"

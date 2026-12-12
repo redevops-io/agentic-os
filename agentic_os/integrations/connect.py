@@ -19,9 +19,10 @@ hosted-callback one but reach the same :class:`ConnectOutcome`.
 """
 from __future__ import annotations
 
+import dataclasses
 import secrets
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Optional, Protocol, Tuple
+from typing import Any, Callable, Dict, Mapping, Optional, Protocol, Tuple
 
 
 @dataclass(frozen=True)
@@ -166,12 +167,20 @@ class HostedConnectSession:
         self._state = self.state_factory()
         return {"authorize_url": self.flow.authorize_url(state=self._state), "state": self._state}
 
-    def complete(self, code: str, state: str) -> ConnectOutcome:
+    def complete(self, code: str, state: str, extra: Optional[Mapping[str, str]] = None) -> ConnectOutcome:
+        """``extra`` carries provider redirect parameters that are not part of the OAuth exchange but identify the
+        account (QuickBooks: ``realmId``, which Intuit returns on the consent redirect and NOT in the token response)."""
         if not code:
             return ConnectOutcome(self.provider, "NOT_CONNECTED", False, detail="no authorization code")
         if not self._state or state != self._state:
             return ConnectOutcome(self.provider, "NOT_CONNECTED", False, detail="state mismatch — possible CSRF")
         grant = self.flow.exchange_code(code)
+        realm = str((extra or {}).get("realmId") or "")
+        if realm and not getattr(grant, "account_ref", ""):
+            try:
+                grant = dataclasses.replace(grant, account_ref=realm)
+            except TypeError:                      # a grant that is not a dataclass: leave it, the realm is then unknown
+                pass
         ref = self.broker.store(self.provider, grant)
         resolver = getattr(self.broker, "resolver", None)
         return connect_provider(

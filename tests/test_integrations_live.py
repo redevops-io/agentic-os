@@ -124,3 +124,49 @@ def test_go_live_connects_runs_and_reconciles_with_a_fake_provider():
     assert ex.connectable
     step = next(s for s in ex.steps if s["capability"] == "approval.request")
     assert step["tier"] == 3 and step["status"] == "ok" and step["reconciled"] is True
+
+
+# ── Microsoft 365 workbook adapter wired into the live factory (fixture-tested; no network) ──────────────
+def _stub_connectors(monkeypatch):
+    import sys
+    import types
+    pkg = types.ModuleType("redevops_connectors")
+    pkg.UrllibTransport = lambda: object()
+    prov = types.ModuleType("redevops_connectors.providers")
+    for n in ("Ayrshare", "Blotato", "Gmail", "GoogleCalendar", "HubSpot", "Klaviyo", "Postiz", "Slack", "Stripe",
+              "WhatsApp"):
+        setattr(prov, f"{n}Adapter", type(f"{n}Adapter", (), {"__init__": lambda self, **kw: None}))
+    pkg.providers = prov
+    monkeypatch.setitem(sys.modules, "redevops_connectors", pkg)
+    monkeypatch.setitem(sys.modules, "redevops_connectors.providers", prov)
+
+
+def test_default_factory_builds_the_microsoft_workbook_adapter_without_network(monkeypatch):
+    from agentic_os.integrations import PROVIDER_TOKEN_ENV
+    from agentic_os.integrations.live import default_adapter_factory
+    from agentic_os.integrations.microsoft_app import MicrosoftWorkbookDocsAdapter
+    _stub_connectors(monkeypatch)
+    assert PROVIDER_TOKEN_ENV["microsoft"] == "MICROSOFT_ACCESS_TOKEN"
+    reg = live_registry(("microsoft",), resolver=EnvSecretResolver(env={}), factory=default_adapter_factory)
+    ad = reg.get("microsoft")
+    assert isinstance(ad, MicrosoftWorkbookDocsAdapter) and ad.credential_ref == "microsoft:token"
+    assert {c.name for c in ad.capabilities()} == {"sheet.read", "sheet.write", "document.create"}
+
+
+def test_live_microsoft_adapter_fails_closed_without_a_token_and_never_calls_graph(monkeypatch):
+    from agentic_os.integrations.live import default_adapter_factory
+    _stub_connectors(monkeypatch)
+    ad = default_adapter_factory(EnvSecretResolver(env={}))["microsoft"]()
+    res = ad.execute("sheet.read", {"item_id": "wb", "worksheet": "Sheet1", "range": "A1"}, None)
+    assert not res.ok and "access token" in res.error
+    assert not ad.connect({}, "microsoft:token").connected
+    assert ad.execute("sheet.write", {"item_id": "wb", "range": "A1", "values": [[1]]}, None).ok is False
+
+
+def test_live_microsoft_adapter_resolves_the_token_from_the_environment_at_use(monkeypatch):
+    from agentic_os.integrations.live import default_adapter_factory
+    _stub_connectors(monkeypatch)
+    ad = default_adapter_factory(EnvSecretResolver(env={"MICROSOFT_ACCESS_TOKEN": "tok"}))["microsoft"]()
+    assert ad.connect({}, "microsoft:token").connected is True and ad.health().healthy is True
+    # the adapter holds the resolver (by design), never the resolved token itself
+    assert all(v != "tok" for k, v in vars(ad).items() if k != "resolver")

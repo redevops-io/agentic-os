@@ -1,0 +1,161 @@
+{
+  "accountant_review_required": true,
+  "balance_transactions": [
+    {
+      "amount": "4200.00",
+      "amount_minor": 420000,
+      "id": "txn_po_synth_0001_ch_A",
+      "invoice_ref": "SYN-INV-A",
+      "signed_minor": 420000,
+      "type": "charge"
+    },
+    {
+      "amount": "138.90",
+      "amount_minor": 13890,
+      "id": "txn_po_synth_0001_fee_A",
+      "invoice_ref": "",
+      "signed_minor": -13890,
+      "type": "fee"
+    },
+    {
+      "amount": "3550.00",
+      "amount_minor": 355000,
+      "id": "txn_po_synth_0001_ch_B",
+      "invoice_ref": "SYN-INV-B",
+      "signed_minor": 355000,
+      "type": "charge"
+    },
+    {
+      "amount": "117.30",
+      "amount_minor": 11730,
+      "id": "txn_po_synth_0001_fee_B",
+      "invoice_ref": "",
+      "signed_minor": -11730,
+      "type": "fee"
+    },
+    {
+      "amount": "2250.00",
+      "amount_minor": 225000,
+      "id": "txn_po_synth_0001_ch_C",
+      "invoice_ref": "SYN-INV-C",
+      "signed_minor": 225000,
+      "type": "charge"
+    },
+    {
+      "amount": "73.10",
+      "amount_minor": 7310,
+      "id": "txn_po_synth_0001_fee_C",
+      "invoice_ref": "",
+      "signed_minor": -7310,
+      "type": "fee"
+    },
+    {
+      "amount": "250.00",
+      "amount_minor": 25000,
+      "id": "txn_po_synth_0001_re_B",
+      "invoice_ref": "SYN-INV-B",
+      "signed_minor": -25000,
+      "type": "refund"
+    },
+    {
+      "amount": "180.00",
+      "amount_minor": 18000,
+      "id": "txn_po_synth_0001_dp_C",
+      "invoice_ref": "SYN-INV-C",
+      "signed_minor": -18000,
+      "type": "dispute"
+    }
+  ],
+  "credit_notes": [
+    {
+      "amount": "250.00",
+      "invoice_ref": "SYN-INV-B",
+      "issued": "2026-03-08",
+      "ref": "SYN-CN-B"
+    }
+  ],
+  "currency": "usd",
+  "disputes": [
+    {
+      "amount": "180.00",
+      "id": "dp_synth_C",
+      "invoice_ref": "SYN-INV-C",
+      "status": "needs_response"
+    }
+  ],
+  "expected_clearing_entry": {
+    "credits": {
+      "processor_clearing": "10000.00"
+    },
+    "debits": {
+      "bank": "9240.70",
+      "dispute_hold(INV-C, open item)": "180.00",
+      "processor_fees": "329.30",
+      "refund_settlement(INV-B)": "250.00"
+    },
+    "policy": "payout-clearing-policy-v1"
+  },
+  "invariant": "sum(charges) - fees - refunds - disputes + adjustments == payout == bank deposit",
+  "invoices": [
+    {
+      "amount": "4200.00",
+      "amount_minor": 420000,
+      "customer": "Synthetic Customer A",
+      "due": "2026-03-11",
+      "issued": "2026-03-01",
+      "ref": "SYN-INV-A"
+    },
+    {
+      "amount": "3550.00",
+      "amount_minor": 355000,
+      "customer": "Synthetic Customer B",
+      "due": "2026-03-12",
+      "issued": "2026-03-02",
+      "ref": "SYN-INV-B"
+    },
+    {
+      "amount": "2250.00",
+      "amount_minor": 225000,
+      "customer": "Synthetic Customer C",
+      "due": "2026-03-13",
+      "issued": "2026-03-03",
+      "ref": "SYN-INV-C"
+    }
+  ],
+  "note": "Synthetic. Same sample amounts as the reconciliation walkthrough. No real customer, processor or bank data.",
+  "payments": [
+    {
+      "amount": "4200.00",
+      "id": "pay_synth_A",
+      "invoice_ref": "SYN-INV-A",
+      "received": "2026-03-04"
+    },
+    {
+      "amount": "3550.00",
+      "id": "pay_synth_B",
+      "invoice_ref": "SYN-INV-B",
+      "received": "2026-03-05"
+    },
+    {
+      "amount": "2250.00",
+      "id": "pay_synth_C",
+      "invoice_ref": "SYN-INV-C",
+      "received": "2026-03-06"
+    }
+  ],
+  "payout_date": "2026-03-10",
+  "payout_id": "po_synth_0001",
+  "scenario": "reference_sample",
+  "sha256": "918acbb2977473cb8b8ecafae435eea3a99610db21b727128c54b21af779355c",
+  "synthetic": true,
+  "totals": {
+    "bank_deposit": "9240.70",
+    "difference": "759.30",
+    "dispute_holds": "180.00",
+    "gross_charges": "10000.00",
+    "invoices": "10000.00",
+    "net_payout": "9240.70",
+    "processor_fees": "329.30",
+    "refunds": "250.00"
+  }
+}

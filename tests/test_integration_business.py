@@ -5,6 +5,7 @@ Run:  uv run python -m pytest tests/test_integration_business.py -q
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -107,7 +108,79 @@ def test_registry_loads_and_is_internally_consistent():
         for cap in provider_capabilities(provider):
             assert 0 <= cap.tier <= 4
             assert isinstance(cap.status, ConnectorCapabilityStatus)
-            assert cap.status is ConnectorCapabilityStatus.VERIFIED   # every listed cap is contract-verified
+            # every listed cap is contract-verified, or is AVAILABLE_UNVERIFIED and says which API facts could not be confirmed
+            assert cap.status is ConnectorCapabilityStatus.VERIFIED or (
+                cap.status is ConnectorCapabilityStatus.AVAILABLE_UNVERIFIED and cap.unverified), (provider, cap.capability)
+
+
+REPO = Path(__file__).resolve().parent.parent
+
+
+def test_the_qualification_taxonomy_is_enforced_for_every_provider_and_every_capability():
+    """Five independent fields per capability (connector_capabilities.yaml header). The rules below are the whole contract; they run over
+    EVERY provider, whichever marker style its rows use (a bare ``live_verification: NOT_VERIFIED``, a mapping, or nothing)."""
+    from agentic_os.integrations.business.capabilities import (
+        AVAILABILITY_STATES, COMMERCIAL_STATES, LIVE_VERIFICATION_STATES, MINIMUM_SCOPE_STATES, OAUTH_STATES)
+    audit = load_connector_capabilities()
+    seen = 0
+    for provider, node in audit["providers"].items():
+        for name, spec in (node.get("capabilities") or {}).items():
+            assert "live" not in (spec or {}), f"{provider}.{name}: the boolean `live:` marker is retired (use live_verification)"
+        for c in provider_capabilities(provider):
+            seen += 1
+            who = f"{provider}.{c.capability}"
+            assert c.live_verification in LIVE_VERIFICATION_STATES and c.minimum_scope in MINIMUM_SCOPE_STATES
+            assert c.oauth_qualification in OAUTH_STATES and c.commercial_eligibility in COMMERCIAL_STATES and c.availability in AVAILABILITY_STATES
+            if c.live_verification == "VERIFIED":      # a live claim names its evidence, its date and what it does NOT show
+                evidence = REPO / c.live_evidence
+                assert c.live_evidence and evidence.is_file() and c.capability in evidence.read_text(), f"{who}: live claim without evidence naming it"
+                assert re.match(r"^\d{4}-\d{2}-\d{2}$", c.live_date) and c.live_scope.strip(), f"{who}: live claim needs a date and a scope of the claim"
+            else:
+                assert not (c.live_evidence or c.live_date), f"{who}: evidence recorded on a capability that is NOT_VERIFIED"
+            if c.minimum_scope == "QUALIFIED":
+                assert c.minimum_scopes and c.live_verification == "VERIFIED", f"{who}: QUALIFIED needs a scope list and a live run"
+            else:
+                assert not c.minimum_scopes, f"{who}: a scope list without a qualification"
+            if c.commercial_eligibility != "UNKNOWN":
+                assert c.commercial_basis.strip(), f"{who}: ELIGIBLE/BLOCKED needs a basis (a clause or a written permission)"
+            # availability and status are consistent: only a contract-verified capability is wired by default
+            if c.availability == "DEFAULT":
+                assert c.status is ConnectorCapabilityStatus.VERIFIED, who
+            if c.status is ConnectorCapabilityStatus.AVAILABLE_UNVERIFIED:
+                assert c.availability != "DEFAULT" and c.unverified, who
+            assert c.usable == (c.status is ConnectorCapabilityStatus.VERIFIED and c.availability == "DEFAULT" and c.commercial_eligibility != "BLOCKED")
+            assert c.permitted(opted_in=False) == c.usable
+            if c.availability == "DISABLED" or c.commercial_eligibility == "BLOCKED":
+                assert not c.permitted(opted_in=True)
+    assert seen > 50                                    # it really walked the registry
+
+
+def test_the_taxonomy_fields_are_independent_not_derived_from_each_other():
+    """A live success does not qualify a minimum scope, a working service key is not commercial eligibility, and an opt-in capability can be live."""
+    rows = {(p, c.capability): c for p in load_connector_capabilities()["providers"] for c in provider_capabilities(p)}
+    task = rows[("hubspot", "crm.task.create")]
+    assert task.live_verification == "VERIFIED" and task.minimum_scope == "NOT_QUALIFIED" and task.oauth_qualification == "NOT_QUALIFIED"
+    assert task.commercial_eligibility == "UNKNOWN" and task.availability == "OPT_IN" and not task.usable and task.permitted(opted_in=True)
+    shopify = rows[("shopify", "billing.payout.read")]
+    assert shopify.live_verification == "NOT_VERIFIED" and shopify.usable                     # the legacy bare-state style reads the same
+    assert rows[("slack", "chat.message.send")].live_verification == "NOT_VERIFIED"           # nothing declared: the honest default
+
+
+def test_a_legacy_live_marker_or_an_inconsistent_row_is_rejected(tmp_path):
+    from agentic_os.integrations.business.capabilities import provider_capabilities as caps
+    def load(text):
+        f = tmp_path / "c.yaml"
+        f.write_text("contract_version: connector-capability/v1\nproviders:\n  p:\n    auth: none\n    capabilities:\n      x.read: " + text + "\n")
+        return caps("p", path=f)
+    assert load("{status: VERIFIED, tier: 1, write: false}")[0].availability == "DEFAULT"
+    with pytest.raises(ValueError, match="legacy"):
+        load("{status: VERIFIED, tier: 1, write: false, live: true}")
+    with pytest.raises(ValueError):
+        load("{status: VERIFIED, tier: 1, write: false, commercial_eligibility: MAYBE}")
+    with pytest.raises(ValueError):
+        load("{status: VERIFIED, tier: 1, write: false, availability: ALWAYS}")
+    assert load("{status: AVAILABLE_UNVERIFIED, tier: 1, write: false, unverified: u}")[0].availability == "OPT_IN"
+    assert load("{status: VERIFIED, tier: 1, write: false, commercial_eligibility: {state: BLOCKED, basis: b}}")[0].usable is False
 
 
 def test_registry_fails_closed_for_unknown_and_unsupported():

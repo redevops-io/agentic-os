@@ -1,0 +1,170 @@
+# Stripe payouts and QuickBooks Online: status, live-verification runbook, data handling
+
+## Status: contract-tested against synthetic fixtures. Nothing is live-verified.
+
+| Piece | Where | What has run | What has NOT |
+|---|---|---|---|
+| Stripe payout / balance-transaction reads (`billing.payout.read`, `billing.balance_transaction.list`) | `agentic_os/integration/providers/stripe_payouts.py` (+ `stripe_balance_core.py`) | `tests/test_integration_stripe_payouts.py` against a stateful fake and synthetic fixtures | any call to api.stripe.com |
+| QuickBooks Online reads (Invoice, Payment, Deposit, Account, JournalEntry, CreditMemo, RefundReceipt, Customer) and the one approval-gated write (`accounting.journal_entry.create`, tier 3) | `agentic_os/integration/providers/quickbooks.py` (+ `quickbooks_core.py`) | `tests/test_integration_quickbooks.py`, and the shared accounting parity suite `tests/test_payout_reconciliation_parity.py` through `parity_backend()` | any call to Intuit |
+| Capability rows | `agentic_os/integrations/business/connector_capabilities.yaml` | `tests/test_integration_business.py` | nothing is marked `VERIFIED/live` |
+
+Every fixture and fake is **synthetic**: invented values written from the public API documentation, labelled as such, holding no data
+from any real account. The fakes enforce the documented protocol rules the providers must honour (Intuit refresh-token rotation,
+Basic client auth at the token endpoint, a pinned `minorversion`, `requestid` replay, DocNumber uniqueness, Stripe cursor pagination
+and GET-only), so a passing test means "the code honours those rules", not "Stripe and Intuit behave this way today".
+
+The same adapters exist for the connectors library (`redevops-connectors`, `QuickBooksAdapter`, `StripeAdapter`). The shared core files
+(`stripe_balance_core.py`, `quickbooks_core.py`) are byte-identical copies, pinned by sha256 in both repositories
+(`tests/fixtures/stripe_qbo/CORE_SHA256` here, `fixtures/CORE_SHA256` there). They converge to a single import once a connectors
+release carries them (this repository pins v0.1.1).
+
+## What the QuickBooks write does
+
+One thing: the balanced clearing entry the accounting contract (`accounting_contract.py`, policy v1) prescribes for a reconciled payout.
+
+    Dr bank (net)                          Cr processor clearing (gross charges)
+    Dr processor fees (one line per fee)
+    Dr refund settlement (per refund; names its invoice)
+    Dr dispute hold (per dispute; an open ASSET item, never a write-off)
+    Dr/Cr adjustment suspense (only if the payout carries an adjustment)
+
+It is refused unless an approval covers exactly these lines for exactly this payout (`approval(action, fingerprint) -> bool`; the
+default denies everything). It is idempotent in three layers (deterministic DocNumber `RDO-<hash>` looked up before and after,
+`requestid` on the POST, an approval bound to a fingerprint of the lines), and after the write the entry is read back by **querying
+it** and compared line by line. A refund line that names no invoice is refused. There is no update, delete, void or write-off path.
+Arithmetic is exact (`Decimal` end to end, integer minor units at the boundary, a third decimal is refused, never rounded).
+
+### Known gaps
+
+* **Stripe does not name the QuickBooks invoice.** A balance transaction carries no accounting document, so the provider emits no
+  `invoice_ref`, and the contract refuses a refund it cannot settle against an invoice. `StripePayoutsProvider(invoice_refs={...})`
+  accepts the link (charge / refund / dispute source id -> invoice DocNumber) from whatever creates the invoices. For a first live
+  demo the operator supplies this mapping; a real deployment needs an invoice sync or Stripe metadata carrying the number.
+* **Three conventions need confirming in a live company** (QuickBooks has no native field for them): a deposit that belongs to a
+  payout carries `redevops:payout=<po_...>;` in its PrivateNote; a credit memo raised for an invoice's refund carries
+  `redevops:credit-for=<DocNumber>;`; the invoice's net outstanding is a *derived* view (QuickBooks has no API to link a journal line
+  to a credit memo).
+* **DocNumber on a JournalEntry may be ignored** by QuickBooks when the company setting "Custom transaction numbers" is off. The
+  re-run guard then falls back on the `requestid` replay and the PrivateNote tag. Confirm (step 6 below).
+* `hosted_oauth.py` is not extended for QuickBooks (it needs `realmId` forwarded from the redirect and Basic client auth). The
+  `live.py` builder is not wired. Both wait for the connectors release.
+
+## Stripe test mode and the reference figures (10,000.00 / 329.30 / 250.00 / 180.00 / 9,240.70)
+
+Arithmetic first: 10,000.00 - 329.30 - 250.00 - 180.00 = 9,240.70. The set is **consistent with Stripe's documented US pricing**:
+81 card charges (73 x 120.00, 6 x 110.00, 1 x 180.00, 1 x 400.00 = 10,000.00) at 2.9% + 0.30 give 314.30 in fees, plus the 15.00
+dispute-received fee = 329.30; a 250.00 partial refund of the 400.00 charge returns no fee; the disputed 180.00 charge is withdrawn
+(a balance transaction of type `adjustment`, reporting category `dispute`, amount -180.00, fee 15.00). `tests/_stripe_qbo_fakes.py`
+`deck_shaped_payout()` builds exactly this and the engine reconciles it.
+
+Can **test mode** produce it? Probably, with care, but this has not been tried:
+
+* Charges, partial refunds and disputes can all be created in test mode. Card `4000000000000259` yields a charge that is then
+  disputed (a $15 dispute fee is applied); `4000000000000077` credits the available balance immediately. Fees are simulated from the
+  account's pricing, so a standard US account shows 2.9% + 0.30.
+* The obstacle is the **payout**, not the transactions. `GET /v1/balance_transactions?payout=` itemises **automatic** payouts only;
+  a manual payout cannot be itemised that way (the provider refuses one rather than return an empty list). Automatic test payouts
+  follow the account's schedule, and everything that settles in the window lands in the same payout, so exactly 9,240.70 needs a
+  dedicated, otherwise empty Stripe account or sandbox, and all the activity created inside one payout window.
+* Dispute amounts follow the disputed charge (the full amount), which is why the figure set uses a 180.00 charge for the dispute and
+  a separate 400.00 charge for the partial refund.
+
+If the exact net cannot be hit (a stray test balance transaction, a payout window split, rounding of a different pricing plan), the
+closest **consistent** set that needs no special account is the same structure scaled to whatever the payout contains: the
+reconciliation is figure-agnostic, it requires only `gross - fees - refunds - dispute = net` per payout. The reference figures are not
+changed by this work; if a walkthrough must show them exactly, the synthetic payout above is the way to produce them offline.
+
+## Live-verification runbook
+
+Nothing below has been run. Credentials are never typed into a chat, a commit or a shell history: set them in the shell session that
+runs the check, from a secret store, with `HISTCONTROL=ignorespace` or a prompt.
+
+### 1. Intuit developer portal (operator)
+
+1. developer.intuit.com -> sign in -> Dashboard -> create an app, platform "QuickBooks Online and Payments", scope **Accounting**
+   (`com.intuit.quickbooks.accounting`).
+2. App -> Keys & credentials -> **Development** tab: copy the Client ID and Client Secret. Add the Redirect URI the connect flow will
+   use (for the loopback flow `http://127.0.0.1:<port>/callback`; for the Intuit OAuth 2.0 Playground the URI it displays).
+3. Sandbox: the portal creates a sandbox company with the developer account (Dashboard -> Sandbox). Note its **Realm ID** (company id).
+4. Create, in that sandbox company, the accounts the entry needs, and note their numeric `Id`s: a bank account, a clearing account, a
+   fees (expense) account, a refund-settlement account, a dispute-hold account (an *Other Current Asset*), and a suspense account.
+   Six *different* accounts: the role of a ledger line is recovered from its account on read-back.
+5. Production (later): production keys require Intuit's app assessment; that process, its timing and its terms are the operator's to
+   confirm with Intuit (not verified here). Set `QUICKBOOKS_ENVIRONMENT=production` and use the production realm and keys only after it.
+
+### 2. Stripe dashboard (operator)
+
+1. Use a **test-mode** account (or sandbox) that holds only the activity for the payout under test.
+2. Developers -> API keys -> **Create restricted key** with read access only to Payouts and to Balance / balance transactions
+   (verify the exact permission names in the dashboard; grant no write permission). The key starts `rk_test_` in test mode.
+   The provider refuses a full secret key (`sk_`) unless explicitly told otherwise.
+3. Optionally pin the API version: the default is `2026-11-18.endive` (override `STRIPE_API_VERSION`).
+
+### 3. Environment (the shell that runs the check)
+
+    export STRIPE_API_KEY=...            # rk_test_... restricted read-only key
+    export QUICKBOOKS_ENVIRONMENT=sandbox
+    export QUICKBOOKS_REALM_ID=...       # numeric company id
+    export QUICKBOOKS_CLIENT_ID=...
+    export QUICKBOOKS_CLIENT_SECRET=...
+    export QUICKBOOKS_REFRESH_TOKEN=...  # first run only (bootstrap); afterwards the rotated one lives in the token store
+    export QUICKBOOKS_TOKEN_STORE_PATH=$HOME/.config/redevops/quickbooks-sandbox.json   # optional; created 0600, parent 0700
+    export QUICKBOOKS_ACCOUNT_BANK=...  QUICKBOOKS_ACCOUNT_CLEARING=...  QUICKBOOKS_ACCOUNT_FEES=...
+    export QUICKBOOKS_ACCOUNT_REFUNDS=...  QUICKBOOKS_ACCOUNT_DISPUTE_HOLD=...  QUICKBOOKS_ACCOUNT_ADJUSTMENT=...
+
+The first refresh token comes from the Intuit OAuth 2.0 Playground (pick the app, scope Accounting, authorise the sandbox company; it
+shows a refresh token and the realm id), or from the connectors loopback flow once released. **Intuit rotates the refresh token on
+every refresh**: the old one dies. The provider persists the new one *before* using the new access token and never prints either; if
+the store cannot be written it fails loudly instead of continuing. Refresh tokens expire after 100 days.
+
+### 4. Offline checks first (no network)
+
+    PYTHONPATH=$PWD:$PWD/apps python -m pytest -p no:cacheprovider tests/test_integration_quickbooks.py \
+      tests/test_integration_stripe_payouts.py tests/test_payout_reconciliation_parity.py tests/test_integration_business.py -q
+
+### 5. Read-only live checks
+
+Run each in a Python session with the environment above; each is a GET and writes nothing.
+
+    from agentic_os.integration.providers import StripePayoutsProvider, QuickBooksIntegrationProvider
+    s = StripePayoutsProvider(); print(s.health())
+    q = QuickBooksIntegrationProvider.from_env(); print(q.health())            # token refresh + one Account query
+    print(s.read_object("payout", "po_...").normalized_fields)                 # an AUTOMATIC payout id from the dashboard
+    print(len(s.search_objects("balance_transaction", {"payout": "po_..."})))
+
+Confirm: the totals match the dashboard's payout detail; a manual payout is refused (not returned as empty); `has_more` pagination
+is followed for a payout with more than 100 transactions.
+
+### 6. The write, in the sandbox company only
+
+1. Seed the invoices the payout's refund and dispute refer to (Customer + Invoice with DocNumbers), create the bank deposit with
+   PrivateNote `redevops:payout=<po_...>;` and, for the refund, a credit memo with `redevops:credit-for=<DocNumber>;`.
+2. Build the provider with the invoice link and an approval that accepts exactly the fingerprint you reviewed:
+
+        invoice_refs = {"ch_...": "<DocNumber>", "re_...": "<DocNumber>", "du_...": "<DocNumber>"}
+        stripe = StripePayoutsProvider(invoice_refs=invoice_refs)
+        qbo = QuickBooksIntegrationProvider.from_env(approval=lambda action, fp: fp == "<fingerprint you reviewed>")
+
+   Run the engine once with the default (denying) approval: the exception it raises names the fingerprint; review the lines, then
+   approve that fingerprint only.
+3. Run `run_payout_reconciliation(stripe, bank, qbo, "po_...")`. Then, in QuickBooks itself, open the entry: lines balanced, the
+   dispute line is a debit to the dispute-hold *asset* account, no expense or write-off line other than fees.
+4. Run it again: no second entry (`created: false`). Confirm what the provider cannot know offline: **is the DocNumber honoured**, does
+   a replayed `requestid` return the original entry, are the three conventions above readable, does a restricted Stripe key suffice.
+5. Only after these pass may a capability row be moved from `VERIFIED/contract` to a live status, with the date, the API versions
+   and the account used recorded beside it.
+
+## Data handling
+
+* Provider responses are **untrusted data**: whitelisted fields only, text length-capped and stripped of control characters, ids
+  matched against strict patterns before they reach a URL or a query (query values are escaped and field names validated).
+* **No provider data is persisted by these providers.** The only thing written to disk is the QuickBooks token record (0600 file
+  in a 0700 directory, atomic replace). Tests assert this (`test_provider_data_is_never_written_to_disk*`). A response is held in
+  memory for the call and in a per-instance cache of already-read ids; nothing is written to a log, a knowledge base, an episode
+  store or a dataset that could feed learning.
+* Test fixtures are synthetic (each carries a `_note` saying so). Do not paste real responses into fixtures.
+* Terms: Intuit's newer terms are reported to bar using Intuit data to train or fine-tune AI models (unconfirmed), and Stripe Output
+  Data may not be used to train look-alike ML models. The provider-policy registry on branch `feat/provider-policy`
+  (`provider_data_use.yaml`) already carries provider-level entries for both, all `UNREVIEWED`, where training is prohibited or
+  unknown (denied). The capabilities added here inherit the provider entry; a capability block may only tighten it, so nothing
+  further was declared. Counsel must read the live terms before any of those entries moves off `UNREVIEWED`.

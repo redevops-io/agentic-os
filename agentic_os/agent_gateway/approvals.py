@@ -37,12 +37,16 @@ class ApprovalRequest:
     created_at: float = field(default_factory=time.time)
     expires_at: float = 0.0          # 0 = never; set from the store's ttl when the item is created
     consumed: bool = False           # an approval satisfies exactly ONE execution
+    binding: Optional[dict] = None   # what a subclass bound the approval to, shown to the approver (see ``InboxApprovalStore.binding_of``)
 
     def view(self) -> dict:
-        return {"id": self.id, "capability": self.capability, "subject": self.subject,
-                "tenant": self.tenant, "tier": self.tier, "status": self.status,
-                "decided_by": self.decided_by, "expires_at": self.expires_at or None,
-                "consumed": self.consumed}
+        out = {"id": self.id, "capability": self.capability, "subject": self.subject,
+               "tenant": self.tenant, "tier": self.tier, "status": self.status,
+               "decided_by": self.decided_by, "expires_at": self.expires_at or None,
+               "consumed": self.consumed}
+        if self.binding:
+            out["binding"] = dict(self.binding)
+        return out
 
 
 class ApprovalError(PermissionError):
@@ -64,12 +68,21 @@ class InboxApprovalStore:
     _by_id: Dict[str, ApprovalRequest] = field(default_factory=dict)
     _lock: threading.RLock = field(default_factory=threading.RLock, repr=False)   # single-use must be atomic
 
+    # Extension points (a subclass binds an approval to more than the request's own content-addressed identity; the defaults are the
+    # behaviour this class has always had). ``fingerprint_of`` must be deterministic and must cover everything the approver is shown.
+    def fingerprint_of(self, request: GatewayRequest, manifest: CapabilityManifest) -> str:
+        return request.intent_hash()
+
+    def binding_of(self, request: GatewayRequest, manifest: CapabilityManifest) -> Optional[dict]:
+        return None
+
     def _park(self, fp: str, request: GatewayRequest, manifest: CapabilityManifest) -> ApprovalRequest:
         now = self.clock()
         ar = ApprovalRequest(
             id="apr_" + secrets.token_urlsafe(10), fingerprint=fp, capability=request.capability,
             subject=request.principal.subject, tenant=request.principal.tenant,
-            tier=int(manifest.risk_tier), created_at=now, expires_at=(now + self.ttl) if self.ttl else 0.0)
+            tier=int(manifest.risk_tier), created_at=now, expires_at=(now + self.ttl) if self.ttl else 0.0,
+            binding=self.binding_of(request, manifest))
         self._by_fp[fp] = ar
         self._by_id[ar.id] = ar
         return ar
@@ -82,7 +95,7 @@ class InboxApprovalStore:
             return self._is_satisfied(request, manifest)
 
     def _is_satisfied(self, request: GatewayRequest, manifest: CapabilityManifest) -> bool:
-        fp = request.intent_hash()
+        fp = self.fingerprint_of(request, manifest)
         ar = self._by_fp.get(fp)
         if ar is None or ar.consumed or (ar.status != "rejected" and self._expired(ar)):
             self._park(fp, request, manifest)   # new, used-up or lapsed → pending in the inbox again
