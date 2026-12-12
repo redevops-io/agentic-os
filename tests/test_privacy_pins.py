@@ -2,7 +2,7 @@
 
 PX-1  six old release-notes pages, by tag + release id + sha256 of the page + line, in `publish.py watch` only.
 PX-3  one licence paragraph of one dependency file inside the edge-sentinel image, by member path + file sha256 + paragraph offset and sha256, in the image gate only.
-PX-5  the same paragraph of context_runtime 0.7.1: (a) in the redevops-projects image (the PX-3 mechanism), (b) in the desktop notices file
+PX-5  the same paragraph of context_runtime: (a) 0.7.3 in the redevops-projects image (the PX-3 mechanism), (b) 0.7.1 in the desktop notices file
       Licenses/THIRD_PARTY_NOTICES.txt inside a published desktop installer, by path ending + whole-file sha256 + paragraph offset and sha256.
 
 Every name here is made up. The pins of the repository name real, public bytes by hash; the tests build synthetic bytes and a synthetic pin of the same
@@ -458,7 +458,7 @@ def test_px5_pins_stop_applying_on_the_review_date(tmp_path):
 
 
 def test_px5_the_projects_image_entry_applies_only_to_the_projects_image():
-    member = "usr/local/lib/python3.12/site-packages/context_runtime-0.7.1.dist-info/licenses/LICENSE.md"
+    member = "usr/local/lib/python3.12/site-packages/context_runtime-0.7.3.dist-info/licenses/LICENSE.md"
     pin = ps.FilePin("ghcr.io/redevops-io/redevops-projects", member, sha(FILE), len(FILE), len(FIRST), len(PARAGRAPH), sha(PARAGRAPH), "PX-5")
     s = scan_layer({member: FILE}, image="ghcr.io/redevops-io/redevops-projects", pins=(pin,))
     assert s.findings == {} and s.pins_applied == {"PX-5": 2}
@@ -545,9 +545,12 @@ def test_the_file_pin_is_a_hash_and_is_written_where_the_scanner_documents_its_a
         assert text in doc(), text
     assert p.paragraph_sha256 not in ps.LICENSE_PASSAGE_SHA256                           # a third wording: the existing allowance does not cover it
     assert p.pin == "PX-3" and projects.pin == "PX-5"
-    # PX-5 (a): context_runtime 0.7.1's LICENSE.md is byte for byte the PX-3 file; only the image and the member path differ
+    # PX-5 (a): context_runtime 0.7.3's LICENSE.md is byte for byte the PX-3 file; only the image and the member path differ
     assert projects.image == "ghcr.io/redevops-io/redevops-projects"
-    assert projects.member == "usr/local/lib/python3.12/site-packages/context_runtime-0.7.1.dist-info/licenses/LICENSE.md"
+    assert projects.member == "usr/local/lib/python3.12/site-packages/context_runtime-0.7.3.dist-info/licenses/LICENSE.md"
+    # the 2026-12-12 amendment moved only the path: a 0.7.1 or 0.7.2 dist-info path is no longer pinned in the image
+    assert not any("context_runtime-0.7.1.dist-info" in q.member or "context_runtime-0.7.2.dist-info" in q.member
+                   for q in ps.LICENCE_FILE_PINS if q.image == projects.image)
     assert (projects.file_sha256, projects.size, projects.offset, projects.length, projects.paragraph_sha256) == (
         p.file_sha256, p.size, p.offset, p.length, p.paragraph_sha256)
     assert projects.image in doc() and projects.member in doc()

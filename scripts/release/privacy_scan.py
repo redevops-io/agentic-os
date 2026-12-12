@@ -97,16 +97,21 @@ LICENCE_FILE_PINS or NOTICES_FILE_PINS, and the tests, in one reviewed change. N
     a705767b7710c29a7ab0f9d1f4d43467862882eeece690bd7d71761e5389887a), a new release of it, or any edit of its LICENSE.md (the pin then stops
     applying by itself); otherwise by PINS_REVIEW_BY.
 
-  PX-5  The same licence paragraph of context_runtime 0.7.1: in the redevops-projects image, and in the desktop 0.1.10 notices file.
+  PX-5  The same licence paragraph of context_runtime: 0.7.3 in the redevops-projects image, and 0.7.1 in the desktop 0.1.10 notices file.
     Decision: owner-approved 2026-12-09 (coordinator relay), like PX-3. The kernel 0.8.x line and desktop 0.1.10 (build commit
     3674c5b4312c712ec5f3e0549819ab5213e57767) pin context-runtime v0.7.1. Its LICENSE.md is byte for byte the file PX-3 pins (same sha256,
     size and paragraph), so it carries the same deliberate authorship paragraph. The desktop build copies that file into
     Licenses/THIRD_PARTY_NOTICES.txt of every installer, which the sidecar also bundles. The text is public (the dependency's repository)
     and is licence text. The paragraph's words are not written here.
+    Amendment, owner-approved 2026-12-12: (a)'s member path moves from context_runtime-0.7.1.dist-info to context_runtime-0.7.3.dist-info,
+    because the kernel pins context-runtime v0.7.3 (tag object e76d480cdbbe72ab1804873c4c3d9c5898c72451, commit
+    817f9a4af386de86892c33c9952a781116ea6a23). Its LICENSE.md is still byte for byte the same file (same sha256, size, offset, length and
+    paragraph sha256); nothing else in (a) changes, nor PINS_REVIEW_BY. This supersedes the 0.7.2 request, which was never applied. (b) is
+    unchanged: it still names only the seven desktop 0.1.10 notices files built with context-runtime v0.7.1.
     Only identity.* rules are affected: secret.* and every other rule read the unblanked bytes.
     (a) The image (LICENCE_FILE_PINS, the PX-3 mechanism and its window rule, unchanged): image_gate.py with
         --image ghcr.io/redevops-io/redevops-projects only. Without --image nothing is pinned.
-      member path          usr/local/lib/python3.12/site-packages/context_runtime-0.7.1.dist-info/licenses/LICENSE.md
+      member path          usr/local/lib/python3.12/site-packages/context_runtime-0.7.3.dist-info/licenses/LICENSE.md
       file sha256, size    3c094c321c75672f73f9411d9227dd714495641fc45f81f1109d7d84c70013c8, 3168 bytes
       blanked bytes        file offsets 2506 up to 3096 (590 bytes), paragraph sha256 96e690d3de93ee172eee3a062f7ec1e19f92be347801469ff6903dc859161368
     (b) The desktop notices (NOTICES_FILE_PINS): only inside a published desktop installer (a top-level file named *.dmg, *.msi, *.exe,
@@ -127,8 +132,8 @@ LICENCE_FILE_PINS or NOTICES_FILE_PINS, and the tests, in one reviewed change. N
     Never applies to: any other file name or directory, any notices file that differs by one byte (another build, another candidate), the
     paragraph in any other file (the dependency's own LICENSE.md inside an installer included), the identity anywhere else in the same
     file, any secret rule, evidence or release assets, an image layer (an image only through (a)).
-    Review: a context-runtime release other than v0.7.1 in the desktop or kernel pins, any edit of its LICENSE.md, or a new desktop
-    candidate (a rebuilt notices file no longer matches and is refused until reviewed); otherwise by PINS_REVIEW_BY.
+    Review: a context-runtime release other than v0.7.3 in the kernel pins or other than v0.7.1 in the desktop pins, any edit of its
+    LICENSE.md, or a new desktop candidate (a rebuilt notices file no longer matches and is refused until reviewed); otherwise by PINS_REVIEW_BY.
 
   Proposed and NOT approved, so not implemented: PX-2 (.dockerignore line for CODEOWNERS), PX-4 (key-shaped values in redevops-qa Chromium), and
   the change of the generated release notes in native-packaging.
@@ -220,7 +225,7 @@ LICENCE_FILE_PINS = (
             "3c094c321c75672f73f9411d9227dd714495641fc45f81f1109d7d84c70013c8", 3168, 2506, 590,
             "96e690d3de93ee172eee3a062f7ec1e19f92be347801469ff6903dc859161368"),
     FilePin("ghcr.io/redevops-io/redevops-projects",
-            "usr/local/lib/python3.12/site-packages/context_runtime-0.7.1.dist-info/licenses/LICENSE.md",
+            "usr/local/lib/python3.12/site-packages/context_runtime-0.7.3.dist-info/licenses/LICENSE.md",
             "3c094c321c75672f73f9411d9227dd714495641fc45f81f1109d7d84c70013c8", 3168, 2506, 590,
             "96e690d3de93ee172eee3a062f7ec1e19f92be347801469ff6903dc859161368", "PX-5"),
 )
