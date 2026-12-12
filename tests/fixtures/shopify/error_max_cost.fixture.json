@@ -1,0 +1,13 @@
+{
+  "_note": "SYNTHETIC FIXTURE: invented values written from Shopify's Admin GraphQL 2026-10 reference pages. Not captured from, and not run against, any Shopify store (payouts cannot exist on a development store). Proves the code honours the documented shape, not that Shopify behaves this way.",
+  "errors": [
+    {
+      "message": "Query cost is 2003, which exceeds the single query max cost limit (1000).",
+      "extensions": {
+        "code": "MAX_COST_EXCEEDED",
+        "cost": 2003,
+        "maxCost": 1000
+      }
+    }
+  ]
+}

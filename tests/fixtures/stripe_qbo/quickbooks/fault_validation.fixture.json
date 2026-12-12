@@ -1,0 +1,14 @@
+{
+  "Fault": {
+    "Error": [
+      {
+        "Detail": "You must specify a different number.",
+        "Message": "Duplicate Document Number Error",
+        "code": "6140"
+      }
+    ],
+    "type": "ValidationFault"
+  },
+  "_note": "SYNTHETIC FIXTURE: invented values written from the public API documentation; no provider data, not captured from any account.",
+  "time": "2026-12-02T09:00:01.000-08:00"
+}

@@ -143,6 +143,7 @@ ALLOW_N10 = {
 ALLOW_N10_VERIFY = {
     ("billing", "billing.create_subscription"): "no subscription read-back capability yet",
     ("books", "books.record_revenue"): "no journal-entry read-back capability yet",
+    ("books", "books.post_payment_entry"): "reads the stored entry back inside the capability (result.readback); no separate read-only journal-entry capability yet",
     ("edge-sentinel", "sentinel.block_ip"): "no decision read-back capability separate from the block itself",
     ("infra", "infra.provision"): "no state read-back capability yet",
     ("infra", "infra.configure"): "no release read-back capability yet",

@@ -51,8 +51,8 @@ These are separate repositories pinned in `packaging/git-pins.json`. Each declar
 |---|---|---|---|
 | `runtime-contracts` | v0.3.20 | family licence (AGPL-3.0-or-later with the Commons Clause) per its own `LICENSE.md`; its `mission-sdk` is Apache-2.0 on purpose | D-LIC-3 |
 | `discovery-runtime` | v0.1.31 | licence status not decided here | D-LIC-3 |
-| `context-runtime` | v0.7.3 | family licence (AGPL-3.0-or-later with the Commons Clause) per its own `LICENSE.md`; shipped in the sidecar for contract facts (`context_runtime.contracts`); `agent-harness`, its optional `agents` extra, is not shipped | D-A2 |
-| `redevops-connectors` | v0.1.1 | family licence (AGPL-3.0-or-later with the Commons Clause) per its own `LICENSE.md` at the pinned tag (v0.1.0 had no licence file and declared plain AGPL in its pyproject; v0.1.1 adds the files) | D-LIC-2 |
+| `context-runtime` | c72dc90a (main after #134, version 0.7.3; interim commit pin, no tag) | family licence (AGPL-3.0-or-later with the Commons Clause) per its own `LICENSE.md`; shipped in the sidecar for contract facts (`context_runtime.contracts`); `agent-harness`, its optional `agents` extra, is not shipped | D-A2 |
+| `redevops-connectors` | d6c7fb6d (main after #29, version 0.1.0; interim commit pin, no tag) | family licence (AGPL-3.0-or-later with the Commons Clause) per its own `LICENSE.md` at the pinned tag (v0.1.0 had no licence file and declared plain AGPL in its pyproject; v0.1.1 adds the files) | D-LIC-2 |
 | `knowledge-frontier` | v0.2.1 | family licence (AGPL-3.0-or-later with the Commons Clause) per its own `LICENSE.md` at the pinned tag (v0.2.0 had no licence file; its master carries a plain AGPL LICENSE that the tag does not); not in the sidecar | D-LIC-2, D-LIC-14 |
 
 The Projects UI bundle is a fifth such component (flag F4). Third-party Python wheels, Rust crates, CPython, OpenSSL, PyInstaller, the Microsoft runtime files and installer stubs are listed with their texts in `THIRD_PARTY_NOTICES.txt` (`packaging/notices/components.json`); they are category 3 and out of the schedule of the core.

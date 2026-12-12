@@ -134,7 +134,7 @@ def test_capabilities_manifest(client):
     m = client.get("/capabilities").json()
     caps = {c["name"]: c for c in m["capabilities"]}
     assert set(caps) == {"books.categorize", "books.reconcile", "books.close",
-                         "books.record_revenue", "books.reverse_entry"}
+                         "books.record_revenue", "books.post_payment_entry", "books.reverse_entry"}
     # categorize (ERPNext write) and close are approval-gated
     assert caps["books.close"]["approval_required"] is True
     assert caps["books.categorize"]["approval_required"] is True
@@ -148,6 +148,9 @@ def test_capabilities_manifest(client):
     assert rr["undo"] == "books.reverse_entry"
     assert rr["approval_required"] is True
     assert rr["side_effecting"] is True
+    pe = caps["books.post_payment_entry"]
+    assert "payment_entry_posted" in pe["provides"] and pe["undo"] == "books.reverse_entry"
+    assert pe["approval_required"] is True and pe["side_effecting"] is True
     # the compensating action is present too, and gated.
     assert caps["books.reverse_entry"]["side_effecting"] is True
     assert caps["books.reverse_entry"]["approval_required"] is True

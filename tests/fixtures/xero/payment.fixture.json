@@ -1,0 +1,18 @@
+{
+  "_note": "SYNTHETIC fixture hand-written from Xero's published OpenAPI schema; not a recording of any organisation.",
+  "Payments": [
+    {
+      "PaymentID": "f4444444-4444-4444-8444-444444444444",
+      "Amount": 50.00,
+      "Reference": "Synthetic receipt [rd:abc]",
+      "Status": "AUTHORISED",
+      "PaymentType": "ACCRECPAYMENT",
+      "IsReconciled": false,
+      "Invoice": {"InvoiceID": "e2222222-2222-4222-8222-222222222222", "InvoiceNumber": "INV-0001", "Type": "ACCREC"},
+      "Account": {"AccountID": "b0b0b0b0-0000-4000-8000-000000000001", "Code": "090"},
+      "DateString": "2026-03-05T00:00:00",
+      "Date": "/Date(1772668800000+0000)/",
+      "UpdatedDateUTC": "/Date(1772668800000+0000)/"
+    }
+  ]
+}

@@ -1,0 +1,68 @@
+# Governed MCP declaration for Stripe's official remote MCP server (https://mcp.stripe.com; docs.stripe.com/mcp).
+#
+# Data-use policy: the policy of record is the shared provider data-use registry, not this file. `provider` and `provider_capability` below must
+# name entries in connector_capabilities.yaml and provider_data_use.yaml; a capability the registry does not know is DENIED (fail closed). The
+# capability names here are registered there (billing.payout.read, billing.refund.execute), so they resolve; the registry's terms for Stripe on
+# the MCP channel (agent registration NOT recorded as done) still make the shipped registry refuse the call. The `policy:` block can only narrow
+# what the registry allows.
+#
+# FIXTURE-TESTED ONLY. This file has been loaded and exercised against a fake server (tests/test_governed_mcp_examples.py). Nothing here has
+# been run against Stripe, no key was used, and the argument shapes marked ASSUMED were not read from a live tools/list.
+#
+# Authentication: Stripe MCP accepts OAuth or an AGENT API key as a bearer token. From 2027-01-11 it rejects full-access secret keys and
+# non-agent restricted keys (401), so use an agent key limited to the permissions below. The key is a ${secret:...} reference that the
+# embedder resolves (for example from a secret store); it is never written in this file.
+#
+# The tier of each tool is written here, after reading the docs, not taken from the server. `stripe_api_read` and `stripe_api_write` are
+# generic wrappers over the whole API ("any GET method", "any POST/PATCH/PUT/DELETE method"), so the declaration is only as narrow as the
+# agent key's own permissions and the overlay you add after reviewing the live schema (see `review()` in the bridge).
+version: governed-mcp/v1
+servers:
+  stripe:
+    provider: stripe
+    note: "agent API key limited to: read payouts, read balance transactions, create refunds (if the write tool is enabled)"
+    timeout_s: 20
+    max_response_bytes: 524288
+    transport:
+      kind: http
+      url: https://mcp.stripe.com
+      headers:
+        Authorization: "Bearer ${secret:stripe/agent-api-key}"
+    tools:
+      stripe_api_read:
+        tier: read
+        description: "Read Stripe data with a GET call (payouts, balance transactions). Read only."
+        provider_capability: billing.payout.read
+        permissions: [mcp.stripe.read]
+        data_classes: [financial]
+        max_result_bytes: 65536
+        policy:
+          # PLACEHOLDER uses. The provider's data-use policy of record is the shared capability registry's; what is written here can only narrow it.
+          # `external_model_disclosure` is not listed: returning this data to an external agent through the gateway is denied until the registry permits it.
+          permitted_uses: [operational, inference]
+          version: declared-2026-12
+        # Add an overlay once the live schema has been reviewed, to limit the paths a read may name, for example:
+        # arguments_overlay: {properties: {<path field>: {pattern: "^/v1/(payouts|balance_transactions)"}}}
+
+      stripe_api_write:
+        tier: critical
+        description: "Create a refund in Stripe. Needs a person's approval for these exact arguments; Stripe may also ask for its own human confirmation."
+        provider_capability: billing.refund.execute
+        permissions: [mcp.stripe.refund]
+        data_classes: [financial]
+        pin_check: always
+        timeout_s: 30
+        idempotency: none
+        irreversible: "a refund cannot be withdrawn once issued"
+        policy:
+          permitted_uses: [operational]
+          version: declared-2026-12
+        # ASSUMED argument shape (confirm against the live tools/list before pinning): {method, path, params: {payment_intent, amount}}.
+        verify:
+          native: stripe_refund_read_back        # a verifier the embedder registers (the Stripe connector's read), independent of this server
+          arguments: {payment_intent: "$args.params.payment_intent"}
+          expect:
+            amount: "$args.params.amount"
+            payment_intent: "$args.params.payment_intent"
+          attempts: 3
+          delay_s: 1.0

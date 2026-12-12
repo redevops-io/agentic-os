@@ -49,7 +49,7 @@ def run_payout_reconciliation(stripe: IntegrationProvider, bank: IntegrationProv
         if t is not None:
             f = t.normalized_fields
             txns.append(BalanceTxn(f["id"], f["type"], int(f["amount"]), f.get("currency", currency),
-                                   f.get("description", "")))
+                                   f.get("description", ""), f.get("invoice_ref", "")))
 
     # 2. the bank deposit that actually landed
     deposits = bank.search_objects("deposit", {"payout_ref": payout_id})
@@ -72,7 +72,11 @@ def run_payout_reconciliation(stripe: IntegrationProvider, bank: IntegrationProv
     def _post() -> ActionResult:
         return accounting.create_object("journal_entry", {
             "id": f"je_{payout_id}", "payout": payout_id, "amount": payout_amount, "currency": currency,
-            "balanced": True, "lines": {k: v for k, v in result.totals.items()}},
+            "balanced": True, "lines": {k: v for k, v in result.totals.items()},
+            # per-component detail so a backend can link refunds/disputes to their invoice (additive; the
+            # totals above remain the reconciled quantities)
+            "components": [{"id": t.id, "type": t.type, "amount": t.amount, "invoice_ref": t.invoice_ref}
+                           for t in txns]},
             idempotency_key=payout_id)
 
     obligation = Obligation(

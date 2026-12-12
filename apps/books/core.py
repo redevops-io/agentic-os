@@ -24,6 +24,10 @@ import httpx
 from urllib.parse import quote
 
 from agentic_os.mission.operator_sdk import pending_approval
+from agentic_os.integration.accounting_contract import ClearingEntry, build_clearing_entry, journal_observation_fields
+from agentic_os.integration.providers.erpnext_accounting import (
+    PayoutAccounts, entry_remark, journal_rows, ledger_lines,
+)
 from agentic_os.app_kit.app_env import app_settings
 
 # ── config (env; seed.py writes agents/books/.env) ───────────────────────────
@@ -108,6 +112,12 @@ def _cents(amount) -> int:
 
 
 COMPANY_CURRENCY = os.environ.get("BOOKS_CURRENCY", "USD").upper()   # the books' ledger currency
+# role -> account for payout clearing entries (JSON object, e.g. {"bank": "Bank - X", "processor_clearing": ...}).
+# Configuration only: never read from a request, so a mission cannot redirect a payout entry to another account.
+try:
+    PAYOUT_ACCOUNTS: dict = _json.loads(SETTINGS.get("BOOKS_PAYOUT_ACCOUNTS", "") or "{}")
+except ValueError:
+    PAYOUT_ACCOUNTS = {}
 MAX_REVENUE = Decimal("1000000000")          # per-entry upper bound
 _DOC_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,139}$")
 
@@ -819,3 +829,133 @@ def reverse_entry(body: dict | None = None) -> dict:
                     f"Could NOT reverse Journal Entry {name or '(none supplied)'} "
                     f"(ERPNext status {erpnext_status}; document not confirmed Cancelled)."),
     }
+
+
+# ── governed payout clearing entry (books.post_payment_entry) ───────────────────────────────────────────────
+def _pe_error(error: str, **extra) -> dict:
+    return {"status": "error", "action": "post_payment_entry", "executed": False, "payment_entry_posted": False,
+            "error": error, **extra}
+
+
+def _expected_lines(entry: ClearingEntry) -> list:
+    return sorted((ln.role, ln.side, ln.amount, ln.invoice_ref) for ln in entry.lines)
+
+
+def _pe_read_back(client, name: str, accounts: PayoutAccounts, entry: ClearingEntry) -> dict:
+    """Re-read the STORED Journal Entry (not the POST/PUT replies) and compare it to what was requested."""
+    r = client.get(f"{ERPNEXT_URL}/api/resource/Journal%20Entry/{quote(str(name), safe='')}", headers=_headers())
+    doc = (r.json() or {}).get("data") or {} if 200 <= r.status_code < 300 else {}
+    cur = entry.currency.lower()
+    lines = ledger_lines(doc, accounts, cur)
+    obs = journal_observation_fields(entry.entry_id, entry.payout_id, cur, lines, posted=int(doc.get("docstatus") or 0) == 1)
+    obs["matches_request"] = sorted((ln.role, ln.side, ln.amount, ln.invoice_ref) for ln in lines) == _expected_lines(entry)
+    return obs
+
+
+def post_payment_entry(body: dict | None = None) -> dict:
+    """Post ONE balanced payout clearing Journal Entry (see agentic_os/integration/accounting_contract.py for the
+    entry and the accounting policy, which needs review by a competent accountant).
+
+    Approval-gated in core (``_approval``; without it nothing is looked up or written). ``body['entry']`` is the
+    payout workflow's journal payload. Roles map to accounts from configuration (``PAYOUT_ACCOUNTS``), validated
+    against the live chart: only processor fees may hit Income/Expense, no party account except the refund
+    settlement. Idempotent on ``idempotency_key`` (default: the payout id): a re-run returns the existing
+    submitted entry; a key reused with a different request, or two live entries for one key, are refused. Claims
+    ``payment_entry_posted`` only when the stored, submitted document reads back with exactly the requested lines."""
+    body = body or {}
+    payload = body.get("entry") if isinstance(body.get("entry"), dict) else {}
+    if not body.get("_approval"):             # gate in CORE: every caller (operator, route, console) is covered
+        return pending_approval("books.post_payment_entry", payout=payload.get("payout"), amount=payload.get("amount"),
+                                payment_entry_posted=False)
+    try:
+        entry = build_clearing_entry(payload)
+    except (ValueError, KeyError, TypeError) as e:
+        return _pe_error(f"invalid clearing entry: {e}")
+    if entry.currency.upper() != COMPANY_CURRENCY:
+        return _pe_error(f"currency {entry.currency!r} does not match the ledger currency {COMPANY_CURRENCY}")
+    if not (re.fullmatch(r"[A-Za-z0-9_.:-]{1,140}", entry.entry_id) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,140}", entry.payout_id)):
+        return _pe_error("entry/payout id contains characters that are not allowed")
+    accounts = PayoutAccounts(PAYOUT_ACCOUNTS)
+    try:
+        chart = {a["name"]: a for a in _get_list("Account", ["name", "root_type", "account_type", "is_group"],
+                                                  filters=[["company", "=", COMPANY]])}
+    except Exception as e:  # noqa: BLE001
+        return _unreachable("post_payment_entry", e, payment_entry_posted=False, entry=None)
+    problems = accounts.problems(chart, {ln.role for ln in entry.lines})
+    if problems:
+        return _pe_error("payout account mapping refused: " + "; ".join(problems))
+    idem = str(body.get("idempotency_key") or f"payout:{entry.payout_id}")
+    token = "idem:" + hashlib.sha256(
+        f"{TENANT}|{body.get('_tenant') or ''}|{COMPANY}|post_payment_entry|{idem}".encode()).hexdigest()[:24]
+    req_hash = hashlib.sha256(_json.dumps({"entry": entry.entry_id, "payout": entry.payout_id, "cur": entry.currency,
+                                           "lines": _expected_lines(entry), "accounts": sorted(accounts.by_role.items())},
+                                          sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:16]
+    with _token_lock(token):
+        try:
+            with httpx.Client(timeout=12.0) as client:
+                return _execute_post_payment_entry(client, entry, accounts, chart, token, req_hash)
+        except Exception as e:  # noqa: BLE001 - network / auth hiccup: structured, never a crash
+            return _unreachable("post_payment_entry", e, payment_entry_posted=False, entry=None)
+
+
+def _execute_post_payment_entry(client, entry: ClearingEntry, accounts: PayoutAccounts, chart: dict,
+                               token: str, req_hash: str) -> dict:
+    def _find() -> list:
+        r = client.get(f"{ERPNEXT_URL}/api/resource/Journal%20Entry", headers=_headers(), params={
+            "fields": _json.dumps(["name", "docstatus", "user_remark"]), "limit_page_length": "0",
+            "filters": _json.dumps([["user_remark", "like", f"%{token}%"], ["docstatus", "!=", 2]])})
+        rows = (r.json() or {}).get("data") or [] if 200 <= r.status_code < 300 else []
+        return [x for x in rows if token in str(x.get("user_remark") or "")]     # '_' is a LIKE wildcard: re-check
+
+    existing = _find()
+    if len(existing) > 1:
+        return _pe_error("more than one entry exists for this request; not submitted", error_type="duplicate_entry",
+                         retained={"doctype": "Journal Entry", "names": [x.get("name") for x in existing]})
+    name, submitted = None, False
+    if existing:
+        row = existing[0]
+        if f"[req:{req_hash}]" not in str(row.get("user_remark") or ""):
+            return _pe_error("this idempotency key was already used with a different request; nothing written",
+                             error_type="idempotency_conflict", retained={"doctype": "Journal Entry", "name": row.get("name")})
+        name, submitted = row.get("name"), int(row.get("docstatus") or 0) == 1
+    if name is None:
+        customers: dict = {}
+        for ln in entry.lines:                       # the party of a refund settlement is the invoice's customer
+            if ln.invoice_ref and ln.role == "refund_settlement" and ln.invoice_ref not in customers:
+                r = client.get(f"{ERPNEXT_URL}/api/resource/Sales%20Invoice/{quote(ln.invoice_ref, safe='')}", headers=_headers())
+                doc = (r.json() or {}).get("data") or {} if r.status_code == 200 else {}
+                if not doc.get("customer") or int(doc.get("docstatus") or 0) != 1:
+                    return _pe_error(f"invoice {ln.invoice_ref!r} (refund settlement) is not a submitted Sales Invoice; nothing written")
+                customers[ln.invoice_ref] = doc["customer"]
+        try:
+            rows = journal_rows(entry, accounts, chart, customers)
+        except ValueError as e:
+            return _pe_error(str(e))
+        payload = {"doctype": "Journal Entry", "voucher_type": "Journal Entry", "posting_date": time.strftime("%Y-%m-%d"),
+                   "company": COMPANY, "user_remark": entry_remark(entry, token, req_hash), "accounts": rows}
+        resp = client.post(f"{ERPNEXT_URL}/api/resource/Journal%20Entry", headers=_headers(), json=payload)
+        name = ((resp.json() or {}).get("data") or {}).get("name") if 200 <= resp.status_code < 300 else None
+        if not name:
+            return _pe_error("journal entry was not created", erpnext_status=resp.status_code, retained=None)
+        if len(_find()) > 1:                          # a concurrent duplicate slipped past the lookup
+            return _pe_error("more than one entry exists for this request; not submitted", error_type="duplicate_entry",
+                             retained={"doctype": "Journal Entry", "name": name})
+    if not submitted:                                 # a resumed draft must read back exactly as requested first
+        draft = _pe_read_back(client, name, accounts, entry)
+        if not draft["matches_request"]:
+            return _pe_error("the retained draft does not match the requested entry; not submitted",
+                             error_type="idempotency_conflict", retained={"doctype": "Journal Entry", "name": name, "docstatus": 0})
+        sub = client.put(f"{ERPNEXT_URL}/api/resource/Journal%20Entry/{quote(str(name), safe='')}",
+                         headers=_headers(), json={"docstatus": 1})
+        if not 200 <= sub.status_code < 300:
+            return _pe_error("journal entry was not submitted to the ledger", erpnext_status=sub.status_code,
+                             retained={"doctype": "Journal Entry", "name": name, "docstatus": 0})
+    obs = _pe_read_back(client, name, accounts, entry)
+    if not (obs["posted"] and obs["balanced"] and obs["matches_request"]):
+        return _pe_error("the posted entry does not read back as requested (posted/balanced/lines); investigate",
+                         error_type="readback_mismatch", retained={"doctype": "Journal Entry", "name": name}, readback=obs)
+    return {"status": "done", "action": "post_payment_entry", "payment_entry_posted": True, "entry": name,
+            "entry_id": entry.entry_id, "payout": entry.payout_id, "currency": COMPANY_CURRENCY,
+            "deduplicated": bool(existing and submitted), "readback": obs,
+            "summary": f"Posted payout clearing Journal Entry {name} for {entry.payout_id} "
+                       f"(net {obs['amount']} minor units, balanced, {len(obs['open_items'])} open item(s))."}

@@ -1,0 +1,50 @@
+{
+  "_note": "SYNTHETIC FIXTURE: invented values written from the public API documentation; no provider data, not captured from any account.",
+  "data": [
+    {
+      "amount": -2500,
+      "available_on": 1767225600,
+      "created": 1767139200,
+      "currency": "usd",
+      "description": "REFUND FOR CHARGE (invoice 1001)",
+      "exchange_rate": null,
+      "fee": 0,
+      "fee_details": [],
+      "id": "txn_FX0004",
+      "net": -2500,
+      "object": "balance_transaction",
+      "reporting_category": "refund",
+      "source": "re_FX0001",
+      "status": "available",
+      "type": "refund"
+    },
+    {
+      "amount": -18000,
+      "available_on": 1767225600,
+      "created": 1767139200,
+      "currency": "usd",
+      "description": "Chargeback withdrawal for ch_FX0003",
+      "exchange_rate": null,
+      "fee": 1500,
+      "fee_details": [
+        {
+          "amount": 1500,
+          "application": null,
+          "currency": "usd",
+          "description": "Dispute fee",
+          "type": "stripe_fee"
+        }
+      ],
+      "id": "txn_FX0005",
+      "net": -19500,
+      "object": "balance_transaction",
+      "reporting_category": "dispute",
+      "source": "du_FX0001",
+      "status": "available",
+      "type": "adjustment"
+    }
+  ],
+  "has_more": false,
+  "object": "list",
+  "url": "/v1/balance_transactions"
+}

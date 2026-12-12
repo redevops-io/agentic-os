@@ -35,7 +35,7 @@ CATEGORIES = ("read-only-state", "writes-local-or-persistent-artifacts", "launch
 EXTERNAL = {
     "supply_chain_scan", "list_vulnerabilities", "scan_app", "scan_apps", "sbom", "malware_scan", "scan_deployment", "ban_ip", "sentinel.block_ip", "sentinel.unblock_ip",
     "propose_network_policy", "compliance.scan", "compliance.remediate", "compliance.file_consent", "billing.dunning", "billing.refund", "billing.create_subscription",
-    "billing.cancel_subscription", "chase_overdue", "refund", "books.categorize", "books.close", "books.record_revenue", "books.reverse_entry", "infra.provision",
+    "billing.cancel_subscription", "chase_overdue", "refund", "books.categorize", "books.close", "books.record_revenue", "books.post_payment_entry", "books.reverse_entry", "infra.provision",
     "infra.destroy_delta", "outreach.approve", "outreach.send_all", "outreach.discover", "social.publish", "social.record_reel", "social.vibex_generate", "assistant.push_assets",
     "crm.score_lead", "crm.research", "crm.draft_outreach", "crm.qualify", "lifecycle.compose_campaign", "support.draft_reply", "support.resolve", "support.escalate",
     "support.send_onboarding", "document.publish", "document.apply_patch", "document.set_label", "growth.reallocate_budget", "radar.add_watch", "add_watch", "privacy.intake",

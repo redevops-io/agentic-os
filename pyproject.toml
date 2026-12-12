@@ -43,12 +43,16 @@ dependencies = [
 # projects extra does at run time (Python 3.12+; on 3.11 document answers fail closed and those tests skip). With its `agents` extra
 # (agent-harness, the tool layer), which the app-gate and tool-action tests exercise; the projects extra, which ships, does not take it.
 dev = ["pytest>=8.0", "jsonschema>=4.18,<5", "duckdb==1.5.5", "httpx2", "pypdf==7.2.0",
-       "context-runtime[agents] @ git+https://github.com/redevops-io/context-runtime.git@v0.7.3 ; python_version >= '3.12'"]
+       "context-runtime[agents] @ git+https://github.com/redevops-io/context-runtime.git@c72dc90aebe418770872a202e9b01a58f64f6213 ; python_version >= '3.12'"]
 # Durable event-store backends (the event log is also the audit log). Optional: the default
 # store is zero-dependency in-memory/JSONL. See agentic_os.mission.event_backends.
 # Text extraction from the PDFs a person registers as documents (agentic_os.knowledge). Pure Python, BSD-3-Clause, no dependencies on Python 3.12. Pinned to the
 # version the packaging locks resolve under their dated bound (packaging/toolchain.env); extraction runs in a child process with a time and size limit.
 documents = ["pypdf==7.2.0"]
+# Local Excel (.xlsx) workbook connector: read/write under an allow-listed directory, formula-preserving, with verified write-back
+# (agentic_os.integration.providers.excel_workbook). openpyxl is MIT-licensed, pure Python; its one dependency is et-xmlfile (MIT).
+# openpyxl does NOT compute formula values. Optional: without it the connector reports itself unavailable.
+excel = ["openpyxl>=3.1,<4"]
 duckdb = ["duckdb==1.5.5"]        # embedded single-file ledger (standalone); pinned to the version the packaging locks and the evidence-boundary tests use
 # Google Search Console search-performance sensor (content search signals). Optional: the
 # behavior sensor (Umami) works without it. See agentic_os.integrations.gsc.
@@ -62,7 +66,7 @@ rag = ["redevops-rag @ git+https://github.com/redevops-io/redevops-rag.git@v0.4.
 # reasons about integrations (manifest, wizard, ConnectPlan) with no connector dependency;
 # this pulls the runtime plugin that actually connects/executes against SaaS providers.
 # See agentic_os.integrations.live.
-connectors = ["redevops-connectors @ git+https://github.com/redevops-io/redevops-connectors.git@v0.1.1"]
+connectors = ["redevops-connectors @ git+https://github.com/redevops-io/redevops-connectors.git@d6c7fb6dcf73005f21e48b7ad3e37765e915e499"]
 # The served Projects app (UI + API on one origin). fastapi/uvicorn are already base deps and
 # the UI bundle ships in the wheel, so serving needs nothing extra; this pulls the connector
 # plugin so the running app can actually connect apps and sources (live), not just render.
@@ -71,8 +75,8 @@ connectors = ["redevops-connectors @ git+https://github.com/redevops-io/redevops
 # answers are withheld (fail closed), everything else works. Without its `agents` extra: agent-harness (Context Runtime's tool layer)
 # is not installed and not shipped; context_runtime.contracts does not import it (context-runtime 0.7.1).
 projects = [
-    "redevops-connectors @ git+https://github.com/redevops-io/redevops-connectors.git@v0.1.1",
-    "context-runtime @ git+https://github.com/redevops-io/context-runtime.git@v0.7.3 ; python_version >= '3.12'",
+    "redevops-connectors @ git+https://github.com/redevops-io/redevops-connectors.git@d6c7fb6dcf73005f21e48b7ad3e37765e915e499",
+    "context-runtime @ git+https://github.com/redevops-io/context-runtime.git@c72dc90aebe418770872a202e9b01a58f64f6213 ; python_version >= '3.12'",
 ]
 # Per-app extras. The base install is already minimal — the connector plugin is stdlib-only
 # (urllib), so an app extra is about *selecting/enabling* an app, not shrinking a download.
