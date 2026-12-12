@@ -31,3 +31,8 @@ conformance/vectors/* text eol=lf
 
 # the pinned Projects UI artifact is binary
 *.tgz binary
+
+# The data-use engine is a byte-identical sibling of context-runtime's context_runtime/policy/data_use.py and is pinned by sha256
+# (tests/test_provider_data_use.py). Never converted, on any OS: a Windows checkout (core.autocrlf, or the `eol=lf` rule above on a
+# runner that checks out with CRLF) must not change its bytes, or the pin fails on windows runners.
+/agentic_os/integrations/business/data_use.py -text
