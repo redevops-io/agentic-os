@@ -124,7 +124,7 @@ class CapabilitySpec:
     mission_owned_temporary: bool = False
     irreversible_note: str = ""                 # WHY it cannot be undone (required when irreversible; lint N10)
     approval_required: bool = False
-    confidence: float = 0.9                     # learned success rate (Capability Learning)
+    confidence: float = 0.9                     # declared success prior; outcome-rewritten only with LearningRouter(adaptive_confidence=True)
     estimated_value: str = "medium"             # low|medium|high
     provides: list[str] = field(default_factory=list)  # world-state keys/outcomes it can satisfy
     embedding: list[float] = field(default_factory=list)  # for semantic discovery

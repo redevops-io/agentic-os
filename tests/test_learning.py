@@ -1,8 +1,9 @@
 """P5 — four learning loops closed to the bus, and reflection→planning.
 
-Headline: the closed loop measurably improves outcomes. With two providers for the same outcome,
-a flaky one's confidence drops from measured failure and the compiler (via the cost model) switches
-to the reliable provider — no static rule, learned from outcomes."""
+Headline (research configuration, opt-in): with ``LearningRouter(adaptive_confidence=True)`` the closed loop
+changes planning. With two providers for the same outcome, a flaky one's confidence drops from measured failure and
+the compiler (via the cost model) switches to the reliable provider. By default the statistics are recorded but the
+declared confidence is not rewritten (tests/test_mission_learning_default_off.py)."""
 from __future__ import annotations
 
 from agentic_os.mission.executor import Executor, InMemoryOperatorClient
@@ -41,10 +42,11 @@ def _node_cap(rt, mid):
     return rt._plans[mid].graph.nodes[0].capability
 
 
-# ─── the closed-loop benchmark: learning shifts to the reliable provider ─────
+# ─── the closed-loop benchmark (opt-in): learning shifts to the reliable provider ─────
 def test_capability_learning_shifts_provider_after_failure():
     reg, client = _charged_fleet()
-    rt = MissionRuntime(reg, Executor(client), planner=_ChargePlanner())
+    rt = MissionRuntime(reg, Executor(client), planner=_ChargePlanner(),
+                        learning=LearningRouter(reg, adaptive_confidence=True))   # explicit research configuration
 
     m1 = rt.create_mission("charge", policy_refs=["*"])
     assert _node_cap(rt, m1.id) == "provA.charge"       # cost model prefers A at first

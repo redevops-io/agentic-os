@@ -217,8 +217,19 @@ def test_saga_compensation_on_failure():
 
 
 # ─── learning ─────────────────────────────────────────────────────────────────
-def test_capability_learning_updates_confidence():
+def test_capability_learning_records_without_rewriting_confidence_by_default():
     rt, reg, _ = _runtime()
+    before = reg.get("billing.create_subscription").confidence
     for ok in (True, True, False, True):
         rt.learning.record_capability("billing.create_subscription", ok)
+    assert rt.learning.capability_confidence("billing.create_subscription") == 0.75   # recorded
+    assert reg.get("billing.create_subscription").confidence == before                # not written back
+
+
+def test_capability_learning_updates_confidence_when_opted_in():
+    from agentic_os.mission.learning import LearningRouter
+    _, reg, _ = _runtime()
+    learning = LearningRouter(reg, adaptive_confidence=True)
+    for ok in (True, True, False, True):
+        learning.record_capability("billing.create_subscription", ok)
     assert reg.get("billing.create_subscription").confidence == 0.75

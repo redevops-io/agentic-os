@@ -3069,8 +3069,9 @@ class MissionRuntime:
 
     def _node_decisions(self, mission_id: str) -> dict:
         """Per-node EXPLAIN — the decision transparency the Context Runtime ships (redevops.io/explain):
-        for each node, why this capability was chosen over alternatives, its calibrated confidence
-        (learned success rate), cost, and the ranked candidates that could have satisfied the step."""
+        for each node, why this capability was chosen over alternatives, its capability confidence
+        (declared, or the learned success rate when adaptive confidence is opted in), cost, and the ranked
+        candidates that could have satisfied the step."""
         plan = self._plans.get(mission_id)
         if not plan:
             return {}
@@ -3092,7 +3093,7 @@ class MissionRuntime:
                 "estimated_value": spec.estimated_value if spec else None,
                 "gated": bool(n.approval_required),
                 "reason": (f"sole provider of `{outcome}`" if not alts
-                           else f"top of {len(alts) + 1} candidates by calibrated confidence"),
+                           else f"top of {len(alts) + 1} candidates by capability confidence"),
                 "alternatives": [{"capability": c.name, "operator": c.operator,
                                   "confidence": round(getattr(c, "confidence", 0.0), 3)} for c in alts[:4]],
             }
