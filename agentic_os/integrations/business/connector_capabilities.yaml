@@ -10,9 +10,26 @@
 #   UNSUPPORTED          the provider/capability is not implemented.
 #   POLICY_BLOCKED       available but blocked by policy (e.g. commercial-use / provider terms).
 #
-# `verification: contract` means the CONTRACT is proven against fixtures, NOT that a live provider
-# account has been exercised — that is a per-connection fact (redevops_connectors SetupState:
-# VERIFIED_READ / VERIFIED_WRITE), recorded at connect time, not here.
+# `verification: contract` means the CONTRACT is proven against fixtures, NOT that a live provider account has been exercised, and `status`
+# says nothing else. What a real account showed, what may be used, and whether it is commercially permitted are FIVE INDEPENDENT fields per
+# capability (none implies another; tests/test_integration_business.py enforces them for EVERY provider):
+#
+#   live_verification            NOT_VERIFIED | VERIFIED.  Bare state, or {state, evidence, date, scope}. VERIFIED needs `evidence` (a file in this
+#                                repository that names the capability), an ISO `date`, and `scope` (what the run does NOT show). The default when the key
+#                                is absent is NOT_VERIFIED. (Retired: the boolean `live:`; it is rejected.)
+#   minimum_scope_qualification  NOT_QUALIFIED | QUALIFIED.  {state, scopes: [...], evidence}. QUALIFIED means a REDUCED-scope credential was shown
+#                                to be sufficient (and, ideally, one scope short to fail). A broad key that works proves nothing here.
+#   oauth_qualification          NOT_QUALIFIED | QUALIFIED.  The hosted OAuth path (consent, refresh, granted scopes) exercised the capability.
+#   commercial_eligibility       UNKNOWN | ELIGIBLE | BLOCKED.  {state, basis}. ELIGIBLE/BLOCKED need a `basis` (the clause or written permission).
+#                                Technical access, a working service key and a live success are NOT evidence of commercial permission.
+#   availability                 DEFAULT | OPT_IN | DISABLED.  DEFAULT: wired into a Mission without asking. OPT_IN: only when the caller names it
+#                                (allow_unverified). DISABLED: never. Derived from `status` when a row does not say (VERIFIED -> DEFAULT,
+#                                AVAILABLE_UNVERIFIED -> OPT_IN, else DISABLED). Commercially BLOCKED capabilities are never used.
+# A provider may state `defaults:` (any of the fields above); a row overrides them. A capability is `usable` by default only if status is VERIFIED
+# and availability is DEFAULT. AVAILABLE_UNVERIFIED now means only "an adapter path exists that the conformance suite does not cover".
+#
+# Live verification for Shopify is a per-connection fact too (docs/SHOPIFY_PAYOUTS_INTEGRATION.md); a bare `live_verification: NOT_VERIFIED` is the
+# honest value for every provider nobody has run against a real account.
 #
 # Each capability: {status, tier (0-4), write (bool), auth}. This file is generated to match the
 # adapters' advertised capabilities; tests/test_integration_business.py asserts it does not drift.
@@ -44,15 +61,184 @@ providers:
 
   hubspot:
     auth: oauth
+    # Deal-to-cash (feat/hubspot-deal-to-cash). Every row is contract-verified against SYNTHETIC payloads. What a real account showed is a SEPARATE
+    # fact per row (see the taxonomy in the header): `live_verification` VERIFIED means the capability ran on a HubSpot developer TEST
+    # account (2026-12-12; evidence file named in the row). That run used ONE service key holding every relevant scope, so it says nothing about
+    # a reduced-scope key (`minimum_scope_qualification`), the hosted OAuth path (`oauth_qualification`) or a customer tenant. A broad service
+    # key that works is NOT evidence of commercial compliance: `commercial_eligibility` stays UNKNOWN until the Developer Terms review says
+    # otherwise (provider_data_use.yaml: legal_review UNREVIEWED).
+    defaults:
+      minimum_scope_qualification: {state: NOT_QUALIFIED}
+      oauth_qualification: {state: NOT_QUALIFIED}
+      commercial_eligibility:
+        state: UNKNOWN
+        basis: "not assessed: a working broad service key is not evidence of commercial permission or of authorization compliance; the Developer Terms mapping is UNREVIEWED by counsel (provider_data_use.yaml) and docs/connectors/hubspot-authorization-terms.md lists the user-level, OAuth and deletion requirements as NOT MET or UNKNOWN"
     capabilities:
-      crm.contact.upsert:  {status: VERIFIED, tier: 2, write: true,  verification: contract}
-      crm.note.create:     {status: VERIFIED, tier: 2, write: true,  verification: contract}
+      crm.contact.upsert:  {status: VERIFIED, tier: 2, write: true,  verification: contract, availability: DEFAULT, live_verification: NOT_VERIFIED}
+      crm.note.create:     {status: VERIFIED, tier: 2, write: true,  verification: contract, availability: DEFAULT, live_verification: NOT_VERIFIED}
+      crm.deal.search:
+        {status: VERIFIED, tier: 1, write: false, verification: contract, availability: DEFAULT,
+         live_verification: {state: VERIFIED, evidence: docs/connectors/hubspot-live-evidence-2026-12-12.md, date: "2026-12-12", scope: "developer test account, one service key with every relevant scope, 3 deals; search paged with limit=1 over 3 results"}}
+      crm.deal.read:
+        {status: VERIFIED, tier: 1, write: false, verification: contract, availability: DEFAULT,
+         live_verification: {state: VERIFIED, evidence: docs/connectors/hubspot-live-evidence-2026-12-12.md, date: "2026-12-12", scope: "developer test account, one service key with every relevant scope"}}
+      crm.contact.read:
+        {status: VERIFIED, tier: 1, write: false, verification: contract, availability: DEFAULT,
+         live_verification: {state: VERIFIED, evidence: docs/connectors/hubspot-live-evidence-2026-12-12.md, date: "2026-12-12", scope: "developer test account, one service key with every relevant scope"}}
+      crm.company.read:
+        {status: VERIFIED, tier: 1, write: false, verification: contract, availability: DEFAULT,
+         live_verification: {state: VERIFIED, evidence: docs/connectors/hubspot-live-evidence-2026-12-12.md, date: "2026-12-12", scope: "developer test account, one service key with every relevant scope"}}
+      crm.pipeline.read:
+        {status: VERIFIED, tier: 1, write: false, verification: contract, availability: DEFAULT,
+         live_verification: {state: VERIFIED, evidence: docs/connectors/hubspot-live-evidence-2026-12-12.md, date: "2026-12-12", scope: "developer test account, one service key with every relevant scope"}}
+      crm.property.read:
+        {status: VERIFIED, tier: 1, write: false, verification: contract, availability: DEFAULT,
+         live_verification: {state: VERIFIED, evidence: docs/connectors/hubspot-live-evidence-2026-12-12.md, date: "2026-12-12", scope: "developer test account; existing and missing property both observed"}}
+      crm.deal.update:
+        {status: VERIFIED, tier: 3, write: true, verification: contract, availability: DEFAULT,
+         live_verification: {state: VERIFIED, evidence: docs/connectors/hubspot-live-evidence-2026-12-12.md, date: "2026-12-12", scope: "developer test account; approved write, independent read-back, repeat is a no-op, restart replay and uncertain-outcome recovery (second pass)"}}
+      commerce.invoice.read:
+        {status: VERIFIED, tier: 1, write: false, verification: contract, availability: DEFAULT,
+         live_verification: {state: VERIFIED, evidence: docs/connectors/hubspot-live-evidence-2026-12-12.md, date: "2026-12-12", scope: "developer test account, one service key with every relevant scope; read through the connector path in the draft (amounts still empty), open (not due, overdue), partly paid and paid states, with the commerce payment records reached through the invoice-payment association; amounts and balances matched independent GETs"}}
+      crm.task.create:
+        {status: VERIFIED, tier: 2, write: true, verification: contract, availability: OPT_IN,
+         live_verification: {state: VERIFIED, evidence: docs/connectors/hubspot-live-evidence-2026-12-12.md, date: "2026-12-12", scope: "developer test account, one service key that holds no task or engagement scope (none is listed); one task per key, fail-closed walk, restart replay and uncertain-outcome recovery (second pass)"},
+         unverified: "which held scope task creation needs (contacts.write? deals.write?) is not isolated: a reduced-scope key may still get 403; opt-in until minimum_scope_qualification is QUALIFIED"}
+      commerce.invoice.draft.create:
+        {status: VERIFIED, tier: 3, write: true, verification: contract, availability: OPT_IN,
+         live_verification: {state: VERIFIED, evidence: docs/connectors/hubspot-live-evidence-2026-12-12.md, date: "2026-12-12", scope: "developer test account; a draft was created, stayed draft, was de-duplicated (second pass: draft with line items)"},
+         unverified: "crm.objects.invoices.write exists on the token though the official scopes page omits it; minimum scope not isolated; opt-in until minimum_scope_qualification is QUALIFIED"}
+    documented_not_built:
+      commerce.payment.record: "the official invoices guide says recording a manual payment is not possible via the API; payments made through HubSpot Payments/Stripe cannot be modified"
+      commerce.payment.create: "the commerce payments API tracks external revenue and cannot create payments for processing"
+      crm.deal.stage.update: "not built on purpose: a stage change drives forecasting and workflows; the write-back uses redevops_* properties"
+      commerce.invoice.open: "opening/sending an invoice to a customer stays a person's action"
+      commerce.quote.read: "quotes are documented (crm.objects.quotes.read/write) but are not part of the deal-to-cash check"
 
   stripe:
     auth: api_key
     capabilities:
       billing.charge.find:    {status: VERIFIED, tier: 1, write: false, verification: contract}
       billing.refund.execute: {status: VERIFIED, tier: 4, write: true,  verification: contract}
+      # Added with the quickbooks adapter. Contract-verified against hand-written fixtures only (no live Stripe
+      # account has been exercised); ships in redevops-connectors after the v0.1.1 pin currently used here.
+      billing.payout.read:              {status: VERIFIED, tier: 1, write: false, verification: contract}
+      billing.balance_transaction.list: {status: VERIFIED, tier: 1, write: false, verification: contract}
+      # Requested by the cross-provider deal-to-cash workflow (docs/connectors/xprovider-registry-requests.md) and applied here. Read by
+      # StripeChargeEvidenceReader in agentic_os/integration/xprov_slots.py (GET one object by id, restricted key). The reader is NOT part of the
+      # redevops-connectors conformance suite and no Stripe account has run it, so AVAILABLE_UNVERIFIED + OPT_IN. Stripe uses a restricted API
+      # key, not OAuth: oauth_qualification is NOT_QUALIFIED because that path does not exist for this provider. Nothing here loosens the data-use
+      # policy: the ids resolve to the Stripe provider-level policy (unknown dimensions stay denied).
+      billing.charge.read:
+        {status: AVAILABLE_UNVERIFIED, tier: 1, write: false, verification: contract, availability: OPT_IN,
+         live_verification: NOT_VERIFIED,
+         minimum_scope_qualification: {state: NOT_QUALIFIED},
+         oauth_qualification: {state: NOT_QUALIFIED},
+         commercial_eligibility: {state: UNKNOWN, basis: "not assessed: Stripe Services Agreement section 4.7 mapping is UNREVIEWED by counsel (provider_data_use.yaml); a working restricted key is not evidence of commercial permission"},
+         unverified: "GET /v1/charges/{id}: amount, currency, customer, metadata (restricted key, Charges read); no live Stripe account has exercised it and the reader is not covered by the connectors conformance suite"}
+      billing.refund.read:
+        {status: AVAILABLE_UNVERIFIED, tier: 1, write: false, verification: contract, availability: OPT_IN,
+         live_verification: NOT_VERIFIED,
+         minimum_scope_qualification: {state: NOT_QUALIFIED},
+         oauth_qualification: {state: NOT_QUALIFIED},
+         commercial_eligibility: {state: UNKNOWN, basis: "not assessed: Stripe Services Agreement section 4.7 mapping is UNREVIEWED by counsel (provider_data_use.yaml); a working restricted key is not evidence of commercial permission"},
+         unverified: "GET /v1/refunds/{id}: amount, charge (restricted key, Refunds read); no live Stripe account has exercised it and the reader is not covered by the connectors conformance suite"}
+      billing.dispute.read:
+        {status: AVAILABLE_UNVERIFIED, tier: 1, write: false, verification: contract, availability: OPT_IN,
+         live_verification: NOT_VERIFIED,
+         minimum_scope_qualification: {state: NOT_QUALIFIED},
+         oauth_qualification: {state: NOT_QUALIFIED},
+         commercial_eligibility: {state: UNKNOWN, basis: "not assessed: Stripe Services Agreement section 4.7 mapping is UNREVIEWED by counsel (provider_data_use.yaml); a working restricted key is not evidence of commercial permission"},
+         unverified: "GET /v1/disputes/{id}: amount, charge, status (restricted key, Disputes read); no live Stripe account has exercised it and the reader is not covered by the connectors conformance suite"}
+      billing.customer.read:
+        {status: AVAILABLE_UNVERIFIED, tier: 1, write: false, verification: contract, availability: OPT_IN,
+         live_verification: NOT_VERIFIED,
+         minimum_scope_qualification: {state: NOT_QUALIFIED},
+         oauth_qualification: {state: NOT_QUALIFIED},
+         commercial_eligibility: {state: UNKNOWN, basis: "not assessed: Stripe Services Agreement section 4.7 mapping is UNREVIEWED by counsel (provider_data_use.yaml); a working restricted key is not evidence of commercial permission"},
+         unverified: "GET /v1/customers/{id}: metadata only, name and e-mail are not read (restricted key, Customers read); no live Stripe account has exercised it and the reader is not covered by the connectors conformance suite"}
+
+  quickbooks:
+    auth: oauth
+    # Contract-verified against hand-written fixtures and a stateful fake of Intuit's documented protocol.
+    # NOT live-verified: no QuickBooks company or Intuit token endpoint has been exercised. Live verification is
+    # a per-connection fact (SetupState VERIFIED_READ / VERIFIED_WRITE), recorded at connect time, not here.
+    capabilities:
+      accounting.invoice.read:        {status: VERIFIED, tier: 1, write: false, verification: contract}
+      accounting.payment.read:        {status: VERIFIED, tier: 1, write: false, verification: contract}
+      accounting.deposit.read:        {status: VERIFIED, tier: 1, write: false, verification: contract}
+      accounting.account.read:        {status: VERIFIED, tier: 1, write: false, verification: contract}
+      accounting.journal_entry.read:  {status: VERIFIED, tier: 1, write: false, verification: contract}
+      accounting.credit_memo.read:    {status: VERIFIED, tier: 1, write: false, verification: contract}
+      accounting.refund_receipt.read: {status: VERIFIED, tier: 1, write: false, verification: contract}
+      accounting.customer.read:       {status: VERIFIED, tier: 1, write: false, verification: contract}
+      accounting.journal_entry.create: {status: VERIFIED, tier: 3, write: true, verification: contract}
+      # The accounting-contract ids the agentic-os QuickBooks provider (payout reconciliation) exposes; contract-tested by
+      # tests/test_payout_reconciliation_parity.py. Same operations as the entity rows above, under the engine's names.
+      accounting.ledger.read:         {status: VERIFIED, tier: 1, write: false, verification: contract}
+      accounting.journal.create:      {status: VERIFIED, tier: 3, write: true,  verification: contract}
+      billing.invoice.read:           {status: VERIFIED, tier: 1, write: false, verification: contract}
+      billing.payment.read:           {status: VERIFIED, tier: 1, write: false, verification: contract}
+      # MCP-ONLY rows: the names the governed MCP bridge examples (examples/governed_mcp/quickbooks*.mcp.yaml) use for Intuit's MCP server's tools.
+      # No agentic-os adapter implements them; they exist so the data-use registry resolves them (an unregistered capability is denied). Never
+      # exercised against Intuit's server, so AVAILABLE_UNVERIFIED (opt-in, never default).
+      accounting.company.read:
+        {status: AVAILABLE_UNVERIFIED, tier: 1, write: false, verification: contract,
+         unverified: "MCP-only name for the governed MCP bridge example; no adapter implements it and Intuit's MCP server was never exercised"}
+      accounting.report.read:
+        {status: AVAILABLE_UNVERIFIED, tier: 1, write: false, verification: contract,
+         unverified: "MCP-only name for the governed MCP bridge example (profit and loss, balance sheet); no adapter implements it and Intuit's MCP server was never exercised"}
+      accounting.invoice.create:
+        {status: AVAILABLE_UNVERIFIED, tier: 3, write: true, verification: contract, human_required: true,
+         unverified: "MCP-only name for the governed MCP bridge write example; no adapter implements it and Intuit's MCP server was never exercised"}
+
+  shopify:
+    auth: oauth
+    # READ-ONLY (no capability writes; the adapter cannot send a mutation). Contract-verified against SYNTHETIC fixtures and a synthetic
+    # GraphQL endpoint only. NOT live-verified, and for the payout capabilities it CANNOT be on a development store or in test mode: Shopify
+    # generates payouts only for live Shopify Payments transactions. Live verification needs a real merchant store (or a Shopify-provided
+    # partner test environment, none of which is documented). Scopes: read_shopify_payments_payouts + read_shopify_payments_accounts
+    # (+ read_shopify_payments_disputes for billing.dispute.read); no orders, no customers.
+    capabilities:
+      billing.payout.read:              {status: VERIFIED, tier: 1, write: false, verification: contract, live_verification: NOT_VERIFIED}
+      billing.balance_transaction.list: {status: VERIFIED, tier: 1, write: false, verification: contract, live_verification: NOT_VERIFIED}
+      billing.dispute.read:             {status: VERIFIED, tier: 1, write: false, verification: contract, live_verification: NOT_VERIFIED}
+
+  xero:
+    auth: oauth
+    # FIXTURE-VERIFIED ONLY: contract-verified against hand-written synthetic fixtures and a stateful fake of Xero's documented protocol.
+    # No Xero organisation (not even the Demo Company) has been exercised; live verification is a per-connection fact recorded at connect
+    # time, not here. Xero's Accounting API CANNOT reconcile a bank statement line, so every create below posts a RECONCILIATION-READY
+    # entry that a person confirms in Xero; see `unsupported_capabilities` for what is deliberately absent and why.
+    capabilities:
+      accounting.invoice.read:                 {status: VERIFIED, tier: 1, write: false, verification: contract}
+      accounting.payment.read:                 {status: VERIFIED, tier: 1, write: false, verification: contract}
+      accounting.bank_transaction.read:        {status: VERIFIED, tier: 1, write: false, verification: contract}
+      accounting.account.read:                 {status: VERIFIED, tier: 1, write: false, verification: contract}
+      accounting.credit_note.read:             {status: VERIFIED, tier: 1, write: false, verification: contract}
+      accounting.manual_journal.read:          {status: VERIFIED, tier: 1, write: false, verification: contract}
+      # a READ of IsReconciled: shows whether the human has confirmed the match; never writes
+      accounting.reconciliation.status.read:   {status: VERIFIED, tier: 1, write: false, verification: contract}
+      accounting.bank_transaction.create:      {status: VERIFIED, tier: 3, write: true, verification: contract, human_required: true}
+      accounting.payment.create:               {status: VERIFIED, tier: 3, write: true, verification: contract, human_required: true}
+      accounting.manual_journal.create:        {status: VERIFIED, tier: 3, write: true, verification: contract, human_required: true}
+      accounting.credit_note.create:           {status: VERIFIED, tier: 3, write: true, verification: contract, human_required: true}
+      # The accounting-contract ids the agentic-os Xero provider (payout reconciliation) exposes; contract-tested by tests/test_payout_reconciliation_parity.py.
+      # Same reads as the entity rows above, under the engine's vendor-neutral names. Xero has no accounting.journal.create id: the payout entry is a bank transaction.
+      accounting.ledger.read:                  {status: VERIFIED, tier: 1, write: false, verification: contract}
+      billing.invoice.read:                    {status: VERIFIED, tier: 1, write: false, verification: contract}
+      billing.payment.read:                    {status: VERIFIED, tier: 1, write: false, verification: contract}
+
+  business_central:
+    auth: oauth
+    # QUALIFICATION ONLY (docs/BUSINESS_CENTRAL_QUALIFICATION.md): contract-verified against a stateful fake of the Business Central API v2.0.
+    # NO Business Central tenant or container has been exercised. Declared so the capability ids the provider exposes under the accounting
+    # contract resolve under the shared data-use schema (an undeclared capability is denied by every gate).
+    capabilities:
+      accounting.ledger.read:    {status: VERIFIED, tier: 1, write: false, verification: contract, live_verification: NOT_VERIFIED}
+      billing.invoice.read:      {status: VERIFIED, tier: 1, write: false, verification: contract, live_verification: NOT_VERIFIED}
+      billing.payment.read:      {status: VERIFIED, tier: 1, write: false, verification: contract, live_verification: NOT_VERIFIED}
+      accounting.journal.create: {status: VERIFIED, tier: 3, write: true,  verification: contract, live_verification: NOT_VERIFIED, human_required: true}
 
   polar:
     auth: api_key
@@ -112,13 +298,33 @@ providers:
       web.fetch:           {status: VERIFIED, tier: 1, write: false, verification: contract}
       web.search:          {status: VERIFIED, tier: 1, write: false, verification: contract}
 
+  # ERPNext as the second accounting backend of the payout reconciliation (agentic-os provider, not a connectors adapter).
+  # Contract-tested against a fake ERPNext only (tests/test_erpnext_accounting_backend.py + the shared parity suite);
+  # NOT live-verified. The write is staged through the governed books capability and is approval-gated there.
+  erpnext:
+    auth: api_key
+    capabilities:
+      accounting.ledger.read:    {status: VERIFIED, tier: 1, write: false, verification: contract}
+      billing.invoice.read:      {status: VERIFIED, tier: 1, write: false, verification: contract}
+      billing.payment.read:      {status: VERIFIED, tier: 1, write: false, verification: contract}
+      accounting.journal.create: {status: VERIFIED, tier: 3, write: true,  verification: contract}
+
+  # Microsoft Graph: ONLY the Excel workbook documents surface (the agentic-os ``excel`` provider: local .xlsx, and
+  # OneDrive-hosted workbooks with a Graph token). Outlook / Teams / Graph contacts remain unsupported (no row = UNKNOWN,
+  # unusable). The policy registry maps ``excel`` to this entry. Contract-tested only.
+  microsoft_graph:
+    auth: oauth
+    capabilities:
+      sheet.read:                  {status: VERIFIED, tier: 1, write: false, verification: contract}
+      sheet.write:                 {status: VERIFIED, tier: 2, write: true,  verification: contract}
+      table.list:                  {status: VERIFIED, tier: 1, write: false, verification: contract}
+      table.read:                  {status: VERIFIED, tier: 1, write: false, verification: contract}
+      table.write:                 {status: VERIFIED, tier: 2, write: true,  verification: contract}
+      workbook.verify_calculation: {status: VERIFIED, tier: 1, write: false, verification: contract}
+
 # Plan-priority providers with NO adapter yet — declared UNSUPPORTED so nothing over-claims them.
 unsupported_priority_providers:
   - salesforce
-  - microsoft_graph      # Outlook / Teams / Graph contacts
-  - quickbooks
-  - xero
-  - shopify
   - woocommerce
   - zendesk
   - freshdesk
@@ -126,3 +332,20 @@ unsupported_priority_providers:
   - twilio
   - docusign
   - google_contacts
+
+# Capabilities a provider is KNOWN not to offer (as opposed to UNKNOWN: never assessed). Fail closed either way; this records WHY.
+# status UNSUPPORTED = the provider's API has no such call; POLICY_BLOCKED = a way exists but the provider's terms forbid using it.
+unsupported_capabilities:
+  xero:
+    accounting.bank_reconciliation.execute:
+      status: UNSUPPORTED
+      reason: "Xero's Accounting API cannot reconcile or match a bank statement line (read-only IsReconciled on statement-backed transactions; no reconciliation endpoint; the Finance API's bank statement endpoints are GET-only and lender-scoped). Checked against Xero's OpenAPI spec v21.0.0, 2026-12-12."
+    accounting.statement_line.read:
+      status: UNSUPPORTED
+      reason: "Unreconciled bank statement lines are not exposed by Xero's public APIs (Xero's published position); the Bank Feeds API writes statements for banks only."
+    accounting.deposit.read:
+      status: UNSUPPORTED
+      reason: "A bank deposit as a statement line cannot be read from Xero; supply the bank file/deposit from another source."
+    accounting.bank_reconciliation.ui_automation:
+      status: POLICY_BLOCKED
+      reason: "Driving Xero's reconcile screen with a bot simulates user actions, which the Xero Developer Platform T&Cs cl. 29 prohibit without explicit authorisation."

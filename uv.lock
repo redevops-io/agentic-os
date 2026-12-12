@@ -46,6 +46,9 @@ documents = [
 duckdb = [
     { name = "duckdb" },
 ]
+excel = [
+    { name = "openpyxl" },
+]
 google = [
     { name = "context-runtime", marker = "python_full_version >= '3.12'" },
     { name = "redevops-connectors" },
@@ -87,8 +90,8 @@ requires-dist = [
     { name = "agentic-os", extras = ["projects"], marker = "extra == 'google'" },
     { name = "agentic-os", extras = ["projects"], marker = "extra == 'microsoft'" },
     { name = "agentic-os", extras = ["projects"], marker = "extra == 'slack'" },
-    { name = "context-runtime", marker = "python_full_version >= '3.12' and extra == 'projects'", git = "https://github.com/redevops-io/context-runtime.git?rev=v0.7.3" },
-    { name = "context-runtime", extras = ["agents"], marker = "python_full_version >= '3.12' and extra == 'dev'", git = "https://github.com/redevops-io/context-runtime.git?rev=v0.7.3" },
+    { name = "context-runtime", marker = "python_full_version >= '3.12' and extra == 'projects'", git = "https://github.com/redevops-io/context-runtime.git?rev=c72dc90aebe418770872a202e9b01a58f64f6213" },
+    { name = "context-runtime", extras = ["agents"], marker = "python_full_version >= '3.12' and extra == 'dev'", git = "https://github.com/redevops-io/context-runtime.git?rev=c72dc90aebe418770872a202e9b01a58f64f6213" },
     { name = "cryptography", specifier = ">=42" },
     { name = "discovery-runtime", git = "https://github.com/redevops-io/discovery-runtime.git?rev=v0.1.31" },
     { name = "duckdb", marker = "extra == 'dev'", specifier = "==1.5.5" },
@@ -100,20 +103,21 @@ requires-dist = [
     { name = "httpx2", marker = "extra == 'dev'" },
     { name = "jsonschema", marker = "extra == 'dev'", specifier = ">=4.18,<5" },
     { name = "knowledge-frontier", git = "https://github.com/redevops-io/knowledge-frontier.git?rev=v0.2.1" },
+    { name = "openpyxl", marker = "extra == 'excel'", specifier = ">=3.1,<4" },
     { name = "psycopg", extras = ["binary"], marker = "extra == 'postgres'", specifier = ">=3.1" },
     { name = "pydantic", specifier = ">=2.6" },
     { name = "pypdf", marker = "extra == 'dev'", specifier = "==7.2.0" },
     { name = "pypdf", marker = "extra == 'documents'", specifier = "==7.2.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
     { name = "pyyaml", specifier = ">=6.0" },
-    { name = "redevops-connectors", marker = "extra == 'connectors'", git = "https://github.com/redevops-io/redevops-connectors.git?rev=v0.1.1" },
-    { name = "redevops-connectors", marker = "extra == 'projects'", git = "https://github.com/redevops-io/redevops-connectors.git?rev=v0.1.1" },
+    { name = "redevops-connectors", marker = "extra == 'connectors'", git = "https://github.com/redevops-io/redevops-connectors.git?rev=d6c7fb6dcf73005f21e48b7ad3e37765e915e499" },
+    { name = "redevops-connectors", marker = "extra == 'projects'", git = "https://github.com/redevops-io/redevops-connectors.git?rev=d6c7fb6dcf73005f21e48b7ad3e37765e915e499" },
     { name = "redevops-rag", marker = "extra == 'rag'", git = "https://github.com/redevops-io/redevops-rag.git?rev=v0.4.0" },
     { name = "requests", marker = "extra == 'gsc'", specifier = ">=2.28" },
     { name = "runtime-contracts", git = "https://github.com/redevops-io/runtime-contracts.git?rev=v0.3.20" },
     { name = "uvicorn", specifier = ">=0.29" },
 ]
-provides-extras = ["dev", "documents", "duckdb", "gsc", "postgres", "rag", "connectors", "projects", "google", "microsoft", "slack", "office", "mcp"]
+provides-extras = ["dev", "documents", "excel", "duckdb", "gsc", "postgres", "rag", "connectors", "projects", "google", "microsoft", "slack", "office", "mcp"]
 
 [[package]]
 name = "aiofile"
@@ -526,7 +530,7 @@ wheels = [
 [[package]]
 name = "context-runtime"
 version = "0.7.3"
-source = { git = "https://github.com/redevops-io/context-runtime.git?rev=v0.7.3#817f9a4af386de86892c33c9952a781116ea6a23" }
+source = { git = "https://github.com/redevops-io/context-runtime.git?rev=c72dc90aebe418770872a202e9b01a58f64f6213#c72dc90aebe418770872a202e9b01a58f64f6213" }
 dependencies = [
     { name = "pyyaml" },
 ]
@@ -757,6 +761,15 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/f5/22/900cb125c76b7aaa450ce02fd727f452243f2e91a61af068b40adba60ea9/email_validator-2.3.0.tar.gz", hash = "sha256:9fc05c37f2f6cf439ff414f8fc46d917929974a82244c20eb10231ba60c54426", size = 51238, upload-time = "2025-08-26T13:09:06.831Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/de/15/545e2b6cf2e3be84bc1ed85613edd75b8aea69807a71c26f4ca6a9258e82/email_validator-2.3.0-py3-none-any.whl", hash = "sha256:80f13f623413e6b197ae73bb10bf4eb0908faf509ad8362c5edeb0be7fd450b4", size = 35604, upload-time = "2025-08-26T13:09:05.858Z" },
+]
+
+[[package]]
+name = "et-xmlfile"
+version = "2.0.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/d3/38/af70d7ab1ae9d4da450eeec1fa3918940a5fafb9055e934af8d6eb0c2313/et_xmlfile-2.0.0.tar.gz", hash = "sha256:dab3f4764309081ce75662649be815c4c9081e88f0837825f90fd28317d4da54", size = 17234, upload-time = "2024-10-25T17:25:40.039Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/c1/8b/5fe2cc11fee489817272089c4203e679c63b570a5aaeb18d852ae3cbba6a/et_xmlfile-2.0.0-py3-none-any.whl", hash = "sha256:7a91720bc756843502c3b7504c77b8fe44217c85c537d85037f0f536151b2caa", size = 18059, upload-time = "2024-10-25T17:25:39.051Z" },
 ]
 
 [[package]]
@@ -1689,6 +1702,18 @@ wheels = [
 ]
 
 [[package]]
+name = "openpyxl"
+version = "3.1.5"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "et-xmlfile" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/3d/f9/88d94a75de065ea32619465d2f77b29a0469500e99012523b91cc4141cd1/openpyxl-3.1.5.tar.gz", hash = "sha256:cf0e3cf56142039133628b5acffe8ef0c12bc902d2aadd3e0fe5878dc08d1050", size = 186464, upload-time = "2024-06-28T14:03:44.161Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/c0/da/977ded879c29cbd04de313843e76868e6e13408a94ed6b987245dc7c8506/openpyxl-3.1.5-py2.py3-none-any.whl", hash = "sha256:5282c12b107bffeef825f4617dc029afaf41d0ea60823bbb665ef3079dc79de2", size = 250910, upload-time = "2024-06-28T14:03:41.161Z" },
+]
+
+[[package]]
 name = "opentelemetry-api"
 version = "1.44.0"
 source = { registry = "https://pypi.org/simple" }
@@ -2159,8 +2184,8 @@ wheels = [
 
 [[package]]
 name = "redevops-connectors"
-version = "0.1.1"
-source = { git = "https://github.com/redevops-io/redevops-connectors.git?rev=v0.1.1#4358493c8c58c75bc7dd2c29bd12df7be5eccb0f" }
+version = "0.1.0"
+source = { git = "https://github.com/redevops-io/redevops-connectors.git?rev=d6c7fb6dcf73005f21e48b7ad3e37765e915e499#d6c7fb6dcf73005f21e48b7ad3e37765e915e499" }
 
 [[package]]
 name = "redevops-rag"

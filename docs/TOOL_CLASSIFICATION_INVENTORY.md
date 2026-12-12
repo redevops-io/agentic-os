@@ -31,15 +31,16 @@ Categories: `read-only-state` (reads state, writes nothing observable) / `writes
 | `find_customer` | billing | read | read-only-state | apps/billing/app.py:453 | no | classified by reading the code (AI-assisted review, 2026-10; not an external audit) |
 | `list_overdue` | billing | read | read-only-state | apps/billing/app.py:452 | no | classified by reading the code (AI-assisted review, 2026-10; not an external audit) |
 | `refund` | billing | write | launches external process or network | apps/billing/app.py:21 | no | classified by reading the code (AI-assisted review, 2026-10; not an external audit) |
-| `books.categorize` | books | write | launches external process or network | apps/books/operator.py:29 | yes | classified by reading the code (AI-assisted review, 2026-10; not an external audit) |
-| `books.close` | books | write | launches external process or network | apps/books/operator.py:50 | yes | classified by reading the code (AI-assisted review, 2026-10; not an external audit) |
-| `books.reconcile` | books | read | read-only-state | apps/books/operator.py:42 | no | classified by reading the code (AI-assisted review, 2026-10; not an external audit) |
-| `books.record_revenue` | books | write | launches external process or network | apps/books/operator.py:60 | yes | classified by reading the code (AI-assisted review, 2026-10; not an external audit) |
-| `books.reverse_entry` | books | write | launches external process or network | apps/books/operator.py:65 | yes | classified by reading the code (AI-assisted review, 2026-10; not an external audit) |
-| `close_status` | books | read | read-only-state | apps/books/app.py:508 | no | classified by reading the code (AI-assisted review, 2026-10; not an external audit) |
-| `financials_summary` | books | read | read-only-state | apps/books/app.py:505 | no | classified by reading the code (AI-assisted review, 2026-10; not an external audit) |
-| `find_party` | books | read | read-only-state | apps/books/app.py:507 | no | classified by reading the code (AI-assisted review, 2026-10; not an external audit) |
-| `list_unpaid_invoices` | books | read | read-only-state | apps/books/app.py:506 | no | classified by reading the code (AI-assisted review, 2026-10; not an external audit) |
+| `books.categorize` | books | write | launches external process or network | apps/books/operator.py:30 | yes | classified by reading the code (AI-assisted review, 2026-10; not an external audit) |
+| `books.close` | books | write | launches external process or network | apps/books/operator.py:51 | yes | classified by reading the code (AI-assisted review, 2026-10; not an external audit) |
+| `books.post_payment_entry` | books | write | launches external process or network | apps/books/operator.py:72 | yes | classified by reading the code (AI-assisted review, 2026-10; not an external audit) |
+| `books.reconcile` | books | read | read-only-state | apps/books/operator.py:43 | no | classified by reading the code (AI-assisted review, 2026-10; not an external audit) |
+| `books.record_revenue` | books | write | launches external process or network | apps/books/operator.py:61 | yes | classified by reading the code (AI-assisted review, 2026-10; not an external audit) |
+| `books.reverse_entry` | books | write | launches external process or network | apps/books/operator.py:66 | yes | classified by reading the code (AI-assisted review, 2026-10; not an external audit) |
+| `close_status` | books | read | read-only-state | apps/books/app.py:515 | no | classified by reading the code (AI-assisted review, 2026-10; not an external audit) |
+| `financials_summary` | books | read | read-only-state | apps/books/app.py:512 | no | classified by reading the code (AI-assisted review, 2026-10; not an external audit) |
+| `find_party` | books | read | read-only-state | apps/books/app.py:514 | no | classified by reading the code (AI-assisted review, 2026-10; not an external audit) |
+| `list_unpaid_invoices` | books | read | read-only-state | apps/books/app.py:513 | no | classified by reading the code (AI-assisted review, 2026-10; not an external audit) |
 | `compliance.explain` | compliance | read | read-only-state | apps/compliance/operator.py:41 | no | classified by reading the code (AI-assisted review, 2026-10; not an external audit) |
 | `compliance.file_consent` | compliance | write | launches external process or network | apps/compliance/operator.py:61 | yes | classified by reading the code (AI-assisted review, 2026-10; not an external audit) |
 | `compliance.remediate` | compliance | write | launches external process or network | apps/compliance/operator.py:49 | yes | classified by reading the code (AI-assisted review, 2026-10; not an external audit) |

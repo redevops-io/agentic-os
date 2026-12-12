@@ -45,6 +45,7 @@ CAPABILITIES: frozenset[str] = frozenset({
     "crm.opportunity.read", "crm.opportunity.update",
     "billing.invoice.read", "billing.invoice.create",
     "billing.payment.read", "billing.subscription.read", "billing.subscription.create",
+    "billing.payout.read", "billing.balance_transaction.list",
     "accounting.journal.create", "accounting.ledger.read",
     "support.ticket.read", "support.ticket.comment", "support.ticket.update",
     "messaging.message.post", "messaging.message.read",
