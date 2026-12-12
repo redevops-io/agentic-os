@@ -43,7 +43,7 @@ dependencies = [
 # projects extra does at run time (Python 3.12+; on 3.11 document answers fail closed and those tests skip). With its `agents` extra
 # (agent-harness, the tool layer), which the app-gate and tool-action tests exercise; the projects extra, which ships, does not take it.
 dev = ["pytest>=8.0", "jsonschema>=4.18,<5", "duckdb==1.5.5", "httpx2", "pypdf==7.2.0",
-       "context-runtime[agents] @ git+https://github.com/redevops-io/context-runtime.git@v0.7.1 ; python_version >= '3.12'"]
+       "context-runtime[agents] @ git+https://github.com/redevops-io/context-runtime.git@v0.7.2 ; python_version >= '3.12'"]
 # Durable event-store backends (the event log is also the audit log). Optional: the default
 # store is zero-dependency in-memory/JSONL. See agentic_os.mission.event_backends.
 # Text extraction from the PDFs a person registers as documents (agentic_os.knowledge). Pure Python, BSD-3-Clause, no dependencies on Python 3.12. Pinned to the
@@ -72,7 +72,7 @@ connectors = ["redevops-connectors @ git+https://github.com/redevops-io/redevops
 # is not installed and not shipped; context_runtime.contracts does not import it (context-runtime 0.7.1).
 projects = [
     "redevops-connectors @ git+https://github.com/redevops-io/redevops-connectors.git@v0.1.1",
-    "context-runtime @ git+https://github.com/redevops-io/context-runtime.git@v0.7.1 ; python_version >= '3.12'",
+    "context-runtime @ git+https://github.com/redevops-io/context-runtime.git@v0.7.2 ; python_version >= '3.12'",
 ]
 # Per-app extras. The base install is already minimal — the connector plugin is stdlib-only
 # (urllib), so an app extra is about *selecting/enabling* an app, not shrinking a download.

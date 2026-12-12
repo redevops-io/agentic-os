@@ -71,7 +71,7 @@ def test_pyproject_git_dependencies_are_tag_pinned_not_branch_pinned():
     # the converged trunk follows origin/main's first-party pins (the RC line's v0.3.4 / v0.1.0 are superseded; packaging/PINS.md)
     assert "runtime-contracts.git@v0.3.20" in text
     assert "discovery-runtime.git@v0.1.31" in text
-    assert "context-runtime.git@v0.7.1" in text
+    assert "context-runtime.git@v0.7.2" in text
     assert "knowledge-frontier.git@v0.2.1" in text
     assert "redevops-connectors.git@v0.1.1" in text
     assert "redevops-connectors.git@main" not in (ROOT / "pyproject.toml").read_text()
@@ -86,9 +86,9 @@ def test_git_pins_record_tag_object_and_commit():
     assert pins["discovery-runtime"]["tag"] == "v0.1.31"
     assert pins["discovery-runtime"]["tag_object"] == "ed663fb867581357507ee3e834411fe56e54668f"
     assert pins["discovery-runtime"]["commit"] == "619f607980747425598deac0d7542f6e9514a230"
-    assert pins["context-runtime"]["tag"] == "v0.7.1" and not pins["context-runtime"].get("unreleased")
-    assert pins["context-runtime"]["tag_object"] == "0ed4c5c062eecce0729ab203ba4ac3b196f5c5de"
-    assert pins["context-runtime"]["commit"] == "a5169ba8935ed84128e1164a1125f61d116e9722"
+    assert pins["context-runtime"]["tag"] == "v0.7.2" and not pins["context-runtime"].get("unreleased")
+    assert pins["context-runtime"]["tag_object"] == "fc873d144fa6011c19c5d4b62af6a36d8e94106b"
+    assert pins["context-runtime"]["commit"] == "120752618673e209ceeb1ce3e746cd7c8cecc048"
     assert pins["knowledge-frontier"]["commit"].startswith("ed224d73")
     assert pins["runtime-contracts"]["committed_build_dirs"] == []     # v0.3.20 (like v0.3.14) carries no stale build/lib
     for p in pins.values():
