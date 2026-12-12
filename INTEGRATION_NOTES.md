@@ -69,3 +69,13 @@ shopify 61; xero 60; hubspot 53; business central 30; excel 28; graph/microsoft 
 Cannot be shown by this: any behaviour against a real provider (every adapter and provider is fixture/fake-verified), LibreOffice recalculation (`soffice` is not installed: one Excel test skipped),
 live ERPNext (two tests skipped), the 3 governed-MCP tests that need the real stdio/http client, a full 910-file run of the suite (a full run was abandoned at about 9% because of its length;
 only the affected files were run), and the connectors-dependent tests on the baseline (its venv has no `redevops-connectors`, so they skip there).
+
+## HubSpot user-level authorization (2026-12-12)
+
+New in `agentic_os/integrations/business/`: `hubspot_authz.py` (authorization mode x workload gate, effective principal), `hubspot_principal_store.py`
+(principal-scoped cache/context/derived/receipts), `hubspot_lifecycle.py` (disconnect journal and deletion receipt), `hubspot_wiring.py` (glue to the
+connectors OAuth client; optional import). Changed: `deal_to_cash_run.py`, `deal_to_cash_journal.py` (principal, mode and agent recorded),
+`governed_mcp/bridge.py` (additive: `CallContext.agent`, `McpReceipt.agent`, `principal_bound` servers). The pinned `data_use.py` was not touched; the
+principal and mode ride in label `via` hops. Requires the connectors change that adds `providers/hubspot_auth.py` and `hubspot_fake.py` (redevops-connectors PR #30). Registry:
+HubSpot rows unchanged (`commercial_eligibility` UNKNOWN, `oauth_qualification` / `minimum_scope_qualification` NOT_QUALIFIED); only comments in
+`connector_capabilities.yaml` and `provider_data_use.yaml` changed. Tests: `tests/test_hubspot_user_level_auth.py` (skips without that connectors change).

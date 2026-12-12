@@ -71,6 +71,9 @@ class WriteRecord:
     attempts: int = 1
     contended: int = 0                       # claims by other attempts that were refused while this one was open
     resolved_by: str = ""
+    principal: str = ""                      # the person the write was made for (ids only); "" for a write made before authorization modes existed
+    mode: str = ""                           # HubSpot authorization mode ("USER_LEVEL_OAUTH" ...)
+    agent: str = ""                          # the agent acting for the person, if any
     history: List[str] = field(default_factory=list)
 
     @property
@@ -80,7 +83,8 @@ class WriteRecord:
     def summary(self) -> dict:
         return {"key": self.key, "capability": self.capability, "state": self.state, "provider_ref": self.provider_ref,
                 "reason": self.reason, "attempts": self.attempts, "approver": self.approver, "decision_id": self.decision_id,
-                "content_digest": self.content_digest, "sent_at": self.sent_at or None, "resolved_by": self.resolved_by or None}
+                "content_digest": self.content_digest, "sent_at": self.sent_at or None, "resolved_by": self.resolved_by or None,
+                "principal": self.principal, "mode": self.mode, "agent": self.agent}
 
 
 class DealToCashJournal:
@@ -130,7 +134,8 @@ class DealToCashJournal:
             self._recs[key] = WriteRecord(
                 key=key, attempt=p["attempt"], proposal_id=p.get("proposal_id", ""), capability=p.get("capability", ""), provider=p.get("provider", ""),
                 kind=p.get("kind", ""), deal_ref=p.get("deal_ref", ""), content_digest=p.get("content_digest", ""), approver=p.get("approver", ""),
-                decision_id=p.get("decision_id", ""), planned_at=p.get("at", 0.0), attempts=n, history=[PLANNED])
+                decision_id=p.get("decision_id", ""), planned_at=p.get("at", 0.0), attempts=n, principal=p.get("principal", ""), mode=p.get("mode", ""),
+                agent=p.get("agent", ""), history=[PLANNED])
             return
         if rec is None or (kind in ("sent", "outcome", "readback", "abandoned") and p.get("attempt") != rec.attempt):
             return                                     # an event of an attempt this log did not accept: ignored, never invented
@@ -179,12 +184,12 @@ class DealToCashJournal:
 
     # ── writing ───────────────────────────────────────────────────────────────
     def claim(self, key: str, *, proposal_id: str, capability: str, provider: str, kind: str, deal_ref: str, content_digest: str,
-              approver: str, decision_id: str) -> Optional[str]:
+              approver: str, decision_id: str, principal: str = "", mode: str = "", agent: str = "") -> Optional[str]:
         """Plan an attempt. Returns its attempt id, or ``None`` when another attempt holds the key (open, or claimed a moment ago)."""
         attempt = uuid.uuid4().hex[:16]
         self._append("planned", {"key": key, "attempt": attempt, "proposal_id": proposal_id, "capability": capability, "provider": provider,
                                  "kind": kind, "deal_ref": deal_ref, "content_digest": content_digest, "approver": approver,
-                                 "decision_id": decision_id, "at": self._clock()})
+                                 "decision_id": decision_id, "principal": principal, "mode": mode, "agent": agent, "at": self._clock()})
         with self._lock:
             rec = self._recs.get(key)
             return attempt if rec is not None and rec.attempt == attempt else None

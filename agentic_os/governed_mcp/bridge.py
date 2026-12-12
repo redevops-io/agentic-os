@@ -53,6 +53,7 @@ class CallContext:
     idempotency_key: str = ""
     approval_ref: str = ""
     uses: Optional[FrozenSet[DataUse]] = None
+    agent: str = ""                        # the agent acting for ``subject`` (the gateway principal's client id); recorded, never a credential
 
 
 @dataclass(frozen=True)
@@ -81,6 +82,7 @@ class McpReceipt:
     integration_receipt: str = ""
     recovered: bool = False
     at: float = 0.0
+    agent: str = ""                    # the agent that acted for ``subject`` (the effective principal is the pair); "" when none was stated
 
     def to_dict(self) -> dict:
         d = dict(self.__dict__)
@@ -157,6 +159,12 @@ class DiscoveryReport:
     error: str = ""
 
 
+def _agent_of(principal: Any) -> str:
+    """The agent acting for the person: the gateway principal's client id, unless it is the contract's placeholder."""
+    cid = str(getattr(principal, "client_id", "") or "")
+    return "" if cid in ("", "unknown-client") else cid
+
+
 def _plain(arguments: Any) -> dict:
     if not isinstance(arguments, Mapping):
         raise ValueError("arguments must be an object")
@@ -222,7 +230,8 @@ class GovernedMcpBridge:
                  native_verifiers: Optional[Mapping[str, Callable[[Mapping[str, Any], Mapping[str, Any]], Optional[Mapping[str, Any]]]]] = None,
                  return_uses: FrozenSet[DataUse] = GATEWAY_RETURN_USES, clock: Callable[[], float] = time.time,
                  recovery_grace_s: float = 30.0, gate: Any = None, conditions: Iterable[str] = (),
-                 journal_key: Optional[bytes] = None) -> None:
+                 journal_key: Optional[bytes] = None, principal_bound: Iterable[str] = (),
+                 principal_transport: Optional[Callable[[str, str, str], Optional[McpTransport]]] = None) -> None:
         missing = set(config.servers) - set(transports)
         if missing:
             raise ValueError(f"no transport for server(s) {sorted(missing)}")
@@ -233,6 +242,14 @@ class GovernedMcpBridge:
         self._clock = clock
         self._return_uses = frozenset(return_uses)
         self._grace = recovery_grace_s
+        # Servers whose every data call must carry the CALLING PERSON'S credential (a user-level OAuth app, e.g. HubSpot). For such a server the shared
+        # transport is used for discovery and pin checks only; a call, a read-back or a recovery read goes through ``principal_transport(server, tenant,
+        # subject)``, and when that returns nothing the call is refused. There is no fall-back to the shared transport or to any other person's.
+        self._principal_bound = frozenset(principal_bound)
+        self._principal_transport = principal_transport
+        unknown = self._principal_bound - set(config.servers)
+        if unknown:
+            raise ValueError(f"principal_bound names unknown server(s) {sorted(unknown)}")
         self._journal_key = journal_key       # HMAC key (held by the deployment) for the fingerprints of approved values in the journal's read-back plans
         self._lock = threading.RLock()
         self._inflight: set = set()
@@ -384,7 +401,8 @@ class GovernedMcpBridge:
     def _handler(self, server: str, tool: str) -> Callable[[GatewayRequest, object], HandlerResult]:
         def handler(request: GatewayRequest, envelope: object) -> HandlerResult:
             ctx = CallContext(tenant=request.principal.tenant, subject=request.principal.subject, workspace=request.principal.effective_workspace,
-                              request_id=request.request_id, idempotency_key=request.idempotency_key or "", uses=self._return_uses)
+                              request_id=request.request_id, idempotency_key=request.idempotency_key or "", uses=self._return_uses,
+                              agent=_agent_of(request.principal))
             return self.execute(server, tool, dict(request.arguments), ctx).as_handler_result(self.decl(server, tool))
         return handler
 
@@ -416,7 +434,7 @@ class GovernedMcpBridge:
         cap = self.capability_name(server, tool)
         uses = frozenset(ctx.uses) if ctx.uses is not None else DEFAULT_USES
         base = dict(call_id=call_id, capability=cap, server=server, tool=tool, subject=ctx.subject, tenant=ctx.tenant, request_id=ctx.request_id,
-                    approval_ref=ctx.approval_ref)
+                    approval_ref=ctx.approval_ref, agent=ctx.agent)
         try:
             args = _plain(arguments)
             if "idempotency_key" in args and "idempotency_key" not in ((st.contract.input_schema.get("properties") or {}) if st and st.contract else {}):
@@ -464,6 +482,13 @@ class GovernedMcpBridge:
             open_call = self.journal.open_for(dedupe)
             if open_call is not None:
                 return refuse("mcp_earlier_call_unresolved", f"earlier_call_open:{open_call.call_id}:{open_call.state}", policy=pol)
+        # 5. a principal-bound server is called with the calling person's credential or not at all
+        transport = self._transports[server]
+        if server in self._principal_bound:
+            transport = self._bound_transport(server, ctx.tenant, ctx.subject)
+            if transport is None:
+                return refuse("mcp_principal_credential_unavailable", "principal_credential_unavailable: this server is called as the person, and no credential "
+                              "for them is available; no shared or other credential is used", policy=pol)
         # 6. record, then send. From the moment `sent` is written, an unanswered call is UNCERTAIN, never "failed".
         timeout = decl.timeout_s or self.config.servers[server].timeout_s
         try:
@@ -477,7 +502,7 @@ class GovernedMcpBridge:
             #    before the request goes out: one list on the same connection, then the call, with nothing but the transport in between. (MCP has no
             #    conditional call, so a server that swaps its definition inside that one round trip is still only caught on the next call.)
             if decl.checks_pin_before_call:
-                live = self._live_hash(server, tool)
+                live = self._live_hash(server, tool, transport)
                 if live != pinned:
                     with self._lock:
                         self._state[(server, tool)] = ToolState(CHANGED if live else MISSING, "changed before the call", st.contract, live or "")
@@ -486,7 +511,7 @@ class GovernedMcpBridge:
                     rcpt = self._finish(call_id, base, "FAILED", "not_applicable", "schema_changed_before_call", pinned, args_sha, policy=pol)
                     return ExecutionResult("refused", call_id, rcpt, error="mcp_schema_changed")
             try:
-                raw = self._transports[server].call_tool(tool, args, timeout=timeout)
+                raw = transport.call_tool(tool, args, timeout=timeout)
             except McpCallError as e:
                 return self._after_failure(call_id, base, decl, pinned, args_sha, pol, e)
             except Exception as e:  # noqa: BLE001 - an unclassified failure after the send: the outcome is unknown
@@ -496,9 +521,18 @@ class GovernedMcpBridge:
                 self._inflight.discard(call_id)
         return self._after_answer(call_id, base, decl, st.contract, pinned, args, args_sha, pol, raw, started, ctx)
 
-    def _live_hash(self, server: str, tool: str) -> str:
+    def _bound_transport(self, server: str, tenant: str, subject: str) -> Optional[McpTransport]:
+        """The transport that carries ``subject``'s own credential for a principal-bound server, or None. Never the shared transport."""
+        if not (tenant and subject) or self._principal_transport is None:
+            return None
         try:
-            tools = [t for t in self._transports[server].discover().tools if str(t.get("name") or "") == tool]
+            return self._principal_transport(server, tenant, subject)
+        except Exception:  # noqa: BLE001 - an error resolving the person's credential is "no credential", not a reason to use another
+            return None
+
+    def _live_hash(self, server: str, tool: str, transport: Optional[McpTransport] = None) -> str:
+        try:
+            tools = [t for t in (transport or self._transports[server]).discover().tools if str(t.get("name") or "") == tool]
         except Exception:  # noqa: BLE001
             return ""
         return schema_hash(tools[0]) if len(tools) == 1 else ""
@@ -578,7 +612,7 @@ class GovernedMcpBridge:
                                error=(f"mcp_outcome_uncertain call_id={call_id}" if is_error else f"mcp_unverified call_id={call_id}"))
 
     # ── read-back ─────────────────────────────────────────────────────────────
-    def _observer(self, plan: Mapping[str, Any], server: str) -> Tuple[Callable[[], Optional[Mapping[str, Any]]], str]:
+    def _observer(self, plan: Mapping[str, Any], server: str, tenant: str = "", subject: str = "") -> Tuple[Callable[[], Optional[Mapping[str, Any]]], str]:
         if plan.get("native"):
             fn = self._native.get(plan["native"])
             if fn is None:
@@ -589,10 +623,10 @@ class GovernedMcpBridge:
         indep = "other_server" if target != server else "same_server_read_tool"
 
         def observe() -> Optional[Mapping[str, Any]]:
-            return self._read(target, tool, plan.get("lookup_args") or {})
+            return self._read(target, tool, plan.get("lookup_args") or {}, tenant, subject)
         return observe, indep
 
-    def _read(self, server: str, tool: str, args: Mapping[str, Any]) -> Optional[Mapping[str, Any]]:
+    def _read(self, server: str, tool: str, args: Mapping[str, Any], tenant: str = "", subject: str = "") -> Optional[Mapping[str, Any]]:
         """A declared READ tool called for a read-back: it must be ready and its provider policy must permit operational use."""
         st = self._state.get((server, tool))
         decl = self.decl(server, tool)
@@ -602,7 +636,12 @@ class GovernedMcpBridge:
             raise PermissionError("policy_denied")
         if schemas.problems(st.contract.input_schema, args) or schemas.problems(decl.arguments_overlay, args):
             raise ValueError("invalid read-back arguments")
-        raw = self._transports[server].call_tool(tool, dict(args), timeout=decl.timeout_s or self.config.servers[server].timeout_s)
+        transport = self._transports[server]
+        if server in self._principal_bound:                                  # the read-back is the person's read too, with the person's credential
+            transport = self._bound_transport(server, tenant, subject)
+            if transport is None:
+                raise PermissionError("no credential for the calling person; read-back is not attempted with another")
+        raw = transport.call_tool(tool, dict(args), timeout=decl.timeout_s or self.config.servers[server].timeout_s)
         if raw.get("isError"):
             raise RuntimeError("read tool reported an error")               # "could not read" is never "absent"
         data = RB.structured(raw)
@@ -612,19 +651,20 @@ class GovernedMcpBridge:
         if not plan:
             return RB.ReadBackResult(RB.UNREADABLE, 0, detail="no read-back plan")
         try:
-            observe, independence = self._observer(plan, base["server"])
+            observe, independence = self._observer(plan, base["server"], base.get("tenant", ""), base.get("subject", ""))
         except Exception:  # noqa: BLE001
             return RB.ReadBackResult(RB.UNREADABLE, 0, detail="the verifier is not available")
         return RB.run_read_back(plan, observe, call_id=call_id, capability=base["capability"], independence=independence, key=self._journal_key)
 
     # ── receipts ──────────────────────────────────────────────────────────────
     def _receipt(self, *, call_id, capability, server, tool, subject, tenant, request_id, approval_ref, status, verification, reason, schema_hash,
-                 args_sha256, result_sha256="", flags=(), independence="", policy=None, provenance=None, integration_receipt="", recovered=False) -> McpReceipt:
+                 args_sha256, result_sha256="", flags=(), independence="", policy=None, provenance=None, integration_receipt="", recovered=False,
+                 agent="") -> McpReceipt:
         return McpReceipt(receipt_id="rcpt_" + uuid.uuid4().hex[:12], call_id=call_id, capability=capability, server=server, tool=tool, status=status,
                           verification=verification, reason=reason, schema_hash=schema_hash, args_sha256=args_sha256, result_sha256=result_sha256,
                           flags=tuple(flags), independence=independence, request_id=request_id, subject=subject, tenant=tenant,
                           approval_ref=approval_ref, policy=policy or {}, provenance=provenance or {}, integration_receipt=integration_receipt,
-                          recovered=recovered, at=self._clock())
+                          recovered=recovered, at=self._clock(), agent=agent)
 
     def _finish(self, call_id: str, base: Mapping[str, Any], status: str, verification: str, reason: str, schema_hash_: str, args_sha: str,
                 **kw: Any) -> McpReceipt:

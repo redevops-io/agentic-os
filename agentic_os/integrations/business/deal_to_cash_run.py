@@ -44,6 +44,8 @@ from .deal_to_cash_journal import (  # noqa: E402
 from .deal_to_cash import (
     KIND_DEAL_UPDATE, KIND_INVOICE_DRAFT, KIND_NOTE, KIND_TASK, Deal, DealFinding, InvoiceRecord, ProposalConfig,
     WritebackProposal, followups_for_overdue, propose_writebacks, reconcile_deals)
+from .hubspot_authz import HubSpotAuthorizationDenied
+from .hubspot_principal_store import KIND_EVIDENCE, KIND_RECEIPT, PrincipalTag, minimal_receipt
 from .normalize import normalize
 from .receipts import VerificationState, to_action_receipt
 
@@ -106,10 +108,15 @@ class DataUseContext:
     gate: DataUseGate
     customer_authorised: bool = False
     extra_conditions: FrozenSet[str] = frozenset()
+    #: a ``hubspot_authz.HubSpotAccess``. When present it DECIDES ``customer_authorised_connection`` (the flag above is ignored): the condition is attested
+    #: only while that connection, workload and principal are authorized (and the connection is not being disconnected), and the source and the
+    #: executor read and write through the access's own adapter, as the principal it names.
+    authorization: Any = None
 
     def conditions(self, *, human_approved: bool = False) -> FrozenSet[str]:
         c = {"application_purpose_only", "internal_business_purpose_only"} | set(self.extra_conditions)
-        if self.customer_authorised:
+        attested = self.authorization.customer_authorised if self.authorization is not None else self.customer_authorised
+        if attested:
             c.add("customer_authorised_connection")
         if human_approved:
             c.add("human_approved")
@@ -123,16 +130,25 @@ class EvidenceBundle:
     tags: Tuple[Tagged, ...] = ()               # one label per read: what the derived findings and proposals inherit
     notes: Tuple[str, ...] = ()                 # honest caveats: truncated search, payments scope missing, no currency ...
     calls: int = 0
+    identity: Mapping[str, str] = field(default_factory=dict)   # who this was read as (principal, agent, mode, connection: ids only); {} for a legacy read
 
     def extend(self, other: "EvidenceBundle") -> "EvidenceBundle":
         """Add evidence from another system (e.g. the billing provider's invoices and payments, tagged by the caller)."""
-        return EvidenceBundle(self.objects + other.objects, self.tags + other.tags, self.notes + other.notes, self.calls + other.calls)
+        return EvidenceBundle(self.objects + other.objects, self.tags + other.tags, self.notes + other.notes, self.calls + other.calls, dict(self.identity))
 
 
 class HubSpotDealSource:
     def __init__(self, adapter: Any, ctx: DataUseContext, *, default_currency: str = "", allow_unverified: Iterable[str] = (),
-                 max_deals: int = 500) -> None:
-        self._a, self._ctx = adapter, ctx
+                 max_deals: int = 500, cache: bool = False) -> None:
+        """With ``ctx.authorization`` (a ``HubSpotAccess``) every call is authorized first, is made through the access's adapter (pass ``adapter=None`` or
+        that same adapter) and must report the identity it acted as; ``cache=True`` also holds the read in the access's principal-scoped store and serves it
+        only to the principal it was read for (or one with provable equal-or-greater access)."""
+        self._access = getattr(ctx, "authorization", None)
+        if self._access is not None:
+            if adapter is not None and adapter is not self._access.adapter:
+                raise ValueError("a source with an authorization reads through that authorization's own adapter, not another one")
+            adapter = self._access.adapter
+        self._a, self._ctx, self._cache = adapter, ctx, bool(cache)
         self._default_currency = default_currency
         self._allow = frozenset(allow_unverified)
         self._max = max_deals
@@ -142,16 +158,40 @@ class HubSpotDealSource:
         cap = connector_capability(PROVIDER, capability)
         if not cap.permitted(opted_in=capability in self._allow):
             raise CapabilityNotUsable(f"{PROVIDER}.{capability}: {cap.why_not_permitted()}")
+        if self._access is not None:
+            self._access.require()                      # the authorization mode / workload / principal rule, with its own clear reason, BEFORE the data-use gate
         self._ctx.gate.require(self._ctx.gate.check_invoke(PROVIDER, capability, channel=CHANNEL, conditions=self._ctx.conditions(),
                                                             point=f"deal-to-cash:read:{capability}"))
         self._calls += 1
         res = self._a.execute(capability, dict(request), None)
         if not getattr(res, "ok", False):
+            data = getattr(res, "data", {}) or {}
             raise SourceError(f"{capability}: {getattr(res, 'error', 'failed')}", retryable=bool(getattr(res, "retryable", False)),
-                              missing_scopes=tuple((getattr(res, "data", {}) or {}).get("missing_scopes", ())))
+                              missing_scopes=tuple(data.get("missing_scopes", ())), authorization_denied=str(data.get("authorization_denied", "")))
+        if self._access is not None:
+            self._access.verify_result(res)             # the call was made as the person and in the mode that were authorized, or it is refused
         return res
 
+    def _tag_hops(self) -> Tuple[str, ...]:
+        a = self._access
+        return () if a is None else (f"principal:{a.principal.id}", f"authmode:{a.connection.authorization_mode}")
+
     def fetch(self, *, close_date_from: str, close_date_to: str, pipeline: str = "") -> EvidenceBundle:
+        cache_key = f"deal-to-cash:{close_date_from}:{close_date_to}:{pipeline}"
+        reader = None
+        if self._access is not None:
+            self._access.require()                      # a connection being disconnected serves nothing, not even from the cache
+            if self._cache and self._access.store is not None:
+                reader = PrincipalTag.of(self._access.connection, self._access.principal)
+                hit = self._access.store.get(KIND_EVIDENCE, cache_key, reader)
+                if hit is not None:
+                    return EvidenceBundle(hit.objects, hit.tags, hit.notes + ("served from this principal's own cache: no HubSpot call was made",), 0, dict(hit.identity))
+        bundle = self._fetch(close_date_from=close_date_from, close_date_to=close_date_to, pipeline=pipeline)
+        if reader is not None:
+            self._access.store.put(KIND_EVIDENCE, cache_key, bundle, reader, label=bundle.tags[0] if bundle.tags else None, conditions=self._ctx.conditions())
+        return bundle
+
+    def _fetch(self, *, close_date_from: str, close_date_to: str, pipeline: str = "") -> EvidenceBundle:
         notes: List[str] = []
         tags: List[Tagged] = []
         objects: List[BusinessObject] = []
@@ -179,14 +219,28 @@ class HubSpotDealSource:
         company_ids = sorted({c for p in deal_payloads for c in p["associations"].get("companies", [])})
         contacts: Dict[str, Contact] = {}
         if contact_ids:
-            for row in self._run("crm.contact.read", {"contact_ids": contact_ids}).data["results"]:
+            try:
+                rows = self._run("crm.contact.read", {"contact_ids": contact_ids}).data["results"]
+            except SourceError as e:
+                if not e.authorization_denied:
+                    raise
+                rows = []                               # this person may not read those contacts: omitted and said so, never read with another credential
+                notes.append(f"contacts were not read: HubSpot refused this user ({e.authorization_denied}); the findings below do not use them")
+            for row in rows:
                 o = normalize(PROVIDER, row, object_type="contact", provider_ref=row["id"])
                 if o is not None:
                     contacts[row["id"]] = o
                     objects.append(o)
         companies: Dict[str, str] = {}
         if company_ids:
-            for row in self._run("crm.company.read", {"company_ids": company_ids}).data["results"]:
+            try:
+                crows = self._run("crm.company.read", {"company_ids": company_ids}).data["results"]
+            except SourceError as e:
+                if not e.authorization_denied:
+                    raise
+                crows = []
+                notes.append(f"companies were not read: HubSpot refused this user ({e.authorization_denied}); the findings below do not use them")
+            for row in crows:
                 companies[row["id"]] = str((row.get("properties") or {}).get("name", ""))
 
         deal_objs: List[Deal] = []
@@ -233,8 +287,9 @@ class HubSpotDealSource:
                         objects.append(pay)
 
         # one label for the whole read: derived data inherits it (and HubSpot's restrictions) wherever it goes next
-        tags.append(gate.tag(PROVIDER, "crm.deal.read", tuple(o.digest() for o in objects), channel=CHANNEL))
-        return EvidenceBundle(tuple(objects), tuple(tags), tuple(notes), self._calls)
+        tags.append(gate.tag(PROVIDER, "crm.deal.read", tuple(o.digest() for o in objects), channel=CHANNEL, via=self._tag_hops()))
+        ident = self._access.identity_record() if self._access is not None else {}
+        return EvidenceBundle(tuple(objects), tuple(tags), tuple(notes), self._calls, ident)
 
     def preflight(self) -> Tuple[str, ...]:
         """The write-back properties that do NOT exist on the deal object (empty when all do). Needs ``crm.schemas.deals.read``."""
@@ -246,9 +301,11 @@ class HubSpotDealSource:
 
 
 class SourceError(RuntimeError):
-    def __init__(self, message: str, *, retryable: bool = False, missing_scopes: Tuple[str, ...] = ()) -> None:
+    def __init__(self, message: str, *, retryable: bool = False, missing_scopes: Tuple[str, ...] = (), authorization_denied: str = "") -> None:
         super().__init__(message)
         self.retryable, self.missing_scopes = retryable, missing_scopes
+        #: "unauthorized" | "insufficient_scope" | "forbidden" | "authorization_unavailable": HubSpot (or the authorization) refused THIS credential. Final for it.
+        self.authorization_denied = authorization_denied
 
 
 class CapabilityNotUsable(RuntimeError):
@@ -267,6 +324,8 @@ REFUSED_DATA_USE = "REFUSED_DATA_USE"
 RECOVERED_VERIFIED = "RECOVERED_VERIFIED"        # an earlier attempt's write was not confirmed; a read-back found it, as intended. Nothing was sent now
 OUTCOME_UNCERTAIN = "OUTCOME_UNCERTAIN"          # the write was sent and no usable answer came back; it may exist. Not repeated; see the journal
 REFUSED_UNRESOLVED = "REFUSED_UNRESOLVED"        # an earlier attempt is open (uncertain, held or refuted): refused until a read-back or a person settles it
+REFUSED_AUTHORIZATION = "REFUSED_AUTHORIZATION"  # the connection's authorization mode / workload / principal does not permit this use (see ``error``)
+REFUSED_PRINCIPAL = "REFUSED_PRINCIPAL"          # the journal holds this key for another principal: nothing is said about it and nothing is sent
 
 
 @dataclass(frozen=True)
@@ -281,6 +340,7 @@ class WritebackOutcome:
     retryable: bool = False
     data_use_codes: Tuple[str, ...] = ()
     receipt: Optional[object] = None             # projects.contracts.ActionReceipt
+    identity: Mapping[str, str] = field(default_factory=dict)   # who the call was made as (the person, the agent, the mode, the connection): ids only
 
     @property
     def done(self) -> bool:
@@ -288,9 +348,12 @@ class WritebackOutcome:
 
     def minimised(self) -> dict:
         """What may be kept: ids, a digest-free verdict, no field values."""
-        return {"proposal_id": self.proposal_id, "capability": self.capability, "status": self.status,
-                "provider_object_id": self.provider_object_id, "verification": self.verification.value,
-                "mismatch_fields": [m.split(":", 1)[0] for m in self.mismatches], "data_use": list(self.data_use_codes)}
+        out = {"proposal_id": self.proposal_id, "capability": self.capability, "status": self.status,
+               "provider_object_id": self.provider_object_id, "verification": self.verification.value,
+               "mismatch_fields": [m.split(":", 1)[0] for m in self.mismatches], "data_use": list(self.data_use_codes)}
+        if self.identity:
+            out["identity"] = dict(self.identity)
+        return out
 
 
 class DealToCashExecutor:
@@ -302,6 +365,7 @@ class DealToCashExecutor:
         honoured (and still written on a verified write). ``quiet_period_s``: how long after ``sent`` a completed lookup that finds nothing
         is NOT yet taken as proof that the write did not happen (a request that timed out client-side may still be applied)."""
         self._reg, self._ctx = registry, ctx
+        self._access = getattr(ctx, "authorization", None)       # a HubSpotAccess: when present, the write is authorized, made and attributed as that principal
         self._tags = tuple(evidence_tags)
         self._store = store if store is not None else InMemoryIdempotencyStore()
         self._allow = frozenset(allow_unverified)
@@ -323,13 +387,22 @@ class DealToCashExecutor:
                 or approval.content_digest != proposal.content_digest()):
             return WritebackOutcome(pid, cap, REFUSED_NO_APPROVAL, error="no approval for this exact content (an edited proposal needs a new approval)")
 
+        # 1b. the authorization: this connection, this workload, this person (and the agent acting for them). A refusal says why and sends nothing.
+        ident: Dict[str, str] = {}
+        if self._access is not None:
+            decision = self._access.authorize()
+            if not decision.allowed:
+                return WritebackOutcome(pid, cap, REFUSED_AUTHORIZATION, error=f"[{decision.code}] {decision.reason}",
+                                        identity=self._access.identity_record())
+            ident = self._access.identity_record()
+
         # 2. the capability may be used (VERIFIED by default; AVAILABLE_UNVERIFIED only when opted in; never UNKNOWN/UNSUPPORTED/POLICY_BLOCKED)
         status = connector_capability(proposal.provider, cap)
         if not status.permitted(opted_in=cap in self._allow):
-            return WritebackOutcome(pid, cap, REFUSED_CAPABILITY, error=f"{proposal.provider}.{cap}: {status.why_not_permitted()}")
-        adapter = self._reg.get(proposal.provider)
+            return WritebackOutcome(pid, cap, REFUSED_CAPABILITY, error=f"{proposal.provider}.{cap}: {status.why_not_permitted()}", identity=ident)
+        adapter = self._access.adapter if self._access is not None else self._reg.get(proposal.provider)
         if adapter is None:
-            return WritebackOutcome(pid, cap, FAILED, error="no adapter registered for the provider")
+            return WritebackOutcome(pid, cap, FAILED, error="no adapter registered for the provider", identity=ident)
 
         # 3. provider data-use: the call, then the write into the customer's own system (labels travel; learning is not on this path)
         gate = self._ctx.gate
@@ -343,21 +416,29 @@ class DealToCashExecutor:
         codes.append(d2.code)
         if not (d1.allowed and d2.allowed):
             denied = d1 if not d1.allowed else d2
-            return WritebackOutcome(pid, cap, REFUSED_DATA_USE, error=denied.reason, data_use_codes=tuple(codes))
+            return WritebackOutcome(pid, cap, REFUSED_DATA_USE, error=denied.reason, data_use_codes=tuple(codes), identity=ident)
 
         key = proposal.idempotency_key
         codes_t = tuple(codes)
 
         def outcome(status: str, ref: str = "", *, verification: VerificationState = VerificationState.NOT_APPLICABLE, problems: Sequence[str] = (),
                     error: str = "", retryable: bool = False, receipt: Optional[object] = None) -> WritebackOutcome:
-            return WritebackOutcome(pid, cap, status, provider_object_id=ref, verification=verification, mismatches=tuple(problems), error=error,
-                                    retryable=retryable, data_use_codes=codes_t, receipt=receipt)
+            out = WritebackOutcome(pid, cap, status, provider_object_id=ref, verification=verification, mismatches=tuple(problems), error=error,
+                                   retryable=retryable, data_use_codes=codes_t, receipt=receipt, identity=ident)
+            self._keep_receipt(out)
+            return out
 
         # 4. idempotency: one execution per key, from the durable journal (and the older key -> reference store)
         try:
             rec = self._journal.get(key)
         except Exception:  # noqa: BLE001 - an unreadable journal must never become "nothing was sent"
             return outcome(FAILED, error="the execution journal could not be read: nothing was sent")
+        if self._access is not None:
+            holder = rec.principal if rec is not None else ""
+            if (rec is not None and holder != self._access.principal.id) or (rec is None and self._store.get(key)):
+                # a record of this key made for someone else (or one whose owner cannot be established) is not served to this principal: replaying it would
+                # tell them that an object exists which they may not be able to see, and would act on another person's authority
+                return outcome(REFUSED_PRINCIPAL, error="this write is held under another principal (or one that cannot be established): nothing was sent")
         if rec is not None and rec.content_digest and rec.content_digest != proposal.content_digest():
             return outcome(REFUSED_UNRESOLVED, error="the journal holds this key for different content: nothing was sent")
         prior = (rec.provider_ref if rec is not None and rec.state == J_VERIFIED else "") or self._store.get(key) or ""
@@ -376,7 +457,8 @@ class DealToCashExecutor:
         try:
             attempt = self._journal.claim(key, proposal_id=pid, capability=cap, provider=proposal.provider, kind=proposal.kind,
                                           deal_ref=proposal.deal_ref, content_digest=proposal.content_digest(), approver=approval.approver,
-                                          decision_id=approval.decision_id)
+                                          decision_id=approval.decision_id, principal=ident.get("principal", ""), mode=ident.get("mode", ""),
+                                          agent=ident.get("agent", ""))
             if attempt is None:
                 return outcome(REFUSED_UNRESOLVED, error="another attempt holds this key (in flight or unresolved): nothing was sent")
             self._journal.sent(key, attempt)
@@ -394,6 +476,11 @@ class DealToCashExecutor:
             self._journal.outcome(key, attempt, "failed", reason=err)
             rec_, _ = to_action_receipt(capability=cap, provider=proposal.provider, ok=False, decision_id=approval.decision_id, error=err)
             return outcome(FAILED, error=err, retryable=bool(getattr(res, "retryable", False)), receipt=rec_)
+        if self._access is not None:
+            try:
+                self._access.verify_result(res)
+            except HubSpotAuthorizationDenied as e:       # the write was made as someone other than the person authorized: it MAY exist; never repeated
+                return self._uncertain(proposal, approval, adapter, key, attempt, f"identity check failed: {e.decision.reason}", outcome)
         ref = str(getattr(res, "provider_object_id", ""))
         self._journal.outcome(key, attempt, "returned", provider_ref=ref)
 
@@ -419,6 +506,14 @@ class DealToCashExecutor:
         else:
             st = REFUTED if reconciled is False else EXECUTED_HELD
         return outcome(st, ref, verification=verification, problems=problems, receipt=receipt)
+
+    def _keep_receipt(self, out: WritebackOutcome) -> None:
+        """Hold the minimal receipt (ids, digests, verdict, identity) in the access's principal-scoped store: it tells a reader that an object exists, so
+        it is served only to the principal it was made for (or one with provable equal-or-greater access)."""
+        a = self._access
+        if a is None or a.store is None or not out.identity:
+            return
+        a.store.put(KIND_RECEIPT, out.proposal_id, minimal_receipt(out, out.identity), PrincipalTag.of(a.connection, a.principal))
 
     # ── recovery ────────────────────────────────────────────────────────────────────────────────────────
     def _uncertain(self, proposal: WritebackProposal, approval: Approval, adapter: Any, key: str, attempt: str, why: str, outcome) -> WritebackOutcome:

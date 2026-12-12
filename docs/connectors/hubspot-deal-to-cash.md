@@ -74,6 +74,57 @@ Two paths, same bearer token on every call:
 Never paste a token into a prompt, log or ticket. Tokens are resolved by reference (`SecretResolver`) at the moment of use; errors are
 credential-free and a 403 names the missing scope. `test_no_credential_reaches_a_report_a_receipt_or_a_gate_receipt` guards this.
 
+### 3a. Authorization modes and workloads
+
+The connection declares how it is authorized; `agentic_os/integrations/business/hubspot_authz.py` checks it before any request, and
+`DataUseContext.authorization` (a `HubSpotAccess`) is what attests the data-use condition `customer_authorised_connection`: a bare flag no longer does
+when an authorization is supplied.
+
+| Mode | Token | Interactive AI Mission | Unattended non-AI | Technical testing |
+|---|---|---|---|---|
+| `USER_LEVEL_OAUTH` (default) | acts as the person; HubSpot computes their permissions | allowed | refused (a person's token is not a service identity; HubSpot question 4 is open) | allowed |
+| `ACCOUNT_OAUTH` | app scopes; sees every record the app is scoped to | refused: "does not carry the person's permissions" | allowed | allowed |
+| `SERVICE_KEY` | static, account-wide, no person | refused: "not enabled for AI-driven interactive workflows until HubSpot's requirements are clarified" | allowed | allowed on an attested test account only |
+
+A workload that does not say what it is counts as `INTERACTIVE_AI`. A person-bound mode also needs an **authenticated** principal (a verified
+`AuthenticatedPrincipal`, or a `GatewayPrincipal` whose person is one; the gateway's `client_id` is recorded as the agent), and the principal and tenant
+must be the connection's owner's. Refusals carry a code (`SERVICE_KEY_NOT_FOR_AI`, `ACCOUNT_OAUTH_NOT_FOR_AI`, `PRINCIPAL_MISMATCH`, ...), a reason and the
+clause; the executor returns `REFUSED_AUTHORIZATION` and sends nothing.
+
+**Connecting a person** (connectors `HubSpotOAuthClient`): `begin(principal, tenant)` returns the consent URL (PKCE S256, state bound to the person and
+single use); `complete(code, state, principal=)` exchanges the code, introspects the token (mode, portal and scopes must be what was asked, otherwise the
+refresh token is revoked again and the connection is refused) and stores the refresh token under a per-person reference. Access tokens are refreshed on
+their 30-minute TTL, never on a 401; a rotated refresh token is stored before the new access token is used.
+
+**No fallback.** One adapter holds one credential. A 401, 403, `MISSING_SCOPES` or not-visible answer comes back as `authorization_denied` with the
+code `unauthorized`, `insufficient_scope` or `forbidden`; it is not retried with an account-level token, a service key or another person's token. A
+missing contact or company read degrades with a note instead of borrowing a token.
+
+**Principal-scoped data.** `hubspot_principal_store.py`: every cached record, retrieved context, derived artifact and receipt is tagged with the person
+and the access basis; the fetch cache (`HubSpotDealSource(cache=True)`) uses it. A reader is served only their own entries, or those of a person they
+provably cover (same portal, same tenant, both user-level, record scope `all`, a superset of the scopes); a connection whose record visibility is
+unknown (`record_scope="unknown"`, the default) covers nobody. Entries live for one hour at most (session retention). The policy leaves
+`derived_aggregated_data` UNKNOWN, so the gated store refuses to hold a derived artifact at all. Receipts kept for a person hold ids and digests only.
+
+**Disconnect.** `DisconnectLifecycle.request(target, requested_by)`: record the request (the connection is blocked from this moment, across restarts),
+then in order revoke the refresh token at HubSpot (`DELETE /oauth/v1/refresh-tokens/{token}`) and drop the access token locally, delete the stored
+credential, purge cached and derived data for the person and connection, and seal a deletion receipt. Each step is journaled before and after (kernel
+`EventStore`, hash-chained); `resume()` after a restart finishes whatever the journal shows open; a repeated request returns the same receipt; HubSpot
+being unreachable leaves it `PENDING` with the credential kept for the retry. `verify(receipt)` re-checks the digest, the journal, the order of steps and
+the live state. **Residual window:** HubSpot deletes the refresh token only; an access token issued before the revoke can still be accepted for up to 30
+minutes, and the receipt records that time. This platform no longer sends it. **Retained** (ids, digests, states and verdicts; listed in every receipt):
+the write journal, data-use receipts, authorization decisions, approval records and the deletion receipt, kept so that "did this happen" and "who may
+have seen it" stay answerable. Whether an id or a digest is "Customer Data" under Developer Terms E is an open legal-review question. A `SERVICE_KEY`
+connection has no refresh token: the receipt says the key is not revoked by this platform and must be deleted in HubSpot.
+
+**MCP.** `GovernedMcpBridge(principal_bound=[server], principal_transport=fn)`: for such a server the shared transport is used for discovery and pin
+checks only; a call, a read-back and a recovery read use `fn(server, tenant, subject)`, and if that returns nothing the call is refused
+(`mcp_principal_credential_unavailable`). `CallContext.agent` and `McpReceipt.agent` record the agent. The shipped registry still keeps the hubspot
+`mcp` channel UNKNOWN (denied); the tests use a permissive test registry to prove the propagation only.
+
+**Learning stays off.** The policy denies adaptive learning, training and pooling for every HubSpot capability and for anything derived; there is no
+learning path in the source or the executor (`test_nothing_derived_from_hubspot_data_can_enter_a_learning_corpus`).
+
 ## 4. Data-use policy (provider_data_use.yaml, `hubspot`)
 
 Declared from HubSpot Developer Terms ("Last Modified: May 4, 2026"). `legal_review: UNREVIEWED`: counsel has not seen this.
@@ -194,6 +245,13 @@ The registry no longer has one `live` flag. Each HubSpot row has five independen
 - **commercial_eligibility UNKNOWN (all rows):** a service key that holds every scope working on a test account is **not** evidence of commercial
   compliance. `hubspot-authorization-terms.md` concludes a broad service key cannot meet HubSpot's AI-connector rule and leaves the question
   unresolved; counsel has not reviewed it. Nothing here changes the Developer Terms gating (section 4).
+
+- **User-level authorization (2026-12-12 work): implemented and tested OFFLINE, not live-qualified.** Two users with different record access, token
+  expiry, refresh, rotation, revocation and 401/403 answers were exercised against a stateful fake HubSpot (`redevops_connectors.providers.hubspot_fake`).
+  That the real service behaves like the fake (the exact not-visible status, `isUserLevel` introspection, the v1 refresh-token DELETE, rotation, user-level
+  coverage of the properties API and bulk associations) is exactly what the live qualification must show. See "NOT live-qualified" in
+  `hubspot-live-evidence-2026-12-12.md`. No registry field changed: `oauth_qualification` and `minimum_scope_qualification` NOT_QUALIFIED,
+  `commercial_eligibility` UNKNOWN.
 
 "Live" means one account, one token that holds every relevant scope, synthetic data; it says nothing about a customer tenant, other tiers, volume or a
 reduced-scope key. Everything about Stripe, QuickBooks and Xero is unchanged by these passes.

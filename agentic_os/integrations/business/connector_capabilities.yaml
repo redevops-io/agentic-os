@@ -67,6 +67,17 @@ providers:
     # a reduced-scope key (`minimum_scope_qualification`), the hosted OAuth path (`oauth_qualification`) or a customer tenant. A broad service
     # key that works is NOT evidence of commercial compliance: `commercial_eligibility` stays UNKNOWN until the Developer Terms review says
     # otherwise (provider_data_use.yaml: legal_review UNREVIEWED).
+    #
+    # AUTHORIZATION MODES (feat/hubspot-user-level-auth; hubspot_authz.py, connectors providers/hubspot_auth.py). The connection declares one:
+    #   USER_LEVEL_OAUTH  the default and the PRIMARY mode for interactive AI-enabled workflows: the token acts as the person, HubSpot decides which
+    #                     records they see, and the effective principal (person + agent) is kept through native and MCP calls.
+    #   ACCOUNT_OAUTH     app-scope token, sees every record the app is scoped to: unattended non-AI work only; refused for an AI Mission.
+    #   SERVICE_KEY       static, account-wide: technical testing (attested test account) and unattended non-AI work only. NOT enabled for commercial
+    #                     AI workflows until HubSpot's requirements are clarified; an AI Mission with a service-key principal is refused with a reason.
+    # `oauth_qualification` and `minimum_scope_qualification` below stay NOT_QUALIFIED on EVERY row: the OAuth path has been exercised only against
+    # a stateful fake (two users, different record visibility, expiry, refresh, revocation, 403s), never against HubSpot. The live runs need the
+    # OAuth apps and two test users with different record access (docs/connectors/hubspot-live-evidence-2026-12-12.md, "NOT live-qualified"). A technical
+    # live verification (service key, test account) is not commercial authorization, and nothing here changes `commercial_eligibility`.
     defaults:
       minimum_scope_qualification: {state: NOT_QUALIFIED}
       oauth_qualification: {state: NOT_QUALIFIED}
