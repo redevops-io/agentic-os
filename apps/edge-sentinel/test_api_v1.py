@@ -761,6 +761,24 @@ def test_manual_and_agent_event_cases_have_their_own_replay_proof_and_source(env
     assert got["replay"]["deterministic"] is True and [h["via"] for h in got["history"] if h["type"] == "case.opened"] == ["agent-runtime"]
 
 
+def test_an_agent_event_without_a_time_keeps_its_case_id_when_replayed_or_rebuilt_later(env, monkeypatch):
+    """The case id of an event without `ts` contains the time it was received. The replay proof and the rebuild after a restart re-ingest the
+    stored event later; they must reuse the stored time, not the clock. Before the fix this failed whenever a second boundary fell in between."""
+    evidence = importlib.import_module("edge-sentinel.evidence")
+    clock = {"now": "2026-12-11T10:00:00Z"}
+    monkeypatch.setattr(evidence, "_now", lambda: clock["now"])
+    s = session(ADMIN)
+    cid = s.post("/api/v1/agent-events", json={"kind": "k", "severity": "high"}).json()["case_id"]
+    clock["now"] = "2026-12-11T10:00:07Z"                                                  # later: the replay runs on a different second
+    got = s.get(f"/api/v1/cases/{cid}").json()
+    assert got["replay"]["deterministic"] is True and got["replay"]["case_id"] == cid
+    _restart(env)
+    clock["now"] = "2026-12-12T09:30:00Z"                                                  # the rebuild after a restart, a day on
+    live.sync_cases()                                                                      # one loop tick: rebuilds cases from stored evidence
+    assert sorted(live.store().cases) == sorted(c["case_id"] for c in session(ADMIN).get("/api/v1/cases").json()["items"])
+    got = session(ADMIN).get(f"/api/v1/cases/{cid}").json()
+    assert got["active"] is True and got["replay"]["deterministic"] is True
+
 def test_a_resolved_case_says_when_it_was_closed_in_the_list_and_the_detail_and_still_does_after_a_restart(env):
     s = session(ADMIN)
     cid = s.post("/api/v1/agent-events", json=QA_FINDING).json()["case_id"]
