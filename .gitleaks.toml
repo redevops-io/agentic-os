@@ -37,4 +37,9 @@ regexes = [
   '''secret: `sign_and_notarize_r0prime_macos_v3\.sh''',  # PROSE false-positive in packaging/signing/README.md:
                                     # "secret:" followed by a script name in backticks; no credential. Merged
                                     # with the signing procedure (immutable commit b8fc388c).
+  '''[rs]k_test_(?:FIXTURE_KEY_[0-9]+|SECRETVALUE)''',  # fake Stripe restricted/secret test keys in the payout, QuickBooks,
+                                    # deal-to-cash and live-wiring tests: the "FIXTURE_KEY" / "SECRETVALUE" marker is the
+                                    # placeholder; they prove the adapters send a bearer to a fake and refuse a full sk_ key.
+  '''pat-na1-synthetic-mission-secret-[0-9]+''',  # fake HubSpot private-app token in tests/test_hubspot_deal_to_cash.py; the
+                                    # fake HubSpot never validates it, the tests assert it never reaches a log or receipt.
 ]
