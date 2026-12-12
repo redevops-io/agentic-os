@@ -207,6 +207,21 @@ Tests:
 * **The sidecar does not depend on where the build interpreter is installed.** `packaging/tools/normalise_sysconfigdata.py` (called from the spec) replaces the interpreter prefix inside `_sysconfigdata__<platform>`. Test: `tests/test_sidecar_sysconfigdata_normalised.py`.
 * **A bad `PROJECTS_DRILLDOWN_*` configuration prints one line.** `agentic_os/projects_entry.py` is the entry of `serve` and `agentic-os-projects`. Test: `tests/test_projects_entry_refusal.py`.
 
+## context-runtime v0.7.2: the online selector's logged probabilities (2026-12-11)
+
+context-runtime moves to **v0.7.2** (tag object `fc873d14`, commit `12075261`). It is v0.7.1 with one fix in the online plan selector
+(context-runtime #126): `BanditOptimizer` now logs the probability with which it actually served each plan (1-ε for the greedy plan,
+ε/(m-1) for each other eligible plan, summed per arm), and the learning kill switch stops its exploration as well as its learning. Choices
+are unchanged and the learning selector stays off by default; `context_runtime.contracts`, which the sidecar ships, is unchanged. Its
+dependencies are unchanged, so `uv.lock` and `integrations/voice-pipecat/uv.lock` change only the version and the source line.
+
+The licence file is byte for byte the one PX-5 pins (same sha256, size and paragraph), but PX-5 names context-runtime v0.7.1: (a) by the
+image member path `context_runtime-0.7.1.dist-info/licenses/LICENSE.md`, (b) by the seven frozen desktop 0.1.10 notices files. Its own
+review clause is triggered by this pin. Before the next `redevops-projects` image or desktop installer is published, the exception for
+v0.7.2 (the same file and paragraph under `context_runtime-0.7.2.dist-info`, and the new build's notices files) needs the owner's
+approval like PX-5; nothing in `scripts/release/privacy_scan.py` is changed here. The D-A4 public baseline stays the measurement taken
+at v0.7.1.
+
 ## context-runtime v0.7.1: agent-harness is not a shipped dependency (2026-12-08)
 
 context-runtime moves to **v0.7.1** (tag object `0ed4c5c0`, commit `a5169ba8`). It is v0.7.0 with agent-harness moved from its base
