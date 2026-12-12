@@ -207,6 +207,24 @@ Tests:
 * **The sidecar does not depend on where the build interpreter is installed.** `packaging/tools/normalise_sysconfigdata.py` (called from the spec) replaces the interpreter prefix inside `_sysconfigdata__<platform>`. Test: `tests/test_sidecar_sysconfigdata_normalised.py`.
 * **A bad `PROJECTS_DRILLDOWN_*` configuration prints one line.** `agentic_os/projects_entry.py` is the entry of `serve` and `agentic-os-projects`. Test: `tests/test_projects_entry_refusal.py`.
 
+## context-runtime v0.7.3: off-policy estimates and decision logging (2026-12-12)
+
+context-runtime moves to **v0.7.3** (tag object `e76d480c`, commit `817f9a4a`). It is v0.7.2 with two changes in the online plan
+selector:
+- off-policy estimates use only rows whose logged probability can be trusted, and `OutcomeEvent.p` is `None` when it is not known
+  (context-runtime #130);
+- decision logging for the selector, off by default (#129).
+
+Choices are unchanged, and the learning selector and decision logging both stay off unless configured; nothing here turns either on.
+`context_runtime.contracts`, which the sidecar ships, is unchanged. Its dependencies are unchanged, so `uv.lock` and
+`integrations/voice-pipecat/uv.lock` change only the version and the source line.
+
+PX-5 (a) is amended with the owner's approval of 2026-12-12: the `redevops-projects` image entry's member path moves from
+`context_runtime-0.7.1.dist-info` to `context_runtime-0.7.3.dist-info`. The licence file is byte for byte the one PX-5 pins (same sha256,
+size, offset, length and paragraph sha256), and nothing else in the pin changes, including its review date. This supersedes the 0.7.2
+request, which was never applied. PX-5 (b), the seven desktop 0.1.10 notices files, is unchanged: a new desktop candidate is reviewed when
+it is built. The D-A4 public baseline stays the measurement taken at v0.7.1.
+
 ## context-runtime v0.7.2: the online selector's logged probabilities (2026-12-11)
 
 context-runtime moves to **v0.7.2** (tag object `fc873d14`, commit `12075261`). It is v0.7.1 with one fix in the online plan selector
