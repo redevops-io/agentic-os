@@ -17,6 +17,7 @@ from typing import Any, Iterable, Mapping, Optional, Tuple
 from agentic_os.integrations.business.data_use import (
     DataUseRequest, Label, LabelError, Purpose, Tagged, decide as engine_decide, label_for, merge_labels)
 from agentic_os.integrations.business.data_use_gate import DataUseEgressPolicy, DataUseGate
+from agentic_os.integrations.business.data_use_purposes import DataPurpose, evaluate as purpose_evaluate
 
 from .policy import DataUse, ProviderPolicy
 
@@ -33,6 +34,19 @@ _ASK = {
     DataUse.CROSS_CUSTOMER_LEARNING: dict(purpose=Purpose.CROSS_CUSTOMER_POOL, retention_class="persistent", scope="cross_customer",
                                           produces_derived=True),
     DataUse.AGENT_REGISTRATION_METERED: dict(purpose=Purpose.INVOKE),
+}
+
+#: uses judged by the six-purpose layer (each is its engine questions AND its provider-terms answers). The two older learning uses are
+#: ALSO held to their purpose, so they can only get stricter: runtime adaptive learning needs adaptive_policy_update, training needs
+#: model_training (which itself includes the engine's adaptive-learning question).
+_PURPOSE = {
+    DataUse.OPERATIONAL_VERIFICATION: DataPurpose.OPERATIONAL_VERIFICATION,
+    DataUse.AUDIT_RETENTION: DataPurpose.AUDIT_RETENTION,
+    DataUse.QUALITY_EVALUATION: DataPurpose.QUALITY_EVALUATION,
+    DataUse.OFFLINE_SELECTOR_RESEARCH: DataPurpose.OFFLINE_SELECTOR_RESEARCH,
+    DataUse.ADAPTIVE_POLICY_UPDATE: DataPurpose.ADAPTIVE_POLICY_UPDATE,
+    DataUse.RUNTIME_ADAPTIVE_LEARNING: DataPurpose.ADAPTIVE_POLICY_UPDATE,
+    DataUse.MODEL_TRAINING: DataPurpose.MODEL_TRAINING,
 }
 
 
@@ -60,9 +74,19 @@ class RegistryPolicyResolver:
             detail.append((use.value, ("allow:" if d.allowed else "deny:") + (d.decision_id if d.allowed else d.code)))
             if d.allowed:
                 permitted.add(use)
+        for use, purpose in _PURPOSE.items():
+            pd = purpose_evaluate(purpose, base, registry=self.gate.registry, terms=self.gate.purpose_terms,
+                                  point=f"governed-mcp:{use.value}", conditions=self.conditions, channel=self.channel)
+            detail.append((f"{use.value}:purpose", ("allow:" if pd.allowed else "deny:") + (pd.decision_id if pd.allowed else pd.code)))
+            if use in _ASK:
+                if not pd.allowed:
+                    permitted.discard(use)
+            elif pd.allowed:
+                permitted.add(use)
         # a call cannot be made at all unless the provider can be invoked (agent registration, metering): operational use depends on it too
         if DataUse.AGENT_REGISTRATION_METERED not in permitted:
             permitted.discard(DataUse.OPERATIONAL)
+            permitted.discard(DataUse.OPERATIONAL_VERIFICATION)
         return ProviderPolicy(shared.provider, shared.capability, frozenset(permitted), shared.digest[:16], "registry", tuple(detail))
 
     def tag(self, server: str, provider: str, capability: str, value: Any, *, call_id: str = "", tenant: Optional[str] = None) -> Tagged:
