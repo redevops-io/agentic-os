@@ -87,8 +87,8 @@ requires-dist = [
     { name = "agentic-os", extras = ["projects"], marker = "extra == 'google'" },
     { name = "agentic-os", extras = ["projects"], marker = "extra == 'microsoft'" },
     { name = "agentic-os", extras = ["projects"], marker = "extra == 'slack'" },
-    { name = "context-runtime", marker = "python_full_version >= '3.12' and extra == 'projects'", git = "https://github.com/redevops-io/context-runtime.git?rev=v0.7.2" },
-    { name = "context-runtime", extras = ["agents"], marker = "python_full_version >= '3.12' and extra == 'dev'", git = "https://github.com/redevops-io/context-runtime.git?rev=v0.7.2" },
+    { name = "context-runtime", marker = "python_full_version >= '3.12' and extra == 'projects'", git = "https://github.com/redevops-io/context-runtime.git?rev=v0.7.3" },
+    { name = "context-runtime", extras = ["agents"], marker = "python_full_version >= '3.12' and extra == 'dev'", git = "https://github.com/redevops-io/context-runtime.git?rev=v0.7.3" },
     { name = "cryptography", specifier = ">=42" },
     { name = "discovery-runtime", git = "https://github.com/redevops-io/discovery-runtime.git?rev=v0.1.31" },
     { name = "duckdb", marker = "extra == 'dev'", specifier = "==1.5.5" },
@@ -525,8 +525,8 @@ wheels = [
 
 [[package]]
 name = "context-runtime"
-version = "0.7.2"
-source = { git = "https://github.com/redevops-io/context-runtime.git?rev=v0.7.2#120752618673e209ceeb1ce3e746cd7c8cecc048" }
+version = "0.7.3"
+source = { git = "https://github.com/redevops-io/context-runtime.git?rev=v0.7.3#817f9a4af386de86892c33c9952a781116ea6a23" }
 dependencies = [
     { name = "pyyaml" },
 ]

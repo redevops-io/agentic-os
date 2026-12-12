@@ -47,14 +47,14 @@
     },
     {
       "name": "context-runtime",
-      "version": "0.7.2",
+      "version": "0.7.3",
       "url": "https://github.com/redevops-io/context-runtime.git",
-      "tag": "v0.7.2",
-      "tag_object": "fc873d144fa6011c19c5d4b62af6a36d8e94106b",
-      "commit": "120752618673e209ceeb1ce3e746cd7c8cecc048",
+      "tag": "v0.7.3",
+      "tag_object": "e76d480cdbbe72ab1804873c4c3d9c5898c72451",
+      "commit": "817f9a4af386de86892c33c9952a781116ea6a23",
       "build_backend": "hatchling",
       "committed_build_dirs": [],
-      "note": "v0.7.2 (2026-12-11) = v0.7.1 (v0.7.0, the resolution responses, the confirmation API and the published versions, #117, with agent-harness moved from its base dependencies to the optional `agents` extra, #122) with the online selector logging the probability it actually served with and the learning kill switch stopping its exploration (#126); contract facts unchanged. Owner decision D-A2 (2026-12-06): Context Runtime core ships in the desktop sidecar; it owns contract-fact extraction and resolution (context_runtime.contracts). Family licence (AGPL-3.0-or-later with the Commons Clause) per its own LICENSE.md. agent-harness is not a dependency of the shipped install: from 0.7.1 it is Context Runtime's optional `agents` extra (its tool layer, context_runtime.tools), which the projects extra does not request, so it is neither built into the wheelhouse nor shipped; context_runtime.contracts does not import it (tests/test_contract_facts_consumer.py pins the import closure; tests/test_wheelhouse_covers_the_lock.py checks the lock closure against the wheelhouse inputs)."
+      "note": "v0.7.3 (2026-12-12) = v0.7.2 (v0.7.1: v0.7.0, the resolution responses, the confirmation API and the published versions, #117, with agent-harness moved from its base dependencies to the optional `agents` extra, #122; plus the online selector logging the probability it actually served with and the learning kill switch stopping its exploration, #126) with off-policy estimates using only rows whose propensity can be trusted (#130) and decision logging for the online selector, off by default (#129); contract facts unchanged. Owner decision D-A2 (2026-12-06): Context Runtime core ships in the desktop sidecar; it owns contract-fact extraction and resolution (context_runtime.contracts). Family licence (AGPL-3.0-or-later with the Commons Clause) per its own LICENSE.md. agent-harness is not a dependency of the shipped install: from 0.7.1 it is Context Runtime's optional `agents` extra (its tool layer, context_runtime.tools), which the projects extra does not request, so it is neither built into the wheelhouse nor shipped; context_runtime.contracts does not import it (tests/test_contract_facts_consumer.py pins the import closure; tests/test_wheelhouse_covers_the_lock.py checks the lock closure against the wheelhouse inputs)."
     }
   ]
 }
