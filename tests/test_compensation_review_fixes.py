@@ -141,8 +141,13 @@ def test_k5_cancelling_a_mission_that_holds_an_effect_records_it():
     from agentic_os.mission.types import MissionState as MS
     m2 = fx.rt.create_mission("again", policy_refs=["*"])
     fx.rt.run(m2.id)
+
+    # The second mission parks at the same gate the first one did (port.close): executor-reported success in the
+    # first mission no longer lifts the dynamic-risk gate (tests/test_mission_learning_default_off.py), so the steps
+    # after the parked one have no status yet.
+    st = fx.rt.repo.node_status(m2.id)
     nodes_done = [n for n in fx.rt._plans[m2.id].graph.nodes
-                  if fx.rt.repo.node_status(m2.id).get(n.id).value == "done" and n.side_effecting]
+                  if n.side_effecting and getattr(st.get(n.id), "value", None) == "done"]
     assert nodes_done                                               # lock acquired, parked on the next step
     fx.rt.cancel_mission(m2.id, reason="operator cancelled")
     assert "EffectsRetained" in _types(fx.rt, m2)
