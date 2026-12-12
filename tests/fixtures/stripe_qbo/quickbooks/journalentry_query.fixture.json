@@ -1,0 +1,129 @@
+{
+  "QueryResponse": {
+    "JournalEntry": [
+      {
+        "DocNumber": "RDO-FIXTURE",
+        "Id": "142",
+        "Line": [
+          {
+            "Amount": 148.08,
+            "Description": "Stripe payout net deposit po_FX0001",
+            "DetailType": "JournalEntryLineDetail",
+            "Id": "0",
+            "JournalEntryLineDetail": {
+              "AccountRef": {
+                "name": "acct",
+                "value": "35"
+              },
+              "PostingType": "Debit"
+            }
+          },
+          {
+            "Amount": 3.78,
+            "Description": "Stripe fee [inv= src=txn_FX0001:fee]",
+            "DetailType": "JournalEntryLineDetail",
+            "Id": "1",
+            "JournalEntryLineDetail": {
+              "AccountRef": {
+                "name": "acct",
+                "value": "80"
+              },
+              "PostingType": "Debit"
+            }
+          },
+          {
+            "Amount": 2.62,
+            "Description": "Stripe fee [inv= src=txn_FX0002:fee]",
+            "DetailType": "JournalEntryLineDetail",
+            "Id": "2",
+            "JournalEntryLineDetail": {
+              "AccountRef": {
+                "name": "acct",
+                "value": "80"
+              },
+              "PostingType": "Debit"
+            }
+          },
+          {
+            "Amount": 5.52,
+            "Description": "Stripe fee [inv= src=txn_FX0003:fee]",
+            "DetailType": "JournalEntryLineDetail",
+            "Id": "3",
+            "JournalEntryLineDetail": {
+              "AccountRef": {
+                "name": "acct",
+                "value": "80"
+              },
+              "PostingType": "Debit"
+            }
+          },
+          {
+            "Amount": 15.0,
+            "Description": "Stripe dispute fee [inv= src=txn_FX0005:fee]",
+            "DetailType": "JournalEntryLineDetail",
+            "Id": "4",
+            "JournalEntryLineDetail": {
+              "AccountRef": {
+                "name": "acct",
+                "value": "80"
+              },
+              "PostingType": "Debit"
+            }
+          },
+          {
+            "Amount": 25.0,
+            "Description": "Refund settlement [inv=1001 src=txn_FX0004]",
+            "DetailType": "JournalEntryLineDetail",
+            "Id": "5",
+            "JournalEntryLineDetail": {
+              "AccountRef": {
+                "name": "acct",
+                "value": "81"
+              },
+              "PostingType": "Debit"
+            }
+          },
+          {
+            "Amount": 180.0,
+            "Description": "Dispute hold, open item [inv=1003 src=txn_FX0005]",
+            "DetailType": "JournalEntryLineDetail",
+            "Id": "6",
+            "JournalEntryLineDetail": {
+              "AccountRef": {
+                "name": "acct",
+                "value": "82"
+              },
+              "PostingType": "Debit"
+            }
+          },
+          {
+            "Amount": 380.0,
+            "Description": "Clear Stripe payout po_FX0001",
+            "DetailType": "JournalEntryLineDetail",
+            "Id": "7",
+            "JournalEntryLineDetail": {
+              "AccountRef": {
+                "name": "acct",
+                "value": "36"
+              },
+              "PostingType": "Credit"
+            }
+          }
+        ],
+        "MetaData": {
+          "CreateTime": "2026-12-02T09:00:00-08:00",
+          "LastUpdatedTime": "2026-12-02T09:00:00-08:00"
+        },
+        "PrivateNote": "redevops:payout=po_FX0001;",
+        "SyncToken": "0",
+        "TxnDate": "2026-12-02",
+        "domain": "QBO",
+        "sparse": false
+      }
+    ],
+    "maxResults": 1,
+    "startPosition": 1
+  },
+  "_note": "SYNTHETIC FIXTURE: invented values written from the public API documentation; no provider data, not captured from any account.",
+  "time": "2026-12-02T09:00:01.000-08:00"
+}

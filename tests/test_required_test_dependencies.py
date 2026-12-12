@@ -27,7 +27,9 @@ REQUIRED = {"jsonschema": "jsonschema", "duckdb": "duckdb", "yaml": "pyyaml", "h
 OPTIONAL = {"psycopg": "postgres extra; needs a server", "playwright": "browser tests; opt-in", "agent_harness": "external repository",
             "reel": "app-local package", "redevops_connectors": "projects/connectors extra", "fastmcp": "mcp extra; CI checks it separately",
             "credentials_enterprise": "private enterprise plane", "billing": "an app: needs apps/ on the path",
-            "context_runtime": "external repository (context-runtime); main's integration tests skip without it"}
+            "books": "an app (ERPNext books): needs apps/ on the path; CI sets PYTHONPATH=$PWD:$PWD/apps",
+            "context_runtime": "external repository (context-runtime); main's integration tests skip without it",
+            "openpyxl": "excel extra (local .xlsx connector); not installed by default"}
 
 
 @pytest.mark.parametrize("module", sorted(REQUIRED))

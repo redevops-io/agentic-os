@@ -57,10 +57,11 @@ def _probe(mode: str) -> dict:
                     reason="redevops-connectors is not installed; the comparison needs both modes")
 def test_without_connectors_the_ui_loses_the_provider_setup_guides_but_still_serves():
     with_c, without_c = _probe("open"), _probe("block")
-    # with the package: 14 provider cards, every one with setup steps, a setup URL and credential fields
-    assert with_c["status"] == 200 and with_c["count"] == 14
-    assert with_c["with_setup_steps"] == with_c["with_setup_url"] == with_c["with_credential_fields"] == 14
-    assert with_c["with_required_scopes"] == 7
+    # with the package: 17 provider cards (the 14 of redevops-connectors 0.1.1 plus QuickBooks, Shopify and Xero from the integration release),
+    # every one with setup steps, a setup URL and credential fields
+    assert with_c["status"] == 200 and with_c["count"] == 17
+    assert with_c["with_setup_steps"] == with_c["with_setup_url"] == with_c["with_credential_fields"] == 17
+    assert with_c["with_required_scopes"] == 10
     # without it the API falls back to the 6-provider sample: no setup steps, URLs, credential fields or scopes
     assert without_c["status"] == 200 and without_c["count"] == 6
     assert without_c["with_setup_steps"] == without_c["with_setup_url"] == 0

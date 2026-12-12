@@ -1,0 +1,17 @@
+{
+  "_note": "SYNTHETIC FIXTURE: invented values written from the public API documentation; no provider data, not captured from any account.",
+  "amount": 14808,
+  "arrival_date": 1767312000,
+  "automatic": true,
+  "balance_transaction": "txn_FXPAYOUT",
+  "created": 1767139200,
+  "currency": "usd",
+  "description": "STRIPE PAYOUT",
+  "failure_code": null,
+  "id": "po_FX0001",
+  "livemode": false,
+  "method": "standard",
+  "object": "payout",
+  "status": "paid",
+  "type": "bank_account"
+}

@@ -49,6 +49,10 @@ dev = ["pytest>=8.0", "jsonschema>=4.18,<5", "duckdb==1.5.5", "httpx2", "pypdf==
 # Text extraction from the PDFs a person registers as documents (agentic_os.knowledge). Pure Python, BSD-3-Clause, no dependencies on Python 3.12. Pinned to the
 # version the packaging locks resolve under their dated bound (packaging/toolchain.env); extraction runs in a child process with a time and size limit.
 documents = ["pypdf==7.2.0"]
+# Local Excel (.xlsx) workbook connector: read/write under an allow-listed directory, formula-preserving, with verified write-back
+# (agentic_os.integration.providers.excel_workbook). openpyxl is MIT-licensed, pure Python; its one dependency is et-xmlfile (MIT).
+# openpyxl does NOT compute formula values. Optional: without it the connector reports itself unavailable.
+excel = ["openpyxl>=3.1,<4"]
 duckdb = ["duckdb==1.5.5"]        # embedded single-file ledger (standalone); pinned to the version the packaging locks and the evidence-boundary tests use
 # Google Search Console search-performance sensor (content search signals). Optional: the
 # behavior sensor (Umami) works without it. See agentic_os.integrations.gsc.

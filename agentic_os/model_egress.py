@@ -168,7 +168,9 @@ class ModelEgress:
         return True
 
     # ── the decision ──────────────────────────────────────────────────────────────────────────────────────
-    def decide(self, categories: Iterable[str]) -> Decision:
+    def decide(self, categories: Iterable[str], *, data_use: Any = None) -> Decision:
+        """``data_use`` (optional): a ``DataUseCheck`` naming provider-labelled data that would go with the request. The person's
+        authorization is necessary, not sufficient: the provider's terms must also allow that data to reach this endpoint."""
         need = tuple(c for c in CATEGORIES if c in set(categories))
         if not need:
             return Decision(False, "nothing to send")
@@ -194,7 +196,12 @@ class ModelEgress:
             chosen = router.require_route(ModelRequest(task="sidekick", task_class=TaskClass.BUSINESS_REASONING, classifications=tuple(CLASSIFICATION[c] for c in need)))
         except RoutingRefused as e:
             return Decision(False, str(e), categories=need)
-        return Decision(True, "authorized by you", by_model[chosen.model_id], need)
+        picked = by_model[chosen.model_id]
+        if data_use is not None:                                                # provider terms are checked on top of the person's say-so
+            d = data_use.check_model_egress("in_boundary_model" if picked.boundary == "inside" else "external_model", picked.id)
+            if not d.allowed:
+                return Decision(False, f"the provider's terms do not allow that data to reach this endpoint: {d.reason}", categories=need)
+        return Decision(True, "authorized by you", picked, need)
 
     def environment(self) -> List[Dict[str, str]]:
         env = os.environ if self._environ is None else self._environ

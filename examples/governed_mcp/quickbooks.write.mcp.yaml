@@ -1,0 +1,54 @@
+# Governed MCP declaration for the same QuickBooks server with ONE write enabled: create_invoice. Everything else stays read-only.
+#
+# Data-use policy: the policy of record is the shared provider data-use registry, not this file. `provider` and `provider_capability` below must
+# name entries in connector_capabilities.yaml and provider_data_use.yaml; a capability the registry does not know is DENIED (fail closed). The
+# capability names here are registered there (accounting.company.read, accounting.report.read and accounting.invoice.create as MCP-only,
+# AVAILABLE_UNVERIFIED rows; accounting.invoice.read as the adapter's row), so they resolve. The `policy:`
+# block can only narrow what the registry allows.
+#
+# FIXTURE-TESTED ONLY. The argument names used by the read-back (doc_number, total_amt, customer_ref) are ASSUMED and must be checked against the
+# live tool schema before the tool is pinned. Nothing was run against QuickBooks.
+#
+# QUICKBOOKS_DISABLE_WRITE is "false" here because create_invoice is a `create_*` tool; update and delete stay disabled in the server.
+version: governed-mcp/v1
+servers:
+  quickbooks:
+    provider: quickbooks
+    timeout_s: 30
+    transport:
+      kind: stdio
+      command: ["node", "/opt/mcp/quickbooks-online-mcp-server/dist/index.js"]
+      env:
+        QUICKBOOKS_CLIENT_ID: "${secret:quickbooks/client-id}"
+        QUICKBOOKS_CLIENT_SECRET: "${secret:quickbooks/client-secret}"
+        QUICKBOOKS_REFRESH_TOKEN: "${secret:quickbooks/refresh-token}"
+        QUICKBOOKS_REALM_ID: "${secret:quickbooks/realm-id}"
+        QUICKBOOKS_ENVIRONMENT: sandbox
+        QUICKBOOKS_DISABLE_WRITE: "false"
+        QUICKBOOKS_DISABLE_UPDATE: "true"
+        QUICKBOOKS_DISABLE_DELETE: "true"
+    tools:
+      search_invoices:
+        tier: read
+        description: "Search invoices by document number."
+        provider_capability: accounting.invoice.read
+        data_classes: [financial]
+        policy: {permitted_uses: [operational, inference], version: declared-2026-12}
+      create_invoice:
+        tier: consequential
+        description: "Create an invoice in QuickBooks. Needs a person's approval for these exact arguments."
+        provider_capability: accounting.invoice.create
+        permissions: [mcp.quickbooks.invoice.create]
+        data_classes: [financial]
+        pin_check: always
+        idempotency: marker-reconciled      # looked up by doc_number; absence of a record is not proof of absence
+        irreversible: "an invoice that was sent or paid is voided with a separate, approved action"
+        policy: {permitted_uses: [operational], version: declared-2026-12}
+        verify:
+          tool: search_invoices
+          arguments: {doc_number: "$args.doc_number"}
+          expect:
+            "invoices[0].total_amt": "$args.total_amt"
+            "invoices[0].customer_ref": "$args.customer_ref"
+          attempts: 3
+          delay_s: 1.0

@@ -1,0 +1,159 @@
+{
+  "_note": "SYNTHETIC FIXTURE: invented values written from Shopify's Admin GraphQL 2026-10 reference pages. Not captured from, and not run against, any Shopify store (payouts cannot exist on a development store). Proves the code honours the documented shape, not that Shopify behaves this way.",
+  "data": {
+    "shopifyPaymentsAccount": {
+      "id": "gid://shopify/ShopifyPaymentsAccount/1",
+      "balanceTransactions": {
+        "edges": [
+          {
+            "cursor": "c5001",
+            "node": {
+              "id": "gid://shopify/ShopifyPaymentsBalanceTransaction/5001",
+              "type": "CHARGE",
+              "amount": {
+                "amount": "120.00",
+                "currencyCode": "USD"
+              },
+              "fee": {
+                "amount": "3.78",
+                "currencyCode": "USD"
+              },
+              "net": {
+                "amount": "116.22",
+                "currencyCode": "USD"
+              },
+              "transactionDate": "2026-11-20T10:00:00Z",
+              "test": false,
+              "sourceId": "12001",
+              "sourceOrderTransactionId": "14001",
+              "sourceType": "CHARGE",
+              "adjustmentReason": null,
+              "associatedOrder": {
+                "id": "gid://shopify/Order/5101",
+                "name": "#1001"
+              },
+              "associatedPayout": {
+                "id": "gid://shopify/ShopifyPaymentsPayout/910000001",
+                "status": "PAID"
+              }
+            }
+          },
+          {
+            "cursor": "c5002",
+            "node": {
+              "id": "gid://shopify/ShopifyPaymentsBalanceTransaction/5002",
+              "type": "CHARGE",
+              "amount": {
+                "amount": "80.00",
+                "currencyCode": "USD"
+              },
+              "fee": {
+                "amount": "2.62",
+                "currencyCode": "USD"
+              },
+              "net": {
+                "amount": "77.38",
+                "currencyCode": "USD"
+              },
+              "transactionDate": "2026-11-20T10:00:00Z",
+              "test": false,
+              "sourceId": "12002",
+              "sourceOrderTransactionId": "14002",
+              "sourceType": "CHARGE",
+              "adjustmentReason": null,
+              "associatedOrder": {
+                "id": "gid://shopify/Order/5102",
+                "name": "#1002"
+              },
+              "associatedPayout": {
+                "id": "gid://shopify/ShopifyPaymentsPayout/910000001",
+                "status": "PAID"
+              }
+            }
+          },
+          {
+            "cursor": "c5003",
+            "node": {
+              "id": "gid://shopify/ShopifyPaymentsBalanceTransaction/5003",
+              "type": "CHARGE",
+              "amount": {
+                "amount": "250.00",
+                "currencyCode": "USD"
+              },
+              "fee": {
+                "amount": "7.55",
+                "currencyCode": "USD"
+              },
+              "net": {
+                "amount": "242.45",
+                "currencyCode": "USD"
+              },
+              "transactionDate": "2026-11-20T10:00:00Z",
+              "test": false,
+              "sourceId": "12003",
+              "sourceOrderTransactionId": "14003",
+              "sourceType": "CHARGE",
+              "adjustmentReason": null,
+              "associatedOrder": {
+                "id": "gid://shopify/Order/5103",
+                "name": "#1003"
+              },
+              "associatedPayout": {
+                "id": "gid://shopify/ShopifyPaymentsPayout/910000001",
+                "status": "PAID"
+              }
+            }
+          },
+          {
+            "cursor": "c5004",
+            "node": {
+              "id": "gid://shopify/ShopifyPaymentsBalanceTransaction/5004",
+              "type": "REFUND",
+              "amount": {
+                "amount": "-30.00",
+                "currencyCode": "USD"
+              },
+              "fee": {
+                "amount": "0.00",
+                "currencyCode": "USD"
+              },
+              "net": {
+                "amount": "-30.00",
+                "currencyCode": "USD"
+              },
+              "transactionDate": "2026-11-20T10:00:00Z",
+              "test": false,
+              "sourceId": "12004",
+              "sourceOrderTransactionId": "14004",
+              "sourceType": "REFUND",
+              "adjustmentReason": null,
+              "associatedOrder": {
+                "id": "gid://shopify/Order/5104",
+                "name": "#1002"
+              },
+              "associatedPayout": {
+                "id": "gid://shopify/ShopifyPaymentsPayout/910000001",
+                "status": "PAID"
+              }
+            }
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": true,
+          "endCursor": "c5004"
+        }
+      }
+    }
+  },
+  "extensions": {
+    "cost": {
+      "requestedQueryCost": 305,
+      "actualQueryCost": 40,
+      "throttleStatus": {
+        "maximumAvailable": 2000.0,
+        "currentlyAvailable": 1960,
+        "restoreRate": 100.0
+      }
+    }
+  }
+}

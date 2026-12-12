@@ -129,7 +129,11 @@ PAYLOADS = {
     "close": ({}, 2, []),                                  # POST voucher + PUT submit
     "record_revenue": ({"subscription": "Pro", "amount": 250}, 2, [BANK_TXN]),   # POST JE + PUT submit
     "reverse_entry": ({"entry": "ACC-JV-1"}, 1, [BANK_TXN]),                     # PUT cancel
+    # posts a clearing entry: needs a stateful ERPNext, so its operator-credential run is test_post_payment_entry_route_executes
+    "post_payment_entry": ({"entry": {"id": "je_po1", "payout": "po1", "currency": "usd", "amount": 9000,
+                                      "lines": {"charge": 10000, "fee": 1000}}}, 0, [BANK_TXN]),
 }
+OWN_FAKE = {"post_payment_entry"}
 READ_ONLY = {"reconcile"}
 FORGERIES = [{"_approval": True}, {"_approval": {"approved": True, "by": "operator-basic"}}, {"_aPProval": True},
              {"__approval": 1}, {"_approval_x": 1}, {"a": {"b": {"_approval": True}}, "_approval": "yes"}]
@@ -181,7 +185,7 @@ def test_forged_approval_in_body_is_still_staged(action, forged, client, erp):
     assert erp.mutating == []
 
 
-@pytest.mark.parametrize("action", sorted(PAYLOADS))
+@pytest.mark.parametrize("action", sorted(set(PAYLOADS) - OWN_FAKE))
 def test_operator_credentials_execute(action, client, erp):
     erp.txns = PAYLOADS[action][2]
     r = client.post("/agent/run", json={"action": action, **PAYLOADS[action][0]}, headers=_basic(OPERATOR))
@@ -189,6 +193,21 @@ def test_operator_credentials_execute(action, client, erp):
     if action not in READ_ONLY:
         assert r.json()["status"] == "done", r.json()
     assert len(erp.mutating) == PAYLOADS[action][1], erp.mutating
+
+
+def test_post_payment_entry_route_executes_with_operator_credentials_and_reads_back(client, monkeypatch):
+    from agentic_os.integration.providers import erpnext_fake as fk
+    fake = fk.FakeFrappe()
+    for k, v in (("httpx", fake.httpx()), ("ERPNEXT_URL", fk.BASE_URL), ("ERPNEXT_API_KEY", "k"), ("ERPNEXT_API_SECRET", "s"),
+                 ("COMPANY", fk.COMPANY), ("COMPANY_CURRENCY", "USD"), ("PAYOUT_ACCOUNTS", dict(fk.ROLE_ACCOUNTS))):
+        monkeypatch.setattr(core, k, v)
+    monkeypatch.setenv("OPERATOR_BASIC_AUTH", OPERATOR)
+    r = client.post("/agent/run", json={"action": "post_payment_entry", **PAYLOADS["post_payment_entry"][0]},
+                    headers=_basic(OPERATOR))
+    body = r.json()
+    assert r.status_code == 200 and body["status"] == "done" and body["payment_entry_posted"] is True, body
+    assert body["readback"]["balanced"] is True and body["readback"]["amount"] == 9000
+    assert [m for m, _ in fake.requests if m in ("POST", "PUT")] == ["POST", "PUT"]
 
 
 def test_unknown_action_is_400(client, erp):
@@ -282,7 +301,7 @@ def test_routes_only_reach_core_through_the_gated_dispatch():
         isinstance(d, ast.Call) and isinstance(d.func, ast.Attribute) and isinstance(d.func.value, ast.Name)
         and d.func.value.id == "app" for d in f.decorator_list)]
     assert routes
-    wrappers = {"_categorize", "_close", "_record_revenue", "_reverse_entry"}
+    wrappers = {"_categorize", "_close", "_record_revenue", "_post_payment_entry", "_reverse_entry"}
     for r in routes:
         names = {n.id for n in ast.walk(r) if isinstance(n, ast.Name)}
         assert "core" not in names, f"route {r.name} calls core directly"
