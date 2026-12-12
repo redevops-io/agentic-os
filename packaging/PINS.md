@@ -243,6 +243,12 @@ release is a separate decision); both move to the tags that carry them before an
   only through the `agents` extra), so `uv.lock` and `integrations/voice-pipecat/uv.lock` change only versions and source lines. The licence file is
   unchanged from v0.7.3, and the version string is the one PX-5 (a) was amended for (`context_runtime-0.7.3.dist-info`, see the v0.7.3 section).
 
+**Update (HubSpot user-level authorization):** the redevops-connectors pin moves from `d6c7fb6d` to `d138b2242334ed724933aff42f51c02ceacc0b2b`, the head of
+redevops-connectors PR #30 (main after #29 plus the HubSpot user-level OAuth client and its stateful fake: `providers/hubspot_auth.py`, `hubspot_fake.py`).
+It is an interim pin to an UNMERGED commit so that this repository's CI exercises the new tests; it must be repointed to the merge commit (immutable full
+SHA) once #30 is merged, and this repository's change must not merge before that. Stdlib-only, so `uv.lock` and `integrations/voice-pipecat/uv.lock` change
+only the rev strings (`uv lock --check` verifies).
+
 `packaging/tools/build_git_wheels.py` clones by tag, so it refuses an `unreleased` pin (empty tag): an interim pin cannot go through the native
 wheelhouse build, which is the intended effect. The data-use engine file `agentic_os/integrations/business/data_use.py` is a byte-identical copy of
 `context_runtime/policy/data_use.py` pinned by sha256; `.gitattributes` marks it `-text` so a Windows checkout (core.autocrlf) cannot change its bytes.

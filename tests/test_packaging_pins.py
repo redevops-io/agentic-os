@@ -73,13 +73,13 @@ def test_pyproject_git_dependencies_are_tag_pinned_not_branch_pinned():
     assert "discovery-runtime.git@v0.1.31" in text
     assert "context-runtime.git@c72dc90aebe418770872a202e9b01a58f64f6213" in text     # INTERIM: context-runtime main after #134 until tagged
     assert "knowledge-frontier.git@v0.2.1" in text
-    assert "redevops-connectors.git@d6c7fb6dcf73005f21e48b7ad3e37765e915e499" in text     # INTERIM: redevops-connectors main after #29 until tagged
+    assert "redevops-connectors.git@d138b2242334ed724933aff42f51c02ceacc0b2b" in text     # INTERIM: redevops-connectors PR #30 head (repoint to its merge commit), then a tag
     assert "redevops-connectors.git@main" not in (ROOT / "pyproject.toml").read_text()
 
 
 def test_git_pins_record_tag_object_and_commit():
     pins = {p["name"]: p for p in json.loads((PK / "git-pins.json").read_text())["dependencies"]}
-    assert pins["redevops-connectors"]["commit"] == "d6c7fb6dcf73005f21e48b7ad3e37765e915e499"
+    assert pins["redevops-connectors"]["commit"] == "d138b2242334ed724933aff42f51c02ceacc0b2b"
     assert pins["redevops-connectors"]["unreleased"] and pins["redevops-connectors"]["tag"] == ""     # INTERIM (main after #29): not releasable
     assert pins["runtime-contracts"]["tag"] == "v0.3.20"
     assert pins["runtime-contracts"]["tag_object"] == "5724d576b33b604b5b8c70b0067e8d1a4c6bf5a2"
