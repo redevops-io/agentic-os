@@ -33,7 +33,17 @@ from redevops_connectors.providers.hubspot import HubSpotAdapter  # noqa: E402
 if not any(c.name == "crm.deal.search" for c in HubSpotAdapter(transport=None, resolver=None).capabilities()):
     pytest.skip("redevops-connectors predates the HubSpot deal-to-cash surface", allow_module_level=True)
 
-FIX = Path(rc.__file__).resolve().parents[1] / "fixtures" / "hubspot"
+def _fixture_dir() -> Path:
+    """The HubSpot fixtures live in the redevops-connectors repo, not in its wheel: $REDEVOPS_CONNECTORS_FIXTURES (CI clones the repo and
+    sets it), then the repo next to an editable install. Skip, never fail, when neither exists (same rule as tests/test_integration_business.py)."""
+    import os
+    for c in (os.environ.get("REDEVOPS_CONNECTORS_FIXTURES", ""), str(Path(rc.__file__).resolve().parents[1] / "fixtures")):
+        if c and (Path(c) / "hubspot" / "manifest.json").exists():
+            return Path(c) / "hubspot"
+    pytest.skip("redevops-connectors fixtures not available (set REDEVOPS_CONNECTORS_FIXTURES)", allow_module_level=True)
+
+
+FIX = _fixture_dir()
 TOKEN = "pat-na1-synthetic-mission-secret-0001"
 TODAY = "2026-12-12"
 WINDOW = {"close_date_from": "2026-09-01", "close_date_to": TODAY}

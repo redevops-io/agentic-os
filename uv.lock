@@ -90,8 +90,8 @@ requires-dist = [
     { name = "agentic-os", extras = ["projects"], marker = "extra == 'google'" },
     { name = "agentic-os", extras = ["projects"], marker = "extra == 'microsoft'" },
     { name = "agentic-os", extras = ["projects"], marker = "extra == 'slack'" },
-    { name = "context-runtime", marker = "python_full_version >= '3.12' and extra == 'projects'", git = "https://github.com/redevops-io/context-runtime.git?rev=v0.7.2" },
-    { name = "context-runtime", extras = ["agents"], marker = "python_full_version >= '3.12' and extra == 'dev'", git = "https://github.com/redevops-io/context-runtime.git?rev=v0.7.2" },
+    { name = "context-runtime", marker = "python_full_version >= '3.12' and extra == 'projects'", git = "https://github.com/redevops-io/context-runtime.git?rev=c72dc90aebe418770872a202e9b01a58f64f6213" },
+    { name = "context-runtime", extras = ["agents"], marker = "python_full_version >= '3.12' and extra == 'dev'", git = "https://github.com/redevops-io/context-runtime.git?rev=c72dc90aebe418770872a202e9b01a58f64f6213" },
     { name = "cryptography", specifier = ">=42" },
     { name = "discovery-runtime", git = "https://github.com/redevops-io/discovery-runtime.git?rev=v0.1.31" },
     { name = "duckdb", marker = "extra == 'dev'", specifier = "==1.5.5" },
@@ -110,8 +110,8 @@ requires-dist = [
     { name = "pypdf", marker = "extra == 'documents'", specifier = "==7.2.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
     { name = "pyyaml", specifier = ">=6.0" },
-    { name = "redevops-connectors", marker = "extra == 'connectors'", git = "https://github.com/redevops-io/redevops-connectors.git?rev=v0.1.1" },
-    { name = "redevops-connectors", marker = "extra == 'projects'", git = "https://github.com/redevops-io/redevops-connectors.git?rev=v0.1.1" },
+    { name = "redevops-connectors", marker = "extra == 'connectors'", git = "https://github.com/redevops-io/redevops-connectors.git?rev=d6c7fb6dcf73005f21e48b7ad3e37765e915e499" },
+    { name = "redevops-connectors", marker = "extra == 'projects'", git = "https://github.com/redevops-io/redevops-connectors.git?rev=d6c7fb6dcf73005f21e48b7ad3e37765e915e499" },
     { name = "redevops-rag", marker = "extra == 'rag'", git = "https://github.com/redevops-io/redevops-rag.git?rev=v0.4.0" },
     { name = "requests", marker = "extra == 'gsc'", specifier = ">=2.28" },
     { name = "runtime-contracts", git = "https://github.com/redevops-io/runtime-contracts.git?rev=v0.3.20" },
@@ -529,8 +529,8 @@ wheels = [
 
 [[package]]
 name = "context-runtime"
-version = "0.7.2"
-source = { git = "https://github.com/redevops-io/context-runtime.git?rev=v0.7.2#120752618673e209ceeb1ce3e746cd7c8cecc048" }
+version = "0.7.3"
+source = { git = "https://github.com/redevops-io/context-runtime.git?rev=c72dc90aebe418770872a202e9b01a58f64f6213#c72dc90aebe418770872a202e9b01a58f64f6213" }
 dependencies = [
     { name = "pyyaml" },
 ]
@@ -2184,8 +2184,8 @@ wheels = [
 
 [[package]]
 name = "redevops-connectors"
-version = "0.1.1"
-source = { git = "https://github.com/redevops-io/redevops-connectors.git?rev=v0.1.1#4358493c8c58c75bc7dd2c29bd12df7be5eccb0f" }
+version = "0.1.0"
+source = { git = "https://github.com/redevops-io/redevops-connectors.git?rev=d6c7fb6dcf73005f21e48b7ad3e37765e915e499#d6c7fb6dcf73005f21e48b7ad3e37765e915e499" }
 
 [[package]]
 name = "redevops-rag"

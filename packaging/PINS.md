@@ -207,6 +207,28 @@ Tests:
 * **The sidecar does not depend on where the build interpreter is installed.** `packaging/tools/normalise_sysconfigdata.py` (called from the spec) replaces the interpreter prefix inside `_sysconfigdata__<platform>`. Test: `tests/test_sidecar_sysconfigdata_normalised.py`.
 * **A bad `PROJECTS_DRILLDOWN_*` configuration prints one line.** `agentic_os/projects_entry.py` is the entry of `serve` and `agentic-os-projects`. Test: `tests/test_projects_entry_refusal.py`.
 
+## INTERIM: redevops-connectors d6c7fb6d and context-runtime c72dc90a (2026-12-12)
+
+Two commit pins, marked `unreleased` in `git-pins.json` (as runtime-contracts #55 and context-runtime #117 were on 2026-12-08): `verify-pins.py`
+prints a WARNING for each, and with `RELEASE_PINS=1` it refuses them, so no release can carry them. No tag was created for them (tagging a
+release is a separate decision); both move to the tags that carry them before any release or installer.
+
+* **redevops-connectors `d6c7fb6dcf73005f21e48b7ad3e37765e915e499`**, main after #29 (was v0.1.1, tag object `04d39844`, commit `4358493c`): the Stripe
+  payout reads and the QuickBooks, Shopify, Xero and HubSpot deal-to-cash adapters. main still reports version **0.1.0** (v0.1.1 is v0.1.0 plus the
+  licence files and is not an ancestor of main), so the locked version goes back from 0.1.1 to 0.1.0; nothing in this repository requires 0.1.1. main
+  carries its own licence files (LICENSE.md is worded differently from v0.1.1's), so the D-LIC-2 statement made for v0.1.1 is to be re-checked at the tag
+  that replaces this pin. No dependencies (stdlib-only core).
+* **context-runtime `c72dc90aebe418770872a202e9b01a58f64f6213`**, main after #134 (was v0.7.2, tag object `fc873d14`, commit `12075261`): the provider
+  data-use enforcement (`context_runtime.policy.data_use` and `data_use_guard`: model egress, learning and chat-memory gates) and the governed MCP
+  client hooks that `agentic_os/integrations/business/data_use.py` and the governed MCP bridge call. It reports version **0.7.3**, but the `v0.7.3` tag
+  (commit `817f9a4a`) is an earlier commit without this work, so the pin is the commit, not the tag. Dependencies unchanged (pyyaml; agent-harness
+  only through the `agents` extra), so `uv.lock` and `integrations/voice-pipecat/uv.lock` change only versions and source lines. The licence file is
+  unchanged from v0.7.2; the PX-5 review (see the v0.7.2 section) applies to this build too, under `context_runtime-0.7.3.dist-info`.
+
+`packaging/tools/build_git_wheels.py` clones by tag, so it refuses an `unreleased` pin (empty tag): an interim pin cannot go through the native
+wheelhouse build, which is the intended effect. The data-use engine file `agentic_os/integrations/business/data_use.py` is a byte-identical copy of
+`context_runtime/policy/data_use.py` pinned by sha256; `.gitattributes` marks it `-text` so a Windows checkout (core.autocrlf) cannot change its bytes.
+
 ## context-runtime v0.7.2: the online selector's logged probabilities (2026-12-11)
 
 context-runtime moves to **v0.7.2** (tag object `fc873d14`, commit `12075261`). It is v0.7.1 with one fix in the online plan selector

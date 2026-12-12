@@ -67,10 +67,10 @@ file belongs to exactly one row). This schedule states the owner's intent; it do
 | B3 | third-party texts kept verbatim in this repository | category 3: their own licences | `packaging/notices/texts/`, `docs/legal/sources/`, `packaging/ui-artifacts/` (the React, ReactDOM and scheduler part is MIT) |
 | B4 | the standard licence texts | the FSF text of the GNU AGPL version 3 and the Commons Clause v1.0 text, unchanged | `LICENSE`, `LICENSE-COMMONS-CLAUSE` |
 
-**Schedule C: separate repositories whose code the artifacts contain.** `runtime-contracts` (v0.3.20), `discovery-runtime` (v0.1.31), `context-runtime` (v0.7.2, owner decision D-A2),
-`redevops-connectors` (v0.1.1) and `knowledge-frontier` (v0.2.1) are pinned in `packaging/git-pins.json`. Each declares its own licence in
+**Schedule C: separate repositories whose code the artifacts contain.** `runtime-contracts` (v0.3.20), `discovery-runtime` (v0.1.31), `context-runtime` (interim commit c72dc90a, main after #134, version 0.7.3, owner decision D-A2),
+`redevops-connectors` (interim commit d6c7fb6d, main after #29, version 0.1.0) and `knowledge-frontier` (v0.2.1) are pinned in `packaging/git-pins.json`. Each declares its own licence in
 its own repository (the inventory lists what each declares). The statement in section 1 is not a statement about them, and cannot supply a
-licence file that a pinned tag lacks (`[OWNER DECISION D-LIC-2]`). The v0.1.1 and v0.2.1 tags are the earlier pinned tags plus licence files only (AGPL-3.0-or-later with the Commons Clause, as the owner stated for D-LIC-2); they exist in the workspace mirror and must be pushed to the public repositories before a binary is distributed.
+licence file that a pinned tag lacks (`[OWNER DECISION D-LIC-2]`). The v0.1.1 and v0.2.1 tags are the earlier pinned tags plus licence files only (AGPL-3.0-or-later with the Commons Clause, as the owner stated for D-LIC-2); they exist in the workspace mirror and must be pushed to the public repositories before a binary is distributed. The `context-runtime` and `redevops-connectors` pins are interim commit pins (marked `unreleased` in `packaging/git-pins.json`; `RELEASE_PINS=1` refuses them): they move to release tags before any binary is distributed, and the D-LIC-2 licence statement is re-checked against those tags (the `redevops-connectors` main carries its own licence files, worded differently from v0.1.1's).
 
 **Material that cannot be covered automatically.** Authorship by an AI agent (four commits), the mapping of three author identities to one
 rightsholder, images and icons without an authorship record, and the wrapped third-party cores are listed as flags F1 to F9 in the inventory.

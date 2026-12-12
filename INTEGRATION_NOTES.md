@@ -52,14 +52,14 @@ and accounting-contract ids); the HubSpot runbook is `docs/connectors/hubspot-de
 
 ## Not done / gaps
 
-- `pyproject.toml` still pins `redevops-connectors` v0.1.1 and `context-runtime` v0.7.2; the integration needs the integration branches of those repos (QuickBooks/Shopify/Xero/HubSpot adapters, policy engine, MCP bridge client). Tests passed here only because those were installed editable from the sibling integration worktrees. `uv.lock` was not touched by any branch beyond what recon-demo had.
+- `pyproject.toml` pins `redevops-connectors` d6c7fb6d (main after #29) and `context-runtime` c72dc90a (main after #134, reports 0.7.3) as INTERIM commit pins (`unreleased` in `packaging/git-pins.json`; `RELEASE_PINS=1` refuses them; no tag was created). `uv.lock` and `integrations/voice-pipecat/uv.lock` follow them. They move to release tags before any release or installer (see `packaging/PINS.md`).
 - No live wiring for Xero or Business Central in `live.py` / `hosted_oauth.py` (Shopify has a token row but no hosted OAuth entry).
 
 ## Verification (what was run, and what that cannot show)
 
 Environment: `scripts/testenv/make_env.sh` bound to this worktree (Python 3.12.16, constraints from `uv.lock`) with `--side-deps` built from the three pinned public repos
 (runtime-contracts v0.3.20, discovery-runtime v0.1.31, knowledge-frontier v0.2.1, installed with `pip install --no-deps --target`). `redevops-connectors` and `context-runtime` were
-then installed EDITABLE (`--no-deps`) from the sibling integration worktrees, because the pyproject pins (connectors v0.1.1, context-runtime v0.7.2) do not contain the merged work;
+then installed EDITABLE (`--no-deps`) from the sibling integration worktrees, because the pyproject pins at the time (connectors v0.1.1, context-runtime v0.7.2) did not contain the work (the pins now name the merged commits);
 `openpyxl` 3.1.5 (the `excel` extra) was added. Tests ran through `run_tests.sh` with `-o pythonpath=". apps"` (the ini option, not `PYTHONPATH`) so the ERPNext `books` app imports.
 
 Passed: parity 55 (ERPNext, QuickBooks, Xero, Business Central and the reference ledger: 7 core cases each, same assertions); erpnext 42; quickbooks 56; stripe payouts 27; live wiring 23;

@@ -36,25 +36,27 @@
     },
     {
       "name": "redevops-connectors",
-      "version": "0.1.1",
+      "version": "0.1.0",
       "url": "https://github.com/redevops-io/redevops-connectors.git",
-      "tag": "v0.1.1",
-      "tag_object": "04d398445d6169f8ebd9807ea68dfd439afb90cf",
-      "commit": "4358493c8c58c75bc7dd2c29bd12df7be5eccb0f",
+      "tag": "",
+      "tag_object": "",
+      "commit": "d6c7fb6dcf73005f21e48b7ad3e37765e915e499",
       "build_backend": "hatchling",
       "committed_build_dirs": [],
-      "note": "v0.1.1 = v0.1.0 (the commit the frozen CI run cloned) plus the licence files of d990280 only, version 0.1.1; main has moved further and is NOT pinned. Licence: AGPL-3.0-or-later with the Commons Clause, per the owner's D-LIC-2 statement. The tag exists in the workspace mirror; it must be pushed to the public repository before a binary is distributed (pins-04)."
+      "note": "INTERIM commit pin of redevops-connectors main after #29 (2026-12-12): the Stripe payout reads, QuickBooks, Shopify, Xero and HubSpot deal-to-cash adapters (fixture-verified; HubSpot also verified on a developer test account). Main still reports version 0.1.0 (the v0.1.1 tag, 4358493c, is v0.1.0 plus the licence files and is not an ancestor of this commit; main carries its own LICENSE, LICENSE.md and LICENSE-COMMONS-CLAUSE, LICENSE.md worded differently from v0.1.1's), so the installed version string goes back from 0.1.1 to 0.1.0. No tag is created for this pin. Dependencies: none (stdlib-only core). Licence: AGPL-3.0-or-later with the Commons Clause, per its own LICENSE.md (D-LIC-2); the licence statement made for v0.1.1 (D-LIC-2) must be re-checked against the release tag that replaces this pin.",
+      "unreleased": "redevops-connectors main after #29 (d6c7fb6d); replace with the release tag that carries it before any release"
     },
     {
       "name": "context-runtime",
-      "version": "0.7.2",
+      "version": "0.7.3",
       "url": "https://github.com/redevops-io/context-runtime.git",
-      "tag": "v0.7.2",
-      "tag_object": "fc873d144fa6011c19c5d4b62af6a36d8e94106b",
-      "commit": "120752618673e209ceeb1ce3e746cd7c8cecc048",
+      "tag": "",
+      "tag_object": "",
+      "commit": "c72dc90aebe418770872a202e9b01a58f64f6213",
       "build_backend": "hatchling",
       "committed_build_dirs": [],
-      "note": "v0.7.2 (2026-12-11) = v0.7.1 (v0.7.0, the resolution responses, the confirmation API and the published versions, #117, with agent-harness moved from its base dependencies to the optional `agents` extra, #122) with the online selector logging the probability it actually served with and the learning kill switch stopping its exploration (#126); contract facts unchanged. Owner decision D-A2 (2026-12-06): Context Runtime core ships in the desktop sidecar; it owns contract-fact extraction and resolution (context_runtime.contracts). Family licence (AGPL-3.0-or-later with the Commons Clause) per its own LICENSE.md. agent-harness is not a dependency of the shipped install: from 0.7.1 it is Context Runtime's optional `agents` extra (its tool layer, context_runtime.tools), which the projects extra does not request, so it is neither built into the wheelhouse nor shipped; context_runtime.contracts does not import it (tests/test_contract_facts_consumer.py pins the import closure; tests/test_wheelhouse_covers_the_lock.py checks the lock closure against the wheelhouse inputs)."
+      "note": "INTERIM commit pin of context-runtime main after #134 (2026-12-12; reports version 0.7.3). It carries the provider data-use enforcement (model egress, learning and chat-memory gates, `context_runtime.policy.data_use` and `data_use_guard`) and the governed MCP client hooks that this repository's provider data-use policy and governed MCP bridge call. NOT the v0.7.3 tag: v0.7.3 (commit 817f9a4a) is an earlier commit without them, and no tag is created for this pin. Dependencies unchanged from v0.7.2 (pyyaml; agent-harness only through the `agents` extra, which the projects extra does not request). Previously v0.7.2 (tag object fc873d14, commit 12075261). Owner decision D-A2 (2026-12-06): Context Runtime core ships in the desktop sidecar; it owns contract-fact extraction and resolution (context_runtime.contracts). Family licence (AGPL-3.0-or-later with the Commons Clause) per its own LICENSE.md. agent-harness is not a dependency of the shipped install (tests/test_contract_facts_consumer.py pins the import closure; tests/test_wheelhouse_covers_the_lock.py checks the lock closure against the wheelhouse inputs).",
+      "unreleased": "context-runtime main after #134 (c72dc90a); replace with the release tag that carries it before any release"
     }
   ]
 }
