@@ -32,6 +32,12 @@ class DataUse(str, enum.Enum):
     MODEL_TRAINING = "model_training"                        # train or fine-tune a model on it
     CROSS_CUSTOMER_LEARNING = "cross_customer_learning"      # learn across customers from it
     AGENT_REGISTRATION_METERED = "agent_registration_metered"  # register an agent or meter usage against the provider
+    # the six-purpose split (integrations/business/data_use_purposes.py); model_training above is the sixth
+    OPERATIONAL_VERIFICATION = "operational_verification"    # check within the run that an operation did what it was asked to
+    AUDIT_RETENTION = "audit_retention"                      # keep a record of what happened beyond the run
+    QUALITY_EVALUATION = "quality_evaluation"                # collect outcomes in shadow and score them, no behaviour change
+    OFFLINE_SELECTOR_RESEARCH = "offline_selector_research"  # compare selection policies offline on retained outcomes and metrics
+    ADAPTIVE_POLICY_UPDATE = "adaptive_policy_update"        # change runtime behaviour (routing, selection) from outcomes
 
 
 ALL_USES: FrozenSet[DataUse] = frozenset(DataUse)

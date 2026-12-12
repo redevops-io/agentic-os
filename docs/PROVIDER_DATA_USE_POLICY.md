@@ -54,6 +54,25 @@ Operational telemetry (counts, latency, cost) is its own purpose and must be con
 - **Today's policy wins.** The label carries the policy as it was when tagged, and every gate also re-resolves the registry and takes the stricter of the two.
 - Set a `seal_key` on the gate to HMAC-seal labels so an edited or forged label (for example one flipped to synthetic) is refused. Without a key the seal only catches accidents.
 
+## Purposes
+
+Work that learns from outcomes needs a finer split than the engine's kinds of use, because terms that permit one may be silent on another. `data_use_purposes.py` names six purposes and evaluates each separately; `gate.check_purpose(subject, purpose)` records one receipt (`data-use-purpose-decision/v1`) that nests every engine receipt it asked for.
+
+| Purpose | What it covers | Engine questions (all must allow) | Provider-terms questions (all must be answered in writing) |
+|---|---|---|---|
+| `operational_verification` | checking, within the run and for the same customer, that an operation did what it was asked to | `RETAIN` transient | none |
+| `audit_retention` | keeping a record of what happened beyond the run (session or longer) | `RETAIN` at the class kept | none |
+| `quality_evaluation` | collecting outcomes in shadow and scoring them, with no change to behaviour | `RETAIN` (derived) and `ADAPTIVE_LEARNING` | shadow outcome collection, offline evaluation, derived-metric retention (if kept) |
+| `offline_selector_research` | comparing selection policies offline on retained outcomes and metrics | `RETAIN` (derived) and `ADAPTIVE_LEARNING`, judged as persistent | shadow outcome collection, offline evaluation, derived-metric retention, derived-metric use |
+| `adaptive_policy_update` | changing runtime behaviour (routing, selection, confidence) from outcomes | `ADAPTIVE_LEARNING`, judged as persistent | shadow outcome collection, derived-metric retention, derived-metric use, adaptive policy update |
+| `model_training` | changing model weights | `TRAINING` and `ADAPTIVE_LEARNING`, judged as persistent | derived-metric retention, derived-metric use, model training |
+
+A cross-customer use of any purpose also asks `CROSS_CUSTOMER_POOL`; operational verification refuses one. Where it is not settled which engine question a purpose is (is shadow logging for offline evaluation adaptive learning, or derived data?), both are asked, so the stricter reading applies until counsel answers.
+
+Provider-terms answers live in `provider_purpose_terms.yaml`. An answer is honoured only if it is ALLOWED (or RESTRICTED with every condition attested), cites a CONFIRMED clause, and the provider's entry in `provider_data_use.yaml` is CLARIFIED_IN_WRITING; anything else, including a question or provider not in the file, is a denial. Every answer is UNKNOWN today, so the four research and learning purposes are denied for all provider data; synthetic data stays exempt. Each answer names the drafted question to the provider (see the counsel package); none has been sent.
+
+`tests/test_data_use_purposes.py` enumerates every registered provider and capability and checks that no purpose is allowed where an engine decision it covers was denied, and that nothing outside the committed baseline (`tests/data/data_use_purpose_baseline.json`) is allowed. The engine file itself is unchanged. The governed-MCP bridge exposes the five new purposes as data uses, and holds its existing `runtime_adaptive_learning` and `model_training` uses to `adaptive_policy_update` and `model_training` as well, so they can only get stricter.
+
 ## How legal review changes what is honoured
 
 | Recorded | UNREVIEWED | REVIEWED | CLARIFIED_IN_WRITING |
@@ -75,7 +94,7 @@ The loader rejects a file that records ALLOWED without the review it needs, REST
 
 ## Adopting it (other connectors, the MCP bridge)
 
-`resolve_policy(provider, capability)` returns the policy for any provider/capability and never raises; an MCP tool the bridge cannot resolve to a provider + capability is all-UNKNOWN and every gate denies it. The gate surfaces: `check_invoke` (registration, metering), `check_model_egress`, `check_persist`, `check_learning(kind="adaptive"|"training"|"pooling")`, `check_telemetry`, `check_export`/`export`; `DataUseEgressPolicy` wraps the agent gateway's egress policy; `ModelEgress.decide(..., data_use=DataUseCheck(gate, subject))` adds the provider check to Sidekick's endpoint authorization. In context-runtime see `docs/PROVIDER_DATA_USE.md`.
+`resolve_policy(provider, capability)` returns the policy for any provider/capability and never raises; an MCP tool the bridge cannot resolve to a provider + capability is all-UNKNOWN and every gate denies it. The gate surfaces: `check_invoke` (registration, metering), `check_model_egress`, `check_persist`, `check_learning(kind="adaptive"|"training"|"pooling")`, `check_purpose(subject, purpose)` (the six purposes above), `check_telemetry`, `check_export`/`export`; `DataUseEgressPolicy` wraps the agent gateway's egress policy; `ModelEgress.decide(..., data_use=DataUseCheck(gate, subject))` adds the provider check to Sidekick's endpoint authorization. In context-runtime see `docs/PROVIDER_DATA_USE.md`.
 
 ## Known limits
 

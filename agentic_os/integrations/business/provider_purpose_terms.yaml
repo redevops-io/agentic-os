@@ -1,0 +1,114 @@
+# Provider-terms answers for the six data-use purposes (data_use_purposes.py). Read docs/PROVIDER_DATA_USE_POLICY.md, "Purposes".
+#
+# Questions (closed set): shadow_outcome_collection, offline_evaluation, derived_metric_retention, derived_metric_use,
+# adaptive_policy_update, model_training. Per answer: {value, conditions, clause, confidence, question, note}.
+#   An answer is honoured only if it is ALLOWED (or RESTRICTED with every condition attested), cites a clause with CONFIRMED
+#   confidence, AND the provider's entry in provider_data_use.yaml has legal_review CLARIFIED_IN_WRITING. Anything else is a denial.
+#   UNKNOWN is the default for every question not listed and for every provider not listed.
+#   The engine's own dimensions still apply on top (provider_data_use.yaml): an answer here can only add a requirement.
+#
+# Every value below is UNKNOWN: no provider's published terms, as read so far, answer these questions, and none has been asked.
+# `question` names the drafted question (counsel package, docs/legal/COUNSEL_BRIEF.md section "Provider data-use purposes");
+# nothing has been sent to any provider. `note` records the clause in provider_data_use.yaml the question turns on.
+
+contract_version: provider-purpose-terms/v1
+
+providers:
+  stripe:
+    notes: "SSA §4.7 limits Output Data to the user's internal business purposes; §4.7(e) bars using it to develop, test, validate, train, enhance or deploy ML models or algorithms (scope: models that substitute for or resemble the Services)."
+    shadow_outcome_collection: {value: UNKNOWN, question: PQ-STRIPE-1}
+    offline_evaluation: {value: UNKNOWN, question: PQ-STRIPE-2, note: "Whether 'test, validate' in §4.7(e) reaches offline scoring of non-ML rules is open."}
+    derived_metric_retention: {value: UNKNOWN, question: PQ-STRIPE-3}
+    derived_metric_use: {value: UNKNOWN, question: PQ-STRIPE-4}
+    adaptive_policy_update: {value: UNKNOWN, question: PQ-STRIPE-5, note: "§4.7 also limits automated decision-making on Output Data."}
+    model_training: {value: UNKNOWN, question: PQ-STRIPE-6, note: "The engine already records model_training_fine_tuning PROHIBITED (§4.7(e)); denied either way."}
+
+  quickbooks:
+    notes: "Developer Terms §12.2 limits User Data to providing the application to the user; newer AI wording (aggregated, derived or transformed data) is reported but UNCONFIRMED; the live terms must be read signed in."
+    shadow_outcome_collection: {value: UNKNOWN, question: PQ-INTUIT-1}
+    offline_evaluation: {value: UNKNOWN, question: PQ-INTUIT-2}
+    derived_metric_retention: {value: UNKNOWN, question: PQ-INTUIT-3}
+    derived_metric_use: {value: UNKNOWN, question: PQ-INTUIT-4}
+    adaptive_policy_update: {value: UNKNOWN, question: PQ-INTUIT-5}
+    model_training: {value: UNKNOWN, question: PQ-INTUIT-6}
+
+  xero:
+    notes: "cl. 7(b)(i) bars using API Data to train, fine tune, adapt, or enhance any AI Models (defined to include predictive analytics tools); cl. 8 requires an approved use case."
+    shadow_outcome_collection: {value: UNKNOWN, question: PQ-XERO-1}
+    offline_evaluation: {value: UNKNOWN, question: PQ-XERO-2}
+    derived_metric_retention: {value: UNKNOWN, question: PQ-XERO-3}
+    derived_metric_use: {value: UNKNOWN, question: PQ-XERO-4, note: "Whether a deterministic selector is an 'AI Model' / 'predictive analytics tool' under cl. 7(b)(i) is open."}
+    adaptive_policy_update: {value: UNKNOWN, question: PQ-XERO-5}
+    model_training: {value: UNKNOWN, question: PQ-XERO-6, note: "The engine already records model_training_fine_tuning PROHIBITED; denied either way."}
+
+  shopify:
+    notes: "API Terms s.2 / PPA §9.15 bar using Merchant Data, including anonymous, aggregate or derived forms, to create, develop, train, fine tune or improve AI/ML systems without prior written consent; s.6 limits storage to what the services need."
+    shadow_outcome_collection: {value: UNKNOWN, question: PQ-SHOPIFY-1}
+    offline_evaluation: {value: UNKNOWN, question: PQ-SHOPIFY-2}
+    derived_metric_retention: {value: UNKNOWN, question: PQ-SHOPIFY-3}
+    derived_metric_use: {value: UNKNOWN, question: PQ-SHOPIFY-4}
+    adaptive_policy_update: {value: UNKNOWN, question: PQ-SHOPIFY-5}
+    model_training: {value: UNKNOWN, question: PQ-SHOPIFY-6, note: "The engine already records model_training_fine_tuning PROHIBITED; denied either way."}
+
+  hubspot:
+    notes: "Developer Terms B.8 bars using Customer Data or Content to generate labeled data, calibrate model behavior, or improve model performance; B.6 limits caching/storage to reasonable periods to provide the Solution."
+    shadow_outcome_collection: {value: UNKNOWN, question: PQ-HUBSPOT-1, note: "Whether recording outcomes is 'generating labeled data' under B.8 is open."}
+    offline_evaluation: {value: UNKNOWN, question: PQ-HUBSPOT-2}
+    derived_metric_retention: {value: UNKNOWN, question: PQ-HUBSPOT-3}
+    derived_metric_use: {value: UNKNOWN, question: PQ-HUBSPOT-4}
+    adaptive_policy_update: {value: UNKNOWN, question: PQ-HUBSPOT-5, note: "The engine already records runtime_adaptive_learning PROHIBITED (B.8 'calibrate model behavior'); denied either way."}
+    model_training: {value: UNKNOWN, question: PQ-HUBSPOT-6, note: "The engine already records model_training_fine_tuning PROHIBITED except single-customer training with express permission; denied either way."}
+
+  microsoft_graph:
+    notes: "Microsoft APIs Terms of Use (Oct 2025): no AI/ML clause found; §3(b)4 no building databases of API data except as needed; §3(b)14 no redistribution."
+    shadow_outcome_collection: {value: UNKNOWN, question: PQ-MSFT-1}
+    offline_evaluation: {value: UNKNOWN, question: PQ-MSFT-2}
+    derived_metric_retention: {value: UNKNOWN, question: PQ-MSFT-3}
+    derived_metric_use: {value: UNKNOWN, question: PQ-MSFT-4}
+    adaptive_policy_update: {value: UNKNOWN, question: PQ-MSFT-5}
+    model_training: {value: UNKNOWN, question: PQ-MSFT-6}
+
+  business_central:
+    notes: "Same Microsoft APIs Terms as microsoft_graph (whether BC is governed by them or by Accompanying Terms is UNCONFIRMED); §5(c) retention and deletion."
+    shadow_outcome_collection: {value: UNKNOWN, question: PQ-MSFT-1}
+    offline_evaluation: {value: UNKNOWN, question: PQ-MSFT-2}
+    derived_metric_retention: {value: UNKNOWN, question: PQ-MSFT-3}
+    derived_metric_use: {value: UNKNOWN, question: PQ-MSFT-4}
+    adaptive_policy_update: {value: UNKNOWN, question: PQ-MSFT-5}
+    model_training: {value: UNKNOWN, question: PQ-MSFT-6}
+
+  erpnext:
+    notes: "Self-hosted; no vendor data terms found. The data is the customer's own instance, so the question goes to the customer, not to a provider."
+    shadow_outcome_collection: {value: UNKNOWN, question: PQ-SELFHOSTED-1}
+    offline_evaluation: {value: UNKNOWN, question: PQ-SELFHOSTED-1}
+    derived_metric_retention: {value: UNKNOWN, question: PQ-SELFHOSTED-1}
+    derived_metric_use: {value: UNKNOWN, question: PQ-SELFHOSTED-1}
+    adaptive_policy_update: {value: UNKNOWN, question: PQ-SELFHOSTED-1}
+    model_training: {value: UNKNOWN, question: PQ-SELFHOSTED-1}
+
+  slack:
+    notes: "The official API terms were not located; only a secondary source (UNCONFIRMED). Read the terms before asking."
+    shadow_outcome_collection: {value: UNKNOWN, question: PQ-TERMS-UNREAD}
+    offline_evaluation: {value: UNKNOWN, question: PQ-TERMS-UNREAD}
+    derived_metric_retention: {value: UNKNOWN, question: PQ-TERMS-UNREAD}
+    derived_metric_use: {value: UNKNOWN, question: PQ-TERMS-UNREAD}
+    adaptive_policy_update: {value: UNKNOWN, question: PQ-TERMS-UNREAD}
+    model_training: {value: UNKNOWN, question: PQ-TERMS-UNREAD}
+
+  salesforce:
+    notes: "Developer data-use terms not read (only the 2026-12-02 agents pricing and packaging post). Read the terms before asking."
+    shadow_outcome_collection: {value: UNKNOWN, question: PQ-TERMS-UNREAD}
+    offline_evaluation: {value: UNKNOWN, question: PQ-TERMS-UNREAD}
+    derived_metric_retention: {value: UNKNOWN, question: PQ-TERMS-UNREAD}
+    derived_metric_use: {value: UNKNOWN, question: PQ-TERMS-UNREAD}
+    adaptive_policy_update: {value: UNKNOWN, question: PQ-TERMS-UNREAD}
+    model_training: {value: UNKNOWN, question: PQ-TERMS-UNREAD}
+
+  sap:
+    notes: "SAP API Policy cl. 2.2.2(a) already prohibits operational use with (semi-)autonomous or generative AI systems outside SAP-endorsed architectures; no purpose here can be reached until that is resolved."
+    shadow_outcome_collection: {value: UNKNOWN, question: PQ-SAP-1}
+    offline_evaluation: {value: UNKNOWN, question: PQ-SAP-1}
+    derived_metric_retention: {value: UNKNOWN, question: PQ-SAP-1}
+    derived_metric_use: {value: UNKNOWN, question: PQ-SAP-1}
+    adaptive_policy_update: {value: UNKNOWN, question: PQ-SAP-1}
+    model_training: {value: UNKNOWN, question: PQ-SAP-1}

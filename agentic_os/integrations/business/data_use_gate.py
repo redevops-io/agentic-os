@@ -8,6 +8,10 @@ one call that returns a :class:`~.data_use.DataUseDecision` (and records its rec
     check_model_egress                              before provider data is sent to a model (external model = disclosure + inference)
     check_persist                                   before persistence beyond a declared retention class
     check_learning                                  before provider-derived data enters a learning store, dataset or pool
+    check_purpose                                   one of the six purposes (data_use_purposes.py): operational verification, audit
+                                                    retention, quality evaluation, offline selector research, adaptive policy update,
+                                                    model training; each is the conjunction of its engine questions and its
+                                                    provider-terms answers, and never weaker than check_learning
     check_export / export                           at export; the exported envelope carries the label, and a write into another
                                                     connector's system records lineage so reading it back is not a clean slate
 
@@ -26,6 +30,7 @@ from agentic_os._platform.files import append_line as _append_line, fsync_enable
 from .data_use import (
     DataUseDecision, DataUseRequest, Label, LabelError, PolicyRegistry, Purpose, Tagged, decide, derive as _derive,
     label_for, local_label, merge_labels, synthetic_label)
+from .data_use_purposes import DataPurpose, PurposeDecision, PurposeTerms, default_terms, evaluate as _evaluate_purpose
 from .data_use_registry import default_registry
 
 
@@ -71,7 +76,8 @@ Sink = Callable[[dict], None]
 
 class DataUseGate:
     def __init__(self, registry: Optional[PolicyRegistry] = None, *, seal_key: Optional[bytes] = None, sink: Optional[Sink] = None,
-                 lineage: Optional[LineageStore] = None, untagged: str = "deny", tenant: Optional[str] = None):
+                 lineage: Optional[LineageStore] = None, untagged: str = "deny", tenant: Optional[str] = None,
+                 purpose_terms: Optional[PurposeTerms] = None):
         if untagged not in ("deny", "allow"):
             raise ValueError("untagged must be 'deny' or 'allow'")
         self.registry = registry or default_registry()
@@ -80,6 +86,7 @@ class DataUseGate:
         self.lineage = lineage
         self.untagged = untagged
         self.tenant = tenant
+        self._purpose_terms = purpose_terms
         self.receipts: List[dict] = []
 
     # ── labels ──────────────────────────────────────────────────────────────────────────────────────────
@@ -172,6 +179,28 @@ class DataUseGate:
             raise ValueError("kind must be 'adaptive', 'training' or 'pooling'")
         return self._run(self._req(purpose, subject, point, destination_kind="dataset", destination_id=store_id, scope=scope,
                                    retention_class=retention_class, conditions=conditions, produces_derived=True))
+
+    @property
+    def purpose_terms(self) -> PurposeTerms:
+        if self._purpose_terms is None:
+            self._purpose_terms = default_terms()
+        return self._purpose_terms
+
+    def check_purpose(self, subject: Any, purpose: Any, *, retention_class: Optional[str] = None, scope: str = "single_customer",
+                      store_id: str = "", conditions: Iterable[str] = (), channel: str = "direct",
+                      point: str = "") -> PurposeDecision:
+        """One of the six purposes (:class:`~.data_use_purposes.DataPurpose`). Every engine question the purpose maps to is asked and
+        its receipt recorded, then the purpose receipt (which nests them) is recorded. Denied unless every question is allowed."""
+        p = DataPurpose(purpose.value if isinstance(purpose, DataPurpose) else str(purpose))
+        d = _evaluate_purpose(p, self._label_of(subject), registry=self.registry, terms=self.purpose_terms,
+                              point=point or f"purpose:{p.value}", retention_class=retention_class, scope=scope, tenant=self.tenant,
+                              conditions=conditions, destination_id=store_id, channel=channel, untagged=self.untagged,
+                              seal_key=self._key)
+        r = d.receipt()
+        self.receipts.append(r)
+        if self._sink is not None:
+            self._sink(r)
+        return d
 
     def check_telemetry(self, subject: Any, *, point: str = "telemetry", conditions: Iterable[str] = ()) -> DataUseDecision:
         """Content-free operational metrics about a use of provider data (counts, latency, cost). Content is not telemetry."""
