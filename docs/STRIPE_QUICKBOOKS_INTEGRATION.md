@@ -49,6 +49,79 @@ Arithmetic is exact (`Decimal` end to end, integer minor units at the boundary, 
 * `hosted_oauth.py` is not extended for QuickBooks (it needs `realmId` forwarded from the redirect and Basic client auth). The
   `live.py` builder is not wired. Both wait for the connectors release.
 
+## Actual-sandbox demo: connect, seed, and what is verified
+
+The 329.30 / 9,240.70 set below is the engine's unit-test fixture and is unchanged. The demo uses Stripe's **actual** test-sandbox
+figures (see `docs/RECONCILIATION_DEMO_RUNBOOK.md`): gross 10,000.00, card fees 291.20, refund 250.00, dispute 180.00, dispute fee 15.00,
+**expected payout (unverified) 9,263.80**. It stays unverified until an automatic `po_` is read back from Stripe.
+
+### Connecting QuickBooks (sandbox)
+
+`python -m agentic_os.integrations.quickbooks_connect` runs the existing connectors OAuth flow with a loopback listener as transport:
+it prints the authorization URL, opens the browser, captures the callback, exchanges the code, and **persists the rotated refresh
+token before anything else**. It then calls CompanyInfo and fails closed unless the company is a sandbox. Register this exact
+redirect URI under the app's Development settings in the Intuit developer portal: `http://localhost:8976/callback`. Before the browser opens, the
+command probes the authorization URL once; an explicit invalid-redirect-URI answer stops the run with a report (no retry). Observed 2026-12-13: for a signed-out client Intuit answers with
+a redirect to its sign-in page and does not validate the redirect URI until after sign-in, so the probe is usually inconclusive and the browser
+step is the real test; if the callback never arrives within the timeout the run reports instead of retrying.
+
+* Client pair: `QUICKBOOKS_CLIENT_ID` / `QUICKBOOKS_CLIENT_SECRET`, or the aliases `INTUIT_CLIENT_ID` / `INTUIT_CLIENT_SECRET`. Nothing is
+  renamed or duplicated in the secret store.
+* Storage today: the refresh token and realm id go to an owner-only file (`~/.config/redevops/quickbooks-sandbox-token.json`, 0600 in a
+  0700 directory; override with `QUICKBOOKS_TOKEN_STORE_PATH`). Non-secret config (realm id, the six account ids) goes to
+  `~/.config/redevops/quickbooks-sandbox-config.json` (`QUICKBOOKS_CONFIG_PATH`). Rotation rewrites the token file first; this is tested
+  offline (`tests/test_quickbooks_connect.py`) and needs no Vault write access.
+* **Vault finding.** Copying the token into the Vault entry (KV v2 PATCH) needs `patch`/`update` on that entry. The Mac's `vcred` token
+  is created with the read-only `vcred-read` policy, so this was not attempted; widening a policy or using another token was not
+  done. This is not a customer-onboarding limitation: for customers the hosted flow's Vault-backed store is the intended home.
+* The six roles are bank, clearing, fees, refunds, dispute hold, adjustment. The tool discovers existing accounts, creates only the
+  missing ones (preview unless `--create-accounts`), and records the ids as non-secret config. Account-type conventions (refund
+  settlement as the company's Accounts Receivable account; dispute hold as an Other Current Asset) are unverified against real Intuit
+  behaviour until the run log below says otherwise.
+
+### Seeding the books
+
+`quickbooks_seed books` is a dry run by default; `--apply` writes. It refuses `QUICKBOOKS_ENVIRONMENT` other than `sandbox`, is idempotent
+(re-running finds existing documents by DocNumber), and creates one customer, `SYN-INV-A/B/C`, and a credit memo tagged
+`redevops:credit-for=SYN-INV-B;`. `quickbooks_seed deposit` requires a `--payout-id po_...` and is separate on purpose.
+
+Known caveat: a bank deposit and the clearing entry both debit the bank account for the payout; recording both double-counts it. Choose
+one bank-side record for a given payout.
+
+### Stripe key: the narrow `sk_test_` opt-in
+
+`StripePayoutsProvider` still refuses any `sk_` key by default (`stripe_payouts.py`; unchanged). The sandbox's existing key is a full
+`sk_test_` key, so the owner directed an explicit opt-in rather than a new credential:
+
+* Off by default. Constructor `allow_test_secret_key=True`, or `STRIPE_ALLOW_TEST_SECRET_KEY=1` through `live_reconciliation_providers`.
+* Accepts **only** keys starting `sk_test_`. `sk_live_` and every other `sk_` key stay refused. The opt-in does not change the `rk_` rule.
+* The first request is `GET /v1/balance` and must answer `livemode: false` (exactly false; true, missing or an error refuses, with no other
+  call made). It is re-proven before any later call until it has passed once.
+* Reads only: GET is the only method the provider has. Every run records a warning (provider `.warnings`, printed in the demo's evidence
+  and receipt sections): a full-access test key is in use, livemode=false was confirmed, prefer an `rk_test_` key.
+* Tested offline (`tests/test_stripe_sandbox_actual_scenario.py`): a live key, `livemode` true/missing/non-boolean, the flag off or unset,
+  wrong prefixes. Not yet exercised against api.stripe.com.
+
+### Run log
+
+Live results are recorded here only after they happen; everything not listed here is fixture-tested only.
+
+2026-12-13, QuickBooks **sandbox** company (CompanyInfo check passed; the company is a sandbox, never production), redirect URI
+`http://localhost:8976/callback` registered under the app's Development settings:
+
+* Browser consent completed through the loopback connect step; the refresh token and realm id were stored in the owner-only token file
+  before anything used them. Not in Vault (the Mac's Vault identity is read-only).
+* Accounts: bank `1150040000`, clearing `1150040001`, fees `1150040002`, dispute hold `1150040003`, adjustment suspense `1150040004` were
+  created; refund settlement adopted the company's existing Accounts Receivable account `84`. These are non-secret ids.
+* `quickbooks_seed books --apply` created 10 documents (re-running reports them all present): customer `100000001`, item `19`, invoices
+  `SYN-INV-A` (id 145, 4,200.00), `SYN-INV-B` (146, 3,550.00), `SYN-INV-C` (147, 2,250.00), payments 148-151 (4,200.00, 3,550.00,
+  2,070.00, 180.00; all three invoices end with balance 0), and credit memo `SYN-CN-B` (152, 250.00, `redevops:credit-for=SYN-INV-B;`).
+* Read back by a fresh query of the sandbox: the three invoice totals and balances and the credit memo above.
+* **No bank deposit was created** (no verified `po_` exists), and **no reconciliation write was run**: the 9,263.80 stays an
+  expected payout (unverified). The account-type conventions (A/R adopted for refunds, Other Current Asset for the dispute hold) were
+  accepted by Intuit for creation; a clearing-entry write using them is still unrun.
+* Stripe has not been called by this run; Stripe and Excel remain not live-verified.
+
 ## Stripe test mode and the reference figures (10,000.00 / 329.30 / 250.00 / 180.00 / 9,240.70)
 
 Arithmetic first: 10,000.00 - 329.30 - 250.00 - 180.00 = 9,240.70. The set is **consistent with Stripe's documented US pricing**:

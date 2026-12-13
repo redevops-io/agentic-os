@@ -10,12 +10,65 @@ session that runs the checks, from a secret store. The accounting policy is the 
 
 The five steps below are the order of the walkthrough.
 
+## Actual-sandbox demo (2026-12-13): Stripe's real test-sandbox figures
+
+The walkthrough now runs on the figures Stripe's own test sandbox produced, not on the 9,240.70 reference set (that set stays as the
+engine unit-test fixture, `deck_shaped_payout()`, and its tests are unchanged).
+
+| Item | Amount (USD) |
+|---|---|
+| Payments | A 4,200.00 (fee 122.10), B 3,550.00 (fee 103.25), C1 2,070.00 (fee 60.33), C2 180.00 (fee 5.52, disputed) |
+| Invoice C | 2,250.00 = C1 + C2 |
+| Card fees / refund (on B, fee not returned) / dispute withdrawal / dispute fee | 291.20 / 250.00 / 180.00 / 15.00 |
+| **Expected payout (unverified)** | **9,263.80** (discrepancy 736.20) |
+
+**9,263.80 is the expected payout (unverified)** until an automatic payout `po_...` exists and has been read back from Stripe (funds mature
+2026-12-20). Every output of the demo says so. The books are `SYN-INV-A` 4,200.00, `SYN-INV-B` 3,550.00, `SYN-INV-C` 2,250.00.
+
+Where the pieces live: scenario `agentic_os/integration/stripe_sandbox_actual.py`; demo
+`agentic_os/integration/experiments/payout_reconciliation_demo.py`; QuickBooks sandbox seeding
+`agentic_os/integration/providers/quickbooks_seed.py`; connect step `agentic_os/integrations/quickbooks_connect.py`; tests
+`tests/test_stripe_sandbox_actual_scenario.py`, `tests/test_quickbooks_connect.py`.
+
+What is tested vs. verified:
+
+| Piece | Status |
+|---|---|
+| Scenario, engine, all five backends (parity), Stripe provider mapping, workbook, demo, seeding tool, connect step | **fixture-tested** (synthetic fakes) |
+| Stripe sandbox transactions (read-only listing) | read with the existing test key; **no payout exists yet, so no payout is live-verified** |
+| QuickBooks sandbox | **live-verified only for what the connect and seeding runs below actually did**; see "Run log" in `docs/STRIPE_QUICKBOOKS_INTEGRATION.md` |
+| Excel working paper | a local file written and re-read; LibreOffice recalculation reports `not_verified` when `soffice` is absent |
+
+Run (fixture, nothing live):
+
+    PYTHONPATH=$PWD:$PWD/apps python -m agentic_os.integration.experiments.payout_reconciliation_demo            # proposal, refusal, awaiting approval
+    PYTHONPATH=$PWD:$PWD/apps python -m agentic_os.integration.experiments.payout_reconciliation_demo --approve <fingerprint>
+
+The nine steps: evidence, proposal, refused-without-approval, human approval of the exact fingerprint, one write, **independent
+read-back** (a fresh client reads the stored entry and compares it with the approved proposal), receipt, Excel working paper, re-run
+writes nothing. `--mode live --payout-id po_... --invoice-refs refs.json` switches to the real providers (needs a payout and a key
+the Stripe provider accepts; see the Stripe key finding in `docs/STRIPE_QUICKBOOKS_INTEGRATION.md`).
+
+QuickBooks sandbox, in order (credentials from the secret store; the Intuit client pair may be named `INTUIT_CLIENT_ID` /
+`INTUIT_CLIENT_SECRET`, accepted as aliases of `QUICKBOOKS_CLIENT_ID` / `QUICKBOOKS_CLIENT_SECRET`):
+
+    python -m agentic_os.integrations.quickbooks_connect --print-redirect-uri     # register this exact URI in the Intuit developer portal
+    python -m agentic_os.integrations.quickbooks_connect --create-accounts        # browser consent, CompanyInfo sandbox check, account roles
+    python -m agentic_os.integration.providers.quickbooks_seed books              # dry run; add --apply to write (sandbox only)
+    python -m agentic_os.integration.providers.quickbooks_seed deposit --payout-id po_... --payout-amount <verified amount>   # only with a real po_
+
+The deposit is deliberately separate: it needs a payout id that has been read from Stripe. Posting both the deposit and the clearing
+entry would count the bank amount twice; use the deposit as the bank-side record and review the clearing entry's bank line accordingly.
+
+Status tool: `~/Documents/Fundraising/_tooling/stripe_seed/seed_payout_scenario.py status` (read-only) prints "expected payout (unverified)"
+and, only when an automatic payout exists and its itemised net equals the scenario, "verified payout: po_...".
+
 ## A. What the operator supplies, in order
 
 | # | Item | Needed by | Notes |
 |---|---|---|---|
 | 1 | **Stripe test-mode account holding only the payout under test** (a fresh account or a sandbox) | steps 1-5 | Automatic payouts only (a manual payout cannot be itemised by `?payout=`). Everything created inside one payout window lands in that payout, so an otherwise empty account is how the net hits exactly 9,240.70. |
-| 2 | **Restricted read-only key** (`rk_test_...`): read on Payouts and on Balance / balance transactions, nothing else | step 1 | Exact permission names to be confirmed in the dashboard. `export STRIPE_API_KEY=...`. A full `sk_` key is refused. |
+| 2 | **Restricted read-only key** (`rk_test_...`): read on Payouts and on Balance / balance transactions, nothing else | step 1 | Exact permission names to be confirmed in the dashboard. `export STRIPE_API_KEY=...`. A full `sk_` key is refused, except the explicit `STRIPE_ALLOW_TEST_SECRET_KEY=1` opt-in for an `sk_test_` key proven `livemode=false` by `/v1/balance` (see `docs/STRIPE_QUICKBOOKS_INTEGRATION.md`). |
 | 3 | **Test activity in that account**: 81 charges (73 x 120.00, 6 x 110.00, 180.00, 400.00), a 250.00 partial refund of the 400.00 charge, a dispute on the 180.00 charge | step 1 | Card `4000000000000077` credits the available balance; `4000000000000259` yields the dispute (a 15.00 fee). Not yet tried; whether test mode yields exactly 329.30 in fees follows the account's pricing. Closest consistent alternative: any payout with gross - fees - refunds - dispute = net. |
 | 4 | **Intuit developer app + sandbox company** (Accounting scope) | steps 2, 4, 5 | developer.intuit.com: app -> Keys & credentials (Development): client id and secret; add the redirect URI. Sandbox company: note the **realm id**. |
 | 5 | **OAuth consent** in the sandbox company | step 2 | Either the Intuit OAuth 2.0 Playground (gives a refresh token and the realm id) or the hosted Connect in this app: it needs `QUICKBOOKS_CLIENT_ID` / `QUICKBOOKS_CLIENT_SECRET` in the deployment, then the Connect button; the redirect carries `realmId` and the hosted flow stores it. Intuit **rotates the refresh token on every refresh**; the provider persists the new one first (owner-only file at `QUICKBOOKS_TOKEN_STORE_PATH`) and never prints either. 100-day refresh-token life. |

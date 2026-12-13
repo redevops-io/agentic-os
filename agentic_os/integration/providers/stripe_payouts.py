@@ -14,7 +14,11 @@ Safety properties
     answer ``permission_denied``. Capabilities ``billing.payout.read`` and ``billing.balance_transaction.list`` are
     tier 1, write false.
   * The key is a *restricted* key (``rk_…``) with read access to Payouts and Balance only; a full ``sk_…`` secret key
-    is refused unless ``allow_secret_key=True`` (least privilege). It comes from ``STRIPE_API_KEY`` (or the
+    is refused unless ``allow_secret_key=True`` (least privilege). A narrower, explicit opt-in exists for TEST mode only:
+    ``allow_test_secret_key=True`` (env ``STRIPE_ALLOW_TEST_SECRET_KEY=1`` through ``live_reconciliation_providers``; default off). It accepts
+    ONLY a key starting ``sk_test_``, and only after the first request, ``GET /v1/balance``, answers ``livemode: false`` (checked before
+    any other call; a missing or true value refuses). ``sk_live_`` and every other ``sk_`` key stay refused. The provider records a
+    warning (``.warnings``) that a full-access test key is in use; it still sends GET only. It comes from ``STRIPE_API_KEY`` (or the
     constructor), is sent only in the Authorization header over https, and appears in no error or observation.
   * A manual payout cannot be itemised by Stripe; asking for its lines raises ``validation_failed`` rather than
     returning an empty (and therefore falsely "reconciled-looking") list.
@@ -45,15 +49,20 @@ class StripePayoutsProvider:
     provider = "stripe"
 
     def __init__(self, api_key: str = "", *, request: Request = http_request, allow_secret_key: bool = False,
-                 api_version: Optional[str] = None, max_pages: int = core.DEFAULT_MAX_PAGES,
+                 allow_test_secret_key: bool = False, api_version: Optional[str] = None, max_pages: int = core.DEFAULT_MAX_PAGES,
                  base_url: str = core.API_BASE, sleep: Callable[[float], None] = time.sleep,
                  invoice_refs: Optional[Mapping[str, str]] = None):
         key = api_key or os.environ.get("STRIPE_API_KEY", "")
         if not key:
             raise IntegrationError(IntegrationErrorCode.AUTH_REVOKED, "no Stripe key: set STRIPE_API_KEY")
+        self.warnings: List[str] = []
+        self._needs_test_mode_proof = False
         if key.startswith("sk_") and not allow_secret_key:
-            raise IntegrationError(IntegrationErrorCode.PERMISSION_DENIED,
-                                   "refusing a full secret key (sk_…); create a restricted read-only key (rk_…)")
+            if allow_test_secret_key and key.startswith("sk_test_"):
+                self._needs_test_mode_proof = True      # proven by the first call, GET /v1/balance, before anything else
+            else:
+                raise IntegrationError(IntegrationErrorCode.PERMISSION_DENIED,
+                                       "refusing a full secret key (sk_…); create a restricted read-only key (rk_…)")
         if not key.startswith(("rk_", "sk_")):
             raise IntegrationError(IntegrationErrorCode.VALIDATION_FAILED, "not a Stripe API key")
         self._key = key
@@ -171,7 +180,8 @@ class StripePayoutsProvider:
             raise IntegrationError(IntegrationErrorCode.VALIDATION_FAILED, "payout lines are in another currency")
         for ln in lines:
             ln["payout"] = payout_id
-            if ln["type"] in ("charge", "refund", "dispute"):
+            # a dispute's fee belongs to the invoice of the disputed charge, so it carries the same link as the withdrawal
+            if ln["type"] in ("charge", "refund", "dispute") or (ln["type"] == "fee" and ln["reporting_category"] == "dispute"):
                 ref = self._invoice_refs.get(ln["source"]) or self._invoice_refs.get(ln["balance_transaction"])
                 if ref:
                     ln["invoice_ref"] = ref
@@ -209,6 +219,24 @@ class StripePayoutsProvider:
         return h
 
     def _get(self, path: str, params: Mapping[str, Any], *, allow_404: bool = False) -> Tuple[int, Any]:
+        if self._needs_test_mode_proof:
+            self._prove_test_mode()
+        return self._http_get(path, params, allow_404=allow_404)
+
+    def _prove_test_mode(self) -> None:
+        """The opt-in for a full ``sk_test_`` key: the very first request is ``GET /v1/balance`` and it must say ``livemode`` is exactly
+        false. Anything else (true, missing, an error) refuses, and no other call is made."""
+        _, body = self._http_get("balance", {})
+        if not isinstance(body, Mapping) or body.get("livemode") is not False:
+            raise IntegrationError(IntegrationErrorCode.PERMISSION_DENIED,
+                                   "refusing the sk_test_ opt-in: /v1/balance did not report livemode=false (this provider never uses a "
+                                   "full-access key against a live account)")
+        self._needs_test_mode_proof = False
+        self.warnings.append("WARNING: a full-access Stripe TEST key (sk_test_) is in use under an explicit opt-in; "
+                             "livemode=false was confirmed by /v1/balance; this provider sends GET requests only. "
+                             "Prefer a restricted read-only key (rk_test_).")
+
+    def _http_get(self, path: str, params: Mapping[str, Any], *, allow_404: bool = False) -> Tuple[int, Any]:
         url = f"{self._base}/{path}" + (("?" + urllib.parse.urlencode(params)) if params else "")
         for attempt in range(4):
             try:

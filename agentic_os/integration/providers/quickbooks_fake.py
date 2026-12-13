@@ -18,6 +18,10 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from . import quickbooks_core as qc
 
+_CREATABLE = {"account": "Account", "customer": "Customer", "item": "Item", "invoice": "Invoice", "payment": "Payment",
+              "creditmemo": "CreditMemo", "deposit": "Deposit"}
+
+
 class FakeQuickBooks:
     """Stateful QBO + Intuit token endpoint. Enforces: Basic auth on the token endpoint, refresh-token ROTATION (the
     previous refresh token is dead the moment a new one is issued), Bearer on API calls (401 for an unknown access
@@ -27,13 +31,15 @@ class FakeQuickBooks:
                  client_secret: str = "FIXTURE-CLIENT-SECRET", refresh_token: str = "FIXTURE-REFRESH-TOKEN-0"):
         self.realm, self.env, self.client_id, self.client_secret = realm, environment, client_id, client_secret
         self.valid_refresh = refresh_token
+        self.company_name = "Synthetic Sandbox Company"
         self.valid_access: set = set()
         self.refresh_count = 0
         self.entities: Dict[str, Dict[str, dict]] = {}
         self._id = 100
         self.requests: Dict[str, Tuple[int, Any]] = {}
         self.calls: List[Tuple[str, str, Dict[str, str], Optional[bytes]]] = []
-        self.posts: List[dict] = []
+        self.posts: List[dict] = []              # journal entries received
+        self.creates: List[dict] = []            # every other entity the books-seeding tool created
         self.drop_writes = False                  # 200 but nothing stored (the silent failure)
         self.timeout_after_commit = 0             # commit the next N POSTs, then time out (unknown outcome)
         self.script: List[int] = []               # forced statuses for the next API calls (429/500/401)
@@ -70,11 +76,97 @@ class FakeQuickBooks:
         if not tok.startswith("Bearer ") or tok[7:] not in self.valid_access:
             return 401, {"Fault": {"Error": [{"Message": "message=AuthenticationFailed", "code": "3200"}], "type": "AUTHENTICATION"}}
         resource = sp.path.rsplit("/", 1)[1]
+        if method == "GET" and sp.path.endswith(f"/companyinfo/{self.realm}"):
+            return 200, {"CompanyInfo": {"Id": self.realm, "CompanyName": self.company_name, "Country": "US"},
+                         "time": "2026-12-02T09:00:00.000-08:00"}
         if method == "GET" and resource == "query":
             return 200, self._query(q["query"])
         if method == "POST" and resource == "journalentry":
             return self._post_je(q.get("requestid", ""), body or b"")
+        if method == "POST" and resource in _CREATABLE:
+            return self._post_entity(resource, q.get("requestid", ""), body or b"")
         return 404, {}
+
+    def _fault(self, message: str, code: str = "0") -> Tuple[int, Any]:
+        return 400, {"Fault": {"Error": [{"Message": message, "code": code}], "type": "ValidationFault"}}
+
+    def _post_entity(self, resource: str, requestid: str, body: bytes) -> Tuple[int, Any]:
+        """Creates for the books-seeding tool (customers, accounts, items, invoices, payments, credit memos, deposits). Rules
+        enforced here are the documented ones the seeding tool must honour: a ``requestid`` on every write (replayed, not
+        re-created), unique names and DocNumbers, references to things that exist, a payment that does not exceed the
+        invoice's balance. Synthetic: it proves nothing about how a live company answers."""
+        if not requestid:
+            return self._fault("requestid missing (test rule)")
+        key = f"{resource}:{requestid}"
+        if key in self.requests:
+            return self.requests[key]
+        entity = _CREATABLE[resource]
+        obj = json.loads(body.decode(), parse_float=Decimal)
+        rows = self.entities.setdefault(entity, {})
+
+        def ref_ok(kind: str, ref: Any) -> bool:
+            return isinstance(ref, dict) and str(ref.get("value", "")) in self.entities.get(kind, {})
+        for field, kind in (("CustomerRef", "Customer"), ("DepositToAccountRef", "Account"), ("IncomeAccountRef", "Account")):
+            if field in obj and not ref_ok(kind, obj[field]):
+                return self._fault(f"Invalid Reference Id: {field}", "2500")
+        if entity == "Account":
+            if not obj.get("Name") or not obj.get("AccountType"):
+                return self._fault("Name and AccountType are required", "2020")
+            if any(r.get("Name") == obj["Name"] for r in rows.values()):
+                return self._fault("Duplicate Name Exists Error", "6240")
+        elif entity == "Customer":
+            if not obj.get("DisplayName"):
+                return self._fault("DisplayName is required", "2020")
+            if any(r.get("DisplayName") == obj["DisplayName"] for r in rows.values()):
+                return self._fault("Duplicate Name Exists Error", "6240")
+        elif entity == "Item":
+            if not obj.get("Name") or not obj.get("Type") or not ref_ok("Account", obj.get("IncomeAccountRef")):
+                return self._fault("Name, Type and IncomeAccountRef are required", "2020")
+            if any(r.get("Name") == obj["Name"] for r in rows.values()):
+                return self._fault("Duplicate Name Exists Error", "6240")
+        elif entity in ("Invoice", "CreditMemo"):
+            if "CustomerRef" not in obj or not obj.get("Line"):
+                return self._fault("CustomerRef and at least one Line are required", "2020")
+            if obj.get("DocNumber") and any(r.get("DocNumber") == obj["DocNumber"] for r in rows.values()):
+                return self._fault("Duplicate Document Number Error", "6140")
+            for ln in obj["Line"]:
+                item = (ln.get("SalesItemLineDetail") or {}).get("ItemRef")
+                if not ref_ok("Item", item):
+                    return self._fault("Invalid Reference Id: ItemRef", "2500")
+            total = sum(ln["Amount"] for ln in obj["Line"])
+            obj["TotalAmt"] = total
+            if entity == "Invoice":
+                obj["Balance"] = total
+            else:
+                obj["RemainingCredit"] = total
+        elif entity == "Payment":
+            if "CustomerRef" not in obj or not obj.get("Line"):
+                return self._fault("CustomerRef and at least one Line are required", "2020")
+            applied = Decimal(0)
+            for ln in obj["Line"]:
+                for lt in ln.get("LinkedTxn", []):
+                    inv = self.entities.get("Invoice", {}).get(str(lt.get("TxnId")))
+                    if lt.get("TxnType") != "Invoice" or inv is None:
+                        return self._fault("Invalid Reference Id: LinkedTxn", "2500")
+                    if inv["CustomerRef"]["value"] != obj["CustomerRef"]["value"] or ln["Amount"] > inv["Balance"]:
+                        return self._fault("Payment does not match the invoice's customer or exceeds its balance", "6000")
+                applied += ln["Amount"]
+            if obj.get("TotalAmt") != applied:
+                return self._fault("TotalAmt must equal the applied lines (test rule)", "6000")
+            for ln in obj["Line"]:
+                for lt in ln.get("LinkedTxn", []):
+                    self.entities["Invoice"][str(lt["TxnId"])]["Balance"] -= ln["Amount"]
+        elif entity == "Deposit":
+            if "DepositToAccountRef" not in obj or not obj.get("Line"):
+                return self._fault("DepositToAccountRef and at least one Line are required", "2020")
+            obj["TotalAmt"] = sum(ln["Amount"] for ln in obj["Line"])
+        self._id += 1
+        stored = {**obj, "Id": str(self._id), "SyncToken": "0", "domain": "QBO"}
+        resp: Tuple[int, Any] = (200, {entity: copy.deepcopy(stored), "time": "2026-12-02T09:00:00.000-08:00"})
+        self.creates.append({"_resource": resource, **obj})
+        rows[stored["Id"]] = stored
+        self.requests[key] = resp
+        return resp
 
     def _query(self, text: str) -> dict:
         m = re.fullmatch(r"select \* from (\w+)(?: where (.+?))? startposition (\d+) maxresults (\d+)", text)
