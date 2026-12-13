@@ -118,7 +118,7 @@ def invoice_refs() -> Dict[str, str]:
 
 
 def fixture_stripe_request(payout: Optional[dict] = None, txns: Optional[List[dict]] = None, *, key: str = "",
-                           livemode: Any = False) -> Callable:
+                           livemode: Any = False, listed_payouts: bool = True) -> Callable:
     """A GET-only stand-in for api.stripe.com serving the synthetic payout and its balance transactions, in the
     ``request(method, url, headers, body)`` shape the Stripe provider takes. It fails on any method but GET. ``key`` ("" = any
     Bearer key) is the key it accepts."""
@@ -141,7 +141,7 @@ def fixture_stripe_request(payout: Optional[dict] = None, txns: Optional[List[di
             return (200, copy.deepcopy(payout)) if urllib.parse.unquote(m.group(1)) == payout["id"] else \
                 (404, {"error": {"type": "invalid_request_error", "message": "No such payout"}})
         if sp.path == "/v1/payouts":
-            return 200, {"object": "list", "data": [copy.deepcopy(payout)], "has_more": False}
+            return 200, {"object": "list", "data": [copy.deepcopy(payout)] if listed_payouts else [], "has_more": False}
         m = re.fullmatch(r"/v1/balance_transactions/([^/]+)", sp.path)
         if m:
             for t in txns:
@@ -149,7 +149,7 @@ def fixture_stripe_request(payout: Optional[dict] = None, txns: Optional[List[di
                     return 200, copy.deepcopy(t)
             return 404, {"error": {"type": "invalid_request_error", "message": "No such balance transaction"}}
         if sp.path == "/v1/balance_transactions":
-            rows = txns if q.get("payout") == payout["id"] else []
+            rows = txns if ("payout" not in q or q.get("payout") == payout["id"]) else []
             return 200, {"object": "list", "data": copy.deepcopy(rows), "has_more": False}
         return 404, {}
     request.calls = calls            # type: ignore[attr-defined]

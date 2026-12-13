@@ -1,11 +1,11 @@
 # Stripe payouts and QuickBooks Online: status, live-verification runbook, data handling
 
-## Status: contract-tested against synthetic fixtures. Nothing is live-verified.
+## Status: contract-tested against synthetic fixtures; a limited set of read and seeding steps has run live against the sandboxes (see the Run log)
 
 | Piece | Where | What has run | What has NOT |
 |---|---|---|---|
-| Stripe payout / balance-transaction reads (`billing.payout.read`, `billing.balance_transaction.list`) | `agentic_os/integration/providers/stripe_payouts.py` (+ `stripe_balance_core.py`) | `tests/test_integration_stripe_payouts.py` against a stateful fake and synthetic fixtures | any call to api.stripe.com |
-| QuickBooks Online reads (Invoice, Payment, Deposit, Account, JournalEntry, CreditMemo, RefundReceipt, Customer) and the one approval-gated write (`accounting.journal_entry.create`, tier 3) | `agentic_os/integration/providers/quickbooks.py` (+ `quickbooks_core.py`) | `tests/test_integration_quickbooks.py`, and the shared accounting parity suite `tests/test_payout_reconciliation_parity.py` through `parity_backend()` | any call to Intuit |
+| Stripe payout / balance-transaction reads (`billing.payout.read`, `billing.balance_transaction.list`) | `agentic_os/integration/providers/stripe_payouts.py` (+ `stripe_balance_core.py`) | `tests/test_integration_stripe_payouts.py` against a stateful fake and synthetic fixtures | payout reads: no automatic payout exists yet. Account-level balance-transaction reads ran live, see the Run log |
+| QuickBooks Online reads (Invoice, Payment, Deposit, Account, JournalEntry, CreditMemo, RefundReceipt, Customer) and the one approval-gated write (`accounting.journal_entry.create`, tier 3) | `agentic_os/integration/providers/quickbooks.py` (+ `quickbooks_core.py`) | `tests/test_integration_quickbooks.py`, and the shared accounting parity suite `tests/test_payout_reconciliation_parity.py` through `parity_backend()` | a clearing-entry write (none has been made against the sandbox). Connect, account creation, seeding and reads ran live, see the Run log |
 | Capability rows | `agentic_os/integrations/business/connector_capabilities.yaml` | `tests/test_integration_business.py` | nothing is marked `VERIFIED/live` |
 
 Every fixture and fake is **synthetic**: invented values written from the public API documentation, labelled as such, holding no data
@@ -102,6 +102,94 @@ one bank-side record for a given payout.
 * Tested offline (`tests/test_stripe_sandbox_actual_scenario.py`): a live key, `livemode` true/missing/non-boolean, the flag off or unset,
   wrong prefixes. Not yet exercised against api.stripe.com.
 
+### Token management: concurrent refresh and Vault
+
+Intuit rotates the refresh token on every refresh, so two processes sharing one token must not both refresh from the same old token
+(the later answer would overwrite the earlier one and one process would hold a dead token). `quickbooks_core` is byte-pinned and
+unchanged; `agentic_os/integration/providers/quickbooks_token_coord.py` wraps it:
+
+* The refresh runs under a lock (`flock` on `<token file>.lock`; for Vault a lease key inside the secret, taken with KV v2 `cas`).
+* The record carries a sequence number; a save is a compare-and-swap, so a save based on a stale read raises and never overwrites a
+  newer record. After taking the lock the manager re-reads: if another process already rotated the token, it **adopts** that token
+  instead of refreshing again.
+* The previous record is kept until the new one is durable (atomic replace; one KV PATCH). Each record keeps `previous_refresh_token`. If
+  the save fails, the rotated record is held in memory and in a 0600 recovery file (`<token file>.pending`), stored first on the next
+  call, and dropped if the store already holds something newer. A crash between Intuit's answer and the save leaves the old record
+  untouched; whether Intuit still honours the previous refresh token after a rotation is **not verified**, so in that window the
+  failure is loud (`auth_revoked`: run the connect step again) and never silent.
+* Tests (`tests/test_quickbooks_token_coord.py`): two and six concurrent refreshers against a fake token endpoint produce one rotation;
+  the unpatched manager provably breaks; stale CAS; crash before the save, with and without a grace period at the endpoint; failed save
+  plus recovery file; Vault PATCH-only (no whole-secret replace, client pair preserved), lease, 403 without leaking a token.
+
+**Vault (blocked on one owner action; the local 0600 file stays authoritative and working until then).** The target is the existing secret
+`vibexgen/data/intuit-test`, which already holds `INTUIT_CLIENT_ID` / `INTUIT_CLIENT_SECRET`. The token record goes in extra keys
+(`QUICKBOOKS_TOKEN_RECORD`, `QUICKBOOKS_TOKEN_LEASE`) by KV v2 PATCH (`application/merge-patch+json`), so the client pair is preserved.
+
+*Minimum permissions, derived from the calls the store makes:* `read` on `vibexgen/data/intuit-test` (GET; the version used for `cas` comes
+back in this response) and `patch` on the same path (PATCH with `options.cas`). Nothing else: no `create`/`update` (a POST could replace the
+whole secret; PATCH cannot), no `delete`, no metadata capability, no other path. Token renewal and `sys/capabilities-self` come with the
+`default` policy. Vault ACLs cannot scope `patch` to individual keys, so this identity could also overwrite the client secret key; storing the
+token record in a sibling secret would remove that, at the cost of not reusing the existing path. Needs Vault 1.9 or newer (KV v2 PATCH).
+
+*Identity:* a separate AppRole `intuit-token-rotator` (short-lived tokens, 15 min), leaving the Mac's read-only `vcred-read` identity as it is.
+Its `role_id` and `secret_id` are delivered straight into the Mac's Keychain by the owner's own commands (never printed, never in a file or in
+argv); the code reads them with the OS asking first. Nothing administrative is stored anywhere: the admin token is typed at a hidden prompt,
+travels over stdin only, and is unset afterwards. Run this block once, on the Mac (do not run it through an agent):
+
+    # --- 1. create the policy, the AppRole and the two credentials; the admin token is typed here and never written down ---
+    VK='kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml -n vault exec -i vault-0 --'
+    read -rs ADMIN; echo        # type the Vault admin token (hidden)
+    # vrun: the token goes first on stdin (read into the pod shell's environment, not argv), then the script text
+    vrun() { { printf '%s\n' "$ADMIN"; cat; } | ssh proxmox "$VK sh -c 'read -r VAULT_TOKEN; export VAULT_TOKEN; sh -s'"; }
+    vrun <<'EOF'
+    vault policy write intuit-token-rotator - <<'HCL'
+    path "vibexgen/data/intuit-test" { capabilities = ["read", "patch"] }
+    HCL
+    vault auth list | grep -q '^approle/' || vault auth enable approle
+    vault write auth/approle/role/intuit-token-rotator token_policies=intuit-token-rotator token_ttl=15m token_max_ttl=30m \
+      secret_id_ttl=720h secret_id_num_uses=0 bind_secret_id=true
+    EOF
+    RID=$(vrun <<'EOF'
+    vault read -field=role_id auth/approle/role/intuit-token-rotator/role-id
+    EOF
+    )
+    SID=$(vrun <<'EOF'
+    vault write -f -field=secret_id auth/approle/role/intuit-token-rotator/secret-id
+    EOF
+    )
+    kc() { printf 'add-generic-password -U -s redevops-intuit-token-rotator -a %s -T "" -w "%s"\n' "$1" "$2" | security -i; }
+    kc role_id "$RID"; kc secret_id "$SID"; unset ADMIN RID SID    # Keychain items trust no application: macOS asks on each read, click Allow
+
+    # --- 2. verify (read-only): the identity can read and patch that one path and nothing else ---
+    CIP=$(ssh proxmox "kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml -n vault get svc vault -o jsonpath={.spec.clusterIP}")
+    ssh -fN -L 18200:$CIP:8200 proxmox; export VAULT_ADDR=http://127.0.0.1:18200
+    python -m agentic_os.integration.providers.quickbooks_token_coord check
+    #   expect: "capabilities": ["patch", "read"], "has_read_and_patch": true, "can_replace_or_delete": false, other path: ["deny"]
+
+    # --- 3. move the token once: PATCH, fresh read-back by digest, local copy kept; then optionally remove it ---
+    python -m agentic_os.integration.providers.quickbooks_token_coord migrate
+    python -m agentic_os.integration.providers.quickbooks_token_coord migrate --remove-local    # only after the read-back matched
+    export QUICKBOOKS_TOKEN_STORE=vault        # (and keep VAULT_ADDR pointing at the tunnel) so refresh and rotation use Vault
+
+Rotating or revoking the identity: re-run the `SID=` line and `kc secret_id` to issue a new secret id (they expire after 30 days);
+`vault delete auth/approle/role/intuit-token-rotator` removes the identity. The realm id stays in the non-secret config file.
+
+### Excel working paper and the combined workflow
+
+`python -m agentic_os.integration.experiments.excel_working_paper_check` verifies the three-sheet working paper as a real `.xlsx`:
+a save without the approval envelope is refused and creates nothing; the saved file is re-opened and its snapshot (values, formulas,
+formats) compared with what was built; every figure is recomputed outside the workbook with exact `Decimal` arithmetic and compared with the
+exact formula evaluator; LibreOffice (installed through Homebrew cask `libreoffice`, no other package touched) recalculates a temporary
+copy and every formula cell is compared; an edit needs the envelope (refused edit leaves the bytes identical; an approved edit changes
+exactly one cell and the tie-out and close status follow it; a second approved edit restores it). The Excel file is a local export, not a
+live link.
+
+`python -m agentic_os.integration.experiments.prepayout_workflow` runs the whole workflow up to the payout-dependent step and labels every
+step: LIVE (Stripe test account and QuickBooks sandbox, reads only), LIVE-REFUSAL (the engine against the live sandbox must stop and write
+nothing; the POSTs to the company are counted), HYBRID (the figures read live, run through the full control path against a synthetic
+QuickBooks with a synthetic payout id and bank deposit), FILE (the Excel checks). It never writes a clearing entry or a deposit to the live
+sandbox, and 9,263.80 stays the "expected payout (unverified)" until the real payout is verified.
+
 ### Run log
 
 Live results are recorded here only after they happen; everything not listed here is fixture-tested only.
@@ -121,6 +209,22 @@ Live results are recorded here only after they happen; everything not listed her
   expected payout (unverified). The account-type conventions (A/R adopted for refunds, Other Current Asset for the dispute hold) were
   accepted by Intuit for creation; a clearing-entry write using them is still unrun.
 * Stripe has not been called by this run; Stripe and Excel remain not live-verified.
+
+2026-12-13 (later), against the real Stripe TEST account and the QuickBooks sandbox; reads only, nothing written to either:
+
+* Stripe, with the merged `sk_test_` opt-in: `GET /v1/balance` was the first call and reported `livemode: false`. The account's 11 balance
+  transactions equal the seeded scenario: four payments (4,200.00 / 3,550.00 / 2,070.00 / 180.00), gross 10,000.00, card fees 291.20,
+  dispute fee 15.00, refund 250.00, dispute 180.00, net 9,263.80. No payouts exist yet (0 found), so the net is still the
+  "expected payout (unverified)". No key text was printed.
+* QuickBooks sandbox: `SYN-INV-A/B/C` (4,200.00 / 3,550.00 / 2,250.00) are paid in full by payments of 4,200.00 / 3,550.00 / 2,070.00 + 180.00,
+  and the 250.00 credit memo is held against `SYN-INV-B`. No clearing entry and no deposit exist for the payout.
+* The engine run against the live sandbox with a stand-in payout stopped on a variance (payout 9,263.80, bank deposit 0) and sent no write:
+  0 POSTs to the company. A run-wide counter shows 0 writes to QuickBooks and 0 non-GET calls to Stripe.
+* Excel: 12 of 12 checks passed on the saved three-sheet workbook, including LibreOffice recalculation of 71 of 71 formula cells (LibreOffice
+  26.8.3 installed with `brew install --cask libreoffice`).
+* Not yet live: the clearing-entry write and the read-back against the sandbox, the bank deposit, and any payout-dependent step (they need the
+  automatic payout that matures 2026-12-20). The Vault token store is built and fake-tested but not exercised: it waits for the owner grant above.
+
 
 ## Stripe test mode and the reference figures (10,000.00 / 329.30 / 250.00 / 180.00 / 9,240.70)
 

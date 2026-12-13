@@ -60,6 +60,15 @@ QuickBooks sandbox, in order (credentials from the secret store; the Intuit clie
 The deposit is deliberately separate: it needs a payout id that has been read from Stripe. Posting both the deposit and the clearing
 entry would count the bank amount twice; use the deposit as the bank-side record and review the clearing entry's bank line accordingly.
 
+Verification runs before the payout exists (reads only; nothing is written to Stripe or the QuickBooks company):
+
+    python -m agentic_os.integration.stripe_sandbox_readcheck                       # STRIPE_ALLOW_TEST_SECRET_KEY=1: livemode proof, then figures vs the seed
+    python -m agentic_os.integration.experiments.excel_working_paper_check          # three-sheet workbook: governed save, read-back, recalculation, approved edits
+    python -m agentic_os.integration.experiments.prepayout_workflow                 # all of it, every step labelled LIVE / LIVE-REFUSAL / HYBRID / FILE
+
+QuickBooks token handling: concurrent refreshers are serialised and compare-and-swapped (`quickbooks_token_coord`); the local 0600 file is
+authoritative until the owner grants the Vault `patch` capability (policy text and commands in `docs/STRIPE_QUICKBOOKS_INTEGRATION.md`).
+
 Status tool: `~/Documents/Fundraising/_tooling/stripe_seed/seed_payout_scenario.py status` (read-only) prints "expected payout (unverified)"
 and, only when an automatic payout exists and its itemised net equals the scenario, "verified payout: po_...".
 

@@ -22,11 +22,12 @@ has been read back from Stripe (``--mode live --payout-id po_...``: status ``pai
     python -m agentic_os.integration.experiments.payout_reconciliation_demo --mode live --payout-id po_... \\
         --invoice-refs refs.json                                                # needs sandbox credentials, see the runbook
 
-Live mode reads Stripe with the agentic-os Stripe provider, which REFUSES a full ``sk_`` key (restricted ``rk_`` keys only); that
-refusal is deliberately left in place and is reported as such. Environment names: ``STRIPE_API_KEY``, ``QUICKBOOKS_*`` (the client
-pair may also come as ``INTUIT_CLIENT_ID`` / ``INTUIT_CLIENT_SECRET``); the realm id, the six account ids and the token-file path are
-read from the record ``python -m agentic_os.integrations.quickbooks_connect`` wrote, so nobody types them. The rotated QuickBooks refresh
-token is written to the owner-only token file (``QUICKBOOKS_TOKEN_STORE_PATH``), never to a secret store.
+Live mode reads Stripe with the agentic-os Stripe provider. A full ``sk_`` key is refused unless the explicit opt-in
+``STRIPE_ALLOW_TEST_SECRET_KEY=1`` is set, which accepts only ``sk_test_`` after ``GET /v1/balance`` says ``livemode: false``. Environment
+names: ``STRIPE_API_KEY``, ``QUICKBOOKS_*`` (the client pair may also come as ``INTUIT_CLIENT_ID`` / ``INTUIT_CLIENT_SECRET``); the realm id,
+the six account ids and the token-file path are read from the record ``python -m agentic_os.integrations.quickbooks_connect`` wrote, so
+nobody types them. The rotated QuickBooks refresh token is written to the owner-only token file (``QUICKBOOKS_TOKEN_STORE_PATH``) under a
+lock with a sequence check, or to Vault when ``QUICKBOOKS_TOKEN_STORE=vault`` (see ``quickbooks_token_coord``).
 """
 from __future__ import annotations
 
@@ -113,14 +114,15 @@ def _proposal(stripe: StripePayoutsProvider, payout_id: str, accounts_currency: 
 
 
 # ── fixture wiring ──────────────────────────────────────────────────────────────────────────────────────
-def _fixture_world(gate: ApprovalGate, sc: AccountingScenario):
+def _fixture_world(gate: ApprovalGate, sc: AccountingScenario, stripe_req: Optional[Callable] = None,
+                   refs: Optional[Mapping[str, str]] = None):
     from ..providers.quickbooks_fake import FakeQuickBooks, parity_accounts, parity_store_views
     fake = FakeQuickBooks()
     acct = parity_accounts()
     parity_store_views(fake, acct)["seed"](sc)
-    stripe_req = sbx.fixture_stripe_request()
+    stripe_req = stripe_req or sbx.fixture_stripe_request()
     stripe = StripePayoutsProvider("rk_test_FIXTURE_SYNTHETIC_KEY", request=stripe_req, sleep=lambda s: None,
-                                   invoice_refs=sbx.invoice_refs())
+                                   invoice_refs=sbx.invoice_refs() if refs is None else refs)
     env = {"QUICKBOOKS_REALM_ID": fake.realm, "QUICKBOOKS_ENVIRONMENT": "sandbox", "QUICKBOOKS_CLIENT_ID": fake.client_id,
            "QUICKBOOKS_CLIENT_SECRET": fake.client_secret}
 
@@ -205,7 +207,9 @@ def _working_paper(sc: AccountingScenario, outcome: PayoutReconOutcome, fingerpr
 # ── the run ─────────────────────────────────────────────────────────────────────────────────────────────
 def run_demo(*, mode: str = "fixture", approve: str = "", payout_id: str = "", invoice_refs: Optional[Mapping[str, str]] = None,
              env: Optional[Mapping[str, str]] = None, request: Optional[Callable] = None, out: Out = print,
-             input_fn: Optional[Callable[[str], str]] = None, workbook_dir: str = "", write_workbook: bool = True) -> DemoResult:
+             input_fn: Optional[Callable[[str], str]] = None, workbook_dir: str = "", write_workbook: bool = True,
+             fixture_scenario: Optional[AccountingScenario] = None, fixture_stripe_request: Optional[Callable] = None,
+             fixture_refs: Optional[Mapping[str, str]] = None, banner: str = "") -> DemoResult:
     log: List[str] = []
 
     def say(s: str = "") -> None:
@@ -217,11 +221,11 @@ def run_demo(*, mode: str = "fixture", approve: str = "", payout_id: str = "", i
     sc: Optional[AccountingScenario] = None
     try:
         if mode == "fixture":
-            sc = sbx.sandbox_actual_scenario()
-            res.payout_id = sbx.PAYOUT_ID
-            stripe, make_books, write_count, _req = _fixture_world(gate, sc)
-            say("FIXTURE MODE: synthetic Stripe payload and a synthetic QuickBooks fake. Nothing live is contacted; nothing here is "
-                "live-verified.")
+            sc = fixture_scenario or sbx.sandbox_actual_scenario()
+            res.payout_id = sc.payout_id
+            stripe, make_books, write_count, _req = _fixture_world(gate, sc, fixture_stripe_request, fixture_refs)
+            say(banner or "FIXTURE MODE: synthetic Stripe payload and a synthetic QuickBooks fake. Nothing live is contacted; nothing "
+                "here is live-verified.")
         elif mode == "live":
             if not payout_id:
                 raise _Refused("live mode needs --payout-id po_... (a payout that exists in Stripe); without it the figure stays "
@@ -262,7 +266,13 @@ def run_demo(*, mode: str = "fixture", approve: str = "", payout_id: str = "", i
             if not res.payout_verified:
                 raise _Refused(f"payout {res.payout_id} is not a PAID AUTOMATIC payout (status {pf.get('status')!r}): its amount stays an "
                                f"{sbx.PAYOUT_LABEL_UNVERIFIED}; nothing is written and no deposit may be booked")
-        payout, plan, n = _proposal(stripe, res.payout_id)
+        try:
+            payout, plan, n = _proposal(stripe, res.payout_id)
+        except qc.QboError as ex:                           # the components do not rebuild the payout: a variance, nothing proposed
+            res.status, res.detail = "variance", f"{ex.code}: {ex.detail}"
+            say(f"  NOT RECONCILED: {ex.detail}")
+            say("  Nothing proposed, nothing written. A variance exception is raised for a human.")
+            return res
         t = {}
         for ln in plan.lines:
             t.setdefault((ln.role, ln.side), 0)

@@ -269,8 +269,10 @@ def build_client(env: Mapping[str, str], *, request: Callable = http_request, st
         raise SeedRefused(e.detail or e.code) from None
     if store is None:
         default = os.path.join(os.path.expanduser("~"), ".config", "redevops", f"quickbooks-{environment}-{realm}.json")
-        store = core.FileTokenStore(env.get("QUICKBOOKS_TOKEN_STORE_PATH") or default)
-    tokens = core.QuickBooksTokenManager(
+        from .quickbooks_token_coord import store_from_env
+        store = store_from_env(env, default)
+    from .quickbooks_token_coord import build_token_manager
+    tokens = build_token_manager(
         client_id=client_id, client_secret=lambda: secret, store=store, post_form=_post_form(request),
         bootstrap_refresh_token=lambda: env.get("QUICKBOOKS_REFRESH_TOKEN", ""), clock=clock)
     return SeedClient(tokens=tokens, request=request, realm_id=realm, environment=environment, sleep=sleep)
