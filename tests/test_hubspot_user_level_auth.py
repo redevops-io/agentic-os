@@ -731,3 +731,77 @@ def test_the_shipped_registry_still_denies_hubspot_over_mcp(rig):
     bridge, shared = mcp_bridge(rig, {"bob": a2}, policy="shipped")
     res = bridge.execute("hubspot", "get_deal", {"deal_id": "502"}, CallContext(tenant="acme", subject="bob"))
     assert res.status == "refused" and res.receipt.reason.startswith("policy:") and shared.data_calls == 0 and rig.fake.crm_calls() == []
+
+
+# ═══ 10. denial paths added in review: ownership, tenant, MCP dedupe, disconnect target ═══════════════════════
+from agentic_os.governed_mcp import McpCallError  # noqa: E402
+
+
+def test_a_person_bound_connection_with_no_recorded_owner_or_another_tenant_is_never_used():
+    alice = A.effective_principal(person("alice"))
+    ownerless = A.HubSpotConnectionRecord("hsc_x", "", "acme", authorization_mode=A.USER_LEVEL_OAUTH)
+    d = A.check_authorization(ownerless, A.Workload(), alice)
+    assert not d.allowed and d.code == A.CONNECTION_OWNER_UNKNOWN                       # an empty owner would otherwise pass the ownership comparison
+    for who, code in ((A.effective_principal(person("alice", "")), A.TENANT_MISMATCH),                     # a caller that states no tenant
+                      (A.effective_principal(person("alice", "globex")), A.TENANT_MISMATCH)):
+        assert A.check_authorization(rec(), A.Workload(), who).code == code
+    unscoped = rec(tenant="")                                                          # a connection that names no tenant is not served to a tenant's caller either
+    assert A.check_authorization(unscoped, A.Workload(), alice).code == A.TENANT_MISMATCH
+    assert A.check_authorization(rec(), A.Workload(), alice).allowed                   # the matching case still works
+
+
+def test_a_disconnect_target_naming_another_tenant_does_not_revoke_or_delete_the_connection(rig, tmp_path):
+    lc = lifecycle(rig, rig.user_client, tmp_path / "disc.jsonl")
+    a2, _ = populated(rig, lc)
+    forged = dataclasses.replace(L.DisconnectTarget.of(a2.connection), tenant="globex")
+    live_before = len(refresh_tokens_live(rig))
+    st = lc.request(forged, "bob")
+    assert not st.completed and st.state == "PENDING"                                  # the client refuses a connection of another tenant: nothing is revoked or deleted
+    assert len(refresh_tokens_live(rig)) == live_before and rig.user_client.credential_present(a2.connection.credential_ref)
+    assert not [c for c in rig.fake.calls if c.method == "DELETE"]
+
+
+def _write_mcp_config():
+    return parse_config({"version": "governed-mcp/v1", "servers": {"hubspot": {
+        "provider": "hubspot", "timeout_s": 2.0, "max_response_bytes": 100_000, "transport": {"kind": "stdio", "command": ["unused"]},
+        "tools": {"update_deal": {"tier": "bounded_write", "description": "Update a deal.", "provider_capability": "crm.deal.update",
+                                  "policy": {"permitted_uses": MS.USES_READ, "version": "p1"}, "data_classes": ["financial"], "irreversible": "a CRM write is not recalled", "accept_unverified": True}}}}})
+
+
+class _WritePerson:
+    def __init__(self, behaviour):
+        self.behaviour, self.calls = behaviour, 0
+
+    def discover(self):
+        return Discovery({"name": "hubspot-mcp", "version": "1"}, [{"name": "update_deal", "description": "Update a deal.", "inputSchema": {
+            "type": "object", "properties": {"deal_id": {"type": "string"}}, "required": ["deal_id"], "additionalProperties": False}}])
+
+    def call_tool(self, name, arguments, *, timeout=None):
+        self.calls += 1
+        return self.behaviour()
+
+    def close(self):
+        pass
+
+
+def test_one_persons_open_mcp_write_neither_blocks_nor_is_disclosed_to_another_person(rig):
+    def lost():
+        raise McpCallError("connection lost", sent=True)
+
+    def fine():
+        return {"content": [{"type": "text", "text": json.dumps({"ok": True})}], "isError": False}
+    alice_t, bob_t = _WritePerson(lost), _WritePerson(fine)
+    people = {"alice": alice_t, "bob": bob_t}
+    shared = _WritePerson(lambda: (_ for _ in ()).throw(AssertionError("a principal-bound server was called through the shared transport")))
+    reg = MS.resolver(MS.make_registry("hubspot", caps=("crm.deal.update",)), conditions=("customer_authorised_connection",))
+    b = GovernedMcpBridge(_write_mcp_config(), {"hubspot": shared}, journal=McpJournal.memory(), pins=PinStore(), policy=reg, principal_bound=["hubspot"],
+                          principal_transport=lambda server, tenant, subject: people.get(subject) if tenant == "acme" else None)
+    b.discover()
+    b.pin_declared("hubspot", by="ops@example")
+    first = b.execute("hubspot", "update_deal", {"deal_id": "501"}, CallContext(tenant="acme", subject="alice"))
+    assert first.status == "uncertain" and alice_t.calls == 1, (first.status, first.error, first.receipt.reason)                         # alice's write may exist: her identical write is held
+    again = b.execute("hubspot", "update_deal", {"deal_id": "501"}, CallContext(tenant="acme", subject="alice"))
+    assert again.status == "refused" and again.error == "mcp_earlier_call_unresolved" and alice_t.calls == 1
+    other = b.execute("hubspot", "update_deal", {"deal_id": "501"}, CallContext(tenant="acme", subject="bob"))
+    assert other.error != "mcp_earlier_call_unresolved" and bob_t.calls == 1           # bob's call is his own: it reaches HubSpot as bob
+    assert first.call_id not in repr(other.receipt.to_dict()) and shared.calls == 0

@@ -29,6 +29,7 @@ def service_key_access(resolver: Any, ref: str, workload: Workload, principal: E
     """A service-key access. Policy admits it only for TECHNICAL_TESTING (an attested test account) and UNATTENDED_NON_AI."""
     from redevops_connectors.providers.hubspot import HubSpotAdapter  # noqa: PLC0415
     from redevops_connectors.providers.hubspot_auth import HubSpotAuth  # noqa: PLC0415
+    tenant = tenant or principal.tenant                  # a key used by a person of a tenant is that tenant's connection (the policy compares tenants strictly)
     auth = HubSpotAuth.service_key(resolver, ref, principal=principal.id, tenant=tenant, hub_id=hub_id, agent=principal.agent)
     rec = HubSpotConnectionRecord(connection_id=connection_id or auth.identity.connection_id, principal=principal.id, tenant=tenant, authorization_mode="SERVICE_KEY",
                                   credential_ref=ref, hub_id=hub_id)
@@ -44,7 +45,7 @@ def lifecycle_hooks(client: Any, resolver: Any = None) -> Dict[str, Callable]:
 
     def revoke(t: DisconnectTarget) -> Any:
         try:
-            return client.revoke(t.credential_ref, t.principal)
+            return client.revoke(t.credential_ref, t.principal, t.tenant)
         except HubSpotAuthError as e:
             if e.code == "connection_unknown":          # the credential is already gone (a crash after it was deleted): there is no token left to revoke
                 return SimpleNamespace(state="token_unavailable", http_status=0, residual_access_until=0.0)
@@ -58,7 +59,7 @@ def lifecycle_hooks(client: Any, resolver: Any = None) -> Dict[str, Callable]:
             deleter(t.credential_ref)
             return True
         try:
-            return bool(client.delete_credential(t.credential_ref, t.principal))
+            return bool(client.delete_credential(t.credential_ref, t.principal, t.tenant))
         except HubSpotAuthError as e:
             if e.code == "connection_unknown":
                 return True

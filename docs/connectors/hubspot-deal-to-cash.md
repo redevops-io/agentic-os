@@ -86,13 +86,19 @@ when an authorization is supplied.
 | `ACCOUNT_OAUTH` | app scopes; sees every record the app is scoped to | refused: "does not carry the person's permissions" | allowed | allowed |
 | `SERVICE_KEY` | static, account-wide, no person | refused: "not enabled for AI-driven interactive workflows until HubSpot's requirements are clarified" | allowed | allowed on an attested test account only |
 
+**Scope of the check.** It applies to a source or executor built with `DataUseContext.authorization` (a `HubSpotAccess`). A `HubSpotAdapter` built the older way (a bearer
+resolved from a credential reference, no declared mode: `integrations/live.py`, the cross-provider experiment slots) is not mode-checked, and the bare
+`customer_authorised` flag still attests the data-use condition for it; that path is for technical testing and fixtures, and must not be used for an
+interactive AI Mission. A person-bound connection with no recorded owner, or a caller whose tenant differs from the connection's (including one that
+states none), is refused.
+
 A workload that does not say what it is counts as `INTERACTIVE_AI`. A person-bound mode also needs an **authenticated** principal (a verified
 `AuthenticatedPrincipal`, or a `GatewayPrincipal` whose person is one; the gateway's `client_id` is recorded as the agent), and the principal and tenant
 must be the connection's owner's. Refusals carry a code (`SERVICE_KEY_NOT_FOR_AI`, `ACCOUNT_OAUTH_NOT_FOR_AI`, `PRINCIPAL_MISMATCH`, ...), a reason and the
 clause; the executor returns `REFUSED_AUTHORIZATION` and sends nothing.
 
 **Connecting a person** (connectors `HubSpotOAuthClient`): `begin(principal, tenant)` returns the consent URL (PKCE S256, state bound to the person and
-single use); `complete(code, state, principal=)` exchanges the code, introspects the token (mode, portal and scopes must be what was asked, otherwise the
+single use); `complete(code, state, principal=)` (the callback must be authenticated as the person who began the connect: `principal` is required, and an optional `tenant` must match) exchanges the code, introspects the token (mode, portal and scopes must be what was asked, otherwise the
 refresh token is revoked again and the connection is refused) and stores the refresh token under a per-person reference. Access tokens are refreshed on
 their 30-minute TTL, never on a 401; a rotated refresh token is stored before the new access token is used.
 

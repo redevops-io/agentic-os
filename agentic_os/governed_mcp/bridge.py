@@ -443,7 +443,9 @@ class GovernedMcpBridge:
         except (ValueError, IdempotencyError):
             args, args_sha = {}, "sha256:unbindable"
         pinned = (self.pins.get(server, tool) or {}).get("schema_hash", "")
-        dedupe = J.digest({"tenant": ctx.tenant, "server": server, "tool": tool, "args": args_sha})
+        # a principal-bound server's write is the PERSON's: another person's identical write is neither blocked by it nor told that it exists
+        dedupe = J.digest({"tenant": ctx.tenant, "server": server, "tool": tool, "args": args_sha,
+                           **({"subject": ctx.subject} if server in self._principal_bound else {})})
         plan = RB.make_plan(decl.verify, args, call_id) if (decl.verify and decl.side_effecting and args_sha != "sha256:unbindable") else None
         try:
             self.journal.plan(call_id=call_id, server=server, tool=tool, capability=cap, schema_hash=pinned or (st.observed_hash if st else ""),

@@ -64,6 +64,7 @@ TEST_ACCOUNT_NOT_ATTESTED = "TEST_ACCOUNT_NOT_ATTESTED"
 PRINCIPAL_REQUIRED = "PRINCIPAL_REQUIRED"
 PRINCIPAL_NOT_AUTHENTICATED = "PRINCIPAL_NOT_AUTHENTICATED"
 PRINCIPAL_MISMATCH = "PRINCIPAL_MISMATCH"
+CONNECTION_OWNER_UNKNOWN = "CONNECTION_OWNER_UNKNOWN"
 TENANT_MISMATCH = "TENANT_MISMATCH"
 CONNECTION_NOT_ACTIVE = "CONNECTION_NOT_ACTIVE"
 UNKNOWN_WORKLOAD = "UNKNOWN_WORKLOAD"
@@ -214,16 +215,21 @@ def check_authorization(connection: HubSpotConnectionRecord, workload: Workload,
 
     # a user-level token acts AS a person: the person must be identified, authenticated, and the connection's owner. (A service key and an account-level
     # connection are attributed to whoever the platform names as their owner; the same ownership rule applies to keep one person from using another's.)
-    if mode == USER_LEVEL_OAUTH or kind == INTERACTIVE_AI:
+    person_bound = mode == USER_LEVEL_OAUTH or kind == INTERACTIVE_AI
+    if person_bound:
         if not who.id:
             return deny(PRINCIPAL_REQUIRED, "a user-level connection is used on behalf of an identified person; none was given")
         if not who.authenticated:
             return deny(PRINCIPAL_NOT_AUTHENTICATED, "the principal carries no proof from this process's authentication layer: a person's HubSpot token is "
                         "not used for an identity that was merely asserted")
+        if not connection.principal:
+            # an ownerless record would pass the ownership comparison below for anyone: a person's token is never used when nobody is recorded as its owner
+            return deny(CONNECTION_OWNER_UNKNOWN, "the connection records no owner: a person-bound credential is not used on an assumption of ownership")
     if connection.principal and who.id != connection.principal:
         return deny(PRINCIPAL_MISMATCH, "this connection belongs to another principal: it is not used on someone else's behalf")
-    if connection.tenant and who.tenant and connection.tenant != who.tenant:
-        return deny(TENANT_MISMATCH, "this connection belongs to another tenant")
+    if connection.tenant != who.tenant and (connection.tenant or who.tenant):
+        # strict: a caller that states no tenant does not reach a tenant's connection, and a tenant's caller does not reach an unscoped one
+        return deny(TENANT_MISMATCH, "this connection belongs to another tenant (or the tenant of the caller or of the connection is not stated)")
     return AuthorizationDecision(True, ALLOWED, "authorized", mode, kind, who.id, who.agent, connection.connection_id)
 
 
