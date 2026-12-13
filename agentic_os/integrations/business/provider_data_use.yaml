@@ -298,6 +298,10 @@ providers:
     #    dimensions below stay PROHIBITED. Mission ordering is arithmetic on amounts and ages and learns nothing.
     #  * Sharing with a third party (an external model, a log sink) needs the customer's express permission (C.1): stays UNKNOWN, i.e. denied.
     #  * Copies: A.6 / B.6 allow storing Customer Data only for "reasonable and lawful periods" to provide the Solution: session at most.
+    #  * User-level authorization (feat/hubspot-user-level-auth): a cached record, retrieved context or derived artifact is held only in the
+    #    principal-scoped store (hubspot_principal_store.py), tagged with the person and the access basis, and served only to that person or to one
+    #    with provable equal-or-greater access. `derived_aggregated_data` is UNKNOWN, so that store refuses to HOLD a derived artifact at all
+    #    (unknown is a denial); it is not relaxed here. Learning stays PROHIBITED below, and the mcp channel stays UNKNOWN (denied).
     data_use:
       operational_use:
         value: RESTRICTED

@@ -159,3 +159,37 @@ claim race, and a journal that cannot be written (the write is not sent).
 - `availability`: `commerce.invoice.read` and the read capabilities `DEFAULT`; `crm.deal.update`, `crm.task.create`, `commerce.invoice.draft.create` `OPT_IN`.
 
 Scope: one account, one token holding every relevant scope. Not evidence about customer tenants, tiers, volume or reduced scopes.
+
+## NOT live-qualified: needs OAuth apps and two test users
+
+Nothing in this file shows that HubSpot OAuth, user-level access, per-user record visibility, refresh-token revocation or any reduced scope works.
+Everything above used one service key. The user-level authorization work (`hubspot_authz.py`, `hubspot_principal_store.py`, `hubspot_lifecycle.py`) was
+tested **offline** against a stateful fake HubSpot (two users, one seeing all deals and one only deals they own; token expiry, refresh, rotation,
+revocation; 401 and 403 answers). No HubSpot call was made, and no registry field changed:
+`oauth_qualification` and `minimum_scope_qualification` stay `NOT_QUALIFIED`, `commercial_eligibility` stays `UNKNOWN` on every HubSpot row.
+A technical live verification (service key, developer test account) is not commercial authorization and is not read as one.
+
+What the fake assumes, each of which the live run must confirm or correct:
+
+- a deal the user may not see answers **403** (the fake's `not_visible_status`; HubSpot might answer 404, which the adapter reports as an ordinary not-found and does not retry, but does not label an authorization denial; if the live answer is 404 that distinction needs a decision);
+- introspection returns `signed_access_token.isUserLevel`, `hub_id`, `user_id`, `scopes`;
+- `DELETE /oauth/v1/refresh-tokens/{token}` deletes the refresh token and leaves issued access tokens valid for their 30 minutes;
+- refresh-token rotation may or may not occur (both are handled; the new token is stored first);
+- user-level apps cover the CRM calls the adapter makes; the properties API and bulk association reads are listed as unsupported at user level and are unconfirmed.
+
+### What live qualification still needs
+
+1. Two HubSpot apps: one account-level and one user-level (`isUserLevel: true`), with a redirect URI for the local callback and the read scopes only.
+   Client ids and secrets are supplied through the deployment's secret store, never committed.
+2. Two or more users on a HubSpot account with different CRM record access (for example one sees all deals, the other only deals they own or their
+   team's), each authorizing the user-level app with their own login. Whether a developer test account supports extra users and record-level permissions
+   is unconfirmed; if it does not, user-level isolation cannot be shown on that account and no claim of it is made.
+3. An account administrator connects the account-level app; each of the two users connects the user-level app.
+4. A separate, explicit write-scope consent for any write pass; until then write capabilities are not OAuth-qualified.
+5. For `minimum_scope_qualification`: a reduced-scope ladder, per service key and per OAuth app.
+6. HubSpot's answer on unattended execution with a user-level token, customer-deployed instances, service identities, and whether the deal-to-cash
+   Mission counts as an "AI connector". The answer decides whether service keys may ever be enabled for commercial AI workflows.
+7. Legal review of the open data-use questions (whether retained ids and digests are Customer Data, whether a one-hour session cache is reasonable,
+   whether a model provider is a third party).
+
+Until those exist, treat every statement about HubSpot user-level behaviour as the design's intent, not as observed fact.
