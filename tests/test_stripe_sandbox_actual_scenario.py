@@ -237,6 +237,86 @@ def test_stripe_key_rule_is_unchanged_a_full_secret_key_is_still_refused():
         assert e.value.code is IntegrationErrorCode.PERMISSION_DENIED
 
 
+# ── the narrow, explicit sk_test_ opt-in (default off) ──────────────────────────────────────────────────
+def _opt_in_provider(key="sk_test_FIXTURE_NOT_A_REAL_KEY", **kw):
+    req = kw.pop("request", None) or sbx.fixture_stripe_request()
+    kw.setdefault("allow_test_secret_key", True)
+    return StripePayoutsProvider(key, request=req, sleep=lambda s: None, invoice_refs=sbx.invoice_refs(), **kw), req
+
+
+def test_test_key_opt_in_reads_only_after_balance_says_livemode_false_and_records_a_warning():
+    p, req = _opt_in_provider()
+    obs = p.read_object("payout", sbx.PAYOUT_ID)
+    assert obs is not None
+    assert req.calls[0][1].endswith("/v1/balance"), "the livemode proof is the very first call"
+    assert all(m == "GET" for m, _ in req.calls)
+    assert len(p.warnings) == 1 and "sk_test_" in p.warnings[0] and "livemode=false" in p.warnings[0]
+    assert "sk_test_FIXTURE" not in p.warnings[0]
+    n = sum(1 for _, u in req.calls if u.endswith("/v1/balance"))
+    p.read_object("payout", sbx.PAYOUT_ID)
+    assert sum(1 for _, u in req.calls if u.endswith("/v1/balance")) == n, "proved once"
+
+
+@pytest.mark.parametrize("livemode", [True, None, "false"])
+def test_test_key_opt_in_refuses_when_balance_does_not_say_livemode_false_and_makes_no_other_call(livemode):
+    from agentic_os.integration import IntegrationError, IntegrationErrorCode
+    p, req = _opt_in_provider(request=sbx.fixture_stripe_request(livemode=livemode))
+    with pytest.raises(IntegrationError) as e:
+        p.read_object("payout", sbx.PAYOUT_ID)
+    assert e.value.code is IntegrationErrorCode.PERMISSION_DENIED and "livemode=false" in str(e.value)
+    assert [u.rsplit("/v1/", 1)[1] for _, u in req.calls] == ["balance"], "nothing after the failed proof"
+    h = p.health()
+    assert h.auth_ok is False, "health() cannot bypass the proof"
+    assert [u.rsplit("/v1/", 1)[1] for _, u in req.calls] == ["balance", "balance"], "every later call re-proves first"
+
+
+@pytest.mark.parametrize("key", ["sk_live_FIXTURE_NOT_A_REAL_KEY", "sk_FIXTURE_WRONG_PREFIX", "sk_testFIXTURE_NO_UNDERSCORE", "rk_live_x_not_sk"])
+def test_test_key_opt_in_never_accepts_a_live_or_wrongly_prefixed_secret_key(key):
+    from agentic_os.integration import IntegrationError
+    req = sbx.fixture_stripe_request()
+    if key.startswith("sk_"):
+        with pytest.raises(IntegrationError) as e:
+            StripePayoutsProvider(key, request=req, allow_test_secret_key=True)
+        assert "refusing a full secret key" in str(e.value) and req.calls == []
+    else:                                    # the opt-in does not touch the rk_ rule; it never turns an rk_ key into an sk_test_ one
+        p = StripePayoutsProvider(key, request=req, allow_test_secret_key=True)
+        assert p._needs_test_mode_proof is False
+
+
+def test_test_key_opt_in_is_off_by_default_and_through_the_live_wiring_only_with_the_named_flag(tmp_path):
+    from agentic_os.integration import IntegrationError, IntegrationErrorCode
+    with pytest.raises(IntegrationError) as e:
+        StripePayoutsProvider("sk_test_FIXTURE_NOT_A_REAL_KEY", request=sbx.fixture_stripe_request())
+    assert e.value.code is IntegrationErrorCode.PERMISSION_DENIED
+    from agentic_os.integrations.live import live_reconciliation_providers
+    from tests.test_stripe_qbo_live_wiring import ACCOUNTS
+    base = {"STRIPE_API_KEY": "sk_test_FIXTURE_NOT_A_REAL_KEY", "QUICKBOOKS_REALM_ID": "9341450000000001", "QUICKBOOKS_CLIENT_ID": "i",
+            "QUICKBOOKS_CLIENT_SECRET": "s", "QUICKBOOKS_REFRESH_TOKEN": "r", "QUICKBOOKS_ENVIRONMENT": "sandbox",
+            "QUICKBOOKS_TOKEN_STORE_PATH": str(tmp_path / "t.json"), **ACCOUNTS}
+    for off in ({}, {"STRIPE_ALLOW_TEST_SECRET_KEY": "0"}, {"STRIPE_ALLOW_TEST_SECRET_KEY": ""}):
+        with pytest.raises(IntegrationError):
+            live_reconciliation_providers(env={**base, **off}, request=sbx.fixture_stripe_request())
+    stripe, _ = live_reconciliation_providers(env={**base, "STRIPE_ALLOW_TEST_SECRET_KEY": "1"}, request=sbx.fixture_stripe_request())
+    assert stripe._needs_test_mode_proof is True
+
+
+def test_demo_live_with_the_opt_in_prints_the_warning_in_evidence_and_receipt(tmp_path):
+    fq = FakeQuickBooks()
+    parity_store_views(fq, parity_accounts())["seed"](sbx.sandbox_actual_scenario())
+    req = _live_router(fq, sbx.fixture_stripe_request())
+    env = {**_live_env(fq, tmp_path), "STRIPE_API_KEY": "sk_test_FIXTURE_NOT_A_REAL_KEY", "STRIPE_ALLOW_TEST_SECRET_KEY": "1"}
+    plan = demo.run_demo(mode="live", payout_id=sbx.PAYOUT_ID, invoice_refs=sbx.invoice_refs(), env=env, request=req,
+                         out=lambda s: None, write_workbook=False)
+    r = demo.run_demo(mode="live", payout_id=sbx.PAYOUT_ID, invoice_refs=sbx.invoice_refs(), env=env, request=req, approve=plan.fingerprint,
+                      out=lambda s: None, write_workbook=False)
+    text = "\n".join(r.transcript)
+    assert r.status == "completed" and "WARNING: a full-access Stripe TEST key" in text and "receipt note: WARNING" in text
+    assert "sk_test_FIXTURE" not in text
+    live_env = {**env, "STRIPE_API_KEY": "sk_live_FIXTURE_NOT_A_REAL_KEY"}
+    r2 = demo.run_demo(mode="live", payout_id=sbx.PAYOUT_ID, env=live_env, request=req, out=lambda s: None)
+    assert r2.status == "refused" and "refusing a full secret key" in r2.detail
+
+
 # ── the Excel working paper ─────────────────────────────────────────────────────────────────────────────
 def test_excel_working_paper_recomputes_the_actual_figures_and_handles_the_split_payment(tmp_path):
     pytest.importorskip("openpyxl", reason="optional extra: agentic-os[excel]")

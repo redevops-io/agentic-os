@@ -233,7 +233,9 @@ def live_reconciliation_providers(*, env: Optional[Mapping[str, str]] = None, ap
     e = dict(os.environ) if env is None else dict(env)
     kw = {"request": request} if request is not None else {}
     stripe = StripePayoutsProvider(e.get("STRIPE_API_KEY", ""), api_version=e.get("STRIPE_API_VERSION") or None,
-                                   invoice_refs=invoice_refs, **kw)
+                                   invoice_refs=invoice_refs,
+                                   allow_test_secret_key=str(e.get("STRIPE_ALLOW_TEST_SECRET_KEY", "")).strip().lower() in ("1", "true", "yes"),
+                                   **kw)
     qbo = QuickBooksIntegrationProvider.from_env(env=e, approval=approval or deny_all, **kw)
     return stripe, qbo
 

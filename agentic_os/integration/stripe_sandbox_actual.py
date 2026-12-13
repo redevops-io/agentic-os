@@ -117,7 +117,8 @@ def invoice_refs() -> Dict[str, str]:
     return refs
 
 
-def fixture_stripe_request(payout: Optional[dict] = None, txns: Optional[List[dict]] = None, *, key: str = "") -> Callable:
+def fixture_stripe_request(payout: Optional[dict] = None, txns: Optional[List[dict]] = None, *, key: str = "",
+                           livemode: Any = False) -> Callable:
     """A GET-only stand-in for api.stripe.com serving the synthetic payout and its balance transactions, in the
     ``request(method, url, headers, body)`` shape the Stripe provider takes. It fails on any method but GET. ``key`` ("" = any
     Bearer key) is the key it accepts."""
@@ -133,6 +134,8 @@ def fixture_stripe_request(payout: Optional[dict] = None, txns: Optional[List[di
             return 401, {"error": {"type": "invalid_request_error", "message": "Invalid API Key"}}
         sp = urllib.parse.urlsplit(url)
         q = dict(urllib.parse.parse_qsl(sp.query))
+        if sp.path == "/v1/balance":
+            return 200, {"object": "balance", "livemode": livemode, "available": [], "pending": []}
         m = re.fullmatch(r"/v1/payouts/([^/]+)", sp.path)
         if m:
             return (200, copy.deepcopy(payout)) if urllib.parse.unquote(m.group(1)) == payout["id"] else \

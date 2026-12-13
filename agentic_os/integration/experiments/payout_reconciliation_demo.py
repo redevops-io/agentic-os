@@ -250,6 +250,8 @@ def run_demo(*, mode: str = "fixture", approve: str = "", payout_id: str = "", i
         if payout_obs is None:
             raise _Refused(f"Stripe has no payout {res.payout_id}")
         pf = payout_obs.normalized_fields
+        for w in getattr(stripe, "warnings", []):
+            say(f"  {w}")
         res.payout_verified = (mode == "live" and bool(pf.get("automatic")) and pf.get("status") == "paid")
         label = f"{sbx.PAYOUT_LABEL_VERIFIED} {res.payout_id}" if res.payout_verified else sbx.PAYOUT_LABEL_UNVERIFIED
         if mode == "fixture":
@@ -354,6 +356,8 @@ def run_demo(*, mode: str = "fixture", approve: str = "", payout_id: str = "", i
         say("\n== 7. Receipt")
         r = out_run.discharge.receipt
         say(f"  obligation {r.obligation_id} {out_run.discharge.obligation.status.value.upper()} | trigger {r.trigger} | authority {r.authority}")
+        for w in getattr(stripe, "warnings", []):
+            say(f"  receipt note: {w}")
         say(f"  observed in QuickBooks: payout {r.observed_state['journal_entry']['payout']}, bank {_money(r.observed_state['journal_entry']['amount'])}, "
             f"balanced {r.observed_state['journal_entry']['balanced']}")
 

@@ -88,13 +88,19 @@ step is the real test; if the callback never arrives within the timeout the run 
 Known caveat: a bank deposit and the clearing entry both debit the bank account for the payout; recording both double-counts it. Choose
 one bank-side record for a given payout.
 
-### Stripe key finding (report only; not changed)
+### Stripe key: the narrow `sk_test_` opt-in
 
-`StripePayoutsProvider.__init__` (`agentic_os/integration/providers/stripe_payouts.py`) refuses any key starting `sk_` unless
-`allow_secret_key=True`; `live_reconciliation_providers` does not pass it. The sandbox's existing key is a full `sk_test_` key, so the
-live path would refuse it. The narrowest options: a restricted `rk_test_` read-only key (preferred, an owner action), or an opt-in
-that accepts `sk_test_` only when the account reports `livemode=false`, never `sk_live_`/`rk_live_`, with a recorded warning. The refusal
-has not been removed.
+`StripePayoutsProvider` still refuses any `sk_` key by default (`stripe_payouts.py`; unchanged). The sandbox's existing key is a full
+`sk_test_` key, so the owner directed an explicit opt-in rather than a new credential:
+
+* Off by default. Constructor `allow_test_secret_key=True`, or `STRIPE_ALLOW_TEST_SECRET_KEY=1` through `live_reconciliation_providers`.
+* Accepts **only** keys starting `sk_test_`. `sk_live_` and every other `sk_` key stay refused. The opt-in does not change the `rk_` rule.
+* The first request is `GET /v1/balance` and must answer `livemode: false` (exactly false; true, missing or an error refuses, with no other
+  call made). It is re-proven before any later call until it has passed once.
+* Reads only: GET is the only method the provider has. Every run records a warning (provider `.warnings`, printed in the demo's evidence
+  and receipt sections): a full-access test key is in use, livemode=false was confirmed, prefer an `rk_test_` key.
+* Tested offline (`tests/test_stripe_sandbox_actual_scenario.py`): a live key, `livemode` true/missing/non-boolean, the flag off or unset,
+  wrong prefixes. Not yet exercised against api.stripe.com.
 
 ### Run log
 
