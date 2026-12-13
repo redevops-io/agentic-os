@@ -93,7 +93,7 @@ def build_payout_workbook(scenario: Optional[AccountingScenario] = None, outcome
     types, amts = f"$B${t0}:$B${t1}", f"$D${t0}:$D${t1}"
 
     # ── Invoice Register ──
-    _text(ir, "A1", "Invoice Register - working paper (synthetic sample data)" if sc.name.startswith(("deck", "reference", "sample"))
+    _text(ir, "A1", "Invoice Register - working paper (synthetic sample data)" if sc.name.startswith(("deck", "reference", "sample", "stripe_sandbox"))
           else "Invoice Register - working paper", bold=True)
     _text(ir, "A2", STATEMENT, wrap=True)
     _text(ir, "A3", "Source: accounting system invoices and customer receipts (ids in columns A and F); processor "
@@ -101,7 +101,9 @@ def build_payout_workbook(scenario: Optional[AccountingScenario] = None, outcome
     _header(ir, 4, ["Invoice ref", "Customer", "Issued", "Due", "Invoice amount", "Receipt id", "Receipt amount",
                     "Outstanding", "Charged (processor)", "Refunded", "Dispute hold", "Net of refund and dispute",
                     "Status"])
-    pays = {p.invoice_ref: p for p in sc.payments}
+    pays: dict = {}                              # an invoice may be settled by SEVERAL receipts (split payment)
+    for p in sc.payments:
+        pays.setdefault(p.invoice_ref, []).append(p)
     first = 5
     for i, inv in enumerate(sc.invoices):
         row = first + i
@@ -110,9 +112,9 @@ def build_payout_workbook(scenario: Optional[AccountingScenario] = None, outcome
         _text(ir, f"C{row}", inv.issued)
         _text(ir, f"D{row}", inv.due)
         _num(ir, f"E{row}", _money(inv.amount, cur), input_cell=True)
-        pay = pays.get(inv.ref)
-        _text(ir, f"F{row}", pay.id if pay else "")
-        _num(ir, f"G{row}", _money(pay.amount if pay else 0, cur), input_cell=True)
+        got = pays.get(inv.ref, [])
+        _text(ir, f"F{row}", ", ".join(p.id for p in got))
+        _num(ir, f"G{row}", _money(sum(p.amount for p in got), cur), input_cell=True)
         _f(ir, f"H{row}", f"=ROUND(E{row}-G{row},2)")
         for col, typ in (("I", "charge"), ("J", "refund"), ("K", "dispute")):
             _f(ir, f"{col}{row}", f"=SUMIFS({_Q[PR]}!{amts},{_Q[PR]}!{types},\"{typ}\",{_Q[PR]}!$C${t0}:$C${t1},A{row})")

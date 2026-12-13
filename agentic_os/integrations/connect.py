@@ -80,8 +80,12 @@ def connect_provider(provider: str, *, runner: ConnectRunner, build_adapter: Ada
     adapter = build_adapter(ref)
     setup = verify(adapter)
     state = getattr(getattr(setup, "state", None), "value", None) or str(getattr(setup, "state", "CONNECTED"))
+    # a result that names no ``connected`` flag (connectors' SetupResult) is graded by its STATE: a NOT_CONNECTED verify must never be
+    # reported as connected (it used to default to True)
+    flag = getattr(setup, "connected", None)
+    connected = bool(flag) if flag is not None else state in ("CONNECTED", "VERIFIED_READ", "VERIFIED_WRITE", "MISSION_READY")
     return ConnectOutcome(
-        provider=provider, state=state, connected=bool(getattr(setup, "connected", True)),
+        provider=provider, state=state, connected=connected,
         account_ref=getattr(result, "account_ref", "") or "",
         scopes=tuple(getattr(result, "scopes", ()) or ()),
         credential_ref=ref, detail=getattr(setup, "detail", "") or "",
@@ -91,7 +95,7 @@ def connect_provider(provider: str, *, runner: ConnectRunner, build_adapter: Ada
 def local_connect(*, provider: str, oauth_config: Any, client_secret_resolver: Any,
                   adapter_builder: Callable[[str, Any], Any], broker: Optional[Any] = None,
                   open_browser: Optional[Callable[[str], None]] = None,
-                  transport: Optional[Any] = None, timeout: float = 180.0) -> ConnectOutcome:
+                  transport: Optional[Any] = None, timeout: float = 180.0, flow: Optional[Any] = None) -> ConnectOutcome:
     """LOCAL profile convenience: lazily wire ``redevops-connectors`` LoopbackConnect +
     verify_setup and run the acceptance path.
 
@@ -103,6 +107,8 @@ def local_connect(*, provider: str, oauth_config: Any, client_secret_resolver: A
       an in-memory broker.
     - ``adapter_builder(credential_ref, resolver)``: builds the provider adapter bound to the
       broker's resolver and a live transport.
+    - ``flow``: an already-built OAuthFlow-like object, for a provider whose token endpoint needs more than the
+      default form body (QuickBooks: ``QuickBooksOAuthFlow``, HTTP Basic client authentication). Default: ``OAuthFlow``.
     """
     try:
         from redevops_connectors import OAuthFlow, UrllibTransport, verify_setup
@@ -115,7 +121,7 @@ def local_connect(*, provider: str, oauth_config: Any, client_secret_resolver: A
 
     broker = broker or InMemoryCredentialBroker()
     tp = transport or UrllibTransport()
-    flow = OAuthFlow(config=oauth_config, resolver=client_secret_resolver, transport=tp)
+    flow = flow or OAuthFlow(config=oauth_config, resolver=client_secret_resolver, transport=tp)
     runner = LoopbackConnect(flow=flow, broker=broker, open_browser=open_browser or webbrowser.open,
                              timeout=timeout)
     resolver = getattr(broker, "resolver", None)

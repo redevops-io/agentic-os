@@ -171,7 +171,8 @@ class StripePayoutsProvider:
             raise IntegrationError(IntegrationErrorCode.VALIDATION_FAILED, "payout lines are in another currency")
         for ln in lines:
             ln["payout"] = payout_id
-            if ln["type"] in ("charge", "refund", "dispute"):
+            # a dispute's fee belongs to the invoice of the disputed charge, so it carries the same link as the withdrawal
+            if ln["type"] in ("charge", "refund", "dispute") or (ln["type"] == "fee" and ln["reporting_category"] == "dispute"):
                 ref = self._invoice_refs.get(ln["source"]) or self._invoice_refs.get(ln["balance_transaction"])
                 if ref:
                     ln["invoice_ref"] = ref

@@ -10,6 +10,59 @@ session that runs the checks, from a secret store. The accounting policy is the 
 
 The five steps below are the order of the walkthrough.
 
+## Actual-sandbox demo (2026-12-13): Stripe's real test-sandbox figures
+
+The walkthrough now runs on the figures Stripe's own test sandbox produced, not on the 9,240.70 reference set (that set stays as the
+engine unit-test fixture, `deck_shaped_payout()`, and its tests are unchanged).
+
+| Item | Amount (USD) |
+|---|---|
+| Payments | A 4,200.00 (fee 122.10), B 3,550.00 (fee 103.25), C1 2,070.00 (fee 60.33), C2 180.00 (fee 5.52, disputed) |
+| Invoice C | 2,250.00 = C1 + C2 |
+| Card fees / refund (on B, fee not returned) / dispute withdrawal / dispute fee | 291.20 / 250.00 / 180.00 / 15.00 |
+| **Expected payout (unverified)** | **9,263.80** (discrepancy 736.20) |
+
+**9,263.80 is the expected payout (unverified)** until an automatic payout `po_...` exists and has been read back from Stripe (funds mature
+2026-12-20). Every output of the demo says so. The books are `SYN-INV-A` 4,200.00, `SYN-INV-B` 3,550.00, `SYN-INV-C` 2,250.00.
+
+Where the pieces live: scenario `agentic_os/integration/stripe_sandbox_actual.py`; demo
+`agentic_os/integration/experiments/payout_reconciliation_demo.py`; QuickBooks sandbox seeding
+`agentic_os/integration/providers/quickbooks_seed.py`; connect step `agentic_os/integrations/quickbooks_connect.py`; tests
+`tests/test_stripe_sandbox_actual_scenario.py`, `tests/test_quickbooks_connect.py`.
+
+What is tested vs. verified:
+
+| Piece | Status |
+|---|---|
+| Scenario, engine, all five backends (parity), Stripe provider mapping, workbook, demo, seeding tool, connect step | **fixture-tested** (synthetic fakes) |
+| Stripe sandbox transactions (read-only listing) | read with the existing test key; **no payout exists yet, so no payout is live-verified** |
+| QuickBooks sandbox | **live-verified only for what the connect and seeding runs below actually did**; see "Run log" in `docs/STRIPE_QUICKBOOKS_INTEGRATION.md` |
+| Excel working paper | a local file written and re-read; LibreOffice recalculation reports `not_verified` when `soffice` is absent |
+
+Run (fixture, nothing live):
+
+    PYTHONPATH=$PWD:$PWD/apps python -m agentic_os.integration.experiments.payout_reconciliation_demo            # proposal, refusal, awaiting approval
+    PYTHONPATH=$PWD:$PWD/apps python -m agentic_os.integration.experiments.payout_reconciliation_demo --approve <fingerprint>
+
+The nine steps: evidence, proposal, refused-without-approval, human approval of the exact fingerprint, one write, **independent
+read-back** (a fresh client reads the stored entry and compares it with the approved proposal), receipt, Excel working paper, re-run
+writes nothing. `--mode live --payout-id po_... --invoice-refs refs.json` switches to the real providers (needs a payout and a key
+the Stripe provider accepts; see the Stripe key finding in `docs/STRIPE_QUICKBOOKS_INTEGRATION.md`).
+
+QuickBooks sandbox, in order (credentials from the secret store; the Intuit client pair may be named `INTUIT_CLIENT_ID` /
+`INTUIT_CLIENT_SECRET`, accepted as aliases of `QUICKBOOKS_CLIENT_ID` / `QUICKBOOKS_CLIENT_SECRET`):
+
+    python -m agentic_os.integrations.quickbooks_connect --print-redirect-uri     # register this exact URI in the Intuit developer portal
+    python -m agentic_os.integrations.quickbooks_connect --create-accounts        # browser consent, CompanyInfo sandbox check, account roles
+    python -m agentic_os.integration.providers.quickbooks_seed books              # dry run; add --apply to write (sandbox only)
+    python -m agentic_os.integration.providers.quickbooks_seed deposit --payout-id po_... --payout-amount <verified amount>   # only with a real po_
+
+The deposit is deliberately separate: it needs a payout id that has been read from Stripe. Posting both the deposit and the clearing
+entry would count the bank amount twice; use the deposit as the bank-side record and review the clearing entry's bank line accordingly.
+
+Status tool: `~/Documents/Fundraising/_tooling/stripe_seed/seed_payout_scenario.py status` (read-only) prints "expected payout (unverified)"
+and, only when an automatic payout exists and its itemised net equals the scenario, "verified payout: po_...".
+
 ## A. What the operator supplies, in order
 
 | # | Item | Needed by | Notes |
