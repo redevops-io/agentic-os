@@ -120,7 +120,10 @@ def preflight_authorize(url: str, probe: Optional[Callable[[str], Any]] = None) 
            or ("redirect_uri" in hay and "error" in hay and "invalid" in hay))
     if bad or (status >= 400 and "redirect" in hay):
         return False, f"Intuit rejected the redirect URI (HTTP {status}): register it under the app's Development settings"
-    return True, f"authorization URL accepted (HTTP {status})"
+    if "accounts.intuit.com" in hay and "sign-in" in hay:
+        return True, ("inconclusive: Intuit sends a signed-out client to its sign-in page and checks the redirect URI only after "
+                      "sign-in, so the browser is the real test")
+    return True, f"authorization URL not rejected (HTTP {status})"
 
 
 def connect_quickbooks(*, env: Optional[Mapping[str, str]] = None, open_browser: Optional[Callable[[str], None]] = None,

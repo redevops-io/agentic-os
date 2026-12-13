@@ -228,6 +228,8 @@ def test_preflight_accepts_a_login_redirect_and_rejects_an_invalid_redirect_uri(
     assert ok
     bad, why = preflight_authorize("https://x/authorize", lambda u: (400, "", "<p>invalid_redirect_uri</p>"))
     assert not bad and "redirect" in why
+    signed_out, why2 = preflight_authorize("https://x/authorize", lambda u: (302, "https://accounts.intuit.com/app/sign-in?redirect_uri=x", ""))
+    assert signed_out and "inconclusive" in why2
     net, _ = preflight_authorize("https://x/authorize", lambda u: (_ for _ in ()).throw(OSError("offline")))
     assert net, "network trouble is inconclusive, not a rejection"
 

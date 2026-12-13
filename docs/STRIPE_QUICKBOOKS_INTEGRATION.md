@@ -61,7 +61,9 @@ figures (see `docs/RECONCILIATION_DEMO_RUNBOOK.md`): gross 10,000.00, card fees 
 it prints the authorization URL, opens the browser, captures the callback, exchanges the code, and **persists the rotated refresh
 token before anything else**. It then calls CompanyInfo and fails closed unless the company is a sandbox. Register this exact
 redirect URI under the app's Development settings in the Intuit developer portal: `http://localhost:8976/callback`. Before the browser opens, the
-command probes the authorization URL once; an invalid-redirect-URI answer stops the run with a report (no retry).
+command probes the authorization URL once; an explicit invalid-redirect-URI answer stops the run with a report (no retry). Observed 2026-12-13: for a signed-out client Intuit answers with
+a redirect to its sign-in page and does not validate the redirect URI until after sign-in, so the probe is usually inconclusive and the browser
+step is the real test; if the callback never arrives within the timeout the run reports instead of retrying.
 
 * Client pair: `QUICKBOOKS_CLIENT_ID` / `QUICKBOOKS_CLIENT_SECRET`, or the aliases `INTUIT_CLIENT_ID` / `INTUIT_CLIENT_SECRET`. Nothing is
   renamed or duplicated in the secret store.
