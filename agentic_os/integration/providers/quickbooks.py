@@ -121,8 +121,10 @@ class QuickBooksIntegrationProvider:
             raise _err(err) from None
         if store is None:
             default = os.path.join(os.path.expanduser("~"), ".config", "redevops", f"quickbooks-{environment}-{realm}.json")
-            store = core.FileTokenStore(e.get("QUICKBOOKS_TOKEN_STORE_PATH") or default)
-        tokens = core.QuickBooksTokenManager(
+            from .quickbooks_token_coord import store_from_env
+            store = store_from_env(e, default)
+        from .quickbooks_token_coord import build_token_manager
+        tokens = build_token_manager(
             client_id=client_id, client_secret=lambda: secret, store=store, post_form=_post_form(request),
             bootstrap_refresh_token=lambda: e.get("QUICKBOOKS_REFRESH_TOKEN", ""), clock=clock)
         client = core.QuickBooksClient(tokens=tokens, request=request, realm_id=realm, environment=environment, sleep=sleep)

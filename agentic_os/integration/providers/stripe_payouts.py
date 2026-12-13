@@ -110,6 +110,8 @@ class StripePayoutsProvider:
                     params[k] = query[k]
             raws = self._list("payouts", params)
             return [self._obs("payout", self._payout_fields(core.normalise_payout(r), lines=None)) for r in raws]
+        if object_type == "balance_transaction" and query.get("scope") == "account":
+            return [self._obs("balance_transaction", ln) for ln in self._account_lines()]
         if object_type == "balance_transaction":
             pid = str(query.get("payout", ""))
             payout = self._require_itemisable(pid)
@@ -169,6 +171,26 @@ class StripePayoutsProvider:
                                    "(balance_transactions?payout= is for automatic payouts only)")
         return payout
 
+    def _account_lines(self) -> List[Dict[str, Any]]:
+        """Every balance transaction of the account (a read-only evidence view, e.g. to check a seeded sandbox before any payout exists).
+        These lines belong to no payout; they are never used to book anything."""
+        raws = self._list("balance_transactions", {"limit": core.PAGE_LIMIT})
+        try:
+            lines = core.normalise_balance_transactions(raws)
+        except core.StripeShapeError as e:
+            raise IntegrationError(IntegrationErrorCode.SCHEMA_CHANGED, core.clean_text(e)) from None
+        for ln in lines:
+            ln["payout"] = ""
+            self._link(ln)
+        return lines
+
+    def _link(self, ln: Dict[str, Any]) -> None:
+        # a dispute's fee belongs to the invoice of the disputed charge, so it carries the same link as the withdrawal
+        if ln["type"] in ("charge", "refund", "dispute") or (ln["type"] == "fee" and ln["reporting_category"] == "dispute"):
+            ref = self._invoice_refs.get(ln["source"]) or self._invoice_refs.get(ln["balance_transaction"])
+            if ref:
+                ln["invoice_ref"] = ref
+
     def _payout_lines(self, payout_id: str) -> List[Dict[str, Any]]:
         payout = self._require_itemisable(payout_id)
         raws = self._list("balance_transactions", {"payout": payout_id, "limit": core.PAGE_LIMIT})
@@ -180,11 +202,7 @@ class StripePayoutsProvider:
             raise IntegrationError(IntegrationErrorCode.VALIDATION_FAILED, "payout lines are in another currency")
         for ln in lines:
             ln["payout"] = payout_id
-            # a dispute's fee belongs to the invoice of the disputed charge, so it carries the same link as the withdrawal
-            if ln["type"] in ("charge", "refund", "dispute") or (ln["type"] == "fee" and ln["reporting_category"] == "dispute"):
-                ref = self._invoice_refs.get(ln["source"]) or self._invoice_refs.get(ln["balance_transaction"])
-                if ref:
-                    ln["invoice_ref"] = ref
+            self._link(ln)
             self._lines[ln["id"]] = ln
         return lines
 
