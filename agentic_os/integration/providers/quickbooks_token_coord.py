@@ -55,62 +55,36 @@ class LockTimeout(OSError):
 
 # ── local: file lock + sequence/CAS store ────────────────────────────────────────────────────────────────
 class _FileLock:
-    """A cross-process lock on ``<path>.lock`` (flock; msvcrt on Windows). Re-entrant per instance."""
+    """A cross-process lock on ``<path>.lock`` through the platform helper (``flock`` on POSIX, ``LockFileEx`` on Windows).
+    Re-entrant per instance, and exclusive between threads of one process."""
 
-    def __init__(self, path: str, *, timeout: float = 30.0, poll: float = 0.02):
-        self._path, self._timeout, self._poll = path + ".lock", timeout, poll
-        self._depth, self._fh = 0, None
+    def __init__(self, path: str, *, timeout: float = 30.0):
+        self._path, self._timeout = path + ".lock", timeout
+        self._depth = 0
+        self._stack: Optional[contextlib.ExitStack] = None
         self._mu = threading.RLock()
 
     @contextlib.contextmanager
     def held(self) -> Iterator[None]:
+        from ..._platform import locks
         with self._mu:
             if self._depth == 0:
-                self._acquire()
+                os.makedirs(os.path.dirname(self._path) or ".", mode=0o700, exist_ok=True)
+                stack = contextlib.ExitStack()
+                try:
+                    stack.enter_context(locks.file_lock(self._path, timeout=self._timeout))
+                except locks.LockTimeout:
+                    stack.close()
+                    raise LockTimeout("the token store lock is held by another process") from None
+                self._stack = stack
             self._depth += 1
             try:
                 yield
             finally:
                 self._depth -= 1
-                if self._depth == 0:
-                    self._release()
-
-    def _acquire(self) -> None:
-        d = os.path.dirname(self._path) or "."
-        os.makedirs(d, mode=0o700, exist_ok=True)
-        fh = open(self._path, "a+b")
-        deadline = time.monotonic() + self._timeout
-        while True:
-            try:
-                try:
-                    import fcntl
-                    fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except ImportError:                                      # Windows
-                    import msvcrt
-                    fh.seek(0)
-                    msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
-                break
-            except OSError:
-                if time.monotonic() > deadline:
-                    fh.close()
-                    raise LockTimeout("the token store lock is held by another process") from None
-                time.sleep(self._poll)
-        self._fh = fh
-
-    def _release(self) -> None:
-        fh, self._fh = self._fh, None
-        if fh is None:
-            return
-        try:
-            try:
-                import fcntl
-                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-            except ImportError:
-                import msvcrt
-                fh.seek(0)
-                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
-        finally:
-            fh.close()
+                if self._depth == 0 and self._stack is not None:
+                    stack, self._stack = self._stack, None
+                    stack.close()
 
 
 class SequencedFileStore(core.TokenStore):
