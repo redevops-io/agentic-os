@@ -104,7 +104,23 @@ one bank-side record for a given payout.
 
 ### Run log
 
-Live results are recorded here only after they happen; until then every statement above is fixture-tested.
+Live results are recorded here only after they happen; everything not listed here is fixture-tested only.
+
+2026-12-13, QuickBooks **sandbox** company (CompanyInfo check passed; the company is a sandbox, never production), redirect URI
+`http://localhost:8976/callback` registered under the app's Development settings:
+
+* Browser consent completed through the loopback connect step; the refresh token and realm id were stored in the owner-only token file
+  before anything used them. Not in Vault (the Mac's Vault identity is read-only).
+* Accounts: bank `1150040000`, clearing `1150040001`, fees `1150040002`, dispute hold `1150040003`, adjustment suspense `1150040004` were
+  created; refund settlement adopted the company's existing Accounts Receivable account `84`. These are non-secret ids.
+* `quickbooks_seed books --apply` created 10 documents (re-running reports them all present): customer `100000001`, item `19`, invoices
+  `SYN-INV-A` (id 145, 4,200.00), `SYN-INV-B` (146, 3,550.00), `SYN-INV-C` (147, 2,250.00), payments 148-151 (4,200.00, 3,550.00,
+  2,070.00, 180.00; all three invoices end with balance 0), and credit memo `SYN-CN-B` (152, 250.00, `redevops:credit-for=SYN-INV-B;`).
+* Read back by a fresh query of the sandbox: the three invoice totals and balances and the credit memo above.
+* **No bank deposit was created** (no verified `po_` exists), and **no reconciliation write was run**: the 9,263.80 stays an
+  expected payout (unverified). The account-type conventions (A/R adopted for refunds, Other Current Asset for the dispute hold) were
+  accepted by Intuit for creation; a clearing-entry write using them is still unrun.
+* Stripe has not been called by this run; Stripe and Excel remain not live-verified.
 
 ## Stripe test mode and the reference figures (10,000.00 / 329.30 / 250.00 / 180.00 / 9,240.70)
 
