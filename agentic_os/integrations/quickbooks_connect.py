@@ -39,7 +39,7 @@ from ..integration.providers.quickbooks_seed import SeedRefused, with_env_aliase
 from .connect import local_connect
 
 #: The exact redirect URI to register under the app's Development keys (Intuit allows http://localhost for development).
-REDIRECT_URI = "http://localhost:8765/callback"
+REDIRECT_URI = "http://localhost:8976/callback"
 Out = Callable[[str], None]
 
 
@@ -90,10 +90,43 @@ class _Sandbox:
         return st
 
 
+def default_probe(url: str) -> "tuple[int, str, str]":
+    """GET the authorization URL once without following redirects: (status, Location header, first 4 KB of body). No credential is sent
+    (the authorization URL carries only the public client id, the redirect URI and a random state)."""
+    import urllib.error
+    import urllib.request
+
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a, **k):
+            return None
+
+    opener = urllib.request.build_opener(_NoRedirect)
+    try:
+        with opener.open(urllib.request.Request(url, headers={"User-Agent": "agentic-os-connect-preflight"}), timeout=20) as r:
+            return r.status, r.headers.get("Location", "") or "", r.read(4096).decode("utf-8", "replace")
+    except urllib.error.HTTPError as ex:
+        return ex.code, ex.headers.get("Location", "") or "", ex.read(4096).decode("utf-8", "replace")
+
+
+def preflight_authorize(url: str, probe: Optional[Callable[[str], Any]] = None) -> "tuple[bool, str]":
+    """Is the authorization URL accepted by Intuit (the redirect URI is registered)? An invalid redirect_uri answer means NO, and the
+    caller reports instead of opening the browser or retrying. Network trouble is not an answer: it is reported as unknown (ok)."""
+    try:
+        status, location, body = (probe or default_probe)(url)
+    except Exception as ex:                                        # noqa: BLE001
+        return True, f"preflight inconclusive ({type(ex).__name__}); continuing to the browser"
+    hay = f"{location}\n{body}".lower()
+    bad = ("invalid_redirect_uri" in hay or "redirect_uri_mismatch" in hay or "invalid redirect" in hay
+           or ("redirect_uri" in hay and "error" in hay and "invalid" in hay))
+    if bad or (status >= 400 and "redirect" in hay):
+        return False, f"Intuit rejected the redirect URI (HTTP {status}): register it under the app's Development settings"
+    return True, f"authorization URL accepted (HTTP {status})"
+
+
 def connect_quickbooks(*, env: Optional[Mapping[str, str]] = None, open_browser: Optional[Callable[[str], None]] = None,
                        timeout: float = 600.0, redirect_uri: str = REDIRECT_URI, create_accounts: bool = False,
                        request: Optional[Callable] = None, transport: Optional[Any] = None, out: Out = print,
-                       clock: Callable[[], float] = time.time) -> ConnectReport:
+                       probe: Optional[Callable[[str], Any]] = None, clock: Callable[[], float] = time.time) -> ConnectReport:
     e = with_env_aliases(os.environ if env is None else env)
     rep = ConnectReport(status="failed", config_path=qs.config_path(e), token_path=qs.token_path(e))
     try:
@@ -131,6 +164,12 @@ def connect_quickbooks(*, env: Optional[Mapping[str, str]] = None, open_browser:
         verifier = _Sandbox({**e, "QUICKBOOKS_CONFIG_PATH": rep.config_path, "QUICKBOOKS_TOKEN_STORE_PATH": rep.token_path},
                             request, clock)
         out(f"Redirect URI the Intuit app must list under Development: {redirect_uri}")
+        ok, why = preflight_authorize(flow.authorize_url(state="preflight" + "0" * 24), probe)
+        out(f"Authorization URL check: {why}")
+        if not ok:
+            rep.status, rep.detail = "refused", why
+            out(f"{rep.status.upper()}: {rep.detail}")
+            return rep
         out(f"Opening the browser for consent (waiting up to {int(timeout)} s). Choose the SANDBOX company and authorize.")
         outcome = local_connect(provider="quickbooks", oauth_config=cfg, client_secret_resolver=secrets,
                                 adapter_builder=lambda ref, resolver: verifier, broker=DurableBroker(), open_browser=open_browser,

@@ -60,7 +60,8 @@ figures (see `docs/RECONCILIATION_DEMO_RUNBOOK.md`): gross 10,000.00, card fees 
 `python -m agentic_os.integrations.quickbooks_connect` runs the existing connectors OAuth flow with a loopback listener as transport:
 it prints the authorization URL, opens the browser, captures the callback, exchanges the code, and **persists the rotated refresh
 token before anything else**. It then calls CompanyInfo and fails closed unless the company is a sandbox. Register this exact
-redirect URI in the Intuit developer portal: `http://localhost:8765/callback`.
+redirect URI under the app's Development settings in the Intuit developer portal: `http://localhost:8976/callback`. Before the browser opens, the
+command probes the authorization URL once; an invalid-redirect-URI answer stops the run with a report (no retry).
 
 * Client pair: `QUICKBOOKS_CLIENT_ID` / `QUICKBOOKS_CLIENT_SECRET`, or the aliases `INTUIT_CLIENT_ID` / `INTUIT_CLIENT_SECRET`. Nothing is
   renamed or duplicated in the secret store.

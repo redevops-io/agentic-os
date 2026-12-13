@@ -26,7 +26,14 @@ from agentic_os.integration.providers import quickbooks_core as qc  # noqa: E402
 from agentic_os.integration.providers import quickbooks_seed as qs  # noqa: E402
 from agentic_os.integration.providers.quickbooks import QuickBooksIntegrationProvider  # noqa: E402
 from agentic_os.integration.providers.quickbooks_fake import FakeQuickBooks  # noqa: E402
-from agentic_os.integrations.quickbooks_connect import REDIRECT_URI, connect_quickbooks  # noqa: E402
+from agentic_os.integrations import quickbooks_connect as qcn  # noqa: E402
+from agentic_os.integrations.quickbooks_connect import REDIRECT_URI, connect_quickbooks, preflight_authorize  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _no_network_preflight(monkeypatch):
+    """The authorization-URL preflight must never reach Intuit from a test: the default probe answers 'accepted'."""
+    monkeypatch.setattr(qcn, "default_probe", lambda url: (302, "https://accounts.intuit.com/login", ""))
 
 
 def _free_port() -> int:
@@ -81,7 +88,7 @@ def _world(tmp_path, *, chart=True, **extra):
 
 
 def test_the_redirect_uri_to_register_is_the_loopback_one():
-    assert REDIRECT_URI == "http://localhost:8765/callback"
+    assert REDIRECT_URI == "http://localhost:8976/callback"
 
 
 def test_connect_previews_then_creates_accounts_and_records_non_secret_config(tmp_path):
@@ -214,3 +221,21 @@ def test_a_rotated_refresh_token_is_persisted_before_the_new_access_token_is_use
     with pytest.raises(IntegrationError):
         p2.read_object("invoice", "SYN-INV-A")
     assert events2 == []
+
+
+def test_preflight_accepts_a_login_redirect_and_rejects_an_invalid_redirect_uri():
+    ok, _ = preflight_authorize("https://x/authorize", lambda u: (302, "https://accounts.intuit.com/signin", ""))
+    assert ok
+    bad, why = preflight_authorize("https://x/authorize", lambda u: (400, "", "<p>invalid_redirect_uri</p>"))
+    assert not bad and "redirect" in why
+    net, _ = preflight_authorize("https://x/authorize", lambda u: (_ for _ in ()).throw(OSError("offline")))
+    assert net, "network trouble is inconclusive, not a rejection"
+
+
+def test_connect_stops_before_the_browser_when_intuit_rejects_the_redirect_uri(tmp_path):
+    fq, env, request, browser, port, seen = _world(tmp_path)
+    opened = []
+    rep = connect_quickbooks(env=env, request=request, transport=IntuitTransport(fq), open_browser=opened.append,
+                             redirect_uri=f"http://localhost:{port}/callback", timeout=5,
+                             probe=lambda u: (400, "", "invalid_redirect_uri"), out=lambda m: None)
+    assert rep.status == "refused" and not opened, "no browser, no retry"
