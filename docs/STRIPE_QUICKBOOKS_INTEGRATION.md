@@ -121,28 +121,58 @@ unchanged; `agentic_os/integration/providers/quickbooks_token_coord.py` wraps it
   the unpatched manager provably breaks; stale CAS; crash before the save, with and without a grace period at the endpoint; failed save
   plus recovery file; Vault PATCH-only (no whole-secret replace, client pair preserved), lease, 403 without leaking a token.
 
-**Vault (blocked on one owner action).** The target is the existing secret `vibexgen/data/intuit-test`, which already holds
-`INTUIT_CLIENT_ID` / `INTUIT_CLIENT_SECRET`; the token record goes in one extra key, `QUICKBOOKS_TOKEN_RECORD`, by PATCH
-(`application/merge-patch+json`). The Mac's `vcred` identity carries the read-only `vcred-read` policy, so it cannot write, and the agent
-cannot be given a token (nor should it read one). Until the owner grants the capability the local 0600 token file stays authoritative
-and keeps working. The minimal grant is one data path and `patch`:
+**Vault (blocked on one owner action; the local 0600 file stays authoritative and working until then).** The target is the existing secret
+`vibexgen/data/intuit-test`, which already holds `INTUIT_CLIENT_ID` / `INTUIT_CLIENT_SECRET`. The token record goes in extra keys
+(`QUICKBOOKS_TOKEN_RECORD`, `QUICKBOOKS_TOKEN_LEASE`) by KV v2 PATCH (`application/merge-patch+json`), so the client pair is preserved.
 
-    # intuit-token-patch.hcl
-    path "vibexgen/data/intuit-test"     { capabilities = ["read", "patch"] }
-    path "vibexgen/metadata/intuit-test" { capabilities = ["read"] }
+*Minimum permissions, derived from the calls the store makes:* `read` on `vibexgen/data/intuit-test` (GET; the version used for `cas` comes
+back in this response) and `patch` on the same path (PATCH with `options.cas`). Nothing else: no `create`/`update` (a POST could replace the
+whole secret; PATCH cannot), no `delete`, no metadata capability, no other path. Token renewal and `sys/capabilities-self` come with the
+`default` policy. Vault ACLs cannot scope `patch` to individual keys, so this identity could also overwrite the client secret key; storing the
+token record in a sibling secret would remove that, at the cost of not reusing the existing path. Needs Vault 1.9 or newer (KV v2 PATCH).
 
-    # run once by a Vault admin (the admin token is typed by the admin, never pasted into a chat or a file)
-    vault policy write intuit-token-patch intuit-token-patch.hcl
-    vault token create -policy=vcred-read -policy=intuit-token-patch -display-name=vcred-mac-intuit-patch -period=768h
-    vcred login        # paste the new token at the hidden prompt; it replaces the read-only one
+*Identity:* a separate AppRole `intuit-token-rotator` (short-lived tokens, 15 min), leaving the Mac's read-only `vcred-read` identity as it is.
+Its `role_id` and `secret_id` are delivered straight into the Mac's Keychain by the owner's own commands (never printed, never in a file or in
+argv); the code reads them with the OS asking first. Nothing administrative is stored anywhere: the admin token is typed at a hidden prompt,
+travels over stdin only, and is unset afterwards. Run this block once, on the Mac (do not run it through an agent):
 
-Then the owner migrates once, from their own terminal with the Vault tunnel open (`VAULT_ADDR` is the tunnel address, `VAULT_TOKEN` is
-the token above, typed or read from the Keychain by the owner; nothing prints it):
+    # --- 1. create the policy, the AppRole and the two credentials; the admin token is typed here and never written down ---
+    VK='kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml -n vault exec -i vault-0 --'
+    read -rs ADMIN; echo        # type the Vault admin token (hidden)
+    # vrun: the token goes first on stdin (read into the pod shell's environment, not argv), then the script text
+    vrun() { { printf '%s\n' "$ADMIN"; cat; } | ssh proxmox "$VK sh -c 'read -r VAULT_TOKEN; export VAULT_TOKEN; sh -s'"; }
+    vrun <<'EOF'
+    vault policy write intuit-token-rotator - <<'HCL'
+    path "vibexgen/data/intuit-test" { capabilities = ["read", "patch"] }
+    HCL
+    vault auth list | grep -q '^approle/' || vault auth enable approle
+    vault write auth/approle/role/intuit-token-rotator token_policies=intuit-token-rotator token_ttl=15m token_max_ttl=30m \
+      secret_id_ttl=720h secret_id_num_uses=0 bind_secret_id=true
+    EOF
+    RID=$(vrun <<'EOF'
+    vault read -field=role_id auth/approle/role/intuit-token-rotator/role-id
+    EOF
+    )
+    SID=$(vrun <<'EOF'
+    vault write -f -field=secret_id auth/approle/role/intuit-token-rotator/secret-id
+    EOF
+    )
+    kc() { printf 'add-generic-password -U -s redevops-intuit-token-rotator -a %s -T "" -w "%s"\n' "$1" "$2" | security -i; }
+    kc role_id "$RID"; kc secret_id "$SID"; unset ADMIN RID SID    # Keychain items trust no application: macOS asks on each read, click Allow
 
-    python -m agentic_os.integration.providers.quickbooks_token_coord migrate               # PATCH, read back by digest, local file kept
-    python -m agentic_os.integration.providers.quickbooks_token_coord migrate --remove-local   # only after the read-back matched
+    # --- 2. verify (read-only): the identity can read and patch that one path and nothing else ---
+    CIP=$(ssh proxmox "kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml -n vault get svc vault -o jsonpath={.spec.clusterIP}")
+    ssh -fN -L 18200:$CIP:8200 proxmox; export VAULT_ADDR=http://127.0.0.1:18200
+    python -m agentic_os.integration.providers.quickbooks_token_coord check
+    #   expect: "capabilities": ["patch", "read"], "has_read_and_patch": true, "can_replace_or_delete": false, other path: ["deny"]
 
-and sets `QUICKBOOKS_TOKEN_STORE=vault` (optionally `QUICKBOOKS_VAULT_PATH=mount/path`). The realm id stays in the non-secret config file.
+    # --- 3. move the token once: PATCH, fresh read-back by digest, local copy kept; then optionally remove it ---
+    python -m agentic_os.integration.providers.quickbooks_token_coord migrate
+    python -m agentic_os.integration.providers.quickbooks_token_coord migrate --remove-local    # only after the read-back matched
+    export QUICKBOOKS_TOKEN_STORE=vault        # (and keep VAULT_ADDR pointing at the tunnel) so refresh and rotation use Vault
+
+Rotating or revoking the identity: re-run the `SID=` line and `kc secret_id` to issue a new secret id (they expire after 30 days);
+`vault delete auth/approle/role/intuit-token-rotator` removes the identity. The realm id stays in the non-secret config file.
 
 ### Excel working paper and the combined workflow
 

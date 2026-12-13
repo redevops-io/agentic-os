@@ -310,11 +310,13 @@ def test_the_store_choice_follows_the_environment(tmp_path):
     assert isinstance(v, tc.VaultTokenStore)
 
 
-def test_cli_migrate_refuses_without_a_vault_token_and_reports_a_missing_capability_without_changing_anything(tmp_path):
+def test_cli_migrate_refuses_without_vault_credentials_and_reports_a_missing_capability_without_changing_anything(tmp_path):
     path = str(tmp_path / "t.json")
     _seed(path)
     out: list = []
-    assert tc.main(["migrate"], env={"QUICKBOOKS_TOKEN_STORE_PATH": path}, out=out.append) == 2 and os.path.exists(path)
+    nokc = lambda a: ""      # noqa: E731
+    assert tc.main(["migrate"], env={"QUICKBOOKS_TOKEN_STORE_PATH": path}, out=out.append, keychain=nokc) == 2 and os.path.exists(path)
+    assert tc.main(["migrate"], env={"QUICKBOOKS_TOKEN_STORE_PATH": path, "VAULT_ADDR": "http://v"}, out=out.append, keychain=nokc) == 2
     fv = FakeVault(CLIENT, deny=("PATCH",))
     out = []
     code = tc.main(["migrate", "--remove-local"], env={"QUICKBOOKS_TOKEN_STORE_PATH": path, "VAULT_ADDR": "http://v", "VAULT_TOKEN": "s.FIX"},
@@ -324,3 +326,51 @@ def test_cli_migrate_refuses_without_a_vault_token_and_reports_a_missing_capabil
     out = []
     assert tc.main(["migrate"], env={"QUICKBOOKS_TOKEN_STORE_PATH": path, "VAULT_ADDR": "http://v", "VAULT_TOKEN": "s.FIX"},
                    out=out.append, http=ok.http) == 0 and '"readback_matches": true' in out[0]
+
+
+class FakeApproleVault(FakeVault):
+    """FakeVault plus AppRole login with a short-lived token, sys/capabilities-self, and an ACL (read + patch on one path only)."""
+
+    def __init__(self, data=None, *, role="role-1", sid="sid-1", ttl_calls=10_000):
+        super().__init__(data)
+        self.role, self.sid, self.logins, self.tokens, self.ttl_calls, self.used = role, sid, 0, {}, ttl_calls, 0
+
+    def http(self, method, url, headers, body):
+        if url.endswith("/v1/auth/approle/login"):
+            req = json.loads(body)
+            if (req["role_id"], req["secret_id"]) != (self.role, self.sid):
+                return 400, {"errors": ["invalid role or secret ID"]}
+            self.logins += 1
+            tok = f"s.AR{self.logins}"
+            self.tokens[tok] = 0
+            return 200, {"auth": {"client_token": tok, "lease_duration": 900}}
+        tok = headers.get("X-Vault-Token", "")
+        if tok not in self.tokens or self.tokens[tok] >= self.ttl_calls:
+            return 403, {"errors": ["permission denied"]}
+        self.tokens[tok] += 1
+        if url.endswith("/v1/sys/capabilities-self"):
+            paths = json.loads(body)["paths"]
+            return 200, {"data": {p: (["patch", "read"] if p == "vibexgen/data/intuit-test" else ["deny"]) for p in paths}}
+        return super().http(method, url, headers, body)
+
+
+def test_approle_identity_logs_in_relogs_after_token_expiry_and_never_leaks_the_secret_id():
+    fv = FakeApproleVault({**CLIENT, tc.VAULT_KEY_RECORD: json.dumps(_record())}, ttl_calls=3)
+    env = {"VAULT_ADDR": "http://v", "VAULT_ROLE_ID": "role-1", "VAULT_SECRET_ID": "sid-1", "QUICKBOOKS_TOKEN_STORE": "vault"}
+    st = tc.vault_store_from_env(env, http=fv.http)
+    for _ in range(4):                                          # more calls than one token lives for: it logs in again by itself
+        assert st.load()["refresh_token"] == "RT-0"
+    assert fv.logins >= 2
+    with pytest.raises(OSError) as e:
+        tc.vault_store_from_env({**env, "VAULT_SECRET_ID": "wrong-sid"}, http=fv.http)
+    assert "wrong-sid" not in str(e.value) and "sid-1" not in str(e.value)
+
+
+def test_approle_identity_credentials_may_come_from_the_keychain_and_check_reports_capabilities():
+    fv = FakeApproleVault({**CLIENT})
+    kc = {"role_id": "role-1", "secret_id": "sid-1"}.get
+    out: list = []
+    code = tc.main(["check"], env={"VAULT_ADDR": "http://v"}, out=out.append, http=fv.http, keychain=lambda a: kc(a, ""))
+    rep = json.loads(out[0])
+    assert code == 0 and rep["capabilities"] == ["patch", "read"] and rep["has_read_and_patch"] and not rep["can_replace_or_delete"]
+    assert rep["other_path_capabilities"] == ["deny"] and "sid-1" not in out[0] and "s.AR" not in out[0]

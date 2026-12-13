@@ -38,7 +38,7 @@ from typing import Any, Callable, Dict, Iterator, Mapping, Optional, Tuple
 from . import quickbooks_core as core
 
 __all__ = ["StaleTokenRecord", "LockTimeout", "SequencedFileStore", "VaultTokenStore", "CoordinatedTokenManager",
-           "migrate_local_to_vault", "store_from_env", "build_token_manager", "VAULT_KEY_RECORD", "VAULT_KEY_LEASE"]
+           "migrate_local_to_vault", "store_from_env", "vault_store_from_env", "approle_login", "build_token_manager", "VAULT_KEY_RECORD", "VAULT_KEY_LEASE"]
 
 VAULT_KEY_RECORD = "QUICKBOOKS_TOKEN_RECORD"      # one JSON value: refresh_token, access_token, expiries, seq, previous_refresh_token
 VAULT_KEY_LEASE = "QUICKBOOKS_TOKEN_LEASE"        # "<owner>:<expires_at>" while a refresh is in flight
@@ -147,14 +147,15 @@ class VaultTokenStore(core.TokenStore):
     ``mount``/``path`` are the data location (``vibexgen`` / ``intuit-test``). Sequence = the secret's KV version, so a second process'
     write (or a lease taken for a refresh) makes a save based on an older read fail with :class:`StaleTokenRecord`."""
 
-    def __init__(self, address: str, token: str, *, mount: str = "vibexgen", path: str = "intuit-test", http: Http = _urllib_http,
+    def __init__(self, address: str, token: str = "", *, login: Optional[Callable[[], str]] = None, mount: str = "vibexgen",
+                 path: str = "intuit-test", http: Http = _urllib_http,
                  clock: Callable[[], float] = time.time, sleep: Callable[[float], None] = time.sleep,
                  owner: str = "", lease_wait: float = 45.0):
-        if not address or not token:
-            raise ValueError("Vault address and token are required")
+        if not address or not (token or login):
+            raise ValueError("Vault address and a token (or an AppRole login) are required")
         self._base = address.rstrip("/")
-        self._hdr = {"X-Vault-Token": token, "Content-Type": "application/merge-patch+json", "Accept": "application/json"}
-        self._token = token
+        self._login = login                      # AppRole: returns a fresh short-lived client token; called again after a 403
+        self._token = token or (login() if login else "")
         self._mount, self._path = mount.strip("/"), path.strip("/")
         self._http, self._clock, self._sleep = http, clock, sleep
         self._owner = owner or f"{os.getpid()}-{os.urandom(4).hex()}"
@@ -170,8 +171,18 @@ class VaultTokenStore(core.TokenStore):
         hint = " (the identity needs read and patch on that one path)" if status == 403 else ""
         return OSError(f"Vault {what} failed: HTTP {status}{hint}")
 
+    def _call(self, method: str, url: str, body: Optional[bytes], ctype: str = "application/merge-patch+json") -> Tuple[int, Any]:
+        def go() -> Tuple[int, Any]:
+            h = {"X-Vault-Token": self._token, "Content-Type": ctype, "Accept": "application/json"}
+            return self._http(method, url, h, body)
+        status, data = go()
+        if status == 403 and self._login is not None:        # the short-lived token expired: log in again once
+            self._token = self._login()
+            status, data = go()
+        return status, data
+
     def _read(self) -> Tuple[Dict[str, Any], int]:
-        status, body = self._http("GET", self._url("data"), self._hdr, None)
+        status, body = self._call("GET", self._url("data"), None)
         if status == 404:
             return {}, 0
         if status != 200 or not isinstance(body, Mapping):
@@ -181,12 +192,20 @@ class VaultTokenStore(core.TokenStore):
 
     def _patch(self, data: Mapping[str, Any], cas: int) -> int:
         payload = json.dumps({"options": {"cas": cas}, "data": dict(data)}).encode()
-        status, body = self._http("PATCH", self._url("data"), self._hdr, payload)
+        status, body = self._call("PATCH", self._url("data"), payload)
         if status == 400 and "check-and-set" in json.dumps(body):
             raise StaleTokenRecord("Vault: the secret changed since it was read")
         if status not in (200, 204):
             raise self._fail("patch", status)
         return int(((body or {}).get("data") or {}).get("version") or (cas + 1))
+
+    def capabilities(self, paths: "list[str]") -> Dict[str, "list[str]"]:
+        """What this identity may do on the given paths (``sys/capabilities-self``: a read-only question, nothing is written)."""
+        status, body = self._call("POST", f"{self._base}/v1/sys/capabilities-self", json.dumps({"paths": paths}).encode(), "application/json")
+        if status != 200 or not isinstance(body, Mapping):
+            raise self._fail("capabilities check", status)
+        d = body.get("data") if isinstance(body.get("data"), Mapping) else body
+        return {p: sorted(d.get(p) or []) for p in paths}
 
     # -- TokenStore --
     def load(self) -> Optional[Dict[str, Any]]:
@@ -323,12 +342,46 @@ class CoordinatedTokenManager(core.QuickBooksTokenManager):
                 raise
 
 
+def approle_login(address: str, role_id: str, secret_id: str, http: Http = _urllib_http) -> str:
+    """AppRole login: returns the short-lived client token. Neither the secret id nor the token reaches an error message."""
+    payload = json.dumps({"role_id": role_id, "secret_id": secret_id}).encode()
+    status, body = http("POST", f"{address.rstrip('/')}/v1/auth/approle/login", {"Content-Type": "application/json"}, payload)
+    tok = ((body or {}).get("auth") or {}).get("client_token") if isinstance(body, Mapping) else None
+    if status != 200 or not isinstance(tok, str) or not tok:
+        raise OSError(f"Vault AppRole login failed: HTTP {status} (role id or secret id wrong, expired or not bound to this role)")
+    return tok
+
+
+KEYCHAIN_SERVICE = "redevops-intuit-token-rotator"
+
+
+def keychain_secret(account: str, service: str = KEYCHAIN_SERVICE) -> str:
+    """One value from the macOS Keychain (the owner stored it there; the OS asks before this read). Empty when absent."""
+    import subprocess
+    r = subprocess.run(["security", "find-generic-password", "-s", service, "-a", account, "-w"],
+                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def vault_store_from_env(env: Mapping[str, str], *, http: Http = _urllib_http, keychain: Callable[[str], str] = keychain_secret) -> "VaultTokenStore":
+    """Credentials, in order: ``VAULT_TOKEN``; else the AppRole identity (``VAULT_ROLE_ID`` / ``VAULT_SECRET_ID`` or the Keychain items
+    ``role_id`` / ``secret_id`` under service ``redevops-intuit-token-rotator``)."""
+    addr = env.get("VAULT_ADDR", "")
+    mount, _, path = (env.get("QUICKBOOKS_VAULT_PATH") or "vibexgen/intuit-test").partition("/")
+    if env.get("VAULT_TOKEN"):
+        return VaultTokenStore(addr, env["VAULT_TOKEN"], mount=mount, path=path, http=http)
+    role = env.get("VAULT_ROLE_ID") or keychain("role_id")
+    sid = env.get("VAULT_SECRET_ID") or keychain("secret_id")
+    if not role or not sid:
+        raise ValueError("no Vault credential: set VAULT_TOKEN, or store the AppRole role_id and secret_id")
+    return VaultTokenStore(addr, login=lambda: approle_login(addr, role, sid, http), mount=mount, path=path, http=http)
+
+
 def store_from_env(env: Mapping[str, str], default_path: str) -> core.TokenStore:
     """The deployment's token store: the sequenced local file (default), or Vault when ``QUICKBOOKS_TOKEN_STORE=vault`` (needs
     ``VAULT_ADDR`` and ``VAULT_TOKEN``; ``QUICKBOOKS_VAULT_PATH`` = ``mount/path``, default ``vibexgen/intuit-test``)."""
     if str(env.get("QUICKBOOKS_TOKEN_STORE", "")).lower() == "vault":
-        mount, _, path = (env.get("QUICKBOOKS_VAULT_PATH") or "vibexgen/intuit-test").partition("/")
-        return VaultTokenStore(env.get("VAULT_ADDR", ""), env.get("VAULT_TOKEN", ""), mount=mount, path=path)
+        return vault_store_from_env(env)
     return SequencedFileStore(env.get("QUICKBOOKS_TOKEN_STORE_PATH") or default_path)
 
 
@@ -365,24 +418,41 @@ def migrate_local_to_vault(local_path: str, vault: VaultTokenStore, *, remove_lo
 
 # ── command line (run by the owner: it needs a Vault token with read + patch on the one path) ────────────
 def main(argv: Optional[list] = None, *, env: Optional[Mapping[str, str]] = None, out: Callable[[str], None] = print,
-         http: Http = _urllib_http) -> int:
+         http: Http = _urllib_http, keychain: Callable[[str], str] = keychain_secret) -> int:
     import argparse
     from . import quickbooks_seed as qs
     e = dict(os.environ if env is None else env)
-    ap = argparse.ArgumentParser(prog="quickbooks_token_coord", description="Move the QuickBooks sandbox refresh token into Vault (PATCH, "
-                                 "other keys preserved, read-back verified). VAULT_ADDR and VAULT_TOKEN come from the environment.")
-    ap.add_argument("command", choices=("migrate",))
+    ap = argparse.ArgumentParser(prog="quickbooks_token_coord", description="QuickBooks sandbox refresh token in Vault: check the identity's "
+                                 "capabilities, or migrate the local token (PATCH, other keys preserved, read-back verified). Credentials: "
+                                 "VAULT_ADDR plus VAULT_TOKEN, or the AppRole role_id/secret_id (environment or Keychain).")
+    ap.add_argument("command", choices=("check", "migrate"))
     ap.add_argument("--vault-path", default=e.get("QUICKBOOKS_VAULT_PATH") or "vibexgen/intuit-test", help="MOUNT/PATH of the KV v2 secret")
     ap.add_argument("--remove-local", action="store_true", help="delete the local token file, only after a matching read-back")
     a = ap.parse_args(argv)
-    if not e.get("VAULT_ADDR") or not e.get("VAULT_TOKEN"):
-        out("REFUSED: set VAULT_ADDR and VAULT_TOKEN (a token with read + patch on the one secret path); nothing was changed.")
+    if not e.get("VAULT_ADDR"):
+        out("REFUSED: set VAULT_ADDR (the Vault address, e.g. the ssh tunnel); nothing was changed.")
         return 2
     mount, _, path = a.vault_path.partition("/")
-    local = qs.token_path(qs.with_env_aliases(e))
     try:
-        res = migrate_local_to_vault(local, VaultTokenStore(e["VAULT_ADDR"], e["VAULT_TOKEN"], mount=mount, path=path, http=http),
-                                     remove_local=a.remove_local)
+        store = vault_store_from_env({**e, "QUICKBOOKS_VAULT_PATH": a.vault_path}, http=http, keychain=keychain)
+    except ValueError as ex:
+        out(f"REFUSED: {ex}; nothing was changed.")
+        return 2
+    except OSError as ex:
+        out(f"FAILED: {str(ex)[:200]}")
+        return 1
+    try:
+        if a.command == "check":
+            data = f"{mount}/data/{path}"
+            caps = store.capabilities([data, f"{mount}/data/{path}-not-this-one", f"{mount}/metadata/{path}"])
+            mine = set(caps[data])
+            ok = {"read", "patch"} <= mine and not ({"create", "update", "delete"} & mine)
+            out(json.dumps({"path": data, "capabilities": sorted(mine), "has_read_and_patch": {"read", "patch"} <= mine,
+                            "can_replace_or_delete": bool({"create", "update", "delete"} & mine),
+                            "other_path_capabilities": caps[f"{mount}/data/{path}-not-this-one"]}))
+            return 0 if ok else 1
+        local = qs.token_path(qs.with_env_aliases(e))
+        res = migrate_local_to_vault(local, store, remove_local=a.remove_local)
     except (OSError, ValueError) as ex:
         out(f"FAILED: {str(ex)[:200]}; the local token file is untouched.")
         return 1
