@@ -358,7 +358,8 @@ KEYCHAIN_SERVICE = "redevops-intuit-token-rotator"
 def keychain_secret(account: str, service: str = KEYCHAIN_SERVICE) -> str:
     """One value from the macOS Keychain (the owner stored it there; the OS asks before this read). Empty when absent."""
     import subprocess
-    r = subprocess.run(["security", "find-generic-password", "-s", service, "-a", account, "-w"],
+    from ..._platform.child_env import child_environment
+    r = subprocess.run(["security", "find-generic-password", "-s", service, "-a", account, "-w"], env=child_environment(),
                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     return r.stdout.strip() if r.returncode == 0 else ""
 
