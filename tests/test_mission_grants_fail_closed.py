@@ -638,3 +638,11 @@ def test_rehydrate_admits_the_recorded_grants_again_under_the_current_registry(w
     with pytest.raises(UnrecoverableAuthority, match="recorded grants are not valid"):
         restarted.rehydrate(m.id)
     assert calls == []
+
+
+def test_tenant_config_entries_made_only_of_pattern_characters_are_ignored(monkeypatch):
+    """A route compares tenant permissions by pattern (app_kit/route_authz.py), so '**' or '?*' would match every permission:
+    the tenant configuration ignores them, as it ignores '*'."""
+    from agentic_os.mission.control_auth import tenant_limits
+    monkeypatch.setenv("AGENTIC_OS_TENANT_LIMITS", json.dumps({"acme": {"policy_refs": ["*", "**", "?*", "?", "crm:read"]}}))
+    assert tenant_limits("acme")[0] == ["crm:read"]
