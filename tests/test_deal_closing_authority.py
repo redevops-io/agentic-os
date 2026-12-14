@@ -10,6 +10,7 @@ from __future__ import annotations
 import inspect
 import pickle
 from dataclasses import replace
+import functools
 from types import SimpleNamespace
 
 import pytest
@@ -72,18 +73,50 @@ DESK = [_cap(f"desk.{c.token}", c) for c in ActionClass]
 BIND = {k.value: f"desk.{classify(k).token}" for k in InterventionKind if k is not K.NO_ACTION}
 
 
+class FakeStore:
+    """The part of the mission log the deal-closing plane reads: the ids, oldest first."""
+
+    def __init__(self):
+        self.created = {}
+        self.missions = {}        # mission id -> its current state, as the log folds it
+
+    def mission_ids(self):
+        return list(self.created)
+
+
+class FakeRepo:
+    def __init__(self, rt):
+        self.rt = rt
+
+    def created(self, mission_id):
+        return self.rt.store.created.get(mission_id, {})
+
+    def state(self, mission_id):
+        return self.rt.store.missions[mission_id].state
+
+
 class FakeRuntime:
-    def __init__(self, caps=DESK):
+    def __init__(self, caps=DESK, store=None):
         self.calls = []
+        self.cancelled = []
         self.registry = FakeRegistry(caps)
+        self.store = store or FakeStore()
+        self.repo = FakeRepo(self)
+        self._missions = {}
 
     def create_mission(self, goal, *, allowed_capabilities=None, **kw):
         self.calls.append({"goal": goal, "allowed_capabilities": allowed_capabilities, **kw})
-        return SimpleNamespace(id=f"m{len(self.calls)}", state="planning",
-                               allowed_capabilities=list(allowed_capabilities or ()))
+        mid = f"m{len(self.store.created) + 1}"
+        m = SimpleNamespace(id=mid, state="planning", allowed_capabilities=list(allowed_capabilities or ()),
+                            goal=goal)
+        self._missions[mid] = self.store.missions[mid] = m
+        self.store.created[mid] = {"goal": goal, "template": kw.get("template"),
+                                   "budget": {"usd": kw["budget"].usd}}
+        return m
 
-    def cancel_mission(self, mission_id, reason=""):  # pragma: no cover — only on a recording mismatch
-        self.cancelled = (mission_id, reason)
+    def cancel_mission(self, mission_id, reason=""):
+        self.cancelled.append((mission_id, reason))
+        self._missions[mission_id].state = "cancelled"
 
     def run(self, mission_id):  # pragma: no cover — never called by the deal-closing plane
         raise AssertionError("the deal-closing plane never runs a mission")
@@ -550,11 +583,16 @@ class _KwargsOnlyRuntime(FakeRuntime):
 
 class _IgnoringRuntime(FakeRuntime):
     def create_mission(self, goal, *, allowed_capabilities=None, **kw):
-        self.calls.append({"goal": goal, **kw})
-        return SimpleNamespace(id="m", state="planning", allowed_capabilities=["desk.binding_commitment"])
+        m = super().create_mission(goal, allowed_capabilities=allowed_capabilities, **kw)
+        m.allowed_capabilities = self.records
+        return m
 
-    def cancel_mission(self, mission_id, reason=""):
-        self.cancelled = mission_id
+
+class _ForgetfulRuntime(FakeRuntime):
+    def create_mission(self, goal, *, allowed_capabilities=None, **kw):   # the log keeps a shortened goal
+        m = super().create_mission(goal, allowed_capabilities=allowed_capabilities, **kw)
+        self.store.created[m.id]["goal"] = goal[:40]
+        return m
 
 
 def test_submit_fails_closed_when_the_runtime_cannot_restrict_a_mission():
@@ -563,11 +601,21 @@ def test_submit_fails_closed_when_the_runtime_cannot_restrict_a_mission():
     with pytest.raises(AuthorityError, match="allowed_capabilities"):
         submit_spec(spec, rt, bind=BIND)
     assert rt.calls == []
-    rt = _IgnoringRuntime()
     research = to_mission_spec(_plan(K.VERIFY_CLAIM), grants=["deal_closing:research"])
-    with pytest.raises(AuthorityError, match="recorded"):
+    for records in (["desk.binding_commitment"], None):          # a different list, or none at all
+        rt = _IgnoringRuntime()
+        rt.records = records
+        with pytest.raises(AuthorityError, match="recorded"):
+            submit_spec(research, rt, bind=BIND)
+        assert [c[0] for c in rt.cancelled] == ["m1"]
+    rt = _ForgetfulRuntime()
+    with pytest.raises(AuthorityError, match="log"):
         submit_spec(research, rt, bind=BIND)
-    assert rt.cancelled == "m"
+    assert [c[0] for c in rt.cancelled] == ["m1"]
+    bare = FakeRuntime()
+    del bare.repo
+    with pytest.raises(AuthorityError, match="log"):
+        submit_spec(research, bare, bind=BIND)
 
 
 def test_every_mission_is_restricted_to_its_bound_capability_and_its_undo():
@@ -640,9 +688,7 @@ def test_a_retry_re_creates_only_failed_steps_and_never_re_runs_succeeded_ones()
     with pytest.raises(AuthorityError, match="budget"):
         last.state = "failed"
         submit_spec(retry_spec(second), rt, bind=BIND)
-    runs = ledger_for(rt).missions(spec.root)
-    assert [len(runs[(k, t)]) for k, t in (("verify_claim", "C0"), ("engage_economic_buyer", "C1"),
-                                          ("send_quote", "C2"))] == [1, 2, 2]
+    assert [len(ids) for ids in ledger_for(rt).missions(spec)] == [1, 2, 2]
 
 
 def test_budget_across_the_original_retries_and_derived_specs_never_exceeds_the_spec():
@@ -681,3 +727,178 @@ def test_a_decomposed_step_keeps_the_order_of_the_steps_around_it():
     assert [st["kind"] for st in child.steps] == ["verify_claim", "follow_up_quote", "send_contract"]
     assert [st["depends_on"] for st in child.steps] == [(), (0,), (1,)]
     assert child.steps[0]["action_class"] == "negotiation"           # never below the decomposed step
+
+
+# ── the review's bypass probes (P1-P10) and follow-ups (F5-F7) ───────────────────────────────────────
+LEGAL_THEN_CONTRACT = dict(deps={1: (0,)})
+
+
+def _legal_contract(budget_usd=5.0):
+    return to_mission_spec(_dep_plan(K.ADVANCE_LEGAL_REVIEW, K.SEND_CONTRACT, **LEGAL_THEN_CONTRACT),
+                           grants=ALL_GRANTS, budget_usd=budget_usd)
+
+
+def test_p1_a_forged_retry_cannot_drop_the_order():
+    spec = _legal_contract()
+    rt = FakeRuntime()
+    (legal,) = submit_spec(spec, rt, bind=BIND)
+    unordered = tuple({**dict(st), "depends_on": ()} for st in spec.steps)
+    with pytest.raises(AuthorityError, match="origin"):           # a lineage without its original
+        submit_spec(replace(spec, steps=unordered, lineage=("retry",), attempt=2), rt, bind=BIND)
+    with pytest.raises(AuthorityError, match="must still come after"):
+        submit_spec(replace(spec, steps=unordered, lineage=("retry",), attempt=2, origin=spec), rt, bind=BIND)
+    other_origin = to_mission_spec(_dep_plan(K.ADVANCE_LEGAL_REVIEW, K.SEND_CONTRACT), grants=ALL_GRANTS)
+    with pytest.raises(AuthorityError, match="origin"):           # an unordered origin has another root
+        submit_spec(replace(spec, steps=unordered, lineage=("retry",), attempt=2, origin=other_origin), rt,
+                    bind=BIND)
+    assert len(rt.calls) == 1 and legal.state == "planning"
+
+
+def test_p2_a_forged_root_or_budget_gets_nothing_more():
+    spec = to_mission_spec(_plan(K.VERIFY_CLAIM), grants=["deal_closing:research"], budget_usd=1.0)
+    rt = FakeRuntime()
+    (m,) = submit_spec(spec, rt, bind=BIND)
+    m.state = "failed"
+    with pytest.raises(AuthorityError):
+        submit_spec(replace(spec, lineage=("retry",), attempt=2, root="dcs_" + "0" * 24, budget_usd=1000.0), rt,
+                    bind=BIND)
+    with pytest.raises(AuthorityError, match="larger budget"):
+        submit_spec(replace(spec, lineage=("retry",), attempt=2, budget_usd=1000.0, origin=spec), rt, bind=BIND)
+    rich = replace(spec, budget_usd=1000.0)                         # same steps: same root, a bigger budget
+    assert rich.root == spec.root
+    with pytest.raises(AuthorityError, match="already submitted"):
+        submit_spec(rich, rt, bind=BIND)
+    with pytest.raises(AuthorityError, match="budget is spent"):  # the root's cap is what was first submitted
+        submit_spec(retry_spec(rich), rt, bind=BIND)
+    assert [c["budget"].usd for c in rt.calls] == [1.0]
+
+
+def test_p3_the_same_steps_with_another_budget_goal_or_grant_order_are_the_same_spec():
+    plan = _plan(K.VERIFY_CLAIM, K.ESCALATE)
+    rt = FakeRuntime()
+    first = to_mission_spec(plan, grants=["deal_closing:research", "deal_closing:drafting"], budget_usd=1.0)
+    submit_spec(first, rt, bind=BIND)
+    for again in (to_mission_spec(plan, grants=["deal_closing:research", "deal_closing:drafting"],
+                                  budget_usd=1.000001),
+                  to_mission_spec(plan, grants=["deal_closing:drafting", "deal_closing:research"], budget_usd=1.0),
+                  to_mission_spec(plan, grants=ALL_GRANTS, budget_usd=1.0)):
+        assert again.root == first.root
+        with pytest.raises(AuthorityError, match="already submitted"):
+            submit_spec(again, rt, bind=BIND)
+    assert len(rt.calls) == 2
+
+
+def test_p3_a_step_that_succeeded_never_runs_again_under_another_spec():
+    rt = FakeRuntime()
+    (verify,) = submit_spec(to_mission_spec(_plan(K.VERIFY_CLAIM), grants=ALL_GRANTS), rt, bind=BIND)
+    verify.state = "succeeded"
+    other = to_mission_spec(_plan(K.VERIFY_CLAIM, K.ESCALATE), grants=ALL_GRANTS)   # another root, same step
+    assert other.root != rt.calls[0]["inputs"]["spec_root"]
+    (escalate,) = submit_spec(other, rt, bind=BIND)              # only the step that has not run
+    assert escalate.goal.split(": step ")[1].startswith("1 escalate")
+    assert [c["selected_capability"] for c in rt.calls] == ["desk.research", "desk.drafting"]
+
+
+def test_p4_the_record_is_read_from_the_log_not_kept_by_the_runtime_object():
+    spec = to_mission_spec(_plan(K.VERIFY_CLAIM, K.ESCALATE), grants=ALL_GRANTS, budget_usd=2.0)
+    rt = FakeRuntime()
+    done, failed = submit_spec(spec, rt, bind=BIND, allot_usd=1.0)
+    done.state, failed.state = "succeeded", "failed"
+    restarted = FakeRuntime(store=rt.store)                      # a second runtime object, or after a restart
+    with pytest.raises(AuthorityError, match="already submitted"):
+        submit_spec(spec, restarted, bind=BIND)
+    (again,) = submit_spec(retry_spec(spec), restarted, bind=BIND)
+    assert restarted.calls[0]["selected_capability"] == "desk.drafting"
+    assert restarted.calls[0]["budget"].usd == pytest.approx(1.0)  # what the first runtime left of the 2.0
+    assert ledger_for(restarted).spent(spec.root) == pytest.approx(2.0)
+
+
+def test_p5_p10_a_sub_step_cannot_move_to_another_target_or_duplicate_a_step():
+    three = to_mission_spec(_dep_plan(K.ADVANCE_LEGAL_REVIEW, K.ADVANCE_LEGAL_REVIEW, K.SEND_CONTRACT,
+                                      deps={1: (0,), 2: (1,)}), grants=ALL_GRANTS)
+    for index, sub in ((1, {"kind": "advance_legal_review", "target": "C0"}),
+                       (0, {"kind": "verify_claim", "target": "something_trivial"}),
+                       (1, {"kind": "follow_up_quote", "target": "C0"})):
+        with pytest.raises(AuthorityError, match="decomposed step's target"):
+            decompose_step(three, index, [sub])
+    # and a hand-made decomposition that moves the work is refused by the derivation check
+    moved = replace(three, steps=(three.steps[0], {**dict(three.steps[1]), "kind": "follow_up_quote", "target": "C0"},
+                                  three.steps[2]), lineage=("decompose:1",), origin=three)
+    with pytest.raises(AuthorityError, match="must still come after"):
+        validate_spec(moved)
+    with pytest.raises(AuthorityError, match="share a kind and target"):
+        decompose_step(three, 1, [{"kind": "follow_up_quote"}, {"kind": "follow_up_quote"}])
+    clash = replace(three, steps=(three.steps[0], {**dict(three.steps[1]), "target": "C0"}, three.steps[2]))
+    with pytest.raises(AuthorityError, match="share a kind and target"):
+        validate_spec(clash)
+    child = decompose_step(three, 1, [{"kind": "follow_up_quote"}])
+    assert [(st["kind"], st["target"]) for st in child.steps] == [
+        ("advance_legal_review", "C0"), ("follow_up_quote", "C1"), ("send_contract", "C2")]
+
+
+def test_p6_a_spec_changed_after_submission_cannot_advance():
+    spec = retry_spec(_legal_contract())
+    rt = FakeRuntime()
+    (legal,) = submit_spec(spec, rt, bind=BIND)
+    dict.__setitem__(spec.steps[1], "depends_on", ())             # bypass the read-only steps
+    with pytest.raises(AuthorityError):
+        advance_spec(spec, rt, bind=BIND)
+    assert len(rt.calls) == 1
+
+
+def test_p7_allotments_are_checked_and_never_exceed_the_spec():
+    spec = to_mission_spec(_plan(K.SEND_CONTRACT), grants=["deal_closing:binding_commitment"], budget_usd=5.0)
+    for bad in (float("nan"), float("inf"), -1, 0, True):
+        with pytest.raises(AuthorityError, match="budget"):
+            submit_spec(spec, FakeRuntime(), bind=BIND, allot_usd=bad)
+    rt = FakeRuntime()
+    submit_spec(spec, rt, bind=BIND, allot_usd=1e9)
+    assert [c["budget"].usd for c in rt.calls] == [5.0]
+
+
+def test_p8_a_wrapper_that_hides_the_restriction_is_caught_after_creation():
+    rt = FakeRuntime()
+    orig = rt.create_mission
+
+    @functools.wraps(orig)
+    def create_mission(goal, **kw):
+        kw.pop("allowed_capabilities", None)
+        return orig(goal, **kw)
+    rt.create_mission = create_mission
+    with pytest.raises(AuthorityError, match="recorded"):
+        submit_spec(to_mission_spec(_plan(K.VERIFY_CLAIM), grants=ALL_GRANTS), rt, bind=BIND)
+    assert [c[0] for c in rt.cancelled] == ["m1"]
+
+
+def test_p9_a_dependant_is_cancelled_when_its_dependency_no_longer_succeeded():
+    spec = _legal_contract()
+    rt = FakeRuntime()
+    (legal,) = submit_spec(spec, rt, bind=BIND)
+    legal.state = "succeeded"
+    (contract,) = advance_spec(spec, rt, bind=BIND)
+    legal.state = "cancelled"                                    # compensated after the contract was created
+    assert advance_spec(spec, rt, bind=BIND) == ()
+    assert contract.state == "cancelled" and rt.cancelled[-1][0] == contract.id
+
+
+def test_f6_the_compensation_declared_in_a_spec_is_checked_like_undo():
+    email = SimpleNamespace(**{**vars(_cap("desk.email", ActionClass.EXTERNAL_COMMUNICATION)),
+                               "compensation": {"supported": True, "capability": "desk.binding_commitment"}})
+    spec = to_mission_spec(_plan(K.ENGAGE_ECONOMIC_BUYER), grants=ALL_GRANTS)
+    rt = FakeRuntime([*DESK, email])
+    with pytest.raises(AuthorityError, match="compensates"):
+        submit_spec(spec, rt, bind={**BIND, "engage_economic_buyer": "desk.email"})
+    retract = _cap("desk.retract", ActionClass.EXTERNAL_COMMUNICATION)
+    email.compensation = {"supported": True, "capability": "desk.retract"}
+    rt = FakeRuntime([*DESK, email, retract])
+    submit_spec(spec, rt, bind={**BIND, "engage_economic_buyer": "desk.email"})
+    assert rt.calls[0]["allowed_capabilities"] == ["desk.email", "desk.retract"]
+
+
+def test_f7_a_step_whose_compensation_failed_is_never_re_run():
+    spec = to_mission_spec(_plan(K.ENGAGE_ECONOMIC_BUYER), grants=ALL_GRANTS)
+    rt = FakeRuntime()
+    (m,) = submit_spec(spec, rt, bind=BIND, allot_usd=1.0)
+    m.state = "compensation_failed"
+    assert submit_spec(retry_spec(spec), rt, bind=BIND) == ()
+    assert len(rt.calls) == 1

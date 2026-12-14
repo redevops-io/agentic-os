@@ -23,9 +23,14 @@ per step, bound to exactly one declared capability and restricted to it (and its
 ``allowed_capabilities``, at every dispatch, forks included; with ``policy_refs`` = that step class's permissions
 (:data:`~agentic_os.deal_closing.authority.CLASS_PERMISSIONS`) and the spec's approval constraints (at least the
 strongest class floor present). A runtime without ``allowed_capabilities`` is refused. A step's mission is created
-only once every step it depends on has SUCCEEDED (:func:`advance_spec`), and a per-runtime submission ledger keeps
-one spec from being submitted twice, a retry from re-running a step that succeeded or is still in flight, and
-the missions of a spec, its retries and its derived specs from exceeding the spec's budget.
+only once every step it depends on has SUCCEEDED (:func:`advance_spec`). The submission record is read back from
+the runtime's own mission log each time, so across runtime objects sharing a store and across restarts it keeps
+the same steps from being submitted twice, a step that succeeded or is still in flight from running again, and
+the missions of a spec, its retries and its derived specs from exceeding the original spec's budget.
+
+Threat model: grants are asserted by the caller (there is no principal ceiling here), so these rules constrain a
+caller that is handed a spec, not one that can mint a new one. What bounds side effects for any caller is the
+runtime: the class permission scoping, ``allowed_capabilities`` and the approval floors.
 """
 from __future__ import annotations
 
@@ -35,8 +40,8 @@ import json
 import math
 import re
 import threading
-import weakref
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
+from types import SimpleNamespace
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Protocol, Sequence, Tuple
 
 from ..integrations.business.contracts import BusinessObject, Provenance
@@ -186,7 +191,8 @@ class ClosePlanMissionSpec:
     (never caller text) and are what the runtime scopes capabilities by; ``constraints`` are the approval tokens
     the runtime enforces; ``steps`` list each crossing action with its target, verification, action class,
     required grant and class approval floor. ``lineage`` records how a derived spec was made (``retry``,
-    ``delegate:<agent>``, ``decompose:<i>``); ``root`` identifies the original spec. Each step carries
+    ``delegate:<agent>``, ``decompose:<i>``); ``root`` is the digest of the original spec's deal and steps, and a
+    derived spec carries the original itself in ``origin`` (checked against ``root``). Each step carries
     ``depends_on``: the indices of earlier steps that must have SUCCEEDED before its mission is created. Lists
     given to the constructor are stored as tuples and steps as read-only mappings; :func:`validate_spec` checks
     every rule again."""
@@ -201,7 +207,8 @@ class ClosePlanMissionSpec:
     delegate: str = ""
     attempt: int = 1
     lineage: Tuple[str, ...] = ()
-    root: str = ""          # identity of the original spec; every spec derived from it shares it (budget, ledger)
+    root: str = ""          # digest of the original spec's deal and steps; every spec derived from it shares it
+    origin: Optional["ClosePlanMissionSpec"] = None    # the original spec, on a derived spec only
 
     def __post_init__(self) -> None:
         for name in ("constraints", "policy_refs", "grants", "lineage"):
@@ -214,12 +221,15 @@ class ClosePlanMissionSpec:
 
 class MissionRuntimeLike(Protocol):
     registry: Any          # the capability registry the runtime plans over (``all()``, ``get(name)``)
+    store: Any             # the mission event log (``mission_ids()``)
+    repo: Any              # the mission record over the log (``created(id)``, ``state(id)``)
 
     def create_mission(self, goal: str, *, constraints: list | None = ...,
                        policy_refs: list | None = ..., budget: Any | None = ...,
                        template: str | None = ..., inputs: dict | None = ...,
                        selected_capability: str = ..., bind_selected: bool = ...,
                        allowed_capabilities: list | None = ...) -> Any: ...
+    def cancel_mission(self, mission_id: str, reason: str = "") -> Any: ...
     def run(self, mission_id: str) -> Any: ...
 
 
@@ -257,14 +267,78 @@ def _check_budget(value: Any) -> float:
 _ROOT = re.compile(r"dcs_[0-9a-f]{24}")
 
 
-def _root_of(deal_ref: str, goal: str, autonomy: str, steps: Sequence[Mapping[str, Any]], grants: Sequence[str],
-             budget: float) -> str:
-    canonical = json.dumps({"deal": deal_ref, "goal": goal, "autonomy": autonomy, "grants": list(grants),
-                            "budget": budget,
-                            "steps": [[st.get("kind"), st.get("target"), st.get("action_class"),
-                                       list(st.get("depends_on", ()))] for st in steps]},
-                           sort_keys=True, separators=(",", ":"))
-    return "dcs_" + hashlib.sha256(canonical.encode()).hexdigest()[:24]
+def _digest(value: Any) -> str:
+    canonical = json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(canonical.encode()).hexdigest()[:24]
+
+
+def _root_of(deal_ref: str, steps: Sequence[Mapping[str, Any]]) -> str:
+    """The identity of an original spec: its deal and its steps (kind, target, class, order). Budget, goal text
+    and grants are not part of it, so the same steps for the same deal are the same spec."""
+    return "dcs_" + _digest({"deal": deal_ref,
+                             "steps": [[st.get("kind"), st.get("target"), st.get("action_class"),
+                                        list(st.get("depends_on", ()))] for st in steps]})
+
+
+def _key(st: Mapping[str, Any]) -> Tuple[str, str]:
+    return (str(st.get("kind", "")), str(st.get("target", "")))
+
+
+def _closure(steps: Sequence[Mapping[str, Any]], deps: Sequence[Tuple[int, ...]]) -> List[set]:
+    out: List[set] = []
+    for i in range(len(steps)):
+        acc: set = set()
+        for d in deps[i]:
+            acc |= {d} | out[d]
+        out.append(acc)
+    return out
+
+
+def _check_derivation(origin: "ClosePlanMissionSpec", *, deal_ref: str, goal: str, autonomy: str,
+                      grants: Sequence[str], constraints: Sequence[str], budget: float,
+                      steps: Sequence[Mapping[str, Any]], deps: Sequence[Tuple[int, ...]]) -> None:
+    """A derived spec may narrow its original, never widen or reorder it: same deal, goal and autonomy; grants,
+    budget and steps' targets within the original's; approval and every step's class at least the original's; and
+    every prerequisite the original gives a step (or, for a sub-step, the step it decomposes) still ordered
+    before it, either as the same step or as every step that now covers that step's target."""
+    if (deal_ref, goal, autonomy) != (origin.deal_ref, origin.goal, origin.autonomy):
+        raise AuthorityError("a derived spec must keep its original's deal, goal and autonomy")
+    extra = [g for g in grants if g not in origin.grants]
+    if extra:
+        raise AuthorityError(f"a derived spec cannot hold grants its original does not: {extra}")
+    if budget > origin.budget_usd:
+        raise AuthorityError(f"a derived spec cannot have a larger budget ({budget}) than its original "
+                             f"({origin.budget_usd})")
+    if approval_scope_of(constraints) < approval_scope_of(origin.constraints):
+        raise AuthorityError("a derived spec cannot drop its original's approval constraints")
+    o_index = {_key(st): i for i, st in enumerate(origin.steps)}
+    o_class = {_key(st): parse_class(st["action_class"]) for st in origin.steps}
+    o_deps = {_key(st): {_key(origin.steps[d]) for d in st.get("depends_on", ())} for st in origin.steps}
+    by_target: Dict[str, List[Tuple[str, str]]] = {}
+    for st in origin.steps:
+        by_target.setdefault(str(st.get("target", "")), []).append(_key(st))
+    c_index = {_key(st): i for i, st in enumerate(steps)}
+    closure = _closure(steps, deps)
+    for j, st in enumerate(steps):
+        key, target, cls = _key(st), str(st.get("target", "")), parse_class(st["action_class"])
+        if target not in by_target:
+            raise AuthorityError(f"step {j} targets {target!r}, which its original does not")
+        if key in o_index:
+            floor, required = o_class[key], o_deps[key]
+        else:                                   # a sub-step: it stands for the original steps of its target
+            floor = max(o_class[k] for k in by_target[target])
+            required = set().union(*(o_deps[k] for k in by_target[target])) - set(by_target[target])
+        if cls < floor:
+            raise AuthorityError(f"step {j} ({key[0]}) cannot be weaker than {floor.token}, as in its original")
+        for req in required:
+            if req in c_index:
+                ok = c_index[req] in closure[j]
+            else:
+                cover = [i for i, other in enumerate(steps) if str(other.get("target", "")) == req[1] and i != j]
+                ok = bool(cover) and all(i in closure[j] for i in cover)
+            if not ok:
+                raise AuthorityError(f"step {j} ({key[0]}) must still come after {req[0]} on {req[1]!r}, as in its "
+                                     "original")
 
 
 def _check_depends_on(steps: Sequence[Mapping[str, Any]]) -> Tuple[Tuple[int, ...], ...]:
@@ -292,8 +366,10 @@ def validate_spec(spec: ClosePlanMissionSpec) -> ClosePlanMissionSpec:
     - the approval constraints are approval tokens and meet every step's class floor and the autonomy floor;
     - ``policy_refs`` are exactly the permissions derived from the step classes;
     - the budget is finite and above zero; a delegate is a well-formed agent name;
-    - every ``depends_on`` lists earlier steps only (so the order is acyclic); the spec has a root, and an
-      original spec's root is the digest of its content (so the same spec always has the same root).
+    - every ``depends_on`` lists earlier steps only (so the order is acyclic), and no two steps share a kind and
+      target;
+    - an original spec's root is the digest of its deal and steps; a derived spec (a lineage) carries its
+      original in ``origin``, shares its root and narrows it (see :func:`_check_derivation`).
 
     Callers must use the returned spec, not the one passed in."""
     if type(spec) is not ClosePlanMissionSpec:
@@ -327,15 +403,30 @@ def validate_spec(spec: ClosePlanMissionSpec) -> ClosePlanMissionSpec:
     deps = _check_depends_on(spec.steps)
     if not isinstance(spec.root, str) or not _ROOT.fullmatch(spec.root):
         raise AuthorityError(f"invalid spec root {spec.root!r}; build specs with to_mission_spec")
-    if spec.attempt == 1 and not spec.lineage and spec.root != _root_of(
-            spec.deal_ref, spec.goal, autonomy.name, [{**dict(st), "depends_on": d} for st, d in zip(spec.steps, deps)],
-            grants, budget):
-        raise AuthorityError("an original spec's root must be the digest of its content; build specs with "
-                             "to_mission_spec")
-    return ClosePlanMissionSpec(goal=spec.goal, deal_ref=spec.deal_ref, constraints=constraints,
-                                steps=tuple({**dict(st), "depends_on": d} for st, d in zip(spec.steps, deps)),
+    steps = tuple({**dict(st), "depends_on": d} for st, d in zip(spec.steps, deps))
+    keys = [_key(st) for st in steps]
+    if len(set(keys)) != len(keys):
+        raise AuthorityError("two steps of a spec cannot share a kind and target")
+    origin = None
+    if spec.origin is None:
+        if spec.attempt != 1 or spec.lineage:
+            raise AuthorityError("a derived spec must carry its original (origin); build it with retry_spec, "
+                                 "delegate_spec or decompose_step")
+        if spec.root != _root_of(spec.deal_ref, steps):
+            raise AuthorityError("an original spec's root must be the digest of its deal and steps; build specs "
+                                 "with to_mission_spec")
+    else:
+        if not spec.lineage:
+            raise AuthorityError("a spec with an origin needs a lineage")
+        origin = validate_spec(spec.origin)
+        if origin.origin is not None or spec.root != origin.root:
+            raise AuthorityError("a derived spec's origin must be the original spec of its root")
+        _check_derivation(origin, deal_ref=spec.deal_ref, goal=spec.goal, autonomy=autonomy.name, grants=grants,
+                          constraints=constraints, budget=budget, steps=steps, deps=deps)
+    return ClosePlanMissionSpec(goal=spec.goal, deal_ref=spec.deal_ref, constraints=constraints, steps=steps,
                                 policy_refs=policy_refs, grants=grants, budget_usd=budget, autonomy=autonomy.name,
-                                delegate=spec.delegate, attempt=spec.attempt, lineage=spec.lineage, root=spec.root)
+                                delegate=spec.delegate, attempt=spec.attempt, lineage=spec.lineage, root=spec.root,
+                                origin=origin)
 
 
 def to_mission_spec(plan: DealClosePlan, *, grants: Optional[Sequence[str]],
@@ -370,7 +461,7 @@ def to_mission_spec(plan: DealClosePlan, *, grants: Optional[Sequence[str]],
     spec = ClosePlanMissionSpec(goal=goal, deal_ref=plan.deal_ref, constraints=constraints, steps=tuple(steps),
                                 policy_refs=permissions_for(classes), grants=granted, budget_usd=budget,
                                 autonomy=plan.autonomy.name,
-                                root=_root_of(plan.deal_ref, goal, plan.autonomy.name, steps, granted, budget))
+                                root=_root_of(plan.deal_ref, steps))
     return validate_spec(spec)
 
 
@@ -407,7 +498,7 @@ def _derive(parent: ClosePlanMissionSpec, *, steps: Sequence[Mapping[str, Any]],
     child = replace(parent, steps=tuple(dict(st) for st in steps), grants=_child_grants(parent, grants),
                     policy_refs=permissions_for(classes), budget_usd=_child_budget(parent, budget_usd),
                     constraints=_constraints_for((*parent.constraints, *constraints), classes),
-                    lineage=(*parent.lineage, lineage), **changes)
+                    lineage=(*parent.lineage, lineage), origin=parent.origin or parent, **changes)
     return validate_spec(child)
 
 
@@ -435,7 +526,7 @@ def decompose_step(parent: ClosePlanMissionSpec, index: int, sub_steps: Sequence
                    grants: Optional[Sequence[str]] = None, budget_usd: Optional[float] = None,
                    constraints: Sequence[str] = ()) -> ClosePlanMissionSpec:
     """Replace ``parent.steps[index]`` with ``sub_steps`` (each a mapping with at least ``kind``); the other steps
-    stay. Each sub-step takes the stronger of its own kind's class and the parent step's class; a sub-step that
+    stay. Every sub-step works on the decomposed step's target. Each sub-step takes the stronger of its own kind's class and the parent step's class; a sub-step that
     declares a weaker ``action_class`` than the parent step is refused, as is an unknown kind. Ordering is kept:
     the first sub-step depends on what the decomposed step depended on, each later sub-step on the one before,
     and a step that depended on the decomposed step depends on the last sub-step. Grants, budget and approval
@@ -449,13 +540,16 @@ def decompose_step(parent: ClosePlanMissionSpec, index: int, sub_steps: Sequence
     parent_cls = parse_class(origin.get("action_class"))
     out = []
     for sub in sub_steps:
+        if "target" in sub and str(sub["target"]) != str(origin.get("target", "")):
+            raise AuthorityError(f"a sub-step works on the decomposed step's target {origin.get('target')!r}, "
+                                 f"not {sub['target']!r}")
         own = classify(sub.get("kind"))
         if "action_class" in sub and parse_class(sub["action_class"]) < parent_cls:
             raise AuthorityError(f"sub-step {sub.get('kind')!r} cannot be reclassified below "
                                  f"{parent_cls.token}, the class of the step it decomposes")
         declared = parse_class(sub["action_class"]) if "action_class" in sub else parent_cls
         cls = max(own, parent_cls, declared)
-        out.append(_step_dict(_kind_value(sub.get("kind")), str(sub.get("target", origin.get("target", ""))),
+        out.append(_step_dict(_kind_value(sub.get("kind")), str(origin.get("target", "")),
                               cls, authority=str(origin.get("authority", "")),
                               disposition_=str(origin.get("disposition", "")),
                               verify=str(sub.get("verify", origin.get("verify", ""))),
@@ -481,7 +575,12 @@ def _kind_value(kind: Any) -> str:
 
 # ── submission: bound, restricted, ordered, budgeted ────────────────────────────────────────────────
 _IN_FLIGHT = {"planning", "simulating", "running", "waiting_human", "waiting_reconciliation", "paused"}
+_NOT_STARTED = {"planning", "simulating", "waiting_human", "paused"}
 _SUCCEEDED = "succeeded"
+_NEEDS_HUMAN = {"compensation_failed"}      # the side effect may remain: a human resolves it, never a re-run
+_TAG = re.compile(r" \[deal-closing root=(dcs_[0-9a-f]{24}) spec=([0-9a-f]{24}) step=([0-9a-f]{24}) "
+                  r"cap=([0-9][0-9.e+-]{0,31})\]\Z")
+_DISPATCH_LOCK = threading.RLock()
 
 
 def _state(mission: Any) -> str:
@@ -489,57 +588,92 @@ def _state(mission: Any) -> str:
     return str(getattr(st, "value", st) or "")
 
 
-@dataclass
-class _RootRecord:
-    budget: float                                   # the root spec's budget: the cap for everything derived
-    spent: float = 0.0                              # budget given to missions so far (reserved, not consumed)
-    submitted: set = field(default_factory=set)     # (attempt, lineage) of every spec submitted under the root
-    shares: Dict[Tuple[int, Tuple[str, ...]], float] = field(default_factory=dict)
-    runs: Dict[Tuple[str, str], List[Any]] = field(default_factory=dict)   # (kind, target) -> missions, in order
-    created_by: Dict[int, Tuple[int, Tuple[str, ...]]] = field(default_factory=dict)   # id(mission) -> spec
+def _step_id(deal_ref: str, step: Mapping[str, Any]) -> str:
+    """The identity of a step across every spec and root: its deal, kind and target."""
+    return _digest(["step", deal_ref, *_key(step)])
+
+
+def _spec_id(v: ClosePlanMissionSpec) -> str:
+    return _digest({f: getattr(v, f) for f in ("goal", "deal_ref", "constraints", "policy_refs", "grants",
+                                               "budget_usd", "autonomy", "delegate", "attempt", "lineage", "root")}
+                   | {"steps": [dict(st) for st in v.steps]})
+
+
+@dataclass(frozen=True)
+class _Run:
+    mission_id: str
+    root: str
+    spec: str
+    step: str
+    cap: float
+    usd: float
+    state: str
+
+
+def _runs(runtime: Any) -> List[_Run]:
+    """Every deal-closing mission in the runtime's log, oldest first, read from what ``MissionCreated`` records
+    (the goal carries the tag written at creation, the budget its share) and the mission's current state."""
+    store, repo = getattr(runtime, "store", None), getattr(runtime, "repo", None)
+    if not (callable(getattr(store, "mission_ids", None)) and callable(getattr(repo, "created", None))
+            and callable(getattr(repo, "state", None))):
+        raise AuthorityError("the runtime's mission log cannot be read, so earlier submissions cannot be checked; "
+                             "refusing to submit")
+    refresh = getattr(store, "refresh", None)
+    if callable(refresh):
+        refresh()
+    live = getattr(runtime, "_missions", None) or {}
+    out = []
+    for mid in store.mission_ids():
+        created = repo.created(mid) or {}
+        if created.get("template") != MISSION_TEMPLATE:
+            continue
+        tag = _TAG.search(str(created.get("goal") or ""))
+        if tag is None:
+            continue
+        try:
+            cap = float(tag.group(4))
+        except ValueError:
+            continue
+        usd = (created.get("budget") or {}).get("usd")
+        usd = float(usd) if isinstance(usd, (int, float)) and math.isfinite(usd) and usd > 0 else cap
+        m = live.get(mid)
+        state = _state(m) if m is not None else _state(SimpleNamespace(state=repo.state(mid)))
+        out.append(_Run(mid, tag.group(1), tag.group(2), tag.group(3), cap, usd, state))
+    return out
 
 
 class SubmissionLedger:
-    """What has been submitted, per spec root: the missions created for each step and the budget given to them.
-    One ledger belongs to one runtime (see :func:`ledger_for`); every submission to that runtime goes through it.
-    It lives as long as the runtime object: after a process restart the runtime's own event log still has the
-    missions, but this ledger starts empty."""
+    """A read-only view of what has been submitted to a runtime, rebuilt from the runtime's mission log (see
+    :func:`ledger_for`). Nothing is kept in memory between calls, so every runtime object over the same store,
+    and a runtime after a restart, sees the same record."""
 
-    def __init__(self) -> None:
-        self._roots: Dict[str, _RootRecord] = {}
-        self._lock = threading.RLock()
-
-    def record(self, root: str) -> Optional[_RootRecord]:
-        return self._roots.get(root)
-
-    def missions(self, root: str) -> Dict[Tuple[str, str], Tuple[Any, ...]]:
-        rec = self._roots.get(root)
-        return {k: tuple(v) for k, v in (rec.runs if rec else {}).items()}
+    def __init__(self, runs: Sequence[_Run]) -> None:
+        self._runs = tuple(runs)
 
     def spent(self, root: str) -> float:
-        rec = self._roots.get(root)
-        return rec.spent if rec else 0.0
+        """Budget given to the missions of a root so far (a failed mission's share counts)."""
+        return sum(r.usd for r in self._runs if r.root == root)
 
+    def submitted(self, spec: ClosePlanMissionSpec) -> bool:
+        sid = _spec_id(validate_spec(spec))
+        return any(r.spec == sid for r in self._runs)
 
-_LEDGERS: "weakref.WeakKeyDictionary[Any, SubmissionLedger]" = weakref.WeakKeyDictionary()
-_LEDGERS_LOCK = threading.Lock()
+    def missions(self, spec: ClosePlanMissionSpec) -> Tuple[Tuple[str, ...], ...]:
+        """For each step of ``spec``: the ids of every mission created for that step (any spec, any root)."""
+        v = validate_spec(spec)
+        return tuple(tuple(r.mission_id for r in self._runs if r.step == _step_id(v.deal_ref, st))
+                     for st in v.steps)
 
 
 def ledger_for(runtime: Any) -> SubmissionLedger:
-    """The submission ledger of ``runtime`` (created on first use). A runtime that cannot carry one is refused."""
-    with _LEDGERS_LOCK:
-        try:
-            led = _LEDGERS.get(runtime)
-            if led is None:
-                led = _LEDGERS[runtime] = SubmissionLedger()
-        except TypeError:
-            raise AuthorityError("the runtime cannot carry a submission ledger; refusing to submit") from None
-        return led
+    """The submission record of ``runtime``, read from its mission log now."""
+    return SubmissionLedger(_runs(runtime))
 
 
 def _supports_allowed_capabilities(runtime: Any) -> bool:
     """Feature-detect the runtime's ``allowed_capabilities`` (an explicit parameter of ``create_mission``, not a
-    ``**kwargs`` catch-all), which restricts every dispatch of the mission, forks included, to the listed names."""
+    ``**kwargs`` catch-all), which restricts every dispatch of the mission, forks included, to the listed names.
+    A signature can lie (a wrapper); what the runtime recorded on the mission is checked after creation too."""
     try:
         param = inspect.signature(runtime.create_mission).parameters.get("allowed_capabilities")
     except (AttributeError, TypeError, ValueError):
@@ -550,8 +684,10 @@ def _supports_allowed_capabilities(runtime: Any) -> bool:
 
 def _checked_binding(v: ClosePlanMissionSpec, registry: Any, bind: Mapping[str, str]) -> List[Tuple[str, List[str], Tuple[str, ...]]]:
     """For each step: (capability, allowed capabilities, policy_refs). Refuses a binding that does not declare
-    exactly the step's class permission, an undo that does not, and declarations that do not bound the
-    mission (defence in depth: the runtime's ``allowed_capabilities`` is what enforces the restriction)."""
+    exactly the step's class permission, a compensating capability that does not, and declarations that do not
+    bound the mission. These are defence in depth: the runtime's ``allowed_capabilities`` is what restricts
+    execution."""
+    from ..mission.compensation import declared_undo  # noqa: PLC0415 — the kernel's own reading of a declaration
     caps = list(registry.all())
     out = []
     for step in v.steps:
@@ -567,7 +703,10 @@ def _checked_binding(v: ClosePlanMissionSpec, registry: Any, bind: Mapping[str, 
             raise AuthorityError(f"capability {name!r} declares {list(cap.permissions or ())}; step "
                                  f"{step['kind']!r} ({cls.token}) needs exactly {list(refs)}")
         allowed = [name]
-        undo = getattr(cap, "undo", None)
+        try:
+            undo = declared_undo(cap)
+        except (TypeError, ValueError) as exc:
+            raise AuthorityError(f"capability {name!r} declares an invalid compensation: {exc}") from None
         if undo:    # the runtime resolves a compensating capability outside the mission's scoping: check it here
             ucap = registry.get(undo)
             if ucap is None or capability_class(ucap) is None or capability_class(ucap) > cls \
@@ -585,7 +724,7 @@ def _checked_binding(v: ClosePlanMissionSpec, registry: Any, bind: Mapping[str, 
 def _dispatch(spec: ClosePlanMissionSpec, runtime: Any, bind: Optional[Mapping[str, str]], *, first: bool,
               allot_usd: Optional[float] = None) -> Tuple[Any, ...]:
     v = validate_spec(spec)
-    cap = None if allot_usd is None else _check_budget(allot_usd)
+    cap_allot = math.inf if allot_usd is None else _check_budget(allot_usd)
     if not v.steps:
         raise AuthorityError("a spec with no steps creates no mission")
     if bind is None or not isinstance(bind, Mapping):
@@ -596,65 +735,75 @@ def _dispatch(spec: ClosePlanMissionSpec, runtime: Any, bind: Optional[Mapping[s
     registry = getattr(runtime, "registry", None)
     if registry is None or not callable(getattr(registry, "all", None)) or not callable(getattr(registry, "get", None)):
         raise AuthorityError("the runtime's capability registry cannot be inspected; refusing to submit")
+    cancel = getattr(runtime, "cancel_mission", None)
+    if not callable(cancel):
+        raise AuthorityError("the runtime cannot cancel a mission; refusing to submit")
     bound = _checked_binding(v, registry, bind)
-    ledger = ledger_for(runtime)
-    key_of = [(st["kind"], str(st.get("target", ""))) for st in v.steps]
-    this = (v.attempt, v.lineage)
+    sid = _spec_id(v)
+    ids = [_step_id(v.deal_ref, st) for st in v.steps]
     from ..mission.types import Budget  # noqa: PLC0415 — keep the import of the kernel at the boundary
 
-    with ledger._lock:
-        rec = ledger._roots.get(v.root)
+    with _DISPATCH_LOCK:
+        runs = _runs(runtime)
+        under_root = [r for r in runs if r.root == v.root]
+        mine = [r for r in under_root if r.spec == sid]
         if first:
-            if rec is not None and this in rec.submitted:
+            if mine:
                 raise AuthorityError("this spec was already submitted; use advance_spec, or retry_spec after a "
                                      "failure")
-            if rec is None:            # a derived spec submitted first caps the root at its own (smaller) budget
-                rec = ledger._roots[v.root] = _RootRecord(budget=v.budget_usd)
-        elif rec is None or this not in rec.submitted:
-            raise AuthorityError("advance_spec needs a spec that was submitted with submit_spec")
+            if v.origin is None and under_root:
+                raise AuthorityError("a spec with these steps for this deal was already submitted; use retry_spec")
+        elif not mine:
+            raise AuthorityError("advance_spec needs the spec exactly as it was submitted with submit_spec")
+        latest: Dict[str, _Run] = {}
+        for r in runs:                       # every root: a step is the same step whichever spec carries it
+            latest[r.step] = r
+        cap = min(r.cap for r in under_root) if under_root else v.budget_usd
+        spent = sum(r.usd for r in under_root)
 
-        def latest(key):
-            runs = rec.runs.get(key)
-            return runs[-1] if runs else None
+        def done(i: int) -> bool:
+            r = latest.get(ids[i])
+            return r is not None and r.state == _SUCCEEDED
 
-        def done(i):
-            m = latest(key_of[i])
-            return m is not None and _state(m) == _SUCCEEDED
-
-        def needs_mission(i):
-            # never re-run a step that succeeded or is still in flight; a step that failed is re-run only by a
-            # different spec (a retry or a derived spec), never twice by the same one
-            m = latest(key_of[i])
-            if m is None:
+        def needs_mission(i: int) -> bool:
+            r = latest.get(ids[i])
+            if r is None:
                 return True
-            st = _state(m)
-            if st == _SUCCEEDED or st in _IN_FLIGHT:
+            if r.state == _SUCCEEDED or r.state in _IN_FLIGHT or r.state in _NEEDS_HUMAN:
                 return False
-            return rec.created_by.get(id(m)) != this
+            return r.spec != sid             # failed or cancelled: re-run by another spec (a retry), never by itself
+
+        # a dependency that no longer holds (cancelled or compensated after its dependant was created) stops the
+        # dependant before it starts
+        for i, step in enumerate(v.steps):
+            r = latest.get(ids[i])
+            if r is not None and r.state in _NOT_STARTED and not all(done(d) for d in step.get("depends_on", ())):
+                cancel(r.mission_id, reason=f"deal closing: a step that {step['kind']} depends on no longer "
+                                            "succeeded")
+                latest[ids[i]] = replace(r, state="cancelled")
 
         pending = [i for i in range(len(v.steps)) if needs_mission(i)]
-        if this not in rec.shares:
-            remaining = rec.budget - rec.spent
-            allot = min(v.budget_usd, remaining, v.budget_usd if cap is None else cap)
+        if mine:
+            share = mine[0].usd
+        else:
+            allot = min(v.budget_usd, cap - spent, cap_allot)
             share = math.floor(allot / max(len(pending), 1) * 1e6) / 1e6 if pending else 0.0
             if pending and share <= 0:
-                raise AuthorityError(f"the spec's budget is spent ({rec.spent} of {rec.budget})")
-            rec.shares[this] = share
-        share = rec.shares[this]
-        rec.submitted.add(this)
+                raise AuthorityError(f"the spec's budget is spent ({spent} of {cap})")
 
         created = []
         for i in pending:
             step = v.steps[i]
             if not all(done(d) for d in step.get("depends_on", ())):
                 continue                                         # created by advance_spec once its deps succeed
-            if rec.spent + share > rec.budget + 1e-9:
-                raise AuthorityError(f"creating step {i} would exceed the spec's budget ({rec.budget})")
+            if spent + share > cap + 1e-9:
+                raise AuthorityError(f"creating step {i} would exceed the spec's budget ({cap})")
             name, allowed, refs = bound[i]
             deps = [{"step": d, "kind": v.steps[d]["kind"], "target": v.steps[d].get("target", ""),
-                     "status": _state(latest(key_of[d]))} for d in step.get("depends_on", ())]
+                     "status": latest[ids[d]].state} for d in step.get("depends_on", ())]
             after = "; ".join(f"step {x['step']} {x['kind']} {x['status']}" for x in deps) or "nothing"
-            goal = (f"{v.goal}: step {i} {step['kind']} ({step['action_class']}) — depends on {after}")
+            tag = f" [deal-closing root={v.root} spec={sid} step={ids[i]} cap={cap!r}]"
+            goal = f"{v.goal}: step {i} {step['kind']} ({step['action_class']}) — depends on {after}{tag}"
             mission = runtime.create_mission(
                 goal, constraints=list(v.constraints), policy_refs=list(refs), budget=Budget(usd=share),
                 template=MISSION_TEMPLATE, selected_capability=name, bind_selected=True,
@@ -663,14 +812,19 @@ def _dispatch(spec: ClosePlanMissionSpec, runtime: Any, bind: Optional[Mapping[s
                         "verify": str(step.get("verify", "")), "action_class": step["action_class"],
                         "spec_root": v.root, "step": i, "depends_on": deps})
             recorded = getattr(mission, "allowed_capabilities", None)
-            if recorded is not None and sorted(recorded) != sorted(allowed):
-                cancel = getattr(runtime, "cancel_mission", None)
-                if callable(cancel) and getattr(mission, "id", None):
-                    cancel(mission.id, reason="deal closing: allowed_capabilities not recorded as requested")
-                raise AuthorityError(f"the runtime recorded allowed_capabilities {recorded!r}, not {allowed!r}")
-            rec.created_by[id(mission)] = this
-            rec.spent += share
-            rec.runs.setdefault(key_of[i], []).append(mission)
+            mid = getattr(mission, "id", None)
+            logged = runtime.repo.created(mid) if mid else {}
+            problem = None
+            if recorded is None or sorted(recorded) != sorted(allowed):
+                problem = f"the runtime recorded allowed_capabilities {recorded!r}, not {allowed!r}"
+            elif not str((logged or {}).get("goal", "")).endswith(tag):
+                problem = "the runtime's log does not hold the mission's submission record"
+            if problem:
+                if mid:
+                    cancel(mid, reason=f"deal closing: {problem}")
+                raise AuthorityError(problem)
+            spent += share
+            latest[ids[i]] = _Run(mid, v.root, sid, ids[i], cap, share, _state(mission))
             created.append(mission)
         return tuple(created)
 
@@ -689,14 +843,21 @@ def submit_spec(spec: ClosePlanMissionSpec, runtime: MissionRuntimeLike, *,
     - a bound capability that does not declare exactly its step's class permission, or whose ``undo`` does not,
       and capability declarations that do not bound the mission (``capability_problems``). These registry checks
       are defence in depth: what restricts execution is the runtime's ``allowed_capabilities``;
-    - the same spec submitted twice, and a spec whose root budget is spent.
+    - a runtime whose mission log cannot be read or that cannot cancel a mission;
+    - a spec already submitted, an original whose steps were already submitted for the deal (use
+      :func:`retry_spec`), and a spec whose root budget is spent. A derived spec may be submitted before its
+      original (a delegate may hold only its share of the work); its origin is checked against the root, so it
+      can do nothing its original could not, and the original is then refused as already submitted.
 
     Each mission is created with ``selected_capability`` + ``bind_selected`` and ``allowed_capabilities`` = the
     bound capability and its undo (the runtime checks every dispatch against it, forks included),
     ``policy_refs`` = the step class's permission, the spec's approval constraints, a ``Budget`` share and the
     :data:`MISSION_TEMPLATE` template. Its inputs and its goal (which the approver sees) name the steps it
-    depends on and their status. A step is never re-run while an earlier mission for it succeeded or is in
-    flight; a retry re-creates only the steps whose missions failed or were cancelled. The budget given to the
+    depends on and their status, and the goal ends with the submission record (root, spec, step, budget cap)
+    that the next submission reads back from the runtime's log. A step (deal, kind, target) is never given
+    another mission while an earlier one, under any spec, succeeded, is in flight or ended
+    COMPENSATION_FAILED; a retry re-creates only the steps whose missions failed or were cancelled. A mission
+    not yet started whose dependency no longer succeeded is cancelled. The budget given to the
     missions of a root (the spec, its retries and derived specs) never exceeds the root spec's budget: each spec
     divides what is left, or ``allot_usd`` if that is less (floored to a millionth), among the steps it still has
     to create. A mission's share counts as spent even if it fails, so a spec submitted with all of its budget
@@ -708,8 +869,10 @@ def submit_spec(spec: ClosePlanMissionSpec, runtime: MissionRuntimeLike, *,
 
 def advance_spec(spec: ClosePlanMissionSpec, runtime: MissionRuntimeLike, *,
                  bind: Optional[Mapping[str, str]]) -> Tuple[Any, ...]:
-    """Create the missions of a submitted spec's steps whose dependencies have all SUCCEEDED since the last call.
-    Every rule of :func:`submit_spec` applies again; nothing already created is created twice."""
+    """Create the missions of a submitted spec's steps whose dependencies have all SUCCEEDED since the last call,
+    and cancel any not-yet-started mission of the spec whose dependency no longer succeeded. Every rule of
+    :func:`submit_spec` applies again; nothing already created is created twice. The spec must be exactly the
+    one submitted: a changed spec is refused. Call it before running or approving a dependent mission."""
     return _dispatch(spec, runtime, bind, first=False)
 
 

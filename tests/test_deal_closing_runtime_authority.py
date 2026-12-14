@@ -114,7 +114,7 @@ def _research_spec(goal="Onboard a new customer"):
                                                   "depends_on": ()},)
     return validate_spec(ClosePlanMissionSpec(
         goal=goal, deal_ref="d", autonomy="APPROVAL_GATED", constraints=("approval:side_effecting",), steps=steps,
-        grants=grants, policy_refs=grants, root=_root_of("d", goal, "APPROVAL_GATED", steps, grants, 5.0)))
+        grants=grants, policy_refs=grants, root=_root_of("d", steps)))
 
 
 @needs_restriction
@@ -317,3 +317,63 @@ def test_a_spec_is_submitted_once_and_a_retry_never_re_runs_a_succeeded_step(run
     rt.run(again.id)
     assert [c for c, _ in client.calls] == ["desk.verify_claim", "desk.escalate"]   # verify_claim ran once
     assert sum(m.budget.usd for m in rt._missions.values()) <= spec.budget_usd
+
+
+# ── the record survives the runtime object (the review's P4, P8, P9 against the real runtime) ─────────
+def _same_fleet_runtime(rt, client, store):
+    return MissionRuntime(rt.registry, Executor(client), store=store, test_policy=DEMO_POLICY)
+
+
+@needs_restriction
+@pytest.mark.parametrize("restart", [False, True])
+def test_a_second_runtime_or_a_restart_sees_what_was_submitted(runtime, tmp_path, restart):
+    rt, client = runtime
+    path = str(tmp_path / "missions.jsonl")
+    first = _same_fleet_runtime(rt, client, EventStore(path))
+    spec = to_mission_spec(_plan(K.VERIFY_CLAIM, K.ESCALATE), grants=["deal_closing:research",
+                                                                      "deal_closing:drafting"], budget_usd=2.0)
+    verify, escalate = submit_spec(spec, first, bind=BIND, allot_usd=1.0)
+    first.run(verify.id)
+    assert verify.state is MissionState.SUCCEEDED
+    first.cancel_mission(escalate.id, reason="test")
+    second = _same_fleet_runtime(rt, client, EventStore(path) if restart else first.store)
+    with pytest.raises(AuthorityError, match="already submitted"):
+        submit_spec(spec, second, bind=BIND)
+    (again,) = submit_spec(retry_spec(spec), second, bind=BIND)
+    assert again.selected_capability == "desk.escalate" and again.budget.usd == pytest.approx(1.0)
+    second.cancel_mission(again.id, reason="test")
+    with pytest.raises(AuthorityError, match="budget is spent"):           # 1.0 + 1.0 of the 2.0 given
+        submit_spec(retry_spec(retry_spec(spec)), second, bind=BIND)
+    assert [c for c, _ in client.calls] == ["desk.verify_claim"]           # verify_claim ran once
+
+
+@needs_restriction
+def test_a_wrapper_hiding_the_restriction_gets_its_mission_cancelled(runtime):
+    import functools
+    rt, client = runtime
+    orig = rt.create_mission
+
+    @functools.wraps(orig)
+    def create_mission(goal, **kw):
+        kw.pop("allowed_capabilities", None)
+        return orig(goal, **kw)
+    rt.create_mission = create_mission
+    with pytest.raises(AuthorityError, match="recorded"):
+        submit_spec(to_mission_spec(_plan(K.VERIFY_CLAIM), grants=["deal_closing:research"]), rt, bind=BIND)
+    assert [m.state for m in rt._missions.values()] == [MissionState.CANCELLED]
+    assert client.calls == []
+
+
+@needs_restriction
+def test_a_contract_is_cancelled_when_its_prerequisite_is_undone(runtime):
+    rt, client = runtime
+    spec, (verify,) = handoff(_plan(K.VERIFY_CLAIM, K.SEND_CONTRACT, deps={1: (0,)}), rt,
+                              grants=["deal_closing:research", "deal_closing:binding_commitment"], bind=BIND)
+    rt.run(verify.id)
+    rt.approve(verify.id, rt.repo.pending_human(verify.id)["node_id"], "approve")
+    assert verify.state is MissionState.SUCCEEDED
+    (contract,) = advance_spec(spec, rt, bind=BIND)
+    verify.state = MissionState.CANCELLED          # stands in for a later compensation, which ends CANCELLED
+    assert advance_spec(spec, rt, bind=BIND) == ()
+    assert contract.state is MissionState.CANCELLED
+    assert [c for c, _ in client.calls] == ["desk.verify_claim"]

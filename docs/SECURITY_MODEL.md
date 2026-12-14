@@ -929,30 +929,43 @@ class is refused, never treated as research. `no_action` has no class and never 
 | negotiation | engage_procurement, follow_up_quote, advance_legal_review | `deal_closing:negotiation` | `approval:side_effecting` | never |
 | binding_commitment | agree_pricing, send_quote, send_contract, advance_signature | `deal_closing:binding_commitment` | `approval:all` | never |
 
+**Threat model.** Grants are asserted by the caller: this plane has no principal ceiling, so nothing here stops
+a caller that can build a spec from building one with every class grant. The rules below constrain a caller
+that is handed a spec (an agent given a retry, a delegation or a decomposition) and keep honest use of the
+helpers safe. What bounds side effects for any caller is the runtime: class permission scoping,
+`allowed_capabilities` and the approval floors (`approval:all` on anything with a binding commitment).
+
 What the spec layer checks (`validate_spec`, run again on every derived spec and at submission):
 
 - every step's class grant is held, and one missing grant refuses the whole handoff;
 - the approval constraints meet every step's class floor and the autonomy level's floor;
 - `policy_refs` are exactly the permissions of the step classes (`CLASS_PERMISSIONS`), never caller text;
 - budgets are finite and above zero (the runtime reads a zero budget as no cap);
-- `depends_on` lists earlier steps only, so the order of the steps is acyclic;
-- an original spec's `root` is the digest of its content, so the same spec always has the same root, and every
-  spec derived from it keeps that root;
+- `depends_on` lists earlier steps only, so the order of the steps is acyclic, and no two steps share a kind
+  and target (a step's identity);
+- an original spec's `root` is the digest of its deal and steps (kind, target, class, order). Budget, goal text
+  and grants are not part of it, so the same steps for the same deal are the same spec;
+- a derived spec (one with a lineage) carries its original in `origin`, whose digest must be the root. It keeps
+  the original's deal, goal and autonomy, and holds at most its grants and budget, at least its approval
+  constraints, no target the original does not have, and no step weaker than the original's step (a sub-step:
+  than the original steps of its target). Every prerequisite the original gives a step is still ordered before
+  it, as the same step or as every step that now covers that prerequisite's target. A hand-made "retry" that
+  drops an order, forges a root or raises the budget is refused;
 - retries (`retry_spec`), delegation (`delegate_spec`, to a well-formed agent name other than the current
-  delegate) and decomposition (`decompose_step`) hold at most the parent's grants and budget and at least its
-  approval constraints;
-- a decomposed sub-step takes at least the class of the step it came from; the sub-steps replace that step, run
-  one after another, and the steps that depended on it depend on the last sub-step.
+  delegate) and decomposition (`decompose_step`) build such derived specs;
+- a decomposed sub-step works on the decomposed step's target and takes at least its class; the sub-steps
+  replace that step, run one after another, and the steps that depended on it depend on the last sub-step.
 
 What is enforced at execution, for each mission `submit_spec` and `advance_spec` create:
 
 - **One capability per mission.** `submit_spec(spec, runtime, bind=...)` maps each step kind to a capability and
   creates the mission with `selected_capability`, `bind_selected` and `allowed_capabilities` = that capability
-  and its `undo`. The runtime checks every dispatch of the mission against `allowed_capabilities`, fork branches
+  and the compensating capability it declares (`declared_undo`: a `compensation` spec first, then `undo`). The runtime checks every dispatch of the mission against `allowed_capabilities`, fork branches
   included, so a fork on a research mission bound to `desk.verify_claim` cannot name any other capability, even
   one that declares `deal_closing:research` or no permission at all. A runtime whose `create_mission` has no
-  `allowed_capabilities` parameter gets nothing submitted, and a mission whose recorded `allowed_capabilities`
-  differ from the request is cancelled and the submission refused.
+  `allowed_capabilities` parameter gets nothing submitted. Because a signature can lie (a wrapper), the list the
+  runtime recorded on the mission is checked after creation: a mission with a different list, or none, is
+  cancelled and the submission refused.
 - **Scoping by class permission.** The mission's `policy_refs` are the step class's permission only. The
   runtime's stage-1 scoping refuses any capability that needs another permission, so a research mission cannot
   plan `billing.create_subscription`, even when it is asked for by name.
@@ -963,21 +976,29 @@ What is enforced at execution, for each mission `submit_spec` and `advance_spec`
   SUCCEEDED; `submit_spec` creates the steps that are ready and `advance_spec` creates the others as their
   dependencies succeed. Waiting for a human, failing or being cancelled is not success, so `send_contract` has
   no mission until `advance_legal_review` has succeeded. The mission's inputs and its goal, which the approver
-  sees, name each step it depends on and that step's status.
-- **Submissions and budget.** Every submission to a runtime goes through that runtime's `SubmissionLedger`
-  (`ledger_for(runtime)`), which records per spec root the missions of each step and the budget given to them.
-  The same spec submitted twice is refused. A step whose latest mission succeeded or is still in flight is never
-  given another mission, and a retry (or another derived spec) re-creates only the steps whose missions failed
-  or were cancelled. The budget given to all the missions of a root (the original, its retries and derived
-  specs) never exceeds the original spec's budget: each submission divides what is left, or `allot_usd` if that
-  is less, among the steps it still has to create, floored to a millionth. A failed mission's share counts as
-  spent.
+  sees, name each step it depends on and that step's status. If a dependency stops being SUCCEEDED after its
+  dependant was created (it is compensated, which ends CANCELLED), the next `advance_spec` cancels the
+  dependant if it has not started; a spec changed after submission cannot be advanced.
+- **Submissions and budget.** The submission record is the runtime's own mission log. Each mission's goal ends
+  with a tag (spec root, spec digest, step identity, the root's budget cap) that `MissionCreated` records, and
+  every submission reads the record back from `runtime.store`/`runtime.repo` (`ledger_for(runtime)` shows it).
+  A runtime whose log cannot be read, or whose log does not hold the tag after creation, gets nothing
+  submitted. So, across runtime objects over the same store and across restarts:
+  - the same spec submitted twice is refused, and so is an original whose steps were already submitted for
+    the deal (use `retry_spec`);
+  - a step (deal, kind, target) whose latest mission, under any spec, succeeded, is in flight or ended
+    COMPENSATION_FAILED is never given another mission; a retry (or another derived spec) re-creates only the
+    steps whose missions failed or were cancelled;
+  - the budget given to all the missions of a root (the original, its retries and derived specs) never exceeds
+    the budget of the first spec submitted under it: each submission divides what is left, or `allot_usd` if
+    that is less, among the steps it still has to create, floored to a millionth. A failed mission's share
+    counts as spent.
 
 Checked before anything is created, against `runtime.registry` (a runtime whose registry cannot be inspected is
 refused). These checks are defence in depth; what restricts execution is `allowed_capabilities`:
 
 - the bound capability declares exactly its step's class permission;
-- its compensating (`undo`) capability does too;
+- its compensating capability (`declared_undo`) does too;
 - among the registered capabilities there is no side-effecting capability without a permission, no
   external-communication, negotiation or binding capability that is not side-effecting, no research capability
   that is side-effecting, and no binding capability that is not `approval_required`.
@@ -991,10 +1012,13 @@ and `escalate`. `identify_stakeholder` and `map_decision_process` carry the cons
 other external-communication kinds that reach the buyer.
 
 Limits:
-- The ledger is held in memory, one per runtime object. After a process restart the runtime's event log still
-  has the missions, but the ledger starts empty, so a spec could be submitted again to a new runtime object.
-- Ordering is applied when missions are created. Nothing creates a dependent step's mission on its own: the
-  caller calls `advance_spec` after a mission it depends on succeeds.
+- The record is read under a lock in one process. Two processes submitting the same spec to one store at the
+  same moment can both pass the check; the runtime does not serialise them.
+- The record is as durable as the store: an in-memory `EventStore` keeps it only for the process's life.
+- Ordering is applied when missions are created and re-checked by `advance_spec`. Nothing creates or cancels a
+  dependent step's mission on its own: the caller calls `advance_spec` after a mission it depends on succeeds,
+  and before running or approving a dependant whose dependency may have been undone.
+- A step that succeeded is never re-run by this plane, under any spec; repeating the action needs a new target.
 - The approval packet does not include mission inputs, so the dependency status reaches the approver through
   the mission goal.
 
