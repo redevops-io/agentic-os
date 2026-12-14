@@ -972,27 +972,51 @@ What is enforced at execution, for each mission `submit_spec` and `advance_spec`
 - **Approval.** The mission carries the spec's approval constraints, which are at least the strongest class floor
   in the spec. A spec with a binding commitment gives every one of its missions `approval:all`, so nothing in it
   runs unattended.
-- **Order.** A step's mission is created only when the latest mission of every step it depends on has
-  SUCCEEDED; `submit_spec` creates the steps that are ready and `advance_spec` creates the others as their
-  dependencies succeed. Waiting for a human, failing or being cancelled is not success, so `send_contract` has
-  no mission until `advance_legal_review` has succeeded. The mission's inputs and its goal, which the approver
-  sees, name each step it depends on and that step's status. If a dependency stops being SUCCEEDED after its
-  dependant was created (it is compensated, which ends CANCELLED), the next `advance_spec` cancels the
-  dependant if it has not started; a spec changed after submission cannot be advanced.
-- **Submissions and budget.** The submission record is the runtime's own mission log. Each mission's goal ends
-  with a tag (spec root, spec digest, step identity, the root's budget cap) that `MissionCreated` records, and
-  every submission reads the record back from `runtime.store`/`runtime.repo` (`ledger_for(runtime)` shows it).
-  A runtime whose log cannot be read, or whose log does not hold the tag after creation, gets nothing
-  submitted. So, across runtime objects over the same store and across restarts:
+- **Order.** A step's mission is created only when a run of every step it depends on has SUCCEEDED;
+  `submit_spec` creates the steps that are ready and `advance_spec` creates the others as their dependencies
+  succeed. Waiting for a human, failing or being cancelled is not success, so `send_contract` has no mission
+  until `advance_legal_review` has succeeded. The mission's inputs and its goal, which the approver sees, name
+  each step it depends on and that step's status. A spec changed after submission cannot be advanced.
+
+  **A dependency undone after its dependant was created is caught only by `advance_spec`.** If the legal review
+  is compensated (which ends CANCELLED) after the contract mission was created, the next `advance_spec` cancels
+  the contract mission if it has not started. Nothing does this on its own: a caller who runs or approves the
+  contract mission without calling `advance_spec` first can still send the contract. Call `advance_spec` before
+  running or approving any dependant.
+- **Submissions and budget.** The submission record is the runtime's own mission log, signed by this plane.
+  Each mission's goal ends with a tag (spec root, spec digest, step identity, the digest of the original spec,
+  the root's budget cap) and an HMAC-SHA256 over the tag and what `MissionCreated` records for the mission
+  (tenant, bound capability, `allowed_capabilities`, `policy_refs`, constraints, budget). The MAC key is derived
+  (domain-separated) from the deployment's approval secret, `AGENTIC_OS_APPROVAL_SECRET`, resolved like every
+  approval check (`secrets.bootstrap.managed_secret`: the stored value, else the environment; see
+  docs/SECRETS.md), or from the `secret` argument. Without a secret nothing is submitted. Every submission reads
+  the record back from `runtime.store`/`runtime.repo` (`ledger_for(runtime, tenant=...)` shows it), and a
+  runtime whose log cannot be read, or whose log does not hold the signed record after creation, gets nothing
+  submitted.
+
+  A mission counts as a run of a step only if it is the submitting tenant's, its MAC verifies, it is bound
+  (`bind_selected`) to a capability listed in its `allowed_capabilities`, its `policy_refs` are exactly one
+  class permission, its constraints meet that class's floor, and its budget and the cap are finite and above
+  zero. A second mission carrying the same (spec, step) is a copy and is ignored. Anything else is not a run:
+  it does not mark a step done or in flight and does not count against a budget. From the runs, across runtime
+  objects over the same store and across restarts:
   - the same spec submitted twice is refused, and so is an original whose steps were already submitted for
     the deal (use `retry_spec`);
-  - a step (deal, kind, target) whose latest mission, under any spec, succeeded, is in flight or ended
-    COMPENSATION_FAILED is never given another mission; a retry (or another derived spec) re-creates only the
-    steps whose missions failed or were cancelled;
-  - the budget given to all the missions of a root (the original, its retries and derived specs) never exceeds
-    the budget of the first spec submitted under it: each submission divides what is left, or `allot_usd` if
-    that is less, among the steps it still has to create, floored to a millionth. A failed mission's share
-    counts as spent.
+  - the first submission under a root fixes the original spec (deal, steps, goal, autonomy, constraints,
+    budget, grants) and the budget cap; every later spec under the root must carry exactly that original. A
+    delegate who submits first therefore sets the record, and the owner then derives from that spec with
+    `retry_spec`;
+  - a step (deal, kind, target) with any run that succeeded, is in flight or ended COMPENSATION_FAILED is never
+    given another mission; a retry (or another derived spec) re-creates only the steps whose runs all failed or
+    were cancelled;
+  - the budget given to the runs of a root never exceeds the cap: each submission divides what is left, or
+    `allot_usd` if that is less, among the steps it still has to create, floored to a millionth. A failed run's
+    share counts as spent.
+
+  Who can influence the record: only code that holds the approval secret (this plane, or anything else in the
+  deployment given that secret) and submits for the same tenant. Anyone who can only create missions (another
+  tenant, or a caller of `POST /missions`) cannot make a step look done, block it, or change a budget: their
+  missions are ignored. Grants remain caller-asserted (see the threat model above).
 
 Checked before anything is created, against `runtime.registry` (a runtime whose registry cannot be inspected is
 refused). These checks are defence in depth; what restricts execution is `allowed_capabilities`:
@@ -1015,9 +1039,14 @@ Limits:
 - The record is read under a lock in one process. Two processes submitting the same spec to one store at the
   same moment can both pass the check; the runtime does not serialise them.
 - The record is as durable as the store: an in-memory `EventStore` keeps it only for the process's life.
-- Ordering is applied when missions are created and re-checked by `advance_spec`. Nothing creates or cancels a
-  dependent step's mission on its own: the caller calls `advance_spec` after a mission it depends on succeeds,
-  and before running or approving a dependant whose dependency may have been undone.
+- The record is only as good as the approval secret. After the secret is rotated, earlier deal-closing missions no
+  longer verify and stop counting as runs, so their steps could be submitted again; finish or cancel open deal
+  specs before rotating.
+- Ordering is applied when missions are created and re-checked by `advance_spec` (see **Order** above): a
+  dependant run or approved without `advance_spec` is not stopped.
+- Each submission lists the store's mission ids and folds the state of the deal-closing missions of the tenant
+  (the `MissionCreated` payloads are cached per store), under one process-wide lock. The cost grows with the
+  number of missions in the store.
 - A step that succeeded is never re-run by this plane, under any spec; repeating the action needs a new target.
 - The approval packet does not include mission inputs, so the dependency status reaches the approver through
   the mission goal.

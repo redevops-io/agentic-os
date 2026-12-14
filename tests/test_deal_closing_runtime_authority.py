@@ -21,16 +21,19 @@ skip there and the fail-closed tests run instead.
 """
 from __future__ import annotations
 
+import functools
 import inspect
 
 import pytest
 
 from agentic_os.deal_closing import (
     ActionClass, ActionDisposition, AuthorityError, AutonomyLevel, DealClosePlan, InterventionKind, PlannedStep,
-    advance_spec, classify, delegate_spec, handoff, retry_spec, to_mission_spec, validate_spec,
+    classify, delegate_spec, retry_spec, to_mission_spec, validate_spec,
 )
+from agentic_os.deal_closing import advance_spec as _advance_spec, handoff as _handoff
 from agentic_os.deal_closing.candidates import CandidateAction
-from agentic_os.deal_closing.close_plan import ClosePlanMissionSpec, _root_of, submit_spec
+from agentic_os.deal_closing import close_plan as close_plan_module
+from agentic_os.deal_closing.close_plan import ClosePlanMissionSpec, _root_of, submit_spec as _submit_spec
 from agentic_os.deal_closing.contracts import Provenance
 from agentic_os.mission.demo import DEMO_POLICY, build_fleet
 from agentic_os.mission.executor import Executor, InMemoryOperatorClient
@@ -40,6 +43,11 @@ from agentic_os.mission.store import EventStore
 from agentic_os.mission.types import Budget, CapabilityManifest, CapabilitySpec, MissionState
 
 K = InterventionKind
+#: the key that signs the submission record (a deployment passes nothing and uses its approval secret)
+SECRET = "test-deal-closing-record-secret"
+submit_spec = functools.partial(_submit_spec, secret=SECRET)
+advance_spec = functools.partial(_advance_spec, secret=SECRET)
+handoff = functools.partial(_handoff, secret=SECRET)
 #: the runtime can restrict a mission to named capabilities (create_mission(allowed_capabilities=...))
 RESTRICTS = "allowed_capabilities" in inspect.signature(MissionRuntime.create_mission).parameters
 needs_restriction = pytest.mark.skipif(not RESTRICTS, reason="this runtime cannot restrict a mission to its "
@@ -377,3 +385,32 @@ def test_a_contract_is_cancelled_when_its_prerequisite_is_undone(runtime):
     assert advance_spec(spec, rt, bind=BIND) == ()
     assert contract.state is MissionState.CANCELLED
     assert [c for c, _ in client.calls] == ["desk.verify_claim"]
+
+
+# ── the record cannot be forged through the runtime (the second review's Q1, Q7, Q9) ──────────────────
+def _forge(rt, kind, target, *, tenant="", selected="desk.verify_claim", bind=True, root="dcs_" + "a" * 24):
+    """What anyone who can create a mission (over HTTP, or as another tenant) could add to the log."""
+    step = close_plan_module._step_id("d1", {"kind": kind, "target": target})
+    tag = (f" [deal-closing v=1 root={root} spec={'b' * 24} step={step} origin={'c' * 24} cap=5.0 "
+           f"mac={'0' * 64}]")
+    return rt.create_mission("anything" + tag, policy_refs=["deal_closing:research"], template="deal_closing",
+                             tenant=tenant, budget=Budget(usd=0.01),
+                             **({"selected_capability": selected, "bind_selected": True,
+                                 "allowed_capabilities": [selected]} if bind else {}))
+
+
+@needs_restriction
+def test_a_forged_mission_never_stands_in_for_a_step(runtime):
+    rt, client = runtime
+    spec, (legal,) = handoff(_plan(K.ADVANCE_LEGAL_REVIEW, K.SEND_CONTRACT, deps={1: (0,)}), rt,
+                             grants=["deal_closing:negotiation", "deal_closing:binding_commitment"], bind=BIND)
+    forged = [_forge(rt, "advance_legal_review", "C0"),                          # Q1: runs to succeeded
+              _forge(rt, "advance_legal_review", "C0", tenant="other-tenant"),   # Q7: another tenant
+              _forge(rt, "advance_legal_review", "C0", tenant="other", bind=False, root=spec.root)]   # Q9
+    for m in forged:
+        rt.run(m.id)
+    assert forged[0].state is MissionState.SUCCEEDED and forged[1].state is MissionState.SUCCEEDED
+    assert advance_spec(spec, rt, bind=BIND) == ()          # no contract: the real legal review is still planning
+    legal_missions = [m for m in rt._missions.values() if m.selected_capability == "desk.send_redlines"]
+    assert legal_missions == [legal] and legal.state is MissionState.PLANNING
+    assert "desk.send_contract" not in {c for c, _ in client.calls}

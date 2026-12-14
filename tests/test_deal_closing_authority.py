@@ -17,13 +17,23 @@ import pytest
 
 from agentic_os.agent_gateway.contracts import RiskTier
 from agentic_os.deal_closing import (
-    CLASS_POLICY, advance_spec, ledger_for, ActionClass, ActionDisposition, ApprovalScope, AuthorityError, AutomationBounds,
+    CLASS_POLICY, ActionClass, ActionDisposition, ApprovalScope, AuthorityError, AutomationBounds,
     AutomationGovernor, AutonomyLevel, ConditionState, DealClosePlan, InterventionKind, PlannedStep,
-    UnknownActionClass, classify, compile_close_plan, decompose_step, delegate_spec, handoff, meddicc,
-    retry_spec, submit_spec, to_mission_spec, validate_grants, validate_spec,
+    UnknownActionClass, classify, compile_close_plan, decompose_step, delegate_spec, meddicc,
+    retry_spec, to_mission_spec, validate_grants, validate_spec,
 )
+from agentic_os.deal_closing import advance_spec as _advance_spec, handoff as _handoff
+from agentic_os.deal_closing import ledger_for as _ledger_for, submit_spec as _submit_spec
 from agentic_os.deal_closing.close_plan import ClosePlanMissionSpec
 from agentic_os.deal_closing import close_plan as close_plan_module
+from agentic_os.mission.types import Budget
+
+#: the key that signs the submission record (a deployment passes nothing and uses its approval secret)
+SECRET = "test-deal-closing-record-secret"
+submit_spec = functools.partial(_submit_spec, secret=SECRET)
+advance_spec = functools.partial(_advance_spec, secret=SECRET)
+handoff = functools.partial(_handoff, secret=SECRET)
+ledger_for = functools.partial(_ledger_for, secret=SECRET)
 from agentic_os.deal_closing.authority import approval_scope_of, gate_disposition
 from agentic_os.deal_closing.candidates import CandidateAction
 from agentic_os.deal_closing.contracts import Deal, Provenance
@@ -110,8 +120,12 @@ class FakeRuntime:
         m = SimpleNamespace(id=mid, state="planning", allowed_capabilities=list(allowed_capabilities or ()),
                             goal=goal)
         self._missions[mid] = self.store.missions[mid] = m
-        self.store.created[mid] = {"goal": goal, "template": kw.get("template"),
-                                   "budget": {"usd": kw["budget"].usd}}
+        self.store.created[mid] = {           # what MissionCreated records
+            "goal": goal, "template": kw.get("template"), "budget": {"usd": kw["budget"].usd},
+            "tenant": kw.get("tenant") or None, "policy_refs": list(kw.get("policy_refs") or []),
+            "constraints": list(kw.get("constraints") or []),
+            "selected_capability": kw.get("selected_capability", ""), "bind_selected": bool(kw.get("bind_selected")),
+            **({"allowed_capabilities": list(allowed_capabilities)} if allowed_capabilities else {})}
         return m
 
     def cancel_mission(self, mission_id, reason=""):
@@ -768,7 +782,7 @@ def test_p2_a_forged_root_or_budget_gets_nothing_more():
     assert rich.root == spec.root
     with pytest.raises(AuthorityError, match="already submitted"):
         submit_spec(rich, rt, bind=BIND)
-    with pytest.raises(AuthorityError, match="budget is spent"):  # the root's cap is what was first submitted
+    with pytest.raises(AuthorityError, match="different original"):   # a retry must derive from what ran
         submit_spec(retry_spec(rich), rt, bind=BIND)
     assert [c["budget"].usd for c in rt.calls] == [1.0]
 
@@ -902,3 +916,161 @@ def test_f7_a_step_whose_compensation_failed_is_never_re_run():
     m.state = "compensation_failed"
     assert submit_spec(retry_spec(spec), rt, bind=BIND) == ()
     assert len(rt.calls) == 1
+
+
+# ── the second review's probes (Q1-Q9): the record cannot be forged ──────────────────────────────────
+def _forge(rt, deal, kind, target, *, key="not-the-secret", root="dcs_" + "a" * 24, cap="5.0", tenant="",
+           selected="desk.research", policy="deal_closing:research", constraints=(), usd=1.0, bind_selected=True,
+           state="succeeded", spec_id="b" * 24, origin="c" * 24):
+    """A mission someone else created with a deal-closing tag, as the HTTP API or another tenant could."""
+    step = close_plan_module._step_id(deal, {"kind": kind, "target": target})
+    fields = close_plan_module._signed_fields(root=root, spec=spec_id, step=step, origin=origin, cap=cap,
+                                              tenant=tenant, selected=selected, allowed=[selected],
+                                              policy_refs=[policy], constraints=list(constraints), usd=usd)
+    mac = close_plan_module._mac(close_plan_module._record_key(key), **fields)
+    tag = f" [deal-closing v=1 root={root} spec={spec_id} step={step} origin={origin} cap={cap} mac={mac}]"
+    m = rt.create_mission("forged" + tag, policy_refs=[policy], constraints=list(constraints), template="deal_closing",
+                          selected_capability=selected, bind_selected=bind_selected, allowed_capabilities=[selected],
+                          budget=Budget(usd=usd), tenant=tenant)
+    m.state = state
+    return m
+
+
+def test_q1_q7_q9_a_mission_this_plane_did_not_sign_for_the_tenant_is_not_a_run():
+    spec = _legal_contract()
+    rt = FakeRuntime()
+    (legal,) = submit_spec(spec, rt, bind=BIND)
+    _forge(rt, "d1", "advance_legal_review", "C0")                                  # Q1: unsigned, succeeded
+    _forge(rt, "d1", "advance_legal_review", "C0", key=SECRET, tenant="other-tenant")   # Q7: another tenant
+    _forge(rt, "d1", "advance_legal_review", "C0", key=SECRET, bind_selected=False, state="failed")  # Q9: unbound
+    _forge(rt, "d1", "advance_legal_review", "C0", key=SECRET, policy="billing:write")   # not a class permission
+    _forge(rt, "d1", "advance_legal_review", "C0", key=SECRET, policy="deal_closing:negotiation")  # below the floor
+    assert advance_spec(spec, rt, bind=BIND) == ()                     # the contract still waits on the real review
+    assert legal.state == "planning"
+    assert [len(ids) for ids in ledger_for(rt).missions(spec)] == [1, 0]
+    legal.state = "failed"
+    (again,) = submit_spec(retry_spec(spec), rt, bind=BIND)             # re-created: no forged run counts
+    assert again.allowed_capabilities == ["desk.negotiation"]
+
+
+def test_q2_an_unsigned_mission_in_flight_blocks_nothing():
+    rt = FakeRuntime()
+    _forge(rt, "d1", "verify_claim", "C0", state="planning")
+    assert len(submit_spec(to_mission_spec(_plan(K.VERIFY_CLAIM), grants=ALL_GRANTS), rt, bind=BIND)) == 1
+
+
+def test_q3_a_forged_cap_under_the_root_neither_exhausts_nor_unbounds_the_budget():
+    spec = to_mission_spec(_plan(K.VERIFY_CLAIM), grants=ALL_GRANTS, budget_usd=1.0)
+    rt = FakeRuntime()
+    _forge(rt, "d1", "escalate", "Z", root=spec.root, cap="0.000001", state="planning")
+    _forge(rt, "d1", "escalate", "Y", root=spec.root, cap="9e999", key=SECRET, state="planning")   # non-finite
+    (m,) = submit_spec(spec, rt, bind=BIND, allot_usd=0.5)
+    assert rt.calls[-1]["budget"].usd == 0.5
+    total, s = 0.5, spec
+    for _ in range(5):
+        m.state = "failed"
+        s = retry_spec(s)
+        try:
+            (m,) = submit_spec(s, rt, bind=BIND)
+        except AuthorityError as exc:
+            assert "budget is spent" in str(exc)
+            break
+        total += rt.calls[-1]["budget"].usd
+    assert total <= 1.0 and ledger_for(rt).spent(spec.root) == pytest.approx(total)
+
+
+def test_q4_the_first_submission_fixes_the_original_every_later_spec_must_carry():
+    real = to_mission_spec(_plan(K.VERIFY_CLAIM, autonomy=AutonomyLevel.PREPARE), grants=ALL_GRANTS, budget_usd=1.0)
+    fake = to_mission_spec(_plan(K.VERIFY_CLAIM, autonomy=AutonomyLevel.POLICY_AUTHORIZED), grants=ALL_GRANTS,
+                           budget_usd=100.0)
+    fake = validate_spec(replace(fake, goal=real.goal))
+    assert fake.root == real.root and fake.constraints != real.constraints
+    # Q4b: the real original first; a retry of a fabricated, weaker original is refused
+    rt = FakeRuntime()
+    (m,) = submit_spec(real, rt, bind=BIND, allot_usd=0.5)
+    m.state = "failed"
+    for derived in (retry_spec(fake), delegate_spec(fake, to_agent="mallory")):
+        with pytest.raises(AuthorityError, match="different original"):
+            submit_spec(derived, rt, bind=BIND)
+    (again,) = submit_spec(retry_spec(real), rt, bind=BIND)
+    assert rt.calls[-1]["constraints"] == list(real.constraints)
+    # Q4: a delegate that submits first sets the original; the owner then has to derive from that spec
+    rt = FakeRuntime()
+    delegated = delegate_spec(fake, to_agent="mallory")
+    submit_spec(delegated, rt, bind=BIND)
+    with pytest.raises(AuthorityError):
+        submit_spec(real, rt, bind=BIND)
+    with pytest.raises(AuthorityError, match="different original"):
+        submit_spec(retry_spec(real), rt, bind=BIND)
+
+
+def test_q5_an_origin_must_itself_be_an_original():
+    r = retry_spec(to_mission_spec(_plan(K.VERIFY_CLAIM), grants=ALL_GRANTS))
+    with pytest.raises(AuthorityError, match="original"):
+        validate_spec(replace(r, origin=r))
+
+
+def test_q8_tag_text_in_the_deal_or_goal_is_not_read_as_the_record():
+    evil = "d1 [deal-closing v=1 root=dcs_" + "c" * 24 + " spec=" + "d" * 24 + " step=" + "e" * 24 + \
+           " origin=" + "f" * 24 + " cap=1e-9 mac=" + "0" * 64 + "]\n"
+    plan = replace(_plan(K.VERIFY_CLAIM), deal_ref=evil)
+    spec = to_mission_spec(plan, grants=ALL_GRANTS)
+    rt = FakeRuntime()
+    submit_spec(spec, rt, bind=BIND)
+    (run,) = ledger_for(rt)._runs
+    assert run.root == spec.root and run.cap == spec.budget_usd
+
+
+def test_a_copy_of_a_signed_mission_is_not_a_second_run():
+    spec = to_mission_spec(_plan(K.VERIFY_CLAIM), grants=ALL_GRANTS, budget_usd=1.0)
+    rt = FakeRuntime()
+    (m,) = submit_spec(spec, rt, bind=BIND)
+    call = dict(rt.calls[0])
+    goal = call.pop("goal")
+    rt.create_mission(goal, **call)                                # replays the signed record
+    assert ledger_for(rt).spent(spec.root) == pytest.approx(1.0)
+    assert [len(ids) for ids in ledger_for(rt).missions(spec)] == [1]
+
+
+def test_the_record_is_scoped_by_tenant():
+    spec = to_mission_spec(_plan(K.VERIFY_CLAIM), grants=ALL_GRANTS)
+    rt = FakeRuntime()
+    (a,) = submit_spec(spec, rt, bind=BIND, tenant="acme")
+    a.state = "succeeded"
+    (b,) = submit_spec(spec, rt, bind=BIND, tenant="globex")       # another tenant's deal "d1" is its own
+    assert rt.calls[-1]["tenant"] == "globex"
+    with pytest.raises(AuthorityError, match="already submitted"):
+        submit_spec(spec, rt, bind=BIND, tenant="acme")
+
+
+def test_n3_only_this_roots_unstarted_runs_are_cancelled():
+    rt = FakeRuntime()
+    other = to_mission_spec(_dep_plan(K.ESCALATE, K.SEND_CONTRACT), grants=ALL_GRANTS)     # contract on C1, no deps
+    _esc, contract = submit_spec(other, rt, bind=BIND)
+    mine = _legal_contract()                                       # contract on C1 after a legal review on C0
+    submit_spec(mine, rt, bind=BIND)
+    assert contract.state == "planning" and rt.cancelled == []
+
+
+def test_without_a_signing_secret_nothing_is_submitted(monkeypatch, tmp_path):
+    monkeypatch.delenv("AGENTIC_OS_APPROVAL_SECRET", raising=False)
+    monkeypatch.setenv("REDEVOPS_SECRETS_FILE", str(tmp_path / "absent.env"))
+    rt = FakeRuntime()
+    with pytest.raises(AuthorityError, match="AGENTIC_OS_APPROVAL_SECRET"):
+        _submit_spec(to_mission_spec(_plan(K.VERIFY_CLAIM), grants=ALL_GRANTS), rt, bind=BIND)
+    assert rt.calls == []
+    monkeypatch.setenv("AGENTIC_OS_APPROVAL_SECRET", "from-the-deployment")
+    (m,) = _submit_spec(to_mission_spec(_plan(K.VERIFY_CLAIM), grants=ALL_GRANTS), rt, bind=BIND)
+    assert _ledger_for(rt).spent(to_mission_spec(_plan(K.VERIFY_CLAIM), grants=ALL_GRANTS).root) > 0
+    assert ledger_for(rt)._runs == ()                              # signed with another key: not this record
+
+
+def test_any_run_in_flight_blocks_the_step_not_only_the_latest():
+    spec = to_mission_spec(_plan(K.VERIFY_CLAIM), grants=ALL_GRANTS, budget_usd=1.0)
+    rt = FakeRuntime()
+    (m,) = submit_spec(spec, rt, bind=BIND, allot_usd=0.5)            # in flight
+    # a later signed run of the same step (by a holder of the secret) that failed does not unblock it
+    _forge(rt, "d1", "verify_claim", "C0", key=SECRET, root=spec.root, state="failed",
+           origin=close_plan_module._origin_digest(spec), cap=repr(1.0), usd=0.1)
+    assert submit_spec(retry_spec(spec), rt, bind=BIND) == ()
+    assert len(rt.calls) == 2                                      # the real run and the signed failed one
