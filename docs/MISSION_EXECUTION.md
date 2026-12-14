@@ -28,10 +28,20 @@ The rule:
 4. **Unknown grants are invalid.** When a mission is created, and when `change_policy` adds grants, each grant must be
    a permission some registered capability requires (rule 2 included). Otherwise the call raises `InvalidGrants` and
    nothing is recorded.
-5. **`*` is not a grant** unless `AGENTIC_OS_DEV_WILDCARD_GRANTS=1` is set outside the production profile. The opt-in is
-   for local development only. It is logged when the process honours it, every dispatch it covers records
+5. **`*` is not a grant** unless `AGENTIC_OS_DEV_WILDCARD_GRANTS=1` is set in a source checkout outside the production
+   profile. The opt-in is for local development only. In the production profile or a packaged build
+   (`AGENTIC_OS_PACKAGED=1`: the desktop sidecar and the shipped images), setting it to any value is a startup error
+   (`MissionRuntime` raises `ProfileError` and logs it), and it is never honoured there. The desktop launcher never
+   forwards it to the sidecar: it is left out of the sidecar's environment allowlist and refused by name. It is logged when the process honours it, every dispatch it covers records
    `WildcardGrantUsed`, and it is read again at every dispatch: turning it off stops wildcard missions that are already
    running. `*` cannot be combined with other grants. No code path supplies `*` for a caller.
+
+**Where grants come from.** `policy_refs` is the only argument that grants anything, and `MissionRuntime.create_mission`
+admits it in the method body, so the rule holds for every caller, including a class-level call that a wrapper on one
+instance would not see. A `MissionPolicy` passed as `policy=` may list `grants`. They are validated the same way, each must
+also be named in `policy_refs`, and at execution they narrow what runs. A policy that names a grant `policy_refs` does
+not is refused (`InvalidGrants`). An empty `MissionPolicy.grants` neither adds nor narrows. `inputs`, `verified_intent`
+and `template` carry no grants, and no template has a default grant.
 
 **Enforcement at execution.** Immediately before every dispatch (serial, concurrent wave, fork/join branch, and every
 retry or resume, since each goes through `MissionRuntime._execution_refusal`) the runtime checks the node's capability
@@ -39,7 +49,10 @@ against the grants **recorded in the mission's log**: `MissionCreated.policy_ref
 predates grant recording), with each audited `PolicyChanged` folded in. It also checks the live mission's grants, which
 can only narrow the recorded ones. An unregistered capability, missing recorded grants, or a grant that does not cover
 the capability refuses the dispatch: `ExecutionAuthorityRefused` with rule `grant_unresolved`, `no_grants` or
-`grant_denied`. The mission then fails, and no approval or authority envelope overrides the refusal. Editing the
+`grant_denied`. The admission rule is applied again at this point, under the current registry, to the recorded grants,
+the live grants and both copies of the `MissionPolicy` grants: an unknown or malformed grant, or a policy grant the log
+does not record, refuses with `grant_invalid`. A mission that reached execution by some other path, such as a log written
+elsewhere or a registry that has changed since, is held to the same rule. The mission then fails, and no approval or authority envelope overrides the refusal. Editing the
 in-memory `Mission.policy_refs` widens nothing.
 
 **A withheld grant never rebinds a step.** When the grants withhold every registered provider of a step's outcome, the
@@ -60,7 +73,8 @@ list is recorded in `MissionCreated` and checked again at every dispatch (`capab
 dispatch on the serial, concurrent and fork/join paths. They are never satisfied by a standing grant.
 
 **Resume and rehydrate.** `rehydrate(..., policy_refs=...)` may narrow the recorded grants, never widen them
-(`UnrecoverableAuthority`). Grants narrowed below the sealed plan cannot reproduce it, so the rehydrate refuses. For a
+(`UnrecoverableAuthority`). The recorded grants, and the recorded `MissionPolicy` grants, are admitted again under the
+restarting runtime's registry, and a grant that no longer resolves refuses the rehydrate. Grants narrowed below the sealed plan cannot reproduce it, so the rehydrate refuses. For a
 log written before grants were recorded, the grants the caller supplies are validated and recorded as `GrantsRestored`.
 
 **HTTP.** `POST /missions` with the unscoped admin credential must name `policy_refs`: an omitted, empty, malformed,

@@ -185,6 +185,63 @@ def test_wildcard_opt_in_is_ignored_in_production(monkeypatch):
     assert wildcard_opt_in() is False
 
 
+_FORBIDDEN_SETTINGS = [
+    {"AGENTIC_OS_PROFILE": "production"},
+    {"AGENTIC_OS_REQUIRE_AUTHORITY": "1"},                                  # the production alias
+    {"AGENTIC_OS_PACKAGED": "1", "AGENTIC_OS_PROFILE": "development"},     # a packaged build, whatever profile it chose
+    {"AGENTIC_OS_PACKAGED": "1", "AGENTIC_OS_PROFILE": "test"},
+    {"AGENTIC_OS_PROFILE": "not-a-profile"},                              # an unreadable profile widens nothing
+]
+
+
+@pytest.mark.parametrize("settings", _FORBIDDEN_SETTINGS)
+@pytest.mark.parametrize("value", ["1", "0", "true", ""])
+def test_the_opt_in_is_a_logged_startup_error_in_production_and_packaged_builds(world, monkeypatch, caplog, settings, value):
+    """Set to any value where it is forbidden, the runtime does not start, and the opt-in is never honoured."""
+    from agentic_os.mission.grants import wildcard_opt_in
+    from agentic_os.mission.profile import ProfileError
+    make, calls = world
+    for k in ("AGENTIC_OS_PROFILE", "AGENTIC_OS_REQUIRE_AUTHORITY", "AGENTIC_OS_PACKAGED"):
+        monkeypatch.delenv(k, raising=False)
+    for k, v in settings.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setenv(ENV_WILDCARD_OPT_IN, value)
+    with caplog.at_level(logging.ERROR, logger="agentic_os.mission.grants"), pytest.raises(ProfileError, match=ENV_WILDCARD_OPT_IN):
+        make("read")
+    assert ENV_WILDCARD_OPT_IN in caplog.text
+    assert wildcard_opt_in() is False
+    assert calls == []
+
+
+def test_without_the_opt_in_a_packaged_or_production_runtime_is_not_refused_for_it(monkeypatch):
+    from agentic_os.mission.grants import refuse_wildcard_opt_in_where_forbidden
+    monkeypatch.delenv(ENV_WILDCARD_OPT_IN, raising=False)
+    for settings in _FORBIDDEN_SETTINGS[:4]:
+        for k, v in settings.items():
+            monkeypatch.setenv(k, v)
+        refuse_wildcard_opt_in_where_forbidden()                           # no error: nothing to refuse
+
+
+def test_the_packaged_desktop_sidecar_environment_can_never_enable_wildcard_grants(monkeypatch, tmp_path):
+    """The desktop sidecar's environment (agentic_os.desktop_profile.apply) is a packaged build: even if the variable got past
+    the launcher's allowlist, which never forwards it, the runtime refuses to start and never honours '*'."""
+    from agentic_os import desktop_profile
+    from agentic_os.mission.grants import WILDCARD, permits, refuse_wildcard_opt_in_where_forbidden, wildcard_opt_in
+    from agentic_os.mission.profile import ProfileError
+    for user_profile in ("", "development", "production"):
+        env = {"AGENTIC_OS_PROFILE": user_profile} if user_profile else {}
+        desktop_profile.apply(env, home=str(tmp_path))
+        for k in ("AGENTIC_OS_PROFILE", "AGENTIC_OS_REQUIRE_AUTHORITY", "AGENTIC_OS_PACKAGED"):
+            monkeypatch.delenv(k, raising=False)
+        for k, v in env.items():
+            monkeypatch.setenv(k, v)
+        monkeypatch.setenv(ENV_WILDCARD_OPT_IN, "1")
+        with pytest.raises(ProfileError):
+            refuse_wildcard_opt_in_where_forbidden()
+        assert wildcard_opt_in() is False
+        assert permits(CapabilitySpec("crm.read", "crm", permissions=["crm:read"]), [WILDCARD]) is False
+
+
 def test_turning_the_opt_in_off_stops_a_wildcard_mission_at_dispatch(world, monkeypatch):
     make, calls = world
     monkeypatch.setenv(ENV_WILDCARD_OPT_IN, "1")
@@ -493,3 +550,91 @@ def test_api_accepts_and_validates_allowed_capabilities(api):
     r = _post(c, ADMIN, policy_refs=ONBOARDING, allowed_capabilities=["billing.create_subscription"])
     assert r.status_code == 200, r.text
     assert rt._missions[r.json()["id"]].allowed_capabilities == ["billing.create_subscription"]
+
+
+# ─── every grant path is admitted by the kernel itself, at creation and again at execution ───────────────────────────
+# The rule does not depend on a caller wrapping ``create_mission``: it lives in the method body and in the dispatch check.
+from agentic_os.mission.policy import MissionPolicy  # noqa: E402
+
+
+@pytest.mark.parametrize("policy_refs,policy_grants", [
+    (None, ("crm:read",)),                        # a policy cannot be the only source of a grant
+    (["crm:read"], ("crm:read", "crm:review")),   # nor add one to policy_refs
+    (["crm:read"], ("nope:read",)),               # nor carry an unknown one
+    (["crm:read"], ("*",)),                       # nor the wildcard
+    (["crm:read"], "crm:read"),                   # a bare string is not a grant list
+])
+def test_a_mission_policy_cannot_add_or_smuggle_a_grant(world, policy_refs, policy_grants):
+    make, calls = world
+    rt = make("read")
+    with pytest.raises(InvalidGrants):
+        rt.create_mission("g", policy_refs=policy_refs, policy=MissionPolicy(id="p", grants=policy_grants))
+    assert rt.store.mission_ids() == [] and calls == []
+
+
+def test_a_mission_policy_grant_list_narrows_what_runs(world):
+    make, calls = world
+    rt = make("read", "noperm")
+    m = rt.create_mission("g", policy_refs=["crm:read", "capability:misc.noperm"],
+                          policy=MissionPolicy(id="p", grants=("crm:read",)))
+    rt.run(m.id)
+    assert calls == ["crm.read"]
+    refused = [e.payload for e in rt.store.for_mission(m.id) if e.type == "ExecutionAuthorityRefused"]
+    assert refused and refused[-1]["capability"] == "misc.noperm" and refused[-1]["rule"] == "grant_denied"
+    assert "MissionPolicy" in refused[-1]["reason"]
+
+
+def test_inputs_intent_and_template_carry_no_grants(world):
+    make, calls = world
+    rt = make("read")
+    smuggled = {"policy_refs": ["crm:read"], "grants": ["crm:read"], "allowed_capabilities": ["crm.read"]}
+    m = rt.create_mission("g", policy_refs=[], inputs=dict(smuggled), template="any-template",
+                          verified_intent={"content_hash": "h", **smuggled})
+    rt.run(m.id)
+    created = next(e for e in rt.store.for_mission(m.id) if e.type == "MissionCreated")
+    assert created.payload["policy_refs"] == [] and "allowed_capabilities" not in created.payload
+    assert m.policy_refs == [] and calls == []
+
+
+def test_a_class_level_call_is_held_to_the_same_rule_as_the_instance(world):
+    """A guard installed on one instance's ``create_mission`` is bypassed by ``MissionRuntime.create_mission(rt, ...)``; the
+    kernel's own check is not, because it is in the method body."""
+    make, calls = world
+    rt = make("read")
+    rt.create_mission = lambda *a, **k: (_ for _ in ()).throw(AssertionError("instance guard"))   # a caller wrapper
+    for kw in ({"policy_refs": ["*"]}, {"policy_refs": ["nope:read"]}, {"policy_refs": None, "policy": MissionPolicy(id="p", grants=("crm:read",))}):
+        with pytest.raises(InvalidGrants):
+            MissionRuntime.create_mission(rt, "g", **kw)
+    assert rt.store.mission_ids() == [] and calls == []
+
+
+def _parked(make):
+    rt = make("reviewed")
+    m = rt.create_mission("g", policy_refs=["crm:review"], policy=MissionPolicy(id="p", grants=("crm:review",)))
+    rt.run(m.id)
+    return rt, m, rt.repo.pending_human(m.id)["node_id"]
+
+
+def test_execution_rechecks_grants_an_altered_live_mission_holds(world):
+    make, calls = world
+    for alter in (lambda m: setattr(m, "policy_refs", ["crm:review", "bogus:grant"]),               # unknown grant
+                  lambda m: setattr(m, "policy", MissionPolicy(id="p", grants=("crm:review", "crm:read")))):   # policy widened
+        rt, m, node = _parked(make)
+        alter(m)
+        rt.approve(m.id, node, "approve", actor="owner")
+        refused = [e.payload for e in rt.store.for_mission(m.id) if e.type == "ExecutionAuthorityRefused"]
+        assert refused and refused[-1]["rule"] == "grant_invalid", refused
+    assert calls == []
+
+
+def test_rehydrate_admits_the_recorded_grants_again_under_the_current_registry(world):
+    make, calls = world
+    store = EventStore()
+    rt = make("read", store=store)
+    m = rt.create_mission("g", policy_refs=["crm:read", "crm:review"])
+    smaller = CapabilityRegistry()                    # a registry in which 'crm:review' no longer resolves
+    smaller.register(CapabilityManifest("crm", [CapabilitySpec("crm.read", "crm", provides=["read"], permissions=["crm:read"])]))
+    restarted = MissionRuntime(smaller, Executor(InMemoryOperatorClient({})), store=store, planner=_Planner("read"))
+    with pytest.raises(UnrecoverableAuthority, match="recorded grants are not valid"):
+        restarted.rehydrate(m.id)
+    assert calls == []

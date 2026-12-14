@@ -16,7 +16,9 @@ The rule (fail closed):
 4. **Unknown grants are invalid, not ignored.** When a mission is created (and when grants are added to it), each grant
    must be a permission some registered capability requires (rule 2 included). An unknown grant refuses the request.
 5. **``"*"`` is not a grant** unless the deployment opts in with ``AGENTIC_OS_DEV_WILDCARD_GRANTS=1``, outside the
-   production profile. The opt-in is for local development only: it is logged when the process honours it and recorded
+   production profile and outside a packaged build (``AGENTIC_OS_PACKAGED=1``: the desktop sidecar and the shipped images).
+   Set there, it is a startup error (``MissionRuntime`` refuses to construct), and it is never honoured, whatever value
+   it has. The desktop launcher never forwards it to the sidecar. The opt-in is for local development only: it is logged when the process honours it and recorded
    on every mission that uses it, and it is read again at each dispatch, so turning it off stops wildcard missions
    that are already running. It is never a default: no code path supplies ``"*"`` on anyone's behalf.
 """
@@ -41,22 +43,46 @@ class InvalidGrants(ValueError):
     wildcard without the development opt-in). Nothing was created or changed."""
 
 
+def _forbidden_here() -> "str | None":
+    """Why the opt-in may not be honoured in this process (production profile, packaged build, unreadable profile), or None."""
+    from .profile import ProfileError, is_production, packaged  # noqa: PLC0415
+    if packaged():
+        return "this is a packaged build (AGENTIC_OS_PACKAGED)"
+    try:
+        if is_production():
+            return "the production profile is selected"
+    except ProfileError:
+        return "the profile cannot be read"     # an unreadable profile is not permission to widen anything
+    return None
+
+
+def refuse_wildcard_opt_in_where_forbidden() -> None:
+    """Startup check: raise ``ProfileError`` (and log it) when ``AGENTIC_OS_DEV_WILDCARD_GRANTS`` is set to any value in the
+    production profile or a packaged build. The opt-in is for a developer's source checkout; there it is a configuration
+    error to correct, not a switch to ignore quietly."""
+    if ENV_WILDCARD_OPT_IN not in os.environ:
+        return
+    why = _forbidden_here()
+    if why:
+        from .profile import ProfileError  # noqa: PLC0415
+        msg = (f"{ENV_WILDCARD_OPT_IN} is set, and {why}: the development wildcard grant is never allowed here. "
+               f"Unset {ENV_WILDCARD_OPT_IN} and give each mission explicit policy_refs.")
+        _log.error(msg)
+        raise ProfileError(msg)
+
+
 def wildcard_opt_in() -> bool:
-    """True only when ``AGENTIC_OS_DEV_WILDCARD_GRANTS=1`` is set AND the process is not in the production profile.
-    Logged (once per process) whenever it is honoured, and loudly when it is set but refused."""
+    """True only when ``AGENTIC_OS_DEV_WILDCARD_GRANTS=1`` is set AND the process is neither in the production profile nor a
+    packaged build. Logged (once per process) whenever it is honoured, and loudly when it is set but refused."""
     global _announced
     if os.environ.get(ENV_WILDCARD_OPT_IN, "").strip() != "1":
         return False
-    from .profile import ProfileError, is_production  # noqa: PLC0415
-    try:
-        production = is_production()
-    except ProfileError:
-        production = True                       # an unreadable profile is not permission to widen anything
-    if production:
+    why = _forbidden_here()
+    if why:
         if _announced != "refused":
             _announced = "refused"
-            _log.error("%s=1 is set but ignored: the wildcard grant is never honoured in the production profile",
-                       ENV_WILDCARD_OPT_IN)
+            _log.error("%s=1 is set but ignored: %s, and the wildcard grant is never honoured there",
+                       ENV_WILDCARD_OPT_IN, why)
         return False
     if _announced is not True:
         _announced = True

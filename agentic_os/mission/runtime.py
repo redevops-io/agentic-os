@@ -339,6 +339,8 @@ class MissionRuntime:
         principal_verifier=None,                          # checks the proof on an AuthenticatedPrincipal; default = this process's authentication layer
     ):
         from .profile import ProfileError, assert_authority, is_production  # noqa: PLC0415
+        from .grants import refuse_wildcard_opt_in_where_forbidden  # noqa: PLC0415
+        refuse_wildcard_opt_in_where_forbidden()          # a startup error, never a silent downgrade, in production or a packaged build
         if test_policy is not None:
             if is_production():
                 raise ProfileError("an AuthorityTestPolicy is never honoured in the production profile: "
@@ -456,7 +458,10 @@ class MissionRuntime:
         # in MissionCreated so the exact evidence a decision used is resolvable at replay/EXPLAIN time.
         # mission-policy/v1 — an optional named MissionPolicy is the mission's single pinned authority.
         identity = _intent_identity(verified_intent)
-        policy_refs = self._validated_grants(policy_refs)     # raises InvalidGrants before anything is recorded
+        # Every grant a mission can hold is admitted here, whatever argument carried it (``policy_refs``, a MissionPolicy's
+        # ``grants``); nothing else on this call (``inputs``, ``verified_intent``, ``template``) can add one. Raises
+        # InvalidGrants before anything is recorded. Done in the method body, so no caller wrapper is needed or relied on.
+        policy_refs = self._admitted_grants(policy_refs, policy)
         allowed = self._validated_capabilities(allowed_capabilities)
         m = Mission(goal=goal, constraints=constraints or [], policy_refs=policy_refs, allowed_capabilities=allowed,
                     policy=policy, budget=budget or Budget(), template=template,
@@ -503,7 +508,9 @@ class MissionRuntime:
                            "policy": (m.policy.ref if m.policy else None),
                            "policy_body": (m.policy.to_dict() if m.policy else None),
                            "policy_digest": (m.policy.digest() if m.policy else None),
-                           **identity})
+                           **identity,
+                           # last, so no spread record above can replace the admitted grants
+                           "policy_refs": list(m.policy_refs or [])})
         self.lifecycle.dispatch(MissionStarted(mission_id=m.id, goal=goal, template=template))
         try:
             self._plan_and_gate(m)
@@ -618,8 +625,9 @@ class MissionRuntime:
         self.store.append("MissionCreated", m.id,
                           {"goal": m.goal, "template": template,
                            "constraints": m.constraints,
-                           "policy_refs": list(m.policy_refs or []),
-                           **mission_record(intent)})
+                           **mission_record(intent),
+                           # last, so the intent record cannot replace the admitted grants
+                           "policy_refs": list(m.policy_refs or [])})
         self.lifecycle.dispatch(MissionStarted(mission_id=m.id, goal=m.goal,
                                                template=template))
         try:
@@ -1201,7 +1209,24 @@ class MissionRuntime:
                 return Decision(Verdict.DENY, "capability_not_allowed",
                                 f"capability {node.capability!r} is not in the mission's {source} allowed_capabilities")
         live = list(m.policy_refs or [])
-        for source, grants in (("recorded", stored), ("live", live)):
+        created = next((e for e in self.store.for_mission(m.id) if e.type == "MissionCreated"), None)
+        body = (created.payload.get("policy_body") if created is not None else None) or {}
+        try:
+            policy_sets = (("recorded MissionPolicy", self._policy_grants(body)),
+                           ("live MissionPolicy", self._policy_grants(getattr(m, "policy", None))))
+        except Exception as e:  # noqa: BLE001 — a policy whose grants cannot be read authorises nothing
+            return Decision(Verdict.DENY, "grant_invalid", f"the mission's MissionPolicy grants cannot be read: {e}")
+        # re-checked here rather than trusted from creation: a mission that reached this point by any other path (a log
+        # written elsewhere, a changed registry, an altered live object) is held to the same admission rule
+        for source, grants in (("recorded", stored), ("live", live)) + policy_sets:
+            problem = self._grants_problem(grants)
+            if problem:
+                return Decision(Verdict.DENY, "grant_invalid", f"the mission's {source} grants are not valid: {problem}")
+        for source, grants in policy_sets:
+            if grants and set(grants) - set(stored):
+                return Decision(Verdict.DENY, "grant_invalid",
+                                f"the {source} names grant(s) {sorted(set(grants) - set(stored))} the mission's log does not")
+        for source, grants in (("recorded", stored), ("live", live)) + tuple(p for p in policy_sets if p[1]):
             if not permits(cap, grants):
                 why = ("'*' is not honoured without the development opt-in" if WILDCARD in grants
                        else f"missing grant(s) {missing(cap, grants)}")
@@ -1233,6 +1258,45 @@ class MissionRuntime:
             logging.getLogger(__name__).warning("mission created with the wildcard grant under "
                                                 "AGENTIC_OS_DEV_WILDCARD_GRANTS (development only)")
         return refs
+
+    def _admitted_grants(self, policy_refs, policy=None) -> list[str]:
+        """The single admission check for a new mission's grants. ``policy_refs`` is validated (``_validated_grants``). A
+        MissionPolicy's own ``grants`` are validated the same way and must each be named in ``policy_refs``: a policy can narrow
+        what the mission runs (see ``_grant_refusal``) and never add a grant. An empty ``MissionPolicy.grants`` adds no grant and
+        no restriction. Raises InvalidGrants."""
+        from .grants import InvalidGrants, validate  # noqa: PLC0415
+        refs = self._validated_grants(policy_refs)
+        pg = self._policy_grants(policy)
+        if pg:
+            pg = validate(pg, self.registry, require=False)
+            extra = sorted(set(pg) - set(refs))
+            if extra:
+                raise InvalidGrants(f"the MissionPolicy grants {extra}, which policy_refs does not: a policy cannot add a grant; "
+                                    "name every grant in policy_refs")
+        return refs
+
+    @staticmethod
+    def _policy_grants(policy) -> list[str]:
+        """A MissionPolicy's grants as a list ([] for no policy). A policy whose grants are not a list of names is refused."""
+        if policy is None:
+            return []
+        from .grants import InvalidGrants  # noqa: PLC0415
+        raw = policy.get("grants") if isinstance(policy, dict) else getattr(policy, "grants", ())
+        if raw is None:
+            return []
+        if isinstance(raw, (str, bytes)) or not isinstance(raw, (list, tuple, set, frozenset)):
+            raise InvalidGrants("a MissionPolicy's grants must be a list of grant names")
+        return list(raw)
+
+    def _grants_problem(self, grants) -> "str | None":
+        """Why ``grants`` would not be admitted now (unknown to this registry, or malformed), else None. '*' is left to
+        ``permits`` (honoured only under the development opt-in), so a recorded wildcard is reported as not honoured."""
+        from .grants import WILDCARD, InvalidGrants, validate  # noqa: PLC0415
+        try:
+            validate([g for g in grants if g != WILDCARD], self.registry, require=False)
+        except InvalidGrants as e:
+            return str(e)
+        return None
 
     def _validated_capabilities(self, names) -> list[str]:
         """An explicit capability allow-list: each name must be a registered capability (unknown names are refused)."""
@@ -3307,6 +3371,11 @@ class MissionRuntime:
                 "this log predates authority recording — but do not let it "
                 "replay as a wildcard.")
         recorded_grants = self._recorded_grants(mission_id)
+        if recorded_grants is not None:
+            # what the event store says the mission was granted is admitted again, under this runtime's registry
+            problem = self._grants_problem(recorded_grants)
+            if problem:
+                raise UnrecoverableAuthority(f"{mission_id}: the recorded grants are not valid here: {problem}")
         if policy_refs is not None:
             from .grants import InvalidGrants, validate  # noqa: PLC0415
             try:
@@ -3326,6 +3395,14 @@ class MissionRuntime:
         if want_digest and (policy is None or policy.digest() != want_digest):
             raise ReplayError(f"{mission_id}: the mission's recorded policy cannot be restored "
                               "(not recorded, or does not match its recorded digest)")
+        from .grants import InvalidGrants as _InvalidGrants  # noqa: PLC0415
+        try:
+            pg = self._policy_grants(policy)
+        except _InvalidGrants as e:
+            raise UnrecoverableAuthority(f"{mission_id}: {e}") from e
+        if pg and (self._grants_problem(pg) or set(pg) - set(recorded_grants or [])):
+            raise UnrecoverableAuthority(f"{mission_id}: the recorded MissionPolicy grants {sorted(pg)} are not valid here or "
+                                         "are not among the mission's recorded grants")
         recorded_budget = created.payload.get("budget")
         budget = Budget(**{k: v for k, v in recorded_budget.items() if k in Budget.__dataclass_fields__}) \
             if isinstance(recorded_budget, dict) else Budget()
