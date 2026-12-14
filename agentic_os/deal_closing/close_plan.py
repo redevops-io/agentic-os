@@ -11,24 +11,31 @@ Nothing here decides to ACT on its own: a step's disposition comes from the auto
 tier + its action class (:mod:`agentic_os.deal_closing.authority`), and the mission spec carries the
 approval-constraint tokens the runtime enforces.
 
-Authority is never implicit. A handoff needs an explicit grant for the class of every step it carries (no
-wildcard, no "no grants means everything"), and the mission constraints are at least the floor of every class
-present: a binding commitment always carries ``approval:all``. Retries (:func:`retry_spec`), delegation
-(:func:`delegate_spec`) and decomposition (:func:`decompose_step`) derive a child spec that holds at most the
-parent's grants and budget and at least the parent's approval constraints; a decomposed sub-step keeps at least
-the class of the step it came from. :func:`submit_spec` re-checks every invariant at the boundary, so a spec
-edited or built by hand cannot cross with more authority than it states.
+Authority is never implicit. A handoff needs an explicit grant (``deal_closing:<class>``) for the class of every
+step it carries (no wildcard, no free-text permission, no "no grants means everything"), and the mission
+constraints are at least the floor of every class present: a binding commitment always carries ``approval:all``.
+Retries (:func:`retry_spec`), delegation (:func:`delegate_spec`) and decomposition (:func:`decompose_step`) derive
+a child spec that holds at most the parent's grants and budget and at least the parent's approval constraints; a
+decomposed sub-step keeps at least the class of the step it came from.
+
+What reaches the runtime is bounded by what the runtime itself enforces: :func:`submit_spec` creates one mission
+per step, bound to exactly one declared capability (the runtime plans that capability and nothing else), with
+``policy_refs`` = that step class's permissions (:data:`~agentic_os.deal_closing.authority.CLASS_PERMISSIONS`, so
+the runtime's own scoping refuses any other capability) and the spec's approval constraints (at least the
+strongest class floor present).
 """
 from __future__ import annotations
 
+import math
+import re
 from dataclasses import dataclass, replace
 from typing import Any, Iterable, List, Mapping, Optional, Protocol, Sequence, Tuple
 
 from ..integrations.business.contracts import BusinessObject, Provenance
 from ..priority_engine import Action, PriorityPolicy
 from .authority import (
-    ActionClass, ApprovalScope, AuthorityError, approval_scope_of, check_step, classify, gate_disposition,
-    parse_class, policy_for, validate_grants,
+    ActionClass, ApprovalScope, AuthorityError, approval_scope_of, capability_class, capability_problems,
+    check_step, classify, gate_disposition, parse_class, permissions_for, policy_for, validate_grants,
 )
 from .autonomy import ActionDisposition, AutonomyLevel, disposition
 from .blockers import InterventionKind
@@ -139,28 +146,68 @@ def _order_by_dependencies(steps: List[PlannedStep], methodology: ClosingMethodo
 
 
 # ── Mission-DAG handoff (mirrors discovery.mission_bridge) ──────────────────────────────────────────
+#: The template name every deal-closing mission is recorded under. Planning does not depend on it: each mission is
+#: bound to one explicit capability (``bind_selected``), so the goal text is never matched to a kernel template.
+MISSION_TEMPLATE = "deal_closing"
+
+_AGENT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@-]{0,127}")
+
+
+class _FrozenStep(dict):
+    """A read-only step mapping: the spec is frozen, and so are its steps."""
+
+    def _read_only(self, *args: Any, **kwargs: Any) -> None:
+        raise TypeError("a mission-spec step is read-only")
+
+    __setitem__ = __delitem__ = __ior__ = _read_only            # type: ignore[assignment]
+    clear = pop = popitem = setdefault = update = _read_only   # type: ignore[assignment]
+
+    def __reduce__(self):
+        return (_FrozenStep, (dict(self),))
+
+
+def _tuple(value: Any) -> Any:
+    return tuple(value) if isinstance(value, (list, tuple)) else value
+
+
 @dataclass(frozen=True)
 class ClosePlanMissionSpec:
-    """The serializable handoff from the Close Plan to the Mission Runtime. ``constraints`` are approval tokens
-    the runtime enforces; ``policy_refs`` are the explicit grants (never a wildcard); ``steps`` list each
-    crossing action with its target, verification, action class, required grant and class approval floor.
-    ``lineage`` records how a derived spec was made (``retry``, ``delegate:<agent>``, ``decompose:<i>``)."""
+    """The serializable handoff from the Close Plan to the Mission Runtime.
+
+    ``grants`` are the explicit class tokens the caller holds; ``policy_refs`` are DERIVED from the step classes
+    (never caller text) and are what the runtime scopes capabilities by; ``constraints`` are the approval tokens
+    the runtime enforces; ``steps`` list each crossing action with its target, verification, action class,
+    required grant and class approval floor. ``lineage`` records how a derived spec was made (``retry``,
+    ``delegate:<agent>``, ``decompose:<i>``). Lists given to the constructor are stored as tuples and steps as
+    read-only mappings; :func:`validate_spec` checks every rule again."""
     goal: str
     deal_ref: str
     constraints: Tuple[str, ...] = ()
     steps: Tuple[Mapping[str, Any], ...] = ()
     policy_refs: Tuple[str, ...] = ()
+    grants: Tuple[str, ...] = ()
     budget_usd: float = 5.0
     autonomy: str = ""
     delegate: str = ""
     attempt: int = 1
     lineage: Tuple[str, ...] = ()
 
+    def __post_init__(self) -> None:
+        for name in ("constraints", "policy_refs", "grants", "lineage"):
+            object.__setattr__(self, name, _tuple(getattr(self, name)))
+        steps = _tuple(self.steps)
+        if isinstance(steps, tuple):
+            steps = tuple(_FrozenStep(st) if isinstance(st, Mapping) else st for st in steps)
+        object.__setattr__(self, "steps", steps)
+
 
 class MissionRuntimeLike(Protocol):
+    registry: Any          # the capability registry the runtime plans over (``all()``, ``get(name)``)
+
     def create_mission(self, goal: str, *, constraints: list | None = ...,
                        policy_refs: list | None = ..., budget: Any | None = ...,
-                       template: str | None = ...) -> Any: ...
+                       template: str | None = ..., inputs: dict | None = ...,
+                       selected_capability: str = ..., bind_selected: bool = ...) -> Any: ...
     def run(self, mission_id: str) -> Any: ...
 
 
@@ -188,24 +235,69 @@ def _step_dict(kind: str, target: str, cls: ActionClass, *, authority: str = "",
             "approval": pol.approval.constraint or "none", **extra}
 
 
+def _check_budget(value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+        raise AuthorityError(f"budget must be a finite, non-negative number, not {value!r}")
+    return float(value)
+
+
+def _check_agent(name: Any) -> str:
+    if not isinstance(name, str) or not _AGENT_NAME.fullmatch(name):
+        raise AuthorityError(f"delegation needs a named agent ([A-Za-z0-9._@-], no padding), not {name!r}")
+    return name
+
+
 def validate_spec(spec: ClosePlanMissionSpec) -> ClosePlanMissionSpec:
-    """Re-check every authority invariant of a spec: grants valid and explicit (no wildcard), every step
-    classified (unknown refused), no step declared weaker than its kind, every step's class grant held, the
-    constraints meet every class floor, and the budget is not negative. Returns the spec or raises."""
-    grants = validate_grants(spec.policy_refs)
-    if spec.budget_usd < 0:
-        raise AuthorityError("budget must not be negative")
-    for step in spec.steps:
-        check_step(step, grants, spec.constraints)
-    return spec
+    """Re-check every authority rule of a spec and return a canonical copy built from the checked values:
+
+    - grants are explicit class tokens (no wildcard, no free text);
+    - every step is classified (unknown refused), not declared weaker than its kind, and its class granted;
+    - the approval constraints are approval tokens and meet every step's class floor and the autonomy floor;
+    - ``policy_refs`` are exactly the permissions derived from the step classes;
+    - the budget is finite and not negative; a delegate is a well-formed agent name.
+
+    Callers must use the returned spec, not the one passed in."""
+    if type(spec) is not ClosePlanMissionSpec:
+        raise AuthorityError("only a ClosePlanMissionSpec (not a subclass or look-alike) is accepted")
+    if not isinstance(spec.goal, str) or not spec.goal.strip() or not isinstance(spec.deal_ref, str):
+        raise AuthorityError("a spec needs a goal and a deal reference")
+    grants = validate_grants(spec.grants)
+    constraints = spec.constraints
+    if not isinstance(constraints, tuple) or any(not isinstance(c, str) or not c.startswith("approval:")
+                                                 for c in constraints):
+        raise AuthorityError(f"constraints must be approval tokens, not {constraints!r}")
+    if not isinstance(spec.autonomy, str) or spec.autonomy not in AutonomyLevel.__members__:
+        raise AuthorityError(f"unknown autonomy level {spec.autonomy!r}")
+    autonomy = AutonomyLevel[spec.autonomy]
+    budget = _check_budget(spec.budget_usd)
+    if not isinstance(spec.steps, tuple) or any(not isinstance(st, Mapping) for st in spec.steps):
+        raise AuthorityError("steps must be a tuple of mappings")
+    classes = [check_step(st, grants, constraints) for st in spec.steps]
+    if approval_scope_of(constraints) < _autonomy_scope(autonomy):
+        raise AuthorityError(f"autonomy {autonomy.name} needs at least {_autonomy_scope(autonomy).constraint!r}")
+    policy_refs = permissions_for(classes)
+    if spec.policy_refs != policy_refs:
+        raise AuthorityError(f"policy_refs must be exactly the permissions of the step classes {list(policy_refs)}, "
+                             f"not {spec.policy_refs!r}")
+    if spec.delegate:
+        _check_agent(spec.delegate)
+    if isinstance(spec.attempt, bool) or not isinstance(spec.attempt, int) or spec.attempt < 1:
+        raise AuthorityError(f"invalid attempt {spec.attempt!r}")
+    if not isinstance(spec.lineage, tuple) or any(not isinstance(x, str) for x in spec.lineage):
+        raise AuthorityError("invalid lineage")
+    return ClosePlanMissionSpec(goal=spec.goal, deal_ref=spec.deal_ref, constraints=constraints,
+                                steps=tuple(dict(st) for st in spec.steps), policy_refs=policy_refs,
+                                grants=grants, budget_usd=budget, autonomy=autonomy.name, delegate=spec.delegate,
+                                attempt=spec.attempt, lineage=spec.lineage)
 
 
 def to_mission_spec(plan: DealClosePlan, *, grants: Optional[Sequence[str]],
                     budget_usd: float = 5.0) -> ClosePlanMissionSpec:
     """Translate a Close Plan into a Mission spec. Only PREPARE/REQUEST_APPROVAL/EXECUTE steps cross (RECORD and
     RECOMMEND never create mission work, NO_ACTION never crosses). ``grants`` is required and explicit: every
-    crossing step needs its class grant (``deal_closing:<class>``) or the whole handoff is refused. Approval
-    constraints are the stronger of the autonomy level's floor and every crossing class's floor."""
+    crossing step needs its class grant (``deal_closing:<class>``) or the whole handoff is refused. ``policy_refs``
+    are derived from the crossing classes; approval constraints are the stronger of the autonomy level's floor and
+    every crossing class's floor."""
     granted = validate_grants(grants)
     crossing = [s for s in plan.steps
                 if s.action.kind is not InterventionKind.NO_ACTION
@@ -219,19 +311,20 @@ def to_mission_spec(plan: DealClosePlan, *, grants: Optional[Sequence[str]],
         steps.append(_step_dict(s.action.kind.value, s.action.target_condition, cls,
                                 authority=s.action.authority().name, disposition_=s.disposition.value,
                                 verify=s.action.verification_condition))
-    constraints = _constraints_for((), (parse_class(st["action_class"]) for st in steps),
-                                   floor=_autonomy_scope(plan.autonomy))
+    classes = [parse_class(st["action_class"]) for st in steps]
+    constraints = _constraints_for((), classes, floor=_autonomy_scope(plan.autonomy))
     goal = f"Advance deal {plan.deal_ref} ({plan.methodology}, stage {plan.derived_stage or 'unknown'})"
     spec = ClosePlanMissionSpec(goal=goal, deal_ref=plan.deal_ref, constraints=constraints, steps=tuple(steps),
-                                policy_refs=granted, budget_usd=budget_usd, autonomy=plan.autonomy.name)
+                                policy_refs=permissions_for(classes), grants=granted,
+                                budget_usd=_check_budget(budget_usd), autonomy=plan.autonomy.name)
     return validate_spec(spec)
 
 
 def _child_grants(parent: ClosePlanMissionSpec, grants: Optional[Sequence[str]]) -> Tuple[str, ...]:
     if grants is None:
-        return validate_grants(parent.policy_refs)
+        return parent.grants
     child = validate_grants(grants)
-    extra = [g for g in child if g not in parent.policy_refs]
+    extra = [g for g in child if g not in parent.grants]
     if extra:
         raise AuthorityError(f"a derived spec cannot hold grants its parent does not: {extra}")
     return child
@@ -240,23 +333,26 @@ def _child_grants(parent: ClosePlanMissionSpec, grants: Optional[Sequence[str]])
 def _child_budget(parent: ClosePlanMissionSpec, budget_usd: Optional[float]) -> float:
     if budget_usd is None:
         return parent.budget_usd
-    if budget_usd > parent.budget_usd:
+    budget = _check_budget(budget_usd)
+    if not budget <= parent.budget_usd:
         raise AuthorityError(f"a derived spec cannot have a larger budget ({budget_usd}) than its parent "
                              f"({parent.budget_usd})")
-    return budget_usd
+    return budget
 
 
 def _derive(parent: ClosePlanMissionSpec, *, steps: Sequence[Mapping[str, Any]], grants: Optional[Sequence[str]],
             budget_usd: Optional[float], constraints: Sequence[str], lineage: str, **changes: Any
             ) -> ClosePlanMissionSpec:
-    validate_spec(parent)
+    parent = validate_spec(parent)
+    if isinstance(constraints, (str, bytes)):
+        raise AuthorityError("constraints must be a list of approval tokens")
     extra = [c for c in constraints if not isinstance(c, str) or not c.startswith("approval:")]
     if extra:
         raise AuthorityError(f"a derived spec may only add approval constraints, not {extra}")
-    child_constraints = _constraints_for((*parent.constraints, *constraints),
-                                         (parse_class(st.get("action_class")) for st in steps))
-    child = replace(parent, steps=tuple(dict(st) for st in steps), policy_refs=_child_grants(parent, grants),
-                    budget_usd=_child_budget(parent, budget_usd), constraints=child_constraints,
+    classes = [parse_class(st.get("action_class")) for st in steps]
+    child = replace(parent, steps=tuple(dict(st) for st in steps), grants=_child_grants(parent, grants),
+                    policy_refs=permissions_for(classes), budget_usd=_child_budget(parent, budget_usd),
+                    constraints=_constraints_for((*parent.constraints, *constraints), classes),
                     lineage=(*parent.lineage, lineage), **changes)
     return validate_spec(child)
 
@@ -272,11 +368,13 @@ def retry_spec(parent: ClosePlanMissionSpec, *, grants: Optional[Sequence[str]] 
 def delegate_spec(parent: ClosePlanMissionSpec, *, to_agent: str, grants: Optional[Sequence[str]] = None,
                   budget_usd: Optional[float] = None, constraints: Sequence[str] = ()) -> ClosePlanMissionSpec:
     """Hand ``parent`` to another agent with the same or narrower grants and budget and the same or stronger
-    approval constraints. The delegate's own authority is not consulted: it can only receive less."""
-    if not isinstance(to_agent, str) or not to_agent.strip():
-        raise AuthorityError("delegation needs a named agent")
+    approval constraints. The delegate's own authority is not consulted: it can only receive less. The agent
+    name must be well formed and differ from the current delegate."""
+    agent = _check_agent(to_agent)
+    if agent == parent.delegate:
+        raise AuthorityError(f"{agent!r} already holds this spec")
     return _derive(parent, steps=parent.steps, grants=grants, budget_usd=budget_usd, constraints=constraints,
-                   lineage=f"delegate:{to_agent}", delegate=to_agent)
+                   lineage=f"delegate:{agent}", delegate=agent)
 
 
 def decompose_step(parent: ClosePlanMissionSpec, index: int, sub_steps: Sequence[Mapping[str, Any]], *,
@@ -287,8 +385,8 @@ def decompose_step(parent: ClosePlanMissionSpec, index: int, sub_steps: Sequence
     ``action_class`` than the parent step is refused, as is an unknown kind. Grants, budget and approval
     constraints follow the same rules as :func:`retry_spec`; a sub-step that needs a class grant the parent
     does not hold is refused."""
-    if not 0 <= index < len(parent.steps):
-        raise AuthorityError(f"no step {index} to decompose")
+    if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(parent.steps):
+        raise AuthorityError(f"no step {index!r} to decompose")
     if not sub_steps:
         raise AuthorityError("a decomposition needs at least one sub-step")
     origin = parent.steps[index]
@@ -301,7 +399,7 @@ def decompose_step(parent: ClosePlanMissionSpec, index: int, sub_steps: Sequence
                                  f"{parent_cls.token}, the class of the step it decomposes")
         declared = parse_class(sub["action_class"]) if "action_class" in sub else parent_cls
         cls = max(own, parent_cls, declared)
-        out.append(_step_dict(str(_kind_value(sub.get("kind"))), str(sub.get("target", origin.get("target", ""))),
+        out.append(_step_dict(_kind_value(sub.get("kind")), str(sub.get("target", origin.get("target", ""))),
                               cls, authority=str(origin.get("authority", "")),
                               disposition_=str(origin.get("disposition", "")),
                               verify=str(sub.get("verify", origin.get("verify", ""))),
@@ -314,31 +412,89 @@ def _kind_value(kind: Any) -> str:
     return kind.value if isinstance(kind, InterventionKind) else str(kind)
 
 
-def submit_spec(spec: ClosePlanMissionSpec, runtime: MissionRuntimeLike) -> Any:
-    """Create the mission for a (possibly derived) spec after re-checking every authority invariant."""
-    validate_spec(spec)
-    if not spec.steps:
+def submit_spec(spec: ClosePlanMissionSpec, runtime: MissionRuntimeLike, *,
+                bind: Optional[Mapping[str, str]]) -> Tuple[Any, ...]:
+    """Create one mission per step of a (possibly derived) spec, each bound to exactly one capability, and
+    return them in step order.
+
+    ``bind`` maps each step's kind (``"send_contract"``) to the capability that performs it; every step must be
+    bound. Checked before anything is created:
+
+    - every rule of :func:`validate_spec` (the canonical copy it returns is what is sent);
+    - the runtime's capability registry can be inspected, and each bound capability is registered and declares
+      exactly its step's class permission and nothing outside it; so does its compensating (``undo``)
+      capability, which the runtime resolves outside the mission's scoping;
+    - :func:`~agentic_os.deal_closing.authority.capability_problems` finds nothing among the capabilities each
+      mission could plan over (no side-effecting capability without a permission, no customer-facing or binding
+      capability that is not side-effecting, no binding capability that is not ``approval_required``).
+
+    Each mission is created with ``selected_capability`` + ``bind_selected`` (so the runtime plans exactly that
+    capability and its goal planner adds nothing), ``policy_refs`` = the step class's permissions (so the
+    runtime's stage-1 scoping refuses any other capability), the spec's approval constraints (at least the
+    strongest class floor of the spec), a share of the budget (the shares sum to the spec's budget) and the
+    :data:`MISSION_TEMPLATE` template. The missions are independent: the runtime does not order them, and the
+    caller runs them in step order."""
+    v = validate_spec(spec)
+    if not v.steps:
         raise AuthorityError("a spec with no steps creates no mission")
-    return runtime.create_mission(spec.goal, constraints=list(spec.constraints),
-                                  policy_refs=list(spec.policy_refs), budget=spec.budget_usd)
+    if bind is None or not isinstance(bind, Mapping):
+        raise AuthorityError("bind must map each step kind to the capability that performs it")
+    registry = getattr(runtime, "registry", None)
+    if registry is None or not callable(getattr(registry, "all", None)) or not callable(getattr(registry, "get", None)):
+        raise AuthorityError("the runtime's capability registry cannot be inspected; refusing to submit")
+    caps = list(registry.all())
+    planned = []
+    for step in v.steps:
+        cls = parse_class(step["action_class"])
+        name = bind.get(step["kind"])
+        if not isinstance(name, str) or not name:
+            raise AuthorityError(f"step {step['kind']!r} is not bound to a capability")
+        cap = registry.get(name)
+        if cap is None:
+            raise AuthorityError(f"capability {name!r} is not registered")
+        refs = permissions_for([cls])
+        if capability_class(cap) is not cls or not all(p in refs for p in (cap.permissions or ())):
+            raise AuthorityError(f"capability {name!r} declares {list(cap.permissions or ())}; step "
+                                 f"{step['kind']!r} ({cls.token}) needs exactly {list(refs)}")
+        undo = getattr(cap, "undo", None)
+        if undo:    # the runtime resolves a compensating capability outside the mission's scoping: check it here
+            ucap = registry.get(undo)
+            if ucap is None or capability_class(ucap) is None or capability_class(ucap) > cls \
+                    or not all(p in refs for p in (ucap.permissions or ())):
+                raise AuthorityError(f"capability {name!r} compensates with {undo!r}, which does not declare "
+                                     f"{list(refs)}")
+        problems = capability_problems(caps, refs)
+        if problems:
+            raise AuthorityError("capability declarations do not bound this mission: " + "; ".join(problems))
+        planned.append((step, name, refs))
+    from ..mission.types import Budget  # noqa: PLC0415 — keep the import of the kernel at the boundary
+    share = v.budget_usd / len(planned)
+    return tuple(
+        runtime.create_mission(v.goal, constraints=list(v.constraints), policy_refs=list(refs),
+                               budget=Budget(usd=share), template=MISSION_TEMPLATE,
+                               selected_capability=name, bind_selected=True,
+                               inputs={"deal_ref": v.deal_ref, "target": str(step.get("target", "")),
+                                       "verify": str(step.get("verify", "")),
+                                       "action_class": step["action_class"]})
+        for step, name, refs in planned)
 
 
 def handoff(plan: DealClosePlan, runtime: Optional[MissionRuntimeLike] = None, *,
-            grants: Optional[Sequence[str]], budget_usd: float = 5.0
-            ) -> Tuple[Optional[ClosePlanMissionSpec], Any]:
-    """Return (spec, mission). ``grants`` is required (see :func:`to_mission_spec`). spec is None when the plan
-    has no crossing steps; mission is None in spec-only mode (no runtime attached). Never auto-runs — the
-    runtime enforces the approval constraints."""
+            grants: Optional[Sequence[str]], bind: Optional[Mapping[str, str]] = None,
+            budget_usd: float = 5.0) -> Tuple[Optional[ClosePlanMissionSpec], Tuple[Any, ...]]:
+    """Return (spec, missions). ``grants`` is required (see :func:`to_mission_spec`); with a runtime, ``bind`` is
+    required too (see :func:`submit_spec`). spec is None when the plan has no crossing steps; missions is empty
+    in spec-only mode (no runtime attached). Never runs a mission."""
     spec = to_mission_spec(plan, grants=grants, budget_usd=budget_usd)
     if not spec.steps:
-        return None, None
+        return None, ()
     if runtime is None:
-        return spec, None
-    return spec, submit_spec(spec, runtime)
+        return spec, ()
+    return spec, submit_spec(spec, runtime, bind=bind)
 
 
 __all__ = [
     "PlannedStep", "DealClosePlan", "compile_close_plan",
-    "ClosePlanMissionSpec", "MissionRuntimeLike", "to_mission_spec", "handoff",
+    "ClosePlanMissionSpec", "MissionRuntimeLike", "MISSION_TEMPLATE", "to_mission_spec", "handoff",
     "validate_spec", "retry_spec", "delegate_spec", "decompose_step", "submit_spec",
 ]

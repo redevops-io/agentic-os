@@ -8,6 +8,7 @@ delegation and decomposition never expand authority, and a binding commitment ca
 from __future__ import annotations
 
 import inspect
+import pickle
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -20,6 +21,7 @@ from agentic_os.deal_closing import (
     UnknownActionClass, classify, compile_close_plan, decompose_step, delegate_spec, handoff, meddicc,
     retry_spec, submit_spec, to_mission_spec, validate_grants, validate_spec,
 )
+from agentic_os.deal_closing.close_plan import ClosePlanMissionSpec
 from agentic_os.deal_closing import close_plan as close_plan_module
 from agentic_os.deal_closing.authority import approval_scope_of, gate_disposition
 from agentic_os.deal_closing.candidates import CandidateAction
@@ -28,7 +30,7 @@ from agentic_os.deal_closing.contracts import Deal, Provenance
 K = InterventionKind
 REPRESENTATIVE = {
     ActionClass.RESEARCH: K.VERIFY_CLAIM,
-    ActionClass.DRAFTING: K.MAP_DECISION_PROCESS,
+    ActionClass.DRAFTING: K.ESCALATE,
     ActionClass.EXTERNAL_COMMUNICATION: K.ENGAGE_ECONOMIC_BUYER,
     ActionClass.NEGOTIATION: K.ADVANCE_LEGAL_REVIEW,
     ActionClass.BINDING_COMMITMENT: K.SEND_CONTRACT,
@@ -47,13 +49,37 @@ def _plan(*kinds, autonomy=AutonomyLevel.POLICY_AUTHORIZED,
                          steps=steps)
 
 
-class FakeRuntime:
-    def __init__(self):
-        self.calls = []
+def _cap(name, cls, *, side=None, approval=None):
+    side = cls >= ActionClass.EXTERNAL_COMMUNICATION if side is None else side
+    approval = cls is ActionClass.BINDING_COMMITMENT if approval is None else approval
+    return SimpleNamespace(name=name, permissions=[CLASS_POLICY[cls].grant], side_effecting=side,
+                           approval_required=approval)
 
-    def create_mission(self, goal, *, constraints=None, policy_refs=None, budget=None, template=None):
-        self.calls.append({"goal": goal, "constraints": constraints, "policy_refs": policy_refs, "budget": budget})
-        return SimpleNamespace(id="m1")
+
+class FakeRegistry:
+    def __init__(self, caps):
+        self._caps = {c.name: c for c in caps}
+
+    def all(self):
+        return list(self._caps.values())
+
+    def get(self, name):
+        return self._caps.get(name)
+
+
+#: one capability per class, declared correctly; BIND maps every kind to the capability of its class
+DESK = [_cap(f"desk.{c.token}", c) for c in ActionClass]
+BIND = {k.value: f"desk.{classify(k).token}" for k in InterventionKind if k is not K.NO_ACTION}
+
+
+class FakeRuntime:
+    def __init__(self, caps=DESK):
+        self.calls = []
+        self.registry = FakeRegistry(caps)
+
+    def create_mission(self, goal, **kw):
+        self.calls.append({"goal": goal, **kw})
+        return SimpleNamespace(id=f"m{len(self.calls)}")
 
     def run(self, mission_id):  # pragma: no cover — never called by the deal-closing plane
         raise AssertionError("the deal-closing plane never runs a mission")
@@ -90,6 +116,13 @@ def test_class_policy_table():
         assert (pol.grant, pol.approval, pol.unattended) == (grant, approval, unattended)
     assert ApprovalScope.SIDE_EFFECTING.constraint == "approval:side_effecting"
     assert ApprovalScope.ALL.constraint == "approval:all"
+
+
+def test_stakeholder_and_decision_process_work_is_external_communication():
+    assert classify(K.IDENTIFY_STAKEHOLDER) is ActionClass.EXTERNAL_COMMUNICATION
+    assert classify(K.MAP_DECISION_PROCESS) is ActionClass.EXTERNAL_COMMUNICATION
+    assert {k for k in InterventionKind if k is not K.NO_ACTION and CLASS_POLICY[classify(k)].unattended} == {
+        K.VERIFY_CLAIM, K.RESOLVE_CONFLICT, K.ESCALATE}
 
 
 def test_pricing_quotes_contracts_and_signature_are_binding_commitments():
@@ -146,13 +179,20 @@ def test_empty_grants_grant_nothing():
     with pytest.raises(AuthorityError):
         to_mission_spec(_plan(K.VERIFY_CLAIM), grants=[])
     # a plan with nothing to cross needs no grant and creates no mission
-    spec, mission = handoff(_plan(K.VERIFY_CLAIM, disp=ActionDisposition.RECOMMEND), grants=[])
-    assert spec is None and mission is None
+    spec, missions = handoff(_plan(K.VERIFY_CLAIM, disp=ActionDisposition.RECOMMEND), grants=[])
+    assert spec is None and missions == ()
 
 
 @pytest.mark.parametrize("bad", [["*"], ["deal_closing:*"], ["*:*"], ["crm:*"], "deal_closing:research",
-                                 [""], ["  "], [" deal_closing:research"], [None], [7],
-                                 ["deal_closing:everything"], ["deal_closing:RESEARCH"]])
+                                 [""], ["  "], [" deal_closing:research"], ["deal_closing:research "],
+                                 ["deal_closing:research\n"], [None], [7], {"deal_closing:research": 1},
+                                 ["deal_closing:everything"], ["deal_closing:RESEARCH"],
+                                 ["DEAL_CLOSING:research"], ["deal_closing:Binding_Commitment"],
+                                 ["deal_closing:research\u200b"], ["deal\u2010closing:research"],
+                                 ["deal_closing\uff1aresearch"], ["deal_closing"], ["deal_closing:"],
+                                 ["deal_closing:researc?"], ["deal_closing:[r]esearch"], ["\u2217"],
+                                 ["crm:\uff0a"], ["deal_closing:\ufe61"], ["deal_closing:research\u204e"],
+                                 ["crm:read"]])
 def test_invalid_or_wildcard_grants_are_refused(bad):
     with pytest.raises(AuthorityError):
         validate_grants(bad)
@@ -160,11 +200,26 @@ def test_invalid_or_wildcard_grants_are_refused(bad):
         to_mission_spec(_plan(K.VERIFY_CLAIM), grants=bad)
 
 
-def test_other_permission_strings_pass_through_but_do_not_grant_a_class():
-    assert validate_grants(["crm:read", "deal_closing:research", "crm:read"]) == ("crm:read",
-                                                                                  "deal_closing:research")
+def test_free_text_permissions_are_not_grants_and_policy_refs_are_derived():
+    assert validate_grants(["deal_closing:research", "deal_closing:research"]) == ("deal_closing:research",)
+    for free in (["crm:read"], ["deal_closing:research", "billing:write"]):
+        with pytest.raises(AuthorityError):
+            to_mission_spec(_plan(K.VERIFY_CLAIM), grants=free)
+    spec = to_mission_spec(_plan(K.VERIFY_CLAIM), grants=ALL_GRANTS)
+    assert spec.grants == tuple(ALL_GRANTS)
+    assert spec.policy_refs == ("deal_closing:research",)        # only the classes the steps carry
+
+
+def test_pass_through_policy_refs_are_refused():
+    """The reviewer's hand-built spec: research grant plus pass-through write permissions."""
     with pytest.raises(AuthorityError):
-        to_mission_spec(_plan(K.VERIFY_CLAIM), grants=["crm:read"])
+        validate_spec(ClosePlanMissionSpec(
+            goal="Onboard a new customer", deal_ref="d", autonomy="APPROVAL_GATED",
+            constraints=("approval:side_effecting",),
+            steps=({"kind": "verify_claim", "target": "t", "action_class": "research"},),
+            grants=("deal_closing:research",),
+            policy_refs=("deal_closing:research", "billing:write", "support:write", "books:write",
+                         "compliance:write")))
 
 
 def test_no_wildcard_default_remains_in_the_handoff_code():
@@ -174,12 +229,14 @@ def test_no_wildcard_default_remains_in_the_handoff_code():
 
 def test_runtime_receives_exactly_the_explicit_grants():
     rt = FakeRuntime()
-    spec, mission = handoff(_plan(K.ENGAGE_ECONOMIC_BUYER), rt, grants=["deal_closing:external_communication"])
+    spec, (mission,) = handoff(_plan(K.ENGAGE_ECONOMIC_BUYER), rt, grants=["deal_closing:external_communication"],
+                               bind=BIND)
     assert mission.id == "m1"
     (call,) = rt.calls
     assert call["policy_refs"] == ["deal_closing:external_communication"]
-    assert "*" not in call["policy_refs"]
     assert "approval:side_effecting" in call["constraints"]
+    assert call["selected_capability"] == "desk.external_communication" and call["bind_selected"] is True
+    assert call["budget"].usd == spec.budget_usd
 
 
 # ── the class floor wins over autonomy and over a lowered risk tier ──────────────────────────────────
@@ -233,14 +290,14 @@ def test_binding_commitment_never_automated_even_with_widened_bounds():
             continue
         action = CandidateAction(kind=k, deal_ref="d1", target_condition="X", reversibility=1.0,
                                  required_authority=RiskTier.READ)      # a lowered tier does not help
-        d = gov.authorize(action, autonomy=AutonomyLevel.POLICY_AUTHORIZED)
+        d = gov.authorize(action, grants=ALL_GRANTS, autonomy=AutonomyLevel.POLICY_AUTHORIZED)
         assert d.allowed is CLASS_POLICY[classify(k)].unattended, (k, d.reason)
 
 
 def test_automation_refuses_an_unknown_kind():
     gov = AutomationGovernor(AutomationBounds(allowed_kinds=frozenset({"mystery"})))
     d = gov.authorize(CandidateAction(kind="mystery", deal_ref="d1", required_authority=RiskTier.READ),
-                      autonomy=AutonomyLevel.POLICY_AUTHORIZED)
+                      grants=ALL_GRANTS, autonomy=AutonomyLevel.POLICY_AUTHORIZED)
     assert d.allowed is False
 
 
@@ -248,15 +305,21 @@ def test_tampered_spec_cannot_drop_the_binding_approval():
     spec = to_mission_spec(_plan(K.SEND_CONTRACT), grants=["deal_closing:binding_commitment"])
     rt = FakeRuntime()
     with pytest.raises(AuthorityError, match="approval:all"):
-        submit_spec(replace(spec, constraints=("approval:side_effecting",)), rt)
+        submit_spec(replace(spec, constraints=("approval:side_effecting",)), rt, bind=BIND)
     with pytest.raises(AuthorityError):
-        submit_spec(replace(spec, constraints=()), rt)
+        submit_spec(replace(spec, constraints=()), rt, bind=BIND)
     weakened = replace(spec, steps=({**spec.steps[0], "action_class": "research",
                                      "required_grant": "deal_closing:research"},))
     with pytest.raises(AuthorityError, match="weaker"):
-        submit_spec(replace(weakened, constraints=("approval:side_effecting",)), rt)
+        submit_spec(replace(weakened, constraints=("approval:side_effecting",)), rt, bind=BIND)
     with pytest.raises(AuthorityError):
-        submit_spec(replace(spec, policy_refs=("*",)), rt)
+        submit_spec(replace(spec, policy_refs=("*",)), rt, bind=BIND)
+    bypass = replace(spec)
+    object.__setattr__(bypass, "policy_refs", ("deal_closing:binding_commitment", "billing:write"))
+    with pytest.raises(AuthorityError):
+        submit_spec(bypass, rt, bind=BIND)
+    with pytest.raises(TypeError):
+        spec.steps[0]["kind"] = "verify_claim"                  # steps are read-only
     assert rt.calls == []
 
 
@@ -273,14 +336,15 @@ def test_spec_with_unknown_step_kind_or_class_is_refused():
 # ── retries cannot expand authority ──────────────────────────────────────────────────────────────────
 def _parent():
     return to_mission_spec(_plan(K.ENGAGE_ECONOMIC_BUYER, K.ADVANCE_LEGAL_REVIEW),
-                           grants=["deal_closing:external_communication", "deal_closing:negotiation", "crm:read"],
+                           grants=["deal_closing:external_communication", "deal_closing:negotiation",
+                                   "deal_closing:research"],
                            budget_usd=5.0)
 
 
 def test_retry_inherits_the_parents_authority():
     parent = _parent()
     child = retry_spec(parent)
-    assert child.policy_refs == parent.policy_refs
+    assert child.policy_refs == parent.policy_refs and child.grants == parent.grants
     assert child.constraints == parent.constraints
     assert child.steps == parent.steps
     assert child.attempt == 2 and child.lineage == ("retry",)
@@ -289,7 +353,7 @@ def test_retry_inherits_the_parents_authority():
 def test_retry_cannot_add_grants_budget_or_drop_approval():
     parent = _parent()
     with pytest.raises(AuthorityError, match="does not"):
-        retry_spec(parent, grants=[*parent.policy_refs, "deal_closing:binding_commitment"])
+        retry_spec(parent, grants=[*parent.grants, "deal_closing:binding_commitment"])
     with pytest.raises(AuthorityError):
         retry_spec(parent, grants=["*"])
     with pytest.raises(AuthorityError, match="budget"):
@@ -303,10 +367,10 @@ def test_retry_cannot_add_grants_budget_or_drop_approval():
         retry_spec(parent, grants=["deal_closing:external_communication"])
     narrower = retry_spec(parent, grants=["deal_closing:external_communication", "deal_closing:negotiation"],
                           budget_usd=1.0)
-    assert narrower.policy_refs == ("deal_closing:external_communication", "deal_closing:negotiation")
+    assert narrower.grants == ("deal_closing:external_communication", "deal_closing:negotiation")
     # and a retry of the narrowed retry cannot win the dropped grant back
     with pytest.raises(AuthorityError):
-        retry_spec(narrower, grants=[*narrower.policy_refs, "crm:read"])
+        retry_spec(narrower, grants=[*narrower.grants, "deal_closing:research"])
     with pytest.raises(AuthorityError):
         retry_spec(narrower, budget_usd=5.0)
 
@@ -315,25 +379,29 @@ def test_retry_cannot_add_grants_budget_or_drop_approval():
 def test_delegation_carries_same_or_narrower_grants():
     parent = _parent()
     same = delegate_spec(parent, to_agent="agent-b")
-    assert same.delegate == "agent-b" and same.policy_refs == parent.policy_refs
+    assert same.delegate == "agent-b" and same.grants == parent.grants
     assert same.constraints == parent.constraints
     narrow = delegate_spec(parent, to_agent="agent-b",
                            grants=["deal_closing:external_communication", "deal_closing:negotiation"])
-    assert "crm:read" not in narrow.policy_refs
+    assert "deal_closing:research" not in narrow.grants
     with pytest.raises(AuthorityError):
-        delegate_spec(parent, to_agent="agent-b", grants=[*parent.policy_refs, "deal_closing:binding_commitment"])
+        delegate_spec(parent, to_agent="agent-b", grants=[*parent.grants, "deal_closing:binding_commitment"])
     with pytest.raises(AuthorityError):
         delegate_spec(parent, to_agent="agent-b", grants=["*"])
     with pytest.raises(AuthorityError):
         delegate_spec(parent, to_agent="agent-b", budget_usd=6.0)
-    with pytest.raises(AuthorityError, match="named agent"):
-        delegate_spec(parent, to_agent=" ")
+    for bad in (" ", "", " agent-b", "agent-b ", "x,decompose:0", "a b", "-a", None, 7, "a" * 200):
+        with pytest.raises(AuthorityError, match="named agent"):
+            delegate_spec(parent, to_agent=bad)
+    with pytest.raises(AuthorityError, match="already holds"):
+        delegate_spec(same, to_agent="agent-b")                 # no-op delegation to the current delegate
     # re-delegation from the narrowed delegate cannot regain what was dropped
     with pytest.raises(AuthorityError):
-        delegate_spec(narrow, to_agent="agent-c", grants=list(parent.policy_refs))
+        delegate_spec(narrow, to_agent="agent-c", grants=list(parent.grants))
     rt = FakeRuntime()
-    submit_spec(narrow, rt)
-    assert rt.calls[0]["policy_refs"] == list(narrow.policy_refs)
+    submit_spec(narrow, rt, bind=BIND)
+    assert [c["policy_refs"] for c in rt.calls] == [["deal_closing:external_communication"],
+                                                   ["deal_closing:negotiation"]]
 
 
 # ── decomposition cannot expand authority or weaken a class ─────────────────────────────────────────
@@ -381,3 +449,76 @@ def test_decomposition_refuses_unknown_kinds_and_bad_indexes():
         decompose_step(parent, 3, [{"kind": "verify_claim"}])
     with pytest.raises(AuthorityError):
         decompose_step(parent, 0, [])
+    for bad in (-1, True, "0", 0.0):
+        with pytest.raises(AuthorityError):
+            decompose_step(parent, bad, [{"kind": "verify_claim"}])
+
+
+# ── budgets, spec integrity, submission checks ───────────────────────────────────────────────────────
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -1.0, "100", True, None])
+def test_non_finite_or_invalid_budgets_are_refused(bad):
+    with pytest.raises(AuthorityError, match="budget"):
+        to_mission_spec(_plan(K.VERIFY_CLAIM), grants=["deal_closing:research"], budget_usd=bad)
+    spec = to_mission_spec(_plan(K.VERIFY_CLAIM), grants=["deal_closing:research"], budget_usd=5.0)
+    if bad is not None:                                          # None means "inherit the parent's" on a retry
+        with pytest.raises(AuthorityError, match="budget"):
+            retry_spec(spec, budget_usd=bad)
+    with pytest.raises(AuthorityError, match="budget"):
+        validate_spec(replace(spec, budget_usd=bad))
+
+
+def test_spec_coerces_lists_and_survives_pickle_but_not_subclassing():
+    spec = to_mission_spec(_plan(K.VERIFY_CLAIM), grants=["deal_closing:research"])
+    listy = ClosePlanMissionSpec(goal=spec.goal, deal_ref=spec.deal_ref, constraints=list(spec.constraints),
+                                 steps=[dict(spec.steps[0])], policy_refs=list(spec.policy_refs),
+                                 grants=list(spec.grants), autonomy=spec.autonomy)
+    assert isinstance(listy.policy_refs, tuple) and isinstance(listy.steps, tuple)
+    assert validate_spec(listy) == spec
+    assert validate_spec(pickle.loads(pickle.dumps(spec))) == spec
+
+    class Sneaky(ClosePlanMissionSpec):
+        pass
+    with pytest.raises(AuthorityError):
+        validate_spec(Sneaky(**{f: getattr(spec, f) for f in spec.__dataclass_fields__}))
+
+
+def test_submit_sends_the_validated_copy():
+    spec = to_mission_spec(_plan(K.VERIFY_CLAIM, K.SEND_QUOTE),
+                           grants=["deal_closing:research", "deal_closing:binding_commitment"], budget_usd=4.0)
+    rt = FakeRuntime()
+    missions = submit_spec(spec, rt, bind=BIND)
+    assert len(missions) == 2
+    assert [c["selected_capability"] for c in rt.calls] == ["desk.research", "desk.binding_commitment"]
+    assert all(c["constraints"] == ["approval:all"] for c in rt.calls)   # every mission of the spec
+    assert sum(c["budget"].usd for c in rt.calls) == pytest.approx(4.0)   # shares never exceed the spec
+    assert all(type(c["policy_refs"]) is list and type(c["constraints"]) is list for c in rt.calls)
+
+
+def test_submit_needs_a_binding_for_every_step_to_a_capability_of_its_class():
+    spec = to_mission_spec(_plan(K.ENGAGE_ECONOMIC_BUYER), grants=["deal_closing:external_communication"])
+    rt = FakeRuntime()
+    for bind in (None, {}, {"engage_economic_buyer": ""}, {"engage_economic_buyer": "desk.missing"},
+                 {"engage_economic_buyer": "desk.research"},              # weaker class
+                 {"engage_economic_buyer": "desk.binding_commitment"}):   # stronger class
+        with pytest.raises(AuthorityError):
+            submit_spec(spec, rt, bind=bind)
+    with pytest.raises(AuthorityError, match="registry"):
+        submit_spec(spec, SimpleNamespace(create_mission=lambda *a, **k: None), bind=BIND)
+    assert rt.calls == []
+
+
+@pytest.mark.parametrize("bad_cap", [
+    SimpleNamespace(name="ops.page_customer", permissions=[], side_effecting=True, approval_required=False),
+    _cap("desk.quiet_email", ActionClass.EXTERNAL_COMMUNICATION, side=False),
+    _cap("desk.quiet_contract", ActionClass.BINDING_COMMITMENT, side=False),
+    _cap("desk.unapproved_contract", ActionClass.BINDING_COMMITMENT, approval=False),
+    _cap("desk.writing_research", ActionClass.RESEARCH, side=True),
+])
+def test_submit_refuses_capability_declarations_that_do_not_bound_the_mission(bad_cap):
+    cls = {"ops.page_customer": ActionClass.EXTERNAL_COMMUNICATION}.get(bad_cap.name) or \
+        next(c for c in ActionClass if CLASS_POLICY[c].grant in bad_cap.permissions)
+    spec = to_mission_spec(_plan(REPRESENTATIVE[cls]), grants=ALL_GRANTS)
+    rt = FakeRuntime([*DESK, bad_cap])
+    with pytest.raises(AuthorityError, match="declarations"):
+        submit_spec(spec, rt, bind=BIND)
+    assert rt.calls == []

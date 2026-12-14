@@ -20,10 +20,10 @@ even if someone mis-lists it, because its risk tier fails the bound.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict, FrozenSet, Optional, Tuple
+from typing import Dict, FrozenSet, Iterable, Optional, Tuple
 
 from ..agent_gateway.contracts import RiskTier
-from .authority import UnknownActionClass, classify, policy_for
+from .authority import AuthorityError, UnknownActionClass, classify, policy_for, validate_grants
 from .autonomy import ActionDisposition, AutonomyLevel, disposition
 from .blockers import InterventionKind
 from .candidates import CandidateAction
@@ -31,10 +31,11 @@ from .candidates import CandidateAction
 _K = InterventionKind
 
 # The only kinds ever eligible for unattended execution: research and internal drafting. External comms
-# (including discovery conversations, criteria confirmation and the mutual plan agreed with the buyer), pricing,
-# legal, contracts and signatures are deliberately excluded regardless of bounds.
+# (including discovery conversations, stakeholder identification, decision-process mapping, criteria confirmation
+# and the mutual plan agreed with the buyer), pricing, legal, contracts and signatures are deliberately excluded
+# regardless of bounds.
 DEFAULT_ALLOWED: FrozenSet[InterventionKind] = frozenset({
-    _K.VERIFY_CLAIM, _K.IDENTIFY_STAKEHOLDER, _K.MAP_DECISION_PROCESS, _K.ESCALATE,
+    _K.VERIFY_CLAIM, _K.ESCALATE,
 })
 
 
@@ -87,11 +88,23 @@ class AutomationGovernor:
             return AutomationDecision(False, "per-deal automation cap reached for the window")
         return AutomationDecision(True, f"{action.kind.value} within bounds")
 
-    def authorize(self, action: CandidateAction, *,
+    def authorize(self, action: CandidateAction, *, grants: Optional[Iterable[str]],
                   autonomy: AutonomyLevel = AutonomyLevel.POLICY_AUTHORIZED) -> AutomationDecision:
-        """Decide whether this action may auto-run now, and if so consume a slot. Automation applies only at
-        POLICY_AUTHORIZED and only where the autonomy disposition was already EXECUTE — it never escalates a
-        gated action. A pass increments the window counters; a deny changes no state."""
+        """Decide whether this action may auto-run now, and if so consume a slot. ``grants`` are required: the
+        action's class grant (``deal_closing:research`` / ``deal_closing:drafting``) must be among them.
+        Automation applies only at POLICY_AUTHORIZED and only where the autonomy disposition was already
+        EXECUTE — it never escalates a gated action. A pass increments the window counters; a deny changes no
+        state."""
+        try:
+            granted = validate_grants(grants)
+        except AuthorityError as e:
+            return AutomationDecision(False, str(e))
+        try:
+            needed = policy_for(classify(action.kind)).grant
+        except UnknownActionClass as e:
+            return AutomationDecision(False, str(e))
+        if needed not in granted:
+            return AutomationDecision(False, f"automation needs the explicit grant {needed!r}")
         if autonomy < AutonomyLevel.POLICY_AUTHORIZED:
             return AutomationDecision(False, "bounded automation applies only at POLICY_AUTHORIZED")
         if disposition(autonomy, action.authority()) is not ActionDisposition.EXECUTE:

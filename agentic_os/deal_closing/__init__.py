@@ -28,8 +28,8 @@ from .blockers import Blocker, BlockerType, InterventionKind, infer_blockers
 from .hypotheses import ClosingHypothesis, hypothesis_for, plan_hypotheses
 from .autonomy import ActionDisposition, AutonomyLevel, disposition, risk_tier_for
 from .authority import (
-    CLASS_POLICY, ActionClass, ApprovalScope, AuthorityError, ClassPolicy, UnknownActionClass, classify,
-    validate_grants,
+    CLASS_PERMISSIONS, CLASS_POLICY, ActionClass, ApprovalScope, AuthorityError, ClassPolicy, UnknownActionClass,
+    capability_problems, classify, permissions_for, validate_grants,
 )
 from .candidates import (
     CandidateAction, ScoredAction, best_action, candidates_from_hypothesis, no_action, score_actions,
@@ -66,7 +66,7 @@ __all__ = [
     "ClosePlanMissionSpec", "to_mission_spec", "handoff",
     "validate_spec", "retry_spec", "delegate_spec", "decompose_step", "submit_spec",
     "ActionClass", "ApprovalScope", "ClassPolicy", "CLASS_POLICY", "AuthorityError", "UnknownActionClass",
-    "classify", "validate_grants",
+    "classify", "validate_grants", "CLASS_PERMISSIONS", "permissions_for", "capability_problems",
     "AttributionRung", "ClosingInterventionOutcome", "classify_rung", "attribution_strength",
     "ClosingPriors", "calibrate", "apply_priors", "InterventionLedger",
     "LabeledDeal", "DealEvaluation", "PilotScorecard", "evaluate_deal", "run_pilot", "render_scorecard",

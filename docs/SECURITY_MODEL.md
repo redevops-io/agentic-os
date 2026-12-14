@@ -907,42 +907,76 @@ spawner.close(child.child_id)          # or revoke(child_id, actor=..., reason=.
 
 ## Deal closing: action classes and explicit grants
 
-The deal-closing plane (`agentic_os/deal_closing/`) hands a Close Plan to the Mission Runtime as a spec
-(`to_mission_spec`, `handoff`). It holds no implicit authority: before this change a handoff without grants
-became `policy_refs=["*"]`; now `grants` is a required argument, and `None`, a bare string, any wildcard
-(`*`, `deal_closing:*`, `crm:*`), an empty or padded entry and an unknown `deal_closing:` token are refused.
+The deal-closing plane (`agentic_os/deal_closing/`) turns a Close Plan into a spec (`to_mission_spec`) and the
+spec into missions (`submit_spec`, `handoff`). It holds no implicit authority. Before this change a handoff
+without grants became `policy_refs=["*"]`. Now `grants` is a required argument, and the only grants are the five
+class tokens below. These are refused:
+
+- `None`, a bare string and a mapping;
+- any other permission string;
+- any entry that is not exactly a class token after NFKC normalisation and case folding (refused, not repaired);
+- glob characters (`*`, `?`, `[`) and lookalike asterisks;
+- a bare `deal_closing`.
 
 Every action belongs to exactly one class (`agentic_os/deal_closing/authority.py`). An intervention kind with no
-class is refused, never treated as research; `no_action` has no class and never crosses.
+class is refused, never treated as research. `no_action` has no class and never crosses.
 
-| Class | Kinds | Grant (explicit) | Approval constraint | Unattended |
+| Class | Kinds | Grant and capability permission | Approval constraint | Unattended |
 |---|---|---|---|---|
-| research | verify_claim, resolve_conflict, identify_stakeholder | `deal_closing:research` | none of its own (the autonomy level's applies) | allowed |
-| drafting | map_decision_process, escalate | `deal_closing:drafting` | none of its own (the autonomy level's applies) | allowed |
-| external_communication | qualify_discovery, clarify_criteria, prepare_mutual_plan, engage_economic_buyer, strengthen_champion, competitive_differentiation, request_technical_validation, request_security_review, confirm_budget | `deal_closing:external_communication` | `approval:side_effecting` | never |
+| research | verify_claim, resolve_conflict | `deal_closing:research` | none of its own (the autonomy level's applies) | allowed |
+| drafting | escalate | `deal_closing:drafting` | none of its own (the autonomy level's applies) | allowed |
+| external_communication | identify_stakeholder, map_decision_process, qualify_discovery, clarify_criteria, prepare_mutual_plan, engage_economic_buyer, strengthen_champion, competitive_differentiation, request_technical_validation, request_security_review, confirm_budget | `deal_closing:external_communication` | `approval:side_effecting` | never |
 | negotiation | engage_procurement, follow_up_quote, advance_legal_review | `deal_closing:negotiation` | `approval:side_effecting` | never |
 | binding_commitment | agree_pricing, send_quote, send_contract, advance_signature | `deal_closing:binding_commitment` | `approval:all` | never |
 
-- A step crosses only if the caller granted its class; one missing grant refuses the whole handoff. A grant for
-  one class does not imply another.
-- The mission's constraints are the stronger of the autonomy level's floor and every crossing class's floor, in
-  the runtime's `approval:<scope>` vocabulary. A plan with a binding commitment always carries `approval:all`, so
-  every node of that mission waits for a human, at every autonomy level.
-- A class that is never unattended is never dispositioned `execute`, even at `POLICY_AUTHORIZED` and even when the
-  action's risk tier was lowered with `required_authority`. Bounded automation (`AutomationGovernor`) refuses
-  those classes whatever its allow-list says; its default allow-list no longer contains `qualify_discovery`,
-  `clarify_criteria` or `prepare_mutual_plan`.
-- Retries (`retry_spec`), delegation (`delegate_spec`) and decomposition (`decompose_step`) derive a child spec
-  with at most the parent's grants and budget and at least its approval constraints; asking for more is
-  refused. A decomposed sub-step takes the stronger of its own class and the class of the step it came from; a
-  sub-step declared weaker is refused, and one that needs a class the parent was not granted is refused.
-- `submit_spec` re-checks every rule before it calls `create_mission`, so a spec edited or built by hand cannot
-  cross with more authority than it states.
+What the spec layer checks (`validate_spec`, run again on every derived spec and at submission):
 
-Limits: `approval:side_effecting` gates a node only if the runtime marks it side-effecting, so a capability that
-sends to a customer must declare `side_effecting`. The class grants are passed to the mission as `policy_refs`;
-capabilities that perform deal-closing actions should list the matching `deal_closing:<class>` permission so the
-compiler checks it as well. Tests: `tests/test_deal_closing_authority.py`.
+- every step's class grant is held, and one missing grant refuses the whole handoff;
+- the approval constraints meet every step's class floor and the autonomy level's floor;
+- `policy_refs` are exactly the permissions of the step classes (`CLASS_PERMISSIONS`), never caller text;
+- budgets are finite and not negative;
+- retries (`retry_spec`), delegation (`delegate_spec`, to a well-formed agent name other than the current
+  delegate) and decomposition (`decompose_step`) hold at most the parent's grants and budget and at least its
+  approval constraints;
+- a decomposed sub-step takes at least the class of the step it came from.
+
+What the Mission Runtime enforces for each mission `submit_spec` creates:
+
+- **One mission per step, bound to one capability.** `submit_spec(spec, runtime, bind=...)` maps each step kind
+  to a capability and creates the mission with `selected_capability` and `bind_selected`. The runtime plans that
+  capability and nothing else; the goal text is not planned from.
+- **Scoping by class permission.** The mission's `policy_refs` are the step class's permission only. The
+  runtime's stage-1 scoping refuses any capability that needs another permission, so a research mission cannot
+  plan `billing.create_subscription`, even when it is asked for by name.
+- **Approval.** The mission carries the spec's approval constraints, which are at least the strongest class floor
+  in the spec. A spec with a binding commitment gives every one of its missions `approval:all`, so nothing in it
+  runs unattended.
+- **Budget.** Each mission gets a `Budget` share, and the shares sum to the spec's budget.
+
+Checked before anything is created, against `runtime.registry` (a runtime whose registry cannot be inspected is
+refused):
+
+- the bound capability declares exactly its step's class permission;
+- its compensating (`undo`) capability does too, because the runtime resolves it outside the mission's scoping;
+- among the capabilities the mission could plan over there is no side-effecting capability without a permission,
+  no external-communication, negotiation or binding capability that is not side-effecting, no research capability
+  that is side-effecting, and no binding capability that is not `approval_required`.
+
+A capability performs a deal-closing action only if it declares its class permission. Generic permissions
+(`crm:read`, `billing:write`) are never granted to a deal-closing mission.
+
+Bounded automation (`AutomationGovernor.authorize(..., grants=...)`) needs the action's class grant and never
+runs a class that is not unattended, whatever its allow-list says. Its default allow-list is `verify_claim`
+and `escalate`.
+
+Limits:
+- The missions of one spec are independent: the runtime does not order them, and the caller runs them in step
+  order.
+- Capability declarations are checked at submission. A capability registered later is not checked, but a bound
+  mission never plans it.
+
+Tests: `tests/test_deal_closing_authority.py`, `tests/test_deal_closing_runtime_authority.py` (real
+`MissionRuntime`).
 
 ## Context integrity and the sentinel feed
 
