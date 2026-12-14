@@ -142,17 +142,23 @@ approval secret: `export AGENTIC_OS_APPROVAL_SECRET=...; agentic-os secrets push
 - `AGENTIC_OS_APPROVAL_SECRET`: must be identical on the runtime and **all** operators; restart them all. Tokens
   minted with the old value stop verifying. The deal-closing submission record is signed with a key derived from
   this secret; each record names its key. To keep that record across the rotation:
-  1. Before rotating, store the current value under `AGENTIC_OS_DEAL_CLOSING_PREVIOUS_SECRET`, where the
-     approval secret is stored (the secrets file, or the deployment's environment), on every process that
-     submits deal-closing specs.
+  1. Before rotating, store the current value under `AGENTIC_OS_DEAL_CLOSING_PREVIOUS_SECRET` on every process
+     that submits deal-closing specs. It is not a managed secret (it must never be generated, and `init`,
+     `rotate` and `push` do not handle it), so it is read from exactly two places, in this order: the secrets
+     file (`~/.config/redevops/secrets.env`, or `REDEVOPS_SECRETS_FILE`), then the process environment. The OS
+     keyring and Vault are **not** read for it: with Vault, fetch it at deploy time into the container's
+     environment, like the approval secret.
   2. Rotate `AGENTIC_OS_APPROVAL_SECRET` and restart. New records are signed with the new key; earlier ones still
      verify with the previous key. The previous secret is used for nothing else.
   3. Remove `AGENTIC_OS_DEAL_CLOSING_PREVIOUS_SECRET` once no deal spec signed with the old key is still needed,
      and restart. Missions signed with neither key are then **unknown**: the deal-closing plane refuses to submit
      or advance their steps and roots, naming the mission ids, until an operator resolves each with
      `resolve_unknown_mission(..., operator=..., reason=..., resolution="adopt" | "disregard")`.
-  A rotation without step 1 leaves the same state: nothing is re-run, and the operator resolves the missions.
+  A rotation without step 1 leaves the same state: nothing is re-run, and the operator resolves the missions
+  (adopting needs the root's original registered again, see SECURITY_MODEL.md).
   Rotate again only after step 3: one previous secret is kept, not a history.
+  **Never set the previous secret when you rotate because the old secret leaked** (or may have): whoever holds
+  it could sign records that would still verify. Skip step 1, and let an operator resolve each unknown mission.
 - `OUTREACH_BASIC_AUTH`: update every caller of the real actions; restart revenue-agent and console.
 - Windows: when a User environment variable of that name exists, `rotate` first removes it (only when it holds the
   stored value, checked by reading it back). If it holds another value, or cannot be removed, nothing is rotated and the

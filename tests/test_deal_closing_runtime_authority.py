@@ -42,7 +42,9 @@ from agentic_os.mission.demo import DEMO_POLICY, build_fleet
 from agentic_os.mission.executor import Executor, InMemoryOperatorClient
 from agentic_os.mission.fork_join import BranchSpec, ForkError, ForkSpec
 from agentic_os.mission.runtime import MissionRuntime
+from agentic_os.mission.principal import PrincipalIssuer, default_issuer
 from agentic_os.mission.store import EventStore
+from agentic_os.overlays import Principal
 from agentic_os.mission.types import Budget, CapabilityManifest, CapabilitySpec, MissionState
 
 K = InterventionKind
@@ -57,6 +59,11 @@ def _use_secrets(monkeypatch, current, previous=""):
 @pytest.fixture(autouse=True)
 def _record_secret(monkeypatch):
     _use_secrets(monkeypatch, SECRET)
+
+
+def _who(pid, tenant="", roles=("approver",)):
+    """A principal the runtime's own verifier (this process's authentication layer) accepts."""
+    return default_issuer().issue(Principal(pid, "user", tuple(roles), tenant), method="test")
 
 
 #: the runtime can restrict a mission to named capabilities (create_mission(allowed_capabilities=...))
@@ -211,8 +218,8 @@ def test_a_narrowed_delegate_reaches_the_runtime_with_only_its_classes(runtime):
     with pytest.raises(AuthorityError):                    # cannot drop a grant a step needs
         delegate_spec(parent, to_agent="agent-b", grants=["deal_closing:research"])
     child = delegate_spec(parent, to_agent="agent-b", budget_usd=1.0)
-    register_original(parent, rt)                          # the owner first; then the delegate submits
-    missions = submit_spec(child, rt, bind=BIND)
+    register_original(parent, rt, principal=_who("owner"))  # the owner first; then the delegate submits
+    missions = submit_spec(child, rt, bind=BIND, principal=_who("agent-b"))
     assert [m.policy_refs for m in missions] == [["deal_closing:research"],
                                                  ["deal_closing:external_communication"]]
     assert sum(m.budget.usd for m in missions) == pytest.approx(1.0)
@@ -425,7 +432,8 @@ def _disregard(rt, *missions):
     for m in missions:
         if m.state not in (MissionState.SUCCEEDED, MissionState.FAILED, MissionState.CANCELLED):
             rt.cancel_mission(m.id, reason="test: not a run of the deal-closing plane")
-        resolve_unknown_mission(rt, m.id, operator="ops.alice", reason="checked: not ours", resolution="disregard")
+        resolve_unknown_mission(rt, m.id, operator=_who("ops.alice"), reason="checked: not ours",
+                                resolution="disregard")
 
 
 NEG_BIND = ["deal_closing:negotiation", "deal_closing:binding_commitment"]
@@ -464,7 +472,7 @@ def test_r1_q2_a_forged_mission_in_flight_blocks_until_cancelled_and_disregarded
     with pytest.raises(AuthorityError, match=f"{f.id}.*resolve_unknown_mission"):
         submit_spec(spec, rt, bind=BIND)
     with pytest.raises(AuthorityError, match="cancel it"):
-        resolve_unknown_mission(rt, f.id, operator="ops.alice", reason="r", resolution="disregard")
+        resolve_unknown_mission(rt, f.id, operator=_who("ops.alice"), reason="r", resolution="disregard")
     _disregard(rt, f)
     assert len(submit_spec(spec, rt, bind=BIND)) == 1
 
@@ -510,40 +518,59 @@ def test_r3_r3b_a_rotation_without_the_previous_secret_re_runs_nothing(runtime, 
 
 
 @needs_restriction
-def test_r4_a_principal_cannot_opt_out_of_its_tenants_record(runtime):
+def test_r4_f2_a_caller_cannot_opt_out_of_its_tenants_record(runtime):
     rt, client = runtime
-    acme = SimpleNamespace(id="u-1", tenant="acme")
+    acme = _who("u-1", "acme")
     spec = to_mission_spec(_plan(K.VERIFY_CLAIM), grants=["deal_closing:research"], budget_usd=1.0)
     (m,) = submit_spec(spec, rt, bind=BIND, principal=acme)
-    assert rt.repo.created(m.id)["tenant"] == "acme"
+    assert rt.repo.created(m.id)["tenant"] == "acme" and rt.repo.created(m.id)["principal"] == "u-1"
     _run_through(rt, m)
     with pytest.raises(AuthorityError, match="not the principal's tenant"):
         submit_spec(spec, rt, bind=BIND, principal=acme, tenant="t2")
+    for t in ("t2", "t3", "t4"):                                          # no principal: only tenant ""
+        with pytest.raises(AuthorityError, match="needs a verified principal"):
+            submit_spec(spec, rt, bind=BIND, tenant=t)
+    for fake in (Principal("u-1", "user", ("approver",), "t3"), Principal("root", "user", ("admin",), "*"),
+                 SimpleNamespace(id="u-1", tenant="t4"),
+                 PrincipalIssuer("another").issue(Principal("u-1", "user", ("approver",), "t4"), method="x")):
+        with pytest.raises(AuthorityError, match="not authenticated"):
+            submit_spec(spec, rt, bind=BIND, principal=fake)
     with pytest.raises(AuthorityError, match="already submitted"):
         submit_spec(spec, rt, bind=BIND, principal=acme)
-    assert [c for c, _ in client.calls] == ["desk.verify_claim"]
+    assert [c for c, _ in client.calls] == ["desk.verify_claim"] and len(rt._missions) == 1
 
 
 @needs_restriction
-def test_r5_a_delegate_cannot_submit_first_and_invent_the_original(runtime):
+def test_r5_f1_a_delegate_cannot_invent_the_original(runtime):
     rt, client = runtime
+    owner, mallory = _who("owner"), _who("mallory")
     real = to_mission_spec(_plan(K.VERIFY_CLAIM, autonomy=AutonomyLevel.PREPARE), grants=["deal_closing:research"],
                            budget_usd=1.0)
     fake = validate_spec(dataclasses.replace(to_mission_spec(_plan(K.VERIFY_CLAIM), grants=["deal_closing:research"],
                                                              budget_usd=100.0), goal=real.goal))
-    with pytest.raises(AuthorityError, match="register_original"):
-        submit_spec(delegate_spec(fake, to_agent="mallory"), rt, bind=BIND)
+    with pytest.raises(AuthorityError, match="register_original"):        # R5: submitted first
+        submit_spec(delegate_spec(fake, to_agent="mallory"), rt, bind=BIND, principal=mallory)
     assert rt._missions == {}
-    register_original(real, rt)
-    (reg,) = rt._missions.values()
-    assert reg.state is MissionState.CANCELLED and reg.policy_refs == [] and _capabilities(rt, reg) == []
+    # F1: the delegate registers a fabricated original itself, then submits from it
+    register_original(fake, rt, principal=mallory)
+    with pytest.raises(AuthorityError, match="other than the delegates"):
+        submit_spec(delegate_spec(fake, to_agent="mallory"), rt, bind=BIND, principal=mallory)
+    assert client.calls == []
+    # the owner's hand-off registers the original before the delegate holds the spec
+    rt2 = _same_fleet_runtime(rt, client, EventStore())
+    child = delegate_spec(real, to_agent="mallory", runtime=rt2, principal=owner)
+    (reg,) = rt2._missions.values()
+    assert reg.state is MissionState.CANCELLED and reg.policy_refs == [] and _capabilities(rt2, reg) == []
+    assert rt2.repo.created(reg.id)["principal"] == "owner"
     with pytest.raises(AuthorityError, match="different original"):
-        submit_spec(delegate_spec(fake, to_agent="mallory"), rt, bind=BIND)
-    (m,) = submit_spec(delegate_spec(real, to_agent="bob"), rt, bind=BIND)
+        register_original(fake, rt2, principal=mallory)
+    with pytest.raises(AuthorityError, match="different original"):
+        submit_spec(delegate_spec(fake, to_agent="mallory"), rt2, bind=BIND, principal=mallory)
+    (m,) = submit_spec(child, rt2, bind=BIND, principal=mallory)
     assert m.constraints == list(real.constraints) and m.budget.usd == pytest.approx(1.0)
-    second = _same_fleet_runtime(rt, client, rt.store)                     # the registration is in the log
+    second = _same_fleet_runtime(rt2, client, rt2.store)                  # the registration is in the log
     with pytest.raises(AuthorityError, match="different original"):
-        submit_spec(retry_spec(fake), second, bind=BIND)
+        submit_spec(retry_spec(fake), second, bind=BIND, principal=owner)
 
 
 @needs_restriction

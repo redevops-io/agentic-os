@@ -27,7 +27,9 @@ from agentic_os.deal_closing import (
 )
 from agentic_os.deal_closing.close_plan import ClosePlanMissionSpec
 from agentic_os.deal_closing import close_plan as close_plan_module
+from agentic_os.mission.principal import PrincipalIssuer
 from agentic_os.mission.types import Budget
+from agentic_os.overlays import Principal
 
 #: the deployment's approval secret in these tests; it reaches the plane only through its private hook
 SECRET = "test-deal-closing-record-secret"
@@ -41,6 +43,19 @@ def _use_secrets(monkeypatch, current, previous=""):
 @pytest.fixture(autouse=True)
 def _record_secret(monkeypatch):
     _use_secrets(monkeypatch, SECRET)
+
+
+#: the runtime's principal verifier in these tests (the authentication layer that issued every principal below)
+ISSUER = PrincipalIssuer("deal-closing-tests")
+
+
+def _who(pid, tenant="", roles=("approver",)):
+    """A principal the runtime's verifier accepts."""
+    return ISSUER.issue(Principal(pid, "user", tuple(roles), tenant), method="test")
+
+
+OWNER = _who("owner")
+OPS = _who("ops.alice")
 
 from agentic_os.deal_closing.authority import approval_scope_of, gate_disposition
 from agentic_os.deal_closing.candidates import CandidateAction
@@ -131,6 +146,9 @@ class FakeRuntime:
         self.repo = FakeRepo(self)
         self._missions = {}
 
+    def principal_verifier(self):
+        return ISSUER
+
     def create_mission(self, goal, *, allowed_capabilities=None, **kw):
         self.calls.append({"goal": goal, "allowed_capabilities": allowed_capabilities, **kw})
         mid = f"m{len(self.store.created) + 1}"
@@ -140,6 +158,7 @@ class FakeRuntime:
         self.store.created[mid] = {           # what MissionCreated records
             "goal": goal, "template": kw.get("template"), "budget": {"usd": kw["budget"].usd},
             "tenant": kw.get("tenant") or None, "policy_refs": list(kw.get("policy_refs") or []),
+            "principal": getattr(kw.get("principal"), "id", kw.get("principal")) or None,
             "constraints": list(kw.get("constraints") or []),
             "selected_capability": kw.get("selected_capability", ""), "bind_selected": bool(kw.get("bind_selected")),
             **({"allowed_capabilities": list(allowed_capabilities)} if allowed_capabilities else {})}
@@ -467,8 +486,8 @@ def test_delegation_carries_same_or_narrower_grants():
     with pytest.raises(AuthorityError):
         delegate_spec(narrow, to_agent="agent-c", grants=list(parent.grants))
     rt = FakeRuntime()
-    register_original(parent, rt)                               # a delegate submits only after the owner
-    submit_spec(narrow, rt, bind=BIND)
+    register_original(parent, rt, principal=OWNER)              # a delegate submits only after the owner
+    submit_spec(narrow, rt, bind=BIND, principal=_who("agent-b"))
     assert [c["policy_refs"] for c in rt.calls[1:]] == [["deal_closing:external_communication"],
                                                        ["deal_closing:negotiation"]]
 
@@ -729,13 +748,13 @@ def test_budget_across_the_original_retries_and_derived_specs_never_exceeds_the_
     rt = FakeRuntime()
     with pytest.raises(AuthorityError, match="budget"):
         submit_spec(spec, rt, bind=BIND, allot_usd=0)
-    missions = submit_spec(spec, rt, bind=BIND, allot_usd=0.4)
+    missions = submit_spec(spec, rt, bind=BIND, allot_usd=0.4, principal=OWNER)
     for attempt in range(6):
         for m in missions:
             m.state = "failed"
         spec = retry_spec(spec) if attempt % 2 == 0 else delegate_spec(spec, to_agent=f"agent-{attempt}")
         try:
-            missions = submit_spec(spec, rt, bind=BIND)
+            missions = submit_spec(spec, rt, bind=BIND, principal=_who(spec.delegate) if spec.delegate else OWNER)
         except AuthorityError as exc:
             assert "budget" in str(exc)
             break
@@ -872,7 +891,7 @@ def test_p6_a_spec_changed_after_submission_cannot_advance():
     original = _legal_contract()
     spec = retry_spec(original)
     rt = FakeRuntime()
-    register_original(original, rt)
+    register_original(original, rt, principal=OWNER)
     (legal,) = submit_spec(spec, rt, bind=BIND)
     dict.__setitem__(spec.steps[1], "depends_on", ())             # bypass the read-only steps
     with pytest.raises(AuthorityError):
@@ -957,10 +976,10 @@ def _forge(rt, deal, kind, target, *, key="not-the-secret", root="dcs_" + "a" * 
     return m
 
 
-def _disregard(rt, *missions, tenant=""):
+def _disregard(rt, *missions):
     for m in missions:
-        resolve_unknown_mission(rt, m.id, operator="ops.alice", reason="not made by the deal-closing plane",
-                                resolution="disregard", tenant=tenant)
+        resolve_unknown_mission(rt, m.id, operator=OPS, reason="not made by the deal-closing plane",
+                                resolution="disregard")
 
 
 def test_q7_q9_another_tenants_or_an_unbound_mission_is_ignored():
@@ -1028,7 +1047,7 @@ def test_q3_a_forged_cap_under_the_root_blocks_it_and_once_resolved_spends_nothi
     with pytest.raises(AuthorityError, match="resolve_unknown_mission"):
         submit_spec(spec, rt, bind=BIND)
     with pytest.raises(AuthorityError, match="cannot be adopted"):
-        resolve_unknown_mission(rt, huge.id, operator="ops.alice", reason="r", resolution="adopt")
+        resolve_unknown_mission(rt, huge.id, operator=OPS, reason="r", resolution="adopt")
     for m in (small, huge):
         rt.cancel_mission(m.id)
     _disregard(rt, small, huge)
@@ -1055,38 +1074,50 @@ def test_q4_the_first_submission_fixes_the_original_every_later_spec_must_carry(
     assert fake.root == real.root and fake.constraints != real.constraints
     # Q4b / R6: the real original first; a retry of a fabricated, weaker original is refused
     rt = FakeRuntime()
-    (m,) = submit_spec(real, rt, bind=BIND, allot_usd=0.5)
+    (m,) = submit_spec(real, rt, bind=BIND, allot_usd=0.5, principal=OWNER)
     m.state = "failed"
-    for derived in (retry_spec(fake), delegate_spec(fake, to_agent="mallory")):
-        with pytest.raises(AuthorityError, match="different original"):
-            submit_spec(derived, rt, bind=BIND)
-    (again,) = submit_spec(retry_spec(real), rt, bind=BIND)
+    with pytest.raises(AuthorityError, match="different original"):
+        submit_spec(retry_spec(fake), rt, bind=BIND, principal=OWNER)
+    with pytest.raises(AuthorityError, match="different original"):
+        submit_spec(delegate_spec(fake, to_agent="mallory"), rt, bind=BIND, principal=_who("mallory"))
+    (again,) = submit_spec(retry_spec(real), rt, bind=BIND, principal=OWNER)
     assert rt.calls[-1]["constraints"] == list(real.constraints)
 
 
-def test_s2_r5_a_derived_spec_cannot_be_submitted_first_and_so_cannot_invent_the_original():
+def _real_and_fake():
     real = to_mission_spec(_plan(K.VERIFY_CLAIM, autonomy=AutonomyLevel.PREPARE), grants=ALL_GRANTS, budget_usd=1.0)
     fake = validate_spec(replace(to_mission_spec(_plan(K.VERIFY_CLAIM), grants=ALL_GRANTS, budget_usd=100.0),
                                  goal=real.goal))
+    assert fake.root == real.root and fake.constraints != real.constraints
+    return real, fake
+
+
+MALLORY, BOB = _who("mallory"), _who("bob")
+
+
+def test_s2_r5_a_derived_spec_cannot_be_submitted_first_and_so_cannot_invent_the_original():
+    real, fake = _real_and_fake()
     rt = FakeRuntime()
-    for derived in (delegate_spec(fake, to_agent="mallory"), retry_spec(fake), delegate_spec(real, to_agent="bob")):
+    for derived, who in ((delegate_spec(fake, to_agent="mallory"), MALLORY), (retry_spec(fake), MALLORY),
+                         (delegate_spec(real, to_agent="bob"), BOB)):
         with pytest.raises(AuthorityError, match="register_original"):
-            submit_spec(derived, rt, bind=BIND)
+            submit_spec(derived, rt, bind=BIND, principal=who)
     assert rt.calls == []
     # the owner registers the original: one record, no work, nothing a capability could run
-    register_original(real, rt)
+    register_original(real, rt, principal=OWNER)
     (reg,) = rt.calls
     assert reg["policy_refs"] == [] and reg["constraints"] == ["approval:all"] and "selected_capability" not in reg
+    assert rt.store.created["m1"]["principal"] == "owner"
     assert rt.cancelled == [("m1", "deal closing: a registration record only; it does no work")]
-    register_original(real, rt)                                    # the same original again: nothing new
+    register_original(real, rt, principal=OWNER)                   # the same original again: nothing new
     assert len(rt.calls) == 1
     with pytest.raises(AuthorityError, match="different original"):
-        register_original(fake, rt)
+        register_original(fake, rt, principal=MALLORY)
     with pytest.raises(AuthorityError, match="only an original"):
-        register_original(retry_spec(real), rt)
+        register_original(retry_spec(real), rt, principal=OWNER)
     with pytest.raises(AuthorityError, match="different original"):
-        submit_spec(delegate_spec(fake, to_agent="mallory"), rt, bind=BIND)
-    (m,) = submit_spec(delegate_spec(real, to_agent="bob"), rt, bind=BIND)
+        submit_spec(delegate_spec(fake, to_agent="mallory"), rt, bind=BIND, principal=MALLORY)
+    (m,) = submit_spec(delegate_spec(real, to_agent="bob"), rt, bind=BIND, principal=BOB)
     assert rt.calls[-1]["constraints"] == list(real.constraints) and rt.calls[-1]["budget"].usd == 1.0
     assert ledger_for(rt).spent(real.root) == pytest.approx(1.0)        # the registration spends nothing
 
@@ -1094,11 +1125,57 @@ def test_s2_r5_a_derived_spec_cannot_be_submitted_first_and_so_cannot_invent_the
 def test_s2_submitting_the_original_registers_it():
     real = to_mission_spec(_plan(K.VERIFY_CLAIM), grants=ALL_GRANTS, budget_usd=1.0)
     rt = FakeRuntime()
-    (m,) = submit_spec(real, rt, bind=BIND, allot_usd=0.5)
-    register_original(real, rt)                                    # already recorded by the submission
+    (m,) = submit_spec(real, rt, bind=BIND, allot_usd=0.5, principal=OWNER)
+    register_original(real, rt, principal=OWNER)                   # already recorded by the submission
     assert len(rt.calls) == 1
     m.state = "failed"
-    assert len(submit_spec(delegate_spec(real, to_agent="bob"), rt, bind=BIND)) == 1
+    assert len(submit_spec(delegate_spec(real, to_agent="bob"), rt, bind=BIND, principal=BOB)) == 1
+
+
+def test_f1_a_delegate_cannot_register_an_original_of_its_own_and_submit_from_it():
+    real, fake = _real_and_fake()
+    # the review's F1: no hand-off yet; the delegate registers a fabricated original itself
+    rt = FakeRuntime()
+    register_original(fake, rt, principal=MALLORY)
+    with pytest.raises(AuthorityError, match="other than the delegates"):
+        submit_spec(delegate_spec(fake, to_agent="mallory"), rt, bind=BIND, principal=MALLORY)
+    with pytest.raises(AuthorityError, match="submitted by that delegate"):       # nor in someone else's name
+        submit_spec(delegate_spec(fake, to_agent="eve"), rt, bind=BIND, principal=MALLORY)
+    assert len(rt.calls) == 1                                      # only mallory's registration
+    # the owner's hand-off registers the original first, so the fabricated one is refused
+    rt = FakeRuntime()
+    child = delegate_spec(real, to_agent="mallory", runtime=rt, principal=OWNER)
+    assert rt.store.created["m1"]["principal"] == "owner"
+    with pytest.raises(AuthorityError, match="different original"):
+        register_original(fake, rt, principal=MALLORY)
+    with pytest.raises(AuthorityError, match="different original"):
+        submit_spec(delegate_spec(fake, to_agent="mallory"), rt, bind=BIND, principal=MALLORY)
+    with pytest.raises(AuthorityError, match="submitted by that delegate"):
+        submit_spec(child, rt, bind=BIND, principal=OWNER)
+    with pytest.raises(AuthorityError, match="submitted by that delegate"):
+        submit_spec(child, rt, bind=BIND)
+    (m,) = submit_spec(child, rt, bind=BIND, principal=MALLORY)
+    assert rt.calls[-1]["constraints"] == ["approval:all"] and rt.calls[-1]["budget"].usd == 1.0
+
+
+def test_f1_the_hand_off_needs_the_owners_verified_principal():
+    real, _fake = _real_and_fake()
+    rt = FakeRuntime()
+    unverified = (None, Principal("owner", "user", ("approver",), ""), SimpleNamespace(id="owner", tenant=""),
+                  PrincipalIssuer("another-issuer").issue(Principal("owner", "user", ("approver",), ""), method="x"))
+    for bad in (*unverified, MALLORY):                             # the delegate itself is not the owner either
+        with pytest.raises(AuthorityError):
+            delegate_spec(real, to_agent="mallory", runtime=rt, principal=bad)
+    for bad in unverified:
+        with pytest.raises(AuthorityError):
+            register_original(real, rt, principal=bad)
+    assert rt.calls == []
+    # an original submitted without a principal names no owner, so nothing can be delegated from it
+    (m,) = submit_spec(real, rt, bind=BIND, allot_usd=0.5)
+    m.state = "failed"
+    with pytest.raises(AuthorityError, match="other than the delegates"):
+        submit_spec(delegate_spec(real, to_agent="bob"), rt, bind=BIND, principal=BOB)
+    assert len(submit_spec(retry_spec(real), rt, bind=BIND)) == 1   # the owner's own retry is still accepted
 
 
 def test_q5_an_origin_must_itself_be_an_original():
@@ -1132,12 +1209,13 @@ def test_a_copy_of_a_signed_mission_is_not_a_second_run():
 def test_the_record_is_scoped_by_tenant():
     spec = to_mission_spec(_plan(K.VERIFY_CLAIM), grants=ALL_GRANTS)
     rt = FakeRuntime()
-    (a,) = submit_spec(spec, rt, bind=BIND, tenant="acme")
+    acme, globex = _who("u1", "acme"), _who("u2", "globex")
+    (a,) = submit_spec(spec, rt, bind=BIND, principal=acme)
     a.state = "succeeded"
-    (b,) = submit_spec(spec, rt, bind=BIND, tenant="globex")       # another tenant's deal "d1" is its own
+    (b,) = submit_spec(spec, rt, bind=BIND, principal=globex)      # another tenant's deal "d1" is its own
     assert rt.calls[-1]["tenant"] == "globex"
     with pytest.raises(AuthorityError, match="already submitted"):
-        submit_spec(spec, rt, bind=BIND, tenant="acme")
+        submit_spec(spec, rt, bind=BIND, principal=acme)
 
 
 def test_n3_only_this_roots_unstarted_runs_are_cancelled():
@@ -1156,7 +1234,7 @@ def test_without_a_signing_secret_nothing_is_submitted(monkeypatch, tmp_path):
     monkeypatch.setenv("REDEVOPS_SECRETS_FILE", str(tmp_path / "absent.env"))
     spec = to_mission_spec(_plan(K.VERIFY_CLAIM), grants=ALL_GRANTS)
     rt = FakeRuntime()
-    for call in (lambda: submit_spec(spec, rt, bind=BIND), lambda: register_original(spec, rt),
+    for call in (lambda: submit_spec(spec, rt, bind=BIND), lambda: register_original(spec, rt, principal=OWNER),
                  lambda: ledger_for(rt)):
         with pytest.raises(AuthorityError, match="AGENTIC_OS_APPROVAL_SECRET"):
             call()
@@ -1226,13 +1304,17 @@ def test_s1_an_operator_can_adopt_a_run_the_old_key_signed(monkeypatch):
     (m,) = submit_spec(spec, rt, bind=BIND, allot_usd=0.5)
     m.state = "succeeded"
     _use_secrets(monkeypatch, "rotated-secret")
-    resolve_unknown_mission(rt, m.id, operator="ops.alice", reason="ours, signed before the rotation",
+    with pytest.raises(AuthorityError, match="no registered original"):    # its registration is unread too
+        resolve_unknown_mission(rt, m.id, operator=OPS, reason="ours, signed before the rotation",
+                                resolution="adopt")
+    register_original(spec, rt, principal=OWNER)                   # the owner records the original again
+    resolve_unknown_mission(rt, m.id, operator=OPS, reason="ours, signed before the rotation",
                             resolution="adopt")
     led = ledger_for(rt)
     assert led.unknown == () and led.spent(spec.root) == pytest.approx(0.5) and led.submitted(spec)
     assert submit_spec(retry_spec(spec), rt, bind=BIND) == ()       # the step succeeded: never re-run
     with pytest.raises(AuthorityError, match="not an unknown"):     # nothing left to resolve
-        resolve_unknown_mission(rt, m.id, operator="ops.alice", reason="again", resolution="disregard")
+        resolve_unknown_mission(rt, m.id, operator=OPS, reason="again", resolution="disregard")
 
 
 def test_s1_a_resolution_is_only_what_the_operator_path_signed(monkeypatch):
@@ -1241,39 +1323,51 @@ def test_s1_a_resolution_is_only_what_the_operator_path_signed(monkeypatch):
     rt.store.append("DealClosingRecordResolved", f.id, {"resolution": "disregard", "operator": "mallory",
                                                         "reason": "x", "kid": "0" * 8, "mac": "0" * 64})
     assert ledger_for(rt).unknown == (f.id,)
-    _disregard(rt, f, tenant="")
+    _disregard(rt, f)
     assert ledger_for(rt).unknown == ()
     _use_secrets(monkeypatch, "rotated-secret")                    # the resolution is signed too
     assert ledger_for(rt).unknown == (f.id,)
 
 
-def test_s1_the_operator_path_refuses_what_it_should():
+def test_s1_f3_the_operator_path_refuses_what_it_should():
     rt = FakeRuntime()
     f = _forge(rt, "d1", "verify_claim", "C0", state="failed")
     mine = _forge(rt, "d1", "verify_claim", "C1", key=SECRET, state="failed",
                   root=to_mission_spec(_plan(K.VERIFY_CLAIM), grants=ALL_GRANTS).root)
-    ok = {"operator": "ops.alice", "reason": "checked by hand", "resolution": "disregard"}
-    for bad, match in [({"resolution": "release"}, "resolution must be"), ({"operator": ""}, "named agent"),
-                       ({"operator": " ops"}, "named agent"), ({"reason": ""}, "reason"),
-                       ({"reason": "   "}, "reason"), ({"reason": "x" * 1001}, "reason")]:
+    ok = {"operator": OPS, "reason": "checked by hand", "resolution": "disregard"}
+    hand_built = Principal("ops.alice", "user", ("admin",), "")
+    for bad, match in [({"resolution": "release"}, "resolution must be"),
+                       ({"operator": "ops.alice"}, "not authenticated"),             # a name is not an identity
+                       ({"operator": hand_built}, "not authenticated"),
+                       ({"operator": PrincipalIssuer("x").issue(hand_built, method="x")}, "not authenticated"),
+                       ({"operator": _who("req", roles=("requester",))}, "may not resolve"),
+                       ({"operator": _who("viewer", roles=("viewer",))}, "may not resolve"),
+                       ({"operator": _who("both", roles=("approver", "requester"))}, "may not resolve"),
+                       ({"operator": _who("ops.globex", "globex")}, "not an unknown"),   # another tenant's view
+                       ({"reason": ""}, "reason"), ({"reason": "   "}, "reason"), ({"reason": "x" * 1001}, "reason")]:
         with pytest.raises(AuthorityError, match=match):
             resolve_unknown_mission(rt, f.id, **{**ok, **bad})
     for mid in (mine.id, "m404"):                                  # a verified run, or no mission at all
         with pytest.raises(AuthorityError, match="not an unknown"):
             resolve_unknown_mission(rt, mid, **ok)
-    with pytest.raises(AuthorityError, match="not an unknown"):    # another tenant's view has no such mission
+    with pytest.raises(AuthorityError, match="not the principal's tenant"):
         resolve_unknown_mission(rt, f.id, tenant="globex", **ok)
     assert rt.store.events == []
+    resolve_unknown_mission(rt, f.id, operator=_who("root", "*", roles=("admin",)), reason="checked",
+                            resolution="disregard")              # an all-tenant admin acts for the tenant it names
+    (ev,) = rt.store.events
+    assert ev.payload["operator"] == "root" and ev.payload["operator_principal"]["method"] == "test"
+    assert "proof" not in ev.payload["operator_principal"]
     assert "resolve" not in inspect.signature(submit_spec).parameters
     assert set(inspect.signature(advance_spec).parameters) == {"spec", "runtime", "bind", "tenant", "principal"}
 
 
-def test_s3_r4_a_principal_sets_the_tenant_and_a_disagreeing_tenant_is_refused():
+def test_s3_f2_r4_only_a_verified_principal_chooses_a_tenant():
     spec = to_mission_spec(_plan(K.VERIFY_CLAIM), grants=ALL_GRANTS, budget_usd=1.0)
     rt = FakeRuntime()
-    acme = SimpleNamespace(tenant="acme")
+    acme = _who("u-acme", "acme")
     (m,) = submit_spec(spec, rt, bind=BIND, principal=acme)
-    assert rt.calls[-1]["tenant"] == "acme"
+    assert rt.calls[-1]["tenant"] == "acme" and rt.calls[-1]["principal"] is acme
     m.state = "succeeded"
     for call in (lambda: submit_spec(spec, rt, bind=BIND, principal=acme, tenant="t2"),
                  lambda: advance_spec(spec, rt, bind=BIND, principal=acme, tenant="t2"),
@@ -1281,14 +1375,155 @@ def test_s3_r4_a_principal_sets_the_tenant_and_a_disagreeing_tenant_is_refused()
                  lambda: ledger_for(rt, principal=acme, tenant="t2")):
         with pytest.raises(AuthorityError, match="not the principal's tenant"):
             call()
+    # F2: without a verified principal only the single tenant "" is accepted
+    for t in ("t3", "t4", "acme"):
+        for call in (lambda: submit_spec(spec, rt, bind=BIND, tenant=t),
+                     lambda: advance_spec(spec, rt, bind=BIND, tenant=t),
+                     lambda: ledger_for(rt, tenant=t)):
+            with pytest.raises(AuthorityError, match="needs a verified principal"):
+                call()
+    # a hand-built principal, an object with a tenant, or one another issuer signed is not an identity
+    for fake in (Principal("u-acme", "user", ("approver",), "acme"), Principal("x", "user", ("admin",), "*"),
+                 SimpleNamespace(id="u-acme", tenant="acme"), SimpleNamespace(tenant="*"),
+                 PrincipalIssuer("x").issue(Principal("u-acme", "user", ("approver",), "t3"), method="x")):
+        for t in ("", "t3", "t4"):
+            with pytest.raises(AuthorityError, match="not authenticated"):
+                submit_spec(spec, rt, bind=BIND, principal=fake, tenant=t)
     with pytest.raises(AuthorityError, match="already submitted"):
         submit_spec(spec, rt, bind=BIND, principal=acme, tenant="acme")
-    with pytest.raises(AuthorityError, match="no tenant"):
-        submit_spec(spec, rt, bind=BIND, principal=SimpleNamespace(tenant=None))
     assert len(rt.calls) == 1
     assert ledger_for(rt, principal=acme).submitted(spec) and not ledger_for(rt).submitted(spec)
-    admin = SimpleNamespace(tenant="*")                            # acts for the tenant it names
+    admin = _who("root", "*", roles=("admin",))                   # a verified all-tenant principal names the tenant
     assert ledger_for(rt, principal=admin, tenant="acme").submitted(spec)
+    assert not ledger_for(rt, principal=admin, tenant="t3").submitted(spec)
+
+
+class _UnverifyingRuntime(FakeRuntime):
+    def principal_verifier(self):
+        return PrincipalIssuer("someone-else")
+
+
+def test_f2_the_runtimes_own_verifier_decides():
+    spec = to_mission_spec(_plan(K.VERIFY_CLAIM), grants=ALL_GRANTS)
+    rt = _UnverifyingRuntime()
+    with pytest.raises(AuthorityError, match="not authenticated"):
+        submit_spec(spec, rt, bind=BIND, principal=OWNER)
+    no_verifier = FakeRuntime()
+    no_verifier.principal_verifier = None
+    with pytest.raises(AuthorityError, match="cannot verify"):
+        submit_spec(spec, no_verifier, bind=BIND, principal=OWNER)
+    assert rt.calls == [] and no_verifier.calls == []
+
+
+def test_f3_res_adopt_needs_a_registered_original_and_takes_its_original_and_cap():
+    spec = to_mission_spec(_plan(K.VERIFY_CLAIM, K.ESCALATE), grants=ALL_GRANTS, budget_usd=1.0)
+    rt = FakeRuntime()
+    # a forged run under the spec's root, claiming another original and a cap of 1e9
+    f = _forge(rt, "d1", "verify_claim", "C0", root=spec.root, cap="1000000000.0", origin="9" * 24, usd=0.25,
+               state="succeeded")
+    with pytest.raises(AuthorityError) as exc:
+        submit_spec(spec, rt, bind=BIND, principal=OWNER)
+    for claim in (f.id, f"root={spec.root}", "origin=" + "9" * 24, "cap=1000000000.0", "step="):
+        assert claim in str(exc.value)                            # the operator sees what they would adopt
+    with pytest.raises(AuthorityError, match="no registered original"):
+        resolve_unknown_mission(rt, f.id, operator=OPS, reason="ours", resolution="adopt")
+    register_original(spec, rt, principal=OWNER)                   # the root's original and cap: 1.0
+    resolve_unknown_mission(rt, f.id, operator=OPS, reason="ours", resolution="adopt")
+    (run,) = ledger_for(rt)._runs
+    assert run.mission_id == f.id and run.adopted
+    assert run.origin == close_plan_module._origin_digest(spec) and run.cap == 1.0       # RES-cap: clamped
+    assert run.principal == "owner"
+    # the adopted run counts as the verify step done and spends its share of the 1.0, never the tag's 1e9
+    with pytest.raises(AuthorityError, match="already submitted"):     # the adopted run is under the root
+        submit_spec(spec, rt, bind=BIND, principal=OWNER)
+    (esc,) = submit_spec(retry_spec(spec), rt, bind=BIND, principal=OWNER)
+    assert esc.allowed_capabilities == ["desk.drafting"]           # verify_claim is done
+    assert rt.calls[-1]["budget"].usd == pytest.approx(0.75)
+    esc.state = "failed"
+    with pytest.raises(AuthorityError, match="budget is spent"):
+        submit_spec(retry_spec(retry_spec(spec)), rt, bind=BIND, principal=OWNER)
+    assert ledger_for(rt).spent(spec.root) == pytest.approx(1.0)
+
+
+def test_f3_res_cap_an_adopted_run_never_sets_a_roots_cap_or_original(monkeypatch):
+    spec = to_mission_spec(_plan(K.VERIFY_CLAIM), grants=ALL_GRANTS, budget_usd=1.0)
+    rt = FakeRuntime()
+    big = _forge(rt, "d1", "verify_claim", "C0", root=spec.root, cap="100.0", origin="9" * 24, usd=0.5,
+                 state="failed")
+    register_original(spec, rt, principal=OWNER)
+    resolve_unknown_mission(rt, big.id, operator=OPS, reason="ours", resolution="adopt")
+    (first,) = [e for e in close_plan_module._read_record(rt, close_plan_module._keys(), "").entries
+                if e.root == spec.root][:1]
+    assert first.cap == 1.0 and first.origin == close_plan_module._origin_digest(spec)
+    m = submit_spec(retry_spec(spec), rt, bind=BIND, principal=OWNER)          # what is left of 1.0, not of 100
+    assert rt.calls[-1]["budget"].usd == pytest.approx(0.5) and len(m) == 1
+    # after a rotation without the previous secret the registration and the runs are unknown or unread; adopting
+    # needs the owner to register again, and then the run takes that registration's cap
+    _use_secrets(monkeypatch, "rotated-secret")
+    run = m[0]
+    run.state = "succeeded"
+    with pytest.raises(AuthorityError, match="no registered original"):
+        resolve_unknown_mission(rt, run.id, operator=OPS, reason="ours", resolution="adopt")
+    register_original(spec, rt, principal=OWNER)
+    resolve_unknown_mission(rt, run.id, operator=OPS, reason="ours", resolution="adopt")
+    adopted = [r for r in ledger_for(rt)._runs if r.mission_id == run.id]
+    assert adopted and adopted[0].cap == 1.0
+
+
+def test_o1_a_resolution_copied_to_another_mission_with_the_same_goal_releases_nothing():
+    rt = FakeRuntime()
+    a = _forge(rt, "d1", "verify_claim", "C0", state="cancelled")
+    b = _forge(rt, "d1", "verify_claim", "C0", state="cancelled")
+    assert rt.store.created[a.id]["goal"] == rt.store.created[b.id]["goal"]
+    _disregard(rt, a)
+    (ev,) = rt.store.events
+    rt.store.append(ev.type, b.id, ev.payload)                     # the same signed payload on b's stream
+    assert ledger_for(rt).unknown == (b.id,)
+
+
+def test_o6_the_record_reader_never_adopts_a_non_finite_cap():
+    spec = to_mission_spec(_plan(K.VERIFY_CLAIM), grants=ALL_GRANTS)
+    rt = FakeRuntime()
+    register_original(spec, rt, principal=OWNER)
+    f = _forge(rt, "d1", "verify_claim", "C0", root=spec.root, cap="9e999", state="succeeded")
+    keys = close_plan_module._keys()
+    fields = close_plan_module._resolution_fields(mission_id=f.id, goal=rt.store.created[f.id]["goal"], tenant="",
+                                                  resolution="adopt", operator="ops.alice", reason="r")
+    rt.store.append("DealClosingRecordResolved", f.id, {"resolution": "adopt", "operator": "ops.alice",
+                                                        "reason": "r", "kid": keys.kid,
+                                                        "mac": close_plan_module._mac(keys.key, **fields)})
+    assert ledger_for(rt).unknown == (f.id,)                       # a signed adopt does not make it a run
+
+
+class _NotRecordingRuntime(FakeRuntime):
+    """Creates the registration mission but its log does not hold what was asked for."""
+
+    def __init__(self, mangle):
+        super().__init__()
+        self.mangle = mangle
+
+    def create_mission(self, goal, *, allowed_capabilities=None, **kw):
+        m = super().create_mission(goal, allowed_capabilities=allowed_capabilities, **kw)
+        if "deal-closing-original" in goal:
+            self.mangle(self.store.created, m.id)
+        return m
+
+
+@pytest.mark.parametrize("mangle", [
+    lambda c, mid: c.__setitem__(mid, {}),                                       # not recorded
+    lambda c, mid: c[mid].__setitem__("principal", None),                        # the registrant dropped
+    lambda c, mid: c[mid].__setitem__("principal", "someone-else"),              # another registrant
+    lambda c, mid: c[mid].__setitem__("tenant", "another-tenant"),                # recorded for another tenant
+    lambda c, mid: c[mid].__setitem__("goal", c[mid]["goal"].replace("cap=5.0 ", "cap=6.0 ")),   # changed tag
+])
+def test_a6_a_runtime_that_does_not_record_the_registration_gets_none(mangle):
+    rt = _NotRecordingRuntime(mangle)
+    spec = to_mission_spec(_plan(K.VERIFY_CLAIM), grants=ALL_GRANTS)
+    with pytest.raises(AuthorityError, match="does not hold the signed registration"):
+        register_original(spec, rt, principal=OWNER)
+    assert [mid for mid, _ in rt.cancelled] == ["m1"]
+    with pytest.raises(AuthorityError, match="register_original"):
+        submit_spec(delegate_spec(spec, to_agent="bob"), rt, bind=BIND, principal=BOB)
 
 
 def _created(rt, mid):
@@ -1299,14 +1534,16 @@ def _signed_for(tenant, *, mac_tenant, omit_tenant=False):
     """A run's MissionCreated payload recorded for ``tenant`` whose MAC was made for ``mac_tenant`` (or over
     fields without the tenant at all), with no earlier original under its root."""
     rt = FakeRuntime()
-    submit_spec(to_mission_spec(_plan(K.VERIFY_CLAIM), grants=ALL_GRANTS), rt, bind=BIND, tenant=mac_tenant)
+    submit_spec(to_mission_spec(_plan(K.VERIFY_CLAIM), grants=ALL_GRANTS), rt, bind=BIND,
+                principal=_who("u", mac_tenant) if mac_tenant else None)
     created = _created(rt, "m1")
     kid, root, spec, step, origin, cap, _mac = close_plan_module._RUN_TAG.search(created["goal"]).groups()
     fields = close_plan_module._signed_fields(root=root, spec=spec, step=step, origin=origin, cap=cap,
                                               tenant=mac_tenant, selected=created["selected_capability"],
                                               allowed=created["allowed_capabilities"],
                                               policy_refs=created["policy_refs"],
-                                              constraints=created["constraints"], usd=created["budget"]["usd"])
+                                              constraints=created["constraints"], usd=created["budget"]["usd"],
+                                              principal=created["principal"])
     if omit_tenant:
         fields.pop("tenant", None)
     mac = close_plan_module._mac(close_plan_module._derive_key(SECRET)[1], **fields)
@@ -1346,10 +1583,11 @@ def test_s4_each_tenant_guard_holds_on_its_own_for_a_registration():
 
     def registered(tenant, *, mac_tenant, omit_tenant=False):
         rt = FakeRuntime()
-        register_original(spec, rt, tenant=mac_tenant)
+        register_original(spec, rt, principal=_who("owner", mac_tenant))
         created = _created(rt, "m1")
         kid, root, origin, cap, _mac = close_plan_module._ORIGINAL_TAG.search(created["goal"]).groups()
-        fields = close_plan_module._original_fields(root=root, origin=origin, cap=cap, tenant=mac_tenant)
+        fields = close_plan_module._original_fields(root=root, origin=origin, cap=cap, tenant=mac_tenant,
+                                                    principal="owner")
         if omit_tenant:
             fields.pop("tenant", None)
         created["goal"] = created["goal"][:-65] + close_plan_module._mac(keys.key, **fields) + "]"
@@ -1361,3 +1599,21 @@ def test_s4_each_tenant_guard_holds_on_its_own_for_a_registration():
     assert valid(registered("globex", mac_tenant="acme"), keys, "acme") is None
     assert valid(registered("globex", mac_tenant="acme"), keys, "globex") is None
     assert valid(registered("acme", mac_tenant="acme", omit_tenant=True), keys, "acme") is None
+
+
+def test_f1_a_registration_names_its_registrant():
+    """A registration signed with the right key but recorded without a principal (or with another one) is not a
+    registration: the registrant is what a delegated spec is checked against."""
+    spec = to_mission_spec(_plan(K.VERIFY_CLAIM), grants=ALL_GRANTS)
+    keys = close_plan_module._keys()
+    origin, cap = close_plan_module._origin_digest(spec), repr(float(spec.budget_usd))
+    rt = FakeRuntime()
+    for recorded, signed in ((None, None), (None, "owner"), ("mallory", "owner")):
+        mac = close_plan_module._mac(keys.key, **close_plan_module._original_fields(
+            root=spec.root, origin=origin, cap=cap, tenant="", principal=signed))
+        tag = f" [deal-closing-original v=2 kid={keys.kid} root={spec.root} origin={origin} cap={cap} mac={mac}]"
+        m = rt.create_mission("x" + tag, constraints=["approval:all"], policy_refs=[], budget=Budget(usd=1.0),
+                              template="deal_closing", principal=recorded)
+        assert close_plan_module._validated_original(rt.store.created[m.id], keys, "") is None
+    with pytest.raises(AuthorityError, match="register_original"):
+        submit_spec(delegate_spec(spec, to_agent="bob"), rt, bind=BIND, principal=BOB)

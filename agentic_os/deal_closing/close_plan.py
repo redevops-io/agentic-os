@@ -513,15 +513,30 @@ def retry_spec(parent: ClosePlanMissionSpec, *, grants: Optional[Sequence[str]] 
 
 
 def delegate_spec(parent: ClosePlanMissionSpec, *, to_agent: str, grants: Optional[Sequence[str]] = None,
-                  budget_usd: Optional[float] = None, constraints: Sequence[str] = ()) -> ClosePlanMissionSpec:
+                  budget_usd: Optional[float] = None, constraints: Sequence[str] = (),
+                  runtime: Optional[MissionRuntimeLike] = None, principal: Any = None,
+                  tenant: str = "") -> ClosePlanMissionSpec:
     """Hand ``parent`` to another agent with the same or narrower grants and budget and the same or stronger
     approval constraints. The delegate's own authority is not consulted: it can only receive less. The agent
-    name must be well formed and differ from the current delegate."""
+    name must be well formed and differ from the current delegate; it is the principal id the delegate will
+    submit with (a delegated spec is accepted only from that principal).
+
+    With ``runtime``, this is the owner's hand-off: the parent's original is registered under ``principal`` (the
+    owner's verified principal, which must not be the delegate) before the delegated spec is returned
+    (:func:`register_original`), so the delegate cannot register an original of its own making first. Without a
+    runtime nothing is recorded, and the delegated spec is accepted only once the owner has registered or
+    submitted the original."""
     agent = _check_agent(to_agent)
     if agent == parent.delegate:
         raise AuthorityError(f"{agent!r} already holds this spec")
-    return _derive(parent, steps=parent.steps, grants=grants, budget_usd=budget_usd, constraints=constraints,
-                   lineage=f"delegate:{agent}", delegate=agent)
+    child = _derive(parent, steps=parent.steps, grants=grants, budget_usd=budget_usd, constraints=constraints,
+                    lineage=f"delegate:{agent}", delegate=agent)
+    if runtime is not None:
+        if principal is None or getattr(principal, "id", None) in _delegates(child):
+            raise AuthorityError("the hand-off registers the original under the owner's verified principal, which "
+                                 "is not one of the delegates")
+        register_original(child.origin, runtime, principal=principal, tenant=tenant)
+    return child
 
 
 def decompose_step(parent: ClosePlanMissionSpec, index: int, sub_steps: Sequence[Mapping[str, Any]], *,
@@ -665,21 +680,29 @@ def _mac(key: bytes, **fields: Any) -> str:
 
 
 def _signed_fields(*, root: str, spec: str, step: str, origin: str, cap: str, tenant: str, selected: str,
-                   allowed: Sequence[str], policy_refs: Sequence[str], constraints: Sequence[str], usd: float) -> dict:
+                   allowed: Sequence[str], policy_refs: Sequence[str], constraints: Sequence[str], usd: float,
+                   principal: Optional[str] = None) -> dict:
     return {"v": 2, "kind": "run", "root": root, "spec": spec, "step": step, "origin": origin, "cap": cap,
             "tenant": tenant or None, "template": MISSION_TEMPLATE, "selected": selected, "allowed": sorted(allowed),
-            "policy_refs": list(policy_refs), "constraints": list(constraints), "usd": repr(float(usd))}
+            "policy_refs": list(policy_refs), "constraints": list(constraints), "usd": repr(float(usd)),
+            "principal": principal or None}
 
 
-def _original_fields(*, root: str, origin: str, cap: str, tenant: str) -> dict:
+def _original_fields(*, root: str, origin: str, cap: str, tenant: str, principal: Optional[str] = None) -> dict:
     return {"v": 2, "kind": "original", "root": root, "origin": origin, "cap": cap, "tenant": tenant or None,
-            "template": MISSION_TEMPLATE}
+            "template": MISSION_TEMPLATE, "principal": principal or None}
 
 
 def _resolution_fields(*, mission_id: str, goal: str, tenant: str, resolution: str, operator: str,
                        reason: str) -> dict:
     return {"v": 2, "kind": "resolution", "mission": mission_id, "goal": _digest(goal), "tenant": tenant or None,
             "resolution": resolution, "operator": operator, "reason": reason}
+
+
+def _recorded_principal(created: Mapping[str, Any]) -> Optional[str]:
+    """The principal id the runtime recorded on ``MissionCreated`` (who created the mission), if any."""
+    p = created.get("principal")
+    return p if isinstance(p, str) and p else None
 
 
 def _verify(keys: _Keys, kid: str, mac: str, fields: dict) -> bool:
@@ -730,10 +753,11 @@ def _validated(created: Mapping[str, Any], keys: _Keys, tenant: str) -> Optional
         return None
     fields = _signed_fields(root=root, spec=spec, step=step, origin=origin, cap=cap_s, tenant=tenant,
                             selected=shape["selected"], allowed=shape["allowed"], policy_refs=shape["policy_refs"],
-                            constraints=shape["constraints"], usd=shape["usd"])
+                            constraints=shape["constraints"], usd=shape["usd"], principal=_recorded_principal(created))
     if not _verify(keys, kid, mac, fields):
         return None
-    return {"root": root, "spec": spec, "step": step, "origin": origin, "cap": cap, "usd": shape["usd"]}
+    return {"root": root, "spec": spec, "step": step, "origin": origin, "cap": cap, "usd": shape["usd"],
+            "principal": _recorded_principal(created)}
 
 
 def _validated_original(created: Mapping[str, Any], keys: _Keys, tenant: str) -> Optional[dict]:
@@ -743,11 +767,11 @@ def _validated_original(created: Mapping[str, Any], keys: _Keys, tenant: str) ->
     if tag is None:
         return None
     kid, root, origin, cap_s, mac = tag.groups()
-    cap = _finite_cap(cap_s)
-    if cap is None or not _verify(keys, kid, mac, _original_fields(root=root, origin=origin, cap=cap_s,
-                                                                   tenant=tenant)):
+    cap, registrant = _finite_cap(cap_s), _recorded_principal(created)
+    if registrant is None or cap is None or not _verify(
+            keys, kid, mac, _original_fields(root=root, origin=origin, cap=cap_s, tenant=tenant, principal=registrant)):
         return None
-    return {"root": root, "origin": origin, "cap": cap}
+    return {"root": root, "origin": origin, "cap": cap, "principal": registrant}
 
 
 @dataclass(frozen=True)
@@ -760,6 +784,8 @@ class _Run:
     cap: float
     usd: float
     state: str
+    principal: Optional[str] = None      # who created it (the registrant, when it is the first record of its root)
+    adopted: bool = False
 
 
 @dataclass(frozen=True)
@@ -768,6 +794,7 @@ class _Original:
     root: str
     origin: str
     cap: float
+    principal: Optional[str] = None      # the verified principal that registered it
 
 
 @dataclass(frozen=True)
@@ -776,6 +803,8 @@ class _Unknown:
     root: str
     step: str
     state: str
+    origin: str = ""
+    cap: str = ""
 
 
 @dataclass(frozen=True)
@@ -835,68 +864,110 @@ def _read_record(runtime: Any, keys: _Keys, tenant: str) -> _Record:
     """The tenant's record in the runtime's log, oldest first, with each run's current state.
 
     A mission of the tenant with the deal-closing template, bound (``bind_selected``) and carrying a run tag that
-    no configured key verifies is UNKNOWN: a run signed with a key this process does not have (a rotation, or
-    two processes with different secrets) or a forgery. An unknown mission is not a run, but it blocks its step
-    and its root until an operator resolves it (:func:`resolve_unknown_mission`). Every other mission without a
-    valid record is ignored: it is not a run, blocks nothing and spends no budget. A spec makes at most one
-    mission per step, so a second mission with the same (spec, step) is a copy and is ignored."""
+    does not verify as a run is UNKNOWN: a run signed with a key this process does not have (a rotation, or two
+    processes with different secrets) or a forgery. An unknown mission is not a run, but it blocks its step and
+    its root until an operator resolves it (:func:`resolve_unknown_mission`). An adopted mission counts as a run
+    of its step, but takes the original, the cap and the registrant of its root's first verified record, never
+    its own tag's; without such a record it stays unknown. Every other mission without a valid record is
+    ignored: it is not a run, blocks nothing and spends no budget. A spec makes at most one mission per step, so
+    a second mission with the same (spec, step) is a copy and is ignored."""
     live = getattr(runtime, "_missions", None) or {}
 
     def state_of(mid: str) -> str:
         m = live.get(mid)
         return _state(m) if m is not None else _state(SimpleNamespace(state=runtime.repo.state(mid)))
 
+    rows: List[Tuple[str, str, Any]] = []        # (kind, mission id, data), in log order
+    anchor: Dict[str, Any] = {}                  # root -> its first verified record (a run or a registration)
+    for mid, created in _created_payloads(runtime):
+        rec = _validated(created, keys, tenant)
+        if rec is not None:
+            rows.append(("run", mid, rec))
+            anchor.setdefault(rec["root"], rec)
+            continue
+        orig = _validated_original(created, keys, tenant)
+        if orig is not None:
+            rows.append(("original", mid, orig))
+            anchor.setdefault(orig["root"], orig)
+            continue
+        tag = _RUN_TAG.search(str(created.get("goal") or ""))
+        if (tag is None or created.get("bind_selected") is not True
+                or (created.get("tenant") or None) != (tenant or None)):
+            continue
+        resolution = _resolution(runtime, mid, created, keys, tenant)
+        if resolution == "disregard":
+            continue
+        rows.append(("adopt" if resolution == "adopt" else "unknown", mid, (created, tag.groups())))
+
     entries: List[Any] = []
     unknown: List[_Unknown] = []
     seen = set()
-    for mid, created in _created_payloads(runtime):
-        rec = _validated(created, keys, tenant)
-        if rec is None:
-            orig = _validated_original(created, keys, tenant)
-            if orig is not None:
-                entries.append(_Original(mid, orig["root"], orig["origin"], orig["cap"]))
-                continue
-            tag = _RUN_TAG.search(str(created.get("goal") or ""))
-            if (tag is None or created.get("bind_selected") is not True
-                    or (created.get("tenant") or None) != (tenant or None)):
-                continue
-            resolution = _resolution(runtime, mid, created, keys, tenant)
-            if resolution == "disregard":
-                continue
-            kid, root, spec, step, origin, cap_s, _mac_s = tag.groups()
-            shape, cap = _shape(created), _finite_cap(cap_s)
-            if resolution == "adopt" and shape is not None and cap is not None:
-                rec = {"root": root, "spec": spec, "step": step, "origin": origin, "cap": cap, "usd": shape["usd"]}
-            else:
-                unknown.append(_Unknown(mid, root, step, state_of(mid)))
-                continue
-        if (rec["spec"], rec["step"]) in seen:
+    for kind, mid, data in rows:
+        if kind == "original":
+            entries.append(_Original(mid, data["root"], data["origin"], data["cap"], data["principal"]))
             continue
-        seen.add((rec["spec"], rec["step"]))
-        entries.append(_Run(mid, rec["root"], rec["spec"], rec["step"], rec["origin"], rec["cap"], rec["usd"],
-                            state_of(mid)))
+        if kind in ("adopt", "unknown"):
+            created, (_kid, root, spec, step, origin, cap_s, _mac_s) = data
+            shape, first = _shape(created), anchor.get(root)
+            if kind == "unknown" or shape is None or _finite_cap(cap_s) is None or first is None:
+                unknown.append(_Unknown(mid, root, step, state_of(mid), origin, cap_s))
+                continue
+            data = {"root": root, "spec": spec, "step": step, "origin": first["origin"], "cap": first["cap"],
+                    "usd": shape["usd"], "principal": first["principal"]}
+        if (data["spec"], data["step"]) in seen:
+            continue
+        seen.add((data["spec"], data["step"]))
+        entries.append(_Run(mid, data["root"], data["spec"], data["step"], data["origin"], data["cap"], data["usd"],
+                            state_of(mid), data["principal"], kind == "adopt"))
     return _Record(tuple(entries), tuple(unknown))
 
 
-def _tenant_for(tenant: Any, principal: Any) -> str:
-    """The tenant a submission is for: the principal's own tenant when a principal is given (an explicit
-    ``tenant`` must agree with it), else ``tenant``."""
+def _verified(runtime: Any, principal: Any) -> Any:
+    """``principal`` if it is an ``AuthenticatedPrincipal`` whose proof the runtime's principal verifier accepts;
+    otherwise the call is refused. A hand-built ``Principal`` is not an identity."""
+    from ..mission.principal import AuthenticatedPrincipal  # noqa: PLC0415
+    verifier = getattr(runtime, "principal_verifier", None)
+    if not callable(verifier):
+        raise AuthorityError("the runtime cannot verify a principal; refusing")
+    if not isinstance(principal, AuthenticatedPrincipal) or not verifier().verify(principal):
+        raise AuthorityError("the principal is not authenticated (an AuthenticatedPrincipal the runtime's verifier "
+                             "accepts is required)")
+    return principal
+
+
+def _tenant_for(tenant: Any, principal: Any, runtime: Any) -> str:
+    """The tenant a call is for. With a principal: it must be verified by the runtime, and the tenant is its own (an
+    explicit ``tenant`` must agree), except that a verified principal for every tenant (``*``) acts for the
+    ``tenant`` it names. Without a principal only the single tenant ``""`` is accepted."""
     if not isinstance(tenant, str):
         raise AuthorityError("tenant must be a string")
     if principal is None:
-        return tenant
-    ptenant = getattr(principal, "tenant", None)
-    try:
-        from ..mission.principal import ALL_TENANTS  # noqa: PLC0415
-    except Exception:  # noqa: BLE001
-        ALL_TENANTS = object()  # noqa: N806
-    if ptenant == ALL_TENANTS:                     # a principal for every tenant acts for the one it names
+        if tenant:
+            raise AuthorityError(f"tenant {tenant!r} needs a verified principal; without one only the single "
+                                 "tenant '' is accepted")
+        return ""
+    from ..mission.principal import ALL_TENANTS  # noqa: PLC0415
+    ptenant = _verified(runtime, principal).tenant
+    if ptenant == ALL_TENANTS:                     # a verified principal for every tenant acts for the one it names
         return tenant
     if not isinstance(ptenant, str):
         raise AuthorityError("the principal has no tenant")
     if tenant and tenant != ptenant:
         raise AuthorityError(f"tenant {tenant!r} is not the principal's tenant")
     return ptenant
+
+
+_OPERATOR_ROLES = ("admin", "approver")
+
+
+def _check_operator(runtime: Any, operator: Any) -> Any:
+    """A verified principal that may resolve the record: an ``admin`` or ``approver`` role, never a requester."""
+    p = _verified(runtime, operator)
+    roles = tuple(getattr(p, "roles", ()) or ())
+    if "requester" in roles or not any(r in _OPERATOR_ROLES for r in roles):
+        raise AuthorityError(f"principal {p.id!r} may not resolve the deal-closing record (needs the admin or "
+                             "approver role)")
+    return p
 
 
 class SubmissionLedger:
@@ -925,25 +996,31 @@ class SubmissionLedger:
 
 def ledger_for(runtime: Any, *, tenant: str = "", principal: Any = None) -> SubmissionLedger:
     """The submission record of ``runtime`` for the tenant (see :func:`submit_spec`), read from its log now."""
-    return SubmissionLedger(_read_record(runtime, _keys(), _tenant_for(tenant, principal)))
+    return SubmissionLedger(_read_record(runtime, _keys(), _tenant_for(tenant, principal, runtime)))
 
 
-def resolve_unknown_mission(runtime: Any, mission_id: str, *, operator: str, reason: str, resolution: str,
-                            tenant: str = "", principal: Any = None) -> None:
+def resolve_unknown_mission(runtime: Any, mission_id: str, *, operator: Any, reason: str, resolution: str,
+                            tenant: str = "") -> None:
     """An operator's decision about an UNKNOWN mission (a deal-closing run no configured key verifies), recorded
-    in the runtime's log with the operator and the reason and signed with the current key:
+    in the runtime's log with the operator's principal id and the reason, and signed with the current key over
+    the mission id, its goal, the tenant, the operator and the reason:
 
-    - ``"adopt"``: the operator confirms this plane made it; it counts as the run its tag names (its step, its
-      root's budget, its state), as if it verified;
+    - ``"adopt"``: the operator confirms this plane made it; it counts as a run of the step its tag names (its
+      state, its share of the budget). It never sets or raises its root's original or cap: it takes those of the
+      root's first verified record (a registration or a verified run), and it is refused when the root has none
+      (register the original again first, :func:`register_original`). Only a mission with the shape of a run and
+      a finite cap can be adopted;
     - ``"disregard"``: the operator confirms it is not a run; it is ignored. Only for a mission that has ended
       (succeeded, failed or cancelled): cancel one in flight first.
 
-    This is the only way to release an unknown mission; submission and advance never do it."""
+    ``operator`` is a verified principal (the runtime's principal verifier) with the ``admin`` or ``approver``
+    role; its tenant sets the tenant (an all-tenant admin names it with ``tenant``). This is the only way to
+    release an unknown mission; submission and advance never do it."""
     keys = _keys()
-    tenant = _tenant_for(tenant, principal)
+    op = _check_operator(runtime, operator)
+    tenant = _tenant_for(tenant, op, runtime)
     if resolution not in _RESOLUTIONS:
         raise AuthorityError(f"resolution must be one of {_RESOLUTIONS}")
-    _check_agent(operator)
     if not isinstance(reason, str) or not reason.strip() or len(reason) > 1000:
         raise AuthorityError("a resolution needs a reason (at most 1000 characters)")
     with _DISPATCH_LOCK:
@@ -952,18 +1029,22 @@ def resolve_unknown_mission(runtime: Any, mission_id: str, *, operator: str, rea
         if target is None:
             raise AuthorityError(f"mission {mission_id!r} is not an unknown deal-closing mission of this tenant")
         created = runtime.repo.created(mission_id) or {}
-        if resolution == "adopt" and (_shape(created) is None or _finite_cap(
-                _RUN_TAG.search(str(created.get("goal") or "")).group(6)) is None):
-            raise AuthorityError(f"mission {mission_id!r} does not have the shape of a deal-closing run; it cannot "
-                                 "be adopted")
+        if resolution == "adopt":
+            if _shape(created) is None or _finite_cap(target.cap) is None:
+                raise AuthorityError(f"mission {mission_id!r} does not have the shape of a deal-closing run; it "
+                                     "cannot be adopted")
+            if not any(isinstance(e, _Original) or (isinstance(e, _Run) and not e.adopted)
+                       for e in record.entries if e.root == target.root):
+                raise AuthorityError(f"root {target.root} has no registered original; an adopted mission takes "
+                                     "its root's original and cap, so register the original first")
         if resolution == "disregard" and target.state not in _TERMINAL:
             raise AuthorityError(f"mission {mission_id!r} is {target.state or 'unknown'}; cancel it before "
                                  "disregarding it")
         fields = _resolution_fields(mission_id=mission_id, goal=str(created.get("goal") or ""), tenant=tenant,
-                                    resolution=resolution, operator=operator, reason=reason)
-        runtime.store.append(_RESOLVED_EVENT, mission_id, {"resolution": resolution, "operator": operator,
-                                                          "reason": reason, "kid": keys.kid,
-                                                          "mac": _mac(keys.key, **fields)})
+                                    resolution=resolution, operator=op.id, reason=reason)
+        runtime.store.append(_RESOLVED_EVENT, mission_id, {"resolution": resolution, "operator": op.id,
+                                                          "operator_principal": op.record(), "reason": reason,
+                                                          "kid": keys.kid, "mac": _mac(keys.key, **fields)})
 
 
 def _supports_allowed_capabilities(runtime: Any) -> bool:
@@ -1033,21 +1114,26 @@ def _common_checks(runtime: Any) -> Any:
 
 def _refuse_unknown(record: _Record, root: str, steps: Iterable[str]) -> None:
     steps = set(steps)
-    blocking = [u.mission_id for u in record.unknown if u.root == root or u.step in steps]
+    blocking = [u for u in record.unknown if u.root == root or u.step in steps]
     if blocking:
+        what = "; ".join(f"{u.mission_id} (root={u.root} step={u.step} origin={u.origin} cap={u.cap} "
+                         f"state={u.state or 'unknown'})" for u in blocking)
         raise AuthorityError(
-            f"deal-closing missions {blocking} carry a submission record that no configured key verifies (the "
-            "approval secret was rotated without AGENTIC_OS_DEAL_CLOSING_PREVIOUS_SECRET, two processes use different "
-            "secrets, or the record was forged). Until an operator resolves each with resolve_unknown_mission, "
-            "nothing is submitted or advanced for these steps or this spec's budget")
+            f"deal-closing missions {[u.mission_id for u in blocking]} carry a submission record that no configured "
+            "key verifies (the approval secret was rotated without AGENTIC_OS_DEAL_CLOSING_PREVIOUS_SECRET, two "
+            "processes use different secrets, or the record was forged). Until an operator resolves each with "
+            "resolve_unknown_mission, nothing is submitted or advanced for these steps or this spec's budget. "
+            f"What their tags claim: {what}")
 
 
 def _register(v: ClosePlanMissionSpec, runtime: Any, keys: _Keys, tenant: str, principal: Any, cancel: Any) -> Any:
     """Record ``v`` as the original of its root without any work: a mission that only carries the signed record
-    (no capability, no permission, ``approval:all``), cancelled as soon as it is created."""
+    (no capability, no permission, ``approval:all``) and the verified principal that registered it, cancelled as
+    soon as it is created."""
     from ..mission.types import Budget  # noqa: PLC0415
     origin, cap_s = _origin_digest(v), repr(float(v.budget_usd))
-    mac = _mac(keys.key, **_original_fields(root=v.root, origin=origin, cap=cap_s, tenant=tenant))
+    mac = _mac(keys.key, **_original_fields(root=v.root, origin=origin, cap=cap_s, tenant=tenant,
+                                            principal=principal.id))
     tag = f" [deal-closing-original v=2 kid={keys.kid} root={v.root} origin={origin} cap={cap_s} mac={mac}]"
     mission = runtime.create_mission(f"{v.goal}: original registered (no work){tag}", constraints=["approval:all"],
                                      policy_refs=[], budget=Budget(usd=v.budget_usd), template=MISSION_TEMPLATE,
@@ -1057,31 +1143,43 @@ def _register(v: ClosePlanMissionSpec, runtime: Any, keys: _Keys, tenant: str, p
     if mid:
         cancel(mid, reason="deal closing: a registration record only; it does no work")
     logged = _validated_original(runtime.repo.created(mid) or {}, keys, tenant) if mid else None
-    if logged is None or (logged["root"], logged["origin"]) != (v.root, origin):
+    if logged is None or (logged["root"], logged["origin"], logged["principal"]) != (v.root, origin, principal.id):
         raise AuthorityError("the runtime's log does not hold the signed registration")
     return mission
 
 
-def register_original(spec: ClosePlanMissionSpec, runtime: MissionRuntimeLike, *, tenant: str = "",
-                      principal: Any = None) -> None:
+def register_original(spec: ClosePlanMissionSpec, runtime: MissionRuntimeLike, *, principal: Any,
+                      tenant: str = "") -> None:
     """Record ``spec`` (an original, not a derived spec) as the original of its root, without creating any work,
-    so that a delegate can submit a derived spec first. Submitting the original registers it too. Refused when
-    another original is already recorded for the same steps; registering the same original again does nothing."""
+    under ``principal``: a verified principal (the runtime's principal verifier), whose id the record keeps. A
+    spec derived from it is accepted only from a principal other than the one that registered it (see
+    :func:`submit_spec`). :func:`delegate_spec` with a runtime calls this for the owner; submitting the original
+    with a principal records it too. Refused when another original is already recorded for the same steps;
+    registering the same original again does nothing. A root whose only records no key verifies (after a
+    rotation) can be registered again, so that an operator can adopt its runs."""
     v = validate_spec(spec)
     if v.origin is not None:
         raise AuthorityError("only an original spec can be registered")
+    if principal is None:
+        raise AuthorityError("registering an original needs a verified principal")
     cancel = _common_checks(runtime)
     keys = _keys()
-    tenant = _tenant_for(tenant, principal)
+    tenant = _tenant_for(tenant, principal, runtime)
     with _DISPATCH_LOCK:
         record = _read_record(runtime, keys, tenant)
-        _refuse_unknown(record, v.root, ())
         under_root = [e for e in record.entries if e.root == v.root]
         if under_root:
             if under_root[0].origin != _origin_digest(v):
-                raise AuthorityError("these steps were first submitted from a different original spec")
+                raise AuthorityError("these steps were first submitted from a different original spec (recorded by "
+                                     f"{under_root[0].principal or 'no principal'})")
             return
         _register(v, runtime, keys, tenant, principal, cancel)
+
+
+def _delegates(v: ClosePlanMissionSpec) -> set:
+    """Every agent a spec was delegated to along its lineage."""
+    names = {x.partition(":")[2] for x in v.lineage if isinstance(x, str) and x.startswith("delegate:")}
+    return names | ({v.delegate} if v.delegate else set())
 
 
 def _dispatch(spec: ClosePlanMissionSpec, runtime: Any, bind: Optional[Mapping[str, str]], *, first: bool,
@@ -1094,7 +1192,11 @@ def _dispatch(spec: ClosePlanMissionSpec, runtime: Any, bind: Optional[Mapping[s
         raise AuthorityError("bind must map each step kind to the capability that performs it")
     cancel = _common_checks(runtime)
     keys = _keys()
-    tenant = _tenant_for(tenant, principal)
+    tenant = _tenant_for(tenant, principal, runtime)
+    delegates = _delegates(v)
+    if v.delegate and getattr(principal, "id", None) != v.delegate:
+        raise AuthorityError(f"a spec delegated to {v.delegate!r} is submitted by that delegate's verified "
+                             "principal only")
     bound = _checked_binding(v, runtime.registry, bind)
     sid = _spec_id(v)
     origin = _origin_digest(v.origin or v)
@@ -1119,9 +1221,14 @@ def _dispatch(spec: ClosePlanMissionSpec, runtime: Any, bind: Optional[Mapping[s
                                      "the original (register_original)")
         elif not mine:
             raise AuthorityError("advance_spec needs the spec exactly as it was submitted with submit_spec")
+        if delegates and under_root and (under_root[0].principal is None or under_root[0].principal in delegates):
+            raise AuthorityError("a delegated spec is accepted only when its original was registered (or submitted) "
+                                 "by a verified principal other than the delegates it names; the owner hands it off "
+                                 "with delegate_spec(..., runtime=, principal=)")
         if under_root and under_root[0].origin != origin:
-            raise AuthorityError("these steps were first submitted from a different original spec; derive from "
-                                 "that spec (retry_spec) instead")
+            raise AuthorityError("these steps were first submitted from a different original spec (recorded by "
+                                 f"{under_root[0].principal or 'no principal'}); derive from that spec (retry_spec) "
+                                 "instead")
         cap = under_root[0].cap if under_root else v.budget_usd      # the first record under the root sets it
         spent = sum(r.usd for r in root_runs)
         by_step: Dict[str, List[_Run]] = {}
@@ -1175,7 +1282,8 @@ def _dispatch(spec: ClosePlanMissionSpec, runtime: Any, bind: Optional[Mapping[s
             after = "; ".join(f"step {x['step']} {x['kind']} {x['status']}" for x in deps) or "nothing"
             mac = _mac(keys.key, **_signed_fields(root=v.root, spec=sid, step=ids[i], origin=origin, cap=cap_s,
                                                   tenant=tenant, selected=name, allowed=allowed, policy_refs=refs,
-                                                  constraints=v.constraints, usd=share))
+                                                  constraints=v.constraints, usd=share,
+                                                  principal=getattr(principal, "id", None)))
             tag = (f" [deal-closing v=2 kid={keys.kid} root={v.root} spec={sid} step={ids[i]} origin={origin} "
                    f"cap={cap_s} mac={mac}]")
             goal = f"{v.goal}: step {i} {step['kind']} ({step['action_class']}) — depends on {after}{tag}"
@@ -1202,7 +1310,7 @@ def _dispatch(spec: ClosePlanMissionSpec, runtime: Any, bind: Optional[Mapping[s
             by_step.setdefault(ids[i], []).append(_Run(mid, v.root, sid, ids[i], origin, cap, share,
                                                        _state(mission)))
             created.append(mission)
-        if first and v.origin is None and not under_root and not created:
+        if first and v.origin is None and not under_root and not created and principal is not None:
             _register(v, runtime, keys, tenant, principal, cancel)   # nothing ran, but the original is recorded
         return tuple(created)
 
@@ -1224,12 +1332,15 @@ def submit_spec(spec: ClosePlanMissionSpec, runtime: MissionRuntimeLike, *,
       are defence in depth: what restricts execution is the runtime's ``allowed_capabilities``;
     - a runtime whose mission log cannot be read or that cannot cancel a mission, and no signing secret
       (``AGENTIC_OS_APPROVAL_SECRET``);
-    - a ``tenant`` that disagrees with ``principal``'s tenant (with a principal, the tenant is taken from it);
+    - a ``principal`` that is not an ``AuthenticatedPrincipal`` the runtime's principal verifier accepts; a
+      ``tenant`` that disagrees with the principal's (only a verified all-tenant principal names one); and, with
+      no principal, any ``tenant`` other than ``""``;
     - a spec already submitted; an original whose steps were already submitted for the deal (use
       :func:`retry_spec`); a spec whose original differs from the one first submitted or registered under its
-      root; a derived spec submitted first under its root: the owner must submit the original, or register it
-      with :func:`register_original`, before a delegate submits a spec derived from it; and a spec whose root
-      budget is spent;
+      root; a derived spec submitted first under its root (the owner submits the original, registers it with
+      :func:`register_original`, or hands it off with ``delegate_spec(..., runtime=, principal=)``); a delegated
+      spec not submitted by the principal it is delegated to, or whose root's first record was not made by a
+      verified principal other than its delegates; and a spec whose root budget is spent;
     - an unknown mission of this tenant's record under the root (see below) at any step of the spec. The error
       names the mission ids; an operator resolves each with :func:`resolve_unknown_mission`.
 
