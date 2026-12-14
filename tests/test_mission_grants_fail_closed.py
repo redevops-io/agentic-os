@@ -690,9 +690,99 @@ def test_rehydrate_admits_the_recorded_grants_again_under_the_current_registry(w
     assert calls == []
 
 
-def test_tenant_config_entries_made_only_of_pattern_characters_are_ignored(monkeypatch):
-    """A route compares tenant permissions by pattern (app_kit/route_authz.py), so '**' or '?*' would match every permission:
-    the tenant configuration ignores them, as it ignores '*'."""
+@pytest.mark.parametrize("entry", ["*", "**", "?*", "?", "*:*", "*.*", "*a*", "?x:read", "[a-z]:read", ":read", "*/x"])
+def test_tenant_config_entries_with_a_pattern_namespace_are_ignored_and_logged(monkeypatch, caplog, entry):
+    """A route compares tenant permissions by pattern (app_kit/route_authz.py): an entry with no literal namespace would match
+    every application's permissions. It is ignored, and the log names it."""
+    from agentic_os.mission import control_auth
     from agentic_os.mission.control_auth import tenant_limits
-    monkeypatch.setenv("AGENTIC_OS_TENANT_LIMITS", json.dumps({"acme": {"policy_refs": ["*", "**", "?*", "?", "crm:read"]}}))
-    assert tenant_limits("acme")[0] == ["crm:read"]
+    monkeypatch.setattr(control_auth, "_ignored_logged", set())
+    monkeypatch.setenv("AGENTIC_OS_TENANT_LIMITS", json.dumps({"acme": {"policy_refs": [entry, "crm:read", "app:*"]}}))
+    with caplog.at_level(logging.WARNING, logger="agentic_os.mission.control_auth"):
+        assert tenant_limits("acme")[0] == ["crm:read", "app:*"]
+    assert any(repr(entry) in r.getMessage() and "AGENTIC_OS_TENANT_LIMITS" in r.getMessage() for r in caplog.records)
+
+
+def test_a_tenant_pattern_after_a_literal_namespace_never_becomes_a_mission_grant(api, monkeypatch):
+    """What remains of tenant patterns ('app:*', a route-permission pattern inside one namespace) never reaches a mission:
+    the default takes only exact mission permissions, and asking for the pattern is refused as malformed."""
+    c, rt = api
+    monkeypatch.setenv("AGENTIC_OS_TENANT_LIMITS", json.dumps({"acme": {"policy_refs": ["billing:*", "billing:write"]}}))
+    r = _post(c, TOK)
+    assert r.status_code == 200, r.text
+    assert rt._missions[r.json()["id"]].policy_refs == ["billing:write"]
+    r = _post(c, TOK, policy_refs=["billing:*"])
+    assert r.status_code == 422 and "malformed" in r.text
+
+
+# ─── '*' stands alone, also through a policy change and in a recorded log ───────────────────────────────────────────
+@pytest.mark.parametrize("start,add", [(["crm:read"], ["*"]), (["*"], ["crm:read"])])
+def test_a_policy_change_cannot_combine_the_wildcard_with_named_grants(world, monkeypatch, start, add):
+    make, calls = world
+    monkeypatch.setenv(ENV_WILDCARD_OPT_IN, "1")
+    rt = make("read")
+    m = rt.create_mission("g", policy_refs=start)
+    with pytest.raises(InvalidGrants, match="wildcard_combined"):
+        rt.change_policy(m.id, actor="dev", reason="probe", grant=add)
+    assert rt._recorded_grants(m.id) == start and m.policy_refs == start
+    assert "PolicyChanged" not in _types(rt, m.id)
+
+
+def test_a_wildcard_change_is_judged_against_the_recorded_grants_too(world, monkeypatch):
+    """The live grants were narrowed (a rehydrate with fewer grants) but the log still records two: adding '*' is refused."""
+    make, calls = world
+    monkeypatch.setenv(ENV_WILDCARD_OPT_IN, "1")
+    rt = make("read")
+    m = rt.create_mission("g", policy_refs=["crm:read", "crm:review"])
+    m.policy_refs = []
+    with pytest.raises(InvalidGrants, match="wildcard_combined.*recorded"):
+        rt.change_policy(m.id, actor="dev", reason="probe", grant=["*"])
+
+
+def test_a_log_recording_the_wildcard_with_named_grants_is_refused_on_rehydrate_and_at_dispatch(world, monkeypatch):
+    from types import SimpleNamespace
+    make, calls = world
+    monkeypatch.setenv(ENV_WILDCARD_OPT_IN, "1")
+    store = EventStore()
+    rt = make("read", store=store)
+    m = rt.create_mission("g", policy_refs=["crm:read"])
+    store.append("PolicyChanged", m.id, {"previous_version": 0, "new_version": 1, "actor": "old", "reason": "written by an "
+                                         "earlier version", "retroactive": False, "changes": {"grant": ["*"], "revoke": []}})
+    assert sorted(rt._recorded_grants(m.id)) == ["*", "crm:read"]
+    res = rt._grant_refusal(m, SimpleNamespace(id="n", capability="crm.read", produces=""))
+    assert res is not None and res.rule == "grant_invalid" and "wildcard_combined" in res.reason
+    restarted = make("read", store=store)
+    with pytest.raises(UnrecoverableAuthority):
+        restarted.rehydrate(m.id)
+    assert calls == []
+
+
+@pytest.mark.parametrize("value", ["true", "yes", "on", "2", "01", "1.0", "TRUE"])
+def test_only_the_value_1_turns_the_development_opt_in_on(monkeypatch, value):
+    from agentic_os.mission.grants import wildcard_opt_in
+    monkeypatch.delenv("AGENTIC_OS_PACKAGED", raising=False)
+    monkeypatch.delenv("AGENTIC_OS_PROFILE", raising=False)
+    monkeypatch.setenv(ENV_WILDCARD_OPT_IN, value)
+    assert wildcard_opt_in() is False
+    assert permits(CapabilitySpec("crm.read", "crm", permissions=["crm:read"]), ["*"]) is False
+    for on in ("1", " 1 ", "1\n"):
+        monkeypatch.setenv(ENV_WILDCARD_OPT_IN, on)
+        assert wildcard_opt_in() is True, repr(on)
+
+
+# ─── allowed_capabilities: an explicit empty list is refused ────────────────────────────────────────────────────────
+def test_an_empty_allowed_capabilities_list_is_refused_not_read_as_everything(world):
+    make, calls = world
+    rt = make("read")
+    with pytest.raises(InvalidGrants, match="allowed_capabilities is empty"):
+        rt.create_mission("g", policy_refs=["crm:read"], allowed_capabilities=[])
+    assert rt.store.mission_ids() == []
+    m = rt.create_mission("g", policy_refs=["crm:read"], allowed_capabilities=None)       # omitted: no allow-list
+    assert m.allowed_capabilities in (None, [])
+
+
+def test_the_api_refuses_an_empty_allowed_capabilities_list(api):
+    c, rt = api
+    r = _post(c, ADMIN, policy_refs=ONBOARDING, allowed_capabilities=[])
+    assert r.status_code == 422 and "allowed_capabilities is empty" in r.text
+    assert rt.store.mission_ids() == []

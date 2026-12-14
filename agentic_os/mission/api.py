@@ -197,7 +197,7 @@ def build_router(runtime: MissionRuntime):
             m = runtime.create_mission(body.goal, constraints=body.constraints,
                                        policy_refs=policy_refs, template=body.template, budget=budget,
                                        tenant=tenant, principal=principal,
-                                       **({"allowed_capabilities": body.allowed_capabilities} if body.allowed_capabilities else {}))
+                                       **({"allowed_capabilities": body.allowed_capabilities} if body.allowed_capabilities is not None else {}))
         except InvalidGrants as e:
             raise _grants_refused(422, str(e)) from e
         runtime.run(m.id)

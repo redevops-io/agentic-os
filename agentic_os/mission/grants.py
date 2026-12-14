@@ -162,7 +162,7 @@ def validate(grants, registry, *, require: bool = True) -> list[str]:
             raise InvalidGrants(f"the wildcard grant '*' is refused; name the permissions instead "
                                 f"({ENV_WILDCARD_OPT_IN}=1 enables it for local development only)")
         if len(out) > 1:
-            raise InvalidGrants("'*' cannot be combined with other grants")
+            raise InvalidGrants("wildcard_combined: '*' cannot be combined with other grants")
         return out
     known = known_permissions(registry)
     unknown = [g for g in out if g not in known]

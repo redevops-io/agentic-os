@@ -698,6 +698,21 @@ def test_an_uncommitted_effect_is_not_undone_without_compensation_authority_eith
     assert [e for e in r.svc.store.for_mission(mid) if e.type == "CompensationDenied" and e.payload.get("uncommitted")]
 
 
+def test_an_uncommitted_effect_is_undone_only_under_the_grants_its_dispatch_recorded(env, monkeypatch):
+    """The uncommitted-effect path uses the base saga's undo check (MissionRuntime._undo_refusal): the undo may use only the grants
+    recorded with its forward step's dispatch. Here that snapshot lacks the write permission the delete needs: nothing is sent."""
+    from agentic_os.integrations.aosdd.runtime import AosddMissionRuntime
+    real = AosddMissionRuntime._grants_at_dispatch
+    monkeypatch.setattr(AosddMissionRuntime, "_grants_at_dispatch",
+                        lambda self, mid, nid: (["aosdd:read"], "") if real(self, mid, nid)[0] is not None else real(self, mid, nid))
+    env.stack.on_effect("erpnext", "POST", "/api/resource/Quotation", lambda st: [q for q in st.quotations.values() if q.get("title", "").startswith("AOSDD-")][0].update(grand_total=1.0))
+    r, mid = go(env, "SNAP")
+    assert len(env.stack.quotations) == 2 and env.stack.count("erpnext", "DELETE") == 0      # the unverified draft stays
+    refused = [e.payload for e in r.svc.store.for_mission(mid) if e.type == "ExecutionAuthorityRefused" and e.payload.get("phase") == "compensate"]
+    assert refused and refused[0]["rule"] == "grant_denied"
+    assert [e for e in r.svc.store.for_mission(mid) if e.type == "CompensationDenied" and e.payload.get("uncommitted")]
+
+
 def test_partial_compensation_is_reported_as_partial_never_as_rolled_back(env):
     """S2's undo refuses (foreign metadata appeared after our write: replace-whole-set would clobber it); S1's undo succeeds."""
     env.stack.on_effect("lago", "PUT", "/api/v1/invoices", lambda st: st.lago_metadata.append({"lago_id": "foreign", "key": "other_system", "value": "keep me"}))

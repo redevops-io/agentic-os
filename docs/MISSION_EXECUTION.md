@@ -34,7 +34,10 @@ The rule:
    (`MissionRuntime` raises `ProfileError` and logs it), and it is never honoured there. The desktop launcher never
    forwards it to the sidecar: it is left out of the sidecar's environment allowlist and refused by name. It is logged when the process honours it, every dispatch it covers records
    `WildcardGrantUsed`, and it is read again at every dispatch: turning it off stops wildcard missions that are already
-   running. `*` cannot be combined with other grants. No code path supplies `*` for a caller.
+   running. `*` cannot be combined with other grants: not at creation, not by a `change_policy` grant (checked against the
+   live grants and against the recorded grants with the change folded in), and a log that records the combination is
+   refused at rehydrate and at every dispatch (`wildcard_combined`). Only the value `1` (surrounding whitespace ignored)
+   turns the opt-in on. No code path supplies `*` for a caller.
 
 **Where grants come from.** `policy_refs` is the only argument that grants anything, and `MissionRuntime.create_mission`
 admits it in the method body, so the rule holds for every caller, including a class-level call that a wrapper on one
@@ -63,11 +66,20 @@ logged with the setting it needs; nothing is recorded for a refused request.
 the dispatch check apply the same rule: such a capability, side-effecting or not, is neither planned nor run unless the
 mission holds `capability:<its name>`.
 
-**Undo.** A declared undo is a side effect and is held to the mission's grants and `allowed_capabilities` like a forward
-step. If the mission may not use the undo of a planned step, the plan is refused before anything runs (`MissionBlocked`,
-`compensation_not_granted`). The check runs again immediately before the undo is dispatched. A refusal there is recorded
-as `ExecutionAuthorityRefused` (phase `compensate`) and `CompensationDenied`, and the effect remains on the record. A mission
-that lists `allowed_capabilities` and has a compensating step must list the undo capability too.
+**Undo.** A declared undo is a side effect. If the mission may not use the undo of a planned step, the plan is refused
+before anything runs (`MissionBlocked`, `compensation_not_granted`). Each dispatch records the grants in force for it
+(`grants` on `NodeDispatched` and `BranchStarted`). Immediately before an undo is dispatched, on every compensation trigger
+(a failure, a rejection, a retroactive revoke, a person's retry or approval, a fork branch, the AOS-DD uncommitted-effect
+path), it is checked against **the grants recorded with its forward step's dispatch**, not the grants in force now: a revoke,
+retroactive or not, does not strand the effect it revokes, and no grant added later reaches back to an earlier step's undo.
+Everything else is read at that moment: the undo must be the forward capability's own registered undo
+(`undo_not_declared`), and `allowed_capabilities`, the binding, the `MissionPolicy` grants and the approval gates apply as
+for a forward step. A step with no dispatch on record gets no undo authority (`undo_never_dispatched`). A dispatch that
+records no grants, which is every step dispatched before this rule (missions in flight at an upgrade), or records grants
+that cannot be read, refuses the undo (`undo_grants_unrecorded`, `undo_grants_malformed`). Every refusal is recorded as
+`ExecutionAuthorityRefused` (phase `compensate`) and `CompensationDenied`; the effect remains on the record and a person
+sees a `compensation_denied` item (retry or acknowledge). A mission that lists `allowed_capabilities` and has a compensating
+step must list the undo capability too.
 
 **Bound missions and forks.** A mission created with `bind_selected` (a launcher-selected capability) may use its bound
 capability and that capability's declared undo, and nothing else. This holds for its forks too, whatever its grants cover. A
@@ -98,7 +110,8 @@ does not declare (`binding_widened`).
 capability the grants permit. `policy_refs` is therefore the authority boundary at execution, together with the optional
 `allowed_capabilities` list. A caller that wants a narrow mission under broad grants names the capabilities it may bind:
 `create_mission(..., policy_refs=[...], allowed_capabilities=["billing.create_subscription", ...])`, or the same field on
-`POST /missions`. Each name must be a registered capability. A step whose provider is not listed fails closed, and the
+`POST /missions`. Each name must be a registered capability. Omitting the field means no allow-list; an explicit empty list
+is refused (`InvalidGrants`, 422), never read as "everything". A step whose provider is not listed fails closed, and the
 list is recorded in `MissionCreated` and checked again at every dispatch (`capability_not_allowed`). Approval constraints
 (`approval:all`, `approval:side_effecting`, `approval:cap:<name>`) are evaluated by the policy gate immediately before
 dispatch on the serial, concurrent and fork/join paths. They are never satisfied by a standing grant.
@@ -112,6 +125,16 @@ log written before grants were recorded, the grants the caller supplies are vali
 unknown or wildcard list answers 422 and creates nothing. A tenant credential that names none gets its tenant's
 configured grants (`AGENTIC_OS_TENANT_LIMITS`) that are mission permissions. A tenant that asks for a grant its tenant
 does not hold gets 403 (such grants used to be dropped silently). A tenant with no mission grants configured gets 422.
+A tenant's `policy_refs` may also hold route permissions, which a route compares by pattern (`app_kit/route_authz.py`). An
+entry whose namespace (the part before the first `:`, `.` or `/`) is empty or holds a pattern character (`*`, `*:*`, `*.*`,
+`*a*`, `?x:read`) is ignored and logged. What remains is a pattern after a literal namespace (`app:*`), which matches that
+namespace's route permissions only and never becomes a mission grant: the default takes exact mission permissions only, and
+a request naming the pattern is refused as malformed.
+
+**Resume of a step with no recorded outcome.** Without an authority ledger, a resume is refused when a step was sent and
+has no recorded outcome (`outcome_unknown_without_ledger`). That covers side effects and also a step registered
+`side_effecting=False` that declares an undo or compensation support, `irreversible` or `mission_owned_temporary`, or whose
+capability is no longer registered: each may have changed something, so it is never simply sent again.
 
 ```sh
 curl -H "Authorization: Bearer $AGENTIC_OS_CONTROL_TOKEN" -H 'content-type: application/json' \

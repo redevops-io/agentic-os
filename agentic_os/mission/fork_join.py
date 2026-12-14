@@ -1060,7 +1060,9 @@ class ForkJoinController:
                     self._fenced(m, st.fork_id, "BranchStarted", {
                         "fork_id": st.fork_id, "branch_id": bs.branch_id, "node_id": node.id,
                         "attempt": attempt, "idempotency_key": idem, "reserved": reserved,
-                        "resumed": resumed, "generation": gen})
+                        "resumed": resumed, "generation": gen,
+                        # the grants in force for this dispatch: the only authority its undo may later use
+                        "grants": rt._recorded_grants(m.id)})
                 claims = rt._lease_dispatched(m, node, inputs)  # BranchStarted is durable: the call may now leave
                 if claims is None and rt._lease_of(m, node.id) is not None:
                     # the reservation was already dispatched by an earlier attempt: do not send it again (see runtime._refuse_redispatch)

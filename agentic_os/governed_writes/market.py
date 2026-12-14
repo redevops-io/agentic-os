@@ -185,7 +185,10 @@ def run_research(radar: RadarClient, state_dir: Path, *, tenant: str, requester:
     from agentic_os.mission.grants import required_permissions  # noqa: PLC0415
     grants = sorted({p for name in RESEARCH_CAPABILITIES if registry.get(name) is not None
                      for p in required_permissions(registry.get(name))})
-    mission = runtime.create_mission(f"market research for {site}", principal=requester, tenant=tenant, policy_refs=grants)
+    # and only those three capabilities may run, whatever else the operator publishes under the same permissions
+    published = [name for name in RESEARCH_CAPABILITIES if registry.get(name) is not None]
+    mission = runtime.create_mission(f"market research for {site}", principal=requester, tenant=tenant, policy_refs=grants,
+                                     **({"allowed_capabilities": published} if published else {}))
     if authority is not None:
         _authorize_research(authority, mission.id, tenant=tenant, requester=requester, site=site)
     runtime.run(mission.id)
