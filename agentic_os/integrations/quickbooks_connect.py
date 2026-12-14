@@ -69,11 +69,15 @@ class _Sandbox:
         return ()
 
     def client(self) -> "qs.SeedClient":
-        store = core.FileTokenStore(qs.token_path(self._env))
-        realm = str((store.load() or {}).get("realm_id", ""))
         kw = {"request": self._request} if self._request is not None else {}
-        return qs.build_client({**self._env, "QUICKBOOKS_REALM_ID": realm, "QUICKBOOKS_TOKEN_STORE_PATH": store.path},
-                               store=store, clock=self._clock, **kw)
+        path = qs.token_path(self._env)
+        if os.path.exists(path):                              # a fresh connect: the grant was just written to the owner-only file
+            store = core.FileTokenStore(path)
+            realm = str((store.load() or {}).get("realm_id", ""))
+            return qs.build_client({**self._env, "QUICKBOOKS_REALM_ID": realm, "QUICKBOOKS_TOKEN_STORE_PATH": store.path},
+                                   store=store, clock=self._clock, **kw)
+        # no local file (the token lives in Vault): the realm id is configuration, the store comes from the configured choice
+        return qs.build_client(qs.with_connection_config(self._env), clock=self._clock, **kw)
 
     def connect(self, config: Mapping[str, Any], credential_ref: str):
         class State:
