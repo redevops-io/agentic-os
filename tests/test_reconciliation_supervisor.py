@@ -13,6 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from tests._grants import registry_grants
 
 sys.path.insert(0, str(Path(__file__).parent))
 from test_mission_park_resume import Crash, EVIDENCE, Plan, Provider, World, crash_then_restart, events, handlers, registry   # noqa: E402
@@ -501,7 +502,7 @@ def test_a_driver_that_loses_the_mission_mid_run_is_stopped_and_the_new_owner_co
     from agentic_os.mission.executor import Executor, InMemoryOperatorClient
     log = EventStore(str(tmp_path / "events.jsonl"))
     rt = MissionRuntime(registry(), Executor(InMemoryOperatorClient(h)), store=FencedEventStore(log, La), planner=Plan(chain=True))
-    m = rt.create_mission("three steps", policy_refs=["*"], tenant="acme", principal="o")
+    m = rt.create_mission("three steps", policy_refs=registry_grants(rt), tenant="acme", principal="o")
     state["mid"] = m.id
     a = La.acquire(m.id, "A")
     with pytest.raises(FencingError):
@@ -587,7 +588,7 @@ def test_a_mission_waiting_for_a_person_is_not_stalled_either(tmp_path, monkeypa
     w = World(tmp_path, monkeypatch, guard=False)
     rt = w.boot("ok")
     pol = MissionPolicy(id="p", version="1", rules=(PolicyRule("w", Effect.REQUIRE_APPROVAL, "side_effecting"),))
-    m = rt.create_mission("needs approval", policy_refs=["*"], policy=pol)
+    m = rt.create_mission("needs approval", policy_refs=registry_grants(rt), policy=pol)
     assert rt.run(m.id).state == MissionState.WAITING_HUMAN
     a = classify(rt, m.id, now=time.time() + 10 ** 6)
     assert a.kind is Wait.WAITING_HUMAN and a.needs_a_person and not a.watchdog_eligible

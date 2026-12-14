@@ -11,7 +11,7 @@ from .operator_sdk import Capability, Operator, capability
 from .registry import CapabilityRegistry
 
 # grants an onboarding mission runs under (least-privilege; the compiler fails closed without them)
-PILOT_GRANTS = ["billing:write", "support:write", "books:write", "compliance:write", "crm:write"]
+PILOT_GRANTS = ["billing:write", "support:write", "books:write", "compliance:write", "crm:read"]
 
 
 def pilot_capabilities() -> dict[str, list[Capability]]:

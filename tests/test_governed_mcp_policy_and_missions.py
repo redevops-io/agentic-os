@@ -23,6 +23,7 @@ from agentic_os.mission.types import MissionState
 from agentic_os.overlays import Principal
 from tests.governed_mcp_support import (
     CAP_PAYOUT, CAP_REPORT, CAP_SEARCH, PAYOUT, PRINCIPAL, USES_READ, Env, approve_all, call, gateway, make_registry, resolver)
+from tests._grants import registry_grants
 
 NOW = 2_000_000.0
 OP = frozenset({DataUse.OPERATIONAL})
@@ -372,7 +373,7 @@ def test_the_operator_declares_what_the_operator_declared(env):
 def test_a_mission_runs_a_governed_write_only_after_approval_and_reads_it_back(env):
     b = env.bridge()
     rt = mission_runtime(build_operator(b))
-    mid = MissionRuntimeLauncher(rt).launch(request(CAP_PAYOUT, dict(PAYOUT)))
+    mid = MissionRuntimeLauncher(rt, policy_refs=registry_grants(rt)).launch(request(CAP_PAYOUT, dict(PAYOUT)))
     rt.run(mid)
     assert rt._missions[mid].state is MissionState.WAITING_HUMAN and env.payouts() == []
     rt.approve(mid, rt.repo.pending_human(mid)["node_id"], "approve")
@@ -397,7 +398,7 @@ def test_an_ambiguous_write_parks_the_mission_for_reconciliation_and_is_not_retr
                                 grants=(Grant(CAP_PAYOUT, max_tier=3), Grant(CAP_SEARCH)), budget=AutonomyBudget(usd=100, max_actions=100)))
     rt = mission_runtime(build_operator(b), authority=AuthorityGuard(store, MemoryLedger(), clock=lambda: NOW))
     env.fault("create_payout", "hang_after_apply")
-    mid = MissionRuntimeLauncher(rt).launch(request(CAP_PAYOUT, dict(PAYOUT), Principal("o", "user", (), "acme")))
+    mid = MissionRuntimeLauncher(rt, policy_refs=registry_grants(rt)).launch(request(CAP_PAYOUT, dict(PAYOUT), Principal("o", "user", (), "acme")))
     rt._missions[mid].tenant = "acme"                    # the launcher does not set a tenant; the owner's envelope is looked up by it
     rt.run(mid)
     rt.approve(mid, rt.repo.pending_human(mid)["node_id"], "approve")

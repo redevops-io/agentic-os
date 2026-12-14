@@ -4,9 +4,68 @@ Parallel branches inside a mission, and how unknown outcomes (plan nodes and for
 
 ## Contents
 
+- [Mission grants](#mission-grants)
 - [Mission fork/join](#mission-forkjoin) (was `MISSION_FORK_JOIN.md`)
 - [Writing a reconciliation probe](#writing-a-reconciliation-probe) (was `RECONCILIATION_PROBES.md`)
 - [Goal loop](#goal-loop)
+
+## Mission grants
+
+A mission carries `policy_refs`: the permission grants it runs under. One function, `agentic_os.mission.grants.permits`,
+decides whether those grants allow a capability, and every check calls it: stage-1 scoping (`PolicyScopedRegistry`), the
+compiler, the verifier's policy stage, the risk score, and the check made immediately before each node is dispatched.
+
+The rule:
+
+1. **A grant is an exact permission name**: letters, digits and `_ . : - /`, at most 200 characters. A pattern
+   (`crm:*`), whitespace or a non-string is invalid. Matching is exact; nothing expands.
+2. **Every capability requires at least one permission.** It requires the permissions it declares. A capability that
+   declares none requires `capability:<its name>`, a scope that names that one capability. Declaring nothing never makes
+   a capability runnable.
+3. **A capability runs only when every permission it requires is granted.** No grants, an empty list, or grants that
+   do not name its permissions authorise nothing. A mission created with no grants is recorded and then blocked
+   (`MissionBlocked`, `no_permitted_plan`); no node runs.
+4. **Unknown grants are invalid.** When a mission is created, and when `change_policy` adds grants, each grant must be
+   a permission some registered capability requires (rule 2 included). Otherwise the call raises `InvalidGrants` and
+   nothing is recorded.
+5. **`*` is not a grant** unless `AGENTIC_OS_DEV_WILDCARD_GRANTS=1` is set outside the production profile. The opt-in is
+   for local development only. It is logged when the process honours it, every dispatch it covers records
+   `WildcardGrantUsed`, and it is read again at every dispatch: turning it off stops wildcard missions that are already
+   running. `*` cannot be combined with other grants. No code path supplies `*` for a caller.
+
+**Enforcement at execution.** Immediately before every dispatch (serial, concurrent wave, fork/join branch, and every
+retry or resume, since each goes through `MissionRuntime._execution_refusal`) the runtime checks the node's capability
+against the grants **recorded in the mission's log**: `MissionCreated.policy_refs` (or `GrantsRestored` for a log that
+predates grant recording), with each audited `PolicyChanged` folded in. It also checks the live mission's grants, which
+can only narrow the recorded ones. An unregistered capability, missing recorded grants, or a grant that does not cover
+the capability refuses the dispatch: `ExecutionAuthorityRefused` with rule `grant_unresolved`, `no_grants` or
+`grant_denied`. The mission then fails, and no approval or authority envelope overrides the refusal. Editing the
+in-memory `Mission.policy_refs` widens nothing.
+
+**A withheld grant never rebinds a step.** When the grants withhold every registered provider of a step's outcome, the
+step fails closed (`MissionBlocked`, `no_permitted_plan`, naming the withheld provider). Discovery by the step's stated
+need is a fallback only for an outcome no registered capability declares, and it never binds a side-effecting
+capability. A step is never bound to a side-effecting provider in place of a withheld read-only one, and an explicitly
+bound step (`ExecutionIntent.bind`) runs that capability or nothing. The compiler checks this whatever Context Runtime
+resolved the binding, and the dispatch check refuses a side-effecting node that stands in for an outcome its capability
+does not declare (`binding_widened`).
+
+**Resume and rehydrate.** `rehydrate(..., policy_refs=...)` may narrow the recorded grants, never widen them
+(`UnrecoverableAuthority`). Grants narrowed below the sealed plan cannot reproduce it, so the rehydrate refuses. For a
+log written before grants were recorded, the grants the caller supplies are validated and recorded as `GrantsRestored`.
+
+**HTTP.** `POST /missions` with the unscoped admin credential must name `policy_refs`: an omitted, empty, malformed,
+unknown or wildcard list answers 422 and creates nothing. A tenant credential that names none gets its tenant's
+configured grants (`AGENTIC_OS_TENANT_LIMITS`) that are mission permissions. A tenant that asks for a grant its tenant
+does not hold gets 403 (such grants used to be dropped silently). A tenant with no mission grants configured gets 422.
+
+```sh
+curl -H "Authorization: Bearer $AGENTIC_OS_CONTROL_TOKEN" -H 'content-type: application/json' \
+  -d '{"goal":"onboard a customer","template":"onboarding","policy_refs":["billing:write","support:write","books:write","compliance:write"]}' \
+  http://127.0.0.1:8080/missions
+```
+
+`MissionRuntimeLauncher` has no default grant either: construct it with `policy_refs=[...]` or it refuses to launch.
 
 ## Mission fork/join
 

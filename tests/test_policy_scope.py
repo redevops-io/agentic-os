@@ -22,8 +22,11 @@ def test_scoped_registry_hides_forbidden_capabilities():
     assert all(c.name != "compliance.file_consent" for c, _ in scoped.discover("file consent", k=10))
 
 
-def test_star_grant_sees_everything():
+def test_star_grant_sees_nothing_without_the_dev_opt_in(monkeypatch):
     reg, _ = build_fleet()
+    monkeypatch.delenv("AGENTIC_OS_DEV_WILDCARD_GRANTS", raising=False)
+    assert PolicyScopedRegistry(reg, ["*"]).all() == []                   # '*' is no grant by default (mission/grants.py)
+    monkeypatch.setenv("AGENTIC_OS_DEV_WILDCARD_GRANTS", "1")             # the named, logged development opt-in
     assert len(PolicyScopedRegistry(reg, ["*"]).all()) == len(reg.all())
 
 

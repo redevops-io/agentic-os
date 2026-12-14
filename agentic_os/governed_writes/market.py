@@ -180,7 +180,12 @@ def run_research(radar: RadarClient, state_dir: Path, *, tenant: str, requester:
         authority = authority_from_env()
     runtime = MissionRuntime(registry, Executor(radar.operator_client()), store=EventStore(str(Path(state_dir) / "market-events.jsonl")),
                              planner=planner, authority=authority)
-    mission = runtime.create_mission(f"market research for {site}", principal=requester, tenant=tenant)
+    # The mission's grants are exactly what the three reading capabilities require (mission/grants.py), named here, never '*'
+    # and never left empty: a capability the operator did not publish contributes nothing, so it cannot run.
+    from agentic_os.mission.grants import required_permissions  # noqa: PLC0415
+    grants = sorted({p for name in RESEARCH_CAPABILITIES if registry.get(name) is not None
+                     for p in required_permissions(registry.get(name))})
+    mission = runtime.create_mission(f"market research for {site}", principal=requester, tenant=tenant, policy_refs=grants)
     if authority is not None:
         _authorize_research(authority, mission.id, tenant=tenant, requester=requester, site=site)
     runtime.run(mission.id)

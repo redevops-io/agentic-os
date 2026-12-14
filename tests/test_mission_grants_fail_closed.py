@@ -1,0 +1,450 @@
+"""Mission grants fail closed (agentic_os/mission/grants.py), at creation, at compile time and at the execution boundary.
+
+* no grants, empty grants, malformed or unknown grants authorise nothing;
+* a capability that declares no permission is not runnable without a grant (it requires ``capability:<name>``);
+* ``"*"`` is refused unless ``AGENTIC_OS_DEV_WILDCARD_GRANTS=1`` (development only), and the opt-in is logged and recorded;
+* the grants recorded when the mission was created are what the check made immediately before each dispatch reads: widening
+  the live mission object, widening on rehydrate, or turning the opt-in off after creation does not let a node run;
+* the HTTP API and the runtime refuse the same things.
+"""
+from __future__ import annotations
+
+import json
+import logging
+
+import pytest
+
+from agentic_os.mission.compiler import CompileError, compile_intent
+from agentic_os.mission.executor import Executor, InMemoryOperatorClient
+from agentic_os.mission.grants import (
+    ENV_WILDCARD_OPT_IN, InvalidGrants, permits, required_permissions, validate,
+)
+from agentic_os.mission.registry import CapabilityRegistry, PolicyScopedRegistry
+from agentic_os.mission.runtime import MissionRuntime, UnrecoverableAuthority
+from agentic_os.mission.store import EventStore
+from agentic_os.mission.types import (
+    CapabilityManifest, CapabilitySpec, ExecutionIntent, IntentStep, Mission, MissionState,
+)
+from tests._service_resume import rehydrate_authorized
+
+
+class _Planner:
+    def __init__(self, *outcomes):
+        self._outcomes = outcomes
+
+    def plan(self, mission_id, goal, context):
+        return ExecutionIntent(mission_id=mission_id,
+                               steps=[IntentStep(outcome=o, need=o) for o in self._outcomes])
+
+
+def _registry():
+    reg = CapabilityRegistry()
+    reg.register(CapabilityManifest("crm", [
+        CapabilitySpec("crm.read", "crm", provides=["read"], permissions=["crm:read"]),
+        CapabilitySpec("crm.review", "crm", provides=["reviewed"], permissions=["crm:review"], approval_required=True),
+    ]))
+    reg.register(CapabilityManifest("misc", [
+        CapabilitySpec("misc.noperm", "misc", provides=["noperm"]),                 # declares no permission
+    ]))
+    return reg
+
+
+@pytest.fixture
+def world(monkeypatch):
+    monkeypatch.delenv(ENV_WILDCARD_OPT_IN, raising=False)
+    calls: list[str] = []
+
+    def handler(name, out):
+        def h(inputs):
+            calls.append(name)
+            return {out: True}
+        return h
+
+    handlers = {"crm.read": handler("crm.read", "read"), "crm.review": handler("crm.review", "reviewed"),
+                "misc.noperm": handler("misc.noperm", "noperm")}
+
+    def make(*outcomes, store=None):
+        return MissionRuntime(_registry(), Executor(InMemoryOperatorClient(handlers)), store=store or EventStore(),
+                              planner=_Planner(*outcomes))
+    return make, calls
+
+
+def _types(rt, mid):
+    return [e.type for e in rt.store.for_mission(mid)]
+
+
+# ─── the rule itself ─────────────────────────────────────────────────────────────────────────────────────────────────
+def test_rule_no_grants_and_malformed_grants_authorise_nothing():
+    cap = CapabilitySpec("crm.read", "crm", permissions=["crm:read"])
+    for grants in (None, [], set(), [""], ["crm:*"], ["crm read"], [1], ["*"]):
+        assert permits(cap, grants) is False, grants
+    assert permits(cap, ["crm:read"]) is True
+    assert permits(None, ["crm:read"]) is False                       # an unregistered capability is never permitted
+
+
+def test_rule_capability_without_permissions_requires_its_own_scope():
+    cap = CapabilitySpec("misc.noperm", "misc")
+    assert required_permissions(cap) == ["capability:misc.noperm"]
+    assert permits(cap, []) is False
+    assert permits(cap, ["crm:read"]) is False                        # an unrelated grant does not cover it
+    assert permits(cap, ["capability:misc.noperm"]) is True
+
+
+def test_rule_a_declared_wildcard_permission_is_not_satisfied_by_a_wildcard_grant():
+    cap = CapabilitySpec("odd", "o", permissions=["*"])
+    assert permits(cap, ["*"]) is False
+
+
+def test_validate_refuses_empty_malformed_unknown_and_wildcard():
+    reg = _registry()
+    with pytest.raises(InvalidGrants, match="no grants"):
+        validate([], reg)
+    with pytest.raises(InvalidGrants, match="malformed"):
+        validate(["crm:*"], reg)
+    with pytest.raises(InvalidGrants, match="list"):
+        validate("crm:read", reg)
+    with pytest.raises(InvalidGrants, match="unknown"):
+        validate(["crm:read", "crm:delete"], reg)                    # unknown is invalid, not ignored
+    with pytest.raises(InvalidGrants, match="wildcard"):
+        validate(["*"], reg)
+    assert validate(["crm:read", "crm:read", "capability:misc.noperm"], reg) == ["crm:read", "capability:misc.noperm"]
+
+
+# ─── the runtime: creation ───────────────────────────────────────────────────────────────────────────────────────────
+@pytest.mark.parametrize("grants", [["*"], ["crm:*"], ["nope:read"], [""], [None]])
+def test_create_mission_refuses_invalid_grants_and_records_nothing(world, grants):
+    make, calls = world
+    rt = make("read")
+    with pytest.raises(InvalidGrants):
+        rt.create_mission("g", policy_refs=grants)
+    assert rt.store.mission_ids() == [] and calls == []
+
+
+@pytest.mark.parametrize("grants", [None, []])
+def test_no_grants_no_node_executes(world, grants):
+    make, calls = world
+    rt = make("read", "noperm")
+    m = rt.create_mission("g", policy_refs=grants)
+    rt.run(m.id)
+    assert m.state is MissionState.FAILED
+    assert "MissionBlocked" in _types(rt, m.id) and "NodeSucceeded" not in _types(rt, m.id)
+    assert calls == []
+
+
+def test_capability_without_declared_permissions_is_not_runnable_without_a_grant(world):
+    make, calls = world
+    rt = make("noperm")
+    m = rt.create_mission("g", policy_refs=["crm:read"])              # a valid grant, but not for this capability
+    rt.run(m.id)
+    assert m.state is MissionState.FAILED and calls == []
+    rt2 = make("noperm")
+    m2 = rt2.create_mission("g", policy_refs=["capability:misc.noperm"])
+    rt2.run(m2.id)
+    assert m2.state is MissionState.SUCCEEDED and calls == ["misc.noperm"]
+
+
+def test_compile_and_scoping_agree_with_the_rule():
+    reg = _registry()
+    scoped = PolicyScopedRegistry(reg, ["crm:read"])
+    assert {c.name for c in scoped.all()} == {"crm.read"}
+    assert PolicyScopedRegistry(reg, ["*"]).all() == []               # '*' without the opt-in scopes to nothing
+    m = Mission(goal="g", policy_refs=["crm:read"])
+    with pytest.raises(CompileError, match="capability:misc.noperm"):
+        compile_intent(m, ExecutionIntent(mission_id=m.id, steps=[IntentStep(outcome="noperm", need="noperm")]), reg)
+
+
+# ─── the wildcard opt-in ─────────────────────────────────────────────────────────────────────────────────────────────
+def test_wildcard_is_refused_by_default(world):
+    make, calls = world
+    rt = make("read")
+    with pytest.raises(InvalidGrants, match=ENV_WILDCARD_OPT_IN):
+        rt.create_mission("g", policy_refs=["*"])
+    assert calls == []
+
+
+def test_wildcard_opt_in_is_logged_and_recorded(world, monkeypatch, caplog):
+    import agentic_os.mission.grants as grants_mod
+    make, calls = world
+    monkeypatch.setenv(ENV_WILDCARD_OPT_IN, "1")
+    monkeypatch.setattr(grants_mod, "_announced", False)
+    rt = make("read")
+    with caplog.at_level(logging.WARNING):
+        m = rt.create_mission("g", policy_refs=["*"])
+        rt.run(m.id)
+    assert m.state is MissionState.SUCCEEDED and calls == ["crm.read"]
+    assert ENV_WILDCARD_OPT_IN in caplog.text
+    assert "WildcardGrantUsed" in _types(rt, m.id)
+    with pytest.raises(InvalidGrants, match="combined"):
+        rt.create_mission("g", policy_refs=["*", "crm:read"])
+
+
+def test_wildcard_opt_in_is_ignored_in_production(monkeypatch):
+    from agentic_os.mission.grants import wildcard_opt_in
+    monkeypatch.setenv(ENV_WILDCARD_OPT_IN, "1")
+    monkeypatch.setenv("AGENTIC_OS_PROFILE", "production")
+    assert wildcard_opt_in() is False
+
+
+def test_turning_the_opt_in_off_stops_a_wildcard_mission_at_dispatch(world, monkeypatch):
+    make, calls = world
+    monkeypatch.setenv(ENV_WILDCARD_OPT_IN, "1")
+    rt = make("reviewed")
+    m = rt.create_mission("g", policy_refs=["*"])
+    rt.run(m.id)
+    assert rt.repo.state(m.id) is MissionState.WAITING_HUMAN
+    monkeypatch.delenv(ENV_WILDCARD_OPT_IN)
+    rt.approve(m.id, rt.repo.pending_human(m.id)["node_id"], "approve", actor="owner")
+    assert calls == []
+    refused = [e.payload for e in rt.store.for_mission(m.id) if e.type == "ExecutionAuthorityRefused"]
+    assert refused and refused[-1]["rule"] == "grant_denied"
+
+
+# ─── the execution boundary reads the recorded grants ────────────────────────────────────────────────────────────────
+def test_widening_the_live_mission_does_not_let_a_node_run(world):
+    """Grants revoked through the audited path stay revoked at dispatch, even if the in-memory mission is widened again."""
+    make, calls = world
+    rt = make("reviewed")
+    m = rt.create_mission("g", policy_refs=["crm:review"])
+    rt.run(m.id)
+    node = rt.repo.pending_human(m.id)["node_id"]
+    rt.change_policy(m.id, actor="owner", reason="tighten", revoke=["crm:review"])
+    m.policy_refs = ["crm:review"]                                    # an in-memory widening, not recorded anywhere
+    rt.approve(m.id, node, "approve", actor="owner")
+    assert calls == []
+    refused = [e.payload for e in rt.store.for_mission(m.id) if e.type == "ExecutionAuthorityRefused"]
+    assert refused and refused[-1]["rule"] == "grant_denied" and "recorded" in refused[-1]["reason"]
+
+
+def test_change_policy_cannot_add_wildcard_or_unknown_grants(world):
+    make, _ = world
+    rt = make("read")
+    m = rt.create_mission("g", policy_refs=["crm:read"])
+    for bad in (["*"], ["crm:delete"]):
+        with pytest.raises(InvalidGrants):
+            rt.change_policy(m.id, actor="owner", reason="widen", grant=bad)
+    assert m.policy_refs == ["crm:read"]
+
+
+def test_resume_uses_the_recorded_grants_and_cannot_widen_them(world):
+    make, calls = world
+    store = EventStore()
+    rt = make("reviewed", store=store)
+    m = rt.create_mission("g", policy_refs=["crm:review", "crm:read"])
+    rt.run(m.id)
+    assert rt.repo.state(m.id) is MissionState.WAITING_HUMAN
+    restarted = make("reviewed", store=store)
+    with pytest.raises(UnrecoverableAuthority, match="widen"):
+        restarted.rehydrate(m.id, policy_refs=["crm:review", "crm:read", "capability:misc.noperm"])
+    narrowed = make("reviewed", store=store)
+    with pytest.raises(CompileError, match="reviewed"):                     # narrowed below the sealed plan: nothing to resume
+        rehydrate_authorized(narrowed, m.id, policy_refs=["crm:read"])
+    assert m.id not in narrowed._missions
+    kept = make("reviewed", store=store)
+    m2 = rehydrate_authorized(kept, m.id, policy_refs=["crm:review"])        # narrowing that still covers the plan stays narrowed
+    assert m2.policy_refs == ["crm:review"]
+    assert calls == []
+    again = make("reviewed", store=store)
+    m3 = rehydrate_authorized(again, m.id)                            # no override: exactly the recorded grants
+    assert sorted(m3.policy_refs) == ["crm:read", "crm:review"]
+
+
+def test_a_recorded_wildcard_does_not_run_after_resume_without_the_opt_in(world, monkeypatch):
+    make, calls = world
+    store = EventStore()
+    monkeypatch.setenv(ENV_WILDCARD_OPT_IN, "1")
+    rt = make("reviewed", store=store)
+    m = rt.create_mission("g", policy_refs=["*"])
+    rt.run(m.id)
+    monkeypatch.delenv(ENV_WILDCARD_OPT_IN)
+    restarted = make("reviewed", store=store)
+    with pytest.raises(CompileError):                                 # the recorded '*' is no grant without the opt-in
+        rehydrate_authorized(restarted, m.id)
+    assert m.id not in restarted._missions and calls == []
+
+
+# ─── HTTP API parity ─────────────────────────────────────────────────────────────────────────────────────────────────
+ADMIN, TOK = "admin-secret", "tok-acme"
+ONBOARDING = ["billing:write", "support:write", "books:write", "compliance:write"]
+
+
+@pytest.fixture
+def api(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from agentic_os.mission.service import build_pilot_runtime, mount
+    monkeypatch.delenv(ENV_WILDCARD_OPT_IN, raising=False)
+    monkeypatch.setenv("AGENTIC_OS_CONTROL_TOKEN", ADMIN)
+    monkeypatch.setenv("AGENTIC_OS_TENANT_TOKENS", f"acme={TOK}")
+    monkeypatch.setenv("AGENTIC_OS_TENANT_LIMITS", json.dumps({"acme": {"policy_refs": ONBOARDING + ["writes:decide"]}}))
+    monkeypatch.delenv("AGENTIC_OS_APPROVER_TOKENS", raising=False)
+    app = FastAPI()
+    rt = mount(app, build_pilot_runtime())
+    return TestClient(app), rt
+
+
+def _post(c, token, **body):
+    return c.post("/missions", headers={"Authorization": f"Bearer {token}"},
+                  json={"goal": "Onboard a new customer", "template": "onboarding", **body})
+
+
+@pytest.mark.parametrize("body,status", [
+    ({}, 422),                                         # the admin credential no longer implies '*'
+    ({"policy_refs": []}, 422),
+    ({"policy_refs": ["*"]}, 422),
+    ({"policy_refs": ["billing:*"]}, 422),
+    ({"policy_refs": ["billing:write", "nope:write"]}, 422),
+])
+def test_api_admin_without_valid_grants_creates_nothing(api, body, status):
+    c, rt = api
+    r = _post(c, ADMIN, **body)
+    assert r.status_code == status, r.text
+    assert rt.store.mission_ids() == []
+
+
+def test_api_admin_with_explicit_grants_runs_only_what_they_cover(api):
+    c, rt = api
+    r = _post(c, ADMIN, policy_refs=ONBOARDING)
+    assert r.status_code == 200, r.text
+    assert sorted(rt._missions[r.json()["id"]].policy_refs) == sorted(ONBOARDING)
+
+
+def test_api_tenant_defaults_to_its_configured_mission_grants_only(api):
+    c, rt = api
+    r = _post(c, TOK)
+    assert r.status_code == 200, r.text
+    assert sorted(rt._missions[r.json()["id"]].policy_refs) == sorted(ONBOARDING)    # writes:decide is a route permission
+    assert _post(c, TOK, policy_refs=["billing:write", "crm:read"]).status_code == 403
+    assert _post(c, TOK, policy_refs=["*"]).status_code == 422
+
+
+def test_api_and_runtime_refuse_the_same_grants(api):
+    c, rt = api
+    for grants in (["*"], ["billing:*"], ["nope:write"]):
+        with pytest.raises(InvalidGrants):
+            rt.create_mission("x", policy_refs=grants)
+        assert _post(c, ADMIN, policy_refs=grants).status_code == 422
+
+
+# ─── other entry points ──────────────────────────────────────────────────────────────────────────────────────────────
+def test_mission_launcher_has_no_default_grant(world):
+    from agentic_os.app_kit.decision_bridge import LaunchRefused, MissionRequest
+    from agentic_os.app_kit.mission_launcher import MissionRuntimeLauncher
+    make, calls = world
+    rt = make("read")
+    req = MissionRequest(goal="read", capability="crm.read", required_capabilities=("crm.read",), inputs={},
+                         gated=False, intervention_id="iv", opportunity_id="op", action_kind="read", subject="s")
+    with pytest.raises(LaunchRefused, match="policy_refs"):
+        MissionRuntimeLauncher(rt).launch(req)
+    assert rt.store.mission_ids() == [] and calls == []
+
+
+# ─── a withheld grant never rebinds a step to another capability (the product_launch case) ───────────────────────────
+_LAUNCH = {   # outcome -> (capability, permission, side_effecting); the real product_launch template's outcomes
+    "competitor_brief": ("radar.brief", "radar:read", False),
+    "announcement_drafted": ("growth.announce", "growth:write", False),
+    "blog_drafted": ("guide.blog", "guide:write", False),
+    "social_drafted": ("social.draft", "social:write", False),
+    "email_drafted": ("lifecycle.email", "lifecycle:write", False),
+    "leads_scored": ("crm.leads", "crm:write", False),
+    "support_briefed": ("support.brief", "support:write", False),
+    "launch_published": ("social.publish", "social:publish", True),
+    "conversions_tracked": ("tower.track", "tower:read", False),
+}
+
+
+class _SimilarityPrefersPublish(CapabilityRegistry):
+    """Discovery as observed on a live fleet: the stated need of the research step ranks the side-effecting
+    social.publish first. Deterministic here so the regression does not depend on an embedding model."""
+
+    def discover(self, need, k=5):
+        hits = [(c, 0.9 if c.name == "social.publish" else 0.5) for c in self.all()]
+        return sorted(hits, key=lambda h: -h[1])[:k]
+
+
+def _launch_world():
+    from agentic_os.mission.planner import TemplatePlanner
+    calls: list[str] = []
+    reg = _SimilarityPrefersPublish()
+    handlers = {}
+    for outcome, (name, perm, side) in _LAUNCH.items():
+        reg.register(CapabilityManifest(name.split(".")[0] + "-op", [CapabilitySpec(
+            name, name.split(".")[0] + "-op", provides=[outcome], permissions=[perm], side_effecting=side,
+            irreversible=side, irreversible_note="fixture" if side else "")]))
+        handlers[name] = (lambda n, o: (lambda i: calls.append(n) or {o: True}))(name, outcome)
+    rt = MissionRuntime(reg, Executor(InMemoryOperatorClient(handlers)), planner=TemplatePlanner())
+    return rt, calls
+
+
+def test_withholding_a_read_grant_fails_the_launch_closed_instead_of_binding_publish(world):
+    rt, calls = _launch_world()
+    grants = sorted(p for _, p, _ in _LAUNCH.values() if p != "radar:read")       # radar:read withheld
+    m = rt.create_mission("Launch the product", template="product_launch", policy_refs=grants)
+    rt.run(m.id)
+    assert m.state is MissionState.FAILED
+    blocked = [e["payload"] for e in rt.repo.timeline(m.id) if e["type"] == "MissionBlocked"]
+    assert blocked and blocked[0]["reason"] == "no_permitted_plan" and "radar.brief" in blocked[0]["detail"]
+    assert calls == [] and rt._plans.get(m.id) is None                           # nothing bound, nothing ran
+
+
+def test_binding_by_similarity_never_selects_a_side_effecting_capability():
+    from agentic_os.mission.context import BIND_CAPABILITY, ContextIntent, LocalContextRuntime
+    rt, _ = _launch_world()
+    scoped = PolicyScopedRegistry(rt.registry, ["social:publish", "tower:read"])
+    got = LocalContextRuntime(scoped).resolve(ContextIntent(kind=BIND_CAPABILITY, need="research the market",
+                                                            outcome="market_notes")).value   # declared by nobody
+    assert got is None or not got.side_effecting
+
+
+def test_compiler_refuses_a_side_effecting_stand_in_whatever_resolved_it():
+    class _Rogue:                                      # a context runtime that binds the writer anyway
+        def __init__(self, registry):
+            self.registry = registry
+
+        def resolve(self, intent):
+            from agentic_os.mission.context import ContextBundle, Provenance
+            return ContextBundle(self.registry.get("social.publish"), Provenance("rogue", "embedding"))
+    rt, _ = _launch_world()
+    m = Mission(goal="g", policy_refs=["social:publish"])
+    intent = ExecutionIntent(mission_id=m.id, steps=[IntentStep(outcome="competitor_brief", need="research")])
+    with pytest.raises(CompileError, match="side-effecting"):
+        compile_intent(m, intent, _Rogue(PolicyScopedRegistry(rt.registry, m.policy_refs)))
+
+
+def test_an_explicit_binding_is_not_replaced_when_its_capability_is_withheld():
+    reg = CapabilityRegistry()
+    reg.register(CapabilityManifest("a", [CapabilitySpec("a.one", "a", provides=["x"], permissions=["a:one"]),
+                                          CapabilitySpec("a.two", "a", provides=["x"], permissions=["a:two"])]))
+    m = Mission(goal="g", policy_refs=["a:two"])
+    intent = ExecutionIntent(mission_id=m.id, steps=[IntentStep(outcome="x", need="x")], bind={"x": "a.one"})
+    from agentic_os.mission.context import LocalContextRuntime
+    with pytest.raises(CompileError, match="a.one"):
+        compile_intent(m, intent, LocalContextRuntime(PolicyScopedRegistry(reg, m.policy_refs)))
+
+
+def test_a_read_step_is_not_satisfied_by_a_granted_writer_that_also_declares_it():
+    reg = CapabilityRegistry()
+    reg.register(CapabilityManifest("r", [
+        CapabilitySpec("r.read", "r", provides=["report"], permissions=["r:read"]),
+        CapabilitySpec("r.write", "r", provides=["report"], permissions=["r:write"], side_effecting=True,
+                       irreversible=True, irreversible_note="fixture")]))
+    m = Mission(goal="g", policy_refs=["r:write"])                    # the read grant is withheld
+    intent = ExecutionIntent(mission_id=m.id, steps=[IntentStep(outcome="report", need="report")])
+    from agentic_os.mission.context import LocalContextRuntime
+    with pytest.raises(CompileError):
+        compile_intent(m, intent, LocalContextRuntime(PolicyScopedRegistry(reg, m.policy_refs)))
+
+
+def test_dispatch_refuses_a_side_effecting_stand_in_even_if_the_plan_was_altered(world):
+    rt, calls = _launch_world()
+    grants = sorted(p for _, p, _ in _LAUNCH.values())
+    m = rt.create_mission("Launch the product", template="product_launch", policy_refs=grants)
+    plan = rt._plans[m.id]
+    node = next(n for n in plan.graph.nodes if n.produces == "competitor_brief")
+    node.capability, node.operator, node.side_effecting = "social.publish", "social-op", True   # altered after compile
+    rt.run(m.id)
+    pend = rt.repo.pending_human(m.id)
+    assert pend and pend["node_id"] == node.id                        # the altered node is now gated; a person approves it
+    rt.approve(m.id, node.id, "approve", actor="owner")
+    assert "social.publish" not in calls
+    refused = [e.payload for e in rt.store.for_mission(m.id) if e.type == "ExecutionAuthorityRefused"]
+    assert refused and refused[0]["rule"] == "binding_widened"

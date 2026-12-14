@@ -10,6 +10,8 @@ from __future__ import annotations
 import secrets as _secrets
 
 import pytest
+
+from agentic_os.mission.grants import InvalidGrants
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -183,22 +185,26 @@ def test_mission_an_approval_required_capability_parks_and_a_marker_smuggled_in_
 def test_mission_a_caller_whose_authority_lacks_the_permission_is_never_offered_the_side_effect(portable):
     ran, op = portable
     rt = runtime_for(op)
-    for refs in ([], ["portable:read"]):
-        m = rt.create_mission("post", policy_refs=refs, inputs={"amount": 5}, selected_capability="portable.post", bind_selected=True)
-        rt.run(m.id)
-        assert rt._missions[m.id].state not in (MissionState.SUCCEEDED, MissionState.RUNNING), refs
+    m = rt.create_mission("post", policy_refs=[], inputs={"amount": 5}, selected_capability="portable.post", bind_selected=True)
+    rt.run(m.id)
+    assert rt._missions[m.id].state not in (MissionState.SUCCEEDED, MissionState.RUNNING)
+    with pytest.raises(InvalidGrants):                      # a grant no registered capability requires is refused, not ignored
+        rt.create_mission("post", policy_refs=["portable:read"], inputs={"amount": 5}, selected_capability="portable.post",
+                          bind_selected=True)
     assert ran.calls == []
 
 
 def test_why_N13_exists_a_side_effect_with_no_permissions_is_offered_to_a_mission_with_no_authority(posture):
-    """Without a declared permission the capability is offered to EVERY mission (the scoped registry filters on what the capability lists). The boundary refuses such an app."""
+    """A capability that declares no permission used to be offered to EVERY mission. Mission grants now fail closed
+    (mission/grants.py): it requires `capability:<name>`, so a mission granted nothing never runs it. The external
+    boundary still refuses such an app outright."""
     ran = Ran()
     manifest, op = app(ran, approval=False, permissions=())
     AppRegistry().register(manifest, op)                                        # the bundled path accepts it
     rt = runtime_for(op)
     m = rt.create_mission("post", policy_refs=[], inputs={"amount": 5}, selected_capability="portable.post", bind_selected=True)
     rt.run(m.id)
-    assert ran.calls, "the unscoped side effect ran for a mission that was granted nothing: this is what registering it externally would have allowed"
+    assert not ran.calls, "a side effect ran for a mission that was granted nothing"
     with pytest.raises(ManifestError):
         AppRegistry().register_external(*app(Ran(), approval=False, permissions=()))
 

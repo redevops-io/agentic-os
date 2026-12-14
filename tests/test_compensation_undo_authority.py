@@ -16,6 +16,7 @@ from agentic_os.mission.runtime import CompensationNotAuthorized
 from agentic_os.mission.types import MissionState
 from tests._principals import authn
 from tests.test_compensation_dispatch import KEY, WITH_UNDO, NotApplied, World, production  # noqa: F401 (production: autouse profile)
+from tests._grants import registry_grants
 
 OWNER = StaticCeiling({"mission.acme.authorize_undo"})
 
@@ -157,7 +158,7 @@ def test_a_stop_around_the_undo_is_resolved_by_a_retry_without_a_stuck_reservati
             w.undone.append("a")
             raise Stop("after the undo was sent")
         w.client._handlers["res.undo_a"] = undo
-    m = w.rt.create_mission("go", policy_refs=["*"], failure_policy="COMPENSATE_DECLARED", tenant="acme")
+    m = w.rt.create_mission("go", policy_refs=registry_grants(w.rt), failure_policy="COMPENSATE_DECLARED", tenant="acme")
     w.m = m
     with pytest.raises(Stop):
         w.rt.run(m.id)

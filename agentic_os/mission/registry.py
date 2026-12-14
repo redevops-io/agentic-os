@@ -163,12 +163,11 @@ class PolicyScopedRegistry:
 
     def __init__(self, base: CapabilityRegistry, grants):
         self._base = base
-        self._grants = set(grants or [])
+        self._grants = frozenset(grants or [])
 
     def _permitted(self, cap: CapabilitySpec) -> bool:
-        if "*" in self._grants:
-            return True
-        return all(p in self._grants for p in cap.permissions)
+        from .grants import permits  # noqa: PLC0415
+        return permits(cap, self._grants)
 
     def get(self, name: str) -> CapabilitySpec | None:
         c = self._base.get(name)
@@ -179,6 +178,11 @@ class PolicyScopedRegistry:
 
     def providing(self, outcome: str) -> list[CapabilitySpec]:
         return [c for c in self._base.providing(outcome) if self._permitted(c)]
+
+    def withheld_providers(self, outcome: str) -> list[CapabilitySpec]:
+        """Registered providers of ``outcome`` that the grants do NOT permit. Binding reads this so a missing grant
+        fails the step closed instead of letting discovery or a different provider stand in for the withheld one."""
+        return [c for c in self._base.providing(outcome) if not self._permitted(c)]
 
     def discover(self, need: str, k: int = 5) -> list[tuple[CapabilitySpec, float]]:
         # over-fetch from the base, then drop the forbidden ones, then trim to k

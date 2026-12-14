@@ -29,6 +29,7 @@ from agentic_os.mission.store import EventStore
 from agentic_os.mission.types import (CapabilityManifest, CapabilitySpec, ExecutionIntent, IntentStep, MissionState, NodeCost,
                                       VerificationDecision, VerificationResult)
 from tests._principals import authn
+from tests._grants import registry_grants
 
 KEY = "env-1"
 COMMIT = "w.commit"
@@ -109,7 +110,7 @@ class World:
         return rt
 
     def mission(self, rt, **kw):
-        return rt.create_mission("x", policy_refs=["*"], tenant="acme", principal="owner", **kw)
+        return rt.create_mission("x", policy_refs=registry_grants(rt), tenant="acme", principal="owner", **kw)
 
     def restart(self, mission_id):
         rt = self.boot()

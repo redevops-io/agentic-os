@@ -13,6 +13,7 @@ from agentic_os.mission.operator_sdk import LocalOperatorClient, Operator, capab
 from agentic_os.mission.registry import CapabilityRegistry
 from agentic_os.mission.runtime import MissionRuntime
 from agentic_os.mission.service import mount
+from tests._grants import registry_grants
 
 loop = importlib.import_module("market-radar.loop")
 SITE = "https://shop.example.com"
@@ -141,7 +142,7 @@ def test_the_mission_template_runs_the_whole_loop_and_stops_for_a_person_and_for
     assert "market_intelligence_loop" in c.get("/templates").json()["templates"]
     s.fix()                                                                # the change is live before the approval in this run
     s.pages["/pricing/"] = page("Short", GOOD_D, "/pricing/")              # ... except one title, which is audited as a finding
-    mid = c.post("/missions", json={"goal": f"Run the market intelligence loop for {SITE}", "template": "market_intelligence_loop", "policy_refs": ["*"]}).json()["id"]
+    mid = c.post("/missions", json={"goal": f"Run the market intelligence loop for {SITE}", "template": "market_intelligence_loop", "policy_refs": registry_grants(rt)}).json()["id"]
     (task,) = c.get("/inbox").json()["inbox"]
     assert task["capability"] == "radar.approve_plan" and task["mission_id"] == mid
     digest = (task.get("binding") or {}).get("plan_digest")
@@ -150,7 +151,7 @@ def test_the_mission_template_runs_the_whole_loop_and_stops_for_a_person_and_for
     events = [(e["type"], (e.get("payload") or {}).get("capability")) for e in rt.repo.timeline(mid)]
     assert stale.status_code == 200 and ("VerificationFailed", "radar.approve_plan") in events or c.get(f"/missions/{mid}").json()["state"] == "failed"
     # a second mission: the right digest, but one approved item is not live yet -> the QA step fails the mission; nothing later runs
-    mid2 = c.post("/missions", json={"goal": f"Run the market intelligence loop for {SITE}", "template": "market_intelligence_loop", "policy_refs": ["*"]}).json()["id"]
+    mid2 = c.post("/missions", json={"goal": f"Run the market intelligence loop for {SITE}", "template": "market_intelligence_loop", "policy_refs": registry_grants(rt)}).json()["id"]
     task2 = next(t for t in c.get("/inbox").json()["inbox"] if t["mission_id"] == mid2)
     assert c.post(f"/missions/{mid2}/approve", json={"node_id": task2["node_id"], "decision": "approve", "edit": {"plan_digest": task2["binding"]["plan_digest"]}}).status_code == 200
     ev2 = [(e["type"], (e.get("payload") or {}).get("capability")) for e in rt.repo.timeline(mid2)]
@@ -159,7 +160,7 @@ def test_the_mission_template_runs_the_whole_loop_and_stops_for_a_person_and_for
     assert c.get(f"/missions/{mid2}").json()["state"] == "failed"
     # the change goes live; a third run of the same template completes and its reassessment has nothing left
     s.pages["/pricing/"] = page(GOOD_T, GOOD_D, "/pricing/")
-    mid3 = c.post("/missions", json={"goal": f"Run the market intelligence loop for {SITE}", "template": "market_intelligence_loop", "policy_refs": ["*"]}).json()["id"]
+    mid3 = c.post("/missions", json={"goal": f"Run the market intelligence loop for {SITE}", "template": "market_intelligence_loop", "policy_refs": registry_grants(rt)}).json()["id"]
     task3 = next(t for t in c.get("/inbox").json()["inbox"] if t["mission_id"] == mid3)
     assert c.post(f"/missions/{mid3}/approve", json={"node_id": task3["node_id"], "decision": "approve", "edit": {"plan_digest": task3["binding"]["plan_digest"]}}).status_code == 200
     ev3 = {(e["type"], (e.get("payload") or {}).get("capability")): (e.get("payload") or {}).get("result") for e in rt.repo.timeline(mid3)}
@@ -240,7 +241,7 @@ def test_the_research_template_only_reads_and_finishes_without_a_person(monkeypa
     s = Site()
     rt, c = _runtime(s, brief_changed=2)
     assert "market_intelligence_research" in c.get("/templates").json()["templates"]
-    mid = c.post("/missions", json={"goal": f"Research the market for {SITE}", "template": "market_intelligence_research", "policy_refs": ["*"]}).json()["id"]
+    mid = c.post("/missions", json={"goal": f"Research the market for {SITE}", "template": "market_intelligence_research", "policy_refs": registry_grants(rt)}).json()["id"]
     assert c.get(f"/missions/{mid}").json()["state"] == "succeeded"
     assert not [t for t in c.get("/inbox").json()["inbox"] if t["mission_id"] == mid]              # nothing waits for a person
     ran = [(e.get("payload") or {}).get("capability") for e in rt.repo.timeline(mid) if e["type"] == "NodeSucceeded"]
@@ -264,7 +265,7 @@ def test_the_list_says_whether_it_proposes_a_change_and_a_change_is_still_decide
         assert loop.approve_plan({"recommendations": r})["status"] == "pending_approval"
     # and in the loop template the same list still stops at a person
     rt, c = _runtime(broken)
-    mid = c.post("/missions", json={"goal": f"Run the market intelligence loop for {SITE}", "template": "market_intelligence_loop", "policy_refs": ["*"]}).json()["id"]
+    mid = c.post("/missions", json={"goal": f"Run the market intelligence loop for {SITE}", "template": "market_intelligence_loop", "policy_refs": registry_grants(rt)}).json()["id"]
     assert c.get(f"/missions/{mid}").json()["state"] == "waiting_human"
     (task,) = [t for t in c.get("/inbox").json()["inbox"] if t["mission_id"] == mid]
     assert task["capability"] == "radar.approve_plan"

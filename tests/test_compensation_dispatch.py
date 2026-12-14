@@ -19,6 +19,7 @@ from agentic_os.mission.runtime import MissionRuntime
 from agentic_os.mission.store import EventStore
 from agentic_os.mission.types import CapabilityManifest, CapabilitySpec, MissionState
 from tests._principals import authn
+from tests._grants import registry_grants
 
 KEY = "env-1"
 ADMIN, REQUESTER, APPROVER = "adm-synthetic-token", "req-synthetic-token", "apr-synthetic-token"
@@ -37,7 +38,7 @@ class Plan:
 def spec(name, provides, **kw):
     if kw.get("irreversible"):
         kw["irreversible_note"] = "fixture"
-    return CapabilitySpec(name, name.split(".")[0], provides=[provides] if provides else [], permissions=["*"], **kw)
+    return CapabilitySpec(name, name.split(".")[0], provides=[provides] if provides else [], **kw)
 
 
 class World:
@@ -79,7 +80,7 @@ class World:
                                              grants=tuple(grants), budget=budget or AutonomyBudget(usd=100, max_actions=100)))
 
     def run(self):
-        m = self.rt.create_mission("go", policy_refs=["*"], failure_policy="COMPENSATE_DECLARED", tenant="acme")
+        m = self.rt.create_mission("go", policy_refs=registry_grants(self.rt), failure_policy="COMPENSATE_DECLARED", tenant="acme")
         self.rt.run(m.id)
         while m.state is MissionState.WAITING_HUMAN:
             self.rt.approve(m.id, self.rt.repo.pending_human(m.id)["node_id"], "approve", principal=authn("boss", tenant="acme"))

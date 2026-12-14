@@ -8,12 +8,13 @@ import fastapi  # noqa: F401  (required test dependency: absent must FAIL, never
 from agentic_os.app_kit.mission_launcher import MissionRuntimeLauncher  # noqa: E402
 from agentic_os.mission.types import MissionState  # noqa: E402
 from tests import test_mission_inputs_delivery_and_explicit_planning as base  # noqa: E402
+from tests._grants import registry_grants
 
 _op, _rt, _req, seen = base._op, base._rt, base._req, base.seen
 
 
 def _park(rt, req):
-    mid = MissionRuntimeLauncher(rt).launch(req)
+    mid = MissionRuntimeLauncher(rt, policy_refs=registry_grants(rt)).launch(req)
     rt.run(mid)
     assert rt._missions[mid].state is MissionState.WAITING_HUMAN
     return mid

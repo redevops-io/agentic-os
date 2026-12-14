@@ -22,6 +22,7 @@ import time
 import traceback
 from pathlib import Path
 from urllib.parse import quote
+from tests._grants import registry_grants
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO))
@@ -149,7 +150,7 @@ def recovered(rt):
 def phase(rt, out):
     name = SPEC["phase"]
     if name == "start":
-        mission = rt.create_mission("w0 synthetic mission", policy_refs=["*"], tenant=TENANT, principal=OWNER)
+        mission = rt.create_mission("w0 synthetic mission", policy_refs=registry_grants(rt), tenant=TENANT, principal=OWNER)
         with open(RUN / "mission.json", "w", encoding="utf-8") as fh:
             json.dump({"mission_id": mission.id}, fh)
         control.armed = True

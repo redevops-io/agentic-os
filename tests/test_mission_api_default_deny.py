@@ -64,7 +64,7 @@ def fx(env):
 def _onboard(c, token, **extra):
     body = {"goal": "Onboard a new customer", "template": "onboarding", **extra}
     if token == ADMIN:
-        body["policy_refs"] = ["*"]
+        body["policy_refs"] = ["billing:write", "support:write", "books:write", "compliance:write"]
     r = c.post("/missions", headers=H(token), json=body)
     assert r.status_code == 200, r.text
     return r.json()
@@ -129,7 +129,7 @@ def test_unauthorized_approval_leaves_state_and_log_unchanged(fx):
 def test_unauthorized_execution_creates_nothing(fx):
     _, rt, c = fx
     n = len(rt.store.mission_ids())
-    assert c.post("/missions", json={"goal": "x", "template": "onboarding", "policy_refs": ["*"]}).status_code == 401
+    assert c.post("/missions", json={"goal": "x", "template": "onboarding", "policy_refs": ["billing:write", "support:write", "books:write", "compliance:write"]}).status_code == 401
     assert c.post("/missions", json={"goal": "x"}, headers=H("bad")).status_code == 401
     assert len(rt.store.mission_ids()) == n
 
@@ -392,4 +392,8 @@ def test_trailing_slash_redirect_target_is_still_gated(fx):
     assert r.status_code in (307, 308) and len(rt.store.mission_ids()) == n
     assert c.post("/missions/", json={"goal": "x"}, follow_redirects=True).status_code == 401
     assert len(rt.store.mission_ids()) == n
-    assert c.post("/missions/", json={"goal": "x"}, headers=H(ADMIN), follow_redirects=True).status_code == 200
+    # the admin credential names its grants: without them nothing is created (there is no default grant)
+    assert c.post("/missions/", json={"goal": "x"}, headers=H(ADMIN), follow_redirects=True).status_code == 422
+    assert len(rt.store.mission_ids()) == n
+    assert c.post("/missions/", json={"goal": "x", "policy_refs": ["crm:read"]}, headers=H(ADMIN),
+                  follow_redirects=True).status_code == 200

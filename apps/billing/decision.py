@@ -89,6 +89,10 @@ class BillingPlanner:
             verified_fields=dict(getattr(self._local, "scope", None) or {}))
 
 
+#: The grants every billing decision mission runs under: this app's own read and write permissions, named (never '*').
+BILLING_GRANTS = ("billing:read", "billing:write")
+
+
 class ScopedLauncher(MissionRuntimeLauncher):
     """MissionRuntimeLauncher that also hands the decision's inputs to the BillingPlanner for this launch."""
 
@@ -145,7 +149,7 @@ def build_loop(state_dir: Optional[str] = None, *, clock: Callable[[], float] = 
         mission_store = EventStore(path=os.path.join(state_dir, "missions.jsonl"))
     rt, planner = build_billing_runtime(on_dunning=lambda mid, res: results.__setitem__(str(mid), res),
                                         store=mission_store, service_resume=service_resume)
-    launcher = ScopedLauncher(rt)
+    launcher = ScopedLauncher(rt, policy_refs=BILLING_GRANTS)
     launcher.planner = planner
     policies = PolicyRegistry()
     if state_dir:

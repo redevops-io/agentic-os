@@ -9,6 +9,7 @@ import math
 from typing import Any
 
 from .api_gate import GATE, admin_only, caller_of, public
+from .grants import WILDCARD, InvalidGrants, known_permissions, validate as validate_grants
 from .control_auth import separation_applies, tenant_limits
 from .approval import strip_approval_keys
 from .principal import PrincipalError
@@ -142,17 +143,40 @@ def build_router(runtime: MissionRuntime):
         req_usd = body.budget_usd
         if req_usd is not None and (not math.isfinite(req_usd) or req_usd < 0):
             raise HTTPException(422, "budget_usd must be a finite number >= 0")
+        req_refs = body.policy_refs
         if c is not None and c.tenant is not None:
             # a tenant caller never chooses its own authority: grants and the spend ceiling come from server config
             allowed, cap = tenant_limits(c.tenant)
-            req_refs = body.policy_refs
-            if req_refs is not None and "*" in req_refs:
+            if req_refs is not None and WILDCARD in req_refs:
                 raise HTTPException(422, "wildcard policy_refs are not accepted")
-            policy_refs = list(allowed) if req_refs is None else [r for r in req_refs if r in set(allowed)]
+            if req_refs is None:
+                # the tenant's configured grants that are mission permissions (its policy_refs also hold route permissions
+                # such as writes:decide, which no capability requires): server config narrowing itself, not a caller's request
+                try:
+                    known = known_permissions(runtime.registry)
+                except InvalidGrants as e:
+                    raise HTTPException(422, str(e)) from e
+                policy_refs = [r for r in allowed if r in known]
+                if not policy_refs:
+                    raise HTTPException(422, f"tenant {c.tenant!r} has no mission grants configured "
+                                             "(policy_refs in AGENTIC_OS_TENANT_LIMITS)")
+            else:
+                outside = [r for r in req_refs if r not in set(allowed)]
+                if outside:
+                    raise HTTPException(403, f"policy_refs {outside} are not granted to this tenant")
+                policy_refs = list(req_refs)
             ceiling = Budget().usd if cap is None else cap
             req_usd = ceiling if req_usd is None else min(req_usd, ceiling)
         else:
-            policy_refs = ["*"] if body.policy_refs is None else body.policy_refs
+            # The unscoped admin/control credential names the grants explicitly. Nothing is assumed: no grants, no mission.
+            if req_refs is None:
+                raise HTTPException(422, "policy_refs is required: name the permissions this mission runs under "
+                                         "(there is no default grant)")
+            policy_refs = list(req_refs)
+        try:
+            policy_refs = validate_grants(policy_refs, runtime.registry, require=True)
+        except InvalidGrants as e:
+            raise HTTPException(422, str(e)) from e
         budget = Budget(usd=req_usd) if req_usd is not None else None
         # With an authority guard wired (the production profile), the mission carries the authenticated principal behind the
         # credential: the owner's envelope for that principal (``<tenant>:<principal id>``) is what authorizes its actions.
@@ -520,6 +544,7 @@ pre{white-space:pre-wrap;font-size:12px;color:#cfd0d8;margin:6px 0 0;background:
   <div class=row>
     <input id=goal aria-label="Mission goal" placeholder="New mission goal…" style="width:230px">
     <select id=tpl aria-label="Mission template"><option value="">no template</option></select>
+    <input id=grants aria-label="Mission grants" title="The permissions this mission runs under, comma-separated. Required with the control token; a tenant token may leave it empty to use its configured grants. There is no default grant and no '*'." placeholder="grants, e.g. infra:read,infra:write" style="width:200px">
     <button data-act=launch>Launch</button>
     <button class="sec" data-act=refresh>↻</button>
   </div>
@@ -560,8 +585,11 @@ let CUR=null, TAB='graph';
 async function launch(){
   const g=document.getElementById('goal').value.trim(); if(!g)return;
   const t=document.getElementById('tpl').value||null;
-  const m=await api('/missions',{method:'POST',headers:{'content-type':'application/json'},
-    body:JSON.stringify({goal:g,template:t})});
+  // the mission's grants are named by the person launching it: there is no default grant (docs/MISSION_EXECUTION.md#mission-grants)
+  const grants=document.getElementById('grants').value.split(/[\s,]+/).filter(Boolean);
+  const body={goal:g,template:t}; if(grants.length) body.policy_refs=grants;
+  const m=await api('/missions',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+  if(!m||!m.id){ alert('Mission not created: '+((m&&m.detail)?(typeof m.detail==='string'?m.detail:JSON.stringify(m.detail)):'refused')); return; }
   document.getElementById('goal').value=''; CUR=m.id; await refreshAll(); openMission(m.id);
 }
 async function decide(mid,node,decision,kind,digest){
@@ -791,9 +819,10 @@ setInterval(()=>{ refreshAll(); }, 5000);
 // Deep-link from /overview: /cockpit?template=<t>&goal=<g>[&run=1] pre-fills the launch form so a
 // customer lands with the workflow ready to run (run=1 launches it immediately).
 (function(){
-  const p=new URLSearchParams(location.search), g=p.get('goal'), t=p.get('template');
+  const p=new URLSearchParams(location.search), g=p.get('goal'), t=p.get('template'), gr=p.get('grants');
   if(!g && !t) return;
   if(g) document.getElementById('goal').value=g;
+  if(gr) document.getElementById('grants').value=gr;
   if(t){const s=document.getElementById('tpl');
     if(![...s.options].some(o=>o.value===t)){const o=document.createElement('option');o.value=t;o.textContent=t;s.appendChild(o);}
     s.value=t;}
