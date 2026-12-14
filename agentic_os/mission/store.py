@@ -3,7 +3,7 @@
 Everything is an append-only event; state is a fold over events. That buys a free audit
 trail, crash recovery (restart-resume), and replay for learning. One `EventStore` (in-memory
 + optional JSONL persistence) backs repositories that rebuild missions, plans and world state.
-In production the JSONL sink becomes Postgres + the Kafka bus; the fold logic is unchanged.
+A Postgres backend is in ``event_backends.py``; the fold logic is the same for every backend. There is no Kafka binding.
 """
 from __future__ import annotations
 

@@ -45,8 +45,8 @@ def adaptive_confidence_from_env() -> bool:
 
 
 class LearningRouter:
-    """Routes each mission outcome to the four loops. In prod each loop is a separate learner
-    fed off the Kafka bus; here they're in-memory accumulators with pluggable callbacks.
+    """Routes each mission outcome to the four loops. Each loop is an in-memory accumulator with
+    pluggable callbacks; there is no Kafka consumer or separate learner process.
 
     ``adaptive_confidence`` (default: off, or the ``AGENTIC_OS_MISSION_ADAPTIVE_CONFIDENCE`` env flag when not passed)
     decides whether the executor-reported capability success rate is written back into ``CapabilitySpec.confidence``
