@@ -450,6 +450,22 @@ def test_binding_by_similarity_never_selects_a_side_effecting_capability():
     got = LocalContextRuntime(scoped).resolve(ContextIntent(kind=BIND_CAPABILITY, need="research the market",
                                                             outcome="market_notes")).value   # declared by nobody
     assert got is None or not got.side_effecting
+    # the writer as the ONLY discoverable candidate (similarity 0.9): still never bound by need
+    only_writer = PolicyScopedRegistry(rt.registry, ["social:publish"])
+    got = LocalContextRuntime(only_writer).resolve(ContextIntent(kind=BIND_CAPABILITY, need="research the market",
+                                                                 outcome="market_notes")).value
+    assert got is None
+
+
+def test_the_binder_does_not_fall_back_to_discovery_when_a_provider_is_withheld():
+    """Binder level (the compiler re-checks it too): with radar:read withheld, the step that radar.brief declares is not
+    bound to any other granted capability by similarity, read-only ones included."""
+    from agentic_os.mission.context import BIND_CAPABILITY, ContextIntent, LocalContextRuntime
+    rt, _ = _launch_world()
+    grants = sorted(p for _, p, _ in _LAUNCH.values() if p != "radar:read")
+    bundle = LocalContextRuntime(PolicyScopedRegistry(rt.registry, grants)).resolve(
+        ContextIntent(kind=BIND_CAPABILITY, need="research competitors", outcome="competitor_brief"))
+    assert bundle.value is None and "not granted" in bundle.provenance.reason
 
 
 def test_compiler_refuses_a_side_effecting_stand_in_whatever_resolved_it():
