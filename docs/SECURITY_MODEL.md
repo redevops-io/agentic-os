@@ -12,6 +12,7 @@ Control plane, security profile and the operator authority boundary, approval to
 - [Permissions plane — access-control admin](#permissions-plane--access-control-admin) (was `permissions.md`)
 - [Gate notifications](#gate-notifications) (was `GATE_NOTIFICATIONS.md`)
 - [Child agents](#child-agents)
+- [Deal closing: action classes and explicit grants](#deal-closing-action-classes-and-explicit-grants)
 - [Context integrity and the sentinel feed](#context-integrity-and-the-sentinel-feed)
 - [Execution authority in every profile, operator principals and integrity records](#execution-authority-in-every-profile-operator-principals-and-integrity-records)
 
@@ -903,6 +904,45 @@ spawner.close(child.child_id)          # or revoke(child_id, actor=..., reason=.
 * `max_children` (total), `max_parallel` (active at once) and the registry's tree ceiling bound the fan-out; `max_depth` bounds the depth. A refusal leaves nothing behind.
 * Every decision walks the chain: revoke, expire or narrow any ancestor and every descendant stops at once. A child with no stored parent is denied.
 * The credential is ONE token for the whole mission, never rotated or re-issued mid-mission. It is bound to the child, its tenant, its lineage and (optionally) one client, and it expires only with the child's envelope (the hard cap). Its short life is a **liveness lease**: it verifies only while the owner keeps beating (`with spawner.keepalive(child_id): ...`, or `spawner.heartbeat(child_id)`), and the lease is extended by the owner, never by the token being used, so a stolen token cannot keep itself alive. When the work ends or its driver dies the token stops verifying within one `lease_ttl_s` (default 60 s). A lapse is not a revocation: the same token works again once the driver beats again; close, revoke, an altered envelope, a revoked or narrowed ancestor and envelope expiry are final (a heartbeat is refused). `reap_lapsed(grace_s)` closes children whose driver is gone and returns their unused allowance. `renew_credential` remains for a deliberate rotation (suspected leak), not for keeping a mission alive. The gateway answers every invalid credential identically.
+
+## Deal closing: action classes and explicit grants
+
+The deal-closing plane (`agentic_os/deal_closing/`) hands a Close Plan to the Mission Runtime as a spec
+(`to_mission_spec`, `handoff`). It holds no implicit authority: before this change a handoff without grants
+became `policy_refs=["*"]`; now `grants` is a required argument, and `None`, a bare string, any wildcard
+(`*`, `deal_closing:*`, `crm:*`), an empty or padded entry and an unknown `deal_closing:` token are refused.
+
+Every action belongs to exactly one class (`agentic_os/deal_closing/authority.py`). An intervention kind with no
+class is refused, never treated as research; `no_action` has no class and never crosses.
+
+| Class | Kinds | Grant (explicit) | Approval constraint | Unattended |
+|---|---|---|---|---|
+| research | verify_claim, resolve_conflict, identify_stakeholder | `deal_closing:research` | none of its own (the autonomy level's applies) | allowed |
+| drafting | map_decision_process, escalate | `deal_closing:drafting` | none of its own (the autonomy level's applies) | allowed |
+| external_communication | qualify_discovery, clarify_criteria, prepare_mutual_plan, engage_economic_buyer, strengthen_champion, competitive_differentiation, request_technical_validation, request_security_review, confirm_budget | `deal_closing:external_communication` | `approval:side_effecting` | never |
+| negotiation | engage_procurement, follow_up_quote, advance_legal_review | `deal_closing:negotiation` | `approval:side_effecting` | never |
+| binding_commitment | agree_pricing, send_quote, send_contract, advance_signature | `deal_closing:binding_commitment` | `approval:all` | never |
+
+- A step crosses only if the caller granted its class; one missing grant refuses the whole handoff. A grant for
+  one class does not imply another.
+- The mission's constraints are the stronger of the autonomy level's floor and every crossing class's floor, in
+  the runtime's `approval:<scope>` vocabulary. A plan with a binding commitment always carries `approval:all`, so
+  every node of that mission waits for a human, at every autonomy level.
+- A class that is never unattended is never dispositioned `execute`, even at `POLICY_AUTHORIZED` and even when the
+  action's risk tier was lowered with `required_authority`. Bounded automation (`AutomationGovernor`) refuses
+  those classes whatever its allow-list says; its default allow-list no longer contains `qualify_discovery`,
+  `clarify_criteria` or `prepare_mutual_plan`.
+- Retries (`retry_spec`), delegation (`delegate_spec`) and decomposition (`decompose_step`) derive a child spec
+  with at most the parent's grants and budget and at least its approval constraints; asking for more is
+  refused. A decomposed sub-step takes the stronger of its own class and the class of the step it came from; a
+  sub-step declared weaker is refused, and one that needs a class the parent was not granted is refused.
+- `submit_spec` re-checks every rule before it calls `create_mission`, so a spec edited or built by hand cannot
+  cross with more authority than it states.
+
+Limits: `approval:side_effecting` gates a node only if the runtime marks it side-effecting, so a capability that
+sends to a customer must declare `side_effecting`. The class grants are passed to the mission as `policy_refs`;
+capabilities that perform deal-closing actions should list the matching `deal_closing:<class>` permission so the
+compiler checks it as well. Tests: `tests/test_deal_closing_authority.py`.
 
 ## Context integrity and the sentinel feed
 
