@@ -461,6 +461,9 @@ class Mission:
     goal: str
     constraints: list[str] = field(default_factory=list)
     policy_refs: list[str] = field(default_factory=list)   # permission grants this mission runs under
+    # Optional allow-list of capability names the planner may bind for this mission (empty = any the grants permit). It narrows
+    # binding and is re-checked at every dispatch from the log, so a broad grant cannot pull in a capability the caller did not list.
+    allowed_capabilities: list[str] = field(default_factory=list)
     policy: "MissionPolicy | None" = None                  # named, versioned policy — the single authority
     budget: Budget = field(default_factory=Budget)
     deadline: float | None = None

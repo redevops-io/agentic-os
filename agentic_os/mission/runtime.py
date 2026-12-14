@@ -449,7 +449,7 @@ class MissionRuntime:
                         principal: Any = None, tenant: str = "",
                         inputs: dict | None = None, intervention_id: str = "",
                         selected_capability: str = "", bind_selected: bool = False,
-                        failure_policy: str = "") -> Mission:
+                        failure_policy: str = "", allowed_capabilities: "list[str] | None" = None) -> Mission:
         # v0.2.x Slice 1 — carry the Discovery seal across the boundary. ``verified_intent`` is an
         # optional sealed VerifiedIntent (duck-typed: a runtime_contracts.VerifiedIntent, or a dict, or
         # anything exposing ``content_hash``/``evidence``); its identity is recorded on the mission and
@@ -457,7 +457,8 @@ class MissionRuntime:
         # mission-policy/v1 — an optional named MissionPolicy is the mission's single pinned authority.
         identity = _intent_identity(verified_intent)
         policy_refs = self._validated_grants(policy_refs)     # raises InvalidGrants before anything is recorded
-        m = Mission(goal=goal, constraints=constraints or [], policy_refs=policy_refs,
+        allowed = self._validated_capabilities(allowed_capabilities)
+        m = Mission(goal=goal, constraints=constraints or [], policy_refs=policy_refs, allowed_capabilities=allowed,
                     policy=policy, budget=budget or Budget(), template=template,
                     world_state_id=new_id("world"),
                     principal=principal, tenant=tenant,
@@ -479,6 +480,7 @@ class MissionRuntime:
         self.store.append("MissionCreated", m.id,
                           {"goal": goal, "template": template, "constraints": m.constraints,
                            "policy_refs": list(m.policy_refs or []),
+                           **({"allowed_capabilities": list(m.allowed_capabilities)} if m.allowed_capabilities else {}),
                            # Carry the delegating identity + which argument keys were supplied (keys, not
                            # values, so sensitive inputs don't land in the ledger) so a delegated mission
                            # records who asked and what it was handed, instead of only a goal string.
@@ -632,7 +634,7 @@ class MissionRuntime:
     def _scoped(self, m: Mission) -> PolicyScopedRegistry:
         """Stage-1 policy scoping: the planner/compiler/simulator only ever see the capabilities
         this mission's principal is permitted to use."""
-        return PolicyScopedRegistry(self.registry, m.policy_refs)
+        return PolicyScopedRegistry(self.registry, m.policy_refs, getattr(m, "allowed_capabilities", None))
 
     def _plan_and_gate(self, m: Mission, revision: int = 1, reason: str = "initial",
                        planner=None, context: dict | None = None) -> None:
@@ -1193,6 +1195,11 @@ class MissionRuntime:
         if stored is None:
             return Decision(Verdict.DENY, "no_grants",
                             "the mission's log records no grants: nothing it could run was ever granted")
+        only = self._recorded_capabilities(m.id)
+        for source, names in (("recorded", only), ("live", list(m.allowed_capabilities or []) or None)):
+            if names is not None and node.capability not in names:
+                return Decision(Verdict.DENY, "capability_not_allowed",
+                                f"capability {node.capability!r} is not in the mission's {source} allowed_capabilities")
         live = list(m.policy_refs or [])
         for source, grants in (("recorded", stored), ("live", live)):
             if not permits(cap, grants):
@@ -1226,6 +1233,25 @@ class MissionRuntime:
             logging.getLogger(__name__).warning("mission created with the wildcard grant under "
                                                 "AGENTIC_OS_DEV_WILDCARD_GRANTS (development only)")
         return refs
+
+    def _validated_capabilities(self, names) -> list[str]:
+        """An explicit capability allow-list: each name must be a registered capability (unknown names are refused)."""
+        if not names:
+            return []
+        from .grants import InvalidGrants  # noqa: PLC0415
+        if isinstance(names, (str, bytes)):
+            raise InvalidGrants("allowed_capabilities must be a list of capability names")
+        out = list(dict.fromkeys(names))
+        get = getattr(self.registry, "get", None)
+        unknown = [n for n in out if not isinstance(n, str) or not callable(get) or get(n) is None]
+        if unknown:
+            raise InvalidGrants(f"unknown capability name(s) in allowed_capabilities: {unknown}")
+        return out
+
+    def _recorded_capabilities(self, mission_id: str) -> "list[str] | None":
+        created = next((e for e in self.store.for_mission(mission_id) if e.type == "MissionCreated"), None)
+        rec = created.payload.get("allowed_capabilities") if created is not None else None
+        return list(rec) if isinstance(rec, list) and rec else None
 
     def _record_refusal(self, m: Mission, node, res, approved: bool, phase: str = "dispatch") -> None:
         self.store.append("ExecutionAuthorityRefused", m.id, {
@@ -3349,6 +3375,7 @@ class MissionRuntime:
                     default_policy_source=created.payload.get("default_policy_source") or "",
                     default_policy_warning=created.payload.get("default_policy_warning") or "",
                     policy_refs=list(policy_refs if policy_refs is not None else recorded),
+                    allowed_capabilities=list(created.payload.get("allowed_capabilities") or []),
                     policy=policy, budget=budget, tenant=created.payload.get("tenant") or "",
                     principal=created.payload.get("principal"),
                     # v0.2.x: replay carries the original evidence identity back, so the rehydrated

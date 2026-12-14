@@ -161,13 +161,14 @@ class PolicyScopedRegistry:
     rejected-plan metadata. Plan-level validation (row scope, budget, residency, approvals) is the
     separate stage 2, applied after candidates form (the compiler's fail-closed permission check)."""
 
-    def __init__(self, base: CapabilityRegistry, grants):
+    def __init__(self, base: CapabilityRegistry, grants, only=None):
         self._base = base
         self._grants = frozenset(grants or [])
+        self._only = frozenset(only) if only else None      # an explicit capability allow-list narrows further
 
     def _permitted(self, cap: CapabilitySpec) -> bool:
         from .grants import permits  # noqa: PLC0415
-        return permits(cap, self._grants)
+        return permits(cap, self._grants) and (self._only is None or cap.name in self._only)
 
     def get(self, name: str) -> CapabilitySpec | None:
         c = self._base.get(name)

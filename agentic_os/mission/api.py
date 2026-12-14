@@ -54,6 +54,7 @@ def build_router(runtime: MissionRuntime):
         goal: str = Field(max_length=20_000)
         constraints: list[str] = Field(default=[], max_length=100)
         policy_refs: list[str] | None = Field(default=None, max_length=100)
+        allowed_capabilities: list[str] | None = Field(default=None, max_length=100)   # optional: the only capabilities it may bind
         template: str | None = None
         budget_usd: float | None = None
         tenant: str = ""            # honoured ONLY for the unscoped admin token; a tenant token forces its own tenant
@@ -182,9 +183,13 @@ def build_router(runtime: MissionRuntime):
         # credential: the owner's envelope for that principal (``<tenant>:<principal id>``) is what authorizes its actions.
         # Without a guard nothing reads it, and the mission is created exactly as before.
         principal = _principal(c) if (getattr(runtime, "authority", None) is not None and c is not None) else None
-        m = runtime.create_mission(body.goal, constraints=body.constraints,
-                                   policy_refs=policy_refs, template=body.template, budget=budget,
-                                   tenant=tenant, principal=principal)
+        try:
+            m = runtime.create_mission(body.goal, constraints=body.constraints,
+                                       policy_refs=policy_refs, template=body.template, budget=budget,
+                                       tenant=tenant, principal=principal,
+                                       **({"allowed_capabilities": body.allowed_capabilities} if body.allowed_capabilities else {}))
+        except InvalidGrants as e:
+            raise HTTPException(422, str(e)) from e
         runtime.run(m.id)
         return _mission_view(m.id)
 

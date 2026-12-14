@@ -50,6 +50,15 @@ bound step (`ExecutionIntent.bind`) runs that capability or nothing. The compile
 resolved the binding, and the dispatch check refuses a side-effecting node that stands in for an outcome its capability
 does not declare (`binding_widened`).
 
+**What bounds a mission at execution.** The planner derives steps from the goal or template, and may plan any step whose
+capability the grants permit. `policy_refs` is therefore the authority boundary at execution, together with the optional
+`allowed_capabilities` list. A caller that wants a narrow mission under broad grants names the capabilities it may bind:
+`create_mission(..., policy_refs=[...], allowed_capabilities=["billing.create_subscription", ...])`, or the same field on
+`POST /missions`. Each name must be a registered capability. A step whose provider is not listed fails closed, and the
+list is recorded in `MissionCreated` and checked again at every dispatch (`capability_not_allowed`). Approval constraints
+(`approval:all`, `approval:side_effecting`, `approval:cap:<name>`) are evaluated by the policy gate immediately before
+dispatch on the serial, concurrent and fork/join paths. They are never satisfied by a standing grant.
+
 **Resume and rehydrate.** `rehydrate(..., policy_refs=...)` may narrow the recorded grants, never widen them
 (`UnrecoverableAuthority`). Grants narrowed below the sealed plan cannot reproduce it, so the rehydrate refuses. For a
 log written before grants were recorded, the grants the caller supplies are validated and recorded as `GrantsRestored`.

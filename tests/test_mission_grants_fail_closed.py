@@ -448,3 +448,48 @@ def test_dispatch_refuses_a_side_effecting_stand_in_even_if_the_plan_was_altered
     assert "social.publish" not in calls
     refused = [e.payload for e in rt.store.for_mission(m.id) if e.type == "ExecutionAuthorityRefused"]
     assert refused and refused[0]["rule"] == "binding_widened"
+
+
+# ─── allowed_capabilities: an explicit list the planner cannot extend ────────────────────────────────────────────────
+def test_allowed_capabilities_keep_broad_grants_from_pulling_in_other_steps(world):
+    make, calls = world
+    rt = make("read", "noperm")
+    m = rt.create_mission("g", policy_refs=["crm:read", "capability:misc.noperm"], allowed_capabilities=["crm.read"])
+    rt.run(m.id)
+    assert m.state is MissionState.FAILED and calls == []             # 'noperm' is granted but not listed: fails closed
+    created = next(e for e in rt.store.for_mission(m.id) if e.type == "MissionCreated")
+    assert created.payload["allowed_capabilities"] == ["crm.read"]
+    rt2 = make("read")
+    m2 = rt2.create_mission("g", policy_refs=["crm:read", "capability:misc.noperm"], allowed_capabilities=["crm.read"])
+    rt2.run(m2.id)
+    assert m2.state is MissionState.SUCCEEDED and calls == ["crm.read"]
+
+
+def test_allowed_capabilities_are_enforced_at_dispatch_from_the_log(world):
+    make, calls = world
+    rt = make("reviewed")
+    m = rt.create_mission("g", policy_refs=["crm:review", "crm:read"], allowed_capabilities=["crm.review"])
+    rt.run(m.id)
+    node = rt.repo.pending_human(m.id)["node_id"]
+    plan_node = next(n for n in rt._plans[m.id].graph.nodes if n.id == node)
+    plan_node.capability, m.allowed_capabilities = "crm.read", ["crm.read"]     # altered in memory after creation
+    rt.approve(m.id, node, "approve", actor="owner")
+    assert calls == []
+    refused = [e.payload for e in rt.store.for_mission(m.id) if e.type == "ExecutionAuthorityRefused"]
+    assert refused and refused[-1]["rule"] == "capability_not_allowed"
+
+
+def test_allowed_capabilities_must_name_registered_capabilities(world):
+    make, _ = world
+    rt = make("read")
+    with pytest.raises(InvalidGrants, match="allowed_capabilities"):
+        rt.create_mission("g", policy_refs=["crm:read"], allowed_capabilities=["crm.delete_everything"])
+    assert rt.store.mission_ids() == []
+
+
+def test_api_accepts_and_validates_allowed_capabilities(api):
+    c, rt = api
+    assert _post(c, ADMIN, policy_refs=ONBOARDING, allowed_capabilities=["nope.cap"]).status_code == 422
+    r = _post(c, ADMIN, policy_refs=ONBOARDING, allowed_capabilities=["billing.create_subscription"])
+    assert r.status_code == 200, r.text
+    assert rt._missions[r.json()["id"]].allowed_capabilities == ["billing.create_subscription"]
