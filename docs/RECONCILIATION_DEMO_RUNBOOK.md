@@ -66,8 +66,12 @@ Verification runs before the payout exists (reads only; nothing is written to St
     python -m agentic_os.integration.experiments.excel_working_paper_check          # three-sheet workbook: governed save, read-back, recalculation, approved edits
     python -m agentic_os.integration.experiments.prepayout_workflow                 # all of it, every step labelled LIVE / LIVE-REFUSAL / HYBRID / FILE
 
-QuickBooks token handling: concurrent refreshers are serialised and compare-and-swapped (`quickbooks_token_coord`); the local 0600 file is
-authoritative until the owner grants the Vault `patch` capability (policy text and commands in `docs/STRIPE_QUICKBOOKS_INTEGRATION.md`).
+QuickBooks token handling: concurrent refreshers are serialised and compare-and-swapped (`quickbooks_token_coord`). On the owner's Mac the
+refresh token lives in Vault (`vibexgen/data/intuit-test`, AppRole `intuit-token-rotator`) and Vault is the configured default (the
+non-secret `~/.config/redevops/quickbooks-sandbox-config.json` says so). Before any QuickBooks step: open the Vault tunnel so
+`127.0.0.1:8200` answers, expect the macOS Keychain to ask twice (role id, secret id) per process, and click Allow, never Always Allow. If
+the AppRole secret id has expired (about 30 days after issue), see "Unattended renewal" in `docs/STRIPE_QUICKBOOKS_INTEGRATION.md`. There is
+no local token file any more; do not recreate one except for a first-time connect, then run `quickbooks_token_coord migrate --remove-local`.
 
 Status tool: `~/Documents/Fundraising/_tooling/stripe_seed/seed_payout_scenario.py status` (read-only) prints "expected payout (unverified)"
 and, only when an automatic payout exists and its itemised net equals the scenario, "verified payout: po_...".

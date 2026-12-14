@@ -397,24 +397,38 @@ def build_token_manager(*, store: core.TokenStore, recovery_path: str = "", **kw
 
 def migrate_local_to_vault(local_path: str, vault: VaultTokenStore, *, remove_local: bool = False) -> Dict[str, Any]:
     """Copy the local token record into Vault (PATCH, other keys preserved), read it back with a fresh load and compare by digest.
-    The local copy is removed only when ``remove_local`` is set AND the read-back matched. Returns non-secret facts only."""
+    The local copy is removed only when ``remove_local`` is set AND the read-back matched. Returns non-secret facts only.
+
+    Vault is never overwritten with an older record: when it already holds the same refresh token, or one rotated from it (its
+    ``previous_refresh_token`` is the local one), nothing is written and the local copy only counts as obsolete. A Vault record of an
+    unrelated lineage is left alone and reported (the owner decides)."""
     local = core.FileTokenStore(local_path).load()
     if not local or not local.get("refresh_token"):
         return {"migrated": False, "reason": "no local token record"}
-    vault.load()
-    rec = {k: v for k, v in local.items() if k not in ("realm_id", "seq")}
-    with vault.lock():
-        vault.load()
-        vault.save(rec)
+    digest = lambda v: hashlib.sha256(str(v or "").encode()).hexdigest()   # noqa: E731
+    cur = vault.load() or {}
+    same = bool(cur) and digest(cur.get("refresh_token")) == digest(local.get("refresh_token"))
+    newer = bool(cur) and not same and digest(cur.get("previous_refresh_token")) == digest(local.get("refresh_token"))
+    if cur and not same and not newer:
+        return {"migrated": False, "reason": "Vault holds a token of a different lineage; nothing was overwritten", "local_removed": False}
+    wrote = False
+    if not cur:
+        rec = {k: v for k, v in local.items() if k not in ("realm_id", "seq")}
+        with vault.lock():
+            vault.load()
+            vault.save(rec)
+        wrote = True
     back = vault.load() or {}
-    digest = lambda r: hashlib.sha256(str(r.get("refresh_token", "")).encode()).hexdigest()   # noqa: E731
-    ok = bool(back) and digest(back) == digest(local)
+    ok = bool(back) and (digest(back.get("refresh_token")) == digest(local.get("refresh_token"))
+                         or digest(back.get("previous_refresh_token")) == digest(local.get("refresh_token")))
     removed = False
     if ok and remove_local:
-        with contextlib.suppress(OSError):
-            os.unlink(local_path)
-            removed = True
-    return {"migrated": ok, "readback_matches": ok, "local_removed": removed, "vault_version": int(back.get("seq") or 0)}
+        for f in (local_path, local_path + ".lock"):
+            with contextlib.suppress(OSError):
+                os.unlink(f)
+        removed = not os.path.exists(local_path)
+    return {"migrated": ok, "readback_matches": ok, "wrote_to_vault": wrote, "vault_already_current": not wrote,
+            "local_removed": removed, "vault_version": int(back.get("seq") or 0)}
 
 
 # ── command line (run by the owner: it needs a Vault token with read + patch on the one path) ────────────

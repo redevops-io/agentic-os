@@ -67,13 +67,17 @@ step is the real test; if the callback never arrives within the timeout the run 
 
 * Client pair: `QUICKBOOKS_CLIENT_ID` / `QUICKBOOKS_CLIENT_SECRET`, or the aliases `INTUIT_CLIENT_ID` / `INTUIT_CLIENT_SECRET`. Nothing is
   renamed or duplicated in the secret store.
-* Storage today: the refresh token and realm id go to an owner-only file (`~/.config/redevops/quickbooks-sandbox-token.json`, 0600 in a
-  0700 directory; override with `QUICKBOOKS_TOKEN_STORE_PATH`). Non-secret config (realm id, the six account ids) goes to
-  `~/.config/redevops/quickbooks-sandbox-config.json` (`QUICKBOOKS_CONFIG_PATH`). Rotation rewrites the token file first; this is tested
-  offline (`tests/test_quickbooks_connect.py`) and needs no Vault write access.
-* **Vault finding.** Copying the token into the Vault entry (KV v2 PATCH) needs `patch`/`update` on that entry. The Mac's `vcred` token
-  is created with the read-only `vcred-read` policy, so this was not attempted; widening a policy or using another token was not
-  done. This is not a customer-onboarding limitation: for customers the hosted flow's Vault-backed store is the intended home.
+* Storage: since 2026-12-13 the refresh token lives in the existing Vault secret `vibexgen/data/intuit-test` (see "Token management" below),
+  and the QuickBooks tooling uses it **by default on the owner's Mac**: the non-secret config file
+  `~/.config/redevops/quickbooks-sandbox-config.json` (`QUICKBOOKS_CONFIG_PATH`) carries `token_store: "vault"`, `vault_addr` (the tunnel,
+  no secret) and `vault_path`, and also the realm id and the six account ids. Environment variables still win (`QUICKBOOKS_TOKEN_STORE=file`
+  returns to the local file). A **first-time connect** still writes the grant to an owner-only file first (0600 in a 0700 directory,
+  `QUICKBOOKS_TOKEN_STORE_PATH`, default `~/.config/redevops/quickbooks-sandbox-token.json`) so nothing is lost before it is durable; then run
+  `python -m agentic_os.integration.providers.quickbooks_token_coord migrate --remove-local` (verifies by digest, then deletes the file).
+  With no config file and no environment the code falls back to the local file, so a fresh checkout works without Vault.
+* **Vault finding (superseded).** The Mac's `vcred` token has the read-only `vcred-read` policy, so the first attempt could not write; a
+  separate AppRole `intuit-token-rotator` (read + patch on that one path) now does, see below. For customers the hosted flow's Vault-backed
+  store remains the intended home.
 * The six roles are bank, clearing, fees, refunds, dispute hold, adjustment. The tool discovers existing accounts, creates only the
   missing ones (preview unless `--create-accounts`), and records the ids as non-secret config. Account-type conventions (refund
   settlement as the company's Accounts Receivable account; dispute hold as an Other Current Asset) are unverified against real Intuit
@@ -121,7 +125,7 @@ unchanged; `agentic_os/integration/providers/quickbooks_token_coord.py` wraps it
   the unpatched manager provably breaks; stale CAS; crash before the save, with and without a grace period at the endpoint; failed save
   plus recovery file; Vault PATCH-only (no whole-secret replace, client pair preserved), lease, 403 without leaking a token.
 
-**Vault (blocked on one owner action; the local 0600 file stays authoritative and working until then).** The target is the existing secret
+**Vault (live since 2026-12-13; the owner ran the block below once).** The target is the existing secret
 `vibexgen/data/intuit-test`, which already holds `INTUIT_CLIENT_ID` / `INTUIT_CLIENT_SECRET`. The token record goes in extra keys
 (`QUICKBOOKS_TOKEN_RECORD`, `QUICKBOOKS_TOKEN_LEASE`) by KV v2 PATCH (`application/merge-patch+json`), so the client pair is preserved.
 
@@ -174,6 +178,59 @@ travels over stdin only, and is unset afterwards. Run this block once, on the Ma
 Rotating or revoking the identity: re-run the `SID=` line and `kc secret_id` to issue a new secret id (they expire after 30 days);
 `vault delete auth/approle/role/intuit-token-rotator` removes the identity. The realm id stays in the non-secret config file.
 
+`migrate` never overwrites a newer Vault record with an older local file: when Vault already holds the same refresh token, or one rotated from
+the local one (its `previous_refresh_token`), nothing is written and the local file only counts as obsolete; a Vault record of an unrelated
+lineage is left alone and reported.
+
+**Live check (2026-12-13, sandbox).** One real refresh through the Vault store, then: (1) the refreshed record is in Vault, read back fresh by
+digest (version 3 to 5: the lease write and the record write; lease cleared); (2) an authenticated sandbox read with the Vault-managed access
+token worked (CompanyInfo, and invoice `SYN-INV-A` 4,200.00); (3) a new process read the record from Vault, made another read and did **not**
+refresh again (0 refreshes); (4) the client id and secret digests were unchanged before and after, so the PATCH preserved them. Then the local
+token file was removed (`migrate --remove-local`). Observation, one refresh only: Intuit returned the **same refresh token** this time (only
+the access token changed), so "rotates on every refresh" holds at most intermittently; the code still treats every response as possibly
+rotated. The recovery file `<token file>.pending` is guaranteed for Vault stores too (in `QuickBooksIntegrationProvider.from_env` and
+`build_client`): if Intuit accepts a refresh and Vault cannot be written, the new record is kept there and the next call stores it first.
+
+### Unattended renewal of the rotator identity: what exists and what it would take
+
+*What the identity needs today:* a `role_id` (not secret) and a `secret_id` in the Keychain; the `secret_id` was issued with `secret_id_ttl=720h`,
+so about 30 days after issue (about 2027-01-12 if issued on 2026-12-13; an estimate: expiry is not readable without an admin token) the login
+fails with "role id or secret id wrong, expired or not bound to this role" and someone must issue a new one. Each login reads two Keychain
+items and macOS asks for each read, so an attended click is also part of every run on the Mac, by design.
+
+Checked from this Mac without any admin token: only that Vault is reachable and unsealed (1.19.0) and that the AppRole login works. The
+auth-method list and the cluster's service-account setup are **not readable** by the rotator (nor should they be), so the options below that
+depend on them are marked unverified.
+
+| Option | Removes the recurring step? | Needs | Verdict |
+|---|---|---|---|
+| A. Longer `secret_id_ttl` (for example 2160h = 90 days) | Reduces it from monthly to quarterly. | One owner command (below). | Low risk; simplest; still manual. |
+| B. Rotator mints its own next `secret_id` | Yes | `update` on `auth/approle/role/intuit-token-rotator/secret-id`: a broader policy. | **Rejected**: it would let a stolen token mint credentials. |
+| C. Vault Agent on the Mac (auto-auth AppRole) | No | The same `secret_id` on disk (weaker than the Keychain). | **Rejected**: moves the problem, adds a plaintext secret. |
+| D. Response-wrapped `secret_id` | Only if something unattended can mint and deliver it | An issuer identity with `update` on that `secret-id` path (a new credential) and a delivery channel to the Mac. | Not without a new identity; no channel exists. |
+| E. CIDR binding (`secret_id_bound_cidrs`, `token_bound_cidrs`) | No | Vault sees the tunnel's exit address, not the Mac's. | Hardening only, and fragile through the ssh tunnel. |
+| F. Run the keep-alive refresh inside the cluster with Vault Kubernetes auth (service account, no `secret_id`) | Yes, for the keep-alive. | Kubernetes auth enabled in Vault (unverified), a service account, a CronJob running `quickbooks_token_coord`-based refresh. | The only fully unattended design; new infrastructure, so it needs a separate owner decision. |
+
+*Recommendation:* option A now (a one-line, owner-side change); consider F only if the sandbox keep-alive matters beyond demo days. Note the
+real limit is Intuit, not Vault: the refresh token has a 100-day life, so if nothing refreshes it for 100 days the owner must reconnect by
+browser consent anyway; the demo's own use (or one monthly refresh) keeps it alive.
+
+*Owner-side commands for option A* (run on the Mac, in the terminal; the admin token is typed at a hidden prompt, as in the block above;
+do not run this through an agent). The role change affects only secret ids issued afterwards, so issue a new one and replace the Keychain item:
+
+    read -rs ADMIN; echo
+    vrun <<'EOF'      # vrun and kc as defined in the block above
+    vault write auth/approle/role/intuit-token-rotator secret_id_ttl=2160h
+    EOF
+    SID=$(vrun <<'EOF'
+    vault write -f -field=secret_id auth/approle/role/intuit-token-rotator/secret-id
+    EOF
+    )
+    kc secret_id "$SID"; unset ADMIN SID
+
+Optionally destroy the old secret id by its accessor (`vault list auth/approle/role/intuit-token-rotator/secret-id`, then
+`vault write auth/approle/role/intuit-token-rotator/secret-id-accessor/destroy secret_id_accessor=<accessor>`); otherwise it expires on its own.
+
 ### Excel working paper and the combined workflow
 
 `python -m agentic_os.integration.experiments.excel_working_paper_check` verifies the three-sheet working paper as a real `.xlsx`:
@@ -223,7 +280,7 @@ Live results are recorded here only after they happen; everything not listed her
 * Excel: 12 of 12 checks passed on the saved three-sheet workbook, including LibreOffice recalculation of 71 of 71 formula cells (LibreOffice
   26.8.3 installed with `brew install --cask libreoffice`).
 * Not yet live: the clearing-entry write and the read-back against the sandbox, the bank deposit, and any payout-dependent step (they need the
-  automatic payout that matures 2026-12-20). The Vault token store is built and fake-tested but not exercised: it waits for the owner grant above.
+  automatic payout that matures 2026-12-20). (The Vault token store was exercised live later the same day; see the last entry.)
 
 
 ## Stripe test mode and the reference figures (10,000.00 / 329.30 / 250.00 / 180.00 / 9,240.70)
@@ -345,3 +402,14 @@ is followed for a payout with more than 100 transactions.
   (`provider_data_use.yaml`) already carries provider-level entries for both, all `UNREVIEWED`, where training is prohibited or
   unknown (denied). The capabilities added here inherit the provider entry; a capability block may only tighten it, so nothing
   further was declared. Counsel must read the live terms before any of those entries moves off `UNREVIEWED`.
+
+2026-12-13 (evening), QuickBooks **sandbox**, token store moved to Vault:
+
+* AppRole `intuit-token-rotator` (policy: `read` + `patch` on `vibexgen/data/intuit-test` only) was created by the owner; `check` passed and
+  the token record was PATCHed in (digest read-back matched, version 3).
+* One real refresh through the Vault store (lease, CAS, adopt-newer): accepted by Intuit; the new access token was persisted to Vault (version
+  5) and read back by digest; Intuit returned the same refresh token this time. Authenticated sandbox reads (CompanyInfo, invoice
+  `SYN-INV-A`) worked with the Vault-managed token, also from a second process that did not refresh. `INTUIT_CLIENT_ID` and
+  `INTUIT_CLIENT_SECRET` digests were unchanged. The local token file was then removed; Vault is the configured default on this Mac (selection by the config file alone is
+  unit-tested; a live run with no environment variables set was attempted but not completed, because the Keychain prompt went unanswered).
+* Still not live: any clearing-entry write, the bank deposit, and every payout-dependent step.

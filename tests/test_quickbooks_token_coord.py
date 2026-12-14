@@ -287,6 +287,24 @@ def test_migration_reads_back_before_the_local_copy_may_be_removed(tmp_path):
     assert fv.data["INTUIT_CLIENT_ID"] == "id-fixture"
 
 
+def test_migration_never_overwrites_a_newer_vault_record_with_the_older_local_one(tmp_path):
+    path = str(tmp_path / "t.json")
+    _seed(path, refresh_token="RT-LOCAL")
+    fv = FakeVault(CLIENT)
+    tc.migrate_local_to_vault(path, _vault(fv))
+    rec = json.loads(fv.data[tc.VAULT_KEY_RECORD])                # Vault later rotated past the local copy
+    rec.update(refresh_token="RT-NEWER", previous_refresh_token="RT-LOCAL", access_token="AT-NEWER")
+    fv.data[tc.VAULT_KEY_RECORD] = json.dumps(rec)
+    fv.version += 1
+    out = tc.migrate_local_to_vault(path, _vault(fv), remove_local=True)
+    assert out["migrated"] and out["vault_already_current"] and not out["wrote_to_vault"] and out["local_removed"]
+    assert json.loads(fv.data[tc.VAULT_KEY_RECORD])["refresh_token"] == "RT-NEWER"
+    _seed(path, refresh_token="RT-STRANGER")                      # an unrelated lineage is never replaced, local stays
+    other = tc.migrate_local_to_vault(path, _vault(fv), remove_local=True)
+    assert other["migrated"] is False and not other["local_removed"] and os.path.exists(path)
+    assert json.loads(fv.data[tc.VAULT_KEY_RECORD])["refresh_token"] == "RT-NEWER"
+
+
 def test_migration_keeps_the_local_copy_when_the_read_back_differs(tmp_path):
     path = str(tmp_path / "t.json")
     _seed(path, refresh_token="RT-LOCAL")
@@ -374,3 +392,44 @@ def test_approle_identity_credentials_may_come_from_the_keychain_and_check_repor
     rep = json.loads(out[0])
     assert code == 0 and rep["capabilities"] == ["patch", "read"] and rep["has_read_and_patch"] and not rep["can_replace_or_delete"]
     assert rep["other_path_capabilities"] == ["deny"] and "sid-1" not in out[0] and "s.AR" not in out[0]
+
+
+# ── Vault as the configured default store (the non-secret connection config), no local token file ─────────────────
+def _config(path, **extra):
+    from agentic_os.integration.providers import quickbooks_seed as qs
+    qs.write_connection_config(path, realm_id="9341450000000001", company="Sandbox", accounts={"QUICKBOOKS_ACCOUNT_BANK": "35"}, created=[])
+    rec = json.loads(open(path).read())
+    rec.update(extra)
+    open(path, "w").write(json.dumps(rec))
+
+
+def test_the_connection_config_selects_vault_and_the_environment_still_wins(tmp_path):
+    from agentic_os.integration.providers import quickbooks_seed as qs
+    cfg = str(tmp_path / "config.json")
+    _config(cfg, token_store="vault", vault_addr="http://127.0.0.1:8200", vault_path="vibexgen/intuit-test")
+    env = qs.with_connection_config({"QUICKBOOKS_CONFIG_PATH": cfg, "QUICKBOOKS_TOKEN_STORE_PATH": str(tmp_path / "none.json")})
+    assert env["QUICKBOOKS_TOKEN_STORE"] == "vault" and env["VAULT_ADDR"] == "http://127.0.0.1:8200"
+    assert env["QUICKBOOKS_VAULT_PATH"] == "vibexgen/intuit-test" and env["QUICKBOOKS_REALM_ID"] == "9341450000000001"
+    over = qs.with_connection_config({"QUICKBOOKS_CONFIG_PATH": cfg, "QUICKBOOKS_TOKEN_STORE": "file", "VAULT_ADDR": "http://other:8200"})
+    assert over["QUICKBOOKS_TOKEN_STORE"] == "file" and over["VAULT_ADDR"] == "http://other:8200"
+    assert not {"refresh_token", "access_token", "secret"} & set(json.load(open(cfg)))                       # nothing secret in the file
+    qs.write_connection_config(cfg, realm_id="9341450000000001", company="Sandbox", accounts={}, created=[])   # a reconnect keeps the choice
+    assert json.load(open(cfg))["token_store"] == "vault"
+
+
+def test_the_sandbox_adapter_works_without_a_local_token_file_by_using_the_configured_vault_store(tmp_path, monkeypatch):
+    from agentic_os.integrations import quickbooks_connect as qcn
+    cfg = str(tmp_path / "config.json")
+    _config(cfg, token_store="vault", vault_addr="http://127.0.0.1:8200")
+    seen = {}
+    fv = FakeVault({**CLIENT, tc.VAULT_KEY_RECORD: json.dumps({k: v for k, v in _record(expires_at=NOW + 3000).items() if k != "realm_id"})})
+
+    def fake_store(env, default):
+        seen.update(env)
+        return _vault(fv)
+    monkeypatch.setattr(tc, "store_from_env", fake_store)
+    sb = qcn._Sandbox({"QUICKBOOKS_CONFIG_PATH": cfg, "QUICKBOOKS_TOKEN_STORE_PATH": str(tmp_path / "gone.json"),
+                       "QUICKBOOKS_CLIENT_ID": "cid", "QUICKBOOKS_CLIENT_SECRET": "csecret"}, None, lambda: NOW)
+    cl = sb.client()
+    assert seen["QUICKBOOKS_TOKEN_STORE"] == "vault" and cl.realm_id == "9341450000000001"
+    assert cl._tokens._recovery.endswith(".pending") and not os.path.exists(str(tmp_path / "gone.json"))

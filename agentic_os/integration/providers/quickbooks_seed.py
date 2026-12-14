@@ -214,13 +214,22 @@ def token_path(env: Mapping[str, str]) -> str:
     return env.get("QUICKBOOKS_TOKEN_STORE_PATH") or os.path.join(os.path.expanduser("~"), ".config", "redevops", "quickbooks-sandbox-token.json")
 
 
+CONFIG_STORE_KEYS = ("token_store", "vault_addr", "vault_path")     # non-secret: which store, the Vault address (a tunnel), MOUNT/PATH
+
+
 def write_connection_config(path: str, *, realm_id: str, company: str, accounts: Mapping[str, str], created: List[str],
                             token_store_path: str = "") -> None:
     import json
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     rec = {"environment": "sandbox", "realm_id": realm_id, "company": company, "accounts": dict(accounts), "created_accounts": created,
            "token_store_path": token_store_path,
-           "note": "non-secret: ids only. The refresh token lives in the owner-only token file, never here."}
+           "note": "non-secret: ids and where the token lives only. The refresh token itself is in Vault (or the owner-only file), never here."}
+    try:                                                       # a reconnect must not drop the owner's token-store choice
+        with open(path, "r", encoding="utf-8") as fh:
+            prev = json.load(fh)
+        rec.update({k: prev[k] for k in CONFIG_STORE_KEYS if prev.get(k)})
+    except (OSError, ValueError):
+        pass
     tmp = path + ".tmp"
     with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as fh:
         json.dump(rec, fh, indent=2, sort_keys=True)
@@ -245,6 +254,9 @@ def with_connection_config(env: Mapping[str, str]) -> Dict[str, str]:
     tp = str(rec.get("token_store_path") or token_path(env))
     if os.path.exists(tp):
         out.setdefault("QUICKBOOKS_TOKEN_STORE_PATH", tp)
+    for key, name in (("token_store", "QUICKBOOKS_TOKEN_STORE"), ("vault_addr", "VAULT_ADDR"), ("vault_path", "QUICKBOOKS_VAULT_PATH")):
+        if rec.get(key):                                       # the Vault choice lives in this non-secret file; the environment still wins
+            out.setdefault(name, str(rec[key]))
     return out
 
 
@@ -273,6 +285,7 @@ def build_client(env: Mapping[str, str], *, request: Callable = http_request, st
         store = store_from_env(env, default)
     from .quickbooks_token_coord import build_token_manager
     tokens = build_token_manager(
+        recovery_path=token_path(env) + ".pending",
         client_id=client_id, client_secret=lambda: secret, store=store, post_form=_post_form(request),
         bootstrap_refresh_token=lambda: env.get("QUICKBOOKS_REFRESH_TOKEN", ""), clock=clock)
     return SeedClient(tokens=tokens, request=request, realm_id=realm, environment=environment, sleep=sleep)
