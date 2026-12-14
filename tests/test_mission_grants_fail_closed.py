@@ -110,8 +110,42 @@ def test_validate_refuses_empty_malformed_unknown_and_wildcard():
     assert validate(["crm:read", "crm:read", "capability:misc.noperm"], reg) == ["crm:read", "capability:misc.noperm"]
 
 
+@pytest.mark.parametrize("value", ["crm:read\n", "crm:read\r\n", "\ncrm:read", "crm:read\n\n"])
+def test_a_grant_with_a_line_break_is_malformed_not_unknown(value):
+    """A pattern must match the whole name: '$' admits a trailing newline, so 'crm:read\\n' would be classed unknown
+    rather than malformed. Both refuse it; the reason must say malformed (the Go implementation agrees)."""
+    reg = _registry()
+    with pytest.raises(InvalidGrants, match="malformed"):
+        validate([value], reg)
+    assert permits(CapabilitySpec("crm.read", "crm", permissions=["crm:read"]), [value]) is False
+
+
+def test_a_declared_permission_or_capability_name_with_a_line_break_is_not_grantable():
+    from agentic_os.mission.grants import known_permissions
+    reg = CapabilityRegistry()
+    reg.register(CapabilityManifest("odd", [
+        CapabilitySpec("odd.perm", "odd", permissions=["odd:read\n"]),
+        CapabilitySpec("odd.name\n", "odd"),
+    ]))
+    assert known_permissions(reg) == set()                            # neither is in the grant vocabulary
+
+
+def test_permission_scope_and_tool_name_patterns_match_the_whole_name():
+    from agentic_os.app_directory import _CAPABILITY
+    from agentic_os.evidence_query.authz import perm
+    from agentic_os.evidence_query.catalog import NAME_RE, SCOPE_RE
+    from agentic_os.governed_mcp.config import ConfigError, _tool
+    with pytest.raises(ValueError):
+        perm("ops\n", "inspect")
+    assert perm("ops", "inspect") == "evidence.ops.inspect"
+    for pattern, good in ((SCOPE_RE, "ops"), (NAME_RE, "orders"), (_CAPABILITY, "billing.read")):
+        assert pattern.match(good) and not pattern.match(good + "\n"), pattern.pattern
+    with pytest.raises(ConfigError, match="plain token"):
+        _tool("search\n", {}, "test")
+
+
 # ─── the runtime: creation ───────────────────────────────────────────────────────────────────────────────────────────
-@pytest.mark.parametrize("grants", [["*"], ["crm:*"], ["nope:read"], [""], [None]])
+@pytest.mark.parametrize("grants", [["*"], ["crm:*"], ["nope:read"], [""], [None], ["crm:read\n"]])
 def test_create_mission_refuses_invalid_grants_and_records_nothing(world, grants):
     make, calls = world
     rt = make("read")

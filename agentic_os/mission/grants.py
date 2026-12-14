@@ -32,7 +32,7 @@ from typing import Iterable
 WILDCARD = "*"
 ENV_WILDCARD_OPT_IN = "AGENTIC_OS_DEV_WILDCARD_GRANTS"
 IMPLICIT_SCOPE_PREFIX = "capability:"
-_GRANT_RE = re.compile(r"^[A-Za-z0-9_.:/-]{1,200}$")
+_GRANT_RE = re.compile(r"[A-Za-z0-9_.:/-]{1,200}")   # used with fullmatch only: "$" would admit a trailing newline
 
 _log = logging.getLogger("agentic_os.mission.grants")
 _announced: "bool | str" = False        # True once the honoured opt-in is logged; "refused" once its refusal in production is
@@ -99,7 +99,7 @@ def required_permissions(cap) -> list[str]:
 
 def grant_set(grants: "Iterable[str] | None") -> set[str]:
     """The usable grants: well-formed strings only. A malformed entry authorises nothing."""
-    return {g for g in (grants or ()) if isinstance(g, str) and (g == WILDCARD or _GRANT_RE.match(g))}
+    return {g for g in (grants or ()) if isinstance(g, str) and (g == WILDCARD or _GRANT_RE.fullmatch(g))}
 
 
 def permits(cap, grants: "Iterable[str] | None") -> bool:
@@ -131,7 +131,7 @@ def known_permissions(registry) -> set[str]:
     out: set[str] = set()
     for cap in all_():
         # a declared '*' or a malformed name is not a grantable permission: the capability stays unrunnable
-        out.update(p for p in required_permissions(cap) if p != WILDCARD and _GRANT_RE.match(p))
+        out.update(p for p in required_permissions(cap) if p != WILDCARD and _GRANT_RE.fullmatch(p))
     return out
 
 
@@ -146,7 +146,7 @@ def validate(grants, registry, *, require: bool = True) -> list[str]:
     out: list[str] = []
     bad: list[str] = []
     for g in grants:
-        if not isinstance(g, str) or not (g == WILDCARD or _GRANT_RE.match(g)):
+        if not isinstance(g, str) or not (g == WILDCARD or _GRANT_RE.fullmatch(g)):
             bad.append(repr(g))
         elif g not in out:
             out.append(g)

@@ -2759,7 +2759,7 @@ class MissionRuntime:
 
     def _compensate_permission(self, scope: str) -> str:
         from ..evidence_query.authz import _SCOPE  # noqa: PLC0415
-        if not isinstance(scope, str) or not _SCOPE.match(scope):
+        if not isinstance(scope, str) or not _SCOPE.fullmatch(scope):
             raise ValueError("invalid permission scope")
         return f"mission.{scope}.compensate"
 
@@ -2850,7 +2850,7 @@ class MissionRuntime:
     # ── the owner's explicit undo authorization ───────────────────────────────────────────────────────────────────────
     def _undo_permission(self, scope: str) -> str:
         from ..evidence_query.authz import _SCOPE  # noqa: PLC0415
-        if not isinstance(scope, str) or not _SCOPE.match(scope):
+        if not isinstance(scope, str) or not _SCOPE.fullmatch(scope):
             raise ValueError("invalid permission scope")
         return f"mission.{scope}.authorize_undo"
 
