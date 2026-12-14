@@ -159,7 +159,7 @@ def build_router(runtime: MissionRuntime):
                 policy_refs = [r for r in allowed if r in known]
                 if not policy_refs:
                     raise HTTPException(422, f"tenant {c.tenant!r} has no mission grants configured "
-                                             "(policy_refs in AGENTIC_OS_TENANT_LIMITS)")
+                                             "(its policy_refs in the tenant limits configuration)")
             else:
                 outside = [r for r in req_refs if r not in set(allowed)]
                 if outside:
