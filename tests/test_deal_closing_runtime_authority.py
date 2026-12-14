@@ -21,8 +21,9 @@ skip there and the fail-closed tests run instead.
 """
 from __future__ import annotations
 
-import functools
+import dataclasses
 import inspect
+from types import SimpleNamespace
 
 import pytest
 
@@ -30,10 +31,12 @@ from agentic_os.deal_closing import (
     ActionClass, ActionDisposition, AuthorityError, AutonomyLevel, DealClosePlan, InterventionKind, PlannedStep,
     classify, delegate_spec, retry_spec, to_mission_spec, validate_spec,
 )
-from agentic_os.deal_closing import advance_spec as _advance_spec, handoff as _handoff
+from agentic_os.deal_closing import (
+    advance_spec, handoff, ledger_for, register_original, resolve_unknown_mission, submit_spec,
+)
 from agentic_os.deal_closing.candidates import CandidateAction
 from agentic_os.deal_closing import close_plan as close_plan_module
-from agentic_os.deal_closing.close_plan import ClosePlanMissionSpec, _root_of, submit_spec as _submit_spec
+from agentic_os.deal_closing.close_plan import ClosePlanMissionSpec, _root_of
 from agentic_os.deal_closing.contracts import Provenance
 from agentic_os.mission.demo import DEMO_POLICY, build_fleet
 from agentic_os.mission.executor import Executor, InMemoryOperatorClient
@@ -43,11 +46,19 @@ from agentic_os.mission.store import EventStore
 from agentic_os.mission.types import Budget, CapabilityManifest, CapabilitySpec, MissionState
 
 K = InterventionKind
-#: the key that signs the submission record (a deployment passes nothing and uses its approval secret)
+#: the deployment's approval secret in these tests; it reaches the plane only through its private hook
 SECRET = "test-deal-closing-record-secret"
-submit_spec = functools.partial(_submit_spec, secret=SECRET)
-advance_spec = functools.partial(_advance_spec, secret=SECRET)
-handoff = functools.partial(_handoff, secret=SECRET)
+
+
+def _use_secrets(monkeypatch, current, previous=""):
+    monkeypatch.setattr(close_plan_module, "_configured_secrets", lambda: (current, previous))
+
+
+@pytest.fixture(autouse=True)
+def _record_secret(monkeypatch):
+    _use_secrets(monkeypatch, SECRET)
+
+
 #: the runtime can restrict a mission to named capabilities (create_mission(allowed_capabilities=...))
 RESTRICTS = "allowed_capabilities" in inspect.signature(MissionRuntime.create_mission).parameters
 needs_restriction = pytest.mark.skipif(not RESTRICTS, reason="this runtime cannot restrict a mission to its "
@@ -200,6 +211,7 @@ def test_a_narrowed_delegate_reaches_the_runtime_with_only_its_classes(runtime):
     with pytest.raises(AuthorityError):                    # cannot drop a grant a step needs
         delegate_spec(parent, to_agent="agent-b", grants=["deal_closing:research"])
     child = delegate_spec(parent, to_agent="agent-b", budget_usd=1.0)
+    register_original(parent, rt)                          # the owner first; then the delegate submits
     missions = submit_spec(child, rt, bind=BIND)
     assert [m.policy_refs for m in missions] == [["deal_closing:research"],
                                                  ["deal_closing:external_communication"]]
@@ -388,29 +400,180 @@ def test_a_contract_is_cancelled_when_its_prerequisite_is_undone(runtime):
 
 
 # ── the record cannot be forged through the runtime (the second review's Q1, Q7, Q9) ──────────────────
-def _forge(rt, kind, target, *, tenant="", selected="desk.verify_claim", bind=True, root="dcs_" + "a" * 24):
+def _forge(rt, kind, target, *, tenant="", selected="desk.verify_claim", bind=True, root="dcs_" + "a" * 24,
+           key="a guess", cap="5.0", usd=0.01, policy="deal_closing:research", constraints=()):
     """What anyone who can create a mission (over HTTP, or as another tenant) could add to the log."""
     step = close_plan_module._step_id("d1", {"kind": kind, "target": target})
-    tag = (f" [deal-closing v=1 root={root} spec={'b' * 24} step={step} origin={'c' * 24} cap=5.0 "
-           f"mac={'0' * 64}]")
-    return rt.create_mission("anything" + tag, policy_refs=["deal_closing:research"], template="deal_closing",
-                             tenant=tenant, budget=Budget(usd=0.01),
+    kid, k = close_plan_module._derive_key(key)
+    mac = close_plan_module._mac(k, **close_plan_module._signed_fields(
+        root=root, spec="b" * 24, step=step, origin="c" * 24, cap=cap, tenant=tenant, selected=selected,
+        allowed=[selected], policy_refs=[policy], constraints=list(constraints), usd=usd))
+    tag = f" [deal-closing v=2 kid={kid} root={root} spec={'b' * 24} step={step} origin={'c' * 24} cap={cap} mac={mac}]"
+    return rt.create_mission("anything" + tag, policy_refs=[policy], constraints=list(constraints),
+                             template="deal_closing", tenant=tenant, budget=Budget(usd=usd),
                              **({"selected_capability": selected, "bind_selected": True,
                                  "allowed_capabilities": [selected]} if bind else {}))
 
 
+def _run_through(rt, m):
+    rt.run(m.id)
+    while m.state is MissionState.WAITING_HUMAN:
+        rt.approve(m.id, rt.repo.pending_human(m.id)["node_id"], "approve")
+
+
+def _disregard(rt, *missions):
+    for m in missions:
+        if m.state not in (MissionState.SUCCEEDED, MissionState.FAILED, MissionState.CANCELLED):
+            rt.cancel_mission(m.id, reason="test: not a run of the deal-closing plane")
+        resolve_unknown_mission(rt, m.id, operator="ops.alice", reason="checked: not ours", resolution="disregard")
+
+
+NEG_BIND = ["deal_closing:negotiation", "deal_closing:binding_commitment"]
+
+
 @needs_restriction
-def test_a_forged_mission_never_stands_in_for_a_step(runtime):
+def test_r1_a_forged_mission_never_stands_in_for_a_step(runtime):
     rt, client = runtime
-    spec, (legal,) = handoff(_plan(K.ADVANCE_LEGAL_REVIEW, K.SEND_CONTRACT, deps={1: (0,)}), rt,
-                             grants=["deal_closing:negotiation", "deal_closing:binding_commitment"], bind=BIND)
-    forged = [_forge(rt, "advance_legal_review", "C0"),                          # Q1: runs to succeeded
-              _forge(rt, "advance_legal_review", "C0", tenant="other-tenant"),   # Q7: another tenant
-              _forge(rt, "advance_legal_review", "C0", tenant="other", bind=False, root=spec.root)]   # Q9
-    for m in forged:
-        rt.run(m.id)
-    assert forged[0].state is MissionState.SUCCEEDED and forged[1].state is MissionState.SUCCEEDED
+    spec, (legal,) = handoff(_plan(K.ADVANCE_LEGAL_REVIEW, K.SEND_CONTRACT, deps={1: (0,)}), rt, grants=NEG_BIND,
+                             bind=BIND)
+    q1 = _forge(rt, "advance_legal_review", "C0")                                      # bad MAC, runs to succeeded
+    q9 = _forge(rt, "advance_legal_review", "C0", bind=False, root=spec.root)          # unbound
+    q3 = _forge(rt, "advance_legal_review", "C0", root=spec.root, cap="0.000001")      # a tiny cap on the root
+    q3b = _forge(rt, "advance_legal_review", "C0", root=spec.root, cap="9e999")        # a non-finite cap
+    q7 = _forge(rt, "advance_legal_review", "C0", key=SECRET, tenant="other-tenant")   # right key, another tenant
+    for m in (q1, q7):
+        _run_through(rt, m)
+    assert q1.state is MissionState.SUCCEEDED and q7.state is MissionState.SUCCEEDED
+    before = set(rt._missions)
+    with pytest.raises(AuthorityError, match="resolve_unknown_mission") as exc:
+        advance_spec(spec, rt, bind=BIND)
+    assert all(m.id in str(exc.value) for m in (q1, q3, q3b))
+    assert q9.id not in str(exc.value) and q7.id not in str(exc.value)
+    assert set(rt._missions) == before and legal.state is MissionState.PLANNING
+    _disregard(rt, q1, q3, q3b)
     assert advance_spec(spec, rt, bind=BIND) == ()          # no contract: the real legal review is still planning
-    legal_missions = [m for m in rt._missions.values() if m.selected_capability == "desk.send_redlines"]
-    assert legal_missions == [legal] and legal.state is MissionState.PLANNING
     assert "desk.send_contract" not in {c for c, _ in client.calls}
+    assert ledger_for(rt).spent(spec.root) == pytest.approx(legal.budget.usd)
+
+
+@needs_restriction
+def test_r1_q2_a_forged_mission_in_flight_blocks_until_cancelled_and_disregarded(runtime):
+    rt, client = runtime
+    f = _forge(rt, "verify_claim", "C0")
+    spec = to_mission_spec(_plan(K.VERIFY_CLAIM), grants=["deal_closing:research"])
+    with pytest.raises(AuthorityError, match=f"{f.id}.*resolve_unknown_mission"):
+        submit_spec(spec, rt, bind=BIND)
+    with pytest.raises(AuthorityError, match="cancel it"):
+        resolve_unknown_mission(rt, f.id, operator="ops.alice", reason="r", resolution="disregard")
+    _disregard(rt, f)
+    assert len(submit_spec(spec, rt, bind=BIND)) == 1
+
+
+@needs_restriction
+def test_r2_a_replayed_record_on_another_mission_is_a_copy_not_a_run(runtime):
+    rt, client = runtime
+    spec, (legal,) = handoff(_plan(K.ADVANCE_LEGAL_REVIEW, K.SEND_CONTRACT, deps={1: (0,)}), rt, grants=NEG_BIND,
+                             bind=BIND)
+    cr = rt.repo.created(legal.id)
+    replay = rt.create_mission("replayed" + cr["goal"][cr["goal"].index(" [deal-closing"):],
+                               policy_refs=cr["policy_refs"], constraints=cr["constraints"], template="deal_closing",
+                               budget=Budget(usd=cr["budget"]["usd"]), selected_capability=cr["selected_capability"],
+                               bind_selected=True, allowed_capabilities=cr["allowed_capabilities"])
+    rt.cancel_mission(legal.id, reason="test")
+    _run_through(rt, replay)
+    assert replay.state is MissionState.SUCCEEDED
+    assert advance_spec(spec, rt, bind=BIND) == ()
+    assert ledger_for(rt).missions(spec) == ((legal.id,), ())
+    assert "desk.send_contract" not in {c for c, _ in client.calls}
+
+
+@needs_restriction
+def test_r3_r3b_a_rotation_without_the_previous_secret_re_runs_nothing(runtime, monkeypatch):
+    rt, client = runtime
+    spec = to_mission_spec(_plan(K.ADVANCE_LEGAL_REVIEW), grants=NEG_BIND)
+    (m,) = submit_spec(spec, rt, bind=BIND)
+    _run_through(rt, m)                                                    # R3: the step ran
+    spec_b = to_mission_spec(_plan(K.VERIFY_CLAIM), grants=["deal_closing:research"])
+    (b,) = submit_spec(spec_b, rt, bind=BIND)
+    rt.run(b.id)                                                           # R3b: in flight (or done)
+    _use_secrets(monkeypatch, "rotated-secret")
+    for s, mid in ((spec, m.id), (spec_b, b.id)):
+        for call in (lambda: submit_spec(s, rt, bind=BIND), lambda: submit_spec(retry_spec(s), rt, bind=BIND)):
+            with pytest.raises(AuthorityError, match=f"{mid}.*AGENTIC_OS_DEAL_CLOSING_PREVIOUS_SECRET"):
+                call()
+    assert [c for c, _ in client.calls].count("desk.send_redlines") == 1 and len(rt._missions) == 2
+    _use_secrets(monkeypatch, "rotated-secret", SECRET)                    # the documented rotation
+    with pytest.raises(AuthorityError, match="already submitted"):
+        submit_spec(spec, rt, bind=BIND)
+    assert submit_spec(retry_spec(spec), rt, bind=BIND) == ()
+    assert len(rt._missions) == 2
+
+
+@needs_restriction
+def test_r4_a_principal_cannot_opt_out_of_its_tenants_record(runtime):
+    rt, client = runtime
+    acme = SimpleNamespace(id="u-1", tenant="acme")
+    spec = to_mission_spec(_plan(K.VERIFY_CLAIM), grants=["deal_closing:research"], budget_usd=1.0)
+    (m,) = submit_spec(spec, rt, bind=BIND, principal=acme)
+    assert rt.repo.created(m.id)["tenant"] == "acme"
+    _run_through(rt, m)
+    with pytest.raises(AuthorityError, match="not the principal's tenant"):
+        submit_spec(spec, rt, bind=BIND, principal=acme, tenant="t2")
+    with pytest.raises(AuthorityError, match="already submitted"):
+        submit_spec(spec, rt, bind=BIND, principal=acme)
+    assert [c for c, _ in client.calls] == ["desk.verify_claim"]
+
+
+@needs_restriction
+def test_r5_a_delegate_cannot_submit_first_and_invent_the_original(runtime):
+    rt, client = runtime
+    real = to_mission_spec(_plan(K.VERIFY_CLAIM, autonomy=AutonomyLevel.PREPARE), grants=["deal_closing:research"],
+                           budget_usd=1.0)
+    fake = validate_spec(dataclasses.replace(to_mission_spec(_plan(K.VERIFY_CLAIM), grants=["deal_closing:research"],
+                                                             budget_usd=100.0), goal=real.goal))
+    with pytest.raises(AuthorityError, match="register_original"):
+        submit_spec(delegate_spec(fake, to_agent="mallory"), rt, bind=BIND)
+    assert rt._missions == {}
+    register_original(real, rt)
+    (reg,) = rt._missions.values()
+    assert reg.state is MissionState.CANCELLED and reg.policy_refs == [] and _capabilities(rt, reg) == []
+    with pytest.raises(AuthorityError, match="different original"):
+        submit_spec(delegate_spec(fake, to_agent="mallory"), rt, bind=BIND)
+    (m,) = submit_spec(delegate_spec(real, to_agent="bob"), rt, bind=BIND)
+    assert m.constraints == list(real.constraints) and m.budget.usd == pytest.approx(1.0)
+    second = _same_fleet_runtime(rt, client, rt.store)                     # the registration is in the log
+    with pytest.raises(AuthorityError, match="different original"):
+        submit_spec(retry_spec(fake), second, bind=BIND)
+
+
+@needs_restriction
+def test_r6_a_fabricated_original_is_refused_after_the_owner_submitted(runtime):
+    rt, client = runtime
+    grants = ["deal_closing:research", "deal_closing:drafting"]
+    real = to_mission_spec(_plan(K.VERIFY_CLAIM, K.ESCALATE, autonomy=AutonomyLevel.PREPARE), grants=grants,
+                           budget_usd=1.0)
+    _a, b = submit_spec(real, rt, bind=BIND, allot_usd=0.5)
+    rt.cancel_mission(b.id, reason="test")
+    fake = validate_spec(dataclasses.replace(to_mission_spec(_plan(K.VERIFY_CLAIM, K.ESCALATE), grants=grants,
+                                                             budget_usd=1.0), goal=real.goal))
+    with pytest.raises(AuthorityError, match="different original"):
+        submit_spec(retry_spec(fake), rt, bind=BIND)
+    assert len(rt._missions) == 2
+
+
+@needs_restriction
+def test_r7_a_bound_mission_of_the_tenant_with_a_bad_mac_blocks_until_an_operator_releases_it(runtime):
+    rt, client = runtime
+    f = _forge(rt, "verify_claim", "C0")
+    spec = to_mission_spec(_plan(K.VERIFY_CLAIM), grants=["deal_closing:research"])
+    with pytest.raises(AuthorityError, match=f"{f.id}.*resolve_unknown_mission"):
+        submit_spec(spec, rt, bind=BIND)
+    assert ledger_for(rt).unknown == (f.id,)
+    _disregard(rt, f)
+    (event,) = [e for e in rt.store.for_mission(f.id) if e.type == "DealClosingRecordResolved"]
+    assert (event.payload["operator"], event.payload["reason"]) == ("ops.alice", "checked: not ours")
+    second = _same_fleet_runtime(rt, client, rt.store)                     # the release is in the log
+    assert ledger_for(second).unknown == ()
+    (m,) = submit_spec(spec, second, bind=BIND)
+    _run_through(second, m)
+    assert [c for c, _ in client.calls] == ["desk.verify_claim"]

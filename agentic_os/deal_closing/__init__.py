@@ -36,8 +36,9 @@ from .candidates import (
     to_priority_candidate,
 )
 from .close_plan import (
-    ClosePlanMissionSpec, DealClosePlan, PlannedStep, SubmissionLedger, advance_spec, compile_close_plan,
-    decompose_step, delegate_spec, handoff, ledger_for, retry_spec, submit_spec, to_mission_spec, validate_spec,
+    PREVIOUS_SECRET_ENV, ClosePlanMissionSpec, DealClosePlan, PlannedStep, SubmissionLedger, advance_spec,
+    compile_close_plan, decompose_step, delegate_spec, handoff, ledger_for, register_original,
+    resolve_unknown_mission, retry_spec, submit_spec, to_mission_spec, validate_spec,
 )
 from .learn import (
     AttributionRung, ClosingInterventionOutcome, ClosingPriors, InterventionLedger, apply_priors,
@@ -65,7 +66,7 @@ __all__ = [
     "DealClosePlan", "PlannedStep", "compile_close_plan",
     "ClosePlanMissionSpec", "to_mission_spec", "handoff",
     "validate_spec", "retry_spec", "delegate_spec", "decompose_step", "submit_spec", "advance_spec",
-    "SubmissionLedger", "ledger_for",
+    "SubmissionLedger", "ledger_for", "register_original", "resolve_unknown_mission", "PREVIOUS_SECRET_ENV",
     "ActionClass", "ApprovalScope", "ClassPolicy", "CLASS_POLICY", "AuthorityError", "UnknownActionClass",
     "classify", "validate_grants", "CLASS_PERMISSIONS", "permissions_for", "capability_problems",
     "AttributionRung", "ClosingInterventionOutcome", "classify_rung", "attribution_strength",

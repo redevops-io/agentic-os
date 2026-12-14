@@ -989,23 +989,59 @@ What is enforced at execution, for each mission `submit_spec` and `advance_spec`
   (tenant, bound capability, `allowed_capabilities`, `policy_refs`, constraints, budget). The MAC key is derived
   (domain-separated) from the deployment's approval secret, `AGENTIC_OS_APPROVAL_SECRET`, resolved like every
   approval check (`secrets.bootstrap.managed_secret`: the stored value, else the environment; see
-  docs/SECRETS.md), or from the `secret` argument. Without a secret nothing is submitted. Every submission reads
-  the record back from `runtime.store`/`runtime.repo` (`ledger_for(runtime, tenant=...)` shows it), and a
-  runtime whose log cannot be read, or whose log does not hold the signed record after creation, gets nothing
-  submitted.
+  docs/SECRETS.md). No entry point takes a secret as an argument. Without a secret nothing is submitted. The tag
+  names the key it was signed with (`kid`, an 8-hex id derived from the key that does not reveal it). A record
+  verifies with the current key or, during a rotation, with the key of the previous secret,
+  `AGENTIC_OS_DEAL_CLOSING_PREVIOUS_SECRET` (see docs/SECRETS.md, **Rotate**); new records are always signed with
+  the current key. Every submission reads the record back from `runtime.store`/`runtime.repo`
+  (`ledger_for(runtime, tenant=..., principal=...)` shows it), and a runtime whose log cannot be read, or whose log
+  does not hold the signed record after creation, gets nothing submitted.
+
+  **The tenant.** With a `principal`, the record is the principal's tenant's: an explicit `tenant` that disagrees
+  is refused, and a principal with no tenant is refused. A principal for every tenant (`*`) acts for the `tenant`
+  it names. Without a principal, `tenant` is used as given.
 
   A mission counts as a run of a step only if it is the submitting tenant's, its MAC verifies, it is bound
   (`bind_selected`) to a capability listed in its `allowed_capabilities`, its `policy_refs` are exactly one
   class permission, its constraints meet that class's floor, and its budget and the cap are finite and above
-  zero. A second mission carrying the same (spec, step) is a copy and is ignored. Anything else is not a run:
-  it does not mark a step done or in flight and does not count against a budget. From the runs, across runtime
-  objects over the same store and across restarts:
+  zero. A second mission carrying the same (spec, step) is a copy and is ignored.
+
+  A mission of the same tenant with the `deal_closing` template, bound (`bind_selected`) and carrying a run tag
+  that parses, that does not verify as a run, is **unknown**: a run signed with a key this process does not hold
+  (the secret was rotated without `AGENTIC_OS_DEAL_CLOSING_PREVIOUS_SECRET`, or two processes use different
+  secrets), or a forgery. An unknown mission is not a run and does not count as done, but it fails closed: no
+  mission is submitted or advanced for its step, nor for any spec under the root its tag names (the budget of
+  that root), and the error names the mission ids. Only an operator releases it, with
+  `resolve_unknown_mission(runtime, mission_id, operator=..., reason=..., resolution=...)`:
+
+  - `"adopt"`: the operator confirms the plane made it (for example, the old secret is gone). It then counts as
+    the run its tag names: its step, its root's budget and cap, its state. Only a mission with the shape of a run
+    (bound capability in `allowed_capabilities`, one class permission, the class floor, a finite budget and cap)
+    can be adopted.
+  - `"disregard"`: the operator confirms it is not a run; it is ignored from then on. Only for a mission that has
+    ended (succeeded, failed or cancelled); cancel one in flight first.
+
+  The resolution is a `DealClosingRecordResolved` event on the mission's stream that records the operator (a
+  named agent), the reason (required, at most 1000 characters) and the resolution, signed with the current key
+  over the mission id, its goal and the tenant. An event that does not verify is ignored, so a caller who can
+  append events but does not hold the secret cannot release a mission. `submit_spec`, `advance_spec` and
+  `handoff` have no argument that resolves anything.
+
+  Anything else (another tenant's mission, an unbound mission, a mission without a run tag) is not a run: it does
+  not mark a step done or in flight, blocks nothing and does not count against a budget. From the runs, across
+  runtime objects over the same store and across restarts:
   - the same spec submitted twice is refused, and so is an original whose steps were already submitted for
     the deal (use `retry_spec`);
-  - the first submission under a root fixes the original spec (deal, steps, goal, autonomy, constraints,
-    budget, grants) and the budget cap; every later spec under the root must carry exactly that original. A
-    delegate who submits first therefore sets the record, and the owner then derives from that spec with
-    `retry_spec`;
+  - the first record under a root fixes the original spec (deal, steps, goal, autonomy, constraints, budget,
+    grants) and the budget cap; every later spec under the root must carry exactly that original. Only the owner
+    makes that first record: by submitting the original (`submit_spec`), or by registering it without any work
+    (`register_original(spec, runtime)`). A derived spec (a retry, delegation or decomposition) submitted under a
+    root that has no record yet is refused, so **delegation requires the owner to submit or register the
+    original first**; otherwise a delegate could submit a spec derived from an original of its own making and so
+    set the approval, budget and grants every later spec must carry. A registration is a mission that carries
+    only the signed record (template `deal_closing`, no capability, no `policy_refs`, `approval:all`), cancelled
+    as soon as it is created; it spends nothing. Registering the same original again does nothing, and
+    registering a different original for steps that already have a record is refused;
   - a step (deal, kind, target) with any run that succeeded, is in flight or ended COMPENSATION_FAILED is never
     given another mission; a retry (or another derived spec) re-creates only the steps whose runs all failed or
     were cancelled;
@@ -1015,8 +1051,18 @@ What is enforced at execution, for each mission `submit_spec` and `advance_spec`
 
   Who can influence the record: only code that holds the approval secret (this plane, or anything else in the
   deployment given that secret) and submits for the same tenant. Anyone who can only create missions (another
-  tenant, or a caller of `POST /missions`) cannot make a step look done, block it, or change a budget: their
-  missions are ignored. Grants remain caller-asserted (see the threat model above).
+  tenant, or a caller of `POST /missions`) cannot make a step look done or change a budget. A caller of the same
+  tenant can create a bound mission with a run tag that does not verify; that mission is unknown and blocks its
+  step and root until an operator resolves it (a denial of service, chosen over the alternative of ignoring it,
+  which would let a lost key re-run a step). Grants remain caller-asserted (see the threat model above).
+
+  **The threat-model boundary.** The record binds callers that go through `submit_spec`, `advance_spec` and
+  `handoff`. Code in the same process is trusted: it can call `runtime.create_mission` directly (no record, no
+  check), pass any `tenant` when it gives no `principal`, read the approval secret it runs with, or replace this
+  module's functions. Such code is outside what this plane defends against; the mission API's own checks
+  (principal, grants, `allowed_capabilities`) still apply to what it creates. What the plane guarantees is that a
+  caller restricted to these entry points, or to creating missions over HTTP, cannot opt out of the record:
+  there is no secret argument, and a principal's tenant cannot be overridden.
 
 Checked before anything is created, against `runtime.registry` (a runtime whose registry cannot be inspected is
 refused). These checks are defence in depth; what restricts execution is `allowed_capabilities`:
@@ -1039,9 +1085,11 @@ Limits:
 - The record is read under a lock in one process. Two processes submitting the same spec to one store at the
   same moment can both pass the check; the runtime does not serialise them.
 - The record is as durable as the store: an in-memory `EventStore` keeps it only for the process's life.
-- The record is only as good as the approval secret. After the secret is rotated, earlier deal-closing missions no
-  longer verify and stop counting as runs, so their steps could be submitted again; finish or cancel open deal
-  specs before rotating.
+- The record is only as good as the approval secret. After a rotation, earlier deal-closing missions verify
+  only while the previous secret is configured as `AGENTIC_OS_DEAL_CLOSING_PREVIOUS_SECRET`; without it they are
+  unknown and block their steps and roots until an operator adopts or disregards each (nothing is re-run). Keep
+  the previous secret configured until every mission signed with it has been resolved or is no longer needed
+  (docs/SECRETS.md).
 - Ordering is applied when missions are created and re-checked by `advance_spec` (see **Order** above): a
   dependant run or approved without `advance_spec` is not stopped.
 - Each submission lists the store's mission ids and folds the state of the deal-closing missions of the tenant

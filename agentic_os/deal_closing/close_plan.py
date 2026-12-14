@@ -578,12 +578,20 @@ def _kind_value(kind: Any) -> str:
 # ── submission: bound, restricted, ordered, budgeted ────────────────────────────────────────────────
 _IN_FLIGHT = {"planning", "simulating", "running", "waiting_human", "waiting_reconciliation", "paused"}
 _NOT_STARTED = {"planning", "simulating", "waiting_human", "paused"}
+_TERMINAL = {"succeeded", "failed", "cancelled"}
 _SUCCEEDED = "succeeded"
 _NEEDS_HUMAN = {"compensation_failed"}      # the side effect may remain: a human resolves it, never a re-run
 _HEX24 = "[0-9a-f]{24}"
-_TAG = re.compile(rf" \[deal-closing v=1 root=(dcs_{_HEX24}) spec=({_HEX24}) step=({_HEX24}) origin=({_HEX24}) "
-                  r"cap=([0-9][0-9.e+-]{0,31}) mac=([0-9a-f]{64})\]\Z")
-_RECORD_DOMAIN = b"redevops/deal-closing-record/v1"
+_CAP = r"[0-9][0-9.e+-]{0,31}"
+_RUN_TAG = re.compile(rf" \[deal-closing v=2 kid=([0-9a-f]{{8}}) root=(dcs_{_HEX24}) spec=({_HEX24}) step=({_HEX24}) "
+                      rf"origin=({_HEX24}) cap=({_CAP}) mac=([0-9a-f]{{64}})\]\Z")
+_ORIGINAL_TAG = re.compile(rf" \[deal-closing-original v=2 kid=([0-9a-f]{{8}}) root=(dcs_{_HEX24}) "
+                           rf"origin=({_HEX24}) cap=({_CAP}) mac=([0-9a-f]{{64}})\]\Z")
+_RECORD_DOMAIN = b"redevops/deal-closing-record/v2"
+#: the approval secret in force before the last rotation, used only to verify the deal-closing record
+PREVIOUS_SECRET_ENV = "AGENTIC_OS_DEAL_CLOSING_PREVIOUS_SECRET"
+_RESOLVED_EVENT = "DealClosingRecordResolved"
+_RESOLUTIONS = ("adopt", "disregard")
 _DISPATCH_LOCK = threading.RLock()
 _CREATED_CACHE: "weakref.WeakKeyDictionary[Any, Dict[str, Optional[dict]]]" = weakref.WeakKeyDictionary()
 _PERMISSION_OF = {perm: cls for cls, perms in CLASS_PERMISSIONS.items() for perm in perms}
@@ -612,23 +620,44 @@ def _origin_digest(o: ClosePlanMissionSpec) -> str:
                     "grants": sorted(o.grants)})
 
 
-def _record_key(secret: "bytes | str | None") -> bytes:
-    """The key that signs the submission record: derived (domain-separated) from ``secret``, by default the
-    deployment's approval secret (``AGENTIC_OS_APPROVAL_SECRET``, resolved by ``secrets.bootstrap.managed_secret``:
-    the stored value, else the environment). Without one nothing is submitted: an unsigned record could be forged
-    by anyone who can create a mission."""
-    if secret is None:
-        try:
-            from ..mission.approval import ENV_SECRET  # noqa: PLC0415
-            from ..secrets.bootstrap import managed_secret  # noqa: PLC0415
-            secret = managed_secret(ENV_SECRET)
-        except Exception:  # noqa: BLE001 — no secret store: fail closed below
-            secret = ""
-    base = secret.encode() if isinstance(secret, str) else (secret or b"")
-    if not base:
+# ── the signing keys ─────────────────────────────────────────────────────────────────────────────────
+def _configured_secrets() -> Tuple[str, str]:
+    """(current, previous): the deployment's approval secret (``AGENTIC_OS_APPROVAL_SECRET``) and, during a
+    planned rotation, the one before it (:data:`PREVIOUS_SECRET_ENV`), both resolved by
+    ``secrets.bootstrap.managed_secret`` (the stored value, else the environment). Never raises."""
+    try:
+        from ..mission.approval import ENV_SECRET  # noqa: PLC0415
+        from ..secrets.bootstrap import managed_secret  # noqa: PLC0415
+        return managed_secret(ENV_SECRET), managed_secret(PREVIOUS_SECRET_ENV)
+    except Exception:  # noqa: BLE001 — no secret store: no keys, and nothing is submitted
+        return "", ""
+
+
+def _derive_key(secret: str) -> Tuple[str, bytes]:
+    """(key id, key): a key derived from ``secret`` for this record only, and an id that names it without
+    revealing it."""
+    key = hmac.new(secret.encode(), _RECORD_DOMAIN, hashlib.sha256).digest()
+    return hmac.new(key, b"key-id", hashlib.sha256).hexdigest()[:8], key
+
+
+@dataclass(frozen=True)
+class _Keys:
+    kid: str                         # the key new records are signed with
+    key: bytes
+    accepted: Mapping[str, bytes]    # every key a record may verify with: the current one and the previous one
+
+
+def _keys() -> _Keys:
+    current, previous = _configured_secrets()
+    if not current:
         raise AuthorityError("deal-closing submission signs its record with the deployment's approval secret "
                              "(AGENTIC_OS_APPROVAL_SECRET), and none is configured; refusing to submit")
-    return hmac.new(base, _RECORD_DOMAIN, hashlib.sha256).digest()
+    kid, key = _derive_key(current)
+    accepted = {kid: key}
+    if previous and previous != current:
+        pkid, pkey = _derive_key(previous)
+        accepted.setdefault(pkid, pkey)
+    return _Keys(kid, key, accepted)
 
 
 def _mac(key: bytes, **fields: Any) -> str:
@@ -637,9 +666,88 @@ def _mac(key: bytes, **fields: Any) -> str:
 
 def _signed_fields(*, root: str, spec: str, step: str, origin: str, cap: str, tenant: str, selected: str,
                    allowed: Sequence[str], policy_refs: Sequence[str], constraints: Sequence[str], usd: float) -> dict:
-    return {"v": 1, "root": root, "spec": spec, "step": step, "origin": origin, "cap": cap, "tenant": tenant or None,
-            "template": MISSION_TEMPLATE, "selected": selected, "allowed": sorted(allowed),
+    return {"v": 2, "kind": "run", "root": root, "spec": spec, "step": step, "origin": origin, "cap": cap,
+            "tenant": tenant or None, "template": MISSION_TEMPLATE, "selected": selected, "allowed": sorted(allowed),
             "policy_refs": list(policy_refs), "constraints": list(constraints), "usd": repr(float(usd))}
+
+
+def _original_fields(*, root: str, origin: str, cap: str, tenant: str) -> dict:
+    return {"v": 2, "kind": "original", "root": root, "origin": origin, "cap": cap, "tenant": tenant or None,
+            "template": MISSION_TEMPLATE}
+
+
+def _resolution_fields(*, mission_id: str, goal: str, tenant: str, resolution: str, operator: str,
+                       reason: str) -> dict:
+    return {"v": 2, "kind": "resolution", "mission": mission_id, "goal": _digest(goal), "tenant": tenant or None,
+            "resolution": resolution, "operator": operator, "reason": reason}
+
+
+def _verify(keys: _Keys, kid: str, mac: str, fields: dict) -> bool:
+    key = keys.accepted.get(kid)
+    return key is not None and hmac.compare_digest(_mac(key, **fields), mac)
+
+
+def _finite_cap(cap_s: str) -> Optional[float]:
+    try:
+        cap = float(cap_s)
+    except ValueError:
+        return None
+    return cap if math.isfinite(cap) and cap > 0 else None
+
+
+def _shape(created: Mapping[str, Any]) -> Optional[dict]:
+    """The facts a run's MAC covers, if ``created`` has the shape of a run this plane makes: bound to a
+    capability listed in its ``allowed_capabilities``, ``policy_refs`` exactly one class permission, constraints
+    at least that class's floor, and a finite budget above zero."""
+    selected, allowed = created.get("selected_capability"), created.get("allowed_capabilities")
+    refs, constraints = created.get("policy_refs"), created.get("constraints")
+    usd = (created.get("budget") or {}).get("usd")
+    if not (created.get("bind_selected") is True and isinstance(selected, str) and selected
+            and isinstance(allowed, list) and selected in allowed and all(isinstance(x, str) for x in allowed)
+            and isinstance(refs, list) and len(refs) == 1 and refs[0] in _PERMISSION_OF
+            and isinstance(constraints, list) and all(isinstance(c, str) for c in constraints)
+            and isinstance(usd, (int, float)) and not isinstance(usd, bool) and math.isfinite(usd) and usd > 0):
+        return None
+    if approval_scope_of(constraints) < policy_for(_PERMISSION_OF[refs[0]]).approval:
+        return None
+    return {"selected": selected, "allowed": allowed, "policy_refs": refs, "constraints": constraints,
+            "usd": float(usd)}
+
+
+def _validated(created: Mapping[str, Any], keys: _Keys, tenant: str) -> Optional[dict]:
+    """The run record of one ``MissionCreated`` payload, or None if it is not a run this plane signed for
+    ``tenant``. Two independent checks bind the tenant: the payload's recorded tenant must be ``tenant``, and the
+    MAC covers ``tenant``."""
+    if created.get("template") != MISSION_TEMPLATE or (created.get("tenant") or None) != (tenant or None):
+        return None
+    tag = _RUN_TAG.search(str(created.get("goal") or ""))
+    shape = _shape(created)
+    if tag is None or shape is None:
+        return None
+    kid, root, spec, step, origin, cap_s, mac = tag.groups()
+    cap = _finite_cap(cap_s)
+    if cap is None:
+        return None
+    fields = _signed_fields(root=root, spec=spec, step=step, origin=origin, cap=cap_s, tenant=tenant,
+                            selected=shape["selected"], allowed=shape["allowed"], policy_refs=shape["policy_refs"],
+                            constraints=shape["constraints"], usd=shape["usd"])
+    if not _verify(keys, kid, mac, fields):
+        return None
+    return {"root": root, "spec": spec, "step": step, "origin": origin, "cap": cap, "usd": shape["usd"]}
+
+
+def _validated_original(created: Mapping[str, Any], keys: _Keys, tenant: str) -> Optional[dict]:
+    if created.get("template") != MISSION_TEMPLATE or (created.get("tenant") or None) != (tenant or None):
+        return None
+    tag = _ORIGINAL_TAG.search(str(created.get("goal") or ""))
+    if tag is None:
+        return None
+    kid, root, origin, cap_s, mac = tag.groups()
+    cap = _finite_cap(cap_s)
+    if cap is None or not _verify(keys, kid, mac, _original_fields(root=root, origin=origin, cap=cap_s,
+                                                                   tenant=tenant)):
+        return None
+    return {"root": root, "origin": origin, "cap": cap}
 
 
 @dataclass(frozen=True)
@@ -654,51 +762,38 @@ class _Run:
     state: str
 
 
-def _validated(created: Mapping[str, Any], key: bytes, tenant: str) -> Optional[dict]:
-    """The submission record of one ``MissionCreated`` payload, or None if it is not one this plane made for
-    ``tenant``: the tag's MAC must verify over what the runtime recorded (tenant, bound capability,
-    ``allowed_capabilities``, ``policy_refs``, constraints, budget), the mission must be bound
-    (``bind_selected``), its ``policy_refs`` exactly one class permission, its constraints at least that class's
-    floor, and its budget and cap finite and above zero. Anything else is ignored: it is not a run, blocks
-    nothing and spends no budget."""
-    if created.get("template") != MISSION_TEMPLATE or created.get("bind_selected") is not True:
-        return None
-    if (created.get("tenant") or None) != (tenant or None):
-        return None
-    tag = _TAG.search(str(created.get("goal") or ""))
-    if tag is None:
-        return None
-    root, spec, step, origin, cap_s, mac = tag.groups()
-    selected, allowed = created.get("selected_capability"), created.get("allowed_capabilities")
-    refs, constraints = created.get("policy_refs"), created.get("constraints")
-    usd = (created.get("budget") or {}).get("usd")
-    try:
-        cap = float(cap_s)
-    except ValueError:
-        return None
-    if not (isinstance(selected, str) and selected and isinstance(allowed, list) and selected in allowed
-            and all(isinstance(x, str) for x in allowed) and isinstance(refs, list) and len(refs) == 1
-            and refs[0] in _PERMISSION_OF and isinstance(constraints, list)
-            and all(isinstance(c, str) for c in constraints)
-            and isinstance(usd, (int, float)) and not isinstance(usd, bool) and math.isfinite(usd) and usd > 0
-            and math.isfinite(cap) and cap > 0):
-        return None
-    if approval_scope_of(constraints) < policy_for(_PERMISSION_OF[refs[0]]).approval:
-        return None
-    want = _mac(key, **_signed_fields(root=root, spec=spec, step=step, origin=origin, cap=cap_s, tenant=tenant,
-                                      selected=selected, allowed=allowed, policy_refs=refs, constraints=constraints,
-                                      usd=usd))
-    if not hmac.compare_digest(want, mac):
-        return None
-    return {"root": root, "spec": spec, "step": step, "origin": origin, "cap": cap, "usd": float(usd)}
+@dataclass(frozen=True)
+class _Original:
+    mission_id: str
+    root: str
+    origin: str
+    cap: float
+
+
+@dataclass(frozen=True)
+class _Unknown:
+    mission_id: str
+    root: str
+    step: str
+    state: str
+
+
+@dataclass(frozen=True)
+class _Record:
+    entries: Tuple[Any, ...]            # _Run and _Original, oldest first
+    unknown: Tuple[_Unknown, ...]
+
+    @property
+    def runs(self) -> Tuple[_Run, ...]:
+        return tuple(e for e in self.entries if isinstance(e, _Run))
 
 
 def _created_payloads(runtime: Any) -> List[Tuple[str, dict]]:
     """(mission id, MissionCreated payload) of every deal-closing mission in the runtime's log, oldest first.
     The payloads never change, so they are cached per store; each call still lists the store's mission ids."""
     store, repo = getattr(runtime, "store", None), getattr(runtime, "repo", None)
-    if not (callable(getattr(store, "mission_ids", None)) and callable(getattr(repo, "created", None))
-            and callable(getattr(repo, "state", None))):
+    if not (callable(getattr(store, "mission_ids", None)) and callable(getattr(store, "for_mission", None))
+            and callable(getattr(repo, "created", None)) and callable(getattr(repo, "state", None))):
         raise AuthorityError("the runtime's mission log cannot be read, so earlier submissions cannot be checked; "
                              "refusing to submit")
     refresh = getattr(store, "refresh", None)
@@ -718,33 +813,103 @@ def _created_payloads(runtime: Any) -> List[Tuple[str, dict]]:
     return out
 
 
-def _runs(runtime: Any, key: bytes, tenant: str) -> List[_Run]:
-    """The validated runs of ``tenant`` in the runtime's log, oldest first, with each mission's current state.
-    A spec makes at most one mission per step, so a second mission carrying the same (spec, step) is a copy and
-    is ignored."""
+def _resolution(runtime: Any, mission_id: str, created: Mapping[str, Any], keys: _Keys, tenant: str
+                ) -> Optional[str]:
+    """The operator's verified resolution of an unknown mission ("adopt" or "disregard"), the latest one."""
+    found = None
+    for ev in runtime.store.for_mission(mission_id):
+        if getattr(ev, "type", None) != _RESOLVED_EVENT:
+            continue
+        p = getattr(ev, "payload", None) or {}
+        try:
+            fields = _resolution_fields(mission_id=mission_id, goal=str(created.get("goal") or ""), tenant=tenant,
+                                        resolution=p["resolution"], operator=p["operator"], reason=p["reason"])
+        except (KeyError, TypeError):
+            continue
+        if p.get("resolution") in _RESOLUTIONS and _verify(keys, str(p.get("kid")), str(p.get("mac")), fields):
+            found = p["resolution"]
+    return found
+
+
+def _read_record(runtime: Any, keys: _Keys, tenant: str) -> _Record:
+    """The tenant's record in the runtime's log, oldest first, with each run's current state.
+
+    A mission of the tenant with the deal-closing template, bound (``bind_selected``) and carrying a run tag that
+    no configured key verifies is UNKNOWN: a run signed with a key this process does not have (a rotation, or
+    two processes with different secrets) or a forgery. An unknown mission is not a run, but it blocks its step
+    and its root until an operator resolves it (:func:`resolve_unknown_mission`). Every other mission without a
+    valid record is ignored: it is not a run, blocks nothing and spends no budget. A spec makes at most one
+    mission per step, so a second mission with the same (spec, step) is a copy and is ignored."""
     live = getattr(runtime, "_missions", None) or {}
-    out, seen = [], set()
+
+    def state_of(mid: str) -> str:
+        m = live.get(mid)
+        return _state(m) if m is not None else _state(SimpleNamespace(state=runtime.repo.state(mid)))
+
+    entries: List[Any] = []
+    unknown: List[_Unknown] = []
+    seen = set()
     for mid, created in _created_payloads(runtime):
-        rec = _validated(created, key, tenant)
-        if rec is None or (rec["spec"], rec["step"]) in seen:
+        rec = _validated(created, keys, tenant)
+        if rec is None:
+            orig = _validated_original(created, keys, tenant)
+            if orig is not None:
+                entries.append(_Original(mid, orig["root"], orig["origin"], orig["cap"]))
+                continue
+            tag = _RUN_TAG.search(str(created.get("goal") or ""))
+            if (tag is None or created.get("bind_selected") is not True
+                    or (created.get("tenant") or None) != (tenant or None)):
+                continue
+            resolution = _resolution(runtime, mid, created, keys, tenant)
+            if resolution == "disregard":
+                continue
+            kid, root, spec, step, origin, cap_s, _mac_s = tag.groups()
+            shape, cap = _shape(created), _finite_cap(cap_s)
+            if resolution == "adopt" and shape is not None and cap is not None:
+                rec = {"root": root, "spec": spec, "step": step, "origin": origin, "cap": cap, "usd": shape["usd"]}
+            else:
+                unknown.append(_Unknown(mid, root, step, state_of(mid)))
+                continue
+        if (rec["spec"], rec["step"]) in seen:
             continue
         seen.add((rec["spec"], rec["step"]))
-        m = live.get(mid)
-        state = _state(m) if m is not None else _state(SimpleNamespace(state=runtime.repo.state(mid)))
-        out.append(_Run(mid, rec["root"], rec["spec"], rec["step"], rec["origin"], rec["cap"], rec["usd"], state))
-    return out
+        entries.append(_Run(mid, rec["root"], rec["spec"], rec["step"], rec["origin"], rec["cap"], rec["usd"],
+                            state_of(mid)))
+    return _Record(tuple(entries), tuple(unknown))
+
+
+def _tenant_for(tenant: Any, principal: Any) -> str:
+    """The tenant a submission is for: the principal's own tenant when a principal is given (an explicit
+    ``tenant`` must agree with it), else ``tenant``."""
+    if not isinstance(tenant, str):
+        raise AuthorityError("tenant must be a string")
+    if principal is None:
+        return tenant
+    ptenant = getattr(principal, "tenant", None)
+    try:
+        from ..mission.principal import ALL_TENANTS  # noqa: PLC0415
+    except Exception:  # noqa: BLE001
+        ALL_TENANTS = object()  # noqa: N806
+    if ptenant == ALL_TENANTS:                     # a principal for every tenant acts for the one it names
+        return tenant
+    if not isinstance(ptenant, str):
+        raise AuthorityError("the principal has no tenant")
+    if tenant and tenant != ptenant:
+        raise AuthorityError(f"tenant {tenant!r} is not the principal's tenant")
+    return ptenant
 
 
 class SubmissionLedger:
-    """A read-only view of what has been submitted to a runtime for one tenant: the validated runs in the
-    runtime's mission log (see :func:`ledger_for`). Nothing is kept in memory between calls, so every runtime
-    object over the same store, and a runtime after a restart, sees the same record."""
+    """A read-only view of what has been submitted to a runtime for one tenant: the verified runs in the
+    runtime's mission log, and the unknown missions (see :func:`ledger_for`). Nothing is kept in memory between
+    calls, so every runtime object over the same store, and a runtime after a restart, sees the same record."""
 
-    def __init__(self, runs: Sequence[_Run]) -> None:
-        self._runs = tuple(runs)
+    def __init__(self, record: _Record) -> None:
+        self._runs = record.runs
+        self.unknown: Tuple[str, ...] = tuple(u.mission_id for u in record.unknown)
 
     def spent(self, root: str) -> float:
-        """Budget given to the missions of a root so far (a failed mission's share counts)."""
+        """Budget given to the runs of a root so far (a failed run's share counts)."""
         return sum(r.usd for r in self._runs if r.root == root)
 
     def submitted(self, spec: ClosePlanMissionSpec) -> bool:
@@ -752,16 +917,53 @@ class SubmissionLedger:
         return any(r.spec == sid for r in self._runs)
 
     def missions(self, spec: ClosePlanMissionSpec) -> Tuple[Tuple[str, ...], ...]:
-        """For each step of ``spec``: the ids of every validated mission for that step (any spec, any root)."""
+        """For each step of ``spec``: the ids of every verified run of that step (any spec, any root)."""
         v = validate_spec(spec)
         return tuple(tuple(r.mission_id for r in self._runs if r.step == _step_id(v.deal_ref, st))
                      for st in v.steps)
 
 
-def ledger_for(runtime: Any, *, tenant: str = "", secret: "bytes | str | None" = None) -> SubmissionLedger:
-    """The submission record of ``runtime`` for ``tenant``, read from its mission log now (see :func:`submit_spec`
-    for ``secret``)."""
-    return SubmissionLedger(_runs(runtime, _record_key(secret), tenant))
+def ledger_for(runtime: Any, *, tenant: str = "", principal: Any = None) -> SubmissionLedger:
+    """The submission record of ``runtime`` for the tenant (see :func:`submit_spec`), read from its log now."""
+    return SubmissionLedger(_read_record(runtime, _keys(), _tenant_for(tenant, principal)))
+
+
+def resolve_unknown_mission(runtime: Any, mission_id: str, *, operator: str, reason: str, resolution: str,
+                            tenant: str = "", principal: Any = None) -> None:
+    """An operator's decision about an UNKNOWN mission (a deal-closing run no configured key verifies), recorded
+    in the runtime's log with the operator and the reason and signed with the current key:
+
+    - ``"adopt"``: the operator confirms this plane made it; it counts as the run its tag names (its step, its
+      root's budget, its state), as if it verified;
+    - ``"disregard"``: the operator confirms it is not a run; it is ignored. Only for a mission that has ended
+      (succeeded, failed or cancelled): cancel one in flight first.
+
+    This is the only way to release an unknown mission; submission and advance never do it."""
+    keys = _keys()
+    tenant = _tenant_for(tenant, principal)
+    if resolution not in _RESOLUTIONS:
+        raise AuthorityError(f"resolution must be one of {_RESOLUTIONS}")
+    _check_agent(operator)
+    if not isinstance(reason, str) or not reason.strip() or len(reason) > 1000:
+        raise AuthorityError("a resolution needs a reason (at most 1000 characters)")
+    with _DISPATCH_LOCK:
+        record = _read_record(runtime, keys, tenant)
+        target = next((u for u in record.unknown if u.mission_id == mission_id), None)
+        if target is None:
+            raise AuthorityError(f"mission {mission_id!r} is not an unknown deal-closing mission of this tenant")
+        created = runtime.repo.created(mission_id) or {}
+        if resolution == "adopt" and (_shape(created) is None or _finite_cap(
+                _RUN_TAG.search(str(created.get("goal") or "")).group(6)) is None):
+            raise AuthorityError(f"mission {mission_id!r} does not have the shape of a deal-closing run; it cannot "
+                                 "be adopted")
+        if resolution == "disregard" and target.state not in _TERMINAL:
+            raise AuthorityError(f"mission {mission_id!r} is {target.state or 'unknown'}; cancel it before "
+                                 "disregarding it")
+        fields = _resolution_fields(mission_id=mission_id, goal=str(created.get("goal") or ""), tenant=tenant,
+                                    resolution=resolution, operator=operator, reason=reason)
+        runtime.store.append(_RESOLVED_EVENT, mission_id, {"resolution": resolution, "operator": operator,
+                                                          "reason": reason, "kid": keys.kid,
+                                                          "mac": _mac(keys.key, **fields)})
 
 
 def _supports_allowed_capabilities(runtime: Any) -> bool:
@@ -815,17 +1017,8 @@ def _checked_binding(v: ClosePlanMissionSpec, registry: Any, bind: Mapping[str, 
     return out
 
 
-def _dispatch(spec: ClosePlanMissionSpec, runtime: Any, bind: Optional[Mapping[str, str]], *, first: bool,
-              allot_usd: Optional[float] = None, tenant: str = "", principal: Any = None,
-              secret: "bytes | str | None" = None) -> Tuple[Any, ...]:
-    v = validate_spec(spec)
-    cap_allot = math.inf if allot_usd is None else _check_budget(allot_usd)
-    if not isinstance(tenant, str):
-        raise AuthorityError("tenant must be a string")
-    if not v.steps:
-        raise AuthorityError("a spec with no steps creates no mission")
-    if bind is None or not isinstance(bind, Mapping):
-        raise AuthorityError("bind must map each step kind to the capability that performs it")
+def _common_checks(runtime: Any) -> Any:
+    """The runtime facilities every submission needs; returns its ``cancel_mission``."""
     if not _supports_allowed_capabilities(runtime):
         raise AuthorityError("the runtime cannot restrict a mission to its bound capability "
                              "(create_mission has no allowed_capabilities); refusing to submit")
@@ -835,30 +1028,102 @@ def _dispatch(spec: ClosePlanMissionSpec, runtime: Any, bind: Optional[Mapping[s
     cancel = getattr(runtime, "cancel_mission", None)
     if not callable(cancel):
         raise AuthorityError("the runtime cannot cancel a mission; refusing to submit")
-    key = _record_key(secret)
-    bound = _checked_binding(v, registry, bind)
+    return cancel
+
+
+def _refuse_unknown(record: _Record, root: str, steps: Iterable[str]) -> None:
+    steps = set(steps)
+    blocking = [u.mission_id for u in record.unknown if u.root == root or u.step in steps]
+    if blocking:
+        raise AuthorityError(
+            f"deal-closing missions {blocking} carry a submission record that no configured key verifies (the "
+            "approval secret was rotated without AGENTIC_OS_DEAL_CLOSING_PREVIOUS_SECRET, two processes use different "
+            "secrets, or the record was forged). Until an operator resolves each with resolve_unknown_mission, "
+            "nothing is submitted or advanced for these steps or this spec's budget")
+
+
+def _register(v: ClosePlanMissionSpec, runtime: Any, keys: _Keys, tenant: str, principal: Any, cancel: Any) -> Any:
+    """Record ``v`` as the original of its root without any work: a mission that only carries the signed record
+    (no capability, no permission, ``approval:all``), cancelled as soon as it is created."""
+    from ..mission.types import Budget  # noqa: PLC0415
+    origin, cap_s = _origin_digest(v), repr(float(v.budget_usd))
+    mac = _mac(keys.key, **_original_fields(root=v.root, origin=origin, cap=cap_s, tenant=tenant))
+    tag = f" [deal-closing-original v=2 kid={keys.kid} root={v.root} origin={origin} cap={cap_s} mac={mac}]"
+    mission = runtime.create_mission(f"{v.goal}: original registered (no work){tag}", constraints=["approval:all"],
+                                     policy_refs=[], budget=Budget(usd=v.budget_usd), template=MISSION_TEMPLATE,
+                                     tenant=tenant, principal=principal, inputs={"deal_ref": v.deal_ref,
+                                                                                 "spec_root": v.root})
+    mid = getattr(mission, "id", None)
+    if mid:
+        cancel(mid, reason="deal closing: a registration record only; it does no work")
+    logged = _validated_original(runtime.repo.created(mid) or {}, keys, tenant) if mid else None
+    if logged is None or (logged["root"], logged["origin"]) != (v.root, origin):
+        raise AuthorityError("the runtime's log does not hold the signed registration")
+    return mission
+
+
+def register_original(spec: ClosePlanMissionSpec, runtime: MissionRuntimeLike, *, tenant: str = "",
+                      principal: Any = None) -> None:
+    """Record ``spec`` (an original, not a derived spec) as the original of its root, without creating any work,
+    so that a delegate can submit a derived spec first. Submitting the original registers it too. Refused when
+    another original is already recorded for the same steps; registering the same original again does nothing."""
+    v = validate_spec(spec)
+    if v.origin is not None:
+        raise AuthorityError("only an original spec can be registered")
+    cancel = _common_checks(runtime)
+    keys = _keys()
+    tenant = _tenant_for(tenant, principal)
+    with _DISPATCH_LOCK:
+        record = _read_record(runtime, keys, tenant)
+        _refuse_unknown(record, v.root, ())
+        under_root = [e for e in record.entries if e.root == v.root]
+        if under_root:
+            if under_root[0].origin != _origin_digest(v):
+                raise AuthorityError("these steps were first submitted from a different original spec")
+            return
+        _register(v, runtime, keys, tenant, principal, cancel)
+
+
+def _dispatch(spec: ClosePlanMissionSpec, runtime: Any, bind: Optional[Mapping[str, str]], *, first: bool,
+              allot_usd: Optional[float] = None, tenant: str = "", principal: Any = None) -> Tuple[Any, ...]:
+    v = validate_spec(spec)
+    cap_allot = math.inf if allot_usd is None else _check_budget(allot_usd)
+    if not v.steps:
+        raise AuthorityError("a spec with no steps creates no mission")
+    if bind is None or not isinstance(bind, Mapping):
+        raise AuthorityError("bind must map each step kind to the capability that performs it")
+    cancel = _common_checks(runtime)
+    keys = _keys()
+    tenant = _tenant_for(tenant, principal)
+    bound = _checked_binding(v, runtime.registry, bind)
     sid = _spec_id(v)
     origin = _origin_digest(v.origin or v)
     ids = [_step_id(v.deal_ref, st) for st in v.steps]
     from ..mission.types import Budget  # noqa: PLC0415 — keep the import of the kernel at the boundary
 
     with _DISPATCH_LOCK:
-        runs = _runs(runtime, key, tenant)
-        under_root = [r for r in runs if r.root == v.root]
-        mine = [r for r in under_root if r.spec == sid]
+        record = _read_record(runtime, keys, tenant)
+        _refuse_unknown(record, v.root, ids)
+        runs = record.runs
+        under_root = [e for e in record.entries if e.root == v.root]      # runs and registrations, oldest first
+        root_runs = [r for r in runs if r.root == v.root]
+        mine = [r for r in root_runs if r.spec == sid]
         if first:
             if mine:
                 raise AuthorityError("this spec was already submitted; use advance_spec, or retry_spec after a "
                                      "failure")
-            if v.origin is None and under_root:
+            if v.origin is None and root_runs:
                 raise AuthorityError("a spec with these steps for this deal was already submitted; use retry_spec")
+            if v.origin is not None and not under_root:
+                raise AuthorityError("a derived spec can be submitted only after its owner submitted or registered "
+                                     "the original (register_original)")
         elif not mine:
             raise AuthorityError("advance_spec needs the spec exactly as it was submitted with submit_spec")
         if under_root and under_root[0].origin != origin:
             raise AuthorityError("these steps were first submitted from a different original spec; derive from "
                                  "that spec (retry_spec) instead")
-        cap = under_root[0].cap if under_root else v.budget_usd      # the first validated submission sets it
-        spent = sum(r.usd for r in under_root)
+        cap = under_root[0].cap if under_root else v.budget_usd      # the first record under the root sets it
+        spent = sum(r.usd for r in root_runs)
         by_step: Dict[str, List[_Run]] = {}
         for r in runs:                       # every root: a step is the same step whichever spec carries it
             by_step.setdefault(r.step, []).append(r)
@@ -908,11 +1173,11 @@ def _dispatch(spec: ClosePlanMissionSpec, runtime: Any, bind: Optional[Mapping[s
             deps = [{"step": d, "kind": v.steps[d]["kind"], "target": v.steps[d].get("target", ""),
                      "status": status(d)} for d in step.get("depends_on", ())]
             after = "; ".join(f"step {x['step']} {x['kind']} {x['status']}" for x in deps) or "nothing"
-            mac = _mac(key, **_signed_fields(root=v.root, spec=sid, step=ids[i], origin=origin, cap=cap_s,
-                                             tenant=tenant, selected=name, allowed=allowed, policy_refs=refs,
-                                             constraints=v.constraints, usd=share))
-            tag = (f" [deal-closing v=1 root={v.root} spec={sid} step={ids[i]} origin={origin} cap={cap_s} "
-                   f"mac={mac}]")
+            mac = _mac(keys.key, **_signed_fields(root=v.root, spec=sid, step=ids[i], origin=origin, cap=cap_s,
+                                                  tenant=tenant, selected=name, allowed=allowed, policy_refs=refs,
+                                                  constraints=v.constraints, usd=share))
+            tag = (f" [deal-closing v=2 kid={keys.kid} root={v.root} spec={sid} step={ids[i]} origin={origin} "
+                   f"cap={cap_s} mac={mac}]")
             goal = f"{v.goal}: step {i} {step['kind']} ({step['action_class']}) — depends on {after}{tag}"
             mission = runtime.create_mission(
                 goal, constraints=list(v.constraints), policy_refs=list(refs), budget=Budget(usd=share),
@@ -923,7 +1188,7 @@ def _dispatch(spec: ClosePlanMissionSpec, runtime: Any, bind: Optional[Mapping[s
                         "spec_root": v.root, "step": i, "depends_on": deps})
             recorded = getattr(mission, "allowed_capabilities", None)
             mid = getattr(mission, "id", None)
-            logged = _validated(runtime.repo.created(mid) or {}, key, tenant) if mid else None
+            logged = _validated(runtime.repo.created(mid) or {}, keys, tenant) if mid else None
             problem = None
             if recorded is None or sorted(recorded) != sorted(allowed):
                 problem = f"the runtime recorded allowed_capabilities {recorded!r}, not {allowed!r}"
@@ -937,12 +1202,14 @@ def _dispatch(spec: ClosePlanMissionSpec, runtime: Any, bind: Optional[Mapping[s
             by_step.setdefault(ids[i], []).append(_Run(mid, v.root, sid, ids[i], origin, cap, share,
                                                        _state(mission)))
             created.append(mission)
+        if first and v.origin is None and not under_root and not created:
+            _register(v, runtime, keys, tenant, principal, cancel)   # nothing ran, but the original is recorded
         return tuple(created)
 
 
 def submit_spec(spec: ClosePlanMissionSpec, runtime: MissionRuntimeLike, *,
                 bind: Optional[Mapping[str, str]], allot_usd: Optional[float] = None, tenant: str = "",
-                principal: Any = None, secret: "bytes | str | None" = None) -> Tuple[Any, ...]:
+                principal: Any = None) -> Tuple[Any, ...]:
     """Submit a spec (or a retry, delegation or decomposition of one) and create the missions of the steps that
     are ready now; :func:`advance_spec` creates the rest as the steps they depend on succeed.
 
@@ -955,12 +1222,16 @@ def submit_spec(spec: ClosePlanMissionSpec, runtime: MissionRuntimeLike, *,
     - a bound capability that does not declare exactly its step's class permission, or whose ``undo`` does not,
       and capability declarations that do not bound the mission (``capability_problems``). These registry checks
       are defence in depth: what restricts execution is the runtime's ``allowed_capabilities``;
-    - a runtime whose mission log cannot be read or that cannot cancel a mission, and no signing secret;
+    - a runtime whose mission log cannot be read or that cannot cancel a mission, and no signing secret
+      (``AGENTIC_OS_APPROVAL_SECRET``);
+    - a ``tenant`` that disagrees with ``principal``'s tenant (with a principal, the tenant is taken from it);
     - a spec already submitted; an original whose steps were already submitted for the deal (use
-      :func:`retry_spec`); a spec whose original differs from the one first submitted under its root; and a spec
-      whose root budget is spent. A derived spec may be submitted before its original: whoever submits first
-      under a root (a delegate, say) sets the original that every later spec under it must carry, so the owner
-      then derives from that spec with :func:`retry_spec`.
+      :func:`retry_spec`); a spec whose original differs from the one first submitted or registered under its
+      root; a derived spec submitted first under its root: the owner must submit the original, or register it
+      with :func:`register_original`, before a delegate submits a spec derived from it; and a spec whose root
+      budget is spent;
+    - an unknown mission of this tenant's record under the root (see below) at any step of the spec. The error
+      names the mission ids; an operator resolves each with :func:`resolve_unknown_mission`.
 
     Each mission is created for ``tenant`` (and ``principal``) with ``selected_capability`` + ``bind_selected`` and
     ``allowed_capabilities`` = the bound capability and its undo (the runtime checks every dispatch against it,
@@ -970,9 +1241,12 @@ def submit_spec(spec: ClosePlanMissionSpec, runtime: MissionRuntimeLike, *,
 
     The submission record is the runtime's mission log. The goal ends with a tag (root, spec, step, original,
     budget cap) and a MAC over the tag and what ``MissionCreated`` records (tenant, capability,
-    ``allowed_capabilities``, ``policy_refs``, constraints, budget). The MAC key is derived from ``secret``, by
-    default the deployment's approval secret (``AGENTIC_OS_APPROVAL_SECRET``). Only missions of the same tenant
-    whose MAC verifies count as runs; nothing else blocks a step or touches the budget. From those runs:
+    ``allowed_capabilities``, ``policy_refs``, constraints, budget). The MAC key is derived from the deployment's
+    approval secret (``AGENTIC_OS_APPROVAL_SECRET``) and the tag names the key's id; a tag made with the previous
+    secret (``AGENTIC_OS_DEAL_CLOSING_PREVIOUS_SECRET``) still verifies after a rotation. Only missions of the same
+    tenant whose MAC verifies count as runs. A mission of the same tenant whose tag parses and that was bound but
+    that no configured key verifies is unknown: it is not a run, and it blocks its step and its root's budget
+    until an operator resolves it. From the runs:
 
     - a step (deal, kind, target) is never given another mission while any run of it succeeded, is in flight or
       ended COMPENSATION_FAILED; a retry re-creates only the steps whose runs all failed or were cancelled;
@@ -983,24 +1257,22 @@ def submit_spec(spec: ClosePlanMissionSpec, runtime: MissionRuntimeLike, *,
       fails, so pass ``allot_usd`` to keep some back for retries.
 
     Returns the missions created by this call, in step order."""
-    return _dispatch(spec, runtime, bind, first=True, allot_usd=allot_usd, tenant=tenant, principal=principal,
-                     secret=secret)
+    return _dispatch(spec, runtime, bind, first=True, allot_usd=allot_usd, tenant=tenant, principal=principal)
 
 
 def advance_spec(spec: ClosePlanMissionSpec, runtime: MissionRuntimeLike, *,
-                 bind: Optional[Mapping[str, str]], tenant: str = "", principal: Any = None,
-                 secret: "bytes | str | None" = None) -> Tuple[Any, ...]:
+                 bind: Optional[Mapping[str, str]], tenant: str = "", principal: Any = None) -> Tuple[Any, ...]:
     """Create the missions of a submitted spec's steps whose dependencies have all SUCCEEDED since the last call,
     and cancel any not-yet-started mission of the spec whose dependency no longer succeeded. Every rule of
     :func:`submit_spec` applies again; nothing already created is created twice. The spec must be exactly the
     one submitted: a changed spec is refused. Call it before running or approving a dependent mission."""
-    return _dispatch(spec, runtime, bind, first=False, tenant=tenant, principal=principal, secret=secret)
+    return _dispatch(spec, runtime, bind, first=False, tenant=tenant, principal=principal)
 
 
 def handoff(plan: DealClosePlan, runtime: Optional[MissionRuntimeLike] = None, *,
             grants: Optional[Sequence[str]], bind: Optional[Mapping[str, str]] = None,
-            budget_usd: float = 5.0, tenant: str = "", principal: Any = None,
-            secret: "bytes | str | None" = None) -> Tuple[Optional[ClosePlanMissionSpec], Tuple[Any, ...]]:
+            budget_usd: float = 5.0, tenant: str = "", principal: Any = None
+            ) -> Tuple[Optional[ClosePlanMissionSpec], Tuple[Any, ...]]:
     """Return (spec, missions). ``grants`` is required (see :func:`to_mission_spec`); with a runtime, ``bind`` is
     required too (see :func:`submit_spec`). spec is None when the plan has no crossing steps; missions is empty
     in spec-only mode (no runtime attached) and holds only the missions that are ready now (the rest are created
@@ -1010,12 +1282,12 @@ def handoff(plan: DealClosePlan, runtime: Optional[MissionRuntimeLike] = None, *
         return None, ()
     if runtime is None:
         return spec, ()
-    return spec, submit_spec(spec, runtime, bind=bind, tenant=tenant, principal=principal, secret=secret)
+    return spec, submit_spec(spec, runtime, bind=bind, tenant=tenant, principal=principal)
 
 
 __all__ = [
     "PlannedStep", "DealClosePlan", "compile_close_plan",
     "ClosePlanMissionSpec", "MissionRuntimeLike", "MISSION_TEMPLATE", "to_mission_spec", "handoff",
     "validate_spec", "retry_spec", "delegate_spec", "decompose_step", "submit_spec", "advance_spec",
-    "SubmissionLedger", "ledger_for",
+    "SubmissionLedger", "ledger_for", "register_original", "resolve_unknown_mission", "PREVIOUS_SECRET_ENV",
 ]
