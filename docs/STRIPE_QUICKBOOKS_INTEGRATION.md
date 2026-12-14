@@ -198,9 +198,17 @@ so about 30 days after issue (about 2027-01-12 if issued on 2026-12-13; an estim
 fails with "role id or secret id wrong, expired or not bound to this role" and someone must issue a new one. Each login reads two Keychain
 items and macOS asks for each read, so an attended click is also part of every run on the Mac, by design.
 
-Checked from this Mac without any admin token: only that Vault is reachable and unsealed (1.19.0) and that the AppRole login works. The
-auth-method list and the cluster's service-account setup are **not readable** by the rotator (nor should they be), so the options below that
-depend on them are marked unverified.
+Verified read-only on 2026-12-14, with no admin token and no change anywhere: Vault is reachable and unsealed (1.19.0); the AppRole login
+works; **Vault's Kubernetes auth method is enabled** (an unauthenticated bad login reaches role lookup: `invalid role name`), while `jwt`,
+`oidc`, `cert`, `userpass`, `ldap` and `github` are not mounted at their default paths; the cluster runs a `vault-agent-injector`; **no pod
+currently carries Vault agent annotations**, so there is no existing in-cluster service identity to reuse. The rotator's own policy is
+`read` + `patch` on the one path (`check` above), so it cannot mint secret ids. Not readable without an admin token (so unverified): the role's
+current `secret_id` expiry, the Kubernetes auth config and its roles. A read-only probe of the rotator's token metadata was started but not
+answered at the Keychain prompt, so it is not run.
+
+**Conclusion: secure fully unattended renewal of the Mac's `secret_id` is not available** with what exists: every way to mint one needs an
+identity with `update` on the role's `secret-id` path, which is a new credential or a broader permission, and there is no channel that could
+deliver it to the Keychain. What is supported is option F for the keep-alive (below), and option A to make the manual step rare.
 
 | Option | Removes the recurring step? | Needs | Verdict |
 |---|---|---|---|
@@ -209,7 +217,9 @@ depend on them are marked unverified.
 | C. Vault Agent on the Mac (auto-auth AppRole) | No | The same `secret_id` on disk (weaker than the Keychain). | **Rejected**: moves the problem, adds a plaintext secret. |
 | D. Response-wrapped `secret_id` | Only if something unattended can mint and deliver it | An issuer identity with `update` on that `secret-id` path (a new credential) and a delivery channel to the Mac. | Not without a new identity; no channel exists. |
 | E. CIDR binding (`secret_id_bound_cidrs`, `token_bound_cidrs`) | No | Vault sees the tunnel's exit address, not the Mac's. | Hardening only, and fragile through the ssh tunnel. |
-| F. Run the keep-alive refresh inside the cluster with Vault Kubernetes auth (service account, no `secret_id`) | Yes, for the keep-alive. | Kubernetes auth enabled in Vault (unverified), a service account, a CronJob running `quickbooks_token_coord`-based refresh. | The only fully unattended design; new infrastructure, so it needs a separate owner decision. |
+| F. Run the keep-alive refresh inside the cluster with Vault Kubernetes auth (service account, no `secret_id`) | Yes, for the keep-alive. | Kubernetes auth is enabled (verified); a new Kubernetes auth role bound to a new service account and the existing `intuit-token-rotator` policy (admin token typed by the owner), and a CronJob running the refresh. | The only fully unattended design; new infrastructure, so it needs a separate owner decision. |
+
+*When the owner must next act:* with the current `secret_id` about 2027-01-12 (720h after issue, estimate); after option A, 90 days after the reissue.
 
 *Recommendation:* option A now (a one-line, owner-side change); consider F only if the sandbox keep-alive matters beyond demo days. Note the
 real limit is Intuit, not Vault: the refresh token has a 100-day life, so if nothing refreshes it for 100 days the owner must reconnect by
