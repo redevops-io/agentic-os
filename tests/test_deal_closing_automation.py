@@ -11,6 +11,7 @@ from agentic_os.agent_gateway.contracts import RiskTier
 from agentic_os.deal_closing import (
     AutomationBounds, AutomationGovernor, AutonomyLevel, DEFAULT_ALLOWED, InterventionKind,
 )
+from agentic_os.deal_closing.autonomy import risk_tier_for
 from agentic_os.deal_closing.candidates import CandidateAction, no_action
 
 GRANTS = ["deal_closing:research", "deal_closing:drafting"]
@@ -98,5 +99,11 @@ def test_stakeholder_and_decision_process_are_never_automated():
     gov = AutomationGovernor(wide)
     for k in (InterventionKind.IDENTIFY_STAKEHOLDER, InterventionKind.MAP_DECISION_PROCESS):
         d = gov.authorize(_action(k), grants=["deal_closing:external_communication", *GRANTS],
+                          autonomy=AutonomyLevel.POLICY_AUTHORIZED)
+        assert d.allowed is False                     # refused by the tier and by the class, whichever first
+        assert risk_tier_for(k) is RiskTier.CONSEQUENTIAL          # external communication, like its siblings
+        low = CandidateAction(kind=k, deal_ref="d1", target_condition="X", p_resolves=0.6,
+                              required_authority=RiskTier.READ)     # even understated as a read, its class refuses
+        d = gov.authorize(low, grants=["deal_closing:external_communication", *GRANTS],
                           autonomy=AutonomyLevel.POLICY_AUTHORIZED)
         assert d.allowed is False and "external_communication" in d.reason

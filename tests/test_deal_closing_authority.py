@@ -16,7 +16,7 @@ import pytest
 
 from agentic_os.agent_gateway.contracts import RiskTier
 from agentic_os.deal_closing import (
-    CLASS_POLICY, ActionClass, ActionDisposition, ApprovalScope, AuthorityError, AutomationBounds,
+    CLASS_POLICY, advance_spec, ledger_for, ActionClass, ActionDisposition, ApprovalScope, AuthorityError, AutomationBounds,
     AutomationGovernor, AutonomyLevel, ConditionState, DealClosePlan, InterventionKind, PlannedStep,
     UnknownActionClass, classify, compile_close_plan, decompose_step, delegate_spec, handoff, meddicc,
     retry_spec, submit_spec, to_mission_spec, validate_grants, validate_spec,
@@ -77,9 +77,13 @@ class FakeRuntime:
         self.calls = []
         self.registry = FakeRegistry(caps)
 
-    def create_mission(self, goal, **kw):
-        self.calls.append({"goal": goal, **kw})
-        return SimpleNamespace(id=f"m{len(self.calls)}")
+    def create_mission(self, goal, *, allowed_capabilities=None, **kw):
+        self.calls.append({"goal": goal, "allowed_capabilities": allowed_capabilities, **kw})
+        return SimpleNamespace(id=f"m{len(self.calls)}", state="planning",
+                               allowed_capabilities=list(allowed_capabilities or ()))
+
+    def cancel_mission(self, mission_id, reason=""):  # pragma: no cover — only on a recording mismatch
+        self.cancelled = (mission_id, reason)
 
     def run(self, mission_id):  # pragma: no cover — never called by the deal-closing plane
         raise AssertionError("the deal-closing plane never runs a mission")
@@ -455,7 +459,7 @@ def test_decomposition_refuses_unknown_kinds_and_bad_indexes():
 
 
 # ── budgets, spec integrity, submission checks ───────────────────────────────────────────────────────
-@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -1.0, "100", True, None])
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -1.0, 0, 0.0, -0.0, "100", True, None])
 def test_non_finite_or_invalid_budgets_are_refused(bad):
     with pytest.raises(AuthorityError, match="budget"):
         to_mission_spec(_plan(K.VERIFY_CLAIM), grants=["deal_closing:research"], budget_usd=bad)
@@ -471,7 +475,7 @@ def test_spec_coerces_lists_and_survives_pickle_but_not_subclassing():
     spec = to_mission_spec(_plan(K.VERIFY_CLAIM), grants=["deal_closing:research"])
     listy = ClosePlanMissionSpec(goal=spec.goal, deal_ref=spec.deal_ref, constraints=list(spec.constraints),
                                  steps=[dict(spec.steps[0])], policy_refs=list(spec.policy_refs),
-                                 grants=list(spec.grants), autonomy=spec.autonomy)
+                                 grants=list(spec.grants), autonomy=spec.autonomy, root=spec.root)
     assert isinstance(listy.policy_refs, tuple) and isinstance(listy.steps, tuple)
     assert validate_spec(listy) == spec
     assert validate_spec(pickle.loads(pickle.dumps(spec))) == spec
@@ -503,7 +507,8 @@ def test_submit_needs_a_binding_for_every_step_to_a_capability_of_its_class():
         with pytest.raises(AuthorityError):
             submit_spec(spec, rt, bind=bind)
     with pytest.raises(AuthorityError, match="registry"):
-        submit_spec(spec, SimpleNamespace(create_mission=lambda *a, **k: None), bind=BIND)
+        submit_spec(spec, SimpleNamespace(create_mission=lambda goal, *, allowed_capabilities=None, **k: None),
+                    bind=BIND)
     assert rt.calls == []
 
 
@@ -522,3 +527,157 @@ def test_submit_refuses_capability_declarations_that_do_not_bound_the_mission(ba
     with pytest.raises(AuthorityError, match="declarations"):
         submit_spec(spec, rt, bind=BIND)
     assert rt.calls == []
+
+
+# ── submission: restricted to the bound capability, ordered, recorded, budgeted ──────────────────────
+def _dep_plan(*kinds, deps=None):
+    """A plan whose step i depends on the conditions of the steps listed in deps[i]."""
+    deps = deps or {}
+    steps = tuple(PlannedStep(action=CandidateAction(kind=k, deal_ref="d1", target_condition=f"C{i}",
+                                                     verification_condition=f"C{i}"),
+                              disposition=ActionDisposition.REQUEST_APPROVAL, priority_total=1.0, rationale="t",
+                              depends_on=tuple(f"C{d}" for d in deps.get(i, ())), action_class=classify(k))
+                  for i, k in enumerate(kinds))
+    return DealClosePlan(prov=Provenance(provider="test"), deal_ref="d1", methodology="M",
+                         autonomy=AutonomyLevel.POLICY_AUTHORIZED, steps=steps)
+
+
+class _KwargsOnlyRuntime(FakeRuntime):
+    def create_mission(self, goal, **kw):          # accepts anything, restricts nothing
+        self.calls.append({"goal": goal, **kw})
+        return SimpleNamespace(id="m", state="planning")
+
+
+class _IgnoringRuntime(FakeRuntime):
+    def create_mission(self, goal, *, allowed_capabilities=None, **kw):
+        self.calls.append({"goal": goal, **kw})
+        return SimpleNamespace(id="m", state="planning", allowed_capabilities=["desk.binding_commitment"])
+
+    def cancel_mission(self, mission_id, reason=""):
+        self.cancelled = mission_id
+
+
+def test_submit_fails_closed_when_the_runtime_cannot_restrict_a_mission():
+    spec = to_mission_spec(_plan(K.SEND_CONTRACT), grants=["deal_closing:binding_commitment"])
+    rt = _KwargsOnlyRuntime()
+    with pytest.raises(AuthorityError, match="allowed_capabilities"):
+        submit_spec(spec, rt, bind=BIND)
+    assert rt.calls == []
+    rt = _IgnoringRuntime()
+    research = to_mission_spec(_plan(K.VERIFY_CLAIM), grants=["deal_closing:research"])
+    with pytest.raises(AuthorityError, match="recorded"):
+        submit_spec(research, rt, bind=BIND)
+    assert rt.cancelled == "m"
+
+
+def test_every_mission_is_restricted_to_its_bound_capability_and_its_undo():
+    undo = _cap("desk.retract_email", ActionClass.EXTERNAL_COMMUNICATION)
+    email = SimpleNamespace(**{**vars(_cap("desk.email", ActionClass.EXTERNAL_COMMUNICATION)),
+                               "undo": "desk.retract_email"})
+    spec = to_mission_spec(_plan(K.VERIFY_CLAIM, K.ENGAGE_ECONOMIC_BUYER), grants=ALL_GRANTS)
+    rt = FakeRuntime([*DESK, email, undo])
+    submit_spec(spec, rt, bind={**BIND, "engage_economic_buyer": "desk.email"})
+    assert [c["allowed_capabilities"] for c in rt.calls] == [["desk.research"], ["desk.email", "desk.retract_email"]]
+    assert all(c["bind_selected"] is True for c in rt.calls)
+
+
+def test_a_step_is_not_created_until_every_step_it_depends_on_succeeded():
+    spec = to_mission_spec(_dep_plan(K.ADVANCE_LEGAL_REVIEW, K.SEND_CONTRACT, deps={1: (0,)}), grants=ALL_GRANTS)
+    assert spec.steps[1]["depends_on"] == (0,)
+    rt = FakeRuntime()
+    (legal,) = submit_spec(spec, rt, bind=BIND)
+    assert rt.calls[0]["inputs"]["action_class"] == "negotiation"
+    assert advance_spec(spec, rt, bind=BIND) == ()                        # legal review still planning
+    for st in ("running", "waiting_human", "failed", "cancelled"):
+        legal.state = st
+        assert advance_spec(spec, rt, bind=BIND) == ()
+    assert len(rt.calls) == 1
+    legal.state = "succeeded"
+    (contract,) = advance_spec(spec, rt, bind=BIND)
+    call = rt.calls[1]
+    assert call["selected_capability"] == "desk.binding_commitment"
+    assert call["inputs"]["depends_on"] == [{"step": 0, "kind": "advance_legal_review", "target": "C0",
+                                             "status": "succeeded"}]
+    assert "depends on step 0 advance_legal_review succeeded" in call["goal"]     # what the approver sees
+    assert advance_spec(spec, rt, bind=BIND) == ()                        # created once
+
+
+def test_the_same_spec_cannot_be_submitted_twice():
+    spec = to_mission_spec(_plan(K.VERIFY_CLAIM), grants=["deal_closing:research"])
+    rt = FakeRuntime()
+    submit_spec(spec, rt, bind=BIND)
+    rebuilt = to_mission_spec(_plan(K.VERIFY_CLAIM), grants=["deal_closing:research"])   # same content, same root
+    assert rebuilt.root == spec.root
+    for again in (spec, rebuilt, pickle.loads(pickle.dumps(spec))):
+        with pytest.raises(AuthorityError, match="already submitted"):
+            submit_spec(again, rt, bind=BIND)
+    with pytest.raises(AuthorityError, match="root"):                    # a forged root is not a new spec
+        submit_spec(replace(spec, root="dcs_" + "0" * 24), rt, bind=BIND)
+    assert len(rt.calls) == 1
+    with pytest.raises(AuthorityError, match="submitted"):
+        advance_spec(retry_spec(spec), rt, bind=BIND)                     # advance needs a submitted spec
+
+
+def test_a_retry_re_creates_only_failed_steps_and_never_re_runs_succeeded_ones():
+    spec = to_mission_spec(_plan(K.VERIFY_CLAIM, K.ENGAGE_ECONOMIC_BUYER, K.SEND_QUOTE), grants=ALL_GRANTS,
+                           budget_usd=3.0)
+    rt = FakeRuntime()
+    done, failed, running = submit_spec(spec, rt, bind=BIND, allot_usd=1.5)     # keep 1.5 back for retries
+    assert [c["budget"].usd for c in rt.calls] == [0.5] * 3
+    done.state, failed.state, running.state = "succeeded", "failed", "running"
+    assert advance_spec(spec, rt, bind=BIND) == ()          # the same spec never re-runs its failed step
+    retry = retry_spec(spec)
+    (again,) = submit_spec(retry, rt, bind=BIND, allot_usd=0.75)
+    assert rt.calls[-1]["inputs"]["step"] == 1
+    with pytest.raises(AuthorityError, match="already submitted"):
+        submit_spec(retry, rt, bind=BIND)
+    again.state = "succeeded"
+    running.state = "cancelled"
+    second = retry_spec(retry)
+    (last,) = submit_spec(second, rt, bind=BIND)
+    assert rt.calls[-1]["inputs"]["step"] == 2
+    assert ledger_for(rt).spent(spec.root) == pytest.approx(3.0)       # 1.5 + 0.75 + 0.75: the whole budget
+    with pytest.raises(AuthorityError, match="budget"):
+        last.state = "failed"
+        submit_spec(retry_spec(second), rt, bind=BIND)
+    runs = ledger_for(rt).missions(spec.root)
+    assert [len(runs[(k, t)]) for k, t in (("verify_claim", "C0"), ("engage_economic_buyer", "C1"),
+                                          ("send_quote", "C2"))] == [1, 2, 2]
+
+
+def test_budget_across_the_original_retries_and_derived_specs_never_exceeds_the_spec():
+    spec = to_mission_spec(_plan(K.VERIFY_CLAIM, K.ENGAGE_ECONOMIC_BUYER, K.SEND_QUOTE), grants=ALL_GRANTS,
+                           budget_usd=1.0)
+    rt = FakeRuntime()
+    with pytest.raises(AuthorityError, match="budget"):
+        submit_spec(spec, rt, bind=BIND, allot_usd=0)
+    missions = submit_spec(spec, rt, bind=BIND, allot_usd=0.4)
+    for attempt in range(6):
+        for m in missions:
+            m.state = "failed"
+        spec = retry_spec(spec) if attempt % 2 == 0 else delegate_spec(spec, to_agent=f"agent-{attempt}")
+        try:
+            missions = submit_spec(spec, rt, bind=BIND)
+        except AuthorityError as exc:
+            assert "budget" in str(exc)
+            break
+    total = sum(c["budget"].usd for c in rt.calls)
+    assert total <= 1.0
+    assert ledger_for(rt).spent(spec.root) == pytest.approx(total)
+
+
+def test_shares_are_floored_so_they_never_sum_past_the_budget():
+    spec = to_mission_spec(_plan(K.VERIFY_CLAIM, K.ESCALATE, K.ENGAGE_ECONOMIC_BUYER), grants=ALL_GRANTS,
+                           budget_usd=1.0)
+    rt = FakeRuntime()
+    submit_spec(spec, rt, bind=BIND)
+    shares = [c["budget"].usd for c in rt.calls]
+    assert shares == [0.333333] * 3 and sum(shares) <= 1.0
+
+
+def test_a_decomposed_step_keeps_the_order_of_the_steps_around_it():
+    spec = to_mission_spec(_dep_plan(K.ADVANCE_LEGAL_REVIEW, K.SEND_CONTRACT, deps={1: (0,)}), grants=ALL_GRANTS)
+    child = decompose_step(spec, 0, [{"kind": "verify_claim"}, {"kind": "follow_up_quote"}])
+    assert [st["kind"] for st in child.steps] == ["verify_claim", "follow_up_quote", "send_contract"]
+    assert [st["depends_on"] for st in child.steps] == [(), (0,), (1,)]
+    assert child.steps[0]["action_class"] == "negotiation"           # never below the decomposed step

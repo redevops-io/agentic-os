@@ -10,26 +10,40 @@ deal desk that declares one capability per action class, and prove what the runt
 - each mission runs exactly the one capability bound to its step, and the runtime's own scoping refuses any
   capability outside the step class's permissions;
 - external communication and binding commitments park for a human and nothing is sent;
-- the budget reaches the runtime as a ``Budget``.
+- the budget reaches the runtime as a ``Budget``;
+- each mission is restricted to its bound capability (``allowed_capabilities``), so a fork branch on it cannot
+  reach another capability; a runtime that cannot restrict a mission gets nothing submitted;
+- a step's mission is created only once every step it depends on has succeeded;
+- a spec is submitted once, and its retries never re-run a step that succeeded.
+
+On a runtime without ``allowed_capabilities`` every submission is refused, so the tests that need a mission
+skip there and the fail-closed tests run instead.
 """
 from __future__ import annotations
+
+import inspect
 
 import pytest
 
 from agentic_os.deal_closing import (
     ActionClass, ActionDisposition, AuthorityError, AutonomyLevel, DealClosePlan, InterventionKind, PlannedStep,
-    classify, delegate_spec, handoff, to_mission_spec, validate_spec,
+    advance_spec, classify, delegate_spec, handoff, retry_spec, to_mission_spec, validate_spec,
 )
 from agentic_os.deal_closing.candidates import CandidateAction
-from agentic_os.deal_closing.close_plan import ClosePlanMissionSpec, submit_spec
+from agentic_os.deal_closing.close_plan import ClosePlanMissionSpec, _root_of, submit_spec
 from agentic_os.deal_closing.contracts import Provenance
 from agentic_os.mission.demo import DEMO_POLICY, build_fleet
 from agentic_os.mission.executor import Executor, InMemoryOperatorClient
+from agentic_os.mission.fork_join import BranchSpec, ForkError, ForkSpec
 from agentic_os.mission.runtime import MissionRuntime
 from agentic_os.mission.store import EventStore
 from agentic_os.mission.types import Budget, CapabilityManifest, CapabilitySpec, MissionState
 
 K = InterventionKind
+#: the runtime can restrict a mission to named capabilities (create_mission(allowed_capabilities=...))
+RESTRICTS = "allowed_capabilities" in inspect.signature(MissionRuntime.create_mission).parameters
+needs_restriction = pytest.mark.skipif(not RESTRICTS, reason="this runtime cannot restrict a mission to its "
+                                       "bound capability, so the deal-closing plane submits nothing to it")
 DEMO_CAPS = {"billing.create_subscription", "billing.cancel_subscription", "support.send_onboarding",
              "books.record_revenue", "books.reverse_entry", "compliance.file_consent"}
 BIND = {"verify_claim": "desk.verify_claim", "escalate": "desk.escalate",
@@ -62,11 +76,13 @@ def runtime():
     return rt, client
 
 
-def _plan(*kinds, autonomy=AutonomyLevel.POLICY_AUTHORIZED):
-    steps = tuple(PlannedStep(action=CandidateAction(kind=k, deal_ref="d1", target_condition="C",
-                                                     verification_condition="C"),
+def _plan(*kinds, autonomy=AutonomyLevel.POLICY_AUTHORIZED, deps=None):
+    deps = deps or {}
+    steps = tuple(PlannedStep(action=CandidateAction(kind=k, deal_ref="d1", target_condition=f"C{i}",
+                                                     verification_condition=f"C{i}"),
                               disposition=ActionDisposition.REQUEST_APPROVAL, priority_total=1.0, rationale="",
-                              action_class=classify(k)) for k in kinds)
+                              depends_on=tuple(f"C{d}" for d in deps.get(i, ())),
+                              action_class=classify(k)) for i, k in enumerate(kinds))
     return DealClosePlan(prov=Provenance(provider="test"), deal_ref="d1", methodology="M", autonomy=autonomy,
                          steps=steps)
 
@@ -90,10 +106,22 @@ def test_research_spec_cannot_hand_the_runtime_write_permissions(runtime):
         validate_spec(repro)
     with pytest.raises(AuthorityError):
         submit_spec(repro, rt, bind=BIND)
-    # with the grants it is allowed, the research mission plans and runs only the research capability
-    spec = validate_spec(ClosePlanMissionSpec(**{**repro.__dict__, "grants": ("deal_closing:research",),
-                                                 "policy_refs": ("deal_closing:research",)}))
-    (m,) = submit_spec(spec, rt, bind=BIND)
+    assert rt._missions == {} and client.calls == []
+
+
+def _research_spec(goal="Onboard a new customer"):
+    grants, steps = ("deal_closing:research",), ({"kind": "verify_claim", "target": "t", "action_class": "research",
+                                                  "depends_on": ()},)
+    return validate_spec(ClosePlanMissionSpec(
+        goal=goal, deal_ref="d", autonomy="APPROVAL_GATED", constraints=("approval:side_effecting",), steps=steps,
+        grants=grants, policy_refs=grants, root=_root_of("d", goal, "APPROVAL_GATED", steps, grants, 5.0)))
+
+
+@needs_restriction
+def test_with_the_grants_it_holds_the_repro_runs_only_the_research_capability(runtime):
+    rt, client = runtime
+    (m,) = submit_spec(_research_spec(), rt, bind=BIND)
+    assert m.allowed_capabilities == ["desk.verify_claim"]
     assert _capabilities(rt, m) == ["desk.verify_claim"]
     rt.run(m.id)
     assert m.state is MissionState.SUCCEEDED
@@ -105,7 +133,7 @@ def test_binding_a_research_step_to_a_write_capability_is_refused(runtime):
     rt, client = runtime
     spec = to_mission_spec(_plan(K.VERIFY_CLAIM), grants=["deal_closing:research"])
     for cap in sorted(DEMO_CAPS):
-        with pytest.raises(AuthorityError):
+        with pytest.raises(AuthorityError, match="declares" if RESTRICTS else "allowed_capabilities"):
             submit_spec(spec, rt, bind={"verify_claim": cap})
     assert rt._missions == {} and client.calls == []
 
@@ -123,6 +151,7 @@ def test_the_runtime_itself_refuses_a_capability_outside_the_class_permissions(r
 
 
 # ── each class at the runtime ────────────────────────────────────────────────────────────────────────
+@needs_restriction
 @pytest.mark.parametrize("kind,ran", [(K.VERIFY_CLAIM, True), (K.ESCALATE, True),
                                       (K.ENGAGE_ECONOMIC_BUYER, False), (K.ADVANCE_LEGAL_REVIEW, False),
                                       (K.SEND_CONTRACT, False)])
@@ -142,6 +171,7 @@ def test_each_class_runs_exactly_its_capability_under_its_approval_floor(runtime
         assert client.calls == []
 
 
+@needs_restriction
 def test_a_binding_commitment_never_runs_unattended(runtime):
     rt, client = runtime
     spec, missions = handoff(_plan(K.VERIFY_CLAIM, K.SEND_CONTRACT), rt,
@@ -154,6 +184,7 @@ def test_a_binding_commitment_never_runs_unattended(runtime):
     assert sum(m.budget.usd for m in missions) == pytest.approx(spec.budget_usd)
 
 
+@needs_restriction
 def test_a_narrowed_delegate_reaches_the_runtime_with_only_its_classes(runtime):
     rt, client = runtime
     parent = to_mission_spec(_plan(K.VERIFY_CLAIM, K.ENGAGE_ECONOMIC_BUYER),
@@ -174,6 +205,115 @@ def test_a_capability_that_compensates_with_a_write_capability_is_refused(runtim
                        undo="billing.cancel_subscription",
                        permissions=["deal_closing:external_communication"])]))
     spec = to_mission_spec(_plan(K.ENGAGE_ECONOMIC_BUYER), grants=["deal_closing:external_communication"])
-    with pytest.raises(AuthorityError, match="compensates"):
+    with pytest.raises(AuthorityError, match="compensates" if RESTRICTS else "allowed_capabilities"):
         submit_spec(spec, rt, bind={"engage_economic_buyer": "desk.email_and_bill"})
     assert rt._missions == {} and client.calls == []
+
+
+# ── restriction to the bound capability (forks included) ─────────────────────────────────────────────
+class _Unrestricting(MissionRuntime):
+    """A runtime whose create_mission cannot take allowed_capabilities (as before the kernel added it)."""
+
+    def create_mission(self, goal, **kw):
+        kw.pop("allowed_capabilities", None)
+        return super().create_mission(goal, **kw)
+
+
+def test_nothing_is_submitted_to_a_runtime_that_cannot_restrict_a_mission(runtime):
+    rt, client = runtime
+    legacy = _Unrestricting(rt.registry, Executor(client), store=EventStore(), test_policy=DEMO_POLICY)
+    for target in ([legacy] if RESTRICTS else [legacy, rt]):
+        with pytest.raises(AuthorityError, match="allowed_capabilities"):
+            handoff(_plan(K.SEND_CONTRACT), target, grants=["deal_closing:binding_commitment"], bind=BIND)
+        with pytest.raises(AuthorityError, match="allowed_capabilities"):
+            submit_spec(_research_spec(), target, bind=BIND)
+        assert target._missions == {}
+    assert client.calls == []
+
+
+def _register_neighbours(rt):
+    """Capabilities a fork branch on a research mission could otherwise name: another research capability, and
+    a read-only capability that declares no permission (which permission scoping alone admits)."""
+    rt.registry.register(CapabilityManifest("deal-desk-3", [
+        CapabilitySpec("desk.lookup_crm", "deal-desk-3", provides=["crm"],
+                       permissions=["deal_closing:research"]),
+        CapabilitySpec("ops.read_anything", "deal-desk-3", provides=["anything"]),
+    ]))
+
+
+def test_a_fork_branch_on_a_bound_mission_cannot_reach_another_capability(runtime):
+    """The reviewer's fork repro: a research mission bound to desk.verify_claim opens a fork whose branches
+    name other capabilities. Without the restriction the fork controller admits every capability the mission's
+    permissions scope in; with it, only the bound capability. On a runtime that cannot restrict, nothing is
+    submitted at all."""
+    rt, client = runtime
+    _register_neighbours(rt)
+    spec = to_mission_spec(_plan(K.VERIFY_CLAIM), grants=["deal_closing:research"])
+    if not RESTRICTS:
+        with pytest.raises(AuthorityError, match="allowed_capabilities"):
+            submit_spec(spec, rt, bind=BIND)
+        assert rt._missions == {} and client.calls == []
+        return
+    (m,) = submit_spec(spec, rt, bind=BIND)
+    assert m.allowed_capabilities == ["desk.verify_claim"]
+    for i, cap in enumerate(["desk.lookup_crm", "ops.read_anything", "desk.send_contract",
+                             "billing.create_subscription"]):
+        with pytest.raises(ForkError, match="not granted"):
+            rt.forks.run_fork(m.id, ForkSpec(fork_id=f"f{i}", branches=[BranchSpec("b", cap)]))
+    assert client.calls == []
+
+
+# ── ordering ─────────────────────────────────────────────────────────────────────────────────────────
+@needs_restriction
+def test_send_contract_cannot_run_before_advance_legal_review_succeeds(runtime):
+    rt, client = runtime
+    grants = ["deal_closing:negotiation", "deal_closing:binding_commitment"]
+    spec, (legal,) = handoff(_plan(K.ADVANCE_LEGAL_REVIEW, K.SEND_CONTRACT, deps={1: (0,)}), rt, grants=grants,
+                             bind=BIND)
+    assert _capabilities(rt, legal) == ["desk.send_redlines"]
+    assert len(rt._missions) == 1                                 # no contract mission exists yet
+    rt.run(legal.id)
+    assert legal.state is MissionState.WAITING_HUMAN
+    assert advance_spec(spec, rt, bind=BIND) == ()                # waiting on a human is not success
+    assert len(rt._missions) == 1 and client.calls == []
+    rt.approve(legal.id, rt.repo.pending_human(legal.id)["node_id"], "approve")
+    assert legal.state is MissionState.SUCCEEDED
+    assert [c for c, _ in client.calls] == ["desk.send_redlines"]
+    (contract,) = advance_spec(spec, rt, bind=BIND)
+    assert contract.inputs["depends_on"] == [{"step": 0, "kind": "advance_legal_review", "target": "C0",
+                                              "status": "succeeded"}]
+    assert "depends on step 0 advance_legal_review succeeded" in contract.goal       # the approver sees it
+    rt.run(contract.id)
+    assert contract.state is MissionState.WAITING_HUMAN          # and a human still signs off the contract
+    assert [c for c, _ in client.calls] == ["desk.send_redlines"]
+
+
+@needs_restriction
+def test_a_rejected_legal_review_never_releases_the_contract(runtime):
+    rt, client = runtime
+    spec, (legal,) = handoff(_plan(K.ADVANCE_LEGAL_REVIEW, K.SEND_CONTRACT, deps={1: (0,)}), rt,
+                             grants=["deal_closing:negotiation", "deal_closing:binding_commitment"], bind=BIND)
+    rt.run(legal.id)
+    rt.approve(legal.id, rt.repo.pending_human(legal.id)["node_id"], "reject")
+    assert legal.state is not MissionState.SUCCEEDED
+    assert advance_spec(spec, rt, bind=BIND) == ()
+    assert len(rt._missions) == 1 and client.calls == []
+
+
+# ── submissions, retries, budget ─────────────────────────────────────────────────────────────────────
+@needs_restriction
+def test_a_spec_is_submitted_once_and_a_retry_never_re_runs_a_succeeded_step(runtime):
+    rt, client = runtime
+    spec = to_mission_spec(_plan(K.VERIFY_CLAIM, K.ESCALATE), grants=["deal_closing:research",
+                                                                      "deal_closing:drafting"], budget_usd=2.0)
+    first = submit_spec(spec, rt, bind=BIND, allot_usd=1.0)
+    with pytest.raises(AuthorityError, match="already submitted"):
+        submit_spec(spec, rt, bind=BIND)
+    rt.run(first[0].id)
+    assert first[0].state is MissionState.SUCCEEDED
+    rt.cancel_mission(first[1].id, reason="test")
+    (again,) = submit_spec(retry_spec(spec), rt, bind=BIND)
+    assert _capabilities(rt, again) == ["desk.escalate"]
+    rt.run(again.id)
+    assert [c for c, _ in client.calls] == ["desk.verify_claim", "desk.escalate"]   # verify_claim ran once
+    assert sum(m.budget.usd for m in rt._missions.values()) <= spec.budget_usd
