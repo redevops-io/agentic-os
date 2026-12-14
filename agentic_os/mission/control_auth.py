@@ -141,7 +141,9 @@ def tenant_limits(tenant: str) -> "tuple[list[str], float | None]":
     entry = cfg.get(tenant)
     if not isinstance(entry, dict):
         return [], None
-    refs = [r for r in (entry.get("policy_refs") or []) if isinstance(r, str) and r and r != "*"]
+    # '*', and any entry made only of pattern characters ('**', '?*'), would match every permission where a route compares
+    # by pattern (app_kit/route_authz.py): ignored like '*' itself
+    refs = [r for r in (entry.get("policy_refs") or []) if isinstance(r, str) and r and r.strip("*?") != ""]
     cap = entry.get("budget_usd")
     if cap is not None:
         if isinstance(cap, bool) or not isinstance(cap, (int, float)) or not math.isfinite(cap) or cap < 0:

@@ -164,7 +164,9 @@ class PolicyScopedRegistry:
     def __init__(self, base: CapabilityRegistry, grants, only=None):
         self._base = base
         self._grants = frozenset(grants or [])
-        self._only = frozenset(only) if only else None      # an explicit capability allow-list narrows further
+        # an explicit capability allow-list narrows further. An EMPTY list allows nothing (None means no list): a mission whose
+        # allow-list and binding do not intersect runs nothing, rather than everything its grants cover
+        self._only = frozenset(only) if only is not None else None
 
     def _permitted(self, cap: CapabilitySpec) -> bool:
         from .grants import permits  # noqa: PLC0415

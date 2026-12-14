@@ -43,6 +43,15 @@ class CredentialResumeCeiling:
         return self.tenant is None or parts[1] == self.tenant
 
 
+def _grants_refused(status: int, detail: str):
+    """A refused mission creation for its grants: logged (a deployment learns what to configure) and answered with ``detail``."""
+    import logging  # noqa: PLC0415
+
+    from fastapi import HTTPException  # noqa: PLC0415   (FastAPI is imported lazily, see the module docstring)
+    logging.getLogger("agentic_os.mission.api").warning("POST /missions refused (%s): %s", status, detail)
+    return HTTPException(status, detail)
+
+
 def build_router(runtime: MissionRuntime):
     from fastapi import APIRouter, HTTPException, Request
     from pydantic import BaseModel, Field
@@ -149,35 +158,36 @@ def build_router(runtime: MissionRuntime):
             # a tenant caller never chooses its own authority: grants and the spend ceiling come from server config
             allowed, cap = tenant_limits(c.tenant)
             if req_refs is not None and WILDCARD in req_refs:
-                raise HTTPException(422, "wildcard policy_refs are not accepted")
+                raise _grants_refused(422, "wildcard policy_refs are not accepted")
             if req_refs is None:
                 # the tenant's configured grants that are mission permissions (its policy_refs also hold route permissions
                 # such as writes:decide, which no capability requires): server config narrowing itself, not a caller's request
                 try:
                     known = known_permissions(runtime.registry)
                 except InvalidGrants as e:
-                    raise HTTPException(422, str(e)) from e
+                    raise _grants_refused(422, str(e)) from e
                 policy_refs = [r for r in allowed if r in known]
                 if not policy_refs:
-                    raise HTTPException(422, f"tenant {c.tenant!r} has no mission grants configured "
-                                             "(its policy_refs in the tenant limits configuration)")
+                    from .control_auth import ENV_TENANT_LIMITS  # noqa: PLC0415
+                    raise _grants_refused(422, f"tenant {c.tenant!r} has no mission grants configured: add the mission "
+                                               f"permissions to its policy_refs in {ENV_TENANT_LIMITS}")
             else:
                 outside = [r for r in req_refs if r not in set(allowed)]
                 if outside:
-                    raise HTTPException(403, f"policy_refs {outside} are not granted to this tenant")
+                    raise _grants_refused(403, f"policy_refs {outside} are not granted to this tenant")
                 policy_refs = list(req_refs)
             ceiling = Budget().usd if cap is None else cap
             req_usd = ceiling if req_usd is None else min(req_usd, ceiling)
         else:
             # The unscoped admin/control credential names the grants explicitly. Nothing is assumed: no grants, no mission.
             if req_refs is None:
-                raise HTTPException(422, "policy_refs is required: name the permissions this mission runs under "
+                raise _grants_refused(422, "policy_refs is required: name the permissions this mission runs under "
                                          "(there is no default grant)")
             policy_refs = list(req_refs)
         try:
             policy_refs = validate_grants(policy_refs, runtime.registry, require=True)
         except InvalidGrants as e:
-            raise HTTPException(422, str(e)) from e
+            raise _grants_refused(422, str(e)) from e
         budget = Budget(usd=req_usd) if req_usd is not None else None
         # With an authority guard wired (the production profile), the mission carries the authenticated principal behind the
         # credential: the owner's envelope for that principal (``<tenant>:<principal id>``) is what authorizes its actions.
@@ -189,7 +199,7 @@ def build_router(runtime: MissionRuntime):
                                        tenant=tenant, principal=principal,
                                        **({"allowed_capabilities": body.allowed_capabilities} if body.allowed_capabilities else {}))
         except InvalidGrants as e:
-            raise HTTPException(422, str(e)) from e
+            raise _grants_refused(422, str(e)) from e
         runtime.run(m.id)
         return _mission_view(m.id)
 

@@ -42,8 +42,11 @@ class MissionRuntimeLauncher:
         import inspect
 
         if not self.policy_refs:
-            raise LaunchRefused("this launcher has no policy_refs: name the permissions its missions run under "
-                                "(there is no default grant)")
+            msg = ("this launcher has no policy_refs: construct MissionRuntimeLauncher(..., policy_refs=[...]) with the "
+                   "permissions its missions run under (there is no default grant)")
+            import logging  # noqa: PLC0415
+            logging.getLogger(__name__).warning(msg)
+            raise LaunchRefused(msg)
         kwargs: dict = {"policy_refs": list(self.policy_refs), "inputs": dict(request.inputs or {})}
         principal = getattr(request, "principal", None) or self.principal
         try:

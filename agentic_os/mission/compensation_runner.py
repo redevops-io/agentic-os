@@ -379,6 +379,13 @@ def _compensate_node_body(rt, m, node, policy, forward_caps, authorizer, claim) 
     # Compensation is its own authority, read NOW (not inherited from the forward step): denied means nothing runs, and the
     # denial and the effect that therefore remains are on the record. Nobody's retry or approval replaces it.
     approved = bool(pending_approval and st.get("approval"))
+    if node.undo not in forward_caps and rt.registry.get(node.undo) is not None:
+        # the undo is a side effect: the mission's grants and allowed_capabilities decide it like a forward step, read now.
+        # (An undo naming no registered capability is never invoked at all: CompensationUndeclaredTarget, below.)
+        refusal = rt._undo_refusal(m, node)
+        if refusal is not None:
+            _deny(store, m, node, st, refusal)
+            return
     decision, basis = rt._compensation_authority(m, node, authorizer, approved=approved)
     if not decision.allowed:
         _deny(store, m, node, st, decision)

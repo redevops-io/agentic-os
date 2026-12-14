@@ -43,6 +43,37 @@ also be named in `policy_refs`, and at execution they narrow what runs. A policy
 not is refused (`InvalidGrants`). An empty `MissionPolicy.grants` neither adds nor narrows. `inputs`, `verified_intent`
 and `template` carry no grants, and no template has a default grant.
 
+**Entry points that create missions without caller grants.** The agent gateway's `missions.delegate_goal`, inbound
+delegation from an external agent, and Sidekick take their grants from one deployment setting each
+(`agentic_os/mission/path_grants.py`). The request never supplies grants, and a setting may never contain `*`.
+
+| Path | Setting | Side effects | Without the setting |
+|---|---|---|---|
+| gateway `missions.delegate_goal` | `AGENTIC_OS_MISSION_GRANTS_GATEWAY` | allowed, each still gated | refused: the gateway answers `mission_grants_not_configured` |
+| inbound delegation (`InboundExternalAgentBridge`) | `AGENTIC_OS_MISSION_GRANTS_INBOUND` | allowed, each still gated | refused: `MissionGrantsNotConfigured` |
+| Sidekick, a goal inferred from prose | `AGENTIC_OS_MISSION_GRANTS_SIDEKICK` | never | the read grant of a recognised goal kind (receivables `billing:read`, deployment inspection `infra:read`, deal investigation `crm:read`, support investigation `support:read`) when the registry has it; else refused, and Sidekick's reply names the setting |
+| Sidekick, a confirmed intent | grants from the server-side caller, else `AGENTIC_OS_MISSION_GRANTS_SIDEKICK_CONFIRMED` | allowed, each still gated | refused |
+
+A setting is a comma- or space-separated list of permission names, checked against the registry like any grant. On the
+read-only Sidekick path, the grants are cut to the permissions read-only capabilities require, and `allowed_capabilities`
+names exactly those capabilities, so a writer that shares a permission with a reader is not bound either. Every refusal is
+logged with the setting it needs; nothing is recorded for a refused request.
+
+**Capabilities that declare no permission.** Stage-1 scoping (`PolicyScopedRegistry`, the registry the planner sees) and
+the dispatch check apply the same rule: such a capability, side-effecting or not, is neither planned nor run unless the
+mission holds `capability:<its name>`.
+
+**Undo.** A declared undo is a side effect and is held to the mission's grants and `allowed_capabilities` like a forward
+step. If the mission may not use the undo of a planned step, the plan is refused before anything runs (`MissionBlocked`,
+`compensation_not_granted`). The check runs again immediately before the undo is dispatched. A refusal there is recorded
+as `ExecutionAuthorityRefused` (phase `compensate`) and `CompensationDenied`, and the effect remains on the record. A mission
+that lists `allowed_capabilities` and has a compensating step must list the undo capability too.
+
+**Bound missions and forks.** A mission created with `bind_selected` (a launcher-selected capability) may use its bound
+capability and that capability's declared undo, and nothing else. This holds for its forks too, whatever its grants cover. A
+fork of a mission with `allowed_capabilities` may use only that list. Fork branches are checked when the fork opens and again
+immediately before each branch is dispatched.
+
 **Enforcement at execution.** Immediately before every dispatch (serial, concurrent wave, fork/join branch, and every
 retry or resume, since each goes through `MissionRuntime._execution_refusal`) the runtime checks the node's capability
 against the grants **recorded in the mission's log**: `MissionCreated.policy_refs` (or `GrantsRestored` for a log that

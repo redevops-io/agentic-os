@@ -517,6 +517,8 @@ class MissionRuntime:
         except CompileError as e:
             # stage-1 scoping left no permitted way to achieve an outcome — fail closed, don't crash
             self._set_state(m, MissionState.FAILED)
+            import logging  # noqa: PLC0415
+            logging.getLogger(__name__).warning("mission %s blocked, no permitted plan: %s", m.id, e)
             self.store.append("MissionBlocked", m.id, {"reason": "no_permitted_plan", "detail": str(e)})
         return m
 
@@ -635,6 +637,8 @@ class MissionRuntime:
                                 context={"verified_intent": intent})
         except CompileError as e:
             self._set_state(m, MissionState.FAILED)
+            import logging  # noqa: PLC0415
+            logging.getLogger(__name__).warning("mission %s blocked, no permitted plan: %s", m.id, e)
             self.store.append("MissionBlocked", m.id,
                               {"reason": "no_permitted_plan", "detail": str(e)})
         return m
@@ -642,7 +646,33 @@ class MissionRuntime:
     def _scoped(self, m: Mission) -> PolicyScopedRegistry:
         """Stage-1 policy scoping: the planner/compiler/simulator only ever see the capabilities
         this mission's principal is permitted to use."""
-        return PolicyScopedRegistry(self.registry, m.policy_refs, getattr(m, "allowed_capabilities", None))
+        return PolicyScopedRegistry(self.registry, m.policy_refs, self._mission_only(m))
+
+    def _bound_capabilities(self, m: Mission) -> "set[str] | None":
+        """For a mission created with ``bind_selected``: the bound capability and its declared undo, the only capabilities it, or
+        a fork of it, may use. Read from ``MissionCreated`` and from the live mission; if they disagree, nothing. None when unbound."""
+        names = set()
+        if getattr(m, "bind_selected", False) and getattr(m, "selected_capability", ""):
+            names.add(m.selected_capability)
+        created = next((e for e in self.store.for_mission(m.id) if e.type == "MissionCreated"), None)
+        if created is not None and created.payload.get("bind_selected") and created.payload.get("selected_capability"):
+            names.add(created.payload["selected_capability"])
+        if not names:
+            return None
+        if len(names) > 1:
+            return set()
+        cap = next(iter(names))
+        undo = self._registered_undo(cap)
+        return {cap, undo} if undo else {cap}
+
+    def _mission_only(self, m: Mission) -> "list[str] | None":
+        """The capabilities a mission may use beyond what its grants cover: ``allowed_capabilities`` intersected with the binding of a
+        bound mission. None when neither applies."""
+        allowed = list(getattr(m, "allowed_capabilities", None) or []) or None
+        bound = self._bound_capabilities(m)
+        if bound is None:
+            return allowed
+        return sorted(bound if allowed is None else bound & set(allowed))
 
     def _plan_and_gate(self, m: Mission, revision: int = 1, reason: str = "initial",
                        planner=None, context: dict | None = None) -> None:
@@ -692,9 +722,16 @@ class MissionRuntime:
         self.store.append("PlanActivated", m.id, {"plan_id": plan.id})
         comp_errors = validate_plan_compensation(plan.graph.nodes, self.registry.get,
                                                  strict=strict_undo_targets())
+        undo_withheld = self._undo_not_permitted(m, plan.graph.nodes)
         if comp_errors:    # a node declares an undo the registry does not: refuse the plan, run nothing
             self._set_state(m, MissionState.FAILED)
             self.store.append("MissionBlocked", m.id, {"reason": "compensation_undeclared", "notes": comp_errors})
+        elif undo_withheld:
+            # an undo runs side effects: one the mission may not use refuses the plan before its forward step can run
+            import logging  # noqa: PLC0415
+            logging.getLogger(__name__).warning("mission %s blocked: %s", m.id, "; ".join(undo_withheld))
+            self._set_state(m, MissionState.FAILED)
+            self.store.append("MissionBlocked", m.id, {"reason": "compensation_not_granted", "notes": undo_withheld})
         elif not plan.projection.within_budget:
             self._set_state(m, MissionState.FAILED)
             self.store.append("MissionBlocked", m.id,
@@ -755,6 +792,28 @@ class MissionRuntime:
                 raise RuntimeError("executor is already bound to another runtime's event log for "
                                    "compensation evidence; use one executor per runtime")
         return ex
+
+    def _undo_not_permitted(self, m: Mission, nodes) -> "list[str]":
+        """The plan's declared undos (of a registered capability) that the mission's grants or ``allowed_capabilities`` do not
+        permit, as notes. The scoped registry is the one the planner sees, so the same rule decides the forward step and its undo."""
+        scoped, out = self._scoped(m), []
+        for n in nodes:
+            undo = getattr(n, "undo", None)
+            if undo and undo != n.capability and self.registry.get(undo) is not None and scoped.get(undo) is None:
+                out.append(f"{n.id}: the undo '{undo}' of '{n.capability}' is not permitted by this mission's grants "
+                           "or allowed_capabilities")
+        return out
+
+    def _undo_refusal(self, m: Mission, node):
+        """The execution-boundary check for an undo about to be dispatched: the undo capability is held to the same rule as a forward
+        step (``_grant_refusal``: registered, recorded and live grants, ``allowed_capabilities``). None when it may run, else the
+        DENY Decision, which is also recorded as ``ExecutionAuthorityRefused`` (phase ``compensate``)."""
+        from types import SimpleNamespace  # noqa: PLC0415
+        undo = SimpleNamespace(id=f"{node.id}:undo", capability=node.undo, produces="")
+        res = self._grant_refusal(m, undo)
+        if res is not None:
+            self._record_refusal(m, undo, res, False, phase="compensate")
+        return res
 
     def _registered_undo(self, capability: str) -> "str | None":
         spec = self.registry.get(capability)
@@ -1208,6 +1267,11 @@ class MissionRuntime:
             if names is not None and node.capability not in names:
                 return Decision(Verdict.DENY, "capability_not_allowed",
                                 f"capability {node.capability!r} is not in the mission's {source} allowed_capabilities")
+        bound = self._bound_capabilities(m)
+        if bound is not None and node.capability not in bound:
+            # a bound mission runs its bound capability (and that capability's declared undo) and nothing else, forks included
+            return Decision(Verdict.DENY, "capability_not_allowed",
+                            f"capability {node.capability!r} is not the capability this mission is bound to ({sorted(bound)})")
         live = list(m.policy_refs or [])
         created = next((e for e in self.store.for_mission(m.id) if e.type == "MissionCreated"), None)
         body = (created.payload.get("policy_body") if created is not None else None) or {}
@@ -1265,14 +1329,19 @@ class MissionRuntime:
         what the mission runs (see ``_grant_refusal``) and never add a grant. An empty ``MissionPolicy.grants`` adds no grant and
         no restriction. Raises InvalidGrants."""
         from .grants import InvalidGrants, validate  # noqa: PLC0415
-        refs = self._validated_grants(policy_refs)
-        pg = self._policy_grants(policy)
-        if pg:
-            pg = validate(pg, self.registry, require=False)
-            extra = sorted(set(pg) - set(refs))
-            if extra:
-                raise InvalidGrants(f"the MissionPolicy grants {extra}, which policy_refs does not: a policy cannot add a grant; "
-                                    "name every grant in policy_refs")
+        try:
+            refs = self._validated_grants(policy_refs)
+            pg = self._policy_grants(policy)
+            if pg:
+                pg = validate(pg, self.registry, require=False)
+                extra = sorted(set(pg) - set(refs))
+                if extra:
+                    raise InvalidGrants(f"the MissionPolicy grants {extra}, which policy_refs does not: a policy cannot add a "
+                                        "grant; name every grant in policy_refs")
+        except InvalidGrants as e:
+            import logging  # noqa: PLC0415
+            logging.getLogger(__name__).warning("mission creation refused for its grants: %s", e)    # never silent
+            raise
         return refs
 
     @staticmethod
@@ -1318,6 +1387,8 @@ class MissionRuntime:
         return list(rec) if isinstance(rec, list) and rec else None
 
     def _record_refusal(self, m: Mission, node, res, approved: bool, phase: str = "dispatch") -> None:
+        import logging  # noqa: PLC0415
+        logging.getLogger(__name__).warning("mission %s: %s of %r refused (%s): %s", m.id, phase, node.capability, res.rule, res.reason)
         self.store.append("ExecutionAuthorityRefused", m.id, {
             "node_id": node.id, "capability": node.capability, "phase": phase, "approved": approved,
             "verdict": res.verdict.value, "rule": res.rule, "reason": res.reason, "envelope_digest": res.envelope_digest})

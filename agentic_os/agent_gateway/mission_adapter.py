@@ -39,11 +39,14 @@ class MissionRuntimeAdapter:
         # structured inputs for its nodes, not just the goal string. create_mission ignores unknown
         # kwargs gracefully only if it accepts them, so pass them positionally-safe via try for older
         # runtimes.
-        try:
-            mission = self.rt.create_mission(goal, constraints=list(constraints or ()),
-                                             principal=principal, inputs=dict(arguments or {}))
-        except TypeError:                       # a runtime without principal/inputs kwargs (older kernel)
-            mission = self.rt.create_mission(goal, constraints=list(constraints or ()))
+        # The mission's grants come from the deployment (AGENTIC_OS_MISSION_GRANTS_GATEWAY), never from the request: the
+        # delegating agent's arguments are inputs, not authority. Unset or invalid, the delegation is refused before
+        # anything is recorded (MissionGrantsNotConfigured; the caller sees the code mission_grants_not_configured).
+        from agentic_os.mission.path_grants import grants_for   # noqa: PLC0415
+        grants, allowed = grants_for("gateway", getattr(self.rt, "registry", None))
+        mission = self.rt.create_mission(goal, constraints=list(constraints or ()), policy_refs=grants,
+                                         **({"allowed_capabilities": allowed} if allowed is not None else {}),
+                                         principal=principal, inputs=dict(arguments or {}))
         state = _state_name(mission)
         if self.auto_run and state != "FAILED":
             # run() drives the governed graph and RETURNS parked at a human gate (WAITING_HUMAN),
