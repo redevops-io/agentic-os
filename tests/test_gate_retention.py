@@ -502,7 +502,7 @@ def test_a_real_model_run_in_which_the_model_did_not_answer_is_not_a_pass(tree):
 def test_no_established_gate_has_left_the_list():
     assert FLOOR_CANDIDATE <= {g["id"] for g in MANIFEST["candidate_gates"]}
     assert FLOOR_MANUAL <= {g["id"] for g in MANIFEST["manual_gates"]}
-    assert len(MANIFEST["variants"]) == 7 and MANIFEST["upgrade_from"] == ["r0prime-v0.1.8", "r0prime-v0.1.10"]
+    assert len(MANIFEST["variants"]) == 7 and MANIFEST["upgrade_from"] == ["r0prime-v0.1.8", "r0prime-v0.1.10", "r0prime-v0.1.11"]
     for g in MANIFEST["candidate_gates"] + MANIFEST["manual_gates"] + MANIFEST["upgrade_gates"]:
         assert g.get("kind") in ("demo-http", "demo-ui", "state-after", "person", "privacy", "blackbox", "document", "retention-report", "nsis-manual") or g.get("min_pass", 0) >= 1, g["id"]
         for a in g.get("allowed_unsupported", []):

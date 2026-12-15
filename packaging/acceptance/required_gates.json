@@ -12,7 +12,8 @@
  ],
  "upgrade_from": [
   "r0prime-v0.1.8",
-  "r0prime-v0.1.10"
+  "r0prime-v0.1.10",
+  "r0prime-v0.1.11"
  ],
  "other_scripts": [
   "gate_retention.py",

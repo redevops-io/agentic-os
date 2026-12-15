@@ -15,6 +15,15 @@ No curated changelog is kept. History:
 - Release procedure and known drift between `pyproject.toml`, tags and release objects: [docs/RELEASING.md](docs/RELEASING.md).
 - Downstream pins: `mission-sdk` `COMPATIBILITY.md`.
 
+## Desktop 0.1.11 (kernel 0.8.4; the snap's Apps screen can start apps)
+
+- **Kernel 0.8.4** (0.1.10 carried 0.8.1). Mission grants fail closed (0.8.3): a mission runs only what its grants name, and an omitted, empty, unknown or wildcard grant list creates nothing. Deal closing runs only with explicit per-class grants (0.8.4): external communication and negotiation need approval of their side effects, a binding commitment needs approval of every step and never runs unattended, an undo is never sent twice, and a read-back that would need a person's approval is left to a person. Upgrade notes: [docs/UPGRADING.md](docs/UPGRADING.md).
+- **Mission planning keeps declared confidence** (#1121): the success an executor reports is still recorded but no longer changes planning, binding or the risk gate, unless `AGENTIC_OS_MISSION_ADAPTIVE_CONFIDENCE` is set.
+- **Context Runtime 0.7.4** (0.1.10 carried 0.7.1), with its safeguards for learned state: one kill switch stops every learning path, learned state is loaded only from versioned, approved files, and inspection never changes a learner. Learning is off by default; the desktop app does not turn it on.
+- **Apps screen (Linux snap, #1113, #1114):** a new or earlier `.env` gets every key the apps need (the profile, generated secrets, the operator sign-in), written with mode 0600 and never overwriting a value already set; `dashboards.yaml` is staged into the snap; a refused image pull says how to sign in to the registry from inside the snap; the revenue agent keeps its state on a volume. In 0.1.10 the snap's Apps screen could not list apps. The agent images stay private: starting them needs registry access.
+- **Supply chain:** the third-party GitHub Actions in the workflows that build, sign, test and publish this release are pinned to commit SHAs.
+- Unchanged from 0.1.10: Projects UI v0.5.10, the installers and their identities, the contract-figure preview and its known limits.
+
 ## Desktop 0.1.10 (answers from your documents say which figure is current; the screens follow what waits)
 
 - **Contract-figure answers are a preview.** A figure is shown only when every sentence that could change it has been read and the document's membership in the contract is known. Otherwise it is withheld, with the reason. On a sealed blind set of unseen agreements and amendments (47 cases, scored by a separate scorer), this release showed no wrong figures. It also showed no answered figures: all 39 answer cases were withheld, mainly because amendment wording was unread or membership in the contract was unknown, and all 8 cases that should abstain did. Expect most real-world amendment wording to be withheld today. Document passages, Sidekick, agents and the rest of the app are unaffected.
