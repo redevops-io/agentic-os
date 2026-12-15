@@ -302,6 +302,13 @@ _DISPATCH_OUTCOMES = frozenset({"NodeSucceeded", "NodeFailed", "NodeSkipped", "N
 _UNRECORDED = object()                  #: a dispatch event that carries no ``grants`` (written before grant snapshots)
 
 
+#: Probe (read-back) refusals that nothing can cure for a step already dispatched: they are judged by the grants recorded with
+#: that dispatch, the recorded ``allowed_capabilities`` and the binding, none of which can change afterwards. A person can only
+#: acknowledge the compensation they leave unfinished; a retry would send the undo again and be refused again.
+PROBE_FINAL_RULES = frozenset({"grant_denied", "capability_not_allowed", "no_grants", "undo_never_dispatched",
+                               "undo_grants_unrecorded", "undo_grants_malformed"})
+
+
 def _declares_effect(spec) -> bool:
     """Whether a registered capability declares that calling it may change something: a side effect, an undo, any
     ``compensation`` declaration (supported, irreversible or preserve), ``irreversible``, ``mission_owned_temporary``, or a
@@ -676,13 +683,14 @@ class MissionRuntime:
         this mission's principal is permitted to use."""
         return PolicyScopedRegistry(self.registry, m.policy_refs, self._mission_only(m))
 
-    def _bound_capabilities(self, m: Mission) -> "set[str] | None":
+    def _bound_capabilities(self, m: Mission, events: "list | None" = None) -> "set[str] | None":
         """For a mission created with ``bind_selected``: the bound capability and its declared undo, the only capabilities it, or
-        a fork of it, may use. Read from ``MissionCreated`` and from the live mission; if they disagree, nothing. None when unbound."""
+        a fork of it, may use. Read from ``MissionCreated`` and from the live mission; if they disagree, nothing. None when unbound.
+        ``events``: the mission's events when the caller has already read them (one read per check)."""
         names = set()
         if getattr(m, "bind_selected", False) and getattr(m, "selected_capability", ""):
             names.add(m.selected_capability)
-        created = next((e for e in self.store.for_mission(m.id) if e.type == "MissionCreated"), None)
+        created = next((e for e in (self.store.for_mission(m.id) if events is None else events) if e.type == "MissionCreated"), None)
         if created is not None and created.payload.get("bind_selected") and created.payload.get("selected_capability"):
             names.add(created.payload["selected_capability"])
         if not names:
@@ -850,7 +858,10 @@ class MissionRuntime:
         undo = SimpleNamespace(id=f"{node.id}:undo", capability=node.undo, produces="")
         declared = self._registered_undo(node.capability)
         snap, why = self._grants_at_dispatch(m.id, node.id)
-        if declared != node.undo:
+        if not node.undo or self.registry.get(node.undo) is None:
+            res = Decision(Verdict.DENY, "undo_unregistered",
+                           f"the undo {node.undo!r} of {node.capability!r} is not a registered capability: it is never invoked")
+        elif declared != node.undo:
             res = Decision(Verdict.DENY, "undo_not_declared",
                            f"{node.undo!r} is not the registered undo of {node.capability!r} ({declared!r})")
         elif snap is None:
@@ -871,7 +882,8 @@ class MissionRuntime:
         ``BranchStarted`` for it before its first success (else the last one): a later dispatch of the same node is not the
         call whose effect is being undone. ``(grants, "")``, or ``(None, reason)`` with reason ``undo_never_dispatched``,
         ``undo_grants_unrecorded`` or ``undo_grants_malformed``. Malformed includes a snapshot naming a grant the log did not
-        record at that point (defence in depth against a dispatch event written by something other than the runtime)."""
+        record at that point, and a snapshot naming a grant twice (defence in depth against a dispatch event written by something
+        other than the runtime, which writes each grant once)."""
         snap: "object" = None
         at: "list[str] | None" = None             # the grants the log recorded when that dispatch was written
         seen = frozen = False
@@ -889,8 +901,8 @@ class MissionRuntime:
             return None, "undo_never_dispatched"
         if snap is _UNRECORDED:
             return None, "undo_grants_unrecorded"
-        if not isinstance(snap, list) or not all(isinstance(g, str) and g for g in snap):
-            return None, "undo_grants_malformed"
+        if not isinstance(snap, list) or not all(isinstance(g, str) and g for g in snap) or len(set(snap)) != len(snap):
+            return None, "undo_grants_malformed"      # not a list of names, or one named twice (the runtime never writes either)
         if at is None or not set(snap) <= set(at):
             return None, "undo_grants_malformed"
         return list(snap), ""
@@ -912,7 +924,9 @@ class MissionRuntime:
         recorded as ``ExecutionAuthorityRefused`` with that phase. It may run only if the probe is registered and declared
         read-only (no side effect, undo, compensation, irreversible or temporary declaration, no writing concurrency mode), and
         the grants recorded with the forward step's dispatch, ``allowed_capabilities`` and the binding cover it, exactly as
-        for that step's undo (``_undo_refusal``). A refusal is never read as verified or as a precondition that holds."""
+        for that step's undo (``_undo_refusal``). A read-back that a person would have to approve, or that the mission's policy
+        denies, is refused too (``_probe_gate``): it runs without a person. A refusal is never read as verified or as a
+        precondition that holds; one in ``PROBE_FINAL_RULES`` cannot be cured for this step, and the runner marks it final."""
         from types import SimpleNamespace  # noqa: PLC0415
         from .authority import Decision, Verdict  # noqa: PLC0415
         target = SimpleNamespace(id=f"{node.id}:undo:{phase}", capability=probe, produces="")
@@ -923,6 +937,8 @@ class MissionRuntime:
         elif _declares_effect(spec):
             res = Decision(Verdict.DENY, "probe_not_read_only",
                            f"'{probe}' is not a registered read-only capability: it declares an effect")
+        elif (gate := self._probe_gate(m, spec)) is not None:
+            res = Decision(Verdict.DENY, *gate)
         elif snap is None:
             res = Decision(Verdict.DENY, why, f"the {phase} read-back of step {node.id!r} has no recorded authority ({why})")
         else:
@@ -932,6 +948,30 @@ class MissionRuntime:
         if res is not None:
             self._record_refusal(m, target, res, False, phase=phase)
         return res
+
+    def _probe_gate(self, m: Mission, spec) -> "tuple[str, str] | None":
+        """A read-back is invoked without a person, so one that a person would have to approve, or that the mission's policy
+        denies, is refused rather than run unapproved: ``probe_requires_approval`` when the capability is registered
+        ``approval_required`` or the mission's policy (its ``MissionPolicy``, else its ``approval:`` constraints:
+        ``approval:all``, ``approval:cap:<name>``) gates it as a read-only action; ``probe_denied_by_policy`` when that policy
+        denies it. None when nothing gates it."""
+        from .policy import NodeContext, from_constraints  # noqa: PLC0415
+        if getattr(spec, "approval_required", False):
+            return ("probe_requires_approval",
+                    f"'{spec.name}' is registered approval_required; a read-back runs without a person, so it is not invoked")
+        pol = getattr(m, "policy", None)
+        if pol is None:
+            constraints = [c for c in (getattr(m, "constraints", None) or []) if isinstance(c, str) and c.startswith("approval:")]
+            pol = from_constraints(constraints) if constraints else None
+        if pol is None:
+            return None
+        outcome = pol.evaluate(NodeContext(capability=spec.name, side_effecting=False, reversible=True))
+        if outcome.blocked:
+            return "probe_denied_by_policy", f"the mission's policy {outcome.policy_ref} denies '{spec.name}' ({outcome.matched_rule})"
+        if outcome.gated:
+            return ("probe_requires_approval", f"the mission's policy {outcome.policy_ref} requires approval for '{spec.name}' "
+                                               f"({outcome.matched_rule}); a read-back runs without a person, so it is not invoked")
+        return None
 
     def _registered_undo(self, capability: str) -> "str | None":
         spec = self.registry.get(capability)
@@ -1345,12 +1385,12 @@ class MissionRuntime:
         self._record_refusal(m, node, res, approved, phase)
         return res
 
-    def _recorded_grants(self, mission_id: str) -> "list[str] | None":
+    def _recorded_grants(self, mission_id: str, events: "list | None" = None) -> "list[str] | None":
         """The grants this mission was created with, as its log records them (``MissionCreated``, or ``GrantsRestored``
         for a log that predates grant recording), with every audited ``PolicyChanged`` folded in. None when the log
         records none. The in-memory ``Mission.policy_refs`` is never the source: changing that list cannot widen what runs."""
         grants: "list[str] | None" = None
-        for e in self.store.for_mission(mission_id):
+        for e in (self.store.for_mission(mission_id) if events is None else events):
             grants = _fold_grants(grants, e)
         return grants
 
@@ -1362,7 +1402,7 @@ class MissionRuntime:
         if recorded is None:
             return None
         live = set(m.policy_refs or [])
-        return [g for g in recorded if g in live]
+        return list(dict.fromkeys(g for g in recorded if g in live))     # each grant once: a snapshot never repeats one
 
     def _grant_refusal(self, m: Mission, node, *, grants_at_dispatch: "list[str] | None" = None,
                        also_bound: frozenset = frozenset()):
@@ -1380,22 +1420,23 @@ class MissionRuntime:
         if cap is None:
             return Decision(Verdict.DENY, "grant_unresolved",
                             f"capability {node.capability!r} is not registered: no grant can authorise it")
-        stored = self._recorded_grants(m.id) if grants_at_dispatch is None else list(grants_at_dispatch)
+        events = list(self.store.for_mission(m.id))      # read once: every recorded fact below comes from this one read
+        stored = self._recorded_grants(m.id, events) if grants_at_dispatch is None else list(grants_at_dispatch)
         if stored is None:
             return Decision(Verdict.DENY, "no_grants",
                             "the mission's log records no grants: nothing it could run was ever granted")
-        only = self._recorded_capabilities(m.id)
+        only = self._recorded_capabilities(m.id, events)
         for source, names in (("recorded", only), ("live", list(m.allowed_capabilities or []) or None)):
             if names is not None and node.capability not in names:
                 return Decision(Verdict.DENY, "capability_not_allowed",
                                 f"capability {node.capability!r} is not in the mission's {source} allowed_capabilities")
-        bound = self._bound_capabilities(m)
+        bound = self._bound_capabilities(m, events)
         if bound is not None and node.capability not in bound | also_bound:
             # a bound mission runs its bound capability (and that capability's declared undo) and nothing else, forks included
             return Decision(Verdict.DENY, "capability_not_allowed",
                             f"capability {node.capability!r} is not the capability this mission is bound to ({sorted(bound)})")
         live = list(m.policy_refs or []) if grants_at_dispatch is None else stored
-        created = next((e for e in self.store.for_mission(m.id) if e.type == "MissionCreated"), None)
+        created = next((e for e in events if e.type == "MissionCreated"), None)
         body = (created.payload.get("policy_body") if created is not None else None) or {}
         try:
             policy_sets = (("recorded MissionPolicy", self._policy_grants(body)),
@@ -1513,8 +1554,8 @@ class MissionRuntime:
             raise InvalidGrants(f"unknown capability name(s) in allowed_capabilities: {unknown}")
         return out
 
-    def _recorded_capabilities(self, mission_id: str) -> "list[str] | None":
-        created = next((e for e in self.store.for_mission(mission_id) if e.type == "MissionCreated"), None)
+    def _recorded_capabilities(self, mission_id: str, events: "list | None" = None) -> "list[str] | None":
+        created = next((e for e in (self.store.for_mission(mission_id) if events is None else events) if e.type == "MissionCreated"), None)
         rec = created.payload.get("allowed_capabilities") if created is not None else None
         return list(rec) if isinstance(rec, list) and rec else None
 

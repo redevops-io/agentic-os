@@ -132,17 +132,20 @@ def test_strict_flag_refuses_a_dangling_undo_plan(monkeypatch):
     assert m.state == MissionState.FAILED and "NodeDispatched" not in _types(rt, m)
 
 
-def test_unregistered_undo_target_gets_warning_and_never_the_marker():
+def test_unregistered_undo_target_gets_warning_and_a_recorded_refusal_never_an_invocation():
     box, h = _calls()
     specs = [_spec("res.reserve", "reserved", side_effecting=True, undo="res.ghost"),
              _spec("crm.finish", "finished", side_effecting=True, irreversible=True)]
     rt, m = _rt(specs, {"res.reserve": lambda i: {"reserved": True, "executed": True}, "crm.finish": _boom,
                         "res.ghost": h}, ["reserved", "finished"])
     t = _types(rt, m)
-    assert "CompensationUndeclaredTarget" in t and "CompensationFailed" in t
+    assert "CompensationUndeclaredTarget" in t and "CompensationDenied" in t and "CompensationRequested" not in t
     assert box["n"] == 0                                       # the unregistered target was never invoked
     assert m.state == MissionState.COMPENSATION_FAILED
-    assert "undo_not_registered" in str(rt.explain(m.id)["compensation_remaining"])
+    refused = [e.payload for e in rt.store.for_mission(m.id) if e.type == "ExecutionAuthorityRefused"]
+    assert [(r["phase"], r["rule"], r["capability"]) for r in refused] == [("compensate", "undo_unregistered", "res.ghost")]
+    assert "undo_unregistered" in str(rt.explain(m.id)["compensation"]["compensation_denied"])
+    assert [i["kind"] for i in attention_items(rt, m.id)] == ["compensation_denied"]          # left to a person
 
 
 # ── B2: self-compensation / cycles / contradictory declarations ───────────────────────────────────────────────

@@ -107,7 +107,7 @@ Per node, append-only (each payload carries `node_id`, `capability`, `undo`, `id
 | Event | Extra payload |
 |---|---|
 | `CompensationRequested` | `attempt`, `policy`, `reversibility` (idempotency key is `{key}:undo:{attempt}`) |
-| `CompensationUndeclaredTarget` | warning: the declared undo is not a registered capability (it never receives the marker) |
+| `CompensationUndeclaredTarget` | warning: the declared undo is not a registered capability (it is never invoked; the refusal is `undo_unregistered`) |
 | `CompensationApprovalRequired` | parked: `inputs_sha256`, `undo_inputs` (exact inputs shown to the approver) |
 | `CompensationApproved` | `approver`, `reason`, `attempt`, `undo`, `inputs_sha256`, `at`, `exp` |
 | `CompensationAcknowledged` | `actor`, `reason`, `at` (a human accepts that the forward effect remains) |
@@ -151,7 +151,8 @@ with `_node = {node}:undo` so a signed token is bound to the compensation, never
   marker `own_approval: true`. An approval is single-attempt: a retry needs a new approval.
 * An undo that is not the registry's declaration is refused at **plan time** (`MissionBlocked{reason:
   compensation_undeclared}`) and again at run time (`undo_not_registered`). An undo that names a capability nobody
-  registered ("dangling") gets a `CompensationUndeclaredTarget` warning and is never invoked with the marker; after
+  registered ("dangling") gets a `CompensationUndeclaredTarget` warning and is never invoked: the runner refuses it
+  (`undo_unregistered`, recorded as `ExecutionAuthorityRefused` and `CompensationDenied`) and leaves it to a person; after
   the sunset date **2027-01-01** (`STRICT_UNDO_SUNSET`; env `AGENTIC_OS_STRICT_UNDO_TARGETS=1/0` overrides) such a
   plan is refused at plan time. Kernel fleets still declaring dangling undos (`content.retract`,
   `crm.retract_opportunity`, `crm.delete_activity`, `revenue.retract_followup`) sit on a shrink-only allowlist.

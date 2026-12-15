@@ -206,8 +206,9 @@ def _fail_reason(out: Any) -> str:
     return why if failed else ""
 
 
-def _verify(rt, m, node, spec, forward_result, undo_result, attempt) -> "tuple[bool | None, str, str]":
-    """-> (verified, method, detail). Only a declared read-back that returns an explicit ``verified: true``
+def _verify(rt, m, node, spec, forward_result, undo_result, attempt, final: "dict | None" = None) -> "tuple[bool | None, str, str]":
+    """-> (verified, method, detail). ``final``, when given, receives ``rule`` if the read-back was refused for a reason nothing
+    can cure for this step (``runtime.PROBE_FINAL_RULES``): a retry would only send the undo again. Only a declared read-back that returns an explicit ``verified: true``
     PLUS the observed state (``observed``/``digest``) verifies. Anything else is unverified/failed. A bare
     operator ack of the undo is NOT verification. Verify capabilities are trusted code owned by the same
     operator as the forward capability; a handler that lies cannot be detected generically.
@@ -223,6 +224,7 @@ def _verify(rt, m, node, spec, forward_result, undo_result, attempt) -> "tuple[b
     # a refusal is recorded (ExecutionAuthorityRefused, phase verify) and is never read as verified
     refusal = rt._probe_refusal(m, node, cs.verify, "verify")
     if refusal is not None:
+        _mark_final(final, refusal)
         return False, "readback", f"verify '{cs.verify}' refused ({refusal.rule}): {refusal.reason}"
     vcap = rt.registry.get(cs.verify)
     try:
@@ -243,8 +245,20 @@ def _verify(rt, m, node, spec, forward_result, undo_result, attempt) -> "tuple[b
     return True, "readback", ""
 
 
-def _check_preconditions(rt, m, node, spec, forward_result, attempt, phase) -> str:
-    """'' when the declared ``compensation.preconditions`` read-back says reversing is safe NOW, else why not.
+def _mark_final(final: "dict | None", refusal) -> None:
+    from .runtime import PROBE_FINAL_RULES  # noqa: PLC0415
+    if final is not None and refusal.rule in PROBE_FINAL_RULES:
+        final["rule"] = refusal.rule
+
+
+def _final_note(final: dict) -> dict:
+    """The payload fields that mark a compensation failure or skip no retry can cure (see ``intervene``)."""
+    return {"final": final["rule"]} if final.get("rule") else {}
+
+
+def _check_preconditions(rt, m, node, spec, forward_result, attempt, phase, final: "dict | None" = None) -> str:
+    """'' when the declared ``compensation.preconditions`` read-back says reversing is safe NOW, else why not. ``final`` as
+    for ``_verify``.
     Fail closed: an unregistered / side-effecting / raising / unstaged / non-explicit check is "not safe". A
     capability that declares no precondition is not evaluated here (``full_declaration_problems`` demands one
     of every compensatable action an owner wants guarded)."""
@@ -254,6 +268,7 @@ def _check_preconditions(rt, m, node, spec, forward_result, attempt, phase) -> s
     # the same check as a verify read-back (phase preconditions); a refusal is recorded and the effect is retained
     refusal = rt._probe_refusal(m, node, cs.preconditions, "preconditions")
     if refusal is not None:
+        _mark_final(final, refusal)
         return f"precondition_unevaluable: '{cs.preconditions}' refused ({refusal.rule}): {refusal.reason}"
     pcap = rt.registry.get(cs.preconditions)
     client = rt._executor_for(m).client
@@ -376,22 +391,26 @@ def _compensate_node_body(rt, m, node, policy, forward_caps, authorizer, claim) 
         return
     if st and st.get("uncertain") and not _retry_asked(store.for_mission(m.id), node.id):
         return                                               # only a person's explicit retry sends an uncertain undo again
-    if st and st["status"] in ("failed", "skipped") and st["attempts"] >= C.max_attempts():
-        return                                               # exhausted: only a human acknowledge clears it
+    if st and st["status"] in ("failed", "skipped") and (st["attempts"] >= C.max_attempts() or st.get("final")):
+        return                                               # exhausted, or a read-back nothing can cure: only a human acknowledge clears it
     if pending_approval and not st.get("approval"):
         return                                               # parked, still waiting for the human
     rt._require_log_integrity(m.id, f"compensating {node.capability}")       # again, just before this step's undo
     # Compensation is its own authority, read NOW (not inherited from the forward step): denied means nothing runs, and the
     # denial and the effect that therefore remains are on the record. Nobody's retry or approval replaces it.
     approved = bool(pending_approval and st.get("approval"))
-    if rt.registry.get(node.undo) is not None:
-        # the undo is a side effect: it may use only the authority its forward step was dispatched under (the grants recorded
-        # with that dispatch), held to allowed_capabilities, the binding and the approval gates read now (_undo_refusal).
-        # (An undo naming no registered capability is never invoked at all: CompensationUndeclaredTarget, below.)
-        refusal = rt._undo_refusal(m, node)
-        if refusal is not None:
-            _deny(store, m, node, st, refusal)
-            return
+    # the undo is a side effect: it may use only the authority its forward step was dispatched under (the grants recorded
+    # with that dispatch), held to allowed_capabilities, the binding and the approval gates read now (_undo_refusal). An undo
+    # naming no registered capability is never invoked: refused (undo_unregistered), recorded, and left to a person.
+    refusal = rt._undo_refusal(m, node)
+    if refusal is not None:
+        if refusal.rule == "undo_unregistered":
+            store.append(C.EV_UNDECLARED_TARGET, m.id, {
+                "node_id": node.id, "capability": node.capability, "undo": node.undo,
+                "warning": f"declared undo '{node.undo}' is not a registered capability; it is never invoked "
+                           "(see docs/COMPENSATION.md)"})
+        _deny(store, m, node, st, refusal)
+        return
     decision, basis = rt._compensation_authority(m, node, authorizer, approved=approved)
     if not decision.allowed:
         _deny(store, m, node, st, decision)
@@ -419,15 +438,12 @@ def _compensate_node_body(rt, m, node, policy, forward_caps, authorizer, claim) 
         if not resumed:
             store.append(C.EV_REQUESTED, m.id, {**base, "policy": policy.value, "sequenced": True,
                                                 "reversibility": C.Reversibility.REVERSIBLE_EXPLICIT.value})
-        if rt.registry.get(node.undo) is None:
-            store.append(C.EV_UNDECLARED_TARGET, m.id, {
-                **base, "warning": f"declared undo '{node.undo}' is not a registered capability; it will not "
-                                   "receive the compensation marker (sunset: see docs/COMPENSATION.md)"})
         if node.undo != node.capability and node.undo not in forward_caps:
             # evaluate the declared compensation against CURRENT conditions BEFORE asking anyone to approve it
-            why = _check_preconditions(rt, m, node, spec, ev.get("result"), attempt, "plan")
+            final: dict = {}
+            why = _check_preconditions(rt, m, node, spec, ev.get("result"), attempt, "plan", final)
             if why:
-                store.append(C.EV_SKIPPED, m.id, {**base, "reason": why})
+                store.append(C.EV_SKIPPED, m.id, {**base, "reason": why, **_final_note(final)})
                 return                                       # NOT executed: the effect is retained and reported
         if requires and ev.get("executed") and node.undo != node.capability and node.undo not in forward_caps:
             inputs = C.undo_inputs(node, m.id, ev.get("result"))
@@ -441,9 +457,10 @@ def _compensate_node_body(rt, m, node, policy, forward_caps, authorizer, claim) 
     approval = st.get("approval") if pending_approval else None
     if pending_approval and node.undo not in forward_caps:
         # the world may have changed while the approval was pending: re-check right before executing
-        why = _check_preconditions(rt, m, node, spec, ev.get("result"), attempt, "exec")
+        final = {}
+        why = _check_preconditions(rt, m, node, spec, ev.get("result"), attempt, "exec", final)
         if why:
-            store.append(C.EV_SKIPPED, m.id, {**base, "reason": why})
+            store.append(C.EV_SKIPPED, m.id, {**base, "reason": why, **_final_note(final)})
             return
     registered = rt._registered_undo(node.capability)
     lease_id = ""
@@ -491,12 +508,13 @@ def _compensate_node_body(rt, m, node, policy, forward_caps, authorizer, claim) 
             out, reason = {"undo_error": str(e)}, f"undo raised: {e}"
         reason = reason or _fail_reason(out)
         not_applied = isinstance(out, dict) and out.get("not_applied") is True     # the operator says the undo changed nothing
+    final = {}
     sent_nothing = not_applied or (isinstance(out, dict) and (bool(out.get("compensation_skipped")) or is_staged(out)))
     if not reason:
         store.append(C.EV_EXECUTED, m.id, {**base, "receipt": C.receipt_for(node.id, node.undo, key, out),
                                            "result": out})
         _close_reservation(rt, lease_id, "executed")          # recorded first, settled second
-        verified, method, detail = _verify(rt, m, node, spec, ev.get("result"), out, attempt)
+        verified, method, detail = _verify(rt, m, node, spec, ev.get("result"), out, attempt, final)
         if verified is True:
             store.append(C.EV_VERIFIED, m.id, {**base, "method": method})
             store.append("NodeCompensated", m.id, {"node_id": node.id, "undo": node.undo, "result": out,
@@ -505,7 +523,7 @@ def _compensate_node_body(rt, m, node, policy, forward_caps, authorizer, claim) 
         if verified is None:
             return                                           # executed, UNVERIFIED: not reported as compensated
         reason = f"verification_failed: {detail}"
-    store.append(C.EV_FAILED, m.id, {**base, "reason": reason, "result": out})
+    store.append(C.EV_FAILED, m.id, {**base, "reason": reason, "result": out, **_final_note(final)})
     _close_reservation(rt, lease_id, "not_sent" if sent_nothing else "unknown")      # no-op once settled
     # legacy event kept: explain()/needs-you/old consumers read it
     store.append("NodeCompensationFailed", m.id, {"node_id": node.id, "undo": node.undo, "reason": reason,
@@ -971,6 +989,11 @@ class InterventionError(ValueError):
     """Wrong state / unknown node / nothing to do. Routes map this to 409/404."""
 
 
+_FINAL_RETRY = ("the compensation of {node} cannot be retried: its read-back was refused ({rule}) under the authority recorded "
+                "with the step's dispatch, the recorded allowed_capabilities or the binding, none of which a retry can change "
+                "(a retry would only send the undo again); acknowledge it instead")
+
+
 def intervene(rt, m, action: str, *, actor: str, reason: str = "", node_id: str | None = None, identity: "dict | None" = None,
               authorizer=None, may_refund: bool = False) -> None:
     who = {k: v for k, v in (identity or {}).items() if k != "approver"}      # principal record / authenticated flag of the operator
@@ -978,8 +1001,14 @@ def intervene(rt, m, action: str, *, actor: str, reason: str = "", node_id: str 
     plan = rt._plans[m.id]
     now = time.time()
     if action == "retry":
+        final = {n: v["final"] for n, v in folded.items() if v["status"] in ("failed", "skipped") and v.get("final")
+                 and (node_id is None or n == node_id)}
+        if node_id is not None and node_id in final:
+            raise InterventionError(_FINAL_RETRY.format(node=node_id, rule=final[node_id]))
         retryable = [n for n, v in folded.items() if v["status"] in ("failed", "skipped", "denied")
-                     and v["attempts"] < C.max_attempts() and (node_id is None or n == node_id)]
+                     and v["attempts"] < C.max_attempts() and n not in final and (node_id is None or n == node_id)]
+        if not retryable and final:
+            raise InterventionError("; ".join(_FINAL_RETRY.format(node=n, rule=r) for n, r in sorted(final.items())))
         if not retryable:
             raise InterventionError("no failed compensation is retryable (none failed, or max attempts reached: "
                                     "acknowledge instead)")
@@ -1066,7 +1095,7 @@ def attention_items(rt, mission_id: str) -> list[dict]:
                           "why": "the process stopped around the undo; a retry or an acknowledge records what happened first",
                           "decisions": ["retry_compensation", "acknowledge"]})
         elif v["status"] == "failed":
-            exhausted = v["attempts"] >= C.max_attempts()
+            exhausted = v["attempts"] >= C.max_attempts() or bool(v.get("final"))      # final: a retry cannot cure it
             items.append({**base, "kind": "compensation_failed", "title": f"Compensation failed: {v.get('undo')}",
                           "why": v.get("reason", ""), "attempts": v["attempts"],
                           "decisions": ["acknowledge"] if exhausted else ["retry_compensation", "acknowledge"]})
@@ -1076,7 +1105,8 @@ def attention_items(rt, mission_id: str) -> list[dict]:
                           "decisions": ["retry_compensation", "acknowledge"]})
         elif v["status"] == "skipped":
             items.append({**base, "kind": "compensation_skipped", "title": f"Compensation not safe now: {v.get('undo')}",
-                          "why": v.get("reason", ""), "decisions": ["retry_compensation", "acknowledge"]})
+                          "why": v.get("reason", ""),
+                          "decisions": ["acknowledge"] if v.get("final") else ["retry_compensation", "acknowledge"]})
         elif v["status"] == "executed_unverified":
             items.append({**base, "kind": "compensation_unverified", "title": f"Verify compensation: {v.get('undo')}",
                           "why": "the compensating action ran but nothing proved the effect is gone",

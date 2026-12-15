@@ -730,6 +730,7 @@ def test_an_uncommitted_undo_s_verify_read_back_outside_its_dispatch_grants_is_r
     assert refused and refused[0]["rule"] == "grant_denied"
     failed = [e.payload for e in evs if e.type == "CompensationFailed" and e.payload.get("capability") == "aosdd.erpnext.quotation_draft"]
     assert failed and "verification_failed: verify 'aosdd.erpnext.quotation_absent' refused (grant_denied)" in failed[0]["reason"]
+    assert failed[0]["final"] == "grant_denied"                                          # a retry cannot cure it: acknowledge only
     assert not [e for e in evs if e.type in ("CompensationVerified", "NodeCompensated")]
 
 def test_partial_compensation_is_reported_as_partial_never_as_rolled_back(env):

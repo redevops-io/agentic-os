@@ -91,11 +91,29 @@ step must list the undo capability too.
 read-only (not side-effecting; no undo, no `compensation` declaration, not `irreversible` or `mission_owned_temporary`;
 concurrency mode neither `side_effecting` nor `exclusive`) and is covered by the grants recorded with the forward step's
 dispatch, `allowed_capabilities` and the binding (a bound step's own read-backs belong to its binding), as for the undo.
+A read-back runs without a person, so one that would need an approval is not run unapproved: a probe registered
+`approval_required`, or one the mission's policy gates (its `MissionPolicy`, else `approval:all` or
+`approval:cap:<name>` in its constraints), is refused (`probe_requires_approval`), and one that policy denies is refused
+(`probe_denied_by_policy`). Like any capability, a read-back that declares no permission requires `capability:<name>`.
 Otherwise nothing is invoked, and the refusal is recorded as `ExecutionAuthorityRefused` with phase `verify` or
-`preconditions` and rule `probe_unregistered`, `probe_not_read_only`, or the grant rule that refused it (`grant_denied`,
-`capability_not_allowed`, `undo_grants_unrecorded`, ...). A refused verify is never read as verified: the compensation is
-recorded as failed (`verification_failed`) and a person sees it. A refused precondition retains the effect
-(`CompensationSkipped`, `precondition_unevaluable`). A mission that lists `allowed_capabilities` must list its read-backs too.
+`preconditions` and rule `probe_unregistered`, `probe_not_read_only`, `probe_requires_approval`, `probe_denied_by_policy`,
+or the grant rule that refused it (`grant_denied`, `capability_not_allowed`, `undo_grants_unrecorded`, ...). A refused
+verify is never read as verified: the compensation is recorded as failed (`verification_failed`) and a person sees it. A
+refused precondition retains the effect (`CompensationSkipped`, `precondition_unevaluable`). A mission that lists
+`allowed_capabilities` must list its read-backs too.
+
+A refusal under the grants recorded with the step's dispatch, the recorded `allowed_capabilities` or the binding (rules
+`grant_denied`, `capability_not_allowed`, `no_grants`, `undo_never_dispatched`, `undo_grants_unrecorded`,
+`undo_grants_malformed`) cannot be cured for that step: none of these can change after the dispatch, so granting the
+permission later helps only steps dispatched afterwards. The failure or skip is marked `final` with that rule, a person is
+offered only to acknowledge it, a retry is refused with that reason (it would only send the undo again), and the saga does
+not attempt it again on its own. A refusal for the read-back's registration (`probe_unregistered`, `probe_not_read_only`,
+`probe_requires_approval`) depends on the registry, which a deployment can change, so a retry stays on offer.
+
+A dispatch snapshot must be a list of distinct, non-empty permission names; the runtime records each grant once, and a
+snapshot that is not a list, names an empty grant or names one twice is refused (`undo_grants_malformed`). An undo that
+names no registered capability is never invoked: it is refused (`undo_unregistered`, phase `compensate`), recorded with a
+`CompensationUndeclaredTarget` warning, and left to a person (`compensation_denied`).
 
 **Bound missions and forks.** A mission created with `bind_selected` (a launcher-selected capability) may use its bound
 capability and that capability's declared undo, and nothing else. This holds for its forks too, whatever its grants cover. A

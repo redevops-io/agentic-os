@@ -372,8 +372,10 @@ class AosddMissionRuntime(MissionRuntime):
             from types import SimpleNamespace  # noqa: PLC0415
             refusal = self._probe_refusal(m, SimpleNamespace(id=node.id, capability=node.capability), VERIFY[node.capability], "verify")
             if refusal is not None:                           # the base's read-back check: recorded, and never read as verified
+                from agentic_os.mission.runtime import PROBE_FINAL_RULES  # noqa: PLC0415
                 self.store.append(C.EV_FAILED, m.id, {**base, "reason": f"verification_failed: verify '{VERIFY[node.capability]}' refused "
-                                                                     f"({refusal.rule}): {refusal.reason}", "result": None})
+                                                                     f"({refusal.rule}): {refusal.reason}", "result": None,
+                                                      **({"final": refusal.rule} if refusal.rule in PROBE_FINAL_RULES else {})})
                 return
             ver = self.client.invoke(node.operator, VERIFY[node.capability], {"result": row["result"], "_mission": m.id}, key + ":verify")
             if ver.get("verified") is True:
