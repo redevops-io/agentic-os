@@ -1,5 +1,11 @@
 # Microsoft Store path: packaging options, policy, conflicts (DRAFT, preparation only)
 
+Status update 2026-12-10: a Partner Center account exists. Two S-A packages, 99975916 (x64) and 79577958 (arm64), point at the
+signed 0.1.10 MSIs at fixed, non-redirecting HTTPS URLs (Cloudflare R2, `0.1.10/windows-x64/` and
+`0.1.10/windows-arm64-store-track-separate/`; uploaded and re-downloaded with sha256 checks). Microsoft's package validation and
+certification were pending on that date, so the app is not in the Store yet. The direct-download desktop release `r0prime-v0.1.11`
+is the current release (GitHub Latest). The text below the next paragraph is the 2026-11-19 state.
+
 Status: UPDATED 2026-11-19. S-A engineering readiness (offline WebView2, silent install/uninstall, publisher metadata) was
 verified for real on GitHub Actions windows-2022 runners by commit `fc254a34` (2026-11-16, PR #664) - see section 2 and section
 7. Real Authenticode signing (Azure Trusted Signing) of the S-A installers has also since run for real, repeatedly, via

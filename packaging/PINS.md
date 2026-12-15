@@ -207,6 +207,66 @@ Tests:
 * **The sidecar does not depend on where the build interpreter is installed.** `packaging/tools/normalise_sysconfigdata.py` (called from the spec) replaces the interpreter prefix inside `_sysconfigdata__<platform>`. Test: `tests/test_sidecar_sysconfigdata_normalised.py`.
 * **A bad `PROJECTS_DRILLDOWN_*` configuration prints one line.** `agentic_os/projects_entry.py` is the entry of `serve` and `agentic-os-projects`. Test: `tests/test_projects_entry_refusal.py`.
 
+## context-runtime v0.7.3: off-policy estimates and decision logging (2026-12-12)
+
+context-runtime moves to **v0.7.3** (tag object `e76d480c`, commit `817f9a4a`). It is v0.7.2 with two changes in the online plan
+selector:
+- off-policy estimates use only rows whose logged probability can be trusted, and `OutcomeEvent.p` is `None` when it is not known
+  (context-runtime #130);
+- decision logging for the selector, off by default (#129).
+
+Choices are unchanged, and the learning selector and decision logging both stay off unless configured; nothing here turns either on.
+`context_runtime.contracts`, which the sidecar ships, is unchanged. Its dependencies are unchanged, so `uv.lock` and
+`integrations/voice-pipecat/uv.lock` change only the version and the source line.
+
+PX-5 (a) is amended with the owner's approval of 2026-12-12: the `redevops-projects` image entry's member path moves from
+`context_runtime-0.7.1.dist-info` to `context_runtime-0.7.3.dist-info`. The licence file is byte for byte the one PX-5 pins (same sha256,
+size, offset, length and paragraph sha256), and nothing else in the pin changes, including its review date. This supersedes the 0.7.2
+request, which was never applied. PX-5 (b), the seven desktop 0.1.10 notices files, is unchanged: a new desktop candidate is reviewed when
+it is built. The D-A4 public baseline stays the measurement taken at v0.7.1.
+
+## INTERIM: redevops-connectors d6c7fb6d and context-runtime c72dc90a (2026-12-12)
+
+Two commit pins, marked `unreleased` in `git-pins.json` (as runtime-contracts #55 and context-runtime #117 were on 2026-12-08): `verify-pins.py`
+prints a WARNING for each, and with `RELEASE_PINS=1` it refuses them, so no release can carry them. No tag was created for them (tagging a
+release is a separate decision); both move to the tags that carry them before any release or installer.
+
+* **redevops-connectors `d6c7fb6dcf73005f21e48b7ad3e37765e915e499`**, main after #29 (was v0.1.1, tag object `04d39844`, commit `4358493c`): the Stripe
+  payout reads and the QuickBooks, Shopify, Xero and HubSpot deal-to-cash adapters. main still reports version **0.1.0** (v0.1.1 is v0.1.0 plus the
+  licence files and is not an ancestor of main), so the locked version goes back from 0.1.1 to 0.1.0; nothing in this repository requires 0.1.1. main
+  carries its own licence files (LICENSE.md is worded differently from v0.1.1's), so the D-LIC-2 statement made for v0.1.1 is to be re-checked at the tag
+  that replaces this pin. No dependencies (stdlib-only core).
+* **context-runtime `c72dc90aebe418770872a202e9b01a58f64f6213`**, main after #134 (was v0.7.3, tag object `e76d480c`, commit `817f9a4a`, pinned on main by #1117): the provider
+  data-use enforcement (`context_runtime.policy.data_use` and `data_use_guard`: model egress, learning and chat-memory gates) and the governed MCP
+  client hooks that `agentic_os/integrations/business/data_use.py` and the governed MCP bridge call. It reports version **0.7.3** like the `v0.7.3` tag, but that tag
+  (commit `817f9a4a`) is an earlier commit without this work, so the pin is the commit, not the tag. Dependencies unchanged (pyyaml; agent-harness
+  only through the `agents` extra), so `uv.lock` and `integrations/voice-pipecat/uv.lock` change only versions and source lines. The licence file is
+  unchanged from v0.7.3, and the version string is the one PX-5 (a) was amended for (`context_runtime-0.7.3.dist-info`, see the v0.7.3 section).
+
+**Update (HubSpot user-level authorization):** the redevops-connectors pin moves from `d6c7fb6d` to `1c1d01f6f868bd9d9b74dd8c9940a4d61c034e29`, the merge commit of
+redevops-connectors PR #30 (main after #29 plus the HubSpot user-level OAuth client and its stateful fake: `providers/hubspot_auth.py`, `hubspot_fake.py`).
+It is an interim commit pin (immutable full SHA, merged to connectors main), replaced by a release tag before any release. Stdlib-only, so `uv.lock` and `integrations/voice-pipecat/uv.lock` change
+only the rev strings (`uv lock --check` verifies).
+
+`packaging/tools/build_git_wheels.py` clones by tag, so it refuses an `unreleased` pin (empty tag): an interim pin cannot go through the native
+wheelhouse build, which is the intended effect. The data-use engine file `agentic_os/integrations/business/data_use.py` is a byte-identical copy of
+`context_runtime/policy/data_use.py` pinned by sha256; `.gitattributes` marks it `-text` so a Windows checkout (core.autocrlf) cannot change its bytes.
+
+## context-runtime v0.7.2: the online selector's logged probabilities (2026-12-11)
+
+context-runtime moves to **v0.7.2** (tag object `fc873d14`, commit `12075261`). It is v0.7.1 with one fix in the online plan selector
+(context-runtime #126): `BanditOptimizer` now logs the probability with which it actually served each plan (1-ε for the greedy plan,
+ε/(m-1) for each other eligible plan, summed per arm), and the learning kill switch stops its exploration as well as its learning. Choices
+are unchanged and the learning selector stays off by default; `context_runtime.contracts`, which the sidecar ships, is unchanged. Its
+dependencies are unchanged, so `uv.lock` and `integrations/voice-pipecat/uv.lock` change only the version and the source line.
+
+The licence file is byte for byte the one PX-5 pins (same sha256, size and paragraph), but PX-5 names context-runtime v0.7.1: (a) by the
+image member path `context_runtime-0.7.1.dist-info/licenses/LICENSE.md`, (b) by the seven frozen desktop 0.1.10 notices files. Its own
+review clause is triggered by this pin. Before the next `redevops-projects` image or desktop installer is published, the exception for
+v0.7.2 (the same file and paragraph under `context_runtime-0.7.2.dist-info`, and the new build's notices files) needs the owner's
+approval like PX-5; nothing in `scripts/release/privacy_scan.py` is changed here. The D-A4 public baseline stays the measurement taken
+at v0.7.1.
+
 ## context-runtime v0.7.1: agent-harness is not a shipped dependency (2026-12-08)
 
 context-runtime moves to **v0.7.1** (tag object `0ed4c5c0`, commit `a5169ba8`). It is v0.7.0 with agent-harness moved from its base

@@ -33,6 +33,47 @@ CREDS = {
 cred_hits = []
 hits, other, errors, stats = [], {}, [], {"scanned": 0, "bytes": 0, "containers": {}}
 
+# The owner-approved EXACT PINS of the publication gate (scripts/release/privacy_scan.py, "EXACT PINS": PX-3, the authorship paragraph of this
+# repository's own LICENSE.md, and PX-5 (b), the context-runtime 0.7.1 licence paragraph inside the frozen desktop notices files) are read from
+# that module, never restated here: one list of pins, reviewed in one place, expiring on its PINS_REVIEW_BY. They hide those exact bytes from the
+# identity terms only, and only inside a desktop installer named on the command line; the credential shapes always read the unchanged bytes.
+_REPO = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir))
+
+
+def _release_scanner():
+    import datetime, importlib.util
+    spec = importlib.util.spec_from_file_location("redevops_release_privacy_scan", os.path.join(_REPO, "scripts", "release", "privacy_scan.py"))
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod                     # dataclasses resolve their module through sys.modules
+    spec.loader.exec_module(mod)
+    return mod, datetime.date.today() < datetime.date.fromisoformat(mod.PINS_REVIEW_BY)
+
+
+REL, PINS_CURRENT = _release_scanner()
+OWN_PASSAGE_PINNED = REL.license_passage(__import__("pathlib").Path(_REPO) / "LICENSE.md") is not None   # PX-3 holds only while LICENSE.md carries a pinned wording
+pins_applied = {}
+
+
+def identity_view(data, where):
+    """`data` as the identity terms see it: the pinned paragraphs blanked (same pins, same matching as the publication gate), nothing else."""
+    if not PINS_CURRENT or not where.split("!")[0].lower().endswith(REL.DESKTOP_INSTALLER_SUFFIXES):
+        return data
+    leaf = where.split("!")[-1].replace("\\", "/")
+    leaf = leaf[4:] if leaf.startswith(("pyi:", "pyz:")) else leaf
+    whole = leaf == REL.NOTICES_MEMBER or leaf.endswith("/" + REL.NOTICES_MEMBER)
+    spans = []
+    for pin in REL.NOTICES_FILE_PINS:                 # whole=True: the member must be the pinned file; else the pinned file's whole span must be in these bytes
+        spans += REL.pin_spans(data, pin, whole_file=whole)
+    if spans:
+        pins_applied["PX-5"] = pins_applied.get("PX-5", 0) + len(spans)
+        data = REL.blanked(data, spans)
+    if OWN_PASSAGE_PINNED:
+        stripped = REL.without_licence_passage(data)
+        if stripped is not data:
+            pins_applied["PX-3"] = pins_applied.get("PX-3", 0) + 1
+            data = stripped
+    return data
+
 
 def note(kind):
     stats["containers"][kind] = stats["containers"].get(kind, 0) + 1
@@ -41,16 +82,20 @@ def note(kind):
 def scan_bytes(data, where):
     stats["scanned"] += 1
     stats["bytes"] += len(data)
+    ident = identity_view(data, where)
     for name, rx in PATS.items():
         n = 0
         first = None
-        for m in rx.finditer(data):
+        for m in rx.finditer(ident):
             n += 1
             if first is None:
-                first = data[max(0, m.start() - 60): m.end() + 60]
+                first = ident[max(0, m.start() - 60): m.end() + 60]
         if n:
             hits.append({"where": where, "pattern": name, "count": n, "context": first.decode("latin-1")})
+    text = b"\x00" not in data
     for name, rx in CREDS.items():
+        if name == "private-key-with-body" and not text:     # as the publication gate (KEY_WITH_BODY, installers): only a TEXT member; libraries such as libgnutls embed self-test keys
+            continue
         found = [m.group(0) for m in rx.finditer(data)]
         if found:                                            # the value itself is never written out: only its digest and a short prefix
             cred_hits.append({"where": where, "kind": name, "count": len(found),
@@ -308,6 +353,7 @@ for f in FILES:
 installers_not_opened = sorted(n for n in per_file if any(str(e.get("where", "")).startswith(n) for e in errors))
 json.dump({"schema": "redevops.privacy-scan/1", "files": len(per_file), "members": stats["scanned"], "terms": len(EXTRA) + 3, "control_planted_terms_found": True,
            "findings": hits + cred_hits, "installers_not_opened": installers_not_opened,
+           "exact_pins_applied": pins_applied, "pins_review_by": REL.PINS_REVIEW_BY if PINS_CURRENT else "expired: no pin applied",
            "per_file": per_file, "hits": hits, "credential_shapes": cred_hits, "other_users_paths": other, "errors": errors, "stats": stats}, open(OUT, "w"), indent=1)
 print("members scanned: %d, bytes: %.1f GB, containers: %s" % (stats["scanned"], stats["bytes"] / 1e9, stats["containers"]))
 print("credential-shape records:", len(cred_hits), sorted({c["kind"] for c in cred_hits}))

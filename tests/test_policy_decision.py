@@ -13,6 +13,7 @@ from agentic_os.mission.runtime import MissionRuntime
 from agentic_os.mission.types import (
     CapabilityManifest, CapabilitySpec, ExecutionIntent, IntentStep, MissionState,
 )
+from tests._grants import registry_grants
 
 
 def _fleet(spec_kwargs, *, handler=None, extra=None):
@@ -42,7 +43,7 @@ def test_risky_action_gated_by_dynamic_risk():
     # combination, not irreversibility alone, crosses the threshold. No approval_required flag.
     reg, client = _fleet(dict(side_effecting=True, confidence=0.3))
     rt = MissionRuntime(reg, Executor(client), planner=_P())
-    m = rt.create_mission("act", policy_refs=["*"])
+    m = rt.create_mission("act", policy_refs=registry_grants(rt))
     rt.run(m.id)
     assert rt.repo.state(m.id) == MissionState.WAITING_HUMAN
     park = _parked(rt, m.id)
@@ -57,7 +58,7 @@ def test_risky_action_gated_by_dynamic_risk():
 def test_reversible_low_risk_runs_without_a_gate():
     reg, client = _fleet(dict(side_effecting=True, undo="op.undo"))
     rt = MissionRuntime(reg, Executor(client), planner=_P())
-    m = rt.create_mission("act", policy_refs=["*"])
+    m = rt.create_mission("act", policy_refs=registry_grants(rt))
     rt.run(m.id)
     assert m.state == MissionState.SUCCEEDED
     assert not [e for e in rt.repo.timeline(m.id) if e["type"] == "NodeParked"]
@@ -78,7 +79,7 @@ def test_regulatory_capability_is_gated():
 def test_mission_policy_forces_a_gate():
     reg, client = _fleet(dict())                              # trivial, not even side-effecting
     rt = MissionRuntime(reg, Executor(client), planner=_P())
-    m = rt.create_mission("act", policy_refs=["*"], constraints=["approval:all"])
+    m = rt.create_mission("act", policy_refs=registry_grants(rt), constraints=["approval:all"])
     rt.run(m.id)
     assert rt.repo.state(m.id) == MissionState.WAITING_HUMAN
     assert "mission_policy" in _parked(rt, m.id)["rules"]
@@ -88,7 +89,7 @@ def test_mission_policy_forces_a_gate():
 def test_mandatory_capability_still_gates():
     reg, client = _fleet(dict(approval_required=True))
     rt = MissionRuntime(reg, Executor(client), planner=_P())
-    m = rt.create_mission("act", policy_refs=["*"])
+    m = rt.create_mission("act", policy_refs=registry_grants(rt))
     rt.run(m.id)
     assert rt.repo.state(m.id) == MissionState.WAITING_HUMAN
     assert "mandatory_capability" in _parked(rt, m.id)["rules"]
@@ -102,7 +103,7 @@ def test_approval_packet_is_evidence_backed():
                          undo="op2.undo", permissions=["special:write"])
     reg, client = _fleet(dict(side_effecting=True, confidence=0.3), extra=[alt])
     rt = MissionRuntime(reg, Executor(client), planner=_P())
-    m = rt.create_mission("act", policy_refs=[])            # grants op.act (no perms), not op2
+    m = rt.create_mission("act", policy_refs=["capability:op.act"])   # grants op.act (declares no permission), not op2
     rt.run(m.id)
     pkt = _parked(rt, m.id)["approval_packet"]
     assert pkt["proposed_action"]["capability"] == "op.act"

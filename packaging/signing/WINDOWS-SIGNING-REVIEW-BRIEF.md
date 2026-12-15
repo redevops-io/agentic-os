@@ -27,7 +27,7 @@ repackaged containers, sign the containers, and qualify the result.
 | T8 | An unsigned, untimestamped or wrongly signed file passes | the verifier is called with `--require-timestamp`, the exact signer CN and BOTH EKUs (code signing and the Artifact Signing one) |
 | T9 | The signed or unsigned file is published | the owner-signed post-sign record names the signing link's sha256 AND the post-sign results' sha256; `windows-link-check` in `release-publish`; `presign_record.py manifest-check` (the release manifest names the signed hashes and no arm64 file) is NOT called by any workflow: manifest-check is run by whoever assembles the final manifest, with the command in the signing procedure |
 | T10 | Stale pins name an older candidate | placeholders in the repository; `check_freeze.py --require-frozen` runs first in every guard |
-| T11 | The arm64 Store-track build is mixed into the seven-variant release | its own record, artifacts and evidence; its Store-track assembler needs every post-sign row, each once |
+| T11 | The arm64 Store-track build is mixed into the seven-variant release | its own record, artifacts and evidence; its pre-sign record carries only the rows checkable on the unsigned prebuild (MSI platform, PE machine), the guard refuses without them; its Store-track assembler needs every post-sign row, each once, and fails the signing run otherwise; a Store upload takes only a run whose six rows passed |
 | T12 | The installed uninstaller is another product's | it is found through the product's own uninstall entry (not a search of Program Files), must sit beside the product's sidecar, its signature is verified, and it is byte for byte the file `sign-inner` signed |
 
 ## What each stage can reach
@@ -77,6 +77,8 @@ Run from the repository root (`uv run --extra dev pytest -q -p no:cacheprovider 
 | a payload that is not the signed file is refused | make `compare_msi` expect the unsigned hash | `...::test_containers_with_every_payload_replaced_by_its_signed_file_pass` and `...::test_every_way_the_repackaged_containers_can_differ_is_refused_before_signing` (14 cases) |
 | the payload inside each installer is the signed file | drop the `signed_hashes` branch of `windows_payload_compare.compare` | `...::test_a_payload_signed_by_another_signing_is_refused_even_with_the_right_digest` |
 | the arm64 Store-track needs every row | set `complete = True` | `...::test_the_store_track_needs_every_post_sign_row_and_none_missing` |
+| the arm64 pre-sign record needs its unsigned checks, passed | drop the `ARM64_PRESIGN` loop of `verify_arm64` | `test_presign_record.py::test_the_arm64_record_is_separate_from_the_seven_variant_one_and_needs_its_own_pre_sign_checks` |
+| the arm64 pre-sign checks read the real bytes | return a constant from `msi_template` or skip `pe_machine` | `...::test_the_arm64_pre_sign_checks_run_on_the_unsigned_prebuild_and_fail_on_the_wrong_platform_or_machine` |
 | the uninstaller result is produced by the job | change `--out post-sign-installed/uninstaller-result.json` | `...::test_the_installed_uninstaller_is_found_through_the_products_own_entry_and_verified` |
 | dispatch inputs reach a shell only through env | put `${{ github.event.inputs.prebuild_run_id }}` back in a `run:` | `...::test_no_workflow_expression_of_a_dispatch_input_is_pasted_into_a_shell_command` |
 | the installed uninstaller is the signed file | drop the sha256 comparison in `compare_uninstaller` | `...::test_the_installed_uninstaller_must_be_the_file_that_was_signed_and_its_signature_must_verify` |

@@ -4,9 +4,190 @@ Parallel branches inside a mission, and how unknown outcomes (plan nodes and for
 
 ## Contents
 
+- [Mission grants](#mission-grants)
 - [Mission fork/join](#mission-forkjoin) (was `MISSION_FORK_JOIN.md`)
 - [Writing a reconciliation probe](#writing-a-reconciliation-probe) (was `RECONCILIATION_PROBES.md`)
 - [Goal loop](#goal-loop)
+
+## Mission grants
+
+A mission carries `policy_refs`: the permission grants it runs under. One function, `agentic_os.mission.grants.permits`,
+decides whether those grants allow a capability, and every check calls it: stage-1 scoping (`PolicyScopedRegistry`), the
+compiler, the verifier's policy stage, the risk score, and the check made immediately before each node is dispatched.
+
+The rule:
+
+1. **A grant is an exact permission name**: letters, digits and `_ . : - /`, at most 200 characters. A pattern
+   (`crm:*`), whitespace or a non-string is invalid. Matching is exact; nothing expands.
+2. **Every capability requires at least one permission.** It requires the permissions it declares. A capability that
+   declares none requires `capability:<its name>`, a scope that names that one capability. Declaring nothing never makes
+   a capability runnable. A retroactive revoke reads requirements the same way: revoking `capability:<name>` is a
+   violation of the permissionless side effect that ran under it, and the saga compensates it.
+3. **A capability runs only when every permission it requires is granted.** No grants, an empty list, or grants that
+   do not name its permissions authorise nothing. A mission created with no grants is recorded and then blocked
+   (`MissionBlocked`, `no_permitted_plan`); no node runs.
+4. **Unknown grants are invalid.** When a mission is created, and when `change_policy` adds grants, each grant must be
+   a permission some registered capability requires (rule 2 included). Otherwise the call raises `InvalidGrants` and
+   nothing is recorded.
+5. **`*` is not a grant** unless `AGENTIC_OS_DEV_WILDCARD_GRANTS=1` is set in a source checkout outside the production
+   profile. The opt-in is for local development only. In the production profile or a packaged build
+   (`AGENTIC_OS_PACKAGED=1`: the desktop sidecar and the shipped images), setting it to any value is a startup error
+   (`MissionRuntime` raises `ProfileError` and logs it), and it is never honoured there. The desktop launcher never
+   forwards it to the sidecar: it is left out of the sidecar's environment allowlist and refused by name. It is logged when the process honours it, every dispatch it covers records
+   `WildcardGrantUsed`, and it is read again at every dispatch: turning it off stops wildcard missions that are already
+   running. `*` cannot be combined with other grants: not at creation, not by a `change_policy` grant (checked against the
+   live grants and against the recorded grants with the change folded in), and a log that records the combination is
+   refused at rehydrate and at every dispatch (`wildcard_combined`). Only the exact value `1` (no surrounding whitespace)
+   turns the opt-in on. No code path supplies `*` for a caller.
+
+**Where grants come from.** `policy_refs` is the only argument that grants anything, and `MissionRuntime.create_mission`
+admits it in the method body, so the rule holds for every caller, including a class-level call that a wrapper on one
+instance would not see. A `MissionPolicy` passed as `policy=` may list `grants`. They are validated the same way, each must
+also be named in `policy_refs`, and at execution they narrow what runs. A policy that names a grant `policy_refs` does
+not is refused (`InvalidGrants`). An empty `MissionPolicy.grants` neither adds nor narrows. `inputs`, `verified_intent`
+and `template` carry no grants, and no template has a default grant.
+
+**Entry points that create missions without caller grants.** The agent gateway's `missions.delegate_goal`, inbound
+delegation from an external agent, and Sidekick take their grants from one deployment setting each
+(`agentic_os/mission/path_grants.py`). The request never supplies grants, and a setting may never contain `*`.
+
+| Path | Setting | Side effects | Without the setting |
+|---|---|---|---|
+| gateway `missions.delegate_goal` | `AGENTIC_OS_MISSION_GRANTS_GATEWAY` | allowed, each still gated | refused: the gateway answers `mission_grants_not_configured` |
+| inbound delegation (`InboundExternalAgentBridge`) | `AGENTIC_OS_MISSION_GRANTS_INBOUND` | allowed, each still gated | refused: `MissionGrantsNotConfigured` |
+| Sidekick, a goal inferred from prose | `AGENTIC_OS_MISSION_GRANTS_SIDEKICK` | never | the read grant of a recognised goal kind (receivables `billing:read`, deployment inspection `infra:read`, deal investigation `crm:read`, support investigation `support:read`) when the registry has it; else refused, and Sidekick's reply names the setting |
+| Sidekick, a confirmed intent | grants from the server-side caller, else `AGENTIC_OS_MISSION_GRANTS_SIDEKICK_CONFIRMED` | allowed, each still gated | refused |
+
+A setting is a comma- or space-separated list of permission names, checked against the registry like any grant. On the
+read-only Sidekick path, the grants are cut to the permissions read-only capabilities require, and `allowed_capabilities`
+names exactly those capabilities, so a writer that shares a permission with a reader is not bound either. Every refusal is
+logged with the setting it needs; nothing is recorded for a refused request.
+
+**Capabilities that declare no permission.** Stage-1 scoping (`PolicyScopedRegistry`, the registry the planner sees) and
+the dispatch check apply the same rule: such a capability, side-effecting or not, is neither planned nor run unless the
+mission holds `capability:<its name>`.
+
+**Undo.** A declared undo is a side effect. If the mission may not use the undo of a planned step, the plan is refused
+before anything runs (`MissionBlocked`, `compensation_not_granted`). Each dispatch records the grants in force for it
+(`grants` on `NodeDispatched` and `BranchStarted`): the recorded grants that the live mission also holds, since a rehydrate
+may have narrowed the live grants without writing to the log. Immediately before an undo is dispatched, on every compensation trigger
+(a failure, a rejection, a retroactive revoke, a person's retry or approval, a fork branch, the AOS-DD uncommitted-effect
+path), it is checked against **the grants recorded with its forward step's dispatch**, not the grants in force now: a revoke,
+retroactive or not, does not strand the effect it revokes, and no grant added later reaches back to an earlier step's undo.
+Everything else is read at that moment: the undo must be the forward capability's own registered undo
+(`undo_not_declared`), and `allowed_capabilities`, the binding, the `MissionPolicy` grants and the approval gates apply as
+for a forward step. A step with no dispatch on record gets no undo authority (`undo_never_dispatched`). A dispatch that
+records no grants, which is every step dispatched before this rule (missions in flight at an upgrade), or records grants
+that cannot be read or that name a grant the log did not record at that point, refuses the undo (`undo_grants_unrecorded`,
+`undo_grants_malformed`). The snapshot widens nothing provided the log is trusted; the subset check is defence in depth
+against a dispatch event written by something else. When a node was dispatched again after it succeeded, the snapshot is
+that of the dispatch that produced the effect. Every refusal is recorded as
+`ExecutionAuthorityRefused` (phase `compensate`) and `CompensationDenied`; the effect remains on the record and a person
+sees a `compensation_denied` item (retry or acknowledge). A mission that lists `allowed_capabilities` and has a compensating
+step must list the undo capability too.
+
+**Compensation read-backs.** A capability's `compensation.verify` (read after the undo) and `compensation.preconditions`
+(read before it), including the AOS-DD verify read-backs, are invoked only if the probe is registered and declared
+read-only (not side-effecting; no undo, no `compensation` declaration, not `irreversible` or `mission_owned_temporary`;
+concurrency mode neither `side_effecting` nor `exclusive`) and is covered by the grants recorded with the forward step's
+dispatch, `allowed_capabilities` and the binding (a bound step's own read-backs belong to its binding), as for the undo.
+A read-back runs without a person, so one that would need an approval is not run unapproved. The decision is the forward
+gate's own (`PolicyDecisionPlane.decide`, applied to the read-back as a read-only step), so the two cannot drift: a probe
+registered `approval_required`, gated by the mission's `approval:` constraints (`approval:all`, `approval:cap:<name>`),
+or gated by its `MissionPolicy`, any of them, is refused (`probe_requires_approval`); one the policy denies is refused
+(`probe_denied_by_policy`). **The dynamic risk score is the one forward gate a read-back is exempt from:** a read-back
+that only the risk score would put before a person (for example a regulatory marker in its name or operator, or a high
+uncertainty) still runs, because it is read-only, registered as such, and held to the step's own dispatch-time grants,
+`allowed_capabilities` and binding. Like any capability, a read-back that declares no permission requires
+`capability:<name>`.
+Otherwise nothing is invoked, and the refusal is recorded as `ExecutionAuthorityRefused` with phase `verify` or
+`preconditions` and rule `probe_unregistered`, `probe_not_read_only`, `probe_requires_approval`, `probe_denied_by_policy`,
+or the grant rule that refused it (`grant_denied`, `capability_not_allowed`, `undo_grants_unrecorded`, ...). A refused
+verify is never read as verified: the compensation is recorded as failed (`verification_failed`) and a person sees it. A
+refused precondition retains the effect (`CompensationSkipped`, `precondition_unevaluable`). A mission that lists
+`allowed_capabilities` must list its read-backs too.
+
+A refusal under the grants recorded with the step's dispatch, the recorded `allowed_capabilities` or the binding (rules
+`grant_denied`, `capability_not_allowed`, `no_grants`, `undo_never_dispatched`, `undo_grants_unrecorded`,
+`undo_grants_malformed`) cannot be cured for that step: none of these can change after the dispatch, so granting the
+permission later helps only steps dispatched afterwards. The failure or skip is marked `final` with that rule, a person is
+offered only to acknowledge it, a retry is refused with that reason (it would only send the undo again), and the saga does
+not attempt it again on its own. A refusal for the read-back's registration (`probe_unregistered`, `probe_not_read_only`,
+`probe_requires_approval`) depends on the registry, which a deployment can change, so a retry stays on offer. A retry
+after the undo has executed (`CompensationExecuted`, then a failed read-back) runs **only the read-back** again, under
+the same attempt; the undo is never sent a second time. A compensation that was skipped never ran its undo, so its retry
+runs the preconditions read-back and then the undo, once. An undo itself refused under the dispatch snapshot (the rules
+above) or because it is not registered (`undo_unregistered`) is marked `final` in its `CompensationDenied` the same way:
+acknowledge only, and neither a retry nor a later saga records the refusal again.
+
+A dispatch snapshot must be a list of non-empty permission names; one that is not a list or names an empty or non-string
+grant is refused (`undo_grants_malformed`). A grant named twice is read once: kernels up to 0.8.3 could copy a repeated
+recorded grant into a snapshot, and a repeat widens nothing; the runtime now records each grant once. An undo that names
+no registered capability is never invoked: it is refused (`undo_unregistered`, phase `compensate`), recorded with a
+`CompensationUndeclaredTarget` warning, and left to a person (`compensation_denied`).
+
+**Bound missions and forks.** A mission created with `bind_selected` (a launcher-selected capability) may use its bound
+capability and that capability's declared undo, and nothing else. This holds for its forks too, whatever its grants cover. A
+fork of a mission with `allowed_capabilities` may use only that list. Fork branches are checked when the fork opens and again
+immediately before each branch is dispatched.
+
+**Enforcement at execution.** Immediately before every dispatch (serial, concurrent wave, fork/join branch, and every
+retry or resume, since each goes through `MissionRuntime._execution_refusal`) the runtime checks the node's capability
+against the grants **recorded in the mission's log**: `MissionCreated.policy_refs` (or `GrantsRestored` for a log that
+predates grant recording), with each audited `PolicyChanged` folded in. It also checks the live mission's grants, which
+can only narrow the recorded ones. An unregistered capability, missing recorded grants, or a grant that does not cover
+the capability refuses the dispatch: `ExecutionAuthorityRefused` with rule `grant_unresolved`, `no_grants` or
+`grant_denied`. The admission rule is applied again at this point, under the current registry, to the recorded grants,
+the live grants and both copies of the `MissionPolicy` grants: an unknown or malformed grant, or a policy grant the log
+does not record, refuses with `grant_invalid`. A mission that reached execution by some other path, such as a log written
+elsewhere or a registry that has changed since, is held to the same rule. The mission then fails, and no approval or authority envelope overrides the refusal. Editing the
+in-memory `Mission.policy_refs` widens nothing.
+
+**A withheld grant never rebinds a step.** When the grants withhold every registered provider of a step's outcome, the
+step fails closed (`MissionBlocked`, `no_permitted_plan`, naming the withheld provider). Discovery by the step's stated
+need is a fallback only for an outcome no registered capability declares, and it never binds a side-effecting
+capability. A step is never bound to a side-effecting provider in place of a withheld read-only one, and an explicitly
+bound step (`ExecutionIntent.bind`) runs that capability or nothing. The compiler checks this whatever Context Runtime
+resolved the binding, and the dispatch check refuses a side-effecting node that stands in for an outcome its capability
+does not declare (`binding_widened`).
+
+**What bounds a mission at execution.** The planner derives steps from the goal or template, and may plan any step whose
+capability the grants permit. `policy_refs` is therefore the authority boundary at execution, together with the optional
+`allowed_capabilities` list. A caller that wants a narrow mission under broad grants names the capabilities it may bind:
+`create_mission(..., policy_refs=[...], allowed_capabilities=["billing.create_subscription", ...])`, or the same field on
+`POST /missions`. Each name must be a registered capability. Omitting the field means no allow-list; an explicit empty list
+is refused (`InvalidGrants`, 422), never read as "everything". A step whose provider is not listed fails closed, and the
+list is recorded in `MissionCreated` and checked again at every dispatch (`capability_not_allowed`). Approval constraints
+(`approval:all`, `approval:side_effecting`, `approval:cap:<name>`) are evaluated by the policy gate immediately before
+dispatch on the serial, concurrent and fork/join paths. They are never satisfied by a standing grant.
+
+**Resume and rehydrate.** `rehydrate(..., policy_refs=...)` may narrow the recorded grants, never widen them
+(`UnrecoverableAuthority`). The recorded grants, and the recorded `MissionPolicy` grants, are admitted again under the
+restarting runtime's registry, and a grant that no longer resolves refuses the rehydrate. Grants narrowed below the sealed plan cannot reproduce it, so the rehydrate refuses. For a
+log written before grants were recorded, the grants the caller supplies are validated and recorded as `GrantsRestored`.
+
+**HTTP.** `POST /missions` with the unscoped admin credential must name `policy_refs`: an omitted, empty, malformed,
+unknown or wildcard list answers 422 and creates nothing. A tenant credential that names none gets its tenant's
+configured grants (`AGENTIC_OS_TENANT_LIMITS`) that are mission permissions. A tenant that asks for a grant its tenant
+does not hold gets 403 (such grants used to be dropped silently). A tenant with no mission grants configured gets 422.
+A tenant's `policy_refs` may also hold route permissions, which a route compares by pattern (`app_kit/route_authz.py`). An
+entry whose namespace (the part before the first `:`, `.` or `/`) is empty or holds a pattern character (`*`, `*:*`, `*.*`,
+`*a*`, `?x:read`) is ignored and logged. What remains is a pattern after a literal namespace (`app:*`), which matches that
+namespace's route permissions only and never becomes a mission grant: the default takes exact mission permissions only, and
+a request naming the pattern is refused as malformed.
+
+**Resume of a step with no recorded outcome.** Without an authority ledger, a resume is refused when a step was sent and
+has no recorded outcome (`outcome_unknown_without_ledger`). That covers side effects and also a step registered
+`side_effecting=False` that declares an undo, any `compensation` (supported, irreversible or preserve), `irreversible`,
+`mission_owned_temporary`, or a `side_effecting` / `exclusive` concurrency mode, or whose capability is no longer registered: each may have changed something, so it is never simply sent again.
+
+```sh
+curl -H "Authorization: Bearer $AGENTIC_OS_CONTROL_TOKEN" -H 'content-type: application/json' \
+  -d '{"goal":"onboard a customer","template":"onboarding","policy_refs":["billing:write","support:write","books:write","compliance:write"]}' \
+  http://127.0.0.1:8080/missions
+```
+
+`MissionRuntimeLauncher` has no default grant either: construct it with `policy_refs=[...]` or it refuses to launch.
 
 ## Mission fork/join
 

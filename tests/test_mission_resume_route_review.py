@@ -131,6 +131,19 @@ def test_a_drive_that_fails_after_sending_names_the_step_and_a_retry_does_not_se
 
 # N1: without a ledger, a read-only step with no outcome does not block the resume
 def test_without_a_ledger_a_read_only_step_with_no_outcome_does_not_block_the_resume(tmp_path, monkeypatch, tokens):
+    from agentic_os.mission.registry import CapabilityRegistry
+    from agentic_os.mission.types import CapabilityManifest, CapabilitySpec
+
+    def registry(idempotency=""):               # the step in flight reads: registered read-only, no undo, nothing irreversible
+        reg = CapabilityRegistry()
+        reg.register(CapabilityManifest("op", [
+            CapabilitySpec("op.first", "op", provides=["done1"], side_effecting=True, undo="op.undo"),
+            CapabilitySpec("op.second", "op", provides=["done2"]),
+            CapabilitySpec("op.third", "op", provides=["done3"], side_effecting=True, undo="op.undo"),
+            CapabilitySpec("op.fourth", "op", provides=["done4"], side_effecting=True, undo="op.undo"),
+            CapabilitySpec("op.undo", "op", side_effecting=True)]))
+        return reg
+    monkeypatch.setattr(nodes, "registry", registry)
     w = nodes.World(tmp_path, monkeypatch, guard=False)
     rt = w.boot("crash_before_effect")
     m = w.new_mission(rt)
@@ -138,8 +151,6 @@ def test_without_a_ledger_a_read_only_step_with_no_outcome_does_not_block_the_re
         rt.run(m.id)
     rt = w.boot()
     rt.rehydrate(m.id)
-    for n in rt._plans[m.id].graph.nodes:
-        n.side_effecting = False                          # the step in flight reads, it changes nothing
     r = client(rt).post(f"/missions/{m.id}/resume", json={"tenant": "acme"}, headers=hdr(ADMIN))
     assert r.status_code == 200 and r.json()["resume"]["state"] == "succeeded"
 

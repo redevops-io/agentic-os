@@ -194,7 +194,8 @@ class CompositeVerifier:
 
         # 2. policy — the capability's permissions still hold under the mission's grants
         granted = self.granted_of(mission)
-        pol_ok = "*" in granted or cap is None or all(p in granted for p in cap.permissions)
+        from .grants import permits  # noqa: PLC0415
+        pol_ok = permits(cap, granted)          # an unregistered capability or a missing grant fails the policy stage
         checks.append({"stage": "policy", "passed": pol_ok, "detail": "permissions still granted"})
 
         # 3. state-transition — every attached assertion holds against the result / world

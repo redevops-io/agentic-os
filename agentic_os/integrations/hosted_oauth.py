@@ -74,6 +74,11 @@ class ProviderOAuthApp:
     scopes: Tuple[str, ...]
     redirect_uri: str
     authorize_params: Dict[str, str] = field(default_factory=dict)
+    #: how the client authenticates at the token endpoint: ``post`` (credentials in the form body; the default) or
+    #: ``basic`` (HTTP Basic header; Intuit requires it).
+    client_auth: str = "post"
+    #: redirect query parameters the callback must forward to the session (QuickBooks ``realmId``).
+    forward_params: Tuple[str, ...] = ()
 
 
 #: OAuth endpoints + the client-cred env var names for the providers ReDevOps can host. Scopes
@@ -107,6 +112,19 @@ KNOWN_OAUTH: Dict[str, Dict[str, Any]] = {
         # needed for Google to return a refresh token (see the module note above)
         "authorize_params": {"access_type": "offline", "prompt": "consent"},
     },
+    "hubspot": {
+        "authorize_url": "https://app.hubspot.com/oauth/authorize",
+        # host as written in the official OAuth v3 guide (the REST API itself is api.hubapi.com)
+        "token_url": "https://api.hubspot.com/oauth/v3/token",
+        # READ-ONLY at connect: the minimum for the deal-to-cash check. Write-back (crm.objects.deals.write) is a separate consent the operator
+        # grants only when it is switched on, through a private app the customer creates (docs/connectors/hubspot-deal-to-cash.md).
+        # Kept equal to redevops_connectors.providers.hubspot.SCOPES_READ (a test asserts it). OAuthFlow space-joins the tuple.
+        "scopes": ("crm.objects.deals.read", "crm.objects.contacts.read", "crm.objects.companies.read",
+                   "crm.objects.line_items.read", "crm.objects.invoices.read"),
+        "env_id": "HUBSPOT_CLIENT_ID", "env_secret": "HUBSPOT_CLIENT_SECRET",
+        # optional scopes are dropped by HubSpot when the account lacks them: read the granted scopes from the token response
+        "authorize_params": {"optional_scope": "crm.objects.commercepayments.read crm.schemas.deals.read"},
+    },
     "microsoft": {
         "authorize_url": "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
         "token_url": "https://login.microsoftonline.com/common/oauth2/v2.0/token",
@@ -118,7 +136,31 @@ KNOWN_OAUTH: Dict[str, Dict[str, Any]] = {
         # *scope* (already in scopes above), so authorize_params need only nudge account choice.
         "authorize_params": {"prompt": "select_account"},
     },
+    "quickbooks": {
+        # Intuit: authorization-code flow; the refresh token is returned for the accounting scope with no extra
+        # authorize parameter. Two differences from the providers above: the token endpoint wants HTTP **Basic** client
+        # authentication, and the company (realm) id arrives only as ``realmId`` on the redirect, so it is forwarded.
+        "authorize_url": "https://appcenter.intuit.com/connect/oauth2",
+        "token_url": "https://oauth.platform.intuit.com/oauth2/v1/tokens/bearer",
+        "scopes": ("com.intuit.quickbooks.accounting",),
+        "env_id": "QUICKBOOKS_CLIENT_ID", "env_secret": "QUICKBOOKS_CLIENT_SECRET",
+        "client_auth": "basic", "forward_params": ("realmId",),
+    },
 }
+
+#: Redirect parameters a callback may forward, with the only shape each may take (anything else is dropped, never passed on).
+_FORWARDABLE: Dict[str, str] = {"realmId": r"^\d{1,20}$"}
+
+
+def clean_forwarded(params: Optional[Dict[str, str]]) -> Dict[str, str]:
+    """Keep only allow-listed redirect parameters whose value has the expected shape."""
+    import re
+    out: Dict[str, str] = {}
+    for k, v in (params or {}).items():
+        pat = _FORWARDABLE.get(k)
+        if pat and isinstance(v, str) and re.match(pat, v):
+            out[k] = v
+    return out
 
 
 def oauth_apps_from_env(base_url: str, env: Optional[Dict[str, str]] = None) -> Dict[str, ProviderOAuthApp]:
@@ -135,7 +177,8 @@ def oauth_apps_from_env(base_url: str, env: Optional[Dict[str, str]] = None) -> 
                 provider=provider, client_id=cid, client_secret=secret,
                 authorize_url=spec["authorize_url"], token_url=spec["token_url"],
                 scopes=tuple(spec["scopes"]), redirect_uri=redirect,
-                authorize_params=dict(spec.get("authorize_params", {})))
+                authorize_params=dict(spec.get("authorize_params", {})),
+                client_auth=str(spec.get("client_auth", "post")), forward_params=tuple(spec.get("forward_params", ())))
     return apps
 
 
@@ -163,6 +206,8 @@ class HostedConnect:
     _lock: Any = field(default_factory=threading.Lock)
     _connected: Dict[str, str] = field(default_factory=dict)              # provider -> credential_ref
     broker: Any = None                                                    # shared token store (for resolver)
+    _forward: Dict[str, Tuple[str, ...]] = field(default_factory=dict)    # provider -> redirect params to forward
+    _client_secrets: Dict[str, str] = field(default_factory=dict, repr=False)   # provider -> OAuth client secret (in memory)
 
     def available(self, provider: str) -> bool:
         return provider in self.providers
@@ -189,7 +234,9 @@ class HostedConnect:
         for st in [k for k, e in self._sessions.items() if e[2] < cutoff]:
             self._sessions.pop(st, None)
 
-    def callback(self, code: str, state: str) -> ConnectOutcome:
+    def callback(self, code: str, state: str, extra: Optional[Dict[str, str]] = None) -> ConnectOutcome:
+        """``extra`` = redirect query parameters the provider added (QuickBooks ``realmId``). Only allow-listed names of
+        the expected shape, and only for a provider that asked for them, reach the session."""
         # A state exists only if an authenticated start minted it; it is one-shot and expires.
         with self._lock:
             self._expire()
@@ -197,7 +244,8 @@ class HostedConnect:
         if entry is None:
             return ConnectOutcome("", "NOT_CONNECTED", False, detail="unknown or expired state")
         provider, session = entry[0], entry[1]
-        outcome = session.complete(code, state)
+        fwd = {k: v for k, v in clean_forwarded(extra).items() if k in self._forward.get(provider, ())}
+        outcome = session.complete(code, state, extra=fwd) if fwd else session.complete(code, state)
         if outcome.connected and outcome.credential_ref:
             with self._lock:
                 self._connected[provider] = outcome.credential_ref
@@ -209,7 +257,7 @@ class HostedConnect:
     def resolver(self) -> "_BrokerResolver":
         """A SecretResolver that maps ``<provider>:token`` → the token this flow fetched, so
         ``go_live`` (which resolves those refs) uses hosted-connected credentials directly."""
-        return _BrokerResolver(self.broker, dict(self._connected))
+        return _BrokerResolver(self.broker, dict(self._connected), dict(self._client_secrets))
 
     @classmethod
     def from_env(cls, base_url: str, *, broker: Optional[Any] = None,
@@ -236,17 +284,30 @@ class HostedConnect:
                                  redirect_uri=app.redirect_uri,
                                  extra_authorize_params=dict(app.authorize_params))
             csr = _StaticResolver({f"{provider}:client": {"client_secret": app.client_secret}})
-            flow = OAuthFlow(config=oauth, resolver=csr, transport=UrllibTransport())
+            if app.client_auth == "basic":
+                try:
+                    from redevops_connectors.providers import QuickBooksOAuthFlow as _BasicFlow
+                except ImportError as e:  # pragma: no cover — an older connectors release
+                    raise ImportError(f"{provider} needs a redevops-connectors release with QuickBooksOAuthFlow "
+                                      "(Basic client authentication at the token endpoint)") from e
+                flow = _BasicFlow(config=oauth, resolver=csr, transport=UrllibTransport())
+            else:
+                flow = OAuthFlow(config=oauth, resolver=csr, transport=UrllibTransport())
 
             def build_adapter(ref: str, _resolver: Any) -> Any:
                 # Resolve the provider's live adapter against the freshly-stored token.
-                mapped = _StaticResolver({f"{provider}:token": shared.resolver.resolve(ref)})
+                # write-through for a rotating refresh token (QuickBooks): a rotated token must land in the broker, not in a
+                # throw-away copy, or the next refresh would present a dead one.
+                mapped = _AliasResolver(shared.resolver, {f"{provider}:token": ref},
+                                        {f"{provider}:client": {"client_secret": app.client_secret}})
                 return default_adapter_factory(mapped)[provider]()
 
             return HostedConnectSession(provider=provider, flow=flow, broker=shared,
                                         build_adapter=build_adapter, verify=verify_setup)
 
-        return cls(session_factory=factory, providers=tuple(apps), broker=shared)
+        return cls(session_factory=factory, providers=tuple(apps), broker=shared,
+                   _forward={p: a.forward_params for p, a in apps.items() if a.forward_params},
+                   _client_secrets={p: a.client_secret for p, a in apps.items() if a.client_auth == "basic"})
 
 
 @dataclass
@@ -259,16 +320,47 @@ class _StaticResolver:
         return self.material[ref]
 
 
+class _AliasResolver:
+    """Maps requested refs onto stored ones (``quickbooks:token`` -> the broker's ref), adds fixed material (the client
+    secret), and WRITES THROUGH ``put`` so a rotated refresh token is persisted where it was read."""
+
+    def __init__(self, inner: Any, aliases: Dict[str, str], fixed: Dict[str, Dict[str, str]]):
+        self._inner, self._aliases, self._fixed = inner, dict(aliases), dict(fixed)
+
+    def resolve(self, ref: str) -> Dict[str, str]:
+        if ref in self._fixed:
+            return dict(self._fixed[ref])
+        return dict(self._inner.resolve(self._aliases.get(ref, ref)))
+
+    def put(self, ref: str, material: Dict[str, str]) -> None:
+        put = getattr(self._inner, "put", None)
+        if put is None:
+            raise OSError("this credential store cannot persist a rotated refresh token")
+        put(self._aliases.get(ref, ref), material)
+
+
 @dataclass
 class _BrokerResolver:
-    """Resolves ``<provider>:token`` to the broker material stored for that provider's connect."""
+    """Resolves ``<provider>:token`` to the broker material stored for that provider's connect (and, for providers that
+    authenticate the client themselves, ``<provider>:client`` to the app's client secret). ``put`` writes through."""
 
     broker: Any
     connected: Dict[str, str]
+    client_secrets: Dict[str, str] = field(default_factory=dict, repr=False)
 
     def resolve(self, ref: str) -> Dict[str, str]:
-        provider = ref.split(":", 1)[0]
+        provider, _, kind = ref.partition(":")
+        if kind == "client" and provider in self.client_secrets:
+            return {"client_secret": self.client_secrets[provider]}
         cref = self.connected.get(provider)
         if not cref or self.broker is None:
             raise KeyError(f"{provider} not connected via hosted OAuth")
         return dict(self.broker.resolver.resolve(cref))
+
+    def put(self, ref: str, material: Dict[str, str]) -> None:
+        provider = ref.split(":", 1)[0]
+        cref = self.connected.get(provider)
+        put = getattr(getattr(self.broker, "resolver", None), "put", None)
+        if not cref or put is None:
+            raise OSError("this credential store cannot persist a rotated refresh token")
+        put(cref, material)

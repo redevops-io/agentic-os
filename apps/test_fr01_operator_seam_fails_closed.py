@@ -188,7 +188,7 @@ class TestEveryOperatorSite:
                 continue
             if (path, name) in UNMOUNTED_SITES:
                 continue
-            assert path in KERNEL_PLANE_SITES or path in GATED_PLANE_SITES or path in DEMO_OPERATOR_SITES or "self.name" in name or name == "OPERATOR_NAME", (path, name)
+            assert path in KERNEL_PLANE_SITES or path in GATED_PLANE_SITES or path in DEMO_OPERATOR_SITES or path in GOVERNED_MCP_SITES or "self.name" in name or name == "OPERATOR_NAME", (path, name)
 
     @pytest.mark.parametrize("path,name", sorted(UNMOUNTED_SITES))
     def test_an_unmounted_operator_is_still_unmounted_and_asks_before_it_changes_anything(self, path, name):
@@ -210,6 +210,40 @@ class TestEveryOperatorSite:
             assert not out.get("executed"), (cap.name, out)
             assert not [c for c in backend.method_calls[before:] if any(w in c[0] for w in ("send", "award", "upsert", "create", "update", "delete"))], backend.method_calls
 
+    def test_the_governed_mcp_operator_is_built_by_nothing_here_is_denied_without_a_gate_and_stages_every_write(self, monkeypatch, tmp_path):
+        """Why governed_mcp/operator.py may stand outside every list above, held as a test (it takes a configured bridge, so UNMOUNTED_SITES' fake-backend
+        builder cannot make it). (1) Nothing in agentic_os, apps, deploy or examples calls build_operator: it exists for a mission runtime that an operator
+        wires to a bridge it configured. (2) Whatever builds it, the seam is closed: with permissions requested and no gate for its name every capability is
+        denied. (3) Without that request, a side-effecting capability declares approval_required and, called without a runtime-delivered approval,
+        stages and executes nothing."""
+        callers = []
+        for base in (ROOT / "agentic_os", APPS_DIR, ROOT / "deploy", ROOT / "examples"):
+            for f in sorted(base.rglob("*.py")):
+                if "test" in f.name or "__pycache__" in f.parts or str(f.relative_to(ROOT)) in GOVERNED_MCP_SITES:
+                    continue
+                for n in ast.walk(ast.parse(f.read_text())):
+                    if isinstance(n, ast.Call) and getattr(n.func, "id", getattr(n.func, "attr", None)) == "build_operator":
+                        callers.append(str(f.relative_to(ROOT)))
+        assert callers == [], callers
+        from tests.governed_mcp_support import CAP_PAYOUT, PAYOUT, Env  # noqa: PLC0415
+        from agentic_os.governed_mcp.operator import build_operator  # noqa: PLC0415
+
+        env = Env("inproc", tmp_path)
+        try:
+            op = build_operator(env.bridge())
+            caps = {c.name: c for c in op.manifest.capabilities}
+            writes = [c for c in caps.values() if c.side_effecting]
+            assert CAP_PAYOUT in caps and writes and all(c.approval_required for c in writes)
+            out = op.invoke(CAP_PAYOUT, dict(PAYOUT))
+            assert out["status"] == "pending_approval" and out["executed"] is False and env.payouts() == []
+            monkeypatch.setenv("AGENTIC_OS_PERMISSIONS", "1")
+            for name in caps:
+                out = op.invoke(name, dict(PAYOUT))
+                assert out["status"] == "denied" and out["executed"] is False and "[blocked]" in out["error"], (name, out)
+            assert env.payouts() == []
+        finally:
+            env.close()
+
     def test_the_demo_operator_sites_are_denied_under_permissions_because_they_have_no_gate(self, monkeypatch):
         monkeypatch.setenv("AGENTIC_OS_PERMISSIONS", "1")
         op = Operator("agentic-billing", [capability("billing.refund", lambda i: {"ok": 1}, side_effecting=True)])
@@ -223,3 +257,6 @@ KERNEL_PLANE_SITES = {"agentic_os/interaction/operator.py", "agentic_os/agent_ga
 GATED_PLANE_SITES = {"agentic_os/governed_writes/service.py"}
 # demos and pilots that build in-memory fakes under names that match no gate: denied under permissions (no gate registered), allowed otherwise
 DEMO_OPERATOR_SITES = {"agentic_os/mission/pilots.py", "agentic_os/mission/unified_demo.py"}
+# the governed MCP bridge's operator: built by nothing in this repository, denied under permissions without a gate, stages every write
+# (test_the_governed_mcp_operator_is_built_by_nothing_here_...)
+GOVERNED_MCP_SITES = {"agentic_os/governed_mcp/operator.py"}

@@ -22,6 +22,7 @@ from agentic_os.mission.store import EventStore
 from agentic_os.mission.types import (
     CapabilityManifest, CapabilitySpec, ExecutionIntent, IntentStep, MissionState, NodeState)
 from tests._service_resume import authorize_service, rehydrate_authorized  # noqa: E402
+from tests._grants import registry_grants
 
 NOW = time.time()
 EVIDENCE = {"kind": "provider_record", "reference": "provider dashboard, payment pi_123, 2026-10-24 09:14"}
@@ -124,7 +125,7 @@ class World:
     def new_mission(self, rt):
         pol = MissionPolicy(id="p", version="1", rules=(
             PolicyRule("w", Effect.REQUIRE_APPROVAL, "side_effecting", approval_mode=STANDING),)) if self.guard_on else None
-        return rt.create_mission("three steps", policy_refs=["*"], tenant="acme", principal="o", policy=pol)
+        return rt.create_mission("three steps", policy_refs=registry_grants(rt), tenant="acme", principal="o", policy=pol)
 
     def restart(self, mid, mode="ok") -> MissionRuntime:
         rt = self.boot(mode)

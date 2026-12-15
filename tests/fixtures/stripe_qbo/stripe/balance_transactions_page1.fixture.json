@@ -1,0 +1,83 @@
+{
+  "_note": "SYNTHETIC FIXTURE: invented values written from the public API documentation; no provider data, not captured from any account.",
+  "data": [
+    {
+      "amount": 12000,
+      "available_on": 1767225600,
+      "created": 1767139200,
+      "currency": "usd",
+      "description": "payment for invoice 1001",
+      "exchange_rate": null,
+      "fee": 378,
+      "fee_details": [
+        {
+          "amount": 378,
+          "application": null,
+          "currency": "usd",
+          "description": "Stripe processing fees",
+          "type": "stripe_fee"
+        }
+      ],
+      "id": "txn_FX0001",
+      "net": 11622,
+      "object": "balance_transaction",
+      "reporting_category": "charge",
+      "source": "ch_FX0001",
+      "status": "available",
+      "type": "charge"
+    },
+    {
+      "amount": 8000,
+      "available_on": 1767225600,
+      "created": 1767139200,
+      "currency": "usd",
+      "description": "payment for invoice 1002",
+      "exchange_rate": null,
+      "fee": 262,
+      "fee_details": [
+        {
+          "amount": 262,
+          "application": null,
+          "currency": "usd",
+          "description": "Stripe processing fees",
+          "type": "stripe_fee"
+        }
+      ],
+      "id": "txn_FX0002",
+      "net": 7738,
+      "object": "balance_transaction",
+      "reporting_category": "charge",
+      "source": "ch_FX0002",
+      "status": "available",
+      "type": "charge"
+    },
+    {
+      "amount": 18000,
+      "available_on": 1767225600,
+      "created": 1767139200,
+      "currency": "usd",
+      "description": "payment for invoice 1003",
+      "exchange_rate": null,
+      "fee": 552,
+      "fee_details": [
+        {
+          "amount": 552,
+          "application": null,
+          "currency": "usd",
+          "description": "Stripe processing fees",
+          "type": "stripe_fee"
+        }
+      ],
+      "id": "txn_FX0003",
+      "net": 17448,
+      "object": "balance_transaction",
+      "reporting_category": "charge",
+      "source": "ch_FX0003",
+      "status": "available",
+      "type": "charge"
+    }
+  ],
+  "has_more": true,
+  "object": "list",
+  "url": "/v1/balance_transactions"
+}

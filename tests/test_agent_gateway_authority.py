@@ -9,6 +9,14 @@ from agentic_os.agent_gateway.registry import CapabilityRegistry
 from agentic_os.mission.authority import (
     AuthorityEnvelope, AuthorityGuard, AutonomyBudget, Grant, MemoryEnvelopeStore, MemoryLedger)
 from agentic_os.overlays import Principal
+from tests._grants import path_registry
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _gateway_mission_grants(monkeypatch):
+    monkeypatch.setenv("AGENTIC_OS_MISSION_GRANTS_GATEWAY", "ops:read")      # the deployment's grants for delegated missions
 
 NOW = 2_000_000.0
 
@@ -22,7 +30,7 @@ class _M:
 
 
 class _Rt:
-    def __init__(self): self.created = []
+    def __init__(self): self.created = []; self.registry = path_registry()
     def create_mission(self, goal, *, constraints=None, **kw):
         self.created.append((goal, tuple(constraints or ())))
         return _M("mission:1", "PLANNED")

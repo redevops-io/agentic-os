@@ -23,6 +23,7 @@ from agentic_os.mission.types import (
     CapabilityManifest, CapabilitySpec, DecisionEvidence, ExecutionIntent, IntentStep,
     MissionState,
 )
+from tests._grants import registry_grants
 
 
 def _spec(name, op, provides, **kw):
@@ -76,7 +77,7 @@ def _two_reader_mission(cosmetic: bool):
         pay_step,
     ]
     rt = MissionRuntime(reg, Executor(client), planner=_Planner(steps))
-    m = rt.create_mission("pay the invoice", policy_refs=["*"])
+    m = rt.create_mission("pay the invoice", policy_refs=registry_grants(rt))
     rt.run(m.id)
     return rt, m
 
@@ -109,7 +110,7 @@ def test_agreement_allows_execution():
         IntentStep(outcome="paid", need="pay", inputs_from=["r_read", "m_read", "amount"]),
     ]
     rt = MissionRuntime(reg, Executor(client), planner=_Planner(steps))
-    m = rt.create_mission("pay", policy_refs=["*"])
+    m = rt.create_mission("pay", policy_refs=registry_grants(rt))
     rt.run(m.id)
     assert m.state == MissionState.SUCCEEDED
     assert rt._world(m.id).snapshot()["paid"].value["paid"] == 100

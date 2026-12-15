@@ -95,25 +95,34 @@ def inner_hashes(path: str) -> Dict[str, str]:
 
 
 #: What the Windows arm64 (Microsoft Store track) build needs, beside its signatures: it is NOT one of the seven variants and never enters their manifest or record. These are the
-#: checks of its own evidence (EVIDENCE-windows-arm64.txt) that the record must carry as passed.
+#: checks of its own evidence (EVIDENCE-windows-arm64.txt), made on the SIGNED bytes by the signing workflow's install-smoke job (windows_arm64_store_track.py): a Store
+#: upload takes only a run whose arm64-store-track results have every row passed. They cannot be in the pre-sign record: they need the signed files.
 ARM64_STORE_TRACK = ("Authenticode of every signed payload and both installers", "the extracted content of each installer is the qualified payloads signed, nothing else",
                      "MSI platform is Arm64", "launcher and sidecar are PE machine 0xAA64", "MSI installed, control plane started and native_check run on a windows-11-arm runner, uninstalled",
                      "NSIS installed, control plane started and native_check run on a windows-11-arm runner, uninstalled")
+#: The rows that are checkable on the UNSIGNED prebuild (windows_arm64_store_track.py presign): the arm64 pre-sign record must carry them as passed, and the signing
+#: guard refuses without them. Each is checked again on the signed bytes, with the rest of ARM64_STORE_TRACK.
+ARM64_PRESIGN = (ARM64_STORE_TRACK[2], ARM64_STORE_TRACK[3])
+ARM64_SCHEMA = "redevops.presign-record-arm64/2"
 
 
 def verify_arm64(a: argparse.Namespace) -> List[str]:
     problems: List[str] = []
     check_signature(a.record, a.sig, a.pubkey, a.fingerprint)
     rec = json.loads(Path(a.record).read_text(encoding="utf-8"))
-    need(rec.get("schema") == "redevops.presign-record-arm64/1" and rec.get("stage") == "presign", f"schema {rec.get('schema')!r} stage {rec.get('stage')!r}", problems)
+    need(rec.get("schema") == ARM64_SCHEMA and rec.get("stage") == "presign", f"schema {rec.get('schema')!r} stage {rec.get('stage')!r}", problems)
     cand = rec.get("candidate") or {}
     need(cand.get("commit") == a.commit and cand.get("tree") == a.tree, "the record names another commit or tree", problems)
     arts = rec.get("artifacts") or {}
     need(sorted(arts) == ["windows-arm64 (msi)", "windows-arm64 (nsis exe)"] and all(HEX64.match(str(v)) for v in arts.values()), "the record does not name exactly the two arm64 installers by sha256 (it is not a seven-variant record)", problems)
     need(bool(rec.get("windows_arm64_payloads")) and (rec.get("windows_arm64_prebuild") or {}).get("manifest_sha256"), "the record names no arm64 payloads or prebuild", problems)
-    done = {r.get("check"): r.get("status") for r in (rec.get("store_track") or {}).get("results", [])}
-    for name in ARM64_STORE_TRACK:
-        need(done.get(name) == "pass", f"Store-track check not passed in the record: {name}", problems)
+    pc = rec.get("presign_checks") or {}
+    done = {r.get("check"): r.get("status") for r in pc.get("results", [])}
+    need(sorted(r.get("check") for r in pc.get("results", [])) == sorted(ARM64_PRESIGN), "the record's pre-sign checks are not exactly the arm64 pre-sign rows", problems)
+    for name in ARM64_PRESIGN:
+        need(done.get(name) == "pass", f"arm64 pre-sign check not passed in the record: {name}", problems)
+    need(bool(pc.get("manifest_sha256")) and pc.get("manifest_sha256") == (rec.get("windows_arm64_prebuild") or {}).get("manifest_sha256"),
+         "the pre-sign checks were made on another prebuild manifest", problems)
     for name in a.artifact or []:
         n, _, d = name.rpartition("=")
         need(arts.get(n) == d, f"{n}: sha256 {d[:12]} is not the record's", problems)
@@ -346,7 +355,8 @@ def gate_report_problems(report_path: str, sig: str, pubkey: str, fingerprint: s
 
 
 def make_arm64(a: argparse.Namespace) -> dict:
-    """The separate record of the Windows arm64 (Store track) build: its own commit, installers, payloads and Store-track results. Never the seven-variant record."""
+    """The separate pre-sign record of the Windows arm64 (Store track) build: its own commit, installers, payloads and the pre-sign checks made on its UNSIGNED bytes
+    (windows_arm64_store_track.py presign). Never the seven-variant record. The Store-track rows that need the signed files are made by the signing run itself."""
     gr, _ = retention(a.repo)
     m = json.loads(Path(a.manifest).read_text(encoding="utf-8"))
     if m.get("arch") != "arm64" or m["source"] != {"commit": a.commit, "tree": a.tree}:
@@ -354,15 +364,21 @@ def make_arm64(a: argparse.Namespace) -> dict:
     tree = subprocess.run(["git", "-C", a.repo, "rev-parse", f"{a.commit}^{{tree}}"], capture_output=True, text=True, check=True).stdout.strip()
     if tree != a.tree:
         raise Refuse("the tree is not the commit's")
-    results = json.loads(Path(a.store_track).read_text(encoding="utf-8"))["results"]
-    return {"schema": "redevops.presign-record-arm64/1", "stage": "presign",
+    checks = json.loads(Path(a.presign_checks).read_text(encoding="utf-8"))
+    results = checks.get("results") or []
+    if checks.get("manifest_sha256") != sha256_file(a.manifest):
+        raise Refuse("the pre-sign checks were made on another prebuild manifest")
+    if sorted(r.get("check") for r in results) != sorted(ARM64_PRESIGN) or any(r.get("status") != "pass" for r in results):
+        raise Refuse("the arm64 pre-sign checks are not every pre-sign row, passed")
+    return {"schema": ARM64_SCHEMA, "stage": "presign",
             "produced_by": {"tool": "presign_record.py make-arm64", "tool_sha256": sha256_file(__file__)},
             "candidate": {"commit": a.commit, "tree": a.tree, **{k: gr.git_show_sha(a.repo, a.commit, path) for k, path in (("requirements_lock_sha256", "packaging/requirements.lock"), ("uv_lock_sha256", "uv.lock"),
                                                                                                                          ("toolchain_env_sha256", "packaging/toolchain.env"), ("ui_lock_sha256", "packaging/projects_ui.lock.json"))}},
             "artifacts": {"windows-arm64 (msi)": m["installers"]["msi"]["sha256"], "windows-arm64 (nsis exe)": m["installers"]["nsis"]["sha256"]},
             "windows_arm64_inner": {p["name"]: p["sha256"] for p in m["payloads"]}, "windows_arm64_payloads": [{"role": p["role"], "sha256": p["sha256"]} for p in m["payloads"]],
             "windows_arm64_prebuild": {"run_id": m["workflow"]["run_id"], "manifest_sha256": sha256_file(a.manifest)},
-            "store_track": {"results": results}}
+            "presign_checks": {"sha256": sha256_file(a.presign_checks), "manifest_sha256": checks["manifest_sha256"], "msi_template": checks.get("msi_template"),
+                               "pe_machines": checks.get("pe_machines"), "results": results}}
 
 
 def manifest_check(manifest_path: str, record_path: str) -> List[str]:
@@ -412,7 +428,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     v.add_argument("--kind", default="x64", choices=("x64", "arm64"), help="arm64: the separate Store-track record, never the seven-variant one")
     v.add_argument("--record-only", action="store_true", help="check the record itself (a fail-fast step before the bytes exist); the step that signs must still name its bytes")
     ma = sub.add_parser("make-arm64")
-    for n in ("manifest", "store-track", "repo", "commit", "tree", "out"):
+    for n in ("manifest", "presign-checks", "repo", "commit", "tree", "out"):
         ma.add_argument("--" + n, required=True)
     wl = sub.add_parser("windows-link-check")
     for n in ("record", "link", "results"):
@@ -435,7 +451,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         if a.cmd == "make-arm64":
             Path(a.out).write_text(json.dumps(make_arm64(a), indent=1, sort_keys=True) + "\n", encoding="utf-8")
-            print(f"arm64 Store-track record written: {a.out} (sign it as the pre-sign record: ssh-keygen -Y sign -n {NAMESPACE})")
+            print(f"arm64 pre-sign record written: {a.out} (sign it as the pre-sign record: ssh-keygen -Y sign -n {NAMESPACE})")
             return 0
         if a.cmd == "windows-link-check":
             problems = windows_link_check(a.record, a.link, a.results)

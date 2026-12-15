@@ -69,7 +69,8 @@ docker run -d --name control-plane -p 127.0.0.1:8080:8080 \
 ```
 
 Nothing runs until the owner's envelope exists. Every step of a mission is checked against the envelope of whoever created it:
-- the admin token (`AGENTIC_OS_CONTROL_TOKEN`) uses `<tenant>:admin`, and its `POST /missions` must name `tenant` in the body;
+- the admin token (`AGENTIC_OS_CONTROL_TOKEN`) uses `<tenant>:admin`, and its `POST /missions` must name `tenant` and the
+  mission's grants (`policy_refs`; there is no default grant and no `*`, see [Mission grants](MISSION_EXECUTION.md#mission-grants)) in the body;
 - a tenant token from `AGENTIC_OS_TENANT_TOKENS` uses `<tenant>:requester:<tenant>`.
 
 A tenant token also needs its tenant in `AGENTIC_OS_TENANT_LIMITS`: a tenant caller's grants and spend ceiling come only from there, and a
@@ -92,7 +93,8 @@ docker exec control-plane agentic-os authority put-envelope --tenant acme --prin
   --usd 50 --max-actions 200 --days 30
 docker exec control-plane agentic-os authority list
 curl -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
-  -d '{"goal":"onboard a customer","template":"onboarding","tenant":"acme"}' http://127.0.0.1:8080/missions
+  -d '{"goal":"onboard a customer","template":"onboarding","tenant":"acme","policy_refs":["billing:write","support:write","books:write","compliance:write"]}' \
+  http://127.0.0.1:8080/missions
 ```
 
 The envelope holds exactly what the command states:

@@ -39,15 +39,19 @@ def test_tenant_grants_come_from_config(client):
     r = _create(c, TOK)
     assert r.status_code == 200
     assert sorted(rt._missions[r.json()["id"]].policy_refs) == sorted(GRANTS)
-    r = _create(c, TOK, policy_refs=["billing:write", "other:write"])
+    r = _create(c, TOK, policy_refs=["billing:write"])
     assert rt._missions[r.json()["id"]].policy_refs == ["billing:write"]
+    before = len(rt._missions)
+    r = _create(c, TOK, policy_refs=["billing:write", "other:write"])     # asking for more than the tenant holds is refused, not trimmed
+    assert r.status_code == 403 and len(rt._missions) == before
 
 
 def test_tenant_without_config_has_no_grants(client, monkeypatch):
     c, rt = client
     monkeypatch.setenv("AGENTIC_OS_TENANT_LIMITS", json.dumps({"other": {"policy_refs": GRANTS}}))
+    before = len(rt._missions)
     r = _create(c, TOK)
-    assert rt._missions[r.json()["id"]].policy_refs == []
+    assert r.status_code == 422 and len(rt._missions) == before          # no grants configured: no mission
 
 
 def test_budget_is_clamped_and_validated(client):
@@ -59,7 +63,7 @@ def test_budget_is_clamped_and_validated(client):
     raw = '{"goal":"x","template":"onboarding","budget_usd":Infinity}'
     r = c.post("/missions", headers={**H(ADMIN), "content-type": "application/json"}, content=raw)
     assert r.status_code == 422
-    assert rt._missions[_create(c, ADMIN, budget_usd=0).json()["id"]].budget.usd == 0.0
+    assert rt._missions[_create(c, ADMIN, budget_usd=0, policy_refs=GRANTS).json()["id"]].budget.usd == 0.0
 
 
 def _manifest(op, **kw):

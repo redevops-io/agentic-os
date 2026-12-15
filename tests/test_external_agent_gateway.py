@@ -265,9 +265,12 @@ class _Mission:
 
 class _FakeRuntime:
     def __init__(self, run_state="WAITING_HUMAN"):
+        from tests._grants import path_registry
         self.run_state = run_state
-        self.created, self.ran, self.approved = [], [], []
-    def create_mission(self, goal, *, constraints=None):
+        self.created, self.ran, self.approved, self.policy_refs = [], [], [], []
+        self.registry = path_registry()
+    def create_mission(self, goal, *, constraints=None, policy_refs=None, **kw):
+        self.policy_refs.append(list(policy_refs or []))
         self.created.append((goal, tuple(constraints or ()))); return _Mission("mission:1", "PLANNED")
     def run(self, mid):
         self.ran.append(mid); return _Mission(mid, self.run_state)
@@ -288,7 +291,8 @@ def _inbound_req(goal="inspect infra; ask before blocking traffic"):
                             permission_scope=scope, project_id="proj:acme")
 
 
-def test_inbound_submit_goal_creates_and_runs_real_mission():
+def test_inbound_submit_goal_creates_and_runs_real_mission(monkeypatch):
+    monkeypatch.setenv("AGENTIC_OS_MISSION_GRANTS_INBOUND", "ops:read ops:write")     # the deployment's inbound grants
     rt = _FakeRuntime(run_state="WAITING_HUMAN")
     bridge = InboundExternalAgentBridge(rt)
     h = bridge.submit_goal(_inbound_req())
@@ -298,6 +302,7 @@ def test_inbound_submit_goal_creates_and_runs_real_mission():
     _, constraints = rt.created[0]
     assert "ask-before:sentinel.block_ip" in constraints
     assert "auto-approve-if-policy:sentinel.quarantine_file" in constraints
+    assert rt.policy_refs == [["ops:read", "ops:write"]]      # the configured grants, not the request's permission scope
 
 
 def test_inbound_empty_goal_fails_closed():

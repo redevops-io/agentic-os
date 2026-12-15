@@ -1,0 +1,8 @@
+{
+  "_note": "SYNTHETIC FIXTURE: invented values written from the public API documentation; no provider data, not captured from any account.",
+  "access_token": "FIXTURE-ACCESS-TOKEN-2",
+  "expires_in": 3600,
+  "refresh_token": "FIXTURE-REFRESH-TOKEN-2",
+  "token_type": "bearer",
+  "x_refresh_token_expires_in": 8640000
+}

@@ -1,6 +1,6 @@
 {
  "app": "books",
- "digest": "sha256:fa819a397b8192b879fa863cb1ae28a41642b8416828ed5379707b19d0f7b6f4",
+ "digest": "sha256:fa2c07e3c575ce09399541dd6b11581ddd61f42f02d47d12ba4ec4598949ff30",
  "operations": [
   {
    "action": "write",
@@ -69,6 +69,33 @@
    "route_access": [
     "stages_only"
    ],
+   "side_effecting": true,
+   "typed": true
+  },
+  {
+   "action": "write",
+   "action_source": "gate",
+   "approval_required": true,
+   "data_classifications": [],
+   "declared_by": [
+    "operator",
+    "gate"
+   ],
+   "external_access": {
+    "gateway": false,
+    "reason": "not registered in the Governed Agent Gateway"
+   },
+   "gateway_candidate": false,
+   "http": [],
+   "id": "books.post_payment_entry",
+   "inputs": {},
+   "outputs": {
+    "payment_entry_posted": "the payout's balanced clearing Journal Entry posted to ERPNext and read back from the stored document with exactly the requested lines"
+   },
+   "reversibility": {
+    "kind": "compensable",
+    "with": "books.reverse_entry"
+   },
    "side_effecting": true,
    "typed": true
   },
@@ -401,14 +428,14 @@
  "status": "complete",
  "summary": {
   "gateway_candidates": 0,
-  "operations": 9,
+  "operations": 10,
   "reachable_by_external_agents": 0,
   "routes": 12,
   "routes_without_a_gate_decision": 0,
-  "typed": 5,
+  "typed": 6,
   "ui_calls": 1,
   "ui_calls_not_matched": 0,
-  "writes_or_deletes": 4
+  "writes_or_deletes": 5
  },
  "ui_calls": [
   {

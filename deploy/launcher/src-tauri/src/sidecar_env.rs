@@ -78,6 +78,16 @@ pub fn injects_code(name: &str) -> bool {
     PREFIXES.iter().any(|p| n.starts_with(p)) || NAMES.contains(&n.as_str())
 }
 
+/// Development-only switches the runtime reads but a packaged sidecar must never receive, whatever lists them (the generated
+/// list, AGENTIC_OS_SIDECAR_ENV, a child-env or credentials setting). AGENTIC_OS_DEV_WILDCARD_GRANTS would let a mission
+/// granted '*' run every capability; the runtime also refuses to start with it in a packaged build or the production profile.
+pub const NEVER_FORWARDED: &[&str] = &["AGENTIC_OS_DEV_WILDCARD_GRANTS"];
+
+/// A name the sidecar never receives: code-injection variables and the development-only switches.
+pub fn never_forwarded(name: &str) -> bool {
+    injects_code(name) || NEVER_FORWARDED.iter().any(|n| n.eq_ignore_ascii_case(name.trim()))
+}
+
 fn split_names(value: &OsStr) -> Vec<String> {
     value
         .to_string_lossy()
@@ -108,7 +118,7 @@ where
     }
     let add = |n: &str, named: &mut HashSet<String>| {
         let n = n.trim();
-        if !n.is_empty() && !injects_code(n) {
+        if !n.is_empty() && !never_forwarded(n) {
             named.insert(n.to_ascii_uppercase());
         }
     };
@@ -133,7 +143,7 @@ where
     for (k, v) in &parent {
         let name = k.to_string_lossy().to_string();
         let upper = name.to_ascii_uppercase();
-        if name.is_empty() || name.contains('=') || seen.contains(&upper) || injects_code(&name) {
+        if name.is_empty() || name.contains('=') || seen.contains(&upper) || never_forwarded(&name) {
             continue;
         }
         if named.contains(&upper) {
@@ -277,6 +287,23 @@ mod tests {
         // review: Windows-style mixed case smuggles neither a credential nor an injection variable
         let env = env_of(&[("Github_Token", "x"), ("ld_preload", "x"), ("Path", "p"), ("PyThOnPaTh", "x")]);
         assert_eq!(env.len(), 1, "{env:?}");
+    }
+
+    /// The development wildcard opt-in never reaches a packaged sidecar, by any of the routes that add names.
+    #[test]
+    fn the_dev_wildcard_opt_in_never_reaches_the_sidecar() {
+        let name = "AGENTIC_OS_DEV_WILDCARD_GRANTS";
+        assert!(!runtime_names().any(|n| n.eq_ignore_ascii_case(name)), "the generated list must not hold {name}");
+        for extra in [
+            vec![(name, "1")],
+            vec![(SETTING, name), (name, "1")],
+            vec![("AGENTIC_OS_CHILD_ENV_TOOL", "agentic_os_dev_wildcard_grants"), ("agentic_os_dev_wildcard_grants", "1")],
+            vec![("AGENTIC_OS_X_CREDENTIALS", "K=env:AGENTIC_OS_DEV_WILDCARD_GRANTS"), (name, "1")],
+            vec![(KEEPASSXC_PASSWORD_ENV, name), (name, "1")],
+        ] {
+            let env = as_map(sidecar_environment(parent(&extra)));
+            assert!(!env.keys().any(|k| k.eq_ignore_ascii_case(name)), "{name} reached the sidecar via {extra:?}");
+        }
     }
 
     #[test]
