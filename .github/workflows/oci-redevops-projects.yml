@@ -30,7 +30,59 @@ concurrency:
   group: oci-redevops-projects
   cancel-in-progress: false
 jobs:
+  qualify:
+    # QUALIFICATION of the exact commit, before the protected `release` environment is asked for and before any job holds a publishing credential
+    # (read-only token). The commit this run was dispatched at is the ONE commit every later job uses (needs.qualify.outputs.sha: release/0.6.0 is a
+    # moving branch and is never resolved again). It must be on the approved release ref release/0.6.0, and the checks that the ruleset on that branch
+    # makes mandatory must have concluded `success` on that exact commit. Anything else stops the run here, with nothing built, pushed or signed.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      checks: read
+    outputs:
+      sha: ${{ steps.q.outputs.sha }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag }}
+      CONFIRM: ${{ inputs.confirm }}
+      REQUIRED_CHECKS: |
+        pytest
+        native core (windows-latest)
+        native core (macos-15)
+        import every module (windows-latest)
+        import every module (macos-15)
+        gitleaks
+        docs
+    steps:
+      - name: The commit, the release branch and the required checks
+        id: q
+        run: |
+          set -euo pipefail
+          [ "$CONFIRM" = "PUBLISH $TAG" ] || { echo "::error::the confirmation does not match: type PUBLISH $TAG"; exit 1; }
+          [ "$GITHUB_REF" = "refs/heads/release/0.6.0" ] || { echo "::error::dispatch from the protected branch release/0.6.0 only (got $GITHUB_REF)"; exit 1; }
+          API="repos/${GITHUB_REPOSITORY}"
+          SHA="$GITHUB_SHA"
+          printf '%s\n' "$SHA" | grep -Eqx '[0-9a-f]{40}' || { echo "::error::not a commit SHA: $SHA"; exit 1; }
+          status="$(gh api "$API/compare/${SHA}...release/0.6.0" --jq .status)"
+          case "$status" in ahead|identical) ;; *) echo "::error::$SHA is not contained in release/0.6.0 (compare: $status)"; exit 1;; esac
+          bad=0
+          {
+            echo "### Qualification of ${SHA}"
+            echo "| required check | conclusion on this commit |"
+            echo "| --- | --- |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          while IFS= read -r check; do
+            [ -n "$check" ] || continue
+            # every run of that name on this exact commit (the latest of each check suite): all must have succeeded, and there must be one
+            got="$(gh api -X GET "$API/commits/$SHA/check-runs" -f check_name="$check" -F per_page=100 --jq '[.check_runs[] | (.conclusion // "pending")] | if length == 0 then "missing" else (unique | join(",")) end')"
+            echo "| $check | $got |" >> "$GITHUB_STEP_SUMMARY"
+            [ "$got" = success ] || { echo "::error::required check '$check' is '$got' on $SHA, not success"; bad=1; }
+          done <<< "$REQUIRED_CHECKS"
+          [ "$bad" = 0 ] || { echo "::error::$SHA is not qualified: nothing is built, pushed or signed"; exit 1; }
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
   image:
+    needs: qualify
     runs-on: ubuntu-latest
     # Publishing credentials are reachable only through the protected `release` environment: its deployment policy admits
     # main, release/* and v* tags, so a run dispatched from any other branch stops before this job starts.
@@ -46,6 +98,7 @@ jobs:
       FILE: Dockerfile.projects
       TAG: ${{ inputs.tag }}
       CONFIRM: ${{ inputs.confirm }}
+      QUALIFIED_SHA: ${{ needs.qualify.outputs.sha }}
     steps:
       - name: Check the confirmation, the tag, and the branch
         run: |
@@ -54,6 +107,7 @@ jobs:
 
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
         with:
+          ref: ${{ needs.qualify.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -63,6 +117,7 @@ jobs:
           PYPROJECT_VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml | head -1)"
           [ "$PYPROJECT_VERSION" = "$TAG" ] || { echo "tag $TAG does not match pyproject.toml's version $PYPROJECT_VERSION"; exit 1; }
           COMMIT="$(git rev-parse HEAD)"
+          [ "$COMMIT" = "$QUALIFIED_SHA" ] || { echo "::error::checked out $COMMIT but the qualified commit is $QUALIFIED_SHA"; exit 1; }
           echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
           echo "short=${COMMIT:0:12}" >> "$GITHUB_OUTPUT"
           echo "sde=$(git log -1 --format=%ct -- Dockerfile.projects agentic_os packaging/projects_ui.lock.json packaging/ui-artifacts deploy/assets pyproject.toml hatch_build.py modules.yaml README.md LICENSE LICENSE-COMMONS-CLAUSE LICENSE.md)" >> "$GITHUB_OUTPUT"
@@ -168,6 +223,28 @@ jobs:
           subject-name: ghcr.io/redevops-io/${{ env.NAME }}
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
+
+      - name: Post-condition - the registry holds the built digest, signed and attested by this workflow for the qualified commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          IMG="ghcr.io/redevops-io/${NAME}"
+          DIGEST="${{ steps.build.outputs.digest }}"
+          for t in "$TAG" "${TAG}-${{ steps.vars.outputs.short }}"; do
+            pushed="$(docker buildx imagetools inspect "$IMG:$t" --format '{{.Manifest.Digest}}')"
+            [ "$pushed" = "$DIGEST" ] || { echo "::error::$IMG:$t is $pushed but this run built and signed $DIGEST"; exit 1; }
+          done
+          cosign verify "$IMG@$DIGEST" \
+            --certificate-identity "https://github.com/${GITHUB_WORKFLOW_REF}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-github-workflow-sha "$QUALIFIED_SHA" \
+            --certificate-github-workflow-repository "$GITHUB_REPOSITORY" > /dev/null
+          # the provenance attestation is registry-side and can lag the push by a moment
+          for i in 1 2 3 4 5 6; do
+            gh attestation verify "oci://$IMG@$DIGEST" --repo "$GITHUB_REPOSITORY" --signer-workflow "${GITHUB_WORKFLOW_REF%@*}" --source-digest "$QUALIFIED_SHA" > /dev/null && ok=1 && break
+            sleep 10
+          done
+          [ "${ok:-0}" = 1 ] || { echo "::error::no valid provenance attestation for $IMG@$DIGEST at $QUALIFIED_SHA"; exit 1; }
 
       - name: Vulnerability scan report (information for the release record, read by a person)
         continue-on-error: true

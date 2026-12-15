@@ -202,11 +202,15 @@ def test_the_publisher_keeps_its_guards():
 
 
 def test_no_permission_was_added_and_nothing_is_deleted():
-    assert DOC["permissions"] == {"contents": "read"} and list(DOC["jobs"]) == ["publish"]
+    assert DOC["permissions"] == {"contents": "read"} and list(DOC["jobs"]) == ["qualify", "publish"]
     assert JOB["permissions"] == {"contents": "read", "packages": "write", "id-token": "write", "attestations": "write"}
     assert not re.search(r"contents\s*:\s*write|write-all", TEXT)
     code = "\n".join(line for line in TEXT.splitlines() if not line.lstrip().startswith("#"))
-    assert not re.search(r"crane delete|DELETE|delete-package|gh api", code)
+    assert not re.search(r"crane delete|DELETE|delete-package", code)
+    # `gh api` is for the read-only qualify job alone (it holds no publishing permission); the publishing job makes no API call
+    qualify = DOC["jobs"]["qualify"]
+    assert qualify["permissions"] == {"contents": "read", "checks": "read"} and "environment" not in qualify and JOB["needs"] == "qualify"
+    assert not re.search(r"gh\s+api\b|-X\s+(POST|PUT|PATCH|DELETE)", "\n".join(str(s.get("run", "")) for s in STEPS))
 
 
 # -- the tag rules, against a fake registry ------------------------------------------------------------------------------------------------

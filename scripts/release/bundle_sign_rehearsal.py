@@ -81,7 +81,7 @@ STEPS = (GUARD, OVERWRITE, BUILD, SIGN_IMAGE, VERIFY_IMAGE, RENDER, PRIVACY, PUB
 
 #: steps of the job that are not run here, by the start of their name, and actions that are not run here
 NOT_REHEARSED = ("Install the Compose CLI plugin", "Install crane", "Privacy gate 2 of 3", "Privacy gate 3 of 3",
-                 "Vulnerability scan report")
+                 "Vulnerability scan report", "Post-condition")
 SKIPPED_ACTIONS = ("actions/checkout@", "docker/setup-qemu-action@", "docker/setup-buildx-action@", "docker/login-action@",
                    "sigstore/cosign-installer@", "actions/attest-build-provenance@", "actions/upload-artifact@")
 
@@ -254,7 +254,7 @@ class Registry:
 class Workflow:
     def __init__(self, path: Path):
         self.text = path.read_text(encoding="utf-8")
-        (job,) = yaml.safe_load(self.text)["jobs"].values()
+        job = yaml.safe_load(self.text)["jobs"]["publish"]        # `qualify` (read-only, checks the commit before approval) is not rehearsed
         self.job_env = job.get("env") or {}
         self.job_steps = job["steps"]
         names = [s.get("name") for s in self.job_steps]
@@ -314,6 +314,8 @@ class Job:
                 return env[parts[1]]
             if parts[0] == "steps" and parts[2] == "outputs":
                 return self.outputs[parts[1]][parts[3]]
+            if name == "needs.qualify.outputs.sha":
+                return COMMIT
             if name == "runner.temp":
                 return str(self.temp)
             if name == "secrets.PRIVACY_DENYLIST":

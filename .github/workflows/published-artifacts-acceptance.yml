@@ -120,7 +120,7 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
       - name: Download the published asset and check it against the release manifest
@@ -184,7 +184,7 @@ jobs:
           DASH_CHECK_RELEASE: "${{ inputs.release_tag || 'current-release' }}"
         run: python packaging/acceptance/native_check.py "$SIDECAR" native_result.json
       # The same build, in a real browser on this operating system: first workflows, keyboard, accessibility, the session boundary.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
       - name: UI workflows, keyboard and accessibility in a real browser
@@ -209,7 +209,7 @@ jobs:
         run: |
           sudo apt-get remove -y "$(dpkg-deb -f "$ASSET" Package)"
           test ! -e /usr/bin/redevops-sidecar
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: native-${{ strategy.job-index }}
