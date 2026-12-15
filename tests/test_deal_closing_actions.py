@@ -134,8 +134,9 @@ def test_close_plan_orders_dependencies():
 def test_mission_spec_constraints_match_autonomy_and_handoff_is_spec_only():
     states = _unsat_eb()
     plan = compile_close_plan(_deal(), spiced(), states, autonomy=AutonomyLevel.APPROVAL_GATED)
-    spec, mission = handoff(plan)                 # no runtime attached
-    assert mission is None
+    # authority is explicit: the engage-economic-buyer step is external communication and needs its grant
+    spec, missions = handoff(plan, grants=["deal_closing:external_communication"])   # no runtime attached
+    assert missions == ()
     assert spec is not None
     assert "approval:side_effecting" in spec.constraints
     assert spec.deal_ref == "sf:006"
@@ -143,7 +144,7 @@ def test_mission_spec_constraints_match_autonomy_and_handoff_is_spec_only():
 
     # observe-level plan: nothing crosses, so no spec
     observe_plan = compile_close_plan(_deal(), spiced(), states, autonomy=AutonomyLevel.OBSERVE)
-    ospec, _ = handoff(observe_plan)
+    ospec, _ = handoff(observe_plan, grants=[])
     assert ospec is None
 
 
