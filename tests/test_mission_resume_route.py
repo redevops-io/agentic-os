@@ -443,9 +443,47 @@ def test_with_a_ledger_such_a_step_is_parked_for_reconciliation_not_sent_again(t
         return reg
     monkeypatch.setattr(nodes, "registry", registry)
     w, mid, rt = nodes.crash_then_restart(tmp_path, monkeypatch, guard=True)
+    seen = len(rt.store.for_mission(mid))
     rt.run(mid)
     assert "second" not in w.provider.calls
     assert rt.repo.state(mid) is MissionState.WAITING_RECONCILIATION
+    # handled from the log before anything else: never evaluated or authorized for a second dispatch on the way
+    trace = [e.type for e in list(rt.store.for_mission(mid))[seen:] if e.payload.get("node_id", "").endswith("_done2")]
+    assert trace[:2] == ["RedispatchRefused", "ReconciliationRequired"], trace
+    assert "PolicyEvaluated" not in trace and "ScopeAuthorized" not in trace
+
+
+@pytest.mark.parametrize("declared", [
+    dict(side_effecting=False, compensation={"supported": False, "disposition": "PRESERVE", "reversibility": "IRREVERSIBLE"}),
+    dict(side_effecting=False, compensation={"supported": False, "reversibility": "IRREVERSIBLE"}),
+    dict(side_effecting=False, concurrency_mode="side_effecting"),
+    dict(side_effecting=False, concurrency_mode="exclusive"),
+])
+def test_any_compensation_declaration_or_a_writing_concurrency_mode_is_outcome_unknown(tmp_path, monkeypatch, tokens, declared):
+    from agentic_os.mission.registry import CapabilityRegistry
+    from agentic_os.mission.types import CapabilityManifest, CapabilitySpec
+
+    def registry(idempotency=""):
+        reg = CapabilityRegistry()
+        reg.register(CapabilityManifest("op", [
+            CapabilitySpec("op.first", "op", provides=["done1"], side_effecting=True, undo="op.undo"),
+            CapabilitySpec("op.second", "op", provides=["done2"], **declared),
+            CapabilitySpec("op.third", "op", provides=["done3"], side_effecting=True, undo="op.undo"),
+            CapabilitySpec("op.fourth", "op", provides=["done4"], side_effecting=True, undo="op.undo"),
+            CapabilitySpec("op.undo", "op", side_effecting=True)]))
+        return reg
+    monkeypatch.setattr(nodes, "registry", registry)
+    w = nodes.World(tmp_path, monkeypatch, guard=False)
+    rt = w.boot("crash_before_effect")
+    m = w.new_mission(rt)
+    with pytest.raises(nodes.Crash):
+        rt.run(m.id)
+    w.provider.calls.clear()
+    rt = w.boot()
+    rt.rehydrate(m.id)
+    r = client(rt).post(f"/missions/{m.id}/resume", json={"tenant": "acme"}, headers=hdr(ADMIN))
+    assert r.status_code == 403 and "no recorded outcome" in r.json()["detail"]
+    assert w.provider.calls == []
 
 
 def test_a_rebuilt_mission_with_nothing_pending_is_driven_once(tmp_path, monkeypatch, tokens):

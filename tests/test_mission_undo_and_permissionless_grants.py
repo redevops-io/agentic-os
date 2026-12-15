@@ -232,6 +232,73 @@ def test_after_a_restart_the_undo_uses_the_snapshot_recorded_in_the_log(tmp_path
     assert calls2 == ["refund"]                                              # read from the log, not the (revoked) current grants
 
 
+def _bill_world_with_refund_scope(store=None):
+    """bill.refund needs its own permission (billing:refund), so a mission can hold the charge without the refund."""
+    calls: list[str] = []
+    reg = CapabilityRegistry()
+    reg.register(CapabilityManifest("bill", [
+        CapabilitySpec("bill.charge", "bill", provides=["charged"], permissions=["billing:write"], side_effecting=True,
+                       undo="bill.refund"),
+        CapabilitySpec("bill.refund", "bill", permissions=["billing:refund"], side_effecting=True),
+        CapabilitySpec("bill.review", "bill", provides=["reviewed"], permissions=["billing:review"], approval_required=True),
+    ]))
+    h = {"bill.charge": lambda i: (calls.append("charge"), {"charged": True})[1],
+         "bill.refund": lambda i: (calls.append("refund"), {"undone": True})[1],
+         "bill.review": lambda i: (calls.append("review"), {"reviewed": True})[1]}
+    return MissionRuntime(reg, Executor(InMemoryOperatorClient(h)), store=store or EventStore(), planner=_Plan2()), calls
+
+
+def test_the_snapshot_is_the_grants_in_force_when_a_rehydrate_narrowed_the_live_grants(tmp_path):
+    """rehydrate(policy_refs=narrower) narrows the live grants without writing to the log. The forward step runs under the
+    recorded AND the live grants, and that is what its dispatch records: the undo may not use billing:refund, which the
+    live mission did not hold when the charge was sent."""
+    from tests._service_resume import rehydrate_authorized
+    path = str(tmp_path / "ev.jsonl")
+    rt, _ = _bill_world_with_refund_scope(EventStore(path))
+    m = rt.create_mission("g", policy_refs=["billing:write", "billing:refund", "billing:review"], failure_policy=OPT_IN)
+    restarted, calls = _bill_world_with_refund_scope(EventStore(path))
+    rehydrate_authorized(restarted, m.id, ["billing:write", "billing:review"])
+    restarted.run(m.id)
+    assert calls == ["charge"]
+    assert sorted(_dispatches(restarted, m.id)[0]["grants"]) == ["billing:review", "billing:write"]
+    restarted.approve(m.id, restarted.repo.pending_human(m.id)["node_id"], "reject", actor="owner")
+    assert "refund" not in calls
+    refused = [e.payload for e in restarted.store.for_mission(m.id) if e.type == "ExecutionAuthorityRefused"]
+    assert refused[-1]["phase"] == "compensate" and refused[-1]["rule"] == "grant_denied"
+
+
+def test_a_snapshot_naming_a_grant_the_log_did_not_record_is_refused():
+    """Defence in depth against a dispatch event written by something other than the runtime."""
+    rt, calls = _bill_world()
+    real = rt.store.append
+
+    def append(kind, mid, payload, *a, **kw):
+        if kind == "NodeDispatched":
+            payload = {**payload, "grants": list(payload["grants"]) + ["billing:everything"]}
+        return real(kind, mid, payload, *a, **kw)
+    rt.store.append = append
+    m = rt.create_mission("g", policy_refs=["billing:write", "billing:review"], failure_policy=OPT_IN)
+    rt.run(m.id)
+    rt.store.append = real
+    rt.change_policy(m.id, actor="owner", reason="r", revoke=["billing:write"], retroactive=True)
+    assert calls == ["charge"]
+    refused = [e.payload for e in rt.store.for_mission(m.id) if e.type == "ExecutionAuthorityRefused"]
+    assert refused[-1]["rule"] == "undo_grants_malformed"
+
+
+def test_the_snapshot_is_the_dispatch_that_produced_the_effect_not_a_later_one():
+    """A later dispatch of the same node (a re-execution, after the success) is not the call whose effect is undone."""
+    rt, calls = _bill_world()
+    m = rt.create_mission("g", policy_refs=["billing:write", "billing:review"], failure_policy=OPT_IN)
+    rt.run(m.id)
+    node = _dispatches(rt, m.id)[0]["node_id"]
+    rt.store.append("NodeDispatched", m.id, {"node_id": node, "capability": "bill.charge", "grants": ["billing:review"]})
+    rt.store.append("NodeSucceeded", m.id, {"node_id": node, "capability": "bill.charge", "result": {"charged": True}})
+    assert sorted(rt._grants_at_dispatch(m.id, node)[0]) == ["billing:review", "billing:write"]
+    rt.change_policy(m.id, actor="owner", reason="r", revoke=["billing:write"], retroactive=True)
+    assert calls == ["charge", "refund"]
+
+
 def _undo_node(rt, mid):
     from types import SimpleNamespace
     d = _dispatches(rt, mid)[0]

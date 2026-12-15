@@ -302,6 +302,23 @@ _DISPATCH_OUTCOMES = frozenset({"NodeSucceeded", "NodeFailed", "NodeSkipped", "N
 _UNRECORDED = object()                  #: a dispatch event that carries no ``grants`` (written before grant snapshots)
 
 
+def _fold_grants(grants: "list[str] | None", e) -> "list[str] | None":
+    """One event's effect on a mission's recorded grants (``MissionRuntime._recorded_grants``)."""
+    if e.type == "MissionCreated":
+        rec = e.payload.get("policy_refs")
+        return list(rec) if isinstance(rec, list) else None
+    if e.type == "GrantsRestored" and grants is None:
+        rec = e.payload.get("policy_refs")
+        return list(rec) if isinstance(rec, list) else None
+    if e.type == "PolicyChanged" and grants is not None:
+        ch = e.payload.get("changes") or {}
+        if ch.get("grant"):
+            grants = sorted(set(grants) | set(ch["grant"]))
+        if ch.get("revoke"):
+            grants = [g for g in grants if g not in set(ch["revoke"])]
+    return grants
+
+
 def compensation_summary(events) -> dict:
     """Verified / unverified / failed compensations folded from the log (replay-safe)."""
     return _summ_comp(fold_compensation(events))
@@ -812,8 +829,9 @@ class MissionRuntime:
         person then sees as a compensation intervention.
 
         The undo is judged by the grants recorded with its forward step's dispatch (``NodeDispatched`` / ``BranchStarted``
-        ``grants``), not the grants in force now: a revoke, retroactive or not, must not strand the effect it is revoking, and it
-        cannot widen anything, because the snapshot is what the forward step itself ran under. Everything else is read now:
+        ``grants``), not the grants in force now: a revoke, retroactive or not, must not strand the effect it is revoking. The
+        snapshot is the grants the forward step itself ran under (recorded AND live, ``_grants_in_force``), so it widens nothing
+        provided the log is trusted; a snapshot naming a grant the log did not record at that point is refused. Everything else is read now:
         the undo must be the forward capability's own registered undo, and it is held to ``allowed_capabilities``, the binding and
         any MissionPolicy grants exactly as a forward step is (``_grant_refusal``). A step with no dispatch on record, or whose
         dispatch records no readable grants (a log written before this rule), gets no undo authority."""
@@ -830,8 +848,8 @@ class MissionRuntime:
                 "undo_never_dispatched": f"step {node.id!r} has no dispatch on record: no undo authority",
                 "undo_grants_unrecorded": f"the dispatch of step {node.id!r} records no grants (a log written before grant "
                                           "snapshots): its undo has no recorded authority; a person must decide",
-                "undo_grants_malformed": f"the grants recorded with the dispatch of step {node.id!r} cannot be read: no undo "
-                                         "authority"}[why])
+                "undo_grants_malformed": f"the grants recorded with the dispatch of step {node.id!r} cannot be read, or name a "
+                                         "grant the log did not record at that point: no undo authority"}[why])
         else:
             res = self._grant_refusal(m, undo, grants_at_dispatch=snap)
         if res is not None:
@@ -840,16 +858,21 @@ class MissionRuntime:
 
     def _grants_at_dispatch(self, mission_id: str, node_id: str) -> "tuple[list[str] | None, str]":
         """The grants recorded with the dispatch of ``node_id`` that produced its outcome: the last ``NodeDispatched`` or
-        ``BranchStarted`` for it at or before its first success (else the last one). ``(grants, "")``, or ``(None, reason)``
-        with reason ``undo_never_dispatched``, ``undo_grants_unrecorded`` or ``undo_grants_malformed``."""
+        ``BranchStarted`` for it before its first success (else the last one): a later dispatch of the same node is not the
+        call whose effect is being undone. ``(grants, "")``, or ``(None, reason)`` with reason ``undo_never_dispatched``,
+        ``undo_grants_unrecorded`` or ``undo_grants_malformed``. Malformed includes a snapshot naming a grant the log did not
+        record at that point (defence in depth against a dispatch event written by something other than the runtime)."""
         snap: "object" = None
+        at: "list[str] | None" = None             # the grants the log recorded when that dispatch was written
         seen = frozen = False
+        recorded: "list[str] | None" = None
         for e in self.store.for_mission(mission_id):
+            recorded = _fold_grants(recorded, e)
             if e.payload.get("node_id") != node_id:
                 continue
             if e.type in ("NodeDispatched", "BranchStarted") and not frozen:
                 seen = True
-                snap = e.payload.get("grants", _UNRECORDED)
+                snap, at = e.payload.get("grants", _UNRECORDED), (list(recorded) if recorded is not None else None)
             elif e.type in ("NodeSucceeded", "BranchSucceeded") and seen:
                 frozen = True
         if not seen:
@@ -858,21 +881,25 @@ class MissionRuntime:
             return None, "undo_grants_unrecorded"
         if not isinstance(snap, list) or not all(isinstance(g, str) and g for g in snap):
             return None, "undo_grants_malformed"
+        if at is None or not set(snap) <= set(at):
+            return None, "undo_grants_malformed"
         return list(snap), ""
 
     def _sends_as_execution(self, node) -> bool:
         """Whether a dispatched step with no recorded outcome must be treated as a possible effect (outcome unknown) rather than
         simply run again. True for a side effect, and also for a step registered ``side_effecting=False`` that still declares an
-        undo or compensation support, ``irreversible`` or ``mission_owned_temporary``: each says the call changes something.
+        undo, any ``compensation`` (supported, irreversible or preserve), ``irreversible``, ``mission_owned_temporary``, or a
+        ``side_effecting`` / ``exclusive`` concurrency mode: each says the call changes something.
         Also true for a capability that is not registered (nothing says it is safe to repeat)."""
         if getattr(node, "side_effecting", False):
             return True
         spec = self.registry.get(node.capability) if callable(getattr(self.registry, "get", None)) else None
         if spec is None:
             return True
-        cs = coerce_compensation(getattr(spec, "compensation", None))
-        return bool(getattr(spec, "side_effecting", False) or declared_undo(spec) or (cs is not None and cs.supported)
-                    or getattr(spec, "irreversible", False) or getattr(spec, "mission_owned_temporary", False))
+        return bool(getattr(spec, "side_effecting", False) or declared_undo(spec)
+                    or getattr(spec, "compensation", None) is not None          # any declaration: supported, IRREVERSIBLE, PRESERVE
+                    or getattr(spec, "irreversible", False) or getattr(spec, "mission_owned_temporary", False)
+                    or getattr(spec, "concurrency_mode", "") in ("side_effecting", "exclusive"))
 
     def _registered_undo(self, capability: str) -> "str | None":
         spec = self.registry.get(capability)
@@ -1292,19 +1319,18 @@ class MissionRuntime:
         records none. The in-memory ``Mission.policy_refs`` is never the source: changing that list cannot widen what runs."""
         grants: "list[str] | None" = None
         for e in self.store.for_mission(mission_id):
-            if e.type == "MissionCreated":
-                rec = e.payload.get("policy_refs")
-                grants = list(rec) if isinstance(rec, list) else None
-            elif e.type == "GrantsRestored" and grants is None:
-                rec = e.payload.get("policy_refs")
-                grants = list(rec) if isinstance(rec, list) else None
-            elif e.type == "PolicyChanged" and grants is not None:
-                ch = e.payload.get("changes") or {}
-                if ch.get("grant"):
-                    grants = sorted(set(grants) | set(ch["grant"]))
-                if ch.get("revoke"):
-                    grants = [g for g in grants if g not in set(ch["revoke"])]
+            grants = _fold_grants(grants, e)
         return grants
+
+    def _grants_in_force(self, m: Mission) -> "list[str] | None":
+        """The grants a dispatch runs under, recorded with it as the snapshot its undo may later use: the grants the log records
+        (``_recorded_grants``) that the live mission also holds. Both must cover a step (``_grant_refusal``), and the live grants
+        can be narrower than the log (``rehydrate(policy_refs=...)`` narrows them without writing to the log)."""
+        recorded = self._recorded_grants(m.id)
+        if recorded is None:
+            return None
+        live = set(m.policy_refs or [])
+        return [g for g in recorded if g in live]
 
     def _grant_refusal(self, m: Mission, node, *, grants_at_dispatch: "list[str] | None" = None):
         """The execution-boundary grant check, made immediately before every dispatch (serial, concurrent wave,
@@ -1666,7 +1692,7 @@ class MissionRuntime:
                 return None
         # the grants in force for this dispatch are recorded with it: the only authority the step's undo may later use (_undo_refusal)
         self.store.append("NodeDispatched", m.id, {"node_id": node.id, "capability": node.capability,
-                                                   "grants": self._recorded_grants(m.id)})
+                                                   "grants": self._grants_in_force(m)})
         return {**inputs, "_exec_auth": claims} if claims else inputs       # the operator client signs these into a bound token
 
     # ── what the log says about a dispatch that has no outcome yet ──────────────────────────────────────────

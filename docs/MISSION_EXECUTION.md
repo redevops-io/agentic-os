@@ -68,7 +68,8 @@ mission holds `capability:<its name>`.
 
 **Undo.** A declared undo is a side effect. If the mission may not use the undo of a planned step, the plan is refused
 before anything runs (`MissionBlocked`, `compensation_not_granted`). Each dispatch records the grants in force for it
-(`grants` on `NodeDispatched` and `BranchStarted`). Immediately before an undo is dispatched, on every compensation trigger
+(`grants` on `NodeDispatched` and `BranchStarted`): the recorded grants that the live mission also holds, since a rehydrate
+may have narrowed the live grants without writing to the log. Immediately before an undo is dispatched, on every compensation trigger
 (a failure, a rejection, a retroactive revoke, a person's retry or approval, a fork branch, the AOS-DD uncommitted-effect
 path), it is checked against **the grants recorded with its forward step's dispatch**, not the grants in force now: a revoke,
 retroactive or not, does not strand the effect it revokes, and no grant added later reaches back to an earlier step's undo.
@@ -76,7 +77,10 @@ Everything else is read at that moment: the undo must be the forward capability'
 (`undo_not_declared`), and `allowed_capabilities`, the binding, the `MissionPolicy` grants and the approval gates apply as
 for a forward step. A step with no dispatch on record gets no undo authority (`undo_never_dispatched`). A dispatch that
 records no grants, which is every step dispatched before this rule (missions in flight at an upgrade), or records grants
-that cannot be read, refuses the undo (`undo_grants_unrecorded`, `undo_grants_malformed`). Every refusal is recorded as
+that cannot be read or that name a grant the log did not record at that point, refuses the undo (`undo_grants_unrecorded`,
+`undo_grants_malformed`). The snapshot widens nothing provided the log is trusted; the subset check is defence in depth
+against a dispatch event written by something else. When a node was dispatched again after it succeeded, the snapshot is
+that of the dispatch that produced the effect. Every refusal is recorded as
 `ExecutionAuthorityRefused` (phase `compensate`) and `CompensationDenied`; the effect remains on the record and a person
 sees a `compensation_denied` item (retry or acknowledge). A mission that lists `allowed_capabilities` and has a compensating
 step must list the undo capability too.
@@ -133,8 +137,8 @@ a request naming the pattern is refused as malformed.
 
 **Resume of a step with no recorded outcome.** Without an authority ledger, a resume is refused when a step was sent and
 has no recorded outcome (`outcome_unknown_without_ledger`). That covers side effects and also a step registered
-`side_effecting=False` that declares an undo or compensation support, `irreversible` or `mission_owned_temporary`, or whose
-capability is no longer registered: each may have changed something, so it is never simply sent again.
+`side_effecting=False` that declares an undo, any `compensation` (supported, irreversible or preserve), `irreversible`,
+`mission_owned_temporary`, or a `side_effecting` / `exclusive` concurrency mode, or whose capability is no longer registered: each may have changed something, so it is never simply sent again.
 
 ```sh
 curl -H "Authorization: Bearer $AGENTIC_OS_CONTROL_TOKEN" -H 'content-type: application/json' \
