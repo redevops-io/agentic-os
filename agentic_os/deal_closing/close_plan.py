@@ -1096,7 +1096,7 @@ def _checked_binding(v: ClosePlanMissionSpec, registry: Any, bind: Mapping[str, 
                                      f"{list(refs)}")
             allowed.append(undo)
         allowed += [p for p in _read_backs(cap) if p not in allowed and _read_back_runs(registry.get(p), refs)]
-        problems = capability_problems(caps, refs)
+        problems = capability_problems(caps, refs, bound=(name,))
         if problems:
             raise AuthorityError("capability declarations do not bound this mission: " + "; ".join(problems))
         out.append((name, allowed, refs))
@@ -1111,11 +1111,15 @@ def _read_backs(cap: Any) -> List[str]:
 
 
 def _read_back_runs(probe: Any, refs: Sequence[str]) -> bool:
-    """Whether the runtime can run this read-back for a step granted ``refs``: it is registered, declares no
-    effect, and the step's grants cover every permission it requires. The runtime runs a compensation read-back
-    only if the mission's ``allowed_capabilities`` name it, so one that passes is added to them; one that does not
-    is left out, and the runtime refuses it, records the refusal and surfaces the undo for a person (a
-    ``verify`` never reads as verified, a failed ``preconditions`` check leaves the effect in place)."""
+    """Whether this read-back is added to the mission's ``allowed_capabilities`` for a step granted ``refs``: it is
+    registered, declares no effect, and the step's grants cover every permission it requires (for a read-back of
+    an external-communication, negotiation or binding step, that is the step's class permission; see
+    ``capability_problems``). Being allowed is necessary, not sufficient: at compensation the runtime still applies
+    its read-back gate, so under ``approval:all`` (a binding commitment, or an autonomy level below
+    APPROVAL_GATED), ``approval:cap:<read-back>`` or a registered ``approval_required`` it refuses the read-back
+    (``probe_requires_approval``) rather than run it without a person. A read-back that is left out, or refused,
+    is recorded and the undo surfaced for a person (a ``verify`` never reads as verified, a failed
+    ``preconditions`` check leaves the effect in place)."""
     from ..mission.grants import required_permissions  # noqa: PLC0415
     from ..mission.runtime import _declares_effect  # noqa: PLC0415 — the kernel's own "registry-declared read-only"
     return probe is not None and not _declares_effect(probe) and all(p in refs for p in required_permissions(probe))
