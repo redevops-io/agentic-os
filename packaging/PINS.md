@@ -207,6 +207,38 @@ Tests:
 * **The sidecar does not depend on where the build interpreter is installed.** `packaging/tools/normalise_sysconfigdata.py` (called from the spec) replaces the interpreter prefix inside `_sysconfigdata__<platform>`. Test: `tests/test_sidecar_sysconfigdata_normalised.py`.
 * **A bad `PROJECTS_DRILLDOWN_*` configuration prints one line.** `agentic_os/projects_entry.py` is the entry of `serve` and `agentic-os-projects`. Test: `tests/test_projects_entry_refusal.py`.
 
+## redevops-connectors v0.1.2 (2026-12-15)
+
+redevops-connectors moves to **v0.1.2** (tag object `cc6b8573`, commit `ad871eb8`). It is the interim commit pin
+`1c1d01f6` (the PR #30 merge commit, see the INTERIM section below) with the version set to 0.1.2. The Stripe payout reads, the QuickBooks,
+Shopify, Xero and HubSpot deal-to-cash adapters and the HubSpot user-level OAuth client are now carried by a release tag, so
+`packaging/tools/build_git_wheels.py`, which clones by tag, can build it. v0.1.1 (v0.1.0 plus the licence files) is not an ancestor of
+main, hence 0.1.2. No dependencies (stdlib-only core), so `uv.lock` and `integrations/voice-pipecat/uv.lock` change only the version and the
+source lines.
+
+D-LIC-2, re-checked at the new tag: the licence is unchanged (AGPL-3.0-or-later with the Commons Clause, as `pyproject.toml` declares).
+`LICENSE` (sha256 `0d96a4ff…`) and `LICENSE-COMMONS-CLAUSE` (`17d3339f…`) are byte for byte the v0.1.1 files. `LICENSE.md` (`30b110a2…` at
+v0.1.1, `c0cd2c81…` at v0.1.2) differs only in its closing note, which no longer says the licence intent is pending confirmation by the
+owner. Nothing here changes a licence.
+
+## context-runtime v0.7.4: learning integrity (2026-12-15)
+
+context-runtime moves to **v0.7.4** (tag object `a23049ee`, commit `1a221f5d`; the commit also carries context-runtime #123, which changes only `.github/`). It replaces the interim commit pin
+`c72dc90a` (main after #134, see the INTERIM section below), so the provider data-use enforcement and the governed MCP client hooks are now
+carried by a release tag. On top of `c72dc90a` it adds the learning-integrity fixes A1 to A6 and their follow-ups (context-runtime #143 to #151):
+exact chat propensities, read-only inspection, one kill switch for every learning path, versioned and approved learned state, scoped evidence
+with one outcome per decision, and the optimizer's ranking. In its control plane `CR_LEARNING_FROZEN` unset means frozen and
+`CR_FROZEN_POLICY` unset means `default`. Nothing here turns learning or decision logging on.
+
+`context_runtime.contracts`, which the sidecar ships, and `context_runtime.policy` are unchanged from `c72dc90a`. The dependencies are
+unchanged, so `uv.lock` and `integrations/voice-pipecat/uv.lock` change only the version and the source lines.
+
+PX-5 (a): the `redevops-projects` image entry's member path moves from `context_runtime-0.7.3.dist-info` to `context_runtime-0.7.4.dist-info`.
+This stays within the existing decision. The three licence files in the 0.7.4 wheel (`LICENSE.md`, `LICENSE`, `LICENSE-COMMONS-CLAUSE`) are byte
+for byte the 0.7.3 files (`LICENSE.md` sha256 `3c094c32…`, 3168 bytes, paragraph sha256 `96e690d3…` at offset 2506, length 590), and the wheel
+declares the same licence. Nothing else in the pin changes, including its review date. PX-5 (b), the seven desktop 0.1.10 notices files, is
+unchanged.
+
 ## context-runtime v0.7.3: off-policy estimates and decision logging (2026-12-12)
 
 context-runtime moves to **v0.7.3** (tag object `e76d480c`, commit `817f9a4a`). It is v0.7.2 with two changes in the online plan
@@ -242,6 +274,9 @@ release is a separate decision); both move to the tags that carry them before an
   (commit `817f9a4a`) is an earlier commit without this work, so the pin is the commit, not the tag. Dependencies unchanged (pyyaml; agent-harness
   only through the `agents` extra), so `uv.lock` and `integrations/voice-pipecat/uv.lock` change only versions and source lines. The licence file is
   unchanged from v0.7.3, and the version string is the one PX-5 (a) was amended for (`context_runtime-0.7.3.dist-info`, see the v0.7.3 section).
+
+**Update (2026-12-15):** both interim pins are replaced by release tags: context-runtime `c72dc90a` by v0.7.4, and redevops-connectors
+`1c1d01f6` (below) by v0.1.2 (see those sections). No interim pin remains.
 
 **Update (HubSpot user-level authorization):** the redevops-connectors pin moves from `d6c7fb6d` to `1c1d01f6f868bd9d9b74dd8c9940a4d61c034e29`, the merge commit of
 redevops-connectors PR #30 (main after #29 plus the HubSpot user-level OAuth client and its stateful fake: `providers/hubspot_auth.py`, `hubspot_fake.py`).
