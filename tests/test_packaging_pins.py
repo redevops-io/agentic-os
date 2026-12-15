@@ -62,7 +62,7 @@ def test_pyproject_git_dependencies_are_tag_pinned_not_branch_pinned():
     git = [d for d in built if "git+" in d]
     assert git, "no git dependencies found"
     interim = {p["name"]: p["commit"] for p in json.loads((PK / "git-pins.json").read_text())["dependencies"] if p.get("unreleased")}
-    assert set(interim) <= {"runtime-contracts", "context-runtime", "redevops-connectors"}   # the interim commit pins (context-runtime main after #134, redevops-connectors main after #29); verify-pins refuses them for a release
+    assert set(interim) <= {"runtime-contracts", "redevops-connectors"}   # the interim commit pins (redevops-connectors main after #29); verify-pins refuses them for a release
     for d in git:
         if any(d.startswith(n + " @") and d.split(";")[0].strip().endswith("@" + c) for n, c in interim.items()):
             continue
@@ -71,7 +71,7 @@ def test_pyproject_git_dependencies_are_tag_pinned_not_branch_pinned():
     # the converged trunk follows origin/main's first-party pins (the RC line's v0.3.4 / v0.1.0 are superseded; packaging/PINS.md)
     assert "runtime-contracts.git@v0.3.20" in text
     assert "discovery-runtime.git@v0.1.31" in text
-    assert "context-runtime.git@c72dc90aebe418770872a202e9b01a58f64f6213" in text     # INTERIM: context-runtime main after #134 until tagged
+    assert "context-runtime.git@v0.7.4" in text
     assert "knowledge-frontier.git@v0.2.1" in text
     assert "redevops-connectors.git@1c1d01f6f868bd9d9b74dd8c9940a4d61c034e29" in text     # INTERIM: redevops-connectors PR #30 merge commit, then a tag
     assert "redevops-connectors.git@main" not in (ROOT / "pyproject.toml").read_text()
@@ -87,8 +87,9 @@ def test_git_pins_record_tag_object_and_commit():
     assert pins["discovery-runtime"]["tag"] == "v0.1.31"
     assert pins["discovery-runtime"]["tag_object"] == "ed663fb867581357507ee3e834411fe56e54668f"
     assert pins["discovery-runtime"]["commit"] == "619f607980747425598deac0d7542f6e9514a230"
-    assert pins["context-runtime"]["tag"] == "" and pins["context-runtime"]["unreleased"]     # INTERIM (main after #134): not releasable
-    assert pins["context-runtime"]["commit"] == "c72dc90aebe418770872a202e9b01a58f64f6213"
+    assert pins["context-runtime"]["tag"] == "v0.7.4" and not pins["context-runtime"].get("unreleased")
+    assert pins["context-runtime"]["tag_object"] == "V074_TAG_OBJECT_PENDING"
+    assert pins["context-runtime"]["commit"] == "V074_MERGE_COMMIT_PENDING"
     assert pins["knowledge-frontier"]["commit"].startswith("ed224d73")
     assert pins["runtime-contracts"]["committed_build_dirs"] == []     # v0.3.20 (like v0.3.14) carries no stale build/lib
     for p in pins.values():
@@ -113,8 +114,14 @@ def test_uv_lock_agrees_with_the_first_party_pins(lock):
         assert f'name = "{name}"\nversion = "{p["version"]}"\n' in text, (lock, name)
         assert f'{{ name = "{name}", git = "{p["url"]}?rev={rev}" }}' in text, (lock, name)   # the requires-dist edge names the same ref
     assert pins["runtime-contracts"]["commit"] == "2066732a99b6a88a40a14c659d3d44f71b5a9ca5"
-    # the two optional first-party packages (extras, with markers): the locked source and version are the interim commit pins
-    for name in ("context-runtime", "redevops-connectors"):
+    # the two optional first-party packages (extras, with markers): context-runtime at its release tag, redevops-connectors at its interim commit pin
+    p = pins["context-runtime"]
+    assert not p.get("unreleased") and p["tag"] == "v0.7.4"
+    assert f'git = "{p["url"]}?rev={p["tag"]}" }}' in text, (lock, "context-runtime")     # the requires-dist edge names the tag, in both locks
+    if lock == "uv.lock":
+        assert f'source = {{ git = "{p["url"]}?rev={p["tag"]}#{p["commit"]}" }}' in text, (lock, "context-runtime")
+        assert f'name = "context-runtime"\nversion = "{p["version"]}"\n' in text, (lock, "context-runtime")
+    for name in ("redevops-connectors",):
         p = pins[name]
         assert p["unreleased"] and re.fullmatch(r"[0-9a-f]{40}", p["commit"])
         assert f'git = "{p["url"]}?rev={p["commit"]}" }}' in text, (lock, name)     # the requires-dist edge names the commit, in both locks

@@ -52,7 +52,7 @@ and accounting-contract ids); the HubSpot runbook is `docs/connectors/hubspot-de
 
 ## Not done / gaps
 
-- `pyproject.toml` pins `redevops-connectors` d6c7fb6d (main after #29) and `context-runtime` c72dc90a (main after #134, reports 0.7.3) as INTERIM commit pins (`unreleased` in `packaging/git-pins.json`; `RELEASE_PINS=1` refuses them; no tag was created). `uv.lock` and `integrations/voice-pipecat/uv.lock` follow them. They move to release tags before any release or installer (see `packaging/PINS.md`).
+- `pyproject.toml` pins `redevops-connectors` d6c7fb6d (main after #29) and `context-runtime` c72dc90a (main after #134, reports 0.7.3) as INTERIM commit pins (`unreleased` in `packaging/git-pins.json`; `RELEASE_PINS=1` refuses them; no tag was created). `uv.lock` and `integrations/voice-pipecat/uv.lock` follow them. They move to release tags before any release or installer (see `packaging/PINS.md`). context-runtime has since moved to the release tag v0.7.4 (2026-12-15).
 - No live wiring for Xero or Business Central in `live.py` / `hosted_oauth.py` (Shopify has a token row but no hosted OAuth entry).
 
 ## Verification (what was run, and what that cannot show)
