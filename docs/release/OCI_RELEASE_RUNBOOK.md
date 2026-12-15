@@ -48,6 +48,13 @@ repositories and follow their own procedure; they are out of scope here.
 6. The licence statement shipped in the image is the repository's: `LICENSE`, `LICENSE-COMMONS-CLAUSE`,
    `LICENSE.md`, `LICENSING.md` (the images copy them since the Dockerfile fix). The wording is
    "source-available (family licence: AGPL-3.0-or-later with the Commons Clause)".
+7. Gate 2 is enforced by the workflows, not left to the dispatcher (since 2026-12-09). Each image publisher starts with a read-only `qualify`
+   job (the guards job of `oci-maintenance-release.yml`) that resolves the release tag or dispatched ref to ONE commit SHA, requires that
+   commit to be on main (release/0.6.0 for `oci-redevops-projects.yml`; a descendant of the base tag for a maintenance patch) and requires
+   the checks `pytest`, `native core (windows-latest|macos-15)`, `import every module (windows-latest|macos-15)`, `gitleaks` and `docs` to
+   have concluded `success` on that exact SHA (maintenance: `pytest`, `docs`, `gitleaks`). Every later job checks out that SHA and stops if
+   the checkout differs. After signing, a post-condition step requires every pushed tag to resolve to the built digest, the signature to
+   verify for this workflow's identity and commit, and the provenance attestation to verify for that commit.
 
 ## 3. Names, tags, visibility: the private-first (`staged-*`) policy
 

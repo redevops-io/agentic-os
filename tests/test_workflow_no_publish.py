@@ -243,15 +243,28 @@ def maintenance_guard_problems(text: str) -> list[str]:
                 out.append(f"job {name}: a step that may fail silently")
 
     # permissions: only the publishing job writes, and never to the repository
-    if any(j.get("permissions") not in (None, {"contents": "read"}) for j in (guards, authorize)):
+    # guards also qualifies the commit (read-only API calls: the one extra permission is `checks: read`); authorize holds nothing
+    if guards.get("permissions") not in (None, {"contents": "read"}, {"contents": "read", "checks": "read"}) or authorize.get("permissions") not in (None, {"contents": "read"}):
         out.append("a job before the approval has more than a read token")
     if images.get("permissions") != MAINTENANCE_IMAGE_PERMS:
         out.append("the publishing job's permissions changed")
     code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
     if re.search(r"contents[\"']?\s*:\s*[\"']?write|write-all", code):
         out.append("contents: write (or write-all)")
-    if re.search(r"gh\s+release|gh\s+api|gh\s+workflow|git\s+push|git\s+tag", code):
+    if re.search(r"gh\s+release|gh\s+workflow|git\s+push|git\s+tag", code):
         out.append("a command that writes to the repository, a release or another workflow")
+    # `gh api` only in guards' qualification step, and only to read (GET: no write method, no request body); nowhere after the approval
+    qualify = [s for s in guards.get("steps") or [] if str(s.get("name", "")).startswith("Qualify the exact commit")]
+    if len(qualify) != 1:
+        out.append("guards has no qualification step of the exact commit")
+    allowed = str(qualify[0].get("run", "")) if len(qualify) == 1 else None
+    for name, job in jobs.items():
+        for s in job.get("steps") or []:
+            run = str(s.get("run", ""))
+            if re.search(r"gh\s+api\b", run) and run != allowed:
+                out.append(f"job {name}: `gh api` outside the read-only qualification step of guards")
+    if allowed and re.search(r"(-X|--method)[\s=]+(?!GET\b)\w+|--input\b|--field\b|--raw-field\b", allowed):
+        out.append("the qualification step calls the API with something other than GET")
     if set(re.findall(r"secrets\.([A-Za-z0-9_]+)", code)) != {"GITHUB_TOKEN", "PRIVACY_DENYLIST"} or re.search(r"secrets\s*:\s*inherit", code):
         out.append("the secrets it names changed")
 
@@ -355,6 +368,12 @@ def _add_image_step(doc, step):
     lambda d: _add_image_step(d, {"run": "bash src/scripts/release/oci_prepare.sh"}),
     lambda d: _add_image_step(d, {"run": "docker push ghcr.io/x/y:z"}),
     lambda d: d["jobs"]["guards"].update({"env": {"CONFIRM": "PUBLISH x FROM y"}}),
+    lambda d: _add_image_step(d, {"run": "gh api repos/o/r/commits/x/check-runs"}),
+    lambda d: d["jobs"]["guards"]["steps"].remove(next(s for s in d["jobs"]["guards"]["steps"] if s.get("name", "").startswith("Qualify the exact commit"))),
+    lambda d: d["jobs"]["guards"]["permissions"].update({"contents": "write"}),
+    lambda d: d["jobs"]["guards"]["permissions"].update({"packages": "write"}),
+    lambda d: next(s for s in d["jobs"]["guards"]["steps"] if s.get("name", "").startswith("Qualify the exact commit")).update(
+        {"run": next(s for s in d["jobs"]["guards"]["steps"] if s.get("name", "").startswith("Qualify the exact commit"))["run"] + "\ngh api -X POST repos/o/r/git/refs"}),
 ])
 def test_the_maintenance_guard_check_notices_each_removed_guard(change):
     doc = yaml.safe_load(_maintenance_text())
