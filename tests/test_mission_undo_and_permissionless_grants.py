@@ -447,3 +447,23 @@ def test_a_fork_branch_is_rechecked_against_the_recorded_grants_at_dispatch():
     assert "w.b" not in calls
     refused = [e.payload for e in rt.store.for_mission(m.id) if e.type == "ExecutionAuthorityRefused"]
     assert refused and refused[0]["capability"] == "w.b" and refused[0]["rule"] == "grant_denied"
+
+
+def test_a_fork_branch_dispatch_records_the_grants_in_force_too(tmp_path):
+    """The fork/join path records the same snapshot as a serial dispatch: the recorded grants the live mission holds."""
+    from types import SimpleNamespace
+    from tests._service_resume import rehydrate_authorized
+    path = str(tmp_path / "ev.jsonl")
+    rt, _ = _bill_world_with_refund_scope(EventStore(path))
+    m = rt.create_mission("g", policy_refs=["billing:write", "billing:refund", "billing:review"], failure_policy=OPT_IN)
+    restarted, calls = _bill_world_with_refund_scope(EventStore(path))
+    rehydrate_authorized(restarted, m.id, ["billing:write", "billing:review"])
+    try:
+        restarted.forks.run_fork(m.id, _fork("bill.charge"))
+    except Exception:  # noqa: BLE001 — the join outcome does not matter here; the dispatch record does
+        pass
+    started = [e.payload for e in restarted.store.for_mission(m.id) if e.type == "BranchStarted"]
+    assert started and sorted(started[0]["grants"]) == ["billing:review", "billing:write"], started
+    res = restarted._undo_refusal(restarted._missions[m.id],
+                                  SimpleNamespace(id=started[0]["node_id"], capability="bill.charge", undo="bill.refund"))
+    assert res is not None and res.rule == "grant_denied"
