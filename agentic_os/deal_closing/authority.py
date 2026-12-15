@@ -212,7 +212,55 @@ def capability_class(cap: Any) -> Optional[ActionClass]:
     return max(found) if found else None
 
 
-def capability_problems(caps: Iterable[Any], policy_refs: Iterable[str]) -> List[str]:
+def _compensation_read_backs(cap: Any) -> Tuple[str, ...]:
+    """The read-backs (``verify``, ``preconditions``) a capability's compensation declares. An invalid declaration
+    declares none (it is refused wherever it is bound)."""
+    from ..mission.compensation import coerce  # noqa: PLC0415 — the kernel's own reading of a declaration
+    try:
+        cs = coerce(getattr(cap, "compensation", None))
+    except (TypeError, ValueError):
+        return ()
+    return tuple(p for p in (cs.verify, cs.preconditions) if isinstance(p, str) and p) if cs is not None else ()
+
+
+def _declared_undo(cap: Any) -> Optional[str]:
+    from ..mission.compensation import declared_undo  # noqa: PLC0415
+    try:
+        return declared_undo(cap) or None
+    except (TypeError, ValueError):
+        return None
+
+
+def _undo_read_backs(caps: Sequence[Any], refs: FrozenSet[str], bound: Iterable[str]) -> FrozenSet[str]:
+    """The capabilities that may carry a side-effecting class permission without being side-effecting, in a
+    mission with ``refs`` that binds ``bound``. Each is:
+
+    - named as a ``verify`` or ``preconditions`` read-back by the compensation of a side-effecting capability whose
+      every permission is in ``refs`` (one such a mission can bind, the bound capability included);
+    - of that capability's class (``capability_problems`` looks only at a capability whose every permission is in
+      ``refs``, so its permissions are then exactly that class's grant);
+    - registry-declared read-only: the kernel's ``_declares_effect`` is false (no side effect, undo, compensation,
+      ``irreversible``, ``mission_owned_temporary`` or writing concurrency mode), so the kernel's probe rule does
+      not treat it as consequential;
+    - neither a capability in ``bound`` nor any capability's undo."""
+    from ..mission.runtime import _declares_effect  # noqa: PLC0415 — the kernel's own "registry-declared read-only"
+    by_name = {getattr(c, "name", None): c for c in caps}
+    excluded = {u for u in (_declared_undo(c) for c in caps) if u} | set(bound)
+    out = set()
+    for ref in caps:
+        perms = list(getattr(ref, "permissions", None) or ())
+        if not perms or not all(p in refs for p in perms) or not getattr(ref, "side_effecting", False):
+            continue
+        for name in _compensation_read_backs(ref):
+            probe = by_name.get(name)
+            if probe is not None and name not in excluded and capability_class(probe) is capability_class(ref) \
+                    and not _declares_effect(probe):
+                out.add(name)
+    return frozenset(out)
+
+
+def capability_problems(caps: Iterable[Any], policy_refs: Iterable[str], *,
+                        bound: Optional[Iterable[str]] = None) -> List[str]:
     """Declaration problems among the capabilities a mission with ``policy_refs`` could plan over (those whose
     every permission is in ``policy_refs``, which includes any capability that declares no permission):
 
@@ -220,10 +268,16 @@ def capability_problems(caps: Iterable[Any], policy_refs: Iterable[str]) -> List
       mission, so its effect class is unbounded;
     - a research capability that is side-effecting;
     - an external-communication, negotiation or binding capability that is not side-effecting (the
-      ``approval:side_effecting`` floor would not stop it);
-    - a binding-commitment capability that is not ``approval_required``.
+      ``approval:side_effecting`` floor would not stop it), except, when the mission's ``bound`` capabilities are
+      given, a compensation read-back (:func:`_undo_read_backs`): read-only, named as ``verify`` or
+      ``preconditions`` by the compensation of a side-effecting capability of its class, and neither bound nor
+      an undo. It runs only through that compensation, under the grant the step already holds; as a bound
+      capability, as an undo or unreferenced it is still a problem;
+    - a binding-commitment capability that is not ``approval_required`` (read-backs included).
     """
-    refs = set(policy_refs)
+    caps = list(caps)
+    refs = frozenset(policy_refs)
+    read_backs = _undo_read_backs(caps, refs, bound) if bound is not None else frozenset()
     out: List[str] = []
     for cap in caps:
         perms = list(getattr(cap, "permissions", None) or ())
@@ -238,7 +292,7 @@ def capability_problems(caps: Iterable[Any], policy_refs: Iterable[str]) -> List
             continue
         if cls is ActionClass.RESEARCH and side:
             out.append(f"{name}: declares {cls.token} but is side-effecting")
-        if cls >= ActionClass.EXTERNAL_COMMUNICATION and not side:
+        if cls >= ActionClass.EXTERNAL_COMMUNICATION and not side and name not in read_backs:
             out.append(f"{name}: declares {cls.token} but is not side-effecting")
         if cls is ActionClass.BINDING_COMMITMENT and not getattr(cap, "approval_required", False):
             out.append(f"{name}: declares {cls.token} but is not approval_required")

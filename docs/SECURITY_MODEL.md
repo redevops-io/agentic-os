@@ -964,7 +964,11 @@ What is enforced at execution, for each mission `submit_spec` and `advance_spec`
   each read-back its compensation declares (`verify`, `preconditions`) that declares no effect and whose
   permissions the step's class grant covers. A read-back that fails this is left out: the runtime refuses it,
   records the refusal and leaves the undo to a person (a `verify` is never read as verified; an unevaluable
-  `preconditions` leaves the effect in place). The runtime checks every dispatch of the mission against `allowed_capabilities`, fork branches
+  `preconditions` leaves the effect in place). For an external-communication, negotiation or binding step, a
+  read-back declares the step's class permission (`deal_closing:<class>`) and runs under the grant the step
+  already holds; nothing is added to `policy_refs`. Being allowed is not being run: the runtime's read-back gate
+  still refuses a read-back the forward gate would put before a person (`probe_requires_approval`), so under
+  `approval:all`, which every binding commitment carries, the undo is always verified by a person. The runtime checks every dispatch of the mission against `allowed_capabilities`, fork branches
   included, so a fork on a research mission bound to `desk.verify_claim` cannot name any other capability, even
   one that declares `deal_closing:research` or no permission at all. A runtime whose `create_mission` has no
   `allowed_capabilities` parameter gets nothing submitted. Because a signature can lie (a wrapper), the list the
@@ -1133,7 +1137,13 @@ refused). These checks are defence in depth; what restricts execution is `allowe
 - its compensating capability (`declared_undo`) does too;
 - among the registered capabilities there is no side-effecting capability without a permission, no
   external-communication, negotiation or binding capability that is not side-effecting, no research capability
-  that is side-effecting, and no binding capability that is not `approval_required`.
+  that is side-effecting, and no binding capability that is not `approval_required`. The one read-only
+  capability that may declare a side-effecting class permission is a compensation read-back: named as `verify`
+  or `preconditions` by the compensation of a side-effecting capability of the same class within the step's
+  grant, declaring no effect (no side effect, undo, compensation, `irreversible`, `mission_owned_temporary` or
+  writing concurrency mode), and neither the bound capability nor any capability's undo. A mission is allowed
+  only its own bound capability's read-backs; another capability's read-back in the registry is accepted as a
+  declaration but cannot run in it.
 
 A capability performs a deal-closing action only if it declares its class permission. Generic permissions
 (`crm:read`, `billing:write`) are never granted to a deal-closing mission.
@@ -1161,8 +1171,8 @@ Limits:
 - The approval packet does not include mission inputs, so the dependency status reaches the approver through
   the mission goal.
 
-Tests: `tests/test_deal_closing_authority.py`, `tests/test_deal_closing_runtime_authority.py` (real
-`MissionRuntime`).
+Tests: `tests/test_deal_closing_authority.py`, `tests/test_deal_closing_runtime_authority.py`,
+`tests/test_deal_closing_undo_read_backs.py` (real `MissionRuntime`).
 
 ## Context integrity and the sentinel feed
 
