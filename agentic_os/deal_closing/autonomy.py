@@ -45,8 +45,8 @@ _KIND_RISK: Mapping[InterventionKind, RiskTier] = {
     InterventionKind.VERIFY_CLAIM: RiskTier.READ,
     InterventionKind.RESOLVE_CONFLICT: RiskTier.READ,
     InterventionKind.QUALIFY_DISCOVERY: RiskTier.BOUNDED_WRITE,
-    InterventionKind.IDENTIFY_STAKEHOLDER: RiskTier.READ,
-    InterventionKind.MAP_DECISION_PROCESS: RiskTier.BOUNDED_WRITE,
+    InterventionKind.IDENTIFY_STAKEHOLDER: RiskTier.CONSEQUENTIAL,       # asks the buyer or champion
+    InterventionKind.MAP_DECISION_PROCESS: RiskTier.CONSEQUENTIAL,       # mapped with the buyer
     InterventionKind.CLARIFY_CRITERIA: RiskTier.BOUNDED_WRITE,
     InterventionKind.PREPARE_MUTUAL_PLAN: RiskTier.BOUNDED_WRITE,
     InterventionKind.CONFIRM_BUDGET: RiskTier.CONSEQUENTIAL,
