@@ -16,6 +16,7 @@ from agentic_os.mission.planner import ExecutionIntent, IntentStep
 from agentic_os.mission.registry import CapabilityRegistry
 from agentic_os.mission.runtime import MissionRuntime
 from agentic_os.mission.types import CapabilityManifest, CapabilitySpec, MissionState, Node, NodeState
+from tests._grants import registry_grants
 
 OPT_IN = "COMPENSATE_DECLARED"
 
@@ -35,7 +36,7 @@ class _Planner:
 def _spec(name, provides, **kw):
     if kw.get("irreversible") is True:
         kw.setdefault("irreversible_note", "test fixture")
-    return CapabilitySpec(name, name.split(".")[0], provides=[provides] if provides else [], permissions=["*"], **kw)
+    return CapabilitySpec(name, name.split(".")[0], provides=[provides] if provides else [], **kw)
 
 
 def _boom(i):
@@ -47,7 +48,7 @@ def _rt(specs, handlers, outcomes, **mission_kw):
     reg = CapabilityRegistry()
     reg.register(CapabilityManifest("m", specs))
     rt = MissionRuntime(reg, Executor(InMemoryOperatorClient(handlers)), planner=_Planner(*outcomes))
-    m = rt.create_mission("go", policy_refs=["*"], **mission_kw)
+    m = rt.create_mission("go", policy_refs=registry_grants(rt), **mission_kw)
     rt.run(m.id)
     while m.state == MissionState.WAITING_HUMAN:           # unknown/irreversible steps park for a human: approve
         rt.approve(m.id, rt.repo.pending_human(m.id)["node_id"])
@@ -436,7 +437,7 @@ def test_outcome_rebuilt_from_the_log_equals_the_live_outcome():
     assert outcome_from_log(rt, m.id) == live
     rt2 = MissionRuntime(rt.registry, Executor(InMemoryOperatorClient({})), planner=_Planner("sent", "reserved", "finished"),
                          store=rt.store)
-    m2 = rt2.rehydrate(m.id, policy_refs=["*"])
+    m2 = rt2.rehydrate(m.id, policy_refs=registry_grants(rt2))
     assert m2.state == m.state
     assert {k: v for k, v in m2.outcome.items() if k in OUTCOME_KEYS} == live
 
@@ -603,7 +604,7 @@ def _routes_fx(monkeypatch, approvers=True, tenant="acme", **kw):
     reg.register(CapabilityManifest("m", _reserve_specs(requires_approval=True, verify="res.verify")))
     rt = MissionRuntime(reg, Executor(InMemoryOperatorClient(_h(rel, **{"res.verify": _readback}))),
                         planner=_Planner("reserved", "finished"))
-    m = rt.create_mission("go", policy_refs=["*"], tenant=tenant, failure_policy=OPT_IN)
+    m = rt.create_mission("go", policy_refs=registry_grants(rt), tenant=tenant, failure_policy=OPT_IN)
     rt.run(m.id)
     while m.state == MissionState.WAITING_HUMAN:
         rt.approve(m.id, rt.repo.pending_human(m.id)["node_id"])
@@ -673,7 +674,7 @@ def test_generic_approve_on_a_terminal_mission_is_refused_and_does_not_reenter_t
 def test_approve_unknown_node_on_a_waiting_mission_is_refused():
     from agentic_os.mission.runtime import ApprovalError
     rt, m = _rt([_spec("a.do", "a", side_effecting=True, irreversible=True)], {"a.do": lambda i: {"a": 1, "executed": True}}, ["a"])
-    m2 = rt.create_mission("two", policy_refs=["*"])
+    m2 = rt.create_mission("two", policy_refs=registry_grants(rt))
     rt.run(m2.id)
     if m2.state == MissionState.WAITING_HUMAN:
         with pytest.raises(ApprovalError):

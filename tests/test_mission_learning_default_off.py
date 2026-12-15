@@ -18,6 +18,7 @@ from agentic_os.mission.simulator import simulate
 from agentic_os.mission.types import (
     CapabilityManifest, CapabilitySpec, ExecutionIntent, IntentStep, MissionState,
 )
+from tests._grants import registry_grants
 
 
 @pytest.fixture(autouse=True)
@@ -61,7 +62,7 @@ def test_default_router_does_not_rewrite_capability_confidence():
     rt = MissionRuntime(reg, Executor(client), planner=_ChargePlanner())
     assert rt.learning.adaptive_confidence is False
     declared = {c.name: c.confidence for c in reg.all()}
-    m = rt.create_mission("charge", policy_refs=["*"])
+    m = rt.create_mission("charge", policy_refs=registry_grants(rt))
     rt.run(m.id)
     assert m.state == MissionState.FAILED
     assert {c.name: c.confidence for c in reg.all()} == declared
@@ -80,11 +81,11 @@ def test_opt_in_constructor_rewrites_confidence_and_shifts_binding():
     reg, client = _charged_fleet()
     rt = MissionRuntime(reg, Executor(client), planner=_ChargePlanner(),
                         learning=LearningRouter(reg, adaptive_confidence=True))
-    m1 = rt.create_mission("charge", policy_refs=["*"])
+    m1 = rt.create_mission("charge", policy_refs=registry_grants(rt))
     rt.run(m1.id)
     assert reg.get("provA.charge").confidence == 0.0
     assert rt.learning.planning_confidence("provA.charge") == 0.0
-    m2 = rt.create_mission("charge", policy_refs=["*"])
+    m2 = rt.create_mission("charge", policy_refs=registry_grants(rt))
     assert rt._plans[m2.id].graph.nodes[0].capability == "provB.charge"
 
 
@@ -113,7 +114,7 @@ def test_default_planner_output_is_stable_across_repeated_runs():
     rt = MissionRuntime(reg, Executor(client), planner=_ChargePlanner())
     prints, states = [], []
     for _ in range(4):
-        m = rt.create_mission("charge", policy_refs=["*"])
+        m = rt.create_mission("charge", policy_refs=registry_grants(rt))
         prints.append(_plan_fingerprint(rt, m.id))
         rt.run(m.id)
         states.append(m.state)
@@ -121,7 +122,7 @@ def test_default_planner_output_is_stable_across_repeated_runs():
     assert prints[0][0][0][0] == "provA.charge"                   # declared metadata still decides the binding
     assert states == [MissionState.FAILED] * 4                    # ordinary execution: fails honestly, every time
     # ...and a fresh simulation of the same plan projects the same success as before any history
-    m = rt.create_mission("charge", policy_refs=["*"])
+    m = rt.create_mission("charge", policy_refs=registry_grants(rt))
     assert simulate(rt._plans[m.id], m, reg, rt.policy).expected_success == prints[0][1][1]
 
 
@@ -142,7 +143,7 @@ class _ActPlanner:
 def _risk_after_approved_runs(rt, n):
     risks = []
     for _ in range(n):
-        m = rt.create_mission("act", policy_refs=["*"])
+        m = rt.create_mission("act", policy_refs=registry_grants(rt))
         rt.run(m.id)
         pending = rt.repo.pending_human(m.id)
         parks = [e["payload"] for e in rt.repo.timeline(m.id) if e["type"] == "NodeParked"]
@@ -169,7 +170,7 @@ def test_opt_in_lets_executor_success_lower_the_risk_score():
     rt = MissionRuntime(reg, Executor(client), planner=_ActPlanner(),
                         learning=LearningRouter(reg, adaptive_confidence=True))
     first = _risk_after_approved_runs(rt, 1)[0]
-    m = rt.create_mission("act", policy_refs=["*"])
+    m = rt.create_mission("act", policy_refs=registry_grants(rt))
     second = rt.policy_plane.assess(rt._plans[m.id].graph.nodes[0], None, m, rt._plans[m.id].graph)
     assert second.uncertainty < first["uncertainty"] and second.novelty < first["novelty"]
 
@@ -193,7 +194,7 @@ def test_executor_health_stats_still_recorded_by_default():
     reg, client = _charged_fleet()
     rt = MissionRuntime(reg, Executor(client), planner=_ChargePlanner())
     for _ in range(2):
-        rt.run(rt.create_mission("charge", policy_refs=["*"]).id)
+        rt.run(rt.create_mission("charge", policy_refs=registry_grants(rt)).id)
     pol = rt.learning.policy()
     assert set(pol) == {"capability", "planning", "business", "verification"}
     assert pol["capability"]["provA.charge"] == 0.0

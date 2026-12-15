@@ -38,6 +38,7 @@ from agentic_os.mission.store import EventStore
 from agentic_os.mission.types import (
     CapabilityManifest, CapabilitySpec, ExecutionIntent, IntentStep,
 )
+from tests._grants import registry_grants
 
 
 def _spec(name, op, provides, **kw):
@@ -135,7 +136,7 @@ class TestRestartDoesNotRereadTheProse:
     def _mission_with_matched_template(self, store):
         runtime = _runtime(store, TemplatePlanner())
         # No template passed: the planner matches "overdue invoice" itself.
-        return runtime.create_mission("chase the overdue invoice", policy_refs=["*"])
+        return runtime.create_mission("chase the overdue invoice", policy_refs=registry_grants(runtime))
 
     def test_the_resolved_template_is_recorded_not_the_one_passed(self):
         """It belongs on `PlanCreated`, not `MissionCreated`: a re-plan can

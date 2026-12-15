@@ -25,6 +25,7 @@ from agentic_os.mission.registry import CapabilityRegistry
 from agentic_os.mission.runtime import MissionRuntime
 from agentic_os.mission.types import (
     CapabilityManifest, CapabilitySpec, ExecutionIntent, IntentStep, MissionState)
+from tests._grants import registry_grants
 
 SECRET = _secrets.token_hex(24)                      # generated per run: no secret-looking literal in the repository
 TOKEN = "control-token"
@@ -320,7 +321,7 @@ def runtime(env, op, c, *grants, policy_mode=STANDING):
 
     rt = MissionRuntime(registry_for(op), Executor(HTTPOperatorClient({"crm": "http://crm"}, transport=transport)),
                         planner=_P(), authority=guard, authority_key=lambda m: "env-1")
-    m = rt.create_mission("send it", policy_refs=["*"], tenant="acme", principal="owner",
+    m = rt.create_mission("send it", policy_refs=registry_grants(rt), tenant="acme", principal="owner",
                           policy=MissionPolicy(id="p", version="1", rules=(
                               PolicyRule("w", Effect.REQUIRE_APPROVAL, "side_effecting", approval_mode=policy_mode),)))
     return rt, m, guard
@@ -357,7 +358,7 @@ def test_a_mission_without_an_envelope_cannot_reach_the_operator(env):
     store, _, guard = env
     rt = MissionRuntime(registry_for(op), Executor(HTTPOperatorClient({"crm": "http://crm"}, transport=lambda u, b, h, t: c.post("/invoke", json=b, headers=h).json())),
                         planner=_P(), authority=guard, authority_key=lambda m: "none")
-    m = rt.create_mission("send it", policy_refs=["*"], tenant="acme", principal="owner")
+    m = rt.create_mission("send it", policy_refs=registry_grants(rt), tenant="acme", principal="owner")
     assert rt.run(m.id).outcome["blocked"] == "authority_denied" and calls.sent == []
 
 

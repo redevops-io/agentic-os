@@ -43,3 +43,20 @@ def test_no_unrelated_credential_or_injection_variable_is_listed():
               "ANTHROPIC_API_KEY", "CLOUDFLARE_API_TOKEN", "SSH_AUTH_SOCK", "KUBECONFIG", "DOCKER_CONFIG",
               "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "PYTHONPATH", "NODE_OPTIONS", "BASH_ENV"):
         assert n not in names, n
+
+
+def test_the_dev_wildcard_opt_in_is_never_forwarded_to_the_packaged_sidecar():
+    """The list is an allowlist: what it names, the launcher forwards. The development wildcard opt-in is read by the runtime
+    but must never reach a packaged sidecar, so it is left out of the list and refused by name in sidecar_env.rs (also when
+    AGENTIC_OS_SIDECAR_ENV or a child-env/credentials setting names it). The Rust side is tested by cargo test there."""
+    name = "AGENTIC_OS_DEV_WILDCARD_GRANTS"
+    assert name not in _names()
+    rs = (ROOT / "deploy" / "launcher" / "src-tauri" / "src" / "sidecar_env.rs").read_text(encoding="utf-8")
+    assert f'pub const NEVER_FORWARDED: &[&str] = &["{name}"];' in rs
+    assert "never_forwarded(n)" in rs and "never_forwarded(&name)" in rs      # both the name collection and the copy check it
+    sys.path.insert(0, str(ROOT / "scripts"))
+    try:
+        import generate_sidecar_env_names as gen   # noqa: PLC0415
+    finally:
+        sys.path.pop(0)
+    assert name in gen.NEVER_FORWARDED and name not in gen.generate()

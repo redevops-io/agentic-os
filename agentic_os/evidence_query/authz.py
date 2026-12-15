@@ -21,11 +21,11 @@ from ..overlays import Principal
 
 _log = logging.getLogger("agentic_os.evidence_query")
 ACTIONS = ("inspect", "reconstruct", "resume", "reexecute")
-_SCOPE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+_SCOPE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}\Z")   # \Z, not $: no trailing newline
 
 
 def perm(scope: str, action: str) -> str:
-    if action not in ACTIONS or not isinstance(scope, str) or not _SCOPE.match(scope):
+    if action not in ACTIONS or not isinstance(scope, str) or not _SCOPE.fullmatch(scope):
         raise ValueError("invalid permission")
     return f"evidence.{scope}.{action}"
 

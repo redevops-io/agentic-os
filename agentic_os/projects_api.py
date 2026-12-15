@@ -1643,6 +1643,7 @@ def sidekick_reply(ctx: Dict[str, Any], text: str,
     runtime = getattr(provider, "mission_runtime", None) if provider is not None else None
     if runtime is not None:
         from agentic_os.mission.from_sidekick import SidekickMissionBridge, is_actionable_goal
+        from agentic_os.mission.path_grants import MissionGrantsNotConfigured
         if is_actionable_goal(text):
             try:
                 m = SidekickMissionBridge(runtime).compile(
@@ -1652,6 +1653,11 @@ def sidekick_reply(ctx: Dict[str, Any], text: str,
                 return {"text": f"I turned that into a governed Mission ({m.kind.replace('_', ' ')}).{tail}",
                         "topic": "Mission", "mission_id": m.mission_id,
                         "actions": [{"label": "Open Mission", "kind": "navigate", "ref": "missions"}]}
+            except MissionGrantsNotConfigured as e:
+                # said plainly instead of falling through: no mission was created, and the operator learns which setting to add
+                return {"text": f"I can't turn that into a Mission here: this deployment has not configured the grants for Sidekick "
+                                f"missions ({e.setting}). No Mission was created.", "topic": "Mission",
+                        "mission_grants_setting": e.setting}
             except Exception:
                 pass   # any runtime error → fall through to the curated KB / fallback, never a hard failure
 

@@ -17,6 +17,7 @@ from agentic_os.mission.types import (
     CapabilityManifest, CapabilitySpec, NodeCost, Node, ExecutionGraph, ExecutionIntent,
     IntentStep, Mission, MissionState, Budget,
 )
+from tests._grants import registry_grants
 
 GRANTS = ["billing:write", "support:write", "books:write", "compliance:write"]
 
@@ -182,15 +183,14 @@ def _saga_fleet():
     reg = CapabilityRegistry()
     reg.register(CapabilityManifest("billing", [
         CapabilitySpec("charge", "billing", provides=["charged"], side_effecting=True,
-                       undo="refund", permissions=["*"]),
-        CapabilitySpec("refund", "billing", side_effecting=True, irreversible=True, irreversible_note="test fixture", permissions=["*"])]))
+                       undo="refund"),
+        CapabilitySpec("refund", "billing", side_effecting=True, irreversible=True, irreversible_note="test fixture")]))
     reg.register(CapabilityManifest("books", [
         CapabilitySpec("book", "books", provides=["booked"], side_effecting=True,
-                       undo="reverse", permissions=["*"]),
-        CapabilitySpec("reverse", "books", side_effecting=True, irreversible=True, irreversible_note="test fixture", permissions=["*"])])) 
+                       undo="reverse"),
+        CapabilitySpec("reverse", "books", side_effecting=True, irreversible=True, irreversible_note="test fixture")])) 
     reg.register(CapabilityManifest("email", [
-        CapabilitySpec("notify", "email", provides=["notified"], side_effecting=True,
-                       permissions=["*"])]))
+        CapabilitySpec("notify", "email", provides=["notified"], side_effecting=True)]))
     undone = []
     handlers = {
         "charge": lambda i: {"charge_id": "ch_1"},
@@ -205,7 +205,7 @@ def _saga_fleet():
 def test_saga_compensation_on_failure():
     reg, client, undone = _saga_fleet()
     rt = MissionRuntime(reg, Executor(client), planner=_FailPlanner())
-    m = rt.create_mission("charge and notify", policy_refs=["*"], failure_policy="COMPENSATE_DECLARED")
+    m = rt.create_mission("charge and notify", policy_refs=registry_grants(rt), failure_policy="COMPENSATE_DECLARED")
     rt.run(m.id)
     assert m.state == MissionState.FAILED
     # both completed side-effecting nodes were compensated (reverse-order)

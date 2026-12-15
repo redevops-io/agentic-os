@@ -12,6 +12,7 @@ from agentic_os.mission.registry import CapabilityRegistry
 from agentic_os.mission.runtime import MissionRuntime
 from agentic_os.mission.templates import TEMPLATES
 from agentic_os.mission.types import ExecutionIntent, IntentStep
+from tests._grants import registry_grants
 
 
 def _two_reads(mission_id: str) -> ExecutionIntent:
@@ -29,7 +30,7 @@ def _run(read, monkeypatch):
     ])
     reg = CapabilityRegistry(); reg.register(op.manifest)
     rt = MissionRuntime(reg, Executor(LocalOperatorClient({"reader": op})))
-    m = rt.create_mission("read then summarise", template="two_reads_test", policy_refs=["*"])
+    m = rt.create_mission("read then summarise", template="two_reads_test", policy_refs=registry_grants(rt))
     rt.run(m.id)
     events = [(e["type"], (e.get("payload") or {}).get("capability"), (e.get("payload") or {})) for e in rt.repo.timeline(m.id)]
     return rt.repo.get(m.id) if hasattr(rt.repo, "get") else None, events, seen

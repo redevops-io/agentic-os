@@ -13,6 +13,7 @@ import re
 
 from .context import BIND_CAPABILITY, ContextIntent, ContextRuntime
 from .compensation import Reversibility, declared_undo, reversibility_of
+from .grants import grant_set, missing as missing_grants, permits
 from .types import (
     Mission, ExecutionIntent, ExecutionPlan, ExecutionGraph, Node, NodeCost, CapabilitySpec,
 )
@@ -30,13 +31,37 @@ class CompileError(Exception):
 
 
 def _granted(mission: Mission) -> set[str]:
-    return set(mission.policy_refs or [])
+    return grant_set(mission.policy_refs)
 
 
 def _permitted(cap: CapabilitySpec, granted: set[str]) -> bool:
-    if "*" in granted:
-        return True
-    return all(p in granted for p in cap.permissions)
+    # the one grant rule (mission/grants.py): no grants, an undeclared permission or a '*' without the
+    # development opt-in all refuse; a capability that declares no permission needs `capability:<name>`
+    return permits(cap, granted)
+
+
+def _assert_binding_does_not_widen(context, step, cap: CapabilitySpec, explicit: "str | None") -> None:
+    """Whatever resolved the binding, a missing grant never changes WHAT runs (fail closed, independent of the Context
+    Runtime implementation):
+
+    * an explicitly bound step runs that capability or nothing;
+    * a capability bound by similarity of the stated need (it does not declare the outcome) is never side-effecting;
+    * when the grants withhold a registered provider of the outcome, the step binds only another declared provider, and
+      never a side-effecting one in place of a read-only one.
+    """
+    if explicit and cap.name != explicit:
+        raise CompileError(f"step '{step.outcome}' is bound to '{explicit}', which this mission may not use; "
+                           f"it is not rebound to '{cap.name}'")
+    declared = step.outcome in (cap.provides or [])
+    if not declared and cap.side_effecting:
+        raise CompileError(f"step '{step.outcome}' resolved to side-effecting '{cap.name}' by similarity of its need; "
+                           "an effect runs only where a capability declares the outcome")
+    reg = getattr(context, "registry", None)
+    withheld_of = getattr(reg, "withheld_providers", None)
+    withheld = withheld_of(step.outcome) if callable(withheld_of) else []
+    if withheld and (not declared or (cap.side_effecting and not all(c.side_effecting for c in withheld))):
+        raise CompileError(f"the provider(s) of '{step.outcome}' ({', '.join(c.name for c in withheld[:4])}) are not "
+                           f"granted to this mission; '{cap.name}' does not stand in for them")
 
 
 # Capability binding no longer lives here — it is a CONTEXT decision. The compiler states the need and
@@ -62,7 +87,8 @@ def compile_intent(
         context = LocalContextRuntime(context)
     granted = _granted(mission)
     # an intent's explicit bindings win over any caller/active-planner preference
-    prefer = {**(prefer or {}), **(getattr(intent, "bind", None) or {})}
+    explicit = dict(getattr(intent, "bind", None) or {})
+    prefer = {**(prefer or {}), **explicit}
     graph = ExecutionGraph()
     outcome_to_node: dict[str, str] = {}
 
@@ -70,14 +96,17 @@ def compile_intent(
     # states the need; the Context Runtime resolves which capability satisfies it.
     step_nodes: list[tuple] = []
     for step in intent.steps:
-        cap = context.resolve(ContextIntent(
+        bundle = context.resolve(ContextIntent(
             kind=BIND_CAPABILITY, need=step.need, outcome=step.outcome,
-            prefer=prefer.get(step.outcome), mission=mission)).value
+            prefer=prefer.get(step.outcome), mission=mission))
+        cap = bundle.value
         if cap is None:
-            raise CompileError(f"no capability provides outcome '{step.outcome}' (need: {step.need})")
+            why = getattr(getattr(bundle, "provenance", None), "reason", "") or ""
+            raise CompileError(f"no capability provides outcome '{step.outcome}' (need: {step.need})"
+                               + (f": {why}" if why and "not granted" in why else ""))
+        _assert_binding_does_not_widen(context, step, cap, explicit.get(step.outcome))
         if not _permitted(cap, granted):
-            missing = [p for p in cap.permissions if p not in granted]
-            raise CompileError(f"permission denied for '{cap.name}': missing grant(s) {missing}")
+            raise CompileError(f"permission denied for '{cap.name}': missing grant(s) {missing_grants(cap, granted)}")
         # a node needs human approval if the capability demands it, or a constraint asks for review
         human = cap.approval_required or any("human" in c.lower() or "review" in c.lower()
                                              for c in step.constraints)

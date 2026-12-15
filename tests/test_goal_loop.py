@@ -24,6 +24,7 @@ from agentic_os.mission.store import EventStore
 from agentic_os.mission.types import (
     Budget, CapabilityManifest, CapabilitySpec, ExecutionIntent, IntentStep, MissionState, NodeCost)
 from agentic_os.mission.waitstate import Wait
+from tests._grants import registry_grants
 
 NOW = time.time()
 EVIDENCE = {"kind": "provider_record", "reference": "provider dashboard, record ch_b, 2026-10-24 09:14"}
@@ -100,7 +101,7 @@ class Driver:
     def start(self, ctx: IterationContext) -> str:
         steps = self.steps_for(ctx)
         self.started.append((ctx.n, tuple(steps)))
-        m = self.rt.create_mission(f"{ctx.goal}|{self.sep.join(steps)}", policy_refs=["*"], **self.kw)
+        m = self.rt.create_mission(f"{ctx.goal}|{self.sep.join(steps)}", policy_refs=registry_grants(self.rt), **self.kw)
         return m.id
 
     def replan(self, ctx: IterationContext):
@@ -715,7 +716,7 @@ def test_a_stale_mission_driver_cannot_append_to_the_mission(tmp_path, monkeypat
     clock = [NOW]
     L = lab(tmp_path, monkeypatch, fenced=True, clock=lambda: clock[0])
     rt = L.runtime()
-    m = rt.create_mission("g|a", policy_refs=["*"])
+    m = rt.create_mission("g|a", policy_refs=registry_grants(rt))
     stale = L.leases.acquire(m.id, owner="ctl-1")
     clock[0] += 120
     assert L.leases.acquire(m.id, owner="ctl-2") is not None

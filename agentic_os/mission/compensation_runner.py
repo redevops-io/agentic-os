@@ -219,9 +219,12 @@ def _verify(rt, m, node, spec, forward_result, undo_result, attempt) -> "tuple[b
     cs = C.coerce(getattr(spec, "compensation", None)) if spec is not None else None
     if cs is None or not cs.verify:
         return None, "", "compensation declares no `verify` read-back"
+    # registry-declared read-only, and covered by the forward step's dispatch-time grants, allowed_capabilities and binding;
+    # a refusal is recorded (ExecutionAuthorityRefused, phase verify) and is never read as verified
+    refusal = rt._probe_refusal(m, node, cs.verify, "verify")
+    if refusal is not None:
+        return False, "readback", f"verify '{cs.verify}' refused ({refusal.rule}): {refusal.reason}"
     vcap = rt.registry.get(cs.verify)
-    if vcap is None or getattr(vcap, "side_effecting", False):
-        return False, "readback", f"verify '{cs.verify}' is not a registered read-only capability"
     try:
         out = rt._executor_for(m).client.invoke(
             vcap.operator or node.operator, cs.verify,
@@ -248,9 +251,11 @@ def _check_preconditions(rt, m, node, spec, forward_result, attempt, phase) -> s
     cs = C.coerce(getattr(spec, "compensation", None)) if spec is not None else None
     if cs is None or not cs.preconditions:
         return ""
+    # the same check as a verify read-back (phase preconditions); a refusal is recorded and the effect is retained
+    refusal = rt._probe_refusal(m, node, cs.preconditions, "preconditions")
+    if refusal is not None:
+        return f"precondition_unevaluable: '{cs.preconditions}' refused ({refusal.rule}): {refusal.reason}"
     pcap = rt.registry.get(cs.preconditions)
-    if pcap is None or getattr(pcap, "side_effecting", False):
-        return f"precondition_unevaluable: '{cs.preconditions}' is not a registered read-only capability"
     client = rt._executor_for(m).client
     args = (pcap.operator or node.operator, cs.preconditions,
             {"precondition_for_undo_of": node.capability, "undo": node.undo, "result": forward_result,
@@ -379,6 +384,14 @@ def _compensate_node_body(rt, m, node, policy, forward_caps, authorizer, claim) 
     # Compensation is its own authority, read NOW (not inherited from the forward step): denied means nothing runs, and the
     # denial and the effect that therefore remains are on the record. Nobody's retry or approval replaces it.
     approved = bool(pending_approval and st.get("approval"))
+    if rt.registry.get(node.undo) is not None:
+        # the undo is a side effect: it may use only the authority its forward step was dispatched under (the grants recorded
+        # with that dispatch), held to allowed_capabilities, the binding and the approval gates read now (_undo_refusal).
+        # (An undo naming no registered capability is never invoked at all: CompensationUndeclaredTarget, below.)
+        refusal = rt._undo_refusal(m, node)
+        if refusal is not None:
+            _deny(store, m, node, st, refusal)
+            return
     decision, basis = rt._compensation_authority(m, node, authorizer, approved=approved)
     if not decision.allowed:
         _deny(store, m, node, st, decision)

@@ -17,6 +17,10 @@ def _fixture(mission_id):
             step("applied", need="apply", after=["answered"])]
 
 
+# the fixture's capabilities declare no permission, so each needs its own `capability:<name>` scope
+GRANTS = ["capability:q.ask", "capability:q.collect", "capability:q.apply"]
+
+
 def _ops(fail_apply=False):
     def apply(i):
         if fail_apply:
@@ -40,7 +44,7 @@ def _runtime(ops, path):
 def _finish(tmp_path, fail_apply=False):
     path = str(tmp_path / "ledger.jsonl")
     rt = _runtime(_ops(fail_apply), path)
-    m = rt.create_mission("answer", policy_refs=[], template="rehydrate_outcome_fixture")
+    m = rt.create_mission("answer", policy_refs=GRANTS, template="rehydrate_outcome_fixture")
     m = rt.run(m.id)
     (task,) = [t for t in rt.inbox() if t["mission_id"] == m.id]
     live = rt.approve(m.id, task["node_id"], "approve", edit={"a": "4"})
@@ -63,5 +67,5 @@ def test_failed_mission_outcome_is_restored(tmp_path):
 def test_parked_mission_has_no_outcome(tmp_path):
     path = str(tmp_path / "ledger.jsonl")
     rt = _runtime(_ops(), path)
-    m = rt.run(rt.create_mission("answer", policy_refs=[], template="rehydrate_outcome_fixture").id)
+    m = rt.run(rt.create_mission("answer", policy_refs=GRANTS, template="rehydrate_outcome_fixture").id)
     assert _runtime(_ops(), path).rehydrate(m.id).outcome is None

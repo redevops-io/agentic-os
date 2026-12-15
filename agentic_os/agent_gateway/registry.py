@@ -30,6 +30,7 @@ PUBLIC_ERROR_CODES = frozenset({
     "execution_class_denied",
     "idempotency_conflict",             # an idempotency key was reused for a different request (arguments, caller scope or capability)
     "idempotency_in_progress",          # the first call under this idempotency key has not finished
+    "mission_grants_not_configured",    # the deployment has not set the grants of delegated missions (AGENTIC_OS_MISSION_GRANTS_GATEWAY)
 })
 _CONTAINED_FAILURE = re.compile(r"contained_failure\(rc=-?\d{1,4}\)")          # the sandbox's exit-status code; its stderr is never part of it
 _LOG_TEXT_MAX = 4000
