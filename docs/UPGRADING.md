@@ -1,6 +1,6 @@
 # Upgrading
 
-This page covers moving to `v0.8.0` (and `v0.8.1`, `v0.8.2`, `v0.8.3`) from:
+This page covers moving to `v0.8.0` (and `v0.8.1`, `v0.8.2`, `v0.8.3`, `v0.8.4`) from:
 
 | You run | Called below |
 |---|---|
@@ -10,6 +10,18 @@ This page covers moving to `v0.8.0` (and `v0.8.1`, `v0.8.2`, `v0.8.3`) from:
 | desktop `r0prime-v0.1.8` | **desktop** |
 
 The desktop app keeps its own version number.
+
+## From 0.8.3 to 0.8.4
+
+Deal closing takes explicit class grants, and compensation read-backs are held to the step's approval (the v0.8.4 entry in [CHANGELOG.md](../CHANGELOG.md) lists every change). Before you replace the code or the image:
+
+- Code that builds a Close Plan mission passes `grants` to `to_mission_spec`, `handoff` and `authorize`: only the class tokens `deal_closing:research`, `deal_closing:drafting`, `deal_closing:external_communication`, `deal_closing:negotiation` and `deal_closing:binding_commitment`. Missing grants no longer become `["*"]`; they are refused.
+- Submit with `submit_spec(spec, runtime, bind=...)`, one bound capability per step. Each bound capability and its undo declare exactly its class permission. The runtime's `create_mission` must accept `allowed_capabilities`.
+- Set `AGENTIC_OS_APPROVAL_SECRET` wherever deal-closing specs are submitted; without it nothing is submitted. When you rotate it, set the previous value in `AGENTIC_OS_DEAL_CLOSING_PREVIOUS_SECRET` until the missions signed with it have ended ([docs/SECRETS.md](SECRETS.md)).
+- Pass an `AuthenticatedPrincipal` (`principal=`) to `submit_spec`, `advance_spec` and `handoff`. A delegated or retried spec needs its original submitted or registered (`register_original`) by the owner first.
+- A compensation read-back that the step's `approval:` constraints, `approval_required` or `MissionPolicy` would put before a person is now refused (`probe_requires_approval`) and left to a person, instead of running unattended. An undo of an external-communication or negotiation step can be read back by a read-only capability that declares the step's class permission.
+
+Nothing in the logs is migrated. A dispatch snapshot from 0.8.2 or 0.8.3 that names a grant twice is read as its set, so those missions keep their undo.
 
 ## From 0.8.2 to 0.8.3
 
