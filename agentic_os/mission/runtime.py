@@ -309,6 +309,10 @@ PROBE_FINAL_RULES = frozenset({"grant_denied", "capability_not_allowed", "no_gra
                                "undo_grants_unrecorded", "undo_grants_malformed"})
 
 
+#: Undo refusals (``_undo_refusal``) that no retry can cure: the read-back rules above, and an undo that is not registered.
+UNDO_FINAL_RULES = PROBE_FINAL_RULES | {"undo_unregistered"}
+
+
 def _declares_effect(spec) -> bool:
     """Whether a registered capability declares that calling it may change something: a side effect, an undo, any
     ``compensation`` declaration (supported, irreversible or preserve), ``irreversible``, ``mission_owned_temporary``, or a
@@ -882,8 +886,8 @@ class MissionRuntime:
         ``BranchStarted`` for it before its first success (else the last one): a later dispatch of the same node is not the
         call whose effect is being undone. ``(grants, "")``, or ``(None, reason)`` with reason ``undo_never_dispatched``,
         ``undo_grants_unrecorded`` or ``undo_grants_malformed``. Malformed includes a snapshot naming a grant the log did not
-        record at that point, and a snapshot naming a grant twice (defence in depth against a dispatch event written by something
-        other than the runtime, which writes each grant once)."""
+        record at that point (defence in depth against a dispatch event written by something other than the runtime). A grant
+        named twice is read once: earlier kernels could record one twice, and a repeat widens nothing."""
         snap: "object" = None
         at: "list[str] | None" = None             # the grants the log recorded when that dispatch was written
         seen = frozen = False
@@ -901,8 +905,9 @@ class MissionRuntime:
             return None, "undo_never_dispatched"
         if snap is _UNRECORDED:
             return None, "undo_grants_unrecorded"
-        if not isinstance(snap, list) or not all(isinstance(g, str) and g for g in snap) or len(set(snap)) != len(snap):
-            return None, "undo_grants_malformed"      # not a list of names, or one named twice (the runtime never writes either)
+        if not isinstance(snap, list) or not all(isinstance(g, str) and g for g in snap):
+            return None, "undo_grants_malformed"      # not a list of non-empty names
+        snap = list(dict.fromkeys(snap))             # read as its set: 0.8.3 could copy a duplicate recorded grant; it widens nothing
         if at is None or not set(snap) <= set(at):
             return None, "undo_grants_malformed"
         return list(snap), ""
@@ -937,7 +942,7 @@ class MissionRuntime:
         elif _declares_effect(spec):
             res = Decision(Verdict.DENY, "probe_not_read_only",
                            f"'{probe}' is not a registered read-only capability: it declares an effect")
-        elif (gate := self._probe_gate(m, spec)) is not None:
+        elif (gate := self._probe_gate(m, spec, target.id)) is not None:
             res = Decision(Verdict.DENY, *gate)
         elif snap is None:
             res = Decision(Verdict.DENY, why, f"the {phase} read-back of step {node.id!r} has no recorded authority ({why})")
@@ -949,28 +954,26 @@ class MissionRuntime:
             self._record_refusal(m, target, res, False, phase=phase)
         return res
 
-    def _probe_gate(self, m: Mission, spec) -> "tuple[str, str] | None":
-        """A read-back is invoked without a person, so one that a person would have to approve, or that the mission's policy
-        denies, is refused rather than run unapproved: ``probe_requires_approval`` when the capability is registered
-        ``approval_required`` or the mission's policy (its ``MissionPolicy``, else its ``approval:`` constraints:
-        ``approval:all``, ``approval:cap:<name>``) gates it as a read-only action; ``probe_denied_by_policy`` when that policy
-        denies it. None when nothing gates it."""
-        from .policy import NodeContext, from_constraints  # noqa: PLC0415
-        if getattr(spec, "approval_required", False):
-            return ("probe_requires_approval",
-                    f"'{spec.name}' is registered approval_required; a read-back runs without a person, so it is not invoked")
-        pol = getattr(m, "policy", None)
-        if pol is None:
-            constraints = [c for c in (getattr(m, "constraints", None) or []) if isinstance(c, str) and c.startswith("approval:")]
-            pol = from_constraints(constraints) if constraints else None
-        if pol is None:
-            return None
-        outcome = pol.evaluate(NodeContext(capability=spec.name, side_effecting=False, reversible=True))
-        if outcome.blocked:
-            return "probe_denied_by_policy", f"the mission's policy {outcome.policy_ref} denies '{spec.name}' ({outcome.matched_rule})"
-        if outcome.gated:
-            return ("probe_requires_approval", f"the mission's policy {outcome.policy_ref} requires approval for '{spec.name}' "
-                                               f"({outcome.matched_rule}); a read-back runs without a person, so it is not invoked")
+    def _probe_gate(self, m: Mission, spec, target_id: str) -> "tuple[str, str] | None":
+        """A read-back is invoked without a person, so one the forward gate would put before a person, or that the mission's
+        policy denies, is refused rather than run unapproved. The decision is the forward gate's own
+        (``policy_plane.decide`` on the read-back as a read-only step), so the two cannot drift: the registered
+        ``approval_required`` flag, the mission's ``approval:`` constraints and its ``MissionPolicy``, ORed exactly as for a
+        forward step. ``probe_denied_by_policy`` when the policy denies it; ``probe_requires_approval`` when a mandatory or
+        mission-policy rule gates it. A gate from the dynamic risk score alone does not refuse a read-back (it is read-only and
+        scoped to the step's own grants; see docs/MISSION_EXECUTION.md). None when nothing gates it."""
+        from .types import ApprovalRule, Node  # noqa: PLC0415
+        probe = Node(id=target_id, capability=spec.name, operator=getattr(spec, "operator", "") or "",
+                     approval_required=bool(getattr(spec, "approval_required", False)), side_effecting=False)
+        plan = self._plans.get(m.id)
+        dec = self.policy_plane.decide(probe, self._world(m.id), m, plan.graph if plan is not None else None)
+        if getattr(dec, "denied", False):
+            return "probe_denied_by_policy", (f"the mission's policy denies the read-back '{spec.name}'"
+                                              + (f" ({dec.policy_ref})" if getattr(dec, "policy_ref", "") else ""))
+        gating = [r for r in (dec.rules or []) if r in (ApprovalRule.MANDATORY.value, ApprovalRule.MISSION_POLICY.value)]
+        if dec.required and gating:
+            return ("probe_requires_approval", f"the read-back '{spec.name}' needs an approval ({', '.join(gating)}); a read-back "
+                                               "runs without a person, so it is not invoked")
         return None
 
     def _registered_undo(self, capability: str) -> "str | None":

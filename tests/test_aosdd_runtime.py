@@ -710,7 +710,11 @@ def test_an_uncommitted_effect_is_undone_only_under_the_grants_its_dispatch_reco
     assert len(env.stack.quotations) == 2 and env.stack.count("erpnext", "DELETE") == 0      # the unverified draft stays
     refused = [e.payload for e in r.svc.store.for_mission(mid) if e.type == "ExecutionAuthorityRefused" and e.payload.get("phase") == "compensate"]
     assert refused and refused[0]["rule"] == "grant_denied"
-    assert [e for e in r.svc.store.for_mission(mid) if e.type == "CompensationDenied" and e.payload.get("uncommitted")]
+    denied = [e.payload for e in r.svc.store.for_mission(mid) if e.type == "CompensationDenied" and e.payload.get("uncommitted")]
+    assert denied and denied[0]["final"] == "grant_denied"                                # acknowledge only
+    n = len(r.svc.store.for_mission(mid))
+    r.rt._undo_uncommitted(r.rt._missions[mid], r.rt._plans[mid])                           # a later saga records nothing again
+    assert len(r.svc.store.for_mission(mid)) == n and env.stack.count("erpnext", "DELETE") == 0
 
 
 
@@ -732,6 +736,33 @@ def test_an_uncommitted_undo_s_verify_read_back_outside_its_dispatch_grants_is_r
     assert failed and "verification_failed: verify 'aosdd.erpnext.quotation_absent' refused (grant_denied)" in failed[0]["reason"]
     assert failed[0]["final"] == "grant_denied"                                          # a retry cannot cure it: acknowledge only
     assert not [e for e in evs if e.type in ("CompensationVerified", "NodeCompensated")]
+
+
+def test_a_retry_after_an_uncommitted_undo_executed_reads_back_again_and_never_deletes_twice(env, monkeypatch):
+    """The uncommitted-effect undo ran (CompensationExecuted) and its read-back was refused for a reason a deployment can fix.
+    A later retry runs only the read-back, under the same attempt: the draft is deleted once."""
+    from agentic_os.integrations.aosdd.runtime import AosddMissionRuntime
+    from agentic_os.mission.authority import Decision, Verdict
+    real = AosddMissionRuntime._probe_refusal
+    state = {"refuse": True}
+
+    def probe(self, m, node, probe, phase):
+        if state["refuse"]:
+            res = Decision(Verdict.DENY, "probe_not_read_only", "registration under repair")
+            self._record_refusal(m, node, res, False, phase=phase)
+            return res
+        return real(self, m, node, probe, phase)
+    monkeypatch.setattr(AosddMissionRuntime, "_probe_refusal", probe)
+    env.stack.on_effect("erpnext", "POST", "/api/resource/Quotation", lambda st: [q for q in st.quotations.values() if q.get("title", "").startswith("AOSDD-")][0].update(grand_total=1.0))
+    r, mid = go(env, "REVERIFY")
+    assert env.stack.count("erpnext", "DELETE") == 1
+    node = next(n for n in r.rt._plans[mid].graph.nodes if n.capability == "aosdd.erpnext.quotation_draft")
+    state["refuse"] = False
+    r.rt._undo_uncommitted(r.rt._missions[mid], r.rt._plans[mid])
+    assert env.stack.count("erpnext", "DELETE") == 1                                     # the undo was not sent again
+    evs = [e for e in r.svc.store.for_mission(mid) if e.payload.get("node_id") == node.id]
+    assert [e.payload["attempt"] for e in evs if e.type == "CompensationExecuted"] == [1]
+    assert [e.type for e in evs][-2:] == ["CompensationVerified", "NodeCompensated"]
 
 def test_partial_compensation_is_reported_as_partial_never_as_rolled_back(env):
     """S2's undo refuses (foreign metadata appeared after our write: replace-whole-set would clobber it); S1's undo succeeds."""

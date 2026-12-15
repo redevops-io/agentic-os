@@ -100,7 +100,10 @@ whose forward path failed ends in `FAILED` if nothing is left behind (no compens
 and in `COMPENSATION_FAILED` if any compensating action failed, was refused or failed verification.
 `run()` never re-runs a `COMPENSATION_FAILED` mission. Interventions go through `POST
 /missions/{mid}/compensation/{retry|approve|acknowledge|verify_manually}` (section 6) -> the guarded
-`MissionRuntime.compensation_intervention` (there is no public `retry_compensation`).
+`MissionRuntime.compensation_intervention` (there is no public `retry_compensation`). A retry after the undo executed
+(`CompensationExecuted`) and only its read-back failed runs the read-back again under the same attempt and never sends the
+undo a second time; a failure or denial marked `final` cannot be retried, only acknowledged (see
+docs/MISSION_EXECUTION.md, compensation read-backs).
 
 Per node, append-only (each payload carries `node_id`, `capability`, `undo`, `idempotency_key` = `{key}:undo`):
 

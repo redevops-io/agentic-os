@@ -20,7 +20,8 @@ Mission grants fail closed (the v0.8.3 entry in [CHANGELOG.md](../CHANGELOG.md) 
 - Set `AGENTIC_OS_MISSION_GRANTS_GATEWAY`, `AGENTIC_OS_MISSION_GRANTS_INBOUND` and `AGENTIC_OS_MISSION_GRANTS_SIDEKICK_CONFIRMED` (and optionally `AGENTIC_OS_MISSION_GRANTS_SIDEKICK`) where those paths are used.
 - Never set `AGENTIC_OS_DEV_WILDCARD_GRANTS` in a deployment: in the production profile or a packaged build it stops the runtime at startup.
 - A compensation's `verify` and `preconditions` read-backs need the mission's grants too (and a place in `allowed_capabilities` when one is set), or the read-back is refused and the undo is left unverified or not sent. A read-back is judged by the grants recorded when its forward step was dispatched, so granting its permission helps only steps dispatched after the grant; a refusal for a step already dispatched can only be acknowledged.
-- A read-back that declares no permission now requires `capability:<name>` in the mission's grants, like any capability that declares none. A read-back registered `approval_required`, or gated by the mission's policy, is refused rather than run without its approval.
+- A read-back that declares no permission now requires `capability:<name>` in the mission's grants, like any capability that declares none. A read-back registered `approval_required`, or gated by the mission's `approval:` constraints or `MissionPolicy`, is refused rather than run without its approval.
+- Missions in flight from 0.8.2 or 0.8.3 whose dispatch snapshots name a grant twice keep their undo: a repeated grant is read once.
 
 Nothing in the logs is migrated. Missions in flight at the upgrade continue; an undo of a step they dispatched before the upgrade has no recorded grants and is left to a person ([docs/MISSION_EXECUTION.md](MISSION_EXECUTION.md#mission-grants)).
 
