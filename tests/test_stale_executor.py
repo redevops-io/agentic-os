@@ -14,6 +14,7 @@ from agentic_os.mission.runtime import MissionRuntime, StaleExecution
 from agentic_os.mission.store import EventStore
 from agentic_os.mission.types import CapabilityManifest, MissionState
 from tests.test_compensation_authority import NotApplied, _Planner, ev, guard_with, specs
+from tests._grants import registry_grants
 
 COMPENSATE_ALL = (Grant("*"), Grant("compensate:res.a"), Grant("compensate:res.b"))
 
@@ -64,7 +65,7 @@ def run(board, *, guard=None):
     extra = dict(authority=guard, authority_key=lambda m: "env-1") if guard is not None else {}
     rt = MissionRuntime(reg, Executor(InMemoryOperatorClient(board.handlers())), planner=_Planner("a", "b", "finished"),
                         store=EventStore(), **extra)
-    m = rt.create_mission("go", policy_refs=["*"], failure_policy="COMPENSATE_DECLARED", tenant="acme" if guard is not None else "")
+    m = rt.create_mission("go", policy_refs=registry_grants(rt), failure_policy="COMPENSATE_DECLARED", tenant="acme" if guard is not None else "")
     board.rt, board.m = rt, m
     rt.run(m.id)
     return rt, m

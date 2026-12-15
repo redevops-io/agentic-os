@@ -2,6 +2,7 @@
 import json
 
 from agentic_os.mission.store import EventStore, MemoryEventStore, verify_chain
+from tests._grants import registry_grants
 
 
 def _fill(store):
@@ -71,7 +72,7 @@ def test_mission_receipt_exposes_the_head_and_chain_status():
     from agentic_os.app_kit.mission_launcher import MissionRuntimeLauncher
     from agentic_os.mission.receipt import mission_receipt
     rt = _rt(_op())
-    mid = MissionRuntimeLauncher(rt).launch(_req())
+    mid = MissionRuntimeLauncher(rt, policy_refs=registry_grants(rt)).launch(_req())
     rt.run(mid)
     rt.approve(mid, rt.repo.pending_human(mid)["node_id"], "approve", actor="approver:acme")
     r = mission_receipt(rt, mid)
@@ -103,7 +104,7 @@ def test_receipt_and_assurance_tolerate_an_old_style_store():
     from agentic_os.app_kit.mission_launcher import MissionRuntimeLauncher
     from agentic_os.mission.receipt import mission_receipt
     rt = _rt(_op())
-    mid = MissionRuntimeLauncher(rt).launch(_req())
+    mid = MissionRuntimeLauncher(rt, policy_refs=registry_grants(rt)).launch(_req())
     rt.run(mid)
     for e in rt.store.all():                      # simulate events from a store without chaining
         e.hash = ""

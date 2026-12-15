@@ -21,8 +21,8 @@ from .errors import ArtifactError, IntegrityError
 from .guard import StatementRejected, check_statement
 from .limits import Limits
 
-SCOPE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")          # no dots: permission names are evidence.<scope>.<action>
-NAME_RE = re.compile(r"^[a-z_][a-z0-9_]{0,63}$")
+SCOPE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}\Z")          # no dots: permission names are evidence.<scope>.<action>
+NAME_RE = re.compile(r"^[a-z_][a-z0-9_]{0,63}\Z")
 TYPES = {"VARCHAR", "BIGINT", "INTEGER", "DOUBLE", "BOOLEAN", "TIMESTAMP", "DATE", "JSON"}
 RESERVED = {"main", "memory", "system", "temp", "information_schema", "pg_catalog"}
 

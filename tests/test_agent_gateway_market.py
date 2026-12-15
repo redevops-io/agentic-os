@@ -158,6 +158,10 @@ def test_research_is_a_durable_mission_with_evidence_for_every_recommendation(wo
     assert ev["findings"][0]["page"] == "/pricing/" and ev["findings"][0]["check"] == {"kind": "title_length", "path": "/pricing/"}
     log = (w.dir / "writes" / "market-events.jsonl").read_text()
     assert out["research_id"] in log and "radar.site_audit" in log                     # the mission is on disk
+    import json as _json
+    created = next(_json.loads(line) for line in log.splitlines() if '"MissionCreated"' in line)
+    payload = created.get("payload", created)
+    assert sorted(payload["allowed_capabilities"]) == ["radar.brief", "radar.recommend", "radar.site_audit"]   # those three only
     assert all(auth == "Bearer " + RADAR_TOKEN for _, auth, _ in w.seen)
     assert w.ok("market.list_research")["research"][0]["research_id"] == out["research_id"]
 

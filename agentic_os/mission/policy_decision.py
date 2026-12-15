@@ -79,7 +79,8 @@ class PolicyDecisionPlane:
         coverage = 1.0 if (not node.side_effecting or needs_verification(node)) else 0.0
 
         granted = self.granted_of(mission)
-        permissioned = "*" in granted or cap is None or all(p in granted for p in (cap.permissions or []))
+        from .grants import permits  # noqa: PLC0415
+        permissioned = permits(cap, granted)
         regulatory = self._regulatory(node, cap)
 
         # Multi-factor by design (a single risk×value threshold is too reductive): irreversibility is

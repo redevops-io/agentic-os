@@ -269,8 +269,29 @@ class LocalContextRuntime:
         from . import cost
         candidates = self.registry.providing(intent.outcome)
         rep, score = "provides", None
+        withheld_of = getattr(self.registry, "withheld_providers", None)
+        withheld = withheld_of(intent.outcome) if callable(withheld_of) else []
+        if withheld and not candidates:
+            # A registered provider exists but the mission's grants withhold it. The step fails closed: discovery must
+            # not bind some other permitted capability by similarity of its stated need (a missing grant would then
+            # widen what runs instead of refusing it).
+            return ContextBundle(None, Provenance("capability-registry", "provides",
+                                 alternatives=[c.name for c in withheld][:4],
+                                 reason=(f"the provider(s) of '{intent.outcome}' ({', '.join(c.name for c in withheld[:4])}) "
+                                         "are not granted to this mission; the step is not rebound to another capability")))
+        if withheld and any(c.side_effecting for c in candidates) and not all(c.side_effecting for c in withheld):
+            # never change effect class because a grant is missing: a read provider withheld is not replaced by a writer
+            candidates = [c for c in candidates if not c.side_effecting]
+            if not candidates:
+                return ContextBundle(None, Provenance("capability-registry", "provides",
+                                     alternatives=[c.name for c in withheld][:4],
+                                     reason=(f"the read-only provider(s) of '{intent.outcome}' are not granted; a side-effecting "
+                                             "provider does not stand in for them")))
         if not candidates:
-            hits = [(c, s) for c, s in self.registry.discover(intent.need, k=3) if s >= _MIN_BIND_SCORE]
+            # Discovery by need is a fallback for an outcome NO registered capability declares. It binds by similarity, so it
+            # never binds a side-effecting capability: an effect runs only where a capability declares that it provides it.
+            hits = [(c, s) for c, s in self.registry.discover(intent.need, k=3)
+                    if s >= _MIN_BIND_SCORE and not c.side_effecting]
             candidates, rep = [c for c, _ in hits], "embedding"
             score = hits[0][1] if hits else None
         if not candidates:

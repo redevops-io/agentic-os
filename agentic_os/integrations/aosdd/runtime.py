@@ -311,7 +311,11 @@ class AosddMissionRuntime(MissionRuntime):
             attempt = int(prior.get("attempts") or 0) + 1
             key = f"{node.idempotency_key}:undo:{attempt}"
             base = {"node_id": node.id, "capability": node.capability, "undo": undo, "idempotency_key": key, "attempt": attempt}
-            decision, _basis = self._compensation_authority(m, node, authorizer)       # its own authority, read now (the base's rule, same as for a completed step)
+            from types import SimpleNamespace  # noqa: PLC0415
+            # the base saga's undo check (MissionRuntime._undo_refusal): the undo may use only the grants recorded with this step's
+            # dispatch, held to allowed_capabilities and the binding; then its own authority, read now
+            refusal = self._undo_refusal(m, SimpleNamespace(id=node.id, capability=node.capability, undo=undo))
+            decision, _basis = (refusal, None) if refusal is not None else self._compensation_authority(m, node, authorizer)
             if not decision.allowed:
                 if not any(e.type == C.EV_DENIED and e.payload.get("node_id") == node.id for e in self.store.for_mission(m.id)):
                     self.store.append(C.EV_DENIED, m.id, {"node_id": node.id, "capability": node.capability, "undo": undo, "rule": decision.rule, "reason": decision.reason,
@@ -364,6 +368,12 @@ class AosddMissionRuntime(MissionRuntime):
             if lease_id:
                 (self.authority.unknown if failed else self.authority.settle)(lease_id)
             if failed:
+                return
+            from types import SimpleNamespace  # noqa: PLC0415
+            refusal = self._probe_refusal(m, SimpleNamespace(id=node.id, capability=node.capability), VERIFY[node.capability], "verify")
+            if refusal is not None:                           # the base's read-back check: recorded, and never read as verified
+                self.store.append(C.EV_FAILED, m.id, {**base, "reason": f"verification_failed: verify '{VERIFY[node.capability]}' refused "
+                                                                     f"({refusal.rule}): {refusal.reason}", "result": None})
                 return
             ver = self.client.invoke(node.operator, VERIFY[node.capability], {"result": row["result"], "_mission": m.id}, key + ":verify")
             if ver.get("verified") is True:

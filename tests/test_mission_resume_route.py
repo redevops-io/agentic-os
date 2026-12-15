@@ -390,6 +390,102 @@ def test_without_an_authority_ledger_a_step_with_an_unknown_outcome_refuses_the_
     assert [e.payload["reason"] for e in rt.store.for_mission(m.id) if e.type == "ReplayRefused"] == ["outcome_unknown_without_ledger"]
 
 
+@pytest.mark.parametrize("declared", [
+    dict(side_effecting=False, undo="op.undo"),
+    dict(side_effecting=False, compensation={"supported": True, "capability": "op.undo"}),
+    dict(side_effecting=False, irreversible=True),
+    dict(side_effecting=False, mission_owned_temporary=True),
+])
+def test_a_step_declared_not_side_effecting_but_undoable_or_irreversible_is_not_sent_again(tmp_path, monkeypatch, tokens, declared):
+    """A step registered side_effecting=False that still declares an undo, compensation support, irreversible or
+    mission_owned_temporary says its call changes something: with no ledger and no recorded outcome it is outcome-unknown
+    and the resume is refused, as for a side effect, never re-sent."""
+    from agentic_os.mission.registry import CapabilityRegistry
+    from agentic_os.mission.types import CapabilityManifest, CapabilitySpec
+
+    def registry(idempotency=""):
+        reg = CapabilityRegistry()
+        reg.register(CapabilityManifest("op", [
+            CapabilitySpec("op.first", "op", provides=["done1"], side_effecting=True, undo="op.undo"),
+            CapabilitySpec("op.second", "op", provides=["done2"], **declared),
+            CapabilitySpec("op.third", "op", provides=["done3"], side_effecting=True, undo="op.undo"),
+            CapabilitySpec("op.fourth", "op", provides=["done4"], side_effecting=True, undo="op.undo"),
+            CapabilitySpec("op.undo", "op", side_effecting=True)]))
+        return reg
+    monkeypatch.setattr(nodes, "registry", registry)
+    w = nodes.World(tmp_path, monkeypatch, guard=False)
+    rt = w.boot("crash_before_effect")
+    m = w.new_mission(rt)
+    with pytest.raises(nodes.Crash):
+        rt.run(m.id)
+    w.provider.calls.clear()
+    rt = w.boot()
+    rt.rehydrate(m.id)
+    r = client(rt).post(f"/missions/{m.id}/resume", json={"tenant": "acme"}, headers=hdr(ADMIN))
+    assert r.status_code == 403 and "no recorded outcome" in r.json()["detail"]
+    assert w.provider.calls == [] and "second" not in w.provider.calls
+
+
+def test_with_a_ledger_such_a_step_is_parked_for_reconciliation_not_sent_again(tmp_path, monkeypatch, tokens):
+    """The same predicate decides the run loop: after a restart, a dispatched step registered side_effecting=False that
+    declares an undo is handled as a possible effect (reconciliation), never simply dispatched a second time."""
+    from agentic_os.mission.registry import CapabilityRegistry
+    from agentic_os.mission.types import CapabilityManifest, CapabilitySpec
+
+    def registry(idempotency=""):
+        reg = CapabilityRegistry()
+        reg.register(CapabilityManifest("op", [
+            CapabilitySpec("op.first", "op", provides=["done1"], side_effecting=True, undo="op.undo"),
+            CapabilitySpec("op.second", "op", provides=["done2"], side_effecting=False, undo="op.undo"),
+            CapabilitySpec("op.third", "op", provides=["done3"], side_effecting=True, undo="op.undo"),
+            CapabilitySpec("op.fourth", "op", provides=["done4"], side_effecting=True, undo="op.undo"),
+            CapabilitySpec("op.undo", "op", side_effecting=True)]))
+        return reg
+    monkeypatch.setattr(nodes, "registry", registry)
+    w, mid, rt = nodes.crash_then_restart(tmp_path, monkeypatch, guard=True)
+    seen = len(rt.store.for_mission(mid))
+    rt.run(mid)
+    assert "second" not in w.provider.calls
+    assert rt.repo.state(mid) is MissionState.WAITING_RECONCILIATION
+    # handled from the log before anything else: never evaluated or authorized for a second dispatch on the way
+    trace = [e.type for e in list(rt.store.for_mission(mid))[seen:] if e.payload.get("node_id", "").endswith("_done2")]
+    assert trace[:2] == ["RedispatchRefused", "ReconciliationRequired"], trace
+    assert "PolicyEvaluated" not in trace and "ScopeAuthorized" not in trace
+
+
+@pytest.mark.parametrize("declared", [
+    dict(side_effecting=False, compensation={"supported": False, "disposition": "PRESERVE", "reversibility": "IRREVERSIBLE"}),
+    dict(side_effecting=False, compensation={"supported": False, "reversibility": "IRREVERSIBLE"}),
+    dict(side_effecting=False, concurrency_mode="side_effecting"),
+    dict(side_effecting=False, concurrency_mode="exclusive"),
+])
+def test_any_compensation_declaration_or_a_writing_concurrency_mode_is_outcome_unknown(tmp_path, monkeypatch, tokens, declared):
+    from agentic_os.mission.registry import CapabilityRegistry
+    from agentic_os.mission.types import CapabilityManifest, CapabilitySpec
+
+    def registry(idempotency=""):
+        reg = CapabilityRegistry()
+        reg.register(CapabilityManifest("op", [
+            CapabilitySpec("op.first", "op", provides=["done1"], side_effecting=True, undo="op.undo"),
+            CapabilitySpec("op.second", "op", provides=["done2"], **declared),
+            CapabilitySpec("op.third", "op", provides=["done3"], side_effecting=True, undo="op.undo"),
+            CapabilitySpec("op.fourth", "op", provides=["done4"], side_effecting=True, undo="op.undo"),
+            CapabilitySpec("op.undo", "op", side_effecting=True)]))
+        return reg
+    monkeypatch.setattr(nodes, "registry", registry)
+    w = nodes.World(tmp_path, monkeypatch, guard=False)
+    rt = w.boot("crash_before_effect")
+    m = w.new_mission(rt)
+    with pytest.raises(nodes.Crash):
+        rt.run(m.id)
+    w.provider.calls.clear()
+    rt = w.boot()
+    rt.rehydrate(m.id)
+    r = client(rt).post(f"/missions/{m.id}/resume", json={"tenant": "acme"}, headers=hdr(ADMIN))
+    assert r.status_code == 403 and "no recorded outcome" in r.json()["detail"]
+    assert w.provider.calls == []
+
+
 def test_a_rebuilt_mission_with_nothing_pending_is_driven_once(tmp_path, monkeypatch, tokens):
     """Stopped between two steps (no step in flight): the resume continues it; completed steps are not sent again."""
     w = nodes.World(tmp_path, monkeypatch)

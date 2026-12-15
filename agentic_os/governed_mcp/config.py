@@ -19,7 +19,7 @@ from .policy import parse_uses
 
 CONFIG_VERSION = "governed-mcp/v1"
 _SERVER_ID = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
-_TOOL_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+_TOOL_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,64}\Z")
 _SECRETISH = re.compile(r"(secret|token|password|passwd|api[_-]?key|authorization|credential|private[_-]?key)", re.I)
 _REF = re.compile(r"^\$\{secret:[A-Za-z0-9_./:-]{1,120}\}$")
 _BEARER_REF = re.compile(r"^Bearer \$\{secret:[A-Za-z0-9_./:-]{1,120}\}$")
@@ -147,7 +147,7 @@ def _readback(raw: Mapping[str, Any], where: str) -> ReadBackSpec:
 
 
 def _tool(name: str, raw: Mapping[str, Any], where: str, server_provider: str = "") -> ToolDeclaration:
-    if not _TOOL_NAME.match(name):
+    if not _TOOL_NAME.fullmatch(name):
         raise ConfigError(f"{where}: tool name {name!r} is not a plain token")
     if "tier" not in raw:
         raise ConfigError(f"{where}: a tier is required (a tool nobody classified is not offered)")

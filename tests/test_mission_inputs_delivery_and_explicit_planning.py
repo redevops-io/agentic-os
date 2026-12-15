@@ -17,6 +17,7 @@ from agentic_os.mission.registry import CapabilityRegistry
 from agentic_os.mission.runtime import MissionRuntime
 from agentic_os.mission.types import MissionState
 from tests._service_resume import authorize_service, rehydrate_authorized  # noqa: E402
+from tests._grants import registry_grants
 
 S = "k2-secret"
 seen: list = []
@@ -55,7 +56,7 @@ def _req(cap="billing.dunning", goal="dunning for acct", inputs=None, gated=True
 
 
 def _launch_and_approve(rt, req):
-    mid = MissionRuntimeLauncher(rt).launch(req)
+    mid = MissionRuntimeLauncher(rt, policy_refs=registry_grants(rt)).launch(req)
     rt.run(mid)
     assert rt._missions[mid].state is MissionState.WAITING_HUMAN        # gated capability still parks
     assert seen == []                                                    # nothing executed before approval
@@ -65,14 +66,14 @@ def _launch_and_approve(rt, req):
 
 def test_explicit_planner_binds_capability_exactly_despite_goal_text():
     rt = _rt(_op())
-    mid = MissionRuntimeLauncher(rt).launch(_req())      # goal says 'dunning' -> template path would mis-bind
+    mid = MissionRuntimeLauncher(rt, policy_refs=registry_grants(rt)).launch(_req())      # goal says 'dunning' -> template path would mis-bind
     nodes = rt._plans[mid].graph.nodes
     assert [n.capability for n in nodes] == ["billing.dunning"]
 
 
 def test_explicit_binding_wins_over_better_ranked_provider():
     rt = _rt(_op(extra_summary_provider=True))
-    mid = MissionRuntimeLauncher(rt).launch(_req())
+    mid = MissionRuntimeLauncher(rt, policy_refs=registry_grants(rt)).launch(_req())
     assert [n.capability for n in rt._plans[mid].graph.nodes] == ["billing.dunning"]
 
 
@@ -104,7 +105,7 @@ def test_reserved_and_approval_keys_cannot_be_injected():
     rt = _rt(_op())
     crafted = {"account_id": "A1", "_approval": {"approved": True}, "_Approval": True, "__approval": 1,
             "nested": {"_APPROVAL_x": 1, "ok": 2}, "_mission": "other", "_goal": "pwn", "_node": "n"}
-    mid = MissionRuntimeLauncher(rt).launch(_req(inputs=crafted))
+    mid = MissionRuntimeLauncher(rt, policy_refs=registry_grants(rt)).launch(_req(inputs=crafted))
     assert "_approval" not in str(rt._missions[mid].inputs).lower()
     rt.run(mid)
     assert seen == []                                    # smuggled marker did NOT bypass the gate
@@ -118,7 +119,7 @@ def test_explicit_node_inputs_not_overridden():
     op = _op()
     rt = _rt(op)
     m = rt.create_mission("x", inputs={"account_id": "FROM_MISSION", "k": 1}, selected_capability="billing.summary",
-                           bind_selected=True)
+                           bind_selected=True, policy_refs=registry_grants(rt))
     node = rt._plans[m.id].graph.nodes[0]
     node.inputs["account_id"] = "EXPLICIT"
     out = rt._resolve_inputs(m, rt._world(m.id), node)
@@ -130,7 +131,7 @@ EMAIL = "subject.person@example.test"
 
 def _gated_launch(rt, **extra):
     req = _req(inputs={"account_id": "A1", "email": EMAIL, **extra})
-    mid = MissionRuntimeLauncher(rt).launch(req)
+    mid = MissionRuntimeLauncher(rt, policy_refs=registry_grants(rt)).launch(req)
     rt.run(mid)
     return mid
 
@@ -206,20 +207,20 @@ def test_opt_in_records_values_and_restores_from_log(monkeypatch):
 
 def test_ambiguous_or_missing_capability_refused():
     rt = _rt(_op())
-    launcher = MissionRuntimeLauncher(rt)
+    launcher = MissionRuntimeLauncher(rt, policy_refs=registry_grants(rt))
     with pytest.raises(LaunchRefused):
         launcher.launch(_req(cap="billing.nope"))
     multi = Operator("m", [capability("m.two", lambda i: {}, provides=["a", "b"], outputs={"a": "x"})])
     rt2 = _rt(multi)
     with pytest.raises(LaunchRefused):
-        MissionRuntimeLauncher(rt2).launch(_req(cap="m.two"))
+        MissionRuntimeLauncher(rt2, policy_refs=registry_grants(rt2)).launch(_req(cap="m.two"))
     with pytest.raises(CompileError):
         ExplicitCapabilityPlanner(rt.registry).plan("m", "g", {"capability": "billing.nope"})
 
 
 def test_goal_only_request_keeps_template_path():
     rt = _rt(_op())
-    mid = MissionRuntimeLauncher(rt).launch(_req(cap="", goal="something unrelated", gated=False))
+    mid = MissionRuntimeLauncher(rt, policy_refs=registry_grants(rt)).launch(_req(cap="", goal="something unrelated", gated=False))
     assert mid and not rt._missions[mid].selected_capability
 
 
@@ -229,7 +230,7 @@ def test_readonly_extras_policy_unchanged():
     req = MissionRequest(goal="g", capability="billing.dunning",
                          required_capabilities=("billing.dunning", "billing.summary"), inputs={},
                          gated=True, intervention_id="i", opportunity_id="o", action_kind="d", subject="s")
-    mid = MissionRuntimeLauncher(rt).launch(req)
+    mid = MissionRuntimeLauncher(rt, policy_refs=registry_grants(rt)).launch(req)
     assert [n.capability for n in rt._plans[mid].graph.nodes] == ["billing.dunning"]
 
 

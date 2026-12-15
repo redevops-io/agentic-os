@@ -24,6 +24,7 @@ from agentic_os.mission.store import EventStore
 from agentic_os.mission.types import (
     CapabilityManifest, CapabilitySpec, ExecutionIntent, IntentStep, MissionState,
 )
+from tests._grants import registry_grants
 
 
 def _spec(name, op, provides, **kw):
@@ -82,11 +83,18 @@ class TestReplayRestoresTheAuthorityExactly:
         assert restored.policy_refs == ["billing:write"]
         assert "*" not in restored.policy_refs
 
-    def test_a_wildcard_mission_still_replays_as_wildcard(self):
-        """The discriminating opposite, so the fix does not become "wildcards
-        are forbidden" — a mission genuinely created with one must keep it."""
+    def test_a_wildcard_mission_still_replays_as_wildcard(self, monkeypatch):
+        """Replay restores what was recorded, never more and never less: a
+        mission created with '*' (only possible under the development opt-in)
+        keeps it, and that grant is honoured at dispatch only while the opt-in
+        is on (mission/grants.py)."""
+        monkeypatch.setenv("AGENTIC_OS_DEV_WILDCARD_GRANTS", "1")
         store, _, mission = _ran_under(["*"])
         assert _runtime(store).rehydrate(mission.id).policy_refs == ["*"]
+        monkeypatch.delenv("AGENTIC_OS_DEV_WILDCARD_GRANTS")
+        from agentic_os.mission.compiler import CompileError
+        with pytest.raises(CompileError):                 # without the opt-in the recorded '*' covers nothing: not replayed
+            _runtime(store).rehydrate(mission.id)
 
     def test_the_mission_identity_and_terminal_state_survive(self):
         store, original, mission = _ran_under(["billing:write"])
@@ -148,7 +156,7 @@ class TestPropertiesTwoAndThreeMeetAtRestart:
         store = EventStore()
         original = MissionRuntime(registry, Executor(client), store=store,
                                   planner=_Planner(steps))
-        mission = original.create_mission("pay it", policy_refs=["*"])
+        mission = original.create_mission("pay it", policy_refs=registry_grants(original))
         original.run(mission.id)
         pending = original.repo.pending_human(mission.id)
         original.approve(mission.id, pending["node_id"], "approve")
@@ -176,7 +184,7 @@ class TestPropertiesTwoAndThreeMeetAtRestart:
         store = EventStore()
         runtime = MissionRuntime(registry, Executor(client), store=store,
                                  planner=_Planner(steps))
-        mission = runtime.create_mission("pay it", policy_refs=["*"])
+        mission = runtime.create_mission("pay it", policy_refs=registry_grants(runtime))
         runtime.run(mission.id)
         node_id = runtime.repo.pending_human(mission.id)["node_id"]
 

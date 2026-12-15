@@ -14,6 +14,7 @@ from agentic_os.mission.store import EventStore
 from agentic_os.mission.types import (
     CapabilityManifest, CapabilitySpec, ExecutionIntent, IntentStep, MissionState,
 )
+from tests._grants import registry_grants
 
 
 def _charged_fleet():
@@ -48,13 +49,13 @@ def test_capability_learning_shifts_provider_after_failure():
     rt = MissionRuntime(reg, Executor(client), planner=_ChargePlanner(),
                         learning=LearningRouter(reg, adaptive_confidence=True))   # explicit research configuration
 
-    m1 = rt.create_mission("charge", policy_refs=["*"])
+    m1 = rt.create_mission("charge", policy_refs=registry_grants(rt))
     assert _node_cap(rt, m1.id) == "provA.charge"       # cost model prefers A at first
     rt.run(m1.id)
     assert m1.state == MissionState.FAILED               # A is flaky → mission fails
     assert reg.get("provA.charge").confidence == 0.0     # measured failure demoted it
 
-    m2 = rt.create_mission("charge", policy_refs=["*"])
+    m2 = rt.create_mission("charge", policy_refs=registry_grants(rt))
     assert _node_cap(rt, m2.id) == "provB.charge"        # learned: switch to the reliable provider
     rt.run(m2.id)
     assert m2.state == MissionState.SUCCEEDED             # the lift — no static rule, learned
@@ -63,7 +64,7 @@ def test_capability_learning_shifts_provider_after_failure():
     reg2, client2 = _charged_fleet()
     base = MissionRuntime(reg2, Executor(client2), planner=_ChargePlanner(),
                           learning=LearningRouter())      # learning present, but re-prove A is chosen cold
-    mb = base.create_mission("charge", policy_refs=["*"])
+    mb = base.create_mission("charge", policy_refs=registry_grants(base))
     assert _node_cap(base, mb.id) == "provA.charge"       # cold start still picks A
 
 
@@ -71,7 +72,7 @@ def test_capability_learning_shifts_provider_after_failure():
 def test_reflection_proposes_better_capability():
     reg, client = _charged_fleet()
     rt = MissionRuntime(reg, Executor(client), planner=_ChargePlanner())
-    m = rt.create_mission("charge", policy_refs=["*"])
+    m = rt.create_mission("charge", policy_refs=registry_grants(rt))
     rt.run(m.id)
     refl = [e for e in rt.repo.timeline(m.id) if e["type"] == "ReflectionEmitted"][0]["payload"]
     assert refl["success"] is False and refl["better_capability"] == "provB.charge"
@@ -85,7 +86,7 @@ def test_attach_folds_events_off_the_bus():
     replica.attach(store)                                  # a separate learner consuming the bus
     rt = MissionRuntime(reg, Executor(client), store=store, planner=_ChargePlanner(),
                         learning=LearningRouter())         # runtime uses its OWN inline router
-    m = rt.create_mission("charge", policy_refs=["*"]); rt.run(m.id)
+    m = rt.create_mission("charge", policy_refs=registry_grants(rt)); rt.run(m.id)
     # the replica learned from the bus that provA.charge failed
     assert replica.capability_confidence("provA.charge") == 0.0
     assert "provA.charge" in replica.policy()["capability"]
@@ -95,7 +96,7 @@ def test_attach_folds_events_off_the_bus():
 def test_learning_policy_separates_loops():
     reg, client = _charged_fleet()
     rt = MissionRuntime(reg, Executor(client), planner=_ChargePlanner())
-    rt.run(rt.create_mission("charge", policy_refs=["*"]).id)
+    rt.run(rt.create_mission("charge", policy_refs=registry_grants(rt)).id)
     pol = rt.learning.policy()
     assert set(pol) == {"capability", "planning", "business", "verification"}
     assert pol["capability"]["provA.charge"] == 0.0

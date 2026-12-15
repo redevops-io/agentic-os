@@ -13,6 +13,7 @@ from agentic_os.mission.types import MissionState
 
 from sky.operator import build_sky_operator
 from tests._service_resume import TEST_SERVICE
+from tests._grants import registry_grants
 
 _DRYRUN = """\
  CLOUD   INSTANCE        vCPUs   Mem(GB)   ACCELERATORS   REGION/ZONE     COST ($)   CHOSEN
@@ -38,7 +39,7 @@ def _fleet(*, dryrun=_DRYRUN, launch=(0, "Launching on GCP g2-standard-4\nEndpoi
 
     verifier = Operator("verifier", [capability(
         "deploy.verify", lambda i: (_ for _ in ()).throw(RuntimeError("endpoint unhealthy")),
-        provides=["deploy_verified"], permissions=["*"])])
+        provides=["deploy_verified"])])
     sky = build_sky_operator(run=run)
     ops = {"sky": sky, "verifier": verifier}
     reg = CapabilityRegistry()
@@ -60,7 +61,7 @@ def _fail_deploy(fleet_kw=None, **create):
     reg, client, runs = _fleet(**(fleet_kw or {}))
     cc = _Counting(client)
     rt = MissionRuntime(reg, Executor(cc), store=EventStore())
-    m = rt.create_mission("place a GPU job", policy_refs=["*"], template="sky_deploy", **create)
+    m = rt.create_mission("place a GPU job", policy_refs=registry_grants(rt), template="sky_deploy", **create)
     rt.run(m.id)
     while m.state == MissionState.WAITING_HUMAN:
         rt.approve(m.id, rt.repo.pending_human(m.id)["node_id"], "approve")
@@ -133,7 +134,7 @@ def test_restart_resume_does_not_relaunch_the_cluster():
     cc = _Counting(client)
     store = EventStore()
     rt = MissionRuntime(reg, Executor(cc), store=store)
-    m = rt.create_mission("place", policy_refs=["*"], template="sky_deploy")
+    m = rt.create_mission("place", policy_refs=registry_grants(rt), template="sky_deploy")
     rt.run(m.id)                                                        # parks on the launch gate
     rt2 = MissionRuntime(reg, Executor(cc), store=store, service_resume=TEST_SERVICE)   # the restarted process is a service with an explicit resume authority
     rt2.rehydrate_for_service(m.id)

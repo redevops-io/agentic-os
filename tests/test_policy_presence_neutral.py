@@ -18,6 +18,7 @@ from agentic_os.mission.runtime import MissionRuntime
 from agentic_os.mission.policy import MissionPolicy, PolicyRule, Effect
 from agentic_os.mission.types import (CapabilitySpec, CapabilityManifest, ExecutionIntent, IntentStep,
                                       MissionState)
+from tests._grants import registry_grants
 
 
 class _P:
@@ -43,7 +44,7 @@ NON_MATCHING = MissionPolicy(id="finance", version="1", rules=(
 
 def _final_state(policy):
     rt = _runtime()
-    m = rt.create_mission("act", policy_refs=["*"], policy=policy)
+    m = rt.create_mission("act", policy_refs=registry_grants(rt), policy=policy)
     return rt.run(m.id).state
 
 

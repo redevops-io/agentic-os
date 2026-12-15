@@ -1,6 +1,6 @@
 # Upgrading
 
-This page covers moving to `v0.8.0` (and `v0.8.1`, `v0.8.2`) from:
+This page covers moving to `v0.8.0` (and `v0.8.1`, `v0.8.2`, `v0.8.3`) from:
 
 | You run | Called below |
 |---|---|
@@ -10,6 +10,18 @@ This page covers moving to `v0.8.0` (and `v0.8.1`, `v0.8.2`) from:
 | desktop `r0prime-v0.1.8` | **desktop** |
 
 The desktop app keeps its own version number.
+
+## From 0.8.2 to 0.8.3
+
+Mission grants fail closed (the v0.8.3 entry in [CHANGELOG.md](../CHANGELOG.md) lists every change). Before you replace the code or the image:
+
+- Every `POST /missions` with the admin/control credential names `policy_refs`; a tenant's mission permissions are in its `policy_refs` in `AGENTIC_OS_TENANT_LIMITS`.
+- Code that creates missions passes explicit `policy_refs` (no `"*"`, no default); `MissionRuntimeLauncher` takes `policy_refs=[...]`.
+- Set `AGENTIC_OS_MISSION_GRANTS_GATEWAY`, `AGENTIC_OS_MISSION_GRANTS_INBOUND` and `AGENTIC_OS_MISSION_GRANTS_SIDEKICK_CONFIRMED` (and optionally `AGENTIC_OS_MISSION_GRANTS_SIDEKICK`) where those paths are used.
+- Never set `AGENTIC_OS_DEV_WILDCARD_GRANTS` in a deployment: in the production profile or a packaged build it stops the runtime at startup.
+- A compensation's `verify` and `preconditions` read-backs need the mission's grants too (and a place in `allowed_capabilities` when one is set): grant the permissions they declare, or the read-back is refused and the undo is left unverified or not sent.
+
+Nothing in the logs is migrated. Missions in flight at the upgrade continue; an undo of a step they dispatched before the upgrade has no recorded grants and is left to a person ([docs/MISSION_EXECUTION.md](MISSION_EXECUTION.md#mission-grants)).
 
 ## From 0.8.1 to 0.8.2
 

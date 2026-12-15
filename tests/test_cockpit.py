@@ -11,6 +11,7 @@ from agentic_os.mission.runtime import MissionRuntime
 from agentic_os.mission.service import build_mission_app
 from agentic_os.mission.api import build_cockpit_router
 from agentic_os.mission.types import CapabilityManifest, CapabilitySpec, ExecutionIntent, IntentStep
+from tests._grants import registry_grants
 
 
 def test_cockpit_runs_a_mission_end_to_end(monkeypatch):
@@ -23,7 +24,7 @@ def test_cockpit_runs_a_mission_end_to_end(monkeypatch):
     assert c.get("/inbox").json()["inbox"] == []
 
     created = c.post("/missions", json={"goal": "Onboard a new customer",
-                                        "template": "onboarding", "policy_refs": ["*"]}).json()
+                                        "template": "onboarding", "policy_refs": ["billing:write", "support:write", "books:write", "compliance:write"]}).json()
     mid = created["id"]
     assert created["state"] == "waiting_human"
 
@@ -70,7 +71,7 @@ def test_inbox_aggregates_approval_and_disambiguation(monkeypatch):
             return self.local.invoke(operator, capability, inputs, key)
 
     rt = MissionRuntime(reg, Executor(_MultiClient(LocalOperatorClient(operators))))
-    rt.create_mission("Onboard a new customer", template="onboarding", policy_refs=["*"])
+    rt.create_mission("Onboard a new customer", template="onboarding", policy_refs=registry_grants(rt))
 
     class _P:
         def plan(self, mid, g, ctx):
@@ -78,7 +79,7 @@ def test_inbox_aggregates_approval_and_disambiguation(monkeypatch):
                 IntentStep(outcome="sig", need="pull"),
                 IntentStep(outcome="deal", need="make deal", inputs_from=["sig", "tier"])])
     rt.planner = _P()
-    m2 = rt.create_mission("close a deal", policy_refs=["*"])
+    m2 = rt.create_mission("close a deal", policy_refs=registry_grants(rt))
     # run both
     for mid in rt.store.mission_ids():
         rt.run(mid)
