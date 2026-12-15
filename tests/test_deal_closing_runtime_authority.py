@@ -604,3 +604,21 @@ def test_r7_a_bound_mission_of_the_tenant_with_a_bad_mac_blocks_until_an_operato
     (m,) = submit_spec(spec, second, bind=BIND)
     _run_through(second, m)
     assert [c for c, _ in client.calls] == ["desk.verify_claim"]
+
+
+@needs_restriction
+def test_n1_escape_and_bystander_only_the_registrant_submits_specs_that_are_not_delegated(runtime):
+    rt, client = runtime
+    owner, mallory, eve = _who("owner"), _who("mallory"), _who("eve")
+    real = to_mission_spec(_plan(K.VERIFY_CLAIM, autonomy=AutonomyLevel.PREPARE), grants=["deal_closing:research"],
+                           budget_usd=1.0)
+    child = delegate_spec(real, to_agent="mallory", runtime=rt, principal=owner, budget_usd=0.2)
+    (m,) = submit_spec(child, rt, bind=BIND, principal=mallory)
+    assert m.budget.usd == pytest.approx(0.2) and m.constraints == ["approval:all"]
+    rt.cancel_mission(m.id, reason="test")
+    for who in (mallory, eve):                         # ESCAPE (the delegate) and BYSTANDER (another principal)
+        with pytest.raises(AuthorityError, match="recorded by 'owner'"):
+            submit_spec(retry_spec(child.origin), rt, bind=BIND, principal=who)
+    assert len(rt._missions) == 2 and client.calls == []
+    (again,) = submit_spec(retry_spec(real), rt, bind=BIND, principal=owner)
+    assert again.budget.usd == pytest.approx(0.8)

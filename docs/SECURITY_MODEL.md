@@ -1079,9 +1079,10 @@ What is enforced at execution, for each mission `submit_spec` and `advance_spec`
     mission as a run: nothing they create verifies;
   - they cannot release an unknown mission, and a resolution event they append or copy does not verify;
   - another tenant's missions never touch a tenant's record;
-  - they **can** block a step and its root in their own tenant, by creating a bound `deal_closing` mission whose
-    run tag parses but does not verify. That mission is unknown until an operator resolves it. This denial of
-    service is deliberate: ignoring it would let a lost key re-run a step.
+  - they cannot block a step either: the HTTP create route cannot set `bind_selected`, so nothing they create is
+    an unknown mission. Unknown missions come from a rotation without the previous secret, two processes with
+    different secrets, or code in (c); an unknown mission blocks its step and root until an operator resolves
+    it, which is deliberate (ignoring it would let a lost key re-run a step).
 
   (b) **In-process callers holding a verified principal** (code that calls `submit_spec`, `advance_spec`,
   `handoff`, `register_original`, `delegate_spec` or `resolve_unknown_mission` with an `AuthenticatedPrincipal`
@@ -1092,20 +1093,31 @@ What is enforced at execution, for each mission `submit_spec` and `advance_spec`
   - a derived spec cannot widen grants, budget or class, drop an approval constraint, or depart from its root's
     recorded original; a spec delegated to them is accepted only from their own principal, and only when the
     root's original was recorded by a principal other than them;
+  - under a root whose original is recorded under a principal, a spec that is not delegated (the original, a
+    retry or a decomposition of it) is accepted only from that principal. A delegate handed a narrowed spec
+    cannot retry the original to get its full budget or a weaker approval, and neither can another principal of
+    the tenant;
   - only an `admin` or `approver` resolves an unknown mission, the resolution records its id and reason, and an
     adopted mission never sets or raises a root's original or cap.
 
   What does not hold against (b): **an original's grants, approval and budget are asserted by whoever records it
   first.** Any verified principal of the tenant can register or submit an original for a deal's steps that have
-  no record yet, and is then the owner of that root (the record keeps its id). It can therefore pre-empt the
-  real owner, who then gets "different original" naming nothing it can override; the owner's hand-off
-  (`delegate_spec(..., runtime=, principal=)`) registers before any delegate holds the spec, which is what keeps
-  a delegate from doing this to a spec it was handed. The library cannot tell an owner from another principal
-  of the same tenant; grants remain caller-asserted (see the threat model above).
+  no record yet, and is then the owner of that root (the record keeps its id, and only it submits specs under the
+  root that are not delegated). It can therefore pre-empt the real owner, who then gets "different original"
+  naming the principal that recorded it; the owner's hand-off (`delegate_spec(..., runtime=, principal=)`)
+  registers before any delegate holds the spec, which is what keeps a delegate from doing this to a spec it was
+  handed. The library cannot tell an owner from another principal of the same tenant; grants remain
+  caller-asserted (see the threat model above). A root whose original was submitted without a principal names
+  no registrant: any caller of the single tenant `""` can retry it, and nothing is delegated from it. A
+  principal id that contains `:` (such as `approver:t1`) is not a valid delegate name, so such a principal
+  cannot be a delegate.
 
-  (c) **In-process code that holds the approval secret, or that can call `runtime.create_mission` (or replace this
-  module's functions) directly.** The plane guarantees nothing about such code: it can create missions with no
-  record, sign records, and read or change what this plane reads. The only guarantees are the kernel's, for each
+  (c) **In-process code that holds the approval secret, that can call `runtime.create_mission` (or replace this
+  module's functions) directly, or that can use the process's principal issuer** (`default_issuer().issue`,
+  `principal_of_signed_in`, `principal_of_caller`, or the runtime's `principal_verifier()` issuer). (b) assumes
+  its callers cannot mint principals; code that can mint one is every principal. The plane guarantees nothing
+  about such code: it can create missions with no record, sign records, mint any principal, and read or change
+  what this plane reads. The only guarantees are the kernel's, for each
   mission it creates: the grants (`policy_refs`) are checked at every dispatch, the approval floors in its
   constraints apply, and `allowed_capabilities` restricts every dispatch, fork branches included. Findings that
   need (c) are documented limits.

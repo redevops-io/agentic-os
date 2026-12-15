@@ -517,9 +517,13 @@ def delegate_spec(parent: ClosePlanMissionSpec, *, to_agent: str, grants: Option
                   runtime: Optional[MissionRuntimeLike] = None, principal: Any = None,
                   tenant: str = "") -> ClosePlanMissionSpec:
     """Hand ``parent`` to another agent with the same or narrower grants and budget and the same or stronger
-    approval constraints. The delegate's own authority is not consulted: it can only receive less. The agent
-    name must be well formed and differ from the current delegate; it is the principal id the delegate will
-    submit with (a delegated spec is accepted only from that principal).
+    approval constraints. The delegate's own authority is not consulted: it receives only what the delegated spec
+    carries. It cannot reach the parent's authority through another spec under the same root either: once the
+    root's original is recorded under the owner's principal, a spec that is not delegated (the original, a retry
+    of it or a decomposition) is accepted only from that principal (see :func:`submit_spec`). The agent name must
+    be well formed and differ from the current delegate; it is the principal id the delegate will submit with (a
+    delegated spec is accepted only from that principal). A principal id that contains ``:`` (``approver:t1``)
+    is not a well-formed agent name, so such a principal cannot be a delegate.
 
     With ``runtime``, this is the owner's hand-off: the parent's original is registered under ``principal`` (the
     owner's verified principal, which must not be the delegate) before the delegated spec is returned
@@ -1225,6 +1229,11 @@ def _dispatch(spec: ClosePlanMissionSpec, runtime: Any, bind: Optional[Mapping[s
             raise AuthorityError("a delegated spec is accepted only when its original was registered (or submitted) "
                                  "by a verified principal other than the delegates it names; the owner hands it off "
                                  "with delegate_spec(..., runtime=, principal=)")
+        registrant = under_root[0].principal if under_root else None
+        if not delegates and registrant is not None and getattr(principal, "id", None) != registrant:
+            raise AuthorityError(f"the original of these steps was recorded by {registrant!r}; a spec under it that is "
+                                 "not delegated (the original, a retry or a decomposition) is accepted only from that "
+                                 "principal, and a delegate submits only the spec delegated to it")
         if under_root and under_root[0].origin != origin:
             raise AuthorityError("these steps were first submitted from a different original spec (recorded by "
                                  f"{under_root[0].principal or 'no principal'}); derive from that spec (retry_spec) "
@@ -1340,7 +1349,8 @@ def submit_spec(spec: ClosePlanMissionSpec, runtime: MissionRuntimeLike, *,
       root; a derived spec submitted first under its root (the owner submits the original, registers it with
       :func:`register_original`, or hands it off with ``delegate_spec(..., runtime=, principal=)``); a delegated
       spec not submitted by the principal it is delegated to, or whose root's first record was not made by a
-      verified principal other than its delegates; and a spec whose root budget is spent;
+      verified principal other than its delegates; a spec that is not delegated, under a root whose first
+      record names a registrant, from any principal but that registrant; and a spec whose root budget is spent;
     - an unknown mission of this tenant's record under the root (see below) at any step of the spec. The error
       names the mission ids; an operator resolves each with :func:`resolve_unknown_mission`.
 

@@ -892,10 +892,10 @@ def test_p6_a_spec_changed_after_submission_cannot_advance():
     spec = retry_spec(original)
     rt = FakeRuntime()
     register_original(original, rt, principal=OWNER)
-    (legal,) = submit_spec(spec, rt, bind=BIND)
+    (legal,) = submit_spec(spec, rt, bind=BIND, principal=OWNER)
     dict.__setitem__(spec.steps[1], "depends_on", ())             # bypass the read-only steps
     with pytest.raises(AuthorityError):
-        advance_spec(spec, rt, bind=BIND)
+        advance_spec(spec, rt, bind=BIND, principal=OWNER)
     assert len(rt.calls) == 2                                      # the registration and the legal review
 
 
@@ -1312,7 +1312,7 @@ def test_s1_an_operator_can_adopt_a_run_the_old_key_signed(monkeypatch):
                             resolution="adopt")
     led = ledger_for(rt)
     assert led.unknown == () and led.spent(spec.root) == pytest.approx(0.5) and led.submitted(spec)
-    assert submit_spec(retry_spec(spec), rt, bind=BIND) == ()       # the step succeeded: never re-run
+    assert submit_spec(retry_spec(spec), rt, bind=BIND, principal=OWNER) == ()   # the step succeeded: never re-run
     with pytest.raises(AuthorityError, match="not an unknown"):     # nothing left to resolve
         resolve_unknown_mission(rt, m.id, operator=OPS, reason="again", resolution="disregard")
 
@@ -1617,3 +1617,41 @@ def test_f1_a_registration_names_its_registrant():
         assert close_plan_module._validated_original(rt.store.created[m.id], keys, "") is None
     with pytest.raises(AuthorityError, match="register_original"):
         submit_spec(delegate_spec(spec, to_agent="bob"), rt, bind=BIND, principal=BOB)
+
+
+def test_n1_escape_a_delegate_cannot_retry_the_original_to_get_its_full_authority():
+    real, _fake = _real_and_fake()                                  # approval:all (PREPARE), $1.00
+    rt = FakeRuntime()
+    child = delegate_spec(real, to_agent="mallory", runtime=rt, principal=OWNER, budget_usd=0.2)
+    (m,) = submit_spec(child, rt, bind=BIND, principal=MALLORY)
+    assert rt.calls[-1]["budget"].usd == pytest.approx(0.2)
+    m.state = "failed"
+    for escape in (retry_spec(real), retry_spec(retry_spec(real)), retry_spec(child.origin)):
+        with pytest.raises(AuthorityError, match="recorded by 'owner'"):
+            submit_spec(escape, rt, bind=BIND, principal=MALLORY)
+    with pytest.raises(AuthorityError):                            # the original itself: already submitted
+        submit_spec(real, rt, bind=BIND, principal=MALLORY)
+    assert len(rt.calls) == 2                                      # the registration and the $0.20 run
+    (again,) = submit_spec(retry_spec(child), rt, bind=BIND, principal=MALLORY)   # its own spec, retried
+    assert rt.calls[-1]["constraints"] == ["approval:all"]
+    again.state = "failed"
+    (own,) = submit_spec(retry_spec(real), rt, bind=BIND, principal=OWNER)       # the owner still can
+    assert ledger_for(rt).spent(real.root) <= 1.0 + 1e-9
+
+
+def test_n1_bystander_another_principal_of_the_tenant_cannot_use_the_owners_original():
+    real = to_mission_spec(_plan(K.VERIFY_CLAIM, K.ESCALATE), grants=ALL_GRANTS, budget_usd=1.0)
+    eve = _who("eve")
+    rt = FakeRuntime()
+    register_original(real, rt, principal=OWNER)
+    for call in (lambda: submit_spec(real, rt, bind=BIND, principal=eve),
+                 lambda: submit_spec(retry_spec(real), rt, bind=BIND, principal=eve),
+                 lambda: submit_spec(decompose_step(real, 0, [{"kind": "verify_claim"}]), rt, bind=BIND, principal=eve),
+                 lambda: submit_spec(retry_spec(real), rt, bind=BIND)):                   # nor with no principal
+        with pytest.raises(AuthorityError, match="recorded by 'owner'"):
+            call()
+    assert len(rt.calls) == 1
+    verify, esc = submit_spec(real, rt, bind=BIND, principal=OWNER)
+    with pytest.raises(AuthorityError, match="recorded by 'owner'"):
+        advance_spec(real, rt, bind=BIND, principal=eve)
+    assert len(rt.calls) == 3
