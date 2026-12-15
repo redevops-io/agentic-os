@@ -74,7 +74,8 @@ def seed_providers(fixture: PayoutFixture) -> "tuple[InMemoryIntegrationProvider
     for t in fixture.txns:
         stripe.create_object("balance_transaction", {"id": t.id, "type": t.type, "amount": t.amount,
                                                       "currency": t.currency, "payout": fixture.payout_id,
-                                                      "description": t.description})
+                                                      "description": t.description,
+                                                      **({"invoice_ref": t.invoice_ref} if t.invoice_ref else {})})
     bank.create_object("deposit", {"id": f"dep_{fixture.payout_id}", "amount": fixture.bank_deposit,
                                     "currency": fixture.currency, "payout_ref": fixture.payout_id})
     return stripe, bank, accounting

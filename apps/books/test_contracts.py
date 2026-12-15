@@ -10,6 +10,7 @@ from agentic_os.mission.registry import CapabilityRegistry
 from agentic_os.mission.verify import CompositeVerifier
 from books import core
 from books.operator import build_books_operator
+from tests._grants import registry_grants
 
 APPR = {"_approval": {"approved": True}}
 ACCOUNTS = [{"name": "Sales - MWM", "root_type": "Income", "account_type": "Income Account"},
@@ -81,7 +82,7 @@ def rig():
     op = build_books_operator()
     reg = CapabilityRegistry()
     reg.register(op.manifest)
-    return op, reg, CompositeVerifier(reg, lambda m: {"*"})
+    return op, reg, CompositeVerifier(reg, lambda m: set(registry_grants(reg)))
 
 
 def _verify(rig, cap, result):

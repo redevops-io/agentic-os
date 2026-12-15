@@ -234,13 +234,137 @@ it before outside contributions are accepted?
 Unresolved and not answered by this repository: whether the Commons Clause is a further restriction under AGPL sections 7 and 10 (Q4 to
 Q6, D-LIC-3).
 
+### 4.13 Provider data-use purposes: questions added 2026-12-12 (DU1 to DU9)
+
+These questions are not about the product licence and block no distribution. They decide what the software may do with data it
+obtains through a provider's API (Stripe, Intuit QuickBooks, Xero, Shopify, HubSpot, Microsoft Graph and Business Central, and others).
+They are kept here so that counsel has one package. The decision packages are D-DU-1 to D-DU-3 in `docs/legal/DECISION_PACKAGES.md`.
+
+Facts (STATIC, read from the integration branch that introduces them; not yet on `main`):
+
+* `agentic_os/integrations/business/provider_data_use.yaml` records, per provider, what the provider's published terms let the software
+  do with the data. There are eight dimensions: operational use, inference, disclosure to a model provider, retention, derived data,
+  runtime adaptive learning, training and cross-customer learning. Every entry is `legal_review: UNREVIEWED`. UNKNOWN is a denial.
+* `agentic_os/integrations/business/provider_purpose_terms.yaml` and `data_use_purposes.py` split learning-related use into six
+  purposes, each evaluated separately:
+  * operational verification;
+  * audit retention;
+  * quality evaluation (shadow outcome collection and scoring, with no change in behaviour);
+  * offline selector research;
+  * adaptive policy updates;
+  * model training.
+* A purpose is allowed only if two things hold:
+  * every engine dimension it maps to allows it;
+  * the provider has answered the purpose's questions in its favour, in writing, citing a clause.
+* Every answer is UNKNOWN today. Quality evaluation, offline selector research, adaptive policy updates and model training are
+  therefore denied for all provider data. Only synthetic demo data (generated, no provider data) is exempt.
+* Where it is not settled whether a purpose is "adaptive learning" or only "derived data", the software asks both questions and
+  applies the stricter answer (DU1).
+* Shadow outcome collection and offline evaluation on provider data stay blocked pending provider-policy qualification and
+  authorization. No provider has been contacted.
+
+Clauses the questions turn on, as recorded (UNCONFIRMED where marked; quoted here in straight quotation marks because the provider texts
+are not in `docs/legal/sources/`):
+
+* Stripe Services Agreement section 4.7(e): Output Data is not to be used to "develop, test, validate, train, enhance or deploy" ML
+  models or algorithms. The research reads it as limited to models that substitute for or resemble the Services.
+* Intuit Developer Terms section 12.2: User Data is used only to provide the application to the user. Newer wording barring AI/ML use of
+  aggregated, derived or transformed data is reported but UNCONFIRMED.
+* Xero Developer Platform Terms clause 7(b)(i): API Data may not be used to "train, fine tune, adapt, or enhance any AI Models". The
+  definition of AI Models includes predictive analytics tools.
+* Shopify API Terms section 2 and Partner Program Agreement section 9.15: Merchant Data, "including anonymous, aggregate, or derived"
+  forms, may not be used to create, develop, train, fine tune or improve AI/ML systems without prior written consent.
+* HubSpot Developer Terms:
+  * B.8: no use of Customer Data or Content to "generate labeled data, calibrate model behavior, or improve model performance";
+  * B.6: no caching or storage beyond reasonable periods needed to provide the Solution.
+* Microsoft APIs Terms of Use (October 2025): no AI/ML clause found. Section 3(b)4 forbids building databases of API data except as
+  needed; section 3(b)14 forbids redistribution.
+
+**DU1.** Outcome-collection plan question D-1. The software would record, for one customer's own account, the outcome of a decision it
+made, for example whether a proposed reconciliation match was later accepted or corrected. It would score that record offline, without
+changing its behaviour. Under each clause above, is this "adaptive learning" (to "adapt", "enhance", "calibrate model behavior",
+"improve", "test, validate")? Or is it only the creation of derived data? Does the answer change if the record holds only identifiers
+and numbers and no field values from the provider?
+
+**DU2.** Derived numerical metrics are values computed from provider data, such as match rate, error rate, counts, latency and cost per
+run. Are they "derived" or "aggregate" data within each provider's restrictions? Specifically:
+
+* May they be retained? The owner's planned limits are 30 days by default and 90 days at most with explicit authorization.
+* May they be used to compare the software's own selection rules?
+* Does the answer differ for metrics kept per customer and metrics pooled across customers?
+
+**DU3.** Is a deterministic or statistical selection rule (not a neural network) an "AI Model", an "ML model or algorithm" or a
+"predictive analytics tool" in the sense of these terms?
+
+**DU4.** Audit retention: for how long may the software keep decision receipts (identifiers, verdicts and clause references, with no
+provider content) and references to provider objects, to evidence what it did? The terms that apply are:
+
+* HubSpot B.6;
+* Shopify section 6 (delete copies within 30 days of uninstall);
+* Microsoft sections 3(b)4 and 5(c).
+
+**DU5.** Can a customer's express written consent permit a purpose the provider's terms do not address? What form must it take? HubSpot
+B.8 excepts single-customer training with express permission: does a similar route exist for quality evaluation?
+
+**DU6.** The policy honours a permission only when the provider has clarified in writing. Is a written reply from the provider's
+developer support enough, or is an amendment or a signed agreement needed?
+
+**DU7.** For a self-hosted system (ERPNext) no vendor data terms were found. Is the customer's own agreement the only permission
+needed for each purpose?
+
+**DU8.** Three providers cannot be asked yet:
+
+* Slack and Salesforce: their data-use terms were not read.
+* SAP: SAP API Policy clause 2.2.2(a) prohibits use with (semi-)autonomous or generative AI systems except through SAP-endorsed
+  architectures.
+
+Should their terms be obtained, or an endorsed route found, before these questions are asked of them?
+
+**DU9.** The drafted questions to providers are below. Should counsel review them before the owner sends any? Is there anything they
+should not say?
+
+#### Drafted questions to providers (drafts; nothing has been sent)
+
+Each provider receives the same six questions. Its own clauses come from the table below. The question ids match the `question`
+fields in `provider_purpose_terms.yaml`. The owner sends them, if at all, after DU9.
+
+> We build software that a customer connects to their own [Provider] account through your API, with the customer's authorization.
+> We would like to confirm how your terms apply to the following uses of data obtained through the API. Each use is limited to the
+> customer who connected the account unless a question says otherwise.
+>
+> 1. Shadow outcome collection: may we record what happened after an action our software took (for example, whether a proposed
+>    reconciliation match was later accepted or corrected), without using that record to change the software's behaviour?
+> 2. Offline evaluation: may we score those recorded outcomes against the software's decisions, outside the live path, to measure
+>    quality for that customer?
+> 3. Derived numerical metrics: may we keep metrics computed from the data, beyond the session? These are rates, counts, latencies
+>    and costs, with no records or field values. We plan 30 days by default and 90 days at most. Does the answer change if the
+>    metrics are aggregated across customers?
+> 4. Use of those metrics: may we use them offline to compare or choose between our software's own selection rules?
+> 5. Adaptive policy updates: may we change the software's runtime behaviour (routing, selection thresholds, but not model weights)
+>    based on those metrics?
+> 6. Model training: we read [clause] as restricting training or fine-tuning of models on the data. Does that restriction also reach
+>    uses 1 to 5?
+
+| Ids | Provider | Clauses to name in the letter | Point to add |
+|---|---|---|---|
+| PQ-STRIPE-1 to 6 | Stripe | SSA 4.7, 4.7(e) | whether "test, validate" in 4.7(e) reaches offline scoring of non-ML rules; 4.7's limit on automated decision-making |
+| PQ-INTUIT-1 to 6 | Intuit QuickBooks | Developer Terms 12.2, 11.7 | ask for the current signed-in terms, and whether the reported wording on aggregated, derived or transformed data is in force |
+| PQ-XERO-1 to 6 | Xero | cl. 7(b)(i), 8 | whether a deterministic selection rule is an "AI Model" or "predictive analytics tool"; whether the approved use case must name these uses |
+| PQ-SHOPIFY-1 to 6 | Shopify | API Terms 2, 6; PPA 9.15 | whether "improve" reaches quality evaluation; how to request prior written consent |
+| PQ-HUBSPOT-1 to 6 | HubSpot | Developer Terms B.6, B.8, C.1 | whether recording outcomes is "generate labeled data"; whether the single-customer express-permission route covers 1 to 4 |
+| PQ-MSFT-1 to 6 | Microsoft Graph, Business Central | APIs Terms 3(b)4, 3(b)14, 5(c) | whether Business Central is governed by these terms or by Accompanying Terms |
+| PQ-SELFHOSTED-1 | ERPNext (self-hosted) | none (no vendor data terms) | addressed to the customer, not to a provider (DU7) |
+| PQ-SAP-1 | SAP | API Policy 2.2.2(a) | whether an SAP-endorsed architecture exists for this integration (DU8) |
+| PQ-TERMS-UNREAD | Slack, Salesforce | not read | obtain the data-use terms first (DU8) |
+
 ## 5. What has not been verified
 
 The binaries were not scanned for linked libraries beyond version banners in one interpreter build; the CI interpreter (python.org
 build) was not examined; Windows contents are read from the frozen R0 listing, not from a build; the Visual Studio licence's
 Distributable Code text, the Windows SDK terms and the WebView2 terms were not obtained; which NSIS or WiX files end up in an
 installer is unknown; the objc2 2026 copyright line was not checked against the packaged versions; whether the UI bundle contains
-third-party code without a banner is unknown; no repository owner or third party was contacted.
+third-party code without a banner is unknown; no repository owner or third party was contacted. For section 4.13: no provider's terms were read for these
+questions beyond the entries recorded in `provider_data_use.yaml`; no provider was asked; counsel has not reviewed any entry.
 
 ## 6. Index of the evidence
 

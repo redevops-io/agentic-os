@@ -24,6 +24,7 @@ from agentic_os.mission.runtime import CeilingHeld, CompensationNotAuthorized, M
 from agentic_os.mission.store import EventStore
 from agentic_os.mission.types import CapabilityManifest, CapabilitySpec, ExecutionIntent, IntentStep, MissionState
 from tests._principals import authn
+from tests._grants import registry_grants
 
 FIXTURE = json.loads((Path(__file__).parent / "dispatch_conformance.json").read_text(encoding="utf-8"))
 CASES = {c["id"]: c for c in FIXTURE["cases"]}
@@ -112,7 +113,7 @@ class World:
         return rt
 
     def mission(self, rt):
-        m = rt.create_mission("conformance", policy_refs=["*"], tenant=TENANT, principal="owner",
+        m = rt.create_mission("conformance", policy_refs=registry_grants(rt), tenant=TENANT, principal="owner",
                               failure_policy="COMPENSATE_DECLARED" if self.compensation else "")
         node = next(n for n in rt._plans[m.id].graph.nodes if n.capability == "w.act")
         node.inputs.update(self.given.get("arguments") or {})

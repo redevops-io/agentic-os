@@ -11,6 +11,14 @@ from agentic_os.agent_gateway import (
     AgentGateway, DevTokenVerifier, GatewayPrincipal, GatewayRequest, GatewayStatus,
     MissionRuntimeAdapter, McpGatewayBridge, register_mission_capabilities)
 from agentic_os.agent_gateway.registry import CapabilityRegistry
+from tests._grants import path_registry
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _gateway_mission_grants(monkeypatch):
+    monkeypatch.setenv("AGENTIC_OS_MISSION_GRANTS_GATEWAY", "ops:read")      # the deployment's grants for delegated missions
 
 
 # ── a faithful MissionRuntime double (same public contract the adapter uses) ────────
@@ -27,8 +35,10 @@ class _FakeRuntime:
     def __init__(self, run_state="WAITING_HUMAN"):
         self.run_state = run_state
         self.created, self.ran, self.suspended, self.resumed = [], [], [], []
-    def create_mission(self, goal, *, constraints=None):
+        self.registry, self.policy_refs = path_registry(), []
+    def create_mission(self, goal, *, constraints=None, policy_refs=None, **kw):
         self.created.append((goal, tuple(constraints or ())))
+        self.policy_refs.append(list(policy_refs or []))
         return _Mission("mission:1", "PLANNED")
     def run(self, mid):
         self.ran.append(mid)

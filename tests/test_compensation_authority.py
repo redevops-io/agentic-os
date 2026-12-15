@@ -21,6 +21,7 @@ from agentic_os.mission.runtime import MissionRuntime, ResumeNotAuthorized
 from agentic_os.mission.store import EventStore
 from agentic_os.mission.types import CapabilityManifest, CapabilitySpec, MissionState
 from tests._principals import authn
+from tests._grants import registry_grants
 
 NOW = 9_000_000.0
 FWD_ONLY = AuthorityTestPolicy("forward-only", "may run the steps, may not undo them", allow=("*",), compensate=(), anonymous_operators=True)
@@ -41,7 +42,7 @@ class _Planner:
 def _spec(name, provides, **kw):
     if kw.get("irreversible") is True:
         kw.setdefault("irreversible_note", "test fixture")
-    return CapabilitySpec(name, name.split(".")[0], provides=[provides] if provides else [], permissions=["*"], **kw)
+    return CapabilitySpec(name, name.split(".")[0], provides=[provides] if provides else [], **kw)
 
 
 def specs():
@@ -86,7 +87,7 @@ def build(*, policy=None, guard=None, world=None, run=True, **kw):
         extra.update(authority=guard, authority_key=lambda m: "env-1")
     rt = MissionRuntime(reg, Executor(InMemoryOperatorClient(world.handlers())), planner=_Planner("a", "b", "finished"),
                         test_policy=policy, store=kw.pop("store", None) or EventStore(), **extra)
-    m = rt.create_mission("go", policy_refs=["*"], failure_policy="COMPENSATE_DECLARED", tenant="acme" if guard is not None else "")
+    m = rt.create_mission("go", policy_refs=registry_grants(rt), failure_policy="COMPENSATE_DECLARED", tenant="acme" if guard is not None else "")
     if run:
         rt.run(m.id)
     return rt, m, world

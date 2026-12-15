@@ -1,2 +1,11 @@
 # test fixture in the F19 PR's first commit (a non-secret signing key literal); removed from the file in the next commit
 41d8b60b597309d8d424ff374fd516001d9f684f:tests/test_operator_authority_boundary.py:generic-api-key:26
+# r0prime-v0.1.11 signed records (PR #1108): public values, not secrets - the Authenticode digests (sha256) of the signed Windows binaries
+# and the release key's public fingerprint (SHA256:wUoE8wxK...), read by generic-api-key as keys
+0af53b21a37ecb0435000b719726cccb5ffbd78e:packaging/signing/presign/postsign-record.json:generic-api-key:2569
+0af53b21a37ecb0435000b719726cccb5ffbd78e:packaging/signing/presign/postsign-record.json:generic-api-key:2575
+0af53b21a37ecb0435000b719726cccb5ffbd78e:packaging/signing/presign/postsign-record.json:generic-api-key:2581
+0af53b21a37ecb0435000b719726cccb5ffbd78e:packaging/signing/presign/postsign-record.json:generic-api-key:2587
+0af53b21a37ecb0435000b719726cccb5ffbd78e:packaging/signing/presign/release-gate-report.json:generic-api-key:2703
+0af53b21a37ecb0435000b719726cccb5ffbd78e:packaging/signing/presign/release-gate-report.json:generic-api-key:2715
+0af53b21a37ecb0435000b719726cccb5ffbd78e:packaging/signing/presign/release-gate-report.json:generic-api-key:2727

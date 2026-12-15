@@ -10,6 +10,7 @@ from agentic_os.mission.runtime import MissionRuntime
 from agentic_os.mission.store import EventStore
 from agentic_os.mission.types import (CapabilityManifest, CapabilitySpec, ExecutionIntent, IntentStep,
                                       MissionState)
+from tests._grants import registry_grants
 
 
 def test_same_key_runs_handler_once():
@@ -91,8 +92,7 @@ def test_torn_tail_is_ignored_and_trimmed(tmp_path):
 def _rt(handler):
     reg = CapabilityRegistry()
     reg.register(CapabilityManifest("op", [CapabilitySpec("a", "op", provides=["oa"], side_effecting=True,
-                                                          irreversible=True, irreversible_note="t",
-                                                          permissions=["*"])]))
+                                                          irreversible=True, irreversible_note="t")]))
 
     class Planner:
         def plan(self, mission_id, goal, context):
@@ -110,7 +110,7 @@ def test_concurrent_run_dispatches_once():
         return {"ok": 1}
 
     rt = _rt(slow)
-    m = rt.create_mission("g", policy_refs=["*"])
+    m = rt.create_mission("g", policy_refs=registry_grants(rt))
     ts = [threading.Thread(target=lambda: rt.run(m.id)) for _ in range(3)]
     [t.start() for t in ts]
     [t.join() for t in ts]
@@ -121,7 +121,7 @@ def test_concurrent_run_dispatches_once():
 def test_cancelled_mission_is_not_run():
     calls = []
     rt = _rt(lambda i: calls.append(1) or {"ok": 1})
-    m = rt.create_mission("g", policy_refs=["*"])
+    m = rt.create_mission("g", policy_refs=registry_grants(rt))
     rt.cancel_mission(m.id, "stop")
     rt.run(m.id)
     assert m.state == MissionState.CANCELLED and calls == []
@@ -129,7 +129,7 @@ def test_cancelled_mission_is_not_run():
 
 def test_malformed_observation_is_ignored():
     rt = _rt(lambda i: {"ok": 1, "_observations": [{"value": 1}, "x", {"key": "k", "confidence": "bad"}]})
-    m = rt.create_mission("g", policy_refs=["*"])
+    m = rt.create_mission("g", policy_refs=registry_grants(rt))
     rt.run(m.id)
     assert m.state == MissionState.SUCCEEDED
 

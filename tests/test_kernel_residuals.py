@@ -150,7 +150,7 @@ def _verify(cap_side, outs, result):
 
     class N:
         capability = "c"; side_effecting = cap_side; assertions = []
-    v = CompositeVerifier(_Reg(spec), lambda m: {"*"})
+    v = CompositeVerifier(_Reg(spec), lambda m: {"capability:c"})
     return v.verify(N(), result, None, None).decision
 
 

@@ -20,13 +20,17 @@ from .evidence import (
 _RANK = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
 
 
-def ingest_agent_event(store, event: dict, *, min_severity: str = "medium"):
-    """The ingestion path for one sentinel event dict. Returns the case, or None when the event is below `min_severity`."""
+def ingest_agent_event(store, event: dict, *, min_severity: str = "medium", acquired_at: str = ""):
+    """The ingestion path for one sentinel event dict. Returns the case, or None when the event is below `min_severity`.
+
+    An event without `ts` takes its time from when the evidence was first acquired, and that time is part of the case id. A rebuild after a
+    restart and the replay proof re-ingest the stored event later, so they pass the stored `acquired_at`: without it the case would get a new
+    id whenever the clock had moved on by a second."""
     sev = str(event.get("severity", "info"))
     if _RANK.get(sev, 0) < _RANK.get(min_severity, 2):
         return None
     raw = canonical_json(event)
-    ev = store.put_evidence(EvidenceArtifact.of_raw("agent_event", "agentic-os", raw, observed_at=_iso(event.get("ts"))), raw)
+    ev = store.put_evidence(EvidenceArtifact.of_raw("agent_event", "agentic-os", raw, observed_at=_iso(event.get("ts")) or acquired_at), raw)
     obs = store.put_observation(SecurityObservation(
         source="agentic-os", source_type="runtime", observed_at=_iso(event.get("ts")) or ev.acquired_at, known_at=ev.known_at,
         raw_evidence_ref=ev.artifact_id,

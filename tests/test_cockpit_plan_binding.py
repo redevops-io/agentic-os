@@ -17,6 +17,7 @@ from agentic_os.mission.operator_sdk import LocalOperatorClient, Operator, capab
 from agentic_os.mission.registry import CapabilityRegistry
 from agentic_os.mission.runtime import MissionRuntime
 from agentic_os.mission.service import mount
+from tests._grants import registry_grants
 
 TOKEN = {"Authorization": "Bearer t"}
 
@@ -68,7 +69,7 @@ def _cockpit(monkeypatch):
     app = FastAPI()
     mount(app, rt)                                   # the same routers the shipped mission service mounts
     c = TestClient(app, headers=TOKEN)
-    mid = c.post("/missions", json={"goal": "Deploy the app", "template": "deploy_app", "policy_refs": ["*"]}).json()["id"]
+    mid = c.post("/missions", json={"goal": "Deploy the app", "template": "deploy_app", "policy_refs": registry_grants(rt)}).json()["id"]
     (task,) = c.get("/inbox").json()["inbox"]
     assert task["mission_id"] == mid and task["capability"] == "infra.provision"
     return c, infra, mid, task

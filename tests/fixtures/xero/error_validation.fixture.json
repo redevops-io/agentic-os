@@ -1,0 +1,7 @@
+{
+  "_note": "SYNTHETIC fixture hand-written from Xero's published error shape; not a recording.",
+  "ErrorNumber": 10,
+  "Type": "ValidationException",
+  "Message": "A validation exception occurred",
+  "Elements": [{"ValidationErrors": [{"Message": "Account code '999' is not a valid code"}]}]
+}

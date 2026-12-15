@@ -78,7 +78,7 @@ def test_mission_api_end_to_end(monkeypatch):
     assert match["matches"][0]["operator"] == "agentic-support"
 
     created = c.post("/missions", json={"goal": "Onboard a new customer",
-                                        "template": "onboarding", "policy_refs": ["*"]}).json()
+                                        "template": "onboarding", "policy_refs": ["billing:write", "support:write", "books:write", "compliance:write"]}).json()
     mid = created["id"]
     assert created["state"] == "waiting_human"
     node_id = created["pending_human"]["node_id"]

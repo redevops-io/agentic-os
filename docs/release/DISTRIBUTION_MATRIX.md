@@ -1,8 +1,48 @@
 # ReDevOps Product Distribution — delivery matrix (2026-11-19)
 
+## Update 2026-12-10: Product A, desktop 0.1.10 (`r0prime-v0.1.11`) is the current release
+
+The tables below are the 2026-11-19 state. They are kept as written. For Product A, this section supersedes them.
+
+| Channel | State on 2026-12-10 | Evidence |
+|---|---|---|
+| GitHub release `r0prime-v0.1.11` (macOS arm64 dmg, Windows x64 msi/exe, Linux amd64/arm64 deb/AppImage) | **Available**: current release, GitHub Latest. Published as a prerelease by `release-publish.yml`, then promoted the same day with no rebuild; all 18 asset digests unchanged | Signed release-gate report (`packaging/signing/presign/`), Gate S 15/15, published-artifacts acceptance 9/9 (run 48628431385), `deploy/compat/releases.json` |
+| macOS signing | **Done, real**: Developer ID Application, Team Q8A92DM4T7, notarized and stapled | Gate S S2 |
+| Snap Store `railsapps` | **Available**: 0.1.10 on stable (amd64 rev 7, arm64 rev 8) | `docs/release/SNAP_STORE.md` |
+| Microsoft Store (S-A, MSI) | **Pending**: packages 99975916 (x64) and 79577958 (arm64) point at the 0.1.10 MSIs on R2; Microsoft validation and certification pending | `docs/release/MICROSOFT_STORE.md` |
+| Mac App Store | **Not offered**: needs App Sandbox and Mac App Store signing (`docs/release/MAC_APP_STORE.md`); feasibility being reassessed | — |
+| Windows arm64 direct download, Intel macOS | **Not offered** | — |
+
+
 Generated from real, verified state after plan milestones M1–M8 (see `.claude/plans/elegant-yawning-eclipse.md` for the
 full plan). Every row cites the evidence for its status; nothing here is aspirational. "Blocked on" names the next
 concrete action and who owns it.
+
+## Public downloads and private agent images (2026-12-11)
+
+The desktop application is a public download. The business agents it can start are not: their container images are
+private, and pulling them needs an account that has been granted read access.
+
+| Piece | Where it comes from | Access |
+|---|---|---|
+| Desktop installers: macOS dmg, Windows msi/exe, Linux deb/AppImage | GitHub release `r0prime-v0.1.11` | Public download, no account |
+| Desktop snap `railsapps` | Snap Store, stable channel | Public install, no account |
+| Control plane and Projects inside the desktop app | Bundled in every installer | Public, part of the download |
+| `redevops-projects` image (Projects and dashboards) | GHCR, signed | Public pull |
+| OSS cores: Twenty, Metabase, Postiz, Postgres, Redis, Caddy | Docker Hub, pinned by digest | Public pull |
+| Six business agents and the operating console (`ghcr.io/redevops-io/agentic-*`) | GHCR | **Private.** An anonymous pull is refused (HTTP 401/403). Needs a GitHub account with read access to the packages and a registry login |
+
+Which desktop builds touch the private images: only the Linux snap, through its Apps screen (`deploy/apps/compose.yml`).
+The macOS, Windows, deb and AppImage builds have no Apps screen and contain no agent code. Without registry access the
+desktop app works fully; only the Apps screen cannot start agents, and it says why.
+
+Signing in to the registry:
+
+* Self-hosted `deploy/apps`: `docker login ghcr.io` on the Docker host.
+* The snap: the app's bundled Docker client keeps its own login, so a `docker login` outside the app is not used by it.
+  Sign in with `snap run --shell railsapps -c 'docker login ghcr.io'` (verified in a real confined run, 2026-12-11).
+  The snap also needs `sudo snap connect railsapps:docker docker:docker-daemon` (tested with the Docker snap; snapd's
+  own system slot for a host Docker was not tested) and the user in the `docker` group.
 
 ## Product A — rAIls Runtime + Apps Suite (Agentic Apps R0-prime)
 

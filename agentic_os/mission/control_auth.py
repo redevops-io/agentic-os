@@ -141,13 +141,37 @@ def tenant_limits(tenant: str) -> "tuple[list[str], float | None]":
     entry = cfg.get(tenant)
     if not isinstance(entry, dict):
         return [], None
-    refs = [r for r in (entry.get("policy_refs") or []) if isinstance(r, str) and r and r != "*"]
+    refs = [r for r in (entry.get("policy_refs") or []) if isinstance(r, str) and r and not _broad_tenant_ref(tenant, r)]
     cap = entry.get("budget_usd")
     if cap is not None:
         if isinstance(cap, bool) or not isinstance(cap, (int, float)) or not math.isfinite(cap) or cap < 0:
             raise ConfigError(f"{ENV_TENANT_LIMITS}: budget_usd for {tenant!r} must be a finite number >= 0")
         cap = float(cap)
     return refs, cap
+
+
+_PATTERN_CHARS = frozenset("*?[")
+_NAMESPACE_END = (":", ".", "/")
+_ignored_logged: set = set()
+
+
+def _broad_tenant_ref(tenant: str, ref: str) -> bool:
+    """True for a tenant permission entry that would match across namespaces where a route compares by pattern
+    (``app_kit/route_authz.py`` uses ``fnmatchcase``): its namespace, the part before the first ``:``, ``.`` or ``/``, is empty
+    or holds a pattern character ('*', '*:*', '*.*', '*a*', '?x:read', '[a-z]:*'). Such an entry is ignored, and logged once.
+    What remains is a pattern after a literal namespace ('app:*'), which matches that namespace's route permissions only; it
+    never becomes a mission grant (mission grants are exact names: grants.validate refuses a pattern)."""
+    cut = min((i for i in (ref.find(c) for c in _NAMESPACE_END) if i >= 0), default=len(ref))
+    head = ref[:cut]
+    if head and not (_PATTERN_CHARS & set(head)):
+        return False
+    if (tenant, ref) not in _ignored_logged:
+        _ignored_logged.add((tenant, ref))
+        import logging  # noqa: PLC0415
+        logging.getLogger(__name__).warning("%s: tenant %r entry %r is ignored: a permission pattern needs a literal namespace "
+                                            "(for example 'app:*'), and '*' alone or in the namespace would match every "
+                                            "application's permissions", ENV_TENANT_LIMITS, tenant, ref)
+    return True
 
 
 def tenant_expiry(tenant: str, *, environ: "Optional[Mapping[str, str]]" = None) -> "float | None":

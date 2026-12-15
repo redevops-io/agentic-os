@@ -112,7 +112,9 @@ The chart puts the authority store, the replay store and the mission event log (
 `MISSION_EVENT_PATH=/var/lib/redevops/ledger/missions.jsonl`) on the ledger volume. Every step of a mission is then checked
 against the owner's envelope, and there is none until you issue it. The chart wires the admin token
 (`runtime.controlTokenSecret`), whose missions use the envelope `<tenant>:admin`. A `POST /missions` with that token must
-name `tenant` in its body; without it no envelope applies and the mission fails. Issue the envelope in the runtime pod, which
+name `tenant` in its body; without it no envelope applies and the mission fails. It must also name the mission's grants in
+`policy_refs` (for example `["billing:write","support:write","books:write","compliance:write"]` for the onboarding
+template): there is no default grant and `*` is refused (see `docs/MISSION_EXECUTION.md`, "Mission grants"). Issue the envelope in the runtime pod, which
 already has `AGENTIC_OS_AUTHORITY_DB`:
 
 ```bash

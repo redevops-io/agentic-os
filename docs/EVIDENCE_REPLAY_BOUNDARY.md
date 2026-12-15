@@ -86,7 +86,7 @@ execution layer enforces the replay rules (section 7).
 | `mission/bootstrap.py`, `governed_install.py`, `security_monitor.py`, `context.py` | prose mentions; state is a fold over the event log; monitor emits events | none | none | `governed_install` "resumes at the same gate" by fold (no tool call without the gate) | n/a | library |
 | `runtime_contracts` `EvidenceStore` seam | `FileEvidenceStore` (JSONL), `InMemoryEvidenceStore`; envelopes carry `content_hash` and `verify_payload()` | none | its own file | none | n/a | used by the explorer demo only (`agentic_os` imports it nowhere else) |
 | `MissionRuntime.rehydrate` / `run` / `approve` / `resume` / `re_evaluate` / `run_batch` / `_saga` | event-log fold | none | none | **yes**: `rehydrate` reconstructs (no tool call); `run`/`approve`/`resume` execute under the original gates; cached approvals were honoured by node id + capability only (no evidence/plan binding, no expiry) | in-process | the runtime is in the control plane (OCI) and unified server; **not** in the desktop sidecar's Projects API |
-| `mission/api.py` router (`POST /missions`, `/missions/{id}/approve`) | - | `policy_refs` defaults to `["*"]` (noted, not changed here) | none | create+run, approve -> run | control plane key only if configured | OCI control plane (open by default: track 1 D-2) |
+| `mission/api.py` router (`POST /missions`, `/missions/{id}/approve`) | - | `policy_refs` required for the admin credential, no default and no `*` ([Mission grants](MISSION_EXECUTION.md#mission-grants)) | none | create+run, approve -> run | control plane key only if configured | OCI control plane (open by default: track 1 D-2) |
 | `mission/unified_server.py` (`/api/missions/{id}/approve`) | - | none | none | approve -> run | none | not in compose/chart; desktop slice |
 | `agent_gateway` `missions.resume` | - | none | none | `rt.resume` of a paused mission | gateway capability grants (`missions.control`) | optional `mcp` extra, not built |
 | `sidekick-devops/monitor.py` | - | none | none | `runtime.run` on missions it creates | none | deploy tree, not an RC artifact |
@@ -283,7 +283,7 @@ approvers. Everything keys off `evidence.<scope>.<action>`, so no data migration
   network denial; DuckDB's own switches, the empty environment and the container hardening remain. Verified only on macOS here.
 * The parent reads artifacts into memory (size-capped); very large ledgers need a cap/streaming policy (`max_input_rows`).
 * Resume/re-execute across a restart loses the executor's in-memory idempotency cache; idempotency must be provided by the tool.
-* `mission/api.py` still defaults `policy_refs` to `["*"]` and the control plane is open by default (track 1 D-2): separate fixes.
+* `mission/api.py` requires explicit `policy_refs` for the admin credential (no default, no `*`; see [Mission grants](MISSION_EXECUTION.md#mission-grants)); the control plane is still open by default (track 1 D-2): a separate fix.
 * The old approvals without binding are never honoured on replay (by design); a deployment replaying very old logs will see
   re-gating.
 * Timing: unknown-scope and unauthorized refusals take the same code path, but no timing-equalisation test was run.

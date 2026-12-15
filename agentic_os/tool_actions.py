@@ -161,7 +161,7 @@ _OPERATOR_CAPABILITIES: dict[str, dict[str, str]] = {
     "billing": {"billing.summary": "read", "billing.dunning": "write", "billing.refund": "write", "billing.create_subscription": "write",
                 "billing.cancel_subscription": "delete"},
     "books": {"books.reconcile": "read", "books.categorize": "write", "books.close": "write", "books.record_revenue": "write",
-              "books.reverse_entry": "write"},
+              "books.post_payment_entry": "write", "books.reverse_entry": "write"},
     "compliance": {"compliance.explain": "read", "compliance.scan": "write", "compliance.remediate": "write", "compliance.file_consent": "write"},
     "edge-sentinel": {"sentinel.triage": "read", "sentinel.block_ip": "write", "sentinel.unblock_ip": "write"},
     "growth-engine": {"growth.analyze": "read", "growth.remeasure": "read", "growth.reallocate_budget": "write"},

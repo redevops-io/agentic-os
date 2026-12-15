@@ -1,0 +1,61 @@
+{
+  "_note": "SYNTHETIC FIXTURE: invented values written from Shopify's Admin GraphQL 2026-10 reference pages. Not captured from, and not run against, any Shopify store (payouts cannot exist on a development store). Proves the code honours the documented shape, not that Shopify behaves this way.",
+  "data": {
+    "node": {
+      "id": "gid://shopify/ShopifyPaymentsPayout/910000002",
+      "legacyResourceId": "910000002",
+      "issuedAt": "2026-11-21T04:00:00Z",
+      "status": "PAID",
+      "transactionType": "WITHDRAWAL",
+      "net": {
+        "amount": "-50.00",
+        "currencyCode": "USD"
+      },
+      "summary": {
+        "chargesFee": {
+          "amount": "15.99",
+          "currencyCode": "USD"
+        },
+        "chargesGross": {
+          "amount": "510.00",
+          "currencyCode": "USD"
+        },
+        "refundsFee": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        },
+        "refundsFeeGross": {
+          "amount": "-30.00",
+          "currencyCode": "USD"
+        },
+        "adjustmentsFee": {
+          "amount": "15.00",
+          "currencyCode": "USD"
+        },
+        "adjustmentsGross": {
+          "amount": "-60.00",
+          "currencyCode": "USD"
+        },
+        "reservedFundsFee": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        },
+        "reservedFundsGross": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    }
+  },
+  "extensions": {
+    "cost": {
+      "requestedQueryCost": 16,
+      "actualQueryCost": 9,
+      "throttleStatus": {
+        "maximumAvailable": 2000.0,
+        "currentlyAvailable": 1991,
+        "restoreRate": 100.0
+      }
+    }
+  }
+}

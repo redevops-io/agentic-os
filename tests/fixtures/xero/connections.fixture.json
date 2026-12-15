@@ -1,0 +1,10 @@
+[
+  {
+    "_note": "SYNTHETIC fixture; not a recording.",
+    "id": "c-0001",
+    "tenantId": "7c9d5b56-0c2e-4f6a-9d11-0a0a0a0a0a01",
+    "tenantType": "ORGANISATION",
+    "tenantName": "Synthetic Demo Co",
+    "createdDateUtc": "2026-01-01T00:00:00"
+  }
+]

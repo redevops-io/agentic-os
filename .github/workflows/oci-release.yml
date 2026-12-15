@@ -109,7 +109,8 @@ jobs:
         env:
           PRIVACY_DENYLIST: ${{ secrets.PRIVACY_DENYLIST }}
           PRIVACY_PUBLIC_EMAILS: ${{ vars.PRIVACY_PUBLIC_EMAILS }}
-        run: python3 -I scripts/release/image_gate.py scan-layout "$RUNNER_TEMP/gate.image.tar" --record "$RUNNER_TEMP/scanned-image.json" --require-denylist
+        # --image names the image so an exact, owner-approved file pin for it (PX-5: redevops-projects) can apply; no pin names redevops-runtime.
+        run: python3 -I scripts/release/image_gate.py scan-layout "$RUNNER_TEMP/gate.image.tar" --record "$RUNNER_TEMP/scanned-image.json" --require-denylist --image "ghcr.io/redevops-io/${NAME}"
       - name: Build and push (linux/amd64, linux/arm64; SBOM and max provenance attached by BuildKit)
         id: build
         uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a  # v7.3.0

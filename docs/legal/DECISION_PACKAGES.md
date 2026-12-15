@@ -298,3 +298,109 @@ The source references name the `agentic-os` commit that built the artifact. The 
 * So two Microsoft regimes can be read as applying to the same files, and which applies depends on where the copies came from, which is not established.
 
 **Options.** (a) Counsel reads both regimes and states the notice set (Q26). (b) Engineering: build the Windows sidecar without the app-local UCRT DLLs (ucrtbase and the api-ms-win-* set), relying on the system UCRT that Microsoft documents as always used on Windows 10 and 11; must be tested on a Windows host (CPython 3.12 still supports Windows 8.1, where the UCRT may be absent): not done. (c) Require the Visual C++ Redistributable as an installer prerequisite (central deployment, which Microsoft recommends); counsel must check the "combined with any of your applications" clause against how it is provided. (d) Distribute macOS only until counsel has answered. **Recommended default:** (d), with (a) in parallel. **Decides:** counsel. Not an issue for macOS.
+
+---
+
+## Provider data-use decisions (added 2026-12-12; not distribution blockers)
+
+The three packages below block no distribution and have no entry in `packaging/distribution-gate.json`. They decide what the software
+may do with data obtained through provider APIs. The facts and counsel questions are in `docs/legal/COUNSEL_BRIEF.md` section 4.13
+(DU1 to DU9).
+
+**What runs meanwhile, for every item below:**
+
+* Collecting outcomes in shadow, evaluating offline, adapting policy and training on provider data stay blocked pending
+  provider-policy qualification and authorization.
+* The purpose layer denies these uses for every provider. Only synthetic demo tenants (generated data, no provider data, exempt by
+  design and recorded as exempt) may be used to develop and demonstrate them.
+* No provider has been contacted.
+
+| Id | Subject | Decides | Blocks | Status | Counsel |
+|---|---|---|---|---|---|
+| D-DU-1 | Shadow outcome collection and offline evaluation of provider-derived outcomes: adaptive learning or derived data | counsel, then owner | provider-data outcome collection | OPEN | DU1, DU3, DU5, DU6 |
+| D-DU-2 | Derived numerical metrics and audit records: retention and use | counsel, then owner | retention beyond the run; offline selector research | OPEN | DU2, DU4, DU7 |
+| D-DU-3 | Whether, when and how the drafted provider questions are sent | owner, after counsel | every provider answer | OPEN | DU8, DU9 |
+
+<a id="d-du-1"></a>
+## D-DU-1 Shadow outcome collection and offline evaluation of provider-derived outcomes
+
+**Question.** Recording the outcome of a decision the software made for one customer, and scoring it offline without changing
+behaviour, could be read as "adaptive learning" under each provider's terms, or only as creating derived data. Which reading applies?
+This is the outcome-collection plan's question D-1.
+
+**Evidence.**
+
+* The clauses are in COUNSEL_BRIEF 4.13: Stripe SSA 4.7(e), Intuit 12.2, Xero 7(b)(i), Shopify API Terms 2 and PPA 9.15, HubSpot B.8,
+  and the Microsoft APIs Terms.
+* Every provider entry is UNREVIEWED.
+* The software applies both readings at once: quality evaluation and offline selector research must pass the adaptive-learning
+  question AND the derived-data question, AND have written provider answers (STATIC, `data_use_purposes.py`).
+* HubSpot records runtime adaptive learning as PROHIBITED (B.8).
+* Training is PROHIBITED for Stripe, Xero, Shopify and HubSpot.
+* Cross-customer learning is PROHIBITED for Intuit, Shopify and HubSpot.
+* The other learning-related values are UNKNOWN.
+
+**Options.**
+
+* (a) Counsel reads each provider's clause. Where the reading is "derived data only", the owner asks the provider (D-DU-3) and records
+  a written answer. Consequence: only providers that answer in writing can be enabled, one at a time.
+* (b) Treat shadow collection as adaptive learning for every provider. Consequence: nothing is enabled for HubSpot. Everything else
+  waits for a written answer, as in (a).
+* (c) Do not collect outcomes from provider data at all; use synthetic tenants only. Consequence: no provider data is evaluated.
+
+**Recommended default.** (c) until (a) completes for a provider. **Decides:** counsel for the reading, the owner for enabling. **Counsel:** DU1, DU3, DU5, DU6.
+
+---
+
+<a id="d-du-2"></a>
+## D-DU-2 Derived numerical metrics and audit records: retention and use
+
+**Question.** Metrics computed from provider data (rates, counts, latencies, costs, with no field values) and decision receipts
+(identifiers, verdicts, clause references) raise three questions:
+
+* May they be kept beyond the run, and for how long?
+* May the metrics be used to compare the software's own selection rules?
+* Does pooling across customers change the answer?
+
+**Evidence.**
+
+* The owner's planned limits are 30 days by default and 90 days at most with explicit authorization. Deletion is by tenant and by
+  decision, including derived artifacts.
+* Retention is UNKNOWN for Stripe, Intuit, Xero and ERPNext. It is RESTRICTED for Shopify, HubSpot, Microsoft Graph and Business
+  Central.
+* In the software, audit retention follows the existing retention dimension. Metric retention and metric use are separate provider
+  questions, and all are UNKNOWN (STATIC).
+
+**Options.**
+
+* (a) Counsel states, per provider, whether content-free metrics are "derived data" and what retention period fits.
+* (b) Keep metrics only for synthetic tenants until (a).
+* (c) Keep content-free receipts for audit only, within each provider's recorded retention limit. Use no metric for selection.
+
+**Recommended default.** (b) for metrics and (c) for receipts. **Decides:** counsel, then owner. **Counsel:** DU2, DU4, DU7.
+
+---
+
+<a id="d-du-3"></a>
+## D-DU-3 Sending the provider questions
+
+**Question.** Should the drafted questions in COUNSEL_BRIEF 4.13 be sent? If so:
+
+* When, and to whom: each provider's developer-terms or partner contact?
+* After what review?
+* What does the software record when a provider answers?
+
+**Evidence.**
+
+* The questions are drafts and nothing has been sent.
+* The answers are recorded in `provider_purpose_terms.yaml` with clause, CONFIRMED confidence and the provider's
+  `legal_review: CLARIFIED_IN_WRITING` in `provider_data_use.yaml`. Only then can a purpose be allowed, and only for that provider.
+* For Slack, Salesforce and SAP the terms must be read, or an endorsed route found, first (DU8).
+
+**Options.**
+
+* (a) Counsel reviews; the owner sends to the priority providers first: Stripe, Intuit, then HubSpot, Xero, Shopify and Microsoft.
+* (b) The owner sends without counsel review.
+* (c) Do not ask; keep these purposes denied.
+
+**Recommended default.** (a). **Decides:** owner. **Counsel:** DU8, DU9.

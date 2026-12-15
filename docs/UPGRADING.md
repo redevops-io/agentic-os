@@ -1,6 +1,6 @@
 # Upgrading
 
-This page covers moving to `v0.8.0` (and `v0.8.1`) from:
+This page covers moving to `v0.8.0` (and `v0.8.1`, `v0.8.2`, `v0.8.3`, `v0.8.4`) from:
 
 | You run | Called below |
 |---|---|
@@ -10,6 +10,36 @@ This page covers moving to `v0.8.0` (and `v0.8.1`) from:
 | desktop `r0prime-v0.1.8` | **desktop** |
 
 The desktop app keeps its own version number.
+
+## From 0.8.3 to 0.8.4
+
+Deal closing takes explicit class grants, and compensation read-backs are held to the step's approval (the v0.8.4 entry in [CHANGELOG.md](../CHANGELOG.md) lists every change). Before you replace the code or the image:
+
+- Code that builds a Close Plan mission passes `grants` to `to_mission_spec`, `handoff` and `authorize`: only the class tokens `deal_closing:research`, `deal_closing:drafting`, `deal_closing:external_communication`, `deal_closing:negotiation` and `deal_closing:binding_commitment`. Missing grants no longer become `["*"]`; they are refused.
+- Submit with `submit_spec(spec, runtime, bind=...)`, one bound capability per step. Each bound capability and its undo declare exactly its class permission. The runtime's `create_mission` must accept `allowed_capabilities`.
+- Set `AGENTIC_OS_APPROVAL_SECRET` wherever deal-closing specs are submitted; without it nothing is submitted. When you rotate it, set the previous value in `AGENTIC_OS_DEAL_CLOSING_PREVIOUS_SECRET` until the missions signed with it have ended ([docs/SECRETS.md](SECRETS.md)).
+- Pass an `AuthenticatedPrincipal` (`principal=`) to `submit_spec`, `advance_spec` and `handoff`. A delegated or retried spec needs its original submitted or registered (`register_original`) by the owner first.
+- A compensation read-back that the step's `approval:` constraints, `approval_required` or `MissionPolicy` would put before a person is now refused (`probe_requires_approval`) and left to a person, instead of running unattended. An undo of an external-communication or negotiation step can be read back by a read-only capability that declares the step's class permission.
+
+Nothing in the logs is migrated. A dispatch snapshot from 0.8.2 or 0.8.3 that names a grant twice is read as its set, so those missions keep their undo.
+
+## From 0.8.2 to 0.8.3
+
+Mission grants fail closed (the v0.8.3 entry in [CHANGELOG.md](../CHANGELOG.md) lists every change). Before you replace the code or the image:
+
+- Every `POST /missions` with the admin/control credential names `policy_refs`; a tenant's mission permissions are in its `policy_refs` in `AGENTIC_OS_TENANT_LIMITS`.
+- Code that creates missions passes explicit `policy_refs` (no `"*"`, no default); `MissionRuntimeLauncher` takes `policy_refs=[...]`.
+- Set `AGENTIC_OS_MISSION_GRANTS_GATEWAY`, `AGENTIC_OS_MISSION_GRANTS_INBOUND` and `AGENTIC_OS_MISSION_GRANTS_SIDEKICK_CONFIRMED` (and optionally `AGENTIC_OS_MISSION_GRANTS_SIDEKICK`) where those paths are used.
+- Never set `AGENTIC_OS_DEV_WILDCARD_GRANTS` in a deployment: in the production profile or a packaged build it stops the runtime at startup.
+- A compensation's `verify` and `preconditions` read-backs need the mission's grants too (and a place in `allowed_capabilities` when one is set), or the read-back is refused and the undo is left unverified or not sent. A read-back is judged by the grants recorded when its forward step was dispatched, so granting its permission helps only steps dispatched after the grant; a refusal for a step already dispatched can only be acknowledged.
+- A read-back that declares no permission now requires `capability:<name>` in the mission's grants, like any capability that declares none. A read-back registered `approval_required`, or gated by the mission's `approval:` constraints or `MissionPolicy`, is refused rather than run without its approval.
+- Missions in flight from 0.8.2 or 0.8.3 whose dispatch snapshots name a grant twice keep their undo: a repeated grant is read once.
+
+Nothing in the logs is migrated. Missions in flight at the upgrade continue; an undo of a step they dispatched before the upgrade has no recorded grants and is left to a person ([docs/MISSION_EXECUTION.md](MISSION_EXECUTION.md#mission-grants)).
+
+## From 0.8.1 to 0.8.2
+
+Replace the code or the image; nothing is migrated and nothing behaves differently. v0.8.2 changes release tooling only.
 
 ## From 0.8.0 to 0.8.1
 

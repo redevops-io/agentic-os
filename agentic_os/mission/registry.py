@@ -161,14 +161,16 @@ class PolicyScopedRegistry:
     rejected-plan metadata. Plan-level validation (row scope, budget, residency, approvals) is the
     separate stage 2, applied after candidates form (the compiler's fail-closed permission check)."""
 
-    def __init__(self, base: CapabilityRegistry, grants):
+    def __init__(self, base: CapabilityRegistry, grants, only=None):
         self._base = base
-        self._grants = set(grants or [])
+        self._grants = frozenset(grants or [])
+        # an explicit capability allow-list narrows further. An EMPTY list allows nothing (None means no list): a mission whose
+        # allow-list and binding do not intersect runs nothing, rather than everything its grants cover
+        self._only = frozenset(only) if only is not None else None
 
     def _permitted(self, cap: CapabilitySpec) -> bool:
-        if "*" in self._grants:
-            return True
-        return all(p in self._grants for p in cap.permissions)
+        from .grants import permits  # noqa: PLC0415
+        return permits(cap, self._grants) and (self._only is None or cap.name in self._only)
 
     def get(self, name: str) -> CapabilitySpec | None:
         c = self._base.get(name)
@@ -179,6 +181,11 @@ class PolicyScopedRegistry:
 
     def providing(self, outcome: str) -> list[CapabilitySpec]:
         return [c for c in self._base.providing(outcome) if self._permitted(c)]
+
+    def withheld_providers(self, outcome: str) -> list[CapabilitySpec]:
+        """Registered providers of ``outcome`` that the grants do NOT permit. Binding reads this so a missing grant
+        fails the step closed instead of letting discovery or a different provider stand in for the withheld one."""
+        return [c for c in self._base.providing(outcome) if not self._permitted(c)]
 
     def discover(self, need: str, k: int = 5) -> list[tuple[CapabilitySpec, float]]:
         # over-fetch from the base, then drop the forbidden ones, then trim to k

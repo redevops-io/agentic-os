@@ -4,6 +4,7 @@ from __future__ import annotations
 from agentic_os.mission.lifecycle import (
     GateReached, LifecycleContributor, LifecycleRegistry, MissionFinished, MissionStarted, SessionIdle,
 )
+from tests._grants import registry_grants
 
 
 def test_dispatch_delivers_data_and_injected_capabilities():
@@ -71,7 +72,7 @@ def test_runtime_dispatches_start_gate_and_finish():
         def on_mission_finished(self, e, caps): events.append(("finish", e.state))
 
     rt.lifecycle.install(Rec())
-    m = rt.create_mission("act", policy_refs=["*"])
+    m = rt.create_mission("act", policy_refs=registry_grants(rt))
     rt.run(m.id)
     kinds = [k for k, _ in events]
     assert "start" in kinds and "gate" in kinds                     # gated mission → start + gate fired

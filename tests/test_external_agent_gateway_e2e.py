@@ -37,8 +37,10 @@ class _Mission:
 
 class _FakeRuntime:
     def __init__(self, run_state="WAITING_HUMAN"):
-        self.run_state = run_state; self.created = []; self.ran = []
-    def create_mission(self, goal, *, constraints=None):
+        from tests._grants import path_registry
+        self.run_state = run_state; self.created = []; self.ran = []; self.registry = path_registry()
+    def create_mission(self, goal, *, constraints=None, policy_refs=None, **kw):
+        assert policy_refs == ["ops:read"]          # the configured inbound grants reach the runtime
         self.created.append((goal, tuple(constraints or ()))); return _Mission("mission:1", "PLANNED")
     def run(self, mid):
         self.ran.append(mid); return _Mission(mid, self.run_state)
@@ -83,7 +85,8 @@ def _governed_execute(bridge, operator, observer, request):
 
 
 # ── the happy-path E2E ────────────────────────────────────────────────────────────────
-def test_e2e_goal_to_governed_action_receipt_verification_observation():
+def test_e2e_goal_to_governed_action_receipt_verification_observation(monkeypatch):
+    monkeypatch.setenv("AGENTIC_OS_MISSION_GRANTS_INBOUND", "ops:read")      # the deployment's inbound grants
     # 1. external goal -> real inbound Mission
     rt = _FakeRuntime(run_state="WAITING_HUMAN")
     inbound = InboundExternalAgentBridge(rt)

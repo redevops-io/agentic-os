@@ -383,6 +383,13 @@ Payload roles: the MSI build and the NSIS build each make their own launcher, so
 The arm64 build stays a separate Store-track set: its own manifest, its own record (`presign-record-arm64.json`, `presign_record.py make-arm64`), its own post-sign evidence (`windows_arm64_store_track.py`) and never an entry
 of the seven-variant manifest.
 
+The arm64 pre-sign record carries only the checks that can run on the UNSIGNED prebuild (`presign_record.ARM64_PRESIGN`: the MSI's platform, read from its summary information, and the PE
+machine of the launchers and the sidecar), made by `windows_arm64_store_track.py presign --manifest prebuild-manifest.json --installers unsigned-installers --payloads round1/requests-inner --out checks.json`
+on the prebuild run's artifacts, then `presign_record.py make-arm64 --manifest ... --presign-checks checks.json --repo . --commit C --tree T --out presign-record-arm64.json`, which the owner signs like the
+x64 record. The other Store-track rows (Authenticode, the signed content of each installer, the MSI and NSIS install smoke on a `windows-11-arm` runner) need the signed files: the signing run makes them
+in its `install-smoke` job and fails if any row is not passed. A Store upload takes the signed installers only from a run whose `arm64-store-track` results have all six rows passed.
+(Before schema `/2` the pre-sign record had to carry all six rows, which only the signing run itself could produce: no arm64 signing run could pass its guard.)
+
 ### What names the candidate, and where it is set (the freeze checklist)
 
 In the repository these are placeholders (`__SET_AT_FREEZE__`). At freeze, set all of them in ONE change, then run `python3 -I packaging/signing/check_freeze.py --require-frozen`:

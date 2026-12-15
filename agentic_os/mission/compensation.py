@@ -477,6 +477,8 @@ def fold_compensation(events: Iterable[Any]) -> dict[str, dict]:
             if dk[1]:
                 cur["_seen"].add(dk)
             cur.pop("uncertain", None)
+            cur.pop("final", None)
+            cur.pop("executed", None)                            # a new attempt: its undo has not run yet
             cur.update(status="requested", undo=p.get("undo"), reason="", approval=None, method=None,
                        attempt=int(p.get("attempt") or cur["attempts"] + 1),
                        sequenced=bool(p.get("sequenced")), uncommitted=bool(p.get("uncommitted")))
@@ -490,17 +492,23 @@ def fold_compensation(events: Iterable[Any]) -> dict[str, dict]:
         elif t == EV_AUTHORIZED:
             cur["status"] = "authorized"
         elif t == EV_EXECUTED:
-            cur.update(status="executed_unverified", receipt=p.get("receipt"), result=p.get("result"))
+            cur.update(status="executed_unverified", receipt=p.get("receipt"), result=p.get("result"), executed=True)
         elif t == EV_VERIFIED:
             cur.update(status="compensated", method=p.get("method"), actor=p.get("actor"))
         elif t == EV_FAILED:
             cur.update(status="failed", reason=p.get("reason", ""))
+            cur.pop("final", None)
+            if p.get("final"):
+                cur["final"] = p["final"]                        # a refused read-back no retry can cure: acknowledge only
             if p.get("uncertain"):
                 cur["uncertain"] = True
         elif t == EV_ACKNOWLEDGED:
             cur.update(status="acknowledged", actor=p.get("actor"), ack_reason=p.get("reason", ""))
         elif t == EV_SKIPPED:
             cur.update(status="skipped", reason=p.get("reason", ""))
+            cur.pop("final", None)
+            if p.get("final"):
+                cur["final"] = p["final"]
         elif t == EV_DENIED:
             if cur["status"] == "requested" and cur["attempts"] and not cur.get("uncertain"):
                 # refused before anything was sent (a limit that is full): the attempt it was recorded for is returned, so a
@@ -509,6 +517,9 @@ def fold_compensation(events: Iterable[Any]) -> dict[str, dict]:
                 cur["attempts"] -= 1
                 cur["attempt"] = cur["attempts"]
             cur.update(status="denied", reason=f"{p.get('rule', '')}: {p.get('reason', '')}".strip(": "))
+            cur.pop("final", None)
+            if p.get("final"):
+                cur["final"] = p["final"]                        # an undo refusal no retry can cure: acknowledge only
     for v in out.values():
         v.pop("_seen", None)
     return out

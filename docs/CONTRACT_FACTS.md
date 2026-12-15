@@ -12,6 +12,10 @@ person's documents carries the status Context Runtime resolved for each contract
 
 ## What is supported
 
+**Contract-figure answers are a preview.** A figure is shown only when every sentence that could change it has been read and the document's membership in the contract is known. Otherwise it is withheld, with the reason.
+
+On a sealed blind set of unseen agreements and amendments (47 cases, scored by a separate scorer), this release showed no wrong figures. It also showed no answered figures: all 39 answer cases were withheld, mainly because amendment wording was unread or membership in the contract was unknown, and all 8 cases that should abstain did. Expect most real-world amendment wording to be withheld today. Document passages, Sidekick, agents and the rest of the app are unaffected.
+
 Answers from a person's documents are on (owner directive 2026-12-08). What people are told, with every reply that carries contract
 figures (`contract_facts.scope`, from `facts.DOCUMENT_ANSWERS_SCOPE`):
 

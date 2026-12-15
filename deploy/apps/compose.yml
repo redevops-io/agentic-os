@@ -9,14 +9,20 @@
 #
 # This is the SAME stack that runs at demo.redevops.io/demo, packaged to run on
 # any single Docker host (self-host or a cloud VM) — no cloudflared, no host
-# networking, no local registry. Everything is pulled from public GHCR.
+# networking, no local registry. Everything is pulled from GHCR and Docker Hub.
 #
-# The 6 domain agents + the console (the app layer, with the learning + discovery
-# engine) are PUBLIC images on GHCR — no login required. The OSS cores are public
-# Docker Hub images.
+# REGISTRY ACCESS: the 6 domain agents + the console (the app layer, with the learning + discovery engine) are
+# PRIVATE images on GHCR: pulling them needs `docker login ghcr.io` with an account that has been granted read
+# access. The Projects image is public and signed. The OSS cores are public Docker Hub images.
 #
-#   1. cp .env.example .env   &&   edit .env   (LLM endpoint, tenant, secrets)
-#   2. docker compose up -d
+# PROFILE: AGENTIC_OS_PROFILE (production | development | test) must be set in .env. The agent and console images
+# refuse to start without it (exit 64, since 2026-12-03: a profile is never assumed), so Compose refuses to render
+# this file without it too, the same way it does for the generated secrets. `development` is for a local trial with
+# SHADOW_MODE=true; `production` also enforces approvals and needs durable stores (the revenue agent keeps its
+# replay store on its state volume).
+#
+#   1. cp .env.example .env   &&   edit .env   (AGENTIC_OS_PROFILE, LLM endpoint, tenant; see README.md for secrets)
+#   2. docker login ghcr.io   &&   docker compose --profile <agent> up -d
 #   3. open  http://localhost:8080   (the operating console)
 #
 # Requires a host with >= 32 GB RAM (Twenty + Metabase + Postiz + Postgres are heavy).
@@ -119,7 +125,7 @@ services:
     environment:
       - PORT=8240
       - AGENTIC_OS_APPROVAL_SECRET=${AGENTIC_OS_APPROVAL_SECRET:-}
-      - AGENTIC_OS_PROFILE=${AGENTIC_OS_PROFILE:-}          # production | development | test; empty = development with a warning
+      - AGENTIC_OS_PROFILE=${AGENTIC_OS_PROFILE:?set AGENTIC_OS_PROFILE in .env to production, development or test}
       - OUTREACH_BASIC_AUTH=${OUTREACH_BASIC_AUTH:-}
       - CONSOLE_TENANT=${TENANT:-Summit Roofing Co.}
       - REVENUE_URL=http://revenue-agent:8220
@@ -152,7 +158,7 @@ services:
     environment:
       - PORT=8220
       - AGENTIC_OS_APPROVAL_SECRET=${AGENTIC_OS_APPROVAL_SECRET:-}
-      - AGENTIC_OS_PROFILE=${AGENTIC_OS_PROFILE:-}          # production | development | test; empty = development with a warning
+      - AGENTIC_OS_PROFILE=${AGENTIC_OS_PROFILE:?set AGENTIC_OS_PROFILE in .env to production, development or test}
       - OUTREACH_BASIC_AUTH=${OUTREACH_BASIC_AUTH:-}
       - TWENTY_URL=http://twenty:3000
       - TWENTY_API_KEY=${TWENTY_API_KEY:-}
@@ -169,6 +175,11 @@ services:
       - OUTREACH_SEND_ENABLED=${OUTREACH_SEND_ENABLED:-false}
       - OUTREACH_DAILY_CAP=${OUTREACH_DAILY_CAP:-20}
       - OUTREACH_SEND_WINDOW=${OUTREACH_SEND_WINDOW:-0-23}
+      # approval replay protection on the state volume: required by the production profile, harmless in development
+      - AGENTIC_OS_REPLAY_DB=/data/outreach-state/approval-replay.db
+    volumes:
+      # suppression list, send ledger and approvals: kept across image updates (a container replacement)
+      - revenue_state:/data/outreach-state
     depends_on: [twenty]
 
   intelligence-agent:       # growth + BI + market-radar over Metabase
@@ -177,7 +188,7 @@ services:
     image: ${REGISTRY:-ghcr.io/redevops-io}/agentic-intelligence-agent:${APPS_TAG:-stable}
     environment:
       - PORT=8221
-      - AGENTIC_OS_PROFILE=${AGENTIC_OS_PROFILE:-}          # production | development | test; empty = development with a warning
+      - AGENTIC_OS_PROFILE=${AGENTIC_OS_PROFILE:?set AGENTIC_OS_PROFILE in .env to production, development or test}
       - METABASE_API_URL=http://metabase:3000
       - INTEL_TENANT=${TENANT:-Summit Roofing Co.}
       - DEMO_SAFE_SEND=${SHADOW_MODE:-true}
@@ -189,7 +200,7 @@ services:
     image: ${REGISTRY:-ghcr.io/redevops-io}/agentic-content-agent:${APPS_TAG:-stable}
     environment:
       - PORT=8222
-      - AGENTIC_OS_PROFILE=${AGENTIC_OS_PROFILE:-}          # production | development | test; empty = development with a warning
+      - AGENTIC_OS_PROFILE=${AGENTIC_OS_PROFILE:?set AGENTIC_OS_PROFILE in .env to production, development or test}
       - POSTIZ_URL=http://postiz:5000
       - CONTENT_TENANT=${TENANT:-Summit Roofing Co.}
       - CONTENT_SHADOW=${SHADOW_MODE:-true}
@@ -201,7 +212,7 @@ services:
     image: ${REGISTRY:-ghcr.io/redevops-io}/agentic-finance-agent:${APPS_TAG:-stable}
     environment:
       - PORT=8231
-      - AGENTIC_OS_PROFILE=${AGENTIC_OS_PROFILE:-}          # production | development | test; empty = development with a warning
+      - AGENTIC_OS_PROFILE=${AGENTIC_OS_PROFILE:?set AGENTIC_OS_PROFILE in .env to production, development or test}
       - METABASE_API_URL=http://metabase:3000
       - FIN_TENANT=${TENANT:-Summit Roofing Co.}
       - FIN_SHADOW=${SHADOW_MODE:-true}
@@ -213,7 +224,7 @@ services:
     image: ${REGISTRY:-ghcr.io/redevops-io}/agentic-customer-success:${APPS_TAG:-stable}
     environment:
       - PORT=8232
-      - AGENTIC_OS_PROFILE=${AGENTIC_OS_PROFILE:-}          # production | development | test; empty = development with a warning
+      - AGENTIC_OS_PROFILE=${AGENTIC_OS_PROFILE:?set AGENTIC_OS_PROFILE in .env to production, development or test}
       - CS_TENANT=${TENANT:-Summit Roofing Co.}
       - CS_SHADOW=${SHADOW_MODE:-true}
 
@@ -223,7 +234,7 @@ services:
     image: ${REGISTRY:-ghcr.io/redevops-io}/agentic-security-compliance:${APPS_TAG:-stable}
     environment:
       - PORT=8230
-      - AGENTIC_OS_PROFILE=${AGENTIC_OS_PROFILE:-}          # production | development | test; empty = development with a warning
+      - AGENTIC_OS_PROFILE=${AGENTIC_OS_PROFILE:?set AGENTIC_OS_PROFILE in .env to production, development or test}
       - SEC_TENANT=${TENANT:-Summit Roofing Co.}
       - SEC_SHADOW=${SHADOW_MODE:-true}
 
@@ -337,6 +348,7 @@ networks:
 
 volumes:
   projects_state:
+  revenue_state:
   caddy_data:
   caddy_config:
   twenty_db:
