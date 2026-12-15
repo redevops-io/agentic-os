@@ -39,8 +39,8 @@
       "version": "0.1.2",
       "url": "https://github.com/redevops-io/redevops-connectors.git",
       "tag": "v0.1.2",
-      "tag_object": "V012_TAG_OBJECT_PENDING",
-      "commit": "V012_MERGE_COMMIT_PENDING",
+      "tag_object": "cc6b8573185409a093df6636638eb1b2a634429e",
+      "commit": "ad871eb80dd74d35615cd7e99e462ac20c9903e4",
       "build_backend": "hatchling",
       "committed_build_dirs": [],
       "note": "v0.1.2 (2026-12-15) = redevops-connectors main at the PR #30 merge commit (1c1d01f6, pinned here before as an interim commit) with the version set to 0.1.2: the Stripe payout reads, QuickBooks, Shopify, Xero and HubSpot deal-to-cash adapters (#29; fixture-verified, HubSpot also verified on a developer test account) and the HubSpot user-level OAuth client (#30). The v0.1.1 tag (4358493c, v0.1.0 plus the licence files) is not an ancestor of main, hence 0.1.2. Dependencies: none (stdlib-only core). Licence: AGPL-3.0-or-later with the Commons Clause, per its own LICENSE.md (D-LIC-2), re-checked at this tag: LICENSE and LICENSE-COMMONS-CLAUSE are byte for byte the v0.1.1 files, and LICENSE.md differs only in its closing note, which no longer says the licence intent is pending confirmation by the owner; no licence change."
@@ -50,8 +50,8 @@
       "version": "0.7.4",
       "url": "https://github.com/redevops-io/context-runtime.git",
       "tag": "v0.7.4",
-      "tag_object": "V074_TAG_OBJECT_PENDING",
-      "commit": "V074_MERGE_COMMIT_PENDING",
+      "tag_object": "a23049ee5170f0358fd4053e700244878f648059",
+      "commit": "1a221f5dfacd5241650153c0901d8e5bf22b6a70",
       "build_backend": "hatchling",
       "committed_build_dirs": [],
       "note": "v0.7.4 (2026-12-15) = context-runtime main after #134 (the provider data-use enforcement, `context_runtime.policy.data_use` and `data_use_guard`, and the governed MCP client hooks, pinned here before as the interim commit c72dc90a) with the learning-integrity fixes A1-A6 (#143 exact chat propensities, #145 read-only inspection, #146 one kill switch and CR_LEARNING_FROZEN failing closed in the control plane, #148/#149 versioned and approved learned state with CR_FROZEN_POLICY failing closed, #147 scoped evidence and one outcome per decision, #144 the optimizer ranking) and their follow-ups (#150, #151). context_runtime.contracts and context_runtime.policy are unchanged from c72dc90a. Dependencies unchanged from v0.7.2 (pyyaml; agent-harness only through the `agents` extra, which the projects extra does not request). Previously the interim commit c72dc90a (version 0.7.3); before it v0.7.3 (tag object e76d480c, commit 817f9a4a, pinned by #1117). Owner decision D-A2 (2026-12-06): Context Runtime core ships in the desktop sidecar; it owns contract-fact extraction and resolution (context_runtime.contracts). Family licence (AGPL-3.0-or-later with the Commons Clause) per its own LICENSE.md, byte for byte the v0.7.3 file. agent-harness is not a dependency of the shipped install (tests/test_contract_facts_consumer.py pins the import closure; tests/test_wheelhouse_covers_the_lock.py checks the lock closure against the wheelhouse inputs)."

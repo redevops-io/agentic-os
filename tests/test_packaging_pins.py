@@ -80,8 +80,8 @@ def test_pyproject_git_dependencies_are_tag_pinned_not_branch_pinned():
 def test_git_pins_record_tag_object_and_commit():
     pins = {p["name"]: p for p in json.loads((PK / "git-pins.json").read_text())["dependencies"]}
     assert pins["redevops-connectors"]["tag"] == "v0.1.2" and not pins["redevops-connectors"].get("unreleased")
-    assert pins["redevops-connectors"]["tag_object"] == "V012_TAG_OBJECT_PENDING"
-    assert pins["redevops-connectors"]["commit"] == "V012_MERGE_COMMIT_PENDING"
+    assert pins["redevops-connectors"]["tag_object"] == "cc6b8573185409a093df6636638eb1b2a634429e"
+    assert pins["redevops-connectors"]["commit"] == "ad871eb80dd74d35615cd7e99e462ac20c9903e4"
     assert pins["runtime-contracts"]["tag"] == "v0.3.20"
     assert pins["runtime-contracts"]["tag_object"] == "5724d576b33b604b5b8c70b0067e8d1a4c6bf5a2"
     assert pins["runtime-contracts"]["commit"] == "2066732a99b6a88a40a14c659d3d44f71b5a9ca5"
@@ -89,8 +89,8 @@ def test_git_pins_record_tag_object_and_commit():
     assert pins["discovery-runtime"]["tag_object"] == "ed663fb867581357507ee3e834411fe56e54668f"
     assert pins["discovery-runtime"]["commit"] == "619f607980747425598deac0d7542f6e9514a230"
     assert pins["context-runtime"]["tag"] == "v0.7.4" and not pins["context-runtime"].get("unreleased")
-    assert pins["context-runtime"]["tag_object"] == "V074_TAG_OBJECT_PENDING"
-    assert pins["context-runtime"]["commit"] == "V074_MERGE_COMMIT_PENDING"
+    assert pins["context-runtime"]["tag_object"] == "a23049ee5170f0358fd4053e700244878f648059"
+    assert pins["context-runtime"]["commit"] == "1a221f5dfacd5241650153c0901d8e5bf22b6a70"
     assert pins["knowledge-frontier"]["commit"].startswith("ed224d73")
     assert pins["runtime-contracts"]["committed_build_dirs"] == []     # v0.3.20 (like v0.3.14) carries no stale build/lib
     for p in pins.values():

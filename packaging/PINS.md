@@ -209,7 +209,7 @@ Tests:
 
 ## redevops-connectors v0.1.2 (2026-12-15)
 
-redevops-connectors moves to **v0.1.2** (tag object and commit recorded in `git-pins.json` once the tag exists). It is the interim commit pin
+redevops-connectors moves to **v0.1.2** (tag object `cc6b8573`, commit `ad871eb8`). It is the interim commit pin
 `1c1d01f6` (the PR #30 merge commit, see the INTERIM section below) with the version set to 0.1.2. The Stripe payout reads, the QuickBooks,
 Shopify, Xero and HubSpot deal-to-cash adapters and the HubSpot user-level OAuth client are now carried by a release tag, so
 `packaging/tools/build_git_wheels.py`, which clones by tag, can build it. v0.1.1 (v0.1.0 plus the licence files) is not an ancestor of
@@ -223,7 +223,7 @@ owner. Nothing here changes a licence.
 
 ## context-runtime v0.7.4: learning integrity (2026-12-15)
 
-context-runtime moves to **v0.7.4** (tag object and commit recorded in `git-pins.json` once the tag exists). It replaces the interim commit pin
+context-runtime moves to **v0.7.4** (tag object `a23049ee`, commit `1a221f5d`; the commit also carries context-runtime #123, which changes only `.github/`). It replaces the interim commit pin
 `c72dc90a` (main after #134, see the INTERIM section below), so the provider data-use enforcement and the governed MCP client hooks are now
 carried by a release tag. On top of `c72dc90a` it adds the learning-integrity fixes A1 to A6 and their follow-ups (context-runtime #143 to #151):
 exact chat propensities, read-only inspection, one kill switch for every learning path, versioned and approved learned state, scoped evidence

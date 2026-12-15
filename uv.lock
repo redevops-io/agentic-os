@@ -530,7 +530,7 @@ wheels = [
 [[package]]
 name = "context-runtime"
 version = "0.7.4"
-source = { git = "https://github.com/redevops-io/context-runtime.git?rev=v0.7.4#V074_MERGE_COMMIT_PENDING" }
+source = { git = "https://github.com/redevops-io/context-runtime.git?rev=v0.7.4#1a221f5dfacd5241650153c0901d8e5bf22b6a70" }
 dependencies = [
     { name = "pyyaml" },
 ]
@@ -2185,7 +2185,7 @@ wheels = [
 [[package]]
 name = "redevops-connectors"
 version = "0.1.2"
-source = { git = "https://github.com/redevops-io/redevops-connectors.git?rev=v0.1.2#V012_MERGE_COMMIT_PENDING" }
+source = { git = "https://github.com/redevops-io/redevops-connectors.git?rev=v0.1.2#ad871eb80dd74d35615cd7e99e462ac20c9903e4" }
 
 [[package]]
 name = "redevops-rag"

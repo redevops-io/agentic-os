@@ -110,8 +110,9 @@ LICENCE_FILE_PINS or NOTICES_FILE_PINS, and the tests, in one reviewed change. N
     unchanged: it still names only the seven desktop 0.1.10 notices files built with context-runtime v0.7.1.
     Amendment, 2026-12-15, within the existing decision (the owner's release approval of 2026-12-15 keeps it and authorizes no licence
     change): (a)'s member path moves from context_runtime-0.7.3.dist-info to context_runtime-0.7.4.dist-info, because the kernel pins
-    context-runtime v0.7.4. Its LICENSE.md, LICENSE and LICENSE-COMMONS-CLAUSE are byte for byte the v0.7.3 files (same sha256, size,
-    offset, length and paragraph sha256, checked on both built wheels); nothing else in (a) changes, nor PINS_REVIEW_BY. (b) is unchanged.
+    context-runtime v0.7.4 (tag object a23049ee5170f0358fd4053e700244878f648059, commit 1a221f5dfacd5241650153c0901d8e5bf22b6a70).
+    Its LICENSE.md, LICENSE and LICENSE-COMMONS-CLAUSE are byte for byte the v0.7.3 files (same sha256, size, offset, length and
+    paragraph sha256, checked on both built wheels); nothing else in (a) changes, nor PINS_REVIEW_BY. (b) is unchanged.
     Only identity.* rules are affected: secret.* and every other rule read the unblanked bytes.
     (a) The image (LICENCE_FILE_PINS, the PX-3 mechanism and its window rule, unchanged): image_gate.py with
         --image ghcr.io/redevops-io/redevops-projects only. Without --image nothing is pinned.
