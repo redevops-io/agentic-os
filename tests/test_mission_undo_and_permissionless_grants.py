@@ -467,3 +467,148 @@ def test_a_fork_branch_dispatch_records_the_grants_in_force_too(tmp_path):
     res = restarted._undo_refusal(restarted._missions[m.id],
                                   SimpleNamespace(id=started[0]["node_id"], capability="bill.charge", undo="bill.refund"))
     assert res is not None and res.rule == "grant_denied"
+
+
+# ─── a retroactive revoke of capability:<name> is a violation of the permissionless step that ran under it ───────────
+class _NukeThenReview:
+    def plan(self, mission_id, goal, context):
+        return ExecutionIntent(mission_id=mission_id, steps=[IntentStep(outcome="nuked", need="nuked"),
+                                                             IntentStep(outcome="reviewed", need="reviewed")])
+
+
+def test_revoking_the_scope_of_a_completed_permissionless_side_effect_compensates_it():
+    calls: list[str] = []
+    reg = CapabilityRegistry()
+    reg.register(CapabilityManifest("ops", [
+        CapabilitySpec("ops.nuke", "ops", provides=["nuked"], side_effecting=True, undo="ops.unnuke"),    # declares no permission
+        CapabilitySpec("ops.unnuke", "ops", side_effecting=True),
+        CapabilitySpec("ops.review", "ops", provides=["reviewed"], permissions=["ops:review"], approval_required=True),
+    ]))
+    h = {"ops.nuke": lambda i: calls.append("nuke") or {"nuked": True},
+         "ops.unnuke": lambda i: calls.append("unnuke") or {"undone": True},
+         "ops.review": lambda i: calls.append("review") or {"reviewed": True}}
+    rt = MissionRuntime(reg, Executor(InMemoryOperatorClient(h)), store=EventStore(), planner=_NukeThenReview())
+    m = rt.create_mission("g", policy_refs=["capability:ops.nuke", "capability:ops.unnuke", "ops:review"], failure_policy=OPT_IN)
+    rt.run(m.id)
+    assert calls == ["nuke"]
+    rt.change_policy(m.id, actor="owner", reason="that was not allowed", revoke=["capability:ops.nuke"], retroactive=True)
+    violations = [e.payload for e in rt.store.for_mission(m.id) if e.type == "PolicyViolationDetected"]
+    assert violations and violations[0]["revoked"] == ["capability:ops.nuke"]
+    assert calls == ["nuke", "unnuke"] and m.state is MissionState.FAILED
+
+
+# ─── compensation read-backs (verify, preconditions) are held to the step's grants too ──────────────────────────────
+def _audit_world(comp_extra, audit_side_effecting=False):
+    """bill.charge's compensation declares a read-back, bill.audit, that needs billing:audit."""
+    calls: list[str] = []
+    reg = CapabilityRegistry()
+    reg.register(CapabilityManifest("bill", [
+        CapabilitySpec("bill.charge", "bill", provides=["charged"], permissions=["billing:write"], side_effecting=True,
+                       compensation={"supported": True, "capability": "bill.refund", **comp_extra}),
+        CapabilitySpec("bill.refund", "bill", permissions=["billing:write"], side_effecting=True),
+        CapabilitySpec("bill.audit", "bill", permissions=["billing:audit"], side_effecting=audit_side_effecting),
+        CapabilitySpec("bill.review", "bill", provides=["reviewed"], permissions=["billing:review"], approval_required=True),
+    ]))
+    h = {"bill.charge": lambda i: (calls.append("charge"), {"charged": True})[1],
+         "bill.refund": lambda i: (calls.append("refund"), {"undone": True})[1],
+         "bill.audit": lambda i: (calls.append("audit"), {"verified": True, "holds": True, "observed": {"refunded": True}})[1],
+         "bill.review": lambda i: (calls.append("review"), {"reviewed": True})[1]}
+    return MissionRuntime(reg, Executor(InMemoryOperatorClient(h)), store=EventStore(), planner=_Plan2()), calls
+
+
+def _refusals(rt, mid, phase):
+    return [e.payload for e in rt.store.for_mission(mid) if e.type == "ExecutionAuthorityRefused" and e.payload["phase"] == phase]
+
+
+def test_a_verify_read_back_the_mission_was_not_granted_is_refused_recorded_and_never_verified():
+    rt, calls = _audit_world({"verify": "bill.audit"})
+    m = rt.create_mission("g", policy_refs=["billing:write", "billing:review"], failure_policy=OPT_IN)
+    rt.run(m.id)
+    rt.change_policy(m.id, actor="owner", reason="r", revoke=["billing:write"], retroactive=True)
+    assert calls == ["charge", "refund"]                                       # the undo ran; its read-back did not
+    refused = _refusals(rt, m.id, "verify")
+    assert refused and refused[0]["capability"] == "bill.audit" and refused[0]["rule"] == "grant_denied"
+    types = [e.type for e in rt.store.for_mission(m.id)]
+    assert "NodeCompensated" not in types and "CompensationVerified" not in types
+    failed = [e.payload for e in rt.store.for_mission(m.id) if e.type == "CompensationFailed"]
+    assert failed and "refused (grant_denied)" in failed[-1]["reason"]
+    from agentic_os.mission.compensation_runner import attention_items
+    items = [i for i in attention_items(rt, m.id) if i["kind"] == "compensation_failed"]   # surfaced for a person
+    assert items and "refused (grant_denied)" in items[0]["why"]
+
+
+def test_a_granted_read_only_verify_read_back_runs_and_verifies():
+    rt, calls = _audit_world({"verify": "bill.audit"})
+    m = rt.create_mission("g", policy_refs=["billing:write", "billing:review", "billing:audit"], failure_policy=OPT_IN)
+    rt.run(m.id)
+    rt.change_policy(m.id, actor="owner", reason="r", revoke=["billing:write"], retroactive=True)
+    assert calls == ["charge", "refund", "audit"] and not _refusals(rt, m.id, "verify")
+    assert "NodeCompensated" in [e.type for e in rt.store.for_mission(m.id)]
+
+
+def test_a_preconditions_read_back_the_mission_was_not_granted_is_refused_and_the_effect_retained():
+    rt, calls = _audit_world({"preconditions": "bill.audit"})
+    m = rt.create_mission("g", policy_refs=["billing:write", "billing:review"], failure_policy=OPT_IN)
+    rt.run(m.id)
+    rt.change_policy(m.id, actor="owner", reason="r", revoke=["billing:write"], retroactive=True)
+    assert calls == ["charge"]                                                 # neither the read-back nor the undo ran
+    refused = _refusals(rt, m.id, "preconditions")
+    assert refused and refused[0]["rule"] == "grant_denied"
+    skipped = [e.payload for e in rt.store.for_mission(m.id) if e.type == "CompensationSkipped"]
+    assert skipped and "precondition_unevaluable" in skipped[-1]["reason"]
+    from agentic_os.mission.compensation_runner import attention_items
+    items = [i for i in attention_items(rt, m.id) if i["kind"] == "compensation_skipped"]  # surfaced for a person
+    assert items and "refused (grant_denied)" in items[0]["why"]
+
+
+def test_a_granted_preconditions_read_back_runs_before_the_undo():
+    rt, calls = _audit_world({"preconditions": "bill.audit"})
+    m = rt.create_mission("g", policy_refs=["billing:write", "billing:review", "billing:audit"], failure_policy=OPT_IN)
+    rt.run(m.id)
+    rt.change_policy(m.id, actor="owner", reason="r", revoke=["billing:write"], retroactive=True)
+    assert calls == ["charge", "audit", "refund"] and not _refusals(rt, m.id, "preconditions")
+
+
+@pytest.mark.parametrize("phase,extra", [("verify", {"verify": "bill.audit"}), ("preconditions", {"preconditions": "bill.audit"})])
+def test_a_read_back_that_declares_an_effect_is_never_invoked(phase, extra):
+    rt, calls = _audit_world(extra, audit_side_effecting=True)
+    m = rt.create_mission("g", policy_refs=["billing:write", "billing:review", "billing:audit"], failure_policy=OPT_IN)
+    rt.run(m.id)
+    rt.change_policy(m.id, actor="owner", reason="r", revoke=["billing:write"], retroactive=True)
+    assert "audit" not in calls
+    assert _refusals(rt, m.id, phase)[0]["rule"] == "probe_not_read_only"
+
+
+def test_a_read_back_outside_allowed_capabilities_is_refused():
+    rt, calls = _audit_world({"verify": "bill.audit"})
+    m = rt.create_mission("g", policy_refs=["billing:write", "billing:review", "billing:audit"], failure_policy=OPT_IN,
+                          allowed_capabilities=["bill.charge", "bill.refund", "bill.review"])
+    rt.run(m.id)
+    rt.change_policy(m.id, actor="owner", reason="r", revoke=["billing:write"], retroactive=True)
+    assert "audit" not in calls and _refusals(rt, m.id, "verify")[0]["rule"] == "capability_not_allowed"
+
+
+def _probe(rt, m, node_cap, probe, snapshot=(["billing:write", "billing:review", "billing:audit"], "")):
+    from types import SimpleNamespace
+    rt._grants_at_dispatch = lambda mid, nid: snapshot
+    return rt._probe_refusal(m, SimpleNamespace(id="n1", capability=node_cap), probe, "verify")
+
+
+def test_a_bound_mission_s_own_step_may_read_back_and_no_other_step_s_read_back_joins_the_binding():
+    rt, _ = _audit_world({"verify": "bill.audit"})
+    m = rt.create_mission("g", policy_refs=["billing:write", "billing:review", "billing:audit"], selected_capability="bill.charge",
+                          bind_selected=True)
+    assert _probe(rt, m, "bill.charge", "bill.audit") is None                       # the bound step's read-back belongs to it
+    res = _probe(rt, m, "bill.review", "bill.audit")                                 # a step outside the binding brings nothing in
+    assert res is not None and res.rule == "capability_not_allowed"
+
+
+def test_an_unregistered_read_back_or_one_without_a_recorded_dispatch_is_refused_and_recorded():
+    rt, _ = _audit_world({"verify": "bill.audit"})
+    m = rt.create_mission("g", policy_refs=["billing:write", "billing:review", "billing:audit"])
+    assert _probe(rt, m, "bill.charge", "bill.nothing").rule == "probe_unregistered"
+    assert _probe(rt, m, "bill.charge", "bill.audit", snapshot=(None, "undo_grants_unrecorded")).rule == "undo_grants_unrecorded"
+    assert _probe(rt, m, "bill.charge", "bill.audit", snapshot=(["billing:write"], "")).rule == "grant_denied"
+    assert _probe(rt, m, "bill.charge", "bill.audit") is None
+    assert [e.payload["rule"] for e in rt.store.for_mission(m.id) if e.type == "ExecutionAuthorityRefused" and e.payload["phase"] == "verify"] \
+        == ["probe_unregistered", "undo_grants_unrecorded", "grant_denied"]

@@ -713,6 +713,25 @@ def test_an_uncommitted_effect_is_undone_only_under_the_grants_its_dispatch_reco
     assert [e for e in r.svc.store.for_mission(mid) if e.type == "CompensationDenied" and e.payload.get("uncommitted")]
 
 
+
+def test_an_uncommitted_undo_s_verify_read_back_outside_its_dispatch_grants_is_refused_and_never_verified(env, monkeypatch):
+    """AOS-DD's verify read-back goes through the base's read-back check (MissionRuntime._probe_refusal): the snapshot recorded
+    with the forward dispatch covers the delete (aosdd:write) but not the read-back (aosdd:read). The undo runs; the read-back
+    is not invoked, is recorded as refused (phase verify), and the undo is never reported as verified."""
+    from agentic_os.integrations.aosdd.runtime import AosddMissionRuntime
+    real = AosddMissionRuntime._grants_at_dispatch
+    monkeypatch.setattr(AosddMissionRuntime, "_grants_at_dispatch",
+                        lambda self, mid, nid: (["aosdd:write"], "") if real(self, mid, nid)[0] is not None else real(self, mid, nid))
+    env.stack.on_effect("erpnext", "POST", "/api/resource/Quotation", lambda st: [q for q in st.quotations.values() if q.get("title", "").startswith("AOSDD-")][0].update(grand_total=1.0))
+    r, mid = go(env, "PROBE")
+    assert env.stack.count("erpnext", "DELETE") == 1                                       # the undo itself was covered and ran
+    evs = list(r.svc.store.for_mission(mid))
+    refused = [e.payload for e in evs if e.type == "ExecutionAuthorityRefused" and e.payload.get("phase") == "verify"]
+    assert refused and refused[0]["rule"] == "grant_denied"
+    failed = [e.payload for e in evs if e.type == "CompensationFailed" and e.payload.get("capability") == "aosdd.erpnext.quotation_draft"]
+    assert failed and "verification_failed: verify 'aosdd.erpnext.quotation_absent' refused (grant_denied)" in failed[0]["reason"]
+    assert not [e for e in evs if e.type in ("CompensationVerified", "NodeCompensated")]
+
 def test_partial_compensation_is_reported_as_partial_never_as_rolled_back(env):
     """S2's undo refuses (foreign metadata appeared after our write: replace-whole-set would clobber it); S1's undo succeeds."""
     env.stack.on_effect("lago", "PUT", "/api/v1/invoices", lambda st: st.lago_metadata.append({"lago_id": "foreign", "key": "other_system", "value": "keep me"}))

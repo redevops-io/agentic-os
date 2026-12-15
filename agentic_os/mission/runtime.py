@@ -302,6 +302,16 @@ _DISPATCH_OUTCOMES = frozenset({"NodeSucceeded", "NodeFailed", "NodeSkipped", "N
 _UNRECORDED = object()                  #: a dispatch event that carries no ``grants`` (written before grant snapshots)
 
 
+def _declares_effect(spec) -> bool:
+    """Whether a registered capability declares that calling it may change something: a side effect, an undo, any
+    ``compensation`` declaration (supported, irreversible or preserve), ``irreversible``, ``mission_owned_temporary``, or a
+    ``side_effecting`` / ``exclusive`` concurrency mode. Its negation is "registry-declared read-only"."""
+    return bool(getattr(spec, "side_effecting", False) or declared_undo(spec)
+                or getattr(spec, "compensation", None) is not None
+                or getattr(spec, "irreversible", False) or getattr(spec, "mission_owned_temporary", False)
+                or getattr(spec, "concurrency_mode", "") in ("side_effecting", "exclusive"))
+
+
 def _fold_grants(grants: "list[str] | None", e) -> "list[str] | None":
     """One event's effect on a mission's recorded grants (``MissionRuntime._recorded_grants``)."""
     if e.type == "MissionCreated":
@@ -894,12 +904,34 @@ class MissionRuntime:
         if getattr(node, "side_effecting", False):
             return True
         spec = self.registry.get(node.capability) if callable(getattr(self.registry, "get", None)) else None
+        return spec is None or _declares_effect(spec)
+
+    def _probe_refusal(self, m: Mission, node, probe: str, phase: str):
+        """The check before a compensation read-back (``compensation.verify``, phase ``verify``; ``compensation.preconditions``,
+        phase ``preconditions``) of forward step ``node`` is invoked. None when it may run, else the DENY Decision, already
+        recorded as ``ExecutionAuthorityRefused`` with that phase. It may run only if the probe is registered and declared
+        read-only (no side effect, undo, compensation, irreversible or temporary declaration, no writing concurrency mode), and
+        the grants recorded with the forward step's dispatch, ``allowed_capabilities`` and the binding cover it, exactly as
+        for that step's undo (``_undo_refusal``). A refusal is never read as verified or as a precondition that holds."""
+        from types import SimpleNamespace  # noqa: PLC0415
+        from .authority import Decision, Verdict  # noqa: PLC0415
+        target = SimpleNamespace(id=f"{node.id}:undo:{phase}", capability=probe, produces="")
+        spec = self.registry.get(probe) if callable(getattr(self.registry, "get", None)) else None
+        snap, why = self._grants_at_dispatch(m.id, node.id)
         if spec is None:
-            return True
-        return bool(getattr(spec, "side_effecting", False) or declared_undo(spec)
-                    or getattr(spec, "compensation", None) is not None          # any declaration: supported, IRREVERSIBLE, PRESERVE
-                    or getattr(spec, "irreversible", False) or getattr(spec, "mission_owned_temporary", False)
-                    or getattr(spec, "concurrency_mode", "") in ("side_effecting", "exclusive"))
+            res = Decision(Verdict.DENY, "probe_unregistered", f"'{probe}' is not a registered read-only capability")
+        elif _declares_effect(spec):
+            res = Decision(Verdict.DENY, "probe_not_read_only",
+                           f"'{probe}' is not a registered read-only capability: it declares an effect")
+        elif snap is None:
+            res = Decision(Verdict.DENY, why, f"the {phase} read-back of step {node.id!r} has no recorded authority ({why})")
+        else:
+            owner_bound = node.capability in (self._bound_capabilities(m) or set())    # the bound step's own read-back
+            res = self._grant_refusal(m, target, grants_at_dispatch=snap,
+                                      also_bound=frozenset({probe}) if owner_bound else frozenset())
+        if res is not None:
+            self._record_refusal(m, target, res, False, phase=phase)
+        return res
 
     def _registered_undo(self, capability: str) -> "str | None":
         spec = self.registry.get(capability)
@@ -1332,14 +1364,16 @@ class MissionRuntime:
         live = set(m.policy_refs or [])
         return [g for g in recorded if g in live]
 
-    def _grant_refusal(self, m: Mission, node, *, grants_at_dispatch: "list[str] | None" = None):
+    def _grant_refusal(self, m: Mission, node, *, grants_at_dispatch: "list[str] | None" = None,
+                       also_bound: frozenset = frozenset()):
         """The execution-boundary grant check, made immediately before every dispatch (serial, concurrent wave,
         fork/join branch, and every retry or resume, since each goes through ``_execution_refusal``). The node runs only
         if its capability is registered and BOTH the grants recorded in the log and the live mission's grants cover it
         under ``grants.permits``. None when it may run, else a DENY Decision. Nothing is remembered from compile time.
 
-        ``grants_at_dispatch`` (an undo only, see ``_undo_refusal``): the grants recorded with the forward step's dispatch stand
-        in for both the recorded and the live grants; every other check is unchanged."""
+        ``grants_at_dispatch`` (an undo or a compensation read-back only, see ``_undo_refusal`` and ``_probe_refusal``): the
+        grants recorded with the forward step's dispatch stand in for both the recorded and the live grants; every other check
+        is unchanged. ``also_bound``: a read-back of a bound mission's step belongs to that binding."""
         from .authority import Decision, Verdict  # noqa: PLC0415
         from .grants import WILDCARD, missing, permits  # noqa: PLC0415
         cap = self.registry.get(node.capability) if callable(getattr(self.registry, "get", None)) else None
@@ -1356,7 +1390,7 @@ class MissionRuntime:
                 return Decision(Verdict.DENY, "capability_not_allowed",
                                 f"capability {node.capability!r} is not in the mission's {source} allowed_capabilities")
         bound = self._bound_capabilities(m)
-        if bound is not None and node.capability not in bound:
+        if bound is not None and node.capability not in bound | also_bound:
             # a bound mission runs its bound capability (and that capability's declared undo) and nothing else, forks included
             return Decision(Verdict.DENY, "capability_not_allowed",
                             f"capability {node.capability!r} is not the capability this mission is bound to ({sorted(bound)})")
@@ -3340,11 +3374,14 @@ class MissionRuntime:
                 raise InvalidGrants(msg)
 
     def _retroactive_violations(self, m: Mission, revoked: set, ran_under_prev: list) -> list:
+        from .grants import required_permissions  # noqa: PLC0415
         out = []
         for n in self._plans[m.id].graph.nodes:
             if n.id in ran_under_prev and n.side_effecting:
                 cap = self.registry.get(n.capability)
-                if cap and set(cap.permissions) & revoked:
+                # what the step needed, as the grant rule reads it: a capability that declares no permission needs
+                # capability:<name>, so revoking that scope is a violation of the step that ran under it
+                if cap and set(required_permissions(cap)) & revoked:
                     out.append(n.id)
         return out
 

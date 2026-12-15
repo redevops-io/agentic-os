@@ -21,7 +21,8 @@ The rule:
    (`crm:*`), whitespace or a non-string is invalid. Matching is exact; nothing expands.
 2. **Every capability requires at least one permission.** It requires the permissions it declares. A capability that
    declares none requires `capability:<its name>`, a scope that names that one capability. Declaring nothing never makes
-   a capability runnable.
+   a capability runnable. A retroactive revoke reads requirements the same way: revoking `capability:<name>` is a
+   violation of the permissionless side effect that ran under it, and the saga compensates it.
 3. **A capability runs only when every permission it requires is granted.** No grants, an empty list, or grants that
    do not name its permissions authorise nothing. A mission created with no grants is recorded and then blocked
    (`MissionBlocked`, `no_permitted_plan`); no node runs.
@@ -36,7 +37,7 @@ The rule:
    `WildcardGrantUsed`, and it is read again at every dispatch: turning it off stops wildcard missions that are already
    running. `*` cannot be combined with other grants: not at creation, not by a `change_policy` grant (checked against the
    live grants and against the recorded grants with the change folded in), and a log that records the combination is
-   refused at rehydrate and at every dispatch (`wildcard_combined`). Only the value `1` (surrounding whitespace ignored)
+   refused at rehydrate and at every dispatch (`wildcard_combined`). Only the exact value `1` (no surrounding whitespace)
    turns the opt-in on. No code path supplies `*` for a caller.
 
 **Where grants come from.** `policy_refs` is the only argument that grants anything, and `MissionRuntime.create_mission`
@@ -84,6 +85,17 @@ that of the dispatch that produced the effect. Every refusal is recorded as
 `ExecutionAuthorityRefused` (phase `compensate`) and `CompensationDenied`; the effect remains on the record and a person
 sees a `compensation_denied` item (retry or acknowledge). A mission that lists `allowed_capabilities` and has a compensating
 step must list the undo capability too.
+
+**Compensation read-backs.** A capability's `compensation.verify` (read after the undo) and `compensation.preconditions`
+(read before it), including the AOS-DD verify read-backs, are invoked only if the probe is registered and declared
+read-only (not side-effecting; no undo, no `compensation` declaration, not `irreversible` or `mission_owned_temporary`;
+concurrency mode neither `side_effecting` nor `exclusive`) and is covered by the grants recorded with the forward step's
+dispatch, `allowed_capabilities` and the binding (a bound step's own read-backs belong to its binding), as for the undo.
+Otherwise nothing is invoked, and the refusal is recorded as `ExecutionAuthorityRefused` with phase `verify` or
+`preconditions` and rule `probe_unregistered`, `probe_not_read_only`, or the grant rule that refused it (`grant_denied`,
+`capability_not_allowed`, `undo_grants_unrecorded`, ...). A refused verify is never read as verified: the compensation is
+recorded as failed (`verification_failed`) and a person sees it. A refused precondition retains the effect
+(`CompensationSkipped`, `precondition_unevaluable`). A mission that lists `allowed_capabilities` must list its read-backs too.
 
 **Bound missions and forks.** A mission created with `bind_selected` (a launcher-selected capability) may use its bound
 capability and that capability's declared undo, and nothing else. This holds for its forks too, whatever its grants cover. A

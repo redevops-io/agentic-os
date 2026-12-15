@@ -219,9 +219,12 @@ def _verify(rt, m, node, spec, forward_result, undo_result, attempt) -> "tuple[b
     cs = C.coerce(getattr(spec, "compensation", None)) if spec is not None else None
     if cs is None or not cs.verify:
         return None, "", "compensation declares no `verify` read-back"
+    # registry-declared read-only, and covered by the forward step's dispatch-time grants, allowed_capabilities and binding;
+    # a refusal is recorded (ExecutionAuthorityRefused, phase verify) and is never read as verified
+    refusal = rt._probe_refusal(m, node, cs.verify, "verify")
+    if refusal is not None:
+        return False, "readback", f"verify '{cs.verify}' refused ({refusal.rule}): {refusal.reason}"
     vcap = rt.registry.get(cs.verify)
-    if vcap is None or getattr(vcap, "side_effecting", False):
-        return False, "readback", f"verify '{cs.verify}' is not a registered read-only capability"
     try:
         out = rt._executor_for(m).client.invoke(
             vcap.operator or node.operator, cs.verify,
@@ -248,9 +251,11 @@ def _check_preconditions(rt, m, node, spec, forward_result, attempt, phase) -> s
     cs = C.coerce(getattr(spec, "compensation", None)) if spec is not None else None
     if cs is None or not cs.preconditions:
         return ""
+    # the same check as a verify read-back (phase preconditions); a refusal is recorded and the effect is retained
+    refusal = rt._probe_refusal(m, node, cs.preconditions, "preconditions")
+    if refusal is not None:
+        return f"precondition_unevaluable: '{cs.preconditions}' refused ({refusal.rule}): {refusal.reason}"
     pcap = rt.registry.get(cs.preconditions)
-    if pcap is None or getattr(pcap, "side_effecting", False):
-        return f"precondition_unevaluable: '{cs.preconditions}' is not a registered read-only capability"
     client = rt._executor_for(m).client
     args = (pcap.operator or node.operator, cs.preconditions,
             {"precondition_for_undo_of": node.capability, "undo": node.undo, "result": forward_result,

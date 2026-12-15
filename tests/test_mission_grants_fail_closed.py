@@ -757,17 +757,16 @@ def test_a_log_recording_the_wildcard_with_named_grants_is_refused_on_rehydrate_
     assert calls == []
 
 
-@pytest.mark.parametrize("value", ["true", "yes", "on", "2", "01", "1.0", "TRUE"])
-def test_only_the_value_1_turns_the_development_opt_in_on(monkeypatch, value):
+@pytest.mark.parametrize("value", [" 1", "1 ", "1\n", " 1 ", "01", "true", "yes", "on", "2", "1.0", "TRUE"])
+def test_only_the_exact_value_1_turns_the_development_opt_in_on(monkeypatch, value):
     from agentic_os.mission.grants import wildcard_opt_in
     monkeypatch.delenv("AGENTIC_OS_PACKAGED", raising=False)
     monkeypatch.delenv("AGENTIC_OS_PROFILE", raising=False)
     monkeypatch.setenv(ENV_WILDCARD_OPT_IN, value)
     assert wildcard_opt_in() is False
     assert permits(CapabilitySpec("crm.read", "crm", permissions=["crm:read"]), ["*"]) is False
-    for on in ("1", " 1 ", "1\n"):
-        monkeypatch.setenv(ENV_WILDCARD_OPT_IN, on)
-        assert wildcard_opt_in() is True, repr(on)
+    monkeypatch.setenv(ENV_WILDCARD_OPT_IN, "1")
+    assert wildcard_opt_in() is True
 
 
 # ─── allowed_capabilities: an explicit empty list is refused ────────────────────────────────────────────────────────

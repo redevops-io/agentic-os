@@ -369,6 +369,12 @@ class AosddMissionRuntime(MissionRuntime):
                 (self.authority.unknown if failed else self.authority.settle)(lease_id)
             if failed:
                 return
+            from types import SimpleNamespace  # noqa: PLC0415
+            refusal = self._probe_refusal(m, SimpleNamespace(id=node.id, capability=node.capability), VERIFY[node.capability], "verify")
+            if refusal is not None:                           # the base's read-back check: recorded, and never read as verified
+                self.store.append(C.EV_FAILED, m.id, {**base, "reason": f"verification_failed: verify '{VERIFY[node.capability]}' refused "
+                                                                     f"({refusal.rule}): {refusal.reason}", "result": None})
+                return
             ver = self.client.invoke(node.operator, VERIFY[node.capability], {"result": row["result"], "_mission": m.id}, key + ":verify")
             if ver.get("verified") is True:
                 self.store.append(C.EV_VERIFIED, m.id, {**base, "method": "readback"})

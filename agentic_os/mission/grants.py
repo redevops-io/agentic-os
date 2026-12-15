@@ -75,7 +75,7 @@ def wildcard_opt_in() -> bool:
     """True only when ``AGENTIC_OS_DEV_WILDCARD_GRANTS=1`` is set AND the process is neither in the production profile nor a
     packaged build. Logged (once per process) whenever it is honoured, and loudly when it is set but refused."""
     global _announced
-    if os.environ.get(ENV_WILDCARD_OPT_IN, "").strip() != "1":
+    if os.environ.get(ENV_WILDCARD_OPT_IN, "") != "1":          # exactly "1": no whitespace, no other truthy spelling
         return False
     why = _forbidden_here()
     if why:
