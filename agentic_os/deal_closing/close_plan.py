@@ -1095,11 +1095,30 @@ def _checked_binding(v: ClosePlanMissionSpec, registry: Any, bind: Mapping[str, 
                 raise AuthorityError(f"capability {name!r} compensates with {undo!r}, which does not declare "
                                      f"{list(refs)}")
             allowed.append(undo)
+        allowed += [p for p in _read_backs(cap) if p not in allowed and _read_back_runs(registry.get(p), refs)]
         problems = capability_problems(caps, refs)
         if problems:
             raise AuthorityError("capability declarations do not bound this mission: " + "; ".join(problems))
         out.append((name, allowed, refs))
     return out
+
+
+def _read_backs(cap: Any) -> List[str]:
+    """The read-backs a capability's compensation declares (``verify``, ``preconditions``), in that order."""
+    from ..mission.compensation import coerce  # noqa: PLC0415 — the kernel's own reading of a declaration
+    cs = coerce(getattr(cap, "compensation", None))     # an invalid declaration was refused by declared_undo already
+    return [p for p in (cs.verify, cs.preconditions) if isinstance(p, str) and p] if cs is not None else []
+
+
+def _read_back_runs(probe: Any, refs: Sequence[str]) -> bool:
+    """Whether the runtime can run this read-back for a step granted ``refs``: it is registered, declares no
+    effect, and the step's grants cover every permission it requires. The runtime runs a compensation read-back
+    only if the mission's ``allowed_capabilities`` name it, so one that passes is added to them; one that does not
+    is left out, and the runtime refuses it, records the refusal and surfaces the undo for a person (a
+    ``verify`` never reads as verified, a failed ``preconditions`` check leaves the effect in place)."""
+    from ..mission.grants import required_permissions  # noqa: PLC0415
+    from ..mission.runtime import _declares_effect  # noqa: PLC0415 — the kernel's own "registry-declared read-only"
+    return probe is not None and not _declares_effect(probe) and all(p in refs for p in required_permissions(probe))
 
 
 def _common_checks(runtime: Any) -> Any:
@@ -1355,7 +1374,8 @@ def submit_spec(spec: ClosePlanMissionSpec, runtime: MissionRuntimeLike, *,
       names the mission ids; an operator resolves each with :func:`resolve_unknown_mission`.
 
     Each mission is created for ``tenant`` (and ``principal``) with ``selected_capability`` + ``bind_selected`` and
-    ``allowed_capabilities`` = the bound capability and its undo (the runtime checks every dispatch against it,
+    ``allowed_capabilities`` = the bound capability, its undo and the compensation read-backs the step's grant
+    covers (:func:`_read_back_runs`; the runtime checks every dispatch against it,
     forks included), ``policy_refs`` = the step class's permission, the spec's approval constraints, a ``Budget``
     share and the :data:`MISSION_TEMPLATE` template. Its inputs and its goal (which the approver sees) name the
     steps it depends on and their status.

@@ -46,6 +46,8 @@ from agentic_os.mission.principal import PrincipalIssuer, default_issuer
 from agentic_os.mission.store import EventStore
 from agentic_os.overlays import Principal
 from agentic_os.mission.types import Budget, CapabilityManifest, CapabilitySpec, MissionState
+from agentic_os.evidence_query.authz import StaticCeiling
+from tests._principals import authn
 
 K = InterventionKind
 #: the deployment's approval secret in these tests; it reaches the plane only through its private hook
@@ -235,6 +237,65 @@ def test_a_capability_that_compensates_with_a_write_capability_is_refused(runtim
     with pytest.raises(AuthorityError, match="compensates" if RESTRICTS else "allowed_capabilities"):
         submit_spec(spec, rt, bind={"engage_economic_buyer": "desk.email_and_bill"})
     assert rt._missions == {} and client.calls == []
+
+
+def _undoable_desk(rt, client, calls, probe_permission="deal_closing:drafting", probe_effect=False, phase="verify"):
+    """A drafting capability whose compensation declares an undo and a read-back (``verify`` or ``preconditions``)."""
+    def spec(name, perms, **kw):
+        return CapabilitySpec(name, "deal-desk-3", provides=[name.split(".")[1] + "_done"], permissions=perms, **kw)
+    rt.registry.register(CapabilityManifest("deal-desk-3", [
+        spec("desk3.raise", ["deal_closing:drafting"], side_effecting=True,
+             compensation={"supported": True, "capability": "desk3.withdraw", phase: "desk3.check"}),
+        spec("desk3.withdraw", ["deal_closing:drafting"], side_effecting=True),
+        spec("desk3.check", [probe_permission], side_effecting=probe_effect),
+    ]))
+    for name, out in (("desk3.raise", {"raise_done": True}), ("desk3.withdraw", {"undone": True}),
+                      ("desk3.check", {"verified": True, "holds": True, "observed": {"withdrawn": True}})):
+        client._handlers[name] = (lambda o, n: (lambda i: (calls.append(n), o)[1]))(out, name)
+
+
+def _raise_and_undo(rt):
+    spec, (m,) = handoff(_plan(K.ESCALATE), rt, grants=["deal_closing:drafting"],
+                         bind=dict(BIND, escalate="desk3.raise"), budget_usd=2.0)
+    rt.run(m.id)
+    rt.approve(m.id, rt.repo.pending_human(m.id)["node_id"], "approve")       # a side-effecting step is approved
+    assert m.state is MissionState.SUCCEEDED
+    rt.compensate(m.id, principal=authn("ops", tenant="*"), ceiling=StaticCeiling({"mission.default.compensate"}),
+                  scope="default", reason="the owner asks for the undo")
+    return m
+
+
+def _read_back_refusals(rt, m):
+    return [e.payload["rule"] for e in rt.store.for_mission(m.id) if e.type == "ExecutionAuthorityRefused"]
+
+
+@needs_restriction
+@pytest.mark.parametrize("phase,order", [("verify", ["raise", "withdraw", "check"]),
+                                         ("preconditions", ["raise", "check", "withdraw"])])
+def test_a_read_back_the_step_is_granted_runs_when_its_step_is_undone(runtime, phase, order):
+    rt, client = runtime
+    calls: list = []
+    _undoable_desk(rt, client, calls, phase=phase)
+    m = _raise_and_undo(rt)
+    assert m.allowed_capabilities == ["desk3.raise", "desk3.withdraw", "desk3.check"]
+    assert calls == ["desk3." + c for c in order] and _read_back_refusals(rt, m) == []
+    types = [e.type for e in rt.store.for_mission(m.id)]
+    assert "CompensationFailed" not in types and "CompensationSkipped" not in types
+
+
+@needs_restriction
+@pytest.mark.parametrize("permission,effect", [("deal_closing:research", False), ("deal_closing:drafting", True)])
+@pytest.mark.parametrize("phase", ["verify", "preconditions"])
+def test_a_read_back_outside_the_steps_grants_or_with_an_effect_is_not_allowed_and_never_runs(
+        runtime, permission, effect, phase):
+    rt, client = runtime
+    calls: list = []
+    _undoable_desk(rt, client, calls, probe_permission=permission, probe_effect=effect, phase=phase)
+    m = _raise_and_undo(rt)
+    assert m.allowed_capabilities == ["desk3.raise", "desk3.withdraw"]
+    assert "desk3.check" not in calls and _read_back_refusals(rt, m)       # refused and recorded by the runtime
+    outcome = "CompensationFailed" if phase == "verify" else "CompensationSkipped"
+    assert outcome in [e.type for e in rt.store.for_mission(m.id)]         # surfaced for a person, never verified
 
 
 # ── restriction to the bound capability (forks included) ─────────────────────────────────────────────

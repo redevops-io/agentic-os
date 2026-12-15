@@ -960,7 +960,11 @@ What is enforced at execution, for each mission `submit_spec` and `advance_spec`
 
 - **One capability per mission.** `submit_spec(spec, runtime, bind=...)` maps each step kind to a capability and
   creates the mission with `selected_capability`, `bind_selected` and `allowed_capabilities` = that capability
-  and the compensating capability it declares (`declared_undo`: a `compensation` spec first, then `undo`). The runtime checks every dispatch of the mission against `allowed_capabilities`, fork branches
+  and the compensating capability it declares (`declared_undo`: a `compensation` spec first, then `undo`), plus
+  each read-back its compensation declares (`verify`, `preconditions`) that declares no effect and whose
+  permissions the step's class grant covers. A read-back that fails this is left out: the runtime refuses it,
+  records the refusal and leaves the undo to a person (a `verify` is never read as verified; an unevaluable
+  `preconditions` leaves the effect in place). The runtime checks every dispatch of the mission against `allowed_capabilities`, fork branches
   included, so a fork on a research mission bound to `desk.verify_claim` cannot name any other capability, even
   one that declares `deal_closing:research` or no permission at all. A runtime whose `create_mission` has no
   `allowed_capabilities` parameter gets nothing submitted. Because a signature can lie (a wrapper), the list the
