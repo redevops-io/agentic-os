@@ -62,7 +62,7 @@ def test_pyproject_git_dependencies_are_tag_pinned_not_branch_pinned():
     git = [d for d in built if "git+" in d]
     assert git, "no git dependencies found"
     interim = {p["name"]: p["commit"] for p in json.loads((PK / "git-pins.json").read_text())["dependencies"] if p.get("unreleased")}
-    assert set(interim) <= {"runtime-contracts", "redevops-connectors"}   # the interim commit pins (redevops-connectors main after #29); verify-pins refuses them for a release
+    assert set(interim) <= {"runtime-contracts"}   # an interim commit pin (none at present); verify-pins refuses them for a release
     for d in git:
         if any(d.startswith(n + " @") and d.split(";")[0].strip().endswith("@" + c) for n, c in interim.items()):
             continue
@@ -73,14 +73,15 @@ def test_pyproject_git_dependencies_are_tag_pinned_not_branch_pinned():
     assert "discovery-runtime.git@v0.1.31" in text
     assert "context-runtime.git@v0.7.4" in text
     assert "knowledge-frontier.git@v0.2.1" in text
-    assert "redevops-connectors.git@1c1d01f6f868bd9d9b74dd8c9940a4d61c034e29" in text     # INTERIM: redevops-connectors PR #30 merge commit, then a tag
+    assert "redevops-connectors.git@v0.1.2" in text
     assert "redevops-connectors.git@main" not in (ROOT / "pyproject.toml").read_text()
 
 
 def test_git_pins_record_tag_object_and_commit():
     pins = {p["name"]: p for p in json.loads((PK / "git-pins.json").read_text())["dependencies"]}
-    assert pins["redevops-connectors"]["commit"] == "1c1d01f6f868bd9d9b74dd8c9940a4d61c034e29"
-    assert pins["redevops-connectors"]["unreleased"] and pins["redevops-connectors"]["tag"] == ""     # INTERIM (main after #29): not releasable
+    assert pins["redevops-connectors"]["tag"] == "v0.1.2" and not pins["redevops-connectors"].get("unreleased")
+    assert pins["redevops-connectors"]["tag_object"] == "V012_TAG_OBJECT_PENDING"
+    assert pins["redevops-connectors"]["commit"] == "V012_MERGE_COMMIT_PENDING"
     assert pins["runtime-contracts"]["tag"] == "v0.3.20"
     assert pins["runtime-contracts"]["tag_object"] == "5724d576b33b604b5b8c70b0067e8d1a4c6bf5a2"
     assert pins["runtime-contracts"]["commit"] == "2066732a99b6a88a40a14c659d3d44f71b5a9ca5"
@@ -114,19 +115,13 @@ def test_uv_lock_agrees_with_the_first_party_pins(lock):
         assert f'name = "{name}"\nversion = "{p["version"]}"\n' in text, (lock, name)
         assert f'{{ name = "{name}", git = "{p["url"]}?rev={rev}" }}' in text, (lock, name)   # the requires-dist edge names the same ref
     assert pins["runtime-contracts"]["commit"] == "2066732a99b6a88a40a14c659d3d44f71b5a9ca5"
-    # the two optional first-party packages (extras, with markers): context-runtime at its release tag, redevops-connectors at its interim commit pin
-    p = pins["context-runtime"]
-    assert not p.get("unreleased") and p["tag"] == "v0.7.4"
-    assert f'git = "{p["url"]}?rev={p["tag"]}" }}' in text, (lock, "context-runtime")     # the requires-dist edge names the tag, in both locks
-    if lock == "uv.lock":
-        assert f'source = {{ git = "{p["url"]}?rev={p["tag"]}#{p["commit"]}" }}' in text, (lock, "context-runtime")
-        assert f'name = "context-runtime"\nversion = "{p["version"]}"\n' in text, (lock, "context-runtime")
-    for name in ("redevops-connectors",):
+    # the two optional first-party packages (extras, with markers), each at its release tag
+    for name, tag in (("context-runtime", "v0.7.4"), ("redevops-connectors", "v0.1.2")):
         p = pins[name]
-        assert p["unreleased"] and re.fullmatch(r"[0-9a-f]{40}", p["commit"])
-        assert f'git = "{p["url"]}?rev={p["commit"]}" }}' in text, (lock, name)     # the requires-dist edge names the commit, in both locks
+        assert not p.get("unreleased") and p["tag"] == tag
+        assert f'git = "{p["url"]}?rev={p["tag"]}" }}' in text, (lock, name)     # the requires-dist edge names the tag, in both locks
         if lock == "uv.lock":     # only the root lock resolves them into packages (the voice lock does not install these extras)
-            assert f'source = {{ git = "{p["url"]}?rev={p["commit"]}#{p["commit"]}" }}' in text, (lock, name)
+            assert f'source = {{ git = "{p["url"]}?rev={p["tag"]}#{p["commit"]}" }}' in text, (lock, name)
             assert f'name = "{name}"\nversion = "{p["version"]}"\n' in text, (lock, name)
 
 

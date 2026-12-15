@@ -36,15 +36,14 @@
     },
     {
       "name": "redevops-connectors",
-      "version": "0.1.0",
+      "version": "0.1.2",
       "url": "https://github.com/redevops-io/redevops-connectors.git",
-      "tag": "",
-      "tag_object": "",
-      "commit": "1c1d01f6f868bd9d9b74dd8c9940a4d61c034e29",
+      "tag": "v0.1.2",
+      "tag_object": "V012_TAG_OBJECT_PENDING",
+      "commit": "V012_MERGE_COMMIT_PENDING",
       "build_backend": "hatchling",
       "committed_build_dirs": [],
-      "note": "INTERIM commit pin of the redevops-connectors PR #30 merge commit (1c1d01f6: main after #29 plus the HubSpot user-level OAuth client, 2026-12-12): the Stripe payout reads, QuickBooks, Shopify, Xero and HubSpot deal-to-cash adapters (fixture-verified; HubSpot also verified on a developer test account). Main still reports version 0.1.0 (the v0.1.1 tag, 4358493c, is v0.1.0 plus the licence files and is not an ancestor of this commit; main carries its own LICENSE, LICENSE.md and LICENSE-COMMONS-CLAUSE, LICENSE.md worded differently from v0.1.1's), so the installed version string goes back from 0.1.1 to 0.1.0. No tag is created for this pin. Dependencies: none (stdlib-only core). Licence: AGPL-3.0-or-later with the Commons Clause, per its own LICENSE.md (D-LIC-2); the licence statement made for v0.1.1 (D-LIC-2) must be re-checked against the release tag that replaces this pin.",
-      "unreleased": "redevops-connectors PR #30 merge commit (1c1d01f6); replace with the release tag that carries it before any release"
+      "note": "v0.1.2 (2026-12-15) = redevops-connectors main at the PR #30 merge commit (1c1d01f6, pinned here before as an interim commit) with the version set to 0.1.2: the Stripe payout reads, QuickBooks, Shopify, Xero and HubSpot deal-to-cash adapters (#29; fixture-verified, HubSpot also verified on a developer test account) and the HubSpot user-level OAuth client (#30). The v0.1.1 tag (4358493c, v0.1.0 plus the licence files) is not an ancestor of main, hence 0.1.2. Dependencies: none (stdlib-only core). Licence: AGPL-3.0-or-later with the Commons Clause, per its own LICENSE.md (D-LIC-2), re-checked at this tag: LICENSE and LICENSE-COMMONS-CLAUSE are byte for byte the v0.1.1 files, and LICENSE.md differs only in its closing note, which no longer says the licence intent is pending confirmation by the owner; no licence change."
     },
     {
       "name": "context-runtime",
