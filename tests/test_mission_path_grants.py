@@ -137,6 +137,23 @@ def test_gateway_flow_runs_with_exactly_the_configured_grants(world):
     assert rt.repo.state(mid) is MissionState.SUCCEEDED and calls == ["ops.read"]
 
 
+def test_gateway_with_a_runtime_that_cannot_take_the_principal_and_grants_raises_and_creates_nothing(world):
+    """No fallback to create_mission(goal, constraints=...): that would drop the requester and the grants."""
+    _, _, mp = world
+    mp.setenv("AGENTIC_OS_MISSION_GRANTS_GATEWAY", "ops:read")
+    created = []
+
+    class OldRuntime:
+        registry = _registry()
+
+        def create_mission(self, goal, constraints=()):
+            created.append(goal)
+
+    with pytest.raises(TypeError):
+        MissionRuntimeAdapter(OldRuntime()).delegate("report on ops", constraints=[], principal=_gp(), arguments={})
+    assert created == []
+
+
 def test_gateway_mission_outside_its_grants_is_refused(world):
     make, calls, mp = world
     mp.setenv("AGENTIC_OS_MISSION_GRANTS_GATEWAY", "ops:read")

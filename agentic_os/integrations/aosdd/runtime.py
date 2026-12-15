@@ -300,14 +300,25 @@ class AosddMissionRuntime(MissionRuntime):
                 continue
             step = step_of(plan_d, STEP_OF[node.capability])
             row = self.svc.oplog.get(step["op_id"])
-            if not row or row["state"] != "applied":
+            prior = C.fold_compensation(self.store.for_mission(m.id)).get(node.id) or {}
+            reverify = bool(prior.get("status") == "failed" and prior.get("executed") and not prior.get("final"))
+            if not row or (row["state"] != "applied" and not reverify):
                 continue
             undo = UNDO[node.capability]
-            prior = C.fold_compensation(self.store.for_mission(m.id)).get(node.id) or {}
             from ...mission.compensation_runner import _retry_asked  # noqa: PLC0415
             if prior.get("status") in ("requested", "authorized", "executed_unverified", "compensated", "acknowledged") \
                     or (prior.get("uncertain") and not _retry_asked(self.store.for_mission(m.id), node.id)):
                 continue                      # an undo that may have been sent, or that is already recorded, is sent again only on a person's retry
+            if prior.get("final"):
+                continue                      # a refusal no retry can cure (runtime.PROBE_FINAL_RULES / UNDO_FINAL_RULES): acknowledge only
+            if reverify:
+                # the undo ran and only its read-back failed: read again under the same attempt, never undo again
+                attempt = int(prior.get("attempt") or 1)
+                key = f"{node.idempotency_key}:undo:{attempt}"
+                self._readback_uncommitted(m, node, row, {"node_id": node.id, "capability": node.capability, "undo": undo,
+                                                          "idempotency_key": key, "attempt": attempt, "reverify": True},
+                                           key, undo, prior.get("result"))
+                continue
             attempt = int(prior.get("attempts") or 0) + 1
             key = f"{node.idempotency_key}:undo:{attempt}"
             base = {"node_id": node.id, "capability": node.capability, "undo": undo, "idempotency_key": key, "attempt": attempt}
@@ -318,7 +329,9 @@ class AosddMissionRuntime(MissionRuntime):
             decision, _basis = (refusal, None) if refusal is not None else self._compensation_authority(m, node, authorizer)
             if not decision.allowed:
                 if not any(e.type == C.EV_DENIED and e.payload.get("node_id") == node.id for e in self.store.for_mission(m.id)):
-                    self.store.append(C.EV_DENIED, m.id, {"node_id": node.id, "capability": node.capability, "undo": undo, "rule": decision.rule, "reason": decision.reason,
+                    from agentic_os.mission.runtime import UNDO_FINAL_RULES  # noqa: PLC0415
+                    final = {"final": refusal.rule} if refusal is not None and refusal.rule in UNDO_FINAL_RULES else {}
+                    self.store.append(C.EV_DENIED, m.id, {**final, "node_id": node.id, "capability": node.capability, "undo": undo, "rule": decision.rule, "reason": decision.reason,
                                                           "phase": "compensate", "effect_remains": True, "envelope_digest": decision.envelope_digest, "uncommitted": True})
                 continue
             claim = SendClaim(self)
@@ -369,18 +382,24 @@ class AosddMissionRuntime(MissionRuntime):
                 (self.authority.unknown if failed else self.authority.settle)(lease_id)
             if failed:
                 return
-            from types import SimpleNamespace  # noqa: PLC0415
-            refusal = self._probe_refusal(m, SimpleNamespace(id=node.id, capability=node.capability), VERIFY[node.capability], "verify")
-            if refusal is not None:                           # the base's read-back check: recorded, and never read as verified
-                self.store.append(C.EV_FAILED, m.id, {**base, "reason": f"verification_failed: verify '{VERIFY[node.capability]}' refused "
-                                                                     f"({refusal.rule}): {refusal.reason}", "result": None})
-                return
-            ver = self.client.invoke(node.operator, VERIFY[node.capability], {"result": row["result"], "_mission": m.id}, key + ":verify")
-            if ver.get("verified") is True:
-                self.store.append(C.EV_VERIFIED, m.id, {**base, "method": "readback"})
-                self.store.append("NodeCompensated", m.id, {"node_id": node.id, "undo": undo, "result": out, "verification": "readback"})
-            else:
-                self.store.append(C.EV_FAILED, m.id, {**base, "reason": "verification_failed: the read-back did not show the effect gone", "result": ver})
+            self._readback_uncommitted(m, node, row, base, key, undo, out)
+
+    def _readback_uncommitted(self, m, node, row, base, key, undo, out) -> None:
+        """The verify read-back of an uncommitted effect's undo, through the base's read-back check (``_probe_refusal``)."""
+        from types import SimpleNamespace  # noqa: PLC0415
+        refusal = self._probe_refusal(m, SimpleNamespace(id=node.id, capability=node.capability), VERIFY[node.capability], "verify")
+        if refusal is not None:                           # the base's read-back check: recorded, and never read as verified
+            from agentic_os.mission.runtime import PROBE_FINAL_RULES  # noqa: PLC0415
+            self.store.append(C.EV_FAILED, m.id, {**base, "reason": f"verification_failed: verify '{VERIFY[node.capability]}' refused "
+                                                                 f"({refusal.rule}): {refusal.reason}", "result": None,
+                                                  **({"final": refusal.rule} if refusal.rule in PROBE_FINAL_RULES else {})})
+            return
+        ver = self.client.invoke(node.operator, VERIFY[node.capability], {"result": row["result"], "_mission": m.id}, key + ":verify")
+        if ver.get("verified") is True:
+            self.store.append(C.EV_VERIFIED, m.id, {**base, "method": "readback"})
+            self.store.append("NodeCompensated", m.id, {"node_id": node.id, "undo": undo, "result": out, "verification": "readback"})
+        else:
+            self.store.append(C.EV_FAILED, m.id, {**base, "reason": "verification_failed: the read-back did not show the effect gone", "result": ver})
 
 
 # ---------------------------------------------------------------------------------------------------------------- operator facade

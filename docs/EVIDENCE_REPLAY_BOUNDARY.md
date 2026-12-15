@@ -283,7 +283,7 @@ approvers. Everything keys off `evidence.<scope>.<action>`, so no data migration
   network denial; DuckDB's own switches, the empty environment and the container hardening remain. Verified only on macOS here.
 * The parent reads artifacts into memory (size-capped); very large ledgers need a cap/streaming policy (`max_input_rows`).
 * Resume/re-execute across a restart loses the executor's in-memory idempotency cache; idempotency must be provided by the tool.
-* `mission/api.py` still defaults `policy_refs` to `["*"]` and the control plane is open by default (track 1 D-2): separate fixes.
+* `mission/api.py` requires explicit `policy_refs` for the admin credential (no default, no `*`; see [Mission grants](MISSION_EXECUTION.md#mission-grants)); the control plane is still open by default (track 1 D-2): a separate fix.
 * The old approvals without binding are never honoured on replay (by design); a deployment replaying very old logs will see
   re-gating.
 * Timing: unknown-scope and unauthorized refusals take the same code path, but no timing-equalisation test was run.

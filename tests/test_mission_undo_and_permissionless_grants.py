@@ -422,7 +422,7 @@ def _wide_world():
     rt = MissionRuntime(reg, Executor(InMemoryOperatorClient(h)), store=EventStore(), planner=_Parallel(), max_concurrency=4)
     m = rt.create_mission("g", policy_refs=["r:read", "w:read"])
     real = rt._recorded_grants          # the live mission holds a grant its log does not: only the log authorises
-    rt._recorded_grants = lambda mid: [g for g in (real(mid) or []) if g != "w:read"]
+    rt._recorded_grants = lambda mid, events=None: [g for g in (real(mid, events) or []) if g != "w:read"]
     return rt, m, calls
 
 
@@ -612,3 +612,264 @@ def test_an_unregistered_read_back_or_one_without_a_recorded_dispatch_is_refused
     assert _probe(rt, m, "bill.charge", "bill.audit") is None
     assert [e.payload["rule"] for e in rt.store.for_mission(m.id) if e.type == "ExecutionAuthorityRefused" and e.payload["phase"] == "verify"] \
         == ["probe_unregistered", "undo_grants_unrecorded", "grant_denied"]
+
+
+# ─── follow-ups: a refused read-back no retry can cure, approval-gated read-backs, snapshot shape, unregistered undo ─────────
+def _refused_verify_mission(extra=None, grants=("billing:write", "billing:review"), audit_side_effecting=False):
+    rt, calls = _audit_world(extra or {"verify": "bill.audit"}, audit_side_effecting=audit_side_effecting)
+    m = rt.create_mission("g", policy_refs=list(grants), failure_policy=OPT_IN)
+    rt.run(m.id)
+    rt.change_policy(m.id, actor="owner", reason="r", revoke=["billing:write"], retroactive=True)
+    return rt, m, calls
+
+
+def test_a_read_back_refused_under_the_dispatch_grants_offers_only_acknowledge_and_a_retry_is_refused():
+    from agentic_os.mission.compensation_runner import InterventionError, attention_items
+    rt, m, calls = _refused_verify_mission()
+    assert calls == ["charge", "refund"]
+    [item] = [i for i in attention_items(rt, m.id) if i["kind"] == "compensation_failed"]
+    assert item["decisions"] == ["acknowledge"]                          # nothing a retry can change
+    with pytest.raises(InterventionError, match=r"cannot be retried: its read-back was refused \(grant_denied\)"):
+        rt.compensation_intervention(m.id, "retry", actor="alice", node_id=item["node_id"])
+    with pytest.raises(InterventionError, match="acknowledge it instead"):
+        rt.compensation_intervention(m.id, "retry", actor="alice")
+    requested = [e for e in rt.store.for_mission(m.id) if e.type == "CompensationRequested"]
+    rt._run_compensation(m, rt._plans[m.id], None)                       # the saga run again does not re-send the undo either
+    from agentic_os.mission.compensation_policy import FailurePolicy
+    from agentic_os.mission.compensation_runner import _compensate_node
+    node = rt._plans[m.id].graph.by_id(item["node_id"])                  # nor does the undo path itself, whoever reaches it
+    _compensate_node(rt, m, node, FailurePolicy.COMPENSATE_DECLARED, set())
+    assert calls == ["charge", "refund"]
+    assert [e for e in rt.store.for_mission(m.id) if e.type == "CompensationRequested"] == requested     # no new attempt
+    assert not [e for e in rt.store.for_mission(m.id) if e.type == "CompensationRetryRequested"]
+    rt.compensation_intervention(m.id, "acknowledge", actor="alice", reason="refund checked by hand")
+    assert not [i for i in attention_items(rt, m.id) if i["kind"] == "compensation_failed"]
+
+
+def test_a_refused_preconditions_read_back_under_the_dispatch_grants_offers_only_acknowledge():
+    from agentic_os.mission.compensation_runner import InterventionError, attention_items
+    rt, m, calls = _refused_verify_mission({"preconditions": "bill.audit"})
+    [item] = [i for i in attention_items(rt, m.id) if i["kind"] == "compensation_skipped"]
+    assert item["decisions"] == ["acknowledge"] and calls == ["charge"]
+    with pytest.raises(InterventionError, match=r"\(grant_denied\)"):
+        rt.compensation_intervention(m.id, "retry", actor="alice", node_id=item["node_id"])
+    assert calls == ["charge"]
+
+
+def test_a_read_back_refused_for_its_registration_may_still_be_retried():
+    """probe_not_read_only depends on the registry, which a deployment can change: a retry stays on offer."""
+    from agentic_os.mission.compensation_runner import attention_items
+    rt, m, calls = _refused_verify_mission(grants=("billing:write", "billing:review", "billing:audit"), audit_side_effecting=True)
+    [item] = [i for i in attention_items(rt, m.id) if i["kind"] == "compensation_failed"]
+    assert "probe_not_read_only" in item["why"] and "retry_compensation" in item["decisions"]
+
+
+@pytest.mark.parametrize("how", ["registered", "constraint_cap", "constraint_all"])
+def test_a_read_back_that_needs_approval_is_refused_never_run_unapproved(how):
+    rt, calls = _audit_world({"verify": "bill.audit"})
+    if how == "registered":
+        rt.registry.get("bill.audit").approval_required = True
+    constraints = {"registered": [], "constraint_cap": ["approval:cap:bill.audit"], "constraint_all": []}[how]
+    m = rt.create_mission("g", policy_refs=["billing:write", "billing:review", "billing:audit"], failure_policy=OPT_IN,
+                          constraints=constraints)
+    rt.run(m.id)
+    if how == "constraint_all":                                  # the forward steps ran under the gate; only the read-back is judged here
+        m.constraints = ["approval:all"]
+    rt.change_policy(m.id, actor="owner", reason="r", revoke=["billing:write"], retroactive=True)
+    assert "audit" not in calls
+    assert _refusals(rt, m.id, "verify")[0]["rule"] == "probe_requires_approval"
+    assert "NodeCompensated" not in [e.type for e in rt.store.for_mission(m.id)]
+
+
+def test_a_read_back_the_mission_policy_denies_is_refused():
+    from agentic_os.mission.policy import Effect, MissionPolicy, PolicyRule
+    rt, calls = _audit_world({"verify": "bill.audit"})
+    m = rt.create_mission("g", policy_refs=["billing:write", "billing:review", "billing:audit"], failure_policy=OPT_IN)
+    rt.run(m.id)
+    m.policy = MissionPolicy(id="p", rules=(PolicyRule("no_audit", Effect.DENY, "cap:bill.audit"),))
+    rt.change_policy(m.id, actor="owner", reason="r", revoke=["billing:write"], retroactive=True)
+    assert "audit" not in calls and _refusals(rt, m.id, "verify")[0]["rule"] == "probe_denied_by_policy"
+
+
+def test_a_permissionless_read_only_read_back_needs_its_capability_scope():
+    """Upgrade note: a read-back that declares no permission requires capability:<name> like any other capability."""
+    def world():
+        rt, calls = _audit_world({"verify": "bill.audit"})
+        rt.registry.get("bill.audit").permissions = []
+        return rt, calls
+    rt, calls = world()
+    m = rt.create_mission("g", policy_refs=["billing:write", "billing:review"], failure_policy=OPT_IN)
+    rt.run(m.id)
+    rt.change_policy(m.id, actor="owner", reason="r", revoke=["billing:write"], retroactive=True)
+    assert "audit" not in calls and _refusals(rt, m.id, "verify")[0]["rule"] == "grant_denied"
+    rt, calls = world()
+    m = rt.create_mission("g", policy_refs=["billing:write", "billing:review", "capability:bill.audit"], failure_policy=OPT_IN)
+    rt.run(m.id)
+    rt.change_policy(m.id, actor="owner", reason="r", revoke=["billing:write"], retroactive=True)
+    assert calls[-1] == "audit" and not _refusals(rt, m.id, "verify")
+
+
+@pytest.mark.parametrize("grants,why,read", [
+    (5, "undo_grants_malformed", None), (None, "undo_grants_malformed", None), ("billing:write", "undo_grants_malformed", None),
+    ({"billing:write": True}, "undo_grants_malformed", None), (["billing:write", ""], "undo_grants_malformed", None),
+    (["billing:write", 7], "undo_grants_malformed", None),
+    (["billing:write", "billing:write"], "", ["billing:write"]),             # a repeat is read once: it widens nothing
+    (["billing:write"], "", ["billing:write"]),
+])
+def test_a_dispatch_snapshot_must_be_a_list_of_names_and_a_repeat_is_read_once(grants, why, read):
+    rt, _ = _audit_world({})
+    m = rt.create_mission("g", policy_refs=["billing:write", "billing:review"])
+    rt.store.append("NodeDispatched", m.id, {"node_id": "n9", "capability": "bill.charge", "grants": grants})
+    assert rt._grants_at_dispatch(m.id, "n9") == (read, why)
+
+
+def test_an_undo_runs_under_a_snapshot_an_earlier_kernel_wrote_with_a_repeated_grant():
+    """Kernels up to 0.8.3 could copy a repeated recorded grant into the dispatch snapshot; a mission in flight across the
+    upgrade still has its undo."""
+    rt, calls = _audit_world({})
+    real = rt.store.append
+
+    def append(kind, mid, payload, *a, **kw):
+        if kind == "NodeDispatched":
+            payload = {**payload, "grants": ["billing:write", "billing:write", "billing:review"]}
+        return real(kind, mid, payload, *a, **kw)
+    rt.store.append = append
+    m = rt.create_mission("g", policy_refs=["billing:write", "billing:review"], failure_policy=OPT_IN)
+    rt.run(m.id)
+    rt.store.append = real
+    rt.change_policy(m.id, actor="owner", reason="r", revoke=["billing:write"], retroactive=True)
+    assert calls == ["charge", "refund"]
+    assert not [e for e in rt.store.for_mission(m.id) if e.type == "ExecutionAuthorityRefused"]
+
+
+def test_the_runtime_records_each_grant_once_in_a_snapshot():
+    rt, _ = _audit_world({})
+    m = rt.create_mission("g", policy_refs=["billing:write", "billing:review"])
+    rt._recorded_grants = lambda mid, events=None: ["billing:write", "billing:review", "billing:write"]
+    assert rt._grants_in_force(m) == ["billing:write", "billing:review"]
+
+
+def test_an_undo_naming_no_registered_capability_is_refused_and_recorded():
+    from types import SimpleNamespace
+    rt, _ = _audit_world({})
+    m = rt.create_mission("g", policy_refs=["billing:write", "billing:review"])
+    res = rt._undo_refusal(m, SimpleNamespace(id="n1", capability="bill.charge", undo="bill.ghost"))
+    assert res.rule == "undo_unregistered"
+    assert [e.payload["rule"] for e in rt.store.for_mission(m.id) if e.type == "ExecutionAuthorityRefused"] == ["undo_unregistered"]
+
+
+def test_the_binding_is_read_from_the_log_when_the_live_mission_was_altered():
+    from types import SimpleNamespace
+    rt, _ = _bound_world()
+    m = rt.create_mission("research", policy_refs=["r:read", "capability:y.blast_email"], selected_capability="r.research",
+                          bind_selected=True)
+    m.bind_selected, m.selected_capability = False, ""                 # the live object no longer says it is bound
+    res = rt._grant_refusal(m, SimpleNamespace(id="n", capability="r.other", produces=""))
+    assert res is not None and res.rule == "capability_not_allowed"
+
+
+def test_a_read_back_gated_by_an_approval_constraint_is_refused_even_with_a_mission_policy():
+    """The read-back gate is the forward gate's decision: the approval: constraints are read whether or not a MissionPolicy is set."""
+    from agentic_os.mission.policy import Effect, MissionPolicy, PolicyRule
+    rt, calls = _audit_world({"verify": "bill.audit"})
+    m = rt.create_mission("g", policy_refs=["billing:write", "billing:review", "billing:audit"], failure_policy=OPT_IN,
+                          policy=MissionPolicy(id="p", rules=(PolicyRule("unrelated", Effect.REQUIRE_APPROVAL, "cap:bill.other"),)),
+                          constraints=["approval:cap:bill.audit"])
+    rt.run(m.id)
+    rt.change_policy(m.id, actor="owner", reason="r", revoke=["billing:write"], retroactive=True)
+    assert "audit" not in calls and _refusals(rt, m.id, "verify")[0]["rule"] == "probe_requires_approval"
+
+
+def _restartable(store, calls, *, side_effecting, comp):
+    from agentic_os.mission.executor import Executor, InMemoryOperatorClient
+    reg = CapabilityRegistry()
+    reg.register(CapabilityManifest("bill", [
+        CapabilitySpec("bill.charge", "bill", provides=["charged"], permissions=["billing:write"], side_effecting=True,
+                       compensation={"supported": True, "capability": "bill.refund", **comp}),
+        CapabilitySpec("bill.refund", "bill", permissions=["billing:write"], side_effecting=True),
+        CapabilitySpec("bill.audit", "bill", permissions=["billing:audit"], side_effecting=side_effecting),
+        CapabilitySpec("bill.review", "bill", provides=["reviewed"], permissions=["billing:review"], approval_required=True),
+    ]))
+    h = {"bill.charge": lambda i: (calls.append("charge"), {"charged": True})[1],
+         "bill.refund": lambda i: (calls.append("refund"), {"undone": True})[1],
+         "bill.audit": lambda i: (calls.append("audit"), {"verified": True, "holds": True, "observed": {"refunded": True}})[1],
+         "bill.review": lambda i: (calls.append("review"), {"reviewed": True})[1]}
+    return MissionRuntime(reg, Executor(InMemoryOperatorClient(h)), store=store, planner=_Plan2())
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_a_retry_after_the_undo_executed_runs_only_the_read_back_never_the_undo_again(restart, tmp_path):
+    """The verify read-back was refused for its registration (it declared a side effect); the deployment fixes the registration
+    and a person retries. The undo already ran (CompensationExecuted): only the read-back runs again."""
+    from agentic_os.mission.compensation_runner import attention_items
+    from tests._service_resume import rehydrate_authorized
+    path, calls = str(tmp_path / "ev.jsonl"), []
+    rt = _restartable(EventStore(path), calls, side_effecting=True, comp={"verify": "bill.audit"})
+    m = rt.create_mission("g", policy_refs=["billing:write", "billing:review", "billing:audit"], failure_policy=OPT_IN)
+    rt.run(m.id)
+    rt.change_policy(m.id, actor="owner", reason="r", revoke=["billing:write"], retroactive=True)
+    assert calls == ["charge", "refund"]
+    if restart:                                                    # a new process, with the registration fixed
+        rt = _restartable(EventStore(path), calls, side_effecting=False, comp={"verify": "bill.audit"})
+        rehydrate_authorized(rt, m.id)
+    else:
+        rt.registry.get("bill.audit").side_effecting = False
+    [item] = [i for i in attention_items(rt, m.id) if i["kind"] == "compensation_failed"]
+    assert "probe_not_read_only" in item["why"] and "retry_compensation" in item["decisions"]
+    rt.compensation_intervention(m.id, "retry", actor="alice", node_id=item["node_id"])
+    assert calls == ["charge", "refund", "audit"]                  # exactly one refund
+    evs = list(rt.store.for_mission(m.id))
+    assert [e.payload["attempt"] for e in evs if e.type == "CompensationExecuted"] == [1]
+    assert "NodeCompensated" in [e.type for e in evs]
+
+
+def test_a_retry_of_a_skipped_compensation_runs_the_preconditions_then_the_undo_once():
+    """A skipped compensation never ran its undo, so a retry runs the preconditions read-back and then the undo, once."""
+    from agentic_os.mission.compensation_runner import attention_items
+    calls = []
+    rt = _restartable(EventStore(), calls, side_effecting=True, comp={"preconditions": "bill.audit"})
+    m = rt.create_mission("g", policy_refs=["billing:write", "billing:review", "billing:audit"], failure_policy=OPT_IN)
+    rt.run(m.id)
+    rt.change_policy(m.id, actor="owner", reason="r", revoke=["billing:write"], retroactive=True)
+    assert calls == ["charge"]
+    rt.registry.get("bill.audit").side_effecting = False
+    [item] = [i for i in attention_items(rt, m.id) if i["kind"] == "compensation_skipped"]
+    rt.compensation_intervention(m.id, "retry", actor="alice", node_id=item["node_id"])
+    assert calls == ["charge", "audit", "refund"]
+
+
+def test_an_undo_refused_under_its_dispatch_snapshot_offers_only_acknowledge_and_records_nothing_again():
+    from agentic_os.mission.compensation_runner import InterventionError, attention_items
+    rt, calls = _audit_world({})
+    m = rt.create_mission("g", policy_refs=["billing:write", "billing:review"], failure_policy=OPT_IN)
+    rt.run(m.id)
+    rt._grants_at_dispatch = lambda mid, nid: (None, "undo_grants_unrecorded")    # a step dispatched before grant snapshots
+    rt.change_policy(m.id, actor="owner", reason="r", revoke=["billing:write"], retroactive=True)
+    assert calls == ["charge"]
+    [item] = [i for i in attention_items(rt, m.id) if i["kind"] == "compensation_denied"]
+    assert item["decisions"] == ["acknowledge"]
+    refusals = lambda: [e for e in rt.store.for_mission(m.id) if e.type in ("ExecutionAuthorityRefused", "CompensationDenied")]  # noqa: E731
+    before = refusals()
+    with pytest.raises(InterventionError, match=r"its undo was refused \(undo_grants_unrecorded\)"):
+        rt.compensation_intervention(m.id, "retry", actor="alice", node_id=item["node_id"])
+    rt._run_compensation(m, rt._plans[m.id], None)
+    assert refusals() == before and calls == ["charge"]
+
+
+def test_an_unregistered_undo_offers_only_acknowledge():
+    from agentic_os.mission.compensation_runner import attention_items
+    calls = []
+    reg = CapabilityRegistry()
+    reg.register(CapabilityManifest("bill", [
+        CapabilitySpec("bill.charge", "bill", provides=["charged"], permissions=["billing:write"], side_effecting=True, undo="bill.ghost"),
+        CapabilitySpec("bill.review", "bill", provides=["reviewed"], permissions=["billing:review"], approval_required=True),
+    ]))
+    from agentic_os.mission.executor import Executor, InMemoryOperatorClient
+    rt = MissionRuntime(reg, Executor(InMemoryOperatorClient({"bill.charge": lambda i: calls.append("charge") or {"charged": True},
+                                                              "bill.review": lambda i: {"reviewed": True}})),
+                        store=EventStore(), planner=_Plan2())
+    m = rt.create_mission("g", policy_refs=["billing:write", "billing:review"], failure_policy=OPT_IN)
+    rt.run(m.id)
+    rt.change_policy(m.id, actor="owner", reason="r", revoke=["billing:write"], retroactive=True)
+    [item] = [i for i in attention_items(rt, m.id) if i["kind"] == "compensation_denied"]
+    assert "undo_unregistered" in item["why"] and item["decisions"] == ["acknowledge"]

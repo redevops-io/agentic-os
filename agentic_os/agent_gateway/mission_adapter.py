@@ -9,6 +9,11 @@ through the runtime, not of gateway logic.
 Duck-typed on purpose: it accepts any object exposing ``create_mission`` / ``run`` / ``missions`` /
 ``inbox`` / ``explain`` / ``suspend`` / ``resume`` (the real :class:`MissionRuntime`, or a test
 double), so this module needs no import of the runtime and its heavy dependencies.
+
+``create_mission`` must accept ``constraints``, ``policy_refs``, ``allowed_capabilities``, ``principal`` and
+``inputs`` as keyword arguments, as :class:`MissionRuntime` does. There is no fallback for a runtime that does not:
+retrying without ``principal`` and the grants would create a mission that records no requester and runs under no
+authority, so the ``TypeError`` reaches the caller and nothing is created.
 """
 from __future__ import annotations
 
@@ -35,10 +40,9 @@ class MissionRuntimeAdapter:
     def delegate(self, goal: str, *, constraints, principal: GatewayPrincipal,
                  arguments: dict) -> MissionDelegation:
         # Thread the delegating principal and the handed-in arguments onto the mission instead of
-        # dropping them: the mission now records WHO asked (authorization + audit) and carries the
-        # structured inputs for its nodes, not just the goal string. create_mission ignores unknown
-        # kwargs gracefully only if it accepts them, so pass them positionally-safe via try for older
-        # runtimes.
+        # dropping them: the mission records WHO asked (authorization + audit) and carries the
+        # structured inputs for its nodes, not just the goal string. A runtime whose create_mission does not take
+        # these keywords raises TypeError here (see the module docstring): there is deliberately no retry without them.
         # The mission's grants come from the deployment (AGENTIC_OS_MISSION_GRANTS_GATEWAY), never from the request: the
         # delegating agent's arguments are inputs, not authority. Unset or invalid, the delegation is refused before
         # anything is recorded (MissionGrantsNotConfigured; the caller sees the code mission_grants_not_configured).

@@ -100,14 +100,17 @@ whose forward path failed ends in `FAILED` if nothing is left behind (no compens
 and in `COMPENSATION_FAILED` if any compensating action failed, was refused or failed verification.
 `run()` never re-runs a `COMPENSATION_FAILED` mission. Interventions go through `POST
 /missions/{mid}/compensation/{retry|approve|acknowledge|verify_manually}` (section 6) -> the guarded
-`MissionRuntime.compensation_intervention` (there is no public `retry_compensation`).
+`MissionRuntime.compensation_intervention` (there is no public `retry_compensation`). A retry after the undo executed
+(`CompensationExecuted`) and only its read-back failed runs the read-back again under the same attempt and never sends the
+undo a second time; a failure or denial marked `final` cannot be retried, only acknowledged (see
+docs/MISSION_EXECUTION.md, compensation read-backs).
 
 Per node, append-only (each payload carries `node_id`, `capability`, `undo`, `idempotency_key` = `{key}:undo`):
 
 | Event | Extra payload |
 |---|---|
 | `CompensationRequested` | `attempt`, `policy`, `reversibility` (idempotency key is `{key}:undo:{attempt}`) |
-| `CompensationUndeclaredTarget` | warning: the declared undo is not a registered capability (it never receives the marker) |
+| `CompensationUndeclaredTarget` | warning: the declared undo is not a registered capability (it is never invoked; the refusal is `undo_unregistered`) |
 | `CompensationApprovalRequired` | parked: `inputs_sha256`, `undo_inputs` (exact inputs shown to the approver) |
 | `CompensationApproved` | `approver`, `reason`, `attempt`, `undo`, `inputs_sha256`, `at`, `exp` |
 | `CompensationAcknowledged` | `actor`, `reason`, `at` (a human accepts that the forward effect remains) |
@@ -151,7 +154,8 @@ with `_node = {node}:undo` so a signed token is bound to the compensation, never
   marker `own_approval: true`. An approval is single-attempt: a retry needs a new approval.
 * An undo that is not the registry's declaration is refused at **plan time** (`MissionBlocked{reason:
   compensation_undeclared}`) and again at run time (`undo_not_registered`). An undo that names a capability nobody
-  registered ("dangling") gets a `CompensationUndeclaredTarget` warning and is never invoked with the marker; after
+  registered ("dangling") gets a `CompensationUndeclaredTarget` warning and is never invoked: the runner refuses it
+  (`undo_unregistered`, recorded as `ExecutionAuthorityRefused` and `CompensationDenied`) and leaves it to a person; after
   the sunset date **2027-01-01** (`STRICT_UNDO_SUNSET`; env `AGENTIC_OS_STRICT_UNDO_TARGETS=1/0` overrides) such a
   plan is refused at plan time. Kernel fleets still declaring dangling undos (`content.retract`,
   `crm.retract_opportunity`, `crm.delete_activity`, `revenue.retract_followup`) sit on a shrink-only allowlist.
