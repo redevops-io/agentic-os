@@ -39,7 +39,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Bootstrap the combined install (the documented command)
         working-directory: deploy/combined
         run: ./bootstrap.sh
@@ -56,7 +56,7 @@ jobs:
           tail -c 200000 /tmp/evidence/*.log || true
       - name: Upload the evidence
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: combined-install-evidence
           path: /tmp/evidence/
@@ -73,7 +73,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Bootstrap the standalone Edge Sentinel install (the documented command, no other product present)
         working-directory: deploy/standalone/edge-sentinel
         run: ./bootstrap.sh
@@ -99,7 +99,7 @@ jobs:
           tail -c 200000 /tmp/evidence-standalone/*.log || true
       - name: Upload the evidence
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: standalone-edge-sentinel-evidence
           path: /tmp/evidence-standalone/
