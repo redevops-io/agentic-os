@@ -134,7 +134,10 @@ Checks: `cargo test sidecar_env` (canary variables planted in the parent, and a 
   channel. `img-src data:` is only the empty `data:,` favicon. Tauri appends the hash of `app.js` to
   `script-src` at run time. The webview never loads the control plane's origin (the browser does).
 - **Least privilege.** `capabilities/default.json` lists only `allow-<command>` for the app's own commands
-  (generated from `APP_COMMANDS` in `build.rs`); no `core:*`, shell, fs, http, opener or other plugin permission.
+  (generated from `APP_COMMANDS` and `DEFAULT_ONLY_COMMANDS` in `build.rs`); no `core:*`, shell, fs, http, opener or other plugin permission.
+  The Mac App Store flavour (`cargo build --features mas`, or `cargo tauri build --config tauri.mas.conf.json`) compiles
+  `capabilities-mas/mas.json` instead: no Docker or compose command, the connected-client Apps view, and LaunchServices
+  to open the browser (`docs/release/MAC_APP_STORE.md` section 10).
   `src/guard.rs` is a navigation guard: the webview can only be at the app's own origin
   (`tauri://localhost`, `http(s)://tauri.localhost`, `about:blank`); anything else (including `127.0.0.1`) is cancelled.
 - **Remove container data** (advanced section) needs two clicks: the webview has no native dialogs (confirm/alert/prompt are

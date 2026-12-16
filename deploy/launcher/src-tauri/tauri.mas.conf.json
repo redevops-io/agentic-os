@@ -1,0 +1,11 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "identifier": "io.redevops.agentic-apps.r0prime.mas",
+  "build": {
+    "features": ["mas"]
+  },
+  "bundle": {
+    "targets": ["app"],
+    "longDescription": "ReDevOps runs your business apps as one governed agentic system: the control plane runs on your Mac, connects to the apps you already run (on this Mac or hosted), runs missions across them and asks you to approve the consequential steps. Bring your own model, hosted or local."
+  }
+}

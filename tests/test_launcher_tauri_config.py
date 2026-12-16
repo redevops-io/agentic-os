@@ -57,12 +57,11 @@ def test_with_global_tauri_key_is_the_documented_camelcase_app_property():
 def test_every_command_the_ui_invokes_is_registered_in_the_rust_handler():
     html = "\n".join(p.read_text(encoding="utf-8") for p in _ui_sources())
     used = set(re.findall(r'(?:invoke|run)\(\s*"([a-z_]+)"', html))
-    assert {"device_report", "start_native", "stop_native", "docker_available", "about_info", "about_text"} <= used
-    rs = MAIN_RS.read_text(encoding="utf-8")
-    handler = re.search(r"generate_handler!\[(.*?)\]", rs, re.S).group(1)
-    registered = set(re.findall(r"[a-z_]+", handler))
-    assert used <= registered, f"UI invokes unregistered commands: {used - registered}"
-    rs_all = rs + "\n" + (LAUNCHER / "src-tauri" / "src" / "about.rs").read_text(encoding="utf-8")
+    assert {"device_report", "start_native", "stop_native", "docker_available", "about_info", "about_text", "flavour"} <= used
+    assert {"linked_apps_list", "linked_apps_set_url", "linked_apps_status", "linked_app_open"} <= used
+    default, mas = _handler_commands("default"), _handler_commands("mas")
+    assert used <= set(default) | set(mas), f"UI invokes unregistered commands: {used - set(default) - set(mas)}"
+    rs_all = "\n".join(p.read_text(encoding="utf-8") for p in sorted((LAUNCHER / "src-tauri" / "src").glob("*.rs")))
     for name in used:
         assert re.search(rf"#\[tauri::command\]\s*(?:pub\s+)?(?:async\s+)?fn {name}\b", rs_all), name
 
@@ -75,10 +74,34 @@ EXPECTED_CSP = (
 )
 
 
-def _handler_commands() -> list[str]:
+MAS_CFG = '#[cfg(feature = "mas")]'
+NOT_MAS_CFG = '#[cfg(not(feature = "mas"))]'
+
+
+def _handler_entries() -> list[tuple[str, str | None]]:
+    """(command, cfg) for every entry of the one `generate_handler!` list; cfg is "mas", "default" or None (both flavours)."""
     rs = MAIN_RS.read_text(encoding="utf-8")
-    body = re.search(r"generate_handler!\[(.*?)\]", rs, re.S).group(1)
-    return [c.strip().split("::")[-1] for c in body.split(",") if c.strip()]
+    assert rs.count("generate_handler![") == 1
+    body = re.search(r"generate_handler!\[(.*?)\]\)", rs, re.S).group(1)
+    out = []
+    for item in (c.strip() for c in body.split(",")):
+        if not item:
+            continue
+        lines = [ln.strip() for ln in item.splitlines() if ln.strip()]
+        attrs, name = lines[:-1], lines[-1]
+        assert all(a in (MAS_CFG, NOT_MAS_CFG) for a in attrs) and len(attrs) <= 1, item
+        out.append((name.split("::")[-1], {MAS_CFG: "mas", NOT_MAS_CFG: "default"}.get(attrs[0]) if attrs else None))
+    return out
+
+
+def _handler_commands(flavour: str = "default") -> list[str]:
+    """The commands compiled into one flavour's handler."""
+    return [c for c, f in _handler_entries() if f in (None, flavour)]
+
+
+def _build_rs_list(name: str) -> list[str]:
+    build_rs = (SRC / "build.rs").read_text(encoding="utf-8")
+    return re.findall(r'"([a-z_]+)",', re.search(rf"{name}: &\[&str\] = &\[(.*?)\];", build_rs, re.S).group(1))
 
 
 def test_the_csp_is_the_exact_restrictive_policy():
@@ -138,13 +161,141 @@ def test_capability_grants_exactly_the_apps_own_commands_and_nothing_else():
     perms = cap["permissions"]
     assert all(isinstance(p, str) for p in perms), "no scoped (object) permission"
     assert not [p for p in perms if ":" in p or not p.startswith("allow-")], perms
-    commands = _handler_commands()
+    commands = _handler_commands("default")
     assert sorted(perms) == sorted("allow-" + c.replace("_", "-") for c in commands)
-    # the generated per-command permissions come from build.rs; that list must equal the handler list
-    build_rs = (SRC / "build.rs").read_text(encoding="utf-8")
-    listed = re.findall(r'"([a-z_]+)",', re.search(r"APP_COMMANDS: &\[&str\] = &\[(.*?)\];", build_rs, re.S).group(1))
+    # the generated per-command permissions come from build.rs; for the default flavour that is APP_COMMANDS +
+    # DEFAULT_ONLY_COMMANDS, which must equal the default handler list
+    listed = _build_rs_list("APP_COMMANDS") + _build_rs_list("DEFAULT_ONLY_COMMANDS")
     assert sorted(listed) == sorted(commands)
-    assert "app_manifest(" in build_rs and ".commands(APP_COMMANDS)" in build_rs
+    build_rs = (SRC / "build.rs").read_text(encoding="utf-8")
+    assert "app_manifest(" in build_rs and ".commands(commands)" in build_rs
+
+
+# --------------------------------------------------------------------------- the Mac App Store flavour (cargo feature `mas`)
+DOCKER_WORDS = ("docker", "compose", "install", "purge")
+
+
+def test_the_two_flavours_keep_build_rs_the_handler_and_their_capabilities_in_sync():
+    shared, default_only, mas_only = _build_rs_list("APP_COMMANDS"), _build_rs_list("DEFAULT_ONLY_COMMANDS"), _build_rs_list("MAS_ONLY_COMMANDS")
+    assert not set(shared) & set(default_only) and not set(shared) & set(mas_only) and not set(default_only) & set(mas_only)
+    entries = _handler_entries()
+    assert len(entries) == len({c for c, _ in entries}), "a command is listed twice"
+    assert sorted(c for c, f in entries if f is None) == sorted(shared), "ungated handler entries = APP_COMMANDS"
+    assert sorted(c for c, f in entries if f == "default") == sorted(default_only)
+    assert sorted(c for c, f in entries if f == "mas") == sorted(mas_only)
+    assert "flavour" in shared
+    # the mas capability: its own directory (tauri-build reads capabilities/** for the default flavour only), granting
+    # exactly the mas handler list
+    assert sorted(p.name for p in (SRC / "capabilities-mas").iterdir()) == ["mas.json"]
+    cap = json.loads((SRC / "capabilities-mas" / "mas.json").read_text(encoding="utf-8"))
+    assert cap["identifier"] == "mas" and cap["windows"] == ["main"]
+    assert "webviews" not in cap and "remote" not in cap and "platforms" not in cap
+    perms = cap["permissions"]
+    assert all(isinstance(p, str) and p.startswith("allow-") and ":" not in p for p in perms), perms
+    assert sorted(perms) == sorted("allow-" + c.replace("_", "-") for c in _handler_commands("mas"))
+    build_rs = (SRC / "build.rs").read_text(encoding="utf-8")
+    assert 'var_os("CARGO_FEATURE_MAS")' in build_rs and 'capabilities_path_pattern("./capabilities-mas/**/*")' in build_rs
+    assert "cargo:rerun-if-changed=capabilities-mas" in build_rs
+
+
+def test_the_mas_handler_and_capability_have_no_docker_compose_or_install_command():
+    mas = _handler_commands("mas")
+    perms = json.loads((SRC / "capabilities-mas" / "mas.json").read_text(encoding="utf-8"))["permissions"]
+    for word in DOCKER_WORDS:
+        assert not [c for c in mas if word in c], (word, mas)
+        assert not [p for p in perms if word in p], (word, perms)
+    assert {"docker_available", "advanced_docker_up", "advanced_docker_down", "advanced_docker_purge",
+            "list_installable_apps", "apps_status", "apply_selected_apps"} <= set(_handler_commands("default")) - set(mas)
+
+
+def _top_level_items(rs: str) -> list[str]:
+    """Split the non-test part of a Rust file into its top-level items (attributes and doc comments included), by
+    brace depth with string literals and line comments removed. Good enough for this file; a misparse fails loudly."""
+    items, cur, depth = [], [], 0
+    for line in rs.split("#[cfg(test)]\nmod tests")[0].splitlines():
+        code = re.sub(r'"(?:\\.|[^"\\])*"', '""', line)
+        code = re.sub(r"'(?:\\.|[^'\\])'", "''", code).split("//")[0]
+        if depth == 0 and not line.strip() and cur:
+            items.append("\n".join(cur))
+            cur = []
+            continue
+        cur.append(line)
+        depth += code.count("{") - code.count("}")
+        assert depth >= 0, line
+    if cur:
+        items.append("\n".join(cur))
+    assert depth == 0
+    return items
+
+
+def test_every_item_that_drives_docker_or_compose_is_compiled_out_of_the_mas_flavour():
+    rs = MAIN_RS.read_text(encoding="utf-8")
+    start, end = "// ── Advanced: Docker capability", "// ── Apps, Mac App Store flavour"
+    assert rs.count(start) == 1 and rs.count(end) == 1
+    gated_region = 0
+    for item in _top_level_items(rs):
+        code_lines = [ln for ln in item.splitlines() if ln.strip() and not ln.lstrip().startswith("//")]
+        if not code_lines:
+            continue                                                   # a comment block
+        code = "\n".join(ln.split("//")[0] for ln in code_lines)
+        first = code_lines[0].strip()
+        # the external-agents block sits inside that region of the file and belongs to both flavours
+        shared = re.search(r"^(?:#\[tauri::command\]\n)?(?:const AGENT_CLIENTS|fn agent(?:s_list|s_connect|s_disconnect|_name_ok|_id_ok)\b)", code, re.M)
+        in_region = rs.index(start) < rs.index(item) < rs.index(end) and not shared
+        names_docker = re.search(r'"docker"|compose|INSTALLABLE_APPS|APPS_REQUIRED_ENV|bundle_dir\(\)', code) and "generate_handler![" not in code
+        if in_region or names_docker:
+            assert first == NOT_MAS_CFG, f"not compiled out of the mas flavour:\n{item[:300]}"
+            gated_region += in_region
+    assert gated_region >= 20, gated_region                            # the Docker and Apps sections, item by item
+    assert f"{NOT_MAS_CFG}\nuse std::collections::HashSet;" in rs      # used by apps_status only
+    # and the mas-only code is gated the other way
+    for name in ("linked_apps_list", "linked_apps_set_url", "linked_apps_status", "linked_app_open", "open_with_launch_services", "linked_apps_dir"):
+        assert re.search(rf'#\[cfg\(feature = "mas"\)\]\n(?:#\[tauri::command\]\n)?(?:async )?fn {name}\b', rs), name
+    assert '#[cfg(any(feature = "mas", test))]\nmod linked_apps;' in rs
+    assert '#[cfg(all(feature = "mas", not(target_os = "macos")))]\ncompile_error!' in rs
+
+
+def test_the_mas_opener_writes_no_file_and_spawns_no_process():
+    """M3 / SR-01 for the mas flavour: open_ui hands the launch URL to LaunchServices (NSWorkspace openURL:); no redirect
+    file, no `open` process, no Command. The default flavour keeps the redirect file (test_launcher_lifecycle_static.py)."""
+    rs = MAIN_RS.read_text(encoding="utf-8")
+    body = rs.split("async fn open_ui")[1].split("async fn legacy_service_warning")[0]
+    mas_arm, default_arm = body.split('#[cfg(feature = "mas")]')[1].split(NOT_MAS_CFG)
+    assert "open_with_launch_services(&app, capability::launch_url(port, &base_path, &code), true)" in mas_arm
+    assert "write_redirect" not in mas_arm and "Command" not in mas_arm and "open_in_browser" not in mas_arm
+    assert "opener::write_redirect" in default_arm and "open_in_browser(&file)" in default_arm
+    helper = rs.split("fn open_with_launch_services")[1].split("\n}\n")[0]
+    assert "run_on_main_thread" in helper and "Command" not in helper
+    assert "opener::launch_services::open_launch_url(&url)" in helper
+    opener = (SRC / "src" / "opener.rs").read_text(encoding="utf-8").split("#[cfg(test)]\nmod tests")[0]
+    ls = opener.split("pub mod launch_services")[1].split("\n}\n")[0]
+    assert "NSWorkspace::sharedWorkspace().openURL(&u)" in ls
+    assert "Command" not in ls and "std::fs" not in ls and "write" not in ls
+    assert "if !super::launch_url_ok(url)" in ls
+    assert '#[cfg(all(feature = "mas", target_os = "macos"))]\npub mod launch_services' in opener
+
+
+def test_the_mas_dependencies_are_optional_macos_only_and_add_no_plugin():
+    cargo = (SRC / "Cargo.toml").read_text(encoding="utf-8")
+    assert 'mas = ["dep:block2", "dep:objc2-foundation", "dep:objc2-app-kit"]' in cargo
+    mac = cargo.split("[target.'cfg(target_os = \"macos\")'.dependencies]")[1].split("\n[")[0]
+    for crate in ("block2", "objc2-foundation", "objc2-app-kit"):
+        assert re.search(rf"^{crate} = {{ version = \"[0-9.]+\", optional = true", mac, re.M), crate
+    assert mac.count("default-features = false") == 2
+    lock = (SRC / "Cargo.lock").read_text(encoding="utf-8")
+    for crate in ("block2", "objc2-foundation", "objc2-app-kit"):
+        assert f'name = "{crate}"' in lock, f"{crate} must already be in the resolved tree"
+    assert "objc2-uniform-type-identifiers" not in lock
+
+
+def test_the_mas_config_overlay_builds_the_mas_feature_under_its_own_identifier_and_changes_no_security_setting():
+    overlay = json.loads((SRC / "tauri.mas.conf.json").read_text(encoding="utf-8"))
+    base = _conf()
+    assert overlay["identifier"] == base["identifier"] + ".mas"
+    assert overlay["build"]["features"] == ["mas"]
+    assert "app" not in overlay, "the overlay must not touch windows, CSP or security"
+    assert overlay["bundle"]["targets"] == ["app"]
+    assert "Docker" not in overlay["bundle"]["longDescription"]
 
 
 def test_no_privileged_plugin_is_a_dependency_or_is_registered():
