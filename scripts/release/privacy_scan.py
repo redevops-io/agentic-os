@@ -114,7 +114,7 @@ LICENCE_FILE_PINS, NOTICES_FILE_PINS or INSTALLER_LICENCE_PINS, and the tests, i
     context-runtime v0.7.4 (tag object a23049ee5170f0358fd4053e700244878f648059, commit 1a221f5dfacd5241650153c0901d8e5bf22b6a70).
     Its LICENSE.md, LICENSE and LICENSE-COMMONS-CLAUSE are byte for byte the v0.7.3 files (same sha256, size, offset, length and
     paragraph sha256, checked on both built wheels); nothing else in (a) changes, nor PINS_REVIEW_BY. (b) is unchanged.
-    Amendment, owner-approved <DATE> (O-0c, coordinator relay), within the existing decision, no licence change: desktop 0.1.11, build
+    Amendment, owner-approved 2026-12-15 (O-0c, coordinator relay), within the existing decision, no licence change: desktop 0.1.11, build
     commit 8cf9e4eb29f9427571108498d215b219bd32fb15 (tree f1f78b002937acf5f4a8c788a6025e3919ac93b9), built with context-runtime v0.7.4.
     (b) adds its seven notices files (five platforms and two snaps); in every one the 590 bytes at the listed offset hash to the same
     paragraph sha256; only the file hashes, sizes and offsets are new. The 0.1.10 rows stay: they still describe published files. (c) is new:
