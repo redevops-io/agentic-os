@@ -573,7 +573,8 @@ mod tests {
         let free = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port(); // bound then dropped: refused
         let s = probe(&format!("http://127.0.0.1:{free}"), Duration::from_secs(3));
         assert_eq!(s.state, "down", "{s:?}");
-        assert!(s.text.contains("nothing is listening"), "{s:?}");
+        // Windows retries a refused loopback connect for about 2 s before it reports it; the budget may end first there
+        assert!(s.text.contains("nothing is listening") || (cfg!(windows) && s.text.contains("no answer in time")), "{s:?}");
 
         let silent = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = silent.local_addr().unwrap().port();
