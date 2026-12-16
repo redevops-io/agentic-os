@@ -55,7 +55,7 @@ ALLOWANCES (all narrow, all here; evidence gets only the first three)
 EXACT PINS (three, approved one by one; there is no blanket exception and no pattern). A pin names bytes by their sha256. It is never a name, a
 shape or a rule switched off. Every pin is reviewed by PINS_REVIEW_BY (2027-03-01): from that day no pin applies (the check fails closed, the
 watch goes red) and tests/test_privacy_pins.py fails until the owner re-reviews. Changing a pin means changing this text, NOTES_PINS,
-LICENCE_FILE_PINS or NOTICES_FILE_PINS, and the tests, in one reviewed change. Nothing private is written here: only public tags, ids and hashes.
+LICENCE_FILE_PINS, NOTICES_FILE_PINS or INSTALLER_LICENCE_PINS, and the tests, in one reviewed change. Nothing private is written here: only public tags, ids and hashes.
 
   PX-1  Six old release-notes pages (the watch only).
     Reason: GitHub generated the notes of these six releases; each "What's Changed" line ends in " by @<login> in <pull request URL>", and the
@@ -97,7 +97,8 @@ LICENCE_FILE_PINS or NOTICES_FILE_PINS, and the tests, in one reviewed change. N
     a705767b7710c29a7ab0f9d1f4d43467862882eeece690bd7d71761e5389887a), a new release of it, or any edit of its LICENSE.md (the pin then stops
     applying by itself); otherwise by PINS_REVIEW_BY.
 
-  PX-5  The same licence paragraph of context_runtime: 0.7.4 in the redevops-projects image, and 0.7.1 in the desktop 0.1.10 notices file.
+  PX-5  The same licence paragraph of context_runtime: 0.7.4 in the redevops-projects image, 0.7.1 in the desktop 0.1.10 notices file,
+        0.7.4 in the desktop 0.1.11 notices file, and 0.7.4's own LICENSE.md inside a desktop 0.1.11 installer.
     Decision: owner-approved 2026-12-09 (coordinator relay), like PX-3. The kernel 0.8.x line and desktop 0.1.10 (build commit
     3674c5b4312c712ec5f3e0549819ab5213e57767) pin context-runtime v0.7.1. Its LICENSE.md is byte for byte the file PX-3 pins (same sha256,
     size and paragraph), so it carries the same deliberate authorship paragraph. The desktop build copies that file into
@@ -113,6 +114,14 @@ LICENCE_FILE_PINS or NOTICES_FILE_PINS, and the tests, in one reviewed change. N
     context-runtime v0.7.4 (tag object a23049ee5170f0358fd4053e700244878f648059, commit 1a221f5dfacd5241650153c0901d8e5bf22b6a70).
     Its LICENSE.md, LICENSE and LICENSE-COMMONS-CLAUSE are byte for byte the v0.7.3 files (same sha256, size, offset, length and
     paragraph sha256, checked on both built wheels); nothing else in (a) changes, nor PINS_REVIEW_BY. (b) is unchanged.
+    Amendment, owner-approved <DATE> (O-0c, coordinator relay), within the existing decision, no licence change: desktop 0.1.11, build
+    commit 8cf9e4eb29f9427571108498d215b219bd32fb15 (tree f1f78b002937acf5f4a8c788a6025e3919ac93b9), built with context-runtime v0.7.4.
+    (b) adds its seven notices files (five platforms and two snaps); in every one the 590 bytes at the listed offset hash to the same
+    paragraph sha256; only the file hashes, sizes and offsets are new. The 0.1.10 rows stay: they still describe published files. (c) is new:
+    context-runtime v0.7.4 reads its own version through importlib.metadata (context_runtime/learning/state.py), so PyInstaller now bundles
+    its dist-info in the sidecar, licenses/LICENSE.md included; that file is byte for byte the file (a) pins (same sha256, size, offset,
+    length and paragraph sha256) and is pinned by those values for desktop installers only. The licence files stay in the distribution.
+    Nothing else in (a) or (b) changes, nor PINS_REVIEW_BY.
     Only identity.* rules are affected: secret.* and every other rule read the unblanked bytes.
     (a) The image (LICENCE_FILE_PINS, the PX-3 mechanism and its window rule, unchanged): image_gate.py with
         --image ghcr.io/redevops-io/redevops-projects only. Without --image nothing is pinned.
@@ -121,7 +130,7 @@ LICENCE_FILE_PINS or NOTICES_FILE_PINS, and the tests, in one reviewed change. N
       blanked bytes        file offsets 2506 up to 3096 (590 bytes), paragraph sha256 96e690d3de93ee172eee3a062f7ec1e19f92be347801469ff6903dc859161368
     (b) The desktop notices (NOTICES_FILE_PINS): only inside a published desktop installer (a top-level file named *.dmg, *.msi, *.exe,
         *.deb, *.AppImage or *.snap), never in evidence, release notes, checksum lists, manifests, SBOMs or image layers. Match: ALL of
-        the member path ends in Licenses/THIRD_PARTY_NOTICES.txt (either separator), the whole member is one of the seven frozen notices files
+        the member path ends in Licenses/THIRD_PARTY_NOTICES.txt (either separator), the whole member is one of the frozen notices files
         below (sha256 and size), and the 590 bytes at the listed offset hash to the paragraph sha256 above. The raw pass over a tar inside
         such an installer (a .deb's data.tar) blanks the same 590 bytes only where the whole file's window hashes to the file sha256
         (raw-layer-pass window rule, as PX-3).
@@ -134,11 +143,26 @@ LICENCE_FILE_PINS or NOTICES_FILE_PINS, and the tests, in one reviewed change. N
       snap-amd64      4dad78171764d02594b25a2e102fe4d81de85b4e827b5beb2d16d16e1a580565  1272970  1054421
       snap-arm64      803a02504db2dd998cd10d7a6558b0b9c32550bbfa0553389171c82715e358b8  1272970  1054421
       (the two snap rows: the snap build of the same candidate; only the notices line naming its SBOM sha256 differs from the .deb files)
+      desktop 0.1.11 (build commit 8cf9e4eb, context-runtime v0.7.4):
+      macos-arm64     e2d067e7381b80f7cf7f34eb7a660b9516bf0e73a886f48c821be807883b41f0  1229536  1011128
+      linux-amd64     925ec7649d1931fc960c883d9c434dcc2c1353340d7124d2c9333c5c0acec2b6  1273214  1054806
+      linux-arm64     465b0097bdcddca1d81af60bbe5c2e8432ae84c784fae0898d6d148813eb2f89  1273214  1054806
+      windows-x64     6cca0738fa9b10d161a7aa704b2ca32aa0dc39c1ac4a16fc091e7bcc0a5de30f  1210253  991895
+      windows-arm64   2c628c7844e52c1f0328996c7a8840e75d736abb9db293466ed285b68c7ab62a  1194421  976063
+      snap-amd64      b2bfc688d35cae034ab638559d9c7a2f8becd148739f7aa30cc7cd10049e0d8e  1273214  1054806
+      snap-arm64      d00d5af3d87f34a91cd8ede5c0d83e3b2e377d275a1e3e71b498adaee399d059  1273214  1054806
+      (the Windows rows: the prebuild installers that get signed; the snap rows: the snap build of the same candidate)
+    (c) The dependency's LICENSE.md inside a desktop installer (INSTALLER_LICENCE_PINS): the same scope and matching as (b), with its own
+        path ending. Match: ALL of the member path ends in context_runtime-0.7.4.dist-info/licenses/LICENSE.md (either separator; in 0.1.11
+        it is a member of the bundled sidecar), the whole member is the file (a) pins (3c094c321c75672f73f9411d9227dd714495641fc45f81f1109d7d84c70013c8,
+        3168 bytes), and the 590 bytes at offset 2506 hash to the paragraph sha256 above.
     Never applies to: any other file name or directory, any notices file that differs by one byte (another build, another candidate), the
-    paragraph in any other file (the dependency's own LICENSE.md inside an installer included), the identity anywhere else in the same
-    file, any secret rule, evidence or release assets, an image layer (an image only through (a)).
-    Review: a context-runtime release other than v0.7.4 in the kernel pins or other than v0.7.1 in the desktop pins, any edit of its
-    LICENSE.md, or a new desktop candidate (a rebuilt notices file no longer matches and is refused until reviewed); otherwise by PINS_REVIEW_BY.
+    paragraph in any other file (the dependency's LICENSE.md under any other path or of any other version, or a copy differing by one byte,
+    included), the identity anywhere else in the same file, any secret rule, evidence or release assets (a loose LICENSE.md included), an
+    image layer (an image only through (a)).
+    Review: a context-runtime release other than v0.7.4 in the kernel pins or other than v0.7.1 (0.1.10) or v0.7.4 (0.1.11) in the desktop
+    pins, any edit of its LICENSE.md, or a new desktop candidate (a rebuilt notices file no longer matches and is refused until reviewed);
+    otherwise by PINS_REVIEW_BY.
 
   Proposed and NOT approved, so not implemented: PX-2 (.dockerignore line for CODEOWNERS), PX-4 (key-shaped values in redevops-qa Chromium), and
   the change of the generated release notes in native-packaging.
@@ -234,10 +258,10 @@ LICENCE_FILE_PINS = (
             "3c094c321c75672f73f9411d9227dd714495641fc45f81f1109d7d84c70013c8", 3168, 2506, 590,
             "96e690d3de93ee172eee3a062f7ec1e19f92be347801469ff6903dc859161368", "PX-5"),
 )
-#: PX-5 (b): the desktop 0.1.10 notices files, one per platform and one per snap architecture. `image` is empty (never an image); `member` is the only path ending allowed.
+#: PX-5 (b): the desktop 0.1.10 and 0.1.11 notices files, one per platform and one per snap architecture. `image` is empty (never an image); `member` is the only path ending allowed.
 NOTICES_MEMBER = "Licenses/THIRD_PARTY_NOTICES.txt"
 DESKTOP_INSTALLER_SUFFIXES = (".dmg", ".msi", ".exe", ".deb", ".appimage", ".snap")
-_CR_071_PARAGRAPH = "96e690d3de93ee172eee3a062f7ec1e19f92be347801469ff6903dc859161368"
+_CR_071_PARAGRAPH = "96e690d3de93ee172eee3a062f7ec1e19f92be347801469ff6903dc859161368"      # also context-runtime v0.7.4 (same LICENSE.md)
 NOTICES_FILE_PINS = (
     FilePin("", NOTICES_MEMBER, "85359f591b16ae2ae105bab53e8cd62f73c331163487ecd06f0838e5cc5a76f9", 1210009, 991510, 590, _CR_071_PARAGRAPH, "PX-5"),
     FilePin("", NOTICES_MEMBER, "e8966b87485ca614c2251eee0387918825ca98597bdc1663e6b68d1327faec54", 1194175, 975676, 590, _CR_071_PARAGRAPH, "PX-5"),
@@ -246,6 +270,20 @@ NOTICES_FILE_PINS = (
     FilePin("", NOTICES_MEMBER, "3e687dde70551bf6922fcd0b2a792ff1f68fe97f52bbf29b2950144ad57d1243", 1272970, 1054421, 590, _CR_071_PARAGRAPH, "PX-5"),
     FilePin("", NOTICES_MEMBER, "4dad78171764d02594b25a2e102fe4d81de85b4e827b5beb2d16d16e1a580565", 1272970, 1054421, 590, _CR_071_PARAGRAPH, "PX-5"),
     FilePin("", NOTICES_MEMBER, "803a02504db2dd998cd10d7a6558b0b9c32550bbfa0553389171c82715e358b8", 1272970, 1054421, 590, _CR_071_PARAGRAPH, "PX-5"),
+    # desktop 0.1.11, build commit 8cf9e4eb (context-runtime v0.7.4)
+    FilePin("", NOTICES_MEMBER, "e2d067e7381b80f7cf7f34eb7a660b9516bf0e73a886f48c821be807883b41f0", 1229536, 1011128, 590, _CR_071_PARAGRAPH, "PX-5"),
+    FilePin("", NOTICES_MEMBER, "925ec7649d1931fc960c883d9c434dcc2c1353340d7124d2c9333c5c0acec2b6", 1273214, 1054806, 590, _CR_071_PARAGRAPH, "PX-5"),
+    FilePin("", NOTICES_MEMBER, "465b0097bdcddca1d81af60bbe5c2e8432ae84c784fae0898d6d148813eb2f89", 1273214, 1054806, 590, _CR_071_PARAGRAPH, "PX-5"),
+    FilePin("", NOTICES_MEMBER, "6cca0738fa9b10d161a7aa704b2ca32aa0dc39c1ac4a16fc091e7bcc0a5de30f", 1210253, 991895, 590, _CR_071_PARAGRAPH, "PX-5"),
+    FilePin("", NOTICES_MEMBER, "2c628c7844e52c1f0328996c7a8840e75d736abb9db293466ed285b68c7ab62a", 1194421, 976063, 590, _CR_071_PARAGRAPH, "PX-5"),
+    FilePin("", NOTICES_MEMBER, "b2bfc688d35cae034ab638559d9c7a2f8becd148739f7aa30cc7cd10049e0d8e", 1273214, 1054806, 590, _CR_071_PARAGRAPH, "PX-5"),
+    FilePin("", NOTICES_MEMBER, "d00d5af3d87f34a91cd8ede5c0d83e3b2e377d275a1e3e71b498adaee399d059", 1273214, 1054806, 590, _CR_071_PARAGRAPH, "PX-5"),
+)
+#: PX-5 (c): context_runtime 0.7.4's own LICENSE.md inside a desktop installer (the 0.1.11 sidecar bundles its dist-info). Same scope and
+#: matching as (b); `member` is the only path ending allowed; the bytes are the file (a) pins.
+INSTALLER_LICENCE_PINS = (
+    FilePin("", "context_runtime-0.7.4.dist-info/licenses/LICENSE.md",
+            "3c094c321c75672f73f9411d9227dd714495641fc45f81f1109d7d84c70013c8", 3168, 2506, 590, _CR_071_PARAGRAPH, "PX-5"),
 )
 
 ALLOWED_HOME_NAMES = {b"runner", b"runneradmin", b"runner~1", b"shared", b"public", b"default", b"linuxbrew", b"...", "…".encode()}
@@ -528,7 +566,7 @@ class Scanner:
         #: exact pins (module text, "EXACT PINS"). Tests inject synthetic ones; callers name the image the layers belong to (None: no file pin applies).
         self.notes_pins = NOTES_PINS if notes_pins is None else tuple(notes_pins)
         self.file_pins = LICENCE_FILE_PINS if file_pins is None else tuple(file_pins)
-        self.notices_pins = NOTICES_FILE_PINS if notices_pins is None else tuple(notices_pins)
+        self.notices_pins = NOTICES_FILE_PINS + INSTALLER_LICENCE_PINS if notices_pins is None else tuple(notices_pins)
         self.today = today or datetime.datetime.now(datetime.timezone.utc).date()
         self.image = image
         self.pins_applied: dict[str, int] = {}
@@ -633,7 +671,7 @@ class Scanner:
     def _file_pin_spans(self, data: bytes, where: str, raw: bool, profile: str = "evidence") -> list[tuple[int, int]]:
         """PX-3/PX-5: the spans of a pinned paragraph in this member (raw=False) or in this tar's bytes (raw=True); [] when no pin matches.
         Image layers: `where` is "<layer>.layer!decompressed" for the tar and "<layer>.layer!decompressed!<member path>" for a member of it.
-        Desktop installers (PX-5 (b)): `where` starts with the published installer's name; the member path must end in NOTICES_MEMBER."""
+        Desktop installers (PX-5 (b), (c)): `where` starts with the published installer's name; the member path must end in the pin's member."""
         if not self.pins_current():
             return []
         parts = where.split("!")
@@ -646,9 +684,11 @@ class Scanner:
                         if found:
                             self.pins_applied[pin.pin] = self.pins_applied.get(pin.pin, 0) + len(found)
                         spans += found
-        elif (profile == "installer" and self.notices_pins and len(parts) >= 2 and parts[0].lower().endswith(DESKTOP_INSTALLER_SUFFIXES)
-              and (raw or parts[-1].replace("\\", "/").endswith("/" + NOTICES_MEMBER) or parts[-1].replace("\\", "/") == NOTICES_MEMBER)):
+        elif profile == "installer" and self.notices_pins and len(parts) >= 2 and parts[0].lower().endswith(DESKTOP_INSTALLER_SUFFIXES):
+            path = parts[-1].replace("\\", "/")
             for pin in self.notices_pins:
+                if not (raw or path.endswith("/" + pin.member) or path == pin.member):
+                    continue
                 found = pin_spans(data, pin, whole_file=not raw)
                 if found:
                     self.pins_applied[pin.pin] = self.pins_applied.get(pin.pin, 0) + len(found)

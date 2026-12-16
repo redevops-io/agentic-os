@@ -60,9 +60,9 @@ def identity_view(data, where):
         return data
     leaf = where.split("!")[-1].replace("\\", "/")
     leaf = leaf[4:] if leaf.startswith(("pyi:", "pyz:")) else leaf
-    whole = leaf == REL.NOTICES_MEMBER or leaf.endswith("/" + REL.NOTICES_MEMBER)
     spans = []
-    for pin in REL.NOTICES_FILE_PINS:                 # whole=True: the member must be the pinned file; else the pinned file's whole span must be in these bytes
+    for pin in REL.NOTICES_FILE_PINS + REL.INSTALLER_LICENCE_PINS:    # PX-5 (b) and (c)
+        whole = leaf == pin.member or leaf.endswith("/" + pin.member)   # whole=True: the member must be the pinned file; else the pinned file's whole span must be in these bytes
         spans += REL.pin_spans(data, pin, whole_file=whole)
     if spans:
         pins_applied["PX-5"] = pins_applied.get("PX-5", 0) + len(spans)

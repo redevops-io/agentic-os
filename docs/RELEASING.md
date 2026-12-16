@@ -70,7 +70,11 @@ The scanner allows nothing by name. Its only exceptions are the exact, hash-pinn
 `scripts/release/privacy_scan.py` ("EXACT PINS"), each approved one by one and reviewed by a fixed date. PX-5 was
 owner-approved 2026-12-09 (coordinator relay), like PX-3. It covers the authorship paragraph of the context-runtime v0.7.1
 licence, in the redevops-projects image and in the desktop 0.1.10 notices file
-(`Licenses/THIRD_PARTY_NOTICES.txt`, the seven frozen files by sha256: five installers and the two 0.1.10 snaps). Any other copy of the same identity is still refused.
+(`Licenses/THIRD_PARTY_NOTICES.txt`, the seven frozen files by sha256: five installers and the two 0.1.10 snaps). The amendment
+approved <DATE>, within the existing decision and with no licence change, adds the seven desktop 0.1.11 notices files (build commit
+8cf9e4eb, context-runtime v0.7.4, the same paragraph) by sha256, and the dependency's own
+`context_runtime-0.7.4.dist-info/licenses/LICENSE.md`, which the 0.1.11 sidecar bundles, by its sha256 and path ending, inside desktop
+installers only. Any other copy of the same identity is still refused.
 
 `publish` makes the release public only after the assets downloaded back from the draft match their checksum, hold what
 the tagged source builds and run in WebAssembly Python. It then builds and signs the images and waits for success. If the
