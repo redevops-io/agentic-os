@@ -9,3 +9,9 @@
 0af53b21a37ecb0435000b719726cccb5ffbd78e:packaging/signing/presign/release-gate-report.json:generic-api-key:2703
 0af53b21a37ecb0435000b719726cccb5ffbd78e:packaging/signing/presign/release-gate-report.json:generic-api-key:2715
 0af53b21a37ecb0435000b719726cccb5ffbd78e:packaging/signing/presign/release-gate-report.json:generic-api-key:2727
+# r0prime-v0.1.12 signed post-sign record (PR #1141): public values, not secrets - the Authenticode digests (sha256) of the signed
+# Windows binaries, read by generic-api-key as keys
+8409547e4e460472b2f413114402955d264cee6f:packaging/signing/presign/postsign-record.json:generic-api-key:2611
+8409547e4e460472b2f413114402955d264cee6f:packaging/signing/presign/postsign-record.json:generic-api-key:2617
+8409547e4e460472b2f413114402955d264cee6f:packaging/signing/presign/postsign-record.json:generic-api-key:2623
+8409547e4e460472b2f413114402955d264cee6f:packaging/signing/presign/postsign-record.json:generic-api-key:2629
