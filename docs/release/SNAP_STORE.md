@@ -7,10 +7,14 @@ release and not a statement that anything is cleared.
 ## Store status and grade
 
 * Name: `railsapps`, registered by the owner (section 7).
-* Published (2026-12-10): version `0.1.10` (desktop release `r0prime-v0.1.11`) on **stable, candidate, beta and edge**, `amd64`
-  revision 7 and `arm64` revision 8 on every channel. The revisions were uploaded to edge by `.github/workflows/snap-railsapps.yml`
-  and built with `grade: stable`. They were promoted with `snapcraft release railsapps <rev> stable,candidate` when the desktop
-  release became the current one; the promotion did not rebuild anything. Earlier: `0.1.7` on edge only (revisions 5/6, 2026-11-30, `grade: devel`).
+* Published (2026-12-16): version `0.1.11` (desktop release `r0prime-v0.1.12`) on **stable, candidate, beta and edge**, `amd64`
+  revision 9 and `arm64` revision 10 on every channel. The revisions were uploaded to edge by `.github/workflows/snap-railsapps.yml`
+  (from the build run that produced the tested snaps, no rebuild) and promoted with `snapcraft release railsapps <rev>
+  beta,candidate,stable` when the desktop release became the current one. Before promotion the Store revisions were installed from
+  edge on GitHub-hosted ubuntu-24.04 and ubuntu-24.04-arm (the launcher window paints; only the known AppArmor denials for
+  `/proc/zoneinfo`, DMI, ACPI and the cgroup memory file) and refreshed over the Store's 0.1.10 in an arm64 VM (the Apps screen lists
+  the apps; `$SNAP_USER_COMMON/apps/.env` kept byte for byte, mode 0600). Earlier: `0.1.10` (revisions 7/8, 2026-12-10), `0.1.7` on
+  edge only (revisions 5/6, 2026-11-30, `grade: devel`).
 * Grade: `snap/snapcraft.yaml` has `grade: stable` (owner decision 2026-12-06, "Switch to stable"), pinned by
   `tests/test_snap_packaging.py`. The grade only decides which channels the Store accepts a revision on; the Store refuses a
   `devel` revision on candidate and stable. The first revision built after this change is the first one that can be promoted.

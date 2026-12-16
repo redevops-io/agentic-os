@@ -1,5 +1,11 @@
 # Microsoft Store path: packaging options, policy, conflicts (DRAFT, preparation only)
 
+Status update 2026-12-16: desktop 0.1.11 (`r0prime-v0.1.12`) is the current direct-download release. Its signed MSIs are uploaded to
+the same R2 host at `0.1.11/windows-x64/` and `0.1.11/windows-arm64-store-track-separate/` (re-downloaded through the public URL with
+sha256 checks; the x64 objects are byte-identical to the GitHub release assets). The Store packages 99975916 (x64) and 79577958 (arm64)
+still point at the 0.1.10 MSIs; switching them to the 0.1.11 keys (silent switch `/quiet`) and submitting is the owner's Partner Center
+step. The app is not in the Store yet.
+
 Status update 2026-12-10: a Partner Center account exists. Two S-A packages, 99975916 (x64) and 79577958 (arm64), point at the
 signed 0.1.10 MSIs at fixed, non-redirecting HTTPS URLs (Cloudflare R2, `0.1.10/windows-x64/` and
 `0.1.10/windows-arm64-store-track-separate/`; uploaded and re-downloaded with sha256 checks). Microsoft's package validation and

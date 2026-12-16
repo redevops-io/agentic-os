@@ -1,5 +1,19 @@
 # ReDevOps Product Distribution — delivery matrix (2026-11-19)
 
+## Update 2026-12-16: Product A, desktop 0.1.11 (`r0prime-v0.1.12`) is the current release
+
+This section supersedes the 2026-12-10 section below for Product A. Desktop 0.1.11 is built from commit `8cf9e4eb` on `release/0.6.0` with kernel agentic-os 0.8.4 and Context Runtime 0.7.4.
+
+| Channel | State on 2026-12-16 | Evidence |
+|---|---|---|
+| GitHub release `r0prime-v0.1.12` (macOS arm64 dmg, Windows x64 msi/exe, Linux amd64/arm64 deb/AppImage) | **Available**: current release, GitHub Latest. Published as a prerelease by `release-publish.yml`, then promoted the same day with no rebuild; all 18 asset digests unchanged | Signed release-gate report (`packaging/signing/presign/`, "QUALIFIED WITH LISTED EXCEPTIONS"), Gate S 15/15, published-artifacts acceptance 9/9 (run 49891423931), `deploy/compat/releases.json` |
+| macOS signing | **Done, real**: Developer ID Application, Team Q8A92DM4T7, notarized and stapled | Gate S S2 |
+| Windows signing | **Done, real**: Azure Trusted Signing, Authenticode with the exact signer CN and the code-signing EKU | Gate S S3 |
+| Snap Store `railsapps` | **Available**: 0.1.11 on stable, candidate, beta and edge (amd64 rev 9, arm64 rev 10) | `docs/release/SNAP_STORE.md` |
+| Microsoft Store (S-A, MSI) | **Pending**: the signed 0.1.11 MSIs are on R2 under `0.1.11/`; pointing packages 99975916 (x64) and 79577958 (arm64) at them and submitting is the owner's Partner Center step | `docs/release/MICROSOFT_STORE.md` |
+| Mac App Store | **Not offered** (`docs/release/MAC_APP_STORE.md`); Apple distribution is the notarized Developer ID dmg | — |
+| Windows arm64 direct download, Intel macOS | **Not offered** | — |
+
 ## Update 2026-12-10: Product A, desktop 0.1.10 (`r0prime-v0.1.11`) is the current release
 
 The tables below are the 2026-11-19 state. They are kept as written. For Product A, this section supersedes them.
