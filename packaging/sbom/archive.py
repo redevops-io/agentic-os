@@ -1,8 +1,10 @@
 """A read-only view of a PyInstaller (CArchive) executable: PKG entries + PYZ modules.
 
-Two sources:
+Three sources:
   * ExecutableArchive(path)   reads the real executable with PyInstaller.archive.readers (full fidelity:
                               bytes are available, so native library versions and the UI bundle can be probed)
+  * OnedirArchive(dir)        a onedir build (SIDECAR_LAYOUT=onedir, Mac App Store flavour): the executable's own archive
+                              plus every file of its contents directory, named as the onefile archive names them
   * ListingArchive(...)       parses a text listing (`pyi-archive_viewer -l` style, or the plain PKG / PYZ
                               name files the audit saved). No bytes: versions must come from a facts file.
 """
@@ -71,6 +73,49 @@ class ExecutableArchive(Archive):
                 except Exception:
                     return None
         return None
+
+    @property
+    def has_bytes(self) -> bool:
+        return True
+
+
+class OnedirArchive(Archive):
+    """A PyInstaller onedir build: <dir>/redevops-sidecar (its PKG holds the PYZ and the scripts) and <dir>/<contents dir>/
+    (the libraries and data a onefile build carries in its PKG). Entry names are relative to the contents directory, which is
+    exactly how a onefile PKG names the same files, so attribution is unchanged. The sidecar hash is the executable's."""
+
+    def __init__(self, path: str | Path, exe_name: str = "redevops-sidecar", contents: str | None = None):
+        self.path = Path(path)
+        exe = self.path / exe_name
+        if not exe.is_file() and (self.path / f"{exe_name}.exe").is_file():
+            exe = self.path / f"{exe_name}.exe"
+        self._exe = ExecutableArchive(exe)
+        if contents is None:
+            dirs = [d for d in self.path.iterdir() if d.is_dir() and not d.is_symlink()]
+            if len(dirs) != 1:
+                raise ValueError(f"{self.path}: expected one contents directory beside the executable, found {sorted(d.name for d in dirs)}")
+            contents = dirs[0].name
+        self.contents = self.path / contents
+        self.source = f"onedir:{self.path.name}/{exe.name}+{contents}/"
+        self.source_sha256 = self._exe.source_sha256
+        self._files = {p.relative_to(self.contents).as_posix(): p for p in sorted(self.contents.rglob("*")) if p.is_file()}
+        # the executable's own PKG entries other than run-time options (the PYZ, the entry scripts)
+        own = [n for n in self._exe.pkg if not n.startswith("pyi-")]
+        clash = sorted(set(own) & set(self._files))
+        if clash:
+            raise ValueError(f"{self.path}: names both in the executable's archive and the contents directory: {clash[:5]}")
+        self.pkg = own + list(self._files)
+        self.pkg_all = self._exe.pkg_all + list(self._files)
+        self.pyz = self._exe.pyz
+
+    def read(self, name: str) -> bytes | None:
+        p = self._files.get(name)
+        if p is not None:
+            return p.read_bytes()
+        return self._exe.read(name)
+
+    def pyz_read(self, mod: str) -> bytes | None:
+        return self._exe.pyz_read(mod)
 
     @property
     def has_bytes(self) -> bool:

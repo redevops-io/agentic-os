@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-# PyInstaller spec — freeze the Projects control plane + bootstrap brain into ONE binary.
+# PyInstaller spec — freeze the Projects control plane + bootstrap brain into ONE binary (SIDECAR_LAYOUT=onedir: a directory, below).
 # Built by packaging/build-sidecar.sh against the offline wheelhouse (Task 1). Target: CPython 3.12.
 #
 # The tricky bits for a FastAPI/uvicorn app that loads plugins dynamically:
@@ -79,11 +79,36 @@ except ImportError:                                       # the spec tests run i
 a.pure[:] = normalise_pure(a.pure, os.path.join(_pk, "build", "normalised"),
                            [sys.base_prefix, sys.prefix, sys.exec_prefix, sys.base_exec_prefix], code_cache=_code_cache)
 pyz = PYZ(a.pure)
-exe = EXE(
-    pyz, a.scripts, a.binaries, a.datas, [],
+# Layout of the frozen sidecar (SIDECAR_LAYOUT, read here and by packaging/build-sidecar.sh):
+#   onefile (default)  ONE executable that unpacks its libraries and data to $TMPDIR/_MEIxxxx at every start. Every shipped build
+#                      uses it: the Developer ID DMG, Windows, Linux, the snap. Unset or "onefile" builds exactly what it always built.
+#   onedir             the Mac App Store flavour only (docs/release/MAC_APP_STORE.md, milestone M1). The App Sandbox refuses the
+#                      onefile bootloader its SysV sync semaphore ("[PYI-30107:ERROR] Failed to initialize sync semaphore!",
+#                      semctl: Operation not permitted), and App Review refuses code unpacked outside the signed bundle. onedir
+#                      unpacks nothing: COLLECT writes dist/onedir/redevops-sidecar/{redevops-sidecar, sidecar-runtime/}, and on
+#                      macOS BUNDLE also writes dist/onedir/redevops-sidecar.app with PyInstaller's own code-signing layout
+#                      (Mach-O files in Contents/Frameworks, data in Contents/Resources, cross-linked by relative symlinks).
+#                      packaging/stage-sidecar.sh and packaging/macos/embed-onedir-sidecar.sh carry that layout into the launcher
+#                      .app; the bootloader of Contents/MacOS/redevops-sidecar then finds its files in Contents/Frameworks.
+SIDECAR_LAYOUT = os.environ.get("SIDECAR_LAYOUT") or "onefile"
+assert SIDECAR_LAYOUT in ("onefile", "onedir"), f"SIDECAR_LAYOUT must be onefile or onedir, not {SIDECAR_LAYOUT!r}"
+# The onedir contents directory beside the executable when it runs OUTSIDE a .app (the build smoke test, a future Linux or Windows
+# onedir). Inside X.app/Contents/MacOS the bootloader ignores it and uses X.app/Contents/Frameworks.
+SIDECAR_CONTENTS_DIRECTORY = "sidecar-runtime"
+_exe_options = dict(
     name="redevops-sidecar",
     debug=False, bootloader_ignore_signals=False, strip=False, upx=False,
     console=True,            # a background service; the launcher owns the window/tray
     disable_windowed_traceback=False, argv_emulation=False,
     target_arch=None, codesign_identity=None, entitlements_file=None,
 )
+if SIDECAR_LAYOUT == "onefile":
+    exe = EXE(pyz, a.scripts, a.binaries, a.datas, [], **_exe_options)
+else:
+    exe = EXE(pyz, a.scripts, [], exclude_binaries=True, contents_directory=SIDECAR_CONTENTS_DIRECTORY, **_exe_options)
+    # the name stays a single literal (above): packaging/probes/trusted-import-probe.spec rewrites it
+    coll = COLLECT(exe, a.binaries, a.datas, name=_exe_options["name"], strip=False, upx=False)
+    if sys.platform == "darwin":
+        # Only the layout of this bundle is used (its Contents/Frameworks and Contents/Resources); its Info.plist, icon and
+        # ad-hoc signature are not shipped. The executable that is staged is the COLLECT one (packaging/stage-sidecar.sh).
+        app = BUNDLE(coll, name="redevops-sidecar.app", bundle_identifier="io.redevops.sidecar.onedir-layout")

@@ -38,7 +38,11 @@ LIC="$ROOT/deploy/launcher/src-tauri/licenses"
 LICSHA="$("${MANIFEST_PYTHON:-$(command -v python3 || command -v python)}" -I -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$LIC/LICENSES-MANIFEST.json" | strip_cr)"
 [ -f "$PK/dist/sidecar-licenses.sha256" ] && [ "$(strip_cr < "$PK/dist/sidecar-licenses.sha256")" = "$LICSHA" ] || {
   echo "ERROR: the sidecar in packaging/dist does not embed the Licenses folder that will be bundled (pass 2 of build-sidecar.sh with REDEVOPS_LICENSES_DIR, then stage-sidecar.sh)"; exit 1; }
-cmp -s "$PK/dist/redevops-sidecar" "$ROOT/deploy/launcher/src-tauri/binaries/redevops-sidecar-$(rustc -Vv | sed -n 's/host: //p')" 2>/dev/null \
+# SIDECAR_LAYOUT=onedir (Mac App Store flavour): the staged externalBin is the onedir executable; its libraries and data are
+# merged into the .app after this build by packaging/macos/embed-onedir-sidecar.sh.
+SIDECAR_DIST="$PK/dist/redevops-sidecar"
+[ "${SIDECAR_LAYOUT:-onefile}" = onedir ] && SIDECAR_DIST="$PK/dist/onedir/redevops-sidecar/redevops-sidecar"
+cmp -s "$SIDECAR_DIST" "$ROOT/deploy/launcher/src-tauri/binaries/redevops-sidecar-$(rustc -Vv | sed -n 's/host: //p')" 2>/dev/null \
   || cmp -s "$PK/dist/redevops-sidecar.exe" "$ROOT/deploy/launcher/src-tauri/binaries/redevops-sidecar-$(rustc -Vv | sed -n 's/host: //p').exe" 2>/dev/null \
   || { echo "ERROR: the staged sidecar (src-tauri/binaries) is not the one in packaging/dist: run packaging/stage-sidecar.sh"; exit 1; }
 LOCK_BEFORE="$(shasum -a 256 "$LOCK" 2>/dev/null | cut -d' ' -f1 || sha256sum "$LOCK" | cut -d' ' -f1)"
