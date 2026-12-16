@@ -12,11 +12,20 @@
 #
 # Output: packaging/dist/redevops-sidecar (Linux/macOS) or redevops-sidecar.exe (Windows),
 #         packaging/dist/build-manifest.json (tool versions, input hashes, commit, artifact hash)
+#
+# SIDECAR_LAYOUT=onedir (the Mac App Store flavour only; default onefile, which every shipped build uses and which this
+# variable leaves unchanged when unset): the same Analysis frozen as a directory instead of one file, written to
+#         packaging/dist/onedir/redevops-sidecar/{redevops-sidecar, sidecar-runtime/}   (COLLECT)
+#         packaging/dist/onedir/redevops-sidecar.app                                   (BUNDLE, macOS: the code-signing layout)
+# Nothing is unpacked at run time. See the spec, packaging/stage-sidecar.sh and docs/release/MAC_APP_STORE.md ("Onedir sidecar").
 set -euo pipefail
 . "$(dirname "$0")/common.sh"
 T0="$(now)"
 WH="$PK/wheelhouse"
 EXTRAS="projects,duckdb,documents"
+SIDECAR_LAYOUT="${SIDECAR_LAYOUT:-onefile}"
+case "$SIDECAR_LAYOUT" in onefile|onedir) ;; *) echo "SIDECAR_LAYOUT must be onefile or onedir, not '$SIDECAR_LAYOUT'"; exit 1 ;; esac
+export SIDECAR_LAYOUT   # read by the spec
 [ -d "$WH" ] || { echo "wheelhouse missing — run packaging/build-wheelhouse.sh first"; exit 1; }
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 echo "== freeze venv: CPython $PYTHON_VERSION, pip $PIP_VERSION (hash-locked) =="
@@ -59,13 +68,22 @@ echo "== freeze =="
 export SOURCE_DATE_EPOCH="$(git -C "$ROOT" show -s --format=%ct HEAD 2>/dev/null || echo 315532800)"
 export PYTHONHASHSEED=1
 cd "$PK"
+DISTPATH="$PK/dist"
+# onedir: its own dist subdirectory, so the COLLECT directory never collides with (or is mistaken for) the onefile executable
+[ "$SIDECAR_LAYOUT" = onedir ] && DISTPATH="$PK/dist/onedir"
 "$FBIN/pyinstaller" --clean --noconfirm \
-    --distpath "$PK/dist" --workpath "$PK/build" \
+    --distpath "$DISTPATH" --workpath "$PK/build" \
     redevops-sidecar.spec
 
-BIN="$PK/dist/redevops-sidecar"
+BIN="$DISTPATH/redevops-sidecar"
+ONEDIR_ARTIFACTS=()
+if [ "$SIDECAR_LAYOUT" = onedir ]; then
+  ONEDIR_ARTIFACTS+=(--artifact "sidecar_onedir=$BIN")
+  [ "$OS" = macos ] && ONEDIR_ARTIFACTS+=(--artifact "sidecar_onedir_bundle_layout=$DISTPATH/redevops-sidecar.app")
+  BIN="$BIN/redevops-sidecar"   # the executable inside the COLLECT directory
+fi
 [ -f "$BIN.exe" ] && BIN="$BIN.exe"
-echo "built: $BIN"
+echo "built ($SIDECAR_LAYOUT): $BIN"
 # Record which Licenses folder (if any) this binary embeds, so build-launcher.sh can refuse a sidecar whose
 # embedded notices differ from the folder the launcher bundle will carry (pass 1 embeds none, pass 2 embeds them).
 rm -f "$PK/dist/sidecar-licenses.sha256"
@@ -78,7 +96,7 @@ fi
 # the freeze venv is deleted on exit: keep its distribution inventory for the SBOM step (packaging/build-sbom.sh)
 "$FPY" -I "$PK/sbom/inventory.py" --dump > "$PK/dist/inventory-env.json"
 "$FPY" -I "$PK/tools/build_manifest.py" --root "$ROOT" --out "$PK/dist/build-manifest.json" --stage sidecar --record-python \
-    --artifact "sidecar=$BIN" --wheelhouse "$WH" --cmd 'uv="uv --version"' --duration "sidecar=$(( $(now) - T0 ))"
+    --artifact "sidecar=$BIN" ${ONEDIR_ARTIFACTS[@]+"${ONEDIR_ARTIFACTS[@]}"} --wheelhouse "$WH" --cmd 'uv="uv --version"' --duration "sidecar=$(( $(now) - T0 ))"
 echo "== smoke test: the frozen binary imports + shows the bootstrap report =="
 # exit code is the device verdict; we only assert it runs. Scrubbed environment: the report must not touch
 # (or print) credentials of the build host.

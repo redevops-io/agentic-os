@@ -4,6 +4,8 @@
 #
 #   packaging/verify-reproducible.sh [--out DIR] [--skip-launcher] [--different-paths]
 #   env: REPRO_CARGO_HOME_B=<dir>   build B with a different CARGO_HOME (registry cache is re-downloaded)
+#        SIDECAR_LAYOUT=onedir      the Mac App Store sidecar (a directory): built, staged, embedded into the .app
+#                                   (packaging/macos/embed-onedir-sidecar.sh) and compared file by file as sidecar-onedir/
 #        LAUNCHER_REMAP_PATHS=0     build the launcher WITHOUT --remap-path-prefix (to show the path-embedding class)
 #
 # * Each build starts from `git clone` of HEAD of this checkout (committed state only), a fresh
@@ -42,6 +44,11 @@ build_one() { # <label> <srcdir>
     export CARGO_TARGET_DIR="$OUT/target-$label"; rm -rf "$CARGO_TARGET_DIR"
     if [ "$label" = B ] && [ -n "${REPRO_CARGO_HOME_B:-}" ]; then OLD_CH="${CARGO_HOME:-}"; export CARGO_HOME="$REPRO_CARGO_HOME_B"; mkdir -p "$CARGO_HOME"; fi
     ( cd "$src" && MANIFEST_PYTHON="$(command -v python3)" ./packaging/build-launcher.sh ) >> "$OUT/build-$label.log" 2>&1
+    if [ "${SIDECAR_LAYOUT:-onefile}" = onedir ]; then
+      for app in "$CARGO_TARGET_DIR"/release/bundle/macos/*.app; do
+        ( cd "$src" && ./packaging/macos/embed-onedir-sidecar.sh "$app" ) >> "$OUT/build-$label.log" 2>&1
+      done
+    fi
     echo "   launcher: $(( $(date +%s) - t1 )) s"
     unset CARGO_TARGET_DIR
     if [ "$label" = B ] && [ -n "${REPRO_CARGO_HOME_B:-}" ]; then export CARGO_HOME="$OLD_CH"; fi
@@ -50,7 +57,12 @@ build_one() { # <label> <srcdir>
   echo "   total: $(( $(date +%s) - t0 )) s" | tee -a "$OUT/durations.txt"
   # collect the artifacts
   local dst="$OUT/$label"; rm -rf "$dst"; mkdir -p "$dst"
-  cp "$src/packaging/dist/redevops-sidecar"* "$dst/"; cp -R "$src/packaging/wheelhouse" "$dst/wheelhouse"
+  if [ "${SIDECAR_LAYOUT:-onefile}" = onedir ]; then
+    cp -R -P "$src/packaging/dist/onedir/redevops-sidecar" "$dst/sidecar-onedir"
+  else
+    cp "$src/packaging/dist/redevops-sidecar"* "$dst/"
+  fi
+  cp -R "$src/packaging/wheelhouse" "$dst/wheelhouse"
   cp "$src/packaging/dist/build-manifest.json" "$dst/"; [ -d "$src/packaging/dist/sbom" ] && cp -R "$src/packaging/dist/sbom" "$dst/sbom"
   if [ "$SKIP_L" = 0 ]; then
     cp "$OUT/target-$label/release/$(identity main_binary_name)" "$dst/launcher"
