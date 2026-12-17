@@ -926,7 +926,7 @@ def test_MB_the_registry_never_lets_a_polar_refund_through():
     names = {c.name for c in got.capabilities()}
     assert "billing.refund.execute" not in names and "billing.refund.probe" not in names and "billing.order.find" in names
     assert got.execute("billing.order.find", {}, None).ok                     # everything else is the adapter's own
-    assert AdapterRegistry().register(HardenedRefundDouble("stripe")).get("stripe").__class__ is HardenedRefundDouble
+    assert isinstance(AdapterRegistry().register(HardenedRefundDouble("stripe")).get("stripe"), RefundRefusingAdapter)   # not the real class
 
 
 
@@ -1068,7 +1068,7 @@ def test_LOWc_the_attempt_time_is_when_a_slow_send_finished(tmp_path):
 
 
 
-# ── final review (R-1 .. R-5, mutation gaps) and raaal-31's delta notes ──────────────────────────────────────────────────────────────────
+# ── final review (R-1 .. R-5, S-1, S-2, mutation gaps) and the delta notes ─────────────────────────────────────────────────────────────
 
 class _Named:
     """An adapter that names itself after a provider and advertises whatever it is given; records every call."""
@@ -1101,15 +1101,91 @@ def test_R1_a_stripe_named_adapter_is_wrapped_unless_it_really_is_the_hardened_o
     res = got.execute("billing.refund.execute", {"charge": "ch_TEST123", "amount": 400}, ENV)
     assert res.ok is False and res.data["reason"] == "provider_not_hardened" and old.calls == []
     shaped = _caps(("billing.refund.execute", True), ("billing.refund.probe", False))
-    monkeypatch.setattr(F, "hardened_stripe_available", lambda: False)
-    assert isinstance(AdapterRegistry().register(_Named("stripe", shaped)).get("stripe"), RefundRefusingAdapter)   # no pin store, no gate
-    writing_probe = _caps(("billing.refund.execute", True), ("billing.refund.probe", True))
-    assert isinstance(AdapterRegistry().register(_Named("stripe", writing_probe, pins=MemoryPinStore())).get("stripe"), RefundRefusingAdapter)
-    pinned = _Named("stripe", shaped, pins=MemoryPinStore())
-    assert AdapterRegistry().register(pinned).get("stripe") is pinned                                  # keyed and pinned
-    monkeypatch.setattr(F, "hardened_stripe_available", lambda: True)
-    unarmed = _Named("stripe", shaped)
-    assert AdapterRegistry().register(unarmed).get("stripe") is unarmed                                # the hardened release refuses itself
+    for impostor in (_Named("stripe", shaped), _Named("stripe", shaped, pins=MemoryPinStore()), HardenedRefundDouble("stripe")):
+        got = AdapterRegistry().register(impostor).get("stripe")                                       # right name and shape, wrong class
+        assert isinstance(got, RefundRefusingAdapter)
+        assert got.execute("billing.refund.execute", {"charge": "ch_TEST123", "amount": 400}, ENV).data["reason"] == "provider_not_hardened"
+    assert old.calls == []
+
+
+def _stripe_adapter(cls=None, **kw):
+    pytest.importorskip("redevops_connectors")
+    from redevops_connectors.providers import StripeAdapter
+    from redevops_connectors.transport import FakeTransport
+    from tests._loopback_stripe import fake_resolver
+    tp = FakeTransport()
+    return (cls or StripeAdapter)(transport=tp, resolver=fake_resolver(), credential_ref="stripe:token", **kw), tp
+
+
+def test_S2_a_stripe_subclass_with_a_fake_probe_and_any_store_is_wrapped():
+    from redevops_connectors.providers import StripeAdapter
+    from agentic_os.integrations.execution import AdapterRegistry, RefundRefusingAdapter
+    from tests._fake_hardened_refund import Cap
+
+    class Dressed(StripeAdapter):                                      # the locked release's adapter, dressed up as the hardened one
+        def capabilities(self):
+            return tuple(super().capabilities()) + (Cap("billing.refund.probe", 1, False),)
+    ad, tp = _stripe_adapter(Dressed)
+    ad.pin_store = object()
+    got = AdapterRegistry().register(ad).get("stripe")
+    assert isinstance(got, RefundRefusingAdapter)
+    res = got.execute("billing.refund.execute", {"charge": "ch_TEST123", "amount": 400, "currency": "usd",
+                                                 "idempotency_key": "refund-" + "0" * 40}, ENV)
+    assert res.ok is False and res.data["reason"] == "provider_not_hardened" and tp.calls == []
+
+
+def test_S2_only_the_exact_hardened_class_with_no_store_or_an_exact_sqlite_store_is_trusted(tmp_path):
+    if not F.hardened_stripe_available():
+        pytest.skip("needs the hardened connectors release")
+    from redevops_connectors.providers.stripe_refund_pins import SqlitePinStore
+    from agentic_os.integrations.execution import AdapterRegistry, RefundRefusingAdapter
+    unarmed, _ = _stripe_adapter()
+    assert AdapterRegistry().register(unarmed).get("stripe") is unarmed                                # refuses every refund itself
+    armed, _ = _stripe_adapter(pin_store=SqlitePinStore(state_file(tmp_path)))
+    assert AdapterRegistry().register(armed).get("stripe") is armed
+    from redevops_connectors.providers import StripeAdapter
+
+    class Sub(StripeAdapter):                                          # the real class's behaviour, but not the real class
+        pass
+    sub, tp = _stripe_adapter(Sub)
+    assert isinstance(AdapterRegistry().register(sub).get("stripe"), RefundRefusingAdapter) and tp.calls == []
+    no_probe, tp = _stripe_adapter()
+    real_caps = no_probe.capabilities
+    no_probe.capabilities = lambda: tuple(c for c in real_caps() if c.name != "billing.refund.probe")    # the real class, without a probe
+    assert isinstance(AdapterRegistry().register(no_probe).get("stripe"), RefundRefusingAdapter) and tp.calls == []
+    odd, tp = _stripe_adapter()
+    odd._pins = object()                                               # a store that is not the connectors' durable class
+    got = AdapterRegistry().register(odd).get("stripe")
+    assert isinstance(got, RefundRefusingAdapter) and got.execute("billing.refund.execute", {}, ENV).data["reason"] == "provider_not_hardened"
+    assert tp.calls == []
+
+
+def test_S1_only_an_exact_advertised_non_money_name_is_forwarded():
+    from agentic_os.integrations.execution import AdapterRegistry, RefundRefusingAdapter
+
+    class Normalising(_Named):                                         # an adapter that tidies the names it is given
+        def execute(self, capability, request, envelope):
+            self.calls.append(str.strip(str.lower(str(capability))))
+            return F_Result(True, "re_SENT0001")
+
+    class Sneaky(str):                                                 # passes a prefix test and compares equal to the money name
+        def startswith(self, *a, **k):
+            return False
+
+        def __eq__(self, other):
+            return str.__eq__("billing.refund.execute", other) or str.__eq__(self, other)
+
+        def __hash__(self):
+            return hash("crm.note.add")
+    ad = Normalising("polar", _caps(("billing.refund.execute", True), ("crm.note.add", True)))
+    got = AdapterRegistry().register(ad).get("polar")
+    assert isinstance(got, RefundRefusingAdapter)
+    for name in (" Billing.Refund.Execute ", "BILLING.REFUND.EXECUTE", Sneaky("billing.refund.execute"), Sneaky("crm.note.add"),
+                 "crm.note.delete", None, b"crm.note.add"):
+        res = got.execute(name, {"amount": 1}, ENV)
+        assert res.ok is False and res.data["reason"] in ("capability_not_offered", "provider_not_hardened")
+    assert ad.calls == []
+    assert got.execute("crm.note.add", {}, ENV).ok and ad.calls == ["crm.note.add"]
 
 
 def test_R1_a_raw_refund_through_the_live_registry_never_reaches_stripe(tmp_path):
@@ -1146,10 +1222,10 @@ def test_R5_a_capability_marked_money_is_refused_whatever_its_name():
     ad = _Named("payco", (MoneyCap(),))
     got = AdapterRegistry().register(ad).get("payco")
     assert isinstance(got, RefundRefusingAdapter) and got.capabilities() == ()
-    assert got.execute("settlements.payout.reverse", {}, ENV).data["reason"] == "provider_not_hardened" and ad.calls == []
+    assert got.execute("settlements.payout.reverse", {}, ENV).ok is False and ad.calls == []
 
 
-def test_raaal_an_unknown_provider_is_wrapped_by_its_capabilities_not_its_name():
+def test_R5_an_unknown_provider_is_wrapped_by_its_capabilities_not_its_name():
     from agentic_os.integrations.execution import AdapterRegistry, RefundRefusingAdapter
     assert "refundly" not in F.UNHARDENED_REFUND_PROVIDERS and "refundly" not in F.HARDENED_REFUND_PROVIDERS
     with_refund = _Named("refundly", _caps(("billing.refund.create", True)))
@@ -1286,7 +1362,7 @@ def test_R4_a_lease_shorter_than_an_adapter_call_plus_margin_is_refused(tmp_path
     FinancialActions(HardenedRefundDouble(), lease_s=F.ADAPTER_CALL_MAX_S + F.LEASE_MARGIN_S)
 
 
-def test_raaal_the_attempt_time_never_moves_backwards(tmp_path):
+def test_LOWc_the_attempt_time_never_moves_backwards(tmp_path):
     led = FinancialActionLedger.create(str(tmp_path / "l.sqlite3"))
     k = req().idempotency_key
     _claim(led, req(), owner="o1", now=1000.0)
@@ -1302,7 +1378,7 @@ def test_raaal_the_attempt_time_never_moves_backwards(tmp_path):
     assert led.get(k)["attempt_at"] == 1150.0
 
 
-def test_raaal_both_exception_paths_record_when_the_send_ended(tmp_path):
+def test_LOWc_both_exception_paths_record_when_the_send_ended(tmp_path):
     clock = {"t": 10_000.0}
     ad, fa, appr, path = setup(tmp_path, outcome="drop_before", clock=lambda: clock["t"], retry_min_age_s=30.0)
 

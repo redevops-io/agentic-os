@@ -185,7 +185,7 @@ def test_a_refund_without_explicit_fields_is_refused_with_no_adapter_call(tmp_pa
 def test_a_refund_that_is_not_applied_is_never_reported_ok(tmp_path, outcome, terminal):
     plan = _plan()
     reg = _registry()
-    reg.get("stripe").default = _MODE[outcome]
+    reg.get("stripe")._inner.default = _MODE[outcome]          # a test double is not the connectors class: the registry wraps it
     run = run_test_mission(plan, reg, requests={"billing.refund.execute": _REFUND}, mission_id=MID, financial=_fin(tmp_path, plan))
     refund = next(s for s in run.steps if s.capability == "billing.refund.execute")
     assert not refund.ok and refund.outcome == outcome and refund.terminal is terminal

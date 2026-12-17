@@ -93,11 +93,18 @@ def _is_money_capability(capability: Any) -> bool:
 
 
 def _is_hardened_refund_adapter(adapter: Any) -> bool:
-    """Is ``adapter`` really a hardened refund adapter, not just one named after a hardened provider? It must offer the hardened execute
-    (a write) and the read-only ``billing.refund.probe``, and pass the pin-store check: it carries a pin store (every refund keyed and
-    pinned), or the installed connectors are the hardened release, whose adapter refuses a refund without one (``pin_store_required``).
-    The locked older connectors' Stripe adapter (no probe, no pin store) is not."""
-    from .financial import REFUND_CAPABILITY, REFUND_PROBE_CAPABILITY, _adapter_pin_store, hardened_stripe_available  # noqa: PLC0415
+    """Is ``adapter`` really the hardened Stripe refund adapter, not one that names itself ``stripe`` or declares the right capabilities?
+    It must be EXACTLY the connectors ``StripeAdapter`` class (by identity, no subclass) from the hardened release (its pin store module
+    importable), offer the hardened execute (a write) and the read-only ``billing.refund.probe``, and hold either no pin store (the
+    hardened adapter then refuses every refund itself, ``pin_store_required``) or exactly a connectors ``SqlitePinStore``."""
+    from .financial import REFUND_CAPABILITY, REFUND_PROBE_CAPABILITY, _adapter_pin_store  # noqa: PLC0415
+    try:
+        from redevops_connectors.providers import StripeAdapter  # noqa: PLC0415
+        from redevops_connectors.providers.stripe_refund_pins import SqlitePinStore  # noqa: PLC0415
+    except ImportError:                     # the locked older release: no hardened Stripe adapter exists
+        return False
+    if type(adapter) is not StripeAdapter:
+        return False
     try:
         caps = {getattr(c, "name", ""): c for c in (adapter.capabilities() or ())}
     except Exception:  # noqa: BLE001
@@ -105,7 +112,8 @@ def _is_hardened_refund_adapter(adapter: Any) -> bool:
     ex, pr = caps.get(REFUND_CAPABILITY), caps.get(REFUND_PROBE_CAPABILITY)
     if ex is None or getattr(ex, "write", False) is not True or pr is None or getattr(pr, "write", True) is not False:
         return False
-    return _adapter_pin_store(adapter) is not None or hardened_stripe_available()
+    store = _adapter_pin_store(adapter)
+    return store is None or type(store) is SqlitePinStore
 
 
 def _needs_refund_wrapper(adapter: Any) -> bool:
@@ -124,13 +132,31 @@ def _needs_refund_wrapper(adapter: Any) -> bool:
 
 class RefundRefusingAdapter:
     """An adapter whose money-moving capabilities are refused at the port: ``execute`` of any money capability returns a
-    NOT_APPLIED ``provider_not_hardened`` result and nothing reaches the provider; those capabilities are not advertised; the wrapped
+    NOT_APPLIED ``provider_not_hardened`` result and nothing reaches the provider; those capabilities are not advertised. Only an exact
+    ``str`` equal to one of the wrapped adapter's advertised non-money capability names (fixed when it is wrapped) is forwarded; anything
+    else (another spelling, a ``str`` subclass, an unadvertised name) is refused ``capability_not_offered``. The wrapped
     adapter's private members (``_do_execute`` and the like) are not reachable through the wrapper; everything else is the wrapped
     adapter's."""
 
     def __init__(self, inner: Any) -> None:
         self._inner = inner
         self.provider = inner.provider
+        self._allowed = self._allow_list(inner)       # worked out once, at wrap time
+
+    @classmethod
+    def _allow_list(cls, inner: Any) -> frozenset:
+        """The exact names of the wrapped adapter's advertised capabilities that do not move money. Nothing else is ever forwarded; an
+        adapter whose capabilities cannot be read forwards nothing."""
+        try:
+            caps = tuple(inner.capabilities())
+        except Exception:  # noqa: BLE001
+            return frozenset()
+        names = set()
+        for c in caps:
+            name = getattr(c, "name", None)
+            if type(name) is str and not cls._money(c):
+                names.add(name)
+        return frozenset(names)
 
     def __getattr__(self, name: str) -> Any:
         if name.startswith("_"):                        # never hand out the wrapped adapter's internals (e.g. _do_execute)
@@ -143,23 +169,21 @@ class RefundRefusingAdapter:
 
     def capabilities(self) -> Tuple[Any, ...]:
         caps = getattr(self._inner, "capabilities", None)
-        return tuple(c for c in (caps() if callable(caps) else ()) if not self._money(c))
-
-    def _money_names(self) -> frozenset:
-        """Names of the wrapped adapter's capabilities that are money-moving by their own marking (``money`` / ``moves_money``)."""
-        caps = getattr(self._inner, "capabilities", None)
-        try:
-            return frozenset(getattr(c, "name", "") for c in (caps() if callable(caps) else ()) if self._money(c))
-        except Exception:  # noqa: BLE001
-            return frozenset()
+        return tuple(c for c in (caps() if callable(caps) else ())
+                     if type(getattr(c, "name", None)) is str and c.name in self._allowed and not self._money(c))
 
     def execute(self, capability: str, request: Mapping[str, Any], envelope: Any) -> Any:
-        if self._money(capability) or capability in self._money_names():
-            from .financial import UNHARDENED_REFUND_PROVIDERS  # noqa: PLC0415
+        if type(capability) is str and capability in self._allowed:          # exact str, advertised, not money: the only thing forwarded
+            return self._inner.execute(capability, request, envelope)
+        from .financial import UNHARDENED_REFUND_PROVIDERS  # noqa: PLC0415
+        name = capability if type(capability) is str else ""
+        if name and self._money(name):
             why = UNHARDENED_REFUND_PROVIDERS.get(self.provider, "this provider's refund path is not hardened")
-            return _RefusedResult(False, capability, {"outcome": "not_applied", "reason": "provider_not_hardened"},
+            return _RefusedResult(False, name, {"outcome": "not_applied", "reason": "provider_not_hardened"},
                                   error=f"refused: provider_not_hardened: {why}")
-        return self._inner.execute(capability, request, envelope)
+        return _RefusedResult(False, name, {"outcome": "not_applied", "reason": "capability_not_offered"},
+                              error="refused: capability_not_offered: only the adapter's advertised capabilities that move no money are "
+                                    "forwarded, by their exact name")
 
 
 @dataclass(frozen=True)

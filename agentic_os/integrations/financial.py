@@ -578,6 +578,9 @@ def _register_refund_twin(adapter: Any, factory: Callable[[], Any]) -> None:
 
 
 def _refund_adapter_for(adapter: Any) -> Any:
+    from .execution import RefundRefusingAdapter  # noqa: PLC0415
+    if type(adapter) is RefundRefusingAdapter:     # the registry's wrapper: the kernel applies its own checks to the adapter inside it
+        adapter = object.__getattribute__(adapter, "_inner")
     try:
         factory = _TWINS.get(adapter) if adapter is not None else None
     except TypeError:                     # an unhashable / non-weakref-able adapter was never registered

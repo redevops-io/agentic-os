@@ -235,7 +235,7 @@ def state_file(tmp_path, name: str = "refund_pins.sqlite3") -> str:
 def bind(adapter: Any, path: str) -> F.FinancialActionLedger:
     """Make ``adapter``'s store the deployment's shared store for ``path`` (what live.py does with the connectors SqlitePinStore)."""
     led = F.shared_action_ledger(path=path)
-    F._STORES[led.path] = adapter._pins
+    F._STORES[led.path] = F._refund_adapter_for(adapter)._pins       # through the registry's wrapper, as the kernel does
     return led
 
 
