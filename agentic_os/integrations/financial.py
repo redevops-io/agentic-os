@@ -3,7 +3,7 @@
 Scope: Stripe refunds requested by the Integration-Plane test mission (:mod:`.execution`), the acceptance harness (:mod:`.acceptance`)
 and the retail claims workflow go through THIS module; none of those calls the Stripe refund capability directly. Other money paths in the
 repository do not go through it yet (for example the billing app's Lago refund credit notes). The contract this implements is
-``CONTRACT_financial_actions.md`` (v3); its rules, in short:
+``CONTRACT_financial_actions.md`` (v3.2); its rules, in short:
 
 * **Request.** :class:`RefundRequest` is built by the kernel. The idempotency key is DERIVED from ``(mission_id, action_id)`` (the same
   formula as the hardened connectors ``StripeAdapter`` and any other implementation sharing the store), never supplied. The amount is explicit (integer minor
@@ -66,6 +66,8 @@ UNHARDENED_REFUND_PROVIDERS: Mapping[str, str] = {
 ENV_PIN_STORE = "AGENTIC_OS_REFUND_PIN_STORE"
 ENV_AUTHORITY_DB = "AGENTIC_OS_AUTHORITY_DB"
 PIN_STORE_FILENAME = "refund_pins.sqlite3"
+#: the directory of its own that refund state gets beside the authority ledger (created 0700 by initialise_refund_state)
+REFUND_STATE_DIRNAME = "refund_state"
 LEDGER_SCHEMA_VERSION = 3
 #: provider text kept in a receipt is truncated to this
 MAX_ERROR_TEXT = 500
@@ -412,8 +414,9 @@ def mission_disposition(receipt: FinancialReceipt) -> Dict[str, Any]:
 
 # ── the durable location: pin store + action ledger ─────────────────────────────────────────────────────────────────────────────────────
 def refund_pin_store_path(env: Optional[Mapping[str, str]] = None) -> Optional[str]:
-    """The ONE refund state file of this deployment: ``$AGENTIC_OS_REFUND_PIN_STORE`` (absolute), else ``refund_pins.sqlite3`` beside the
-    durable authority ledger (``$AGENTIC_OS_AUTHORITY_DB``), else ``None`` (refunds are then refused; there is no temporary default)."""
+    """The ONE refund state file of this deployment: ``$AGENTIC_OS_REFUND_PIN_STORE`` (absolute; its directory must be the refund state's
+    own, 0700), else ``refund_state/refund_pins.sqlite3`` in a directory of its own beside the durable authority ledger
+    (``$AGENTIC_OS_AUTHORITY_DB``), else ``None`` (refunds are then refused; there is no temporary default)."""
     e = os.environ if env is None else env
     p = (e.get(ENV_PIN_STORE) or "").strip()
     if p:
@@ -422,22 +425,23 @@ def refund_pin_store_path(env: Optional[Mapping[str, str]] = None) -> Optional[s
         return p
     a = (e.get(ENV_AUTHORITY_DB) or "").strip()
     if a and os.path.isabs(a):
-        return os.path.join(os.path.dirname(a), PIN_STORE_FILENAME)
+        return os.path.join(os.path.dirname(a), REFUND_STATE_DIRNAME, PIN_STORE_FILENAME)
     return None
 
 
 def _secure(real: str) -> None:
-    """The state directory is 0700 and the file 0600, owned by this user. Wider modes on our own directory/file are tightened; a directory
-    or file owned by someone else is refused (``refund_state_insecure``)."""
+    """The state file and its directory must be this user's and closed to everyone else (no group / other bits: directory 0700, file
+    0600). Anything else is refused (``refund_state_insecure``). Nothing here ever changes a mode or an owner: refund state lives in a
+    directory of its own, which :func:`initialise_refund_state` creates 0700; an existing shared directory is refused, never altered."""
     uid = os.getuid() if hasattr(os, "getuid") else None
-    for p, mode in ((os.path.dirname(real), 0o700), (real, 0o600)):
+    for p in (os.path.dirname(real), real):
         st = os.stat(p)
         if uid is not None and st.st_uid != uid:
             raise FinancialActionRefused("refund_state_insecure", f"{p} is owned by another user")
-        if stat.S_IMODE(st.st_mode) != mode:
-            os.chmod(p, mode)
-            if stat.S_IMODE(os.stat(p).st_mode) != mode:
-                raise FinancialActionRefused("refund_state_insecure", f"{p} could not be restricted to {mode:o}")
+        if stat.S_IMODE(st.st_mode) & 0o077:
+            raise FinancialActionRefused("refund_state_insecure",
+                                         f"{p} is open to other users (mode {stat.S_IMODE(st.st_mode):o}): refund state needs a directory of its "
+                                         "own (0700) and a 0600 file; give it a new directory (it is never changed here)")
 
 
 def _existing(path: str) -> str:
@@ -467,16 +471,34 @@ def initialise_refund_state(env: Optional[Mapping[str, str]] = None, *, path: st
             missing.append(d)
             d = os.path.dirname(d)
         for p in reversed(missing):
-            os.mkdir(p, 0o700)
+            try:
+                os.mkdir(p, 0o700)              # only directories created here, 0700; an existing one is never changed
+            except FileExistsError:             # another process of the same deployment step created it first: checked below
+                pass
         real = os.path.realpath(path)
-        if not os.path.exists(real):
+        created = False
+        try:
             os.close(os.open(real, os.O_CREAT | os.O_RDWR | os.O_EXCL, 0o600))
+            created = True
+        except FileExistsError:
+            pass
         _secure(real)
+        if not created and os.path.getsize(real) > 0 and not _is_refund_state(real):
+            raise FinancialActionRefused("refund_state_foreign",
+                                         f"{real} exists and is not refund state: refusing to add refund tables to another file")
         FinancialActionLedger._create_schema(real)
         if hardened_stripe_available():
             from redevops_connectors.providers.stripe_refund_pins import SqlitePinStore  # noqa: PLC0415
             SqlitePinStore(real)                                       # its table, in the same file
         return real
+
+
+def _is_refund_state(real: str) -> bool:
+    try:
+        with contextlib.closing(sqlite3.connect(f"file:{pathname2url(real)}?mode=ro", uri=True, timeout=30)) as c:
+            return c.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'refund_state_meta'").fetchone() is not None
+    except sqlite3.Error:
+        return False
 
 
 _STORES: Dict[str, Any] = {}
@@ -892,9 +914,11 @@ class ReconciliationAuthority:
         if self._supervisor is not None and by is self._supervisor:
             return Trigger("supervisor", self._supervisor.name, {"kind": "supervisor", "name": self._supervisor.name})
         from agentic_os.mission.principal import AuthenticatedPrincipal, is_person  # noqa: PLC0415
-        if (isinstance(by, AuthenticatedPrincipal) and self._principals is not None and _verified(self._principals, by)
-                and is_person(by) and any(r in self._roles for r in tuple(by.roles or ()))):
-            return Trigger("operator", by.id, by.record())
+        if type(by) is AuthenticatedPrincipal and self._principals is not None:     # exact type: no subclass can change what was verified
+            roles = tuple(by.roles or ())                                          # read once
+            if (_verified(self._principals, by) and is_person(by) and tuple(by.roles or ()) == roles
+                    and any(r in self._roles for r in roles)):
+                return Trigger("operator", by.id, by.record())
         raise FinancialActionRefused("trigger_not_permitted",
                                      "observe, reconcile and resolution run only for the Mission Runtime supervisor's capability or a verified, "
                                      "signed-in person with a refund operator role; anyone else may only ask (request_reconciliation)")
@@ -1214,6 +1238,10 @@ class FinancialActions:
             ok = self._require_ledger().settle(key, rc, owner=owner, now=self._clock())
         except Exception as e:  # noqa: BLE001
             ok, why = False, f"ledger_write_failed:{type(e).__name__}"
+            try:                                   # give the lease back so the supervisor's queue gets the action now, not after LEASE_S
+                self._require_ledger().release(key, owner=owner, now=self._clock())
+            except Exception:  # noqa: BLE001 - the ledger is failing: the lease then runs out on its own
+                pass
         else:
             why = "ledger_state_changed"
         if not ok:

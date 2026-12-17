@@ -45,6 +45,11 @@ class AdapterRegistry:
     _by_provider: Dict[str, AdapterPort] = field(default_factory=dict)
 
     def register(self, adapter: AdapterPort) -> "AdapterRegistry":
+        """Register ``adapter`` for its provider. An adapter of a provider whose refund path is not hardened (Polar) is registered behind
+        :class:`RefundRefusingAdapter`: holding the registry never lets anyone refund through it (the kernel refuses those refunds too)."""
+        from .financial import UNHARDENED_REFUND_PROVIDERS  # noqa: PLC0415
+        if getattr(adapter, "provider", "") in UNHARDENED_REFUND_PROVIDERS and not isinstance(adapter, RefundRefusingAdapter):
+            adapter = RefundRefusingAdapter(adapter)
         self._by_provider[adapter.provider] = adapter
         return self
 
@@ -53,6 +58,46 @@ class AdapterRegistry:
 
     def providers(self) -> Tuple[str, ...]:
         return tuple(sorted(self._by_provider))
+
+
+@dataclass(frozen=True)
+class _RefusedResult:
+    ok: bool
+    capability: str
+    data: Mapping[str, Any] = field(default_factory=dict)
+    provider_object_id: str = ""
+    error: str = ""
+    retryable: bool = False
+
+
+class RefundRefusingAdapter:
+    """An adapter whose money-moving capabilities are refused at the port: ``execute`` of a financial capability returns a NOT_APPLIED
+    ``provider_not_hardened`` result and nothing reaches the provider; those capabilities are not advertised; everything else is the
+    wrapped adapter's."""
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+        self.provider = inner.provider
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+    @staticmethod
+    def _money(capability: str) -> bool:
+        from .financial import FINANCIAL_CAPABILITIES, KERNEL_ONLY_CAPABILITIES  # noqa: PLC0415
+        return capability in FINANCIAL_CAPABILITIES or capability in KERNEL_ONLY_CAPABILITIES
+
+    def capabilities(self) -> Tuple[Any, ...]:
+        caps = getattr(self._inner, "capabilities", None)
+        return tuple(c for c in (caps() if callable(caps) else ()) if not self._money(getattr(c, "name", "")))
+
+    def execute(self, capability: str, request: Mapping[str, Any], envelope: Any) -> Any:
+        if self._money(capability):
+            from .financial import UNHARDENED_REFUND_PROVIDERS  # noqa: PLC0415
+            why = UNHARDENED_REFUND_PROVIDERS.get(self.provider, "this provider's refund path is not hardened")
+            return _RefusedResult(False, capability, {"outcome": "not_applied", "reason": "provider_not_hardened"},
+                                  error=f"refused: provider_not_hardened: {why}")
+        return self._inner.execute(capability, request, envelope)
 
 
 @dataclass(frozen=True)
@@ -173,20 +218,19 @@ def run_test_mission(
 
     A money-moving step (``billing.refund.execute``) never reaches the adapter directly: it runs
     through :mod:`.financial`, which builds the request with the KERNEL's identity (``mission_id``:
-    the caller's run id, default a fresh ``run:<uuid>`` per call, so two runs of one plan are two
-    refunds and never share a key; ``action_id`` = ``step-<n>-<capability>``; ``plan_digest`` = the
+    the caller's mission / run id, REQUIRED for a money step: without it the step is refused
+    ``mission_id_required`` with no call, never given a made-up or per-plan id that approvals could not
+    match or two runs would share; ``action_id`` = ``step-<n>-<capability>``; ``plan_digest`` = the
     plan's intent hash), refuses missing fields, and keeps pending / unknown outcomes held.
     ``financial(adapter)`` builds that path (default :func:`.financial.financial_actions_for`: the
     deployment's shared ledger, with ``approvals`` as its approval verifier; none = refunds refused).
     A kernel-only capability (``billing.refund.probe``) is never run as a plan step."""
     if not plan.connectable:
         raise PlanNotConnectable("plan has refusals or unresolved capabilities")
-    import uuid  # noqa: PLC0415
-
     from .financial import FINANCIAL_CAPABILITIES, KERNEL_ONLY_CAPABILITIES, financial_actions_for  # noqa: PLC0415
     reqs = dict(requests or {})
     tier_by = {(cap, s.provider): s.tier for s in plan.connect_steps for cap in s.capabilities}
-    mid = mission_id or f"run:{uuid.uuid4().hex}"
+    mid = mission_id or ""                       # no default: a money step without the caller's mission id is refused
     build = financial or (lambda a: financial_actions_for(a, approvals=approvals))
 
     steps = []

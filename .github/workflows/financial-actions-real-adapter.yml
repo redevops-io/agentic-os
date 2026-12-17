@@ -5,6 +5,8 @@
 # no key, no network beyond loopback. The kernel's guards also run connector-free in tests/test_financial_actions.py in the main suite.
 name: financial-actions-real-adapter
 
+# The same paths on pull requests and on main. A path-filtered workflow does not run for other changes: as a required check it needs
+# branch protection that treats "not run" as passing (or no requirement); the connector-free guards run in the main suite regardless.
 on:
   pull_request:
     paths:
@@ -13,14 +15,34 @@ on:
       - "agentic_os/integrations/live.py"
       - "agentic_os/integrations/execution.py"
       - "agentic_os/integrations/acceptance.py"
+      - "agentic_os/integrations/business/receipts.py"
+      - "agentic_os/integrations/business/connector_capabilities.yaml"
+      - "agentic_os/mission/principal.py"
+      - "agentic_os/mission/reconcile.py"
+      - "agentic_os/projects/contracts.py"
+      - "pyproject.toml"
+      - "uv.lock"
       - "tests/test_financial_actions*.py"
       - "tests/_fake_hardened_refund.py"
       - "tests/_loopback_stripe.py"
   push:
     branches: [main]
     paths:
+      - ".github/workflows/financial-actions-real-adapter.yml"
       - "agentic_os/integrations/financial.py"
       - "agentic_os/integrations/live.py"
+      - "agentic_os/integrations/execution.py"
+      - "agentic_os/integrations/acceptance.py"
+      - "agentic_os/integrations/business/receipts.py"
+      - "agentic_os/integrations/business/connector_capabilities.yaml"
+      - "agentic_os/mission/principal.py"
+      - "agentic_os/mission/reconcile.py"
+      - "agentic_os/projects/contracts.py"
+      - "pyproject.toml"
+      - "uv.lock"
+      - "tests/test_financial_actions*.py"
+      - "tests/_fake_hardened_refund.py"
+      - "tests/_loopback_stripe.py"
   workflow_dispatch:
 
 permissions:

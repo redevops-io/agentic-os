@@ -372,7 +372,7 @@ def test_reservation_follows_the_outcome():
 # ── the state location ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
 def test_one_refund_state_location_per_deployment():
     assert refund_pin_store_path({"AGENTIC_OS_REFUND_PIN_STORE": "/srv/x/pins.sqlite3"}) == "/srv/x/pins.sqlite3"
-    assert refund_pin_store_path({"AGENTIC_OS_AUTHORITY_DB": "/srv/a/authority.db"}) == "/srv/a/refund_pins.sqlite3"
+    assert refund_pin_store_path({"AGENTIC_OS_AUTHORITY_DB": "/srv/a/authority.db"}) == "/srv/a/refund_state/refund_pins.sqlite3"
     assert refund_pin_store_path({}) is None
     assert refund_pin_store_path({"AGENTIC_OS_AUTHORITY_DB": "rel/authority.db"}) is None
     with pytest.raises(FinancialActionRefused):
@@ -398,16 +398,71 @@ def test_F5_a_missing_state_file_is_refused_never_re_created(tmp_path):
     assert fa.execute(req(), ENV).reason == "refund_pin_store_unconfigured" and ad.calls == []
 
 
-def test_F9_M50_M51_state_modes_are_0700_and_0600_and_loose_ones_are_tightened(tmp_path):
+def test_F9_M50_M51_state_modes_are_0700_and_0600(tmp_path):
     p = tmp_path / "a" / "b" / "refund_pins.sqlite3"
     real = F.initialise_refund_state(path=str(p))
     assert stat.S_IMODE(os.stat(real).st_mode) == 0o600
     assert stat.S_IMODE(os.stat(os.path.dirname(real)).st_mode) == 0o700
     assert stat.S_IMODE(os.stat(os.path.dirname(os.path.dirname(real))).st_mode) == 0o700       # created parents too
-    os.chmod(os.path.dirname(real), 0o755)
-    os.chmod(real, 0o644)
-    F.shared_action_ledger(path=str(p))
-    assert stat.S_IMODE(os.stat(real).st_mode) == 0o600 and stat.S_IMODE(os.stat(os.path.dirname(real)).st_mode) == 0o700
+
+
+@pytest.mark.parametrize("which, mode", [("dir", 0o755), ("dir", 0o770), ("file", 0o644), ("file", 0o660)])
+def test_MC_a_loose_state_directory_or_file_is_refused_and_never_changed(tmp_path, which, mode):
+    p = tmp_path / "s" / "refund_pins.sqlite3"
+    real = F.initialise_refund_state(path=str(p))
+    target = os.path.dirname(real) if which == "dir" else real
+    os.chmod(target, mode)
+    try:
+        for fn in (lambda: F.shared_action_ledger(path=str(p)), lambda: FinancialActionLedger(str(p)),
+                   lambda: F.initialise_refund_state(path=str(p))):
+            F._LEDGERS.clear(), F._STORES.clear()
+            with pytest.raises(FinancialActionRefused) as e:
+                fn()
+            assert e.value.reason == "refund_state_insecure"
+            assert stat.S_IMODE(os.stat(target).st_mode) == mode                  # never altered
+    finally:
+        os.chmod(target, 0o700 if which == "dir" else 0o600)
+
+
+def test_MC_an_existing_shared_parent_directory_is_refused_not_tightened(tmp_path):
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    os.chmod(shared, 0o775)
+    with pytest.raises(FinancialActionRefused) as e:
+        F.initialise_refund_state(path=str(shared / "refund_pins.sqlite3"))
+    assert e.value.reason == "refund_state_insecure" and stat.S_IMODE(os.stat(shared).st_mode) == 0o775
+    real = F.initialise_refund_state(env={"AGENTIC_OS_AUTHORITY_DB": str(shared / "authority.db")})    # its own subdirectory instead
+    assert os.path.dirname(real) == os.path.realpath(str(shared / "refund_state"))
+    assert stat.S_IMODE(os.stat(os.path.dirname(real)).st_mode) == 0o700 and stat.S_IMODE(os.stat(shared).st_mode) == 0o775
+
+
+def test_MA_V20_state_owned_by_another_user_is_refused(tmp_path, monkeypatch):
+    p = tmp_path / "s" / "refund_pins.sqlite3"
+    F.initialise_refund_state(path=str(p))
+    other_uid = os.getuid() + 4242
+    monkeypatch.setattr(F.os, "getuid", lambda: other_uid)
+    F._LEDGERS.clear(), F._STORES.clear()
+    with pytest.raises(FinancialActionRefused) as e:
+        F.shared_action_ledger(path=str(p))
+    assert e.value.reason == "refund_state_insecure" and "another user" in e.value.detail
+
+
+def test_L3_initialise_refuses_a_foreign_file_and_tolerates_a_racing_creator(tmp_path):
+    d = tmp_path / "s"
+    d.mkdir(mode=0o700)
+    other = d / "other.sqlite3"
+    c = sqlite3.connect(str(other))
+    c.execute("CREATE TABLE notes (x)")
+    c.commit()
+    c.close()
+    os.chmod(other, 0o600)
+    with pytest.raises(FinancialActionRefused) as e:
+        F.initialise_refund_state(path=str(other))
+    assert e.value.reason == "refund_state_foreign"
+    racing = d / "racing.sqlite3"
+    os.close(os.open(str(racing), os.O_CREAT | os.O_RDWR, 0o600))          # another process created it a moment earlier, still empty
+    assert FinancialActionLedger(F.initialise_refund_state(path=str(racing))).state_id()
+    assert F.initialise_refund_state(path=str(racing)) == os.path.realpath(str(racing))          # idempotent
 
 
 def test_F9_an_unusable_location_refuses_refunds_only(tmp_path):
@@ -733,6 +788,139 @@ def test_F2_a_retry_is_not_sent_right_after_an_attempt_and_never_after_the_windo
     assert fa.reconcile(rc, ENV, trigger=SUPERVISOR).reason == "attempt_too_recent" and len(ad.posts) == 1
     clock["t"] += F.KERNEL_RETRY_WINDOW_S
     assert fa.reconcile(rc, ENV, trigger=SUPERVISOR).reason == "idempotency_window_elapsed" and len(ad.posts) == 1
+
+
+def test_MA_V38_mark_attempt_needs_the_lease(tmp_path):
+    led = FinancialActionLedger.create(str(tmp_path / "l.sqlite3"))
+    _claim(led, req(), owner="holder", now=1000.0)
+    assert led.mark_attempt(req().idempotency_key, owner="intruder", now=1001.0, lease_s=300.0) is False
+    row = led.get(req().idempotency_key)
+    assert row["lease_owner"] == "holder" and row["attempt_at"] == 1000.0
+    assert led.mark_attempt(req().idempotency_key, owner="holder", now=1002.0, lease_s=300.0) is True
+
+
+def test_MA_V96_reconcile_does_not_send_when_it_cannot_record_the_attempt(tmp_path, monkeypatch):
+    ad, fa, appr, _ = setup(tmp_path, outcome="drop_before")
+    rc = run(fa, appr, req())
+    ad.default = "applied"
+    monkeypatch.setattr(fa._ledger, "mark_attempt", lambda *a, **k: False)    # the lease was lost between the probe and the send
+    out = fa.reconcile(rc, ENV, trigger=SUPERVISOR)
+    assert out.outcome is FinancialOutcome.UNKNOWN and out.reason == "ledger_state_changed" and len(ad.posts) == 1
+
+
+def test_MA_V41_record_verification_only_rewrites_an_applied_row(tmp_path):
+    led = FinancialActionLedger.create(str(tmp_path / "l.sqlite3"))
+    _claim(led, req(), owner="o1")
+    applied = FinancialReceipt(request=req(), outcome=FinancialOutcome.APPLIED, reason="x", verification=VerificationState.VERIFIED)
+    assert led.record_verification(req().idempotency_key, applied, now=1001.0) is False                # the row is reserved, not applied
+    unknown = FinancialReceipt(request=req(), outcome=FinancialOutcome.UNKNOWN, reason="y")
+    assert led.settle(req().idempotency_key, FinancialReceipt(request=req(), outcome=FinancialOutcome.APPLIED, reason="x"), owner="o1", now=1002)
+    assert led.record_verification(req().idempotency_key, unknown, now=1003.0) is False                 # only an APPLIED receipt
+    assert led.get(req().idempotency_key)["state"] == "applied"
+    assert json.loads(led.get(req().idempotency_key)["receipt"])["outcome"] == "applied"
+    assert led.record_verification(req().idempotency_key, applied, now=1004.0) is True
+
+
+@pytest.mark.parametrize("target", ["stripe:charge:bad/id", "polar:charge:ch_1", "stripe:refund:ch_1", "a:b", "stripe:charge:",
+                                    "ch_1/x", "", "stripe:charge:ch_1:extra"])
+def test_MA_V44_canonical_target_refuses_every_other_shape(target):
+    with pytest.raises(FinancialActionRefused) as e:
+        F.canonical_target(target)
+    assert e.value.reason == "invalid_target"
+    assert F.canonical_target("ch_1") == F.canonical_target("stripe:charge:ch_1") == "stripe:charge:ch_1"
+
+
+def test_MA_V85_a_completed_pin_is_never_retired(tmp_path):
+    ad, fa, appr, _ = setup(tmp_path, outcome="drop_after")
+    r = req()
+    run(fa, appr, r)
+    before = ad._pins.get(r.idempotency_key)
+    assert before["state"] == "completed"
+    assert fa._retire_pin(r.idempotency_key, "test") is False
+    assert ad._pins.get(r.idempotency_key) == before
+
+
+def test_MA_V70_a_re_issue_without_a_recorded_approval_expiry_is_refused(tmp_path):
+    ad, fa, appr, path = setup(tmp_path, outcome="drop_before")
+    rc = run(fa, appr, req())
+    w = sqlite3.connect(path, isolation_level=None)
+    try:
+        w.execute("UPDATE financial_actions SET approval_expires_at = NULL WHERE key = ?", (rc.idempotency_key,))
+    finally:
+        w.close()
+    ad.default = "applied"
+    out = fa.reconcile(rc, ENV, trigger=SUPERVISOR)
+    assert out.outcome is FinancialOutcome.UNKNOWN and out.reason == "approval_validity_missing" and len(ad.posts) == 1
+
+
+def test_MA_V70_no_send_without_a_recorded_approval_expiry(tmp_path, monkeypatch):
+    ad, fa, appr, path = setup(tmp_path)
+    r = req()
+    appr.for_request(r)
+    real_claim = fa._ledger.claim
+    monkeypatch.setattr(fa._ledger, "claim", lambda *a, **k: real_claim(*a, **{**k, "approval_expires_at": None}))
+    rc = fa.execute(r, ENV)
+    assert rc.outcome is FinancialOutcome.NOT_APPLIED and rc.reason == "approval_validity_missing" and ad.posts == []
+
+
+def test_L5_a_ledger_failure_after_the_send_gives_the_lease_back(tmp_path, monkeypatch):
+    ad, fa, appr, path = setup(tmp_path)
+
+    def locked(*a, **k):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(fa._ledger, "settle", locked)
+    rc = run(fa, appr, req())
+    assert rc.outcome is FinancialOutcome.UNKNOWN
+    row = F.shared_action_ledger(path=path).get(rc.idempotency_key)
+    assert row["state"] == "reserved" and row["lease_owner"] is None
+    assert [q["key"] for q in F.shared_action_ledger(path=path).awaiting_reconciliation()] == [rc.idempotency_key]
+    monkeypatch.undo()
+    assert fa.reconcile(rc, ENV, trigger=SUPERVISOR).outcome is FinancialOutcome.APPLIED and len(ad.refunds) == 1
+
+
+def test_L1_a_principal_subclass_is_never_an_operator(tmp_path):
+    from agentic_os.mission.principal import AuthenticatedPrincipal
+    real = operator("ops-alex")                       # a genuine signed operator: only the subclass makes it unacceptable
+
+    class Shifty(AuthenticatedPrincipal):
+        pass
+    shifty = Shifty(**{f: getattr(real, f) for f in real.__dataclass_fields__})
+    ad, fa, appr, _ = setup(tmp_path, outcome="drop_before")
+    rc = run(fa, appr, req())
+    with pytest.raises(FinancialActionRefused) as e:
+        fa.reconcile(rc, ENV, trigger=shifty)
+    assert e.value.reason == "trigger_not_permitted"
+
+
+def test_MA_V119_a_test_mission_refund_without_a_mission_id_is_refused(tmp_path):
+    from agentic_os.integrations.connect_plan import ConnectPlan, ConnectStep, MissionStep
+    from agentic_os.integrations.execution import AdapterRegistry, run_test_mission
+    ad = HardenedRefundDouble()
+    reg = AdapterRegistry()
+    reg.register(ad)
+    plan = ConnectPlan(intent_hash="sha256:" + "c" * 64, resolutions=(), connect_steps=(ConnectStep("stripe", "api_key", 4, ("billing.refund.execute",)),),
+                       applied_defaults=(), refusals=(), test_mission=(MissionStep("billing.refund.execute", "stripe"),))
+    inputs = {"charge": "ch_TEST123", "amount": 400, "currency": "usd", "approval_ref": "approval-0001"}
+    step = run_test_mission(plan, reg, requests={"billing.refund.execute": inputs},
+                            financial=lambda a: kernel(a, state_file(tmp_path), Approvals())).steps[0]
+    assert step.outcome == "not_applied" and "mission_id_required" in step.error and ad.calls == []
+
+
+def test_MB_the_registry_never_lets_a_polar_refund_through():
+    from agentic_os.integrations.execution import AdapterRegistry, RefundRefusingAdapter
+    from tests._fake_hardened_refund import Cap
+    polar = HardenedRefundDouble("polar", extra=(Cap("billing.order.find", 1, False),))
+    reg = AdapterRegistry().register(polar)
+    got = reg.get("polar")
+    assert isinstance(got, RefundRefusingAdapter) and got.provider == "polar"
+    for env in (ENV, GovernedEnvelope("ih", "billing.refund.execute", "polar", 4), object()):
+        res = got.execute("billing.refund.execute", {"order_id": "ord_1", "amount": 400, "idempotency_key": "refund-" + "0" * 40}, env)
+        assert res.ok is False and res.data["reason"] == "provider_not_hardened"
+    assert polar.calls == [] and polar.posts == []
+    names = {c.name for c in got.capabilities()}
+    assert "billing.refund.execute" not in names and "billing.refund.probe" not in names and "billing.order.find" in names
+    assert got.execute("billing.order.find", {}, None).ok                     # everything else is the adapter's own
+    assert AdapterRegistry().register(HardenedRefundDouble("stripe")).get("stripe").__class__ is HardenedRefundDouble
 
 
 def test_F2_a_lost_lease_cannot_write(tmp_path):
