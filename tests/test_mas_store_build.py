@@ -397,7 +397,9 @@ def test_sign_script_adhoc_mode_refuses_a_real_identity(tmp_path):
     (app / "Contents" / "MacOS").mkdir(parents=True)
     env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(tmp_path), "MAS_APP_IDENTITY": "Apple Distribution: X (T)"}
     r = subprocess.run(["bash", str(MACOS / "sign-mas.sh"), str(app), str(tmp_path / "out")], env=env, capture_output=True, text=True)
-    assert r.returncode != 0 and "MAS_MODE=adhoc with a real identity" in r.stderr
+    # off macOS the script stops first with "macOS only" (CI runs this module on Linux)
+    expected = "MAS_MODE=adhoc with a real identity" if sys.platform == "darwin" else "macOS only"
+    assert r.returncode != 0 and expected in r.stderr, r.stderr
     env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(tmp_path), "MAS_MODE": "real",
            "MAS_APP_IDENTITY": "Developer ID Application: X (T)", "MAS_INSTALLER_IDENTITY": "i", "MAS_PROVISIONING_PROFILE": "/nonexistent"}
     r = subprocess.run(["bash", str(MACOS / "sign-mas.sh"), str(app), str(tmp_path / "out")], env=env, capture_output=True, text=True)
