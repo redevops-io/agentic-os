@@ -43,11 +43,12 @@ windows-sys = { version = "0.61", features = [
 # Mac App Store flavour only (feature `mas`): LaunchServices (`NSWorkspace openURL:`) opens the UI and the linked apps,
 # and NSURLSession probes an https:// linked app. All three packages are already in the resolved tree through tauri/tao/wry
 # (objc2-foundation and objc2-app-kit 0.3.x, block2 0.6.x): optional direct edges and feature flags only, no new package in
-# Cargo.lock. Default features are off so that no other framework crate is pulled in.
+# Cargo.lock. Default features are off so that no other framework crate is pulled in. objc2 (0.6.x, also already in the
+# tree) is an optional direct edge for two uses: the https probe's NSURLSession delegate (no redirect, no credential, a
+# 16 KiB read cap) and the Folders view (Retained, Bool, MainThreadMarker).
 #
-# The Folders view (src/folder_grants.rs) adds feature flags only: NSArray on objc2-foundation (bookmark creation), the open
-# panel and the classes it derives from on objc2-app-kit, and objc2 itself as an optional direct edge (Retained, Bool,
-# MainThreadMarker). objc2 0.6.x is already in the tree.
+# The Folders view (src/folder_grants.rs) adds feature flags only: NSArray on objc2-foundation (bookmark creation), and the
+# open panel and the classes it derives from on objc2-app-kit.
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = { version = "0.6", optional = true }
 objc2 = { version = "0.6", optional = true }
@@ -58,8 +59,12 @@ objc2-foundation = { version = "0.3", optional = true, default-features = false,
   "NSData",
   "NSDate",
   "NSError",
+  "NSOperation",
   "NSString",
   "NSURL",
+  "NSURLAuthenticationChallenge",
+  "NSURLCredential",
+  "NSURLProtectionSpace",
   "NSURLRequest",
   "NSURLResponse",
   "NSURLSession",

@@ -280,6 +280,7 @@ def test_the_mas_opener_writes_no_file_and_spawns_no_process():
 
 def test_the_mas_dependencies_are_optional_macos_only_and_add_no_plugin():
     cargo = (SRC / "Cargo.toml").read_text(encoding="utf-8")
+    # objc2: the https probe's NSURLSession delegate (security review of #1146, L-4) and the Folders view
     assert 'mas = ["dep:block2", "dep:objc2", "dep:objc2-foundation", "dep:objc2-app-kit"]' in cargo
     mac = cargo.split("[target.'cfg(target_os = \"macos\")'.dependencies]")[1].split("\n[")[0]
     for crate in ("block2", "objc2", "objc2-foundation", "objc2-app-kit"):

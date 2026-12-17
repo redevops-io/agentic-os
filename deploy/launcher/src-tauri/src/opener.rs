@@ -35,11 +35,32 @@ fn pending() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
     PENDING.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The launch URL is built by this program from a port, a validated base path and a base64url code; it is
-/// still refused unless it is a loopback http URL made only of characters that are inert in an HTML attribute,
-/// a JavaScript string literal and a URL (no `%`, `?`, `&`, quote, space or angle bracket).
+/// The launch URL is built by this program (`capability::launch_url`) from a port, a validated base path and a
+/// base64url code. It is still refused unless it is exactly the URL those parts give: it is split into a port, a base
+/// path and a code, each part is checked (port 1-65535 written without a leading zero, a base path by the rules of
+/// `capability::valid_base_path`, a 22-86 character base64url code after `#lc=`), and the URL rebuilt from the parts
+/// must equal the input. So the host is 127.0.0.1, there is one `#` and it starts `lc=`, and every character is inert
+/// in an HTML attribute, a JavaScript string literal and a URL (no `%`, `?`, `&`, `@`, `\`, quote, space or angle
+/// bracket).
 pub fn launch_url_ok(url: &str) -> bool {
-    url.starts_with("http://127.0.0.1:") && url.bytes().all(|c| c.is_ascii_alphanumeric() || b":/._-#=~".contains(&c))
+    launch_url_parts(url).is_some_and(|(port, base, code)| format!("http://127.0.0.1:{port}{base}/#lc={code}") == url)
+}
+
+/// `(port, base path, code)` of a launch-shaped URL, each part valid on its own (see `launch_url_ok`).
+fn launch_url_parts(url: &str) -> Option<(u16, &str, &str)> {
+    let rest = url.strip_prefix("http://127.0.0.1:")?;
+    let (head, code) = rest.split_once("/#lc=")?;
+    let digits = head.bytes().take_while(u8::is_ascii_digit).count();
+    let (port, base) = head.split_at(digits);
+    let port = port.parse::<u16>().ok().filter(|p| *p != 0)?;
+    let base_ok = base.is_empty()
+        || (base.starts_with('/')
+            && !base.ends_with('/')
+            && !base.contains("//")
+            && base.len() <= 128
+            && base.bytes().all(|c| c.is_ascii_alphanumeric() || b"/-._~".contains(&c)));
+    let code_ok = (22..=86).contains(&code.len()) && code.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_');
+    (base_ok && code_ok).then_some((port, base, code))
 }
 
 /// The redirect page for `url` (see `launch_url_ok`).
@@ -481,6 +502,50 @@ mod tests {
         assert!(launch_url_ok(URL));
         for bad in ["http://127.0.0.1:1/#lc=a%22b", "http://127.0.0.1:1/?lc=a&b=c", "https://127.0.0.1:1/#lc=a", "http://localhost:1/#lc=a", "http://127.0.0.1.example.invalid/#lc=a"] {
             assert!(!launch_url_ok(bad), "{bad}");
+        }
+    }
+
+    /// Security review of #1146, I-1: only the exact shape `capability::launch_url` builds passes.
+    #[test]
+    fn the_launch_url_check_rebuilds_the_url_from_its_parts_and_pins_port_shape_and_code() {
+        let code = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_AbCdE";
+        // what capability::launch_url builds
+        for port in [1u16, 80, 50123, 65535] {
+            for base in ["", "/app", "/a/b-c_d.e~f"] {
+                let u = format!("http://127.0.0.1:{port}{base}/#lc={code}");
+                assert!(launch_url_ok(&u), "{u}");
+                assert_eq!(launch_url_parts(&u), Some((port, base, code)));
+            }
+        }
+        assert!(launch_url_ok(&format!("http://127.0.0.1:1/#lc={}", "a".repeat(22))), "shortest code");
+        assert!(launch_url_ok(&format!("http://127.0.0.1:1/#lc={}", "a".repeat(86))), "longest code");
+        for bad in [
+            format!("http://127.0.0.1:/#lc={code}"),                 // empty port (would become 80)
+            format!("http://127.0.0.1:0/#lc={code}"),                // port 0
+            format!("http://127.0.0.1:65536/#lc={code}"),            // past u16
+            format!("http://127.0.0.1:99999/#lc={code}"),
+            format!("http://127.0.0.1:050123/#lc={code}"),           // leading zero: not what launch_url writes
+            format!("http://127.0.0.1:+1/#lc={code}"),
+            format!("http://127.0.0.1:80.example.invalid/#lc={code}"),
+            format!("http://127.0.0.1://example.invalid/#lc={code}"),
+            format!("http://127.0.0.1:1//#lc={code}"),               // base path "/" and "//"
+            format!("http://127.0.0.1:1/app//#lc={code}"),
+            format!("http://127.0.0.1:1/app/#lc={code}#x"),          // a second '#'
+            format!("http://127.0.0.1:1/app/#lc={code}#lc={code}"),
+            format!("http://127.0.0.1:1/#lc={}", "a".repeat(21)),    // code too short
+            format!("http://127.0.0.1:1/#lc={}", "a".repeat(87)),    // code too long
+            format!("http://127.0.0.1:1/#lc={}=", &code[..42]),      // padding is not base64url
+            format!("http://127.0.0.1:1/#xx={code}"),                // no #lc=
+            "http://127.0.0.1:1/".to_string(),
+            "http://127.0.0.1:1".to_string(),
+            format!("http://127.0.0.1:1/#lc={code}/"),
+            format!("http://127.0.0.1:1/a@example.invalid/#lc={code}"),
+            format!("http://127.0.0.1:1/a\\b/#lc={code}"),
+            format!("http://192.0.2.1:1/#lc={code}"),
+            format!("http://127.0.0.1:1/{}/#lc={code}", "a".repeat(128)), // base path over 128 characters
+        ] {
+            assert!(!launch_url_ok(&bad), "{bad}");
+            assert!(redirect_html(&bad).is_err(), "{bad}");
         }
     }
 
