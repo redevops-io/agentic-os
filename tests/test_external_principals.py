@@ -711,6 +711,42 @@ def test_m13_two_threads_cannot_put_two_retailers_into_one_store(tmp_path):
     assert len(svc._tenants()) == 1
 
 
+@pytest.mark.parametrize("durable", [False, True])
+def test_concurrent_reads_and_mints_share_one_connection_safely(tmp_path, durable):
+    """Gateway calls verify tokens and read grants from many threads while grants are minted: every read is serialised with the writes
+    on the service's one connection (an unserialised read raised sqlite3.InterfaceError under load)."""
+    import threading
+    w = World(tmp_path, durable=durable)
+    errors, ok = [], []
+    start = threading.Barrier(6)
+
+    def read():
+        start.wait()
+        try:
+            for _ in range(400):
+                gp = w.service.verify(w.t42)
+                assert gp is not None and w.service.live("g-1") and w.service.grant("g-1") is not None
+                w.service.ceiling_state("shop-1", "ceil-1")
+            ok.append(1)
+        except Exception as e:  # noqa: BLE001 - collected and asserted below
+            errors.append(repr(e))
+
+    def write(n):
+        start.wait()
+        try:
+            for i in range(40):
+                w.service.mint(make_grant(w.ceiling, grant_id=f"g-c{n}-{i}"), requested_by="cust-42")
+            ok.append(1)
+        except Exception as e:  # noqa: BLE001
+            errors.append(repr(e))
+    threads = [threading.Thread(target=read) for _ in range(4)] + [threading.Thread(target=write, args=(n,)) for n in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(60)
+    assert errors == [] and len(ok) == 6
+
+
 def test_m13_two_services_on_one_file_cannot_put_two_retailers_into_it(tmp_path):
     import threading
     barrier, racing = threading.Barrier(2), [True]

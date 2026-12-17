@@ -142,9 +142,14 @@ class DelegationService:
                 raise
             self._db.commit()
 
+    def _q(self, sql: str, args: tuple = ()) -> list:
+        """A read on the shared connection, under the lock: one connection is never used by two threads at once."""
+        with self._lock:
+            return self._db.execute(sql, args).fetchall()
+
     def _tenants(self) -> "set[str]":
         """Every tenant this store has held a ceiling for, revoked or not (a store is never re-homed to another retailer)."""
-        return {r["tenant"] for r in self._db.execute("SELECT DISTINCT tenant FROM ceilings").fetchall()}
+        return {r["tenant"] for r in self._q("SELECT DISTINCT tenant FROM ceilings")}
 
     def _one_retailer(self, tenant: str, *, administered_by: str = "") -> None:
         """Raises unless ``tenant`` is this store's only retailer or the multi-retailer extension points allow it (delegation_extensions)."""
@@ -208,7 +213,7 @@ class DelegationService:
         return ceiling.content_hash
 
     def ceiling_state(self, tenant: str, ceiling_id: str) -> "tuple[Optional[DelegationCeiling], bool]":
-        row = self._db.execute("SELECT body, revoked FROM ceilings WHERE tenant=? AND ceiling_id=?", (tenant, ceiling_id)).fetchone()
+        row = next(iter(self._q("SELECT body, revoked FROM ceilings WHERE tenant=? AND ceiling_id=?", (tenant, ceiling_id))), None)
         return (None, False) if row is None else (ceiling_from_record(json.loads(row["body"])), bool(row["revoked"]))
 
     def revoke_ceiling(self, tenant: str, ceiling_id: str, *, by: str) -> None:
@@ -340,15 +345,15 @@ class DelegationService:
 
     def revocations(self, grant_id: str) -> "list[DelegationRevocation]":
         """Every revocation recorded for this grant, oldest first (the earliest one stands). Each is version-checked on read."""
-        rows = self._db.execute("SELECT body FROM revocations WHERE grant_id=? ORDER BY id", (grant_id,)).fetchall()
+        rows = self._q("SELECT body FROM revocations WHERE grant_id=? ORDER BY id", (grant_id,))
         return [revocation_from_record(json.loads(row["body"])) for row in rows]
 
     def grant(self, grant_id: str) -> Optional[DelegationGrant]:
-        row = self._db.execute("SELECT body FROM grants WHERE grant_id=?", (grant_id,)).fetchone()
+        row = next(iter(self._q("SELECT body FROM grants WHERE grant_id=?", (grant_id,))), None)
         return None if row is None else grant_from_record(json.loads(row["body"]))
 
     def _state(self, grant_id: str) -> "tuple[Optional[DelegationGrant], Optional[DelegationCeiling], bool, bool]":
-        row = self._db.execute("SELECT body, revoked FROM grants WHERE grant_id=?", (grant_id,)).fetchone()
+        row = next(iter(self._q("SELECT body, revoked FROM grants WHERE grant_id=?", (grant_id,))), None)
         if row is None:
             return None, None, True, True
         g = grant_from_record(json.loads(row["body"]))
@@ -376,7 +381,7 @@ class DelegationService:
             want = _digest(token)
         except UnicodeError:
             return None
-        row = self._db.execute("SELECT grant_id FROM grants WHERE token_sha256=?", (want,)).fetchone()
+        row = next(iter(self._q("SELECT grant_id FROM grants WHERE token_sha256=?", (want,))), None)
         if row is None or not self.live(row["grant_id"]):
             return None
         try:
