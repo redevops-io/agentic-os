@@ -38,7 +38,7 @@ done
 [ ! -e "$OUT" ] || [ -z "$(ls -A "$OUT")" ] || fail "$OUT is not empty: use a new output directory per build"
 [ "$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1]))["identifier"])' "$SRC_TAURI/tauri.mas.conf.json")" = "$BUNDLE_ID" ] \
   || fail "tauri.mas.conf.json does not build $BUNDLE_ID"
-mkdir -p "$OUT/logs"
+mkdir -p "$OUT"
 step() { echo; echo "== $*"; }
 
 export SIDECAR_LAYOUT=onedir SIDECAR_FLAVOUR=mas
