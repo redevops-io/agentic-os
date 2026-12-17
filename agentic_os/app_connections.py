@@ -51,7 +51,6 @@ log = logging.getLogger(__name__)
 
 #: The secret store namespace (and, by the single-user rule of agentic_os/secrets/resolve.py, the tenant) of app credentials.
 NAMESPACE = "apps"
-RECORDS_ENV = "AGENTIC_OS_APP_CONNECTIONS_FILE"
 RECORDS_FILE = "app-connections.json"
 MAX_FIELD_CHARS = 4096
 MAX_DETAIL_CHARS = 200
@@ -111,6 +110,7 @@ class AppSpec:
     setup_url: str = ""
     common_errors: Tuple[Tuple[str, str], ...] = ()
     kind: str = "connector"          # "connector" | "business"
+    card: Optional[Dict[str, Any]] = None   # a connector app's shipped guide card, served while it is not connected
 
 
 def product() -> str:
@@ -361,9 +361,12 @@ DASHBOARD_SOURCES: Dict[str, str] = {"twenty": "twenty", "erpnext": "erpnext", "
 
 _CONNECTOR_DOES = ("{app} checked this {what} with {name} and keeps it encrypted on this computer. Nothing in this version reads from "
                    "{name} or acts through it yet, so Today, Projects and the dashboards do not change. You can check it again or disconnect at any time.")
-#: Added to a connector app's "used for" line, so the card says before connecting what a connection does in this version.
-_CONNECTOR_NOW = " In this version the key is only checked with {name} and kept; nothing reads from {name} or acts through it yet."
-_POSTIZ_NOW = " In this version the Marketing and social dashboard reads your posts from Postiz; nothing is posted from this app."
+#: Said once on the Apps screen of the desktop app, for every card (no app is named: the cards are the shipped catalogue).
+STORAGE_NOTE = ("{app} checks the key with the app first and keeps it only if the app accepts it, encrypted on this computer. It is never shown "
+                "again; Sidekick and the model never see it.")
+CONNECTOR_NOTE = ("What a connection does in this version: {app} checks the key with the app and keeps it. A dashboard that lists the app under "
+                  "\"how to enable it\" then reads from it; nothing else reads from a connected app or acts through it yet. A connected card says "
+                  "what its connection does.")
 _POSTIZ_DOES = ("{app} checked this key with Postiz and keeps it encrypted on this computer. The Marketing and social dashboard reads your "
                 "scheduled and published posts from Postiz; nothing is posted from this app.")
 
@@ -383,12 +386,20 @@ def connector_specs(transport_factory: Callable[[], Any] = default_transport, of
         fields = tuple(FieldSpec(c.name, c.label, secret=bool(c.secret), required=bool(c.secret) or c.name in req, example=c.example)
                        for c in g.credential_fields)
         what = "token" if any(f.secret and "token" in f.label.lower() for f in fields) else "key"
-        now = _POSTIZ_NOW if pid == "postiz" else _CONNECTOR_NOW.format(name=g.display_name)
-        out.append(AppSpec(pid, g.display_name, g.used_for.rstrip() + now, fields, connector_check(pid, transport_factory),
+        out.append(AppSpec(pid, g.display_name, g.used_for, fields, connector_check(pid, transport_factory),
                            _POSTIZ_DOES.format(app=_Product()) if pid == "postiz" else _CONNECTOR_DOES.format(app=_Product(), what=what, name=g.display_name),
                            manual_steps=tuple(g.manual_steps), required_scopes=tuple(g.required_scopes), setup_url=g.setup_url,
-                           common_errors=tuple(g.common_errors)))
+                           common_errors=tuple(g.common_errors), card=guide_card(g)))
     return out
+
+
+def guide_card(g: Any) -> Dict[str, Any]:
+    """The card of a connector app that is not connected: exactly its shipped setup guide, nothing added (the apps list of a real installation
+    may serve only these, see packaging/acceptance/demo_isolation.py)."""
+    return {"provider": g.provider, "display_name": g.display_name, "used_for": g.used_for, "state": "NOT_CONNECTED", "health": "mut", "verified": "",
+            "capabilities": [], "setup_url": g.setup_url, "manual_steps": list(g.manual_steps), "required_scopes": list(g.required_scopes),
+            "credential_fields": [{"name": c.name, "label": c.label, "secret": c.secret} for c in g.credential_fields],
+            "source_runtime": "connector", "source_refs": [f"app:{g.provider}", f"guide:{g.provider}"]}
 
 
 # ── credentials (where a connected app's key is kept) ────────────────────────────────────────────────────────────────
@@ -540,9 +551,6 @@ class ConnectionsError(Exception):
 # ── the service ──────────────────────────────────────────────────────────────────────────────────────────────────────
 def default_records_path(env: Optional[Mapping[str, str]] = None) -> str:
     e = os.environ if env is None else env
-    explicit = (e.get(RECORDS_ENV) or "").strip()
-    if explicit:
-        return explicit
     from .desktop_profile import state_dir  # noqa: PLC0415
     return os.path.join(state_dir(e), RECORDS_FILE)
 
@@ -797,6 +805,8 @@ class AppConnections:
 
     def row(self, spec: AppSpec) -> Dict[str, Any]:
         rec = self.record(spec.provider)
+        if rec is None and spec.card is not None:
+            return json.loads(json.dumps(spec.card))         # not connected: the shipped guide card, unchanged
         base = {"provider": spec.provider, "display_name": spec.display_name, "used_for": spec.used_for, "capabilities": [],
                 "setup_url": spec.setup_url, "manual_steps": list(spec.manual_steps), "required_scopes": list(spec.required_scopes),
                 "credential_fields": [f.as_dict() for f in spec.fields], "kind": spec.kind, "connect_mode": "fields",
@@ -818,6 +828,20 @@ class AppConnections:
 
     def rows(self) -> List[Dict[str, Any]]:
         return [self.row(s) for s in self._specs.values()]
+
+    def catalogue_rows(self) -> List[Dict[str, Any]]:
+        """The connector apps, for the apps list: a shipped guide card each, or the connection made here."""
+        return [self.row(s) for s in self._specs.values() if s.kind == "connector"]
+
+    def business_rows(self) -> List[Dict[str, Any]]:
+        """The business applications the dashboards read (not connector apps, so not on the apps list)."""
+        return [self.row(s) for s in self._specs.values() if s.kind == "business"]
+
+    def connect_info(self) -> Dict[str, Any]:
+        """What the Apps screen of the desktop app adds to the shipped cards: where a key is kept and what a connection does in this version
+        (said once, for every app), and the business applications. No connector app is named here."""
+        return {"storage_note": STORAGE_NOTE.format(app=_Product()), "connector_note": CONNECTOR_NOTE.format(app=_Product()),
+                "business_apps": self.business_rows()}
 
     def activity(self) -> List[Dict[str, Any]]:
         return [{"id": f"app-connection:{e.get('id', '')}", "time": self._when(e.get("at")), "text": str(e.get("text", "")), "source_runtime": "connector",

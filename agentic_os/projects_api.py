@@ -3064,7 +3064,7 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
     # The apps a person connects in the desktop app (agentic_os/app_connections.py): the credential is checked with the app itself and kept
     # in the credential store only if the app accepted it. Behind the desktop gate only; a hosted app keeps its own connect paths below.
     connections = None
-    if capability is not None:
+    if capability is not None and not getattr(prov, "serves_fixtures", True):   # a real desktop installation; the sample keeps its sample apps
         try:
             from .app_connections import build_desktop_connections
             connections = build_desktop_connections()
@@ -3393,7 +3393,7 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
         if connections is not None:
             # The desktop app: what can be connected here and what is, from the connections the person made (never a simulated state).
             from agentic_os.products import extend_apps as _extend_desktop_apps
-            return enabled_apps(_extend_desktop_apps(prov, connections.rows()), enabled_selection())
+            return enabled_apps(_extend_desktop_apps(prov, connections.catalogue_rows()), enabled_selection())
         # Prefer the live Integration Plane guides when the connector plugin is installed,
         # overlaying the provider's live connection set; else the sample provider (also stateful).
         guided = apps_from_setup_guides(getattr(prov, "connected", None))
@@ -3421,6 +3421,13 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
         if _get_hosted() is not None or _HOSTED_BROKEN:
             raise HTTPException(403, "use the hosted connect flow")
         return prov.connect_app(provider)
+
+    @app.get("/api/apps/connect-info")
+    def _apps_connect_info() -> dict:
+        """The desktop app: where a key is kept and what a connection does in this version, and the business applications the dashboards read."""
+        if connections is None:
+            raise HTTPException(404, "connections on this deployment are configured by its operator")
+        return connections.connect_info()
 
     @app.post("/api/apps/{provider}/disconnect")
     def _disconnect_app(provider: str) -> dict:

@@ -177,8 +177,9 @@ def test_an_accepted_token_is_checked_with_the_app_then_stored_encrypted_and_lis
     row = next(r for r in svc.rows() if r["provider"] == "slack")
     assert row["state"] == "VERIFIED_READ" and row["health"] == "ok" and row["verified"].startswith("Checked with Slack")
     assert row["can_disconnect"] and "Nothing in this version reads from Slack" in row["what_it_does"]
-    # before connecting too, the card says what a connection does in this version
-    assert all("In this version" in r["used_for"] for r in svc.rows() if r["kind"] == "connector")
+    # the generic note says, before connecting, what a connection does in this version (no app named: the cards are the shipped catalogue)
+    info = svc.connect_info()
+    assert "What a connection does in this version" in info["connector_note"] and "encrypted on this computer" in info["storage_note"]
     assert GOOD not in json.dumps(svc.rows())
 
 
@@ -240,7 +241,7 @@ def test_without_a_secure_store_nothing_is_checked_or_saved(tmp_path, fake):
 
 def test_the_store_build_keeps_app_keys_in_its_own_credential_store(tmp_path, fake, monkeypatch):
     """The Mac App Store build: the key goes into the desktop credential store the launcher opened (a random key here, no Keychain)."""
-    dc = pytest.importorskip("agentic_os.desktop_credentials")
+    from agentic_os import desktop_credentials as dc
     creds = dc.DesktopCredentials(root=str(tmp_path / "credentials"))
     monkeypatch.setattr(dc, "CREDENTIALS", creds)
     monkeypatch.delenv("REDEVOPS_SECRET_BACKEND", raising=False)
@@ -429,10 +430,37 @@ def _desktop(tmp_path, monkeypatch, env):
     return c
 
 
+def test_the_apps_list_serves_only_shipped_guide_cards_until_an_app_is_connected(env, fake, tmp_path, monkeypatch):
+    """The demo-isolation gate (packaging/acceptance/demo_isolation.py) allows a real installation's apps list only the shipped connector catalogue:
+    every card that is not connected is exactly its shipped guide. The business applications and the notes are served beside it, naming no connector app."""
+    from tests._demo_isolation_support import di
+    c = _desktop(tmp_path, monkeypatch, env)
+    guides = di.shipped_guide_rows()
+    apps = c.get("/api/projects/main/apps").json()
+    assert apps and all(di.is_shipped_card(a, guides) for a in apps)
+    assert di.catalogue_problems("/api/projects/main/apps", 200, apps, guides) == []
+    info = c.get("/api/apps/connect-info").json()
+    assert {a["provider"] for a in info["business_apps"]} == {"twenty", "erpnext", "chatwoot", "lago", "umami", "listmonk"}
+    named = json.dumps({k: v for k, v in info.items() if k != "business_apps"}).lower()
+    assert not [g for g in guides.values() if g["display_name"].lower() in named]
+    c.post("/api/apps/slack/connect", json={"fields": {"access_token": GOOD}})
+    slack = next(a for a in c.get("/api/projects/main/apps").json() if a["provider"] == "slack")
+    assert slack["state"] == "VERIFIED_READ" and not di.is_shipped_card(slack, guides)       # the person's own connection
+
+
+def test_the_sample_provider_keeps_its_sample_apps(env, tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from agentic_os.local_capability import LocalCapability
+    from agentic_os.projects_api import SampleProjectionProvider, create_app
+    monkeypatch.setenv("AGENTIC_OS_PROFILE", "development")
+    app = create_app(SampleProjectionProvider(), capability=LocalCapability(port=8787))
+    assert app.state.app_connections is None
+
+
 def test_the_routes_connect_list_check_and_disconnect_for_real(env, fake, tmp_path, monkeypatch):
     c = _desktop(tmp_path, monkeypatch, env)
     apps = c.get("/api/projects/main/apps").json()
-    providers = {a["provider"] for a in apps}
+    providers = {a["provider"] for a in apps} | {a["provider"] for a in c.get("/api/apps/connect-info").json()["business_apps"]}
     assert {"slack", "stripe", "twenty", "erpnext"} <= providers and not providers & set(ac.NOT_OFFERED)
     r = c.post("/api/apps/slack/connect", json={"fields": {"access_token": BAD}})
     assert r.status_code == 200 and r.json()["connected"] is False

@@ -1055,7 +1055,9 @@ def desktop_need(sid: str, state: str, detail: str) -> Dict[str, Any]:
         return {"detail": "no folder is added yet", "remedy": "open Sources, then Add source, then Local files." + first, "connect_screen": "sources",
                 "can_enable": True}
     if sid in _NOT_IN_THIS_APP:
-        return {"detail": "not available in this app", "remedy": _NOT_IN_THIS_APP[sid], "can_enable": False}
+        # the reported-results store keeps saying what it holds (docs: an empty or new dashboards file says no test results were reported)
+        said = detail if sid == "qa_ingest" and detail else "not available in this app"
+        return {"detail": said, "remedy": _NOT_IN_THIS_APP[sid], "can_enable": False}
     return {"detail": detail, "remedy": "", "can_enable": False}
 
 
