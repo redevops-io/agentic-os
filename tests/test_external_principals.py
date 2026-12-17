@@ -464,6 +464,7 @@ class _NoEnterprise(importlib.abc.MetaPathFinder):
             raise ImportError(f"blocked for this test: {name}")
         return None
 sys.meta_path.insert(0, _NoEnterprise())
+sys.path.insert(0, sys.argv[1])          # this checkout, as the parent test session imports it (installed or not)
 from datetime import datetime, timezone
 from agentic_os.agent_gateway import AgentGateway, CapabilityKind, CapabilityManifest, GatewayRequest, HandlerResult, RiskTier
 from agentic_os.agent_gateway.agent_tokens import envelope_key_of
@@ -475,7 +476,6 @@ from agentic_os.mission.authority import AuthorityGuard, MemoryEnvelopeStore, Me
 from agentic_os.overlays import Principal
 from agentic_os.agent_gateway.contracts import GatewayPrincipal
 from runtime_contracts.protocol.security import PrincipalRef
-sys.path.insert(0, sys.argv[1])
 from tests._delegation_golden import ceiling, grant
 NOW = datetime(2026, 12, 12, tzinfo=timezone.utc).timestamp()
 env = MemoryEnvelopeStore()
@@ -520,7 +520,7 @@ def test_basic_delegation_runs_and_extension_points_fail_closed_with_the_enterpr
     assert r["ok"] is True and r["other"] is False and r["after_revoke"] is False
     assert r["refused"]["second_retailer"][:2] == ["missing_capability", "multi_retailer_admin"]
     assert "extension point" in r["refused"]["second_retailer"][2]
-    assert r["refused"]["person_role"] == ["missing_capability", "sso_identity"]
+    assert r["refused"]["person_role"] == ["missing_capability", "directory_identity"]
     assert r["enterprise_loaded"] == []
 
 
@@ -534,7 +534,7 @@ def test_a_registered_extension_point_is_used_and_nothing_weaker_replaces_a_miss
     with pytest.raises(ext.MissingCapability):
         w.ports.person(person)
     try:
-        ext.register(ext.SSO_IDENTITY, lambda pid, tenant: "merchant_operator" if pid == "person-ops-1" else "")
+        ext.register(ext.DIRECTORY_IDENTITY, lambda pid, tenant: "merchant_operator" if pid == "person-ops-1" else "")
         ext.register(ext.MULTI_RETAILER_ADMIN, object())
         with pytest.raises(ext.MissingCapability):                                 # both are needed for a second retailer
             w.service.set_ceiling(make_ceiling(tenant="shop-2"))

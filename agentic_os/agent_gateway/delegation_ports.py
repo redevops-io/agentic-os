@@ -180,7 +180,7 @@ RoleRegistry = Callable[[str, str], Optional[str]]
 
 
 class PersonRolePort:
-    """The role of a person at a tenant, from a registry: the one the deployment passes (a basic, local registry), else the ``sso_identity``
+    """The role of a person at a tenant, from a registry: the one the deployment passes (a basic, local registry), else the ``directory_identity``
     extension point if an edition registered one. With neither, there is no registry (``configured`` False): roles are "" and
     :meth:`DelegationPorts.person` refuses ``missing_capability``. An agent has no role; an unknown person has none."""
 
@@ -190,8 +190,8 @@ class PersonRolePort:
     def _source(self) -> Optional[RoleRegistry]:
         if self._registry is not None:
             return self._registry
-        from .delegation_extensions import SSO_IDENTITY, provider   # noqa: PLC0415 - read at call time: an edition registers at start-up
-        return provider(SSO_IDENTITY)
+        from .delegation_extensions import DIRECTORY_IDENTITY, provider   # noqa: PLC0415 - read at call time: an edition registers at start-up
+        return provider(DIRECTORY_IDENTITY)
 
     @property
     def configured(self) -> bool:
@@ -248,7 +248,7 @@ class DelegationPorts:
         if actor_kind(gp) or is_agent_principal(gp.subject) or getattr(gp.principal, "kind", "") != "user":
             raise PortRefused("not_a_person")
         if not self.roles.configured:
-            raise MissingCapability("sso_identity")         # no role registry passed and none registered: never a default role
+            raise MissingCapability("directory_identity")         # no role registry passed and none registered: never a default role
         role = self.roles.role_of(gp.subject, gp.tenant)
         if not role:
             raise PortRefused("no_role")

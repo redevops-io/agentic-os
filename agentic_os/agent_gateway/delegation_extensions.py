@@ -5,7 +5,7 @@ things are extension points, provided (if at all) by an edition that registers t
 
 * ``cross_tenant_isolation``: one deployment serving several retailers, isolated from each other;
 * ``multi_retailer_admin``: administering ceilings and grants across retailers;
-* ``sso_identity``: people's identity and roles from a directory (a role registry: ``(principal_id, tenant) -> role``).
+* ``directory_identity``: people's identity and roles from a directory (a role registry: ``(principal_id, tenant) -> role``).
 
 Where one would be needed and none is registered, the kernel refuses with :class:`MissingCapability` (code ``missing_capability``) and
 changes nothing; it never falls back to something weaker. A deployment that only needs the basic grant registers nothing.
@@ -19,13 +19,13 @@ from .delegation_ports import MissingCapability
 
 CROSS_TENANT_ISOLATION = "cross_tenant_isolation"
 MULTI_RETAILER_ADMIN = "multi_retailer_admin"
-SSO_IDENTITY = "sso_identity"
-EXTENSION_POINTS = (CROSS_TENANT_ISOLATION, MULTI_RETAILER_ADMIN, SSO_IDENTITY)
+DIRECTORY_IDENTITY = "directory_identity"
+EXTENSION_POINTS = (CROSS_TENANT_ISOLATION, MULTI_RETAILER_ADMIN, DIRECTORY_IDENTITY)
 
 _lock = threading.Lock()
 _providers: Dict[str, Any] = {}
 
-__all__ = ["CROSS_TENANT_ISOLATION", "EXTENSION_POINTS", "MULTI_RETAILER_ADMIN", "MissingCapability", "SSO_IDENTITY", "provider", "register",
+__all__ = ["CROSS_TENANT_ISOLATION", "EXTENSION_POINTS", "MULTI_RETAILER_ADMIN", "MissingCapability", "DIRECTORY_IDENTITY", "provider", "register",
            "require", "unregister"]
 
 
