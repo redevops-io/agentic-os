@@ -960,6 +960,33 @@ def test_the_mas_flavour_shows_the_store_name_and_no_candidate_or_docker_wording
     ctx.close()
 
 
+def test_the_mas_about_view_shows_the_store_name_and_no_release_line_or_candidate_build_mode(browser, served):
+    """The Store build ships the default build's About record (product "Agentic Apps R0-prime", release line r0-prime, build mode
+    private-candidate): its Product and version facts show the Store name and leave out the release line and the build mode."""
+    ctx, page, problems, _ = _open(browser, served, _stub(flavour="mas"))
+    _wait(page, "() => document.title === 'rAIls Apps'")
+    page.click("#open-about")
+    page.wait_for_selector("#about-body dl.facts")
+    facts = page.locator("#about-body dl.facts").inner_text()
+    assert "rAIls Apps" in facts and "0.1.1" in facts, facts
+    low = facts.lower()
+    assert "agentic apps r0-prime" not in low and "release line" not in low and "r0-prime" not in low and "candidate" not in low, facts
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+def test_the_default_about_view_keeps_the_records_name_release_line_and_build_mode(browser, served):
+    ctx, page, problems, _ = _open(browser, served, _stub(flavour="default"))
+    _wait(page, "() => window.__calls.some((c) => c.name === 'flavour')")
+    page.click("#open-about")
+    page.wait_for_selector("#about-body dl.facts")
+    facts = page.locator("#about-body dl.facts").inner_text()
+    assert "Agentic Apps R0-prime" in facts and "Release line" in facts and "r0-prime" in facts and "private-candidate" in facts, facts
+    assert "rAIls Apps" not in facts
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
 def test_the_default_flavour_still_shows_the_docker_controls_and_not_the_connected_view(browser, served):
     ctx, page, problems, _ = _open(browser, served, _stub(flavour="default"))
     _wait(page, "() => !document.getElementById('advanced').hidden")
