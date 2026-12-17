@@ -2,12 +2,14 @@
 
 One self-contained binary the Tauri launcher spawns — no system Python, no Git, no Docker.
 Commands (fail closed: anything else prints the usage on stderr and exits 2 WITHOUT starting anything):
-    serve [--exit-on-stdin-eof [--folder-grants-on-stdin]]
+    serve [--exit-on-stdin-eof [--folder-grants-on-stdin] [--credentials-key-on-stdin]]
                the Projects control plane (UI + API) on 127.0.0.1:8787
                `--exit-on-stdin-eof`: shut down cleanly when stdin reaches EOF (the launcher
                keeps the write end of that pipe open for as long as it lives)
                `--folder-grants-on-stdin` (Mac App Store launcher only): the lines on that pipe report the folders the user
                granted in the launcher (agentic_os/desktop_folder_grants.py)
+               `--credentials-key-on-stdin` (Mac App Store launcher only): one line on that pipe carries the master key of the
+               app's encrypted credential store, from the app's Keychain item (agentic_os/desktop_credentials.py)
     bootstrap  device-readiness / one-click install brain (posture + LLM + install)
     records adopt-checkpoint [--confirm SHA256 --by NAME]
                operator recovery for an approval ledger that has no checkpoint (docs/APPROVAL_STORE_RECOVERY.md): shows what would
@@ -50,7 +52,7 @@ def _utf8_stdio() -> None:
             pass  # no stream (windowed build) or not a TextIOWrapper
 
 
-def _watch_stdin(folder_grants: bool = False) -> None:
+def _watch_stdin(folder_grants: bool = False, credentials: bool = False) -> None:
     """Lifetime tether (launcher -> sidecar): block on stdin and, at EOF, ask uvicorn to shut down.
 
     The launcher keeps the write end of our stdin pipe open for as long as it lives, so EOF means the
@@ -58,13 +60,21 @@ def _watch_stdin(folder_grants: bool = False) -> None:
     signal path is a graceful stop, which lets the PyInstaller bootloader delete its `_MEI*` temp dir;
     a hard kill of the bootloader would leave the Python child serving and the temp dir behind.
     Bytes read before EOF are discarded, except with `--folder-grants-on-stdin` (the Mac App Store launcher): then
-    each line is a record of the folders the user granted (agentic_os/desktop_folder_grants.py). This pipe is the
-    only channel for them: no other process holds its write end.
+    each line is a record of the folders the user granted (agentic_os/desktop_folder_grants.py), and with
+    `--credentials-key-on-stdin` one line carries the credential store's master key (agentic_os/desktop_credentials.py). This
+    pipe is the only channel for them: no other process holds its write end.
     """
     try:
-        if folder_grants:
-            from agentic_os.desktop_folder_grants import read_records
-            read_records(lambda n: os.read(0, n))
+        if folder_grants or credentials:
+            from agentic_os import desktop_credentials, desktop_folder_grants
+
+            def _line(line: bytes) -> None:
+                # a key record is never handed to the folder grants (a record they do not know would empty them), and never logged
+                if credentials and desktop_credentials.feed(line):
+                    return
+                if folder_grants:
+                    desktop_folder_grants.feed(line)
+            desktop_folder_grants.read_records(lambda n: os.read(0, n), on_line=_line)
         else:
             while os.read(0, 4096):
                 pass
@@ -78,10 +88,11 @@ def _watch_stdin(folder_grants: bool = False) -> None:
 USAGE = """usage: redevops-sidecar <command> [options]
 
 commands:
-  serve [--exit-on-stdin-eof [--folder-grants-on-stdin]]
+  serve [--exit-on-stdin-eof [--folder-grants-on-stdin] [--credentials-key-on-stdin]]
                                 run the Projects control plane (UI + API) on 127.0.0.1
                                 (--exit-on-stdin-eof: stop cleanly when standard input reaches end of file;
-                                --folder-grants-on-stdin: also read the granted-folder records sent on it)
+                                --folder-grants-on-stdin: also read the granted-folder records sent on it;
+                                --credentials-key-on-stdin: also read the credential store's key record sent on it)
   bootstrap                     print the device-readiness report (exit 0 = verified)
   agent connect|list|disconnect|status
                                 connect an external agent (Claude Desktop, Gemini CLI, a local model) to this installation with
@@ -97,7 +108,7 @@ commands:
 Any other command or option prints this text on standard error and exits 2; nothing is started.
 """
 HELP_FLAGS = ("-h", "--help")
-SERVE_FLAGS = ("--exit-on-stdin-eof", "--folder-grants-on-stdin")
+SERVE_FLAGS = ("--exit-on-stdin-eof", "--folder-grants-on-stdin", "--credentials-key-on-stdin")
 
 
 def parse_args(argv):
@@ -132,8 +143,8 @@ def parse_args(argv):
         return "error", ()
     if any(a in HELP_FLAGS for a in rest):
         return "help", ()
-    if "--folder-grants-on-stdin" in rest and "--exit-on-stdin-eof" not in rest:
-        return "error", ()          # grant records travel on the tether's pipe: without the tether there is nothing to read them from
+    if ("--folder-grants-on-stdin" in rest or "--credentials-key-on-stdin" in rest) and "--exit-on-stdin-eof" not in rest:
+        return "error", ()          # these records travel on the tether's pipe: without the tether there is nothing to read them from
     return cmd, tuple(rest)
 
 
@@ -178,7 +189,8 @@ def main(argv=None) -> int:
         runpy.run_module("agentic_os.mission.bootstrap", run_name="__main__")
         return 0
     if "--exit-on-stdin-eof" in flags:
-        threading.Thread(target=_watch_stdin, args=("--folder-grants-on-stdin" in flags,), name="launcher-tether", daemon=True).start()
+        threading.Thread(target=_watch_stdin, args=("--folder-grants-on-stdin" in flags, "--credentials-key-on-stdin" in flags),
+                         name="launcher-tether", daemon=True).start()
     from agentic_os.projects_entry import main as serve   # a bad PROJECTS_DRILLDOWN_* configuration: one stderr line, exit 1, no traceback
     return serve()
 

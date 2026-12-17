@@ -36,7 +36,9 @@
 	    com.apple.security.cs.*                    no hardened-runtime exceptions (every Mach-O is signed by the one Store identity;
 	                                               the hardened runtime is not required for the Mac App Store)
 	    com.apple.security.temporary-exception.*   none
-	    application-groups, keychain-access-groups not used (the sidecar keeps secrets as app-encrypted files in the container)
+	    application-groups, keychain-access-groups not used (the sidecar keeps secrets as app-encrypted files in the container;
+	                                               their master key is one Keychain item in the app's own default access group,
+	                                               docs/release/MAC_APP_STORE.md section 14)
 	-->
 </dict>
 </plist>
