@@ -5,6 +5,12 @@ rather than fails. The money leg is exercised in all three gate states."""
 from __future__ import annotations
 
 from agentic_os.integrations.acceptance import LegStatus, run_acceptance
+from agentic_os.integrations.write_door import ConnectorWriteDoor
+from agentic_os.mission.authority import (
+    AuthorityEnvelope, AuthorityGuard, AutonomyBudget, Grant, MemoryEnvelopeStore, MemoryLedger,
+)
+
+NOW = 1_800_000_000.0
 
 
 class FakeResult:
@@ -12,6 +18,7 @@ class FakeResult:
         self.ok = ok
         self.provider_object_id = oid
         self.error = error
+        self.data = {"outcome": "applied"} if ok else {}
 
 
 class FakeObs:
@@ -57,6 +64,18 @@ def _all_evidence():
 ENV = object()
 
 
+def _door():
+    """The authority a person granted for sandbox refunds, and the door that consumes it."""
+    store = MemoryEnvelopeStore()
+    store.put(AuthorityEnvelope(tenant="t1", principal="owner", mission_id="m-accept",
+                                grants=(Grant("billing.refund.execute", max_tier=4, max_calls=5),),
+                                budget=AutonomyBudget(max_actions=10), issued_at=NOW, expires_at=NOW + 3600))
+    return ConnectorWriteDoor(AuthorityGuard(store, MemoryLedger(), clock=lambda: NOW))
+
+
+MONEY = {"authority_key": "m-accept", "tenant": "t1", "mission_id": "m-accept", "action_id": "refund-1"}
+
+
 def test_gate_halts_without_approval_and_no_money_moves():
     rep = run_acceptance(actions=_all_actions(), evidence=_all_evidence(), approved=None, envelope=ENV)
     refund = next(l for l in rep.legs if l.capability == "billing.refund.execute")
@@ -74,17 +93,38 @@ def test_approved_but_safe_mode_withholds_the_refund():
     assert rep.passed and rep.gate_enforced
 
 
-def test_approved_sandbox_executes_and_verifies_under_an_envelope():
+def test_approved_sandbox_executes_and_verifies_through_the_write_door():
     actions = _all_actions()
     rep = run_acceptance(actions=actions, evidence=_all_evidence(), approved=True, envelope=ENV,
-                         execute_writes=True)
+                         execute_writes=True, door=_door(), money=MONEY)
     refund = next(l for l in rep.legs if l.capability == "billing.refund.execute")
     verify = next(l for l in rep.legs if l.name == "Verify refund")
     assert refund.status is LegStatus.EXECUTED and verify.status is LegStatus.VERIFIED
     assert rep.passed
-    # the refund write went through WITH the governed envelope
+    # the refund write went through WITH the door's envelope
     polar_writes = [c for c in actions["polar"].calls if c[0] == "billing.refund.execute"]
     assert polar_writes and polar_writes[0][2] is True     # envelope present on the write
+
+
+def test_a_caller_envelope_alone_never_moves_money():
+    """The bypass this closes: an approved, sandboxed run with an envelope the caller made (any object) sent the refund."""
+    actions = _all_actions()
+    rep = run_acceptance(actions=actions, evidence=_all_evidence(), approved=True, envelope=ENV, execute_writes=True)
+    refund = next(l for l in rep.legs if l.capability == "billing.refund.execute")
+    assert refund.status is LegStatus.WITHHELD and "write door" in refund.detail
+    assert not [c for c in actions["polar"].calls if c[0] == "billing.refund.execute"]
+
+
+def test_the_same_approved_refund_is_never_sent_twice():
+    actions, door = _all_actions(), _door()
+    first = run_acceptance(actions=actions, evidence=_all_evidence(), approved=True, envelope=ENV,
+                           execute_writes=True, door=door, money=MONEY)
+    again = run_acceptance(actions=actions, evidence=_all_evidence(), approved=True, envelope=ENV,
+                           execute_writes=True, door=door, money=MONEY)
+    assert next(l for l in first.legs if l.capability == "billing.refund.execute").status is LegStatus.EXECUTED
+    second = next(l for l in again.legs if l.capability == "billing.refund.execute")
+    assert second.status is LegStatus.REFUSED and "already_executed" in second.detail
+    assert len([c for c in actions["polar"].calls if c[0] == "billing.refund.execute"]) == 1
 
 
 def test_rejection_moves_no_money_and_is_not_a_failure():
@@ -108,7 +148,7 @@ def test_missing_providers_abstain_and_the_mission_still_runs_its_connected_legs
 
 def test_projection_shape_for_projects():
     rep = run_acceptance(actions=_all_actions(), evidence=_all_evidence(), approved=True, envelope=ENV,
-                         execute_writes=True)
+                         execute_writes=True, door=_door(), money=MONEY)
     proj = rep.to_projection()
     assert proj["verdict"]["passed"] is True
     assert proj["verdict"]["evidence_count"] >= 3          # the 3 retrieved DB records

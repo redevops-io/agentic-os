@@ -18,6 +18,7 @@ from agentic_os.integrations import (
     live_registry,
     plan_from_request,
 )
+from agentic_os.integrations.write_door import GuardedAdapter
 
 
 # ── env-backed credential resolution ────────────────────────────────────────────
@@ -149,7 +150,8 @@ def test_default_factory_builds_the_microsoft_workbook_adapter_without_network(m
     assert PROVIDER_TOKEN_ENV["microsoft"] == "MICROSOFT_ACCESS_TOKEN"
     reg = live_registry(("microsoft",), resolver=EnvSecretResolver(env={}), factory=default_adapter_factory)
     ad = reg.get("microsoft")
-    assert isinstance(ad, MicrosoftWorkbookDocsAdapter) and ad.credential_ref == "microsoft:token"
+    assert isinstance(ad, GuardedAdapter)                 # every registered adapter: money writes only through the write door
+    assert isinstance(ad.inner, MicrosoftWorkbookDocsAdapter) and ad.credential_ref == "microsoft:token"
     assert {c.name for c in ad.capabilities()} == {"sheet.read", "sheet.write", "document.create"}
 
 

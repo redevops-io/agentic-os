@@ -114,6 +114,8 @@ def run_acceptance(
     envelope: Optional[object] = None,
     execute_writes: bool = False,
     requests: Optional[Mapping[str, Mapping[str, Any]]] = None,
+    door: Optional[Any] = None,
+    money: Optional[Mapping[str, str]] = None,
     goal: str = ("Use DB customer records + Drive policies to handle WhatsApp refund requests, "
                  "ask on Slack before refunding, use Polar for billing."),
 ) -> AcceptanceReport:
@@ -126,7 +128,11 @@ def run_acceptance(
     - ``approved``: the human decision at the Slack gate (None halts; False rejects; True lets
       the refund proceed).
     - ``execute_writes``: safety switch — the refund is WITHHELD unless this is True (a sandbox).
-    - ``envelope``: the GovernedEnvelope every write runs under.
+    - ``envelope``: the GovernedEnvelope every non-money write runs under.
+    - ``door`` / ``money``: the refund moves only through the connector write door
+      (:class:`~agentic_os.integrations.write_door.ConnectorWriteDoor`): ``money`` names its authority
+      (``authority_key``, ``tenant``) and the approved action (``mission_id``, ``action_id``). Without them an
+      approved, sandboxed refund is WITHHELD: an envelope the caller made never moves money.
     """
     ev = dict(evidence or {})
     req = dict(requests or {})
@@ -193,7 +199,7 @@ def run_acceptance(
                            "policy requires a human to approve before money moves", approval_req))
 
     # 6. refund — the money move, gated on approval and safe by default
-    refund_leg, refund_ref = _refund_leg(actions, approved, execute_writes, envelope,
+    refund_leg, refund_ref = _refund_leg(actions, approved, execute_writes, door, dict(money or {}),
                                          request_for("billing.refund.execute", {"order_id": "ord_1"}))
     legs.append(refund_leg)
 
@@ -220,7 +226,7 @@ def run_acceptance(
 
 
 def _refund_leg(actions: Mapping[str, Any], approved: Optional[bool], execute_writes: bool,
-                envelope: Optional[object], request: Dict[str, Any]) -> Tuple[LegResult, str]:
+                door: Optional[Any], money: Mapping[str, str], request: Dict[str, Any]) -> Tuple[LegResult, str]:
     name, provider, cap, tier, why = ("Issue refund", "polar", "billing.refund.execute", 4,
                                       "move money — runs only after approval, then verified")
     if provider not in actions:
@@ -235,15 +241,27 @@ def _refund_leg(actions: Mapping[str, Any], approved: Optional[bool], execute_wr
     if not execute_writes:
         return LegResult(name, "action", LegStatus.WITHHELD, provider, cap, tier,
                          "approved, but withheld — real money; set execute_writes (sandbox) to run", why), ""
-    adapter = actions[provider]
+    need = ("authority_key", "tenant", "mission_id", "action_id")
+    if door is None or not all(money.get(k) for k in need):
+        return LegResult(name, "action", LegStatus.WITHHELD, provider, cap, tier,
+                         "approved, but withheld — a refund moves only through the connector write door "
+                         "(an authority reservation for this approved action); none was given", why), ""
     try:
-        res = adapter.execute(cap, request, envelope)
-    except Exception as e:
+        dec = door.reserve(authority_key=money["authority_key"], tenant=money["tenant"], provider=provider, capability=cap,
+                           request=request, mission_id=money["mission_id"], action_id=money["action_id"], risk_tier=tier,
+                           approved=True)
+    except ValueError as e:
+        return LegResult(name, "action", LegStatus.REFUSED, provider, cap, tier, f"refused: {e}", why), ""
+    if not dec.allowed:
         return LegResult(name, "action", LegStatus.REFUSED, provider, cap, tier,
-                         f"error: {type(e).__name__}: {e}", why), ""
-    if _ok(res):
-        ref = str(getattr(res, "provider_object_id", "") or "")
+                         f"authority:{dec.rule} — nothing sent", why), ""
+    out = door.execute(actions[provider], cap, request, lease_id=dec.lease_id)
+    if out.state == "executed":
         return LegResult(name, "action", LegStatus.EXECUTED, provider, cap, tier, "refund executed", why,
-                         object_id=ref), ref
+                         object_id=out.provider_object_id), out.provider_object_id
+    if out.state == "unknown":
+        return LegResult(name, "action", LegStatus.REFUSED, provider, cap, tier,
+                         f"outcome unknown ({out.reason}) — kept for reconciliation, never resent", why,
+                         object_id=out.provider_object_id), ""
     return LegResult(name, "action", LegStatus.REFUSED, provider, cap, tier,
-                     f"refund failed: {getattr(res, 'error', '') or 'unknown'}", why), ""
+                     f"refund not executed: {out.reason or 'unknown'}", why), ""

@@ -45,7 +45,9 @@ class AdapterRegistry:
     _by_provider: Dict[str, AdapterPort] = field(default_factory=dict)
 
     def register(self, adapter: AdapterPort) -> "AdapterRegistry":
-        self._by_provider[adapter.provider] = adapter
+        """Registered adapters are guarded: a money-moving write goes only through the connector write door."""
+        from .write_door import guard_adapter   # noqa: PLC0415 - write_door imports this module
+        self._by_provider[adapter.provider] = guard_adapter(adapter)
         return self
 
     def get(self, provider: str) -> Optional[AdapterPort]:
