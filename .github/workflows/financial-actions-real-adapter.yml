@@ -1,7 +1,8 @@
 # The kernel's refund path (agentic_os/integrations/financial.py) against the REAL hardened Stripe adapter of redevops-connectors, at the
 # commit that contains the refund hardening (#32), until a tagged connectors release with it is the kernel's pin. The locked environment
 # keeps the pinned connectors release; this job replaces ONLY that package in its own throwaway virtualenv (uv.lock is not touched), then
-# runs tests/test_financial_actions_stripe.py, which skips loudly under the older release. A fake Stripe on 127.0.0.1 answers every call:
+# runs tests/test_financial_actions_stripe.py and the Stripe test-mode gate's loopback tests (tests/test_stripe_replay_gate.py), which skip
+# loudly under the older release. A fake Stripe on 127.0.0.1 answers every call:
 # no key, no network beyond loopback. The kernel's guards also run connector-free in tests/test_financial_actions.py in the main suite.
 name: financial-actions-real-adapter
 
@@ -25,6 +26,8 @@ on:
       - "tests/test_financial_actions*.py"
       - "tests/_fake_hardened_refund.py"
       - "tests/_loopback_stripe.py"
+      - "tests/test_stripe_replay_gate.py"
+      - "tests/live/stripe_replay_gate.py"
   push:
     branches: [main]
     paths:
@@ -43,6 +46,8 @@ on:
       - "tests/test_financial_actions*.py"
       - "tests/_fake_hardened_refund.py"
       - "tests/_loopback_stripe.py"
+      - "tests/test_stripe_replay_gate.py"
+      - "tests/live/stripe_replay_gate.py"
   workflow_dispatch:
 
 permissions:
@@ -83,5 +88,6 @@ jobs:
         shell: bash      # -eo pipefail: a pytest failure fails the step through the tee
         run: |
           .venv/bin/python -m pytest -q -rs -p no:cacheprovider tests/test_financial_actions_stripe.py tests/test_financial_actions.py \
+            tests/test_stripe_replay_gate.py \
             | tee pytest.out
           if grep -q "SKIPPED" pytest.out; then echo "real-adapter tests were skipped"; exit 1; fi
