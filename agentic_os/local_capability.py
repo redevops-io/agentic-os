@@ -69,6 +69,16 @@ SESSION_SCOPE_KEY = "agentic_os.local_session"
 AGENT_SCOPE_KEY = "agentic_os.local_agent"          # set by the gate for a request a connected agent's bearer admitted
 AGENT_GATEWAY_PREFIX = "/api/agent-gateway/"
 LOCAL_AGENT_TOKEN_PREFIX = "rla_"                      # agentic_os.local_agents.TOKEN_PREFIX
+HELLO_PATH = AGENT_GATEWAY_PREFIX + "hello"            # agentic_os.local_agents.HELLO_PATH
+
+
+def _local_port(scope: Dict[str, Any]) -> Optional[int]:
+    """The port of this server that the request arrived on (ASGI ``server``), or None."""
+    server = scope.get("server")
+    try:
+        return int(server[1]) if server and server[1] is not None else None
+    except (TypeError, ValueError, IndexError):
+        return None
 
 
 def b64url(raw: bytes) -> str:
@@ -144,6 +154,7 @@ class LocalCapability:
                  wall_clock: Callable[[], float] = time.time):
         self._secret = secrets.token_bytes(32)           # 256 bits, memory only
         self.port = port
+        self.agent_port: Optional[int] = None            # the stable agent port, when this server also listens on one
         self.extra_hosts = frozenset(h.strip().lower() for h in extra_hosts if h and h.strip())
         self.launch_code_ttl = float(launch_code_ttl)
         self.session_ttl = float(session_ttl)
@@ -564,6 +575,12 @@ class LocalCapabilityMiddleware:
         method = scope["method"].upper()
         rel = self._rel(scope["path"])
 
+        # 0. The stable agent port (Store build): connected agents only, nothing else is served there.
+        agent_port = self.cap.agent_port
+        if agent_port is not None and _local_port(scope) == agent_port:
+            await self._agent_port(scope, receive, send, hdrs, method, rel, agent_port)
+            return
+
         # 1. Host allowlist (DNS rebinding): exactly one Host header, and it must be on the list.
         hosts = hdrs.get("host", [])
         if len(hosts) != 1 or not self.cap.host_ok(hosts[0]):
@@ -627,6 +644,52 @@ class LocalCapabilityMiddleware:
                 return
         # The request is authenticated: tell the application WHICH session it was (a new scope; the server's own is untouched).
         await self.app({**scope, SESSION_SCOPE_KEY: sess}, self._guard_receive(receive), self._wrap_send(send, no_store=True))
+
+    async def _agent_port(self, scope: Dict[str, Any], receive: Callable, send: Callable, hdrs: Dict[str, List[str]], method: str,
+                          rel: Optional[str], port: int) -> None:
+        """The stable agent port. It serves the Governed Agent Gateway to a connected agent's own bearer and nothing else: no UI, no
+        session, no launch code, no CORS. A web page is refused whatever it holds (it sends an Origin or Sec-Fetch-Site), and only
+        the loopback names of THIS port are accepted as Host (DNS rebinding)."""
+        hosts = hdrs.get("host", [])
+        if len(hosts) != 1 or hosts[0].strip().lower() not in {f"{n}:{port}" for n in _LOOPBACK_NAMES}:
+            await self._reply(send, 400, "invalid_host", "Host header not allowed")
+            return
+        if hdrs.get("origin") or hdrs.get("sec-fetch-site") or (method == "OPTIONS" and "access-control-request-method" in hdrs):
+            await self._reply(send, 403, "web_pages_not_allowed", "this port serves connected agents, not web pages")
+            return
+        if rel == HELLO_PATH:
+            await self._hello(scope, send, hdrs, method)
+            return
+        if rel is None or not rel.startswith(AGENT_GATEWAY_PREFIX):
+            await self._reply(send, 404, "not_found", "this port serves the agent gateway only (/api/agent-gateway/)")
+            return
+        bearer = hdrs.get("authorization", [])
+        tok = bearer[0][7:].strip() if len(bearer) == 1 and bearer[0][:7].lower() == "bearer " else ""
+        store = self._agents() if tok.startswith(LOCAL_AGENT_TOKEN_PREFIX) else None
+        agent = store.verify(tok) if store is not None else None
+        if agent is None:
+            await self._reply(send, 401, "agent_auth_required", "a connected agent's token is required",
+                              extra=[(b"www-authenticate", b'Bearer realm="rails-agents"')])
+            return
+        await self.app({**scope, AGENT_SCOPE_KEY: agent.id}, self._guard_receive(receive), self._wrap_send(send, no_store=True))
+
+    async def _hello(self, scope: Dict[str, Any], send: Callable, hdrs: Dict[str, List[str]], method: str) -> None:
+        """``GET /api/agent-gateway/hello?kid=<16 hex>&nonce=<16-128 [A-Za-z0-9_-]>``: the proof that this is the app that issued the
+        token whose SHA-256 starts with ``kid`` (``LocalAgentStore.hello_proof``), bound to the port the caller connected to. Sends
+        no secret: the proof is an HMAC under the token's hash, which the caller already knows. Served on the agent port only, after
+        its Host and web-page checks."""
+        if method not in _SAFE_METHODS:
+            await self._reply(send, 405, "method_not_allowed", "GET only", extra=[(b"allow", b"GET")])
+            return
+        from urllib.parse import parse_qs
+        q = parse_qs((scope.get("query_string") or b"").decode("latin-1"), max_num_fields=4)
+        kid, nonce = (q.get("kid") or [""])[0], (q.get("nonce") or [""])[0]
+        store = self._agents()
+        proof = store.hello_proof(kid, nonce, _local_port(scope) or 0) if store is not None else None
+        if proof is None:
+            await self._reply(send, 404, "unknown_agent", "no connected agent has this key id")
+            return
+        await self._reply(send, 200, "", "", body={"schema": "rails-agent-hello/1", "proof": proof})
 
     def _wrap_send(self, send: Callable, *, no_store: bool) -> Callable:
         async def wrapped(message: Dict[str, Any]) -> None:

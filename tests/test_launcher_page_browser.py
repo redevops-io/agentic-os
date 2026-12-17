@@ -34,6 +34,7 @@ import hashlib
 import http.server
 import json
 import os
+import re
 import threading
 from pathlib import Path
 
@@ -150,6 +151,13 @@ STUB = """
       case "agents_connect": {
         const rec = {id: "agent_9", name: args.name, client: args.client, grants: ["projects.read", "missions.read", "sources.read"], created_at: 1.8e9, last_used_at: null, active: true};
         (fixture.agents = fixture.agents || []).push(rec);
+        if (fixture.flavour === "mas") {         // the Store build: settings with the token, once; no token file
+          const tok = "rla_TESTONLY_not_a_real_token";
+          const stdio = {command: "/Applications/rAIls Apps.app/Contents/MacOS/rails-mcp", args: [], env: {RAILS_TOKEN: tok}};
+          return Promise.resolve(JSON.stringify({agent: rec, token_file: "", token: tok, token_shown_once: true, expires_in_days: 30, mcp_server: stdio,
+            setup: [{client: "claude-desktop", title: "Claude Desktop", kind: "json", where: "Claude Desktop: Settings, Developer, Edit Config.", text: JSON.stringify({mcpServers: {rails: stdio}}, null, 2)},
+                    {client: "claude-code", title: "Claude Code", kind: "command", where: "Run this once in a terminal.", text: "claude mcp add --transport http rails http://127.0.0.1:47615/api/agent-gateway/mcp-http --header \"Authorization: Bearer " + tok + "\""}]}));
+        }
         return Promise.resolve(JSON.stringify({agent: rec, token_file: "/private/agent_9.token", expires_in_days: 30, mcp_server: {command: "node", args: ["bridge.js"], env: {RAILS_AGENT_TOKEN_FILE: "/private/agent_9.token"}}}));
       }
       case "agents_disconnect": {
@@ -976,7 +984,34 @@ def test_the_agents_screen_connects_lists_and_disconnects_without_ever_showing_a
     ctx.close()
 
 
+def test_the_agents_note_says_what_an_agent_connected_here_may_do_and_where_to_give_more():
+    # UIA-19: the launcher connects read-only agents; the browser's Agents page is where change permissions are given, one by one
+    html = (ROOT / "deploy" / "launcher" / "ui" / "index.html").read_text(encoding="utf-8")
+    note = re.search(r'<p class="note" id="agents-note">(.*?)</p>', html, re.S).group(1)
+    assert "can only read projects, missions and sources" in note and "cannot approve anything" in note
+    assert "Agents page in the browser" in note and "lists each permission" in note
+
+
 # ------------------------------------------------------------------------------- the Mac App Store flavour (cargo feature `mas`)
+def test_the_mas_flavour_connects_an_agent_with_settings_shown_once_and_gone_when_the_view_is_left(browser, served):
+    ctx, page, problems, _ = _open(browser, served, _stub(flavour="mas"))
+    page.click("#open-agents")
+    _wait(page, "() => document.getElementById('agents-list').textContent.includes('No agent is connected.')")
+    page.fill("#agent-name", "Claude Desktop")
+    page.select_option("#agent-client", "claude-desktop")
+    page.click("#agent-connect")
+    _wait(page, "() => document.querySelectorAll('#agent-result-setups pre').length === 2")
+    shown = page.inner_text("#agent-result")
+    assert "Claude Desktop" in shown and "Claude Code" in shown and "rails-mcp" in shown and "node" not in shown
+    assert "shown only this once" in shown and page.is_hidden("#agent-result-config")
+    assert page.locator("#agent-result-setups button").count() == 2
+    page.click("#agents-back")
+    _wait(page, "() => document.getElementById('view-agents').hidden")
+    assert "rla_" not in page.content()                # gone from the page once the view is left
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
 def test_the_mas_flavour_shows_no_docker_controls_and_never_calls_a_docker_command(browser, served):
     ctx, page, problems, _ = _open(browser, served, _stub(flavour="mas"))
     _wait(page, "() => !document.getElementById('open-apps').hidden")

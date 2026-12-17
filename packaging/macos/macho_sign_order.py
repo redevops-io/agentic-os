@@ -9,6 +9,8 @@ Inside-out: every nested file is signed before the code that contains or loads i
   library     a dylib or Python extension module (Contents/Frameworks/...): signed with NO entitlements
   executable  a nested executable (Contents/MacOS/redevops-sidecar, a helper): signed with the nested-code entitlements
               (app-sandbox + inherit, and nothing else)
+  helper      Contents/MacOS/rails-mcp, the MCP helper another application starts: signed with its OWN sandbox entitlements
+              (app-sandbox + network.client, no inherit: it has no sandboxed parent)
   main        the bundle's CFBundleExecutable: signed last, as part of the bundle, with the app entitlements
 
 Files are recognised by their Mach-O magic (thin 32/64-bit or universal), never by name; symbolic links are skipped (codesign
@@ -28,6 +30,8 @@ MAGICS = {
     b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf",  # universal (fat / fat64)
 }
 MH_EXECUTE = 2
+#: nested executables that other applications start (so they cannot inherit this app's sandbox): role "helper", by name
+HELPERS = ("rails-mcp",)
 
 
 def is_macho(p: Path) -> bool:
@@ -66,13 +70,15 @@ def sign_order(app: Path) -> list[dict]:
         rel = p.relative_to(app).as_posix()
         if main is not None and p == main:
             role = "main"
+        elif p.parent == contents / "MacOS" and p.name in HELPERS:
+            role = "helper"
         elif filetype(p) == MH_EXECUTE or p.parent == contents / "MacOS" or "/Helpers/" in f"/{rel}":
             role = "executable"
         else:
             role = "library"
         found.append({"path": rel, "role": role, "depth": len(Path(rel).parts)})
-    rank = {"library": 0, "executable": 1, "main": 2}
-    # libraries first (deepest first), then nested executables, then the main executable
+    rank = {"library": 0, "executable": 1, "helper": 1, "main": 2}
+    # libraries first (deepest first), then nested executables and helpers, then the main executable
     found.sort(key=lambda e: (rank[e["role"]], -e["depth"], e["path"]))
     return [{"path": e["path"], "role": e["role"]} for e in found]
 

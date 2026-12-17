@@ -489,8 +489,9 @@
   $("model-back").onclick = hideModel;
 
   // ── AI agents: connect, list, disconnect ───────────────────────────────────────────────
-  // The sidecar's own `agent` command owns every rule (scoped, read-only by default, expiring, token only in a private file).
-  // This page sends a name and a client type and shows what comes back; it never receives, shows or stores a token.
+  // The sidecar's own `agent` command owns every rule (scoped, read-only from here, expiring). This page sends a name and a client
+  // type and shows what comes back. The default build keeps the token in a private file and never sends it here; the Mac App Store
+  // build (no other app may read its files) returns client settings with the token ONCE, shown until this view is left, never stored.
   const agentsSetStatus = (t) => { $("agents-status").textContent = t; };
   const agentsShowError = (message) => {
     const box = $("agents-error");
@@ -534,8 +535,29 @@
     try {
       const res = JSON.parse(await invoke("agents_connect", { name, client: $("agent-client").value }));
       $("agent-result-title").textContent = "Connected: " + res.agent.name;
-      $("agent-result-note").textContent = "It may read: " + grantsText(res.agent.grants) + ". It stops working in " + res.expires_in_days + " days. Add this entry to the client's MCP settings (the credential is read from a private file on this device, not shown here).";
-      $("agent-result-config").textContent = JSON.stringify(res.mcp_server, null, 2);
+      $("agent-result-setups").replaceChildren();
+      if (Array.isArray(res.setup) && res.setup.length) {
+        // The Mac App Store build: no other app may read this app's files, so the settings carry the credential. They are shown this
+        // once and kept nowhere here; leaving this view removes them from the page.
+        $("agent-result-note").textContent = "It may read: " + grantsText(res.agent.grants) + ". It stops working in " + res.expires_in_days + " days. Copy the settings for your client now: they contain the agent's credential and are shown only this once. Anyone who has them can read what this agent may read, until you disconnect it.";
+        $("agent-result-config").textContent = "";
+        $("agent-result-config").hidden = true;
+        for (const s of res.setup) {
+          const pre = el("pre", { tabindex: "0", text: s.text });
+          pre.setAttribute("aria-label", s.title + " settings");
+          const copy = el("button", { type: "button", text: "Copy" });
+          copy.setAttribute("aria-label", "Copy the " + s.title + " settings");
+          copy.onclick = async () => {
+            try { await navigator.clipboard.writeText(s.text); agentsSetStatus("Copied the " + s.title + " settings."); }
+            catch (e) { agentsSetStatus("Select the " + s.title + " settings and copy them."); }
+          };
+          $("agent-result-setups").append(el("div", { class: "agent-setup" }, el("h4", { text: s.title }), el("p", { class: "note", text: s.where }), pre, copy));
+        }
+      } else {
+        $("agent-result-note").textContent = "It may read: " + grantsText(res.agent.grants) + ". It stops working in " + res.expires_in_days + " days. Add this entry to the client's MCP settings (the credential is read from a private file on this device, not shown here).";
+        $("agent-result-config").hidden = false;
+        $("agent-result-config").textContent = JSON.stringify(res.mcp_server, null, 2);
+      }
       $("agent-result").hidden = false;
       $("agent-name").value = "";
       await loadAgents();
@@ -554,6 +576,7 @@
     $("view-agents").hidden = true;
     $("agent-result").hidden = true;
     $("agent-result-config").textContent = "";
+    $("agent-result-setups").replaceChildren();          // a credential shown once does not stay in the page
     $("view-main").hidden = false;
     $("open-agents").focus();
   };

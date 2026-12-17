@@ -421,9 +421,11 @@ fn agent_service_name(profile: &str) -> &'static str {
 
 // ── External agents ────────────────────────────────────────────────────────────────────
 // Every rule lives in the frozen sidecar's own `agent` command (agentic_os/local_agents.py): a credential per agent,
-// read-only grants by default, an expiry, the token written only to a 0600 file and never printed. The launcher
-// validates what it passes on and returns the sidecar's JSON; it can neither widen the grants nor read a token.
-const AGENT_CLIENTS: &[&str] = &["generic", "gemini-cli", "claude-desktop", "local-model"];
+// read-only grants by default, an expiry. The default build writes the token only to a 0600 file and never prints it; the
+// Mac App Store build writes no file (no other app may read this app's container) and prints the token once, inside the
+// client settings that the launcher's page shows once and keeps nowhere. The launcher validates what it passes on and
+// returns the sidecar's JSON unchanged; it cannot widen the grants, and it stores and logs no token.
+const AGENT_CLIENTS: &[&str] = &["generic", "gemini-cli", "claude-desktop", "claude-code", "cursor", "local-model"];
 
 fn agent_name_ok(name: &str) -> bool {
     let n = name.trim();

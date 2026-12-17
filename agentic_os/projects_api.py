@@ -2438,6 +2438,34 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
         except GatewayAuthError:
             raise _unauthorized()
 
+    # MCP over Streamable HTTP, standard library only (agent_gateway/protocols/streamable.py): what standard MCP clients and the Store
+    # app's stdio helper speak. The same gateway, verifier and grants as the two routes above; nothing new decides.
+    from fastapi.responses import JSONResponse as _JSONResponse, Response as _Response
+    from starlette.concurrency import run_in_threadpool
+    from agentic_os.agent_gateway.auth import bearer_token
+    from agentic_os.agent_gateway.protocols.streamable import StreamableMcp
+    streamable = StreamableMcp(gateway, verifier)
+    _MCP_HTTP_MAX = 1024 * 1024
+
+    @app.post("/api/agent-gateway/mcp-http")
+    async def _agw_mcp_http(request: Request):
+        body = b""
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > _MCP_HTTP_MAX:
+                return _JSONResponse({"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "message too large"}}, status_code=413)
+        try:
+            status, out = await run_in_threadpool(streamable.handle, bearer_token(request.headers.get("authorization")) or "", body)
+        except GatewayAuthError:
+            raise _unauthorized()
+        return _Response(status_code=202) if out is None else _JSONResponse(out, status_code=status)
+
+    @app.get("/api/agent-gateway/mcp-http")
+    @app.delete("/api/agent-gateway/mcp-http")
+    def _agw_mcp_http_other():
+        # no server-initiated stream and no session to end: the simple form of Streamable HTTP (one JSON answer per POST)
+        return _Response(status_code=405, headers={"Allow": "POST"})
+
     if os.environ.get("AGENT_GATEWAY_MCP", "").strip().lower() in ("1", "true", "yes", "on"):
         _mount_mcp_server(app, gateway, verifier)
 
@@ -2451,7 +2479,8 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
     # proposal or start a test run (held to a pinned list by a test), and nothing here can decide or execute.
     query = RoutePolicy("projects.agent_gateway_invoke", "operator_boundary",
                         rationale="the gateway authenticates the agent and authorizes each capability call")
-    policies = {"POST /api/agent-gateway/capabilities/{name}/invoke": query, "POST /api/agent-gateway/mcp": query}
+    policies = {"POST /api/agent-gateway/capabilities/{name}/invoke": query, "POST /api/agent-gateway/mcp": query,
+                "POST /api/agent-gateway/mcp-http": query, "DELETE /api/agent-gateway/mcp-http": query}
     if app_writes is not None:
         policies.update(WRITE_ROUTE_POLICIES)
     if getattr(app.state, "agent_gateway_mcp_server", False):

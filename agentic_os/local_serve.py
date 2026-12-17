@@ -48,6 +48,24 @@ def _bind(host: str, port: int) -> socket.socket:
     return sock
 
 
+def _bind_agent_port(host: str, base: str, env: Dict[str, str]) -> Optional[socket.socket]:
+    """The stable loopback port connected agents reach this instance on (``local_agents.agent_ports``: in the Store build the first
+    free one of 47615, 47616 and 47617), or None: another build, no agents directory, not a loopback bind, a base path, or every port
+    taken. Never fatal: the app works without it, and the Agents page shows the address actually in use."""
+    from .local_agents import agent_ports
+    if host not in _LOOPBACK.values() or base or not (env.get("AGENTIC_OS_LOCAL_AGENTS_DIR") or "").strip():
+        return None
+    ports = agent_ports(env)
+    for port in ports:
+        try:
+            return _bind(host, port)
+        except OSError:
+            continue
+    if ports:
+        _err(f"none of the agent ports {', '.join(map(str, ports))} is free; connected agents reach this instance only on its UI port")
+    return None
+
+
 def _raise_nofile() -> None:
     """Best effort: a GUI-launched process often has a soft limit of 256 descriptors."""
     try:
@@ -120,6 +138,7 @@ def serve(env: Optional[Dict[str, str]] = None) -> None:
     served = "UI + API" if _ui_dir() is not None else "API only (no UI bundle found)"
 
     write = close = None
+    agent_sock = None
     if handoff_spec:
         if off:
             _err(f"refusing to start: {ENV_OFF}=off cannot be combined with {ENV_HANDOFF}")
@@ -157,6 +176,9 @@ def serve(env: Optional[Dict[str, str]] = None) -> None:
         extra = [h for h in env.get(ENV_ALLOWED_HOSTS, "").split(",") if h.strip()]
         cap = LocalCapability(port=real_port, extra_hosts=extra,
                               launch_code_ttl=LAUNCHER_CODE_TTL if write else STANDALONE_CODE_TTL)
+        agent_sock = _bind_agent_port(host, base, env)
+        if agent_sock is not None:
+            cap.agent_port = agent_sock.getsockname()[1]
         app = mounted_app(base, capability=cap)
         if write is not None:
             with_code = env.get(ENV_HANDOFF_CODE, "").strip() == "1"
@@ -189,7 +211,8 @@ def serve(env: Optional[Dict[str, str]] = None) -> None:
     if publish:
         from .local_agents import publish_gateway, unpublish_gateway
         try:
-            publish_gateway(agents_dir, port=real_port, version=_app_version())
+            publish_gateway(agents_dir, port=real_port, version=_app_version(),
+                            agent_port=agent_sock.getsockname()[1] if agent_sock is not None else None)
             try:
                 from .local_agents import installed_bridge
                 installed_bridge(agents_dir)          # an upgraded app refreshes the bridge that connected agents already point at
@@ -199,7 +222,7 @@ def serve(env: Optional[Dict[str, str]] = None) -> None:
             _err(f"the local agent gateway could not be published ({e}); connected agents will not find this instance")
             publish = False
     try:
-        uvicorn.Server(config).run(sockets=[sock])
+        uvicorn.Server(config).run(sockets=[sock] + ([agent_sock] if agent_sock is not None else []))
     finally:
         if publish:
             unpublish_gateway(agents_dir)

@@ -12,8 +12,9 @@
 # Steps (macOS arm64 only; the pinned toolchain of packaging/toolchain.env):
 #   1. build-wheelhouse.sh                                         (unless --skip-wheelhouse)
 #   2. SIDECAR_LAYOUT=onedir SIDECAR_FLAVOUR=mas build-sidecar.sh  pass 1 -> build-notices.sh -> pass 2 (embeds Licenses)
-#   3. stage-sidecar.sh (onedir) -> build-launcher.sh with LAUNCHER_CONFIG=tauri.mas.conf.json, LAUNCHER_BUNDLES=app, no ad-hoc seal
-#   4. a copy of the bundler's .app in <out>/unsigned/: embed-onedir-sidecar.sh, the Store keys merged into Info.plist
+#   3. stage-sidecar.sh (onedir) -> build-launcher.sh with LAUNCHER_CONFIG=tauri.mas.conf.json, LAUNCHER_BUNDLES=app, no ad-hoc seal;
+#      the MCP helper deploy/mcp-helper (cargo build --locked, arm64, the app's minimum macOS)
+#   4. a copy of the bundler's .app in <out>/unsigned/: embed-onedir-sidecar.sh, Contents/MacOS/rails-mcp, the Store keys merged into Info.plist
 #      (packaging/stores/macos-mas/Info.plist.additions.plist + the build number), PrivacyInfo.xcprivacy in Contents/Resources,
 #      the static checks (mas_bundle.py check), the tree digest in <out>/unsigned/APP-DIGEST.txt
 #   5. sign-mas.sh <out>/unsigned/<App>.app <out>/signed-<mode>  (MAS_MODE, default adhoc; see sign-mas.sh)   (unless --assemble-only)
@@ -50,6 +51,18 @@ step "stage"; "$PK/stage-sidecar.sh"
 step "launcher (cargo feature mas, .app only, unsigned)"
 env -u LAUNCHER_ADHOC_SIGN LAUNCHER_BUNDLES=app LAUNCHER_CONFIG="$SRC_TAURI/tauri.mas.conf.json" "$PK/build-launcher.sh"
 
+# The MCP helper MCP clients start (Agents, Connect): deploy/mcp-helper, standard library only, its committed Cargo.lock enforced,
+# built for the app's minimum macOS. Signed by sign-mas.sh with its own sandbox (packaging/stores/macos-mas/mcp-helper.entitlements.plist).
+step "mcp helper (deploy/mcp-helper)"
+HELPER_SRC="$ROOT/deploy/mcp-helper"
+MINOS="$("$PY" -I -c 'import plistlib,sys;print(plistlib.load(open(sys.argv[1],"rb"))["LSMinimumSystemVersion"])' "$STORE/Info.plist.additions.plist")"
+HELPER_TARGET="${CARGO_TARGET_DIR:-$HELPER_SRC/target}"
+(cd "$HELPER_SRC" && MACOSX_DEPLOYMENT_TARGET="$MINOS" CARGO_TARGET_DIR="$HELPER_TARGET" \
+  RUSTFLAGS="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo-home --remap-path-prefix=$ROOT=/src" \
+  cargo build --release --locked --target aarch64-apple-darwin)
+HELPER_BIN="$HELPER_TARGET/aarch64-apple-darwin/release/rails-mcp"
+[ -f "$HELPER_BIN" ] || fail "the MCP helper was not built ($HELPER_BIN)"
+
 step "assemble"
 TARGET="${CARGO_TARGET_DIR:-$SRC_TAURI/target}"
 PRODUCT="$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1]))["productName"])' "$SRC_TAURI/tauri.mas.conf.json")"
@@ -58,6 +71,8 @@ BUILT="$TARGET/release/bundle/macos/$PRODUCT.app"
 U="$OUT/unsigned"; mkdir -p "$U"; APP="$U/$PRODUCT.app"
 ditto "$BUILT" "$APP"
 "$HERE/embed-onedir-sidecar.sh" "$APP"
+[ ! -e "$APP/Contents/MacOS/rails-mcp" ] || fail "Contents/MacOS/rails-mcp already exists in the bundle"
+install -m 0755 "$HELPER_BIN" "$APP/Contents/MacOS/rails-mcp"
 "$PY" -I "$HERE/mas_bundle.py" info "$APP" --additions "$STORE/Info.plist.additions.plist" --build-number "$BUILD_NUMBER" --bundle-id "$BUNDLE_ID"
 [ ! -e "$APP/Contents/Resources/PrivacyInfo.xcprivacy" ] || fail "Contents/Resources/PrivacyInfo.xcprivacy already exists in the bundle"
 cp "$STORE/PrivacyInfo.xcprivacy" "$APP/Contents/Resources/PrivacyInfo.xcprivacy"

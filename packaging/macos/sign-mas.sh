@@ -15,9 +15,10 @@
 # Optional: MAS_BUNDLE_ID (default io.redevops.agentic-apps.r0prime.mas), MAS_PKG_NAME.
 #
 # Order (inside-out, no --deep; packaging/macos/mas_bundle.py sign-plan): every library with NO entitlements, then the nested
-# sidecar with app-sandbox + inherit, then the bundle with the app entitlements. Every file gets an explicit identifier (-i).
+# sidecar with app-sandbox + inherit and the MCP helper (rails-mcp, started by other applications) with its OWN sandbox
+# (app-sandbox + network.client, no inherit), then the bundle with the app entitlements. Every file gets an explicit identifier (-i).
 # The hardened runtime is not used (the Mac App Store does not require it; the App Sandbox is the requirement).
-# Output: <out dir>/<App>.app (signed), <out dir>/<pkg>, <out dir>/entitlements/{app,sidecar}.plist (as signed),
+# Output: <out dir>/<App>.app (signed), <out dir>/<pkg>, <out dir>/entitlements/{app,sidecar,mcp-helper}.plist (as signed),
 #         <out dir>/check.json (packaging/macos/mas_bundle.py check), <out dir>/SIGNING.txt (identities' names, digests).
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"
@@ -65,7 +66,9 @@ fi
 # attributes, so clear it from every file, folder and symbolic link (-s) of the copy before signing; no attribute is not an error
 xattr -drs com.apple.quarantine "$APP" || true
 "$PY" -I "$HERE/mas_bundle.py" entitlements --template "$STORE/sidecar.entitlements.plist" --out "$ENT_SIDE"
-plutil -lint "$ENT_APP" "$ENT_SIDE" >/dev/null
+ENT_HELPER="$OUT/entitlements/mcp-helper.plist"
+"$PY" -I "$HERE/mas_bundle.py" entitlements --template "$STORE/mcp-helper.entitlements.plist" --out "$ENT_HELPER"
+plutil -lint "$ENT_APP" "$ENT_SIDE" "$ENT_HELPER" >/dev/null
 
 TS=(); [ "$MODE" = adhoc ] && TS=(--timestamp=none)
 "$PY" -I "$HERE/mas_bundle.py" sign-plan "$APP" --bundle-id "$BUNDLE_ID" > "$OUT/sign-plan.txt"
@@ -74,6 +77,7 @@ while read -r role ident path; do
   case "$role" in
     library)    codesign --force --sign "$APP_ID" ${TS[@]+"${TS[@]}"} -i "$ident" "$APP/$path" ;;
     executable) codesign --force --sign "$APP_ID" ${TS[@]+"${TS[@]}"} -i "$ident" --entitlements "$ENT_SIDE" "$APP/$path" ;;
+    helper)     codesign --force --sign "$APP_ID" ${TS[@]+"${TS[@]}"} -i "$ident" --entitlements "$ENT_HELPER" "$APP/$path" ;;
     main)       MAIN_IDENT="$ident"; continue ;;   # signed with the bundle, last
     *) fail "unknown role $role in the signing plan" ;;
   esac
@@ -94,7 +98,7 @@ fi
 
 set +e
 "$PY" -I "$HERE/mas_bundle.py" check "$APP" --bundle-id "$BUNDLE_ID" --additions "$STORE/Info.plist.additions.plist" --signed \
-  --app-entitlements "$ENT_APP" --sidecar-entitlements "$ENT_SIDE" --mode "$MODE" --json "$OUT/check.json"
+  --app-entitlements "$ENT_APP" --sidecar-entitlements "$ENT_SIDE" --helper-entitlements "$ENT_HELPER" --mode "$MODE" --json "$OUT/check.json"
 CHECK_RC=$?
 PKGSIG="$(pkgutil --check-signature "$PKG" 2>&1)"; PKG_RC=$?
 set -e

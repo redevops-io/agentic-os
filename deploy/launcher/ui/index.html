@@ -113,7 +113,7 @@
       <section id="view-agents" aria-labelledby="agents-title" hidden>
         <button id="agents-back" type="button" class="link">← Back</button>
         <h2 id="agents-title" tabindex="-1">AI agents</h2>
-        <p class="note" id="agents-note">Connect an AI agent (for example Gemini CLI, Claude Desktop or a local model) to this installation. Each agent gets its own credential, can only read projects, missions and sources, and stops working after 30 days. It cannot approve anything. Disconnect it here at any time. The credential stays in a private file on this device and is never shown.</p>
+        <p class="note" id="agents-note">Connect an AI agent (for example Claude Desktop, Claude Code, Cursor, Gemini CLI or a local model) to this installation. An agent connected here gets its own credential, can only read projects, missions and sources, and stops working after 30 days. It cannot approve anything. To let an agent do more, for example add records to an application, connect it on the Agents page in the browser instead: that page lists each permission and what it allows, and you choose them one by one. Disconnect any agent here or on that page at any time.</p>
         <div id="agents-status" role="status" aria-live="polite"></div>
         <div id="agents-error" role="alert" hidden></div>
         <div class="agents-form">
@@ -122,8 +122,10 @@
           <label for="agent-client">Client</label>
           <select id="agent-client">
             <option value="generic">Other MCP client</option>
-            <option value="gemini-cli">Gemini CLI</option>
             <option value="claude-desktop">Claude Desktop</option>
+            <option value="claude-code">Claude Code</option>
+            <option value="cursor">Cursor</option>
+            <option value="gemini-cli">Gemini CLI</option>
             <option value="local-model">Local model</option>
           </select>
           <button id="agent-connect" type="button" class="primary">Connect</button>
@@ -132,6 +134,7 @@
           <h3 id="agent-result-title"></h3>
           <p class="note" id="agent-result-note"></p>
           <pre id="agent-result-config" tabindex="0" aria-label="MCP server entry for the agent"></pre>
+          <div id="agent-result-setups" role="group" aria-label="Settings for each MCP client"></div>
         </div>
         <div id="agents-list" role="group" aria-label="Connected agents"></div>
       </section>

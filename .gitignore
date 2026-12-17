@@ -43,3 +43,4 @@ packaging/notices/out/
 /*.snap
 /*_amd64.txt
 /*_arm64.txt
+deploy/mcp-helper/target/

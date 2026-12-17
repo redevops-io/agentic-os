@@ -59,6 +59,13 @@ def test_sidecar_entitlements_are_sandbox_and_inherit_only():
     assert _plist(STORE / "sidecar.entitlements.plist") == {"com.apple.security.app-sandbox": True, "com.apple.security.inherit": True}
 
 
+def test_the_mcp_helper_has_its_own_sandbox_with_network_client_only_and_never_inherit():
+    # started by another application (an MCP client), which has no sandbox of this app to inherit
+    ent = _plist(STORE / "mcp-helper.entitlements.plist")
+    assert ent == {"com.apple.security.app-sandbox": True, "com.apple.security.network.client": True} == mas_bundle.HELPER_REQUIRED
+    assert "com.apple.security.inherit" not in ent
+
+
 def test_no_draft_and_no_developer_id_entitlement_remains():
     assert not list(STORE.glob("*DRAFT*"))
     for f in STORE.glob("*.plist"):
@@ -211,6 +218,7 @@ def _fake_app(tmp: Path, **over) -> Path:
     (c / "MacOS" / "agentic-r0prime").write_bytes(over.get("main", _macho()))
     side = b"agentic_os.projects_api pyi_rth_mas_distribution " + over.get("sidecar_extra", b"")
     (c / "MacOS" / "redevops-sidecar").write_bytes(_macho(extra=side))
+    (c / "MacOS" / "rails-mcp").write_bytes(_macho())
     (c / "Frameworks" / "libpython3.12.dylib").write_bytes(over.get("lib", _macho(filetype=6)))
     (c / "Frameworks" / "pkg" / "_ext.so").write_bytes(_macho(filetype=8))
     os.symlink("../Frameworks/pkg", c / "Resources" / "pkg")
@@ -251,10 +259,11 @@ def test_merge_info_sets_the_store_keys_and_the_build_number(tmp_path):
 
 def test_sign_plan_is_inside_out_with_explicit_identifiers(tmp_path):
     plan = mas_bundle.sign_plan(_fake_app(tmp_path), BUNDLE_ID)
-    assert [e["role"] for e in plan] == ["library", "library", "executable", "main"]
+    assert [e["role"] for e in plan] == ["library", "library", "helper", "executable", "main"]
     assert plan[0]["path"] == "Contents/Frameworks/pkg/_ext.so"         # deepest first
     ids = {e["path"]: e["identifier"] for e in plan}
     assert ids["Contents/MacOS/redevops-sidecar"] == BUNDLE_ID + ".sidecar"
+    assert ids["Contents/MacOS/rails-mcp"] == BUNDLE_ID + ".rails-mcp"           # its sandbox container is named after it
     assert ids["Contents/MacOS/agentic-r0prime"] == BUNDLE_ID
     assert ids["Contents/Frameworks/libpython3.12.dylib"] == BUNDLE_ID + ".Frameworks.libpython3.12.dylib"
     assert ids["Contents/Frameworks/pkg/_ext.so"] == BUNDLE_ID + ".Frameworks.pkg.-ext.so"
@@ -265,7 +274,8 @@ def test_every_static_check_passes_on_a_good_bundle(tmp_path):
     assert all(r["ok"] for r in checks.values()), {k: r for k, r in checks.items() if not r["ok"]}
     assert set(checks) >= {"info.bundle_id", "info.versions", "info.encryption_exempt", "info.store_keys", "info.no_ats_loosening",
                            "privacy_manifest", "icon_1024", "macho.all_signed", "macho.placement", "macho.arm64",
-                           "info.minimum_for_arm64_only", "macho.minos_within_minimum", "launcher.no_docker", "sidecar.store_exclusions"}
+                           "info.minimum_for_arm64_only", "macho.minos_within_minimum", "launcher.no_docker", "sidecar.store_exclusions",
+                           "helper.mcp"}
 
 
 @pytest.mark.parametrize("mutate,check", [
@@ -281,6 +291,8 @@ def test_every_static_check_passes_on_a_good_bundle(tmp_path):
                                                                                     b"agentic_os.mission.pair_real")), "sidecar.store_exclusions"),
     (lambda app: (app / "Contents/MacOS/redevops-sidecar").write_bytes(_macho(extra=b"agentic_os.projects_api")), "sidecar.store_exclusions"),
     (lambda app: (app / "Contents/MacOS/redevops-sidecar").write_bytes(_macho(extra=b"pyi_rth_mas_distribution")), "sidecar.store_exclusions"),
+    (lambda app: (app / "Contents/MacOS/rails-mcp").unlink(), "helper.mcp"),
+    (lambda app: (app / "Contents/MacOS/rails-mcp").write_bytes(_macho(filetype=6)), "helper.mcp"),
 ])
 def test_each_static_check_fails_on_its_defect(tmp_path, mutate, check):
     app = _fake_app(tmp_path)
@@ -389,7 +401,9 @@ def _code(name: str) -> str:
 def test_sign_script_signs_inside_out_without_deep_or_keychain_tools():
     s = _code("sign-mas.sh")
     sign_lines = [l for l in s.splitlines() if re.search(r"\bcodesign\b.*--sign", l)]
-    assert len(sign_lines) == 3 and not any("--deep" in l for l in sign_lines)
+    assert len(sign_lines) == 4 and not any("--deep" in l for l in sign_lines)
+    helper_line = next(l for l in sign_lines if l.lstrip().startswith("helper)"))
+    assert '--entitlements "$ENT_HELPER"' in helper_line and "mcp-helper.entitlements.plist" in s
     assert all('-i "$' in l for l in sign_lines)
     assert "mas_bundle.py\" sign-plan" in s
     assert "--options" not in s and "runtime" not in " ".join(sign_lines)
@@ -413,9 +427,11 @@ def test_sign_script_clears_the_quarantine_before_signing_and_refuses_it_before_
 def test_build_script_runs_the_store_flavour_in_order():
     s = _code("build-mas.sh")
     order = ["build-wheelhouse.sh", "build-sidecar.sh", "build-notices.sh", "REDEVOPS_LICENSES_DIR", "stage-sidecar.sh", "build-launcher.sh",
-             "embed-onedir-sidecar.sh", "mas_bundle.py\" info", "PrivacyInfo.xcprivacy", "mas_bundle.py\" check", "sign-mas.sh"]
+             "deploy/mcp-helper", "embed-onedir-sidecar.sh", 'install -m 0755 "$HELPER_BIN" "$APP/Contents/MacOS/rails-mcp"',
+             "mas_bundle.py\" info", "PrivacyInfo.xcprivacy", "mas_bundle.py\" check", "sign-mas.sh"]
     pos = [s.index(x) for x in order]
     assert pos == sorted(pos)
+    assert "cargo build --release --locked --target aarch64-apple-darwin" in s and 'MACOSX_DEPLOYMENT_TARGET="$MINOS"' in s
     assert "export SIDECAR_LAYOUT=onedir SIDECAR_FLAVOUR=mas" in s
     assert "env -u LAUNCHER_ADHOC_SIGN LAUNCHER_BUNDLES=app LAUNCHER_CONFIG=" in s
 
@@ -462,6 +478,7 @@ def _small_unsigned_app(tmp_path: Path) -> tuple[Path, dict]:
         (c / d).mkdir(parents=True)
     env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(tmp_path), "MACOSX_DEPLOYMENT_TARGET": "12.0"}
     for out, srcf, extra in ((c / "MacOS" / "agentic-r0prime", "main.c", []), (c / "MacOS" / "redevops-sidecar", "side.c", []),
+                             (c / "MacOS" / "rails-mcp", "main.c", []),
                              (c / "Frameworks" / "libx.dylib", "lib.c", ["-dynamiclib"]), (c / "Frameworks" / "pkg" / "_e.so", "lib.c", ["-bundle"])):
         subprocess.run(["cc", "-arch", "arm64", *extra, "-o", str(out), str(src / srcf)], env=env, check=True, capture_output=True)
     os.symlink("../Frameworks/pkg", c / "Resources" / "pkg")
@@ -486,7 +503,8 @@ def test_sign_script_signs_a_small_bundle_ad_hoc_and_its_checks_pass(tmp_path):
     rep = json.loads((out / "check.json").read_text())
     by = {x["check"]: x for x in rep["checks"]}
     assert rep["ok"] and by["codesign.verify_strict_deep"]["ok"] and by["codesign.entitlements_per_role"]["ok"]
-    assert by["codesign.identifiers"]["ok"]
+    assert by["codesign.identifiers"]["ok"] and by["codesign.helper_own_sandbox"]["ok"] and by["helper.mcp"]["ok"]
+    assert mas_bundle._entitlements_of(out / app.name / "Contents" / "MacOS" / "rails-mcp") == mas_bundle.HELPER_REQUIRED
     assert (out / "rAIls Apps.pkg").is_file()
     assert "Status: no signature" in r.stdout
     plan = (out / "sign-plan.txt").read_text().split("\n")

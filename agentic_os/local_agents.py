@@ -27,6 +27,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import threading
 import time
@@ -51,6 +52,43 @@ DEFAULT_GRANTS = ("projects.read", "missions.read", "sources.read")
 TOKEN_PREFIX = "rla_"                                   # rAIls local agent
 SCHEMA = "agentic-os.local-agents/1"
 GATEWAY_SCHEMA = "agentic-os.local-gateway/1"
+#: which client an agent was connected for (free text for the person; it also orders the settings a Store build returns)
+CLIENTS = ("generic", "gemini-cli", "claude-desktop", "claude-code", "cursor", "local-model")
+
+
+#: the stable loopback ports an installed Store app listens on for connected agents (the first free one), besides its per-run UI
+#: port: MCP clients and the bundled helper ``rails-mcp`` need an address that does not change every run. The helper tries them
+#: in this order (deploy/mcp-helper/src/main.rs keeps the same list).
+AGENT_PORTS = (47615, 47616, 47617)
+ENV_AGENT_PORTS = "AGENTIC_OS_AGENT_PORTS"
+#: where the MCP Streamable-HTTP endpoint of the gateway is served (agentic_os/agent_gateway/protocols/streamable.py)
+MCP_HTTP_PATH = "/api/agent-gateway/mcp-http"
+HELLO_PATH = "/api/agent-gateway/hello"
+HELLO_CONTEXT = "rails-agent-hello/1"
+HELPER_NAME = "rails-mcp"
+HELLO_KID = re.compile(r"^[0-9a-fA-F]{16}$")
+HELLO_NONCE = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
+
+
+def hello_proof(key: bytes, nonce: str, port: int) -> str:
+    return hmac.new(key, f"{HELLO_CONTEXT}|{nonce}|{int(port)}".encode("ascii"), hashlib.sha256).hexdigest()
+
+
+def agent_ports(env: Optional[Dict[str, str]] = None) -> Tuple[int, ...]:
+    """The stable agent ports to try, in order: ``AGENTIC_OS_AGENT_PORTS`` (comma separated, or ``off``), else ``AGENT_PORTS`` in the
+    Store build and none in every other build (they keep their node bridge and its discovery file)."""
+    raw = ((env if env is not None else os.environ).get(ENV_AGENT_PORTS) or "").strip().lower()
+    if raw in ("off", "0", "none"):
+        return ()
+    if raw:
+        out = []
+        for part in raw.split(","):
+            part = part.strip()
+            if part.isdigit() and 1024 <= int(part) <= 65535 and int(part) not in out:
+                out.append(int(part))
+        return tuple(out[:8])
+    from agentic_os.distribution import is_mac_app_store  # noqa: PLC0415
+    return AGENT_PORTS if is_mac_app_store() else ()
 
 
 class LocalAgentError(ValueError):
@@ -222,6 +260,13 @@ class LocalAgentStore:
     def connect(self, name: str, *, grants: Iterable[str] = DEFAULT_GRANTS, client: str = "",
                 allowed: Iterable[str] = GRANTABLE) -> Tuple[AgentRecord, Path]:
         """Create a credential for one agent. Returns the record and the path of its token file (the token is not returned)."""
+        rec, path, _token = self.issue(name, grants=grants, client=client, allowed=allowed, token_file=True)
+        return rec, path   # type: ignore[return-value]  (token_file=True: always a path)
+
+    def issue(self, name: str, *, grants: Iterable[str] = DEFAULT_GRANTS, client: str = "", allowed: Iterable[str] = GRANTABLE,
+              token_file: bool = True) -> Tuple[AgentRecord, Optional[Path], str]:
+        """Create a credential for one agent: the record, the path of its token file (None with ``token_file=False``) and the token.
+        The caller shows the token once, to the person who connected the agent, and keeps it nowhere. Only its SHA-256 is stored."""
         name = " ".join(str(name).split())[:80]
         if not screen_key(name):
             raise LocalAgentError("an agent needs a name the user will recognise")
@@ -240,6 +285,8 @@ class LocalAgentStore:
                               created_at=self._clock(), client=str(client)[:40])
             records.append(rec)
             self._save(records)                        # a failure here stored nothing (the temporary copy is removed): the error stands
+            if not token_file:
+                return rec, None, token
             path = self.dir / "tokens" / f"{rec.id}.token"
             try:
                 _private_dir(self.dir / "tokens")
@@ -247,7 +294,7 @@ class LocalAgentStore:
             except Exception as exc:
                 # the record without its token: take the record back, so no agent is listed that was never handed a credential
                 self._undo_record(rec, exc)
-            return rec, path
+            return rec, path, token
 
     def _undo_record(self, rec: AgentRecord, exc: BaseException) -> None:
         why = f"{type(exc).__name__}: {exc}"[:200]
@@ -348,6 +395,22 @@ class LocalAgentStore:
                         pass
             return found
 
+    def hello_proof(self, kid: str, nonce: str, port: int) -> Optional[str]:
+        """Prove to a connected agent's helper that this is the app that issued its token, before the helper sends the token:
+        ``HMAC-SHA256(key = sha256(token), "rails-agent-hello/1|<nonce>|<port>")`` for the active agent whose token hash starts with
+        ``kid`` (16 hex), or None. Only the app knows the hash; the port the helper connected to is in the message, so an answer
+        relayed from another port does not verify. Nothing is written (no last use: nobody has authenticated)."""
+        if not (isinstance(kid, str) and HELLO_KID.match(kid) and isinstance(nonce, str) and HELLO_NONCE.match(nonce)):
+            return None
+        try:
+            records = self._load()
+        except LocalAgentError:
+            return None
+        found = next((r for r in records if r.active and hmac.compare_digest(r.token_sha256[:len(kid)], kid.lower())), None)
+        if found is None:
+            return None
+        return hello_proof(bytes.fromhex(found.token_sha256), nonce, port)
+
     def grants_of(self, agent_id: str) -> Tuple[str, ...]:
         """The grants of an agent as they are NOW (so a revocation takes effect on the next call)."""
         try:
@@ -387,12 +450,17 @@ def _alive(pid: int) -> bool:
     return True
 
 
-def publish_gateway(directory: "str | Path", *, port: int, version: str = "", pid: Optional[int] = None) -> Path:
+def publish_gateway(directory: "str | Path", *, port: int, version: str = "", pid: Optional[int] = None,
+                    agent_port: Optional[int] = None) -> Path:
+    """``agent_port``: the stable loopback port this instance also listens on for connected agents (``agent_ports``), if any."""
     d = Path(directory)
     _private_dir(d)
     path = d / "gateway.json"
-    _write_private(path, json.dumps({"schema": GATEWAY_SCHEMA, "url": f"http://127.0.0.1:{int(port)}", "pid": int(pid or os.getpid()),
-                                     "started_at": time.time(), "version": version}, indent=1) + "\n")
+    doc: Dict[str, Any] = {"schema": GATEWAY_SCHEMA, "url": f"http://127.0.0.1:{int(port)}", "pid": int(pid or os.getpid()),
+                           "started_at": time.time(), "version": version}
+    if agent_port:
+        doc["agent_url"] = f"http://127.0.0.1:{int(agent_port)}"
+    _write_private(path, json.dumps(doc, indent=1) + "\n")
     return path
 
 
@@ -421,7 +489,12 @@ def discover_gateway(directory: "str | Path") -> Dict[str, Any]:
         return {"running": False, "reason": "the local gateway file is not one this app wrote"}
     if not _alive(int(doc.get("pid", -1))):
         return {"running": False, "reason": "the app is not running (its last gateway file is stale)"}
-    return {"running": True, "url": url, "pid": int(doc["pid"]), "version": str(doc.get("version", ""))}
+    out = {"running": True, "url": url, "pid": int(doc["pid"]), "version": str(doc.get("version", ""))}
+    agent_url = str(doc.get("agent_url", ""))
+    if re.fullmatch(r"http://127\.0\.0\.1:\d{4,5}", agent_url):
+        out["agent_url"] = agent_url
+        out["mcp_url"] = agent_url + MCP_HTTP_PATH
+    return out
 
 
 # ── authority: what a connected agent may do, for how long ───────────────────────────────────────────────
@@ -462,6 +535,43 @@ def issue_authority(record: AgentRecord, authority_db: str, *, days: float = DEF
     return env.digest()
 
 
+def authority_view(env: Optional[Dict[str, str]] = None, *, clock=time.time) -> Dict[str, Any]:
+    """What each connected agent is allowed, read from the authority store itself (not from the agent list): per agent its stored
+    envelope's capabilities and tiers, when it was issued and ends, its action budget, whether it may delegate, and its state
+    (``active``, ``expired``, ``revoked`` or ``missing``: no envelope, so the fail-closed gateway denies every call). Nothing secret is
+    in it. A store that cannot be read is said to be so; nothing is guessed."""
+    env = dict(os.environ if env is None else env)
+    store = LocalAgentStore.from_env(env)
+    db = (env.get("AGENTIC_OS_AUTHORITY_DB") or "").strip()
+    if store is None or not db:
+        return {"available": False, "reason": "this installation keeps no agent authority (no agents directory or authority store)", "agents": []}
+    try:
+        records = store.list()
+        labels = _labelled(records)
+        from agentic_os.mission.authority import SqliteEnvelopeStore   # noqa: PLC0415
+        envelopes = SqliteEnvelopeStore(db)
+        now = clock()
+        rows = []
+        for r in records:
+            key = envelope_key(r.id)
+            env_ = envelopes.get(key)
+            revoked = bool(envelopes.is_revoked(key)) or not r.active
+            row: Dict[str, Any] = {"id": r.id, "label": labels[r.id], "client": r.client, "grants": list(r.grants),
+                                   "connected_at": r.created_at, "last_used_at": r.last_used_at, "revoked_at": r.revoked_at}
+            if env_ is None:
+                row.update(state="revoked" if revoked else "missing", authority=None)
+            else:
+                row["state"] = "revoked" if revoked else ("expired" if env_.expires_at <= now else "active")
+                row["authority"] = {"issued_at": env_.issued_at, "expires_at": env_.expires_at, "may_delegate": bool(env_.may_delegate),
+                                    "max_actions": int(env_.budget.max_actions), "max_parallel": int(env_.budget.max_parallel),
+                                    "spend_usd": float(env_.budget.usd), "digest": env_.digest(),
+                                    "capabilities": [{"capability": g.capability, "max_tier": int(g.max_tier)} for g in env_.grants]}
+            rows.append(row)
+    except Exception as exc:  # noqa: BLE001 - said, not guessed
+        return {"available": False, "reason": f"the authority store could not be read ({type(exc).__name__})", "agents": []}
+    return {"available": True, "agents": rows, "default_days": DEFAULT_DAYS, "max_days": MAX_DAYS}
+
+
 def revoke_authority(agent_id: str, authority_db: str) -> None:
     from agentic_os.mission.authority import SqliteEnvelopeStore   # noqa: PLC0415
     SqliteEnvelopeStore(authority_db).revoke(envelope_key(agent_id))
@@ -477,21 +587,84 @@ def connect_agent(name: str, *, grants: Iterable[str] = DEFAULT_GRANTS, client: 
         raise LocalAgentError("this is not an installed app profile: no agents directory or no authority store is configured")
     if not 0 < float(days) <= MAX_DAYS:
         raise LocalAgentError(f"an agent's authority lasts between a moment and {int(MAX_DAYS)} days")
+    from agentic_os.distribution import is_mac_app_store  # noqa: PLC0415
+    store_build = is_mac_app_store()
     try:
-        rec, token_file = store.connect(name, grants=grants, client=client, allowed=allowed)
+        # The Store build writes no token file: no other app may read the app's container (macOS App Data protection), so a path to
+        # it would be useless to a client; the token is shown once instead, and the client keeps it in its own settings.
+        rec, token_file, token = store.issue(name, grants=grants, client=client, allowed=allowed, token_file=not store_build)
     except (LocalAgentError, ConnectFailed):
         raise
     except Exception as exc:                              # nothing was stored (the store writes the record first, or not at all)
         raise ConnectFailed(f"the agent was not connected: {type(exc).__name__}: {exc}"[:300], may_be_connected=False, name=str(name)) from exc
     try:
         digest = issue_authority(rec, db, days=days)
-        server = mcp_server_config(str(token_file), str(store.dir))
         gateway = discover_gateway(store.dir)
+        if store_build:
+            setup = store_client_setup(token, gateway, client=client, env=env)
+            server = setup["mcp_server"]
+        else:
+            server = mcp_server_config(str(token_file), str(store.dir))
     except Exception as exc:
         # no credential without the authority that bounds it, and no agent the person is told did not connect
         _undo_connect(store, rec, db, exc)
-    return {"agent": rec.public(), "token_file": str(token_file), "authority_digest": digest, "expires_in_days": float(days),
-            "gateway": gateway, "mcp_server": server}
+    out = {"agent": rec.public(), "token_file": str(token_file or ""), "authority_digest": digest, "expires_in_days": float(days),
+           "gateway": gateway, "mcp_server": server}
+    if store_build:
+        out.update({"token": token, "token_shown_once": True, "mcp_http": setup["mcp_http"], "setup": setup["setup"]})
+    return out
+
+
+# ── how a client reaches the Store app: the bundled stdio helper, or the MCP endpoint on the stable agent port ───────────────
+
+def helper_path() -> Optional[Path]:
+    """The bundled stdio helper (``<App>.app/Contents/MacOS/rails-mcp``, beside the frozen sidecar), or None outside the app."""
+    import sys  # noqa: PLC0415
+    if not getattr(sys, "frozen", False):
+        return None
+    p = Path(sys.executable).resolve().parent / HELPER_NAME
+    return p if p.is_file() else None
+
+
+#: the clients the setup is written for, in the order they are offered; the one the person picked comes first
+SETUP_CLIENTS = ("claude-desktop", "claude-code", "cursor", "gemini-cli", "generic")
+
+
+def store_client_setup(token: str, gateway: Dict[str, Any], *, client: str = "", env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    """What a person pastes into each MCP client to connect it to the Store app, with the token in it (shown once, kept nowhere here):
+
+    * a stdio entry that starts the bundled helper by its absolute path, the token in its environment (Claude Desktop, and any client
+      that starts local MCP servers);
+    * the Streamable-HTTP address on the stable agent port with an ``Authorization`` header (Claude Code, Cursor, Gemini CLI, VS Code).
+    """
+    helper = helper_path()
+    url = str(gateway.get("mcp_url") or "")
+    if not url:
+        ports = agent_ports(env)
+        url = f"http://127.0.0.1:{ports[0]}{MCP_HTTP_PATH}" if ports else ""
+    auth = {"Authorization": f"Bearer {token}"}
+    stdio = {"command": str(helper), "args": [], "env": {"RAILS_TOKEN": token}} if helper is not None else None
+    http = {"url": url, "headers": auth} if url else None
+    entries: Dict[str, Dict[str, Any]] = {}
+    if stdio is not None:
+        entries["claude-desktop"] = {"title": "Claude Desktop", "kind": "json",
+                                     "where": "Claude Desktop: Settings, Developer, Edit Config (claude_desktop_config.json). "
+                                              "Quit and reopen Claude Desktop after saving.",
+                                     "text": json.dumps({"mcpServers": {"rails": stdio}}, indent=2)}
+    if http is not None:
+        entries["claude-code"] = {"title": "Claude Code", "kind": "command", "where": "Run this once in a terminal.",
+                                  "text": f'claude mcp add --transport http rails {url} --header "Authorization: Bearer {token}"'}
+        entries["cursor"] = {"title": "Cursor", "kind": "json", "where": "Cursor: ~/.cursor/mcp.json (or the project's .cursor/mcp.json).",
+                             "text": json.dumps({"mcpServers": {"rails": {"url": url, "headers": auth}}}, indent=2)}
+        entries["gemini-cli"] = {"title": "Gemini CLI", "kind": "json", "where": "Gemini CLI: ~/.gemini/settings.json.",
+                                 "text": json.dumps({"mcpServers": {"rails": {"httpUrl": url, "headers": auth}}}, indent=2)}
+    if stdio is not None:
+        entries["generic"] = {"title": "Another MCP client (local command)", "kind": "json",
+                              "where": "Any client that starts local MCP servers.",
+                              "text": json.dumps({"mcpServers": {"rails": stdio}}, indent=2)}
+    order = sorted(entries, key=lambda k: (k != client, SETUP_CLIENTS.index(k)))
+    return {"mcp_server": stdio if stdio is not None else http, "mcp_http": http,
+            "setup": [{"client": k, **entries[k]} for k in order]}
 
 
 def _may_be_connected(name: str, agent_id: str, why: str) -> str:
@@ -591,7 +764,8 @@ def write_client_settings(path: "str | Path", server: Dict[str, Any], *, name: s
 
 
 def cli(argv: List[str], *, env: Optional[Dict[str, str]] = None, out=None) -> int:
-    """``agent connect|list|disconnect|status``. Prints JSON. A token is never printed."""
+    """``agent connect|list|disconnect|status``. Prints JSON. A token is printed only by `connect` in the Store build, once, in the client
+    settings it returns (that build writes no token file another app could read); every other build never prints one."""
     import argparse
     import sys
     out = out or sys.stdout
@@ -599,7 +773,7 @@ def cli(argv: List[str], *, env: Optional[Dict[str, str]] = None, out=None) -> i
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("connect", help="create a credential for one agent")
     c.add_argument("--name", required=True, help="a name you will recognise, for example 'Gemini CLI'")
-    c.add_argument("--client", default="generic", choices=("generic", "gemini-cli", "claude-desktop", "local-model"))
+    c.add_argument("--client", default="generic", choices=CLIENTS)
     c.add_argument("--grants", default=",".join(DEFAULT_GRANTS), help="comma-separated; grantable: " + ", ".join(GRANTABLE))
     c.add_argument("--days", type=float, default=DEFAULT_DAYS, help=f"how long the authority lasts (at most {int(MAX_DAYS)})")
     c.add_argument("--write-settings", default="", help="also add the MCP server entry to this client settings file (for example .gemini/settings.json)")

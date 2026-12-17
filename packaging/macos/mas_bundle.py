@@ -14,10 +14,11 @@
   python3 -I packaging/macos/mas_bundle.py digest <App.app>
       sha256 over the bundle tree (paths, file contents, symlink targets): identifies the unsigned assembled app
   python3 -I packaging/macos/mas_bundle.py check <App.app> --bundle-id <id> [--additions <plist>] [--signed
-      --app-entitlements <plist> --sidecar-entitlements <plist>] [--mode adhoc|real] [--json <out>]
+      --app-entitlements <plist> --sidecar-entitlements <plist> --helper-entitlements <plist>] [--mode adhoc|real] [--json <out>]
       the static checks (every Mach-O signed, placed in MacOS/Frameworks, arm64, minimum OS; Info.plist Store keys; no ATS
-      loosening; privacy manifest; icon; no docker strings in the launcher; Store exclusions absent from the sidecar) and, with
-      --signed, the codesign read-backs (verify --strict --deep, identifiers, entitlements per role) and no file carrying the
+      loosening; privacy manifest; icon; no docker strings in the launcher; Store exclusions absent from the sidecar; the MCP
+      helper present) and, with --signed, the codesign read-backs (verify --strict --deep, identifiers, entitlements per role, the
+      helper in its own sandbox with network client only, never inherit) and no file carrying the
       com.apple.quarantine extended attribute (App Store Connect refuses such a package, error 91109). Exit 1 on any failure.
 
 Nothing here signs, reads a keychain or needs a secret. A provisioning profile carries no secret (it is embedded in the app).
@@ -43,6 +44,9 @@ LC_VERSION_MIN_MACOSX = 0x24
 LC_BUILD_VERSION = 0x32
 CPU_NAMES = {0x0100000C: "arm64", 0x01000007: "x86_64", 0x0000000C: "arm", 0x00000007: "i386"}
 SIDECAR_NAME = "redevops-sidecar"
+#: the MCP helper MCP clients start (deploy/mcp-helper): its own sandbox, never inherit (packaging/stores/macos-mas/mcp-helper.entitlements.plist)
+HELPER_NAME = "rails-mcp"
+HELPER_REQUIRED = {"com.apple.security.app-sandbox": True, "com.apple.security.network.client": True}
 #: modules the Store build leaves out of the sidecar (packaging/redevops-sidecar.spec, MAS_EXCLUDED)
 MAS_EXCLUDED = ("agentic_os.mission.pair_real", "agentic_os.integrations.libreoffice_app", "agentic_os.control_plane", "agentic_os.views")
 #: present in every sidecar archive: proves the name search can see the archive's module table at all
@@ -190,6 +194,8 @@ def identifier_for(bundle_id: str, role: str, rel: str) -> str:
     name = Path(rel).name
     if role == "executable" and name == SIDECAR_NAME:
         return f"{bundle_id}.sidecar"
+    if role == "helper":
+        return f"{bundle_id}.{name}"            # its sandbox container is named after this identifier
     below = rel.split("Contents/", 1)[-1]
     return bundle_id + "." + re.sub(r"[^A-Za-z0-9.-]", "-", below.replace("/", "."))
 
@@ -259,7 +265,7 @@ def quarantined(app: Path) -> list[str]:
 
 
 def check(app: Path, bundle_id: str, additions: Path | None = None, signed: bool = False, app_ent: Path | None = None,
-          sidecar_ent: Path | None = None, mode: str = "adhoc") -> dict:
+          sidecar_ent: Path | None = None, mode: str = "adhoc", helper_ent: Path | None = None) -> dict:
     results: list[dict] = []
 
     def rec(cid: str, ok: bool, detail) -> None:
@@ -331,6 +337,12 @@ def check(app: Path, bundle_id: str, additions: Path | None = None, signed: bool
             {"module_table_visible": seen, "excluded_modules_present": present, "store_runtime_hook": hook})
     else:
         rec("sidecar.store_exclusions", False, f"{SIDECAR_NAME} missing")
+    helper = c / "MacOS" / HELPER_NAME
+    if helper.is_file() and not helper.is_symlink() and macho_sign_order.is_macho(helper):
+        rec("helper.mcp", macho_sign_order.filetype(helper) == macho_sign_order.MH_EXECUTE,
+            f"{HELPER_NAME}: the MCP helper clients start (Agents, Connect)")
+    else:
+        rec("helper.mcp", False, f"Contents/MacOS/{HELPER_NAME} missing: Agents, Connect hands clients its path (build-mas.sh builds it)")
     prof = c / "embedded.provisionprofile"
     if mode == "real":
         try:
@@ -344,19 +356,27 @@ def check(app: Path, bundle_id: str, additions: Path | None = None, signed: bool
         plan = sign_plan(app, bundle_id)
         want_app = plistlib.loads(app_ent.read_bytes()) if app_ent else None
         want_side = plistlib.loads(sidecar_ent.read_bytes()) if sidecar_ent else None
-        bad_ids, bad_ent = {}, {}
+        want_helper = plistlib.loads(helper_ent.read_bytes()) if helper_ent else None
+        bad_ids, bad_ent, helper_seen = {}, {}, {}
         for e in plan:
             p = app / e["path"]
             got_id = _identifier_of(p)
             if got_id != e["identifier"]:
                 bad_ids[e["path"]] = got_id
             got = _entitlements_of(p)
-            want = {"library": {}, "executable": want_side, "main": want_app}[e["role"]]
+            want = {"library": {}, "executable": want_side, "helper": want_helper, "main": want_app}[e["role"]]
             if want is not None and got != want:
                 bad_ent[e["path"]] = sorted(got)
+            if e["role"] == "helper":
+                helper_seen[e["path"]] = got
         rec("codesign.identifiers", not bad_ids, bad_ids or f"{len(plan)} files carry their planned identifier")
         rec("codesign.entitlements_per_role", not bad_ent,
-            bad_ent or {"main": sorted(want_app or {}), "sidecar": sorted(want_side or {}), "libraries": "none"})
+            bad_ent or {"main": sorted(want_app or {}), "sidecar": sorted(want_side or {}), "helper": sorted(want_helper or {}),
+                        "libraries": "none"})
+        # the helper is started by other applications: its own sandbox (never inherit, which would stop it), network client, nothing else
+        bad_helper = {k: sorted(v) for k, v in helper_seen.items() if v != HELPER_REQUIRED}
+        rec("codesign.helper_own_sandbox", bool(helper_seen) and not bad_helper,
+            bad_helper or (sorted(HELPER_REQUIRED) if helper_seen else "no helper was signed"))
         try:
             q = quarantined(app)
             rec("xattr.no_quarantine", not q, q or f"no file carries {QUARANTINE_XATTR}")
@@ -379,6 +399,7 @@ def main(argv: list[str] | None = None) -> int:
     a = sub.add_parser("digest"); a.add_argument("app")
     a = sub.add_parser("check"); a.add_argument("app"); a.add_argument("--bundle-id", required=True); a.add_argument("--additions")
     a.add_argument("--signed", action="store_true"); a.add_argument("--app-entitlements"); a.add_argument("--sidecar-entitlements")
+    a.add_argument("--helper-entitlements")
     a.add_argument("--mode", choices=("adhoc", "real"), default="adhoc"); a.add_argument("--json")
     a = ap.parse_args(argv)
     if a.cmd == "info":
@@ -397,7 +418,8 @@ def main(argv: list[str] | None = None) -> int:
     elif a.cmd == "check":
         rep = check(Path(a.app), a.bundle_id, Path(a.additions) if a.additions else None, a.signed,
                     Path(a.app_entitlements) if a.app_entitlements else None,
-                    Path(a.sidecar_entitlements) if a.sidecar_entitlements else None, a.mode)
+                    Path(a.sidecar_entitlements) if a.sidecar_entitlements else None, a.mode,
+                    Path(a.helper_entitlements) if a.helper_entitlements else None)
         if a.json:
             Path(a.json).write_text(json.dumps(rep, indent=1, default=str) + "\n")
         for r in rep["checks"]:
