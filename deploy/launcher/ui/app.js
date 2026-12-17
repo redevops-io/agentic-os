@@ -108,7 +108,7 @@
   const flavourKnown = (async () => {
     try { isMas = (await invoke("flavour")) === "mas"; } catch (e) { isMas = false; }
     if (!isMas) return;
-    applyStoreText(); $("open-apps").hidden = false; $("open-folders").hidden = false;
+    applyStoreText(); $("open-apps").hidden = false; $("open-folders").hidden = false; $("open-model").hidden = false;
     try { storeIdentity = obj(JSON.parse(await invoke("store_identity"))); } catch (e) { storeIdentity = {}; }
   })();
   flavourKnown.then(async () => {
@@ -336,6 +336,157 @@
   $("folders-back").onclick = hideFolders;
   // A folder can also arrive from Finder ("Open With", a drop on the Dock icon): show it when the window comes back.
   window.addEventListener("focus", () => { if (!$("view-folders").hidden) loadFolders(); });
+
+  // ── Model, Mac App Store build: the model that answers Sidekick ──────────────────────────────────────
+  // Every action is one launcher command that runs the sidecar's `model` command and returns its JSON answer. A key typed here is
+  // sent once to be kept in the app's encrypted credential store; the answers say only whether a key is kept ("key_stored").
+  const MODEL_ID = /^me_[0-9a-f]{10}$/;
+  const modelSetStatus = (t) => { $("model-status").textContent = t; };
+  const modelShowError = (message) => {
+    const box = $("model-error");
+    box.textContent = message;
+    box.hidden = false;
+  };
+  const modelCats = () => [...document.querySelectorAll("#model-cats input[type=checkbox]")].filter((c) => c.checked).map((c) => c.value);
+  let modelWords = {};
+  const parseModel = (raw) => {
+    const res = obj(JSON.parse(raw));
+    if (str(res.keychain_problem)) modelShowError(str(res.keychain_problem) + " A key cannot be saved until this is solved.");
+    if (res.ok === false) throw new Error(str(res.words) || "That did not work.");
+    if (res.categories) modelWords = obj(res.categories);
+    return res;
+  };
+  const renderModels = (res) => {
+    const list = $("model-list");
+    list.replaceChildren();
+    const eps = arr(res.endpoints);
+    const serving = str(res.serving);
+    const creds = obj(res.credentials);
+    if (creds.available === false && !str(res.keychain_problem)) {
+      list.append(el("p", { class: "note", text: "Start the app once (Start & open) to open its credential store; a key can be saved after that." }));
+    }
+    for (const e of eps.map(obj)) {
+      const id = str(e.id);
+      if (!MODEL_ID.test(id)) continue;
+      const name = str(e.url) + (str(e.model) ? " (" + str(e.model) + ")" : "");
+      const facts = [
+        id === serving ? "Answers your questions." : "Allowed, not answering questions now.",
+        e.boundary === "outside" ? "Outside this Mac's network." : "On this Mac or its network.",
+        e.key_stored === true ? "Key: saved." : (str(e.key_env) ? "Key: read from the variable " + str(e.key_env) + "." : "No key."),
+        "May receive: " + (arr(e.categories).map((c) => str(modelWords[c]) || str(c)).join("; ") || "nothing") + ".",
+      ];
+      const result = el("span", { class: "model-result", role: "status" });
+      const test = el("button", { type: "button", text: "Test", "aria-label": "Test " + name });
+      test.onclick = async () => {
+        $("model-error").hidden = true;
+        test.disabled = true;
+        result.textContent = "Asking the model…";
+        result.className = "model-result";
+        try {
+          const r = parseModel(await invoke("model_test", { id }));
+          const t = obj(r.test);
+          result.textContent = str(t.words) || (t.ok ? "The model answered." : "The model did not answer.");
+          result.className = "model-result " + (t.ok === true ? "state-up" : "state-down");
+        } catch (err) { result.textContent = ""; modelShowError("Could not test the model: " + (err.message || err)); }
+        finally { test.disabled = false; }
+      };
+      const remove = el("button", { type: "button", text: "Remove", "aria-label": "Remove " + name });
+      remove.onclick = async () => {
+        $("model-error").hidden = true;
+        remove.disabled = true;
+        try {
+          renderModels(parseModel(await invoke("model_remove", { id })));
+          modelSetStatus("Removed " + name + ". Nothing more is sent there, starting with your next question.");
+          $("model-detect").focus();
+        } catch (err) { modelShowError("Could not remove it: " + (err.message || err)); remove.disabled = false; }
+      };
+      list.append(el("div", { class: "model-row", role: "group", "aria-label": name },
+        el("span", { class: "model-name", text: name }),
+        el("span", { class: "model-facts", text: facts.join(" ") }),
+        test, remove, result));
+    }
+    if (!list.querySelector(".model-row")) list.append(el("p", { class: "note", text: "No model is chosen yet: Sidekick answers only from this app's own help and your documents, without a model." }));
+  };
+  const loadModels = async () => {
+    try { renderModels(parseModel(await invoke("model_status"))); }
+    catch (e) { modelShowError("Could not load the model settings: " + (e.message || e)); }
+  };
+  $("model-detect").onclick = async () => {
+    const btn = $("model-detect");
+    const box = $("model-local");
+    $("model-error").hidden = true;
+    btn.disabled = true;
+    modelSetStatus("Looking for a model server on this Mac…");
+    box.replaceChildren();
+    try {
+      const res = parseModel(await invoke("model_detect"));
+      const found = arr(res.found).map(obj);
+      for (const f of found) {
+        const url = str(f.url), server = str(f.server) || "A model server";
+        const authorized = arr(f.authorized).map(str);
+        for (const m of arr(f.models).map(str).filter(Boolean)) {
+          const pick = el("button", { type: "button", text: authorized.includes(m) ? "Allowed" : "Use this model", "aria-label": "Use " + m + " from " + server });
+          if (authorized.includes(m)) pick.disabled = true;
+          pick.onclick = async () => {
+            $("model-error").hidden = true;
+            pick.disabled = true;
+            try {
+              renderModels(parseModel(await invoke("model_use_local", { url, model: m, categories: modelCats() })));
+              modelSetStatus("Sidekick may now use " + m + " on this Mac.");
+              pick.textContent = "Allowed";
+            } catch (err) { modelShowError("Could not use that model: " + (err.message || err)); pick.disabled = false; }
+          };
+          box.append(el("div", { class: "model-row", role: "group", "aria-label": m + " (" + server + ")" },
+            el("span", { class: "model-name", text: m }), el("span", { class: "model-facts", text: server + " at " + url }), pick));
+        }
+      }
+      const checked = arr(res.checked).map(obj).map((c) => str(c.server)).filter(Boolean).join(" and ");
+      if (!found.length) box.append(el("p", { class: "note", text: "No model server answered on this Mac" + (checked ? " (looked for " + checked + ")" : "") + ". Start one, load a model in it, then look again; or give an address below." }));
+      modelSetStatus(found.length ? "Found a model server on this Mac. Pick a model." : "");
+    } catch (e) { modelShowError("Could not look for a model server: " + (e.message || e)); modelSetStatus(""); }
+    finally { btn.disabled = false; }
+  };
+  $("model-save").onclick = async () => {
+    const btn = $("model-save");
+    $("model-error").hidden = true;
+    const outsideRow = $("model-outside-row");
+    btn.disabled = true;
+    modelSetStatus("Saving…");
+    try {
+      const res = parseModel(await invoke("model_set_remote", {
+        url: $("model-url").value, model: $("model-name").value, key: $("model-key").value, categories: modelCats(),
+        allowExternal: !outsideRow.hidden && $("model-outside").checked,
+      }));
+      $("model-key").value = "";
+      outsideRow.hidden = true;
+      $("model-outside").checked = false;
+      renderModels(res);
+      const a = obj(res.authorization);
+      modelSetStatus("Saved " + str(a.url) + (a.key_stored === true ? " with its key." : " without a key.") + " Press Test to check that it answers.");
+    } catch (e) {
+      const msg = String(e.message || e);
+      if (/outside your trust boundary/.test(msg)) { outsideRow.hidden = false; $("model-outside").focus(); }
+      modelShowError("Not saved: " + msg);
+      modelSetStatus("");
+    } finally { btn.disabled = false; }
+  };
+  $("model-url").oninput = () => { $("model-outside-row").hidden = true; $("model-outside").checked = false; };
+  const showModel = () => {
+    $("view-main").hidden = true;
+    $("view-model").hidden = false;
+    $("model-error").hidden = true;
+    modelSetStatus("");
+    $("model-title").focus();
+    loadModels();
+  };
+  const hideModel = () => {
+    $("view-model").hidden = true;
+    $("model-key").value = "";
+    $("view-main").hidden = false;
+    $("open-model").focus();
+  };
+  $("open-model").onclick = showModel;
+  $("model-back").onclick = hideModel;
 
   // ── AI agents: connect, list, disconnect ───────────────────────────────────────────────
   // The sidecar's own `agent` command owns every rule (scoped, read-only by default, expiring, token only in a private file).
@@ -741,6 +892,7 @@
     else if (!$("view-apps").hidden) hideApps();
     else if (!$("view-linked").hidden) hideLinked();
     else if (!$("view-folders").hidden) hideFolders();
+    else if (!$("view-model").hidden) hideModel();
     else if (!$("view-agents").hidden) hideAgents();
   });
 })();

@@ -97,6 +97,8 @@ commands:
   agent connect|list|disconnect|status
                                 connect an external agent (Claude Desktop, Gemini CLI, a local model) to this installation with
                                 its own scoped, expiring credential; list or revoke them (agent --help for the options)
+  model                         the Store app's Model view: one JSON request line on standard input (never arguments), one JSON
+                                answer on standard output; sets up the model that answers Sidekick (starts no server)
   records adopt-checkpoint [--confirm SHA256 --by NAME]
                                 recovery for an approval ledger that has no checkpoint: shows what would be trusted and changes
                                 nothing until --confirm (records adopt-checkpoint --help)
@@ -112,7 +114,7 @@ SERVE_FLAGS = ("--exit-on-stdin-eof", "--folder-grants-on-stdin", "--credentials
 
 
 def parse_args(argv):
-    """Pure parser. Returns (action, flags): action is one of "serve", "bootstrap", "agent", "records", "extract-text", "help" (usage on stdout, exit 0) or
+    """Pure parser. Returns (action, flags): action is one of "serve", "bootstrap", "agent", "model", "records", "extract-text", "help" (usage on stdout, exit 0) or
     "error" (usage on stderr, exit 2). Nothing here touches the filesystem, a socket or any stream."""
     if not argv:
         return "error", ()
@@ -127,6 +129,11 @@ def parse_args(argv):
         # connect, list or disconnect an external agent (agentic_os/local_agents.py). Its own arguments are parsed there; like the
         # other commands it starts no server and prints no launch code.
         return "agent", tuple(rest)
+    elif cmd == "model":
+        # the launcher's Model view (agentic_os/desktop_model_cli.py): its request, which may carry a key, comes on stdin, never as an argument
+        if any(a in HELP_FLAGS for a in rest[:1]):
+            return "help", ()
+        return ("model", ()) if not rest else ("error", ())
     elif cmd == "records":
         # one operator action on the saved records; its options are parsed by agentic_os/approval_stores.py. It starts no server.
         if rest[:1] != ["adopt-checkpoint"]:
@@ -181,6 +188,9 @@ def main(argv=None) -> int:
     if action == "agent":
         from agentic_os.local_agents import cli as _agent_cli
         return _agent_cli(list(flags))
+    if action == "model":
+        from agentic_os.desktop_model_cli import cli as _model_cli
+        return _model_cli(list(flags))
     if action == "records":
         from agentic_os import approval_stores
         return approval_stores.adopt_cli(list(flags))

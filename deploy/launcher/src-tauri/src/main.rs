@@ -28,6 +28,8 @@ mod launch;
 mod lifecycle;
 #[cfg(any(feature = "mas", test))]
 mod linked_apps;
+#[cfg(any(feature = "mas", test))]
+mod model_config;
 mod opener;
 mod sidecar_env;
 #[cfg(unix)]
@@ -758,6 +760,104 @@ fn credentials_master_key(app: &tauri::AppHandle) -> Result<credentials_key::Mas
     app.state::<credentials_key::Cache>().get_or_obtain(&credentials_key::KeychainItem)
 }
 
+// ── Model, Mac App Store flavour: the model that answers Sidekick (src/model_config.rs) ─────────────────────────────
+// Each action runs the sidecar's `model` command with one JSON request on its stdin (the person's checked input and the
+// credential store's key); its one-line JSON answer goes to the page. No argument carries anything but the word `model`.
+
+/// Run `redevops-sidecar model` as a managed process tree, write the one request line on its stdin, and return what it prints
+/// (bounded wait; the whole tree is stopped afterwards, and at once when it does not answer in time).
+#[cfg(feature = "mas")]
+fn run_model_command(input: &str) -> Result<String, String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut cmd = sidecar_env::command(sidecar());
+    cmd.arg("model").stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = lifecycle::ManagedChild::spawn(&mut cmd).map_err(|e| format!("The app's service could not be started: {}.", e.kind()))?;
+    if child.send_line(input).is_err() {
+        child.stop(std::time::Duration::from_secs(2));
+        return Err("The app's service did not take the request.".to_string());
+    }
+    let Some(stdout) = child.take_stdout() else {
+        child.stop(std::time::Duration::from_secs(2));
+        return Err("The app's service gave no answer.".to_string());
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let r = stdout.take(1024 * 1024).read_to_end(&mut buf).map(|_| buf);
+        let _ = tx.send(r);
+    });
+    // a Test waits for the model (20 s at most in the sidecar); the command's own start adds a few seconds
+    let got = rx.recv_timeout(std::time::Duration::from_secs(60));
+    child.stop(std::time::Duration::from_secs(2));
+    match got {
+        Ok(Ok(buf)) => Ok(String::from_utf8_lossy(&buf).into_owned()),
+        _ => Err("The app's service did not answer in time.".to_string()),
+    }
+}
+
+/// One Model action: the request line with the store key (when the Keychain gives it), run off the async runtime.
+#[cfg(feature = "mas")]
+async fn model_action(app: tauri::AppHandle, req: serde_json::Map<String, serde_json::Value>) -> Result<String, String> {
+    let key = credentials_master_key(&app);
+    let line = model_config::request_line(req, key.as_ref().ok());
+    let problem = key.err();
+    let out = tauri::async_runtime::spawn_blocking(move || run_model_command(&line))
+        .await
+        .map_err(|e| format!("The model action failed: {e}"))??;
+    model_config::answer(&out, problem.as_deref())
+}
+
+#[cfg(feature = "mas")]
+#[tauri::command]
+async fn model_status(app: tauri::AppHandle) -> Result<String, String> {
+    model_action(app, model_config::simple("status")).await
+}
+
+/// Look for a model server on this Mac (Ollama, LM Studio; loopback only).
+#[cfg(feature = "mas")]
+#[tauri::command]
+async fn model_detect(app: tauri::AppHandle) -> Result<String, String> {
+    model_action(app, model_config::simple("detect")).await
+}
+
+#[cfg(feature = "mas")]
+#[tauri::command]
+async fn model_use_local(app: tauri::AppHandle, url: String, model: String, categories: Vec<String>) -> Result<String, String> {
+    let req = model_config::use_local(&url, &model, &categories)?;
+    model_action(app, req).await
+}
+
+/// An OpenAI-compatible server at an address: the key goes to the sidecar's credential store and is never returned.
+#[cfg(feature = "mas")]
+#[tauri::command]
+async fn model_set_remote(
+    app: tauri::AppHandle,
+    url: String,
+    model: String,
+    key: String,
+    categories: Vec<String>,
+    allow_external: bool,
+) -> Result<String, String> {
+    let req = model_config::set_remote(&url, &model, &key, &categories, allow_external)?;
+    model_action(app, req).await
+}
+
+/// One minimal real request to an allowed model; the answer says in words whether it replied.
+#[cfg(feature = "mas")]
+#[tauri::command]
+async fn model_test(app: tauri::AppHandle, id: String) -> Result<String, String> {
+    let req = model_config::with_id("test", &id)?;
+    model_action(app, req).await
+}
+
+#[cfg(feature = "mas")]
+#[tauri::command]
+async fn model_remove(app: tauri::AppHandle, id: String) -> Result<String, String> {
+    let req = model_config::with_id("revoke", &id)?;
+    model_action(app, req).await
+}
+
 // ── Folders, Mac App Store flavour: the folders the user lets the sandboxed app read (src/folder_grants.rs) ──────
 // The launcher shows the system's open panel, keeps a security-scoped bookmark per folder in the container and holds the
 // access; the sidecar, which shares the launcher's sandbox, is told which folders those are on its stdin.
@@ -874,6 +974,18 @@ fn main() {
             folders_remove,
             #[cfg(feature = "mas")]
             store_identity,
+            #[cfg(feature = "mas")]
+            model_status,
+            #[cfg(feature = "mas")]
+            model_detect,
+            #[cfg(feature = "mas")]
+            model_use_local,
+            #[cfg(feature = "mas")]
+            model_set_remote,
+            #[cfg(feature = "mas")]
+            model_test,
+            #[cfg(feature = "mas")]
+            model_remove,
             agents_list,
             agents_connect,
             agents_disconnect,

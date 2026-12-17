@@ -38,6 +38,7 @@
         <footer class="foot">
           <button id="open-apps" type="button" class="link" aria-controls="view-apps" hidden>Apps</button>
           <button id="open-folders" type="button" class="link" aria-controls="view-folders" hidden>Folders</button>
+          <button id="open-model" type="button" class="link" aria-controls="view-model" hidden>Model</button>
           <button id="open-agents" type="button" class="link" aria-controls="view-agents">AI agents</button>
           <button id="open-about" type="button" class="link" aria-controls="view-about">About / Legal</button>
         </footer>
@@ -74,6 +75,39 @@
         <div id="folders-error" role="alert" hidden></div>
         <button id="folders-choose" type="button" class="primary">Choose folder…</button>
         <div id="folders-list" role="group" aria-label="Folders this app can read"></div>
+      </section>
+
+      <!-- Mac App Store build only: the model that answers Sidekick. Every action runs the sidecar's `model` command; a key typed
+           here goes to the app's encrypted credential store and is never shown again (the page only learns whether one is kept). -->
+      <section id="view-model" aria-labelledby="model-title" hidden>
+        <button id="model-back" type="button" class="link">← Back</button>
+        <h2 id="model-title" tabindex="-1">Model</h2>
+        <p class="note" id="model-note">Sidekick answers with a model you choose: one running on this Mac (for example Ollama or LM Studio) or an OpenAI-compatible server at an address you give. Nothing is sent to a model until you choose it here, and only the kinds of content you tick. A key you enter is kept encrypted on this Mac, with its key in your Keychain, and is never shown again.</p>
+        <div id="model-status" role="status" aria-live="polite"></div>
+        <div id="model-error" role="alert" hidden></div>
+        <div id="model-list" role="group" aria-label="Models Sidekick may use"></div>
+        <fieldset id="model-cats" class="model-cats">
+          <legend>What the model may receive</legend>
+          <label><input type="checkbox" id="model-cat-question" value="question" checked> the words you type to Sidekick</label>
+          <label><input type="checkbox" id="model-cat-knowledge" value="knowledge" checked> passages from documents you registered</label>
+          <label><input type="checkbox" id="model-cat-context" value="context"> entries from Your context</label>
+          <label><input type="checkbox" id="model-cat-app_state" value="app_state"> records and figures from your applications</label>
+        </fieldset>
+        <h3>On this Mac</h3>
+        <button id="model-detect" type="button">Look for a model server on this Mac</button>
+        <div id="model-local" role="group" aria-label="Model servers found on this Mac"></div>
+        <h3>At an address</h3>
+        <div class="model-form">
+          <label for="model-url">Address</label>
+          <input id="model-url" type="url" maxlength="300" autocomplete="off" spellcheck="false" placeholder="https://models.example.com">
+          <label for="model-name">Model name</label>
+          <input id="model-name" type="text" maxlength="200" autocomplete="off" spellcheck="false">
+          <label for="model-key">API key</label>
+          <input id="model-key" type="password" maxlength="4096" autocomplete="off" spellcheck="false" aria-describedby="model-key-note">
+          <p class="note" id="model-key-note">Leave it empty to keep the key already saved for this address and model.</p>
+          <label class="model-outside" id="model-outside-row" hidden><input type="checkbox" id="model-outside"> This address is outside this Mac's network. I understand that what I allow is sent there.</label>
+          <button id="model-save" type="button" class="primary">Save</button>
+        </div>
       </section>
 
       <section id="view-agents" aria-labelledby="agents-title" hidden>

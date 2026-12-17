@@ -36,7 +36,8 @@ const DEFAULT_ONLY_COMMANDS: &[&str] = &[
 ];
 
 /// The connected-client Apps view, the Folders view (folders the user lets the sandboxed app read) and the Store identity the
-/// About view shows (the bundle's own identifier, version and build number): the mas flavour only.
+/// About view shows (the bundle's own identifier, version and build number), and the Model view (the model that answers Sidekick: a
+/// server on this Mac or an address with a key kept in the app's encrypted credential store): the mas flavour only.
 const MAS_ONLY_COMMANDS: &[&str] = &[
     "linked_apps_list",
     "linked_apps_set_url",
@@ -46,6 +47,12 @@ const MAS_ONLY_COMMANDS: &[&str] = &[
     "folders_choose",
     "folders_remove",
     "store_identity",
+    "model_status",
+    "model_detect",
+    "model_use_local",
+    "model_set_remote",
+    "model_test",
+    "model_remove",
 ];
 
 fn main() {
