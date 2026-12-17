@@ -3,7 +3,8 @@
 
   compare_builds.py A B --out report.md [--json report.json]
 
-A and B are directories each holding a copy of: sidecar (redevops-sidecar), wheelhouse/ (the wheels),
+A and B are directories each holding a copy of: sidecar (redevops-sidecar; a onedir build, SIDECAR_LAYOUT=onedir, as
+sidecar-onedir/ with the executable inside), wheelhouse/ (the wheels),
 launcher (the launcher executable, optional), app/ (the .app tree, optional), sbom/ (optional),
 build-manifest.json. Output classifies every difference:
 
@@ -97,6 +98,18 @@ def classify(a: bytes, b: bytes, paths: list[bytes]) -> str:
     return "other" if cnt > 64 else "small-binary-difference (<=64 bytes: timestamp/UUID/signature-like)"
 
 
+def tree_digest(root: Path) -> dict[str, str]:
+    """relative path -> sha256 of a regular file, or "symlink -> <target>" (a link is compared by its target, never followed)."""
+    out = {}
+    for p in sorted(root.rglob("*")):
+        rel = p.relative_to(root).as_posix()
+        if p.is_symlink():
+            out[rel] = "symlink -> " + str(p.readlink())
+        elif p.is_file():
+            out[rel] = sha(p.read_bytes())
+    return out
+
+
 def sidecar_entries(path: Path):
     from PyInstaller.archive.readers import CArchiveReader
 
@@ -138,6 +151,8 @@ def main() -> int:
 
     # --- sidecar ----------------------------------------------------------------------------
     sa, sb = A / "redevops-sidecar", B / "redevops-sidecar"
+    if not sa.exists() and (A / "sidecar-onedir").is_dir():   # onedir: the executable's own archive (PYZ + scripts)
+        sa, sb = A / "sidecar-onedir" / "redevops-sidecar", B / "sidecar-onedir" / "redevops-sidecar"
     if sa.exists() and sb.exists():
         ba, bb = sa.read_bytes(), sb.read_bytes()
         cnt, offs = diff_offsets(ba, bb)
@@ -190,10 +205,9 @@ def main() -> int:
         rep["launcher"] = {"sha256_a": sha(ba), "sha256_b": sha(bb), "size_a": len(ba), "size_b": len(bb), "differing_bytes": cnt, "first_offsets": offs}
         P(f"## Launcher (Tauri, Mach-O/PE)\n\nFile: {'IDENTICAL' if ba == bb else 'DIFFERENT'}; size A {len(ba)} B {len(bb)}; differing bytes {cnt}; first offsets {offs}; build-dir marker strings present in A: {pa or 'none'}; in B: {pb or 'none'}.\n\nDifferent bytes by Mach-O region: {regions or 'n/a'}. {remap or ''}\n")
         rep["launcher"]["path_only_difference"] = remap
-    for sub in ("app",):
+    for sub in ("app", "sidecar-onedir"):
         if (A / sub).is_dir() and (B / sub).is_dir():
-            fa = {p.relative_to(A / sub).as_posix(): sha(p.read_bytes()) for p in (A / sub).rglob("*") if p.is_file() and not p.is_symlink()}
-            fb = {p.relative_to(B / sub).as_posix(): sha(p.read_bytes()) for p in (B / sub).rglob("*") if p.is_file() and not p.is_symlink()}
+            fa, fb = tree_digest(A / sub), tree_digest(B / sub)
             same = sorted(k for k in fa if fb.get(k) == fa[k])
             dif = sorted(k for k in fa if k in fb and fa[k] != fb[k])
             rep[sub] = {"files_a": len(fa), "files_b": len(fb), "identical": len(same), "different": dif, "names_equal": set(fa) == set(fb)}

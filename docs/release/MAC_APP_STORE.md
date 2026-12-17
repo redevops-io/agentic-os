@@ -92,7 +92,7 @@ Info.plist keys: `packaging/stores/macos-mas/Info.plist.additions.DRAFT.plist` (
 
 | Step | Change | Estimate |
 |---|---|---|
-| A1 | Sidecar to PyInstaller onedir (`COLLECT`, `contents_directory` set), staged into the bundle as nested code. The Tauri `externalBin` mechanism places one file beside the main binary (Tauri sidecar docs); a directory needs `bundle.macOS.files` or a post-build copy into `Contents/MacOS` or `Contents/Frameworks` (the Apple location rule for nested executables was not verified; Apple DTS shows a helper in `Contents/MacOS`). `build-sidecar.sh`, `stage-sidecar.sh`, the SBOM and the reproducibility checks all assume one file. | 1 to 2 weeks |
+| A1 | Sidecar to PyInstaller onedir (`COLLECT`, `contents_directory` set), staged into the bundle as nested code. The Tauri `externalBin` mechanism places one file beside the main binary (Tauri sidecar docs); a directory needs `bundle.macOS.files` or a post-build copy into `Contents/MacOS` or `Contents/Frameworks` (the Apple location rule for nested executables was not verified; Apple DTS shows a helper in `Contents/MacOS`). `build-sidecar.sh`, `stage-sidecar.sh`, the SBOM and the reproducibility checks all assume one file. Built as `SIDECAR_LAYOUT=onedir` (section 10). | 1 to 2 weeks |
 | A2 | Sign inside-out: every Mach-O (libpython, `_duckdb`, `cryptography`, `pydantic_core`, `_cffi_backend`, `yaml`, ...) with the MAS identity and NO entitlements; the sidecar with helper entitlements; the app with app entitlements; embed the profile. PyInstaller's ad-hoc/`--deep` signing must be replaced by an explicit script. | 1 week |
 | A3 | Flavour switch: compile out Docker commands and capability permissions, PAIR/Ollama installers, membrane and LibreOffice integration, plus an honest feature list for the store listing | 1 to 2 weeks |
 | A4 | Native opener via LaunchServices, SR-01 re-review, tests | about 1 week |
@@ -152,3 +152,76 @@ Fetched 2026-11-05 unless stated.
   https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.cs.disable-library-validation ,
   https://developer.apple.com/library/archive/documentation/Security/Conceptual/AppSandboxDesignGuide/AppSandboxInDepth/AppSandboxInDepth.html .
   Consequently the following are UNVERIFIED against Apple documentation: the exact semantics of `com.apple.security.inherit` for a child started with posix_spawn, `network.server` being sufficient for a loopback listener, whether `/usr/bin/open` may be executed from the sandbox, the permitted bundle locations for nested helpers, and Apple's position on `disable-library-validation` in MAS apps. They need a sandboxed trial run with a real MAS-profile build before any commitment.
+
+## 10. Onedir sidecar (milestone M1)
+
+The Mac App Store flavour freezes the sidecar as a PyInstaller **onedir** build. Every other build (Developer ID DMG, Windows,
+Linux, snap) keeps the onefile executable; nothing below changes it.
+
+**Why.** Inside the App Sandbox the onefile bootloader is refused its SysV sync semaphore (`[PYI-30107:ERROR] Failed to initialize
+sync semaphore!`, `semctl: Operation not permitted`) and exits before Python starts. Onefile also unpacks its libraries to
+`$TMPDIR/_MEIxxxx` at every start, outside the signed bundle (Guidelines 2.4.5(ii), 2.5.2). A onedir build has no parent/child
+pair, no semaphore and no unpacking.
+
+**Selecting it.** `SIDECAR_LAYOUT=onedir` (unset or `onefile` is the default). It is read by `packaging/redevops-sidecar.spec`,
+`build-sidecar.sh`, `stage-sidecar.sh`, `build-launcher.sh`, `build-sbom.sh` and `verify-reproducible.sh`. The Analysis (hidden
+imports, excludes, data) is the same object in both layouts, so the two flavours freeze the same code.
+
+| Step | Output (onedir) |
+|---|---|
+| `build-sidecar.sh` | `packaging/dist/onedir/redevops-sidecar/{redevops-sidecar, sidecar-runtime/}` (COLLECT; `contents_directory="sidecar-runtime"` is used when the executable runs outside an .app, e.g. the build smoke test) and, on macOS, `packaging/dist/onedir/redevops-sidecar.app` (BUNDLE; only its layout is used) |
+| `stage-sidecar.sh` | the COLLECT executable as the Tauri `externalBin` (`binaries/redevops-sidecar-<triple>`), plus `deploy/launcher/src-tauri/sidecar-onedir/{Frameworks,Resources}` copied from the BUNDLE with symlinks preserved |
+| `build-launcher.sh` | unchanged build; checks that the staged externalBin is the onedir executable |
+| `packaging/macos/embed-onedir-sidecar.sh <App.app>` | post-bundle step: merges `Frameworks` and `Resources` into the launcher .app |
+| `packaging/macos/macho_sign_order.py <App.app>` | the Mach-O files in inside-out signing order, with their role (library, nested executable, main) |
+| `build-sbom.sh` | reads the onedir directory as one archive: the executable's PKG (PYZ, entry scripts) plus every file of the contents directory, under the names a onefile PKG gives them |
+| `verify-reproducible.sh` / `tools/compare_builds.py` | compares the onedir tree file by file (symlinks by target) and the executable's archive entry by entry |
+
+**Layout in the .app (decision).**
+
+```
+Contents/MacOS/agentic-r0prime          launcher (main executable)
+Contents/MacOS/redevops-sidecar         onedir bootloader + PKG (PYZ, scripts); nested executable
+Contents/Frameworks/                    libpython3.12.dylib and every Python extension module (*.so), plus relative
+                                        symlinks to the data directories in Resources
+Contents/Resources/                     base_library.zip, agentic_os/ (UI), certifi/, *.dist-info/, Licenses/, plus
+                                        relative symlinks back to the libraries in Frameworks
+```
+
+* The executable stays where Tauri's `externalBin` puts it and where the launcher looks for it (beside itself), so the launcher
+  code does not change.
+* The PyInstaller bootloader (6.22.3, `pyi_main.c`) treats an executable whose directory ends in `.app/Contents/MacOS` as part
+  of an app bundle and uses `Contents/Frameworks` as its home (`sys._MEIPASS`), ignoring `contents_directory`. The layout is
+  therefore fixed by the bootloader, and it is the one PyInstaller's own `BUNDLE` writes.
+* Apple's nested-code rule: code in `Contents/MacOS` or `Contents/Frameworks`, data in `Contents/Resources`. Data files in a code
+  directory would carry their signature in extended attributes, which do not survive every transport. PyInstaller's `BUNDLE` puts
+  each file on the correct side and cross-links it with a relative symlink. It also renames dotted directories in `Frameworks`,
+  because `codesign` treats them as bundles. This build needs no such renaming: every dotted name in `Frameworks` is a symlink.
+* The .app is signed inside-out without `--deep`. That means libraries first, with no entitlements; then
+  `Contents/MacOS/redevops-sidecar` with `app-sandbox` + `inherit`; then the bundle with the app entitlements.
+  `macho_sign_order.py` lists the files. With one signing identity for every file, `disable-library-validation` is not needed.
+
+**Why a post-bundle step rather than `bundle.macOS.files`.** Both can carry the tree: the Tauri bundler's directory copy keeps
+symlinks. The post-bundle step is used because:
+* the Mac App Store signing must re-sign every Mach-O after assembly anyway, so assembly and the signing list sit together;
+* `tauri.conf.json` and the Developer ID path stay untouched;
+* the step refuses an executable that is not the staged onedir one, a name already present in the .app, and a symlink that
+  leaves the bundle. The only exception is `Resources/Licenses` when it is identical to the launcher's own copy. The bundler would
+  overwrite silently.
+
+Build the launcher for this flavour without `LAUNCHER_ADHOC_SIGN`. The step changes the bundle after the bundler, so any seal the
+bundler applied would be invalid.
+
+**Evidence (ad hoc, arm64, macOS 27.2).** The onedir sidecar was put in a minimal bundle and signed inside-out ad hoc with
+`app-sandbox`, `network.client` and `network.server`, and no hardened runtime. It was started with
+`serve --exit-on-stdin-eof`, `PROJECTS_PORT=0` and `AGENTIC_OS_HANDOFF=stdout`, with no `_PYI_*` variables. Observed:
+* the hand-off line after about 1.0 s;
+* `GET /` returned 200, and `/api/health`, `/healthz` and `/api/ui-config` returned 401 without a session;
+* every write landed in the app's container, and nothing was written outside it;
+* every library mapped from `Contents/Frameworks`;
+* no `_MEI` directory was created;
+* a graceful uvicorn shutdown on stdin EOF.
+
+The same results held with a small sandboxed host executable that spawns the sidecar as a nested child signed with
+`app-sandbox` + `inherit`, which is the launcher's shape. The real Tauri launcher with the embedded tree, the Mac App Store
+identity and a provisioning profile are milestone M4.
