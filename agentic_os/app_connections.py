@@ -120,8 +120,9 @@ def product() -> str:
 
 
 def _Product() -> str:
+    """:func:`product` at the start of a sentence: the Store name keeps its own spelling ("rAIls Apps")."""
     p = product()
-    return p[:1].upper() + p[1:]
+    return p if p != "this app" else "This app"
 
 
 # ── address policy ────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -360,6 +361,9 @@ DASHBOARD_SOURCES: Dict[str, str] = {"twenty": "twenty", "erpnext": "erpnext", "
 
 _CONNECTOR_DOES = ("{app} checked this {what} with {name} and keeps it encrypted on this computer. Nothing in this version reads from "
                    "{name} or acts through it yet, so Today, Projects and the dashboards do not change. You can check it again or disconnect at any time.")
+#: Added to a connector app's "used for" line, so the card says before connecting what a connection does in this version.
+_CONNECTOR_NOW = " In this version the key is only checked with {name} and kept; nothing reads from {name} or acts through it yet."
+_POSTIZ_NOW = " In this version the Marketing and social dashboard reads your posts from Postiz; nothing is posted from this app."
 _POSTIZ_DOES = ("{app} checked this key with Postiz and keeps it encrypted on this computer. The Marketing and social dashboard reads your "
                 "scheduled and published posts from Postiz; nothing is posted from this app.")
 
@@ -379,7 +383,8 @@ def connector_specs(transport_factory: Callable[[], Any] = default_transport, of
         fields = tuple(FieldSpec(c.name, c.label, secret=bool(c.secret), required=bool(c.secret) or c.name in req, example=c.example)
                        for c in g.credential_fields)
         what = "token" if any(f.secret and "token" in f.label.lower() for f in fields) else "key"
-        out.append(AppSpec(pid, g.display_name, g.used_for, fields, connector_check(pid, transport_factory),
+        now = _POSTIZ_NOW if pid == "postiz" else _CONNECTOR_NOW.format(name=g.display_name)
+        out.append(AppSpec(pid, g.display_name, g.used_for.rstrip() + now, fields, connector_check(pid, transport_factory),
                            _POSTIZ_DOES.format(app=_Product()) if pid == "postiz" else _CONNECTOR_DOES.format(app=_Product(), what=what, name=g.display_name),
                            manual_steps=tuple(g.manual_steps), required_scopes=tuple(g.required_scopes), setup_url=g.setup_url,
                            common_errors=tuple(g.common_errors)))
@@ -515,6 +520,12 @@ def _no_store_text() -> str:
                 "if this stays, the Mac's Keychain did not give the app its key.")
     return (f"{_Product()} has no encrypted place to keep an app's key on this computer, so nothing was checked or saved. Connecting apps "
             "here needs a build with its own key store, such as the Mac App Store version.")
+
+
+def _secret_values(spec: "AppSpec", fields: Mapping[str, str]) -> List[str]:
+    """The values to remove from anything shown: every secret field's (an address or a user name is shown as typed)."""
+    secret = {f.name for f in spec.fields if f.secret}
+    return [v for k, v in fields.items() if k in secret]
 
 
 class ConnectionsError(Exception):
@@ -657,7 +668,7 @@ class AppConnections:
         return _short(out)
 
     def _plain(self, spec: AppSpec, v: Verified, fields: Mapping[str, str]) -> str:
-        said = self._scrub(v.detail, list(fields.values()))
+        said = self._scrub(v.detail, _secret_values(spec, fields))
         secret_labels = " and ".join(f.label for f in spec.fields if f.secret) or "credential"
         if v.reason == "insecure":
             return f"Nothing was sent: {said}."
@@ -689,10 +700,11 @@ class AppConnections:
             log.warning("app connections: %s could not be stored (%s)", provider, type(e).__name__)
             raise ConnectionsError(409, f"{spec.display_name} accepted the key, but {product()} could not save it, so it is not connected.") from None
         now = self._clock()
-        account = self._scrub(v.account, list(fields.values()))
+        hidden = _secret_values(spec, fields)
+        account = self._scrub(v.account, hidden)
         with self._lock:
             self._data["apps"][provider] = {"connected_at": now, "verified_at": now, "account": account,
-                                            "detail": self._scrub(v.detail, list(fields.values())), "last_check": "ok",
+                                            "detail": self._scrub(v.detail, hidden), "last_check": "ok",
                                             "ref": {"provider": kept_in, "path": provider}}
             self._event(provider, f"{spec.display_name} connected" + (f" ({account})" if account else ""))
             self._save()
@@ -737,7 +749,7 @@ class AppConnections:
             rec = self._data["apps"].get(provider)
             if rec is not None:
                 if v.ok:
-                    rec.update(verified_at=now, checked_at=now, last_check="ok", detail=self._scrub(v.detail, list(fields.values())))
+                    rec.update(verified_at=now, checked_at=now, last_check="ok", detail=self._scrub(v.detail, _secret_values(spec, fields)))
                 else:
                     rec.update(checked_at=now, last_check="failed", failure=self._plain(spec, v, fields))
                 self._event(provider, f"{spec.display_name} checked: " + ("the key works" if v.ok else "the check failed"))

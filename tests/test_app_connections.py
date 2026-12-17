@@ -177,6 +177,8 @@ def test_an_accepted_token_is_checked_with_the_app_then_stored_encrypted_and_lis
     row = next(r for r in svc.rows() if r["provider"] == "slack")
     assert row["state"] == "VERIFIED_READ" and row["health"] == "ok" and row["verified"].startswith("Checked with Slack")
     assert row["can_disconnect"] and "Nothing in this version reads from Slack" in row["what_it_does"]
+    # before connecting too, the card says what a connection does in this version
+    assert all("In this version" in r["used_for"] for r in svc.rows() if r["kind"] == "connector")
     assert GOOD not in json.dumps(svc.rows())
 
 
@@ -361,6 +363,19 @@ def test_business_checks_use_the_apps_own_authenticated_calls(env, fake):
     assert svc.connect("listmonk", {"base_url": fake.base, "api_user": "api", "api_token": "tok"})["connected"] is True
     assert svc.connect("umami", {"base_url": fake.base, "username": "u", "password": "nope"})["connected"] is False
     assert svc.connect("umami", {"base_url": fake.base, "username": "u", "password": "pw"})["connected"] is True
+
+
+def test_the_address_is_shown_as_typed_and_only_secrets_are_hidden(env, fake):
+    out = env.service().connect("twenty", {"base_url": fake.base, "api_key": TWENTY_KEY})
+    assert out["connected"] is True and out["account_ref"] == fake.base and fake.base in out["detail"]
+    assert "«hidden»" not in out["detail"] and TWENTY_KEY not in json.dumps(out)
+
+
+def test_the_store_name_keeps_its_spelling_at_the_start_of_a_sentence(monkeypatch):
+    monkeypatch.setenv("AGENTIC_OS_DISTRIBUTION", "mas")
+    assert ac._Product() == "rAIls Apps"
+    monkeypatch.delenv("AGENTIC_OS_DISTRIBUTION")
+    assert ac._Product() == "This app"
 
 
 def test_the_desktop_dashboards_explainer_has_no_operator_instructions(env, tmp_path, monkeypatch):
