@@ -92,6 +92,19 @@ class Context:
     default_project: str = ""
     now: Callable[[], float] = time.time
     clients: Dict[str, Any] = field(default_factory=dict)       # test seam: source id -> client (bypasses *_from_env)
+    #: The desktop app's connections (agentic_os/app_connections.py): a business application the person connected on the Apps screen
+    #: feeds its dashboards without a dashboards file or an environment variable. None everywhere else.
+    app_connections: Any = None
+
+    def connected_client(self, sid: str) -> Any:
+        """A client built from the person's own connection of the application behind ``sid``, or None."""
+        c = self.app_connections
+        if c is None:
+            return None
+        try:
+            return c.dashboard_client(sid)
+        except Exception:  # noqa: BLE001 - an unreadable connection reads as not connected; the Apps screen says why
+            return None
 
     @property
     def hub(self) -> Any:
@@ -582,6 +595,8 @@ def sentinel(ctx: Context) -> SourceResult:
 def _client(ctx: Context, sid: str, factory: Callable[[], Any], env_hint: str) -> Tuple[Any, Optional[SourceStatus]]:
     c = ctx.clients.get(sid)
     if c is None:
+        c = ctx.connected_client(sid)
+    if c is None:
         try:
             c = factory()
         except Exception:  # noqa: BLE001
@@ -854,7 +869,7 @@ def _http_json(url: str, *, headers: Mapping[str, str], params: Optional[Mapping
 def postiz(ctx: Context) -> SourceResult:
     """Scheduled and published posts through Postiz's public API (``POSTIZ_API_URL`` + ``POSTIZ_API_KEY``)."""
     import os  # noqa: PLC0415
-    c = ctx.clients.get("postiz")
+    c = ctx.clients.get("postiz") or ctx.connected_client("postiz")
     url, key = (c or {}).get("url") or os.environ.get("POSTIZ_API_URL", "").rstrip("/"), (c or {}).get("key") or os.environ.get("POSTIZ_API_KEY", "")
     if not (url and key):
         return SourceResult(_status("postiz", NOT_CONNECTED, detail="no connection is configured for this application", remedy="set POSTIZ_API_URL and POSTIZ_API_KEY"))
@@ -896,7 +911,7 @@ def listmonk(ctx: Context) -> SourceResult:
     """Email campaigns and lists (``LISTMONK_URL`` + ``LISTMONK_API_USER``/``LISTMONK_API_TOKEN``)."""
     import base64  # noqa: PLC0415
     import os  # noqa: PLC0415
-    c = ctx.clients.get("listmonk")
+    c = ctx.clients.get("listmonk") or ctx.connected_client("listmonk")
     url = (c or {}).get("url") or (os.environ.get("LISTMONK_URL") or os.environ.get("LISTMONK_API_URL") or "").rstrip("/")
     user, token = (c or {}).get("user") or os.environ.get("LISTMONK_API_USER", ""), (c or {}).get("token") or os.environ.get("LISTMONK_API_TOKEN", "")
     if not (url and user and token):
@@ -1009,6 +1024,41 @@ COLLECTORS: Dict[str, Callable[[Context], SourceResult]] = {
 }
 
 
+# What a person can do about a source in the desktop app, in plain words. The operator remedies of the collectors (a dashboards file, an
+# environment variable, a registry, an API route) are for a server deployment; a person at the desktop app can do none of them.
+_NOT_IN_THIS_APP = {
+    "qa": "QA runs come from ReDevOps QA, a separate server product. This app cannot connect to it in this version.",
+    "qa_ingest": "Test results are reported to a ReDevOps server by a build pipeline. This app does not receive them in this version.",
+    "sentinel": "Security findings come from Edge Sentinel, a separate server product. This app cannot connect to it in this version.",
+    "metabase": ("Control Tower reports come from a Metabase server that an operator sets up. This app cannot connect to it in this version; "
+                 "connecting Twenty CRM is enough for this dashboard."),
+    "ai_usage": "AI usage is recorded by a ReDevOps Mission Plane, a separate server. This app cannot connect to one in this version.",
+    "deployment": "Deployment inspection reads a ReDevOps server deployment. This app cannot connect to one in this version.",
+    "sim_runs": "Self-improvement run records are written by a ReDevOps server that runs improvement cycles. This app does not produce them.",
+}
+
+
+def desktop_need(sid: str, state: str, detail: str) -> Dict[str, Any]:
+    """The ``detail``/``remedy`` (and, where there is one, the screen that does it) of a dashboard need in the desktop app."""
+    from agentic_os.app_connections import DASHBOARD_SOURCES  # noqa: PLC0415
+    app = DASHBOARD_SOURCES.get(sid)
+    if app:
+        name = {"erpnext": "ERPNext", "twenty": "Twenty CRM", "chatwoot": "Chatwoot", "lago": "Lago billing", "umami": "Umami analytics",
+                "listmonk": "Listmonk", "postiz": "Postiz"}.get(app, app)
+        if state == NOT_CONNECTED:
+            return {"detail": "not connected", "remedy": f"open Apps, then Available, then {name}, and enter its address and key. It runs on a "
+                    "server of yours or your company's; this app reads from it over the internet.", "connect_app": app, "can_enable": True}
+        return {"detail": detail, "remedy": f"open Apps, then Connected, then {name}, and press Check again.", "connect_app": app, "can_enable": True}
+    if sid == "context_sources":
+        from agentic_os.distribution import is_mac_app_store  # noqa: PLC0415
+        first = " First allow the folder in the app's own window, under Folders." if is_mac_app_store() else ""
+        return {"detail": "no folder is added yet", "remedy": "open Sources, then Add source, then Local files." + first, "connect_screen": "sources",
+                "can_enable": True}
+    if sid in _NOT_IN_THIS_APP:
+        return {"detail": "not available in this app", "remedy": _NOT_IN_THIS_APP[sid], "can_enable": False}
+    return {"detail": detail, "remedy": "", "can_enable": False}
+
+
 class SourceCache:
     """One read of each source per ``CACHE_TTL_S``, shared by every dashboard and drill-down that needs it, so a number
     and the records behind it come from the same read.
@@ -1030,7 +1080,14 @@ class SourceCache:
 
     def enabled(self, sid: str) -> bool:
         key = SOURCE_META[sid][2]
-        return not key or key in self.ctx.config.sources
+        if not key or key in self.ctx.config.sources:
+            return True
+        conn = self.ctx.app_connections
+        if conn is None:
+            return False
+        from agentic_os.app_connections import DASHBOARD_SOURCES  # noqa: PLC0415
+        app = DASHBOARD_SOURCES.get(sid)
+        return bool(app) and conn.has(app)
 
     def enable_hint(self, sid: str) -> str:
         """How to enable a business source that is switched off, naming the file a person has to edit. Three cases: a
@@ -1118,6 +1175,14 @@ class SourceCache:
         except RuntimeError:                              # a runtime without threads: one after the other (get() reads what is still missing)
             for sid in wait:
                 self.get(sid)
+
+    def forget(self, sids: Sequence[str]) -> None:
+        """Forget the reads of these sources, rate-limited or not: their connection changed, so what was read no longer applies."""
+        with self._lock:
+            for sid in sids:
+                self._hit.pop(sid, None)
+            self.generation += 1
+            self.epoch += 1
 
     def invalidate(self) -> None:
         """Forget what was read, except from a rate-limited source: a forced refresh must not spend its quota."""

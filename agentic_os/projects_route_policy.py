@@ -19,6 +19,8 @@ PREFIX = "/api/projects/{project_id}"
 
 PROJECTS_ROUTE_POLICIES = {
     "POST /api/apps/{provider}/connect": P("projects.connect_app", "human_only", rationale="connecting an external app is a person's decision"),
+    "POST /api/apps/{provider}/disconnect": P("projects.disconnect_app", "authority_required", rationale="deletes an app's stored credential; it only narrows what the system can reach (desktop: the validated launch session)"),
+    "POST /api/apps/{provider}/check": P("projects.check_app", "authority_required", rationale="checks a stored credential with its app again; nothing changes there"),
     "POST /api/apps/{provider}/connect/start": P("projects.connect_app_start", "human_only", rationale="starts an external authorization a person completes"),
     "POST /api/outcomes": P("projects.record_outcome", "authority_required"),
     "POST /api/sidekick": P("projects.sidekick", "authority_required"),
