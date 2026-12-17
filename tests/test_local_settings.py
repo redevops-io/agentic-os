@@ -18,7 +18,8 @@ from tests._desktop_world import DesktopWorld
 @pytest.fixture
 def w(tmp_path, monkeypatch):
     monkeypatch.delenv("AGENTIC_OS_DISTRIBUTION", raising=False)
-    monkeypatch.delenv("APP_SANDBOX_CONTAINER_ID", raising=False)
+    from agentic_os.projects import local_settings
+    monkeypatch.setattr(local_settings, "_process_sandboxed", lambda: False)
     dash = tmp_path / "state" / "authority" / "dashboards"
     dash.mkdir(parents=True)
     return DesktopWorld(tmp_path, monkeypatch, env={"AGENTIC_OS_CAPTURE_DB": str(tmp_path / "state" / "authority" / "capture.db"),
@@ -67,7 +68,8 @@ def test_security_says_what_is_in_force_and_never_a_secret(w, monkeypatch):
     assert "App Sandbox" not in rows and "Access to your files" in rows                 # the default build is not sandboxed and does not say it is
     assert "Keys and passwords" not in rows                                              # the default build keeps no key store: nothing is claimed
     monkeypatch.setenv("AGENTIC_OS_DISTRIBUTION", "mas")
-    monkeypatch.setenv("APP_SANDBOX_CONTAINER_ID", "io.example.test")
+    from agentic_os.projects import local_settings
+    monkeypatch.setattr(local_settings, "_process_sandboxed", lambda: True)          # what the kernel says of a sandboxed process
     rows = {r["label"]: r for r in settings(w)["security"]["rows"]}
     assert rows["App Sandbox"]["value"] == "On" and "Folders" in rows["App Sandbox"]["detail"]
     assert rows["Keys and passwords"]["value"] == "Not available"                         # no key arrived from the launcher in this test

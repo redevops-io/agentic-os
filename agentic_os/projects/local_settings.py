@@ -98,8 +98,23 @@ def _account() -> Dict[str, str]:
         login = ent.pw_name or ""
         full = (ent.pw_gecos or "").split(",")[0].strip()
     except (ImportError, KeyError, OSError):
-        login = os.environ.get("USERNAME", "") or os.environ.get("USER", "")
+        login = os.environ.get("USERNAME", "")          # Windows; the launcher forwards it (runtime_env_names.txt)
     return {"login": login[:100], "full_name": full[:200]}
+
+
+def _process_sandboxed() -> bool:
+    """Whether macOS confines this process to the App Sandbox, asked of the kernel (sandbox_check), not read from an environment
+    variable: the launcher starts the sidecar with an allowlisted environment, so APP_SANDBOX_CONTAINER_ID may not reach it."""
+    if sys.platform != "darwin":
+        return False
+    try:
+        import ctypes  # noqa: PLC0415
+        fn = ctypes.CDLL("/usr/lib/libSystem.B.dylib").sandbox_check
+        fn.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+        fn.restype = ctypes.c_int
+        return fn(os.getpid(), None, 0) == 1           # SANDBOX_FILTER_NONE, no operation: 1 when the process is sandboxed
+    except (OSError, AttributeError):
+        return False
 
 
 def _plural(n: int, one: str, many: str) -> str:
@@ -119,6 +134,9 @@ def mount(app: Any, *, provider: Any, capability: Any, agents: Optional[Any], co
           data_root: Callable[[], str]) -> Dict[str, RoutePolicy]:
     """Add the routes; return the policy of the one that changes something. ``data_root`` is the app's own per-user data folder."""
     policies: Dict[str, RoutePolicy] = {}
+    # Deleting is offered only by the installed app (it has the local agent store, as desktop_api's changing routes do); elsewhere
+    # Retention is read-only and no write route is added to the server's route-policy registry
+    clearable = agents is not None
 
     def _dashboards_store() -> Any:
         svc = getattr(app.state, "dashboards", None)
@@ -140,7 +158,7 @@ def mount(app: Any, *, provider: Any, capability: Any, agents: Optional[Any], co
             return {"available": False, "kept": 0}
 
     def _sandboxed() -> bool:
-        return bool(os.environ.get("APP_SANDBOX_CONTAINER_ID"))
+        return _process_sandboxed()
 
     # ── Members ─────────────────────────────────────────────────────────────────────────────────────────────────
     def members(ident: Dict[str, Any]) -> Dict[str, Any]:
@@ -220,7 +238,7 @@ def mount(app: Any, *, provider: Any, capability: Any, agents: Optional[Any], co
                           "count_words": None if kept is None else _plural(kept, "note", "notes"),
                           "clear": {"here": True, "words": "Delete all notes and reminders",
                                     "warning": "Every note and reminder you captured is deleted. Today keeps the items that come from elsewhere. "
-                                               "This cannot be undone."}})
+                                               "This cannot be undone."} if clearable else None})
 
         dstore = _dashboards_store()
         ddir = (os.environ.get("AGENTIC_OS_DASHBOARDS_DIR") or "").strip()
@@ -233,7 +251,7 @@ def mount(app: Any, *, provider: Any, capability: Any, agents: Optional[Any], co
                           **_sizes(ddir), "count": pts, "count_words": None if pts is None else _plural(pts, "recorded figure", "recorded figures"),
                           "clear": {"here": True, "words": "Delete the recorded figures",
                                     "warning": "The day-by-day figures behind the dashboards' trend lines are deleted; they start again from today. "
-                                               "Saved views are kept. This cannot be undone."}})
+                                               "Saved views are kept. This cannot be undone."} if clearable else None})
 
         cdir = context_dir()
         if cdir:
@@ -280,7 +298,6 @@ def mount(app: Any, *, provider: Any, capability: Any, agents: Optional[Any], co
         return {"app": ident, "members": members(ident), "security": security(ident, request), "retention": retention(ident),
                 "generated_at": time.time()}
 
-    @app.post("/api/desktop/settings/clear")
     def _clear(request: Request, body: Dict[str, Any] = Body(default={})) -> Dict[str, Any]:
         require_local_person(request)
         item, confirm = body.get("item"), body.get("confirm")
@@ -304,7 +321,10 @@ def mount(app: Any, *, provider: Any, capability: Any, agents: Optional[Any], co
         else:
             raise HTTPException(409, {"error": "refused", "detail": "That is not something that can be deleted here."})
         return {"cleared": item, "removed": n, "said": said, "retention": retention(app_identity())}
-    policies["POST /api/desktop/settings/clear"] = RoutePolicy("desktop.settings_clear", "human_only", permission="writes:decide", rationale=_WHY)
+    if clearable:
+        app.post("/api/desktop/settings/clear")(_clear)
+        policies["POST /api/desktop/settings/clear"] = RoutePolicy("desktop.settings_clear", "human_only", permission="writes:decide",
+                                                                   rationale=_WHY)
 
     @app.get("/api/desktop/folders")
     def _folders(request: Request) -> Dict[str, Any]:
