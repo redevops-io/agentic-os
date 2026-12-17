@@ -155,9 +155,13 @@ def feed(line: bytes, grants: Optional[FolderGrants] = None) -> bool:
     return True
 
 
-def read_records(read: Callable[[int], bytes], grants: Optional[FolderGrants] = None, chunk: int = 4096) -> None:
+def read_records(read: Callable[[int], bytes], grants: Optional[FolderGrants] = None, chunk: int = 4096,
+                 on_line: Optional[Callable[[bytes], None]] = None) -> None:
     """Read record lines with ``read`` (``os.read`` on fd 0) until end of file. A line longer than :data:`MAX_LINE` empties the set
-    and is skipped up to its newline. Returns at end of file or on a read error (both mean the launcher is gone)."""
+    and is skipped up to its newline. Returns at end of file or on a read error (both mean the launcher is gone).
+
+    ``on_line`` (``packaging/sidecar_main.py``) receives every non-empty line instead of :func:`feed`, so that the same pipe can also
+    carry the credential store's key record (``agentic_os/desktop_credentials.py``); it hands a folder-grants line to :func:`feed`."""
     buf = b""
     overflow = False
     while True:
@@ -177,7 +181,10 @@ def read_records(read: Callable[[int], bytes], grants: Optional[FolderGrants] = 
                 overflow = False
                 continue
             if line.strip():
-                feed(line, grants)
+                if on_line is not None:
+                    on_line(line)
+                else:
+                    feed(line, grants)
         if len(buf) > MAX_LINE:
             buf = b""
             overflow = True

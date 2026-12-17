@@ -20,6 +20,8 @@ compile_error!("the `mas` feature builds the Mac App Store flavour, which is mac
 mod about;
 mod capability;
 #[cfg(any(feature = "mas", test))]
+mod credentials_key;
+#[cfg(any(feature = "mas", test))]
 mod folder_grants;
 mod guard;
 mod launch;
@@ -118,8 +120,17 @@ async fn start_native(app: tauri::AppHandle, server: State<'_, Server>) -> Resul
     // Mac App Store flavour: the same pipe also carries the folders the user granted in the Folders view (src/folder_grants.rs).
     #[cfg(feature = "mas")]
     cmd.arg("--folder-grants-on-stdin");
+    // ... and, first, the master key of the app's encrypted credential store (src/credentials_key.rs).
+    #[cfg(feature = "mas")]
+    cmd.arg("--credentials-key-on-stdin");
     #[allow(unused_mut)]
     let mut running = launch::start_sidecar(&mut cmd, launch::READY_TIMEOUT).map_err(|e| e.to_string())?;
+    // A Keychain that cannot be read does not stop the start: the sidecar then runs without a credential store and says so
+    // where a credential would be entered.
+    #[cfg(feature = "mas")]
+    if let Ok(key) = credentials_master_key(&app) {
+        let _ = running.child.send_line(&key.record_line());
+    }
     #[cfg(feature = "mas")]
     let _ = running.child.send_line(&app.state::<folder_grants::Grants>().record());
     #[cfg(not(feature = "mas"))]
@@ -738,6 +749,15 @@ async fn linked_app_open(app: tauri::AppHandle, id: String) -> Result<(), String
     open_with_launch_services(&app, url, false)
 }
 
+// ── Credentials, Mac App Store flavour: the master key of the app's encrypted credential store (src/credentials_key.rs) ──
+// A generic-password Keychain item the app creates on its first start; read once per run and handed to the sidecar on its
+// stdin only (start_native), never to the page.
+
+#[cfg(feature = "mas")]
+fn credentials_master_key(app: &tauri::AppHandle) -> Result<credentials_key::MasterKey, String> {
+    app.state::<credentials_key::Cache>().get_or_obtain(&credentials_key::KeychainItem)
+}
+
 // ── Folders, Mac App Store flavour: the folders the user lets the sandboxed app read (src/folder_grants.rs) ──────
 // The launcher shows the system's open panel, keeps a security-scoped bookmark per folder in the container and holds the
 // access; the sidecar, which shares the launcher's sandbox, is told which folders those are on its stdin.
@@ -800,6 +820,10 @@ fn context() -> tauri::Context {
 fn main() {
     let builder = tauri::Builder::default().manage(Server(Mutex::new(None)));
     // Mac App Store flavour: the granted folders are resolved and accessed again before the window can start the sidecar.
+    #[cfg(feature = "mas")]
+    // ... and the credential store's master key is read from the Keychain once per run, when the sidecar is first started.
+    #[cfg(feature = "mas")]
+    let builder = builder.manage(credentials_key::Cache::default());
     #[cfg(feature = "mas")]
     let builder = builder.manage(folder_grants::Grants::default()).setup(|app| {
         if let Some(window) = app.get_webview_window("main") {

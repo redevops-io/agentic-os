@@ -517,3 +517,33 @@ stylesheet `index.html` names and every file of the bundled `assets/`. `tests/te
 system reads Python makes on first use (TLS trust store and OpenSSL config, `/etc/localtime` and zoneinfo, `pwd`/`getpass`,
 `platform`, `locale`, `uuid`, DNS and services) found them readable; POSIX semaphores (`multiprocessing.Lock`, `ProcessPoolExecutor`)
 are refused, and no first-party sidecar code uses them.
+
+## 14. Credentials a person enters (the credential store and its key)
+
+A Store app started by LaunchServices has no shell environment, and the launcher starts the sidecar from an allowlist
+(`sidecar_env.rs`), so a key "named by an environment variable" can never reach it. The Store build keeps each credential a
+person enters (a model's API key, an app's token) as an AES-GCM encrypted file in its own container:
+`~/Library/Containers/<bundle id>/Data/Library/Application Support/io.redevops.agentic-apps/credentials/app/<name>.enc` (0600,
+directory 0700), written by `EncryptedFileSecretStore` behind a `ProductionCredentialBroker` (`agentic_os/secrets/`), opened by
+`agentic_os/desktop_credentials.py`.
+
+The store's 32-byte master key is not in the container. It is a generic-password item in the person's Keychain
+(service `io.redevops.agentic-apps.credentials`, account `credential-store-master-key-v1`) that the launcher creates with random
+bytes on the first start and reads once per run through the Security framework (`SecItemCopyMatching` / `SecItemAdd`,
+`deploy/launcher/src-tauri/src/credentials_key.rs`; never the `security` command). The data protection keychain is used
+(`kSecUseDataProtectionKeychain`, `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, not synchronizable): the Store signing's
+`com.apple.application-identifier` gives the app its own access group, so no `keychain-access-groups` entitlement is added. An
+ad hoc test build has no application identifier; there the data protection keychain answers errSecMissingEntitlement and the
+launcher uses the login keychain instead. An item of the wrong size is never overwritten (that would make every saved
+credential unreadable for good): the launcher starts the sidecar without a store.
+
+The key reaches the sidecar only on its stdin, the tether pipe that only the launcher holds: `serve ... --credentials-key-on-stdin`
+and one line `{"credentials_key": "<base64url>"}` right after the start, before the folder-grants record. The first key is kept
+for the life of the process. The key is never on a command line, in the environment, in a file or in a log, and no page or
+route ever receives it or a stored value: routes say only whether a value is kept. If the Keychain item is lost (for example
+the Mac was replaced and the container restored), the files cannot be decrypted with the new key; each credential reads as not
+kept and the person enters it again.
+
+The default flavour (Developer ID DMG, Windows, Linux) compiles none of this and sends no record; its secret handling is
+unchanged. Verification: the Keychain path is unit-tested against a fake item (`credentials_key.rs` tests) and checked by the
+owner on a TestFlight build; the record, the store and the internal API by `tests/test_desktop_credentials.py`.

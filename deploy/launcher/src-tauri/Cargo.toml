@@ -50,8 +50,13 @@ windows-sys = { version = "0.61", features = [
 # The Folders view (src/folder_grants.rs) adds feature flags only: NSArray on objc2-foundation (bookmark creation), and the
 # open panel and the classes it derives from on objc2-app-kit. The About view's Store identity (store_identity in src/main.rs)
 # adds NSBundle on objc2-foundation (the bundle's own Info.plist values).
+#
+# The credential store's master key (src/credentials_key.rs) is a generic-password Keychain item read and created through the
+# Security framework (SecItemCopyMatching / SecItemAdd, linked directly); core-foundation (0.10.x, already in the resolved tree
+# through tauri/tao) builds the CFDictionary queries: an optional direct edge, no new package in Cargo.lock.
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = { version = "0.6", optional = true }
+core-foundation = { version = "0.10", optional = true }
 objc2 = { version = "0.6", optional = true }
 objc2-foundation = { version = "0.3", optional = true, default-features = false, features = [
   "std",
@@ -87,4 +92,4 @@ custom-protocol = ["tauri/custom-protocol"]
 # The Mac App Store flavour (macOS only; docs/release/MAC_APP_STORE.md section 10): no Docker or compose command, a
 # connected-client Apps view, and a LaunchServices opener instead of the redirect file. Off by default: the Developer ID
 # DMG, Windows and Linux builds do not change.
-mas = ["dep:block2", "dep:objc2", "dep:objc2-foundation", "dep:objc2-app-kit"]
+mas = ["dep:block2", "dep:core-foundation", "dep:objc2", "dep:objc2-foundation", "dep:objc2-app-kit"]
