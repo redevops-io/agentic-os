@@ -31,8 +31,10 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import secrets
 import sqlite3
+import stat
 import threading
 import time
 from contextlib import contextmanager
@@ -81,18 +83,39 @@ def _digest(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
+def _no_duplicate_keys(pairs: list) -> dict:
+    keys = [k for k, _ in pairs]
+    if len(set(keys)) != len(keys):
+        raise ValueError("a role registry names a tenant or a person twice")
+    return dict(pairs)
+
+
 def roles_from_file(path: str) -> Optional[RoleRegistry]:
-    """A basic, local role registry from a JSON file ``{"<tenant>": {"<person id>": "<role>"}}``, read once; None for no path. A file that
-    cannot be read or has another shape is refused at start-up (``ValueError``) rather than read as "nobody has a role"."""
+    """A basic, local role registry from a JSON file ``{"<tenant>": {"<person id>": "<role>"}}``, read once; None for no path. Refused at
+    start-up (``ValueError``) rather than read as "nobody has a role": a file that cannot be read or has another shape; a file (after every
+    symbolic link is resolved) that its group or other users may write, since it says who may set a tenant's ceiling and who witnesses a
+    customer's consent; a tenant or person named twice (JSON would let the later entry win silently)."""
     if not path:
         return None
-    with open(path, encoding="utf-8") as f:
-        raw = json.load(f)
+    target = os.path.realpath(path)
+    st = os.stat(target)
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"{path}: a role registry is a regular file")
+    if st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+        raise ValueError(f"{path}: a role registry must not be writable by its group or other users (resolved to {target})")
+    with open(target, encoding="utf-8") as f:
+        raw = json.load(f, object_pairs_hook=_no_duplicate_keys)
     if not isinstance(raw, dict) or not all(isinstance(t, str) and isinstance(people, dict) for t, people in raw.items()) \
             or not all(isinstance(p, str) and isinstance(r, str) for people in raw.values() for p, r in people.items()):
         raise ValueError(f"{path}: a role registry is {{tenant: {{person id: role}}}}")
     table = {(p, t): r for t, people in raw.items() for p, r in people.items()}
     return lambda principal_id, tenant: table.get((principal_id, tenant), "")
+
+
+def admin_roles_from_env(value: Optional[str]) -> "frozenset[str]":
+    """The roles that may set or revoke a ceiling, from a comma-separated list (``AGENT_GATEWAY_DELEGATION_ADMIN_ROLES``). Unset or empty
+    is the empty set: nobody may, until the roles are named."""
+    return frozenset(r.strip() for r in (value or "").split(",") if r.strip())
 
 
 class DelegationService:

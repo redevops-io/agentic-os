@@ -480,6 +480,14 @@ against the same golden vectors.
   `AGENT_GATEWAY_DELEGATION_ROLES_FILE`, a JSON file `{"<tenant>": {"<person id>": "<role>"}}`), else the
   `directory_identity` extension point. Without a registry, setting a ceiling, a support-verified mint and a revocation
   by a person of the tenant are refused with `missing_capability`. The customer's own operations need no registry.
+
+  The Projects API refuses to start if the roles file is unsafe:
+  - its group or other users may write it, judged on the file every symbolic link resolves to;
+  - it is not a regular file;
+  - it names a tenant or a person twice.
+
+  Only the roles listed in `AGENT_GATEWAY_DELEGATION_ADMIN_ROLES` (comma-separated) may set or revoke a ceiling. If the
+  variable is unset or empty, nobody may.
 - **Applications** read who is acting from `agent_gateway/delegation_ports.py` and never build these values themselves:
   - `principal(request)`: the verified principal and its kind. A customer's agent's client id is the grant's;
   - `grants.read(id)`: the live grant, read again on every call;

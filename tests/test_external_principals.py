@@ -1192,7 +1192,14 @@ _API_ENV = ("AGENTIC_OS_PROFILE", "AGENT_GATEWAY_TOKEN", "AGENT_GATEWAY_AGENTS_F
             "PROJECTS_OPERATOR_GATE", "OPERATOR_BASIC_AUTH", "OPERATOR_BASIC_AUTH_USER", "OPERATOR_BASIC_AUTH_PASS", "OUTREACH_BASIC_AUTH",
             "AGENTIC_OS_CONTROL_TOKEN", "AGENTIC_OS_TENANT_TOKENS", "AGENTIC_OS_APPROVER_TOKENS", "AGENTIC_OS_PRODUCTS",
             "AGENTIC_OS_DASHBOARDS", "PROJECTS_CORS_ORIGINS", "AGENTIC_OS_AUTHORITY_DB", "AGENT_GATEWAY_DELEGATIONS_DB",
-            "AGENT_GATEWAY_DELEGATION_ROLES_FILE", "AGENTIC_OS_REQUIRE_AUTHORITY")
+            "AGENT_GATEWAY_DELEGATION_ROLES_FILE", "AGENT_GATEWAY_DELEGATION_ADMIN_ROLES", "AGENTIC_OS_REQUIRE_AUTHORITY")
+
+
+def _roles_file(path, body=None, mode=0o600):
+    path.write_text(body if body is not None else json.dumps({"shop-1": {"person-ops-1": "merchant_admin",
+                                                                          "person-support-3": "merchant_support"}}), encoding="utf-8")
+    path.chmod(mode)
+    return path
 
 
 def test_m11_behind_the_sign_in_gate_a_customer_agents_token_reaches_the_gateway_and_nothing_else(tmp_path, monkeypatch):
@@ -1203,8 +1210,8 @@ def test_m11_behind_the_sign_in_gate_a_customer_agents_token_reaches_the_gateway
     ui = tmp_path / "ui"
     ui.mkdir()
     (ui / "index.html").write_text("<html>secret ui</html>", encoding="utf-8")
-    (tmp_path / "roles.json").write_text(json.dumps({"shop-1": {"person-ops-1": "merchant_admin"}}), encoding="utf-8")
-    for k, v in (("PROJECTS_UI_DIR", str(ui)), ("AGENT_GATEWAY_TOKEN", "shared-demo-bearer"), ("PROJECTS_OPERATOR_GATE", "1"),
+    _roles_file(tmp_path / "roles.json")
+    for k, v in (("AGENT_GATEWAY_DELEGATION_ADMIN_ROLES", "merchant_admin"), ("PROJECTS_UI_DIR", str(ui)), ("AGENT_GATEWAY_TOKEN", "shared-demo-bearer"), ("PROJECTS_OPERATOR_GATE", "1"),
                  ("OPERATOR_BASIC_AUTH", "ops:pw-123456"), ("AGENTIC_OS_AUTHORITY_DB", str(tmp_path / "authority.db")),
                  ("AGENT_GATEWAY_DELEGATIONS_DB", str(tmp_path / "delegations.db")),
                  ("AGENT_GATEWAY_DELEGATION_ROLES_FILE", str(tmp_path / "roles.json"))):
@@ -1232,3 +1239,91 @@ def test_m11_a_malformed_role_registry_file_stops_the_start(tmp_path):
     with pytest.raises(ValueError):
         roles_from_file(str(bad))
     assert roles_from_file("") is None
+
+
+# ── NEW-5: the roles file and the admin roles ───────────────────────────────────────────────────────────────────────────────
+@pytest.mark.parametrize("mode", [0o620, 0o602, 0o666, 0o660])
+def test_new5_a_group_or_world_writable_roles_file_stops_the_start(tmp_path, mode):
+    from agentic_os.agent_gateway.delegation import roles_from_file
+    f = _roles_file(tmp_path / "roles.json", mode=mode)
+    with pytest.raises(ValueError, match="writable"):
+        roles_from_file(str(f))
+
+
+def test_new5_a_symlink_is_judged_by_the_file_it_resolves_to(tmp_path):
+    from agentic_os.agent_gateway.delegation import roles_from_file
+    safe = _roles_file(tmp_path / "safe.json", mode=0o640)
+    (tmp_path / "link.json").symlink_to(safe)
+    (tmp_path / "link2.json").symlink_to(tmp_path / "link.json")
+    assert roles_from_file(str(tmp_path / "link2.json"))("person-ops-1", "shop-1") == "merchant_admin"
+    open_file = _roles_file(tmp_path / "open.json", mode=0o666)
+    (tmp_path / "to_open.json").symlink_to(open_file)
+    with pytest.raises(ValueError, match="writable"):
+        roles_from_file(str(tmp_path / "to_open.json"))
+    (tmp_path / "dir.json").mkdir()
+    with pytest.raises(ValueError):
+        roles_from_file(str(tmp_path / "dir.json"))
+    with pytest.raises(OSError):
+        roles_from_file(str(tmp_path / "missing.json"))
+
+
+@pytest.mark.parametrize("body", ['{"shop-1": {"person-ops-1": "merchant_support", "person-ops-1": "merchant_admin"}}',
+                                  '{"shop-1": {"person-ops-1": "merchant_admin"}, "shop-1": {"person-x": "merchant_admin"}}'])
+def test_new5_a_roles_file_that_names_someone_twice_stops_the_start(tmp_path, body):
+    from agentic_os.agent_gateway.delegation import roles_from_file
+    f = _roles_file(tmp_path / "roles.json", body=body)
+    with pytest.raises(ValueError, match="twice"):
+        roles_from_file(str(f))
+
+
+def test_new5_admin_roles_from_the_environment_default_to_nobody():
+    from agentic_os.agent_gateway.delegation import admin_roles_from_env
+    assert admin_roles_from_env(None) == frozenset() and admin_roles_from_env("") == frozenset() and admin_roles_from_env(" , ") == frozenset()
+    assert admin_roles_from_env(" merchant_admin, owner ,") == frozenset({"merchant_admin", "owner"})
+
+
+def _app_service(tmp_path, monkeypatch, admin_roles):
+    from agentic_os.projects_api import SampleProjectionProvider, create_app
+    for k in _API_ENV:
+        monkeypatch.delenv(k, raising=False)
+    env = {"AGENT_GATEWAY_TOKEN": "shared-demo-bearer", "AGENTIC_OS_AUTHORITY_DB": str(tmp_path / "authority.db"),
+           "AGENT_GATEWAY_DELEGATIONS_DB": str(tmp_path / "delegations.db"),
+           "AGENT_GATEWAY_DELEGATION_ROLES_FILE": str(_roles_file(tmp_path / "roles.json"))}
+    if admin_roles is not None:
+        env["AGENT_GATEWAY_DELEGATION_ADMIN_ROLES"] = admin_roles
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    return create_app(SampleProjectionProvider()).state.agent_gateway_delegations
+
+
+@pytest.mark.parametrize("admin_roles", [None, "", " "])
+def test_new5_without_named_admin_roles_nobody_sets_or_revokes_a_ceiling(tmp_path, monkeypatch, admin_roles):
+    svc = _app_service(tmp_path, monkeypatch, admin_roles)
+    for who in ("person-ops-1", "person-support-3"):
+        with pytest.raises(DelegationContractError):
+            svc.set_ceiling(make_ceiling(set_by=who))
+    assert svc.ceiling_state("shop-1", "ceil-1")[0] is None
+
+
+def test_new5_only_the_named_admin_roles_set_and_revoke_a_ceiling(tmp_path, monkeypatch):
+    svc = _app_service(tmp_path, monkeypatch, "merchant_admin")
+    with pytest.raises(DelegationContractError):
+        svc.set_ceiling(make_ceiling(set_by="person-support-3"))
+    svc.set_ceiling(make_ceiling(set_by="person-ops-1"))
+    with pytest.raises(DelegationContractError):
+        svc.revoke_ceiling("shop-1", "ceil-1", by="person-support-3")
+    assert svc.ceiling_state("shop-1", "ceil-1")[1] is False
+    svc.revoke_ceiling("shop-1", "ceil-1", by="person-ops-1")
+    assert svc.ceiling_state("shop-1", "ceil-1")[1] is True
+
+
+def test_new5_a_writable_roles_file_stops_the_projects_api(tmp_path, monkeypatch):
+    from agentic_os.projects_api import SampleProjectionProvider, create_app
+    for k in _API_ENV:
+        monkeypatch.delenv(k, raising=False)
+    for k, v in {"AGENT_GATEWAY_TOKEN": "shared-demo-bearer", "AGENTIC_OS_AUTHORITY_DB": str(tmp_path / "authority.db"),
+                 "AGENT_GATEWAY_DELEGATIONS_DB": str(tmp_path / "delegations.db"),
+                 "AGENT_GATEWAY_DELEGATION_ROLES_FILE": str(_roles_file(tmp_path / "roles.json", mode=0o666))}.items():
+        monkeypatch.setenv(k, v)
+    with pytest.raises(ValueError, match="writable"):
+        create_app(SampleProjectionProvider())

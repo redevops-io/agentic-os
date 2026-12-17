@@ -314,9 +314,53 @@
       "money": false,
       "why": "retail.claim.add_evidence moves no money"
     },
+    "money_retail.claim.compensate": {
+      "money": true,
+      "why": "retail.claim.compensate moves money"
+    },
+    "money_retail.claim.goodwill_gesture": {
+      "money": true,
+      "why": "retail.claim.goodwill_gesture moves money"
+    },
+    "money_retail.claim.issue_giftcard": {
+      "money": true,
+      "why": "retail.claim.issue_giftcard moves money"
+    },
     "money_retail.claim.issue_refund": {
       "money": true,
       "why": "retail.claim.issue_refund moves money"
+    },
+    "money_retail.claim.issue_voucher": {
+      "money": true,
+      "why": "retail.claim.issue_voucher moves money"
+    },
+    "money_retail.claim.make_whole": {
+      "money": true,
+      "why": "retail.claim.make_whole moves money"
+    },
+    "money_retail.claim.rebate": {
+      "money": true,
+      "why": "retail.claim.rebate moves money"
+    },
+    "money_retail.claim.reimburse": {
+      "money": true,
+      "why": "retail.claim.reimburse moves money"
+    },
+    "money_retail.claim.reimbursement": {
+      "money": true,
+      "why": "retail.claim.reimbursement moves money"
+    },
+    "money_retail.claim.send_funds": {
+      "money": true,
+      "why": "retail.claim.send_funds moves money"
+    },
+    "money_retail.claim.settle": {
+      "money": true,
+      "why": "retail.claim.settle moves money"
+    },
+    "money_retail.claim.settlement": {
+      "money": true,
+      "why": "retail.claim.settlement moves money"
     },
     "money_retail.claim.status": {
       "money": false,
@@ -337,6 +381,10 @@
     "money_retail.order.cash_payout": {
       "money": true,
       "why": "retail.order.cash_payout moves money"
+    },
+    "money_retail.order.cashback": {
+      "money": true,
+      "why": "retail.order.cashback moves money"
     },
     "money_retail.order.read_own": {
       "money": false,
@@ -388,9 +436,53 @@
       "code": "forbidden_action",
       "why": "ceiling money retail.Refund.create"
     },
+    "refusal_ceiling_money_retail.claim.compensate": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.compensate"
+    },
+    "refusal_ceiling_money_retail.claim.goodwill_gesture": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.goodwill gesture"
+    },
+    "refusal_ceiling_money_retail.claim.issue_giftcard": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.issue giftcard"
+    },
     "refusal_ceiling_money_retail.claim.issue_refund": {
       "code": "forbidden_action",
       "why": "ceiling money retail.claim.issue refund"
+    },
+    "refusal_ceiling_money_retail.claim.issue_voucher": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.issue voucher"
+    },
+    "refusal_ceiling_money_retail.claim.make_whole": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.make whole"
+    },
+    "refusal_ceiling_money_retail.claim.rebate": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.rebate"
+    },
+    "refusal_ceiling_money_retail.claim.reimburse": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.reimburse"
+    },
+    "refusal_ceiling_money_retail.claim.reimbursement": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.reimbursement"
+    },
+    "refusal_ceiling_money_retail.claim.send_funds": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.send funds"
+    },
+    "refusal_ceiling_money_retail.claim.settle": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.settle"
+    },
+    "refusal_ceiling_money_retail.claim.settlement": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.settlement"
     },
     "refusal_ceiling_money_retail.claim.store_credit": {
       "code": "forbidden_action",
@@ -403,6 +495,10 @@
     "refusal_ceiling_money_retail.order.cash_payout": {
       "code": "forbidden_action",
       "why": "ceiling money retail.order.cash payout"
+    },
+    "refusal_ceiling_money_retail.order.cashback": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.order.cashback"
     },
     "refusal_ceiling_money_retail.payments.capture": {
       "code": "forbidden_action",

@@ -2397,14 +2397,16 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
     if delegations_db:
         # Customers' agents (agent_gateway/delegation.py): only with durable authority, which then applies to every caller (fail closed). The
         # service shares the guard's envelope store and ledger (narrowing reads the calls a grant has used), and checks people against the
-        # deployment's local role registry (AGENT_GATEWAY_DELEGATION_ROLES_FILE) or the directory_identity extension point.
+        # deployment's local role registry (AGENT_GATEWAY_DELEGATION_ROLES_FILE) or the directory_identity extension point. Only the roles
+        # named in AGENT_GATEWAY_DELEGATION_ADMIN_ROLES (comma-separated) may set or revoke a ceiling; unset, nobody may.
         if "authority" not in limits:
             from agentic_os.agent_gateway.agent_tokens import envelope_key_of
             from agentic_os.mission.authority import authority_from_env
             limits["authority"], limits["authority_key"] = authority_from_env(), envelope_key_of
-        from agentic_os.agent_gateway.delegation import DelegationService, roles_from_file
+        from agentic_os.agent_gateway.delegation import DelegationService, admin_roles_from_env, roles_from_file
         delegations = DelegationService(delegations_db, limits["authority"].envelopes, ledger=limits["authority"].ledger,
-                                        roles=roles_from_file(os.environ.get("AGENT_GATEWAY_DELEGATION_ROLES_FILE", "").strip())).install()
+                                        roles=roles_from_file(os.environ.get("AGENT_GATEWAY_DELEGATION_ROLES_FILE", "").strip()),
+                                        admin_roles=admin_roles_from_env(os.environ.get("AGENT_GATEWAY_DELEGATION_ADMIN_ROLES"))).install()
         limits["delegations"] = delegations
     gateway = AgentGateway(registry=registry, authorize=_authorize, egress=PolicyEgressEngine(), audit=audit, **limits)
     verifier = _StaticVerifier()

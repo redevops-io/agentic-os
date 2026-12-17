@@ -15,7 +15,8 @@ _IDENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/@+\-]{0,199}")
 
 #: words that make a capability name a money movement wherever they appear in it (case and width ignored)
 MONEY_TOKENS: Tuple[str, ...] = ("billing", "capture", "charge", "credit", "disburse", "payment", "payout", "refund", "remit",
-                                 "transfer")
+                                 "transfer", "cashback", "compensat", "funds", "giftcard", "goodwill", "make_whole", "rebate", "reimburs",
+                                 "settle", "voucher")
 #: ... and words that do when they are a whole segment of the name (``orders.pay``, ``retail.wire.send``)
 MONEY_SEGMENTS: Tuple[str, ...] = ("cash", "pay", "wire")
 

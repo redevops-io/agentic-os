@@ -20,7 +20,10 @@ from agentic_os.agent_gateway.delegation_contract import (
 #: names that move money however they are spelled: every ceiling and every grant refuses each one
 MONEY_NAMES = ("BILLING.REFUND", "Payments.charge", "retail.Refund.create", "refund.issue", "retail.claim.issue_refund",
                "retail.order.cash_payout", "payout.create", "transfer.funds", "retail.claim.wire_transfer", "retail.payments.capture",
-               "billing", "payments", "orders.pay", "retail.claim.store_credit")
+               "billing", "payments", "orders.pay", "retail.claim.store_credit", "retail.claim.reimburse", "retail.claim.settle",
+               "retail.claim.compensate", "retail.order.cashback", "retail.claim.rebate", "retail.claim.issue_voucher",
+               "retail.claim.issue_giftcard", "retail.claim.goodwill_gesture", "retail.claim.send_funds", "retail.claim.make_whole",
+               "retail.claim.settlement", "retail.claim.reimbursement")
 
 HERE = pathlib.Path(__file__).parent
 ACTIONS = ("retail.claim.add_evidence", "retail.claim.status", "retail.claim.submit", "retail.order.read_own")
