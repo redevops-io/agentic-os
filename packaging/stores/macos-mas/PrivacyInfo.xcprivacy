@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!--
+	  Privacy manifest of the Mac App Store build, copied to Contents/Resources/PrivacyInfo.xcprivacy by packaging/macos/build-mas.sh.
+	  No tracking, no tracking domains, no collected data: data stays on the Mac in the app's container, model and connector calls go
+	  to endpoints the user configures, and the Store build has no built-in vendor endpoint (agentic_os/distribution.py).
+	  Required-reason APIs are declared although macOS does not require them:
+	    FileTimestamp C617.1  files inside the app container (stores, served UI)
+	    FileTimestamp 3B52.1  document folders the user picks (files.user-selected, security-scoped bookmarks)
+	    SystemBootTime 35F9.1 monotonic clocks for timeouts and elapsed time inside the app; nothing derived from it leaves the Mac
+	    DiskSpace E174.1      SQLite and DuckDB check the file system before they write
+	  UserDefaults and active keyboards are not used.
+	-->
+	<key>NSPrivacyTracking</key>
+	<false/>
+	<key>NSPrivacyTrackingDomains</key>
+	<array/>
+	<key>NSPrivacyCollectedDataTypes</key>
+	<array/>
+	<key>NSPrivacyAccessedAPITypes</key>
+	<array>
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryFileTimestamp</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>C617.1</string>
+				<string>3B52.1</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategorySystemBootTime</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>35F9.1</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryDiskSpace</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>E174.1</string>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>

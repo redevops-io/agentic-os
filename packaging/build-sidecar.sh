@@ -26,6 +26,12 @@ EXTRAS="projects,duckdb,documents"
 SIDECAR_LAYOUT="${SIDECAR_LAYOUT:-onefile}"
 case "$SIDECAR_LAYOUT" in onefile|onedir) ;; *) echo "SIDECAR_LAYOUT must be onefile or onedir, not '$SIDECAR_LAYOUT'"; exit 1 ;; esac
 export SIDECAR_LAYOUT   # read by the spec
+# SIDECAR_FLAVOUR=mas (the Mac App Store build only, with SIDECAR_LAYOUT=onedir; unset = default, every other build): the spec leaves
+# the installers, the LibreOffice driver and the legacy control-plane pages out and adds the Store runtime hook (see the spec).
+SIDECAR_FLAVOUR="${SIDECAR_FLAVOUR:-default}"
+case "$SIDECAR_FLAVOUR" in default) ;; mas) [ "$SIDECAR_LAYOUT" = onedir ] || { echo "SIDECAR_FLAVOUR=mas needs SIDECAR_LAYOUT=onedir"; exit 1; } ;;
+  *) echo "SIDECAR_FLAVOUR must be default or mas, not '$SIDECAR_FLAVOUR'"; exit 1 ;; esac
+export SIDECAR_FLAVOUR  # read by the spec
 [ -d "$WH" ] || { echo "wheelhouse missing — run packaging/build-wheelhouse.sh first"; exit 1; }
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 echo "== freeze venv: CPython $PYTHON_VERSION, pip $PIP_VERSION (hash-locked) =="
@@ -83,7 +89,7 @@ if [ "$SIDECAR_LAYOUT" = onedir ]; then
   BIN="$BIN/redevops-sidecar"   # the executable inside the COLLECT directory
 fi
 [ -f "$BIN.exe" ] && BIN="$BIN.exe"
-echo "built ($SIDECAR_LAYOUT): $BIN"
+echo "built ($SIDECAR_LAYOUT, flavour $SIDECAR_FLAVOUR): $BIN"
 # Record which Licenses folder (if any) this binary embeds, so build-launcher.sh can refuse a sidecar whose
 # embedded notices differ from the folder the launcher bundle will carry (pass 1 embeds none, pass 2 embeds them).
 rm -f "$PK/dist/sidecar-licenses.sha256"

@@ -1,21 +1,22 @@
-# macOS Mac App Store drafts: DRAFT, NOT USED BY ANY BUILD
+# Mac App Store build: Store metadata
 
-Nothing in `packaging/`, `deploy/launcher/` or `.github/` references these files. They are templates for a hypothetical Mac App
-Store flavour and change no build, no signature and no permission. Every key is an owner decision (see
-`docs/release/MAC_APP_STORE.md`, section 5). Placeholders (`TEAMID`, the bundle identifier) are not real values.
+These files are used only by the Mac App Store (`.mas`) build of the desktop launcher: `packaging/macos/build-mas.sh` (assembly)
+and `packaging/macos/sign-mas.sh` (signing). No other build reads them. See `docs/release/MAC_APP_STORE.md` section 13.
 
-| File | Purpose | State |
+| File | Used for | How |
 |---|---|---|
-| `app.entitlements.DRAFT.plist` | Entitlements of the main executable (sandbox, network client/server, application and team identifiers) | `plutil -lint` OK; attached to an ad-hoc signed scratch bundle and read back with `codesign -d --entitlements` |
-| `helper.entitlements.DRAFT.plist` | Entitlements of the nested sidecar: `app-sandbox` and `inherit` only | same |
-| `Info.plist.additions.DRAFT.plist` | Info.plist keys to merge (category, minimum system version, copyright); the export-compliance key is intentionally not written | `plutil -lint` OK |
+| `app.entitlements.plist` | the main executable (the launcher, signed as the bundle) | `app-sandbox`, `network.client`, `network.server`, `files.user-selected.read-write`, `files.bookmarks.app-scope`. In the real signing, `sign-mas.sh` adds `com.apple.application-identifier` and `com.apple.developer.team-identifier` from the provisioning profile, after checking the profile is a Mac App Store profile of this bundle identifier. |
+| `sidecar.entitlements.plist` | the nested executable `Contents/MacOS/redevops-sidecar` | `app-sandbox` + `inherit` only. Libraries in `Contents/Frameworks` are signed with no entitlements. |
+| `Info.plist.additions.plist` | merged into `Contents/Info.plist` after the bundler (`mas_bundle.py info`) | `CFBundleShortVersionString` 1.0 (the App Store Connect version), category Business, `LSMinimumSystemVersion` 12.0 (arm64 only), `ITSAppUsesNonExemptEncryption` false, copyright. `CFBundleVersion` is the build number given to `build-mas.sh`. |
+| `PrivacyInfo.xcprivacy` | copied to `Contents/Resources/PrivacyInfo.xcprivacy` | no tracking, no tracking domains, no collected data; required-reason entries for file timestamps (C617.1, 3B52.1), system boot time (35F9.1) and disk space (E174.1). |
 
-Not here, on purpose: the existing Developer ID file `packaging/macos/sidecar.entitlements.plist` (it uses
-`disable-library-validation`; this directory never reuses it); any provisioning profile; any signing script; the onedir sidecar.
+Not here on purpose: the Developer ID entitlements (`packaging/macos/sidecar.entitlements.plist`, which uses
+`disable-library-validation`; the Store build never needs it because one identity signs every file), any provisioning profile
+(the owner passes its path), and any `NSAppTransportSecurity` exception (none is needed: the launcher reaches 127.0.0.1 over its
+own sockets, which App Transport Security does not govern).
 
-Check commands (local, ad-hoc identity only, scratch directory; never the production identity):
+Check commands (local, ad hoc):
 
-    plutil -lint app.entitlements.DRAFT.plist helper.entitlements.DRAFT.plist Info.plist.additions.DRAFT.plist
-    codesign -s - -f --entitlements helper.entitlements.DRAFT.plist <scratch>.app/Contents/MacOS/<helper>
-    codesign -s - -f --entitlements app.entitlements.DRAFT.plist <scratch>.app
-    codesign -d --entitlements - --xml <scratch>.app | plutil -p -
+    plutil -lint *.plist PrivacyInfo.xcprivacy
+    python3 -I ../../macos/mas_bundle.py check <signed .app> --bundle-id io.redevops.agentic-apps.r0prime.mas \
+        --additions Info.plist.additions.plist --signed --app-entitlements <as signed> --sidecar-entitlements sidecar.entitlements.plist

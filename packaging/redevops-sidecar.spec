@@ -49,6 +49,28 @@ if _LIC:
         assert os.path.isfile(os.path.join(_LIC, _f)), f"REDEVOPS_LICENSES_DIR lacks {_f}"
     datas += [(_LIC, "Licenses")]
 
+# Distribution flavour (SIDECAR_FLAVOUR, read here and by packaging/build-sidecar.sh):
+#   default (unset)  every shipped build: the Developer ID DMG, Windows, Linux, the snap. Unchanged by this option.
+#   mas              the Mac App Store build only (docs/release/MAC_APP_STORE.md, milestone M4); needs SIDECAR_LAYOUT=onedir.
+#                    * MAS_EXCLUDED leaves code out of the archive that App Review does not accept or that the Store build never
+#                      serves: the PAIR/Ollama installers (`installer -pkg`, `curl ... | sh`; Guidelines 2.4.5(iv), 2.5.2), the
+#                      LibreOffice driver (runs a binary found on the system), and the legacy control-plane pages (not mounted
+#                      by the desktop entry; they load Google Fonts). Nothing in the serve/bootstrap closure imports them.
+#                    * a runtime hook sets AGENTIC_OS_DISTRIBUTION=mas before any application code runs, so built-in vendor
+#                      endpoints are not used (agentic_os/distribution.py): the user names every endpoint.
+SIDECAR_FLAVOUR = os.environ.get("SIDECAR_FLAVOUR") or "default"
+assert SIDECAR_FLAVOUR in ("default", "mas"), f"SIDECAR_FLAVOUR must be default or mas, not {SIDECAR_FLAVOUR!r}"
+MAS_EXCLUDED = ("agentic_os.mission.pair_real", "agentic_os.integrations.libreoffice_app", "agentic_os.control_plane", "agentic_os.views")
+MAS_RUNTIME_HOOK = "pyi_rth_mas_distribution.py"
+_flavour_excludes, _runtime_hooks = [], []
+if SIDECAR_FLAVOUR == "mas":
+    assert (os.environ.get("SIDECAR_LAYOUT") or "onefile") == "onedir", "SIDECAR_FLAVOUR=mas needs SIDECAR_LAYOUT=onedir"
+    hidden = [h for h in hidden if h not in MAS_EXCLUDED]
+    _flavour_excludes = list(MAS_EXCLUDED)
+    _spec_dir = globals().get("SPECPATH") or os.getcwd()   # the probe spec runs this file with its own SPECPATH: search upwards
+    _runtime_hooks = [next(os.path.join(d, MAS_RUNTIME_HOOK) for d in (_spec_dir, os.path.dirname(_spec_dir), os.path.join(_spec_dir, "packaging"))
+                           if os.path.isfile(os.path.join(d, MAS_RUNTIME_HOOK)))]
+
 a = Analysis(
     ["sidecar_main.py"],
     pathex=[],
@@ -57,8 +79,9 @@ a = Analysis(
     hiddenimports=hidden,
     hookspath=[],
     hooksconfig={},
-    runtime_hooks=[],
-    excludes=["tkinter", "matplotlib", "redevops_rag", "sentence_transformers", "torch", *UNEXERCISED, *BUILD_ONLY, *SITE_NOT_FROZEN],
+    runtime_hooks=_runtime_hooks,
+    excludes=["tkinter", "matplotlib", "redevops_rag", "sentence_transformers", "torch", *UNEXERCISED, *BUILD_ONLY, *SITE_NOT_FROZEN,
+              *_flavour_excludes],
     noarchive=False,
 )
 # [D-NEW-4] The interpreter's `_sysconfigdata__<platform>` holds the absolute path it is installed at; without this two builds with the
