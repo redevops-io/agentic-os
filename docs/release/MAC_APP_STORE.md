@@ -299,6 +299,21 @@ the bundle (Guideline 2.3.8). The overlay may not touch `app.*`, so `main.rs` se
 When the launcher answers `flavour` with `mas`, the page also replaces its title, heading and tagline, drops the release line,
 and drops the candidate and Docker wording (Guideline 2.2). The default build's window and page are unchanged.
 
+The About record (`Licenses/about.json`) is the same file in both flavours and names the default build's product, version,
+release line, build mode and bundle identifier. In the mas flavour the shown facts come from the Store app itself:
+
+* Launcher About / Legal: Product `rAIls Apps`; Version, Build and Bundle identifier from the bundle's Info.plist
+  (`CFBundleShortVersionString`, `CFBundleVersion`, `CFBundleIdentifier`, read through `NSBundle` by the mas-only command
+  `store_identity`); no release line, build mode or launcher version.
+* The sidecar's public `/about/` page: `about_ui.store_script` fills the page script's `STORE` line with the same values
+  (`distribution.store_identity`, the Info.plist next to `Contents/MacOS/redevops-sidecar`); no release line, candidate tag or
+  launcher binary.
+* The sign-in panel and the service-lost notice of the Projects UI (`local_capability_shim.js`) name the `rAIls Apps` window.
+* The notices file (`build-licenses.sh` with `SIDECAR_FLAVOUR=mas`): its title line is `rAIls Apps (macos)`, and reference notices
+  that have a `title_mas` / `note_mas` in `components.json` use that wording.
+
+The approved legal slot texts are shown as approved, in both flavours.
+
 **Opening the UI (M3).** In the mas flavour `open_ui` hands `http://127.0.0.1:<port>/#lc=<code>` to `NSWorkspace openURL:`
 on the main thread. It writes no redirect file and spawns no `open`. This is a revision of SR-01; the analysis is in
 `docs/LOCAL_API_SECURITY.md` section 4.3.1. The default flavour's opener is unchanged.

@@ -174,6 +174,8 @@ STUB = """
         fixture.folders = fixture.folders.filter((f) => f.id !== args.id);
         return Promise.resolve(null);
       }
+      // the Mac App Store flavour's own identity (its Info.plist; only that build registers this command)
+      case "store_identity": return Promise.resolve(JSON.stringify(fixture.storeIdentity));
       case "about_info":
         if (mode === "missing") return Promise.reject("ABOUT_RECORD_MISSING: The build record (Licenses/about.json) is not part of this build.");
         if (mode === "malformed") return Promise.resolve("{not json");
@@ -206,7 +208,11 @@ LINKED_STATUS = {
 }
 
 
-def _stub(mode: str = "ok", record_override=None, flavour: str = "default", choose_fails: bool = False) -> str:
+# What the Store build's launcher answers to `store_identity` (its own Info.plist), in the stub.
+STORE_IDENTITY = {"bundle_identifier": "io.redevops.agentic-apps.r0prime.mas", "version": "1.0", "build": "3"}
+
+
+def _stub(mode: str = "ok", record_override=None, flavour: str = "default", choose_fails: bool = False, store_identity=None) -> str:
     record = (FIXTURE / "about.json").read_text(encoding="utf-8")
     if record_override is not None:
         rec = json.loads(record)
@@ -215,7 +221,8 @@ def _stub(mode: str = "ok", record_override=None, flavour: str = "default", choo
     texts = {p.name: p.read_text(encoding="utf-8") for p in FIXTURE.iterdir() if p.name != "about.json"}
     return STUB % {"fixture": json.dumps({"mode": mode, "record": record, "texts": texts, "flavour": flavour,
                                           "linked": json.loads(json.dumps(LINKED)), "linkedStatus": LINKED_STATUS,
-                                          "folders": json.loads(json.dumps(FOLDERS)), "chooseFails": choose_fails})}
+                                          "folders": json.loads(json.dumps(FOLDERS)), "chooseFails": choose_fails,
+                                          "storeIdentity": STORE_IDENTITY if store_identity is None else store_identity})}
 
 
 @pytest.fixture(scope="module")
@@ -960,17 +967,50 @@ def test_the_mas_flavour_shows_the_store_name_and_no_candidate_or_docker_wording
     ctx.close()
 
 
-def test_the_mas_about_view_shows_the_store_name_and_no_release_line_or_candidate_build_mode(browser, served):
-    """The Store build ships the default build's About record (product "Agentic Apps R0-prime", release line r0-prime, build mode
-    private-candidate): its Product and version facts show the Store name and leave out the release line and the build mode."""
+# Words App Review reads as a beta, demo or candidate (Guidelines 2.1, 2.2), and the default build's names: none may appear in what
+# the Store build's launcher shows of its identity.
+STORE_ABSENT = ("candidate", "r0-prime", "r0prime", "preview", "beta", "private", "test build", "release line", "agentic apps")
+
+
+def _facts(page) -> dict:
+    """The About view's facts as {term: value}."""
+    return page.evaluate("""() => { const o = {}; const dl = document.querySelector('#about-body dl.facts');
+      for (const dt of dl.querySelectorAll('dt')) o[dt.textContent] = dt.nextElementSibling.textContent; return o; }""")
+
+
+def test_the_mas_about_view_shows_the_store_identity_and_no_default_build_or_candidate_wording(browser, served):
+    """The Store build ships the default build's About record (product "Agentic Apps R0-prime" 0.1.1, release line r0-prime, build mode
+    private-candidate, bundle identifier ...r0prime, launcher version 0.1.1, source not published): About / Legal shows the Store name and
+    the bundle's own version, build number and identifier, and no release line, build mode, launcher version or candidate wording."""
     ctx, page, problems, _ = _open(browser, served, _stub(flavour="mas"))
     _wait(page, "() => document.title === 'rAIls Apps'")
     page.click("#open-about")
     page.wait_for_selector("#about-body dl.facts")
-    facts = page.locator("#about-body dl.facts").inner_text()
-    assert "rAIls Apps" in facts and "0.1.1" in facts, facts
-    low = facts.lower()
-    assert "agentic apps r0-prime" not in low and "release line" not in low and "r0-prime" not in low and "candidate" not in low, facts
+    facts = _facts(page)
+    assert facts["Product"] == "rAIls Apps" and facts["Version"] == "1.0" and facts["Build"] == "3", facts
+    assert facts["Bundle identifier"] == "io.redevops.agentic-apps.r0prime.mas", facts
+    assert "Release line" not in facts and "Launcher version" not in facts, facts
+    shown = "\n".join(k + " " + v for k, v in facts.items() if k != "Bundle identifier").lower()
+    assert "0.1.1" not in shown and not [w for w in STORE_ABSENT if w in shown], facts
+    # the record says the source is not published: the sentence has no candidate wording here
+    source = page.locator("#about-body section[aria-labelledby='h-source'] > div > p").first.inner_text()
+    assert source == "Source access for this build is not published yet.", source
+    note = page.locator("#about-private-note").inner_text().lower()
+    assert not [w for w in STORE_ABSENT if w in note], note
+    assert _calls(page).count("store_identity") == 1
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+def test_the_mas_about_view_leaves_out_what_the_bundle_does_not_state(browser, served):
+    """A Store identity that is missing (the command failed or gave empty values): no version, build or identifier row, and still
+    none of the default build's values."""
+    ctx, page, problems, _ = _open(browser, served, _stub(flavour="mas", store_identity={"bundle_identifier": "", "version": "", "build": ""}))
+    _wait(page, "() => document.title === 'rAIls Apps'")
+    page.click("#open-about")
+    page.wait_for_selector("#about-body dl.facts")
+    facts = _facts(page)
+    assert facts["Product"] == "rAIls Apps" and not {"Version", "Build", "Bundle identifier", "Release line", "Launcher version"} & set(facts), facts
     assert _viol(page) == [] and problems == []
     ctx.close()
 
@@ -983,6 +1023,12 @@ def test_the_default_about_view_keeps_the_records_name_release_line_and_build_mo
     facts = page.locator("#about-body dl.facts").inner_text()
     assert "Agentic Apps R0-prime" in facts and "Release line" in facts and "r0-prime" in facts and "private-candidate" in facts, facts
     assert "rAIls Apps" not in facts
+    d = _facts(page)
+    assert d["Version"] == "0.1.1" and d["Build"] == "private-candidate" and d["Launcher version"] == "0.1.1", d
+    assert d["Bundle identifier"] == "io.redevops.agentic-apps.r0prime", d
+    source = page.locator("#about-body section[aria-labelledby='h-source'] > div > p").first.inner_text()
+    assert source == "Source access for this build is not published yet (private candidate).", source
+    assert "store_identity" not in _calls(page)
     assert _viol(page) == [] and problems == []
     ctx.close()
 

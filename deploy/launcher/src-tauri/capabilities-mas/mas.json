@@ -22,6 +22,7 @@
     "allow-linked-app-open",
     "allow-folders-list",
     "allow-folders-choose",
-    "allow-folders-remove"
+    "allow-folders-remove",
+    "allow-store-identity"
   ]
 }

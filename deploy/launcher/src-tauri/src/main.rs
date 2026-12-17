@@ -222,6 +222,44 @@ fn flavour() -> &'static str {
     FLAVOUR
 }
 
+/// The Mac App Store build's identity as its own bundle states it (Info.plist: CFBundleIdentifier, CFBundleShortVersionString,
+/// CFBundleVersion). The About record is shared with the default build and names that build's identifier and version; the
+/// page shows these values instead. A value that is missing or not of the expected form is left out (JSON `""`).
+#[cfg(feature = "mas")]
+#[tauri::command]
+fn store_identity() -> String {
+    use objc2_foundation::{NSBundle, NSString};
+    let bundle = NSBundle::mainBundle();
+    let key = |k: &str| {
+        bundle
+            .objectForInfoDictionaryKey(&NSString::from_str(k))
+            .and_then(|v| v.downcast::<NSString>().ok())
+            .map(|s| s.to_string())
+    };
+    store_identity_json(bundle.bundleIdentifier().map(|s| s.to_string()), key("CFBundleShortVersionString"), key("CFBundleVersion"))
+}
+
+/// `{"bundle_identifier", "version", "build"}`, each value kept only when it has the form Apple requires (a reverse-DNS
+/// identifier; one to three period-separated integers), else `""`.
+#[cfg(any(feature = "mas", test))]
+fn store_identity_json(bundle_identifier: Option<String>, version: Option<String>, build: Option<String>) -> String {
+    fn identifier_ok(s: &str) -> bool {
+        (1..=100).contains(&s.len()) && s.split('.').count() >= 2
+            && s.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+    }
+    fn version_ok(s: &str) -> bool {
+        (1..=3).contains(&s.split('.').count())
+            && s.split('.').all(|p| (1..=9).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()))
+    }
+    let keep = |v: Option<String>, ok: fn(&str) -> bool| v.filter(|s| ok(s)).unwrap_or_default();
+    serde_json::json!({
+        "bundle_identifier": keep(bundle_identifier, identifier_ok),
+        "version": keep(version, version_ok),
+        "build": keep(build, version_ok),
+    })
+    .to_string()
+}
+
 /// Warn (never act) about a leftover v0.3.2 sidecar that still serves an unauthenticated API on the old
 /// fixed port. Best effort, bounded to 300 ms; None when nothing is found.
 #[tauri::command]
@@ -810,6 +848,8 @@ fn main() {
             folders_choose,
             #[cfg(feature = "mas")]
             folders_remove,
+            #[cfg(feature = "mas")]
+            store_identity,
             agents_list,
             agents_connect,
             agents_disconnect,
@@ -874,6 +914,25 @@ mod tests {
     fn the_store_window_title_is_the_store_product_name() {
         let overlay: serde_json::Value = serde_json::from_str(include_str!("../tauri.mas.conf.json")).unwrap();
         assert_eq!(overlay["productName"], STORE_WINDOW_TITLE);
+    }
+
+    /// The Store identity keeps only values of the form Apple requires; anything else becomes "" (the page then leaves the row out).
+    #[test]
+    fn the_store_identity_keeps_only_well_formed_values() {
+        let v = |b: Option<&str>, s: Option<&str>, n: Option<&str>| -> serde_json::Value {
+            serde_json::from_str(&store_identity_json(b.map(str::to_string), s.map(str::to_string), n.map(str::to_string))).unwrap()
+        };
+        assert_eq!(
+            v(Some("io.redevops.agentic-apps.r0prime.mas"), Some("1.0"), Some("3")),
+            serde_json::json!({"bundle_identifier": "io.redevops.agentic-apps.r0prime.mas", "version": "1.0", "build": "3"})
+        );
+        assert_eq!(v(None, None, None), serde_json::json!({"bundle_identifier": "", "version": "", "build": ""}));
+        for bad in ["noDots", "a..b", ".a.b", "a.b/c", "a.b c", "a.<b>", ""] {
+            assert_eq!(v(Some(bad), Some("1.0"), Some("3"))["bundle_identifier"], "", "{bad}");
+        }
+        for bad in ["1.0-beta", "1.0.0.1", "v1", "1..0", "", "1.0 (3)", "1234567890"] {
+            assert_eq!(v(Some("a.b"), Some(bad), Some(bad)), serde_json::json!({"bundle_identifier": "a.b", "version": "", "build": ""}), "{bad}");
+        }
     }
 
     /// The Apps screen's `.env`: a new file (from .env.example's empty lines) gets every required key; an `.env` from

@@ -14,6 +14,10 @@
     "LEGAL.SOURCE_OFFER": "Offer"
   };
   var LEGAL_ORDER = ["LEGAL.COPYRIGHT_LINE", "LEGAL.LICENCE_STATEMENT", "LEGAL.NO_WARRANTY", "LEGAL.SECTION13_NOTICE"];
+  // The Mac App Store build serves the next line with its own name, bundle identifier, version and build number (agentic_os/about_ui.py,
+  // from the app's Info.plist): the record is shared with the default build, so those facts come from here, and the default build's
+  // release line, candidate build mode and launcher binary are not shown. null in every other build.
+  var STORE = null;
 
   var $ = function (id) { return document.getElementById(id); };
   var doc = null;                          // the parsed record
@@ -105,31 +109,38 @@
 
   function render() {
     var p = doc.product, b = doc.build || {}, src = b.source || {};
+    var name = STORE ? STORE.name : p.name, version = STORE ? STORE.version : p.version;
     var s = $("state");
     clear(s);
     s.setAttribute("role", "status");
     $("content").hidden = false;
-    $("brand-name").textContent = p.name;
-    $("foot-line").textContent = p.name + " " + p.version + ", release line " + p.release_line + ".";
-    document.title = "About and licences - " + p.name;
+    $("brand-name").textContent = name;
+    $("foot-line").textContent = STORE ? name + (version ? " " + version : "") + "." : p.name + " " + p.version + ", release line " + p.release_line + ".";
+    document.title = "About and licences - " + name;
 
     var dl = $("facts");
     clear(dl);
-    fact(dl, "Product", p.name);
-    var ver = el("dd", { text: p.version });
-    dl.appendChild(el("dt", { text: "Version" }));
-    dl.appendChild(ver);
-    dl.appendChild(el("dt", { text: "Release line" }));
-    var rl = el("dd", { text: p.release_line });
-    if (b.mode === "private-candidate") { rl.appendChild(el("span", { "class": "tag", text: "private candidate" })); }
-    dl.appendChild(rl);
-    fact(dl, "Bundle identifier", p.bundle_identifier, true);
+    fact(dl, "Product", name);
+    if (version) {
+      var ver = el("dd", { text: version });
+      dl.appendChild(el("dt", { text: "Version" }));
+      dl.appendChild(ver);
+    }
+    if (STORE) {
+      if (STORE.build) { fact(dl, "Build", STORE.build); }
+    } else {
+      dl.appendChild(el("dt", { text: "Release line" }));
+      var rl = el("dd", { text: p.release_line });
+      if (b.mode === "private-candidate") { rl.appendChild(el("span", { "class": "tag", text: "private candidate" })); }
+      dl.appendChild(rl);
+    }
+    if (STORE ? STORE.bundle_identifier : true) { fact(dl, "Bundle identifier", STORE ? STORE.bundle_identifier : p.bundle_identifier, true); }
     fact(dl, "Source commit", src.commit + (src.dirty_files ? " (" + src.dirty_files + " changed files at build time)" : " (clean)"), true);
     fact(dl, "Source tree", src.tree, true);
     fact(dl, "Source commit time", src.commit_time_utc + " (UTC)");
     fact(dl, "Platform", b.platform);
     fact(dl, "Local service (sidecar)", p.sidecar.binary + ", Python package " + p.sidecar.python_package + " " + p.sidecar.python_package_version);
-    fact(dl, "Launcher", p.launcher.binary + " " + p.launcher.version);
+    if (!STORE) { fact(dl, "Launcher", p.launcher.binary + " " + p.launcher.version); }
     var ui = b.ui_bundle || { id: "none", files: [] };
     fact(dl, "Projects UI bundle", ui.id, true);
     if (ui.pin) {
@@ -142,7 +153,7 @@
     renderFiles();
     renderComponents("");
     $("filter").value = "";
-    document.title = "About and licences - " + p.name + " " + p.version;
+    document.title = "About and licences - " + name + (version ? " " + version : "");
   }
 
   // One block per slot. The text of the record is the FINAL display text (the build tool puts the label of an unverified draft inside
@@ -177,7 +188,7 @@
     var root = $("source");
     clear(root);
     if (doc.source_access && doc.source_access.state === "not-published") {
-      root.appendChild(el("p", { text: "Source access for this build is not published yet (private candidate)." }));
+      root.appendChild(el("p", { text: STORE ? "Source access for this build is not published yet." : "Source access for this build is not published yet (private candidate)." }));
     }
     var s = doc.legal.slots["LEGAL.SOURCE_OFFER"];
     if (s && s.state !== "not-applicable") {
@@ -374,6 +385,7 @@
     // The skip link moves focus itself (no fragment navigation: the browser would re-apply the fragment focus later, after the
     // page content has rendered, and steal focus from whatever the person has reached by then).
     document.querySelector(".skip").addEventListener("click", function (e) { e.preventDefault(); main.focus(); });
+    if (STORE) { $("brand-name").textContent = STORE.name; $("foot-line").textContent = STORE.name + "."; }
     load();
   });
 })();
