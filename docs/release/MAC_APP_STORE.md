@@ -64,6 +64,9 @@ Evidence is the source at e2f2fa9. "Expected" means derived from how the sandbox
 
 ## 5. Entitlements a MAS build would need (EXACT list; all are OWNER DECISIONS, none applied)
 
+Superseded by section 12 (milestone M4): the files below are final and used by the Store build, under the names
+`app.entitlements.plist`, `sidecar.entitlements.plist` and `Info.plist.additions.plist`. This section keeps the original proposal.
+
 Main executable (`packaging/stores/macos-mas/app.entitlements.DRAFT.plist`):
 
 | Id | Key | Value | Why | Owner decision |
@@ -280,7 +283,75 @@ http://localhost:822x/health`) has the same precondition.
 on the main thread. It writes no redirect file and spawns no `open`. This is a revision of SR-01; the analysis is in
 `docs/LOCAL_API_SECURITY.md` section 4.3.1. The default flavour's opener is unchanged.
 
-**Left for M4/M5.** Wire `packaging/stores/macos-mas/*.DRAFT.plist` into the signing pipeline: the app entitlements
+**Left for M4/M5** (M4 is done: section 12). Wire `packaging/stores/macos-mas/*.DRAFT.plist` into the signing pipeline: the app entitlements
 `app-sandbox`, `network.client` (the handshake and the probes) and `network.server` (the sidecar), and the helper `inherit`.
 Add the privacy manifest. Answer `ITSAppUsesNonExemptEncryption` (D-MAS-4). Run the ignored LaunchServices test on a desktop
 session. Run a sandboxed run of the signed `.app`: Open, the status probes and App Data prompts.
+
+## 12. Store build: assembly, signing and Store metadata (milestone M4)
+
+The Store build is made by `packaging/macos/build-mas.sh --build-number <N>` on an Apple-silicon Mac with the pinned toolchain.
+It ends with an ad-hoc signed `.app` and an unsigned `.pkg` (local tests), or, with `--assemble-only`, with the unsigned assembled
+`.app` that the owner signs for real. No other build changes: the Store metadata, the sidecar's Store flavour and the overlay are
+read only by this path.
+
+**Steps.**
+
+| Step | What |
+|---|---|
+| sidecar | `SIDECAR_LAYOUT=onedir SIDECAR_FLAVOUR=mas`: pass 1, notices, pass 2 with the Licenses folder, staging (section 10) |
+| launcher | `build-launcher.sh` with `LAUNCHER_CONFIG=tauri.mas.conf.json` (cargo feature `mas`, product name "rAIls Apps", category Business, minimum macOS 12.0) and `LAUNCHER_BUNDLES=app`, without the bundler's ad-hoc seal |
+| assemble | a copy of the bundler's `.app`; `embed-onedir-sidecar.sh`; `mas_bundle.py info` merges `packaging/stores/macos-mas/Info.plist.additions.plist` and sets `CFBundleVersion` to the build number; `PrivacyInfo.xcprivacy` goes to `Contents/Resources`; static checks; the tree digest (`APP-DIGEST.txt`) identifies the unsigned app |
+| sign | `sign-mas.sh`: inside-out from `mas_bundle.py sign-plan` (which uses `macho_sign_order.py`), each file with an explicit identifier: libraries `<id>.<path>` with no entitlements, `Contents/MacOS/redevops-sidecar` as `<id>.sidecar` with `app-sandbox` + `inherit`, the bundle as `<id>` with the app entitlements. No `--deep`, no hardened runtime (not required by the Mac App Store; the sandbox is). The real mode embeds the profile as `Contents/embedded.provisionprofile` and adds the application and team identifiers the profile grants |
+| package | `productbuild --component <app> /Applications [--sign <installer identity>] <pkg>` (signed in the real mode only) |
+| checks | `mas_bundle.py check --signed`: `codesign --verify --strict --deep` (verification only), the identifier and the entitlements of every Mach-O read back per role, every Mach-O signed and only in `MacOS`/`Frameworks`, arm64 with a minimum OS at most `LSMinimumSystemVersion`, the Store keys, no App Transport Security exception, the privacy manifest, a 1024-pixel icon, no `docker` bytes in the launcher, the Store exclusions absent from the sidecar archive; `pkgutil --check-signature` (must be signed in the real mode) |
+
+**Store metadata** (`packaging/stores/macos-mas/`): app entitlements `app-sandbox`, `network.client`, `network.server`,
+`files.user-selected.read-write`, `files.bookmarks.app-scope`; sidecar entitlements `app-sandbox` + `inherit`; libraries none.
+Info.plist: `CFBundleShortVersionString` 1.0 (the App Store Connect record), `LSApplicationCategoryType`
+`public.app-category.business`, `LSMinimumSystemVersion` 12.0, `ITSAppUsesNonExemptEncryption` false (standard encryption only;
+the app is not offered in France or China mainland), copyright. The privacy manifest declares no tracking and no collected data,
+and the required-reason entries of the audit (file timestamps C617.1 and 3B52.1, system boot time 35F9.1, disk space E174.1).
+
+**Minimum macOS 12.0.** The build is arm64 only, like the DMG. App Store Connect accepts an Apple-silicon-only Mac build only
+with a minimum of macOS 12.0 (the Tauri App Store guide: "If you prefer to only support Apple Silicon instead, you must change
+`minimumSystemVersion` to `12.0`"). The overlay compiles the launcher for 12.0 and the check confirms that no Mach-O needs more.
+
+**App Transport Security.** No `NSAppTransportSecurity` key. ATS governs the URL Loading System (NSURLSession) and web views, not
+lower-level networking ("ATS doesn't apply to calls your app makes to lower-level networking interfaces like the Network framework
+or CFNetwork", Apple, Preventing Insecure Network Connections). Since macOS 14, ATS no longer allows connections to IP addresses by
+default (`NSAllowsLocalNetworking`), so a `http://127.0.0.1` load through NSURLSession would need an exception. The app makes none:
+the launcher reaches the sidecar and the linked apps' plain-http addresses over its own sockets, https goes through NSURLSession
+with default ATS, the window loads only the app's own pages (`tauri://`, IPC), the UI opens in the user's browser through
+LaunchServices, and the sidecar uses Python's sockets and OpenSSL.
+
+**Sidecar Store flavour** (`SIDECAR_FLAVOUR=mas`, onedir only). The spec leaves out of the archive:
+`agentic_os.mission.pair_real` (the PAIR/Ollama installers: `installer -pkg`, `curl … | sh`), `agentic_os.integrations.libreoffice_app`
+(runs a LibreOffice binary found on the system), and `agentic_os.control_plane` with `agentic_os.views` (pages the desktop entry
+does not mount, which load Google Fonts). Nothing in the serve/bootstrap closure imports them. A PyInstaller runtime hook sets
+`AGENTIC_OS_DISTRIBUTION=mas` before any application code runs (`agentic_os/distribution.py`); there the VibeXGen generator and
+publisher have no built-in endpoint (only `VIBEXGEN_BASE_URL`) and the demo deployment inspection has no default target, so the
+app contacts no vendor service on its own initiative ("Data Not Collected"). Every other build keeps its defaults.
+
+**Owner signing and upload.** `packaging/macos/owner-sign-upload-mas.sh` runs on the owner's Mac: it checks a clean checkout, the
+unsigned app's tree digest and the provisioning profile (a Mac App Store profile of this bundle id, not expired, no devices); runs
+`sign-mas.sh` in the real mode with the Apple Distribution and Mac Installer Distribution identities; then
+`xcrun altool --validate-app` and `xcrun altool --upload-package --wait` with an App Store Connect API key (`--api-key`,
+`--api-issuer`, `--p8-file-path`). The key file is passed by path and never printed.
+
+**Evidence (ad hoc, arm64, macOS 27.2, 2026-12-16).** `build-mas.sh --build-number 1` built the whole chain from the pinned
+toolchain in a clean environment: 8 Mach-O files (6 libraries, the sidecar, the launcher), all arm64, minimum OS 11.0 to 12.0 (none
+above `LSMinimumSystemVersion` 12.0); the frozen sidecar archive lists `agentic_os.projects_api` and the Store runtime hook and none
+of the four excluded modules. Every static and read-back check passed; `codesign --verify --strict --deep`: valid on disk,
+satisfies its Designated Requirement; `pkgutil --check-signature`: no signature (ad-hoc mode). Then, from a scratch copy:
+* **The launcher** (the real Store `.app`) started sandboxed: its running process carries exactly the five app entitlements, it
+  created `~/Library/Containers/io.redevops.agentic-apps.r0prime.mas/` (its working directory; WebKit data inside it), wrote
+  nothing outside it, and showed its 560x640 window with the mas main view (Check this device, Start & open, Stop; Apps, AI agents,
+  About / Legal; no Docker control). It was stopped by its PID.
+* **The sidecar path**: the launcher's Start is a button with no non-GUI trigger, so the same bundle was re-signed by `sign-mas.sh`
+  with a small stand-in main executable that spawns `Contents/MacOS/redevops-sidecar` the way the launcher does (the M1 method),
+  under the same bundle identifier. The sidecar ran as its sandboxed `inherit` child: hand-off after 1.1 s, listening on
+  127.0.0.1 only, `GET /` 200, `/api/health`, `/healthz` and `/api/ui-config` 401; it mapped code only from the bundle, wrote only in
+  the container (`Data/Library/Application Support/io.redevops.agentic-apps/authority/…`, `Data/tmp/agentic-os-presence/…`), created
+  no `_MEI` directory, and shut down on stdin EOF (uvicorn graceful shutdown, then signal 15 as in M1).
+* The unified log showed no sandbox denial for either process (this macOS build may not report them there).
