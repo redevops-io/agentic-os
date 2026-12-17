@@ -96,7 +96,7 @@ class Seen:
         assert sorted(i["candidate_id"] for i in self.priorities["surfaced"]) == self.ids
         assert sorted(a["id"] for a in self.attention_cards) == self.ids
         assert self.feed_count == n and self.notifications["count"] == n
-        assert self.portfolio["value"] == n and not self.portfolio["unknown"] and f"{n} item(s) waiting for a person" in self.portfolio_summary, (self.portfolio, self.portfolio_summary)
+        assert self.portfolio["value"] == n and not self.portfolio["unknown"] and (f"{n} item{'' if n == 1 else 's'} waiting for a person" if n else "nothing is waiting for a person") in self.portfolio_summary, (self.portfolio, self.portfolio_summary)
         assert self.portfolio_rows == n
         dismissals = self.status["dismissals"]
         if n == 0:
@@ -250,7 +250,7 @@ def test_an_unreadable_store_after_a_good_read_is_stale_with_when_and_never_noth
     assert s.status["state"] == STALE and s.status["count"] == 1 and s.status["as_of"] and s.badge == 1
     assert "cannot confirm" in s.sidekick["text"] and "waiting at" in s.sidekick["text"] and NOTHING not in s.sidekick["text"]
     assert "out of date" in s.headline and s.feed_count == 1
-    assert s.portfolio["value"] == 1 and s.portfolio_summary.count("item(s) waiting for a person") == 1              # the last known number, from a source that says it is stale
+    assert s.portfolio["value"] == 1 and s.portfolio_summary.count("1 item waiting for a person") == 1              # the last known number, from a source that says it is stale
     dash = w.get("/api/dashboards/portfolio").json()
     assert [x["state"] for x in dash["sources"] if x["id"] == "approvals"] == ["stale"]
     assert any(a["kind"] == "unavailable" for a in s.attention) and len(s.attention_cards) == 1

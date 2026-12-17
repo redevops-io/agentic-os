@@ -146,9 +146,10 @@ def classify(text: str, *, now: float, known_entities: Sequence[str] = (), zone:
     entities = [e for e in known_entities if re.search(rf"\b{re.escape(e.lower())}\b", low)]
     reasons: List[str] = []
     out: Dict[str, Any] = {"entities": entities, "due": None, "method": "rules (no model)", "topics": sorted(words - _STOP)}
-    m = re.match(r"^\s*(please\s+)?remind me\s+(to|about|that)?\s*(.+)$", low)
+    # "to", "about", "that" only as whole words: "remind me tomorrow to call the bank" kept "morrow to call the bank" as the title
+    m = re.match(r"^\s*(please\s+)?remind me\s+(?:(?:to|about|that)\b\s*)?(.+)$", low)
     if m:
-        body = re.sub(r"^\s*(please\s+)?remind me\s+(to|about|that)?\s*", "", t, flags=re.I).strip()
+        body = re.sub(r"^\s*(please\s+)?remind me\s+(?:(?:to|about|that)\b\s*)?", "", t, flags=re.I).strip()
         zone = zone or local_time.resolve()
         due = parse_due(low, now, zone)
         out.update(intent="reminder", confidence=0.9 if due else 0.55, due=due, reminder_text=body, tz=zone.label)
@@ -348,6 +349,33 @@ class CaptureStore:
                 self._db.execute("DELETE FROM captures WHERE tenant=? AND project=? AND id=?", (tenant, project, capture_id))
         except sqlite3.Error as e:
             raise CaptureStoreError(_why(e)) from None
+
+    def count(self) -> int:
+        """How many notes the file holds (archived ones included): what Settings, Retention says is kept."""
+        try:
+            with self._lock:
+                return int(self._db.execute("SELECT COUNT(*) FROM captures").fetchone()[0])
+        except sqlite3.Error as e:
+            raise CaptureStoreError(_why(e)) from None
+
+    def clear_all(self) -> int:
+        """The person's own choice in Settings, Retention: every note and reminder of this file is deleted, and the file is a first start
+        again (the marker goes too, so an empty file is not reported as notes that were lost). Returns how many were deleted."""
+        try:
+            with self._lock:
+                n = int(self._db.execute("DELETE FROM captures").rowcount or 0)
+                try:
+                    self._db.execute("VACUUM")             # the deleted text does not stay readable in free pages of the file
+                except sqlite3.Error:
+                    pass
+        except sqlite3.Error as e:
+            raise CaptureStoreError(_why(e)) from None
+        try:
+            os.remove(self.used_marker)
+        except OSError:
+            pass
+        self._marked = False
+        return n
 
     def load(self, tenant: str, project: str) -> List[dict]:
         try:

@@ -233,3 +233,17 @@ def test_a_batch_dismiss_of_a_reminder_stays_in_the_ledger_and_can_be_undone():
     today.undo(r["undo"]["token"])
     (rem,) = [i for i in today.feed()["items"] if i["kind"] == "reminder"]
     assert rem["state"] == "scheduled"
+
+
+@pytest.mark.parametrize("text,body", [
+    ("remind me tomorrow to call the bank", "tomorrow to call the bank"),
+    ("Remind me to call the bank tomorrow", "call the bank tomorrow"),
+    ("remind me today about the invoice", "today about the invoice"),
+    ("remind me that the lease ends friday", "the lease ends friday"),
+    ("remind me thursday to file the report", "thursday to file the report"),
+])
+def test_the_reminder_keeps_its_first_word_whole(text, body):
+    # "to", "about", "that" are dropped only as whole words: "tomorrow" was cut to "morrow to call the bank"
+    c = classify(text, now=time.time(), zone=local_time.resolve("UTC"))
+    assert c["intent"] == "reminder"
+    assert c["reminder_text"] == body

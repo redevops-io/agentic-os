@@ -259,8 +259,30 @@ def test_in_the_sandbox_a_folder_this_process_cannot_list_is_refused_as_unreadab
     real = os.path.realpath(d)
     monkeypatch.setattr(ds, "_listable", lambda p: p != real)
     r = gw.confirm(d)
-    assert r.status_code == 422 and r.json()["detail"]["code"] == "not_found"
-    assert [x["reason"] for x in gw.audit()] == ["not_found"]
+    # a grant covers it, so it was allowed, but the app cannot read it now: the person is told to choose it again in Folders
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "grant_unreadable"
+    assert "Folders" in r.json()["detail"]["message"] and "does not exist" not in r.json()["detail"]["message"]
+    assert [x["reason"] for x in gw.audit()] == ["grant_unreadable"]
+
+
+def test_in_the_sandbox_a_folder_no_grant_covers_is_said_to_be_not_allowed_yet_with_where_to_allow_it(gw, monkeypatch):
+    """UIA-04: a folder that exists but was never allowed in the app's window used to be refused as "does not exist or cannot be
+    read". In the Mac App Store build it is "not allowed yet", naming the app's window and its Folders view."""
+    from agentic_os import desktop_sources as ds
+    other = gw.folder("granted", files=("a.md",))
+    d = gw.folder("contracts", files=("a.md",))
+    gw.grants.replace([str(other)])
+    real = os.path.realpath(d)
+    monkeypatch.setattr(ds, "_listable", lambda p: p != real)
+    monkeypatch.setenv("AGENTIC_OS_DISTRIBUTION", "mas")
+    r = gw.confirm(d)
+    body = r.json()["detail"]
+    assert r.status_code == 403 and body["code"] == "not_granted"
+    assert "rAIls Apps has not been allowed to read this folder yet" in body["message"]
+    assert "the rAIls Apps window" in body["message"] and "Folders" in body["message"] and "Choose folder" in body["message"]
+    assert [x["reason"] for x in gw.audit()] == ["not_granted"]
+    monkeypatch.delenv("AGENTIC_OS_DISTRIBUTION")
+    assert "rAIls Apps" not in ds._refusal("not_granted").detail["message"]          # the default build does not use the Store name
 
 
 def test_outside_the_sandbox_listability_is_not_asked(gw, monkeypatch):

@@ -177,6 +177,11 @@ def missions(b: Build) -> None:
 
 
 # ── portfolio health and executive overview ─────────────────────────────────────────────────────────────────────────
+def _n(n: int, noun: str) -> str:
+    """``1 project``, ``2 projects``: a count with its noun in the right number."""
+    return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
+
+
 def portfolio(b: Build) -> None:
     d = b.d
     qa = QaModel(b)
@@ -217,14 +222,20 @@ def portfolio(b: Build) -> None:
     crit_all = [r for r in opened if r.get("severity") in ("critical", "high")]
     failed_m = [r for r in ms if r.status == "failed"]
     finished = [r for r in ms if r.status in ("completed", "failed")]
+    # "0 of 0 projects with data have no failing signal" next to "Projects 1" read as a contradiction (UIA-14): with no project reporting,
+    # the note says that instead
     healthy = b.track(b.metric("healthy", "Healthy projects", needs=("missions", "sentinel") + QA_SRC, any_of=True, ratio=True, num=ready, den=known, unit="%", good="up",
-                               tone=tone_of(pct(ready, known), good=100, warn=60), note=f"{ready} of {known} projects with data have no failing signal",
+                               tone=tone_of(pct(ready, known), good=100, warn=60),
+                               note=(f"{ready} of {_n(known, 'project')} with data {'has' if known == 1 else 'have'} no failing signal" if known else
+                                     f"No project has reported tests, findings or missions yet ({_n(len(rows), 'project')} in scope)"),
                                unknown="" if known else "no_data"), health_pts)
     d.panels.append(panel("summary", "Portfolio", "stats", sources=("missions", "attention", "sentinel") + QA_SRC + b.approval_needs(), span=2, metrics=[
         b.metric("projects", "Projects", needs=("missions",), any_of=True, value=len(rows)), healthy,
         b.metric("coverage", "Test execution coverage", needs=QA_SRC, any_of=True, ratio=True, num=c.get("executed"), den=c.get("planned"), unit="%", good="up",
                  tone=tone_of(pct(c.get("executed"), c.get("planned")), good=95, warn=80),
-                 note=f"{c.get('executed', 0)} of {c.get('planned', 0)} planned tests produced a verdict; open the QA dashboard for the breakdown"),
+                 # the QA dashboard is named only where it is offered (a deployment with no QA source does not list it)
+                 note=(f"{c.get('executed', 0)} of {c.get('planned', 0)} planned tests produced a verdict" + ("; open the QA dashboard for the breakdown" if qa.available else "")
+                       if c.get("planned") else "No test results have been reported")),
         b.metric("critical", "Critical and high findings", needs=("sentinel",), value=len(crit_all), tone="bad" if crit_all else "ok", good="down",
                  drill=b.drill("critical", "Open critical and high cases", crit_all, columns=("severity", "case_type"))),
         b.metric("mission_success", "Mission success rate", needs=("missions",), ratio=True, num=len([r for r in finished if r.status == "completed"]), den=len(finished),
@@ -246,8 +257,11 @@ def portfolio(b: Build) -> None:
                                     tone="bad", ref=r.ref, url=r.url) for r in risks],
                           columns=[col("what", "What"), col("kind", "Kind"), col("detail", "Detail"), col("project", "Project")],
                           empty="" if risks else "No open critical finding and no failed mission."))
-    waiting = f"{len(att)} item(s) waiting for a person" if b.usable("attention", *b.approval_needs()) else "I cannot tell what is waiting for a person right now"
-    d.summary = f"{ready} of {known} project(s) healthy; {len(crit_all)} critical or high finding(s); {waiting}."
+    waiting = (f"{_n(len(att), 'item')} waiting for a person" if att else "nothing is waiting for a person") if b.usable("attention", *b.approval_needs()) \
+        else "I cannot tell what is waiting for a person right now"
+    health = (f"{ready} of {_n(known, 'project')} healthy" if known else
+              "no project has reported health data yet" if rows else "no project is in scope")
+    d.summary = f"{health[:1].upper()}{health[1:]}; {_n(len(crit_all), 'critical or high finding')}; {waiting}."
 
 
 # ── infrastructure and deployments ──────────────────────────────────────────────────────────────────────────────────

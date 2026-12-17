@@ -117,6 +117,23 @@ class DashboardStore:
                 "INSERT INTO metric_points(dashboard,metric,project,day,num,den,at) VALUES(?,?,?,?,?,?,?) "
                 "ON CONFLICT(dashboard,metric,project,day) DO UPDATE SET num=excluded.num, den=excluded.den, at=excluded.at", rows)
 
+    def history_points(self) -> int:
+        """How many daily figures are recorded (Settings, Retention)."""
+        with self._lock:
+            return int(self._db.execute("SELECT COUNT(*) FROM metric_points").fetchone()[0])
+
+    def clear_history(self) -> int:
+        """Settings, Retention, the person's own choice: the figures recorded day by day are deleted (the trend lines start again from
+        today). Saved views and reported test runs are not touched. Returns how many figures were deleted."""
+        with self._lock:
+            n = int(self._db.execute("DELETE FROM metric_points").rowcount or 0)
+            if self.durable:
+                try:
+                    self._db.execute("VACUUM")
+                except sqlite3.Error:
+                    pass
+        return n
+
     def series(self, dashboard: str, metric: str, projects: Sequence[str], *, since: float, until: float
                ) -> List[Tuple[str, Optional[float], Optional[float]]]:
         """``[(day, sum numerator, sum denominator)]`` over exactly ``projects``, oldest first."""
