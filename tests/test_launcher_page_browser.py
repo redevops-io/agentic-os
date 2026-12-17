@@ -156,7 +156,7 @@ STUB = """
           const stdio = {command: "/Applications/rAIls Apps.app/Contents/MacOS/rails-mcp", args: [], env: {RAILS_TOKEN: tok}};
           return Promise.resolve(JSON.stringify({agent: rec, token_file: "", token: tok, token_shown_once: true, expires_in_days: 30, mcp_server: stdio,
             setup: [{client: "claude-desktop", title: "Claude Desktop", kind: "json", where: "Claude Desktop: Settings, Developer, Edit Config.", text: JSON.stringify({mcpServers: {rails: stdio}}, null, 2)},
-                    {client: "claude-code", title: "Claude Code", kind: "command", where: "Run this once in a terminal.", text: "claude mcp add --transport http rails http://127.0.0.1:47615/api/agent-gateway/mcp-http --header \"Authorization: Bearer " + tok + "\""}]}));
+                    {client: "claude-code", title: "Claude Code", kind: "command", where: "Run this once in a terminal.", text: 'claude mcp add --transport http rails http://127.0.0.1:47615/api/agent-gateway/mcp-http --header "Authorization: Bearer ' + tok + '"'}]}));
         }
         return Promise.resolve(JSON.stringify({agent: rec, token_file: "/private/agent_9.token", expires_in_days: 30, mcp_server: {command: "node", args: ["bridge.js"], env: {RAILS_AGENT_TOKEN_FILE: "/private/agent_9.token"}}}));
       }

@@ -13,7 +13,7 @@
 #   1. build-wheelhouse.sh                                         (unless --skip-wheelhouse)
 #   2. SIDECAR_LAYOUT=onedir SIDECAR_FLAVOUR=mas build-sidecar.sh  pass 1 -> build-notices.sh -> pass 2 (embeds Licenses)
 #   3. stage-sidecar.sh (onedir) -> build-launcher.sh with LAUNCHER_CONFIG=tauri.mas.conf.json, LAUNCHER_BUNDLES=app, no ad-hoc seal;
-#      the MCP helper deploy/mcp-helper (cargo build --locked, arm64, the app's minimum macOS)
+#      the MCP helper deploy/mcp-helper (cargo build --locked, arm64, the app's minimum macOS, its own embedded Info.plist)
 #   4. a copy of the bundler's .app in <out>/unsigned/: embed-onedir-sidecar.sh, Contents/MacOS/rails-mcp, the Store keys merged into Info.plist
 #      (packaging/stores/macos-mas/Info.plist.additions.plist + the build number), PrivacyInfo.xcprivacy in Contents/Resources,
 #      the static checks (mas_bundle.py check), the tree digest in <out>/unsigned/APP-DIGEST.txt
@@ -57,7 +57,12 @@ step "mcp helper (deploy/mcp-helper)"
 HELPER_SRC="$ROOT/deploy/mcp-helper"
 MINOS="$("$PY" -I -c 'import plistlib,sys;print(plistlib.load(open(sys.argv[1],"rb"))["LSMinimumSystemVersion"])' "$STORE/Info.plist.additions.plist")"
 HELPER_TARGET="${CARGO_TARGET_DIR:-$HELPER_SRC/target}"
-(cd "$HELPER_SRC" && MACOSX_DEPLOYMENT_TARGET="$MINOS" CARGO_TARGET_DIR="$HELPER_TARGET" \
+# its own Info.plist (CFBundleIdentifier <bundle id>.rails-mcp), embedded by deploy/mcp-helper/build.rs: without it macOS cannot
+# set up the helper's sandbox when an MCP client starts it, and stops it at launch
+HELPER_PLIST="$(cd "$OUT" && pwd)/helper-Info.plist"
+case "$HELPER_PLIST" in *,*) fail "the output directory must not contain a comma (the helper plist path goes to the linker)" ;; esac
+"$PY" -I "$HERE/mas_bundle.py" helper-plist --bundle-id "$BUNDLE_ID" --out "$HELPER_PLIST"
+(cd "$HELPER_SRC" && MACOSX_DEPLOYMENT_TARGET="$MINOS" CARGO_TARGET_DIR="$HELPER_TARGET" RAILS_MCP_INFO_PLIST="$HELPER_PLIST" \
   RUSTFLAGS="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo-home --remap-path-prefix=$ROOT=/src" \
   cargo build --release --locked --target aarch64-apple-darwin)
 HELPER_BIN="$HELPER_TARGET/aarch64-apple-darwin/release/rails-mcp"
