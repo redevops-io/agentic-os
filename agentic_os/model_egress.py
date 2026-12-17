@@ -59,6 +59,9 @@ ENV_ENDPOINTS = ("SIDEKICK_MODEL_BASE_URL", "REDEVOPS_LLM_BASE_URL")
 MAX_KEY = 4096
 #: Where a model server on this computer listens by default: (name, base address). Loopback only.
 LOCAL_SERVERS = (("Ollama", "http://127.0.0.1:11434"), ("LM Studio", "http://127.0.0.1:1234"))
+#: Where else to look, for a server on another port: ``Name=http://127.0.0.1:8080;Other=http://[::1]:9000``. Replaces the
+#: defaults when set; anything that is not a loopback address is ignored.
+LOCAL_SERVERS_ENV = "AGENTIC_OS_LOCAL_MODEL_SERVERS"
 _LOCAL_WAIT = 1.5
 _READ_CAP = 256 * 1024
 _MAX_MODELS = 50
@@ -495,12 +498,26 @@ def _probe_local(name: str, base: str, timeout: float) -> Dict[str, Any]:
     return {"server": name, "url": base, "answered": True, "models": models or []}
 
 
+def local_servers() -> Tuple[Tuple[str, str], ...]:
+    """The defaults, or what ``AGENTIC_OS_LOCAL_MODEL_SERVERS`` names instead (at most 8, loopback only, checked again when probed)."""
+    raw = os.environ.get(LOCAL_SERVERS_ENV, "").strip()
+    if not raw:
+        return LOCAL_SERVERS
+    out: List[Tuple[str, str]] = []
+    for part in raw.split(";")[:8]:
+        name, sep, base = part.partition("=")
+        name, base = name.strip()[:40], base.strip()
+        if sep and name and base.startswith("http://"):
+            out.append((name, base))
+    return tuple(out)
+
+
 def detect_local(servers: Optional[Iterable[Tuple[str, str]]] = None, *, timeout: float = _LOCAL_WAIT) -> Dict[str, Any]:
     """Look for an OpenAI-compatible model server on this computer (Ollama, LM Studio by default): ``GET <base>/v1/models`` on loopback addresses only,
     no key, no proxy, no redirect, each bounded by ``timeout``. ``{"found": [{server, url, models}], "checked": [{server, url, answered}]}``."""
     import concurrent.futures
     todo = []
-    for name, base in (LOCAL_SERVERS if servers is None else servers):
+    for name, base in (local_servers() if servers is None else servers):
         try:
             if not ipaddress.ip_address(urlparse(base).hostname or "").is_loopback:
                 continue

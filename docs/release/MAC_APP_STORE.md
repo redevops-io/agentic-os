@@ -553,6 +553,7 @@ same per-category authorization as the browser's "Where your words may go" scree
 
 - *On this Mac*: "Look for a model server on this Mac" asks Ollama (`127.0.0.1:11434`) and LM Studio (`127.0.0.1:1234`) for
   `GET /v1/models` (loopback only, no key, no proxy, no redirect, 1.5 s each) and lists their models; "Use this model" allows it.
+  `AGENTIC_OS_LOCAL_MODEL_SERVERS=Name=http://127.0.0.1:8080;...` replaces where it looks (non-loopback entries are ignored).
 - *At an address*: address, model name and API key of an OpenAI-compatible server. The address follows the launcher's rules
   (`linked_apps::parse`: plain http only to this Mac and private networks); the sidecar applies the same rule again before a
   key is kept. The key goes to the credential store under `model/<endpoint id>`; the view shows only "Key: saved". "Test"

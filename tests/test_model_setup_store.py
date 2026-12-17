@@ -369,3 +369,13 @@ def test_only_the_person_may_test_or_list_local_servers(world, srv):
     assert anon.post(f"/api/model-egress/{a['id']}/test").status_code in (401, 403)
     assert anon.get("/api/model-egress/local").status_code in (401, 403)
     assert srv.posts == []
+
+
+def test_where_to_look_for_a_local_server_can_be_named_but_stays_on_this_computer(monkeypatch, srv):
+    monkeypatch.delenv(me.LOCAL_SERVERS_ENV, raising=False)
+    assert me.local_servers() == me.LOCAL_SERVERS
+    monkeypatch.setenv(me.LOCAL_SERVERS_ENV, f"Mine={srv.url}; Far=http://192.0.2.10:11434 ;bad;Tls=https://127.0.0.1:1")
+    assert me.local_servers() == (("Mine", srv.url), ("Far", "http://192.0.2.10:11434"))
+    res = me.detect_local(timeout=1.0)
+    assert [c["server"] for c in res["checked"]] == ["Mine"]                       # the remote address is never asked
+    assert res["found"][0]["models"][:1] == ["fake-model-a"]
