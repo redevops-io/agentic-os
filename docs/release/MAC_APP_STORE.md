@@ -347,11 +347,11 @@ identity the bookmark scope may also depend on the application-identifier entitl
   over loopback, Connect & scan of the typed `~/Downloads/<folder>` registered it and indexed 4 of 4 files, the PDF included,
   parsed in the `extract-text` grandchild.
   - A folder inside it was also registered.
-  - `~/Downloads` itself was refused (`not_proposed`).
-  - After the host stopped accessing and sent an empty record, the listing was empty and Connect & scan was refused.
+  - `~/Downloads` itself was refused (`not_found`: the sandbox does not let the process list it).
+  - After the host stopped accessing and sent an empty record, the listing was empty and Connect & scan was refused (`not_found`).
   - Closing the tether stopped the sidecar cleanly.
-  - Control: a record naming the folder while the host held no access registered a source that scanned 0 files. That run is why
-    the `not_found` check above was added.
+  - Control: a record naming the folder while the host held no access first registered a source that scanned 0 files. That run is
+    why the `not_found` check above was added. With the check, every Connect & scan in the control run is refused (`not_found`).
 - The real mas launcher (`cargo tauri build --config tauri.mas.conf.json`), re-signed under a scratch id with the two entitlements,
   was checked with `sandbox_check`.
   - Before any grant it was denied the folder.
