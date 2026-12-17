@@ -71,6 +71,7 @@
   "agentic_os.agent_gateway.mission_adapter",
   "agentic_os.agent_gateway.oauth",
   "agentic_os.agent_gateway.oauth_store",
+  "agentic_os.agent_gateway.principals",
   "agentic_os.agent_gateway.protocols",
   "agentic_os.agent_gateway.protocols.mcp",
   "agentic_os.agent_gateway.protocols.rest",
