@@ -467,6 +467,8 @@ unsigned app's tree digest and the provisioning profile (a Mac App Store profile
 `xcrun altool --validate-app` and `xcrun altool --upload-package --wait` with an App Store Connect API key (`--api-key`,
 `--api-issuer`, `--p8-file-path`). The key file is passed by path and never printed.
 
+**No quarantine attribute (error 91109).** The first upload failed processing because `Contents/embedded.provisionprofile` carried `com.apple.quarantine` (a browser-downloaded profile; macOS `cp` propagates it even with `-X`): App Store Connect refuses a package in which any file has it, so `sign-mas.sh` writes the profile with `cat`, clears the attribute from the whole copy (`xattr -drs`) before signing, and stops before `productbuild` if any file still carries it; `mas_bundle.py check --signed` reports it as `xattr.no_quarantine`.
+
 **Evidence (ad hoc, arm64, macOS 27.2, 2026-12-16).** `build-mas.sh --build-number 1` built the whole chain from the pinned
 toolchain in a clean environment: 8 Mach-O files (6 libraries, the sidecar, the launcher), all arm64, minimum OS 11.0 to 12.0 (none
 above `LSMinimumSystemVersion` 12.0); the frozen sidecar archive lists `agentic_os.projects_api` and the Store runtime hook and none
