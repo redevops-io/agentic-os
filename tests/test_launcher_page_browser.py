@@ -161,6 +161,17 @@ STUB = """
         return Promise.resolve(row.url);
       }
       case "linked_app_open": return Promise.resolve(null);
+      // the Mac App Store flavour's Folders view (only that build registers these commands)
+      case "folders_list": return Promise.resolve(JSON.stringify(fixture.folders));
+      case "folders_choose": {
+        if (fixture.chooseFails) return Promise.reject("macOS did not give access to that folder (error 1).");
+        fixture.folders.push({id: "00000000c0de", path: "/Users/example/Downloads/contracts", state: "ok"});
+        return Promise.resolve(1);
+      }
+      case "folders_remove": {
+        fixture.folders = fixture.folders.filter((f) => f.id !== args.id);
+        return Promise.resolve(null);
+      }
       case "about_info":
         if (mode === "missing") return Promise.reject("ABOUT_RECORD_MISSING: The build record (Licenses/about.json) is not part of this build.");
         if (mode === "malformed") return Promise.resolve("{not json");
@@ -181,13 +192,19 @@ LINKED = [
     {"id": "console", "label": "Operating console", "url": "http://192.0.2.10:8080", "default_url": "http://192.0.2.10:8080"},
     {"id": "revenue", "label": "Revenue", "url": "https://apps.example.invalid/revenue", "default_url": "http://192.0.2.10:8220"},
 ]
+# The folders the stub lists in the mas flavour: one readable, one whose bookmark no longer resolves, one with markup in its name.
+FOLDERS = [
+    {"id": "0123456789ab", "path": "/Users/example/Documents/Policies", "state": "ok"},
+    {"id": "abcdef012345", "path": "/Volumes/Archive/2025", "state": "unavailable"},
+    {"id": "fedcba987654", "path": "/Users/example/<img src=x onerror=window.__pwn=1>", "state": "ok"},
+]
 LINKED_STATUS = {
     "console": {"state": "up", "text": "Running."},
     "revenue": {"state": "down", "text": "Not reachable: <b>nothing</b> is listening there."},
 }
 
 
-def _stub(mode: str = "ok", record_override=None, flavour: str = "default") -> str:
+def _stub(mode: str = "ok", record_override=None, flavour: str = "default", choose_fails: bool = False) -> str:
     record = (FIXTURE / "about.json").read_text(encoding="utf-8")
     if record_override is not None:
         rec = json.loads(record)
@@ -195,7 +212,8 @@ def _stub(mode: str = "ok", record_override=None, flavour: str = "default") -> s
         record = json.dumps(rec)
     texts = {p.name: p.read_text(encoding="utf-8") for p in FIXTURE.iterdir() if p.name != "about.json"}
     return STUB % {"fixture": json.dumps({"mode": mode, "record": record, "texts": texts, "flavour": flavour,
-                                          "linked": json.loads(json.dumps(LINKED)), "linkedStatus": LINKED_STATUS})}
+                                          "linked": json.loads(json.dumps(LINKED)), "linkedStatus": LINKED_STATUS,
+                                          "folders": json.loads(json.dumps(FOLDERS)), "chooseFails": choose_fails})}
 
 
 @pytest.fixture(scope="module")
@@ -827,7 +845,7 @@ def _axe_source() -> str:
 
 @pytest.mark.parametrize("viewport", [(560, 640), (320, 640)], ids=["560x640", "narrow-320"])
 @pytest.mark.parametrize("scheme", ["light", "dark"])
-@pytest.mark.parametrize("state", ["main", "main-armed-waiting", "main-armed", "about", "about-viewer", "about-error", "about-states", "agents", "agents-connected", "apps", "mas-main", "mas-apps"])
+@pytest.mark.parametrize("state", ["main", "main-armed-waiting", "main-armed", "about", "about-viewer", "about-error", "about-states", "agents", "agents-connected", "apps", "mas-main", "mas-apps", "mas-folders"])
 def test_axe_has_no_violation_in_the_launcher_page(browser, viewport, scheme, state):
     axe_src = _axe_source()
     a = _Server(UI, {"Content-Security-Policy": CSP, "X-Content-Type-Options": NOSNIFF})
@@ -842,6 +860,9 @@ def test_axe_has_no_violation_in_the_launcher_page(browser, viewport, scheme, st
         if state == "mas-apps":
             page.click("#open-apps")
             _wait(page, "() => document.getElementById('linked-status').textContent === 'Checked.'")
+        elif state == "mas-folders":
+            page.click("#open-folders")
+            _wait(page, "() => document.querySelectorAll('#folders-list .folder-row').length === 3")
         elif state in ("main-armed", "main-armed-waiting"):
             page.click("#docker-purge")
             assert page.locator("#docker-purge").inner_text() == WAIT_LABEL
@@ -929,7 +950,8 @@ def test_the_default_flavour_still_shows_the_docker_controls_and_not_the_connect
     page.click("#open-apps")
     _wait(page, "() => !document.getElementById('view-apps').hidden")
     assert page.evaluate("document.getElementById('view-linked').hidden") is True
-    assert not [c for c in _calls(page) if c.startswith("linked_")]
+    assert page.evaluate("document.getElementById('open-folders').hidden") is True, "no Folders view outside the Mac App Store build"
+    assert not [c for c in _calls(page) if c.startswith("linked_") or c.startswith("folders_")]
     assert _viol(page) == [] and problems == []
     ctx.close()
 
@@ -977,5 +999,61 @@ def test_the_mas_apps_screen_lists_addresses_and_status_as_text_saves_and_opens_
     assert page.evaluate("document.activeElement.id") == "open-apps"
     assert all(u.startswith(a.base) or u.startswith("data:") for u in requested), "the page contacts no app itself"
     assert other.hits == []
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+def test_the_mas_folders_view_lists_paths_as_text_adds_through_the_panel_and_removes_by_id(browser, served):
+    ctx, page, problems, requested = _open(browser, served, _stub(flavour="mas"))
+    a, other = served
+    _wait(page, "() => !document.getElementById('open-folders').hidden")
+    page.evaluate("window.__calls.length = 0")
+    page.click("#open-folders")
+    _wait(page, "() => document.querySelectorAll('#folders-list .folder-row').length === 3")
+    assert _calls(page) == ["folders_list"]
+    assert page.evaluate("document.activeElement.id") == "folders-title"
+    assert page.input_value("#folder-path-0123456789ab") == "/Users/example/Documents/Policies"
+    assert page.get_attribute("#folder-path-0123456789ab", "readonly") is not None
+    rows = page.locator("#folders-list .folder-row")
+    assert rows.nth(0).locator(".folder-state").inner_text() == "Readable."
+    assert rows.nth(1).locator(".folder-state").inner_text().startswith("Not available")
+    # a path is a value, never markup, and never a link
+    assert page.input_value("#folder-path-fedcba987654") == "/Users/example/<img src=x onerror=window.__pwn=1>"
+    assert page.locator("#view-folders img").count() == 0 and page.locator("#view-folders a").count() == 0
+    assert page.evaluate("window.__pwn") is None
+
+    page.evaluate("window.__calls.length = 0")
+    page.click("#folders-choose")
+    _wait(page, "() => document.getElementById('folders-status').textContent === 'Added 1 folder.'")
+    assert _calls(page) == ["folders_choose", "folders_list"]
+    assert page.input_value("#folder-path-00000000c0de") == "/Users/example/Downloads/contracts"
+    assert page.evaluate("document.activeElement.id") == "folders-choose"
+
+    page.evaluate("window.__calls.length = 0")
+    page.click("button[aria-label='Remove access to /Volumes/Archive/2025']")
+    _wait(page, "() => document.getElementById('folders-status').textContent.startsWith('Removed access')")
+    calls = page.evaluate("window.__calls")
+    assert calls[0] == {"name": "folders_remove", "args": {"id": "abcdef012345"}}, "only the id is sent"
+    assert page.locator("#folder-path-abcdef012345").count() == 0
+
+    page.keyboard.press("Escape")
+    _wait(page, "() => document.getElementById('view-folders').hidden")
+    assert page.evaluate("document.activeElement.id") == "open-folders"
+    assert all(u.startswith(a.base) or u.startswith("data:") for u in requested)
+    assert other.hits == []
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+def test_a_refused_folder_is_said_in_an_alert_and_the_list_stays(browser, served):
+    ctx, page, problems, _ = _open(browser, served, _stub(flavour="mas", choose_fails=True))
+    _wait(page, "() => !document.getElementById('open-folders').hidden")
+    page.click("#open-folders")
+    _wait(page, "() => document.querySelectorAll('#folders-list .folder-row').length === 3")
+    page.click("#folders-choose")
+    _wait(page, "() => !document.getElementById('folders-error').hidden")
+    assert "did not give access" in page.inner_text("#folders-error")
+    assert page.locator("#folders-list .folder-row").count() == 3
+    assert page.evaluate("document.getElementById('folders-choose').disabled") is False
     assert _viol(page) == [] and problems == []
     ctx.close()

@@ -19,6 +19,9 @@
     "allow-linked-apps-list",
     "allow-linked-apps-set-url",
     "allow-linked-apps-status",
-    "allow-linked-app-open"
+    "allow-linked-app-open",
+    "allow-folders-list",
+    "allow-folders-choose",
+    "allow-folders-remove"
   ]
 }

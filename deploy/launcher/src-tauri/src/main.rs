@@ -19,6 +19,8 @@ compile_error!("the `mas` feature builds the Mac App Store flavour, which is mac
 
 mod about;
 mod capability;
+#[cfg(any(feature = "mas", test))]
+mod folder_grants;
 mod guard;
 mod launch;
 mod lifecycle;
@@ -95,7 +97,7 @@ fn run_wait(cmd: &mut Command) -> Result<String, String> {
 /// One-click: start the control plane natively from the frozen sidecar, authenticate it, and return its
 /// plain URL (no launch code). Nothing is opened here; `open_ui` mints a fresh launch code per open.
 #[tauri::command]
-async fn start_native(server: State<'_, Server>) -> Result<String, String> {
+async fn start_native(app: tauri::AppHandle, server: State<'_, Server>) -> Result<String, String> {
     let mut guard = server.lock();
     if let Some(running) = guard.as_mut() {
         if running.child.is_running() {
@@ -113,7 +115,15 @@ async fn start_native(server: State<'_, Server>) -> Result<String, String> {
     // The sidecar starts from an allowlisted environment, not the session's (src/sidecar_env.rs).
     let mut cmd = sidecar_env::command(sidecar());
     cmd.args(["serve", "--exit-on-stdin-eof"]);
-    let running = launch::start_sidecar(&mut cmd, launch::READY_TIMEOUT).map_err(|e| e.to_string())?;
+    // Mac App Store flavour: the same pipe also carries the folders the user granted in the Folders view (src/folder_grants.rs).
+    #[cfg(feature = "mas")]
+    cmd.arg("--folder-grants-on-stdin");
+    #[allow(unused_mut)]
+    let mut running = launch::start_sidecar(&mut cmd, launch::READY_TIMEOUT).map_err(|e| e.to_string())?;
+    #[cfg(feature = "mas")]
+    let _ = running.child.send_line(&app.state::<folder_grants::Grants>().record());
+    #[cfg(not(feature = "mas"))]
+    let _ = &app;
     let url = capability::plain_url(running.port, &running.base_path);
     *guard = Some(running);
     Ok(url)
@@ -685,6 +695,59 @@ async fn linked_app_open(app: tauri::AppHandle, id: String) -> Result<(), String
     open_with_launch_services(&app, url, false)
 }
 
+// ── Folders, Mac App Store flavour: the folders the user lets the sandboxed app read (src/folder_grants.rs) ──────
+// The launcher shows the system's open panel, keeps a security-scoped bookmark per folder in the container and holds the
+// access; the sidecar, which shares the launcher's sandbox, is told which folders those are on its stdin.
+
+/// Tell a running sidecar which folders are granted now (after a change; at start, start_native does it).
+#[cfg(feature = "mas")]
+fn notify_sidecar_of_folders(app: &tauri::AppHandle) {
+    let line = app.state::<folder_grants::Grants>().record();
+    if let Some(running) = app.state::<Server>().lock().as_mut() {
+        let _ = running.child.send_line(&line);
+    }
+}
+
+#[cfg(feature = "mas")]
+#[tauri::command]
+fn folders_list(app: tauri::AppHandle) -> String {
+    app.state::<folder_grants::Grants>().list_json()
+}
+
+/// Show the system's folder panel (AppKit, main thread) and keep what the user picks. Returns how many folders were added.
+#[cfg(feature = "mas")]
+#[tauri::command]
+async fn folders_choose(app: tauri::AppHandle) -> Result<usize, String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        let r = match objc2::MainThreadMarker::new() {
+            Some(mtm) => handle.state::<folder_grants::Grants>().choose(mtm),
+            None => Err("The folder panel could not be shown.".to_string()),
+        };
+        let _ = tx.send(r);
+    })
+    .map_err(|e| format!("The folder panel could not be shown: {e}"))?;
+    // The person may take as long as they like in the panel: wait off the async runtime.
+    let added = tauri::async_runtime::spawn_blocking(move || rx.recv())
+        .await
+        .map_err(|e| format!("The folder panel failed: {e}"))?
+        .map_err(|_| "The folder panel closed unexpectedly.".to_string())??;
+    if added > 0 {
+        notify_sidecar_of_folders(&app);
+    }
+    Ok(added)
+}
+
+/// Remove a folder: the launcher stops accessing it first, then the sidecar is told (it ends what it registered from it).
+#[cfg(feature = "mas")]
+#[tauri::command]
+fn folders_remove(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    app.state::<folder_grants::Grants>().remove(&id)?;
+    notify_sidecar_of_folders(&app);
+    Ok(())
+}
+
 /// The compiled Tauri context. A function (not inline in `main`) so the tests can inspect exactly
 /// what the build embedded: the configuration and the injected global API script.
 fn context() -> tauri::Context {
@@ -692,8 +755,16 @@ fn context() -> tauri::Context {
 }
 
 fn main() {
-    let app = tauri::Builder::default()
-        .manage(Server(Mutex::new(None)))
+    let builder = tauri::Builder::default().manage(Server(Mutex::new(None)));
+    // Mac App Store flavour: the granted folders are resolved and accessed again before the window can start the sidecar.
+    #[cfg(feature = "mas")]
+    let builder = builder.manage(folder_grants::Grants::default()).setup(|app| {
+        if let Ok(dir) = app.path().app_config_dir() {
+            app.state::<folder_grants::Grants>().init(&dir);
+        }
+        Ok(())
+    });
+    let app = builder
         .plugin(guard::plugin())
         // One list for both flavours: an entry marked `#[cfg(not(feature = "mas"))]` exists in the default flavour only,
         // one marked `#[cfg(feature = "mas")]` in the Mac App Store flavour only (tests/test_launcher_tauri_config.py).
@@ -725,6 +796,12 @@ fn main() {
             linked_apps_status,
             #[cfg(feature = "mas")]
             linked_app_open,
+            #[cfg(feature = "mas")]
+            folders_list,
+            #[cfg(feature = "mas")]
+            folders_choose,
+            #[cfg(feature = "mas")]
+            folders_remove,
             agents_list,
             agents_connect,
             agents_disconnect,
@@ -761,6 +838,15 @@ fn main() {
     }
 
     app.run(|app_handle, event| {
+        // Mac App Store flavour: a folder handed to the app by LaunchServices ("Open With", a drop on the Dock icon,
+        // `open -a`) comes with access for this process; keep it like a folder picked in the panel.
+        #[cfg(feature = "mas")]
+        if let tauri::RunEvent::Opened { urls } = &event {
+            let paths: Vec<std::path::PathBuf> = urls.iter().filter_map(|u| u.to_file_path().ok()).collect();
+            if app_handle.state::<folder_grants::Grants>().add_paths(&paths).0 > 0 {
+                notify_sidecar_of_folders(app_handle);
+            }
+        }
         // Quit (Cmd+Q, last window closed, tray/menu quit): never leave the control plane behind.
         if let tauri::RunEvent::Exit = event {
             app_handle.state::<Server>().stop();

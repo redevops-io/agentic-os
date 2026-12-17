@@ -59,6 +59,7 @@ def test_every_command_the_ui_invokes_is_registered_in_the_rust_handler():
     used = set(re.findall(r'(?:invoke|run)\(\s*"([a-z_]+)"', html))
     assert {"device_report", "start_native", "stop_native", "docker_available", "about_info", "about_text", "flavour"} <= used
     assert {"linked_apps_list", "linked_apps_set_url", "linked_apps_status", "linked_app_open"} <= used
+    assert {"folders_list", "folders_choose", "folders_remove"} <= used
     default, mas = _handler_commands("default"), _handler_commands("mas")
     assert used <= set(default) | set(mas), f"UI invokes unregistered commands: {used - set(default) - set(mas)}"
     rs_all = "\n".join(p.read_text(encoding="utf-8") for p in sorted((LAUNCHER / "src-tauri" / "src").glob("*.rs")))
@@ -249,9 +250,11 @@ def test_every_item_that_drives_docker_or_compose_is_compiled_out_of_the_mas_fla
     assert gated_region >= 20, gated_region                            # the Docker and Apps sections, item by item
     assert f"{NOT_MAS_CFG}\nuse std::collections::HashSet;" in rs      # used by apps_status only
     # and the mas-only code is gated the other way
-    for name in ("linked_apps_list", "linked_apps_set_url", "linked_apps_status", "linked_app_open", "open_with_launch_services", "linked_apps_dir"):
+    for name in ("linked_apps_list", "linked_apps_set_url", "linked_apps_status", "linked_app_open", "open_with_launch_services", "linked_apps_dir",
+                 "folders_list", "folders_choose", "folders_remove", "notify_sidecar_of_folders"):
         assert re.search(rf'#\[cfg\(feature = "mas"\)\]\n(?:#\[tauri::command\]\n)?(?:async )?fn {name}\b', rs), name
     assert '#[cfg(any(feature = "mas", test))]\nmod linked_apps;' in rs
+    assert '#[cfg(any(feature = "mas", test))]\nmod folder_grants;' in rs
     assert '#[cfg(all(feature = "mas", not(target_os = "macos")))]\ncompile_error!' in rs
 
 
@@ -277,15 +280,36 @@ def test_the_mas_opener_writes_no_file_and_spawns_no_process():
 
 def test_the_mas_dependencies_are_optional_macos_only_and_add_no_plugin():
     cargo = (SRC / "Cargo.toml").read_text(encoding="utf-8")
-    assert 'mas = ["dep:block2", "dep:objc2-foundation", "dep:objc2-app-kit"]' in cargo
+    assert 'mas = ["dep:block2", "dep:objc2", "dep:objc2-foundation", "dep:objc2-app-kit"]' in cargo
     mac = cargo.split("[target.'cfg(target_os = \"macos\")'.dependencies]")[1].split("\n[")[0]
-    for crate in ("block2", "objc2-foundation", "objc2-app-kit"):
+    for crate in ("block2", "objc2", "objc2-foundation", "objc2-app-kit"):
         assert re.search(rf"^{crate} = {{ version = \"[0-9.]+\", optional = true", mac, re.M), crate
     assert mac.count("default-features = false") == 2
     lock = (SRC / "Cargo.lock").read_text(encoding="utf-8")
-    for crate in ("block2", "objc2-foundation", "objc2-app-kit"):
+    for crate in ("block2", "objc2", "objc2-foundation", "objc2-app-kit"):
         assert f'name = "{crate}"' in lock, f"{crate} must already be in the resolved tree"
     assert "objc2-uniform-type-identifiers" not in lock
+
+
+def test_the_mas_folders_view_uses_the_system_panel_a_bookmark_and_the_tether_pipe_only():
+    """docs/release/MAC_APP_STORE.md section 12: the launcher holds the access (security-scoped bookmark, resolved and accessed at
+    every start); the sidecar is told which folders on its stdin and never gets a bookmark, a file or an environment variable."""
+    fg = (SRC / "src" / "folder_grants.rs").read_text(encoding="utf-8").split("#[cfg(test)]")[0]      # the code, without either test module
+    native = fg.split("mod native {")[1]
+    assert "NSOpenPanel::openPanel(mtm)" in native and "setCanChooseFiles(false)" in native and "setCanChooseDirectories(true)" in native
+    assert "NSURLBookmarkCreationOptions::WithSecurityScope | NSURLBookmarkCreationOptions::SecurityScopeAllowOnlyReadAccess" in native
+    assert "NSURLBookmarkResolutionOptions::WithSecurityScope" in native and "startAccessingSecurityScopedResource" in native
+    assert "stopAccessingSecurityScopedResource" in native.split("impl Drop for Held")[1].split("\n    }\n")[0]
+    assert "Command" not in fg and "std::env" not in fg and "set_var" not in fg
+    assert '#[cfg(feature = "mas")]\npub use native::Grants;' in fg and '#[cfg(feature = "mas")]\nmod native {' in fg
+    rs = MAIN_RS.read_text(encoding="utf-8")
+    assert rs.count('"--folder-grants-on-stdin"') == 1
+    assert '#[cfg(feature = "mas")]\n    cmd.arg("--folder-grants-on-stdin");' in rs
+    assert '#[cfg(feature = "mas")]\n    let _ = running.child.send_line(&app.state::<folder_grants::Grants>().record());' in rs
+    assert '#[cfg(feature = "mas")]\n        if let tauri::RunEvent::Opened { urls } = &event {' in rs
+    assert "send_line" not in rs.replace("running.child.send_line", "")
+    lifecycle = (SRC / "src" / "lifecycle.rs").read_text(encoding="utf-8")
+    assert '#[cfg(any(feature = "mas", test))]\n    pub fn send_line' in lifecycle
 
 
 def test_the_mas_config_overlay_builds_the_mas_feature_under_its_own_identifier_and_changes_no_security_setting():

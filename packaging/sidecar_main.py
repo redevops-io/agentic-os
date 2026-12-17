@@ -2,10 +2,12 @@
 
 One self-contained binary the Tauri launcher spawns — no system Python, no Git, no Docker.
 Commands (fail closed: anything else prints the usage on stderr and exits 2 WITHOUT starting anything):
-    serve [--exit-on-stdin-eof]
+    serve [--exit-on-stdin-eof [--folder-grants-on-stdin]]
                the Projects control plane (UI + API) on 127.0.0.1:8787
                `--exit-on-stdin-eof`: shut down cleanly when stdin reaches EOF (the launcher
                keeps the write end of that pipe open for as long as it lives)
+               `--folder-grants-on-stdin` (Mac App Store launcher only): the lines on that pipe report the folders the user
+               granted in the launcher (agentic_os/desktop_folder_grants.py)
     bootstrap  device-readiness / one-click install brain (posture + LLM + install)
     records adopt-checkpoint [--confirm SHA256 --by NAME]
                operator recovery for an approval ledger that has no checkpoint (docs/APPROVAL_STORE_RECOVERY.md): shows what would
@@ -48,30 +50,38 @@ def _utf8_stdio() -> None:
             pass  # no stream (windowed build) or not a TextIOWrapper
 
 
-def _watch_stdin() -> None:
+def _watch_stdin(folder_grants: bool = False) -> None:
     """Lifetime tether (launcher -> sidecar): block on stdin and, at EOF, ask uvicorn to shut down.
 
     The launcher keeps the write end of our stdin pipe open for as long as it lives, so EOF means the
     launcher closed it (Stop / quit) OR died (crash, SIGKILL). Shutting down through uvicorn's own
     signal path is a graceful stop, which lets the PyInstaller bootloader delete its `_MEI*` temp dir;
     a hard kill of the bootloader would leave the Python child serving and the temp dir behind.
-    Bytes read before EOF are discarded. (SECURITY-HANDSHAKE SEAM: a per-launch secret could arrive
-    as the first bytes of this stream.)
+    Bytes read before EOF are discarded, except with `--folder-grants-on-stdin` (the Mac App Store launcher): then
+    each line is a record of the folders the user granted (agentic_os/desktop_folder_grants.py). This pipe is the
+    only channel for them: no other process holds its write end.
     """
     try:
-        while os.read(0, 4096):
-            pass
+        if folder_grants:
+            from agentic_os.desktop_folder_grants import read_records
+            read_records(lambda n: os.read(0, n))
+        else:
+            while os.read(0, 4096):
+                pass
     except OSError:
         pass  # a broken pipe is EOF as well
-    # uvicorn installed handlers for these in the main thread; raise_signal trips them from here.
-    signal.raise_signal(signal.SIGBREAK if sys.platform == "win32" else signal.SIGTERM)
+    finally:
+        # uvicorn installed handlers for these in the main thread; raise_signal trips them from here.
+        signal.raise_signal(signal.SIGBREAK if sys.platform == "win32" else signal.SIGTERM)
 
 
 USAGE = """usage: redevops-sidecar <command> [options]
 
 commands:
-  serve [--exit-on-stdin-eof]   run the Projects control plane (UI + API) on 127.0.0.1
-                                (--exit-on-stdin-eof: stop cleanly when standard input reaches end of file)
+  serve [--exit-on-stdin-eof [--folder-grants-on-stdin]]
+                                run the Projects control plane (UI + API) on 127.0.0.1
+                                (--exit-on-stdin-eof: stop cleanly when standard input reaches end of file;
+                                --folder-grants-on-stdin: also read the granted-folder records sent on it)
   bootstrap                     print the device-readiness report (exit 0 = verified)
   agent connect|list|disconnect|status
                                 connect an external agent (Claude Desktop, Gemini CLI, a local model) to this installation with
@@ -87,7 +97,7 @@ commands:
 Any other command or option prints this text on standard error and exits 2; nothing is started.
 """
 HELP_FLAGS = ("-h", "--help")
-SERVE_FLAGS = ("--exit-on-stdin-eof",)
+SERVE_FLAGS = ("--exit-on-stdin-eof", "--folder-grants-on-stdin")
 
 
 def parse_args(argv):
@@ -122,6 +132,8 @@ def parse_args(argv):
         return "error", ()
     if any(a in HELP_FLAGS for a in rest):
         return "help", ()
+    if "--folder-grants-on-stdin" in rest and "--exit-on-stdin-eof" not in rest:
+        return "error", ()          # grant records travel on the tether's pipe: without the tether there is nothing to read them from
     return cmd, tuple(rest)
 
 
@@ -166,7 +178,7 @@ def main(argv=None) -> int:
         runpy.run_module("agentic_os.mission.bootstrap", run_name="__main__")
         return 0
     if "--exit-on-stdin-eof" in flags:
-        threading.Thread(target=_watch_stdin, name="launcher-tether", daemon=True).start()
+        threading.Thread(target=_watch_stdin, args=("--folder-grants-on-stdin" in flags,), name="launcher-tether", daemon=True).start()
     from agentic_os.projects_entry import main as serve   # a bad PROJECTS_DRILLDOWN_* configuration: one stderr line, exit 1, no traceback
     return serve()
 

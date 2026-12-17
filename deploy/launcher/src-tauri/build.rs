@@ -35,12 +35,15 @@ const DEFAULT_ONLY_COMMANDS: &[&str] = &[
     "apply_selected_apps",
 ];
 
-/// The connected-client Apps view: compiled into the mas flavour only.
+/// The connected-client Apps view and the Folders view (folders the user lets the sandboxed app read): the mas flavour only.
 const MAS_ONLY_COMMANDS: &[&str] = &[
     "linked_apps_list",
     "linked_apps_set_url",
     "linked_apps_status",
     "linked_app_open",
+    "folders_list",
+    "folders_choose",
+    "folders_remove",
 ];
 
 fn main() {
