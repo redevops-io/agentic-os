@@ -46,8 +46,8 @@ def _titles(today):
 def test_parse_due_relative_and_weekday(clock):
     now = clock.t
     assert parse_due("call john in 3 days", now) == now + 3 * DAY
-    assert parse_due("tomorrow", now) == now - (now % DAY) + DAY + 9 * 3600
-    tue = parse_due("call John Tuesday", now)
+    assert parse_due("tomorrow", now, "UTC") == now - (now % DAY) + DAY + 9 * 3600
+    tue = parse_due("call John Tuesday", now, "UTC")
     assert tue > now and time.gmtime(tue).tm_wday == 1 and time.gmtime(tue).tm_hour == 9
     assert parse_due("call John", now) is None
 

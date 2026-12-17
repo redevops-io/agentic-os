@@ -30,6 +30,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
+from agentic_os import local_time
 from agentic_os.overlays import Principal
 
 STATES = ("needs_action", "waiting", "scheduled", "running", "verified", "failed", "dismissed")
@@ -94,9 +95,10 @@ def _nothing_summary(priorities: Optional[dict]) -> str:
     return "Nothing needs you" if state.get("state", "ok") == "ok" else (state.get("cannot_tell") or "I cannot tell right now what needs you")
 
 
-def _headline(n: int, priorities: Optional[dict], captures: Optional[dict] = None) -> str:
+def _headline(n: int, priorities: Optional[dict], captures: Optional[dict] = None, scheduled: int = 0) -> str:
     """"Nothing needs you" only when the sources answered and nothing waits; if the approvals could not be read, say so. The saved notes and
-    reminders are a source too: while they cannot be read, or are still being read, there is no all-clear."""
+    reminders are a source too: while they cannot be read, or are still being read, there is no all-clear. ``scheduled`` reminders (set, not
+    done, not yet due) are said with the all-clear, so that a reminder the person just set is not read as gone."""
     state = ((priorities or {}).get("pending") or {})
     notes = (captures or {}).get("cannot_tell", "") if (captures or {}).get("state") in ("unavailable", "loading") else ""
     if n:
@@ -107,6 +109,8 @@ def _headline(n: int, priorities: Optional[dict], captures: Optional[dict] = Non
         return (state.get("cannot_tell") or "I cannot tell right now what needs you") + "." + (f" {notes}" if notes else "")
     if notes:
         return notes
+    if scheduled:
+        return f"Nothing needs you right now. {scheduled} reminder{'s are' if scheduled != 1 else ' is'} set for later."
     return "Nothing needs you right now."
 
 
@@ -212,6 +216,7 @@ class _Reminder:
     snoozed_until: float = 0.0
     owner: str = "You"
     category: str = ""
+    tz: str = ""                 # the label of the zone its time was read in (agentic_os.local_time): shown in that zone
     events: List[dict] = field(default_factory=list)
 
 
@@ -373,7 +378,7 @@ class Today:
         if c.phase == "unknown":      # approved and submitted, outcome unconfirmed: not done, not failed
             return "waiting", c.failure, False
         if c.snoozed_until > now:
-            return "scheduled", f"Snoozed until {time.strftime('%a %H:%M', time.gmtime(c.snoozed_until))} UTC.", False
+            return "scheduled", f"Snoozed until {local_time.zone_from_label(None).describe(c.snoozed_until, with_date=False)}.", False
         if c.phase == "sent":
             if now >= c.follow_up_at:
                 return "needs_action", "No response yet — time to follow up.", True
@@ -482,6 +487,7 @@ class Today:
             items += project_attention(attention, tenant=self.tenant, project=self.project, now=now)
             items += [self._view(c, i, now) for i, c in self._cases.items() if c.surfaced]
             items += [self._reminder_view(r, i, now) for i, r in self._reminders.items()]
+            scheduled = sum(1 for r in self._reminders.values() if not r.done and (r.snoozed_until > now or now < r.due))
             merged = merge_items(items)
             counts = {s: 0 for s in STATES}
             for it in merged:
@@ -491,7 +497,7 @@ class Today:
             return {"project_id": self.project, "generated_at": now, **({"pending": said} if said else {}),
                     "basis": "sample" if self.sample_cases else (priorities or {}).get("basis", "live"),
                     "simulated_actions": self.sample_cases,
-                    "headline": _headline(n, priorities, captures),
+                    "headline": _headline(n, priorities, captures, scheduled),
                     **({"captures": captures} if captures is not None else {}),
                     "counts": counts, "items": merged,
                     "handled_automatically": (priorities or {}).get("handled_automatically", 0),
@@ -679,12 +685,12 @@ class Today:
             self._log(c, "evidence", "Added your note as evidence")
             return {"item_id": item_id, "title": c.title, "state": self._state(c, self.clock())[0]}
 
-    def add_reminder(self, *, capture_id: str, text: str, due: float) -> dict:
+    def add_reminder(self, *, capture_id: str, text: str, due: float, tz: Optional[str] = None) -> dict:
         with self._lock:
             now = self.clock()
             rid = stable_id(self.tenant, self.project, "reminder:" + capture_id)
             if rid not in self._reminders:
-                r = _Reminder(text=text, due=due, capture_id=capture_id, created=now)
+                r = _Reminder(text=text, due=due, capture_id=capture_id, created=now, tz=tz or "")
                 r.events.append({"at": now, "kind": "created", "text": "Reminder set from your note"})
                 self._reminders[rid] = r
             return {"item_id": rid, "due": due}
@@ -695,13 +701,14 @@ class Today:
         elif r.snoozed_until > now:
             state, reason = "scheduled", "Snoozed."
         elif now < r.due:
-            state, reason = "scheduled", f"Reminder for {time.strftime('%a %d %b %H:%M', time.gmtime(r.due))} UTC."
+            state, reason = "scheduled", f"Reminder for {local_time.zone_from_label(r.tz).describe(r.due)}."
         else:
             state, reason = "needs_action", "Your reminder is due."
         it = _item(tenant=self.tenant, project=self.project, key="reminder:" + r.capture_id, dedupe="reminder" + _norm(r.text),
                    title=f"Reminder: {r.text}", reason=reason, state=state, score=0.6, label="Mark done",
                    executable=False, source_refs=["capture:" + r.capture_id], confidence=None, now=now,
-                   kind="reminder", deadline=r.due, owner=r.owner, simulated=True, observed_at=r.created,
+                   # the person's own note: nothing about it is simulated, and it comes from them, not from a connected product
+                   kind="reminder", deadline=r.due, owner=r.owner, simulated=False, origin="you", observed_at=r.created,
                    category=r.category, epoch=int(max(r.snoozed_until, r.due)),
                    evidence_refs=["capture:" + r.capture_id])
         it["id"] = item_id
@@ -722,12 +729,25 @@ class Today:
             self._log(c, "snoozed", f"Snoozed for {int(seconds // 60)} minutes")
             return self.item(item_id)
 
-    def dismiss(self, item_id: str) -> dict:
+    def dismiss(self, item_id: str, *, actor: Optional[str] = None, keep: bool = True) -> dict:
+        """``actor`` is who the server authenticated for this call: the saved note's history names them (a reminder marked done).
+        ``keep=False`` (a batch, which holds this Today's lock and can be undone) changes the reminder in this ledger only."""
+        with self._lock:
+            r = self._reminders.get(item_id)
+            capture_id = r.capture_id if keep and r is not None and not r.done else None
+        if capture_id is not None:
+            # A reminder marked done is put away in the saved notes FIRST, so that it does not come back after a restart; if that cannot be
+            # saved, it stays not done and the error says so (CaptureStoreError, 503). The intake takes its own lock and then this Today's, so
+            # it is called with this Today's lock released.
+            intake = self._intake
+            if intake is not None:
+                intake.mark_done(capture_id, actor=actor)
         with self._lock:
             r = self._reminders.get(item_id)
             if r is not None:
-                r.done = True
-                r.events.append({"at": self.clock(), "kind": "done", "text": "Marked done"})
+                if not r.done:
+                    r.done = True
+                    r.events.append({"at": self.clock(), "kind": "done", "text": "Marked done"})
                 return self.item(item_id)
             c = self._case(item_id)
             if c.phase in ("sent", "outcome"):
@@ -784,7 +804,7 @@ class Today:
                     if action == "snooze":
                         self.snooze(iid, seconds=seconds)
                     elif action == "dismiss":
-                        self.dismiss(iid)
+                        self.dismiss(iid, keep=False)          # under this lock: never through the intake (its lock comes first)
                     elif action == "assign":
                         obj.owner = label
                     else:
