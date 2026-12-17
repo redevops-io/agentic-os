@@ -433,15 +433,20 @@ def _secure(real: str) -> None:
     """The state file and its directory must be this user's and closed to everyone else (no group / other bits: directory 0700, file
     0600). Anything else is refused (``refund_state_insecure``). Nothing here ever changes a mode or an owner: refund state lives in a
     directory of its own, which :func:`initialise_refund_state` creates 0700; an existing shared directory is refused, never altered."""
-    uid = os.getuid() if hasattr(os, "getuid") else None
     for p in (os.path.dirname(real), real):
-        st = os.stat(p)
-        if uid is not None and st.st_uid != uid:
-            raise FinancialActionRefused("refund_state_insecure", f"{p} is owned by another user")
-        if stat.S_IMODE(st.st_mode) & 0o077:
-            raise FinancialActionRefused("refund_state_insecure",
-                                         f"{p} is open to other users (mode {stat.S_IMODE(st.st_mode):o}): refund state needs a directory of its "
-                                         "own (0700) and a 0600 file; give it a new directory (it is never changed here)")
+        _check_private(p)
+
+
+def _check_private(p: str) -> None:
+    """``p`` is this user's and has no group / other bits; otherwise ``refund_state_insecure``. Never changes anything."""
+    uid = os.getuid() if hasattr(os, "getuid") else None
+    st = os.stat(p)
+    if uid is not None and st.st_uid != uid:
+        raise FinancialActionRefused("refund_state_insecure", f"{p} is owned by another user")
+    if stat.S_IMODE(st.st_mode) & 0o077:
+        raise FinancialActionRefused("refund_state_insecure",
+                                     f"{p} is open to other users (mode {stat.S_IMODE(st.st_mode):o}): refund state needs a directory of its "
+                                     "own (0700) and a 0600 file; give it a new directory (it is never changed here)")
 
 
 def _existing(path: str) -> str:
@@ -475,13 +480,20 @@ def initialise_refund_state(env: Optional[Mapping[str, str]] = None, *, path: st
                 os.mkdir(p, 0o700)              # only directories created here, 0700; an existing one is never changed
             except FileExistsError:             # another process of the same deployment step created it first: checked below
                 pass
-        real = os.path.realpath(path)
+        rdir = os.path.realpath(os.path.dirname(os.path.abspath(path)))
+        _check_private(rdir)                    # the directory is checked BEFORE anything is created in it: no stray file in a shared one
+        cand = os.path.join(rdir, os.path.basename(path))
         created = False
-        try:
-            os.close(os.open(real, os.O_CREAT | os.O_RDWR | os.O_EXCL, 0o600))
+        try:                                    # never through a link: a dangling link's target is never created
+            os.close(os.open(cand, os.O_CREAT | os.O_RDWR | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600))
             created = True
         except FileExistsError:
             pass
+        real = os.path.realpath(cand)
+        if not os.path.isfile(real):
+            raise FinancialActionRefused("refund_state_insecure",
+                                         f"{cand} exists and is not a regular file (a dangling link, a directory or a device): refund state is never "
+                                         "created through it")
         _secure(real)
         if not created and os.path.getsize(real) > 0 and not _is_refund_state(real):
             raise FinancialActionRefused("refund_state_foreign",
@@ -818,13 +830,14 @@ class FinancialActionLedger:
             "UPDATE financial_actions SET attempt_at = ?, lease_until = ?, version = version + 1, updated = ? WHERE key = ? AND lease_owner = ? "
             "AND state IN ('reserved', 'pending', 'unknown')", (now, now + lease_s, now, key, owner)).rowcount))
 
-    def settle(self, key: str, receipt: FinancialReceipt, *, owner: str, now: float) -> bool:
+    def settle(self, key: str, receipt: FinancialReceipt, *, owner: str, now: float, sent_at: Optional[float] = None) -> bool:
         """Write the action's outcome and give the lease back, only while ``owner`` holds it and the action is unresolved. False when the
-        lease was lost (taken over) or the action is already terminal: nothing is written."""
+        lease was lost (taken over) or the action is already terminal: nothing is written. ``sent_at`` (when a send's answer or exception
+        came back) becomes the attempt time, so the minimum age before a retry counts from the END of a slow send, not its start."""
         return bool(self._tx(lambda c: c.execute(
-            "UPDATE financial_actions SET state = ?, receipt = ?, lease_owner = NULL, lease_until = NULL, version = version + 1, updated = ? "
-            "WHERE key = ? AND lease_owner = ? AND state IN ('reserved', 'pending', 'unknown')",
-            (receipt.outcome.value, _json.dumps(receipt.to_dict(), default=str), now, key, owner)).rowcount))
+            "UPDATE financial_actions SET state = ?, receipt = ?, attempt_at = COALESCE(?, attempt_at), lease_owner = NULL, lease_until = NULL, "
+            "version = version + 1, updated = ? WHERE key = ? AND lease_owner = ? AND state IN ('reserved', 'pending', 'unknown')",
+            (receipt.outcome.value, _json.dumps(receipt.to_dict(), default=str), sent_at, now, key, owner)).rowcount))
 
     def release(self, key: str, *, owner: str, now: float) -> bool:
         """Give the lease back without changing the action."""
@@ -1228,14 +1241,14 @@ class FinancialActions:
         except Exception:  # noqa: BLE001
             return False
 
-    def _finish(self, key: str, rc: FinancialReceipt, owner: str) -> FinancialReceipt:
+    def _finish(self, key: str, rc: FinancialReceipt, owner: str, sent_at: Optional[float] = None) -> FinancialReceipt:
         """Write the outcome under the lease. A NOT_APPLIED that closes the action also retires the key at the adapter. A ledger write that
         fails or loses the lease after a send is NEVER raised and never a refusal: the receipt becomes UNKNOWN (the action stays reserved,
         and its lease runs out into the supervisor's queue)."""
         if rc.outcome is FinancialOutcome.NOT_APPLIED:
             rc = replace(rc, resolution=dict(rc.resolution, pin_retired=self._retire_pin(key, rc.reason)))
         try:
-            ok = self._require_ledger().settle(key, rc, owner=owner, now=self._clock())
+            ok = self._require_ledger().settle(key, rc, owner=owner, now=self._clock(), sent_at=sent_at)
         except Exception as e:  # noqa: BLE001
             ok, why = False, f"ledger_write_failed:{type(e).__name__}"
             try:                                   # give the lease back so the supervisor's queue gets the action now, not after LEASE_S
@@ -1334,10 +1347,12 @@ class FinancialActions:
         try:
             res = self._adapter.execute(REFUND_CAPABILITY, request.to_adapter_request(), envelope)
         except Exception as e:  # noqa: BLE001 - bytes may have left: never a clean refusal
+            sent_at = self._clock()
             rc = FinancialReceipt(request=request, outcome=FinancialOutcome.UNKNOWN, reason="adapter_raised", provider=self.provider,
                                   error=f"outcome_unknown: the adapter raised {type(e).__name__}", verification=VerificationState.UNKNOWN)
-            return self._finish(request.idempotency_key, rc, owner)
-        return self._finish(request.idempotency_key, self._verify(self._classify(request, res, "provider")), owner)
+            return self._finish(request.idempotency_key, rc, owner, sent_at=sent_at)
+        sent_at = self._clock()                 # when the send's answer came back (before the read-back)
+        return self._finish(request.idempotency_key, self._verify(self._classify(request, res, "provider")), owner, sent_at=sent_at)
 
     # -- the ask --
     def request_reconciliation(self, receipt: Any, *, requested_by: str) -> Optional[ReconciliationRequest]:
@@ -1407,8 +1422,8 @@ class FinancialActions:
         data = dict(data) if isinstance(data, Mapping) else {}
         return str(data.get("verdict") or "inconclusive"), res
 
-    def _still(self, key: str, current: FinancialReceipt, reason: str, owner: str) -> FinancialReceipt:
-        return self._finish(key, replace(current, reason=reason), owner)
+    def _still(self, key: str, current: FinancialReceipt, reason: str, owner: str, sent_at: Optional[float] = None) -> FinancialReceipt:
+        return self._finish(key, replace(current, reason=reason), owner, sent_at=sent_at)
 
     def observe(self, receipt: Any, *, trigger: Any) -> FinancialReceipt:
         """Read-only at the provider (probe, GET only), under the action's lease. A found refund gives its outcome; anything else leaves the
@@ -1466,10 +1481,11 @@ class FinancialActions:
         try:
             out = self._adapter.execute(REFUND_CAPABILITY, {**req.to_adapter_request(), "probe_token": token}, envelope)
         except Exception as e:  # noqa: BLE001
-            return self._still(key, cur, f"retry_raised:{type(e).__name__}", owner)
+            return self._still(key, cur, f"retry_raised:{type(e).__name__}", owner, sent_at=self._clock())
+        sent_at = self._clock()
         rc = self._classify(req, out, "probe_retry")
         self._emit("FinancialReconciliationRetried", rc, trigger=t.kind, actor=t.actor)
-        return self._finish(key, self._verify(rc), owner)
+        return self._finish(key, self._verify(rc), owner, sent_at=sent_at)
 
     def reverify(self, receipt: Any, *, trigger: Any) -> FinancialReceipt:
         """Re-read an APPLIED refund whose read-back did not verify (a HELD receipt) and record the verification. Read-only at the provider.

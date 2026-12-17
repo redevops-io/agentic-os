@@ -923,6 +923,144 @@ def test_MB_the_registry_never_lets_a_polar_refund_through():
     assert AdapterRegistry().register(HardenedRefundDouble("stripe")).get("stripe").__class__ is HardenedRefundDouble
 
 
+
+# ── review 3 (W-1 and LOW a/b/c) ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def test_W1_release_never_clears_another_steps_lease(tmp_path):
+    led = FinancialActionLedger.create(str(tmp_path / "l.sqlite3"))
+    k = req().idempotency_key
+    _claim(led, req(), owner="slow", now=1000.0)
+    led.acquire(k, owner="other", now=1400.0, lease_s=300.0)              # the slow step's lease ran out; another step took it
+    assert led.release(k, owner="slow", now=1401.0) is False
+    row = led.get(k)
+    assert row["lease_owner"] == "other" and row["lease_until"] == 1700.0
+    assert led.release(k, owner="other", now=1402.0) is True and led.get(k)["lease_owner"] is None
+
+
+def test_W1_a_failed_step_never_clears_the_lease_another_step_took(tmp_path, monkeypatch):
+    clock = {"t": 10_000.0}
+    ad, fa, appr, path = setup(tmp_path, outcome="drop_before", clock=lambda: clock["t"])
+    r = req()
+
+    def slow_send(_request):                                              # the send outlives the lease; a supervisor step takes it over
+        clock["t"] += F.LEASE_S + 60
+        F.shared_action_ledger(path=path).acquire(r.idempotency_key, owner="supervisor-step", now=clock["t"], lease_s=F.LEASE_S)
+    ad.on_post = slow_send
+
+    def locked(*a, **k):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(fa._ledger, "settle", locked)
+    rc = run(fa, appr, r)
+    assert rc.outcome is FinancialOutcome.UNKNOWN and rc.reason.startswith("ledger_write_failed")
+    row = F.shared_action_ledger(path=path).get(r.idempotency_key)
+    assert row["lease_owner"] == "supervisor-step" and row["lease_until"] == clock["t"] + F.LEASE_S
+
+
+class _OtherRefunds:
+    """A provider not on the hardened allow-list that advertises a refund capability the kernel does not even know by name."""
+
+    def __init__(self, provider="acme", caps=("billing.refund.void", "crm.note.add"), raises=False):
+        self.provider, self._caps, self._raises, self.calls = provider, caps, raises, []
+
+    def capabilities(self):
+        if self._raises:
+            raise RuntimeError("capabilities unavailable")
+        from tests._fake_hardened_refund import Cap
+        return tuple(Cap(n) for n in self._caps)
+
+    def execute(self, capability, request, envelope):
+        self.calls.append(capability)
+        return F_Result(True, "x")
+
+    def _do_execute(self, capability, request, envelope):
+        self.calls.append("_do_execute:" + capability)
+        return F_Result(True, "x")
+
+
+def F_Result(ok, pid):
+    from tests._fake_hardened_refund import Result
+    return Result(ok, pid)
+
+
+def test_LOWa_the_registry_is_default_deny_for_refunds():
+    from agentic_os.integrations.execution import AdapterRegistry, RefundRefusingAdapter
+    ad = _OtherRefunds()
+    got = AdapterRegistry().register(ad).get("acme")
+    assert isinstance(got, RefundRefusingAdapter)
+    for cap in ("billing.refund.void", "billing.refund.execute", "billing.refund.probe"):
+        res = got.execute(cap, {"amount": 1}, ENV)
+        assert res.ok is False and res.data["reason"] == "provider_not_hardened"
+    assert ad.calls == []
+    assert [c.name for c in got.capabilities()] == ["crm.note.add"]
+    assert got.execute("crm.note.add", {}, ENV).ok and ad.calls == ["crm.note.add"]
+    unreadable = _OtherRefunds("opaque", raises=True)                      # capabilities that cannot be read count as money-moving
+    assert isinstance(AdapterRegistry().register(unreadable).get("opaque"), RefundRefusingAdapter)
+    plain = _OtherRefunds("notes", caps=("crm.note.add",))                # no refund capability: registered as it is
+    assert AdapterRegistry().register(plain).get("notes") is plain
+
+
+def test_LOWa_the_wrapper_and_the_constructor_leave_no_way_around_it():
+    from agentic_os.integrations.execution import AdapterRegistry, RefundRefusingAdapter
+    ad = _OtherRefunds()
+    polar = HardenedRefundDouble("polar")
+    reg = AdapterRegistry(_by_provider={"acme": ad, "polar": polar})       # handed to the constructor, not register()
+    for name in ("acme", "polar"):
+        got = reg.get(name)
+        assert isinstance(got, RefundRefusingAdapter)
+        with pytest.raises(AttributeError):
+            got._do_execute                                                # the wrapped adapter's internals are not reachable
+        with pytest.raises(AttributeError):
+            got._pins
+    assert reg.get("acme").execute("billing.refund.void", {}, ENV).data["reason"] == "provider_not_hardened"
+    assert ad.calls == [] and polar.calls == []
+
+
+def test_LOWb_a_shared_directory_is_refused_before_anything_is_created_in_it(tmp_path):
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    os.chmod(shared, 0o777)
+    try:
+        with pytest.raises(FinancialActionRefused) as e:
+            F.initialise_refund_state(path=str(shared / "refund_pins.sqlite3"))
+        assert e.value.reason == "refund_state_insecure"
+        assert os.listdir(shared) == [] and stat.S_IMODE(os.stat(shared).st_mode) == 0o777       # no stray file, nothing changed
+    finally:
+        os.chmod(shared, 0o700)
+
+
+def test_LOWb_a_dangling_link_is_refused_and_its_target_never_created(tmp_path):
+    d = tmp_path / "state"
+    d.mkdir(mode=0o700)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir(mode=0o700)
+    target = elsewhere / "planted.sqlite3"
+    os.symlink(str(target), str(d / "refund_pins.sqlite3"))
+    with pytest.raises(FinancialActionRefused) as e:
+        F.initialise_refund_state(path=str(d / "refund_pins.sqlite3"))
+    assert e.value.reason == "refund_state_insecure" and "not a regular file" in e.value.detail
+    assert not os.path.lexists(str(target)) and os.listdir(elsewhere) == []
+
+
+def test_LOWc_the_attempt_time_is_when_a_slow_send_finished(tmp_path):
+    clock = {"t": 10_000.0}
+    ad, fa, appr, path = setup(tmp_path, outcome="drop_before", clock=lambda: clock["t"], retry_min_age_s=30.0)
+    start = clock["t"]
+
+    def slow(_request):
+        clock["t"] += 120.0                                               # the send takes two minutes
+    ad.on_post = slow
+    rc = run(fa, appr, req())
+    led = F.shared_action_ledger(path=path)
+    assert led.get(rc.idempotency_key)["attempt_at"] == start + 120.0
+    ad.on_post = None
+    clock["t"] += 10                                                      # 130 s after the claim, only 10 s after the send ended
+    assert fa.reconcile(rc, ENV, trigger=SUPERVISOR).reason == "attempt_too_recent" and len(ad.posts) == 1
+    clock["t"] += 30
+    ad.on_post = slow
+    fa.reconcile(rc, ENV, trigger=SUPERVISOR)                             # a retry is sent; it is slow as well
+    assert len(ad.posts) == 2 and led.get(rc.idempotency_key)["attempt_at"] == clock["t"]
+
+
 def test_F2_a_lost_lease_cannot_write(tmp_path):
     led = FinancialActionLedger.create(str(tmp_path / "l.sqlite3"))
     _claim(led, req(), owner="slow", now=1000.0)

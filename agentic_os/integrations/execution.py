@@ -44,11 +44,17 @@ class AdapterRegistry:
 
     _by_provider: Dict[str, AdapterPort] = field(default_factory=dict)
 
+    def __post_init__(self) -> None:
+        given, self._by_provider = dict(self._by_provider), {}
+        for adapter in given.values():                  # adapters handed to the constructor get the same treatment as register()
+            self.register(adapter)
+
     def register(self, adapter: AdapterPort) -> "AdapterRegistry":
-        """Register ``adapter`` for its provider. An adapter of a provider whose refund path is not hardened (Polar) is registered behind
-        :class:`RefundRefusingAdapter`: holding the registry never lets anyone refund through it (the kernel refuses those refunds too)."""
-        from .financial import UNHARDENED_REFUND_PROVIDERS  # noqa: PLC0415
-        if getattr(adapter, "provider", "") in UNHARDENED_REFUND_PROVIDERS and not isinstance(adapter, RefundRefusingAdapter):
+        """Register ``adapter`` for its provider. Default-deny for money: an adapter of a provider that is not on the hardened allow-list
+        (``HARDENED_REFUND_PROVIDERS``) is registered behind :class:`RefundRefusingAdapter` when its provider is a known unhardened one
+        (Polar), when it advertises any ``billing.refund.*`` capability, or when its capabilities cannot be read. Holding the registry
+        never lets anyone refund through an unhardened adapter (the kernel refuses those refunds too)."""
+        if not isinstance(adapter, RefundRefusingAdapter) and _needs_refund_wrapper(adapter):
             adapter = RefundRefusingAdapter(adapter)
         self._by_provider[adapter.provider] = adapter
         return self
@@ -70,26 +76,53 @@ class _RefusedResult:
     retryable: bool = False
 
 
+#: every capability under this prefix moves money back to a customer: refused at the port for any provider not on the hardened allow-list
+REFUND_CAPABILITY_PREFIX = "billing.refund."
+
+
+def _is_refund_capability(capability: Any) -> bool:
+    from .financial import FINANCIAL_CAPABILITIES, KERNEL_ONLY_CAPABILITIES  # noqa: PLC0415
+    name = capability if isinstance(capability, str) else getattr(capability, "name", "")
+    name = name if isinstance(name, str) else ""
+    return name.startswith(REFUND_CAPABILITY_PREFIX) or name in FINANCIAL_CAPABILITIES or name in KERNEL_ONLY_CAPABILITIES
+
+
+def _needs_refund_wrapper(adapter: Any) -> bool:
+    from .financial import HARDENED_REFUND_PROVIDERS, UNHARDENED_REFUND_PROVIDERS  # noqa: PLC0415
+    provider = getattr(adapter, "provider", "")
+    if provider in HARDENED_REFUND_PROVIDERS:
+        return False
+    if provider in UNHARDENED_REFUND_PROVIDERS:
+        return True
+    try:
+        caps = adapter.capabilities()
+        return any(_is_refund_capability(c) for c in caps)
+    except Exception:  # noqa: BLE001 - capabilities that cannot be read are treated as money-moving (default-deny)
+        return True
+
+
 class RefundRefusingAdapter:
-    """An adapter whose money-moving capabilities are refused at the port: ``execute`` of a financial capability returns a NOT_APPLIED
-    ``provider_not_hardened`` result and nothing reaches the provider; those capabilities are not advertised; everything else is the
-    wrapped adapter's."""
+    """An adapter whose money-moving capabilities are refused at the port: ``execute`` of any ``billing.refund.*`` capability returns a
+    NOT_APPLIED ``provider_not_hardened`` result and nothing reaches the provider; those capabilities are not advertised; the wrapped
+    adapter's private members (``_do_execute`` and the like) are not reachable through the wrapper; everything else is the wrapped
+    adapter's."""
 
     def __init__(self, inner: Any) -> None:
         self._inner = inner
         self.provider = inner.provider
 
     def __getattr__(self, name: str) -> Any:
+        if name.startswith("_"):                        # never hand out the wrapped adapter's internals (e.g. _do_execute)
+            raise AttributeError(f"{type(self).__name__} does not expose {name!r}")
         return getattr(self._inner, name)
 
     @staticmethod
     def _money(capability: str) -> bool:
-        from .financial import FINANCIAL_CAPABILITIES, KERNEL_ONLY_CAPABILITIES  # noqa: PLC0415
-        return capability in FINANCIAL_CAPABILITIES or capability in KERNEL_ONLY_CAPABILITIES
+        return _is_refund_capability(capability)
 
     def capabilities(self) -> Tuple[Any, ...]:
         caps = getattr(self._inner, "capabilities", None)
-        return tuple(c for c in (caps() if callable(caps) else ()) if not self._money(getattr(c, "name", "")))
+        return tuple(c for c in (caps() if callable(caps) else ()) if not self._money(c))
 
     def execute(self, capability: str, request: Mapping[str, Any], envelope: Any) -> Any:
         if self._money(capability):
