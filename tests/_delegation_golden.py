@@ -9,10 +9,18 @@ import json
 import pathlib
 from dataclasses import replace
 
+from runtime_contracts.protocol.security import PrincipalRef
+
 from agentic_os.agent_gateway.delegation_contract import (
     ConsentEvidence, DelegationCeiling, DelegationContractError, DelegationGrant, DelegationRevocation, ExternalPrincipal,
-    PrincipalKind, check_mint, check_narrow, evaluate_delegation, may_approve,
+    PrincipalKind, ceiling_from_record, check_mint, check_narrow, evaluate_delegation, grant_from_record, is_money_action, may_approve,
+    may_revoke, revocation_from_record,
 )
+
+#: names that move money however they are spelled: every ceiling and every grant refuses each one
+MONEY_NAMES = ("BILLING.REFUND", "Payments.charge", "retail.Refund.create", "refund.issue", "retail.claim.issue_refund",
+               "retail.order.cash_payout", "payout.create", "transfer.funds", "retail.claim.wire_transfer", "retail.payments.capture",
+               "billing", "payments", "orders.pay", "retail.claim.store_credit")
 
 HERE = pathlib.Path(__file__).parent
 ACTIONS = ("retail.claim.add_evidence", "retail.claim.status", "retail.claim.submit", "retail.order.read_own")
@@ -87,14 +95,64 @@ def cases() -> dict:
                                                             actions=("retail.claim.status",), max_calls=5),
                                                    c, requested_by="agent:dlg:g-1"),
         "mint_ok": lambda: check_mint(g, c, requested_by="cust-42"),
+        # identifiers are whole values: a trailing newline is not part of an id
+        "grant_id_trailing_newline": lambda: grant(c, grant_id="g-nl\n"),
+        "witness_trailing_newline": lambda: ConsentEvidence("support_verified", "cust-42", "2026-12-09T23:59:00Z", "t", "cust-42\n"),
+        "grant_money_action": lambda: grant(c, actions=("retail.claim.issue_refund",)),
+        # narrowing: a subset in every respect, inside what the parent has left
+        "narrow_rewrites_consent": lambda: check_narrow(g, grant(c, grant_id="g-2", parent_grant_id="g-1", parent_digest=g.content_hash,
+                                                                 consent=sv), c, requested_by="agent:dlg:g-1"),
+        "narrow_refills_used_calls": lambda: check_narrow(g, grant(c, grant_id="g-2", parent_grant_id="g-1", parent_digest=g.content_hash),
+                                                          c, requested_by="agent:dlg:g-1", parent_calls_used=3),
+        "narrow_within_calls_left": lambda: check_narrow(g, grant(c, grant_id="g-2", parent_grant_id="g-1", parent_digest=g.content_hash,
+                                                                  max_calls=17), c, requested_by="agent:dlg:g-1", parent_calls_used=3),
+        "narrow_starts_earlier": lambda: check_narrow(g, grant(c, grant_id="g-2", parent_grant_id="g-1", parent_digest=g.content_hash,
+                                                               issued_at="2026-12-09T23:59:30Z"), c, requested_by="cust-42"),
+        "narrow_same_expiry": lambda: check_narrow(g, grant(c, grant_id="g-2", parent_grant_id="g-1", parent_digest=g.content_hash,
+                                                            expires_at=g.expires_at), c, requested_by="cust-42"),
+        "narrow_later_expiry": lambda: check_narrow(g, grant(c, grant_id="g-2", parent_grant_id="g-1", parent_digest=g.content_hash,
+                                                             expires_at="2026-12-24T00:00:01Z"), c, requested_by="cust-42"),
+        "narrow_same_id": lambda: check_narrow(g, grant(c, parent_grant_id="g-1", parent_digest=g.content_hash), c, requested_by="cust-42"),
+        # boundaries
+        "mint_lifetime_at_ceiling_max": lambda: check_mint(grant(c, expires_at="2027-01-09T00:00:00Z"), c, requested_by="cust-42"),
+        "mint_lifetime_over_ceiling_max": lambda: check_mint(grant(c, expires_at="2027-01-09T00:00:01Z"), c, requested_by="cust-42"),
+        "mint_calls_at_ceiling_max": lambda: check_mint(grant(c, max_calls=200), c, requested_by="cust-42"),
+        "mint_calls_over_ceiling_max": lambda: check_mint(grant(c, max_calls=201), c, requested_by="cust-42"),
+        "grant_currency_lower_case": lambda: grant(c, currency="eur"),
+        "grant_negative_cap": lambda: grant(c, max_amount_minor=-1),
+        # a reader refuses any version it does not know
+        "unknown_grant_version": lambda: grant_from_record({**g.canonical_form(), "version": "delegation-grant/v2"}),
+        "unknown_ceiling_version": lambda: ceiling_from_record({**c.canonical_form(), "version": "delegation-ceiling/v2"}),
+        "unknown_revocation_version": lambda: revocation_from_record(
+            {**DelegationRevocation("g-1", "shop-1", "cust-42", "2026-12-12T00:00:00Z").canonical_form(), "version": "delegation-revocation/v0"}),
+        "known_grant_version": lambda: grant_from_record(g.canonical_form()),
     }
+    for name in MONEY_NAMES:
+        refusals[f"ceiling_money_{name}"] = lambda name=name: ceiling(actions=ACTIONS + (name,))
+        out[f"money_{name}"] = {"why": f"{name} moves money", "money": is_money_action(name)}
+    for name in ACTIONS:
+        out[f"money_{name}"] = {"why": f"{name} moves no money", "money": is_money_action(name)}
     for name, fn in refusals.items():
         out[f"refusal_{name}"] = {"why": name.replace("_", " "), "code": _refusal(fn)}
 
     gs = grant(c, consent=sv)
     for name, who in (("agent", "agent:support-bot"), ("customer", "cust-42"), ("witness", "person-support-3"),
-                      ("other_person", "person-ops-2")):
+                      ("other_person", "person-ops-2"), ("customer_other_case", "Cust-42"), ("witness_padded", " person-support-3"),
+                      ("agent_upper_case", "AGENT:support-bot")):
         out[f"may_approve_{name}"] = {"why": f"approver is the {name.replace('_', ' ')}", "allowed": may_approve(gs, who)}
+
+    for name, who, role in (("customer", PrincipalRef("cust-42", "user", "shop-1"), ""),
+                            ("agent_itself", PrincipalRef("agent:dlg:g-1", "agent", "shop-1"), ""),
+                            ("other_customer_same_tenant", PrincipalRef("cust-43", "user", "shop-1"), ""),
+                            ("person_with_role", PrincipalRef("person-ops-1", "user", "shop-1"), "merchant_operator"),
+                            ("person_without_role", PrincipalRef("person-ops-1", "user", "shop-1"), ""),
+                            ("person_blank_role", PrincipalRef("person-ops-1", "user", "shop-1"), "  "),
+                            ("person_asserting_roles", PrincipalRef("person-ops-1", "user", "shop-1", roles=("merchant_admin",)), ""),
+                            ("person_other_tenant", PrincipalRef("person-ops-1", "user", "shop-2"), "merchant_operator"),
+                            ("customer_other_tenant", PrincipalRef("cust-42", "user", "shop-2"), ""),
+                            ("foreign_agent", PrincipalRef("agent:support-bot", "agent", "shop-1"), "merchant_operator"),
+                            ("agent_as_user", PrincipalRef("agent:support-bot", "user", "shop-1"), "merchant_operator")):
+        out[f"may_revoke_{name}"] = {"why": f"revoked by the {name.replace('_', ' ')}", "allowed": may_revoke(g, who, role=role)}
 
     now = "2026-12-12T00:00:00Z"
     args = {"customer_ref": "cust-42", "order_id": "ord-1001", "amount_minor": 1999}
@@ -116,6 +174,29 @@ def cases() -> dict:
         ("amount_float", {"arguments": {**args, "amount_minor": 19.99}}, c, g),
         ("amount_over", {"arguments": {**args, "amount_minor": 50001}}, c, g),
         ("calls", {"calls_made": 20}, c, g),
+        # boundaries
+        ("at_issued_at", {"now": g.issued_at}, c, g),
+        ("at_expires_at", {"now": g.expires_at}, c, g),
+        ("amount_at_cap", {"arguments": {**args, "amount_minor": 50000}}, c, g),
+        ("amount_negative", {"arguments": {**args, "amount_minor": -1}}, c, g),
+        ("amount_missing_where_required", {"arguments": {"customer_ref": "cust-42", "order_id": "ord-1001"}, "amount_required": True}, c, g),
+        ("amount_missing_not_required", {"arguments": {"customer_ref": "cust-42", "order_id": "ord-1001"}}, c, g),
+        ("amount_under_another_name", {"arguments": {**args, "requestedAmount": 99999}}, c, g),
+        ("resource_shadow_key", {"arguments": {**args, "Customer_Ref": "cust-43"}}, c, g),
+        ("customer_ref_as_list", {"arguments": {**args, "customer_ref": ["cust-42"]}}, c, g),
+        ("money_action_any_case", {"action": "Billing.Refund"}, c, g),
+        ("calls_last_one", {"calls_made": 19}, c, g),
+        # two faults at once: the first in the fixed order names the reason
+        ("order_revoked_before_ceiling_revoked", {"revoked": True, "ceiling_revoked": True}, c, g),
+        ("order_ceiling_revoked_before_tenant", {"ceiling_revoked": True, "tenant": "shop-2"}, c, g),
+        ("order_tenant_before_ceiling_changed", {"tenant": "shop-2"}, ceiling(max_calls=199), g),
+        ("order_ceiling_changed_before_not_yet_valid", {"now": "2026-12-09T00:00:00Z"}, ceiling(max_calls=199), g),
+        ("order_not_yet_valid_before_forbidden", {"now": "2026-12-09T00:00:00Z", "action": "orders.refund"}, c, g),
+        ("order_expired_before_forbidden", {"now": "2026-12-24T00:00:00Z", "action": "orders.refund"}, c, g),
+        ("order_forbidden_before_action", {"action": "retail.claim.refund_request"}, c, g),
+        ("order_action_before_resource", {"action": "retail.claim.withdraw", "arguments": {**args, "customer_ref": "cust-43"}}, c, g),
+        ("order_resource_before_amount", {"arguments": {**args, "customer_ref": "cust-43", "amount_minor": 50001}}, c, g),
+        ("order_amount_before_calls", {"arguments": {**args, "amount_minor": 50001}, "calls_made": 20}, c, g),
     ):
         out[f"evaluate_{name}"] = {"why": f"evaluate_delegation: {name}",
                                    **evaluate_delegation(gg, cc, **{**common, **kw}).canonical_form()}

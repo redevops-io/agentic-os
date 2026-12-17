@@ -2043,13 +2043,11 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
     token_bytes = token.encode("utf-8")
     from agentic_os.agent_gateway.agent_tokens import AgentTokenStore
     agents = AgentTokenStore(agents_file) if agents_file else None
-    # Customers' agents acting under a delegation (agent_gateway/delegation.py): only where durable authority is configured too.
+    # Customers' agents acting under a delegation (agent_gateway/delegation.py): only where durable authority is configured too. The
+    # service is built below, on the gateway's own authority store and ledger; the closures here read it at call time.
     delegations = None
-    if os.environ.get("AGENT_GATEWAY_DELEGATIONS_DB", "").strip() and os.environ.get("AGENTIC_OS_AUTHORITY_DB", "").strip():
-        from agentic_os.agent_gateway.delegation import DelegationService
-        from agentic_os.mission.authority import SqliteEnvelopeStore
-        delegations = DelegationService(os.environ["AGENT_GATEWAY_DELEGATIONS_DB"].strip(),
-                                        SqliteEnvelopeStore(os.environ["AGENTIC_OS_AUTHORITY_DB"].strip())).install()
+    delegations_db = (os.environ.get("AGENT_GATEWAY_DELEGATIONS_DB", "").strip()
+                      if os.environ.get("AGENTIC_OS_AUTHORITY_DB", "").strip() else "")
     from fastapi import Body, Header, HTTPException
     from agentic_os.overlays import Principal
     from agentic_os.agent_gateway import (
@@ -2396,12 +2394,17 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
                 return local_envelope_key(gp.subject)
             return envelope_key_of(gp)
         limits["authority_key"] = _authority_key
-    if delegations is not None:
-        # Customers' agents (agent_gateway/delegation.py): only with durable authority, which then applies to every caller (fail closed).
+    if delegations_db:
+        # Customers' agents (agent_gateway/delegation.py): only with durable authority, which then applies to every caller (fail closed). The
+        # service shares the guard's envelope store and ledger (narrowing reads the calls a grant has used), and checks people against the
+        # deployment's local role registry (AGENT_GATEWAY_DELEGATION_ROLES_FILE) or the directory_identity extension point.
         if "authority" not in limits:
             from agentic_os.agent_gateway.agent_tokens import envelope_key_of
             from agentic_os.mission.authority import authority_from_env
             limits["authority"], limits["authority_key"] = authority_from_env(), envelope_key_of
+        from agentic_os.agent_gateway.delegation import DelegationService, roles_from_file
+        delegations = DelegationService(delegations_db, limits["authority"].envelopes, ledger=limits["authority"].ledger,
+                                        roles=roles_from_file(os.environ.get("AGENT_GATEWAY_DELEGATION_ROLES_FILE", "").strip())).install()
         limits["delegations"] = delegations
     gateway = AgentGateway(registry=registry, authorize=_authorize, egress=PolicyEgressEngine(), audit=audit, **limits)
     verifier = _StaticVerifier()
@@ -2549,10 +2552,14 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
         _LOCAL_GRANTS.update(acting)
         app.state.local_grantable = {g: GRANT_TEXT.get(g, g) for g in (*_local.GRANTABLE, *acting)}
 
-    # what the sign-in gate may let through to this surface: a PER-AGENT credential only, never the shared bearer
+    # what the sign-in gate may let through to this surface: a PER-AGENT credential only (a connected agent's, an OAuth connection's, a
+    # customer's agent's live delegation), never the shared bearer
     app.state.agent_gateway_gate_check = ((lambda t: (agents is not None and agents.verify(t) is not None)
-                                           or (oauth is not None and oauth.verify(t) is not None))
-                                          if (agents is not None or oauth is not None) else None)
+                                           or (oauth is not None and oauth.verify(t) is not None)
+                                           or (delegations is not None and isinstance(t, str) and t.startswith("cdg_")
+                                               and delegations.verify(t) is not None))
+                                          if (agents is not None or oauth is not None or delegations is not None) else None)
+    app.state.agent_gateway_delegations = delegations     # for the application glue: ports, grants (never a route of its own)
     return True
 
 

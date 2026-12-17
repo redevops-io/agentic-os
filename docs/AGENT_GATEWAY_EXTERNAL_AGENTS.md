@@ -450,40 +450,68 @@ A tenant's customer can let an agent act for them, within limits the tenant sets
 gateway carries a copy (`agent_gateway/delegation_contract`) until runtime-contracts is released with them, and checks it
 against the same golden vectors.
 
-- **Ceiling.** A person of the tenant sets it. It lists the customer-facing capabilities an agent may be given
-  (`retail.claim.submit`, `retail.claim.add_evidence`, `retail.claim.status`, `retail.order.read_own`), the longest
-  lifetime, the call limit and the consent methods. Money movement is always forbidden.
+- **Ceiling.** A person of the tenant with an administrative role sets it and revokes it. It lists the customer-facing
+  capabilities an agent may be given (`retail.claim.submit`, `retail.claim.add_evidence`, `retail.claim.status`,
+  `retail.order.read_own`), the longest lifetime, the call limit and the consent methods. Money movement is always
+  forbidden: any capability name with a money word in it (refund, payout, transfer, charge, payment, billing, credit,
+  capture and similar, in any case) is refused in a ceiling and in a grant. A revoked ceiling's id is not reused.
 - **Grant.** It records one customer's consent for one agent client, within the ceiling. It binds `customer_ref`
-  (= the customer) and the orders, and is minted by the service, never by an agent. A grant can only be narrowed.
-  The customer, the agent itself or a person of the tenant can revoke it.
-- **Principal.** The agent presents a `cdg_` token, which is stored only as a SHA-256 digest. Its principal is
-  `agent:dlg:<grant_id>` (`actor_kind=customer_agent`, `delegation_id`, `acting_for`). The authority is the grant
-  compiled into an attenuated child of the ceiling's envelope, so revocation, expiry and ceiling changes take effect on
-  the next call.
+  (= the customer) and the orders, and is minted by the service, never by an agent. A support-verified consent names a
+  witness who must hold a role at the tenant. A grant can only be narrowed: the narrower grant is a subset in every
+  respect, keeps the same consent, and gets at most the calls its parent has left. The parent must be live in the same
+  transaction that records the narrower grant, and it ends there. The customer, the agent itself or a person of the
+  tenant with a role can revoke a grant. Revoking it also revokes every grant narrowed from it.
+- **Principal.** The agent presents a `cdg_` token, which is stored only as a SHA-256 digest and looked up by it. Its
+  principal is `agent:dlg:<grant_id>` (`actor_kind=customer_agent`, `delegation_id`, `acting_for`). The authority is the
+  grant compiled into an attenuated child of the ceiling's envelope, so revocation, expiry and ceiling changes take
+  effect on the next call.
 - **On every call** the gateway applies these rules:
   - only the grant's capabilities are visible;
   - MISSION capabilities are refused;
   - every side-effecting call needs an idempotency key, in every profile, in the delegation's own key space;
   - no standing grant replaces an approval;
-  - the arguments are checked against the live grant (customer, orders, amount).
-- **Approvals.** No agent approves, and neither do the customer or the person who witnessed the consent. A customer's
-  agent is never preauthorized.
+  - the arguments are checked against the live grant. `customer_ref` is one value; an argument whose name differs from
+    a bound one only in case or punctuation is refused. Under an amount cap, `retail.claim.submit` must state
+    `amount_minor` (0 for none), and no other argument may name an amount.
+- **Approvals.** No agent approves, and neither do the customer or the person who witnessed the consent. Ids are
+  compared case-insensitively, without surrounding whitespace. The gateway's approval inbox and governed writes apply
+  the same rule. A customer's agent is never preauthorized.
+- **People.** The service checks people against a role registry: the one the deployment passes (for the Projects API,
+  `AGENT_GATEWAY_DELEGATION_ROLES_FILE`, a JSON file `{"<tenant>": {"<person id>": "<role>"}}`), else the
+  `directory_identity` extension point. Without a registry, setting a ceiling, a support-verified mint and a revocation
+  by a person of the tenant are refused with `missing_capability`. The customer's own operations need no registry.
 - **Applications** read who is acting from `agent_gateway/delegation_ports.py` and never build these values themselves:
-  - `principal(request)`: the verified principal and its kind;
+  - `principal(request)`: the verified principal and its kind. A customer's agent's client id is the grant's;
   - `grants.read(id)`: the live grant, read again on every call;
   - `clock`;
-  - `person(request)` with a role from the deployment's registry.
+  - `person(request)` with a role from the deployment's registry (a blank role is no role).
 
-  Everything a customer's agent submits is evidence class `agent_claim`: the customer's assertion.
+  Everything a customer's agent submits is evidence class `agent_claim`: the customer's assertion. A grant binds the
+  customer and the orders, not a claim: the application checks that a claim belongs to that order and customer.
+  Handlers receive the gateway's governed envelope, as for any other caller.
+- **Logs.** When a handler fails on a customer's agent's call, the server log records the exception type and where it
+  was raised, never its message.
 
-This covers delegation within **one retailer** (one tenant per grant store). There are three extension points
-(`agent_gateway/delegation_extensions.py`): `cross_tenant_isolation`, `multi_retailer_admin` and `directory_identity`. An
-edition provides them by registering them at start-up; the kernel never imports one. Where a request needs one that is
-not registered, it is refused with `missing_capability` and nothing is changed. That happens for a ceiling for a second
-tenant in the same store, or for a person's role when no role registry was passed or registered.
+This covers delegation within **one retailer**: a grant store holds the tenant of its first ceiling. Checking and
+writing that tenant is one `BEGIN IMMEDIATE` transaction, so two threads or two processes on the same file cannot add a
+second one. A store is never re-homed: revoked ceilings still name their tenant.
+
+There are three extension points (`agent_gateway/delegation_extensions.py`): `cross_tenant_isolation`,
+`multi_retailer_admin` and `directory_identity`. An edition provides each as an object implementing that point's
+method: `isolates(tenant, other)`, `may_administer(tenant, person)` and `role_of(person, tenant)`. It registers them at
+deployment time, once. Registration closes when the first delegation service starts, and nothing can be registered,
+replaced or removed after that. The kernel calls the provider every time and acts only on an answer of exactly `True`.
+The kernel never imports a provider.
+
+A second tenant is checked when a ceiling is set, when a grant is minted, when the store is opened, and on every call.
+Where an extension point is needed and not registered, the request is refused with `missing_capability` and nothing is
+changed. Where a provider says no, it is refused with `extension_refused`. These guards protect against code paths, not
+against other code running in the same process.
 
 To enable it, set `AGENT_GATEWAY_DELEGATIONS_DB` (the grant store) together with `AGENTIC_OS_AUTHORITY_DB` (durable
-authority). Without both, a `cdg_` token is not accepted. This release has no endpoint that issues tokens to customers.
+authority). The service uses the gateway's own authority store and ledger. Without both, a `cdg_` token is not accepted.
+Behind the sign-in gate a live grant's token passes for `/api/agent-gateway/` only. This release has no endpoint that
+issues tokens to customers.
 
 ## Dashboards
 

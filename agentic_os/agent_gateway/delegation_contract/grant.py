@@ -1,13 +1,16 @@
 """``DelegationGrant`` — one customer's delegation of bounded authority to one agent, and the rules around it."""
 from __future__ import annotations
 
+import re
+import unicodedata
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Mapping, Optional, Tuple
 
 from runtime_contracts.canonical import content_hash
 from runtime_contracts.protocol.security import PrincipalRef
-from ._common import DelegationContractError, explicit_names, ident, is_agent_principal, matches_any, minor, when
+from ._common import (
+    DelegationContractError, canonical_id, explicit_names, ident, is_agent_principal, is_money_action, matches_any, minor, when)
 from .ceiling import DelegationCeiling
 from .principal import DELEGATED_PREFIX
 
@@ -101,6 +104,9 @@ class DelegationGrant:
         acts = explicit_names(self.actions, what="action")
         if not acts:
             raise DelegationContractError("no_actions", "a grant lists the actions it covers")
+        money = [a for a in acts if is_money_action(a)]
+        if money:
+            raise DelegationContractError("forbidden_action", f"actions {money} move money: no customer delegation covers them")
         object.__setattr__(self, "actions", acts)
         res = _resources(self.resources)
         if dict(res).get(CUSTOMER_REF) != (self.subject,):
@@ -179,6 +185,40 @@ class DelegationRevocation:
         return content_hash(self.canonical_form())
 
 
+def _versioned(rec: Any, version: str) -> Mapping[str, Any]:
+    if not isinstance(rec, Mapping) or rec.get("version") != version:
+        raise DelegationContractError("unsupported_version", f"only {version} is read")
+    return rec
+
+
+def grant_from_record(rec: Mapping[str, Any]) -> DelegationGrant:
+    """A grant from its canonical form (as stored, or as another runtime sends it). Any other version is refused; the record
+    is rebuilt, so every construction rule applies again."""
+    rec = _versioned(rec, DELEGATION_GRANT_CONTRACT_VERSION)
+    try:
+        c = dict(rec["consent"])
+        return DelegationGrant(
+            grant_id=rec["grant_id"], tenant=rec["tenant"], subject=rec["subject"], agent_client_id=rec["agent_client_id"],
+            ceiling_id=rec["ceiling_id"], ceiling_digest=rec["ceiling_digest"], actions=tuple(rec["actions"]),
+            resources=tuple((k, tuple(v)) for k, v in rec["resources"]), max_calls=rec["max_calls"], issued_at=rec["issued_at"],
+            expires_at=rec["expires_at"], minted_by=rec["minted_by"], parent_grant_id=rec.get("parent_grant_id", ""),
+            parent_digest=rec.get("parent_digest", ""), max_amount_minor=rec.get("max_amount_minor"), currency=rec.get("currency", ""),
+            consent=ConsentEvidence(c["method"], c["consented_by"], c["consented_at"], c["evidence_ref"], c.get("witnessed_by", "")))
+    except DelegationContractError:
+        raise
+    except (KeyError, TypeError, ValueError):
+        raise DelegationContractError("invalid_record", "the grant record is incomplete or malformed") from None
+
+
+def revocation_from_record(rec: Mapping[str, Any]) -> DelegationRevocation:
+    """A revocation from its canonical form; any other version is refused."""
+    rec = _versioned(rec, DELEGATION_REVOCATION_CONTRACT_VERSION)
+    try:
+        return DelegationRevocation(rec["grant_id"], rec["tenant"], rec["revoked_by"], rec["revoked_at"], rec.get("reason", ""))
+    except (KeyError, TypeError):
+        raise DelegationContractError("invalid_record", "the revocation record is incomplete or malformed") from None
+
+
 # ── rules ────────────────────────────────────────────────────────────────────────────────────────────
 def _within_ceiling(grant: DelegationGrant, ceiling: DelegationCeiling) -> None:
     if grant.tenant != ceiling.tenant or grant.ceiling_id != ceiling.ceiling_id:
@@ -188,7 +228,7 @@ def _within_ceiling(grant: DelegationGrant, ceiling: DelegationCeiling) -> None:
     if grant.consent.method not in ceiling.consent_methods:
         raise DelegationContractError("consent_method_disabled", f"the tenant does not accept {grant.consent.method} consent")
     for a in grant.actions:
-        if matches_any(a, ceiling.forbidden):
+        if is_money_action(a) or matches_any(a, ceiling.forbidden):
             raise DelegationContractError("forbidden_action", f"{a} is forbidden for customer delegations")
         if a not in ceiling.actions:
             raise DelegationContractError("action_not_in_ceiling", f"{a} is not in the tenant's ceiling")
@@ -212,19 +252,29 @@ def check_mint(grant: DelegationGrant, ceiling: DelegationCeiling, *, requested_
     _within_ceiling(grant, ceiling)
 
 
-def check_narrow(parent: DelegationGrant, child: DelegationGrant, ceiling: DelegationCeiling, *, requested_by: str) -> None:
-    """``child`` may replace ``parent`` only if it is no wider in any respect. The customer or the agent itself may narrow;
-    nothing widens (a wider grant is a new mint, with fresh consent)."""
+def check_narrow(parent: DelegationGrant, child: DelegationGrant, ceiling: DelegationCeiling, *, requested_by: str,
+                 parent_calls_used: int = 0) -> None:
+    """``child`` may replace ``parent`` only if it is no wider in any respect: a subset of its actions and resources, no
+    earlier start and no later end, the same consent (the agent cannot rewrite who consented or who witnessed it), and at
+    most the calls the parent has LEFT (``parent_calls_used``: what the implementation's ledger counted under the parent).
+    The customer or the agent itself may narrow; nothing widens (a wider grant is a new mint, with fresh consent). Whether
+    the parent is still live is the implementation's check, in the same transaction that records the child."""
     if requested_by not in (parent.subject, parent.principal_id):
         raise DelegationContractError("narrow_not_permitted", "only the customer or the agent holding the grant narrows it")
     if (child.parent_grant_id, child.parent_digest) != (parent.grant_id, parent.content_hash):
         raise DelegationContractError("parent_mismatch", "the narrowed grant must name its parent by id and digest")
+    if child.grant_id == parent.grant_id:
+        raise DelegationContractError("duplicate_grant", "a narrowed grant has its own id")
     same = ("tenant", "subject", "agent_client_id", "ceiling_id", "ceiling_digest")
     if any(getattr(child, f) != getattr(parent, f) for f in same):
         raise DelegationContractError("delegation_not_narrowing", "a narrowed grant keeps tenant, customer, agent and ceiling")
+    if child.consent != parent.consent:
+        raise DelegationContractError("consent_changed", "a narrowed grant keeps the consent behind its parent")
+    used = minor(parent_calls_used, what="parent_calls_used")
     wider = (not set(child.actions) <= set(parent.actions)
              or any(not set(child.resource(k)) <= set(v) or not child.resource(k) for k, v in parent.resources)
-             or child.max_calls > parent.max_calls
+             or child.max_calls > parent.max_calls - used
+             or when(child.issued_at, what="issued_at") < when(parent.issued_at, what="issued_at")
              or when(child.expires_at, what="expires_at") > when(parent.expires_at, what="expires_at")
              or (parent.max_amount_minor is not None
                  and (child.max_amount_minor is None or child.max_amount_minor > parent.max_amount_minor
@@ -234,20 +284,32 @@ def check_narrow(parent: DelegationGrant, child: DelegationGrant, ceiling: Deleg
     _within_ceiling(child, ceiling)
 
 
-def may_revoke(grant: DelegationGrant, revoked_by: PrincipalRef) -> bool:
-    """The customer, the agent holding the grant (giving it up), or a person of the grant's tenant."""
-    if revoked_by.id in (grant.subject, grant.principal_id):
+def may_revoke(grant: DelegationGrant, revoked_by: PrincipalRef, *, role: str = "") -> bool:
+    """Who may end a grant, always within its tenant: the customer (``subject``), the agent holding it (giving it up), or a
+    person of the tenant who holds a role there. ``role`` is what the implementation's VERIFIED role registry holds for
+    ``revoked_by`` at the grant's tenant ("" for none); the roles a ``PrincipalRef`` carries are the caller's assertion and are
+    not read. Another customer of the same tenant is a user of it with no role: refused."""
+    rid = getattr(revoked_by, "id", None)
+    if not isinstance(rid, str) or not rid or getattr(revoked_by, "tenant", None) != grant.tenant:
+        return False
+    if rid == grant.principal_id:
         return True
-    return revoked_by.kind == "user" and revoked_by.tenant == grant.tenant and not is_agent_principal(revoked_by.id)
+    if is_agent_principal(rid) or getattr(revoked_by, "kind", None) != "user":
+        return False
+    if rid == grant.subject:
+        return True
+    return isinstance(role, str) and bool(role.strip())
 
 
 def may_approve(grant: DelegationGrant, approver_id: str, *, requester: str = "") -> bool:
     """Whether ``approver_id`` may decide something the grant's agent asked for: never an agent, never the requester, never
-    the customer the agent acts for, and never the person who witnessed the consent behind the grant."""
-    if is_agent_principal(approver_id) or not approver_id:
+    the customer the agent acts for, and never the person who witnessed the consent behind the grant. Ids are compared with
+    surrounding whitespace dropped and case folded."""
+    if is_agent_principal(approver_id) or not canonical_id(approver_id):
         return False
-    return approver_id not in {requester, grant.principal_id, grant.subject, grant.consent.consented_by,
-                               grant.consent.witnessed_by} - {""}
+    excluded = {canonical_id(x) for x in (requester, grant.principal_id, grant.subject, grant.consent.consented_by,
+                                         grant.consent.witnessed_by)} - {""}
+    return canonical_id(approver_id) not in excluded
 
 
 class DelegationReason(str, Enum):
@@ -279,18 +341,29 @@ class DelegationDecision:
         return d
 
 
-def _in_scope(value: Any, allowed: Tuple[str, ...]) -> bool:
+def _in_scope(value: Any, allowed: Tuple[str, ...], *, scalar: bool = False) -> bool:
     if isinstance(value, (list, tuple)):
-        return bool(value) and all(isinstance(v, str) and v in allowed for v in value)
+        return not scalar and bool(value) and all(isinstance(v, str) and v in allowed for v in value)
     return isinstance(value, str) and value in allowed
+
+
+def _key(name: Any) -> str:
+    """An argument name as a lax schema might let it through: case, width and every non-alphanumeric character dropped."""
+    return re.sub(r"[^0-9a-z]+", "", unicodedata.normalize("NFKC", name).casefold()) if isinstance(name, str) else ""
 
 
 def evaluate_delegation(grant: DelegationGrant, ceiling: DelegationCeiling, *, tenant: str, action: str,
                         arguments: Mapping[str, Any], now: str, revoked: bool = False, ceiling_revoked: bool = False,
-                        calls_made: int = 0, amount_argument: str = "amount_minor") -> DelegationDecision:
-    """Whether the grant covers one more call. The checks run in a fixed order and the first that fails names the reason.
+                        calls_made: int = 0, amount_argument: str = "amount_minor", amount_required: bool = False) -> DelegationDecision:
+    """Whether the grant covers one more call. The checks run in a fixed order and the first that fails names the reason:
+    revoked, ceiling_revoked, tenant_mismatch, ceiling_changed, not_yet_valid, expired, forbidden, action_not_granted,
+    resource_out_of_scope, amount_invalid / amount_over_limit, call_limit_exceeded.
+
     A resource the grant names must be present in the arguments and inside the grant (exact values; a list argument must
-    have every element inside); a missing argument is out of scope, never a pass."""
+    have every element inside; ``customer_ref`` is one value, never a list); a missing argument is out of scope, never a
+    pass, and so is a second argument whose name differs from a resource's only in case or punctuation. Under an amount cap
+    the amount is ``amount_argument`` and nothing else: another argument whose name says amount is refused, and so is a
+    missing amount where the action asks for money (``amount_required``)."""
     def no(r: DelegationReason, arg: str = "") -> DelegationDecision:
         return DelegationDecision(False, r, arg)
 
@@ -307,19 +380,26 @@ def evaluate_delegation(grant: DelegationGrant, ceiling: DelegationCeiling, *, t
         return no(DelegationReason.NOT_YET_VALID)
     if not at < when(grant.expires_at, what="expires_at"):
         return no(DelegationReason.EXPIRED)
-    if matches_any(action, ceiling.forbidden):
+    if is_money_action(action) or matches_any(action, ceiling.forbidden):
         return no(DelegationReason.FORBIDDEN)
     if action not in grant.actions or action not in ceiling.actions:
         return no(DelegationReason.ACTION_NOT_GRANTED)
     for key, allowed in grant.resources:
-        if key not in arguments or not _in_scope(arguments[key], allowed):
+        if key not in arguments or not _in_scope(arguments[key], allowed, scalar=key == CUSTOMER_REF):
             return no(DelegationReason.RESOURCE_OUT_OF_SCOPE, key)
-    if grant.max_amount_minor is not None and amount_argument in arguments:
-        amt = arguments[amount_argument]
-        if isinstance(amt, bool) or not isinstance(amt, int) or amt < 0:
+        if any(k != key and _key(k) == _key(key) for k in arguments):
+            return no(DelegationReason.RESOURCE_OUT_OF_SCOPE, key)
+    if grant.max_amount_minor is not None:
+        if any(k != amount_argument and "amount" in _key(k) for k in arguments):
             return no(DelegationReason.AMOUNT_INVALID, amount_argument)
-        if amt > grant.max_amount_minor:
-            return no(DelegationReason.AMOUNT_OVER_LIMIT, amount_argument)
+        if amount_argument in arguments:
+            amt = arguments[amount_argument]
+            if isinstance(amt, bool) or not isinstance(amt, int) or amt < 0:
+                return no(DelegationReason.AMOUNT_INVALID, amount_argument)
+            if amt > grant.max_amount_minor:
+                return no(DelegationReason.AMOUNT_OVER_LIMIT, amount_argument)
+        elif amount_required:
+            return no(DelegationReason.AMOUNT_INVALID, amount_argument)
     if calls_made + 1 > grant.max_calls:
         return no(DelegationReason.CALL_LIMIT_EXCEEDED)
     return DelegationDecision(True, DelegationReason.ALLOWED)

@@ -254,7 +254,8 @@ class AgentGateway:
     def _seam_fault(self, request: GatewayRequest, exc: Exception) -> GatewayResult:
         """A fault raised outside the handler ``try``. The call fails closed with a short fixed code on every adapter (the exception text goes to the
         server log with the request id, never to the client), and the error is audited when the audit sink still works."""
-        code = client_safe_error(exc, where=request.capability, request_id=request.request_id, default="gateway_error")
+        code = client_safe_error(exc, where=request.capability, request_id=request.request_id, default="gateway_error",
+                                 redact=is_customer_agent(getattr(request, "principal", None)))
         result = GatewayResult(request.request_id, GatewayStatus.ERROR,
                                GatewayDecision(allowed=False, reason="gateway_error", risk_tier=RiskTier.READ), error=code)
         try:
@@ -486,7 +487,8 @@ class AgentGateway:
                 hres = handler(request, envelope)   # type: ignore[misc]
                 mission_id = ""
         except Exception as exc:  # a handler/mission fault must not crash the gateway
-            return self._finalize(request, start, self._error(decision, client_safe_error(exc, where=request.capability, request_id=request.request_id)),
+            return self._finalize(request, start, self._error(decision, client_safe_error(exc, where=request.capability, request_id=request.request_id,
+                                                                                    redact=is_customer_agent(gp))),
                                   exposed_reason="permitted", acted=acted)
 
         if track["lease"]:

@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Mapping, Optional, Tuple
 
 from .contracts import GatewayRequest
-from .principals import AGENT_CLAIM_EVIDENCE, CUSTOMER_AGENT, DELEGATED_PREFIX, actor_kind, is_agent_principal
+from .principals import AGENT_CLAIM_EVIDENCE, CUSTOMER_AGENT, DELEGATED_CLIENT_PREFIX, DELEGATED_PREFIX, actor_kind, is_agent_principal
 
 #: the shape version of the dataclasses below; bumped on any field change, so an application's glue test can pin it
 PORTS_VERSION = "delegation-ports/v1"
@@ -34,7 +34,8 @@ class PortRefused(PermissionError):
 
 class MissingCapability(PortRefused):
     """What was asked needs an extension point the public kernel does not provide (delegation_extensions.py) and none is registered.
-    ``code`` is ``missing_capability``; ``capability`` names the extension point. Nothing was changed."""
+    ``code`` is ``missing_capability``; ``capability`` (the extension point's name) is the only field beyond a :class:`PortRefused`.
+    Nothing was changed. A caller that maps ``PortRefused.code`` to a public answer reports it like any other refusal."""
 
     def __init__(self, capability: str) -> None:
         super().__init__("missing_capability")
@@ -180,18 +181,22 @@ RoleRegistry = Callable[[str, str], Optional[str]]
 
 
 class PersonRolePort:
-    """The role of a person at a tenant, from a registry: the one the deployment passes (a basic, local registry), else the ``directory_identity``
-    extension point if an edition registered one. With neither, there is no registry (``configured`` False): roles are "" and
-    :meth:`DelegationPorts.person` refuses ``missing_capability``. An agent has no role; an unknown person has none."""
+    """The role of a person at a tenant, from a registry: the one the deployment passes (a basic, local registry), else the
+    ``directory_identity`` extension point if an edition registered one (its ``role_of``). With neither, there is no registry
+    (``configured`` False): roles are "" and :meth:`DelegationPorts.person` refuses ``missing_capability``. An agent has no role; an
+    unknown person has none; a registry that fails, or answers anything but non-blank text, holds no role. A role is returned stripped."""
 
     def __init__(self, registry: Optional[RoleRegistry]) -> None:
+        if registry is not None and not callable(registry):
+            raise TypeError("a role registry is a callable (principal_id, tenant) -> role")
         self._registry = registry
 
     def _source(self) -> Optional[RoleRegistry]:
         if self._registry is not None:
             return self._registry
-        from .delegation_extensions import DIRECTORY_IDENTITY, provider   # noqa: PLC0415 - read at call time: an edition registers at start-up
-        return provider(DIRECTORY_IDENTITY)
+        from .delegation_extensions import DIRECTORY_IDENTITY, provider   # noqa: PLC0415 - registered at deployment time, sealed after
+        impl = provider(DIRECTORY_IDENTITY)
+        return None if impl is None else impl.role_of
 
     @property
     def configured(self) -> bool:
@@ -199,13 +204,14 @@ class PersonRolePort:
 
     def role_of(self, principal_id: str, tenant: str) -> str:
         source = self._source()
-        if source is None or not principal_id or not tenant or is_agent_principal(principal_id):
+        if source is None or not isinstance(principal_id, str) or not principal_id.strip() or not isinstance(tenant, str) \
+                or not tenant or is_agent_principal(principal_id):
             return ""
         try:
             role = source(principal_id, tenant)
         except Exception:  # noqa: BLE001 - a registry that fails holds no role
             return ""
-        return role if isinstance(role, str) else ""
+        return role.strip() if isinstance(role, str) else ""
 
 
 class DelegationPorts:
@@ -215,15 +221,22 @@ class DelegationPorts:
         self._s = service
         self.clock = clock or PlatformClock(getattr(service, "clock", time.time))
         self.grants = GrantStorePort(service, self.clock)
-        self.roles = PersonRolePort(roles)
+        # one registry per deployment: the one passed here, else the delegation service's
+        own = getattr(service, "roles", None)
+        self.roles = PersonRolePort(roles) if roles is not None or not isinstance(own, PersonRolePort) else own
 
     def principal(self, request: GatewayRequest) -> AuthenticatedPrincipal:
-        """The principal of THIS call, from the verified gateway principal and the live grant re-read now. Raises :class:`PortRefused`."""
+        """The principal of THIS call, from the verified gateway principal and the live grant re-read now. Raises :class:`PortRefused`.
+
+        For a customer's agent every field but the time comes from the live grant (``client_id`` is ``dlg:<grant_id>``, whatever the
+        request says). For a tenant's or the runtime's agent it is the gateway principal as its verifier made it: an id that is not an
+        agent id is never given an agent kind. Any code in the process can build a ``GatewayRequest``; these ports trust the one the
+        gateway hands a handler (the same in-process limit as the rest of the gateway)."""
         if not isinstance(request, GatewayRequest):
             raise PortRefused("not_a_gateway_request")
         gp = request.principal
         kind = actor_kind(gp)
-        if not kind:
+        if not kind or not is_agent_principal(gp.subject):
             raise PortRefused("not_an_agent")
         now = self.clock.now()
         if kind != CUSTOMER_AGENT:
@@ -235,9 +248,9 @@ class DelegationPorts:
         g = self._s.grant(gid)
         if g is None or g.subject != gp.acting_for or g.tenant != gp.tenant:
             raise PortRefused("delegation_not_live")
-        return AuthenticatedPrincipal(principal_id=gp.subject, principal_kind=CUSTOMER_AGENT, tenant=g.tenant, client_id=gp.client_id,
-                                      delegation_id=gid, acting_for=g.subject, grant_digest=g.content_hash,
-                                      evidence_class=AGENT_CLAIM_EVIDENCE, authenticated_at=now)
+        return AuthenticatedPrincipal(principal_id=DELEGATED_PREFIX + g.grant_id, principal_kind=CUSTOMER_AGENT, tenant=g.tenant,
+                                      client_id=DELEGATED_CLIENT_PREFIX + g.grant_id, delegation_id=g.grant_id, acting_for=g.subject,
+                                      grant_digest=g.content_hash, evidence_class=AGENT_CLAIM_EVIDENCE, authenticated_at=now)
 
     def person(self, request: GatewayRequest) -> VerifiedPerson:
         """The PERSON making this call (never an agent) and the role the registry holds for them at this tenant. Raises

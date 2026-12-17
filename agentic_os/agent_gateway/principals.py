@@ -30,20 +30,27 @@ CUSTOMER_FACING: FrozenSet[str] = frozenset({"retail.claim.submit", "retail.clai
 AGENT_CLAIM_EVIDENCE = "agent_claim"
 
 
+def canonical_id(value: Any) -> str:
+    """The form principal ids are compared in: surrounding whitespace dropped, case folded. Non-text is ""."""
+    return value.strip().casefold() if isinstance(value, str) else ""
+
+
 def is_agent_principal(principal_id: Any) -> bool:
-    """Any agent, of any kind. Anything that is not text counts as an agent: it can never be the person an approval needs."""
-    return not isinstance(principal_id, str) or principal_id.startswith(AGENT_PREFIX)
+    """Any agent, of any kind, in any case and with any surrounding whitespace (``AGENT:x`` and `` agent:x`` too). Anything that is not
+    text counts as an agent: it can never be the person an approval needs."""
+    return not isinstance(principal_id, str) or canonical_id(principal_id).startswith(AGENT_PREFIX)
 
 
 def actor_kind(gp: Any) -> str:
-    """The kind of agent a gateway principal is, or "" for a caller that is not an agent (a person, the shared bearer)."""
+    """The kind of agent a gateway principal is, or "" for a caller that is not an agent (a person, the shared bearer). A declared kind
+    other than customer_agent is honoured only for an agent id: a person-shaped principal never becomes an agent kind by declaring one."""
     declared = str(getattr(gp, "actor_kind", "") or "")
     subject = str(getattr(gp, "subject", "") or "")
-    if declared == CUSTOMER_AGENT or getattr(gp, "delegation_id", "") or subject.startswith(DELEGATED_PREFIX):
+    if declared == CUSTOMER_AGENT or getattr(gp, "delegation_id", "") or canonical_id(subject).startswith(DELEGATED_PREFIX):
         return CUSTOMER_AGENT                     # any one of the three marks makes it a customer's agent: never less restricted
-    if declared in KINDS:
-        return declared
-    return TENANT_AGENT if subject.startswith(AGENT_PREFIX) else ""
+    if not is_agent_principal(subject):
+        return ""
+    return declared if declared in KINDS else TENANT_AGENT
 
 
 def is_customer_agent(gp: Any) -> bool:
@@ -64,14 +71,17 @@ def approval_refusal(requester: Any, approver: Any) -> str:
     """Why ``approver`` may not decide a request ``requester`` made, or "". Never an agent of any kind, never the requester; for a request a
     customer's agent made, also never the customer it acts for nor the person who witnessed that customer's consent. A customer agent's
     request with no delegation service installed (or whose grant cannot be read) cannot be decided at all: fail closed."""
-    if not approver or is_agent_principal(approver):
+    if not canonical_id(approver) or is_agent_principal(approver):
         return "an agent cannot decide this request"
-    if approver == requester:
+    if canonical_id(approver) == canonical_id(requester):
         return "the requester cannot decide this request"
-    if isinstance(requester, str) and requester.startswith(DELEGATED_PREFIX):
-        excluded = _EXCLUSIONS(requester) if _EXCLUSIONS is not None else frozenset({"*"})
+    if canonical_id(requester).startswith(DELEGATED_PREFIX):
+        try:
+            excluded = _EXCLUSIONS(requester.strip()) if _EXCLUSIONS is not None else frozenset({"*"})
+        except Exception:  # noqa: BLE001 - an exclusion source that fails decides nothing
+            excluded = frozenset({"*"})
         if "*" in excluded:
             return "the delegation behind this request cannot be read, so it cannot be decided now"
-        if approver in excluded:
+        if canonical_id(approver) in {canonical_id(x) for x in excluded}:
             return "the customer the agent acts for, or the person who verified their consent, cannot decide this request"
     return ""

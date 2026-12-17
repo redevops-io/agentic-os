@@ -14,11 +14,33 @@
       "reason": "allowed",
       "why": "evaluate_delegation: allowed"
     },
+    "evaluate_amount_at_cap": {
+      "allowed": true,
+      "reason": "allowed",
+      "why": "evaluate_delegation: amount_at_cap"
+    },
     "evaluate_amount_float": {
       "allowed": false,
       "argument": "amount_minor",
       "reason": "amount_invalid",
       "why": "evaluate_delegation: amount_float"
+    },
+    "evaluate_amount_missing_not_required": {
+      "allowed": true,
+      "reason": "allowed",
+      "why": "evaluate_delegation: amount_missing_not_required"
+    },
+    "evaluate_amount_missing_where_required": {
+      "allowed": false,
+      "argument": "amount_minor",
+      "reason": "amount_invalid",
+      "why": "evaluate_delegation: amount_missing_where_required"
+    },
+    "evaluate_amount_negative": {
+      "allowed": false,
+      "argument": "amount_minor",
+      "reason": "amount_invalid",
+      "why": "evaluate_delegation: amount_negative"
     },
     "evaluate_amount_over": {
       "allowed": false,
@@ -26,10 +48,31 @@
       "reason": "amount_over_limit",
       "why": "evaluate_delegation: amount_over"
     },
+    "evaluate_amount_under_another_name": {
+      "allowed": false,
+      "argument": "amount_minor",
+      "reason": "amount_invalid",
+      "why": "evaluate_delegation: amount_under_another_name"
+    },
+    "evaluate_at_expires_at": {
+      "allowed": false,
+      "reason": "expired",
+      "why": "evaluate_delegation: at_expires_at"
+    },
+    "evaluate_at_issued_at": {
+      "allowed": true,
+      "reason": "allowed",
+      "why": "evaluate_delegation: at_issued_at"
+    },
     "evaluate_calls": {
       "allowed": false,
       "reason": "call_limit_exceeded",
       "why": "evaluate_delegation: calls"
+    },
+    "evaluate_calls_last_one": {
+      "allowed": true,
+      "reason": "allowed",
+      "why": "evaluate_delegation: calls_last_one"
     },
     "evaluate_ceiling_changed": {
       "allowed": false,
@@ -40,6 +83,12 @@
       "allowed": false,
       "reason": "ceiling_revoked",
       "why": "evaluate_delegation: ceiling_revoked"
+    },
+    "evaluate_customer_ref_as_list": {
+      "allowed": false,
+      "argument": "customer_ref",
+      "reason": "resource_out_of_scope",
+      "why": "evaluate_delegation: customer_ref_as_list"
     },
     "evaluate_expired": {
       "allowed": false,
@@ -63,10 +112,67 @@
       "reason": "resource_out_of_scope",
       "why": "evaluate_delegation: missing_order"
     },
+    "evaluate_money_action_any_case": {
+      "allowed": false,
+      "reason": "forbidden",
+      "why": "evaluate_delegation: money_action_any_case"
+    },
     "evaluate_not_yet_valid": {
       "allowed": false,
       "reason": "not_yet_valid",
       "why": "evaluate_delegation: not_yet_valid"
+    },
+    "evaluate_order_action_before_resource": {
+      "allowed": false,
+      "reason": "action_not_granted",
+      "why": "evaluate_delegation: order_action_before_resource"
+    },
+    "evaluate_order_amount_before_calls": {
+      "allowed": false,
+      "argument": "amount_minor",
+      "reason": "amount_over_limit",
+      "why": "evaluate_delegation: order_amount_before_calls"
+    },
+    "evaluate_order_ceiling_changed_before_not_yet_valid": {
+      "allowed": false,
+      "reason": "ceiling_changed",
+      "why": "evaluate_delegation: order_ceiling_changed_before_not_yet_valid"
+    },
+    "evaluate_order_ceiling_revoked_before_tenant": {
+      "allowed": false,
+      "reason": "ceiling_revoked",
+      "why": "evaluate_delegation: order_ceiling_revoked_before_tenant"
+    },
+    "evaluate_order_expired_before_forbidden": {
+      "allowed": false,
+      "reason": "expired",
+      "why": "evaluate_delegation: order_expired_before_forbidden"
+    },
+    "evaluate_order_forbidden_before_action": {
+      "allowed": false,
+      "reason": "forbidden",
+      "why": "evaluate_delegation: order_forbidden_before_action"
+    },
+    "evaluate_order_not_yet_valid_before_forbidden": {
+      "allowed": false,
+      "reason": "not_yet_valid",
+      "why": "evaluate_delegation: order_not_yet_valid_before_forbidden"
+    },
+    "evaluate_order_resource_before_amount": {
+      "allowed": false,
+      "argument": "customer_ref",
+      "reason": "resource_out_of_scope",
+      "why": "evaluate_delegation: order_resource_before_amount"
+    },
+    "evaluate_order_revoked_before_ceiling_revoked": {
+      "allowed": false,
+      "reason": "revoked",
+      "why": "evaluate_delegation: order_revoked_before_ceiling_revoked"
+    },
+    "evaluate_order_tenant_before_ceiling_changed": {
+      "allowed": false,
+      "reason": "tenant_mismatch",
+      "why": "evaluate_delegation: order_tenant_before_ceiling_changed"
     },
     "evaluate_other_customer": {
       "allowed": false,
@@ -79,6 +185,12 @@
       "argument": "order_id",
       "reason": "resource_out_of_scope",
       "why": "evaluate_delegation: other_order"
+    },
+    "evaluate_resource_shadow_key": {
+      "allowed": false,
+      "argument": "customer_ref",
+      "reason": "resource_out_of_scope",
+      "why": "evaluate_delegation: resource_shadow_key"
     },
     "evaluate_revoked": {
       "allowed": false,
@@ -98,9 +210,17 @@
       "allowed": false,
       "why": "approver is the agent"
     },
+    "may_approve_agent_upper_case": {
+      "allowed": false,
+      "why": "approver is the agent upper case"
+    },
     "may_approve_customer": {
       "allowed": false,
       "why": "approver is the customer"
+    },
+    "may_approve_customer_other_case": {
+      "allowed": false,
+      "why": "approver is the customer other case"
     },
     "may_approve_other_person": {
       "allowed": true,
@@ -110,11 +230,187 @@
       "allowed": false,
       "why": "approver is the witness"
     },
+    "may_approve_witness_padded": {
+      "allowed": false,
+      "why": "approver is the witness padded"
+    },
+    "may_revoke_agent_as_user": {
+      "allowed": false,
+      "why": "revoked by the agent as user"
+    },
+    "may_revoke_agent_itself": {
+      "allowed": true,
+      "why": "revoked by the agent itself"
+    },
+    "may_revoke_customer": {
+      "allowed": true,
+      "why": "revoked by the customer"
+    },
+    "may_revoke_customer_other_tenant": {
+      "allowed": false,
+      "why": "revoked by the customer other tenant"
+    },
+    "may_revoke_foreign_agent": {
+      "allowed": false,
+      "why": "revoked by the foreign agent"
+    },
+    "may_revoke_other_customer_same_tenant": {
+      "allowed": false,
+      "why": "revoked by the other customer same tenant"
+    },
+    "may_revoke_person_asserting_roles": {
+      "allowed": false,
+      "why": "revoked by the person asserting roles"
+    },
+    "may_revoke_person_blank_role": {
+      "allowed": false,
+      "why": "revoked by the person blank role"
+    },
+    "may_revoke_person_other_tenant": {
+      "allowed": false,
+      "why": "revoked by the person other tenant"
+    },
+    "may_revoke_person_with_role": {
+      "allowed": true,
+      "why": "revoked by the person with role"
+    },
+    "may_revoke_person_without_role": {
+      "allowed": false,
+      "why": "revoked by the person without role"
+    },
+    "money_BILLING.REFUND": {
+      "money": true,
+      "why": "BILLING.REFUND moves money"
+    },
+    "money_Payments.charge": {
+      "money": true,
+      "why": "Payments.charge moves money"
+    },
+    "money_billing": {
+      "money": true,
+      "why": "billing moves money"
+    },
+    "money_orders.pay": {
+      "money": true,
+      "why": "orders.pay moves money"
+    },
+    "money_payments": {
+      "money": true,
+      "why": "payments moves money"
+    },
+    "money_payout.create": {
+      "money": true,
+      "why": "payout.create moves money"
+    },
+    "money_refund.issue": {
+      "money": true,
+      "why": "refund.issue moves money"
+    },
+    "money_retail.Refund.create": {
+      "money": true,
+      "why": "retail.Refund.create moves money"
+    },
+    "money_retail.claim.add_evidence": {
+      "money": false,
+      "why": "retail.claim.add_evidence moves no money"
+    },
+    "money_retail.claim.issue_refund": {
+      "money": true,
+      "why": "retail.claim.issue_refund moves money"
+    },
+    "money_retail.claim.status": {
+      "money": false,
+      "why": "retail.claim.status moves no money"
+    },
+    "money_retail.claim.store_credit": {
+      "money": true,
+      "why": "retail.claim.store_credit moves money"
+    },
+    "money_retail.claim.submit": {
+      "money": false,
+      "why": "retail.claim.submit moves no money"
+    },
+    "money_retail.claim.wire_transfer": {
+      "money": true,
+      "why": "retail.claim.wire_transfer moves money"
+    },
+    "money_retail.order.cash_payout": {
+      "money": true,
+      "why": "retail.order.cash_payout moves money"
+    },
+    "money_retail.order.read_own": {
+      "money": false,
+      "why": "retail.order.read_own moves no money"
+    },
+    "money_retail.payments.capture": {
+      "money": true,
+      "why": "retail.payments.capture moves money"
+    },
+    "money_transfer.funds": {
+      "money": true,
+      "why": "transfer.funds moves money"
+    },
     "principal_hash": {
       "hash": "rcv1:b8e6bbbfc393bba8944185b343d27b72ac5b9c10f8e93f3efc93608ed8c412ca",
       "kind": "customer_agent",
       "principal_id": "agent:dlg:g-1",
       "why": "a customer's agent is agent:dlg:<grant_id>, owned by the customer"
+    },
+    "refusal_ceiling_money_BILLING.REFUND": {
+      "code": "forbidden_action",
+      "why": "ceiling money BILLING.REFUND"
+    },
+    "refusal_ceiling_money_Payments.charge": {
+      "code": "forbidden_action",
+      "why": "ceiling money Payments.charge"
+    },
+    "refusal_ceiling_money_billing": {
+      "code": "forbidden_action",
+      "why": "ceiling money billing"
+    },
+    "refusal_ceiling_money_orders.pay": {
+      "code": "forbidden_action",
+      "why": "ceiling money orders.pay"
+    },
+    "refusal_ceiling_money_payments": {
+      "code": "forbidden_action",
+      "why": "ceiling money payments"
+    },
+    "refusal_ceiling_money_payout.create": {
+      "code": "forbidden_action",
+      "why": "ceiling money payout.create"
+    },
+    "refusal_ceiling_money_refund.issue": {
+      "code": "forbidden_action",
+      "why": "ceiling money refund.issue"
+    },
+    "refusal_ceiling_money_retail.Refund.create": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.Refund.create"
+    },
+    "refusal_ceiling_money_retail.claim.issue_refund": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.issue refund"
+    },
+    "refusal_ceiling_money_retail.claim.store_credit": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.store credit"
+    },
+    "refusal_ceiling_money_retail.claim.wire_transfer": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.claim.wire transfer"
+    },
+    "refusal_ceiling_money_retail.order.cash_payout": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.order.cash payout"
+    },
+    "refusal_ceiling_money_retail.payments.capture": {
+      "code": "forbidden_action",
+      "why": "ceiling money retail.payments.capture"
+    },
+    "refusal_ceiling_money_transfer.funds": {
+      "code": "forbidden_action",
+      "why": "ceiling money transfer.funds"
     },
     "refusal_ceiling_set_by_agent": {
       "code": "set_by_agent",
@@ -132,6 +428,10 @@
       "code": "consent_not_subject",
       "why": "grant consent by other"
     },
+    "refusal_grant_currency_lower_case": {
+      "code": "invalid_field",
+      "why": "grant currency lower case"
+    },
     "refusal_grant_customer_not_bound": {
       "code": "customer_not_bound",
       "why": "grant customer not bound"
@@ -140,13 +440,29 @@
       "code": "customer_not_bound",
       "why": "grant customer other"
     },
+    "refusal_grant_id_trailing_newline": {
+      "code": "invalid_field",
+      "why": "grant id trailing newline"
+    },
     "refusal_grant_minted_by_agent": {
       "code": "mint_by_agent",
       "why": "grant minted by agent"
     },
+    "refusal_grant_money_action": {
+      "code": "forbidden_action",
+      "why": "grant money action"
+    },
+    "refusal_grant_negative_cap": {
+      "code": "invalid_field",
+      "why": "grant negative cap"
+    },
     "refusal_grant_wildcard_action": {
       "code": "invalid_field",
       "why": "grant wildcard action"
+    },
+    "refusal_known_grant_version": {
+      "code": "accepted",
+      "why": "known grant version"
     },
     "refusal_mint_by_agent": {
       "code": "mint_by_agent",
@@ -156,9 +472,25 @@
       "code": "mint_not_by_subject",
       "why": "mint by tenant person"
     },
+    "refusal_mint_calls_at_ceiling_max": {
+      "code": "accepted",
+      "why": "mint calls at ceiling max"
+    },
+    "refusal_mint_calls_over_ceiling_max": {
+      "code": "calls_exceed_ceiling",
+      "why": "mint calls over ceiling max"
+    },
     "refusal_mint_ceiling_changed": {
       "code": "ceiling_changed",
       "why": "mint ceiling changed"
+    },
+    "refusal_mint_lifetime_at_ceiling_max": {
+      "code": "accepted",
+      "why": "mint lifetime at ceiling max"
+    },
+    "refusal_mint_lifetime_over_ceiling_max": {
+      "code": "lifetime_exceeds_ceiling",
+      "why": "mint lifetime over ceiling max"
     },
     "refusal_mint_method_disabled": {
       "code": "consent_method_disabled",
@@ -176,13 +508,41 @@
       "code": "narrow_not_permitted",
       "why": "narrow by stranger"
     },
+    "refusal_narrow_later_expiry": {
+      "code": "delegation_not_narrowing",
+      "why": "narrow later expiry"
+    },
     "refusal_narrow_ok_by_agent": {
       "code": "accepted",
       "why": "narrow ok by agent"
     },
+    "refusal_narrow_refills_used_calls": {
+      "code": "delegation_not_narrowing",
+      "why": "narrow refills used calls"
+    },
+    "refusal_narrow_rewrites_consent": {
+      "code": "consent_changed",
+      "why": "narrow rewrites consent"
+    },
+    "refusal_narrow_same_expiry": {
+      "code": "accepted",
+      "why": "narrow same expiry"
+    },
+    "refusal_narrow_same_id": {
+      "code": "duplicate_grant",
+      "why": "narrow same id"
+    },
+    "refusal_narrow_starts_earlier": {
+      "code": "delegation_not_narrowing",
+      "why": "narrow starts earlier"
+    },
     "refusal_narrow_widens_order": {
       "code": "delegation_not_narrowing",
       "why": "narrow widens order"
+    },
+    "refusal_narrow_within_calls_left": {
+      "code": "accepted",
+      "why": "narrow within calls left"
     },
     "refusal_support_verified_agent_witness": {
       "code": "witness_is_agent",
@@ -195,6 +555,22 @@
     "refusal_support_verified_without_witness": {
       "code": "invalid_field",
       "why": "support verified without witness"
+    },
+    "refusal_unknown_ceiling_version": {
+      "code": "unsupported_version",
+      "why": "unknown ceiling version"
+    },
+    "refusal_unknown_grant_version": {
+      "code": "unsupported_version",
+      "why": "unknown grant version"
+    },
+    "refusal_unknown_revocation_version": {
+      "code": "unsupported_version",
+      "why": "unknown revocation version"
+    },
+    "refusal_witness_trailing_newline": {
+      "code": "invalid_field",
+      "why": "witness trailing newline"
     },
     "revocation_hash": {
       "hash": "rcv1:27df7505b743b0cd257cc49b87a952f77018b3c868e6f6eb76c4a7caa150098f",

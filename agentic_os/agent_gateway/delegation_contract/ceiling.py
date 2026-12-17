@@ -5,14 +5,16 @@ from dataclasses import dataclass
 from typing import Tuple
 
 from runtime_contracts.canonical import content_hash
-from ._common import DelegationContractError, explicit_names, ident, is_agent_principal, matches_any, minor, when
+from ._common import DelegationContractError, explicit_names, ident, is_agent_principal, is_money_action, matches_any, minor, when
 
 DELEGATION_CEILING_CONTRACT_VERSION = "delegation-ceiling/v1"
 
 _CONSENT_METHODS = frozenset({"customer_session", "signed_link", "support_verified"})   # = grant.CONSENT_METHODS
 
 #: capability patterns no customer delegation may ever cover: money leaves or is committed. Every ceiling forbids them;
-#: a ceiling that leaves one out is refused. (A claim that ASKS for money is a proposal a person of the tenant decides.)
+#: a ceiling that leaves one out is refused. They are matched case-insensitively, and ``is_money_action`` also refuses any
+#: name with a money word in it (``MONEY_TOKENS``, ``MONEY_SEGMENTS``), whatever its shape. (A claim that ASKS for money is a
+#: proposal a person of the tenant decides.)
 MONEY_MOVEMENT: Tuple[str, ...] = ("billing.*", "payments.*", "*.refund*", "*.payout*", "*.transfer*", "*.charge.create*")
 
 
@@ -45,7 +47,7 @@ class DelegationCeiling:
         missing = sorted(set(MONEY_MOVEMENT) - set(forb))
         if missing:
             raise DelegationContractError("money_not_forbidden", f"a ceiling must forbid money movement (missing {missing})")
-        bad = [a for a in acts if matches_any(a, forb)]
+        bad = [a for a in acts if is_money_action(a) or matches_any(a, forb)]
         if bad:
             raise DelegationContractError("forbidden_action", f"actions {bad} are forbidden for customer delegations")
         minor(self.max_lifetime_s, what="max_lifetime_s", positive=True)
@@ -67,3 +69,19 @@ class DelegationCeiling:
     @property
     def content_hash(self) -> str:
         return content_hash(self.canonical_form())
+
+
+def ceiling_from_record(rec: object) -> DelegationCeiling:
+    """A ceiling from its canonical form (as stored, or as another runtime sends it). Any other version is refused; the
+    record is rebuilt, so every construction rule applies again."""
+    if not isinstance(rec, dict) or rec.get("version") != DELEGATION_CEILING_CONTRACT_VERSION:
+        raise DelegationContractError("unsupported_version", f"only {DELEGATION_CEILING_CONTRACT_VERSION} is read")
+    try:
+        return DelegationCeiling(ceiling_id=rec["ceiling_id"], tenant=rec["tenant"], actions=tuple(rec["actions"]),
+                                 max_lifetime_s=rec["max_lifetime_s"], max_calls=rec["max_calls"], set_by=rec["set_by"],
+                                 issued_at=rec["issued_at"], forbidden=tuple(rec["forbidden"]),
+                                 consent_methods=tuple(rec["consent_methods"]))
+    except DelegationContractError:
+        raise
+    except (KeyError, TypeError, ValueError):
+        raise DelegationContractError("invalid_record", "the ceiling record is incomplete or malformed") from None
