@@ -292,7 +292,7 @@ example `~/Downloads/contracts`) pointed into the container or at a folder the s
 scan found nothing.
 
 **Measured first** (macOS 27.2, arm64, ad hoc signatures, scratch bundle ids). A sandboxed host app with `files.user-selected.read-write`
-and `files.bookmarks.app-scope` received a folder through LaunchServices (`open -a <app> <folder>`, the same Apple Event as Finder's
+(later repeated with `read-only`, below) and `files.bookmarks.app-scope` received a folder through LaunchServices (`open -a <app> <folder>`, the same Apple Event as Finder's
 Open With). Its nested child was a frozen Python program signed with `app-sandbox` + `inherit` that calls CoreFoundation through `ctypes`.
 
 | Check | Result |
@@ -337,9 +337,18 @@ identity the bookmark scope may also depend on the application-identifier entitl
   - A folder the process cannot list is refused as `not_found` before anything is scanned.
   - Withdrawing a grant ends the registrations it admitted (audit `grant_withdrawn`).
   - A malformed record empties the list (fail closed).
-- **Entitlements needed** (for M4; none applied here): main executable `com.apple.security.files.user-selected.read-write` (a
-  read-only grant would do for indexing: `files.user-selected.read-only`) and `com.apple.security.files.bookmarks.app-scope`.
-  The helper stays `app-sandbox` + `inherit` only. Optional Info.plist `CFBundleDocumentTypes` for `public.folder` (role Viewer,
+- **Entitlements needed** (for M4; none applied here): main executable `com.apple.security.files.user-selected.read-only` and
+  `com.apple.security.files.bookmarks.app-scope`. Read-only is enough. Nothing writes into a picked folder:
+  - the scan opens files `O_RDONLY`;
+  - the session index lives in a private temporary directory;
+  - text extraction runs in a temporary working directory;
+  - the grant store and the audit live in the container;
+  - the launcher has no export or save panel.
+
+  Whatever the entitlement, the launcher's bookmarks are read-only (`SecurityScopeAllowOnlyReadAccess`). With `read-only` the app
+  received the folder, stored and resolved its bookmark after a restart, and the end-to-end Connect & scan indexed it. Write checks
+  gave these results: on a file in the picked folder, `file-write-data` and `file-write-unlink` were denied; on a file in the
+  container, the same operations were allowed. The helper stays `app-sandbox` + `inherit` only. Optional Info.plist `CFBundleDocumentTypes` for `public.folder` (role Viewer,
   rank None) lets Finder offer the app in Open With and accept a folder dropped on the Dock icon. `open -a` works without it.
 
 **End-to-end evidence** (same Mac, ad hoc signatures).
