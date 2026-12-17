@@ -266,24 +266,45 @@ has one row per app: the operating console and the six domain agents. Each row s
 Save and Open buttons. The default addresses are the ports that `deploy/apps/compose.yml` and its README use: console 8080,
 revenue 8220, intelligence 8221, content 8222, security-compliance 8230, finance 8231, customer-success 8232. The status
 comes from the app's existing public `GET <address>/health` (liveness only, `apps/_route_table.py`). The launcher reads it,
-the page never does. The launcher sends no credential, follows no redirect on plain http, reads at most 16 KiB and allows
-3 s per app. The view shows a fixed sentence: running, running but its system not connected (`connected: false`),
-asks for a sign-in (401/403), an error code, or not reachable. Plain http goes over a socket of the launcher. https goes
-through NSURLSession (ephemeral, system trust store, App Transport Security applies). The launcher stores an address only
-when it is http(s) with no user name or password, no query and no fragment. It keeps the addresses in
-`linked-apps.json` (0600) in the app's configuration directory, which is the container in the sandbox. Open hands the address to
-LaunchServices. The page sends only the app's id, and the launcher opens its own stored address.
+the page never does. The launcher sends no credential, follows no redirect, reads at most 16 KiB and allows 3 s per app,
+host name resolution included (it runs on a helper thread inside the budget; an IP literal needs none). The view shows a fixed
+sentence: running, running but its system not connected (`connected: false`), asks for a sign-in (401/403), redirects
+elsewhere (3xx), an error code, or not reachable.
+- **Unconfirmed defaults.** Any local process can listen on a default loopback port. While a row still has its default address
+  and the user has not saved one, an answer there is shown as "not confirmed to be this app", never as "Running.". Save, also
+  on the default address, confirms the row. The apps' `/health` carries no field that identifies the app, so no identity
+  check is made.
+- **Transport.** Plain `http://` is accepted only for this Mac and private network hosts: loopback, RFC 1918, link-local,
+  fc00::/7 (and their IPv4-mapped forms) and `.local` names. Any other host must use `https://`, so Open never sends the user,
+  or what they type, over cleartext to the internet. Plain http goes over a socket of the launcher. https goes through
+  NSURLSession (ephemeral, system trust store, App Transport Security with its defaults) with a delegate: a redirect is not
+  followed, every authentication challenge except server trust is cancelled (no Kerberos or enterprise single sign-on
+  credential is offered), and the read stops at 16 KiB.
+- **Storage.** The launcher stores an address only when it is http(s) under the rule above, with no user name or password, no
+  query and no fragment. It keeps the addresses in `linked-apps.json` (0600, written through a new file under a random name,
+  fsynced, then renamed) in the app's configuration directory, which is the container in the sandbox.
+- **Open** hands the stored address to LaunchServices. The page sends only the app's id, and the launcher opens its own stored
+  address.
+- **Local Network prompt.** A row that points at a private network address or a `.local` name makes macOS 15 and later ask the
+  user for Local Network access on the first status check. The Store Info.plist carries `NSLocalNetworkUsageDescription`
+  (section 13). Rows on this Mac (127.0.0.1) do not trigger it.
 
 Note: `deploy/apps/compose.yml` publishes only the console (8080), Projects (8090) and the OSS cores on the host. The six
 agents listen only on the compose network. Their rows therefore show "not reachable" against a plain compose install until an
 agent's port is published or the row points at a reachable address. The README's "Verify" loop (`curl
 http://localhost:822x/health`) has the same precondition.
 
+**Store name and wording.** The mas launcher sets its window title to `rAIls Apps`, the name of the App Store record and of
+the bundle (Guideline 2.3.8). The overlay may not touch `app.*`, so `main.rs` sets the title at start (`STORE_WINDOW_TITLE`).
+When the launcher answers `flavour` with `mas`, the page also replaces its title, heading and tagline, drops the release line,
+and drops the candidate and Docker wording (Guideline 2.2). The default build's window and page are unchanged.
+
 **Opening the UI (M3).** In the mas flavour `open_ui` hands `http://127.0.0.1:<port>/#lc=<code>` to `NSWorkspace openURL:`
 on the main thread. It writes no redirect file and spawns no `open`. This is a revision of SR-01; the analysis is in
 `docs/LOCAL_API_SECURITY.md` section 4.3.1. The default flavour's opener is unchanged.
 
-**Left for M4/M5** (M4 is done: section 13). Wire `packaging/stores/macos-mas/*.DRAFT.plist` into the signing pipeline: the app entitlements
+**Left for M4/M5** (M4 is done: section 13; the entitlements became final there, with `files.user-selected.read-only`
+and `files.bookmarks.app-scope` from section 12). Wire `packaging/stores/macos-mas/*.DRAFT.plist` into the signing pipeline: the app entitlements
 `app-sandbox`, `network.client` (the handshake and the probes) and `network.server` (the sidecar), and the helper `inherit`.
 Add the privacy manifest. Answer `ITSAppUsesNonExemptEncryption` (D-MAS-4). Run the ignored LaunchServices test on a desktop
 session. Run a sandboxed run of the signed `.app`: Open, the status probes and App Data prompts.
@@ -340,7 +361,7 @@ identity the bookmark scope may also depend on the application-identifier entitl
   - A folder the process cannot list is refused as `not_found` before anything is scanned.
   - Withdrawing a grant ends the registrations it admitted (audit `grant_withdrawn`).
   - A malformed record empties the list (fail closed).
-- **Entitlements needed** (for M4; none applied here): main executable `com.apple.security.files.user-selected.read-only` and
+- **Entitlements** (applied in `packaging/stores/macos-mas/app.entitlements.plist`, section 13): main executable `com.apple.security.files.user-selected.read-only` and
   `com.apple.security.files.bookmarks.app-scope`. Read-only is enough. Nothing writes into a picked folder:
   - the scan opens files `O_RDONLY`;
   - the session index lives in a private temporary directory;
@@ -370,6 +391,19 @@ identity the bookmark scope may also depend on the application-identifier entitl
   - After `open -a` the folder was allowed, and `folder-grants.json` (0600) held one bookmark. A sibling folder was still denied.
   - After a quit and a fresh launch the folder was allowed again, through the stored bookmark.
 
+**App Review steps** (the reviewer's path to the folder feature; the notes for App Review repeat them).
+1. Open the app. In the launcher window, click **Folders**.
+2. Click **Choose folder…**, pick a folder that holds a few documents (PDF, Markdown, text), and click **Allow access**. The
+   folder is listed as "Readable."
+3. Click **Back**, then **Start & open**.
+4. In Projects, open a project, then **Data sources → Add source → Local files**.
+5. Type or paste the folder path shown in the Folders view (for example `~/Documents/Contracts`), then click **Connect & scan**.
+   The files are indexed.
+6. To revoke access, open **Folders** and click **Remove** next to the folder. The source is detached at once.
+
+The app reads only folders the user picked (or handed over through Open With or a drop on the Dock icon). It never asks for Full
+Disk Access and does not read other locations.
+
 **Not verified.**
 - The panel itself was not driven: clicking in it needs a person. The bookmark code after the panel is the same as after a
   LaunchServices hand-over.
@@ -396,10 +430,15 @@ read only by this path.
 | checks | `mas_bundle.py check --signed`: `codesign --verify --strict --deep` (verification only), the identifier and the entitlements of every Mach-O read back per role, every Mach-O signed and only in `MacOS`/`Frameworks`, arm64 with a minimum OS at most `LSMinimumSystemVersion`, the Store keys, no App Transport Security exception, the privacy manifest, a 1024-pixel icon, no `docker` bytes in the launcher, the Store exclusions absent from the sidecar archive; `pkgutil --check-signature` (must be signed in the real mode) |
 
 **Store metadata** (`packaging/stores/macos-mas/`): app entitlements `app-sandbox`, `network.client`, `network.server`,
-`files.user-selected.read-write`, `files.bookmarks.app-scope`; sidecar entitlements `app-sandbox` + `inherit`; libraries none.
+`files.user-selected.read-only` (section 12: nothing writes into a picked folder), `files.bookmarks.app-scope`; sidecar
+entitlements `app-sandbox` + `inherit`; libraries none.
 Info.plist: `CFBundleShortVersionString` 1.0 (the App Store Connect record), `LSApplicationCategoryType`
 `public.app-category.business`, `LSMinimumSystemVersion` 12.0, `ITSAppUsesNonExemptEncryption` false (standard encryption only;
-the app is not offered in France or China mainland), copyright. The privacy manifest declares no tracking and no collected data,
+the app is not offered in France or China mainland), copyright, `NSLocalNetworkUsageDescription` ("rAIls Apps checks whether
+the business apps you connect on your local network are running.", for an Apps-view row on a private network address, section
+11), and `CFBundleDocumentTypes` with one entry for `public.folder` (role Viewer, rank None: Finder offers the app in Open With
+and the Dock icon accepts a dropped folder, which the launcher keeps like a picked one; the app never becomes the default handler
+for folders). The privacy manifest declares no tracking and no collected data,
 and the required-reason entries of the audit (file timestamps C617.1 and 3B52.1, system boot time 35F9.1, disk space E174.1).
 
 **Minimum macOS 12.0.** The build is arm64 only, like the DMG. App Store Connect accepts an Apple-silicon-only Mac build only

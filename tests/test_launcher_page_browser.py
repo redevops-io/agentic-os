@@ -11,7 +11,8 @@ webview's initialization script, which is not subject to the page CSP), loads th
   * axe-core: 0 violations at 560x640 and at a narrow width, light and dark, main, About, AI agents and Apps views;
   * the Mac App Store flavour (the stub answers `flavour` with "mas"): no Docker control and no Docker command, and the
     connected-client Apps view (addresses, status as text, save and open through the launcher), and the Folders view (paths as
-    text, add through the launcher's panel, remove by id), axe included.
+    text, add through the launcher's panel, remove by id), axe included; it shows the Store name "rAIls Apps" and no candidate
+    or Docker wording.
 
 WHAT THIS PROXY CANNOT SHOW (UNVERIFIED until the native GUI acceptance run): the real WKWebView (macOS) and
 WebView2 (Windows); the `tauri://localhost` / `http://tauri.localhost` origins; the `ipc:` custom-protocol fetch
@@ -298,6 +299,7 @@ def test_page_loads_styled_with_no_violation_and_no_external_request(browser, se
     assert page.title() == "Agentic Apps R0-prime"
     assert page.locator("h1").inner_text() == "Agentic Apps R0-prime"
     assert "Private candidate, release line r0-prime." in page.locator("#release-line").inner_text()
+    assert "no Docker required" in page.locator("#tagline").inner_text()
     assert "ReDevOps" not in page.content()
     assert page.evaluate("getComputedStyle(document.body).padding") == "24px"   # app.css was applied (style-src 'self')
     assert page.evaluate("typeof window.__calls") == "object" and "docker_available" in _calls(page)
@@ -941,6 +943,19 @@ def test_the_mas_flavour_shows_no_docker_controls_and_never_calls_a_docker_comma
     assert "flavour" in calls
     assert not [c for c in calls if "docker" in c or c in ("list_installable_apps", "apps_status", "apply_selected_apps")], calls
     assert page.evaluate("document.getElementById('advanced').hidden") is True
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+def test_the_mas_flavour_shows_the_store_name_and_no_candidate_or_docker_wording(browser, served):
+    ctx, page, problems, _ = _open(browser, served, _stub(flavour="mas"))
+    _wait(page, "() => document.title === 'rAIls Apps'")
+    assert page.locator("h1").inner_text() == "rAIls Apps"
+    assert page.locator("#release-line").count() == 0
+    main = page.locator("#view-main").inner_text()
+    assert "Docker" not in main and "candidate" not in main.lower() and "r0-prime" not in main.lower(), main
+    assert page.locator("#tagline").inner_text() == "Your apps as one governed system, on your Mac."
+    assert not page.locator("#about-private-note").text_content().startswith("Private candidate")
     assert _viol(page) == [] and problems == []
     ctx.close()
 

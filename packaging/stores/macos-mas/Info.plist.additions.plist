@@ -30,6 +30,31 @@
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright (c) 2025-2026 RedevOps.</string>
 
+	<!-- macOS 15 and later ask the user before an app reaches devices on the local network. 127.0.0.1 is not the local network,
+	     but a row of the Apps view may point at a private network address or a .local name (src/linked_apps.rs accepts plain
+	     http:// only for those and for this Mac), and the status check then triggers the prompt. -->
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>rAIls Apps checks whether the business apps you connect on your local network are running.</string>
+
+	<!-- Folders as an openable document type, so Finder offers the app in Open With and the Dock icon accepts a dropped folder.
+	     The launcher keeps such a folder like one picked in the Folders view (RunEvent::Opened, src/folder_grants.rs), read only.
+	     Role Viewer, rank None: the app never becomes the default handler for folders. -->
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Folder</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>None</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.folder</string>
+			</array>
+		</dict>
+	</array>
+
 	<!--
 	  Deliberately absent:
 	    NSAppTransportSecurity          no exception is needed. The launcher reaches the sidecar and the linked apps' plain-http
@@ -39,7 +64,6 @@
 	                                    own sockets and OpenSSL.
 	                                    If an exception is ever needed (a local https app with a self-signed
 	                                    certificate), use NSAllowsLocalNetworking, never NSAllowsArbitraryLoads.
-	    NSLocalNetworkUsageDescription  127.0.0.1 is not the local network.
 	    usage descriptions (camera, microphone, contacts, calendars, ...): nothing requests them.
 	-->
 </dict>

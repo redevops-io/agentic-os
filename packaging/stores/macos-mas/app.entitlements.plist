@@ -23,9 +23,10 @@
 	<key>com.apple.security.network.server</key>
 	<true/>
 
-	<!-- Document folders the user picks in an open panel (read and write), and security-scoped bookmarks so a picked folder is
-	     still reachable after a restart. Nothing outside the container is reached without the user's pick. -->
-	<key>com.apple.security.files.user-selected.read-write</key>
+	<!-- Document folders the user picks in an open panel (read only: nothing writes into a picked folder, measured in
+	     docs/release/MAC_APP_STORE.md section 12), and security-scoped bookmarks so a picked folder is still reachable after a
+	     restart. Nothing outside the container is reached without the user's pick. -->
+	<key>com.apple.security.files.user-selected.read-only</key>
 	<true/>
 	<key>com.apple.security.files.bookmarks.app-scope</key>
 	<true/>
