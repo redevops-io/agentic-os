@@ -250,6 +250,26 @@ def test_withdrawing_a_grant_ends_the_registrations_it_admitted_and_records_why(
     assert r.status_code == 403 and r.json()["detail"]["code"] == "not_proposed"
 
 
+def test_in_the_sandbox_a_folder_this_process_cannot_list_is_refused_as_unreadable_before_anything_is_scanned(gw, monkeypatch):
+    """The sandbox lets stat() through for a folder that was not granted (or whose grant the launcher no longer holds) but not its
+    listing: measured, a record naming a folder the launcher did not hold registered a source that scanned 0 files. Now it is refused."""
+    from agentic_os import desktop_sources as ds
+    d = gw.folder("contracts", files=("a.md",))
+    gw.grants.replace([str(d)])
+    real = os.path.realpath(d)
+    monkeypatch.setattr(ds, "_listable", lambda p: p != real)
+    r = gw.confirm(d)
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "not_found"
+    assert [x["reason"] for x in gw.audit()] == ["not_found"]
+
+
+def test_outside_the_sandbox_listability_is_not_asked(gw, monkeypatch):
+    from agentic_os import desktop_sources as ds
+    monkeypatch.setattr(ds, "_listable", lambda p: pytest.fail("asked outside the sandbox"))
+    d = gw.folder("docs", files=("a.md",))
+    assert gw.pick(d).status_code == 200
+
+
 def test_an_explicit_operator_root_list_still_restricts_and_is_not_widened_by_a_grant(gw, monkeypatch, tmp_path):
     allowed = gw.folder("allowed", files=("a.md",))
     d = gw.folder("contracts")

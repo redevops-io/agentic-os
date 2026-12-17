@@ -10,7 +10,8 @@ webview's initialization script, which is not subject to the page CSP), loads th
     any other origin are blocked, and the "other origin" server sees zero requests;
   * axe-core: 0 violations at 560x640 and at a narrow width, light and dark, main, About, AI agents and Apps views;
   * the Mac App Store flavour (the stub answers `flavour` with "mas"): no Docker control and no Docker command, and the
-    connected-client Apps view (addresses, status as text, save and open through the launcher), axe included.
+    connected-client Apps view (addresses, status as text, save and open through the launcher), and the Folders view (paths as
+    text, add through the launcher's panel, remove by id), axe included.
 
 WHAT THIS PROXY CANNOT SHOW (UNVERIFIED until the native GUI acceptance run): the real WKWebView (macOS) and
 WebView2 (Windows); the `tauri://localhost` / `http://tauri.localhost` origins; the `ipc:` custom-protocol fetch
@@ -19,7 +20,7 @@ script-src, which is simulated by the second header variant below); Tauri's inje
 
 Runs only with RDO_BROWSER_TESTS=1 and when Playwright and a Chromium are available (otherwise skipped).
 axe-core is read from the path in RDO_AXE_JS (axe.min.js); the axe test is skipped without it. Passing versions: 4.10.3 (the version the
-acceptance workflows install) and 4.11.3, 106 passed with each (2026-11-29); 4.14.0, 120 passed with the mas-flavour tests (2026-12-16). The test reads whichever axe.min.js it is given and does not
+acceptance workflows install) and 4.11.3, 106 passed with each (2026-11-29); 4.14.0, 120 passed with the mas-flavour tests and 128 with the Folders view (2026-12-16). The test reads whichever axe.min.js it is given and does not
 enforce a version.
 CI DOES NOT RUN THIS MODULE: no workflow sets RDO_BROWSER_TESTS or RDO_AXE_JS, so every test here is skipped in CI. The acceptance
 workflows run a separate Node/Playwright runner (packaging/acceptance/ui_workflow.mjs). Run this module locally before a launcher change.

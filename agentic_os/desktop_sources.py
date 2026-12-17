@@ -293,6 +293,15 @@ def _account_home() -> str:
         return ""
 
 
+def _listable(path: str) -> bool:
+    """True when this process may list ``path`` (the App Sandbox answers this, not the mode bits)."""
+    try:
+        with os.scandir(path):
+            return True
+    except OSError:
+        return False
+
+
 def _real_for_audit(normalised: str) -> str:
     """The audit records both paths even when the policy refused on the text alone (the response never carries the real one)."""
     try:
@@ -770,6 +779,10 @@ class DesktopSourceAuthority:
             raw = s.get("location", "")
             d = sfp.check_folder(raw, home=home, env=self._env_map())
             d = self._account_home_check(d, home)
+            if d.ok and self._sandboxed() and not _listable(d.real):
+                # the App Sandbox lets the metadata through but not the contents of a folder the user has not granted: say so
+                # now instead of registering a source that would scan nothing
+                d = sfp.FolderDecision(False, "not_found", d.normalised, d.real)
             grant = ""
             if d.ok and roots:
                 if not any(d.real == r or d.real.startswith(r.rstrip(os.sep) + os.sep) for r in roots):

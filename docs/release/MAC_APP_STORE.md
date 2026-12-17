@@ -284,3 +284,84 @@ on the main thread. It writes no redirect file and spawns no `open`. This is a r
 `app-sandbox`, `network.client` (the handshake and the probes) and `network.server` (the sidecar), and the helper `inherit`.
 Add the privacy manifest. Answer `ITSAppUsesNonExemptEncryption` (D-MAS-4). Run the ignored LaunchServices test on a desktop
 session. Run a sandboxed run of the signed `.app`: Open, the status probes and App Data prompts.
+
+## 12. Folders the user grants (milestone M2B)
+
+**Problem.** In the sandbox `~` is the app's container. A path typed into Projects' Data sources, Add source, Local files (for
+example `~/Downloads/contracts`) pointed into the container or at a folder the sandbox does not let the app read, so Connect &
+scan found nothing.
+
+**Measured first** (macOS 27.2, arm64, ad hoc signatures, scratch bundle ids). A sandboxed host app with `files.user-selected.read-write`
+and `files.bookmarks.app-scope` received a folder through LaunchServices (`open -a <app> <folder>`, the same Apple Event as Finder's
+Open With). Its nested child was a frozen Python program signed with `app-sandbox` + `inherit` that calls CoreFoundation through `ctypes`.
+
+| Check | Result |
+|---|---|
+| Child and parent list the folder before any grant | both denied (EPERM / NSCocoaErrorDomain 257) |
+| Parent, after the hand-over | reads the folder |
+| Child that was already running before the hand-over | reads the folder: the access the parent obtains reaches a running `inherit` child at once |
+| Child spawned after the hand-over | reads the folder |
+| Parent creates an app-scoped, security-scoped, read-only bookmark | 812 bytes |
+| Child resolves the parent's bookmark (`CFURLCreateByResolvingBookmarkData` + security scope) | refused, CFError 259, whether the child started before or after |
+| The same, child signed with the app's own signing identifier | resolves and reads |
+| Another app (other bundle id) resolves the bookmark | refused, CFError 259 (the bookmark is app-scoped) |
+| Fresh launch: parent resolves the stored bookmark and starts accessing | reads; a child started before that reads at once; one started after reads too |
+| Parent stops accessing | parent and both children are denied again at once |
+
+So the key question has a mixed answer. An `inherit` child shares the parent's sandbox, including access the parent obtains
+or gives back while the child runs. The child cannot resolve the app's app-scoped bookmarks unless its code-signing identifier
+is the app's. Giving the sidecar the app's identifier was not adopted: it was shown only with ad hoc signatures, and with a team
+identity the bookmark scope may also depend on the application-identifier entitlement, which a nested `inherit` helper must not carry.
+
+**Design** (option b: the launcher holds the access; the sidecar is told the folders).
+- **Launcher, mas only** (`deploy/launcher/src-tauri/src/folder_grants.rs`).
+  - A Folders view with "Choose folder…" shows `NSOpenPanel`: folders only, several at once, prompt "Allow access".
+  - A folder handed over by LaunchServices (`RunEvent::Opened`: Open With, `open -a`) is kept the same way.
+  - For each folder the launcher keeps an app-scoped, security-scoped, read-only bookmark in `folder-grants.json` (0600, at most
+    32 folders) in the app's config directory, which is in the container.
+  - At every start it resolves each bookmark and starts accessing it. A stale bookmark is made again; a bookmark that no longer
+    resolves is listed as "Not available".
+  - Remove stops accessing and deletes the bookmark.
+  - Commands `folders_list`, `folders_choose` and `folders_remove`: in `MAS_ONLY_COMMANDS`, in `capabilities-mas/mas.json` and
+    `#[cfg(feature = "mas")]` in the handler. The page sends only ids; paths are shown as text in read-only fields.
+- **The channel.**
+  - The mas launcher starts the sidecar with `serve --exit-on-stdin-eof --folder-grants-on-stdin`.
+  - It writes one line on the sidecar's stdin, the tether pipe only it holds: `{"folder_grants": ["/abs/path", ...]}`. It writes
+    the line after the handshake and after every change.
+  - Nothing goes through a file, the environment or HTTP. The default flavour passes no flag and writes nothing.
+- **Sidecar** (`agentic_os/desktop_folder_grants.py`; `agentic_os/desktop_sources.py`).
+  - A typed path that resolves to a granted folder, or into one, counts as the user's pick, so Connect & scan needs no Sidekick
+    proposal. A typed `~/Downloads/x` works because the container's `Downloads` is a link to the real folder.
+  - The folder policy still applies. In the sandbox it runs a second time against the account's real home folder, so `~/.ssh` and
+    the home folder itself stay refused.
+  - A folder the process cannot list is refused as `not_found` before anything is scanned.
+  - Withdrawing a grant ends the registrations it admitted (audit `grant_withdrawn`).
+  - A malformed record empties the list (fail closed).
+- **Entitlements needed** (for M4; none applied here): main executable `com.apple.security.files.user-selected.read-write` (a
+  read-only grant would do for indexing: `files.user-selected.read-only`) and `com.apple.security.files.bookmarks.app-scope`.
+  The helper stays `app-sandbox` + `inherit` only. Optional Info.plist `CFBundleDocumentTypes` for `public.folder` (role Viewer,
+  rank None) lets Finder offer the app in Open With and accept a folder dropped on the Dock icon. `open -a` works without it.
+
+**End-to-end evidence** (same Mac, ad hoc signatures).
+- A stand-in launcher around the real onedir sidecar resolved a stored bookmark and sent the record. Driving the sidecar's API
+  over loopback, Connect & scan of the typed `~/Downloads/<folder>` registered it and indexed 4 of 4 files, the PDF included,
+  parsed in the `extract-text` grandchild.
+  - A folder inside it was also registered.
+  - `~/Downloads` itself was refused (`not_proposed`).
+  - After the host stopped accessing and sent an empty record, the listing was empty and Connect & scan was refused.
+  - Closing the tether stopped the sidecar cleanly.
+  - Control: a record naming the folder while the host held no access registered a source that scanned 0 files. That run is why
+    the `not_found` check above was added.
+- The real mas launcher (`cargo tauri build --config tauri.mas.conf.json`), re-signed under a scratch id with the two entitlements,
+  was checked with `sandbox_check`.
+  - Before any grant it was denied the folder.
+  - After `open -a` the folder was allowed, and `folder-grants.json` (0600) held one bookmark. A sibling folder was still denied.
+  - After a quit and a fresh launch the folder was allowed again, through the stored bookmark.
+
+**Not verified.**
+- The panel itself was not driven: clicking in it needs a person. The bookmark code after the panel is the same as after a
+  LaunchServices hand-over.
+- The launcher's own sidecar start, which would open the browser, was not run.
+- Nothing was run with an Apple Distribution identity and a provisioning profile.
+- Whether App Review accepts a folder grant that a helper process uses is a review question.
+
