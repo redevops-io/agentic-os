@@ -60,6 +60,7 @@ def test_every_command_the_ui_invokes_is_registered_in_the_rust_handler():
     assert {"device_report", "start_native", "stop_native", "docker_available", "about_info", "about_text", "flavour"} <= used
     assert {"linked_apps_list", "linked_apps_set_url", "linked_apps_status", "linked_app_open"} <= used
     assert {"folders_list", "folders_choose", "folders_remove"} <= used
+    assert {"model_status", "model_detect", "model_use_local", "model_set_remote", "model_test", "model_remove"} <= used
     default, mas = _handler_commands("default"), _handler_commands("mas")
     assert used <= set(default) | set(mas), f"UI invokes unregistered commands: {used - set(default) - set(mas)}"
     rs_all = "\n".join(p.read_text(encoding="utf-8") for p in sorted((LAUNCHER / "src-tauri" / "src").glob("*.rs")))
@@ -251,7 +252,8 @@ def test_every_item_that_drives_docker_or_compose_is_compiled_out_of_the_mas_fla
     assert f"{NOT_MAS_CFG}\nuse std::collections::HashSet;" in rs      # used by apps_status only
     # and the mas-only code is gated the other way
     for name in ("linked_apps_list", "linked_apps_set_url", "linked_apps_status", "linked_app_open", "open_with_launch_services", "linked_apps_dir",
-                 "folders_list", "folders_choose", "folders_remove", "notify_sidecar_of_folders", "store_identity"):
+                 "folders_list", "folders_choose", "folders_remove", "notify_sidecar_of_folders", "store_identity", "credentials_master_key",
+                 "run_model_command", "model_action", "model_status", "model_detect", "model_use_local", "model_set_remote", "model_test", "model_remove"):
         assert re.search(rf'#\[cfg\(feature = "mas"\)\]\n(?:#\[tauri::command\]\n)?(?:async )?fn {name}\b', rs), name
     assert '#[cfg(any(feature = "mas", test))]\nmod linked_apps;' in rs
     assert '#[cfg(any(feature = "mas", test))]\nmod folder_grants;' in rs
@@ -309,7 +311,8 @@ def test_the_mas_folders_view_uses_the_system_panel_a_bookmark_and_the_tether_pi
     assert '#[cfg(feature = "mas")]\n    cmd.arg("--folder-grants-on-stdin");' in rs
     assert '#[cfg(feature = "mas")]\n    let _ = running.child.send_line(&app.state::<folder_grants::Grants>().record());' in rs
     assert '#[cfg(feature = "mas")]\n        if let tauri::RunEvent::Opened { urls } = &event {' in rs
-    assert "send_line" not in rs.replace("running.child.send_line", "")
+    # the tether pipe carries only the key record and the grants records; the other send_line is the `model` command's own request pipe
+    assert "send_line" not in rs.replace("running.child.send_line", "").replace("if child.send_line(input).is_err()", "")
     lifecycle = (SRC / "src" / "lifecycle.rs").read_text(encoding="utf-8")
     assert '#[cfg(any(feature = "mas", test))]\n    pub fn send_line' in lifecycle
 
@@ -408,3 +411,27 @@ def test_the_deb_depends_on_the_program_the_launcher_uses_to_open_the_browser():
     depends = _conf()["bundle"]["linux"]["deb"]["depends"]
     assert "xdg-utils" in depends, depends
     assert all(isinstance(d, str) and d for d in depends)
+
+
+def test_the_mas_model_view_hands_everything_to_the_sidecar_on_stdin_and_never_shows_a_key():
+    """UIA-05: the Store build's Model view. Each action runs `redevops-sidecar model` as a managed process tree with the request
+    (and the credential store's key) on its stdin only; the page sends a key once and gets back only whether one is kept."""
+    rs = MAIN_RS.read_text(encoding="utf-8")
+    run = rs.split("fn run_model_command")[1].split("\n}\n")[0]
+    assert 'cmd.arg("model")' in run and run.count(".arg(") == 1 and ".args(" not in run and ".env(" not in run
+    assert "lifecycle::ManagedChild::spawn(&mut cmd)" in run and "child.send_line(input)" in run
+    action = rs.split("async fn model_action")[1].split("\n}\n")[0]
+    assert "credentials_master_key(&app)" in action and "model_config::request_line(req, key.as_ref().ok())" in action
+    cfg = (SRC / "src" / "model_config.rs").read_text(encoding="utf-8").split("#[cfg(test)]")[0]
+    assert "crate::linked_apps::parse(url)" in cfg                    # the launcher's address rules (security review of #1146, L-3)
+    for word in ("Command", "std::env", "std::fs", "println!", "eprintln!"):
+        assert word not in cfg, word
+    assert '#[cfg(any(feature = "mas", test))]\nmod model_config;' in rs
+    js = (UI / "app.js").read_text(encoding="utf-8")
+    model_js = js.split("// ── Model, Mac App Store build")[1].split("// ── AI agents")[0]
+    assert 'type: "password"' not in model_js and "innerHTML" not in model_js
+    assert '$("model-key").value = ""' in model_js                    # cleared after a save and when the view closes
+    assert "key_stored" in model_js and "model-key\").value)" not in model_js
+    html = (UI / "index.html").read_text(encoding="utf-8")
+    assert '<input id="model-key" type="password"' in html and 'autocomplete="off"' in html.split('id="model-key"')[1].split(">")[0]
+    assert '<button id="open-model" type="button" class="link" aria-controls="view-model" hidden>Model</button>' in html

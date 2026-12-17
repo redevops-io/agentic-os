@@ -547,3 +547,20 @@ kept and the person enters it again.
 The default flavour (Developer ID DMG, Windows, Linux) compiles none of this and sends no record; its secret handling is
 unchanged. Verification: the Keychain path is unit-tested against a fake item (`credentials_key.rs` tests) and checked by the
 owner on a TestFlight build; the record, the store and the internal API by `tests/test_desktop_credentials.py`.
+
+**The model that answers Sidekick (UIA-05).** The launcher's Model view (Store flavour only) offers two ways, both going through the
+same per-category authorization as the browser's "Where your words may go" screen (`agentic_os/model_egress.py`):
+
+- *On this Mac*: "Look for a model server on this Mac" asks Ollama (`127.0.0.1:11434`) and LM Studio (`127.0.0.1:1234`) for
+  `GET /v1/models` (loopback only, no key, no proxy, no redirect, 1.5 s each) and lists their models; "Use this model" allows it.
+- *At an address*: address, model name and API key of an OpenAI-compatible server. The address follows the launcher's rules
+  (`linked_apps::parse`: plain http only to this Mac and private networks); the sidecar applies the same rule again before a
+  key is kept. The key goes to the credential store under `model/<endpoint id>`; the view shows only "Key: saved". "Test"
+  makes one real minimal chat request and reports the outcome in plain words (answered, refused the key, no such model, nothing
+  answered, not an OpenAI-compatible server, a redirect that was not followed).
+
+Each action runs `redevops-sidecar model` as a managed process tree with ONE JSON request line on its stdin (the input and the
+credential store's key); nothing but the word `model` is on its command line. The browser's model screens use the same data:
+`GET /api/model-egress` reports `credentials.available` and `key_stored`, `POST /api/model-egress` accepts `key`, and
+`POST /api/model-egress/{id}/test` and `GET /api/model-egress/local` serve the same Test and detection
+(`docs/USER_CONTEXT_API.md`).

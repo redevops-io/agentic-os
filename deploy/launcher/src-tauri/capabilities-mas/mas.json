@@ -23,6 +23,12 @@
     "allow-folders-list",
     "allow-folders-choose",
     "allow-folders-remove",
-    "allow-store-identity"
+    "allow-store-identity",
+    "allow-model-status",
+    "allow-model-detect",
+    "allow-model-use-local",
+    "allow-model-set-remote",
+    "allow-model-test",
+    "allow-model-remove"
   ]
 }

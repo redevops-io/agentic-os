@@ -70,6 +70,8 @@ Nothing is sent to any model unless the person authorizes that endpoint for name
 
 | Route | Purpose |
 |---|---|
-| `GET /api/model-egress` | `{state, endpoints: [{id, url, model, boundary: inside|outside, categories, key_env, note, authorized_at}], environment: [{name, url, state}], categories: {question|context|knowledge|app_state: words}, note, local_only}` |
-| `POST /api/model-egress` | `{url, categories: [...], model?, allow_external?: bool, key_env?, note?}`; `boundary` is CHECKED by the server; `outside` is refused (`external_not_allowed`) unless `allow_external` is true; `key_env` is the NAME of an environment variable, never a key |
-| `DELETE /api/model-egress/{id}` | revoke; takes effect on the next question |
+| `GET /api/model-egress` | `{state, endpoints: [{id, url, model, boundary: inside|outside, categories, key_env, key_stored, note, authorized_at, serves_questions}], serving, environment: [{name, url, state}], categories: {question|context|knowledge|app_state: words}, note, local_only, credentials: {available}}`; `credentials.available` is true where a key can be entered and kept (the Mac App Store build's encrypted credential store); a key is never returned, only `key_stored` |
+| `POST /api/model-egress` | `{url, categories: [...], model?, allow_external?: bool, key_env?, key?, keep_key?: bool, note?}`; `boundary` is CHECKED by the server; `outside` is refused (`external_not_allowed`) unless `allow_external` is true; `key_env` is the NAME of an environment variable, never a key; `key` is a key to keep in the credential store (`credentials_unavailable` 409 where none is open; `https_required` for plain http outside this computer and its private network); `keep_key` keeps the key already kept for the same address and model |
+| `POST /api/model-egress/{id}/test` | one minimal real request (a fixed one-line prompt, none of the person's content): `{test: {ok, words, status, ms}, ...the GET view}`; `words` says in plain words what happened |
+| `GET /api/model-egress/local` | model servers on this computer (Ollama `127.0.0.1:11434`, LM Studio `127.0.0.1:1234`; `GET /v1/models`, loopback only, no key, no proxy, no redirect): `{found: [{server, url, models, authorized}], checked: [{server, url, answered}]}` |
+| `DELETE /api/model-egress/{id}` | revoke; takes effect on the next question; a key kept for it is deleted |

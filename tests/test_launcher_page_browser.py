@@ -123,6 +123,9 @@ STUB = """
   window.__viol = [];
   document.addEventListener("securitypolicyviolation", (e) =>
     window.__viol.push({directive: e.violatedDirective, blocked: e.blockedURI, effective: e.effectiveDirective}));
+  window.__modelView = () => ({ok: true, credentials: {available: true}, serving: (fixture.modelEndpoints[0] || {}).id || null,
+    endpoints: fixture.modelEndpoints, categories: {question: "the words you type to Sidekick", context: "entries from Your context",
+    knowledge: "passages from documents you registered", app_state: "records and figures from your applications"}});
   window.__TAURI__ = { core: { invoke: (name, args) => {
     window.__calls.push({name, args: args || {}});
     const mode = fixture.mode;
@@ -176,6 +179,31 @@ STUB = """
       }
       // the Mac App Store flavour's own identity (its Info.plist; only that build registers this command)
       case "store_identity": return Promise.resolve(JSON.stringify(fixture.storeIdentity));
+      // the Mac App Store flavour's Model view (only that build registers these commands): answers shaped like `redevops-sidecar model`
+      case "model_status": return Promise.resolve(JSON.stringify(window.__modelView()));
+      case "model_detect": return Promise.resolve(JSON.stringify({ok: true, found: fixture.modelFound,
+        checked: [{server: "Ollama", url: "http://127.0.0.1:11434", answered: fixture.modelFound.length > 0}, {server: "LM Studio", url: "http://127.0.0.1:1234", answered: false}]}));
+      case "model_use_local": {
+        const ep = {id: "me_00000000aa", url: args.url, model: args.model, boundary: "inside", categories: args.categories, key_env: "", key_stored: false};
+        fixture.modelEndpoints.push(ep);
+        return Promise.resolve(JSON.stringify({...window.__modelView(), authorization: ep}));
+      }
+      case "model_set_remote": {
+        if (!/^https:\\/\\//.test(args.url) && !/^http:\\/\\/(127\\.|192\\.168\\.)/.test(args.url)) return Promise.reject("Any other address must use https://.");
+        if (!args.allowExternal && /^https:/.test(args.url)) return Promise.resolve(JSON.stringify({ok: false, error: "external_not_allowed",
+          words: "That address is outside your trust boundary: what you authorize would leave this computer's network. Confirm that you want this explicitly."}));
+        window.__keysSent = (window.__keysSent || 0) + (args.key ? 1 : 0);
+        const ep = {id: "me_00000000bb", url: args.url, model: args.model, boundary: "outside", categories: args.categories, key_env: "", key_stored: !!args.key};
+        fixture.modelEndpoints.push(ep);
+        return Promise.resolve(JSON.stringify({...window.__modelView(), authorization: ep}));
+      }
+      case "model_test": return Promise.resolve(JSON.stringify({...window.__modelView(), test: args.id === "me_00000000bb"
+        ? {ok: false, words: "The server refused the key (HTTP 401). Check the key.", status: 401, ms: 12}
+        : {ok: true, words: "The model answered (42 ms).", status: 200, ms: 42}}));
+      case "model_remove": {
+        fixture.modelEndpoints = fixture.modelEndpoints.filter((e) => e.id !== args.id);
+        return Promise.resolve(JSON.stringify({...window.__modelView(), revoked: true}));
+      }
       case "about_info":
         if (mode === "missing") return Promise.reject("ABOUT_RECORD_MISSING: The build record (Licenses/about.json) is not part of this build.");
         if (mode === "malformed") return Promise.resolve("{not json");
@@ -208,6 +236,12 @@ LINKED_STATUS = {
 }
 
 
+# The Model view's starting state in the stub: one allowed address whose name carries markup (it must be shown as text), and one
+# model server found on this Mac.
+MODEL_ENDPOINTS = [{"id": "me_0123456789", "url": "http://127.0.0.1:8000/<img src=x onerror=window.__pwn=2>", "model": "m1", "boundary": "inside",
+                    "categories": ["question"], "key_env": "", "key_stored": False}]
+MODEL_FOUND = [{"server": "Ollama", "url": "http://127.0.0.1:11434", "models": ["llama3.2:latest", "qwen3:8b"], "authorized": []}]
+
 # What the Store build's launcher answers to `store_identity` (its own Info.plist), in the stub.
 STORE_IDENTITY = {"bundle_identifier": "io.redevops.agentic-apps.r0prime.mas", "version": "1.0", "build": "3"}
 
@@ -222,6 +256,7 @@ def _stub(mode: str = "ok", record_override=None, flavour: str = "default", choo
     return STUB % {"fixture": json.dumps({"mode": mode, "record": record, "texts": texts, "flavour": flavour,
                                           "linked": json.loads(json.dumps(LINKED)), "linkedStatus": LINKED_STATUS,
                                           "folders": json.loads(json.dumps(FOLDERS)), "chooseFails": choose_fails,
+                                          "modelEndpoints": json.loads(json.dumps(MODEL_ENDPOINTS)), "modelFound": json.loads(json.dumps(MODEL_FOUND)),
                                           "storeIdentity": STORE_IDENTITY if store_identity is None else store_identity})}
 
 
@@ -1144,5 +1179,59 @@ def test_a_refused_folder_is_said_in_an_alert_and_the_list_stays(browser, served
     assert "did not give access" in page.inner_text("#folders-error")
     assert page.locator("#folders-list .folder-row").count() == 3
     assert page.evaluate("document.getElementById('folders-choose').disabled") is False
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+def test_the_mas_model_view_picks_a_local_model_saves_a_remote_one_and_never_shows_a_key(browser, served):
+    """UIA-05: the Store build's Model view. Rows are text; Test shows the sidecar's words; a local model is picked from what was found; a
+    remote address needs the outside-network confirmation; the typed key is sent once, cleared, and never appears in the page."""
+    key = "sk-test-ZQ9-launcher-key"
+    ctx, page, problems, _ = _open(browser, served, _stub(flavour="mas"), viewport=(640, 1100))
+    _wait(page, "() => !document.getElementById('open-model').hidden")
+    page.click("#open-model")
+    _wait(page, "() => document.querySelectorAll('#model-list .model-row').length === 1")
+    assert page.evaluate("document.activeElement.id") == "model-title"
+    row = page.locator("#model-list .model-row").first.inner_text()
+    assert "<img src=x" in row and "Answers your questions." in row and "No key." in row and page.evaluate("window.__pwn") is None
+    page.click("#model-list .model-row button:has-text('Test')")
+    _wait(page, "() => /The model answered/.test(document.querySelector('#model-list .model-result').textContent)")
+    page.click("#model-detect")
+    _wait(page, "() => document.querySelectorAll('#model-local .model-row').length === 2")
+    page.click("#model-local button[aria-label='Use llama3.2:latest from Ollama']")
+    _wait(page, "() => document.querySelectorAll('#model-list .model-row').length === 2")
+    use = [c for c in page.evaluate("window.__calls") if c["name"] == "model_use_local"][0]["args"]
+    assert use == {"url": "http://127.0.0.1:11434", "model": "llama3.2:latest", "categories": ["question", "knowledge"]}
+    page.fill("#model-url", "https://models.example.invalid")
+    page.fill("#model-name", "gpt-x")
+    page.fill("#model-key", key)
+    page.click("#model-save")
+    _wait(page, "() => !document.getElementById('model-outside-row').hidden")
+    assert "outside your trust boundary" in page.locator("#model-error").inner_text()
+    page.check("#model-outside")
+    page.click("#model-save")
+    _wait(page, "() => document.querySelectorAll('#model-list .model-row').length === 3")
+    assert page.input_value("#model-key") == "" and page.evaluate("window.__keysSent") == 1
+    assert "Key: saved." in page.locator("#model-list").inner_text()
+    assert key not in page.content() and key not in page.locator("body").inner_text()
+    if os.environ.get("RDO_LAUNCHER_SHOTS"):
+        page.screenshot(path=os.path.join(os.environ["RDO_LAUNCHER_SHOTS"], "launcher-model-view.png"), full_page=True)
+    page.click("#model-list .model-row:nth-child(3) button:has-text('Test')")
+    _wait(page, "() => /refused the key/.test(document.querySelectorAll('#model-list .model-result')[2].textContent)")
+    page.click("#model-list .model-row:nth-child(3) button:has-text('Remove')")
+    _wait(page, "() => document.querySelectorAll('#model-list .model-row').length === 2")
+    page.keyboard.press("Escape")
+    _wait(page, "() => !document.getElementById('view-main').hidden")
+    assert page.evaluate("document.activeElement.id") == "open-model"
+    assert _viol(page) == [] and problems == []
+    ctx.close()
+
+
+def test_the_default_flavour_has_no_model_view(browser, served):
+    ctx, page, problems, _ = _open(browser, served, _stub(flavour="default"))
+    _wait(page, "() => window.__calls.some((c) => c.name === 'flavour')")
+    page.wait_for_timeout(200)
+    assert page.evaluate("document.getElementById('open-model').hidden") is True
+    assert not [c for c in _calls(page) if c.startswith("model_")]
     assert _viol(page) == [] and problems == []
     ctx.close()
