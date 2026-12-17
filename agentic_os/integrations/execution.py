@@ -164,6 +164,7 @@ def run_test_mission(
     requests: Optional[Mapping[str, Mapping[str, Any]]] = None,
     mission_id: Optional[str] = None,
     financial: Optional[Callable[[Any], Any]] = None,
+    approvals: Optional[Any] = None,
 ) -> MissionRun:
     """Run the plan's ordered test Mission through the adapters. Each write step executes
     under a :class:`GovernedEnvelope`; a step with a provider object id is reconciled by
@@ -171,17 +172,22 @@ def run_test_mission(
     whose outcome is ``pending`` (the object exists). Refuses a non-connectable plan.
 
     A money-moving step (``billing.refund.execute``) never reaches the adapter directly: it runs
-    through :mod:`.financial`, which builds the request with the KERNEL's identity (``mission_id``,
-    default ``plan:<intent_hash>``, stable for the confirmed plan; ``action_id`` =
-    ``step-<n>-<capability>``, fixed by the plan's order; ``plan_digest`` = the plan's intent hash),
-    refuses missing fields, and keeps pending / unknown outcomes held. ``financial(adapter)`` builds
-    that path (default :func:`.financial.financial_actions_for`: the deployment's shared ledger)."""
+    through :mod:`.financial`, which builds the request with the KERNEL's identity (``mission_id``:
+    the caller's run id, default a fresh ``run:<uuid>`` per call, so two runs of one plan are two
+    refunds and never share a key; ``action_id`` = ``step-<n>-<capability>``; ``plan_digest`` = the
+    plan's intent hash), refuses missing fields, and keeps pending / unknown outcomes held.
+    ``financial(adapter)`` builds that path (default :func:`.financial.financial_actions_for`: the
+    deployment's shared ledger, with ``approvals`` as its approval verifier; none = refunds refused).
+    A kernel-only capability (``billing.refund.probe``) is never run as a plan step."""
     if not plan.connectable:
         raise PlanNotConnectable("plan has refusals or unresolved capabilities")
-    from .financial import FINANCIAL_CAPABILITIES  # noqa: PLC0415
+    import uuid  # noqa: PLC0415
+
+    from .financial import FINANCIAL_CAPABILITIES, KERNEL_ONLY_CAPABILITIES, financial_actions_for  # noqa: PLC0415
     reqs = dict(requests or {})
     tier_by = {(cap, s.provider): s.tier for s in plan.connect_steps for cap in s.capabilities}
-    mid = mission_id or f"plan:{plan.intent_hash}"
+    mid = mission_id or f"run:{uuid.uuid4().hex}"
+    build = financial or (lambda a: financial_actions_for(a, approvals=approvals))
 
     steps = []
     for index, ms in enumerate(plan.test_mission):
@@ -190,19 +196,25 @@ def run_test_mission(
         if adapter is None:
             steps.append(StepRun(ms.capability, ms.provider, tier, False, error="no adapter registered"))
             continue
+        if ms.capability in KERNEL_ONLY_CAPABILITIES:
+            steps.append(StepRun(ms.capability, ms.provider, tier, False,
+                                 error="refused: kernel_only_capability: run only inside the kernel's financial path",
+                                 data={"outcome": "not_applied", "reason": "kernel_only_capability"}, outcome="not_applied"))
+            continue
         envelope = (GovernedEnvelope(plan.intent_hash, ms.capability, ms.provider, tier)
                     if _is_write(adapter, ms.capability) else None)
         if ms.capability in FINANCIAL_CAPABILITIES:
             steps.append(_financial_step(
                 ms, adapter, tier, reqs.get(ms.capability, {}),
                 envelope or GovernedEnvelope(plan.intent_hash, ms.capability, ms.provider, tier),
-                mission_id=mid, action_id=f"step-{index}-{ms.capability}", plan_digest=plan.intent_hash, financial=financial))
+                mission_id=mid, action_id=f"step-{index}-{ms.capability}", plan_digest=plan.intent_hash, financial=build))
             continue
         result = adapter.execute(ms.capability, reqs.get(ms.capability, {}), envelope)
         ok = bool(getattr(result, "ok", False))
         oid = str(getattr(result, "provider_object_id", ""))
         err = str(getattr(result, "error", ""))
         data = dict(getattr(result, "data", {}) or {})   # provider payload → evidence to normalize
+        data.pop("probe_token", None)                    # a probe token never leaves the kernel's financial path
         outcome = data.get("outcome") if isinstance(data.get("outcome"), str) else ""
         reconciled: Optional[bool] = None
         if oid and (ok or outcome == "pending"):
@@ -218,7 +230,8 @@ def run_test_mission(
 
 def _financial_step(ms: Any, adapter: Any, tier: int, inputs: Mapping[str, Any], envelope: GovernedEnvelope, *,
                     mission_id: str, action_id: str, plan_digest: str, financial: Optional[Callable[[Any], Any]]) -> StepRun:
-    """One money-moving step through the kernel's financial path. A refused request is NOT_APPLIED with no adapter call."""
+    """One money-moving step through the kernel's financial path. A refused request is NOT_APPLIED with no adapter call; a failure of the
+    financial path itself is UNKNOWN (held), never a failure: the refund may have been sent."""
     from .business.receipts import VerificationState  # noqa: PLC0415
     from .financial import FinancialActionRefused, FinancialOutcome, RefundRequest, financial_actions_for  # noqa: PLC0415
     try:
@@ -228,7 +241,12 @@ def _financial_step(ms: Any, adapter: Any, tier: int, inputs: Mapping[str, Any],
         return StepRun(ms.capability, ms.provider, tier, False, error=f"refused: {e.reason}: {e.detail}",
                        data={"outcome": "not_applied", "reason": e.reason, "retryable": False}, write=True,
                        outcome="not_applied", verification=VerificationState.NOT_APPLICABLE)
-    rc = (financial or financial_actions_for)(adapter).execute(req, envelope)
+    try:
+        rc = (financial or financial_actions_for)(adapter).execute(req, envelope)
+    except Exception as e:  # noqa: BLE001 - the outcome is not known
+        return StepRun(ms.capability, ms.provider, tier, False, error=f"outcome_unknown: the financial path raised {type(e).__name__}",
+                       data={"outcome": "unknown", "reason": "financial_path_raised", "retryable": False}, write=True,
+                       outcome="unknown", verification=VerificationState.UNKNOWN)
     reconciled = {VerificationState.VERIFIED: True, VerificationState.REFUTED: False}.get(rc.verification)
     data: Dict[str, Any] = {"outcome": rc.outcome.value, "reason": rc.reason, "outcome_reason": rc.reason, "retryable": False,
                             "receipt": rc.to_dict()}

@@ -41,6 +41,7 @@ class FakeStripeState:
         self.script: List[str] = []                  # per refund POST: "drop_before" | "drop_after"
         self.default_refund_status = "succeeded"
         self.hidden: set = set()
+        self.on_post = None                          # hook(path) run before a POST is handled, outside the lock (a slow provider)
         self._n = 0
 
     def posts(self) -> List[Dict[str, Any]]:
@@ -139,6 +140,9 @@ class _Handler(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(n).decode() if n else ""
         form = dict(urllib.parse.parse_qsl(body, keep_blank_values=True))
+        hook = self.server.state.on_post  # type: ignore[attr-defined]
+        if method == "POST" and hook is not None:
+            hook(parts.path)
         out = self.server.state.handle(method, parts.path, dict(urllib.parse.parse_qsl(parts.query)), dict(self.headers), form)  # type: ignore[attr-defined]
         if out is None:
             self.close_connection = True                      # no answer at all: the client sees the connection end

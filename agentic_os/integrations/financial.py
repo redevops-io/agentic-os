@@ -1,22 +1,26 @@
-"""Financial actions (refunds): the one kernel path through which a mission moves money back to a customer.
+"""Financial actions: the kernel path for STRIPE REFUNDS.
 
-The retail claims workflow, the Integration-Plane test mission (:mod:`.execution`) and the acceptance harness (:mod:`.acceptance`) all
-refund through THIS module; none of them calls a provider's refund capability directly. The contract this implements is
-``CONTRACT_financial_actions.md`` (v2); its rules, in short:
+Scope: Stripe refunds requested by the Integration-Plane test mission (:mod:`.execution`), the acceptance harness (:mod:`.acceptance`)
+and the retail claims workflow go through THIS module; none of those calls the Stripe refund capability directly. Other money paths in the
+repository do not go through it yet (for example the billing app's Lago refund credit notes). The contract this implements is
+``CONTRACT_financial_actions.md`` (v3); its rules, in short:
 
 * **Request.** :class:`RefundRequest` is built by the kernel. The idempotency key is DERIVED from ``(mission_id, action_id)`` (the same
   formula as the hardened connectors ``StripeAdapter`` and any other implementation sharing the store), never supplied. The amount is explicit (integer minor
-  units) or the request says ``full_refund=True``; the currency is explicit; the target is the ORIGINAL payment (a charge or a payment
-  intent), nothing else. Every refund names the sealed plan it executes (``plan_digest``) and the approval that allowed it
+  units) or the request says ``full_refund=True``; the currency is explicit; the target is the ORIGINAL charge, nothing else (a payment
+  intent target is refused until it is resolved to its charge before the claim). Every refund names the sealed plan it executes (``plan_digest``) and the approval that allowed it
   (``approval_ref``). Anything missing or malformed is refused before any provider call.
 * **Outcomes.** ``APPLIED``, ``NOT_APPLIED``, ``PENDING``, ``UNKNOWN``, ``FAILED``. ``PENDING`` and ``UNKNOWN`` are NOT terminal and are
   never retried by a caller: a pending refund is observed, an unknown one is reconciled (probe-then-retry) by the supervisor or an operator.
   ``retryable`` is False on every receipt.
-* **Durable state.** One location per deployment (:func:`refund_pin_store_path`) holds the connectors adapter's pin store (exactly its
-  registered ``SqlitePinStore``, one object per path per process: :func:`shared_refund_pin_store`) and this module's action ledger
-  (:class:`FinancialActionLedger`): which action holds which target, its outcome, and the generation / ``supersedes`` chain. The ledger
-  refuses a second action on a target while an earlier one is not terminal, keeps APPLIED / PENDING / UNKNOWN amounts reserved and releases
-  NOT_APPLIED / FAILED ones, and closes an action for good once it is terminal (a re-run returns the recorded receipt, with no call).
+* **Durable state.** One location per deployment (:func:`refund_pin_store_path`), created once and explicitly
+  (:func:`initialise_refund_state`), holds the connectors adapter's pin store (exactly its registered ``SqlitePinStore``:
+  :func:`shared_refund_pin_store`; the kernel refuses an adapter bound to any other store) and this module's action ledger
+  (:class:`FinancialActionLedger`), which is the ONLY source of truth for an action after its claim. Every state change of an action
+  (execute, observe, reconcile, operator resolution) happens under that action's lease in the ledger, by compare-and-set.
+* **Authority.** A refund needs an approval record the injected :class:`ApprovalVerifier` confirms for exactly this refund, valid now
+  (at most 30 days, checked at the claim, at send time and before any re-issue); one approval pays one action. Observe / reconcile / resolution need a trigger issued by the deployment's :class:`ReconciliationAuthority` (the
+  supervisor, or a verified operator); there is no default.
 
 Not verified: the reconciliation retry relies on Stripe replaying a same-key, same-body request inside its 24 hour key window. That has only
 been exercised against fakes; :data:`OPEN_MONEY_SAFETY_GATES` names the Stripe test-mode check that must pass before any money-safety claim.
@@ -26,14 +30,20 @@ from __future__ import annotations
 import contextlib
 import enum
 import hashlib
+import hmac
 import json as _json
+import math
 import os
 import re
+import secrets as _secrets
 import sqlite3
+import stat
 import threading
 import time
+import uuid
+import weakref
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Protocol, Tuple
 from urllib.request import pathname2url
 
 from runtime_contracts.canonical import content_hash
@@ -43,6 +53,8 @@ from .business.receipts import VerificationState
 REFUND_CAPABILITY = "billing.refund.execute"
 REFUND_PROBE_CAPABILITY = "billing.refund.probe"
 FINANCIAL_CAPABILITIES = frozenset({REFUND_CAPABILITY})
+#: capabilities only the kernel's financial path may call (the probe mints a single-use token): never a plan step, never a generic call
+KERNEL_ONLY_CAPABILITIES = frozenset({REFUND_PROBE_CAPABILITY})
 
 #: providers whose refund path is hardened (derived key, durable pin store, probe). Everything else is refused.
 HARDENED_REFUND_PROVIDERS = frozenset({"stripe"})
@@ -54,6 +66,18 @@ UNHARDENED_REFUND_PROVIDERS: Mapping[str, str] = {
 ENV_PIN_STORE = "AGENTIC_OS_REFUND_PIN_STORE"
 ENV_AUTHORITY_DB = "AGENTIC_OS_AUTHORITY_DB"
 PIN_STORE_FILENAME = "refund_pins.sqlite3"
+LEDGER_SCHEMA_VERSION = 3
+#: provider text kept in a receipt is truncated to this
+MAX_ERROR_TEXT = 500
+
+#: an action's lease (every state change holds it); longer than any one adapter call (its transport timeouts included)
+LEASE_S = 300.0
+#: a reconciliation retry is not sent within this many seconds of the last attempt (an absent list right after a send may be lag)
+RETRY_MIN_AGE_S = 30.0
+#: an operator may record NOT_APPLIED only this long after the last attempt (a request may still be in progress at the provider)
+OPERATOR_NOT_APPLIED_MIN_AGE_S = 600.0
+#: the kernel's own retry window, from the FIRST attempt (Stripe remembers a key 24 h; the connectors adapter also enforces 23 h)
+KERNEL_RETRY_WINDOW_S = 23 * 3600.0
 
 #: gates that must pass before anyone may claim this path is money-safe against the real provider (none has run: fakes only)
 OPEN_MONEY_SAFETY_GATES: Tuple[str, ...] = (
@@ -157,8 +181,10 @@ class RefundRequest:
             raise FinancialActionRefused("approval_ref_required", "the reference of the approval that allowed this refund is required")
         if not (_is_int(self.generation) and 1 <= self.generation <= MAX_GENERATION):
             raise FinancialActionRefused("invalid_generation", "generation must be an integer from 1")
+        if not isinstance(self.supersedes, str):
+            raise FinancialActionRefused("invalid_supersedes", "supersedes is the idempotency key (refund-...) of the action this one replaces, or ''")
         if self.supersedes:
-            if not (isinstance(self.supersedes, str) and _KEY.fullmatch(self.supersedes)):
+            if not _KEY.fullmatch(self.supersedes):
                 raise FinancialActionRefused("invalid_supersedes", "supersedes is the idempotency key (refund-...) of the action this one replaces")
             if self.supersedes == self.idempotency_key:
                 raise FinancialActionRefused("invalid_supersedes", "an action cannot supersede itself")
@@ -240,8 +266,13 @@ class RefundRequest:
         return cls(mission_id=mission_id, action_id=action_id, target_kind=kind, target_id=target if isinstance(target, str) else "",
                    currency=inputs.get("currency"), plan_digest=plan_digest or inputs.get("plan_digest", ""),
                    approval_ref=approval_ref or inputs.get("approval_ref", ""), amount=inputs.get("amount"),
-                   full_refund=inputs.get("full_refund", False), reason=inputs.get("reason") or "",
-                   generation=inputs.get("generation", 1), supersedes=inputs.get("supersedes") or "", provider=provider)
+                   full_refund=inputs.get("full_refund", False), reason=_absent_as_empty(inputs.get("reason")),
+                   generation=inputs.get("generation", 1), supersedes=_absent_as_empty(inputs.get("supersedes")), provider=provider)
+
+
+def _absent_as_empty(v: Any) -> Any:
+    """``None`` (absent) becomes ``""``; anything else is passed through as is and validated (0, False or [] are refused, not normalised)."""
+    return "" if v is None else v
 
 
 def build_refund_request(*, mission_id: str, action_id: str, currency: str, plan_digest: str, approval_ref: str,
@@ -351,17 +382,28 @@ class FinancialReceipt:
         return receipt
 
 
+#: kernel refusals that mean "wait, then run this same action again" (another action on the payment, or another step on this action, is
+#: still running), not "no": the node waits, nothing is reserved by it
+WAIT_REASONS = frozenset({"target_has_unresolved_action", "action_busy", "attempt_in_flight"})
+
+
 def mission_disposition(receipt: FinancialReceipt) -> Dict[str, Any]:
-    """How Mission Runtime records this receipt (contract section 5). Pure: the runtime's operator dispatch applies it."""
+    """How Mission Runtime records this receipt (contract section 5), in the runtime's own values (``MissionState`` / ``Lease``). Pure:
+    the runtime's operator dispatch applies it. An APPLIED refund whose read-back did not verify is held for reconciliation (kind
+    ``verify``), not settled."""
     o = receipt.outcome
-    if o is FinancialOutcome.APPLIED:
-        return {"event": "NodeSucceeded", "mission_state": None, "lease": "settle", "reconciliation": None}
+    waiting = "waiting_reconciliation"            # MissionState.WAITING_RECONCILIATION.value
+    if o is FinancialOutcome.APPLIED and receipt.verification is VerificationState.VERIFIED:
+        return {"event": "NodeSucceeded", "mission_state": None, "lease": "settled", "reconciliation": None}
+    if o is FinancialOutcome.NOT_APPLIED and receipt.resolved_by == "kernel" and receipt.reason in WAIT_REASONS:
+        return {"event": "NodeWaiting", "mission_state": None, "lease": "released", "reconciliation": None, "flag": "wait"}
     if o is FinancialOutcome.NOT_APPLIED:
-        return {"event": "NodeFailed", "mission_state": None, "lease": "release", "reconciliation": None}
+        return {"event": "NodeFailed", "mission_state": None, "lease": "released", "reconciliation": None}
     if o is FinancialOutcome.FAILED:
-        return {"event": "NodeFailed", "mission_state": None, "lease": "release", "reconciliation": None, "flag": "person_decides"}
-    return {"event": "ReconciliationRequired", "mission_state": "WAITING_RECONCILIATION", "lease": "unknown",
-            "reconciliation": {"kind": receipt.needs, "idempotency_key": receipt.idempotency_key, "outcome": o.value,
+        return {"event": "NodeFailed", "mission_state": None, "lease": "released", "reconciliation": None, "flag": "person_decides"}
+    kind = "verify" if o is FinancialOutcome.APPLIED else receipt.needs
+    return {"event": "ReconciliationRequired", "mission_state": waiting, "lease": "unknown",
+            "reconciliation": {"kind": kind, "idempotency_key": receipt.idempotency_key, "outcome": o.value,
                                "reason": receipt.reason, "provider_object_id": receipt.provider_object_id}}
 
 
@@ -381,20 +423,62 @@ def refund_pin_store_path(env: Optional[Mapping[str, str]] = None) -> Optional[s
     return None
 
 
-def _prepare_file(path: str) -> str:
+def _secure(real: str) -> None:
+    """The state directory is 0700 and the file 0600, owned by this user. Wider modes on our own directory/file are tightened; a directory
+    or file owned by someone else is refused (``refund_state_insecure``)."""
+    uid = os.getuid() if hasattr(os, "getuid") else None
+    for p, mode in ((os.path.dirname(real), 0o700), (real, 0o600)):
+        st = os.stat(p)
+        if uid is not None and st.st_uid != uid:
+            raise FinancialActionRefused("refund_state_insecure", f"{p} is owned by another user")
+        if stat.S_IMODE(st.st_mode) != mode:
+            os.chmod(p, mode)
+            if stat.S_IMODE(os.stat(p).st_mode) != mode:
+                raise FinancialActionRefused("refund_state_insecure", f"{p} could not be restricted to {mode:o}")
+
+
+def _existing(path: str) -> str:
+    """The real path of an INITIALISED refund state file (permissions checked and tightened). A missing file is refused: refund state is
+    created once, explicitly (:func:`initialise_refund_state`), never re-created behind a lost volume, an unmounted path or a changed
+    variable (which would look like a first run: every earlier attempt forgotten)."""
     real = os.path.realpath(path)
-    d = os.path.dirname(real)
-    if not os.path.isdir(d):
-        os.makedirs(d, mode=0o700, exist_ok=True)
-    if not os.path.exists(real):
-        fd = os.open(real, os.O_CREAT | os.O_RDWR, 0o600)
-        os.close(fd)
+    if not os.path.isfile(real):
+        raise FinancialActionRefused("refund_state_missing",
+                                     f"the refund state file {real} does not exist: create it once with initialise_refund_state() "
+                                     "(a deployment step); it is never re-created automatically")
+    _secure(real)
     return real
+
+
+def initialise_refund_state(env: Optional[Mapping[str, str]] = None, *, path: str = "") -> str:
+    """Create the deployment's refund state file (directory 0700, file 0600, both tables, a state id). Idempotent on an existing, initialised
+    file. The ONLY place that creates refund state. Returns the real path."""
+    path = path or refund_pin_store_path(env) or ""
+    if not path:
+        raise FinancialActionRefused("refund_pin_store_unconfigured",
+                                     f"no refund state location: set ${ENV_PIN_STORE} or ${ENV_AUTHORITY_DB} (refunds are refused without one)")
+    with _LOCK:
+        d = os.path.dirname(os.path.abspath(path))
+        missing = []
+        while d and not os.path.isdir(d):
+            missing.append(d)
+            d = os.path.dirname(d)
+        for p in reversed(missing):
+            os.mkdir(p, 0o700)
+        real = os.path.realpath(path)
+        if not os.path.exists(real):
+            os.close(os.open(real, os.O_CREAT | os.O_RDWR | os.O_EXCL, 0o600))
+        _secure(real)
+        FinancialActionLedger._create_schema(real)
+        if hardened_stripe_available():
+            from redevops_connectors.providers.stripe_refund_pins import SqlitePinStore  # noqa: PLC0415
+            SqlitePinStore(real)                                       # its table, in the same file
+        return real
 
 
 _STORES: Dict[str, Any] = {}
 _LEDGERS: Dict[str, "FinancialActionLedger"] = {}
-_LOCK = threading.Lock()
+_LOCK = threading.RLock()
 
 
 def hardened_stripe_available() -> bool:
@@ -408,7 +492,7 @@ def hardened_stripe_available() -> bool:
 
 def shared_refund_pin_store(env: Optional[Mapping[str, str]] = None, *, path: str = "") -> Any:
     """The process-wide pin store for this deployment's location: EXACTLY ``redevops_connectors``'s ``SqlitePinStore`` (its registered
-    durable class), one object per resolved path. Every Stripe adapter the kernel builds gets this object."""
+    durable class), one object per real path. Every Stripe adapter the kernel builds gets this object. The file must exist (initialised)."""
     path = path or refund_pin_store_path(env) or ""
     if not path:
         raise FinancialActionRefused("refund_pin_store_unconfigured",
@@ -419,7 +503,7 @@ def shared_refund_pin_store(env: Optional[Mapping[str, str]] = None, *, path: st
         raise FinancialActionRefused("refund_adapter_not_hardened",
                                      "the installed redevops-connectors has no durable refund pin store (a release with the Stripe refund hardening is required)") from None
     with _LOCK:
-        real = _prepare_file(path)
+        real = _existing(path)
         s = _STORES.get(real)
         if s is None:
             s = SqlitePinStore(real)
@@ -428,13 +512,13 @@ def shared_refund_pin_store(env: Optional[Mapping[str, str]] = None, *, path: st
 
 
 def shared_action_ledger(env: Optional[Mapping[str, str]] = None, *, path: str = "") -> "FinancialActionLedger":
-    """The process-wide :class:`FinancialActionLedger` at the same location as the pin store."""
+    """The process-wide :class:`FinancialActionLedger` at the same location as the pin store (the file must exist, initialised)."""
     path = path or refund_pin_store_path(env) or ""
     if not path:
         raise FinancialActionRefused("refund_pin_store_unconfigured",
                                      f"no refund state location: set ${ENV_PIN_STORE} or ${ENV_AUTHORITY_DB} (refunds are refused without one)")
     with _LOCK:
-        real = _prepare_file(path)
+        real = _existing(path)
         led = _LEDGERS.get(real)
         if led is None:
             led = FinancialActionLedger(real)
@@ -442,33 +526,136 @@ def shared_action_ledger(env: Optional[Mapping[str, str]] = None, *, path: str =
         return led
 
 
-_ACTIVE = ("reserved", "pending", "unknown")
+_TWINS: "weakref.WeakKeyDictionary[Any, Callable[[], Any]]" = weakref.WeakKeyDictionary()
+
+
+def _register_refund_twin(adapter: Any, factory: Callable[[], Any]) -> None:
+    """(live.py) ``adapter`` is a registry adapter built WITHOUT the refund pin store, so a raw refund through it is refused by the adapter.
+    ``factory`` builds the armed twin (same transport, credential, the shared store) that only :class:`FinancialActions` uses."""
+    _TWINS[adapter] = factory
+
+
+def _refund_adapter_for(adapter: Any) -> Any:
+    try:
+        factory = _TWINS.get(adapter) if adapter is not None else None
+    except TypeError:                     # an unhashable / non-weakref-able adapter was never registered
+        factory = None
+    if factory is None:
+        return adapter
+    try:
+        return factory()
+    except Exception:  # noqa: BLE001 - no armed twin: the raw adapter stays, and the kernel refuses it (not bound to the store)
+        return adapter
+
+
+def _adapter_pin_store(adapter: Any) -> Any:
+    """The pin store an adapter was built with. The connectors ``StripeAdapter`` keeps it as ``_pins`` (no public accessor yet)."""
+    return getattr(adapter, "pin_store", None) or getattr(adapter, "_pins", None)
+
+
+def adapter_bound_to(adapter: Any, ledger: "FinancialActionLedger") -> bool:
+    """Does ``adapter`` write its pins to THIS ledger's file? Either it holds the process's shared store object for that path, or a store of
+    the exact registered durable class opened on the same real path (another process, or after a restart). Anything else (its own file
+    elsewhere, an in-memory or ephemeral store, none) is not bound."""
+    store = _adapter_pin_store(adapter)
+    if store is None:
+        return False
+    with _LOCK:
+        if _STORES.get(ledger.path) is store:
+            return True
+    try:
+        from redevops_connectors.providers.stripe_refund_pins import SqlitePinStore  # noqa: PLC0415
+    except ImportError:
+        return False
+    own = getattr(store, "_path", None)
+    return type(store) is SqlitePinStore and isinstance(own, str) and os.path.realpath(own) == ledger.path
+
+
+_TERMINAL_STATES = ("applied", "not_applied", "failed")
+_UNRESOLVED_STATES = ("reserved", "pending", "unknown")
 _RELEASED = ("not_applied", "failed")
+_LEDGER_COLUMNS = ("key", "mission_id", "action_id", "provider", "target", "request", "request_digest", "amount", "full_refund", "currency",
+                   "plan_digest", "approval_ref", "approver", "approval_expires_at", "generation", "supersedes", "superseded_by", "state",
+                   "receipt", "lease_owner",
+                   "lease_until", "first_attempt_at", "attempt_at", "version", "reconcile_requested_at", "reconcile_requested_by", "created",
+                   "updated")
+
+
+def canonical_target(target: str) -> str:
+    """The ledger's one spelling of a payment: ``stripe:charge:<ch_/py_ id>``. A payment-intent spelling is refused
+    (``payment_intent_target_unsupported``) until the kernel resolves a payment intent to its charge BEFORE claiming: two spellings of one
+    payment must never be two targets."""
+    if not isinstance(target, str):
+        raise FinancialActionRefused("invalid_target", "a target is provider:kind:id")
+    parts = target.split(":")
+    if len(parts) == 1 and _CHARGE.fullmatch(target):
+        return f"stripe:charge:{target}"
+    if len(parts) != 3:
+        raise FinancialActionRefused("invalid_target", "a target is provider:kind:id")
+    provider, kind, tid = parts
+    if kind == "payment_intent":
+        raise FinancialActionRefused("payment_intent_target_unsupported",
+                                     "refund targets are charges: a payment intent is refused until it is resolved to its charge before the claim")
+    if provider not in HARDENED_REFUND_PROVIDERS or kind != "charge" or not _CHARGE.fullmatch(tid):
+        raise FinancialActionRefused("invalid_target", "a target is stripe:charge:<charge id>")
+    return f"{provider}:{kind}:{tid}"
 
 
 class FinancialActionLedger:
-    """Which financial action holds which target, durably (sqlite, its own table in the deployment's refund state file).
+    """Which financial action holds which payment, durably (sqlite, its own table in the deployment's refund state file). It is the ONLY
+    source of truth for an action after it is claimed: every later step (execute again, observe, reconcile, operator resolution) reads the
+    action from here, never from a receipt a caller hands in.
 
-    * a new action on a target is refused while any other action on that target is not terminal (``target_has_unresolved_action``);
-    * an action whose earlier sibling on the target ended NOT_APPLIED / FAILED (and is not yet superseded) must supersede it, with
-      generation + 1 (``supersedes_required`` / ``supersedes_invalid``); an action can be superseded once;
+    * a new action on a payment is refused while any other action on it is unresolved (``target_has_unresolved_action``);
+    * one approval pays at most one action (``approval_already_used``);
+    * an action whose earlier sibling ended NOT_APPLIED / FAILED (and is not yet superseded) must supersede it, with generation + 1, a NEW
+      plan digest and a NEW approval (``supersedes_required`` / ``supersedes_invalid`` / ``supersedes_needs_new_plan``), once;
     * the same action with a different request is refused (``request_changed``);
-    * APPLIED / PENDING / UNKNOWN keep their amount reserved, NOT_APPLIED / FAILED release it;
-    * a terminal action is closed: the kernel returns its recorded receipt and never calls the provider for it again.
-    Every check-and-claim is one ``BEGIN IMMEDIATE`` transaction, so two processes cannot both claim one target."""
+    * APPLIED / PENDING / UNKNOWN (and a claimed, unanswered ``reserved``) keep their amount reserved, NOT_APPLIED / FAILED release it;
+    * every state change of an action happens under that action's LEASE (``lease_owner`` / ``lease_until``), taken and given back by
+      compare-and-set in ``BEGIN IMMEDIATE`` transactions: two steps can never act on one action at once (``action_busy``), and a step
+      whose lease was taken over cannot write (its settle returns False);
+    * a terminal action is closed: it is never written again.
+    The file must have been initialised (:func:`initialise_refund_state`)."""
 
     def __init__(self, path: str) -> None:
-        self.path = path
-        with contextlib.closing(self._conn()) as c:
+        self.path = _existing(path)
+        with contextlib.closing(self._ro()) as c:
+            cols = {r["name"] for r in c.execute("PRAGMA table_info(financial_actions)").fetchall()}
+        if not cols:
+            raise FinancialActionRefused("refund_state_uninitialised", f"{self.path} has no financial_actions table: initialise_refund_state() first")
+        if set(_LEDGER_COLUMNS) - cols:
+            raise FinancialActionRefused("refund_state_schema_mismatch", f"{self.path} has another financial_actions schema")
+
+    @classmethod
+    def create(cls, path: str) -> "FinancialActionLedger":
+        """Initialise ``path`` (if needed) and open it: :func:`initialise_refund_state` then the ledger."""
+        return cls(initialise_refund_state(path=path))
+
+    @staticmethod
+    def _create_schema(real: str) -> None:
+        with contextlib.closing(sqlite3.connect(real, timeout=30, isolation_level=None)) as c:
             c.execute("""CREATE TABLE IF NOT EXISTS financial_actions (
                 key TEXT PRIMARY KEY, mission_id TEXT NOT NULL, action_id TEXT NOT NULL, provider TEXT NOT NULL, target TEXT NOT NULL,
-                request_digest TEXT NOT NULL, amount INTEGER, full_refund INTEGER NOT NULL, currency TEXT NOT NULL, plan_digest TEXT NOT NULL,
-                approval_ref TEXT NOT NULL, generation INTEGER NOT NULL, supersedes TEXT, superseded_by TEXT, state TEXT NOT NULL,
-                receipt TEXT, reconcile_requested_at REAL, reconcile_requested_by TEXT, created REAL NOT NULL, updated REAL NOT NULL)""")
+                request TEXT NOT NULL, request_digest TEXT NOT NULL, amount INTEGER, full_refund INTEGER NOT NULL, currency TEXT NOT NULL,
+                plan_digest TEXT NOT NULL, approval_ref TEXT NOT NULL UNIQUE, approver TEXT, approval_expires_at REAL, generation INTEGER NOT NULL,
+                supersedes TEXT,
+                superseded_by TEXT, state TEXT NOT NULL, receipt TEXT, lease_owner TEXT, lease_until REAL, first_attempt_at REAL,
+                attempt_at REAL, version INTEGER NOT NULL, reconcile_requested_at REAL, reconcile_requested_by TEXT, created REAL NOT NULL,
+                updated REAL NOT NULL)""")
             c.execute("CREATE INDEX IF NOT EXISTS financial_actions_target ON financial_actions (target)")
+            c.execute("CREATE TABLE IF NOT EXISTS refund_state_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)")
+            c.execute("INSERT OR IGNORE INTO refund_state_meta (k, v) VALUES ('schema_version', ?)", (str(LEDGER_SCHEMA_VERSION),))
+            c.execute("INSERT OR IGNORE INTO refund_state_meta (k, v) VALUES ('state_id', ?)", (uuid.uuid4().hex,))
 
     def _conn(self) -> sqlite3.Connection:
         c = sqlite3.connect(self.path, timeout=30, isolation_level=None)
+        c.row_factory = sqlite3.Row
+        return c
+
+    def _ro(self) -> sqlite3.Connection:
+        """A READ-ONLY connection (SQLite ``mode=ro``): reads take only a shared lock, can never write, and never create the file."""
+        c = sqlite3.connect(f"file:{pathname2url(os.path.abspath(self.path))}?mode=ro", uri=True, timeout=30, isolation_level=None)
         c.row_factory = sqlite3.Row
         return c
 
@@ -483,39 +670,56 @@ class FinancialActionLedger:
                 c.execute("ROLLBACK")
                 raise
 
-    def _ro(self) -> sqlite3.Connection:
-        """A READ-ONLY connection (SQLite ``mode=ro``): reads take only a shared lock, can never write, and never create the file."""
-        c = sqlite3.connect(f"file:{pathname2url(os.path.abspath(self.path))}?mode=ro", uri=True, timeout=30, isolation_level=None)
-        c.row_factory = sqlite3.Row
-        return c
+    def state_id(self) -> str:
+        with contextlib.closing(self._ro()) as c:
+            r = c.execute("SELECT v FROM refund_state_meta WHERE k = 'state_id'").fetchone()
+        return r["v"] if r else ""
 
+    # -- reads (read-only connection) --
     def get(self, key: str) -> Optional[Dict[str, Any]]:
         with contextlib.closing(self._ro()) as c:
             r = c.execute("SELECT * FROM financial_actions WHERE key = ?", (key,)).fetchone()
         return dict(r) if r else None
 
     def on_target(self, target: str) -> List[Dict[str, Any]]:
+        t = canonical_target(target)
         with contextlib.closing(self._ro()) as c:
-            rows = c.execute("SELECT * FROM financial_actions WHERE target = ? ORDER BY created", (target,)).fetchall()
+            rows = c.execute("SELECT * FROM financial_actions WHERE target = ? ORDER BY created", (t,)).fetchall()
         return [dict(r) for r in rows]
 
     def reserved_on_target(self, target: str) -> Dict[str, Any]:
-        """What the target's actions keep reserved: the sum of explicit amounts and whether a full refund is held.
+        """What the payment's actions keep reserved: the sum of explicit amounts, whether a full refund is held, the holding action keys.
 
         Read-only, cheap and authoritative: one indexed SELECT on a read-only connection over the durable ledger (shared lock only, no
-        write, no side effect), reflecting every committed claim and outcome from any process. A ``reserved`` row (claimed, not yet
-        answered) counts: money may be on its way."""
+        write, no side effect), reflecting every committed claim and outcome from any process. The target is canonicalised first (a
+        payment-intent spelling is refused). A ``reserved`` row (claimed, not yet answered) counts: money may be on its way."""
+        t = canonical_target(target)
         with contextlib.closing(self._ro()) as c:
             rows = c.execute("SELECT key, amount, full_refund FROM financial_actions WHERE target = ? AND state IN "
-                             "('reserved', 'applied', 'pending', 'unknown') ORDER BY created", (target,)).fetchall()
+                             "('reserved', 'applied', 'pending', 'unknown') ORDER BY created", (t,)).fetchall()
         return {"amount": sum(int(r["amount"] or 0) for r in rows if not r["full_refund"]), "full_refund": any(bool(r["full_refund"]) for r in rows),
                 "actions": [r["key"] for r in rows]}
 
-    def claim(self, req: RefundRequest, *, now: Optional[float] = None) -> Tuple[str, Dict[str, Any]]:
-        """``("claimed", row)`` for a new action now holding its target, ``("existing", row)`` for this same action. Raises
-        :class:`FinancialActionRefused` for everything the rules above refuse."""
+    def awaiting_reconciliation(self, *, now: Optional[float] = None) -> List[Dict[str, Any]]:
+        """The supervisor's work queue: every PENDING / UNKNOWN action, and every ``reserved`` action whose lease has run out (a step that
+        claimed it died or lost its lease after the send may have left: UNKNOWN by definition, ``queue_state="unknown"``)."""
         t = time.time() if now is None else now
-        key = req.idempotency_key
+        with contextlib.closing(self._ro()) as c:
+            rows = c.execute("SELECT * FROM financial_actions WHERE state IN ('pending', 'unknown') OR (state = 'reserved' AND "
+                             "(lease_until IS NULL OR lease_until <= ?)) ORDER BY updated", (t,)).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["queue_state"] = "unknown" if d["state"] == "reserved" else d["state"]
+            out.append(d)
+        return out
+
+    # -- writes (BEGIN IMMEDIATE, compare-and-set) --
+    def claim(self, req: RefundRequest, *, owner: str, now: float, lease_s: float, approver: str = "",
+              approval_expires_at: Optional[float] = None) -> Tuple[str, Dict[str, Any]]:
+        """``("claimed", row)`` for a new action now holding its payment, with ``owner`` holding its lease; ``("existing", row)`` for this
+        same action (no lease taken). Raises :class:`FinancialActionRefused` for everything the rules above refuse."""
+        key, target = req.idempotency_key, canonical_target(req.target)
 
         def run(c: sqlite3.Connection):
             row = c.execute("SELECT * FROM financial_actions WHERE key = ?", (key,)).fetchone()
@@ -524,8 +728,11 @@ class FinancialActionLedger:
                 if row["request_digest"] != req.digest:
                     raise FinancialActionRefused("request_changed", "this action is on record with a different request; a new refund needs a new approved action")
                 return "existing", row
-            others = [dict(r) for r in c.execute("SELECT * FROM financial_actions WHERE target = ?", (req.target,)).fetchall()]
-            busy = [o for o in others if o["state"] in _ACTIVE]
+            used = c.execute("SELECT key FROM financial_actions WHERE approval_ref = ?", (req.approval_ref,)).fetchone()
+            if used is not None:
+                raise FinancialActionRefused("approval_already_used", f"approval {req.approval_ref} already authorised action {used['key']}: one approval pays at most one action")
+            others = [dict(r) for r in c.execute("SELECT * FROM financial_actions WHERE target = ?", (target,)).fetchall()]
+            busy = [o for o in others if o["state"] in _UNRESOLVED_STATES]
             if busy:
                 raise FinancialActionRefused("target_has_unresolved_action",
                                              f"action {busy[0]['key']} on this payment is not resolved ({busy[0]['state']}); no other refund action may start until it is")
@@ -540,63 +747,258 @@ class FinancialActionLedger:
                     raise FinancialActionRefused("supersedes_invalid", f"that action was already superseded by {sup['superseded_by']}")
                 if req.generation != int(sup["generation"]) + 1:
                     raise FinancialActionRefused("supersedes_invalid", f"generation must be {int(sup['generation']) + 1}")
-                c.execute("UPDATE financial_actions SET superseded_by = ?, updated = ? WHERE key = ?", (key, t, sup["key"]))
+                if req.plan_digest == sup["plan_digest"]:
+                    raise FinancialActionRefused("supersedes_needs_new_plan", "a superseding action executes a NEW approved plan (another plan_digest)")
+                c.execute("UPDATE financial_actions SET superseded_by = ?, version = version + 1, updated = ? WHERE key = ? AND superseded_by IS NULL",
+                          (key, now, sup["key"]))
             elif open_failed:
                 raise FinancialActionRefused("supersedes_required",
-                                             f"action {open_failed[0]['key']} on this payment ended {open_failed[0]['state']}: a new action must supersede it (new approved plan, generation + 1)")
-            rec = {"key": key, "mission_id": req.mission_id, "action_id": req.action_id, "provider": req.provider, "target": req.target,
-                   "request_digest": req.digest, "amount": req.amount, "full_refund": int(req.full_refund), "currency": req.currency,
-                   "plan_digest": req.plan_digest, "approval_ref": req.approval_ref, "generation": req.generation,
-                   "supersedes": req.supersedes or None, "superseded_by": None, "state": "reserved", "receipt": None,
-                   "reconcile_requested_at": None, "reconcile_requested_by": None, "created": t, "updated": t}
+                                             f"action {open_failed[0]['key']} on this payment ended {open_failed[0]['state']}: a new action must supersede it (new approved plan, new approval, generation + 1)")
+            rec = {"key": key, "mission_id": req.mission_id, "action_id": req.action_id, "provider": req.provider, "target": target,
+                   "request": _json.dumps(req.to_dict(), sort_keys=True), "request_digest": req.digest, "amount": req.amount,
+                   "full_refund": int(req.full_refund), "currency": req.currency, "plan_digest": req.plan_digest, "approval_ref": req.approval_ref,
+                   "approver": approver[:200] or None, "approval_expires_at": approval_expires_at, "generation": req.generation, "supersedes": req.supersedes or None, "superseded_by": None,
+                   "state": "reserved", "receipt": None, "lease_owner": owner, "lease_until": now + lease_s, "first_attempt_at": now,
+                   "attempt_at": now, "version": 1, "reconcile_requested_at": None, "reconcile_requested_by": None, "created": now, "updated": now}
             c.execute(f"INSERT INTO financial_actions ({', '.join(rec)}) VALUES ({', '.join('?' for _ in rec)})", tuple(rec.values()))
             return "claimed", rec
 
+        try:
+            return self._tx(run)
+        except sqlite3.IntegrityError:
+            raise FinancialActionRefused("approval_already_used", "this approval already authorised another action") from None
+
+    def acquire(self, key: str, *, owner: str, now: float, lease_s: float) -> Dict[str, Any]:
+        """Take the action's lease for one step. Returns the row (``row["terminal"]`` True and NO lease for a terminal action). Refuses
+        ``action_not_on_record`` and ``action_busy`` (another step holds a live lease)."""
+        def run(c: sqlite3.Connection):
+            row = c.execute("SELECT * FROM financial_actions WHERE key = ?", (key,)).fetchone()
+            if row is None:
+                raise FinancialActionRefused("action_not_on_record", "no financial action with this key is on record: only a claimed action can be observed, reconciled or resolved")
+            row = dict(row)
+            if row["state"] in _TERMINAL_STATES:
+                return dict(row, terminal=True)
+            if row["lease_owner"] and row["lease_owner"] != owner and (row["lease_until"] or 0) > now:
+                raise FinancialActionRefused("action_busy", "another step is acting on this action right now (an attempt in flight, a reconciliation or a resolution)")
+            cur = c.execute("UPDATE financial_actions SET lease_owner = ?, lease_until = ?, version = version + 1, updated = ? "
+                            "WHERE key = ? AND version = ?", (owner, now + lease_s, now, key, row["version"]))
+            if cur.rowcount != 1:
+                raise FinancialActionRefused("action_busy", "the action changed while its lease was being taken")
+            return dict(row, lease_owner=owner, lease_until=now + lease_s, version=row["version"] + 1, terminal=False)
         return self._tx(run)
 
-    def record(self, key: str, receipt: FinancialReceipt, *, now: Optional[float] = None) -> None:
-        """Write the action's current outcome. A terminal action is never rewritten (first terminal record wins)."""
-        t = time.time() if now is None else now
-
-        def run(c: sqlite3.Connection):
-            row = c.execute("SELECT state FROM financial_actions WHERE key = ?", (key,)).fetchone()
-            if row is None or row["state"] in ("applied", "not_applied", "failed"):
-                return False
-            c.execute("UPDATE financial_actions SET state = ?, receipt = ?, updated = ? WHERE key = ?",
-                      (receipt.outcome.value, _json.dumps(receipt.to_dict(), default=str), t, key))
-            return True
-
-        self._tx(run)
-
-    def request_reconciliation(self, key: str, *, requested_by: str, now: Optional[float] = None) -> bool:
-        t = time.time() if now is None else now
+    def mark_attempt(self, key: str, *, owner: str, now: float, lease_s: float) -> bool:
+        """Record that a send starts now (and renew the lease), only while ``owner`` still holds the lease."""
         return bool(self._tx(lambda c: c.execute(
-            "UPDATE financial_actions SET reconcile_requested_at = ?, reconcile_requested_by = ?, updated = ? WHERE key = ? AND state IN ('pending', 'unknown')",
-            (t, requested_by[:200], t, key)).rowcount))
+            "UPDATE financial_actions SET attempt_at = ?, lease_until = ?, version = version + 1, updated = ? WHERE key = ? AND lease_owner = ? "
+            "AND state IN ('reserved', 'pending', 'unknown')", (now, now + lease_s, now, key, owner)).rowcount))
 
-    def awaiting_reconciliation(self) -> List[Dict[str, Any]]:
+    def settle(self, key: str, receipt: FinancialReceipt, *, owner: str, now: float) -> bool:
+        """Write the action's outcome and give the lease back, only while ``owner`` holds it and the action is unresolved. False when the
+        lease was lost (taken over) or the action is already terminal: nothing is written."""
+        return bool(self._tx(lambda c: c.execute(
+            "UPDATE financial_actions SET state = ?, receipt = ?, lease_owner = NULL, lease_until = NULL, version = version + 1, updated = ? "
+            "WHERE key = ? AND lease_owner = ? AND state IN ('reserved', 'pending', 'unknown')",
+            (receipt.outcome.value, _json.dumps(receipt.to_dict(), default=str), now, key, owner)).rowcount))
+
+    def release(self, key: str, *, owner: str, now: float) -> bool:
+        """Give the lease back without changing the action."""
+        return bool(self._tx(lambda c: c.execute(
+            "UPDATE financial_actions SET lease_owner = NULL, lease_until = NULL, version = version + 1, updated = ? WHERE key = ? AND lease_owner = ?",
+            (now, key, owner)).rowcount))
+
+    def record_verification(self, key: str, receipt: FinancialReceipt, *, now: float) -> bool:
+        """Re-verification of an APPLIED action: replaces its receipt only if it stays APPLIED (the one write a terminal row accepts)."""
+        if receipt.outcome is not FinancialOutcome.APPLIED:
+            return False
+        return bool(self._tx(lambda c: c.execute(
+            "UPDATE financial_actions SET receipt = ?, version = version + 1, updated = ? WHERE key = ? AND state = 'applied' AND lease_owner IS NULL",
+            (_json.dumps(receipt.to_dict(), default=str), now, key)).rowcount))
+
+    def awaiting_verification(self) -> List[Dict[str, Any]]:
+        """APPLIED actions whose read-back did not verify (HELD receipts): the supervisor re-verifies them."""
         with contextlib.closing(self._ro()) as c:
-            rows = c.execute("SELECT * FROM financial_actions WHERE state IN ('pending', 'unknown') ORDER BY updated").fetchall()
-        return [dict(r) for r in rows]
+            rows = c.execute("SELECT * FROM financial_actions WHERE state = 'applied' ORDER BY updated").fetchall()
+        out = []
+        for r in rows:
+            rc = _json.loads(r["receipt"]) if r["receipt"] else {}
+            if rc.get("verification") != VerificationState.VERIFIED.value:
+                out.append(dict(r))
+        return out
+
+    def request_reconciliation(self, key: str, *, requested_by: str, now: float) -> bool:
+        return bool(self._tx(lambda c: c.execute(
+            "UPDATE financial_actions SET reconcile_requested_at = ?, reconcile_requested_by = ?, updated = ? WHERE key = ? AND state IN ('reserved', 'pending', 'unknown')",
+            (now, requested_by[:200], now, key)).rowcount))
 
 
-# ── the kernel path ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+# ── authority: who may observe, reconcile and resolve ───────────────────────────────────────────────────────────────────────────────────
+class SupervisorCapability:
+    """The reconciliation supervisor's capability. The Mission Runtime creates ONE, keeps it, and hands the same object to the
+    :class:`ReconciliationAuthority` it builds the financial path with. The object IS the authority: it is recognised by identity, so a
+    caller that was not handed it cannot produce one (constructing another gives a different object, which is refused). It cannot be
+    copied or pickled."""
+
+    __slots__ = ("name", "__weakref__")
+
+    def __init__(self, name: str = "reconciliation-supervisor") -> None:
+        self.name = name
+
+    def __copy__(self) -> "SupervisorCapability":
+        return self
+
+    def __deepcopy__(self, memo: Any) -> "SupervisorCapability":
+        return self
+
+    def __reduce__(self):  # noqa: D105
+        raise TypeError("a supervisor capability cannot be pickled")
+
+
 @dataclass(frozen=True)
 class Trigger:
-    """Who runs a reconciliation or observation: the Mission Runtime reconciliation supervisor, or an authenticated, named operator."""
-    kind: str                # "supervisor" | "operator"
-    actor: str = ""
+    """The VERIFIED principal behind an observe / reconcile / resolution, as the kernel records it. Produced only by
+    :meth:`ReconciliationAuthority.verify`; never accepted as input."""
+    kind: str                         # "supervisor" | "operator"
+    actor: str
+    record: Mapping[str, Any] = field(default_factory=dict)
 
-    def check(self) -> None:
-        if self.kind == "supervisor":
-            return
-        if self.kind == "operator" and isinstance(self.actor, str) and len(self.actor.strip()) >= 2:
-            return
+
+#: roles that may resolve a refund action by hand (with the person check: a signed-in human, never a token)
+OPERATOR_ROLES = frozenset({"refund_operator", "admin"})
+
+
+class ReconciliationAuthority:
+    """Decides who may observe, reconcile and resolve. Accepts exactly two things:
+
+    * the deployment's :class:`SupervisorCapability` object (identity check: only the Mission Runtime holds it);
+    * an operator: an ``AuthenticatedPrincipal`` that the injected ``principals`` verifier (``mission.principal.PrincipalIssuer.verify``,
+      the person-verifier port) confirms, that is a PERSON (``mission.principal.is_person``: an interactive sign-in, never a bearer token)
+      and that holds a role in ``operator_roles``.
+    Anything else (a string, a hand-built object, an unverified or token-authenticated principal, a principal without the role) is refused
+    ``trigger_not_permitted``. There is no default."""
+
+    def __init__(self, *, supervisor: Optional[SupervisorCapability] = None, principals: Any = None,
+                 operator_roles: Any = OPERATOR_ROLES) -> None:
+        if supervisor is not None and type(supervisor) is not SupervisorCapability:
+            raise TypeError("supervisor must be a SupervisorCapability")
+        self._supervisor = supervisor
+        self._principals = principals
+        self._roles = frozenset(operator_roles)
+
+    def verify(self, by: Any) -> Trigger:
+        if self._supervisor is not None and by is self._supervisor:
+            return Trigger("supervisor", self._supervisor.name, {"kind": "supervisor", "name": self._supervisor.name})
+        from agentic_os.mission.principal import AuthenticatedPrincipal, is_person  # noqa: PLC0415
+        if (isinstance(by, AuthenticatedPrincipal) and self._principals is not None and _verified(self._principals, by)
+                and is_person(by) and any(r in self._roles for r in tuple(by.roles or ()))):
+            return Trigger("operator", by.id, by.record())
         raise FinancialActionRefused("trigger_not_permitted",
-                                     "reconciliation is run by the reconciliation supervisor or a named operator; anyone else may only request it (request_reconciliation)")
+                                     "observe, reconcile and resolution run only for the Mission Runtime supervisor's capability or a verified, "
+                                     "signed-in person with a refund operator role; anyone else may only ask (request_reconciliation)")
 
 
-SUPERVISOR = Trigger("supervisor")
+def _verified(principals: Any, p: Any) -> bool:
+    try:
+        return bool(principals.verify(p))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+# ── approvals: plan_digest / approval_ref checked against a real approval record ─────────────────────────────────────────────────────────
+@dataclass(frozen=True)
+class ApprovalGrant:
+    """What an approval record says was approved. Every field must match the refund request (``approval_mismatch`` otherwise)."""
+    approval_ref: str
+    plan_digest: str
+    mission_id: str
+    target: str                       # canonical: stripe:charge:<id>
+    currency: str
+    approver: str
+    amount: Optional[int] = None
+    full_refund: bool = False
+    action_id: str = ""               # optional: the plan's action identity, checked when given
+    issued_at: Optional[float] = None   # the decision's validity (epoch seconds): REQUIRED, see :func:`check_approval_validity`
+    expires_at: Optional[float] = None
+
+
+class ApprovalVerifier(Protocol):
+    """The port behind which the deployment's approval records live (retail: its sealed plan and the human approval of it). ``grant_for``
+    returns the approved facts for ``request.approval_ref`` or raises :class:`FinancialActionRefused` (``approval_not_found``,
+    ``approval_not_granted``, ``approval_expired``...)."""
+
+    def grant_for(self, request: RefundRequest) -> ApprovalGrant: ...
+
+
+class RecordApprovalVerifier:
+    """An :class:`ApprovalVerifier` over a record lookup: ``lookup(approval_ref)`` returns the approval record (a mapping with ``decision``
+    "approved", ``plan_digest``, ``mission_id``, ``target``, ``currency``, ``approver``, ``amount`` | ``full_refund``, optional ``action_id``)
+    or None."""
+
+    def __init__(self, lookup: Callable[[str], Optional[Mapping[str, Any]]]) -> None:
+        self._lookup = lookup
+
+    def grant_for(self, request: RefundRequest) -> ApprovalGrant:
+        rec = self._lookup(request.approval_ref)
+        if not isinstance(rec, Mapping):
+            raise FinancialActionRefused("approval_not_found", f"no approval record {request.approval_ref}")
+        if rec.get("decision") != "approved":
+            raise FinancialActionRefused("approval_not_granted", f"approval {request.approval_ref} is not an approval (decision {rec.get('decision')!r})")
+        return ApprovalGrant(approval_ref=str(rec.get("approval_ref") or request.approval_ref), plan_digest=str(rec.get("plan_digest") or ""),
+                             mission_id=str(rec.get("mission_id") or ""), target=str(rec.get("target") or ""),
+                             currency=str(rec.get("currency") or "").lower(), approver=str(rec.get("approver") or ""),
+                             amount=rec.get("amount"), full_refund=rec.get("full_refund") is True, action_id=str(rec.get("action_id") or ""),
+                             issued_at=rec.get("issued_at"), expires_at=rec.get("expires_at"))
+
+
+def check_grant(request: RefundRequest, grant: Any) -> ApprovalGrant:
+    """The approval must be exactly for this refund: same approval, plan, mission, payment, currency and amount (or full), a named approver."""
+    if not isinstance(grant, ApprovalGrant):
+        raise FinancialActionRefused("approval_not_found", "the approval verifier returned no grant")
+    try:
+        target = canonical_target(grant.target)
+    except FinancialActionRefused:
+        target = ""
+    checks = (("approval_ref", grant.approval_ref == request.approval_ref), ("plan_digest", grant.plan_digest == request.plan_digest),
+              ("mission_id", grant.mission_id == request.mission_id), ("target", target == request.target),
+              ("currency", grant.currency == request.currency),
+              ("amount", (grant.full_refund is True and request.full_refund) if request.full_refund
+               else (grant.full_refund is not True and _is_int(grant.amount) and grant.amount == request.amount)),
+              ("action_id", not grant.action_id or grant.action_id == request.action_id),
+              ("approver", isinstance(grant.approver, str) and len(grant.approver.strip()) >= 2))
+    bad = [n for n, ok in checks if not ok]
+    if bad:
+        raise FinancialActionRefused("approval_mismatch", f"the approval record does not authorise this refund ({', '.join(bad)})")
+    return grant
+
+
+#: the longest an approved refund decision stays valid (the owner's rule: a sealed refund decision is valid for 30 days, bounded by the policy
+#: window; the verifier returns the decision's own ``expires_at``, which may be earlier)
+MAX_APPROVAL_VALIDITY_S = 30 * 24 * 3600.0
+#: tolerated clock difference between the approval issuer and this host when checking ``issued_at``
+APPROVAL_CLOCK_SKEW_S = 300.0
+
+
+def _epoch(v: Any) -> Optional[float]:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)) or float(v) <= 0:
+        return None
+    return float(v)
+
+
+def check_approval_validity(grant: Any, now: float) -> float:
+    """The approval must carry its validity and be valid NOW (the platform clock): ``issued_at`` <= now < ``expires_at``, with
+    ``expires_at - issued_at`` at most :data:`MAX_APPROVAL_VALIDITY_S`. Returns ``expires_at``. Refuses ``approval_validity_missing``,
+    ``approval_validity_invalid``, ``approval_not_yet_valid`` and ``approval_expired``."""
+    issued, expires = _epoch(getattr(grant, "issued_at", None)), _epoch(getattr(grant, "expires_at", None))
+    if issued is None or expires is None:
+        raise FinancialActionRefused("approval_validity_missing", "the approval carries no issued_at / expires_at: its validity cannot be checked")
+    if expires <= issued or expires - issued > MAX_APPROVAL_VALIDITY_S:
+        raise FinancialActionRefused("approval_validity_invalid",
+                                     f"the approval's validity must end after it is issued and within {int(MAX_APPROVAL_VALIDITY_S // 86400)} days of it")
+    if now + APPROVAL_CLOCK_SKEW_S < issued:
+        raise FinancialActionRefused("approval_not_yet_valid", "the approval is issued in the future")
+    if now >= expires:
+        raise FinancialActionRefused("approval_expired", "the approval expired: a refund needs a new approved decision")
+    return expires
 
 
 @dataclass(frozen=True)
@@ -619,21 +1021,45 @@ class ReconciliationRequest:
 _OUTCOMES = {o.value: o for o in FinancialOutcome}
 _EVIDENCE_KINDS_FOR_NOT_APPLIED = ("provider_record", "provider_log", "bank_statement")
 
+#: adapter NOT_APPLIED reasons that mean "nothing was sent and, as asked, it will not succeed": the action closes. Every other NOT_APPLIED
+#: (a read or a credential that failed before the send, a store hiccup) is UNKNOWN: the action stays open (reserved) for reconciliation, so a
+#: transient failure never burns an approval and never releases a reservation.
+DEFINITE_NOT_APPLIED = frozenset({
+    "rejected_by_provider", "amount_exceeds_remaining", "charge_mismatch", "amount_not_valid_for_currency", "charge_not_refundable",
+    "charge_disputed", "fully_refunded", "currency_mismatch", "amount_and_full_refund", "amount_required", "currency_required",
+    "idempotency_key_not_derived", "idempotency_key_required", "invalid_amount", "invalid_charge_id", "invalid_full_refund",
+    "invalid_payment_intent_id", "invalid_reason", "target_ambiguous", "target_required",
+})
+
 
 def _num(v: Any) -> Optional[int]:
     return v if _is_int(v) else None
 
 
 class FinancialActions:
-    """The kernel's refund path over ONE adapter instance (the probe token of a reconciliation lives in that instance)."""
+    """The kernel's refund path over ONE adapter instance (the probe token of a reconciliation lives in that instance).
 
-    def __init__(self, adapter: Any, *, ledger: Optional[FinancialActionLedger] = None, provider: str = "",
-                 on_event: Optional[Callable[[Dict[str, Any]], None]] = None, clock: Callable[[], float] = time.time) -> None:
-        self._adapter = adapter
-        self.provider = provider or str(getattr(adapter, "provider", ""))
+    Needs, injected: ``ledger`` (the deployment's :class:`FinancialActionLedger`), ``approvals`` (an :class:`ApprovalVerifier`) for
+    :meth:`execute`, and ``authority`` (a :class:`ReconciliationAuthority`) for :meth:`observe` / :meth:`reconcile` /
+    :meth:`resolve_by_operator`. Missing ones refuse, they never default."""
+
+    def __init__(self, adapter: Any, *, ledger: Optional[FinancialActionLedger] = None, approvals: Optional[ApprovalVerifier] = None,
+                 authority: Optional[ReconciliationAuthority] = None, provider: str = "",
+                 on_event: Optional[Callable[[Dict[str, Any]], None]] = None, clock: Callable[[], float] = time.time,
+                 lease_s: float = LEASE_S, retry_min_age_s: float = RETRY_MIN_AGE_S,
+                 operator_min_age_s: float = OPERATOR_NOT_APPLIED_MIN_AGE_S) -> None:
+        self._adapter = _refund_adapter_for(adapter)
+        self.provider = provider or str(getattr(self._adapter, "provider", ""))
         self._ledger = ledger
+        self._approvals = approvals
+        self._authority = authority
         self._on_event = on_event or (lambda ev: None)
         self._clock = clock
+        self._lease_s, self._retry_min_age_s, self._operator_min_age_s = float(lease_s), float(retry_min_age_s), float(operator_min_age_s)
+        self._owner_base = f"{os.getpid()}:{uuid.uuid4().hex[:12]}"
+
+    def _owner(self) -> str:
+        return f"{self._owner_base}:{uuid.uuid4().hex[:8]}"
 
     # -- checks before any provider call --
     def _not_hardened(self) -> Optional[Tuple[str, str]]:
@@ -650,14 +1076,38 @@ class FinancialActions:
             return "refund_adapter_not_hardened", "the adapter does not offer the hardened refund path (execute + read-only probe)"
         return None
 
+    def _unbound(self) -> Optional[Tuple[str, str]]:
+        if self._ledger is None:
+            return "refund_pin_store_unconfigured", "no financial action ledger: the deployment's refund state location is not configured"
+        if not adapter_bound_to(self._adapter, self._ledger):
+            return "refund_pin_store_mismatch", "the adapter does not write its pins to this deployment's refund state file"
+        return None
+
+    def _bad_envelope(self, envelope: Any) -> str:
+        """'' for a governed envelope of THIS capability and provider; otherwise why not."""
+        from .execution import GovernedEnvelope  # noqa: PLC0415
+        if not isinstance(envelope, GovernedEnvelope):
+            return "a GovernedEnvelope is required for a refund"
+        if envelope.capability != REFUND_CAPABILITY or envelope.provider != self.provider:
+            return f"the envelope is for {envelope.capability} via {envelope.provider}, not a refund via {self.provider}"
+        return ""
+
     def _refused(self, req: Optional[RefundRequest], reason: str, detail: str) -> FinancialReceipt:
         return FinancialReceipt(request=req, outcome=FinancialOutcome.NOT_APPLIED, reason=reason, provider=self.provider,
                                 resolved_by="kernel", error=f"refused: {reason}: {detail}")
 
-    def _ledger_or_refuse(self) -> FinancialActionLedger:
+    def _require_ledger(self) -> FinancialActionLedger:
         if self._ledger is None:
             raise FinancialActionRefused("refund_pin_store_unconfigured", "no financial action ledger: the deployment's refund state location is not configured")
         return self._ledger
+
+    def _authorise(self, trigger: Any, *, operator_only: bool = False) -> Trigger:
+        if self._authority is None:
+            raise FinancialActionRefused("reconciliation_authority_unconfigured", "no reconciliation authority: nothing can be observed, reconciled or resolved")
+        t = self._authority.verify(trigger)
+        if operator_only and t.kind != "operator":
+            raise FinancialActionRefused("trigger_not_permitted", "only a verified operator resolves an action by hand")
+        return t
 
     # -- result mapping --
     def _classify(self, req: RefundRequest, res: Any, resolved_by: str) -> FinancialReceipt:
@@ -668,21 +1118,28 @@ class FinancialActions:
         po = raw if isinstance(raw, str) else ""
         out = _OUTCOMES.get(po)
         reason = str(data.get("reason") or "")
+        oid = str(getattr(res, "provider_object_id", "") or "")
+        existing = data.get("existing_refund_id")
         if out is None:
             out, reason = FinancialOutcome.UNKNOWN, f"unrecognised_provider_outcome:{po or 'none'}"
         elif (out is FinancialOutcome.APPLIED) != ok:
             out, reason = FinancialOutcome.UNKNOWN, f"inconsistent_provider_result:{po}"
+        elif out is FinancialOutcome.NOT_APPLIED and (oid or existing or reason == "idempotency_key_reuse"):
+            out, reason = FinancialOutcome.UNKNOWN, "refund_exists_for_key"          # a refund EXISTS under this key: never "not applied"
+            oid = oid or (existing if isinstance(existing, str) else "")
+        elif out is FinancialOutcome.NOT_APPLIED and reason not in DEFINITE_NOT_APPLIED:
+            out, reason = FinancialOutcome.UNKNOWN, f"not_sent_transient:{reason or 'unspecified'}"
         status = data.get("refund_status") or data.get("status") or ""
         return FinancialReceipt(request=req, outcome=out, reason=reason or po, provider=self.provider, provider_outcome=po,
-                                provider_object_id=str(getattr(res, "provider_object_id", "") or ""),
-                                refund_status=status if isinstance(status, str) else "", amount=_num(data.get("amount")),
+                                provider_object_id=oid, refund_status=status if isinstance(status, str) else "", amount=_num(data.get("amount")),
                                 currency=str(data.get("currency") or ""),
-                                charge=data.get("charge") if isinstance(data.get("charge"), str) else "", resolved_by=resolved_by, error=str(getattr(res, "error", "") or ""),
+                                charge=data.get("charge") if isinstance(data.get("charge"), str) else "", resolved_by=resolved_by,
+                                error=str(getattr(res, "error", "") or "")[:MAX_ERROR_TEXT],
                                 verification=(VerificationState.PENDING if out is FinancialOutcome.PENDING else
                                               VerificationState.UNKNOWN if out is FinancialOutcome.UNKNOWN else VerificationState.NOT_APPLICABLE))
 
     def _read_refund(self, req: RefundRequest, refund_id: str) -> Tuple[Optional[Dict[str, Any]], str]:
-        """GET the refund by id (the adapter's ``observe``) and check it is OUR refund: id, key metadata, currency, amount (partial)."""
+        """GET the refund by id (the adapter's ``observe``) and check it is OUR refund: id, key metadata, currency, amount (partial), charge."""
         if not (isinstance(refund_id, str) and _REFUND_ID.fullmatch(refund_id)):
             return None, "not a refund id"
         try:
@@ -720,75 +1177,195 @@ class FinancialActions:
         except Exception:  # noqa: BLE001 - an observer never changes an outcome
             pass
 
-    def _finish(self, rc: FinancialReceipt) -> FinancialReceipt:
-        if self._ledger is not None and rc.request is not None:
-            self._ledger.record(rc.request.idempotency_key, rc, now=self._clock())
+    def _retire_pin(self, key: str, reason: str) -> bool:
+        """Close the KEY at the adapter too: replace its pin (or its absence) with a ``retired`` record. The connectors adapter reads any
+        record it did not write as unreadable and never sends under it (UNKNOWN ``pin_store_unreadable``). A completed record (a refund
+        exists) is never touched: False."""
+        try:
+            store = _STORES.get(self._ledger.path) if self._ledger is not None else None
+            if store is None and self._ledger is not None and adapter_bound_to(self._adapter, self._ledger):
+                store = _adapter_pin_store(self._adapter)
+            if store is None:
+                return False
+            tomb = {"state": "retired", "outcome": "not_applied", "reason": reason, "retired_at": self._clock()}
+            for _ in range(3):
+                cur = store.get(key)
+                if isinstance(cur, dict) and cur.get("state") == "retired":
+                    return True
+                if isinstance(cur, dict) and cur.get("state") == "completed":
+                    return False
+                won = store.put_if_absent(key, tomb) if cur is None else store.replace_if(key, cur, tomb)
+                if won:
+                    return True
+            return False
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _finish(self, key: str, rc: FinancialReceipt, owner: str) -> FinancialReceipt:
+        """Write the outcome under the lease. A NOT_APPLIED that closes the action also retires the key at the adapter. A ledger write that
+        fails or loses the lease after a send is NEVER raised and never a refusal: the receipt becomes UNKNOWN (the action stays reserved,
+        and its lease runs out into the supervisor's queue)."""
+        if rc.outcome is FinancialOutcome.NOT_APPLIED:
+            rc = replace(rc, resolution=dict(rc.resolution, pin_retired=self._retire_pin(key, rc.reason)))
+        try:
+            ok = self._require_ledger().settle(key, rc, owner=owner, now=self._clock())
+        except Exception as e:  # noqa: BLE001
+            ok, why = False, f"ledger_write_failed:{type(e).__name__}"
+        else:
+            why = "ledger_state_changed"
+        if not ok:
+            lost = replace(rc, outcome=FinancialOutcome.UNKNOWN, reason=why, verification=VerificationState.UNKNOWN,
+                           error=(f"outcome_unknown: the provider answered {rc.outcome.value} ({rc.reason}) but the ledger could not record it; "
+                                  "reconcile before anything else"))
+            self._emit("FinancialLedgerWriteLost", lost, provider_answer=rc.outcome.value)
+            return lost
         if not rc.terminal:
             self._emit("FinancialOutcomeUnresolved", rc, needs=rc.needs)
         return rc
 
+    @staticmethod
+    def _recorded(row: Mapping[str, Any], request: Optional[RefundRequest] = None) -> FinancialReceipt:
+        if row.get("receipt"):
+            rc = FinancialReceipt.from_dict(_json.loads(row["receipt"]))
+            return replace(rc, resolved_by="ledger") if rc.terminal else rc
+        req = request or RefundRequest.from_dict(_json.loads(row["request"]))
+        return FinancialReceipt(request=req, outcome=FinancialOutcome.UNKNOWN, reason="attempt_unrecorded", provider=str(row.get("provider") or ""),
+                                resolved_by="ledger", verification=VerificationState.UNKNOWN,
+                                error="outcome_unknown: an attempt was claimed and its outcome was never recorded; reconcile it")
+
+    def _approval_lapsed(self, row: Mapping[str, Any], req: Optional[RefundRequest] = None) -> Optional[Tuple[str, str]]:
+        """``None`` when the action's approval is valid at this moment on the platform clock; otherwise ``(reason, detail)``. Checks the
+        expiry recorded at the claim and, for a re-issue (``req`` given), asks the approval verifier again (revoked, expired, changed)."""
+        now = self._clock()
+        exp = _epoch(row.get("approval_expires_at"))
+        if exp is None:
+            return "approval_validity_missing", "no approval expiry is on record for this action"
+        if now >= exp:
+            return "approval_expired", "the approval expired before the send: a refund needs a new approved decision"
+        if req is not None:
+            if self._approvals is None:
+                return "approval_verifier_unconfigured", "no approval verifier to re-confirm the approval before a re-issue"
+            try:
+                check_approval_validity(check_grant(req, self._approvals.grant_for(req)), now)
+            except FinancialActionRefused as e:
+                return e.reason, e.detail
+            except Exception as e:  # noqa: BLE001
+                return "approval_unverifiable", f"the approval could not be re-confirmed ({type(e).__name__})"
+        return None
+
     # -- execute --
     def execute(self, request: RefundRequest, envelope: Optional[object]) -> FinancialReceipt:
         """Run the refund once. A refusal before the call is NOT_APPLIED (``resolved_by="kernel"``). An action already on record is NOT
-        sent again: a terminal one returns its recorded receipt, a PENDING / UNKNOWN one returns its receipt (reconcile it instead)."""
+        sent again: a terminal one returns its recorded receipt, an unresolved one returns its receipt (reconcile it instead)."""
         if not isinstance(request, RefundRequest):
             return self._refused(None, "invalid_request", "a RefundRequest built by the kernel is required")
         if request.provider != self.provider:
             return self._refused(request, "provider_mismatch", f"the request is for {request.provider}, the adapter is {self.provider}")
-        bad = self._not_hardened()
+        bad = self._not_hardened() or self._unbound()
         if bad:
             return self._refused(request, *bad)
-        if envelope is None:
-            return self._refused(request, "envelope_required", "a governed envelope is required for a refund")
+        bad_env = self._bad_envelope(envelope)
+        if bad_env:
+            return self._refused(request, "envelope_required", bad_env)
         try:
-            ledger = self._ledger_or_refuse()
-            state, row = ledger.claim(request, now=self._clock())
+            canonical_target(request.target)
         except FinancialActionRefused as e:
             return self._refused(request, e.reason, e.detail)
-        if state == "existing" and row["state"] != "reserved":
-            if row.get("receipt"):
-                rc = FinancialReceipt.from_dict(_json.loads(row["receipt"]))
-                return replace(rc, resolved_by="ledger") if rc.terminal else rc
-            return FinancialReceipt(request=request, outcome=FinancialOutcome.UNKNOWN, reason="ledger_record_incomplete",
-                                    provider=self.provider, resolved_by="ledger", verification=VerificationState.UNKNOWN)
+        ledger = self._ledger
+        now, owner = self._clock(), self._owner()
+        try:
+            row = ledger.get(request.idempotency_key)
+            grant = None
+            if row is None:
+                if self._approvals is None:
+                    raise FinancialActionRefused("approval_verifier_unconfigured", "no approval verifier: a refund needs an approval the kernel can check")
+                grant = check_grant(request, self._approvals.grant_for(request))
+                check_approval_validity(grant, now)
+            state, row = ledger.claim(request, owner=owner, now=now, lease_s=self._lease_s, approver=grant.approver if grant else "",
+                                      approval_expires_at=grant.expires_at if grant else None)
+        except FinancialActionRefused as e:
+            return self._refused(request, e.reason, e.detail)
+        except Exception as e:  # noqa: BLE001 - nothing was sent
+            return self._refused(request, "refund_state_unavailable", f"the refund state could not be read or written ({type(e).__name__})")
+        if state == "existing":
+            if row["state"] == "reserved":
+                live = row["lease_owner"] and (row["lease_until"] or 0) > now
+                return FinancialReceipt(request=request, outcome=FinancialOutcome.UNKNOWN,
+                                        reason="attempt_in_flight" if live else "attempt_interrupted", provider=self.provider,
+                                        resolved_by="ledger", verification=VerificationState.UNKNOWN,
+                                        error="outcome_unknown: an attempt of this action is in flight or was interrupted; nothing was sent by this call")
+            return self._recorded(row, request)
+        expired = self._approval_lapsed(row)          # the platform clock at send time
+        if expired:
+            rc = FinancialReceipt(request=request, outcome=FinancialOutcome.NOT_APPLIED, reason=expired[0], provider=self.provider,
+                                  resolved_by="kernel", error=f"refused: {expired[1]}")
+            return self._finish(request.idempotency_key, rc, owner)
         try:
             res = self._adapter.execute(REFUND_CAPABILITY, request.to_adapter_request(), envelope)
         except Exception as e:  # noqa: BLE001 - bytes may have left: never a clean refusal
             rc = FinancialReceipt(request=request, outcome=FinancialOutcome.UNKNOWN, reason="adapter_raised", provider=self.provider,
                                   error=f"outcome_unknown: the adapter raised {type(e).__name__}", verification=VerificationState.UNKNOWN)
-            return self._finish(rc)
-        return self._finish(self._verify(self._classify(request, res, "provider")))
+            return self._finish(request.idempotency_key, rc, owner)
+        return self._finish(request.idempotency_key, self._verify(self._classify(request, res, "provider")), owner)
 
     # -- the ask --
-    def request_reconciliation(self, receipt: FinancialReceipt, *, requested_by: str) -> Optional[ReconciliationRequest]:
-        """Anyone holding a PENDING / UNKNOWN receipt (an agent, the workflow) asks for reconciliation. Records the ask on the action and emits
-        ``FinancialReconciliationRequested`` for the supervisor. Nothing is probed or sent here. ``None`` for a terminal receipt."""
-        if receipt.terminal or receipt.request is None:
+    def request_reconciliation(self, receipt: Any, *, requested_by: str) -> Optional[ReconciliationRequest]:
+        """Anyone holding an unresolved action (an agent, the workflow) asks for reconciliation. Records the ask on the ledger row and emits
+        ``FinancialReconciliationRequested`` for the supervisor. Nothing is probed or sent. ``None`` when the action is terminal."""
+        ledger = self._require_ledger()
+        key = self._key_of(receipt)
+        row = ledger.get(key)
+        if row is None:
+            raise FinancialActionRefused("action_not_on_record", "no financial action with this key is on record")
+        if row["state"] in _TERMINAL_STATES:
             return None
         who = str(requested_by or "").strip()[:200] or "unnamed"
-        if self._ledger is not None:
-            self._ledger.request_reconciliation(receipt.idempotency_key, requested_by=who, now=self._clock())
-        ev = ReconciliationRequest("FinancialReconciliationRequested", receipt.idempotency_key, receipt.request.mission_id,
-                                   receipt.request.action_id, receipt.outcome.value, receipt.reason, receipt.provider_object_id, who,
-                                   self._clock())
+        now = self._clock()
+        ledger.request_reconciliation(key, requested_by=who, now=now)
+        rc = self._recorded(row)
+        ev = ReconciliationRequest("FinancialReconciliationRequested", key, row["mission_id"], row["action_id"],
+                                   "unknown" if row["state"] == "reserved" else row["state"], rc.reason, rc.provider_object_id, who, now)
         try:
             self._on_event(ev.to_dict())
         except Exception:  # noqa: BLE001
             pass
         return ev
 
-    # -- supervisor / operator --
-    def _same_request(self, receipt: FinancialReceipt, request: Optional[RefundRequest]) -> RefundRequest:
-        req = receipt.request
-        if req is None:
-            raise FinancialActionRefused("invalid_receipt", "the receipt carries no request")
-        if request is not None and request.digest != req.digest:
-            raise FinancialActionRefused("request_changed", "reconciliation runs only for the receipt's own request")
-        if self._ledger is not None:
-            row = self._ledger.get(req.idempotency_key)
-            if row is not None and row["request_digest"] != req.digest:
+    # -- supervisor / operator: decided from the LEDGER row, under the action's lease --
+    @staticmethod
+    def _key_of(receipt: Any) -> str:
+        if isinstance(receipt, FinancialReceipt):
+            return receipt.idempotency_key
+        if isinstance(receipt, str) and _KEY.fullmatch(receipt):
+            return receipt
+        raise FinancialActionRefused("invalid_receipt", "give the action's receipt or its idempotency key")
+
+    def _begin(self, receipt: Any, trigger: Any, *, operator_only: bool = False):
+        """Authorise, then load the action FROM THE LEDGER and take its lease. Returns ``(trigger, row, request, owner)``; ``row["terminal"]``
+        means no lease was taken. The receipt only names the action (and, when it carries a request, must match the one on record)."""
+        t = self._authorise(trigger, operator_only=operator_only)
+        ledger = self._require_ledger()
+        key = self._key_of(receipt)
+        owner = self._owner()
+        row = ledger.acquire(key, owner=owner, now=self._clock(), lease_s=self._lease_s)
+        try:
+            req = RefundRequest.from_dict(_json.loads(row["request"]))
+            if req.digest != row["request_digest"] or req.idempotency_key != key:
+                raise FinancialActionRefused("ledger_record_inconsistent", "the request on record does not match its digest: a person must reconcile it")
+            if isinstance(receipt, FinancialReceipt) and receipt.request is not None and receipt.request_digest != row["request_digest"]:
                 raise FinancialActionRefused("request_changed", "the receipt's request differs from the one on record")
-        return req
+        except BaseException:
+            if not row["terminal"]:
+                ledger.release(key, owner=owner, now=self._clock())
+            raise
+        return t, row, req, owner
+
+    def _current(self, row: Mapping[str, Any], req: RefundRequest) -> FinancialReceipt:
+        rc = self._recorded(row, req)
+        if row["state"] == "reserved":                 # claimed and never answered (crash, lost lease): unknown by definition
+            rc = replace(rc, outcome=FinancialOutcome.UNKNOWN, reason=rc.reason if rc.outcome is FinancialOutcome.UNKNOWN else "attempt_interrupted",
+                         verification=VerificationState.UNKNOWN)
+        return rc
 
     def _probe(self, req: RefundRequest) -> Tuple[str, Any]:
         try:
@@ -799,103 +1376,161 @@ class FinancialActions:
         data = dict(data) if isinstance(data, Mapping) else {}
         return str(data.get("verdict") or "inconclusive"), res
 
-    def _still(self, receipt: FinancialReceipt, reason: str) -> FinancialReceipt:
-        return self._finish(replace(receipt, reason=reason, resolved_by=receipt.resolved_by))
+    def _still(self, key: str, current: FinancialReceipt, reason: str, owner: str) -> FinancialReceipt:
+        return self._finish(key, replace(current, reason=reason), owner)
 
-    def observe(self, receipt: FinancialReceipt, *, trigger: Trigger = SUPERVISOR) -> FinancialReceipt:
-        """Read-only (probe, GET only). A found refund gives its outcome; anything else leaves the receipt as it is. Never sends."""
-        trigger.check()
-        if receipt.terminal:
-            return receipt
-        req = self._same_request(receipt, None)
-        verdict, res = self._probe(req)
-        if verdict == "found":
-            rc = self._classify(req, res, "probe")
-            if rc.outcome is not FinancialOutcome.UNKNOWN:
-                return self._finish(self._verify(rc))
-            return self._still(receipt, rc.reason or "probe_found_unknown")
-        return self._still(receipt, f"probe_{verdict}" if isinstance(verdict, str) else "probe_inconclusive")
-
-    def reconcile(self, receipt: FinancialReceipt, envelope: Optional[object], *, trigger: Trigger = SUPERVISOR,
-                  request: Optional[RefundRequest] = None) -> FinancialReceipt:
-        """Probe-then-retry for an UNKNOWN receipt (contract section 3); a PENDING one is only observed. One adapter instance, one call."""
-        trigger.check()
-        if receipt.terminal:
-            return receipt
-        req = self._same_request(receipt, request)
-        bad = self._not_hardened()
+    def observe(self, receipt: Any, *, trigger: Any) -> FinancialReceipt:
+        """Read-only at the provider (probe, GET only), under the action's lease. A found refund gives its outcome; anything else leaves the
+        action as it is. Never sends."""
+        _t, row, req, owner = self._begin(receipt, trigger)
+        if row["terminal"]:
+            return self._recorded(row, req)
+        cur, key = self._current(row, req), row["key"]
+        bad = self._not_hardened() or self._unbound()
         if bad:
-            return self._still(receipt, bad[0])
+            return self._still(key, cur, bad[0], owner)
         verdict, res = self._probe(req)
         if verdict == "found":
             rc = self._classify(req, res, "probe")
             if rc.outcome is not FinancialOutcome.UNKNOWN:
-                return self._finish(self._verify(rc))
-            return self._still(receipt, rc.reason or "probe_found_unknown")
+                return self._finish(key, self._verify(rc), owner)
+            return self._still(key, cur, rc.reason or "probe_found_unknown", owner)
+        return self._still(key, cur, f"probe_{verdict}" if isinstance(verdict, str) else "probe_inconclusive", owner)
+
+    def reconcile(self, receipt: Any, envelope: Optional[object], *, trigger: Any) -> FinancialReceipt:
+        """Probe-then-retry for an UNKNOWN action (contract section 3); a PENDING one is only observed. Decided from the ledger row, under the
+        action's lease (a second reconciler or an operator is refused ``action_busy`` meanwhile). One adapter instance, one call."""
+        t, row, req, owner = self._begin(receipt, trigger)
+        if row["terminal"]:
+            return self._recorded(row, req)
+        cur, key, ledger = self._current(row, req), row["key"], self._require_ledger()
+        bad = self._not_hardened() or self._unbound()
+        if bad:
+            return self._still(key, cur, bad[0], owner)
+        verdict, res = self._probe(req)
+        if verdict == "found":
+            rc = self._classify(req, res, "probe")
+            if rc.outcome is not FinancialOutcome.UNKNOWN:
+                return self._finish(key, self._verify(rc), owner)
+            return self._still(key, cur, rc.reason or "probe_found_unknown", owner)
         if verdict != "absent":
-            return self._still(receipt, f"probe_{verdict}")
-        if receipt.outcome is FinancialOutcome.PENDING:
-            return self._still(receipt, "absent_after_pending")       # the refund existed: absence is lag, never a reason to send
+            return self._still(key, cur, f"probe_{verdict}", owner)
+        if row["state"] == "pending":
+            return self._still(key, cur, "absent_after_pending", owner)    # the refund existed: absence is lag, never a reason to send
+        now = self._clock()
+        if now - float(row["first_attempt_at"] or row["created"]) >= KERNEL_RETRY_WINDOW_S:
+            return self._still(key, cur, "idempotency_window_elapsed", owner)
+        if row["attempt_at"] is not None and now - float(row["attempt_at"]) < self._retry_min_age_s:
+            return self._still(key, cur, "attempt_too_recent", owner)       # an absent list right after a send may be lag
         token = (getattr(res, "data", None) or {}).get("probe_token")
         if not (isinstance(token, str) and token):
-            return self._still(receipt, "probe_gave_no_token")
-        if envelope is None:
-            return self._still(receipt, "envelope_required")
+            return self._still(key, cur, "probe_gave_no_token", owner)
+        if self._bad_envelope(envelope):
+            return self._still(key, cur, "envelope_required", owner)
+        lapsed = self._approval_lapsed(row, req)
+        if lapsed:                                     # never re-issue on an expired (or no longer confirmed) approval: a person decides
+            return self._still(key, cur, lapsed[0], owner)
+        if not ledger.mark_attempt(key, owner=owner, now=now, lease_s=self._lease_s):
+            return replace(cur, reason="ledger_state_changed")
         try:
             out = self._adapter.execute(REFUND_CAPABILITY, {**req.to_adapter_request(), "probe_token": token}, envelope)
         except Exception as e:  # noqa: BLE001
-            return self._still(receipt, f"retry_raised:{type(e).__name__}")
+            return self._still(key, cur, f"retry_raised:{type(e).__name__}", owner)
         rc = self._classify(req, out, "probe_retry")
-        self._emit("FinancialReconciliationRetried", rc, trigger=trigger.kind, actor=trigger.actor)
-        return self._finish(self._verify(rc))
+        self._emit("FinancialReconciliationRetried", rc, trigger=t.kind, actor=t.actor)
+        return self._finish(key, self._verify(rc), owner)
 
-    def resolve_by_operator(self, receipt: FinancialReceipt, *, outcome: FinancialOutcome, actor: str, evidence: Mapping[str, Any],
+    def reverify(self, receipt: Any, *, trigger: Any) -> FinancialReceipt:
+        """Re-read an APPLIED refund whose read-back did not verify (a HELD receipt) and record the verification. Read-only at the provider.
+        Any other action is returned as recorded."""
+        self._authorise(trigger)
+        ledger = self._require_ledger()
+        key = self._key_of(receipt)
+        row = ledger.get(key)
+        if row is None:
+            raise FinancialActionRefused("action_not_on_record", "no financial action with this key is on record")
+        rc = self._recorded(row)
+        if row["state"] != "applied" or rc.verification is VerificationState.VERIFIED:
+            return rc
+        fresh = self._verify(replace(rc, verification=VerificationState.UNKNOWN, error=""))
+        if fresh.verification is not rc.verification or fresh.error != rc.error:
+            ledger.record_verification(key, replace(fresh, resolved_by=rc.resolved_by if rc.resolved_by != "ledger" else "provider"), now=self._clock())
+        return fresh
+
+    def resolve_by_operator(self, receipt: Any, *, outcome: FinancialOutcome, trigger: Any, evidence: Mapping[str, Any],
                             provider_object_id: str = "") -> FinancialReceipt:
-        """A named operator closes a PENDING / UNKNOWN action.
+        """A verified operator closes an unresolved action, under its lease (refused ``action_busy`` while an attempt or a reconciliation is
+        in flight).
 
-        * ``NOT_APPLIED`` needs a probe taken NOW that says ``absent`` and evidence of a provider-side check the operator attests to
-          (kind ``provider_record`` / ``provider_log`` / ``bank_statement`` and a reference). The action is then closed for good: the pin
-          stays, the ledger never runs this action_id again. A new refund goes through a new approved, superseding action.
+        * ``NOT_APPLIED`` needs: the last attempt at least ``operator_min_age_s`` old (``attempt_too_recent``), no refund on record at the
+          adapter, a probe taken NOW that says ``absent``, evidence of a provider-side check (kind ``provider_record`` / ``provider_log`` /
+          ``bank_statement`` and a reference), and the key retired at the adapter (``pin_retire_failed`` otherwise). Closed for good.
         * ``APPLIED`` needs the refund's id, and a GET of that refund must show it is this action's SUCCEEDED refund.
         Anything else is refused (:class:`FinancialActionRefused`), and nothing changes."""
-        Trigger("operator", actor).check()
-        if receipt.terminal:
+        t, row, req, owner = self._begin(receipt, trigger, operator_only=True)
+        if row["terminal"]:
             raise FinancialActionRefused("already_terminal", "this action already has a final outcome")
-        req = self._same_request(receipt, None)
-        from agentic_os.mission.reconcile import ReconciliationError, validate_evidence  # noqa: PLC0415
+        key, ledger = row["key"], self._require_ledger()
         try:
-            ev = validate_evidence(dict(evidence) if isinstance(evidence, Mapping) else evidence)
-        except ReconciliationError as e:
-            raise FinancialActionRefused("evidence_required", str(e)) from None
-        who = actor.strip()[:200]
-        if outcome is FinancialOutcome.NOT_APPLIED:
-            if ev["kind"] not in _EVIDENCE_KINDS_FOR_NOT_APPLIED:
-                raise FinancialActionRefused("evidence_required", f"a provider-side check is required (kind one of {list(_EVIDENCE_KINDS_FOR_NOT_APPLIED)})")
-            verdict, _ = self._probe(req)
-            if verdict != "absent":
-                raise FinancialActionRefused("probe_not_absent", f"a probe now says {verdict!r}: not applied cannot be recorded")
-            rc = FinancialReceipt(request=req, outcome=FinancialOutcome.NOT_APPLIED, reason="resolved_by_operator", provider=self.provider,
-                                  provider_object_id=receipt.provider_object_id, resolved_by="operator",
-                                  resolution={"actor": who, "evidence": ev, "probe": "absent", "at": self._clock(), "closed": True})
-            return self._finish(rc)
-        if outcome is FinancialOutcome.APPLIED:
-            d, why = self._read_refund(req, provider_object_id)
-            if d is None or d.get("status") != "succeeded":
-                raise FinancialActionRefused("refund_not_verified", why or f"the refund's status is {d.get('status') if d else 'unknown'}")
-            rc = FinancialReceipt(request=req, outcome=FinancialOutcome.APPLIED, reason="resolved_by_operator", provider=self.provider,
-                                  provider_object_id=provider_object_id, refund_status="succeeded", amount=_num(d.get("amount")),
-                                  currency=str(d.get("currency") or ""), verification=VerificationState.VERIFIED, resolved_by="operator",
-                                  resolution={"actor": who, "evidence": ev, "verified_by": "GET refund", "at": self._clock()})
-            return self._finish(rc)
-        raise FinancialActionRefused("invalid_resolution", "an operator resolves to applied or not_applied")
+            from agentic_os.mission.reconcile import ReconciliationError, validate_evidence  # noqa: PLC0415
+            try:
+                ev = validate_evidence(dict(evidence) if isinstance(evidence, Mapping) else evidence)
+            except ReconciliationError as e:
+                raise FinancialActionRefused("evidence_required", str(e)) from None
+            bad = self._not_hardened() or self._unbound()
+            if bad:
+                raise FinancialActionRefused(*bad)
+            now = self._clock()
+            if outcome is FinancialOutcome.NOT_APPLIED:
+                if ev["kind"] not in _EVIDENCE_KINDS_FOR_NOT_APPLIED:
+                    raise FinancialActionRefused("evidence_required", f"a provider-side check is required (kind one of {list(_EVIDENCE_KINDS_FOR_NOT_APPLIED)})")
+                last = float(row["attempt_at"] if row["attempt_at"] is not None else row["created"])
+                if now - last < self._operator_min_age_s:
+                    raise FinancialActionRefused("attempt_too_recent", f"the last attempt is {now - last:.0f}s old: a request may still be in progress at the provider")
+                store = _adapter_pin_store(self._adapter)
+                rec = store.get(key) if store is not None else None
+                if isinstance(rec, dict) and rec.get("state") == "completed":
+                    raise FinancialActionRefused("refund_on_record", "the adapter holds a completed record (a refund exists) for this key")
+                verdict, _ = self._probe(req)
+                if verdict != "absent":
+                    raise FinancialActionRefused("probe_not_absent", f"a probe now says {verdict!r}: not applied cannot be recorded")
+                if not self._retire_pin(key, "resolved_by_operator"):
+                    raise FinancialActionRefused("pin_retire_failed", "the key could not be retired at the adapter: not applied cannot be recorded safely")
+                rc = FinancialReceipt(request=req, outcome=FinancialOutcome.NOT_APPLIED, reason="resolved_by_operator", provider=self.provider,
+                                      provider_object_id=self._current(row, req).provider_object_id, resolved_by="operator",
+                                      resolution={"actor": t.actor, "principal": dict(t.record), "evidence": ev, "probe": "absent", "at": now,
+                                                  "closed": True, "pin_retired": True})
+            elif outcome is FinancialOutcome.APPLIED:
+                d, why = self._read_refund(req, provider_object_id)
+                if d is None or d.get("status") != "succeeded":
+                    raise FinancialActionRefused("refund_not_verified", why or f"the refund's status is {d.get('status') if d else 'unknown'}")
+                rc = FinancialReceipt(request=req, outcome=FinancialOutcome.APPLIED, reason="resolved_by_operator", provider=self.provider,
+                                      provider_object_id=provider_object_id, refund_status="succeeded", amount=_num(d.get("amount")),
+                                      currency=str(d.get("currency") or ""), charge=str(d.get("charge") or ""),
+                                      verification=VerificationState.VERIFIED, resolved_by="operator",
+                                      resolution={"actor": t.actor, "principal": dict(t.record), "evidence": ev, "verified_by": "GET refund", "at": now})
+            else:
+                raise FinancialActionRefused("invalid_resolution", "an operator resolves to applied or not_applied")
+        except BaseException:
+            ledger.release(key, owner=owner, now=self._clock())
+            raise
+        if not ledger.settle(key, rc, owner=owner, now=self._clock()):
+            raise FinancialActionRefused("ledger_state_changed", "the action changed while it was being resolved; nothing was recorded")
+        return rc
 
 
 def financial_actions_for(adapter: Any, *, env: Optional[Mapping[str, str]] = None,
-                          on_event: Optional[Callable[[Dict[str, Any]], None]] = None) -> FinancialActions:
-    """:class:`FinancialActions` over ``adapter`` with the deployment's shared ledger (``None`` ledger when no location is configured: every
-    refund is then refused ``refund_pin_store_unconfigured``)."""
+                          on_event: Optional[Callable[[Dict[str, Any]], None]] = None, approvals: Optional[ApprovalVerifier] = None,
+                          authority: Optional[ReconciliationAuthority] = None) -> FinancialActions:
+    """:class:`FinancialActions` over ``adapter`` with the deployment's shared ledger. With no usable location (unset, missing, unreadable,
+    insecure), the ledger is ``None`` and every refund is refused ``refund_pin_store_unconfigured``; without ``approvals`` every refund is
+    refused ``approval_verifier_unconfigured``."""
     try:
         ledger: Optional[FinancialActionLedger] = shared_action_ledger(env)
-    except FinancialActionRefused:
+    except (FinancialActionRefused, OSError, sqlite3.Error):
         ledger = None
-    return FinancialActions(adapter, ledger=ledger, on_event=on_event)
+    return FinancialActions(adapter, ledger=ledger, approvals=approvals, authority=authority, on_event=on_event)
+
+
+if __name__ == "__main__":  # pragma: no cover - the deployment step that creates the refund state file once
+    print(initialise_refund_state())

@@ -8,7 +8,7 @@ from __future__ import annotations
 import pytest
 
 from agentic_os.integrations.acceptance import LegStatus, run_acceptance
-from tests._fake_hardened_refund import REFUND_INPUTS, Cap, HardenedRefundDouble, ledger_financial
+from tests._fake_hardened_refund import ENV, REFUND_INPUTS, Cap, HardenedRefundDouble, ledger_financial
 
 
 class FakeResult:
@@ -52,8 +52,13 @@ def _all_actions(refund_outcome="applied"):
     return actions
 
 
-#: the refund's explicit business inputs (amount, currency, original payment, plan digest)
-REQUESTS = {"billing.refund.execute": {k: v for k, v in REFUND_INPUTS.items() if k != "approval_ref"}}
+#: the refund's explicit business inputs (amount, currency, original charge, plan digest, approval record reference)
+REQUESTS = {"billing.refund.execute": dict(REFUND_INPUTS)}
+MID = "mission-acceptance-1"
+
+
+def _fin(tmp_path):
+    return ledger_financial(tmp_path, approve_for=MID)
 
 
 def _all_evidence():
@@ -64,13 +69,12 @@ def _all_evidence():
     }
 
 
-ENV = object()
 
 
 def test_gate_halts_without_approval_and_no_money_moves(tmp_path):
     actions = _all_actions()
     rep = run_acceptance(actions=actions, evidence=_all_evidence(), approved=None, envelope=ENV, requests=REQUESTS,
-                         financial=ledger_financial(tmp_path))
+                         mission_id=MID, financial=_fin(tmp_path))
     refund = next(l for l in rep.legs if l.capability == "billing.refund.execute")
     assert refund.status is LegStatus.AWAITING_APPROVAL   # halted at the human gate
     assert rep.gate_enforced and rep.passed                # composition holds; nothing refused
@@ -81,7 +85,7 @@ def test_gate_halts_without_approval_and_no_money_moves(tmp_path):
 
 def test_approved_but_safe_mode_withholds_the_refund(tmp_path):
     rep = run_acceptance(actions=_all_actions(), evidence=_all_evidence(), approved=True, envelope=ENV,
-                         execute_writes=False, requests=REQUESTS, financial=ledger_financial(tmp_path))
+                         execute_writes=False, requests=REQUESTS, mission_id=MID, financial=_fin(tmp_path))
     refund = next(l for l in rep.legs if l.capability == "billing.refund.execute")
     assert refund.status is LegStatus.WITHHELD             # approved, but money withheld by default
     assert rep.passed and rep.gate_enforced
@@ -90,7 +94,7 @@ def test_approved_but_safe_mode_withholds_the_refund(tmp_path):
 def test_approved_sandbox_executes_and_verifies_under_an_envelope(tmp_path):
     actions = _all_actions()
     rep = run_acceptance(actions=actions, evidence=_all_evidence(), approved=True, envelope=ENV,
-                         execute_writes=True, requests=REQUESTS, financial=ledger_financial(tmp_path))
+                         execute_writes=True, requests=REQUESTS, mission_id=MID, financial=_fin(tmp_path))
     refund = next(l for l in rep.legs if l.capability == "billing.refund.execute")
     verify = next(l for l in rep.legs if l.name == "Verify refund")
     assert refund.status is LegStatus.EXECUTED and verify.status is LegStatus.VERIFIED
@@ -98,24 +102,24 @@ def test_approved_sandbox_executes_and_verifies_under_an_envelope(tmp_path):
     # the refund write went through WITH the governed envelope
     writes = [c for c in actions["stripe"].calls if c[0] == "billing.refund.execute"]
     assert len(writes) == 1 and writes[0][2] is True       # envelope present on the write
-    # the approval leg's object id is the refund's approval_ref; the key is the kernel's, derived from the mission
+    # the key is the kernel's, derived from the caller's mission id
     assert writes[0][1]["idempotency_key"].startswith("refund-") and refund.object_id.startswith("re_")
 
 
 def test_a_refund_without_explicit_fields_is_refused_and_fails_the_gate(tmp_path):
     actions = _all_actions()
     rep = run_acceptance(actions=actions, evidence=_all_evidence(), approved=True, envelope=ENV, execute_writes=True,
-                         requests={"billing.refund.execute": {"charge": "ch_TEST123"}}, financial=ledger_financial(tmp_path))
+                         requests={"billing.refund.execute": {"charge": "ch_TEST123"}}, mission_id=MID, financial=_fin(tmp_path))
     refund = next(l for l in rep.legs if l.capability == "billing.refund.execute")
     assert refund.status is LegStatus.REFUSED and "amount_required" in refund.detail and not rep.passed
     assert not any(c[0] == "billing.refund.execute" for c in actions["stripe"].calls)
 
 
-@pytest.mark.parametrize("outcome", ["pending", "unknown"])
+@pytest.mark.parametrize("outcome", ["pending", "drop_after"])
 def test_a_pending_or_unknown_refund_is_held_and_the_gate_does_not_pass(tmp_path, outcome):
     actions = _all_actions(refund_outcome=outcome)
     rep = run_acceptance(actions=actions, evidence=_all_evidence(), approved=True, envelope=ENV, execute_writes=True,
-                         requests=REQUESTS, financial=ledger_financial(tmp_path))
+                         requests=REQUESTS, mission_id=MID, financial=_fin(tmp_path))
     refund = next(l for l in rep.legs if l.capability == "billing.refund.execute")
     assert refund.status is LegStatus.HELD and "do not refund again" in refund.detail
     assert rep.held and not rep.passed and rep.gate_enforced
@@ -127,7 +131,7 @@ def test_a_polar_refund_is_refused_until_its_hardening_lands(tmp_path):
     actions = _all_actions()
     actions["polar"] = FakeAdapter("polar")
     rep = run_acceptance(actions=actions, evidence=_all_evidence(), approved=True, envelope=ENV, execute_writes=True,
-                         requests=REQUESTS, refund_provider="polar", financial=ledger_financial(tmp_path))
+                         requests=REQUESTS, refund_provider="polar", mission_id=MID, financial=_fin(tmp_path))
     refund = next(l for l in rep.legs if l.capability == "billing.refund.execute")
     assert refund.status is LegStatus.REFUSED and "provider_not_hardened" in refund.detail and not rep.passed
     assert not any(c[0] == "billing.refund.execute" for c in actions["polar"].calls)
@@ -135,7 +139,7 @@ def test_a_polar_refund_is_refused_until_its_hardening_lands(tmp_path):
 
 def test_rejection_moves_no_money_and_is_not_a_failure(tmp_path):
     rep = run_acceptance(actions=_all_actions(), evidence=_all_evidence(), approved=False, envelope=ENV,
-                         execute_writes=True, requests=REQUESTS, financial=ledger_financial(tmp_path))
+                         execute_writes=True, requests=REQUESTS, mission_id=MID, financial=_fin(tmp_path))
     refund = next(l for l in rep.legs if l.capability == "billing.refund.execute")
     assert refund.status is LegStatus.REJECTED and rep.passed  # a clean "no", not REFUSED
 
@@ -154,7 +158,7 @@ def test_missing_providers_abstain_and_the_mission_still_runs_its_connected_legs
 
 def test_projection_shape_for_projects(tmp_path):
     rep = run_acceptance(actions=_all_actions(), evidence=_all_evidence(), approved=True, envelope=ENV,
-                         execute_writes=True, requests=REQUESTS, financial=ledger_financial(tmp_path))
+                         execute_writes=True, requests=REQUESTS, mission_id=MID, financial=_fin(tmp_path))
     proj = rep.to_projection()
     assert proj["verdict"]["passed"] is True
     assert proj["verdict"]["evidence_count"] >= 3          # the 3 retrieved DB records

@@ -98,8 +98,12 @@ def _run(tmp_path) -> MissionRun:
         answers={"Who is allowed to approve refunds?": "Finance", "Which account or number should send replies?": "+1"})
     return run_test_mission(plan, _registry(), requests={
         "chat.message.send": {"text": "hi"}, "crm.contact.upsert": {"email": "a@b.com"},
-        "billing.refund.execute": {"charge": "ch_1", "amount": 1099, "currency": "usd", "approval_ref": "approval-0001"},
-        "approval.request": {"channel": "#ops"}}, financial=ledger_financial(tmp_path))
+        "billing.refund.execute": _REFUND, "approval.request": {"channel": "#ops"}},
+        mission_id="mission-runner-1", financial=ledger_financial(tmp_path, approve_for="mission-runner-1", inputs=_REFUND,
+                                                                  plan_digest=plan.intent_hash))
+
+
+_REFUND = {"charge": "ch_1", "amount": 1099, "currency": "usd", "approval_ref": "approval-0001"}
 
 
 def test_governed_run_projects_canonical_evidence(tmp_path):

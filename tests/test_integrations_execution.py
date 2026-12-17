@@ -108,6 +108,16 @@ def _registry() -> AdapterRegistry:
 _REQUEST = "answer whatsapp support, update the crm, refund via stripe, approve in slack"
 #: the refund's business inputs (the kernel supplies mission/action identity and the plan digest)
 _REFUND = {"charge": "ch_TEST123", "amount": 400, "currency": "usd", "approval_ref": "approval-0001"}
+MID = "mission-exec-1"
+
+
+def _fin(tmp_path, plan):
+    """The financial path with an approval record for ``_REFUND`` in mission ``MID`` under the plan's digest."""
+    return ledger_financial(tmp_path, approve_for=MID, inputs=_REFUND, plan_digest=plan.intent_hash)
+
+
+#: the double's scripted mode that yields each kernel outcome
+_MODE = {"pending": "pending", "unknown": "drop_after", "not_applied": "reject"}
 _ANSWERS = {
     "Who is allowed to approve refunds?": "Finance team",
     "Which account or number should send replies?": "+123",
@@ -142,7 +152,7 @@ def test_run_test_mission_executes_and_reconciles_under_envelopes(tmp_path):
         "crm.contact.upsert": {"email": "a@b.com"},
         "billing.refund.execute": _REFUND,
         "approval.request": {"channel": "#ops"},
-    }, financial=ledger_financial(tmp_path))
+    }, mission_id=MID, financial=_fin(tmp_path, plan))
     assert run.ok
     assert run.reconciled  # every step's created object re-observed
     # every write step actually ran under an envelope (else the paper adapter would refuse)
@@ -154,7 +164,7 @@ def test_writes_refuse_without_the_runner_supplying_an_envelope(tmp_path):
     # supplies an envelope for a write capability so it proceeds.
     plan = _plan()
     reg = _registry()
-    run = run_test_mission(plan, reg, requests={"billing.refund.execute": _REFUND}, financial=ledger_financial(tmp_path))
+    run = run_test_mission(plan, reg, requests={"billing.refund.execute": _REFUND}, mission_id=MID, financial=_fin(tmp_path, plan))
     refund = next(s for s in run.steps if s.capability == "billing.refund.execute")
     assert refund.ok and refund.tier == 4  # tier-4 write succeeded under a supplied envelope
     sent = [c for c in reg.get("stripe").calls if c[0] == "billing.refund.execute"]
@@ -165,7 +175,7 @@ def test_writes_refuse_without_the_runner_supplying_an_envelope(tmp_path):
 def test_a_refund_without_explicit_fields_is_refused_with_no_adapter_call(tmp_path):
     plan = _plan()
     reg = _registry()
-    run = run_test_mission(plan, reg, requests={"billing.refund.execute": {"charge": "ch_1"}}, financial=ledger_financial(tmp_path))
+    run = run_test_mission(plan, reg, requests={"billing.refund.execute": {"charge": "ch_1"}}, mission_id=MID, financial=_fin(tmp_path, plan))
     refund = next(s for s in run.steps if s.capability == "billing.refund.execute")
     assert not refund.ok and refund.outcome == "not_applied" and "amount_required" in refund.error
     assert reg.get("stripe").calls == []
@@ -175,8 +185,8 @@ def test_a_refund_without_explicit_fields_is_refused_with_no_adapter_call(tmp_pa
 def test_a_refund_that_is_not_applied_is_never_reported_ok(tmp_path, outcome, terminal):
     plan = _plan()
     reg = _registry()
-    reg.get("stripe").outcome = outcome
-    run = run_test_mission(plan, reg, requests={"billing.refund.execute": _REFUND}, financial=ledger_financial(tmp_path))
+    reg.get("stripe").default = _MODE[outcome]
+    run = run_test_mission(plan, reg, requests={"billing.refund.execute": _REFUND}, mission_id=MID, financial=_fin(tmp_path, plan))
     refund = next(s for s in run.steps if s.capability == "billing.refund.execute")
     assert not refund.ok and refund.outcome == outcome and refund.terminal is terminal
     assert (refund in run.awaiting_reconciliation) is (not terminal)
@@ -223,7 +233,7 @@ def test_explain_surfaces_provenance_status_and_reconciliation(tmp_path):
     run = run_test_mission(plan, _registry(), requests={
         "chat.message.send": {"channel": "C1", "text": "hi"},
         "crm.contact.upsert": {}, "billing.refund.execute": _REFUND, "approval.request": {},
-    }, financial=ledger_financial(tmp_path))
+    }, mission_id=MID, financial=_fin(tmp_path, plan))
     ex = explain(plan, run)
     assert ex.connectable and len(ex.steps) == 4
     refund = next(s for s in ex.steps if s["capability"] == "billing.refund.execute")

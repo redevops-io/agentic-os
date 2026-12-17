@@ -150,25 +150,36 @@ def _core_builders(tp: Any, resolver: Any, _ref: Callable[[str], str]) -> Dict[s
 
 def _stripe_builder(adapter_cls: Any, tp: Any, resolver: Any, _ref: Callable[[str], str],
                     env: Optional[Mapping[str, str]] = None) -> Callable[[], Any]:
-    """The Stripe adapter builder. Every adapter it builds (one per ``go_live`` call) gets the deployment's ONE shared refund pin store
-    (``financial.shared_refund_pin_store``: exactly the connectors ``SqlitePinStore``, one object per path per process), so the
-    write-ahead pins, completed records and attempt times of a refund survive the adapter instance and the process.
+    """The Stripe adapter builder. The adapter it puts in the registry is built WITHOUT a refund pin store: it reads (charges, payouts,
+    balance transactions), and a raw ``billing.refund.execute`` through it is refused by the adapter (``pin_store_required``), so holding
+    the registry is not a way to move money. For each registry adapter it registers an ARMED twin (same transport and credential, the
+    deployment's ONE shared ``SqlitePinStore``) that only the kernel's financial path (:class:`.financial.FinancialActions`) builds and
+    uses, and only once the refund state file exists. Nothing here creates refund state or falls back to a temporary file; an unusable
+    location (missing, unreadable, insecure) refuses refunds only, never the other Stripe capabilities or other providers."""
+    import sqlite3  # noqa: PLC0415
 
-    With no refund state location configured, or a connectors release that predates the hardened refund path, the adapter is built
-    without a store: it still reads, and every refund is refused (by the adapter for want of a durable store, and by the kernel's
-    financial path, which refuses an adapter without the hardened refund capabilities). Nothing here falls back to a temporary file."""
-    from .financial import FinancialActionRefused, hardened_stripe_available, refund_pin_store_path, shared_refund_pin_store  # noqa: PLC0415
+    from .financial import (FinancialActionRefused, _register_refund_twin, hardened_stripe_available,  # noqa: PLC0415
+                            refund_pin_store_path, shared_refund_pin_store)
 
     def build() -> Any:
-        kw: Dict[str, Any] = {}
+        ad = adapter_cls(transport=tp, resolver=resolver, credential_ref=_ref("stripe"))
         if hardened_stripe_available():
             try:
                 path = refund_pin_store_path(env)
-            except FinancialActionRefused:          # a relative / unusable location: no store, so every refund is refused
+            except FinancialActionRefused:          # a relative location: no twin, so every refund is refused
                 path = None
             if path:
-                kw["pin_store"] = shared_refund_pin_store(path=path)
-        return adapter_cls(transport=tp, resolver=resolver, credential_ref=_ref("stripe"), **kw)
+                def armed() -> Any:
+                    try:
+                        store = shared_refund_pin_store(path=path)
+                    except (FinancialActionRefused, OSError, sqlite3.Error):
+                        return ad                   # not bound to the ledger: the financial path refuses it
+                    return adapter_cls(transport=tp, resolver=resolver, credential_ref=_ref("stripe"), pin_store=store)
+                try:
+                    _register_refund_twin(ad, armed)
+                except TypeError:
+                    pass
+        return ad
     return build
 
 
