@@ -24,6 +24,8 @@ from typing import Callable, Dict, Optional, Sequence, Tuple
 from runtime_contracts.protocol.secrets import SecretDescriptor, SecretRef
 from runtime_contracts.secrets_local.store import SecretAccessError
 
+from .stores import SecretNotFound
+
 from agentic_os._platform.child_env import child_environment, configured_passthrough
 
 Runner = Callable[[Sequence[str], str], Tuple[int, str, str]]
@@ -90,7 +92,7 @@ class KeePassXCSecretStore:
             # never echo CLI output that could contain material: classify only
             low = (err or "").lower()
             if "could not find entry" in low or "not found" in low:
-                raise SecretAccessError("KeePassXC entry not found")
+                raise SecretNotFound("KeePassXC entry not found")
             if "invalid credentials" in low or "failed to open" in low or "wrong" in low:
                 raise SecretAccessError("KeePassXC database could not be unlocked")
             raise SecretAccessError(f"keepassxc-cli {command} failed (exit {rc})")
@@ -119,9 +121,7 @@ class KeePassXCSecretStore:
         exists = True
         try:
             self._cli_run("show", ["-a", "Title"], entry)
-        except SecretAccessError as e:
-            if "not found" not in str(e):
-                raise
+        except SecretNotFound:
             exists = False
         if exists:
             self._cli_run("edit", ["-p"], entry, stdin_tail=secret + "\n")

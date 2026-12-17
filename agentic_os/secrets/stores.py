@@ -16,9 +16,11 @@ which the broker calls at the capability boundary. Nothing here logs a path toge
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import stat
+import urllib.error
 import urllib.request
 from typing import Any, Callable, Dict, Optional, Tuple
 
@@ -26,6 +28,27 @@ from .._platform import files as _files
 from runtime_contracts.protocol.secrets import SecretDescriptor, SecretRef
 from runtime_contracts.secrets_local.store import FileSecretStore as _RCFileSecretStore
 from runtime_contracts.secrets_local.store import SecretAccessError
+
+
+class SecretNotFound(SecretAccessError):
+    """The store holds nothing at this reference: a definite absence, reported by the store itself. Any other read failure
+    stays a plain :class:`SecretAccessError`, so a caller can tell "absent" from "could not be read" without reading
+    error text. A subclass of ``SecretAccessError``: code that catches that keeps working unchanged."""
+
+
+class SecretWriteConflict(SecretAccessError):
+    """A conditional write (``put_if``) was refused because the stored value is no longer the one the caller read."""
+
+
+def _absent_or_unsafe(target: str) -> os.stat_result:
+    """``lstat`` of ``target``; :class:`SecretNotFound` only when the path is definitely absent (``ENOENT``). A permission
+    or I/O error is a plain :class:`SecretAccessError`, never "absent"."""
+    try:
+        return os.lstat(target)
+    except FileNotFoundError:
+        raise SecretNotFound("secret not found") from None
+    except OSError:
+        raise SecretAccessError("secret could not be examined") from None
 
 
 # ── dev plaintext file store, made safe on Windows too ────────────────────────────────────────────────
@@ -39,11 +62,10 @@ class WindowsSafeFileSecretStore(_RCFileSecretStore):
     duplicating it. On POSIX, behaviour is unchanged: both methods delegate straight to the upstream implementation."""
 
     def _check_safe(self, target: str) -> None:
+        _absent_or_unsafe(target)                       # a definite absence is SecretNotFound; anything else reads on
         if _files.HAS_POSIX_MODES:
             super()._check_safe(target)
             return
-        if not os.path.exists(target):
-            raise SecretAccessError("secret not found")
         why = _files.private_file_problem(target)
         if why:
             raise SecretAccessError(f"refusing a secret file that is not private to the running user: it {why}")
@@ -96,12 +118,11 @@ class EncryptedFileSecretStore:
         return target
 
     def _check_safe(self, target: str) -> None:
-        if not os.path.exists(target):
-            raise SecretAccessError("secret not found")
-        if os.path.islink(target):
+        st = _absent_or_unsafe(target)
+        if stat.S_ISLNK(st.st_mode):
             raise SecretAccessError("refusing to read a symlinked secret")
         if _files.HAS_POSIX_MODES:
-            if os.lstat(target).st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+            if st.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
                 raise SecretAccessError("refusing world/group-accessible secret file")
         else:       # Windows has no mode bits: the file must be under the user's profile with a DACL that shows no access for anyone else
             why = _files.private_file_problem(target)
@@ -141,6 +162,54 @@ class EncryptedFileSecretStore:
         _files.atomic_write(target, self._seal(value))          # temp + fsync + replace, 0600 (a user-only DACL on Windows): never a half-written secret
         return SecretRef(provider=self.provider, namespace=namespace, path=path, version="1")
 
+    # ── conditional write: read with a version token, then write only if the token still holds ──────────────────
+
+    @staticmethod
+    def _token(blob: bytes) -> str:
+        return hashlib.sha256(blob).hexdigest()          # of the ciphertext: a fresh nonce per write makes every version distinct
+
+    def read_versioned(self, ref: SecretRef) -> Tuple[bytes, str]:
+        """``(value, version token)``; :class:`SecretNotFound` when absent."""
+        target = self._resolve(ref.namespace, ref.path)
+        self._check_safe(target)
+        with open(target, "rb") as fh:
+            blob = fh.read()
+        return self._open(blob), self._token(blob)
+
+    def put_if(self, *, namespace: str, path: str, value: bytes, expected: Optional[str]) -> SecretRef:
+        """Write ``value`` only if the stored version is still ``expected`` (``None``: only if nothing is stored), else
+        :class:`SecretWriteConflict`. The check and the write happen under an exclusive lock file beside the secret, and
+        the write is an atomic replace; every conditional writer of this secret takes the same lock."""
+        from .._platform import locks  # noqa: PLC0415
+        target = self._resolve(namespace, path)
+        if _files.HAS_POSIX_MODES:
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+        else:
+            _files.ensure_private_dir(os.path.dirname(target))
+        locked = False
+        try:
+            lock_cm = locks.file_lock(target + ".lock", timeout=30.0, no_follow=True)
+            lock_cm.__enter__()
+            locked = True
+        except (locks.LockTimeout, locks.LockUnavailable, OSError):
+            pass
+        if not locked:
+            raise SecretAccessError("the secret's lock file could not be locked")
+        try:
+            current: Optional[str]
+            try:
+                self._check_safe(target)
+                with open(target, "rb") as fh:
+                    current = self._token(fh.read())
+            except SecretNotFound:
+                current = None
+            if current != expected:
+                raise SecretWriteConflict("the stored secret changed since it was read")
+            _files.atomic_write(target, self._seal(value))
+        finally:
+            lock_cm.__exit__(None, None, None)
+        return SecretRef(provider=self.provider, namespace=namespace, path=path, version="1")
+
     def rotate(self, ref: SecretRef) -> SecretRef:
         # Re-seal in place with a fresh nonce (new ciphertext at rest) and bump the version label.
         value = self._read(ref)
@@ -177,13 +246,13 @@ class KeyringSecretStore:
 
     def describe(self, ref: SecretRef) -> SecretDescriptor:
         if self._kr.get_password(self._service(ref.namespace), ref.path) is None:
-            raise SecretAccessError(f"keyring secret not found: {ref.redacted()}")
+            raise SecretNotFound(f"keyring secret not found: {ref.redacted()}")
         return SecretDescriptor(ref=ref, classifications=("credential",), rotatable=True)
 
     def _read(self, ref: SecretRef) -> bytes:
         val = self._kr.get_password(self._service(ref.namespace), ref.path)
         if val is None:
-            raise SecretAccessError(f"keyring secret not found: {ref.redacted()}")
+            raise SecretNotFound(f"keyring secret not found: {ref.redacted()}")
         return base64.b64decode(val)
 
     def put(self, *, namespace: str, path: str, value: bytes,
@@ -244,16 +313,74 @@ class VaultSecretStore:
         self._read(ref)  # raises if absent
         return SecretDescriptor(ref=ref, classifications=("credential",), rotatable=True, renewable=True)
 
-    def _read(self, ref: SecretRef) -> bytes:
+    def _get(self, ref: SecretRef) -> Dict[str, Any]:
+        """The KV v2 read response. HTTP 404 (an absent path) is :class:`SecretNotFound`; every other failure, including
+        any other HTTP status, is a plain :class:`SecretAccessError`."""
+        absent = False
+        failure = ""
+        resp: Any = None
         try:
             resp = self._t("GET", self._data_url(ref.namespace, ref.path), self._headers(), None)
+        except urllib.error.HTTPError as e:
+            absent = e.code == 404
+            failure = f"HTTP {e.code}"
         except Exception as e:  # noqa: BLE001
-            raise SecretAccessError(f"vault read failed: {type(e).__name__}") from None
+            failure = type(e).__name__
+        if absent:
+            raise SecretNotFound(f"vault secret not found: {ref.redacted()}")
+        if failure:
+            raise SecretAccessError(f"vault read failed: {failure}")
+        if not isinstance(resp, dict):
+            raise SecretAccessError("vault read returned no object")
+        return resp
+
+    def _read(self, ref: SecretRef) -> bytes:
+        resp = self._get(ref)
         data = ((resp.get("data") or {}).get("data")) or {}
         field = self._field(ref)
         if field not in data:
             raise SecretAccessError(f"vault secret has no field '{field}': {ref.redacted()}")
         return str(data[field]).encode()
+
+    def read_versioned(self, ref: SecretRef) -> Tuple[bytes, str]:
+        """``(value, KV v2 version)``; :class:`SecretNotFound` when absent. A response without a version is refused: a
+        later check-and-set could not be anchored to it."""
+        resp = self._get(ref)
+        body = resp.get("data") or {}
+        data = body.get("data") or {}
+        version = (body.get("metadata") or {}).get("version")
+        field = self._field(ref)
+        if field not in data:
+            raise SecretAccessError(f"vault secret has no field '{field}': {ref.redacted()}")
+        if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+            raise SecretAccessError("vault read returned no version")
+        return str(data[field]).encode(), str(version)
+
+    def put_if(self, *, namespace: str, path: str, value: bytes, expected: Optional[str]) -> SecretRef:
+        """KV v2 check-and-set: write only if the current version is ``expected`` (``None``: only if the path does not
+        exist, ``cas=0``). Vault refuses a stale version with HTTP 400, reported as :class:`SecretWriteConflict`."""
+        cas = 0
+        if expected is not None:
+            cas = int(expected) if expected.isdigit() else -1
+        if cas < 0 or (expected is not None and cas == 0):
+            raise SecretWriteConflict("not a vault version")
+        body = json.dumps({"options": {"cas": cas}, "data": {"value": value.decode("utf-8", "replace")}}).encode()
+        conflict = False
+        failure = ""
+        resp: Any = None
+        try:
+            resp = self._t("POST", self._data_url(namespace, path), self._headers(), body)
+        except urllib.error.HTTPError as e:
+            conflict = e.code == 400
+            failure = f"HTTP {e.code}"
+        except Exception as e:  # noqa: BLE001
+            failure = type(e).__name__
+        if conflict:
+            raise SecretWriteConflict("vault check-and-set refused the write")
+        if failure:
+            raise SecretAccessError(f"vault write failed: {failure}")
+        version = str((((resp or {}).get("data") or {}).get("version")) or "1")
+        return SecretRef(provider=self.provider, namespace=namespace, path=path, key="value", version=version)
 
     def put(self, *, namespace: str, path: str, value: bytes,
             classifications: Tuple[str, ...] = (), metadata: Optional[Dict[str, str]] = None) -> SecretRef:
