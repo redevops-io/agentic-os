@@ -383,8 +383,11 @@ class FinancialReceipt:
 
 
 #: kernel refusals that mean "wait, then run this same action again" (another action on the payment, or another step on this action, is
-#: still running), not "no": the node waits, nothing is reserved by it
-WAIT_REASONS = frozenset({"target_has_unresolved_action", "action_busy", "attempt_in_flight"})
+#: still running), not "no": the node waits, nothing is reserved by it. Only a NOT_APPLIED the KERNEL produced (``resolved_by="kernel"``)
+#: with one of these reasons means "queue"; the kernel never passes an adapter's NOT_APPLIED through with a reason outside
+#: :data:`DEFINITE_NOT_APPLIED` (it becomes UNKNOWN). ``attempt_in_flight`` / ``attempt_interrupted`` are NOT wait reasons: they are
+#: only ever UNKNOWN (hold), for this action's own claimed and unanswered attempt.
+WAIT_REASONS = frozenset({"target_has_unresolved_action", "action_busy"})
 
 
 def mission_disposition(receipt: FinancialReceipt) -> Dict[str, Any]:

@@ -323,6 +323,48 @@ def test_L6_a_busy_payment_is_wait_not_failure():
     assert mission_disposition(rc)["event"] == "NodeWaiting" and mission_disposition(rc)["flag"] == "wait"
 
 
+def test_v31_wait_reasons_are_exactly_the_kernels_two_queue_reasons():
+    assert F.WAIT_REASONS == {"target_has_unresolved_action", "action_busy"}
+    assert not F.WAIT_REASONS & F.DEFINITE_NOT_APPLIED
+
+
+@pytest.mark.parametrize("resolved_by", ["provider", "probe", "probe_retry", "ledger", "operator"])
+def test_v31_only_a_kernel_not_applied_with_a_wait_reason_queues(resolved_by):
+    rc = FinancialReceipt(request=_req(), outcome=FinancialOutcome.NOT_APPLIED, reason="target_has_unresolved_action", resolved_by=resolved_by)
+    assert mission_disposition(rc)["event"] == "NodeFailed" and "flag" not in mission_disposition(rc)
+
+
+@pytest.mark.parametrize("reason", ["target_has_unresolved_action", "action_busy", "attempt_in_flight"])
+def test_v31_an_adapter_not_applied_with_a_wait_like_reason_is_unknown(tmp_path, reason):
+    from tests._fake_hardened_refund import Result
+    ad = Scripted(Result(False, "", "busy", data={"outcome": "not_applied", "reason": reason}))
+    path = state_file(tmp_path)
+    appr = Approvals()
+    rc = run(kernel(ad, path, appr), appr, req())
+    assert rc.outcome is FinancialOutcome.UNKNOWN and rc.reason == f"not_sent_transient:{reason}" and rc.resolved_by != "kernel"
+    assert mission_disposition(rc)["event"] == "ReconciliationRequired"
+    assert F.shared_action_ledger(path=path).get(rc.idempotency_key)["state"] == "unknown"
+
+
+def test_v31_an_unanswered_claim_is_held_never_queued(tmp_path):
+    """attempt_in_flight / attempt_interrupted are UNKNOWN (hold) for this action's own claimed attempt, never a kernel NOT_APPLIED."""
+    clock = {"t": 10_000.0}
+    ad, fa, appr, path = setup(tmp_path, clock=lambda: clock["t"])
+    r = req()
+    appr.for_request(r)
+    F.shared_action_ledger(path=path).claim(r, owner="crashed", now=clock["t"], lease_s=F.LEASE_S, approval_expires_at=clock["t"] + 3600)
+    live = fa.execute(r, ENV)
+    assert live.outcome is FinancialOutcome.UNKNOWN and live.reason == "attempt_in_flight" and ad.calls == []
+    assert mission_disposition(live)["event"] == "ReconciliationRequired"
+    clock["t"] += F.LEASE_S + 1
+    gone = fa.execute(r, ENV)
+    assert gone.outcome is FinancialOutcome.UNKNOWN and gone.reason == "attempt_interrupted"
+    assert mission_disposition(gone)["event"] == "ReconciliationRequired"
+    busy = run(fa, appr, req("refund-other"))
+    assert busy.outcome is FinancialOutcome.NOT_APPLIED and busy.resolved_by == "kernel" and busy.reason == "target_has_unresolved_action"
+    assert mission_disposition(busy)["event"] == "NodeWaiting"
+
+
 def test_reservation_follows_the_outcome():
     assert [o.value for o in FinancialOutcome if o.keeps_reservation] == ["applied", "pending", "unknown"]
 
