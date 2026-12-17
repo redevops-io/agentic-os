@@ -106,11 +106,20 @@ class DelegationService:
     # ── ceilings ────────────────────────────────────────────────────────────────────────────────────────
     def set_ceiling(self, ceiling: DelegationCeiling) -> str:
         """Store (or replace) a tenant's ceiling. A replaced ceiling has a new digest: every grant minted under the old one stops working
-        (``ceiling_changed``) until the customer delegates again."""
+        (``ceiling_changed``) until the customer delegates again.
+
+        One store serves ONE retailer in the public kernel. A ceiling for a second tenant needs the ``multi_retailer_admin`` and
+        ``cross_tenant_isolation`` extension points (delegation_extensions.py); without them it is refused (``MissingCapability``), nothing
+        stored."""
         from agentic_os.mission.authority import AuthorityEnvelope, AutonomyBudget, Grant   # noqa: PLC0415
         outside = sorted(set(ceiling.actions) - CUSTOMER_FACING)
         if outside:
             raise DelegationContractError("not_customer_facing", f"{outside} cannot be delegated by a customer")
+        others = {r["tenant"] for r in self._db.execute("SELECT DISTINCT tenant FROM ceilings").fetchall()} - {ceiling.tenant}
+        if others:
+            from .delegation_extensions import CROSS_TENANT_ISOLATION, MULTI_RETAILER_ADMIN, require   # noqa: PLC0415
+            require(MULTI_RETAILER_ADMIN)
+            require(CROSS_TENANT_ISOLATION)
         now = self.clock()
         env = AuthorityEnvelope(
             tenant=ceiling.tenant, principal=f"tenant:{ceiling.tenant}", mission_id=ceiling_key(ceiling.tenant, ceiling.ceiling_id),
@@ -125,7 +134,7 @@ class DelegationService:
                              (ceiling.tenant, ceiling.ceiling_id, json.dumps(ceiling.canonical_form(), sort_keys=True), ceiling.content_hash))
         return ceiling.content_hash
 
-    def ceiling(self, tenant: str, ceiling_id: str) -> "tuple[Optional[DelegationCeiling], bool]":
+    def ceiling_state(self, tenant: str, ceiling_id: str) -> "tuple[Optional[DelegationCeiling], bool]":
         row = self._db.execute("SELECT body, revoked FROM ceilings WHERE tenant=? AND ceiling_id=?", (tenant, ceiling_id)).fetchone()
         return (None, False) if row is None else (ceiling_from_record(json.loads(row["body"])), bool(row["revoked"]))
 
@@ -174,7 +183,7 @@ class DelegationService:
 
     def mint(self, grant: DelegationGrant, *, requested_by: str) -> str:
         """Record a new grant the customer asked for; returns its bearer token, once (only the SHA-256 is kept)."""
-        ceiling, revoked = self.ceiling(grant.tenant, grant.ceiling_id)
+        ceiling, revoked = self.ceiling_state(grant.tenant, grant.ceiling_id)
         ceiling = self._kernel_rules(grant, ceiling, revoked)
         check_mint(grant, ceiling, requested_by=requested_by)
         with self._lock, self._db:
@@ -188,7 +197,7 @@ class DelegationService:
         parent = self.grant(parent_id)
         if parent is None or not self.live(parent_id):
             raise DelegationContractError("not_live", "only a live grant can be narrowed")
-        ceiling, revoked = self.ceiling(child.tenant, child.ceiling_id)
+        ceiling, revoked = self.ceiling_state(child.tenant, child.ceiling_id)
         ceiling = self._kernel_rules(child, ceiling, revoked)
         check_narrow(parent, child, ceiling, requested_by=requested_by)
         with self._lock, self._db:
@@ -231,7 +240,7 @@ class DelegationService:
         if row is None:
             return None, None, True, True
         g = grant_from_record(json.loads(row["body"]))
-        c, c_revoked = self.ceiling(g.tenant, g.ceiling_id)
+        c, c_revoked = self.ceiling_state(g.tenant, g.ceiling_id)
         return g, c, bool(row["revoked"]) or self.envelopes.is_revoked(delegation_key(grant_id)), c_revoked
 
     def live(self, grant_id: str) -> bool:

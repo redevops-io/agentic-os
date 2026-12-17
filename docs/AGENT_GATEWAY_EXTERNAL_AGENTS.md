@@ -476,6 +476,12 @@ against the same golden vectors.
 
   Everything a customer's agent submits is evidence class `agent_claim`: the customer's assertion.
 
+This covers delegation within **one retailer** (one tenant per grant store). There are three extension points
+(`agent_gateway/delegation_extensions.py`): `cross_tenant_isolation`, `multi_retailer_admin` and `sso_identity`. An
+edition provides them by registering them at start-up; the kernel never imports one. Where a request needs one that is
+not registered, it is refused with `missing_capability` and nothing is changed. That happens for a ceiling for a second
+tenant in the same store, or for a person's role when no role registry was passed or registered.
+
 To enable it, set `AGENT_GATEWAY_DELEGATIONS_DB` (the grant store) together with `AGENTIC_OS_AUTHORITY_DB` (durable
 authority). Without both, a `cdg_` token is not accepted. This release has no endpoint that issues tokens to customers.
 

@@ -32,6 +32,17 @@ class PortRefused(PermissionError):
         self.code = code
 
 
+class MissingCapability(PortRefused):
+    """What was asked needs an extension point the public kernel does not provide (delegation_extensions.py) and none is registered.
+    ``code`` is ``missing_capability``; ``capability`` names the extension point. Nothing was changed."""
+
+    def __init__(self, capability: str) -> None:
+        super().__init__("missing_capability")
+        self.capability = capability
+        self.args = (f"missing_capability: {capability} is an extension point the public kernel does not provide, and no edition registered it; "
+                     f"refused, nothing changed",)
+
+
 def _all_fields(obj: Any) -> dict:
     return {f.name: getattr(obj, f.name) for f in fields(obj)}
 
@@ -145,7 +156,7 @@ class GrantStorePort:
         if g is None:
             return None
         revs = sorted(self._s.revocations(grant_id), key=lambda r: r.revoked_at)
-        _, ceiling_revoked = self._s.ceiling(g.tenant, g.ceiling_id)
+        _, ceiling_revoked = self._s.ceiling_state(g.tenant, g.ceiling_id)
         c = g.consent
         return GrantView(
             grant_id=g.grant_id, tenant=g.tenant, subject=g.subject, principal_id=DELEGATED_PREFIX + g.grant_id,
@@ -169,16 +180,29 @@ RoleRegistry = Callable[[str, str], Optional[str]]
 
 
 class PersonRolePort:
-    """The role of a person at a tenant, from a registry the deployment provides. An agent has no role; an unknown person has none."""
+    """The role of a person at a tenant, from a registry: the one the deployment passes (a basic, local registry), else the ``sso_identity``
+    extension point if an edition registered one. With neither, there is no registry (``configured`` False): roles are "" and
+    :meth:`DelegationPorts.person` refuses ``missing_capability``. An agent has no role; an unknown person has none."""
 
     def __init__(self, registry: Optional[RoleRegistry]) -> None:
         self._registry = registry
 
+    def _source(self) -> Optional[RoleRegistry]:
+        if self._registry is not None:
+            return self._registry
+        from .delegation_extensions import SSO_IDENTITY, provider   # noqa: PLC0415 - read at call time: an edition registers at start-up
+        return provider(SSO_IDENTITY)
+
+    @property
+    def configured(self) -> bool:
+        return self._source() is not None
+
     def role_of(self, principal_id: str, tenant: str) -> str:
-        if self._registry is None or not principal_id or not tenant or is_agent_principal(principal_id):
+        source = self._source()
+        if source is None or not principal_id or not tenant or is_agent_principal(principal_id):
             return ""
         try:
-            role = self._registry(principal_id, tenant)
+            role = source(principal_id, tenant)
         except Exception:  # noqa: BLE001 - a registry that fails holds no role
             return ""
         return role if isinstance(role, str) else ""
@@ -223,6 +247,8 @@ class DelegationPorts:
         gp = request.principal
         if actor_kind(gp) or is_agent_principal(gp.subject) or getattr(gp.principal, "kind", "") != "user":
             raise PortRefused("not_a_person")
+        if not self.roles.configured:
+            raise MissingCapability("sso_identity")         # no role registry passed and none registered: never a default role
         role = self.roles.role_of(gp.subject, gp.tenant)
         if not role:
             raise PortRefused("no_role")

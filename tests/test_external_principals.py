@@ -453,3 +453,96 @@ def test_the_role_of_a_verified_person_comes_from_the_registry():
             ports.person(req)
         assert e.value.code == code
     assert ports.roles.role_of("agent:dlg:g-1", "shop-1") == "" and w.ports.roles.role_of("person-ops-1", "shop-1") == ""
+
+
+# ── the edition line: delegation within one retailer is public; the rest are extension points that fail closed ──────
+_ENTERPRISE_ABSENT = r'''
+import importlib.abc, json, sys
+class _NoEnterprise(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path=None, target=None):
+        if "enterprise" in name:
+            raise ImportError(f"blocked for this test: {name}")
+        return None
+sys.meta_path.insert(0, _NoEnterprise())
+from datetime import datetime, timezone
+from agentic_os.agent_gateway import AgentGateway, CapabilityKind, CapabilityManifest, GatewayRequest, HandlerResult, RiskTier
+from agentic_os.agent_gateway.agent_tokens import envelope_key_of
+from agentic_os.agent_gateway.delegation import DelegationService
+from agentic_os.agent_gateway.delegation_extensions import MissingCapability
+from agentic_os.agent_gateway.delegation_ports import DelegationPorts
+from agentic_os.agent_gateway.registry import CapabilityRegistry
+from agentic_os.mission.authority import AuthorityGuard, MemoryEnvelopeStore, MemoryLedger
+from agentic_os.overlays import Principal
+from agentic_os.agent_gateway.contracts import GatewayPrincipal
+from runtime_contracts.protocol.security import PrincipalRef
+sys.path.insert(0, sys.argv[1])
+from tests._delegation_golden import ceiling, grant
+NOW = datetime(2026, 12, 12, tzinfo=timezone.utc).timestamp()
+env = MemoryEnvelopeStore()
+svc = DelegationService(":memory:", env, clock=lambda: NOW).install()
+c = ceiling(); svc.set_ceiling(c)
+token = svc.mint(grant(c), requested_by="cust-42")
+reg = CapabilityRegistry()
+reg.register(CapabilityManifest("retail.claim.status", "status", CapabilityKind.DIRECT, permissions=("retail.claim.status",)),
+             lambda r, e: HandlerResult(True, {"state": "open"}))
+gw = AgentGateway(registry=reg, authorize=svc.authorize, authority=AuthorityGuard(env, MemoryLedger(), clock=lambda: NOW),
+                  authority_key=envelope_key_of, delegations=svc)
+gp = svc.verify(token)
+ok = gw.invoke(GatewayRequest(gp, "retail.claim.status", {"customer_ref": "cust-42", "order_id": "ord-1001"})).ok
+other = gw.invoke(GatewayRequest(gp, "retail.claim.status", {"customer_ref": "cust-43", "order_id": "ord-1001"})).ok
+svc.revoke("g-1", revoked_by=PrincipalRef("cust-42", "user", "shop-1"))
+after = gw.invoke(GatewayRequest(gp, "retail.claim.status", {"customer_ref": "cust-42", "order_id": "ord-1001"})).ok
+refused = {}
+try:
+    svc.set_ceiling(ceiling(tenant="shop-2"))
+except MissingCapability as e:
+    refused["second_retailer"] = [e.code, e.capability, str(e)]
+try:
+    DelegationPorts(svc).person(GatewayRequest(GatewayPrincipal(Principal("person-ops-1", "user", (), "shop-1")), "x", {}))
+except MissingCapability as e:
+    refused["person_role"] = [e.code, e.capability]
+print(json.dumps({"ok": ok, "other": other, "after_revoke": after, "refused": refused,
+                  "enterprise_loaded": sorted(m for m in sys.modules if "enterprise" in m)}))
+'''
+
+
+def test_basic_delegation_runs_and_extension_points_fail_closed_with_the_enterprise_package_absent(tmp_path):
+    """A fresh interpreter in which no module named like an enterprise package can be imported: mint, call, the per-call check, and revoke
+    work; a second retailer and a person's role (no registry) are refused with ``missing_capability``, nothing stored."""
+    import subprocess
+    import sys
+    script = tmp_path / "absent.py"
+    script.write_text(_ENTERPRISE_ABSENT)
+    root = str(pathlib.Path(__file__).resolve().parent.parent)
+    out = subprocess.run([sys.executable, str(script), root], capture_output=True, text=True, cwd=str(tmp_path), timeout=120)
+    assert out.returncode == 0, out.stderr[-2000:]
+    r = json.loads(out.stdout.strip().splitlines()[-1])
+    assert r["ok"] is True and r["other"] is False and r["after_revoke"] is False
+    assert r["refused"]["second_retailer"][:2] == ["missing_capability", "multi_retailer_admin"]
+    assert "extension point" in r["refused"]["second_retailer"][2]
+    assert r["refused"]["person_role"] == ["missing_capability", "sso_identity"]
+    assert r["enterprise_loaded"] == []
+
+
+def test_a_registered_extension_point_is_used_and_nothing_weaker_replaces_a_missing_one():
+    from agentic_os.agent_gateway import delegation_extensions as ext
+    w = World()
+    with pytest.raises(ext.MissingCapability):
+        w.service.set_ceiling(make_ceiling(tenant="shop-2"))
+    assert w.service.ceiling_state("shop-2", "ceil-1") == (None, False)            # nothing stored
+    person = GatewayRequest(GatewayPrincipal(Principal("person-ops-1", "user", (), "shop-1")), "retail.claim.status", {})
+    with pytest.raises(ext.MissingCapability):
+        w.ports.person(person)
+    try:
+        ext.register(ext.SSO_IDENTITY, lambda pid, tenant: "merchant_operator" if pid == "person-ops-1" else "")
+        ext.register(ext.MULTI_RETAILER_ADMIN, object())
+        with pytest.raises(ext.MissingCapability):                                 # both are needed for a second retailer
+            w.service.set_ceiling(make_ceiling(tenant="shop-2"))
+        ext.register(ext.CROSS_TENANT_ISOLATION, object())
+        w.service.set_ceiling(make_ceiling(tenant="shop-2"))
+        assert w.ports.person(person).role == "merchant_operator"
+        with pytest.raises(ValueError):
+            ext.register("anything_else", object())
+    finally:
+        for name in ext.EXTENSION_POINTS:
+            ext.unregister(name)
