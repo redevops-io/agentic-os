@@ -32,9 +32,9 @@ from .registry import CapabilityRegistry, HandlerResult
 
 APP = "apps"
 GRANTS: Dict[str, str] = {
-    "apps.use": "See your tenant's applications and what each one does. Their records, and each thing an application does, need their own permissions",
-    "apps.records.read": "Read the records your tenant's applications keep",
-    "apps.records.write": "Add and change records of your tenant's applications. A record is saved at once, without an approval",
+    "apps.use": "See the applications installed here and what each one does. Their records, and each thing an application does, need their own permissions",
+    "apps.records.read": "Read the records the applications installed here keep",
+    "apps.records.write": "Add and change records of the applications installed here. A record is saved at once, without an approval",
     "apps.install": "Propose installing or updating an application. Nothing is installed until a person approves what it uses",
 }
 GRANT_APP = {grant: APP for grant in GRANTS}

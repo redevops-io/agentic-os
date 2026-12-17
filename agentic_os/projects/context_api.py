@@ -123,9 +123,15 @@ def mount(app: Any, *, store: UserContextStore, app_store: Any, registry: Capabi
         for e in rows:
             counts[e.kind] = counts.get(e.kind, 0) + 1
         from agentic_os.knowledge import capabilities as _kc
-        return {**st, "revision": store.revision(), "entries": len(rows), "by_kind": counts, "limit": MAX_ENTRIES, "location": str(store.dir), "knowledge": _kc.report(),
-                "storage_note": ("Kept on this server with its other records" if in_container() else "Kept in your own user folder")
-                + ", protected by your operating system's file permissions. It is not encrypted.",
+        from agentic_os.distribution import STORE_NAME, is_mac_app_store
+        store_build = is_mac_app_store()
+        # the Mac App Store build keeps it inside its own sandbox container: saying "your own user folder" and showing the container's
+        # path (with the bundle identifier in it) described neither (UIA-18)
+        return {**st, "revision": store.revision(), "entries": len(rows), "by_kind": counts, "limit": MAX_ENTRIES,
+                "location": "" if store_build else str(store.dir), "knowledge": _kc.report(),
+                "storage_note": ("Kept on this server with its other records" if in_container() else
+                                 f"Kept on this Mac, in the storage that macOS gives {STORE_NAME} alone" if store_build else "Kept in your own user folder")
+                + (", protected by macOS" if store_build else ", protected by your operating system's file permissions") + ". It is not encrypted.",
                 "conflicts": len(store.conflicts()) if store.usable else 0}
 
     @app.get("/api/context/declarations")

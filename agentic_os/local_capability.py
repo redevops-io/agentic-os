@@ -383,6 +383,36 @@ def _security_headers(no_store: bool) -> _Headers:
     return h
 
 
+def _is_navigation(hdrs: Dict[str, List[str]]) -> bool:
+    """A browser loading a page into a tab (typed address, link, bookmark), as opposed to a page's own request for data."""
+    mode = [v.strip().lower() for v in hdrs.get("sec-fetch-mode", [])]
+    if mode:
+        return mode == ["navigate"]
+    accept = ",".join(hdrs.get("accept", [])).lower()
+    return "text/html" in accept
+
+
+def _not_a_page_html(start: str, api: bool) -> bytes:
+    """The page shown for an address that is not one of the app's pages. Static words; the only value in it is the start page's path."""
+    from html import escape  # noqa: PLC0415
+    from .distribution import STORE_NAME, is_mac_app_store
+    name = STORE_NAME if is_mac_app_store() else "Agentic Apps"
+    if api:
+        h1, para = "This address is not a page", (f"It is part of how the pages of {escape(name)} read their data, and it is not meant to be "
+                                                   "opened on its own.")
+    else:
+        h1, para = "There is no page at this address", f"Everything in {escape(name)} is reached from its start page."
+    css = ("body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;box-sizing:border-box;background:#eef2f3;"
+           "color:#0e1a1c;font:16px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif}main{max-width:34rem;background:#fff;"
+           "border:1px solid #cbd7d8;border-radius:12px;padding:24px}h1{margin:0 0 12px;font-size:1.5rem}a{color:#0a6d62;"
+           "display:inline-block;min-height:24px;padding:6px 0}@media (prefers-color-scheme:dark){body{background:#0a1113;"
+           "color:#e8f0f0}main{background:#111b1d;border-color:#2c3d3f}a{color:#5fd6c7}}")
+    return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, '
+            f'initial-scale=1"><title>{escape(h1)} · {escape(name)}</title><style>{css}</style></head><body><main><h1>{escape(h1)}</h1>'
+            f'<p>{para}</p><p><a href="{escape(start, quote=True)}">Go to the start page of {escape(name)}</a></p></main></body></html>'
+            ).encode("utf-8")
+
+
 def _finish_headers(existing: _Headers, no_store: bool) -> _Headers:
     """Drop every CORS header the app may have set; add ours (ours win for cache-control)."""
     ours = _security_headers(no_store)
@@ -463,6 +493,12 @@ class LocalCapabilityMiddleware:
         await send({"type": "http.response.start", "status": status,
                     "headers": _finish_headers(headers, no_store=True)})
         await send({"type": "http.response.body", "body": payload})
+
+    async def _not_a_page(self, send: Callable, *, api: bool, head: bool = False) -> None:
+        payload = _not_a_page_html(self.base + "/", api)
+        headers: _Headers = [(b"content-type", b"text/html; charset=utf-8"), (b"content-length", str(len(payload)).encode("ascii"))]
+        await send({"type": "http.response.start", "status": 401 if api else 404, "headers": _finish_headers(headers, no_store=True)})
+        await send({"type": "http.response.body", "body": b"" if head else payload})
 
     async def _read_json(self, receive: Callable) -> Optional[Dict[str, Any]]:
         chunks, total = [], 0
@@ -576,6 +612,12 @@ class LocalCapabilityMiddleware:
         # 4. Capability: a valid session, plus the CSRF header on anything that can change state.
         sess = self._session(hdrs)
         if sess is None:
+            if method in _SAFE_METHODS and _is_navigation(hdrs):
+                # A person typed or followed an address that is not a page (the app's pages live at its start page). A browser
+                # navigation never carries the session header, so every such address lands here: it gets a short page that says
+                # so and links to the start page, not the raw JSON an API caller gets. Nothing about the address is echoed.
+                await self._not_a_page(send, api=(rel or "").startswith("/api/"), head=method == "HEAD")
+                return
             await self._reply(send, 401, "auth_required", "a local session is required")
             return
         if method not in _SAFE_METHODS:

@@ -310,8 +310,22 @@ def _real_for_audit(normalised: str) -> str:
         return ""
 
 
+def _sandbox_refusals() -> Dict[str, tuple]:
+    """In the App Sandbox (the Mac App Store build) a folder is readable only once the person allowed it in the app's window, under
+    Folders: what is refused there says that, and where to allow it, instead of "does not exist"."""
+    from .distribution import STORE_NAME, is_mac_app_store
+    name = STORE_NAME if is_mac_app_store() else "the app"
+    window = f"the {name} window" if is_mac_app_store() else "the app's window"
+    return {
+        "not_granted": (403, f"{STORE_NAME if is_mac_app_store() else 'This app'} has not been allowed to read this folder yet. In {window}, "
+                             "choose Folders, then Choose folder…, and pick this folder or a folder that holds it. Then press Connect & scan again."),
+        "grant_unreadable": (403, f"This folder was allowed, but the app cannot read it now. In {window}, open Folders, remove it and "
+                                  "choose it again, then press Connect & scan again."),
+    }
+
+
 def _refusal(code: str, path: str = "") -> HTTPException:
-    status, message = sfp.REFUSALS[code]
+    status, message = sfp.REFUSALS[code] if code in sfp.REFUSALS else _sandbox_refusals()[code]
     return HTTPException(status_code=status, detail={"code": code, "message": message, "path": path})
 
 
@@ -781,8 +795,9 @@ class DesktopSourceAuthority:
             d = self._account_home_check(d, home)
             if d.ok and self._sandboxed() and not _listable(d.real):
                 # the App Sandbox lets the metadata through but not the contents of a folder the user has not granted: say so
-                # now instead of registering a source that would scan nothing
-                d = sfp.FolderDecision(False, "not_found", d.normalised, d.real)
+                # now instead of registering a source that would scan nothing. A folder no grant covers has not been allowed yet;
+                # one a grant covers was allowed, but the app cannot read it now (the launcher no longer holds the access)
+                d = sfp.FolderDecision(False, "grant_unreadable" if self._grants.covering(d.real) else "not_granted", d.normalised, d.real)
             grant = ""
             if d.ok and roots:
                 if not any(d.real == r or d.real.startswith(r.rstrip(os.sep) + os.sep) for r in roots):

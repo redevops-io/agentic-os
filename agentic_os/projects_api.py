@@ -415,6 +415,22 @@ class SampleProjectionProvider:
                     self._cstore = CaptureStore(path)
         return self._cstore
 
+    def notes_kept(self) -> Optional[int]:
+        """How many notes the durable intake holds (Settings, Retention); None when this deployment keeps none."""
+        store = self._capture_store()
+        return None if store is None else store.count()
+
+    def clear_notes(self) -> int:
+        """Settings, Retention, the person's own choice: every saved note and reminder is deleted, and Today is made again without them
+        (the ledgers built from the file are dropped). Returns how many notes were deleted."""
+        store = self._capture_store()
+        if store is None:
+            return 0
+        with _FIRST_USE:
+            n = store.clear_all()
+            self._tenant_today = {}
+        return n
+
     def _today(self, pid: str, session: str):
         from agentic_os.today import Today, TodaySessions
         actor, tenant = self._caller()
@@ -3608,6 +3624,24 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
             app_store=getattr(app.state, "app_store", None), grantable=lambda: getattr(app.state, "local_grantable", {}))}
         if _pages is not None and hasattr(prov, "pending_decisions"):
             prov.pending_decisions = _pending_for_local_person(_pending)
+        # Settings for the one person at the app: Members, Security and Retention from what this process sees (agentic_os/projects/local_settings.py)
+        from agentic_os.projects import local_settings
+        import os as _os_ls
+
+        def _settings_context_dir() -> str:
+            try:
+                from agentic_os.user_context import store as _ucs_ls
+                return str(_ucs_ls.from_env().dir)
+            except Exception:  # noqa: BLE001 - no context store: the item is not listed
+                return ""
+
+        def _settings_data_root() -> str:
+            _d = getattr(app.state, "desktop_sources", None)
+            _a = getattr(getattr(_d, "audit", None), "path", "")
+            return _os_ls.path.dirname(_os_ls.path.dirname(_os_ls.path.abspath(_a))) if _a else ""
+        _approval_policies = {**_approval_policies, **local_settings.mount(
+            app, provider=prov, capability=capability, agents=LocalAgentStore.from_env(), context_dir=_settings_context_dir,
+            data_root=_settings_data_root)}
         # "Your context": what the person tells Sidekick and their applications about how they work (agentic_os/user_context)
         from agentic_os.projects import context_api
         from agentic_os.sidekick import followup as _followup

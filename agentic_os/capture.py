@@ -349,6 +349,33 @@ class CaptureStore:
         except sqlite3.Error as e:
             raise CaptureStoreError(_why(e)) from None
 
+    def count(self) -> int:
+        """How many notes the file holds (archived ones included): what Settings, Retention says is kept."""
+        try:
+            with self._lock:
+                return int(self._db.execute("SELECT COUNT(*) FROM captures").fetchone()[0])
+        except sqlite3.Error as e:
+            raise CaptureStoreError(_why(e)) from None
+
+    def clear_all(self) -> int:
+        """The person's own choice in Settings, Retention: every note and reminder of this file is deleted, and the file is a first start
+        again (the marker goes too, so an empty file is not reported as notes that were lost). Returns how many were deleted."""
+        try:
+            with self._lock:
+                n = int(self._db.execute("DELETE FROM captures").rowcount or 0)
+                try:
+                    self._db.execute("VACUUM")             # the deleted text does not stay readable in free pages of the file
+                except sqlite3.Error:
+                    pass
+        except sqlite3.Error as e:
+            raise CaptureStoreError(_why(e)) from None
+        try:
+            os.remove(self.used_marker)
+        except OSError:
+            pass
+        self._marked = False
+        return n
+
     def load(self, tenant: str, project: str) -> List[dict]:
         try:
             with self._lock:
