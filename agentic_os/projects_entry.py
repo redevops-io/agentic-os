@@ -22,6 +22,10 @@ def refusal_line(err: BaseException) -> str:
 def main() -> int:
     import os
 
+    # Before anything can serve a file: content types that do not depend on the system's mime.types files, which the Mac App Store
+    # sandbox may not let the process read (agentic_os/mime_types.py).
+    from .mime_types import ensure_mime_types
+    ensure_mime_types()
     from .mission.integrity import LogIntegrityError
     if os.environ.get("AGENTIC_OS_PACKAGED", "").strip() == "1":
         # The installed app: its saved approval records are checked BEFORE the import below, which opens them. A damaged or lost record is

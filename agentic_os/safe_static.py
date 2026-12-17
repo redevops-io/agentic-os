@@ -14,6 +14,10 @@ Two guards, both before anything is read:
   hidden: it is logged and raised, so it is a 500.
 
 Starlette's own containment check stays (the resolved path must lie inside the directory; a symlink out of it is not served).
+
+Content types come from ``agentic_os.mime_types`` (made ready when the first instance is built), never only from the operating
+system's ``mime.types`` files: in the Mac App Store sandbox reading one raised on every file, and every script and stylesheet was a 500.
+Any exception that still turns a request into a 500 is logged with its class and the request path, so the next one is diagnosable.
 """
 from __future__ import annotations
 
@@ -55,6 +59,22 @@ def is_path_error(exc: BaseException) -> bool:
 
 
 class SafeStaticFiles(StaticFiles):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        from agentic_os.mime_types import ensure_mime_types
+        ensure_mime_types()
+        super().__init__(*args, **kwargs)
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        except HTTPException:
+            raise
+        except Exception as exc:  # noqa: BLE001  (logged, then re-raised: still a 500)
+            if not getattr(exc, "_agentic_os_logged", False):
+                raw = scope.get("path", "") if isinstance(scope, dict) else ""
+                _LOG.error("static file response failed for %r (%s: %s)", str(raw)[:200], type(exc).__name__, exc)
+            raise
+
     async def get_response(self, path: str, scope: Any):
         raw = scope.get("path", "") if isinstance(scope, dict) else ""
         if unsafe_request_path(raw):
@@ -70,4 +90,8 @@ class SafeStaticFiles(StaticFiles):
             if is_path_error(exc):
                 return "", None
             _LOG.error("static file lookup failed (%s: %s)", type(exc).__name__, exc)
+            try:
+                exc._agentic_os_logged = True  # type: ignore[attr-defined]   (get_response does not log it twice)
+            except AttributeError:
+                pass
             raise

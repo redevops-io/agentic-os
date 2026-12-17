@@ -475,11 +475,12 @@
 
   const factRows = (rec) => {
     const p = obj(rec.product), b = obj(rec.build), src = obj(b.source);
+    // The Mac App Store build shares the default build's record: it shows its Store name and no release line or candidate build mode.
     const rows = [
-      ["Product", str(p.name)],
+      ["Product", isMas ? STORE_NAME : str(p.name)],
       ["Version", str(p.version)],
-      ["Release line", str(p.release_line)],
-      ["Build", str(b.mode)],
+      ["Release line", isMas ? "" : str(p.release_line)],
+      ["Build", isMas ? "" : str(b.mode)],
       ["Platform", str(b.platform)],
       ["Bundle identifier", str(p.bundle_identifier)],
       ["Launcher version", str(obj(p.launcher).version)],

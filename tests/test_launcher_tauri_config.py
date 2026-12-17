@@ -329,6 +329,11 @@ def test_the_mas_build_names_itself_as_its_store_record_and_shows_no_candidate_o
                    '$("tagline").textContent', '$("release-line").remove()', '$("about-private-note").textContent'):
         assert needle in store, needle
     assert "Docker" not in store and "candidate" not in store.lower() and "r0-prime" not in store.lower()
+    # About / Legal: the record is the default build's; the facts show the Store name and no release line or candidate build mode
+    facts = js.split("const factRows = (rec) => {")[1].split("\n  };")[0]
+    for needle in ('["Product", isMas ? STORE_NAME : str(p.name)]', '["Release line", isMas ? "" : str(p.release_line)]',
+                   '["Build", isMas ? "" : str(b.mode)]', "if (!v) continue;"):
+        assert needle in facts, needle
     html = (UI / "index.html").read_text(encoding="utf-8")
     assert '<p class="sub" id="tagline">' in html and 'id="release-line"' in html and 'id="about-private-note"' in html
 

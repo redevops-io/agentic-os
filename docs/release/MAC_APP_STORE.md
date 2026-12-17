@@ -485,3 +485,20 @@ satisfies its Designated Requirement; `pkgutil --check-signature`: no signature 
   the container (`Data/Library/Application Support/io.redevops.agentic-apps/authority/…`, `Data/tmp/agentic-os-presence/…`), created
   no `_MEI` directory, and shut down on stdin EOF (uvicorn graceful shutdown, then signal 15 as in M1).
 * The unified log showed no sandbox denial for either process (this macOS build may not report them there).
+
+**The full UI under the sandbox (`packaging/macos/sandbox_ui_check.py`).** The run above asked only for `/` and API refusals.
+TestFlight build 1.0 (1) then opened a blank page: `/` was 200, but every `/assets/*` script and stylesheet was a 500. Python's
+`mimetypes` reads `/etc/apache2/mime.types` on first use; the file exists, the App Sandbox refuses the open (`PermissionError:
+[Errno 1] Operation not permitted`), and `mimetypes.init()` keeps no table after the failure, so every static file failed. The
+server now sets its content types up at start (`agentic_os/mime_types.py`, from `projects_entry.main` and every `SafeStaticFiles`):
+system files when they can be read, Python's built-in table when they cannot, and the UI bundle's own types (`.js`/`.mjs`
+`text/javascript`, `.css`, `.svg`, `.woff2`, `.json`, `.png`, `.ico`, `.html`) registered explicitly in every flavour. A 500 from
+the static files is logged with its exception class. The check that would have caught it: `sandbox_ui_check.py <unsigned app>
+--work <empty dir>` copies the app under a scratch bundle id (`io.redevops.sandboxspike.*` only; the real app's container is never
+used), swaps in the stand-in host (`sandbox_check_host.c`), signs the copy with `sign-mas.sh` (ad hoc), confirms that both
+processes are sandboxed, exchanges the launch code for a session and requires 200 with the right type for `/`, every script and
+stylesheet `index.html` names and every file of the bundled `assets/`. `tests/test_mas_sandbox_full_ui.py` runs it when
+`RDO_MAS_SANDBOX_APP` names an assembled Store app (macOS only; skipped otherwise and in CI). A sandboxed survey of the other
+system reads Python makes on first use (TLS trust store and OpenSSL config, `/etc/localtime` and zoneinfo, `pwd`/`getpass`,
+`platform`, `locale`, `uuid`, DNS and services) found them readable; POSIX semaphores (`multiprocessing.Lock`, `ProcessPoolExecutor`)
+are refused, and no first-party sidecar code uses them.
