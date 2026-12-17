@@ -286,6 +286,7 @@ def test_the_model_command_sets_up_a_local_and_a_remote_model_and_never_prints_a
     assert tested["test"]["ok"] is True
     gone = run({"op": "revoke", "id": remote["authorization"]["id"]}, egress, creds)
     assert gone["revoked"] is True and creds.names() == []
+    assert remote["authorization"]["id"] not in [e["id"] for e in gone["endpoints"]]          # the answer shows the list after the change
     for answer in (st, found, local, remote, tested, gone):
         assert KEY not in json.dumps(answer)
 

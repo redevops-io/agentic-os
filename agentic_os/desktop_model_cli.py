@@ -76,9 +76,11 @@ def handle(req: Dict[str, Any], *, egress: Optional[ModelEgress] = None, credent
                              note=str(req.get("note") or ""), actor=ACTOR)
             return {**_status(eg), "authorization": a.public()}
         if op == "test":
-            return {**_status(eg), "test": eg.test(str(req.get("id") or ""), actor=ACTOR)}
+            tested = eg.test(str(req.get("id") or ""), actor=ACTOR)
+            return {**_status(eg), "test": tested}
         if op == "revoke":
-            return {**_status(eg), "revoked": eg.revoke(str(req.get("id") or ""), actor=ACTOR)}
+            revoked = eg.revoke(str(req.get("id") or ""), actor=ACTOR)
+            return {**_status(eg), "revoked": revoked}                       # the list as it is after the change
     except ContextError as e:
         return {"ok": False, "error": e.code, "words": e.message}
     except desktop_credentials.CredentialsUnavailable as e:
