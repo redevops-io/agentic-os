@@ -501,15 +501,25 @@ against the same golden vectors.
   was raised, never its message.
 - **One business action, sent once.** A capability can declare `business_key`, the argument names that identify the
   business action (for a claim: `order_id`, `claim_type`, `line_ids`, where a list counts as a set). The gateway then
-  reserves the action under the tenant in the durable authority ledger (`agent_gateway/business_keys.py`). The same
-  values sent again, from any agent, channel, mission or idempotency key, are refused `duplicate_action`, including after
-  a restart. The action stays open until a person of the tenant, or the owning workflow's verified decision seal,
-  resolves it:
-  - `denied`, `withdrawn` or `needs_more_evidence` returns it, so it may be submitted again;
-  - `paid` settles it for good;
-  - a handler that failed after the send leaves it unknown, and it is refused the same way until resolved.
+  reserves the action under the tenant in the durable authority ledger (`agent_gateway/business_keys.py`). Values are
+  compared after NFKC normalisation and case folding; an integer equals its decimal text, and a single value equals a
+  list holding only that value. The same values sent again, from any agent, channel, mission or idempotency key, are
+  refused `duplicate_action`, including after a restart. The action stays open until a person of the tenant, or the
+  owning workflow's verified decision seal, resolves it. A seal is checked against the lease id (`open_lease`), so a seal
+  for one submission cannot end a later one.
+  - `denied`, `withdrawn` or `needs_more_evidence` returns it, so it may be submitted again.
+  - `paid` settles it for good.
+  - A handler that refuses before applying anything returns `HandlerResult(ok=False, not_applied=True)`. The action is
+    returned, so the customer can correct it and submit again.
+  - A handler that fails in any other way after the send leaves the outcome unknown. The action is refused the same way,
+    and `resolve` refuses it with `outcome_unknown`. Only a person of the tenant moves it on, with `reconcile_unknown`
+    and named evidence (a provider reference or a read-back), which the deployment's evidence verifier checks.
+    `not_applied` returns the action. `applied` makes it open again, waiting for a decision.
 
-  Partial overlap between different keys is the workflow's to check.
+  The Projects API verifies people against the same role registry as delegation. The owning workflow installs its seal
+  and evidence verifiers once, through `app.state.agent_gateway_business_keys.configure(...)`. A verifier that is set is
+  never replaced. Without a verifier, nothing that verifier would check is accepted, and the action stays open. Partial
+  overlap between different keys is the workflow's to check.
 
 This covers delegation within **one retailer**: a grant store holds the tenant of its first ceiling. Checking and
 writing that tenant is one `BEGIN IMMEDIATE` transaction, so two threads or two processes on the same file cannot add a

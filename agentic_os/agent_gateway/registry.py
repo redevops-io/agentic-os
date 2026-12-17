@@ -94,6 +94,9 @@ class HandlerResult:
     evidence_refs: Tuple[str, ...] = ()
     error: str = ""
     note: str = ""                      # a short, non-secret sentence for the caller (why a result is empty), never data
+    #: with ok=False only: the handler refused before anything was applied (a closed window, its own validation). A business action's
+    #: reservation is then returned instead of being kept UNKNOWN, so the corrected action may be submitted again (business_keys.py).
+    not_applied: bool = False
 
 
 class CapabilityHandler(Protocol):

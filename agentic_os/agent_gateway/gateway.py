@@ -212,7 +212,7 @@ class AgentGateway:
         that did is settled when it succeeded and kept UNKNOWN (counted) when a side-effecting call errored, because it
         may have executed. Time never releases a dispatched reservation."""
         track = {"lease": "", "dispatched": False, "sent": False, "side_effecting": False, "claim": None, "business": "",
-                 "business_dispatched": False}
+                 "business_dispatched": False, "not_applied": False}
         try:
             getattr(self.audit, "ready", lambda: None)()
         except Exception as exc:                  # nothing was looked up, reserved or run: the same key can be used again
@@ -287,13 +287,14 @@ class AgentGateway:
             _log.error("the reservation %s could not be settled: %s", lease, type(exc).__name__)
 
     def _settle_business(self, track: dict, *, ok) -> None:
-        """The business action's reservation: never sent -> returned; answered (ok, or parked for approval) -> it stays open until a person or
-        the workflow's decision seal resolves it; failed or faulted after it was sent -> UNKNOWN (refused the same way until resolved)."""
+        """The business action's reservation: never sent, or the handler answered that nothing was applied -> returned; answered (ok, or parked
+        for approval) -> it stays open until a person or the workflow's decision seal resolves it; failed or faulted otherwise after it was
+        sent -> UNKNOWN (refused the same way until a person reconciles it with evidence)."""
         lease = track.get("business")
         if not lease or self.business_keys is None:
             return
         try:
-            if not track["sent"]:
+            if not track["sent"] or (ok is GatewayStatus.ERROR and track.get("not_applied") is True):
                 self.business_keys.give_back(lease, track["business_dispatched"])
             elif ok not in (GatewayStatus.OK, GatewayStatus.PENDING_APPROVAL):
                 self.business_keys.unknown(lease)
@@ -540,6 +541,7 @@ class AgentGateway:
             except Exception as exc:  # noqa: BLE001 - it ran: a reference that cannot be noted does not make it a failure
                 _log.error("%s: the provider's reference could not be noted: %s", request.request_id, type(exc).__name__)
         if not hres.ok:
+            track["not_applied"] = getattr(hres, "not_applied", False) is True      # nothing applied: a business key is returned
             return self._finalize(request, start, self._error(decision, hres.error or "capability failed"),
                                   exposed_reason="permitted", acted=acted)
 

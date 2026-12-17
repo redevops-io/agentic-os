@@ -2409,10 +2409,18 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
                                         admin_roles=admin_roles_from_env(os.environ.get("AGENT_GATEWAY_DELEGATION_ADMIN_ROLES"))).install()
         limits["delegations"] = delegations
     if limits.get("authority") is not None:
-        # Business keys (agent_gateway/business_keys.py) on the same durable ledger. Resolving one needs a person or seal verifier, which a
-        # deployment that declares business keys installs; without one nothing resolves it (fail closed: it stays open).
-        from agentic_os.agent_gateway.business_keys import BusinessKeys
-        limits["business_keys"] = BusinessKeys(limits["authority"])
+        # Business keys (agent_gateway/business_keys.py) on the same durable ledger. A tenant person is verified against the same role
+        # registry as delegation (a person with a role at the tenant); the owning workflow installs its decision-seal and evidence verifiers
+        # once, through app.state.agent_gateway_business_keys.configure(...). Without a verifier nothing it would verify is accepted (fail
+        # closed: the action stays open).
+        from agentic_os.agent_gateway.business_keys import BusinessKeys, person_verifier_from_roles
+        if delegations is not None:
+            people = delegations.roles
+        else:
+            from agentic_os.agent_gateway.delegation import roles_from_file
+            from agentic_os.agent_gateway.delegation_ports import PersonRolePort
+            people = PersonRolePort(roles_from_file(os.environ.get("AGENT_GATEWAY_DELEGATION_ROLES_FILE", "").strip()))
+        limits["business_keys"] = BusinessKeys(limits["authority"], person_verifier=person_verifier_from_roles(people))
     gateway = AgentGateway(registry=registry, authorize=_authorize, egress=PolicyEgressEngine(), audit=audit, **limits)
     verifier = _StaticVerifier()
     rest = RestGatewayAdapter(gateway, verifier)
@@ -2567,6 +2575,7 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
                                                and delegations.verify(t) is not None))
                                           if (agents is not None or oauth is not None or delegations is not None) else None)
     app.state.agent_gateway_delegations = delegations     # for the application glue: ports, grants (never a route of its own)
+    app.state.agent_gateway_business_keys = gateway.business_keys    # the workflow installs its seal/evidence verifiers once (never a route)
     return True
 
 

@@ -10,16 +10,26 @@ the TENANT, in the kernel's authority ledger, with the kernel's durable action i
 No second identity scheme: it is the same function, ledger and lease lifecycle as every keyed gateway call and the connector write door,
 so it survives restarts and is shared by every process on the ledger file.
 
+The digest compares VALUES, not spellings: text is NFKC-normalised and case-folded, an integer counts as its decimal text, and every value is
+a set (a scalar is the set of that one value), so ``ORD-1001`` and ``ord-1001``, ``1001`` and ``"1001"``, ``"l1"`` and ``["l1"]`` are one
+action. Text that is not valid Unicode (a lone surrogate) is refused ``business_key_invalid``.
+
 Lifecycle of a business lease:
 
 * reserved when the call passes authority, schema, budget and approval, and dispatched with it (single use);
 * nothing sent (refused before dispatch, a seam fault before the handler) -> returned;
+* the handler answered that nothing was applied (``HandlerResult(ok=False, not_applied=True)``, e.g. the claim window is closed) ->
+  returned, so the corrected action may be submitted again;
 * the handler ran and answered (ok, or parked for approval) -> it stays DISPATCHED: the business action is open, and an exact replay of
   it from any caller is refused ``duplicate_action`` (a public code, no details);
-* the handler raised or failed after it was sent -> UNKNOWN: refused the same way until resolved;
-* :meth:`BusinessKeys.resolve` ends it: a terminal non-paid outcome (``denied``, ``withdrawn``, ``needs_more_evidence``) returns it, so the
-  same business action may be submitted again; ``paid`` settles it for good. Only a tenant PERSON's verified decision or the owning
-  workflow's verified decision seal may resolve it; never an agent, never the customer's agent.
+* the handler raised or failed otherwise after it was sent -> UNKNOWN: the effect may exist. Refused the same way. Only
+  :meth:`BusinessKeys.reconcile_unknown` moves it on: a tenant PERSON names evidence (a provider reference, a read-back) and the deployment's
+  evidence verifier says whether the action was applied. Not applied -> returned. Applied -> open, as if the handler had answered;
+* :meth:`BusinessKeys.resolve` ends an OPEN action (dispatched, or unknown and shown applied): a terminal non-paid outcome (``denied``,
+  ``withdrawn``, ``needs_more_evidence``) returns it, so the same business action may be submitted again; ``paid`` settles it for good.
+  Only a tenant PERSON's verified decision or the owning workflow's verified decision seal may resolve it; never an agent, never the
+  customer's agent. A seal is verified over the lease id too (:meth:`BusinessKeys.open_lease`), so a seal for one submission never ends a
+  later one.
 
 Division of duties (retail claims): the kernel refuses an EXACT replay of a business key. Partial overlap between different keys (lines
 {1,2}, then {2,3}) is the workflow's per-line ledger's to catch; the kernel does not know what a line is.
@@ -29,7 +39,9 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import threading
 import time
+import unicodedata
 from typing import Any, Callable, Mapping, Optional, Tuple
 
 from .principals import is_agent_principal
@@ -40,6 +52,8 @@ DUPLICATE = "duplicate_action"
 #: terminal outcomes that return the business lease (the action may be submitted again), and the one that settles it
 RELEASING = frozenset({"denied", "withdrawn", "needs_more_evidence"})
 SETTLING = frozenset({"paid"})
+#: what an evidence verifier answers about an UNKNOWN action; anything else is inconclusive and changes nothing
+APPLIED, NOT_APPLIED = "applied", "not_applied"
 #: a business lease reserved and never dispatched (its process stopped in between) is reclaimable after this long
 UNSENT_S = 60.0
 
@@ -50,24 +64,38 @@ class BusinessKeyError(ValueError):
         self.code = code
 
 
-def _canonical(value: Any) -> Any:
-    """A business-key value in canonical form: a list or tuple is a SET of plain identifiers (sorted, duplicates refused); a scalar is
-    a string, an int or a bool. Anything else is refused: it cannot be compared reliably."""
-    if isinstance(value, bool) or isinstance(value, int):
-        return value
+def _text(value: str) -> str:
+    try:
+        value.encode("utf-8")
+    except UnicodeError:
+        raise BusinessKeyError("business_key_invalid", "text that is not valid Unicode") from None
+    if not value or value != value.strip():
+        raise BusinessKeyError("business_key_invalid", "an empty or padded value")
+    return unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", value).casefold())
+
+
+def _scalar(value: Any) -> str:
+    if isinstance(value, bool):
+        raise BusinessKeyError("business_key_invalid", "a boolean")
+    if isinstance(value, int):
+        return str(value)
     if isinstance(value, str):
-        if not value or value != value.strip():
-            raise BusinessKeyError("business_key_invalid", "an empty or padded value")
-        return value
-    if isinstance(value, (list, tuple)):
-        items = [_canonical(v) for v in value]
-        if not items or any(isinstance(v, list) for v in items):
-            raise BusinessKeyError("business_key_invalid", "an empty or nested list")
-        keyed = sorted(items, key=lambda v: (type(v).__name__, v))
-        if len(set(json.dumps(v) for v in keyed)) != len(keyed):
-            raise BusinessKeyError("business_key_invalid", "a repeated value in a list")
-        return keyed
+        return _text(value)
     raise BusinessKeyError("business_key_invalid", f"a value of type {type(value).__name__}")
+
+
+def _canonical(value: Any) -> list:
+    """A business-key value in canonical form: always a SET of normalised text (sorted; a scalar is the set of that one value). Duplicates
+    after normalisation, an empty or nested list and any other type are refused: they cannot be compared reliably."""
+    items = list(value) if isinstance(value, (list, tuple)) else [value]
+    if not items:
+        raise BusinessKeyError("business_key_invalid", "an empty list")
+    if any(isinstance(v, (list, tuple, dict)) for v in items):
+        raise BusinessKeyError("business_key_invalid", "a nested value")
+    keyed = sorted(_scalar(v) for v in items)
+    if len(set(keyed)) != len(keyed):
+        raise BusinessKeyError("business_key_invalid", "a repeated value in a list")
+    return keyed
 
 
 def business_digest(capability: str, arguments: Mapping[str, Any], names: Tuple[str, ...]) -> str:
@@ -87,23 +115,60 @@ def ledger_key(tenant: str) -> str:
     return f"business:{tenant}"
 
 
-#: verifies a decision seal of the owning workflow: (seal, tenant, capability, digest, outcome) -> True only for a valid seal over exactly these
-SealVerifier = Callable[[str, str, str, str, str], bool]
+#: verifies a decision seal of the owning workflow: (seal, tenant, capability, digest, lease_id, outcome) -> True only for a valid seal over
+#: exactly these, the lease id included (a seal for one submission never ends a later one)
+SealVerifier = Callable[[str, str, str, str, str, str], bool]
 #: verifies that a principal id is a tenant PERSON who may decide for this tenant: (principal_id, tenant) -> bool
 PersonVerifier = Callable[[str, str], bool]
+#: checks named evidence about an UNKNOWN action: (evidence_ref, tenant, capability, digest, lease_id) -> "applied" | "not_applied";
+#: any other answer, or a failure, is inconclusive
+EvidenceVerifier = Callable[[str, str, str, str, str], str]
+
+_VERIFIERS = ("seal_verifier", "person_verifier", "evidence_verifier")
+
+
+def person_verifier_from_roles(roles: Any) -> PersonVerifier:
+    """A person verifier from a role port (``delegation_ports.PersonRolePort``): a tenant person is one the registry gives a role at that
+    tenant. No registry, an agent, an unknown person: not verified."""
+    def verify(principal_id: str, tenant: str) -> bool:
+        return bool(roles.configured) and bool(roles.role_of(principal_id, tenant))
+    return verify
 
 
 class BusinessKeys:
-    """``guard`` is the gateway's :class:`~agentic_os.mission.authority.AuthorityGuard` (its ledger is the durable one in production)."""
+    """``guard`` is the gateway's :class:`~agentic_os.mission.authority.AuthorityGuard` (its ledger is the durable one in production).
+
+    The verifiers are given here or once with :meth:`configure` at deployment time; a verifier that is set is never replaced. Without one,
+    nothing it would verify is accepted (an open action stays open)."""
 
     def __init__(self, guard: Any, *, seal_verifier: Optional[SealVerifier] = None, person_verifier: Optional[PersonVerifier] = None,
-                 clock: Callable[[], float] = time.time) -> None:
+                 evidence_verifier: Optional[EvidenceVerifier] = None, clock: Callable[[], float] = time.time) -> None:
         if guard is None:
             raise ValueError("business keys need the authority guard")
         self.guard = guard
-        self.seal_verifier = seal_verifier
-        self.person_verifier = person_verifier
         self.clock = clock
+        self._lock = threading.Lock()
+        self.seal_verifier: Optional[SealVerifier] = None
+        self.person_verifier: Optional[PersonVerifier] = None
+        self.evidence_verifier: Optional[EvidenceVerifier] = None
+        self.configure(seal_verifier=seal_verifier, person_verifier=person_verifier, evidence_verifier=evidence_verifier)
+
+    def configure(self, **verifiers: Any) -> "BusinessKeys":
+        """Install verifiers not yet set (``seal_verifier``, ``person_verifier``, ``evidence_verifier``). Refused, nothing changed:
+        replacing one that is set (``BusinessKeyError('verifier_already_set')``); an unknown name or a value that is not callable
+        (``TypeError``)."""
+        given = {k: v for k, v in verifiers.items() if v is not None}
+        with self._lock:
+            for name, fn in given.items():
+                if name not in _VERIFIERS:
+                    raise TypeError(f"unknown verifier {name!r}")
+                if not callable(fn):
+                    raise TypeError(f"{name} must be callable")
+                if getattr(self, name) is not None:
+                    raise BusinessKeyError("verifier_already_set", name)
+            for name, fn in given.items():
+                setattr(self, name, fn)
+        return self
 
     # ── the gateway's side ──
     def claim(self, tenant: str, capability: str, digest: str, *, request_id: str, subject: str) -> Tuple[str, Optional[dict]]:
@@ -128,38 +193,53 @@ class BusinessKeys:
         return self.guard.dispatch_once(lease_id)
 
     def give_back(self, lease_id: str, dispatched: bool) -> None:
-        """Nothing was sent under it."""
+        """Nothing was sent under it, or the handler answered that nothing was applied."""
         self.guard.reconcile(lease_id, executed=False) if dispatched else self.guard.release(lease_id)
 
     def unknown(self, lease_id: str) -> None:
         self.guard.unknown(lease_id)
 
     # ── the decision's side ──
-    def resolve(self, *, tenant: str, capability: str, digest: str, outcome: str, decided_by: str, seal: str = "") -> str:
-        """End an open business action with its terminal outcome. Returns the new lease state. ``decided_by`` is the principal id of the
-        person who decided, or the workflow's id when ``seal`` is its verified decision seal. Refused (``BusinessKeyError``): an agent,
-        an unverified person, a seal that does not verify, an outcome that is not terminal, no open action under this key."""
-        from agentic_os.mission.authority import Lease, action_id   # noqa: PLC0415
-        if outcome not in RELEASING | SETTLING:
-            raise BusinessKeyError("outcome_not_terminal", outcome)
-        if is_agent_principal(decided_by):
-            raise BusinessKeyError("decider_is_agent", "an agent never resolves a business action")
-        if seal:
-            ok = self.seal_verifier is not None and _safe(self.seal_verifier, seal, tenant, capability, digest, outcome)
-            if not ok:
-                raise BusinessKeyError("seal_invalid")
-        else:
-            ok = self.person_verifier is not None and _safe(self.person_verifier, decided_by, tenant)
-            if not ok:
-                raise BusinessKeyError("decider_not_verified", "a tenant person's verified decision or a decision seal is required")
+    def _rows(self, tenant: str, capability: str, digest: str, states: Tuple[str, ...]) -> list:
+        from agentic_os.mission.authority import action_id   # noqa: PLC0415
         key = ledger_key(tenant)
         act = action_id(key, capability, digest)
-        open_states = (Lease.DISPATCHED.value, Lease.UNKNOWN.value)
-        rows = [r for r in self.guard.ledger.leases_matching(key, None, kind="business", capability=capability, business_digest=digest)
-                if r["state"] in open_states and str(r["lease_id"]).startswith(act)]
-        if not rows:
+        return [r for r in self.guard.ledger.leases_matching(key, None, kind="business", capability=capability, business_digest=digest)
+                if r["state"] in states and str(r["lease_id"]).startswith(act)]
+
+    def open_lease(self, tenant: str, capability: str, digest: str) -> str:
+        """The lease id of the OPEN action under this key (dispatched, or unknown and shown applied by evidence), "" for none: what the
+        owning workflow's decision seal is made over."""
+        from agentic_os.mission.authority import Lease   # noqa: PLC0415
+        rows = [r for r in self._rows(tenant, capability, digest, (Lease.DISPATCHED.value, Lease.UNKNOWN.value))
+                if r["state"] == Lease.DISPATCHED.value or (r.get("meta") or {}).get("evidence_verdict") == APPLIED]
+        return rows[-1]["lease_id"] if rows else ""
+
+    def _person(self, decided_by: Any, tenant: str) -> None:
+        if not isinstance(decided_by, str) or not decided_by or is_agent_principal(decided_by):
+            raise BusinessKeyError("decider_is_agent", "an agent never decides a business action")
+        if not (self.person_verifier is not None and _safe(self.person_verifier, decided_by, tenant)):
+            raise BusinessKeyError("decider_not_verified", "a tenant person's verified decision or a decision seal is required")
+
+    def resolve(self, *, tenant: str, capability: str, digest: str, outcome: str, decided_by: str, seal: str = "") -> str:
+        """End an OPEN business action with its terminal outcome. Returns the new lease state. ``decided_by`` is the principal id of the
+        person who decided, or the workflow's id when ``seal`` is its verified decision seal (over the open lease's id). Refused
+        (``BusinessKeyError``): an agent, an unverified person, a seal that does not verify, an outcome that is not terminal, no open
+        action under this key, and an action whose outcome is UNKNOWN (``outcome_unknown``: :meth:`reconcile_unknown` first)."""
+        from agentic_os.mission.authority import Lease   # noqa: PLC0415
+        if outcome not in RELEASING | SETTLING:
+            raise BusinessKeyError("outcome_not_terminal", outcome)
+        if not isinstance(decided_by, str) or not decided_by or is_agent_principal(decided_by):
+            raise BusinessKeyError("decider_is_agent", "an agent never decides a business action")
+        if not seal:
+            self._person(decided_by, tenant)
+        lease_id = self.open_lease(tenant, capability, digest)
+        if not lease_id:
+            if self._rows(tenant, capability, digest, (Lease.UNKNOWN.value,)):
+                raise BusinessKeyError("outcome_unknown", "it may have been applied: a person reconciles it with evidence first")
             raise BusinessKeyError("no_open_action")
-        lease_id = rows[-1]["lease_id"]
+        if seal and not (self.seal_verifier is not None and _safe(self.seal_verifier, seal, tenant, capability, digest, lease_id, outcome)):
+            raise BusinessKeyError("seal_invalid")
         executed = outcome in SETTLING
         if not self.guard.reconcile(lease_id, executed=executed):
             raise BusinessKeyError("no_open_action", "it changed state meanwhile")
@@ -167,6 +247,42 @@ class BusinessKeys:
                             resolved_at=self.clock())
         _log.info("business action resolved: tenant=%s capability=%s outcome=%s", tenant, capability, outcome)
         return Lease.SETTLED.value if executed else Lease.RELEASED.value
+
+    def reconcile_unknown(self, *, tenant: str, capability: str, digest: str, evidence_ref: str, decided_by: str) -> str:
+        """Move an action whose outcome is UNKNOWN on, by evidence: a tenant PERSON names it (``evidence_ref``: a provider reference, a
+        read-back) and the deployment's evidence verifier checks it. ``not_applied`` -> the lease is returned (``"released"``);
+        ``applied`` -> the action is open, as if the handler had answered (``"open"``), and :meth:`resolve` ends it later. Refused
+        (``BusinessKeyError``): an agent or an unverified person (a seal does not reconcile), no evidence named (``evidence_required``),
+        no evidence verifier (``evidence_unavailable``), an inconclusive or failing verifier (``evidence_inconclusive``), no unknown
+        action under this key (``no_unknown_action``)."""
+        from agentic_os.mission.authority import Lease   # noqa: PLC0415
+        self._person(decided_by, tenant)
+        if not isinstance(evidence_ref, str) or not evidence_ref.strip():
+            raise BusinessKeyError("evidence_required")
+        if self.evidence_verifier is None:
+            raise BusinessKeyError("evidence_unavailable", "no evidence verifier is installed")
+        rows = [r for r in self._rows(tenant, capability, digest, (Lease.UNKNOWN.value,))
+                if (r.get("meta") or {}).get("evidence_verdict") != APPLIED]
+        if not rows:
+            raise BusinessKeyError("no_unknown_action")
+        lease_id = rows[-1]["lease_id"]
+        try:
+            verdict = self.evidence_verifier(evidence_ref, tenant, capability, digest, lease_id)
+        except Exception:  # noqa: BLE001 - a verifier that fails shows nothing
+            verdict = None
+        verdict = verdict if type(verdict) is str else None
+        if verdict == NOT_APPLIED:
+            if not self.guard.reconcile(lease_id, executed=False):
+                raise BusinessKeyError("no_unknown_action", "it changed state meanwhile")
+            state = Lease.RELEASED.value
+        elif verdict == APPLIED:
+            state = "open"
+        else:
+            raise BusinessKeyError("evidence_inconclusive")
+        self.guard.annotate(lease_id, evidence_verdict=verdict, evidence_ref=evidence_ref, reconciled_by=decided_by,
+                            reconciled_at=self.clock())
+        _log.info("business action reconciled: tenant=%s capability=%s verdict=%s", tenant, capability, verdict)
+        return state
 
 
 def _safe(fn: Callable[..., bool], *args: Any) -> bool:
