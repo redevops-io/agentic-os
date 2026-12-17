@@ -499,6 +499,17 @@ against the same golden vectors.
   Handlers receive the gateway's governed envelope, as for any other caller.
 - **Logs.** When a handler fails on a customer's agent's call, the server log records the exception type and where it
   was raised, never its message.
+- **One business action, sent once.** A capability can declare `business_key`, the argument names that identify the
+  business action (for a claim: `order_id`, `claim_type`, `line_ids`, where a list counts as a set). The gateway then
+  reserves the action under the tenant in the durable authority ledger (`agent_gateway/business_keys.py`). The same
+  values sent again, from any agent, channel, mission or idempotency key, are refused `duplicate_action`, including after
+  a restart. The action stays open until a person of the tenant, or the owning workflow's verified decision seal,
+  resolves it:
+  - `denied`, `withdrawn` or `needs_more_evidence` returns it, so it may be submitted again;
+  - `paid` settles it for good;
+  - a handler that failed after the send leaves it unknown, and it is refused the same way until resolved.
+
+  Partial overlap between different keys is the workflow's to check.
 
 This covers delegation within **one retailer**: a grant store holds the tenant of its first ceiling. Checking and
 writing that tenant is one `BEGIN IMMEDIATE` transaction, so two threads or two processes on the same file cannot add a

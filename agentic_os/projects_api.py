@@ -2408,6 +2408,11 @@ def mount_agent_gateway(app: "FastAPI", prov: "ProjectionProvider") -> bool:
                                         roles=roles_from_file(os.environ.get("AGENT_GATEWAY_DELEGATION_ROLES_FILE", "").strip()),
                                         admin_roles=admin_roles_from_env(os.environ.get("AGENT_GATEWAY_DELEGATION_ADMIN_ROLES"))).install()
         limits["delegations"] = delegations
+    if limits.get("authority") is not None:
+        # Business keys (agent_gateway/business_keys.py) on the same durable ledger. Resolving one needs a person or seal verifier, which a
+        # deployment that declares business keys installs; without one nothing resolves it (fail closed: it stays open).
+        from agentic_os.agent_gateway.business_keys import BusinessKeys
+        limits["business_keys"] = BusinessKeys(limits["authority"])
     gateway = AgentGateway(registry=registry, authorize=_authorize, egress=PolicyEgressEngine(), audit=audit, **limits)
     verifier = _StaticVerifier()
     rest = RestGatewayAdapter(gateway, verifier)

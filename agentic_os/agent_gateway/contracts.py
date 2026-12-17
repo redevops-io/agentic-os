@@ -109,10 +109,18 @@ class CapabilityManifest:
     #: "provider-enforced" (mission/types.py): what the handler calls enforces the idempotency key durably itself, so a repeat returns the
     #: existing outcome. The gateway then lets a repeat through; for any other write it refuses one that has executed.
     idempotency: str = ""
+    #: the argument names that identify the BUSINESS action (e.g. ("order_id", "claim_type", "line_ids")): the same values from any caller,
+    #: channel or mission are one action, sent once (business_keys.py). Only on a side-effecting DIRECT capability.
+    business_key: Tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.name or " " in self.name:
             raise ValueError(f"capability name must be a non-empty token: {self.name!r}")
+        if self.business_key:
+            if not (self.side_effecting and self.kind is CapabilityKind.DIRECT):
+                raise ValueError(f"{self.name}: a business key is declared only on a side-effecting DIRECT capability")
+            if len(set(self.business_key)) != len(self.business_key) or not all(isinstance(n, str) and n for n in self.business_key):
+                raise ValueError(f"{self.name}: business_key names must be distinct, non-empty strings")
         if self.side_effecting and self.risk_tier == RiskTier.READ:
             raise ValueError(f"{self.name}: side-effecting capability cannot be RiskTier.READ")
         if not self.side_effecting and self.risk_tier != RiskTier.READ:
