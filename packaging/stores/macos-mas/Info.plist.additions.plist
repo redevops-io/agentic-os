@@ -37,6 +37,8 @@
 	                                    through NSURLSession with ATS defaults; the window loads only the app's own tauri:// pages;
 	                                    the UI opens in the user's browser through LaunchServices. The sidecar (Python) uses its
 	                                    own sockets and OpenSSL.
+	                                    If an exception is ever needed (a local https app with a self-signed
+	                                    certificate), use NSAllowsLocalNetworking, never NSAllowsArbitraryLoads.
 	    NSLocalNetworkUsageDescription  127.0.0.1 is not the local network.
 	    usage descriptions (camera, microphone, contacts, calendars, ...): nothing requests them.
 	-->

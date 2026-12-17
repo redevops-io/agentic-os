@@ -37,6 +37,7 @@
 
         <footer class="foot">
           <button id="open-apps" type="button" class="link" aria-controls="view-apps" hidden>Apps</button>
+          <button id="open-folders" type="button" class="link" aria-controls="view-folders" hidden>Folders</button>
           <button id="open-agents" type="button" class="link" aria-controls="view-agents">AI agents</button>
           <button id="open-about" type="button" class="link" aria-controls="view-about">About / Legal</button>
         </footer>
@@ -61,6 +62,18 @@
         <div id="linked-error" role="alert" hidden></div>
         <div id="linked-list" role="group" aria-label="Apps and their addresses"></div>
         <button id="linked-refresh" type="button" class="primary">Check again</button>
+      </section>
+
+      <!-- Mac App Store build only: the folders this sandboxed app may read. The launcher shows the system's folder panel, keeps
+           a bookmark of each folder and holds the access; the page sees only an id, a path and a state word per folder. -->
+      <section id="view-folders" aria-labelledby="folders-title" hidden>
+        <button id="folders-back" type="button" class="link">← Back</button>
+        <h2 id="folders-title" tabindex="-1">Folders</h2>
+        <p class="note" id="folders-note">This app can read only the folders you choose here. To use one in Projects: Data sources, Add source, Local files, enter the folder's path as shown here (or the path of a folder inside it), then Connect &amp; scan. Removing a folder takes the access away and ends the sources made from it.</p>
+        <div id="folders-status" role="status" aria-live="polite"></div>
+        <div id="folders-error" role="alert" hidden></div>
+        <button id="folders-choose" type="button" class="primary">Choose folder…</button>
+        <div id="folders-list" role="group" aria-label="Folders this app can read"></div>
       </section>
 
       <section id="view-agents" aria-labelledby="agents-title" hidden>

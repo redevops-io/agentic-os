@@ -1,7 +1,7 @@
 # Mac App Store build: Store metadata
 
 These files are used only by the Mac App Store (`.mas`) build of the desktop launcher: `packaging/macos/build-mas.sh` (assembly)
-and `packaging/macos/sign-mas.sh` (signing). No other build reads them. See `docs/release/MAC_APP_STORE.md` section 12.
+and `packaging/macos/sign-mas.sh` (signing). No other build reads them. See `docs/release/MAC_APP_STORE.md` section 13.
 
 | File | Used for | How |
 |---|---|---|
