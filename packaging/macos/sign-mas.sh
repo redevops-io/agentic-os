@@ -56,10 +56,14 @@ DIGEST_IN="$("$PY" -I "$HERE/mas_bundle.py" digest "$SRC")"
 ENT_APP="$OUT/entitlements/app.plist"; ENT_SIDE="$OUT/entitlements/sidecar.plist"
 if [ "$MODE" = real ]; then
   "$PY" -I "$HERE/mas_bundle.py" entitlements --template "$STORE/app.entitlements.plist" --out "$ENT_APP" --profile "$PROFILE" --bundle-id "$BUNDLE_ID"
-  cp "$PROFILE" "$APP/Contents/embedded.provisionprofile"
+  # written with cat, not cp: a downloaded profile carries com.apple.quarantine and macOS cp propagates it, even with -X
+  cat "$PROFILE" > "$APP/Contents/embedded.provisionprofile"
 else
   "$PY" -I "$HERE/mas_bundle.py" entitlements --template "$STORE/app.entitlements.plist" --out "$ENT_APP"
 fi
+# App Store Connect refuses a package in which any file carries com.apple.quarantine (error 91109): ditto keeps the input's
+# attributes, so clear it from every file, folder and symbolic link (-s) of the copy before signing; no attribute is not an error
+xattr -drs com.apple.quarantine "$APP" || true
 "$PY" -I "$HERE/mas_bundle.py" entitlements --template "$STORE/sidecar.entitlements.plist" --out "$ENT_SIDE"
 plutil -lint "$ENT_APP" "$ENT_SIDE" >/dev/null
 
@@ -78,6 +82,8 @@ done < "$OUT/sign-plan.txt"
 [ -n "${MAIN_IDENT:-}" ] || fail "no main executable in the signing plan"
 codesign --force --sign "$APP_ID" ${TS[@]+"${TS[@]}"} -i "$MAIN_IDENT" --entitlements "$ENT_APP" "$APP"
 echo "signed $n nested files and the bundle ($MODE)"
+QUARANTINED="$(find "$APP" -xattrname com.apple.quarantine)"
+[ -z "$QUARANTINED" ] || fail "com.apple.quarantine still set (App Store Connect error 91109) on: $QUARANTINED"
 
 PKG="$OUT/${MAS_PKG_NAME:-$(basename "$NAME" .app).pkg}"
 if [ "$MODE" = real ]; then

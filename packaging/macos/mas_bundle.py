@@ -17,7 +17,8 @@
       --app-entitlements <plist> --sidecar-entitlements <plist>] [--mode adhoc|real] [--json <out>]
       the static checks (every Mach-O signed, placed in MacOS/Frameworks, arm64, minimum OS; Info.plist Store keys; no ATS
       loosening; privacy manifest; icon; no docker strings in the launcher; Store exclusions absent from the sidecar) and, with
-      --signed, the codesign read-backs (verify --strict --deep, identifiers, entitlements per role). Exit 1 on any failure.
+      --signed, the codesign read-backs (verify --strict --deep, identifiers, entitlements per role) and no file carrying the
+      com.apple.quarantine extended attribute (App Store Connect refuses such a package, error 91109). Exit 1 on any failure.
 
 Nothing here signs, reads a keychain or needs a secret. A provisioning profile carries no secret (it is embedded in the app).
 """
@@ -49,6 +50,7 @@ SIDECAR_POSITIVE_CONTROL = "agentic_os.projects_api"
 MAS_RUNTIME_HOOK = "pyi_rth_mas_distribution"
 PRIVACY_KEYS = ("NSPrivacyTracking", "NSPrivacyTrackingDomains", "NSPrivacyCollectedDataTypes", "NSPrivacyAccessedAPITypes")
 ATS_LOOSENING = ("NSAllowsArbitraryLoads", "NSAllowsArbitraryLoadsInWebContent", "NSAllowsArbitraryLoadsForMedia")
+QUARANTINE_XATTR = "com.apple.quarantine"
 VERSION_RE = re.compile(r"^\d+(\.\d+){0,2}$")
 REASON_RE = re.compile(r"^[0-9A-F]{4}\.\d$")
 
@@ -247,6 +249,15 @@ def _identifier_of(path: Path) -> str | None:
     return m.group(1).decode() if m else None
 
 
+def quarantined(app: Path) -> list[str]:
+    """Paths below the app ("." is the app itself) of the files, folders and symbolic links that carry com.apple.quarantine.
+    One BSD find run (macOS): -xattrname reads the attribute of a symbolic link itself. Raises OSError if find cannot test it."""
+    r = subprocess.run(["/usr/bin/find", str(app), "-xattrname", QUARANTINE_XATTR], capture_output=True, text=False)
+    if r.returncode != 0:
+        raise OSError(f"find -xattrname failed: {r.stderr.decode(errors='replace').strip()}")
+    return sorted(os.path.relpath(os.fsdecode(x), app) for x in r.stdout.splitlines() if x)
+
+
 def check(app: Path, bundle_id: str, additions: Path | None = None, signed: bool = False, app_ent: Path | None = None,
           sidecar_ent: Path | None = None, mode: str = "adhoc") -> dict:
     results: list[dict] = []
@@ -346,6 +357,11 @@ def check(app: Path, bundle_id: str, additions: Path | None = None, signed: bool
         rec("codesign.identifiers", not bad_ids, bad_ids or f"{len(plan)} files carry their planned identifier")
         rec("codesign.entitlements_per_role", not bad_ent,
             bad_ent or {"main": sorted(want_app or {}), "sidecar": sorted(want_side or {}), "libraries": "none"})
+        try:
+            q = quarantined(app)
+            rec("xattr.no_quarantine", not q, q or f"no file carries {QUARANTINE_XATTR}")
+        except OSError as e:
+            rec("xattr.no_quarantine", False, str(e))
     return {"app": str(app), "mode": mode, "signed": signed, "ok": all(r["ok"] for r in results), "checks": results,
             "macho": infos}
 

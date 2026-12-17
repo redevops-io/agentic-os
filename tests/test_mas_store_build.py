@@ -355,6 +355,32 @@ def test_the_tree_digest_follows_content_and_symlinks(tmp_path):
     assert mas_bundle.tree_digest(app) != d1
 
 
+DARWIN_XATTR = pytest.mark.skipif(sys.platform != "darwin" or not Path("/usr/bin/xattr").exists() or not Path("/usr/bin/codesign").exists(),
+                                  reason="needs macOS, xattr and codesign")
+QUARANTINE = "0081;00000000;Safari;"
+
+
+def _quarantine(p: Path) -> None:
+    # -s: the attribute of a symbolic link itself, as a download or a copy can leave it
+    subprocess.run(["/usr/bin/xattr", "-s", "-w", mas_bundle.QUARANTINE_XATTR, QUARANTINE, str(p)], check=True, capture_output=True)
+
+
+@DARWIN_XATTR
+def test_the_signed_checks_flag_a_quarantined_file(tmp_path):
+    app = _fake_app(tmp_path)
+    assert mas_bundle.quarantined(app) == []
+    for p in (app / "Contents" / "Info.plist", app / "Contents" / "Resources" / "pkg"):
+        _quarantine(p)
+    (app / "Contents" / "embedded.provisionprofile").write_bytes(b"profile")
+    _quarantine(app / "Contents" / "embedded.provisionprofile")
+    assert mas_bundle.quarantined(app) == ["Contents/Info.plist", "Contents/Resources/pkg", "Contents/embedded.provisionprofile"]
+    q = _checks(app, signed=True)["xattr.no_quarantine"]
+    assert q["ok"] is False and "Contents/embedded.provisionprofile" in q["detail"], q
+    subprocess.run(["/usr/bin/xattr", "-drs", mas_bundle.QUARANTINE_XATTR, str(app)], check=True, capture_output=True)
+    assert _checks(app, signed=True)["xattr.no_quarantine"]["ok"] is True
+    assert "xattr.no_quarantine" not in _checks(app), "a check of the signed app only"
+
+
 # ---- 4. shell scripts (static) ------------------------------------------------------------------------------------------
 def _code(name: str) -> str:
     return "\n".join(l for l in (MACOS / name).read_text(encoding="utf-8").splitlines() if not l.lstrip().startswith("#"))
@@ -371,6 +397,17 @@ def test_sign_script_signs_inside_out_without_deep_or_keychain_tools():
     assert "--timestamp=none" in s
     assert 'productbuild --component "$APP" /Applications --sign "$INSTALLER_ID"' in s
     assert 'productbuild --component "$APP" /Applications "$PKG"' in s
+
+
+def test_sign_script_clears_the_quarantine_before_signing_and_refuses_it_before_packaging():
+    s = _code("sign-mas.sh")
+    # macOS cp propagates com.apple.quarantine even with -X; cat writes a new file without it
+    assert 'cat "$PROFILE" > "$APP/Contents/embedded.provisionprofile"' in s and not re.search(r'\bcp\b[^\n]*"\$PROFILE"', s)
+    strip = s.index('xattr -drs com.apple.quarantine "$APP" || true')
+    first_sign = min(m.start() for m in re.finditer(r"\bcodesign\b[^\n]*--sign", s))
+    refuse = s.index('find "$APP" -xattrname com.apple.quarantine')
+    assert s.index("ditto ") < s.index('> "$APP/Contents/embedded.provisionprofile"') < strip < first_sign
+    assert s.rindex('codesign --force --sign "$APP_ID"') < refuse < s.index("productbuild --component")
 
 
 def test_build_script_runs_the_store_flavour_in_order():
@@ -412,8 +449,7 @@ def test_sign_script_adhoc_mode_refuses_a_real_identity(tmp_path):
 
 
 # ---- 5. ad-hoc end to end (macOS) ---------------------------------------------------------------------------------------
-@DARWIN_CC
-def test_sign_script_signs_a_small_bundle_ad_hoc_and_its_checks_pass(tmp_path):
+def _small_unsigned_app(tmp_path: Path) -> tuple[Path, dict]:
     src = tmp_path / "src"
     src.mkdir()
     (src / "main.c").write_text('int main(void){return 0;}\n')
@@ -435,6 +471,12 @@ def test_sign_script_signs_a_small_bundle_ad_hoc_and_its_checks_pass(tmp_path):
     (c / "Resources" / "icon.icns").write_bytes(_icns())
     shutil.copy(STORE / "PrivacyInfo.xcprivacy", c / "Resources" / "PrivacyInfo.xcprivacy")
     mas_bundle.merge_info(app, STORE / "Info.plist.additions.plist", "1", BUNDLE_ID)
+    return app, env
+
+
+@DARWIN_CC
+def test_sign_script_signs_a_small_bundle_ad_hoc_and_its_checks_pass(tmp_path):
+    app, env = _small_unsigned_app(tmp_path)
     digest = mas_bundle.tree_digest(app)
     out = tmp_path / "out"
     r = subprocess.run(["bash", str(MACOS / "sign-mas.sh"), str(app), str(out)], env=dict(env, MAS_PYTHON=sys.executable),
@@ -449,3 +491,26 @@ def test_sign_script_signs_a_small_bundle_ad_hoc_and_its_checks_pass(tmp_path):
     assert "Status: no signature" in r.stdout
     plan = (out / "sign-plan.txt").read_text().split("\n")
     assert plan[0].startswith("library ") and plan[-2].startswith("main ")
+    assert by["xattr.no_quarantine"]["ok"]
+
+
+@DARWIN_CC
+def test_sign_script_clears_a_quarantined_input_and_packages_a_clean_app(tmp_path):
+    # the input as a download leaves it: the bundle folder, a plist, a Mach-O, a symbolic link and a resource quarantined
+    app, env = _small_unsigned_app(tmp_path)
+    c = app / "Contents"
+    marked = [app, c / "Info.plist", c / "MacOS" / "redevops-sidecar", c / "Resources" / "pkg", c / "Resources" / "PrivacyInfo.xcprivacy"]
+    for p in marked:
+        _quarantine(p)
+    before = mas_bundle.quarantined(app)
+    assert before == sorted([".", "Contents/Info.plist", "Contents/MacOS/redevops-sidecar", "Contents/Resources/PrivacyInfo.xcprivacy",
+                             "Contents/Resources/pkg"])
+    out = tmp_path / "out"
+    r = subprocess.run(["bash", str(MACOS / "sign-mas.sh"), str(app), str(out)], env=dict(env, MAS_PYTHON=sys.executable),
+                       capture_output=True, text=True, timeout=300)
+    assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
+    signed = out / app.name
+    assert mas_bundle.quarantined(signed) == []
+    by = {x["check"]: x for x in json.loads((out / "check.json").read_text())["checks"]}
+    assert by["xattr.no_quarantine"]["ok"] and by["codesign.verify_strict_deep"]["ok"], by["xattr.no_quarantine"]
+    assert mas_bundle.quarantined(app) == before, "the unsigned input is never changed"
