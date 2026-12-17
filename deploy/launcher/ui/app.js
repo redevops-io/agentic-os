@@ -94,7 +94,7 @@
   let isMas = false;
   (async () => {
     try { isMas = (await invoke("flavour")) === "mas"; } catch (e) { isMas = false; }
-    if (isMas) { $("open-apps").hidden = false; return; }
+    if (isMas) { $("open-apps").hidden = false; $("open-folders").hidden = false; return; }
     try { if (await invoke("docker_available")) { $("advanced").hidden = false; $("open-apps").hidden = false; } }
     catch (e) { /* no Docker controls */ }
   })();
@@ -243,6 +243,81 @@
   };
   $("linked-back").onclick = hideLinked;
   $("linked-refresh").onclick = checkLinked;
+
+  // ── Folders, Mac App Store build: the folders this sandboxed app may read ───────────────────
+  // folders_choose shows the system's folder panel (the launcher keeps a bookmark and holds the access), folders_list returns
+  // {id, path, state} per folder, folders_remove takes the access away. The page sends only ids; paths are shown as text.
+  const FOLDER_STATES = {
+    ok: "Readable.",
+    unavailable: "Not available: the folder was moved to the Trash, deleted, or is on a disk that is not connected. Remove it, then choose it again.",
+  };
+  const foldersSetStatus = (t) => { $("folders-status").textContent = t; };
+  const foldersShowError = (message) => {
+    const box = $("folders-error");
+    box.textContent = message;
+    box.hidden = false;
+    foldersSetStatus("");
+  };
+  const loadFolders = async () => {
+    let rows;
+    try { rows = arr(JSON.parse(await invoke("folders_list"))); }
+    catch (e) { foldersShowError("Could not load the folders: " + e); return; }
+    const list = $("folders-list");
+    list.replaceChildren();
+    for (const r of rows) {
+      const f = obj(r), id = str(f.id), path = str(f.path);
+      if (!/^[0-9a-f]{12}$/.test(id) || !path) continue;
+      const state = Object.prototype.hasOwnProperty.call(FOLDER_STATES, f.state) ? f.state : "unavailable";
+      const input = el("input", { type: "text", id: "folder-path-" + id, class: "mono", readonly: "", spellcheck: "false", "aria-label": "Path of the folder" });
+      input.value = path;
+      input.onfocus = () => input.select();
+      const remove = el("button", { type: "button", text: "Remove", "aria-label": "Remove access to " + path });
+      remove.onclick = async () => {
+        $("folders-error").hidden = true;
+        remove.disabled = true;
+        try {
+          await invoke("folders_remove", { id });
+          await loadFolders();
+          foldersSetStatus("Removed access to " + path + ".");
+          $("folders-choose").focus();
+        } catch (e) { foldersShowError("Could not remove the folder: " + e); remove.disabled = false; }
+      };
+      list.append(el("div", { class: "folder-row", role: "group", "aria-label": path },
+        input,
+        el("span", { class: "folder-state state-" + state, text: FOLDER_STATES[state] }),
+        remove));
+    }
+    if (!list.childElementCount) list.append(el("p", { class: "note", text: "No folder yet. Choose one to let Projects read it." }));
+  };
+  $("folders-choose").onclick = async () => {
+    const btn = $("folders-choose");
+    $("folders-error").hidden = true;
+    btn.disabled = true;
+    foldersSetStatus("Choose one or more folders in the window that opened…");
+    try {
+      const n = Number(await invoke("folders_choose")) || 0;
+      await loadFolders();
+      foldersSetStatus(n === 0 ? "No folder was added." : n === 1 ? "Added 1 folder." : "Added " + n + " folders.");
+    } catch (e) { foldersShowError("Could not add the folder: " + e); await loadFolders(); }
+    finally { btn.disabled = false; btn.focus(); }
+  };
+  const showFolders = () => {
+    $("view-main").hidden = true;
+    $("view-folders").hidden = false;
+    $("folders-error").hidden = true;
+    foldersSetStatus("");
+    $("folders-title").focus();
+    loadFolders();
+  };
+  const hideFolders = () => {
+    $("view-folders").hidden = true;
+    $("view-main").hidden = false;
+    $("open-folders").focus();
+  };
+  $("open-folders").onclick = showFolders;
+  $("folders-back").onclick = hideFolders;
+  // A folder can also arrive from Finder ("Open With", a drop on the Dock icon): show it when the window comes back.
+  window.addEventListener("focus", () => { if (!$("view-folders").hidden) loadFolders(); });
 
   // ── AI agents: connect, list, disconnect ───────────────────────────────────────────────
   // The sidecar's own `agent` command owns every rule (scoped, read-only by default, expiring, token only in a private file).
@@ -644,6 +719,7 @@
     else if (!$("view-about").hidden) hideAbout();
     else if (!$("view-apps").hidden) hideApps();
     else if (!$("view-linked").hidden) hideLinked();
+    else if (!$("view-folders").hidden) hideFolders();
     else if (!$("view-agents").hidden) hideAgents();
   });
 })();
