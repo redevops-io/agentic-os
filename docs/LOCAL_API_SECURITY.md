@@ -162,6 +162,43 @@ or a freshly started browser runs (review finding SR-01). Instead the launcher (
 The redirect is a top-level navigation from a `file:` page to `http:`, with the fragment as part of the target,
 which Chromium, WebKit and Gecko allow (observed in headless Chromium; see section 8 for the browsers not tried).
 
+### 4.3.1 The Mac App Store flavour: LaunchServices instead of the redirect file (SR-01 revision)
+
+The Mac App Store build of the launcher (cargo feature `mas`, `deploy/launcher/src-tauri/src/opener.rs` `launch_services`,
+`main.rs::open_ui`; `docs/release/MAC_APP_STORE.md` section 11) runs inside the App Sandbox. There the redirect file of 4.3
+would be written into the app's own container (`~/Library/Containers/<bundle id>/Data/Library/Caches/...`). The browser is
+another app: if it is sandboxed it cannot read that file, and macOS "App Data" protection may block the read or ask the user.
+So this flavour writes no file and starts no process:
+
+1. the handshake and the fresh code are unchanged (4.2, 4.4, 4.7);
+2. the URL `http://127.0.0.1:<port><base_path>/#lc=<code>` is refused unless it passes the same check as the redirect page
+   (`launch_url_ok`: it starts with `http://127.0.0.1:` and contains only `[A-Za-z0-9:/._-#=~]`);
+3. the URL goes to LaunchServices (`NSWorkspace openURL:`, called on the main thread). LaunchServices resolves the user's
+   default handler for `http` and delivers the URL to it as an Apple Event. If the browser is not running, LaunchServices
+   starts it and then delivers the event. The launcher spawns no `open` process.
+
+The default flavour (Developer ID DMG, Windows, Linux) keeps 4.3 unchanged.
+
+Security analysis of the revision (a design change to SR-01, for re-review):
+
+| Property | Redirect file (4.3, default flavour) | LaunchServices (mas flavour) |
+|---|---|---|
+| The code reaches a server or a log | No. It is in the fragment, which a browser never sends in a request or a `Referer`. | Same: the same URL with the same fragment reaches the browser. |
+| The code in a process argument list | No. The opener's argv holds a file path only. | No process is spawned. The URL reaches the browser as an Apple Event, not as a launch argument, including when LaunchServices has to start the browser (expected behaviour; the ignored test `launch_services_open_puts_the_code_in_no_argv_and_the_browser_does_not_send_it` polls every argv while it happens; not yet run, section 8). This matters on macOS: an unprivileged user can read the arguments of other users' processes with `ps` (checked on macOS 27.2). |
+| The code on disk | Yes, for at most 60 s: a 0600 file in a 0700 directory of the user. | No. |
+| Another OS user on the same Mac | Cannot read the 0600 file; sees only a path in argv. | Sees nothing: no file, no argv. |
+| Another app of the same user | Can read the file for 60 s (same-user malware is out of scope, section 2). | Can neither read nor intercept the Apple Event addressed to the browser. It could make itself the default `http` handler, but macOS asks the user to confirm a change of default browser; same-user malware stays out of scope. |
+| A "browser picker" set as default `http` handler | Receives the file path. | Receives the URL. If it relaunches a browser with the URL on a command line, the code is in that child's argv while it runs. This is the user's configuration and outside the launcher's control. The code still works once and dies after 60 s. |
+| Browser history, session restore, synced history | The landing URL with the fragment can stay in history (section 7.7); the `file:` redirect page also appears. | The same landing URL can stay in history; no `file:` entry. Synced history (for example Safari through iCloud) can copy the URL to another device. There it points at that device's loopback, and the code is dead: it works once and expires after 60 s. |
+| Browser extensions | Can read the URL before the page script removes the fragment (section 7.7). | Same. |
+| System logs | The opener's argv may be recorded by process accounting or EDR tools. | LaunchServices may log the open request. Dynamic strings in the unified log are `<private>` unless private logging is enabled by an administrator. Not checked. |
+| Lifetime and use | Single use, 60 s, at most 8 outstanding codes, a new code per click. | Unchanged. |
+
+Net effect: the revision removes the file and the argv hand-off, which were the two weak points of 4.3 on a shared machine. It
+adds no new place where a live code is exposed. The residuals that remain are the ones that 4.3 and section 7.7 already accept:
+same-user malware, extensions, and a dead code in history. They also include one that depends on the user's configuration: a
+third-party default-browser picker that relaunches with a command line.
+
 `legacy_service_warning` (launcher command, shown in the launcher window): after a start, the launcher makes a
 best-effort probe of the OLD fixed port 8787 with one unauthenticated `GET /api/projects`, bounded to 300 ms. A
 200 with a JSON body means a v0.3.2 sidecar (orphaned by the old launcher) is still serving an unauthenticated API
@@ -403,6 +440,7 @@ Folder registration on the desktop uses an authority of the sidecar's own that t
 | macOS sleep behaviour of the two-clock expiry | STATIC plus fake-clock tests (no real sleep was performed) |
 | The Windows socket option (`SO_EXCLUSIVEADDRUSE`) and Windows/WebView2/WKWebView behaviour of `sessionStorage` and the fragment | UNVERIFIED (not run) |
 | The launcher opener (4.3): no credential in any argv; redirect file 0600 in a 0700 non-symlink, owner-checked directory, random 128-bit name, deleted after 60 s / swept after 120 s / on exit; `legacy_service_warning` | OBSERVED by `cargo test` on macOS arm64 (`opener.rs`: argv carries only the path, a `ps` poller finds no code, modes, symlink refusal, injection refusal, sweep, timers, exit hook; `launch.rs`: the legacy probe) and, in a headless browser, the redirect landing with the fragment intact (security stage 3 report). The real launcher GUI was not launched |
+| The mas-flavour opener (4.3.1): the launch URL is checked by `launch_url_ok` and handed to `NSWorkspace openURL:`; no file is written and no process is started; the Docker and compose commands are not compiled in and not granted | OBSERVED for the code paths by `cargo test --features mas` and `tests/test_launcher_tauri_config.py` on macOS arm64 (the compiled capability, the handler list, the opener has no `Command` or file write). The real LaunchServices hand-off (no code in any argv while the browser starts, and the browser's request without the fragment) is the ignored test `launch_services_open_puts_the_code_in_no_argv_and_the_browser_does_not_send_it`: NOT RUN, because it opens a browser tab. The App Sandbox, the signed Store build and App Data protection prompts are UNVERIFIED (M4/M5) |
 | Open items of the opener: Firefox, real desktop Safari / WKWebView, snap- or flatpak-confined browsers (they may not be able to read a `file:` page in the user's cache directory, or may rewrite the URL), Windows (file and directory ACL inheritance of `%LOCALAPPDATA%`, `cmd /C start` with a path, WebView2) | UNVERIFIED |
 | Timing safety beyond the use of `hmac.compare_digest` over fixed-length digests | STATIC (no timing measurement) |
 

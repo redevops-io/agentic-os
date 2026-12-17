@@ -88,9 +88,16 @@
     } catch (e) { return ""; }
   };
   legacyNote().then((n) => { if (n) say(out.textContent + n); });
-  invoke("docker_available").then((ok) => {
-    if (ok) { $("advanced").hidden = false; $("open-apps").hidden = false; }
-  }).catch(() => {});
+  // The flavour decides the Apps screen. The Mac App Store build ("mas") has no Docker and no Docker commands: its Apps
+  // screen is the connected-client view (status and links of apps that run elsewhere). Any other answer, or none, is the
+  // default build, where the Docker controls appear only when Docker is actually present.
+  let isMas = false;
+  (async () => {
+    try { isMas = (await invoke("flavour")) === "mas"; } catch (e) { isMas = false; }
+    if (isMas) { $("open-apps").hidden = false; return; }
+    try { if (await invoke("docker_available")) { $("advanced").hidden = false; $("open-apps").hidden = false; } }
+    catch (e) { /* no Docker controls */ }
+  })();
 
   // ── Apps: checkable business-apps suite ───────────────────────────────────────────────
   // list_installable_apps (static metadata) and apps_status (which profiles are up) come from the
@@ -138,6 +145,7 @@
   };
 
   const showApps = () => {
+    if (isMas) { showLinked(); return; }
     disarmPurge(false);
     $("view-main").hidden = true;
     $("view-apps").hidden = false;
@@ -151,6 +159,90 @@
   };
   $("open-apps").onclick = showApps;
   $("apps-back").onclick = hideApps;
+
+  // ── Apps, Mac App Store build: the connected-client view ───────────────────────────────
+  // linked_apps_list (ids, labels, addresses), linked_apps_status (each app's own GET /health, read by the launcher) and
+  // linked_app_open (the launcher opens the address in the browser) are the launcher's Rust commands. The page never
+  // contacts an app itself and never turns an address into a link; status texts are fixed sentences from the launcher.
+  const STATES = ["up", "partial", "signin", "other", "error", "down", "unchecked"];
+  const linkedSetStatus = (t) => { $("linked-status").textContent = t; };
+  const linkedShowError = (message) => {
+    const box = $("linked-error");
+    box.textContent = message;
+    box.hidden = false;
+    linkedSetStatus("");
+  };
+  const linkedState = (id, st) => {
+    const span = $("linked-state-" + id);
+    if (!span) return;
+    const s = obj(st);
+    const state = STATES.includes(s.state) ? s.state : "unchecked";
+    span.className = "linked-state state-" + state;
+    span.textContent = str(s.text) || "Not checked.";
+  };
+  const checkLinked = async () => {
+    linkedSetStatus("Checking…");
+    $("linked-refresh").disabled = true;
+    try {
+      const res = obj(JSON.parse(await invoke("linked_apps_status")));
+      for (const id of Object.keys(res)) linkedState(id, res[id]);
+      linkedSetStatus("Checked.");
+    } catch (e) { linkedShowError("Could not check the apps: " + e); }
+    finally { $("linked-refresh").disabled = false; }
+  };
+  const loadLinked = async () => {
+    $("linked-error").hidden = true;
+    $("linked-list").replaceChildren();
+    linkedSetStatus("Loading apps…");
+    let rows;
+    try { rows = arr(JSON.parse(await invoke("linked_apps_list"))); }
+    catch (e) { linkedShowError("Could not load the apps list: " + e); return; }
+    for (const r of rows) {
+      const a = obj(r), id = str(a.id), label = str(a.label);
+      if (!/^[a-z-]{1,40}$/.test(id)) continue;
+      const input = el("input", { type: "url", id: "linked-url-" + id, maxlength: "300", autocomplete: "off", spellcheck: "false" });
+      input.value = str(a.url);
+      const save = el("button", { type: "button", text: "Save", "aria-label": "Save the address of " + label });
+      const open = el("button", { type: "button", text: "Open", "aria-label": "Open " + label + " in the browser" });
+      save.onclick = async () => {
+        $("linked-error").hidden = true;
+        save.disabled = true;
+        try {
+          input.value = await invoke("linked_apps_set_url", { id, url: input.value });
+          linkedSetStatus("Saved the address of " + label + ".");
+          await checkLinked();
+        } catch (e) { linkedShowError("Could not save the address: " + e); }
+        finally { save.disabled = false; }
+      };
+      input.onkeydown = (ev) => { if (ev.key === "Enter") save.onclick(); };
+      open.onclick = async () => {
+        $("linked-error").hidden = true;
+        try { await invoke("linked_app_open", { id }); linkedSetStatus("Opened " + label + " in your browser."); }
+        catch (e) { linkedShowError("Could not open it: " + e); }
+      };
+      $("linked-list").append(el("div", { class: "linked-row", role: "group", "aria-label": label },
+        el("label", { for: "linked-url-" + id, class: "linked-label", text: label }),
+        input,
+        el("span", { id: "linked-state-" + id, class: "linked-state state-unchecked", text: "Not checked yet." }),
+        save,
+        open));
+    }
+    linkedSetStatus("");
+    await checkLinked();
+  };
+  const showLinked = () => {
+    $("view-main").hidden = true;
+    $("view-linked").hidden = false;
+    $("linked-title").focus();
+    loadLinked();
+  };
+  const hideLinked = () => {
+    $("view-linked").hidden = true;
+    $("view-main").hidden = false;
+    $("open-apps").focus();
+  };
+  $("linked-back").onclick = hideLinked;
+  $("linked-refresh").onclick = checkLinked;
 
   // ── AI agents: connect, list, disconnect ───────────────────────────────────────────────
   // The sidecar's own `agent` command owns every rule (scoped, read-only by default, expiring, token only in a private file).
@@ -551,6 +643,7 @@
     if (!$("viewer").hidden) closeViewer();
     else if (!$("view-about").hidden) hideAbout();
     else if (!$("view-apps").hidden) hideApps();
+    else if (!$("view-linked").hidden) hideLinked();
     else if (!$("view-agents").hidden) hideAgents();
   });
 })();

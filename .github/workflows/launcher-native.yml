@@ -2,7 +2,8 @@ name: launcher-native
 
 # The native launcher (deploy/launcher/src-tauri) compiled and tested on every change that touches it, on the three desktop systems.
 # The browser tests of its page (tests/test_launcher_page_browser.py) do not qualify the Rust: this does. It runs
-#   1. `cargo test --locked`: the launcher's own unit tests, including the argument validators of the agent commands;
+#   1. `cargo test --locked`: the launcher's own unit tests, including the argument validators of the agent commands (on macOS
+#      also with `--features mas`, the Mac App Store flavour);
 #   2. the agent commands through a REAL sidecar (the source entry under CPython, from the locked environment):
 #      connect, list and disconnect, with the token file private and its value never returned to the launcher.
 # It builds no installer, signs nothing and publishes nothing; the sidecar is a stub only so that Tauri's build script finds
@@ -78,6 +79,14 @@ jobs:
         shell: bash
         working-directory: deploy/launcher/src-tauri
         run: cargo test --locked
+
+      # The Mac App Store flavour (cargo feature `mas`, macOS only): no Docker or compose command, its own capability
+      # (capabilities-mas/mas.json), the connected-client Apps view and the LaunchServices opener (docs/release/MAC_APP_STORE.md section 10).
+      - name: cargo test --locked --features mas (Mac App Store flavour)
+        if: runner.os == 'macOS'
+        shell: bash
+        working-directory: deploy/launcher/src-tauri
+        run: cargo test --locked --features mas
 
       - name: The agent commands through a real sidecar
         shell: bash
