@@ -28,9 +28,17 @@
 	-->
 
 	<!--
-	  Deliberately absent: NSAppTransportSecurity (the launcher opens sockets directly; no URLSession/WKWebView load of http),
-	  NSLocalNetworkUsageDescription (127.0.0.1 is not the local network), usage-description keys for camera, microphone,
-	  contacts, calendars (the code requests none).
+	  Deliberately absent: NSAppTransportSecurity. The launcher makes URLSession loads: the Apps view probes an https://
+	  linked app's /health through NSURLSession (src/linked_apps.rs, macos::https_get), and App Transport Security applies to
+	  those loads with its defaults (a valid certificate and modern TLS). No exception is needed for that path. Plain http
+	  never goes through URLSession: the handshake and the http:// probes use sockets of the launcher, which ATS does not
+	  cover, and the launcher accepts http:// only for this Mac and private network addresses. If an exception is ever
+	  needed (for example a local https app with a self-signed certificate), use NSAllowsLocalNetworking and never
+	  NSAllowsArbitraryLoads.
+	  Also absent: usage-description keys for camera, microphone, contacts, calendars (the code requests none).
+	  OPEN (M4): NSLocalNetworkUsageDescription. 127.0.0.1 is not the local network, but a linked-app row may point at a
+	  private network address or a .local name, and macOS 15 and later then asks the user for Local Network access. Decide
+	  whether to add the key (and its wording) when M4 wires this plist.
 	-->
 </dict>
 </plist>
