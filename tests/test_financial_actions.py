@@ -1,8 +1,8 @@
 """The kernel's financial-action contract, in CI under any connectors pin (no connectors import): the request rules, the derived key, the
 outcome mapping, receipts, the Mission Runtime disposition, the refund state location, the action ledger, the per-action lease, authority
 (approvals, supervisor capability, verified operators) and the reconcile / observe / operator paths, all driven through a double with the
-hardened adapter's refund semantics (tests/_fake_hardened_refund.py). Tests named ``test_F<n>_...`` / ``test_H<n>_...`` / ``test_M<n>_...``
-/ ``test_L<n>_...`` reproduce a review finding (review 1 F1-F11; review 2 H1-H2, M1-M4, L1-L8) and fail on the reviewed head c91d9d6f.
+hardened adapter's refund semantics (tests/_fake_hardened_refund.py). A prefix such as ``F1`` / ``H2`` / ``M4`` / ``L3`` / ``R1`` / ``S2``
+in a test name is a stable label for the failure that test pins; each test's name says what it proves.
 The same path against the REAL hardened Stripe adapter is tests/test_financial_actions_stripe.py."""
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ from tests._fake_hardened_refund import (
     ENV, ISSUER, PLAN, SUPERVISOR, Approvals, HardenedRefundDouble, MemoryPinStore, authority, bind, kernel, operator, state_file)
 
 EVID = {"kind": "provider_record", "reference": "dashboard refunds list for ch_TEST123: none"}
-OPS = operator("ops-alex")
+OPS = operator("ops-operator")
 PLAN_C, PLAN_E = "sha256:" + "c" * 64, "sha256:" + "e" * 64        # superseding plans (new digests)
 
 
@@ -122,7 +122,7 @@ BASE_IN = {"amount": 1, "currency": "usd", "charge": "ch_1"}
     ({"probe_token": "0" * 32}, "probe_token_kernel_only"),
     ({"claim_id": "c-1"}, "unknown_field"), ({"order_id": "ord_1"}, "unknown_field"),
     ({"plan_digest": "sha256:" + "c" * 64}, "plan_digest_mismatch"),
-    ({"payment_intent": "pi_1"}, "target_ambiguous"),                                   # M04 (review 1): from_inputs keeps no silent pick
+    ({"payment_intent": "pi_1"}, "target_ambiguous"),                                   # from_inputs keeps no silent pick
     ({"reason": 0}, "invalid_reason"), ({"reason": False}, "invalid_reason"), ({"reason": []}, "invalid_reason"),   # F11 / L7
     ({"supersedes": 0}, "invalid_supersedes"), ({"supersedes": False}, "invalid_supersedes"),
 ])
@@ -886,7 +886,7 @@ def test_L5_a_ledger_failure_after_the_send_gives_the_lease_back(tmp_path, monke
 
 def test_L1_a_principal_subclass_is_never_an_operator(tmp_path):
     from agentic_os.mission.principal import AuthenticatedPrincipal
-    real = operator("ops-alex")                       # a genuine signed operator: only the subclass makes it unacceptable
+    real = operator("ops-operator")                       # a genuine signed operator: only the subclass makes it unacceptable
 
     class Shifty(AuthenticatedPrincipal):
         pass
@@ -930,7 +930,7 @@ def test_MB_the_registry_never_lets_a_polar_refund_through():
 
 
 
-# ── review 3 (W-1 and LOW a/b/c) ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+# ── leases, registry default-deny, state file creation, attempt time ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 def test_W1_release_never_clears_another_steps_lease(tmp_path):
     led = FinancialActionLedger.create(str(tmp_path / "l.sqlite3"))
@@ -1068,7 +1068,7 @@ def test_LOWc_the_attempt_time_is_when_a_slow_send_finished(tmp_path):
 
 
 
-# ── final review (R-1 .. R-5, S-1, S-2, mutation gaps) and the delta notes ─────────────────────────────────────────────────────────────
+# ── which adapters the registry trusts, exact principals, re-verification leases, lease length, money names ─────────────────────────────────────────────────────────────
 
 class _Named:
     """An adapter that names itself after a provider and advertises whatever it is given; records every call."""
@@ -1134,15 +1134,17 @@ def test_S2_a_stripe_subclass_with_a_fake_probe_and_any_store_is_wrapped():
     assert res.ok is False and res.data["reason"] == "provider_not_hardened" and tp.calls == []
 
 
-def test_S2_only_the_exact_hardened_class_with_no_store_or_an_exact_sqlite_store_is_trusted(tmp_path):
+def test_S2_only_the_exact_hardened_class_with_no_store_is_left_unwrapped(tmp_path):
     if not F.hardened_stripe_available():
         pytest.skip("needs the hardened connectors release")
     from redevops_connectors.providers.stripe_refund_pins import SqlitePinStore
     from agentic_os.integrations.execution import AdapterRegistry, RefundRefusingAdapter
     unarmed, _ = _stripe_adapter()
     assert AdapterRegistry().register(unarmed).get("stripe") is unarmed                                # refuses every refund itself
-    armed, _ = _stripe_adapter(pin_store=SqlitePinStore(state_file(tmp_path)))
-    assert AdapterRegistry().register(armed).get("stripe") is armed
+    armed, tp = _stripe_adapter(pin_store=SqlitePinStore(state_file(tmp_path)))
+    got = AdapterRegistry().register(armed).get("stripe")                                              # armed: it could refund on its own
+    assert isinstance(got, RefundRefusingAdapter)
+    assert got.execute("billing.refund.execute", {}, ENV).data["reason"] == "provider_not_hardened" and tp.calls == []
     from redevops_connectors.providers import StripeAdapter
 
     class Sub(StripeAdapter):                                          # the real class's behaviour, but not the real class
@@ -1234,9 +1236,51 @@ def test_R5_an_unknown_provider_is_wrapped_by_its_capabilities_not_its_name():
     assert AdapterRegistry().register(without).get("refundly") is without
 
 
+@pytest.mark.parametrize("cap", [
+    "Billing.Refund.Void",                                             # other case
+    " billing.refund.void", "billing.refund.void\t",                   # surrounding whitespace
+    "bil​ling.refund.void", "⁠payments.refund.create",       # zero-width / word-joiner format characters
+    "billing‍.credit_note.create",
+    "ｂｉｌｌｉｎｇ．ｒｅｆｕｎｄ．ｖｏｉｄ",  # fullwidth
+    "bіlling.refund.void",                                        # a Cyrillic lookalike letter (not ASCII)
+])
+def test_a_money_name_in_another_spelling_is_still_money(cap):
+    from agentic_os.integrations.execution import AdapterRegistry, RefundRefusingAdapter
+    ad = _Named("ledgerco", _caps((cap, True), ("crm.note.add", True)))
+    got = AdapterRegistry().register(ad).get("ledgerco")
+    assert isinstance(got, RefundRefusingAdapter) and [c.name for c in got.capabilities()] == ["crm.note.add"]
+    res = got.execute(cap, {"amount": 1}, ENV)
+    assert res.ok is False and res.data["reason"] == "provider_not_hardened" and ad.calls == []
+    assert got.execute("crm.note.add", {}, ENV).ok and ad.calls == ["crm.note.add"]
+
+
+def test_only_a_name_already_in_its_plain_form_can_be_money_free():
+    from agentic_os.integrations.execution import _is_money_capability, _normalised_capability_name
+    assert _normalised_capability_name(" Bil​ling．Refund.VOID\n") == "billing.refund.void"
+    assert _is_money_capability("crm.note.add") is False and _is_money_capability("") is False
+    for odd in ("Crm.Note.Add", "crm.note.add ", "crm.note​.add", "ｃrm.note.add", "crm.nоte.add"):
+        assert _is_money_capability(odd) is True                       # not in its plain form: treated as money whatever it says
+
+
+def test_the_kernel_looks_through_only_the_exact_registry_wrapper(tmp_path):
+    from agentic_os.integrations.execution import RefundRefusingAdapter
+
+    class Lookalike(RefundRefusingAdapter):                            # a subclass is not the registry's wrapper
+        pass
+    inner = HardenedRefundDouble("stripe")
+    assert F._refund_adapter_for(RefundRefusingAdapter(inner)) is inner
+    look = Lookalike(inner)
+    assert F._refund_adapter_for(look) is look
+    path, appr = state_file(tmp_path), Approvals()
+    led = bind(inner, path)
+    fa = FinancialActions(look, ledger=led, approvals=appr.verifier(), authority=authority(), retry_min_age_s=0.0, operator_min_age_s=0.0)
+    rc = run(fa, appr, req())
+    assert rc.outcome is FinancialOutcome.NOT_APPLIED and rc.reason.startswith("refund_") and inner.posts == []
+
+
 def test_R2_roles_that_change_between_reads_never_make_an_operator(tmp_path):
     import dataclasses
-    approver = operator("ann", roles=("approver",))                    # genuinely signed, but not an operator
+    approver = operator("approver-2", roles=("approver",))                    # genuinely signed, but not an operator
 
     class Flip:
         def __init__(self):
@@ -1605,10 +1649,10 @@ def test_F3_one_approval_ref_is_unique_in_the_ledger_schema(tmp_path):
 
 # ── F3 / H2: authority ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
 @pytest.mark.parametrize("who", [
-    "supervisor", Trigger("supervisor", "x"), SupervisorCapability(), Trigger("operator", "ops-alex"),
-    operator("ops-alex", issuer=__import__("agentic_os.mission.principal", fromlist=["PrincipalIssuer"]).PrincipalIssuer("elsewhere")),
-    operator("ops-alex", method="control-token"),                       # a bearer token is never a person
-    operator("ops-alex", roles=("requester",)), operator("ops-alex", roles=()),
+    "supervisor", Trigger("supervisor", "x"), SupervisorCapability(), Trigger("operator", "ops-operator"),
+    operator("ops-operator", issuer=__import__("agentic_os.mission.principal", fromlist=["PrincipalIssuer"]).PrincipalIssuer("elsewhere")),
+    operator("ops-operator", method="control-token"),                       # a bearer token is never a person
+    operator("ops-operator", roles=("requester",)), operator("ops-operator", roles=()),
     None,
 ])
 def test_F3_H2_only_the_supervisor_capability_or_a_verified_operator_person_may_act(tmp_path, who):
@@ -1637,14 +1681,14 @@ def test_F3_H2_there_is_no_default_trigger_and_no_default_authority(tmp_path):
     with pytest.raises(FinancialActionRefused):                             # the supervisor may not resolve by hand
         fa.resolve_by_operator(rc, outcome=FinancialOutcome.NOT_APPLIED, trigger=SUPERVISOR, evidence=EVID)
     ad.default = "applied"
-    assert fa.reconcile(rc, ENV, trigger=operator("ops-alex")).outcome is FinancialOutcome.APPLIED
+    assert fa.reconcile(rc, ENV, trigger=operator("ops-operator")).outcome is FinancialOutcome.APPLIED
 
 
 def test_F3_the_operator_recorded_is_the_verified_principal(tmp_path):
     ad, fa, appr, _ = setup(tmp_path, outcome="drop_before")
     rc = run(fa, appr, req())
     done = fa.resolve_by_operator(rc, outcome=FinancialOutcome.NOT_APPLIED, trigger=OPS, evidence=EVID)
-    assert done.resolution["actor"] == "ops-alex" and done.resolution["principal"]["method"] == "projects-sign-in"
+    assert done.resolution["actor"] == "ops-operator" and done.resolution["principal"]["method"] == "projects-sign-in"
     assert "proof" not in done.resolution["principal"]
 
 
@@ -1708,9 +1752,9 @@ def test_F3_an_expired_or_unbounded_approval_never_pays(tmp_path, over, reason):
 
 def test_F3_an_approval_without_validity_is_refused():
     with pytest.raises(FinancialActionRefused) as e:
-        F.check_approval_validity(F.ApprovalGrant("approval-0001", PLAN, "m", "stripe:charge:ch_1", "usd", "jane", amount=1), 1000.0)
+        F.check_approval_validity(F.ApprovalGrant("approval-0001", PLAN, "m", "stripe:charge:ch_1", "usd", "approver-1", amount=1), 1000.0)
     assert e.value.reason == "approval_validity_missing"
-    assert F.check_approval_validity(F.ApprovalGrant("a", PLAN, "m", "stripe:charge:ch_1", "usd", "jane", amount=1, issued_at=1000.0,
+    assert F.check_approval_validity(F.ApprovalGrant("a", PLAN, "m", "stripe:charge:ch_1", "usd", "approver-1", amount=1, issued_at=1000.0,
                                                      expires_at=1000.0 + 30 * DAY), 1000.0 + 30 * DAY - 1) == 1000.0 + 30 * DAY
 
 

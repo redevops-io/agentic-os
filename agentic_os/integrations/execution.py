@@ -83,24 +83,43 @@ class _RefusedResult:
 MONEY_CAPABILITY_PREFIXES = ("billing.refund.", "billing.credit_note.", "payments.refund.")
 
 
+def _normalised_capability_name(name: str) -> str:
+    """``name`` in its plain form: NFKC (fullwidth and other compatibility forms folded), format characters such as zero-width ones
+    dropped, surrounding whitespace stripped, case folded."""
+    import unicodedata  # noqa: PLC0415
+    text = unicodedata.normalize("NFKC", name)
+    text = "".join(ch for ch in text if unicodedata.category(ch) != "Cf")
+    return unicodedata.normalize("NFKC", text.strip().casefold())
+
+
 def _is_money_capability(capability: Any) -> bool:
+    """Does ``capability`` (a name or a capability object) move money? A name is compared in its plain form, and a name that is not
+    already in its plain form (other case, surrounding whitespace, zero-width or fullwidth characters, anything outside ASCII) counts as
+    money whatever it says."""
     from .financial import FINANCIAL_CAPABILITIES, KERNEL_ONLY_CAPABILITIES  # noqa: PLC0415
     if not isinstance(capability, str) and (getattr(capability, "money", False) is True or getattr(capability, "moves_money", False) is True):
         return True
     name = capability if isinstance(capability, str) else getattr(capability, "name", "")
-    name = name if isinstance(name, str) else ""
-    return name.startswith(MONEY_CAPABILITY_PREFIXES) or name in FINANCIAL_CAPABILITIES or name in KERNEL_ONLY_CAPABILITIES
+    if not isinstance(name, str):
+        return False
+    name = str.__getitem__(name, slice(None))           # an exact str copy: a str subclass's own methods take no part below
+    plain = _normalised_capability_name(name)
+    if plain != name or not plain.isascii():
+        return True
+    return plain.startswith(MONEY_CAPABILITY_PREFIXES) or plain in FINANCIAL_CAPABILITIES or plain in KERNEL_ONLY_CAPABILITIES
 
 
 def _is_hardened_refund_adapter(adapter: Any) -> bool:
     """Is ``adapter`` really the hardened Stripe refund adapter, not one that names itself ``stripe`` or declares the right capabilities?
     It must be EXACTLY the connectors ``StripeAdapter`` class (by identity, no subclass) from the hardened release (its pin store module
-    importable), offer the hardened execute (a write) and the read-only ``billing.refund.probe``, and hold either no pin store (the
-    hardened adapter then refuses every refund itself, ``pin_store_required``) or exactly a connectors ``SqlitePinStore``."""
-    from .financial import REFUND_CAPABILITY, REFUND_PROBE_CAPABILITY, _adapter_pin_store  # noqa: PLC0415
+    importable), offer the hardened execute (a write) and the read-only ``billing.refund.probe``, and hold NO pin store (it then refuses
+    every refund itself, ``pin_store_required``). An adapter armed with any pin store is wrapped: a refund through the registry would
+    otherwise reach Stripe with no ledger, approval or plan. The kernel still uses an armed adapter inside the wrapper
+    (:func:`.financial._refund_adapter_for`)."""
+    from .financial import REFUND_CAPABILITY, REFUND_PROBE_CAPABILITY  # noqa: PLC0415
     try:
         from redevops_connectors.providers import StripeAdapter  # noqa: PLC0415
-        from redevops_connectors.providers.stripe_refund_pins import SqlitePinStore  # noqa: PLC0415
+        from redevops_connectors.providers import stripe_refund_pins  # noqa: F401, PLC0415 - present only in the hardened release
     except ImportError:                     # the locked older release: no hardened Stripe adapter exists
         return False
     if type(adapter) is not StripeAdapter:
@@ -112,8 +131,7 @@ def _is_hardened_refund_adapter(adapter: Any) -> bool:
     ex, pr = caps.get(REFUND_CAPABILITY), caps.get(REFUND_PROBE_CAPABILITY)
     if ex is None or getattr(ex, "write", False) is not True or pr is None or getattr(pr, "write", True) is not False:
         return False
-    store = _adapter_pin_store(adapter)
-    return store is None or type(store) is SqlitePinStore
+    return getattr(adapter, "_pins", None) is None and getattr(adapter, "pin_store", None) is None
 
 
 def _needs_refund_wrapper(adapter: Any) -> bool:

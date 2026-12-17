@@ -199,7 +199,7 @@ class Approvals:
         self.issued_at, self.valid_s = issued_at, valid_s
 
     def approve(self, approval_ref: str, *, mission_id: str, plan_digest: str = PLAN, charge: str = "ch_TEST123", amount: Optional[int] = 400,
-                full_refund: bool = False, currency: str = "usd", approver: str = "approver-jane", decision: str = "approved",
+                full_refund: bool = False, currency: str = "usd", approver: str = "approver-1", decision: str = "approved",
                 action_id: str = "", issued_at: Optional[float] = None, expires_at: Optional[float] = None) -> str:
         issued = issued_at if issued_at is not None else (self.issued_at if self.issued_at is not None else time.time() - 60)
         self.records[approval_ref] = {"decision": decision, "approval_ref": approval_ref, "plan_digest": plan_digest, "mission_id": mission_id,
@@ -208,7 +208,7 @@ class Approvals:
                                       "issued_at": issued, "expires_at": expires_at if expires_at is not None else issued + self.valid_s}
         return approval_ref
 
-    def for_request(self, req: F.RefundRequest, *, approver: str = "approver-jane") -> str:
+    def for_request(self, req: F.RefundRequest, *, approver: str = "approver-1") -> str:
         return self.approve(req.approval_ref, mission_id=req.mission_id, plan_digest=req.plan_digest, charge=req.target_id,
                             amount=req.amount, full_refund=req.full_refund, currency=req.currency, approver=approver)
 
@@ -220,7 +220,7 @@ ISSUER = PrincipalIssuer("test-sign-in")
 SUPERVISOR = F.SupervisorCapability()
 
 
-def operator(actor: str = "ops-alex", *, roles=("refund_operator",), method: str = "projects-sign-in", issuer: PrincipalIssuer = ISSUER):
+def operator(actor: str = "ops-operator", *, roles=("refund_operator",), method: str = "projects-sign-in", issuer: PrincipalIssuer = ISSUER):
     return issuer.issue(Principal(id=actor, kind="user", roles=tuple(roles)), method=method)
 
 

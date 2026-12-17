@@ -2,8 +2,8 @@
 
 Scope: Stripe refunds requested by the Integration-Plane test mission (:mod:`.execution`), the acceptance harness (:mod:`.acceptance`)
 and the retail claims workflow go through THIS module; none of those calls the Stripe refund capability directly. Other money paths in the
-repository do not go through it yet (for example the billing app's Lago refund credit notes). The contract this implements is
-``CONTRACT_financial_actions.md`` (v3.2); its rules, in short:
+repository do not go through it yet (for example the billing app's Lago refund credit notes). Its rules,
+in short:
 
 * **Request.** :class:`RefundRequest` is built by the kernel. The idempotency key is DERIVED from ``(mission_id, action_id)`` (the same
   formula as the hardened connectors ``StripeAdapter`` and any other implementation sharing the store), never supplied. The amount is explicit (integer minor
@@ -122,7 +122,7 @@ def refund_idempotency_key(mission_id: str, action_id: str) -> str:
 
 
 class FinancialActionRefused(ValueError):
-    """The kernel refused before any provider call. ``reason`` is a machine-readable code (see the contract)."""
+    """The kernel refused before any provider call. ``reason`` is a machine-readable code."""
 
     def __init__(self, reason: str, detail: str) -> None:
         super().__init__(f"{reason}: {detail}")
@@ -398,7 +398,7 @@ WAIT_REASONS = frozenset({"target_has_unresolved_action", "action_busy"})
 
 
 def mission_disposition(receipt: FinancialReceipt) -> Dict[str, Any]:
-    """How Mission Runtime records this receipt (contract section 5), in the runtime's own values (``MissionState`` / ``Lease``). Pure:
+    """How Mission Runtime records this receipt, in the runtime's own values (``MissionState`` / ``Lease``). Pure:
     the runtime's operator dispatch applies it. An APPLIED refund whose read-back did not verify is held for reconciliation (kind
     ``verify``), not settled."""
     o = receipt.outcome
@@ -1068,7 +1068,7 @@ def check_grant(request: RefundRequest, grant: Any) -> ApprovalGrant:
     return grant
 
 
-#: the longest an approved refund decision stays valid (the owner's rule: a sealed refund decision is valid for 30 days, bounded by the policy
+#: the longest an approved refund decision stays valid (a sealed refund decision is valid for 30 days, bounded by the policy
 #: window; the verifier returns the decision's own ``expires_at``, which may be earlier)
 MAX_APPROVAL_VALIDITY_S = 30 * 24 * 3600.0
 #: tolerated clock difference between the approval issuer and this host when checking ``issued_at``
@@ -1504,7 +1504,7 @@ class FinancialActions:
         return self._still(key, cur, f"probe_{verdict}" if isinstance(verdict, str) else "probe_inconclusive", owner)
 
     def reconcile(self, receipt: Any, envelope: Optional[object], *, trigger: Any) -> FinancialReceipt:
-        """Probe-then-retry for an UNKNOWN action (contract section 3); a PENDING one is only observed. Decided from the ledger row, under the
+        """Probe-then-retry for an UNKNOWN action; a PENDING one is only observed. Decided from the ledger row, under the
         action's lease (a second reconciler or an operator is refused ``action_busy`` meanwhile). One adapter instance, one call."""
         t, row, req, owner = self._begin(receipt, trigger)
         if row["terminal"]:

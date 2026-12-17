@@ -5,7 +5,7 @@ network beyond 127.0.0.1.
 Skipped (loudly) when the installed redevops-connectors predates the hardened refund path. The kernel's pin is still v0.1.2 until the
 release that contains #32 is tagged, so CI runs this file in its own job against the pinned connectors commit
 (.github/workflows/financial-actions-real-adapter.yml); the kernel's guards also run connector-free in tests/test_financial_actions.py.
-Tests named ``test_F<n>_...`` / ``test_M<n>_...`` reproduce a review finding against the real adapter.
+A prefix such as ``F1`` / ``M46`` in a test name is a stable label for the failure that test pins against the real adapter.
 """
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ from agentic_os.integrations.live import _stripe_builder  # noqa: E402
 from tests._fake_hardened_refund import ENV, PLAN, SUPERVISOR, Approvals, authority, operator  # noqa: E402
 from tests._loopback_stripe import LoopbackStripe, LoopbackTransport, fake_resolver  # noqa: E402
 
-OPS = operator("ops-alex")
+OPS = operator("ops-operator")
 PLAN_C, PLAN_E = "sha256:" + "c" * 64, "sha256:" + "e" * 64        # superseding plans (new digests)
 EVID = {"kind": "provider_record", "reference": "dashboard refunds list for ch_TEST123, none"}
 
@@ -369,6 +369,31 @@ def test_two_armed_twins_share_one_store_and_tokens_stay_per_instance(stripe, st
     assert f1.reconcile(rc, ENV, trigger=SUPERVISOR).outcome is FinancialOutcome.APPLIED and len(_refunds(stripe)) == 1
 
 
+def test_an_armed_adapter_in_the_registry_is_wrapped_and_the_kernel_still_refunds_through_it(stripe, store_path, appr):
+    from agentic_os.integrations.execution import AdapterRegistry, RefundRefusingAdapter
+    got = AdapterRegistry().register(_adapter(stripe, store_path)).get("stripe")       # exact class, armed with the shared store
+    assert isinstance(got, RefundRefusingAdapter)
+    res = got.execute("billing.refund.execute", _req().to_adapter_request(), ENV)       # a raw refund: no ledger, approval or plan
+    assert res.ok is False and res.data["reason"] == "provider_not_hardened"
+    assert stripe.state.posts() == [] and stripe.state.requests == []
+    fa, _ = _fa(stripe, store_path, appr, adapter=got)                                # the kernel uses the armed adapter inside
+    assert run(fa, appr, _req()).outcome is FinancialOutcome.APPLIED
+    assert len(stripe.state.posts()) == 1 and len(_refunds(stripe)) == 1
+
+
+def test_an_adapter_on_a_subclass_of_the_durable_store_is_wrapped_and_refused_by_the_kernel(stripe, store_path, appr):
+    from agentic_os.integrations.execution import AdapterRegistry, RefundRefusingAdapter
+
+    class Lookalike(SqlitePinStore):                                   # same file, same behaviour, not the registered class
+        pass
+    ad = _adapter(stripe, store_path, pins=Lookalike(store_path))
+    got = AdapterRegistry().register(ad).get("stripe")
+    assert isinstance(got, RefundRefusingAdapter)
+    assert got.execute("billing.refund.execute", _req().to_adapter_request(), ENV).data["reason"] == "provider_not_hardened"
+    fa, _ = _fa(stripe, store_path, appr, adapter=ad)
+    assert run(fa, appr, _req()).reason == "refund_pin_store_mismatch" and stripe.state.requests == []
+
+
 def test_live_builder_without_a_location_builds_an_adapter_that_refuses_refunds(stripe, appr):
     ad = _stripe_builder(StripeAdapter, LoopbackTransport(stripe.port), fake_resolver(), lambda p: f"{p}:token", env={})()
     res = ad.execute("billing.refund.execute", _req().to_adapter_request(), ENV)
@@ -444,7 +469,7 @@ def test_F3_only_the_supervisor_capability_or_a_verified_operator_may_reconcile_
     stripe.state.script = ["drop_before"]
     rc = run(fa, appr, _req())
     n = len(stripe.state.requests)
-    for t in ("supervisor", F.Trigger("operator", "ops-alex"), F.SupervisorCapability(), operator("ops-alex", roles=())):
+    for t in ("supervisor", F.Trigger("operator", "ops-operator"), F.SupervisorCapability(), operator("ops-operator", roles=())):
         with pytest.raises(FinancialActionRefused) as e:
             fa.reconcile(rc, ENV, trigger=t)
         assert e.value.reason == "trigger_not_permitted"
@@ -463,7 +488,7 @@ def test_operator_not_applied_needs_an_absent_probe_and_evidence_and_closes_the_
     with pytest.raises(FinancialActionRefused):
         fa.resolve_by_operator(rc, outcome=FinancialOutcome.NOT_APPLIED, trigger=OPS, evidence={"kind": "screenshot", "reference": "img-1234"})
     done = fa.resolve_by_operator(rc, outcome=FinancialOutcome.NOT_APPLIED, trigger=OPS, evidence=EVID)
-    assert done.outcome is FinancialOutcome.NOT_APPLIED and done.resolved_by == "operator" and done.resolution["actor"] == "ops-alex"
+    assert done.outcome is FinancialOutcome.NOT_APPLIED and done.resolved_by == "operator" and done.resolution["actor"] == "ops-operator"
     n = len(stripe.state.requests)
     assert fa.execute(_req(), ENV).outcome is FinancialOutcome.NOT_APPLIED and len(stripe.state.requests) == n
     assert fa.reconcile(done, ENV, trigger=SUPERVISOR).outcome is FinancialOutcome.NOT_APPLIED and len(stripe.state.requests) == n
@@ -493,7 +518,7 @@ def test_M48_operator_applied_needs_a_get_verified_refund_of_this_action(stripe,
     assert len(stripe.state.posts()) == 1
 
 
-# ── the shared pin-record layout (contract v3, section 4b) ─────────────────────────────────────────────────────────────────────────
+# ── the shared pin-record layout ─────────────────────────────────────────────────────────────────────────
 PIN_FIELDS = {"sent_at", "sig_hash", "charge_id", "reason", "attempt", "target_kind", "target_id", "amount"}
 COMPLETED_FIELDS = {"state", "sig_hash", "charge_id", "refund_id", "refund_status", "sent_at", "reason", "fields"}
 
