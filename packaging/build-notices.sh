@@ -19,7 +19,9 @@ EXE=""; if [ "$OS" = windows ]; then EXE=".exe"; fi
 # 1. pass-1 SBOM from the built sidecar (needs PyInstaller to read the archive: hash-locked tool venv)
 uv venv --python "$PYTHON_VERSION" "$TMP/tools" >/dev/null; TPY="$(venv_py "$TMP/tools")"
 uv pip install --python "$TPY" --require-hashes --no-deps -r "$LOCKS/build-tools-$OS.lock" >/dev/null
-"$TPY" -I "$PK/sbom/generate_sbom.py" --sidecar "$DIST/redevops-sidecar$EXE" --wheelhouse "$WH" --inventory-json "$DIST/inventory-env.json" \
+# SIDECAR_LAYOUT=onedir (Mac App Store build): the COLLECT directory is the archive (packaging/sbom/archive.py OnedirArchive)
+SIDECAR_IN="$DIST/redevops-sidecar$EXE"; [ "${SIDECAR_LAYOUT:-onefile}" = onedir ] && SIDECAR_IN="$DIST/onedir/redevops-sidecar"
+"$TPY" -I "$PK/sbom/generate_sbom.py" --sidecar "$SIDECAR_IN" --wheelhouse "$WH" --inventory-json "$DIST/inventory-env.json" \
     --build-manifest "$DIST/build-manifest.json" --git-pins "$PK/git-pins.json" \
     --cargo-manifest "$ROOT/deploy/launcher/src-tauri/Cargo.toml" --cargo-lock "$ROOT/deploy/launcher/src-tauri/Cargo.lock" \
     --cargo-target "$TRIPLE" --tauri-conf "$ROOT/deploy/launcher/src-tauri/tauri.conf.json" --out "$DIST/sbom-pass1"

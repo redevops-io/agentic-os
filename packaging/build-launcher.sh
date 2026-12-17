@@ -67,6 +67,14 @@ fi
 cd "$ROOT/deploy/launcher"
 BUNDLES=()
 [ -n "${LAUNCHER_BUNDLES:-}" ] && BUNDLES=(--bundles "$LAUNCHER_BUNDLES")
+# LAUNCHER_CONFIG: a tauri config overlay merged over tauri.conf.json, e.g. src-tauri/tauri.mas.conf.json for the Mac App Store build
+# (packaging/macos/build-mas.sh). That build is changed after the bundler (embed step, Store metadata) and signed by
+# packaging/macos/sign-mas.sh, so it is never combined with the bundler's ad-hoc seal.
+if [ -n "${LAUNCHER_CONFIG:-}" ]; then
+  [ -f "$LAUNCHER_CONFIG" ] || { echo "ERROR: LAUNCHER_CONFIG $LAUNCHER_CONFIG does not exist"; exit 1; }
+  [ "${LAUNCHER_ADHOC_SIGN:-0}" != 1 ] || { echo "ERROR: LAUNCHER_CONFIG and LAUNCHER_ADHOC_SIGN=1 do not go together"; exit 1; }
+  BUNDLES+=(--config "$LAUNCHER_CONFIG")
+fi
 if [ "${LAUNCHER_ADHOC_SIGN:-0}" = 1 ]; then
   [ "$OS" = macos ] || { echo "ERROR: LAUNCHER_ADHOC_SIGN=1 is for macOS only"; exit 1; }
   # never next to a real signing identity: the ad-hoc seal must not be confused with (or replaced by) a release signature

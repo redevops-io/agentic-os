@@ -22,6 +22,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from agentic_os.distribution import builtin_endpoint
 from agentic_os.overlays import Principal
 
 from .approval_bridge import ExternalApprovalBridge
@@ -29,6 +30,9 @@ from .contracts import AgentIdentity, AgentPermissionScope, AgentTaskRequest
 from .fake_adapter import FakeExternalAgentAdapter
 from .operator import ExternalAgentOperator
 from .projections import external_action_view
+
+#: the live demo deployment read when no target is named; the Mac App Store build has none (the user names the target)
+DEMO_INSPECTION_TARGET = "https://sentinel.redevops.io"
 
 SENTINEL_READ_ENDPOINTS: Tuple[str, ...] = (
     "/health", "/api/activity", "/api/backups/status", "/api/network/review")
@@ -199,13 +203,20 @@ def build_remediation_request(finding: DeploymentFinding, *, principal: Principa
         project_id=project_id, mission_id=mission_id, idempotency_key=f"remediate-{finding.evidence_ref}")
 
 
-def demo_inspection_mission(base_url: str = "https://sentinel.redevops.io", *,
+def demo_inspection_mission(base_url: Optional[str] = None, *,
                             fetch: Optional[Callable[[str, str], Optional[dict]]] = None,
                             project_id: str = "proj:redevops-demo",
                             mission_id: str = "mission:inspect-deployments", govern: bool = True) -> dict:
     """End-to-end demo: inspect the LIVE deployment (read-only) → govern a remediation of the top finding
     → project it for Projects/Sidekick. The remediation runs through a fake adapter (never touches live
-    infra) but exercises the real approval → Decision → operator → receipt → verification path."""
+    infra) but exercises the real approval → Decision → operator → receipt → verification path.
+
+    ``base_url`` None reads :data:`DEMO_INSPECTION_TARGET`, except in the Mac App Store build, which has no built-in
+    target and refuses (ValueError): there the target is always the one the user names."""
+    if base_url is None:
+        base_url = builtin_endpoint(DEMO_INSPECTION_TARGET)
+        if not base_url:
+            raise ValueError("no inspection target: this build has no built-in deployment to inspect; name one")
     report = run_inspection(base_url, fetch=fetch)
     result: dict = {"inspection": report.view(), "governed_action": None}
 
