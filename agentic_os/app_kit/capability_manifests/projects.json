@@ -1,6 +1,6 @@
 {
  "app": "projects",
- "digest": "sha256:ed7721eeb9760e26018ef9cecb8acc8c3c4fdc3211453d5210f209156d9ca304",
+ "digest": "sha256:49eb29bad4c0163b64f227a23cd5b526890bb14c5f01c07e7df2e20bf17220b0",
  "operations": [
   {
    "action": "read",
@@ -465,6 +465,29 @@
    "http": [
     {
      "method": "POST",
+     "path": "/api/apps/{provider}/check"
+    }
+   ],
+   "id": "projects.check_app",
+   "route_access": [
+    "authority_required"
+   ],
+   "typed": false
+  },
+  {
+   "action": "write",
+   "action_source": "route_policy",
+   "declared_by": [
+    "route_policy"
+   ],
+   "external_access": {
+    "gateway": false,
+    "reason": "not registered in the Governed Agent Gateway"
+   },
+   "gateway_candidate": false,
+   "http": [
+    {
+     "method": "POST",
      "path": "/api/sources/confirm"
     }
    ],
@@ -517,6 +540,29 @@
    "id": "projects.connect_app_start",
    "route_access": [
     "human_only"
+   ],
+   "typed": false
+  },
+  {
+   "action": "write",
+   "action_source": "route_policy",
+   "declared_by": [
+    "route_policy"
+   ],
+   "external_access": {
+    "gateway": false,
+    "reason": "not registered in the Governed Agent Gateway"
+   },
+   "gateway_candidate": false,
+   "http": [
+    {
+     "method": "POST",
+     "path": "/api/apps/{provider}/disconnect"
+    }
+   ],
+   "id": "projects.disconnect_app",
+   "route_access": [
+    "authority_required"
    ],
    "typed": false
   },
@@ -1313,6 +1359,11 @@
   {
    "gate": "projects_sign_in",
    "method": "GET",
+   "path": "/api/apps/connect-info"
+  },
+  {
+   "gate": "projects_sign_in",
+   "method": "GET",
    "path": "/api/apps/connect/callback"
   },
   {
@@ -1495,6 +1546,17 @@
   {
    "gate": "route_policy",
    "method": "POST",
+   "path": "/api/apps/{provider}/check",
+   "write_policy": {
+    "access": "authority_required",
+    "agent_actions": [],
+    "capability": "projects.check_app",
+    "permission": "projects:write"
+   }
+  },
+  {
+   "gate": "route_policy",
+   "method": "POST",
    "path": "/api/apps/{provider}/connect",
    "write_policy": {
     "access": "human_only",
@@ -1511,6 +1573,17 @@
     "access": "human_only",
     "agent_actions": [],
     "capability": "projects.connect_app_start",
+    "permission": "projects:write"
+   }
+  },
+  {
+   "gate": "route_policy",
+   "method": "POST",
+   "path": "/api/apps/{provider}/disconnect",
+   "write_policy": {
+    "access": "authority_required",
+    "agent_actions": [],
+    "capability": "projects.disconnect_app",
     "permission": "projects:write"
    }
   },
@@ -1750,14 +1823,14 @@
  "status": "incomplete",
  "summary": {
   "gateway_candidates": 0,
-  "operations": 72,
+  "operations": 74,
   "reachable_by_external_agents": 46,
-  "routes": 65,
+  "routes": 68,
   "routes_without_a_gate_decision": 0,
   "typed": 0,
   "ui_calls": 0,
   "ui_calls_not_matched": 0,
-  "writes_or_deletes": 36
+  "writes_or_deletes": 38
  },
  "ui_calls": []
 }

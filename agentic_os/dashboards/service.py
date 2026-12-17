@@ -20,7 +20,7 @@ from .builders import business, economics, ops, qa
 from .builders.self_improvement import self_improvement
 from .config import DashboardsConfig, config_from_env
 from .contracts import NOT_CONNECTED, UNAUTHORIZED, Dashboard, Drill, Filters, Record
-from .sources import SOURCE_META, Context, SourceCache
+from .sources import SOURCE_META, Context, SourceCache, desktop_need
 from .store import DAY, DashboardStore, open_store
 
 MAX_DRILL = 200
@@ -122,6 +122,18 @@ class DashboardService:
         self._memo_lock = __import__("threading").Lock()
         self._rebuilding: set = set()
 
+    def attach_connections(self, connections: Any) -> None:
+        """Read the business applications the person connects in the desktop app (agentic_os/app_connections.py). A change of a
+        connection forgets what was read from that application, so the next page shows the new state."""
+        from agentic_os.app_connections import DASHBOARD_SOURCES  # noqa: PLC0415
+        self.ctx.app_connections = connections
+
+        def changed(app: str) -> None:
+            self.cache.forget([sid for sid, a in DASHBOARD_SOURCES.items() if a == app])
+            with self._memo_lock:
+                self._memo.clear()
+        connections.add_listener(changed)
+
     # ── projects ──────────────────────────────────────────────────────────────────────────────────
     def _provider_projects(self) -> List[Dict[str, Any]]:
         try:
@@ -175,10 +187,20 @@ class DashboardService:
                 for sid in df.needs_any:
                     if acc.source(sid):
                         st = self.cache.get(sid).status
-                        needs.append({"id": sid, "label": SOURCE_META[sid][0], "state": st.state, "detail": st.detail, "remedy": st.remedy})
+                        need = {"id": sid, "label": SOURCE_META[sid][0], "state": st.state, "detail": st.detail, "remedy": st.remedy}
+                        if self.ctx.app_connections is not None:      # the desktop app: what a person can do here, not an operator's steps
+                            need.update(desktop_need(sid, st.state, st.detail))
+                        needs.append(need)
                 if needs:
                     entry["why"] = ("The application this dashboard reads is not connected on this deployment." if len(df.needs_any) == 1 else
                                     "None of the applications this dashboard reads is connected on this deployment; connecting any one of them makes it appear.")
+                    if self.ctx.app_connections is not None:
+                        if not any(n.get("can_enable") for n in needs):
+                            entry["why"] = "It reads a ReDevOps server product that this app cannot connect to in this version."
+                        elif len(needs) == 1:
+                            entry["why"] = "The application it reads is not connected yet."
+                        else:
+                            entry["why"] = "None of the applications it reads is connected yet; connecting any one of them that you can connect here makes it appear."
                     entry["needs"] = needs
                 hidden.append(entry)
         projects = [p for p in self.projects() if acc.project(str(p["id"]))]

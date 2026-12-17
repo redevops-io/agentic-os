@@ -3061,6 +3061,19 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
         from agentic_os.products.principal import PrincipalMiddleware as _PrincipalMiddleware
         app.add_middleware(_PrincipalMiddleware)
     _dash, _dashboard_policies = _mount_dashboards(app, prov)
+    # The apps a person connects in the desktop app (agentic_os/app_connections.py): the credential is checked with the app itself and kept
+    # in the credential store only if the app accepted it. Behind the desktop gate only; a hosted app keeps its own connect paths below.
+    connections = None
+    if capability is not None and not getattr(prov, "serves_fixtures", True):   # a real desktop installation; the sample keeps its sample apps
+        try:
+            from .app_connections import build_desktop_connections
+            connections = build_desktop_connections()
+        except Exception as e:  # noqa: BLE001 - Apps then offers nothing to connect (never the simulated connect); the rest of the app is unaffected
+            __import__("logging").getLogger(__name__).warning("app connections are unavailable (%s)", type(e).__name__)
+            from .app_connections import AppConnections
+            connections = AppConnections(specs=[], records_path=None)
+        _dash.attach_connections(connections)              # the business applications connected here feed the dashboards
+    app.state.app_connections = connections
     # Same-origin only by default (the bundled UI is served from this app, so it needs no CORS). Cross-origin
     # access is opt-in: `allow_origins=` or $PROJECTS_CORS_ORIGINS (comma-separated origins).
     origins = allow_origins or [o.strip() for o in _os_env.environ.get("PROJECTS_CORS_ORIGINS", "").split(",")
@@ -3377,6 +3390,10 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
 
     @app.get("/api/projects/{project_id}/apps")
     def _apps(project_id: str) -> List[dict]:
+        if connections is not None:
+            # The desktop app: what can be connected here and what is, from the connections the person made (never a simulated state).
+            from agentic_os.products import extend_apps as _extend_desktop_apps
+            return enabled_apps(_extend_desktop_apps(prov, connections.catalogue_rows()), enabled_selection())
         # Prefer the live Integration Plane guides when the connector plugin is installed,
         # overlaying the provider's live connection set; else the sample provider (also stateful).
         guided = apps_from_setup_guides(getattr(prov, "connected", None))
@@ -3387,18 +3404,51 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
         # live-guide path too (prov.apps already filters, so the sample path stays idempotent).
         return enabled_apps(apps, enabled_selection())
 
+    def _connections_call(fn: Callable[[], dict]) -> dict:
+        from .app_connections import ConnectionsError
+        try:
+            return fn()
+        except ConnectionsError as e:
+            raise HTTPException(e.status, e.text)
+
     @app.post("/api/apps/{provider}/connect")
-    def _connect_app(provider: str) -> dict:
+    def _connect_app(provider: str, body: Optional[Dict[str, Any]] = Body(default=None)) -> dict:
+        if connections is not None:
+            # The desktop app: check the submitted credential with the app, keep it only if it was accepted (agentic_os/app_connections.py).
+            return _connections_call(lambda: connections.connect(provider, (body or {}).get("fields")))
         # Simulated connect (no hosted OAuth app configured) — flips readiness for the demo. Once hosted OAuth is
         # configured (or was meant to be), the connected flag may only be set by the real flow.
         if _get_hosted() is not None or _HOSTED_BROKEN:
             raise HTTPException(403, "use the hosted connect flow")
         return prov.connect_app(provider)
 
+    @app.get("/api/apps/connect-info")
+    def _apps_connect_info() -> dict:
+        """The desktop app: where a key is kept and what a connection does in this version, and the business applications the dashboards read."""
+        if connections is None:
+            raise HTTPException(404, "connections on this deployment are configured by its operator")
+        return connections.connect_info()
+
+    @app.post("/api/apps/{provider}/disconnect")
+    def _disconnect_app(provider: str) -> dict:
+        """The desktop app: delete the stored credential of a connected app and forget the connection."""
+        if connections is None:
+            raise HTTPException(404, "connections on this deployment are configured by its operator")
+        return _connections_call(lambda: connections.disconnect(provider))
+
+    @app.post("/api/apps/{provider}/check")
+    def _check_app(provider: str) -> dict:
+        """The desktop app: check the stored credential of a connected app with the app again."""
+        if connections is None:
+            raise HTTPException(404, "connections on this deployment are configured by its operator")
+        return _connections_call(lambda: connections.check(provider))
+
     @app.post("/api/apps/{provider}/connect/start")
     def _connect_start(provider: str, authorization: Optional[str] = Header(default=None)) -> dict:
         """Begin hosted OAuth: return the provider consent URL the browser should open. Falls
         back to the simulated connect when no ReDevOps OAuth app is registered for the provider."""
+        if connections is not None:
+            raise HTTPException(409, "Enter the key on the app's card and press Connect & verify.")
         hosted = _get_hosted()
         if hosted is None and _HOSTED_BROKEN:
             # credentials are configured: never degrade to the simulated flag
@@ -3447,6 +3497,8 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
 
     @app.get("/api/projects/{project_id}/activity")
     def _activity(project_id: str) -> List[dict]:
+        if connections is not None:                  # the desktop app: apps connected, checked and disconnected here are real events
+            return connections.activity() + list(prov.activity(project_id))
         return prov.activity(project_id)
 
     @app.post("/api/sidekick")
