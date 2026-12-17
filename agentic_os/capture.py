@@ -146,9 +146,10 @@ def classify(text: str, *, now: float, known_entities: Sequence[str] = (), zone:
     entities = [e for e in known_entities if re.search(rf"\b{re.escape(e.lower())}\b", low)]
     reasons: List[str] = []
     out: Dict[str, Any] = {"entities": entities, "due": None, "method": "rules (no model)", "topics": sorted(words - _STOP)}
-    m = re.match(r"^\s*(please\s+)?remind me\s+(to|about|that)?\s*(.+)$", low)
+    # "to", "about", "that" only as whole words: "remind me tomorrow to call the bank" kept "morrow to call the bank" as the title
+    m = re.match(r"^\s*(please\s+)?remind me\s+(?:(?:to|about|that)\b\s*)?(.+)$", low)
     if m:
-        body = re.sub(r"^\s*(please\s+)?remind me\s+(to|about|that)?\s*", "", t, flags=re.I).strip()
+        body = re.sub(r"^\s*(please\s+)?remind me\s+(?:(?:to|about|that)\b\s*)?", "", t, flags=re.I).strip()
         zone = zone or local_time.resolve()
         due = parse_due(low, now, zone)
         out.update(intent="reminder", confidence=0.9 if due else 0.55, due=due, reminder_text=body, tz=zone.label)
