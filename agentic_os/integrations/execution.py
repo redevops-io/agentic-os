@@ -50,10 +50,12 @@ class AdapterRegistry:
             self.register(adapter)
 
     def register(self, adapter: AdapterPort) -> "AdapterRegistry":
-        """Register ``adapter`` for its provider. Default-deny for money: an adapter of a provider that is not on the hardened allow-list
-        (``HARDENED_REFUND_PROVIDERS``) is registered behind :class:`RefundRefusingAdapter` when its provider is a known unhardened one
-        (Polar), when it advertises any ``billing.refund.*`` capability, or when its capabilities cannot be read. Holding the registry
-        never lets anyone refund through an unhardened adapter (the kernel refuses those refunds too)."""
+        """Register ``adapter`` for its provider. Default-deny for money: an adapter is registered behind :class:`RefundRefusingAdapter`
+        when its provider is a known unhardened one (Polar), when its capabilities cannot be read, or when it advertises a money-moving
+        capability (``billing.refund.*``, ``billing.credit_note.*``, ``payments.refund.*``, or one marked ``money``) and is not a hardened
+        refund adapter of a provider on the allow-list (``HARDENED_REFUND_PROVIDERS``: its name alone never exempts it, see
+        :func:`_is_hardened_refund_adapter`). Holding the registry never lets anyone refund through an unhardened adapter (the kernel
+        refuses those refunds too)."""
         if not isinstance(adapter, RefundRefusingAdapter) and _needs_refund_wrapper(adapter):
             adapter = RefundRefusingAdapter(adapter)
         self._by_provider[adapter.provider] = adapter
@@ -76,33 +78,52 @@ class _RefusedResult:
     retryable: bool = False
 
 
-#: every capability under this prefix moves money back to a customer: refused at the port for any provider not on the hardened allow-list
-REFUND_CAPABILITY_PREFIX = "billing.refund."
+#: capabilities under these prefixes move money back to a customer (refunds, credit notes): refused at the port for any adapter that is
+#: not a hardened refund adapter. A capability object that says ``money=True`` / ``moves_money=True`` counts too.
+MONEY_CAPABILITY_PREFIXES = ("billing.refund.", "billing.credit_note.", "payments.refund.")
 
 
-def _is_refund_capability(capability: Any) -> bool:
+def _is_money_capability(capability: Any) -> bool:
     from .financial import FINANCIAL_CAPABILITIES, KERNEL_ONLY_CAPABILITIES  # noqa: PLC0415
+    if not isinstance(capability, str) and (getattr(capability, "money", False) is True or getattr(capability, "moves_money", False) is True):
+        return True
     name = capability if isinstance(capability, str) else getattr(capability, "name", "")
     name = name if isinstance(name, str) else ""
-    return name.startswith(REFUND_CAPABILITY_PREFIX) or name in FINANCIAL_CAPABILITIES or name in KERNEL_ONLY_CAPABILITIES
+    return name.startswith(MONEY_CAPABILITY_PREFIXES) or name in FINANCIAL_CAPABILITIES or name in KERNEL_ONLY_CAPABILITIES
+
+
+def _is_hardened_refund_adapter(adapter: Any) -> bool:
+    """Is ``adapter`` really a hardened refund adapter, not just one named after a hardened provider? It must offer the hardened execute
+    (a write) and the read-only ``billing.refund.probe``, and pass the pin-store check: it carries a pin store (every refund keyed and
+    pinned), or the installed connectors are the hardened release, whose adapter refuses a refund without one (``pin_store_required``).
+    The locked older connectors' Stripe adapter (no probe, no pin store) is not."""
+    from .financial import REFUND_CAPABILITY, REFUND_PROBE_CAPABILITY, _adapter_pin_store, hardened_stripe_available  # noqa: PLC0415
+    try:
+        caps = {getattr(c, "name", ""): c for c in (adapter.capabilities() or ())}
+    except Exception:  # noqa: BLE001
+        return False
+    ex, pr = caps.get(REFUND_CAPABILITY), caps.get(REFUND_PROBE_CAPABILITY)
+    if ex is None or getattr(ex, "write", False) is not True or pr is None or getattr(pr, "write", True) is not False:
+        return False
+    return _adapter_pin_store(adapter) is not None or hardened_stripe_available()
 
 
 def _needs_refund_wrapper(adapter: Any) -> bool:
     from .financial import HARDENED_REFUND_PROVIDERS, UNHARDENED_REFUND_PROVIDERS  # noqa: PLC0415
     provider = getattr(adapter, "provider", "")
-    if provider in HARDENED_REFUND_PROVIDERS:
-        return False
     if provider in UNHARDENED_REFUND_PROVIDERS:
         return True
     try:
-        caps = adapter.capabilities()
-        return any(_is_refund_capability(c) for c in caps)
+        money = any(_is_money_capability(c) for c in adapter.capabilities())
     except Exception:  # noqa: BLE001 - capabilities that cannot be read are treated as money-moving (default-deny)
         return True
+    if not money:
+        return False
+    return not (provider in HARDENED_REFUND_PROVIDERS and _is_hardened_refund_adapter(adapter))
 
 
 class RefundRefusingAdapter:
-    """An adapter whose money-moving capabilities are refused at the port: ``execute`` of any ``billing.refund.*`` capability returns a
+    """An adapter whose money-moving capabilities are refused at the port: ``execute`` of any money capability returns a
     NOT_APPLIED ``provider_not_hardened`` result and nothing reaches the provider; those capabilities are not advertised; the wrapped
     adapter's private members (``_do_execute`` and the like) are not reachable through the wrapper; everything else is the wrapped
     adapter's."""
@@ -118,14 +139,22 @@ class RefundRefusingAdapter:
 
     @staticmethod
     def _money(capability: str) -> bool:
-        return _is_refund_capability(capability)
+        return _is_money_capability(capability)
 
     def capabilities(self) -> Tuple[Any, ...]:
         caps = getattr(self._inner, "capabilities", None)
         return tuple(c for c in (caps() if callable(caps) else ()) if not self._money(c))
 
+    def _money_names(self) -> frozenset:
+        """Names of the wrapped adapter's capabilities that are money-moving by their own marking (``money`` / ``moves_money``)."""
+        caps = getattr(self._inner, "capabilities", None)
+        try:
+            return frozenset(getattr(c, "name", "") for c in (caps() if callable(caps) else ()) if self._money(c))
+        except Exception:  # noqa: BLE001
+            return frozenset()
+
     def execute(self, capability: str, request: Mapping[str, Any], envelope: Any) -> Any:
-        if self._money(capability):
+        if self._money(capability) or capability in self._money_names():
             from .financial import UNHARDENED_REFUND_PROVIDERS  # noqa: PLC0415
             why = UNHARDENED_REFUND_PROVIDERS.get(self.provider, "this provider's refund path is not hardened")
             return _RefusedResult(False, capability, {"outcome": "not_applied", "reason": "provider_not_hardened"},

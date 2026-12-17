@@ -74,6 +74,11 @@ MAX_ERROR_TEXT = 500
 
 #: an action's lease (every state change holds it); longer than any one adapter call (its transport timeouts included)
 LEASE_S = 300.0
+#: the longest one refund call to the adapter may take: its requests (charge read, list by key, POST, read-back) each bounded by the
+#: connectors transport's 30 s timeout. The lease must exceed it by LEASE_MARGIN_S (a lease is time-bound, not a fence: a send that is
+#: still running when its lease expires, e.g. in a paused process, is covered only by the provider's same-key replay, an open gate)
+ADAPTER_CALL_MAX_S = 120.0
+LEASE_MARGIN_S = 60.0
 #: a reconciliation retry is not sent within this many seconds of the last attempt (an absent list right after a send may be lag)
 RETRY_MIN_AGE_S = 30.0
 #: an operator may record NOT_APPLIED only this long after the last attempt (a request may still be in progress at the provider)
@@ -827,17 +832,20 @@ class FinancialActionLedger:
     def mark_attempt(self, key: str, *, owner: str, now: float, lease_s: float) -> bool:
         """Record that a send starts now (and renew the lease), only while ``owner`` still holds the lease."""
         return bool(self._tx(lambda c: c.execute(
-            "UPDATE financial_actions SET attempt_at = ?, lease_until = ?, version = version + 1, updated = ? WHERE key = ? AND lease_owner = ? "
-            "AND state IN ('reserved', 'pending', 'unknown')", (now, now + lease_s, now, key, owner)).rowcount))
+            "UPDATE financial_actions SET attempt_at = MAX(?, COALESCE(attempt_at, ?)), lease_until = ?, version = version + 1, updated = ? "
+            "WHERE key = ? AND lease_owner = ? AND state IN ('reserved', 'pending', 'unknown')",
+            (now, now, now + lease_s, now, key, owner)).rowcount))
 
     def settle(self, key: str, receipt: FinancialReceipt, *, owner: str, now: float, sent_at: Optional[float] = None) -> bool:
         """Write the action's outcome and give the lease back, only while ``owner`` holds it and the action is unresolved. False when the
         lease was lost (taken over) or the action is already terminal: nothing is written. ``sent_at`` (when a send's answer or exception
-        came back) becomes the attempt time, so the minimum age before a retry counts from the END of a slow send, not its start."""
+        came back) becomes the attempt time, so the minimum age before a retry counts from the END of a slow send, not its start. The
+        attempt time never moves backwards (a clock stepped back cannot make an attempt look older than it is)."""
         return bool(self._tx(lambda c: c.execute(
-            "UPDATE financial_actions SET state = ?, receipt = ?, attempt_at = COALESCE(?, attempt_at), lease_owner = NULL, lease_until = NULL, "
-            "version = version + 1, updated = ? WHERE key = ? AND lease_owner = ? AND state IN ('reserved', 'pending', 'unknown')",
-            (receipt.outcome.value, _json.dumps(receipt.to_dict(), default=str), sent_at, now, key, owner)).rowcount))
+            "UPDATE financial_actions SET state = ?, receipt = ?, attempt_at = MAX(COALESCE(?, attempt_at), COALESCE(attempt_at, ?)), "
+            "lease_owner = NULL, lease_until = NULL, version = version + 1, updated = ? "
+            "WHERE key = ? AND lease_owner = ? AND state IN ('reserved', 'pending', 'unknown')",
+            (receipt.outcome.value, _json.dumps(receipt.to_dict(), default=str), sent_at, sent_at, now, key, owner)).rowcount))
 
     def release(self, key: str, *, owner: str, now: float) -> bool:
         """Give the lease back without changing the action."""
@@ -845,13 +853,35 @@ class FinancialActionLedger:
             "UPDATE financial_actions SET lease_owner = NULL, lease_until = NULL, version = version + 1, updated = ? WHERE key = ? AND lease_owner = ?",
             (now, key, owner)).rowcount))
 
-    def record_verification(self, key: str, receipt: FinancialReceipt, *, now: float) -> bool:
-        """Re-verification of an APPLIED action: replaces its receipt only if it stays APPLIED (the one write a terminal row accepts)."""
+    def acquire_applied(self, key: str, *, owner: str, now: float, lease_s: float) -> Optional[Dict[str, Any]]:
+        """Take the lease of an APPLIED action for a re-verification. ``None`` (no lease) when the action is not applied; refuses
+        ``action_not_on_record`` and ``action_busy`` (another re-verification holds a live lease)."""
+        def run(c: sqlite3.Connection):
+            row = c.execute("SELECT * FROM financial_actions WHERE key = ?", (key,)).fetchone()
+            if row is None:
+                raise FinancialActionRefused("action_not_on_record", "no financial action with this key is on record")
+            row = dict(row)
+            if row["state"] != "applied":
+                return None
+            if row["lease_owner"] and row["lease_owner"] != owner and (row["lease_until"] or 0) > now:
+                raise FinancialActionRefused("action_busy", "another step is re-verifying this action right now")
+            cur = c.execute("UPDATE financial_actions SET lease_owner = ?, lease_until = ?, version = version + 1, updated = ? "
+                            "WHERE key = ? AND version = ?", (owner, now + lease_s, now, key, row["version"]))
+            if cur.rowcount != 1:
+                raise FinancialActionRefused("action_busy", "the action changed while its lease was being taken")
+            return dict(row, lease_owner=owner, lease_until=now + lease_s, version=row["version"] + 1)
+        return self._tx(run)
+
+    def record_verification(self, key: str, receipt: FinancialReceipt, *, owner: str, now: float) -> bool:
+        """Re-verification of an APPLIED action: replaces its receipt (and gives the lease back) only while ``owner`` holds the lease taken
+        by :meth:`acquire_applied` and the action is APPLIED (the one write a terminal row accepts). A stale re-verification whose lease
+        was taken over writes nothing."""
         if receipt.outcome is not FinancialOutcome.APPLIED:
             return False
         return bool(self._tx(lambda c: c.execute(
-            "UPDATE financial_actions SET receipt = ?, version = version + 1, updated = ? WHERE key = ? AND state = 'applied' AND lease_owner IS NULL",
-            (_json.dumps(receipt.to_dict(), default=str), now, key)).rowcount))
+            "UPDATE financial_actions SET receipt = ?, lease_owner = NULL, lease_until = NULL, version = version + 1, updated = ? "
+            "WHERE key = ? AND state = 'applied' AND lease_owner = ?",
+            (_json.dumps(receipt.to_dict(), default=str), now, key, owner)).rowcount))
 
     def awaiting_verification(self) -> List[Dict[str, Any]]:
         """APPLIED actions whose read-back did not verify (HELD receipts): the supervisor re-verifies them."""
@@ -926,15 +956,39 @@ class ReconciliationAuthority:
     def verify(self, by: Any) -> Trigger:
         if self._supervisor is not None and by is self._supervisor:
             return Trigger("supervisor", self._supervisor.name, {"kind": "supervisor", "name": self._supervisor.name})
-        from agentic_os.mission.principal import AuthenticatedPrincipal, is_person  # noqa: PLC0415
-        if type(by) is AuthenticatedPrincipal and self._principals is not None:     # exact type: no subclass can change what was verified
-            roles = tuple(by.roles or ())                                          # read once
-            if (_verified(self._principals, by) and is_person(by) and tuple(by.roles or ()) == roles
-                    and any(r in self._roles for r in roles)):
-                return Trigger("operator", by.id, by.record())
+        from agentic_os.mission.principal import is_person  # noqa: PLC0415
+        p = _canonical_principal(by) if self._principals is not None else None
+        if p is not None and _verified(self._principals, p) and is_person(p) and any(r in self._roles for r in p.roles):
+            return Trigger("operator", p.id, p.record())                # only the canonical copy is verified and used
         raise FinancialActionRefused("trigger_not_permitted",
                                      "observe, reconcile and resolution run only for the Mission Runtime supervisor's capability or a verified, "
                                      "signed-in person with a refund operator role; anyone else may only ask (request_reconciliation)")
+
+
+_PRINCIPAL_STR_FIELDS = ("id", "kind", "tenant", "method", "issuer", "proof")
+
+
+def _canonical_principal(by: Any) -> Any:
+    """A fresh ``AuthenticatedPrincipal`` built from ``by``'s fields when ``by`` is exactly that type and every field has an exact type
+    (plain ``str`` fields, a ``tuple`` of plain ``str`` roles, a finite ``float`` ``issued_at``); otherwise ``None``. Each field is read
+    once, so nothing (a subclass, a ``str`` subclass with its own comparison, an iterable that changes between reads) can show the verifier
+    one value and the role check another."""
+    from agentic_os.mission.principal import AuthenticatedPrincipal  # noqa: PLC0415
+    if type(by) is not AuthenticatedPrincipal:
+        return None
+    try:
+        vals = {f: object.__getattribute__(by, f) for f in _PRINCIPAL_STR_FIELDS + ("roles", "issued_at")}
+    except AttributeError:
+        return None
+    if any(type(vals[f]) is not str for f in _PRINCIPAL_STR_FIELDS):
+        return None
+    roles, at = vals["roles"], vals["issued_at"]
+    if type(roles) is not tuple or any(type(r) is not str for r in roles):
+        return None
+    if type(at) is not float or not math.isfinite(at):
+        return None
+    return AuthenticatedPrincipal(id=vals["id"], kind=vals["kind"], roles=tuple(roles), tenant=vals["tenant"], method=vals["method"],
+                                  issuer=vals["issuer"], issued_at=at, proof=vals["proof"])
 
 
 def _verified(principals: Any, p: Any) -> bool:
@@ -1096,6 +1150,9 @@ class FinancialActions:
         self._on_event = on_event or (lambda ev: None)
         self._clock = clock
         self._lease_s, self._retry_min_age_s, self._operator_min_age_s = float(lease_s), float(retry_min_age_s), float(operator_min_age_s)
+        if not (math.isfinite(self._lease_s) and self._lease_s >= ADAPTER_CALL_MAX_S + LEASE_MARGIN_S):
+            raise ValueError(f"lease_too_short: lease_s must be at least {ADAPTER_CALL_MAX_S + LEASE_MARGIN_S:.0f} s (the longest adapter call, "
+                             f"{ADAPTER_CALL_MAX_S:.0f} s, plus a {LEASE_MARGIN_S:.0f} s margin), got {lease_s!r}")
         self._owner_base = f"{os.getpid()}:{uuid.uuid4().hex[:12]}"
 
     def _owner(self) -> str:
@@ -1488,8 +1545,9 @@ class FinancialActions:
         return self._finish(key, self._verify(rc), owner, sent_at=sent_at)
 
     def reverify(self, receipt: Any, *, trigger: Any) -> FinancialReceipt:
-        """Re-read an APPLIED refund whose read-back did not verify (a HELD receipt) and record the verification. Read-only at the provider.
-        Any other action is returned as recorded."""
+        """Re-read an APPLIED refund whose read-back did not verify (a HELD receipt) and record the verification, under the action's lease
+        (``action_busy`` while another re-verification holds it); a VERIFIED receipt is never replaced. Read-only at the provider. Any
+        other action is returned as recorded."""
         self._authorise(trigger)
         ledger = self._require_ledger()
         key = self._key_of(receipt)
@@ -1499,10 +1557,24 @@ class FinancialActions:
         rc = self._recorded(row)
         if row["state"] != "applied" or rc.verification is VerificationState.VERIFIED:
             return rc
-        fresh = self._verify(replace(rc, verification=VerificationState.UNKNOWN, error=""))
-        if fresh.verification is not rc.verification or fresh.error != rc.error:
-            ledger.record_verification(key, replace(fresh, resolved_by=rc.resolved_by if rc.resolved_by != "ledger" else "provider"), now=self._clock())
-        return fresh
+        owner = self._owner()
+        leased = ledger.acquire_applied(key, owner=owner, now=self._clock(), lease_s=self._lease_s)    # action_busy while another holds it
+        if leased is None:
+            return self._recorded(ledger.get(key) or row)
+        try:
+            rc = self._recorded(leased)
+            if rc.verification is VerificationState.VERIFIED:          # verified meanwhile: never replaced
+                return rc
+            fresh = self._verify(replace(rc, verification=VerificationState.UNKNOWN, error=""))
+            if fresh.verification is not rc.verification or fresh.error != rc.error:
+                if not ledger.record_verification(key, replace(fresh, resolved_by=rc.resolved_by if rc.resolved_by != "ledger" else "provider"),
+                                                  owner=owner, now=self._clock()):
+                    return self._recorded(ledger.get(key) or leased)    # the lease was taken over: what is on record stands
+                return fresh
+            cur = ledger.get(key) or leased
+            return fresh if cur.get("lease_owner") == owner else self._recorded(cur)    # a stale read-back never stands for the record
+        finally:
+            ledger.release(key, owner=owner, now=self._clock())        # a no-op once record_verification gave the lease back
 
     def resolve_by_operator(self, receipt: Any, *, outcome: FinancialOutcome, trigger: Any, evidence: Mapping[str, Any],
                             provider_object_id: str = "") -> FinancialReceipt:

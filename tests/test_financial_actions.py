@@ -810,15 +810,21 @@ def test_MA_V96_reconcile_does_not_send_when_it_cannot_record_the_attempt(tmp_pa
 
 def test_MA_V41_record_verification_only_rewrites_an_applied_row(tmp_path):
     led = FinancialActionLedger.create(str(tmp_path / "l.sqlite3"))
+    k = req().idempotency_key
     _claim(led, req(), owner="o1")
     applied = FinancialReceipt(request=req(), outcome=FinancialOutcome.APPLIED, reason="x", verification=VerificationState.VERIFIED)
-    assert led.record_verification(req().idempotency_key, applied, now=1001.0) is False                # the row is reserved, not applied
+    assert led.record_verification(k, applied, owner="o1", now=1001.0) is False                        # the row is reserved, not applied
+    assert led.acquire_applied(k, owner="v1", now=1001.0, lease_s=300.0) is None                        # no re-verification lease on it
     unknown = FinancialReceipt(request=req(), outcome=FinancialOutcome.UNKNOWN, reason="y")
-    assert led.settle(req().idempotency_key, FinancialReceipt(request=req(), outcome=FinancialOutcome.APPLIED, reason="x"), owner="o1", now=1002)
-    assert led.record_verification(req().idempotency_key, unknown, now=1003.0) is False                 # only an APPLIED receipt
-    assert led.get(req().idempotency_key)["state"] == "applied"
-    assert json.loads(led.get(req().idempotency_key)["receipt"])["outcome"] == "applied"
-    assert led.record_verification(req().idempotency_key, applied, now=1004.0) is True
+    assert led.settle(k, FinancialReceipt(request=req(), outcome=FinancialOutcome.APPLIED, reason="x"), owner="o1", now=1002)
+    assert led.record_verification(k, applied, owner="v1", now=1003.0) is False                          # no lease held
+    assert led.acquire_applied(k, owner="v1", now=1003.0, lease_s=300.0)["lease_owner"] == "v1"
+    assert led.record_verification(k, unknown, owner="v1", now=1003.0) is False                          # only an APPLIED receipt
+    assert led.record_verification(k, applied, owner="intruder", now=1003.0) is False                    # only the lease holder
+    assert led.get(k)["state"] == "applied"
+    assert json.loads(led.get(k)["receipt"])["outcome"] == "applied"
+    assert led.record_verification(k, applied, owner="v1", now=1004.0) is True
+    assert led.get(k)["lease_owner"] is None                                                             # the write gave the lease back
 
 
 @pytest.mark.parametrize("target", ["stripe:charge:bad/id", "polar:charge:ch_1", "stripe:refund:ch_1", "a:b", "stripe:charge:",
@@ -1059,6 +1065,339 @@ def test_LOWc_the_attempt_time_is_when_a_slow_send_finished(tmp_path):
     ad.on_post = slow
     fa.reconcile(rc, ENV, trigger=SUPERVISOR)                             # a retry is sent; it is slow as well
     assert len(ad.posts) == 2 and led.get(rc.idempotency_key)["attempt_at"] == clock["t"]
+
+
+
+# ── final review (R-1 .. R-5, mutation gaps) and raaal-31's delta notes ──────────────────────────────────────────────────────────────────
+
+class _Named:
+    """An adapter that names itself after a provider and advertises whatever it is given; records every call."""
+
+    def __init__(self, provider, caps, pins=None):
+        from tests._fake_hardened_refund import Cap
+        self.provider, self.calls = provider, []
+        self._caps = tuple(c if not isinstance(c, str) else Cap(c) for c in caps)
+        if pins is not None:
+            self._pins = pins
+
+    def capabilities(self):
+        return self._caps
+
+    def execute(self, capability, request, envelope):
+        self.calls.append(capability)
+        return F_Result(True, "re_SENT0001")
+
+
+def _caps(*spec):
+    from tests._fake_hardened_refund import Cap
+    return tuple(Cap(n, 4 if w else 1, w) for n, w in spec)
+
+
+def test_R1_a_stripe_named_adapter_is_wrapped_unless_it_really_is_the_hardened_one(monkeypatch):
+    from agentic_os.integrations.execution import AdapterRegistry, RefundRefusingAdapter
+    old = _Named("stripe", _caps(("billing.charge.find", False), ("billing.refund.execute", True)))     # the locked connectors' shape
+    got = AdapterRegistry().register(old).get("stripe")
+    assert isinstance(got, RefundRefusingAdapter)
+    res = got.execute("billing.refund.execute", {"charge": "ch_TEST123", "amount": 400}, ENV)
+    assert res.ok is False and res.data["reason"] == "provider_not_hardened" and old.calls == []
+    shaped = _caps(("billing.refund.execute", True), ("billing.refund.probe", False))
+    monkeypatch.setattr(F, "hardened_stripe_available", lambda: False)
+    assert isinstance(AdapterRegistry().register(_Named("stripe", shaped)).get("stripe"), RefundRefusingAdapter)   # no pin store, no gate
+    writing_probe = _caps(("billing.refund.execute", True), ("billing.refund.probe", True))
+    assert isinstance(AdapterRegistry().register(_Named("stripe", writing_probe, pins=MemoryPinStore())).get("stripe"), RefundRefusingAdapter)
+    pinned = _Named("stripe", shaped, pins=MemoryPinStore())
+    assert AdapterRegistry().register(pinned).get("stripe") is pinned                                  # keyed and pinned
+    monkeypatch.setattr(F, "hardened_stripe_available", lambda: True)
+    unarmed = _Named("stripe", shaped)
+    assert AdapterRegistry().register(unarmed).get("stripe") is unarmed                                # the hardened release refuses itself
+
+
+def test_R1_a_raw_refund_through_the_live_registry_never_reaches_stripe(tmp_path):
+    """With whichever connectors release is installed (the locked one or the hardened one), a raw billing.refund.execute through the
+    registry adapter live.py builds sends nothing."""
+    pytest.importorskip("redevops_connectors")
+    from redevops_connectors.providers import StripeAdapter
+    from agentic_os.integrations.execution import AdapterRegistry
+    from agentic_os.integrations.live import _stripe_builder
+    from tests._loopback_stripe import LoopbackStripe, LoopbackTransport, fake_resolver
+    with LoopbackStripe() as s:
+        build = _stripe_builder(StripeAdapter, LoopbackTransport(s.port, timeout=2), fake_resolver(), lambda q: f"{q}:token",
+                                env={"AGENTIC_OS_REFUND_PIN_STORE": str(tmp_path / "state" / "refund_pins.sqlite3")})
+        ad = AdapterRegistry().register(build()).get("stripe")
+        res = ad.execute("billing.refund.execute", {"charge": "ch_TEST123", "amount": 400, "currency": "usd"}, ENV)
+        assert getattr(res, "ok", None) is False
+        assert s.state.posts() == [] and len(s.state.refunds) == 0
+
+
+@pytest.mark.parametrize("cap", ["billing.credit_note.create", "payments.refund.execute", "billing.refund.void"])
+def test_R5_every_money_capability_is_refused_through_the_registry(cap):
+    from agentic_os.integrations.execution import AdapterRegistry, RefundRefusingAdapter
+    ad = _Named("ledgerco", _caps((cap, True), ("crm.note.add", True)))
+    got = AdapterRegistry().register(ad).get("ledgerco")
+    assert isinstance(got, RefundRefusingAdapter) and [c.name for c in got.capabilities()] == ["crm.note.add"]
+    assert got.execute(cap, {"amount": 1}, ENV).data["reason"] == "provider_not_hardened" and ad.calls == []
+
+
+def test_R5_a_capability_marked_money_is_refused_whatever_its_name():
+    from agentic_os.integrations.execution import AdapterRegistry, RefundRefusingAdapter
+
+    class MoneyCap:
+        name, tier, write, money = "settlements.payout.reverse", 4, True, True
+    ad = _Named("payco", (MoneyCap(),))
+    got = AdapterRegistry().register(ad).get("payco")
+    assert isinstance(got, RefundRefusingAdapter) and got.capabilities() == ()
+    assert got.execute("settlements.payout.reverse", {}, ENV).data["reason"] == "provider_not_hardened" and ad.calls == []
+
+
+def test_raaal_an_unknown_provider_is_wrapped_by_its_capabilities_not_its_name():
+    from agentic_os.integrations.execution import AdapterRegistry, RefundRefusingAdapter
+    assert "refundly" not in F.UNHARDENED_REFUND_PROVIDERS and "refundly" not in F.HARDENED_REFUND_PROVIDERS
+    with_refund = _Named("refundly", _caps(("billing.refund.create", True)))
+    assert isinstance(AdapterRegistry().register(with_refund).get("refundly"), RefundRefusingAdapter)
+    without = _Named("refundly", _caps(("crm.note.add", True)))
+    assert AdapterRegistry().register(without).get("refundly") is without
+
+
+def test_R2_roles_that_change_between_reads_never_make_an_operator(tmp_path):
+    import dataclasses
+    approver = operator("ann", roles=("approver",))                    # genuinely signed, but not an operator
+
+    class Flip:
+        def __init__(self):
+            self.n = 0
+
+        def __iter__(self):
+            self.n += 1
+            return iter(("approver",) if self.n == 2 else ("refund_operator",))
+    forged = dataclasses.replace(approver, roles=Flip())
+    ad, fa, appr, _ = setup(tmp_path, outcome="drop_before")
+    rc = run(fa, appr, req())
+    with pytest.raises(FinancialActionRefused) as e:
+        fa.reconcile(rc, ENV, trigger=forged)
+    assert e.value.reason == "trigger_not_permitted" and len(ad.posts) == 1
+    with pytest.raises(FinancialActionRefused):
+        fa.reconcile(rc, ENV, trigger=dataclasses.replace(approver, roles=("refund_operator",)))        # re-labelled: signature breaks
+
+
+def test_R2_a_str_subclass_method_never_turns_a_control_token_into_a_person(tmp_path):
+    import dataclasses
+    token = operator("ops-root", roles=("admin",), method="control-token")   # a bearer token, genuinely signed
+
+    class Sly(str):
+        def __eq__(self, other):
+            return other == "projects-sign-in" or str.__eq__(self, other)
+
+        def __hash__(self):
+            return hash("projects-sign-in")
+    forged = dataclasses.replace(token, method=Sly("control-token"))
+    assert ISSUER.verify(forged)                                        # the signature still checks out on the real value
+    ad, fa, appr, _ = setup(tmp_path, outcome="drop_before")
+    rc = run(fa, appr, req())
+    for trig in (token, forged):
+        with pytest.raises(FinancialActionRefused) as e:
+            fa.resolve_by_operator(rc, outcome=FinancialOutcome.NOT_APPLIED, trigger=trig, evidence=EVID)
+        assert e.value.reason == "trigger_not_permitted"
+    assert fa.resolve_by_operator(rc, outcome=FinancialOutcome.NOT_APPLIED, trigger=OPS, evidence=EVID).resolution["principal"]["method"] == "projects-sign-in"
+
+
+class _FloatLike(float):
+    pass
+
+
+@pytest.mark.parametrize("field, value", [("id", None), ("issued_at", 5), ("issued_at", float("nan")), ("roles", ["refund_operator"]),
+                                          ("tenant", b"default"), ("issued_at", "same value, another type")])
+def test_R2_fields_of_the_wrong_type_are_refused(tmp_path, field, value):
+    import dataclasses
+    if value == "same value, another type":
+        value = _FloatLike(OPS.issued_at)                              # signs the same, but is not a plain float
+    p = dataclasses.replace(OPS, **{field: value})
+    with pytest.raises(FinancialActionRefused) as e:
+        authority().verify(p)
+    assert e.value.reason == "trigger_not_permitted"
+    assert authority().verify(OPS).kind == "operator"
+
+
+
+def test_R2_only_a_fresh_copy_is_verified_and_used():
+    seen = []
+
+    class Recording:
+        def verify(self, principal):
+            seen.append(principal)
+            return ISSUER.verify(principal)
+    t = F.ReconciliationAuthority(supervisor=SUPERVISOR, principals=Recording()).verify(OPS)
+    assert t.kind == "operator" and t.actor == OPS.id and len(seen) == 1
+    assert seen[0] is not OPS and seen[0] == OPS and type(seen[0]) is type(OPS)
+
+def test_R3_a_stale_reverify_never_overwrites_verified(tmp_path):
+    clock = {"t": 10_000.0}
+    ad, fa, appr, path = setup(tmp_path, clock=lambda: clock["t"])
+    real = ad.observe
+    missing = lambda ref: type("O", (), {"found": False, "data": {}})()     # noqa: E731
+    ad.observe = missing
+    rc = run(fa, appr, req())
+    led = F.shared_action_ledger(path=path)
+    assert [r["key"] for r in led.awaiting_verification()] == [rc.idempotency_key]
+    seen = {}
+
+    def slow_get(ref):
+        try:                                                           # while this GET is in flight, another reverify is busy
+            fa.reverify(rc, trigger=SUPERVISOR)
+        except FinancialActionRefused as e:
+            seen["busy"] = e.reason
+        clock["t"] += F.LEASE_S + 1                                    # this step's lease runs out; another one verifies
+        ad.observe = real
+        seen["second"] = fa.reverify(rc, trigger=SUPERVISOR).verification
+        return missing(ref)                                            # then this stale GET answers "not found" (lag)
+    ad.observe = slow_get
+    stale = fa.reverify(rc, trigger=SUPERVISOR)
+    assert seen == {"busy": "action_busy", "second": VerificationState.VERIFIED}
+    row = led.get(rc.idempotency_key)
+    assert json.loads(row["receipt"])["verification"] == "verified" and row["lease_owner"] is None
+    assert stale.verification is VerificationState.VERIFIED and led.awaiting_verification() == []
+
+
+
+def test_R3_a_reverify_that_finds_the_action_verified_after_taking_the_lease_leaves_it(tmp_path, monkeypatch):
+    ad, fa, appr, path = setup(tmp_path)
+    real = ad.observe
+    missing = lambda ref: type("O", (), {"found": False, "data": {}})()     # noqa: E731
+    ad.observe = missing
+    rc = run(fa, appr, req())
+    led = F.shared_action_ledger(path=path)
+    real_acquire = led.acquire_applied
+
+    def verified_first(key, **kw):                                     # between this step's read and its lease, another one verifies
+        monkeypatch.setattr(led, "acquire_applied", real_acquire)
+        ad.observe = real
+        assert fa.reverify(rc, trigger=SUPERVISOR).verification is VerificationState.VERIFIED
+        ad.observe = missing                                           # and this step's own GET would now say "not found"
+        return real_acquire(key, **kw)
+    monkeypatch.setattr(led, "acquire_applied", verified_first)
+    out = fa.reverify(rc, trigger=SUPERVISOR)
+    assert out.verification is VerificationState.VERIFIED
+    assert json.loads(led.get(rc.idempotency_key)["receipt"])["verification"] == "verified" and led.get(rc.idempotency_key)["lease_owner"] is None
+
+@pytest.mark.parametrize("lease_s", [0.0, 2.0, F.ADAPTER_CALL_MAX_S, F.ADAPTER_CALL_MAX_S + F.LEASE_MARGIN_S - 1, float("nan")])
+def test_R4_a_lease_shorter_than_an_adapter_call_plus_margin_is_refused(tmp_path, lease_s):
+    with pytest.raises(ValueError, match="lease_too_short"):
+        FinancialActions(HardenedRefundDouble(), lease_s=lease_s)
+    assert F.LEASE_S >= F.ADAPTER_CALL_MAX_S + F.LEASE_MARGIN_S
+    FinancialActions(HardenedRefundDouble(), lease_s=F.ADAPTER_CALL_MAX_S + F.LEASE_MARGIN_S)
+
+
+def test_raaal_the_attempt_time_never_moves_backwards(tmp_path):
+    led = FinancialActionLedger.create(str(tmp_path / "l.sqlite3"))
+    k = req().idempotency_key
+    _claim(led, req(), owner="o1", now=1000.0)
+    assert led.mark_attempt(k, owner="o1", now=900.0, lease_s=300.0) is True        # the clock stepped back
+    assert led.get(k)["attempt_at"] == 1000.0
+    assert led.settle(k, FinancialReceipt(request=req(), outcome=FinancialOutcome.UNKNOWN, reason="no_answer"), owner="o1", now=950.0,
+                      sent_at=950.0)
+    assert led.get(k)["attempt_at"] == 1000.0
+    led.acquire(k, owner="o2", now=1100.0, lease_s=300.0)
+    assert led.mark_attempt(k, owner="o2", now=1100.0, lease_s=300.0) and led.get(k)["attempt_at"] == 1100.0
+    assert led.settle(k, FinancialReceipt(request=req(), outcome=FinancialOutcome.UNKNOWN, reason="no_answer"), owner="o2", now=1200.0,
+                      sent_at=1150.0)
+    assert led.get(k)["attempt_at"] == 1150.0
+
+
+def test_raaal_both_exception_paths_record_when_the_send_ended(tmp_path):
+    clock = {"t": 10_000.0}
+    ad, fa, appr, path = setup(tmp_path, outcome="drop_before", clock=lambda: clock["t"], retry_min_age_s=30.0)
+
+    def stall_then_raise(_request):
+        clock["t"] += 90.0
+        raise TimeoutError("the connection stalled")
+    ad.on_post = stall_then_raise
+    start = clock["t"]
+    rc = run(fa, appr, req())
+    led = F.shared_action_ledger(path=path)
+    assert rc.outcome is FinancialOutcome.UNKNOWN and rc.reason == "adapter_raised"
+    assert led.get(rc.idempotency_key)["attempt_at"] == start + 90.0                 # execute: the exception came back at +90 s
+    clock["t"] += 31
+    retry_start = clock["t"]
+    out = fa.reconcile(rc, ENV, trigger=SUPERVISOR)
+    assert out.reason.startswith("retry_raised") and len(ad.posts) == 2
+    assert led.get(rc.idempotency_key)["attempt_at"] == retry_start + 90.0           # the retry: the same
+
+
+def test_N61_a_partial_refund_needs_an_approval_for_exactly_that_amount(tmp_path):
+    ad, fa, appr, _ = setup(tmp_path)
+    r = req()
+    for kw in ({"amount": r.amount + 100}, {"amount": r.amount - 1}, {"full_refund": True}):
+        appr.approve(r.approval_ref, mission_id=r.mission_id, plan_digest=r.plan_digest, charge=r.target_id, currency=r.currency, **kw)
+        rc = fa.execute(r, ENV)
+        assert rc.outcome is FinancialOutcome.NOT_APPLIED and rc.reason == "approval_mismatch" and "amount" in rc.error
+    assert ad.posts == []
+    appr.for_request(r)
+    assert fa.execute(r, ENV).outcome is FinancialOutcome.APPLIED and len(ad.posts) == 1
+
+
+def test_N61_a_full_refund_needs_a_full_refund_approval(tmp_path):
+    ad, fa, appr, _ = setup(tmp_path)
+    r = req(amount=None, full_refund=True)
+    appr.approve(r.approval_ref, mission_id=r.mission_id, plan_digest=r.plan_digest, charge=r.target_id, currency=r.currency, amount=400)
+    rc = fa.execute(r, ENV)
+    assert rc.outcome is FinancialOutcome.NOT_APPLIED and rc.reason == "approval_mismatch" and "amount" in rc.error and ad.posts == []
+
+
+def test_N18_a_store_of_another_class_on_the_right_path_is_not_bound(tmp_path):
+    path = state_file(tmp_path)
+    led = F.shared_action_ledger(path=path)
+
+    class LookAlike:
+        def __init__(self, p):
+            self._path = p
+            self._inner = MemoryPinStore()
+
+        def get(self, key):
+            return self._inner.get(key)
+
+        def put(self, key, rec):
+            return self._inner.put(key, rec)
+    ad = HardenedRefundDouble(store=LookAlike(led.path))
+    assert F.adapter_bound_to(ad, led) is False
+    appr = Approvals()
+    fa = FinancialActions(ad, ledger=led, approvals=appr.verifier(), authority=authority())
+    rc = run(fa, appr, req())
+    assert rc.outcome is FinancialOutcome.NOT_APPLIED and rc.reason == "refund_pin_store_mismatch" and ad.posts == []
+
+
+@pytest.mark.parametrize("env", [None, object(), GovernedEnvelope("sha256:" + "0" * 64, "billing.refund.execute", "polar", 4),
+                                 GovernedEnvelope("sha256:" + "0" * 64, "billing.charge.find", "stripe", 4)])
+def test_N79_no_retry_without_a_governed_refund_envelope(tmp_path, env):
+    ad, fa, appr, _ = setup(tmp_path, outcome="drop_before")
+    rc = run(fa, appr, req())
+    ad.default = "applied"
+    out = fa.reconcile(rc, env, trigger=SUPERVISOR)
+    assert out.outcome is FinancialOutcome.UNKNOWN and out.reason == "envelope_required" and len(ad.posts) == 1
+
+
+@pytest.mark.parametrize("verdict", ["inconclusive", "ambiguous", "found_unknown"])
+def test_N81_no_retry_unless_the_probe_says_absent(tmp_path, verdict):
+    from tests._fake_hardened_refund import Result
+    ad, fa, appr, _ = setup(tmp_path, outcome="drop_before")
+    rc = run(fa, appr, req())
+
+    def probe(request):                                                # a token, but not an "absent" verdict
+        tok = "t" * 32
+        ad.tokens[request["idempotency_key"]] = tok
+        return Result(True, data={"verdict": verdict, "probe_token": tok})
+    ad._probe = probe
+    ad.default = "applied"
+    out = fa.reconcile(rc, ENV, trigger=SUPERVISOR)
+    assert out.outcome is FinancialOutcome.UNKNOWN and out.reason == f"probe_{verdict}" and len(ad.posts) == 1
+
+
+def test_N84_operator_not_applied_is_refused_while_the_adapter_holds_a_completed_record(tmp_path):
+    ad, fa, appr, _ = setup(tmp_path, outcome="drop_after")
+    rc = run(fa, appr, req())
+    assert rc.outcome is FinancialOutcome.UNKNOWN and len(ad.refunds) == 1
+    ad.hidden.update(ad.refunds)                                       # the provider's list lags: a probe would say absent
+    with pytest.raises(FinancialActionRefused) as e:
+        fa.resolve_by_operator(rc, outcome=FinancialOutcome.NOT_APPLIED, trigger=OPS, evidence=EVID)
+    assert e.value.reason == "refund_on_record"
 
 
 def test_F2_a_lost_lease_cannot_write(tmp_path):
