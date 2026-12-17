@@ -35,7 +35,8 @@ const DEFAULT_ONLY_COMMANDS: &[&str] = &[
     "apply_selected_apps",
 ];
 
-/// The connected-client Apps view and the Folders view (folders the user lets the sandboxed app read): the mas flavour only.
+/// The connected-client Apps view, the Folders view (folders the user lets the sandboxed app read) and the Store identity the
+/// About view shows (the bundle's own identifier, version and build number): the mas flavour only.
 const MAS_ONLY_COMMANDS: &[&str] = &[
     "linked_apps_list",
     "linked_apps_set_url",
@@ -44,6 +45,7 @@ const MAS_ONLY_COMMANDS: &[&str] = &[
     "folders_list",
     "folders_choose",
     "folders_remove",
+    "store_identity",
 ];
 
 fn main() {

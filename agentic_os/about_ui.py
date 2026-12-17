@@ -36,6 +36,7 @@ from fastapi import Request
 from fastapi.responses import Response
 
 from . import about_record as rec
+from . import distribution
 
 ENTRY_ENABLED = True            # build-time switch for the whole About entry (the owner may set it to False)
 ABOUT_PATH = "/about/"
@@ -137,6 +138,22 @@ def load_state(licenses_dir: Optional[Path]) -> AboutState:
     return st
 
 
+STORE_LINE = b"  var STORE = null;\n"
+
+
+def store_script(js: bytes, identity: Optional[Dict[str, str]] = None) -> bytes:
+    """The page script as this build serves it. The Mac App Store build fills its ``STORE`` line with the app's own name, bundle
+    identifier, version and build number (``distribution.store_identity``: the record is the default build's and names that
+    build's product, release line and identifier); every other build serves the file unchanged. The values are checked there
+    (character classes) and written as an ASCII JSON literal."""
+    ident = distribution.store_identity() if identity is None else identity
+    if not ident or js.count(STORE_LINE) != 1:
+        return js
+    literal = json.dumps({k: str(ident.get(k, "")) for k in ("name", "bundle_identifier", "version", "build")},
+                         ensure_ascii=True, separators=(",", ":")).replace("<", "\\u003c").encode("ascii")
+    return js.replace(STORE_LINE, b"  var STORE = " + literal + b";\n", 1)
+
+
 def install_about(app: Any, base_path: str = "", licenses_dir: Optional[Path] = None) -> frozenset:
     """Register the About routes on ``app`` and return their exact paths (to be added to the public UI paths).
     ``base_path`` is accepted for symmetry with ``install_ui_bootstrap``; every URL inside the pages is relative."""
@@ -150,6 +167,7 @@ def install_about(app: Any, base_path: str = "", licenses_dir: Optional[Path] = 
 
     try:
         assets = {path: ((_ASSET_DIR / name).read_bytes(), media) for path, (name, media) in _ASSETS.items()}
+        assets["/about/app.js"] = (store_script(assets["/about/app.js"][0]), assets["/about/app.js"][1])
     except OSError as e:
         # A missing About asset must never stop the control plane: one ASCII log line, no About routes except a plain-text 404
         # note on /about/ (the shell's About link then shows that note instead of the gate's 401).

@@ -48,7 +48,8 @@ windows-sys = { version = "0.61", features = [
 # 16 KiB read cap) and the Folders view (Retained, Bool, MainThreadMarker).
 #
 # The Folders view (src/folder_grants.rs) adds feature flags only: NSArray on objc2-foundation (bookmark creation), and the
-# open panel and the classes it derives from on objc2-app-kit.
+# open panel and the classes it derives from on objc2-app-kit. The About view's Store identity (store_identity in src/main.rs)
+# adds NSBundle on objc2-foundation (the bundle's own Info.plist values).
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = { version = "0.6", optional = true }
 objc2 = { version = "0.6", optional = true }
@@ -56,6 +57,7 @@ objc2-foundation = { version = "0.3", optional = true, default-features = false,
   "std",
   "block2",
   "NSArray",
+  "NSBundle",
   "NSData",
   "NSDate",
   "NSError",

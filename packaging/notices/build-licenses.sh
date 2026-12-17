@@ -36,9 +36,16 @@ if [ -z "$SBOM" ]; then
   python3 -I "$HERE/interim_sbom.py" --lock "$LOCK" "${CARGO[@]+"${CARGO[@]}"}" "${FROZEN[@]+"${FROZEN[@]}"}" \
       "${SITE[@]}" --platform "$PLATFORM" "${EXCL[@]+"${EXCL[@]}"}" --out "$SBOM"
 fi
+# The Mac App Store build (SIDECAR_FLAVOUR=mas, exported by packaging/macos/build-mas.sh) names itself as its App Store record
+# does (productName of tauri.mas.conf.json) and words the reference notices for that build; every other build is unchanged.
+PRODUCT_TITLE="$(python3 -I "$ROOT/packaging/tools/identity.py" get product_name)"; FLAVOUR_ARGS=()
+if [ "${SIDECAR_FLAVOUR:-default}" = mas ]; then
+  PRODUCT_TITLE="$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1]))["productName"])' "$ROOT/deploy/launcher/src-tauri/tauri.mas.conf.json")"
+  FLAVOUR_ARGS=(--flavour mas)
+fi
 set +e
 python3 -I "$HERE/generate_notices.py" --sbom "$SBOM" "${SITE[@]}" "${CRATES[@]+"${CRATES[@]}"}" \
-    "${EXCL[@]+"${EXCL[@]}"}" --out "$OUT" --title "$(python3 -I "$ROOT/packaging/tools/identity.py" get product_name) ($PLATFORM)" $FAIL
+    "${EXCL[@]+"${EXCL[@]}"}" --out "$OUT" --title "$PRODUCT_TITLE ($PLATFORM)" ${FLAVOUR_ARGS[@]+"${FLAVOUR_ARGS[@]}"} $FAIL
 RC=$?
 set -e
 # The About record (schema redevops.about/1) is generated from the notices just written, the identity, git and the legal-slot

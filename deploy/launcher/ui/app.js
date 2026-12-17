@@ -102,12 +102,20 @@
     $("release-line").remove();
     $("about-private-note").textContent = "This view shows the build's licence information and the state of each legal slot. Nothing in it is a legal statement or clearance.";
   };
-  (async () => {
+  // The Store build's own identifier, version and build number (its Info.plist, read by the launcher): About / Legal shows them
+  // instead of the shared record's default-build values. Empty until known, and in every other build.
+  let storeIdentity = {};
+  const flavourKnown = (async () => {
     try { isMas = (await invoke("flavour")) === "mas"; } catch (e) { isMas = false; }
-    if (isMas) { applyStoreText(); $("open-apps").hidden = false; $("open-folders").hidden = false; return; }
+    if (!isMas) return;
+    applyStoreText(); $("open-apps").hidden = false; $("open-folders").hidden = false;
+    try { storeIdentity = obj(JSON.parse(await invoke("store_identity"))); } catch (e) { storeIdentity = {}; }
+  })();
+  flavourKnown.then(async () => {
+    if (isMas) return;
     try { if (await invoke("docker_available")) { $("advanced").hidden = false; $("open-apps").hidden = false; } }
     catch (e) { /* no Docker controls */ }
-  })();
+  });
 
   // ── Apps: checkable business-apps suite ───────────────────────────────────────────────
   // list_installable_apps (static metadata) and apps_status (which profiles are up) come from the
@@ -474,16 +482,17 @@
   };
 
   const factRows = (rec) => {
-    const p = obj(rec.product), b = obj(rec.build), src = obj(b.source);
-    // The Mac App Store build shares the default build's record: it shows its Store name and no release line or candidate build mode.
+    const p = obj(rec.product), b = obj(rec.build), src = obj(b.source), st = storeIdentity;
+    // The Mac App Store build shares the default build's record: it shows its Store name, its own bundle identifier, version and
+    // build number (storeIdentity), and no release line, candidate build mode or launcher version of the default build.
     const rows = [
       ["Product", isMas ? STORE_NAME : str(p.name)],
-      ["Version", str(p.version)],
+      ["Version", isMas ? str(st.version) : str(p.version)],
       ["Release line", isMas ? "" : str(p.release_line)],
-      ["Build", isMas ? "" : str(b.mode)],
+      ["Build", isMas ? str(st.build) : str(b.mode)],
       ["Platform", str(b.platform)],
-      ["Bundle identifier", str(p.bundle_identifier)],
-      ["Launcher version", str(obj(p.launcher).version)],
+      ["Bundle identifier", isMas ? str(st.bundle_identifier) : str(p.bundle_identifier)],
+      ["Launcher version", isMas ? "" : str(obj(p.launcher).version)],
       ["Source commit", str(src.commit)],
       ["Commit time (UTC)", str(src.commit_time_utc)],
     ];
@@ -516,7 +525,7 @@
     const slots = obj(obj(rec.legal).slots);
     const wrap = el("div");
     if (sa.state === "not-published") {
-      wrap.append(el("p", { text: "Source access for this build is not published yet (private candidate)." }));
+      wrap.append(el("p", { text: isMas ? "Source access for this build is not published yet." : "Source access for this build is not published yet (private candidate)." }));
     } else if (sa.state === "offer-recorded") {
       wrap.append(el("p", { text: "A source access text is recorded for this build:" }));
     } else {
@@ -698,6 +707,7 @@
     $("about-error").hidden = true;
     $("about-body").replaceChildren();
     setStatus("Loading build information…");
+    await flavourKnown;
     let raw;
     try { raw = await invoke("about_info"); }
     catch (e) { showError(String(e)); return; }

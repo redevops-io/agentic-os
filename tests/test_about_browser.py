@@ -314,3 +314,65 @@ def test_signed_text_is_tagged_approved_verified(browser, tmp_path_factory):
         ctx.close()
     finally:
         s.stop()
+
+
+# ------------------------------------------------------------------------------------------------ the Mac App Store build
+STORE_IDENTITY = {"name": "rAIls Apps", "bundle_identifier": "io.redevops.agentic-apps.r0prime.mas", "version": "1.0", "build": "3"}
+
+
+def _facts(page) -> dict:
+    return page.evaluate("() => { const o = {}; for (const dt of document.querySelectorAll('#facts dt')) o[dt.textContent] = "
+                         "dt.nextElementSibling.textContent; return o; }")
+
+
+@pytest.mark.parametrize("identity", [STORE_IDENTITY, {"name": "rAIls Apps", "bundle_identifier": "", "version": "", "build": ""}])
+def test_the_store_build_shows_its_own_identity_and_no_release_line_or_candidate_tag(browser, folder, identity):
+    """The record is the default build's (product "Agentic Apps R0-prime", release line r0-prime, build mode private-candidate,
+    source not published); the Store build's page script carries the app's own identity (about_ui.store_script) and shows that."""
+    from agentic_os import distribution
+    orig_env, orig_ident = os.environ.get(distribution.DISTRIBUTION_ENV), distribution.store_identity
+    os.environ[distribution.DISTRIBUTION_ENV] = "mas"
+    distribution.store_identity = lambda executable=None: dict(identity)
+    try:
+        s = Server(folder, None)
+    finally:
+        distribution.store_identity = orig_ident
+        if orig_env is None:
+            os.environ.pop(distribution.DISTRIBUTION_ENV, None)
+        else:
+            os.environ[distribution.DISTRIBUTION_ENV] = orig_env
+    try:
+        ctx, page, errors, _ = open_page(browser, s.base, bypass_csp=False)
+        ready(page)
+        facts = _facts(page)
+        assert facts["Product"] == "rAIls Apps" and "Release line" not in facts and "Launcher" not in facts, facts
+        if identity["version"]:
+            assert facts["Version"] == "1.0" and facts["Build"] == "3", facts
+            assert facts["Bundle identifier"] == "io.redevops.agentic-apps.r0prime.mas", facts
+            assert page.title() == "About and licences - rAIls Apps 1.0"
+            assert page.inner_text("#foot-line") == "rAIls Apps 1.0."
+        else:
+            assert not {"Version", "Build", "Bundle identifier"} & set(facts), facts
+            assert page.title() == "About and licences - rAIls Apps" and page.inner_text("#foot-line") == "rAIls Apps."
+        assert page.inner_text("#brand-name") == "rAIls Apps"
+        shown = " ".join(page.inner_text(sel) for sel in ("header", "#facts", "#foot-line", "#source p"))
+        low = shown.replace("io.redevops.agentic-apps.r0prime.mas", "").lower()
+        for word in ("candidate", "r0-prime", "r0prime", "release line", "agentic apps", "preview", "beta", "test build"):
+            assert word not in low, (word, shown)
+        assert page.inner_text("#source p") == "Source access for this build is not published yet."
+        assert errors == [], errors
+        ctx.close()
+    finally:
+        s.stop()
+
+
+def test_the_default_build_keeps_the_records_release_line_and_candidate_tag(browser, srv):
+    ctx, page, errors, _ = open_page(browser, srv.base, bypass_csp=False)
+    ready(page)
+    facts = _facts(page)
+    assert facts["Product"] == "Agentic Apps R0-prime" and facts["Release line"].startswith("r0-prime"), facts
+    assert "private candidate" in facts["Release line"] and "Launcher" in facts and "Build" not in facts, facts
+    assert "rAIls Apps" not in page.inner_text("body")
+    assert page.inner_text("#source p") == "Source access for this build is not published yet (private candidate)."
+    assert errors == [], errors
+    ctx.close()

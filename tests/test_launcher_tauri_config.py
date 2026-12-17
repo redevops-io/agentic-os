@@ -251,7 +251,7 @@ def test_every_item_that_drives_docker_or_compose_is_compiled_out_of_the_mas_fla
     assert f"{NOT_MAS_CFG}\nuse std::collections::HashSet;" in rs      # used by apps_status only
     # and the mas-only code is gated the other way
     for name in ("linked_apps_list", "linked_apps_set_url", "linked_apps_status", "linked_app_open", "open_with_launch_services", "linked_apps_dir",
-                 "folders_list", "folders_choose", "folders_remove", "notify_sidecar_of_folders"):
+                 "folders_list", "folders_choose", "folders_remove", "notify_sidecar_of_folders", "store_identity"):
         assert re.search(rf'#\[cfg\(feature = "mas"\)\]\n(?:#\[tauri::command\]\n)?(?:async )?fn {name}\b', rs), name
     assert '#[cfg(any(feature = "mas", test))]\nmod linked_apps;' in rs
     assert '#[cfg(any(feature = "mas", test))]\nmod folder_grants;' in rs
@@ -323,17 +323,31 @@ def test_the_mas_build_names_itself_as_its_store_record_and_shows_no_candidate_o
     assert "window.set_title(STORE_WINDOW_TITLE)" in setup
     assert json.loads((SRC / "tauri.mas.conf.json").read_text(encoding="utf-8"))["productName"] == "rAIls Apps"
     js = (UI / "app.js").read_text(encoding="utf-8")
-    assert 'const STORE_NAME = "rAIls Apps";' in js and "if (isMas) { applyStoreText();" in js
+    assert 'const STORE_NAME = "rAIls Apps";' in js and "if (!isMas) return;\n    applyStoreText();" in js
     store = js.split("const applyStoreText = () => {")[1].split("\n  };")[0]
     for needle in ("document.title = STORE_NAME", 'document.querySelector("header h1").textContent = STORE_NAME',
                    '$("tagline").textContent', '$("release-line").remove()', '$("about-private-note").textContent'):
         assert needle in store, needle
     assert "Docker" not in store and "candidate" not in store.lower() and "r0-prime" not in store.lower()
-    # About / Legal: the record is the default build's; the facts show the Store name and no release line or candidate build mode
+    # About / Legal: the record is the default build's; the facts show the Store name, the bundle's own version, build number and
+    # identifier (store_identity), and no release line, candidate build mode or launcher version
     facts = js.split("const factRows = (rec) => {")[1].split("\n  };")[0]
-    for needle in ('["Product", isMas ? STORE_NAME : str(p.name)]', '["Release line", isMas ? "" : str(p.release_line)]',
-                   '["Build", isMas ? "" : str(b.mode)]', "if (!v) continue;"):
+    for needle in ('["Product", isMas ? STORE_NAME : str(p.name)]', '["Version", isMas ? str(st.version) : str(p.version)]',
+                   '["Release line", isMas ? "" : str(p.release_line)]', '["Build", isMas ? str(st.build) : str(b.mode)]',
+                   '["Bundle identifier", isMas ? str(st.bundle_identifier) : str(p.bundle_identifier)]',
+                   '["Launcher version", isMas ? "" : str(obj(p.launcher).version)]', "if (!v) continue;"):
         assert needle in facts, needle
+    assert 'storeIdentity = obj(JSON.parse(await invoke("store_identity")))' in js and "await flavourKnown;" in js
+    source = js.split("const sourceBlock = (rec) => {")[1].split("\n  };")[0]
+    assert 'isMas ? "Source access for this build is not published yet." : "Source access for this build is not published yet (private candidate)."' in source
+    # the Store identity: the bundle's own Info.plist through NSBundle, mas only, and only well-formed values
+    ident = rs.split("fn store_identity() -> String {")[1].split("\n}\n")[0]
+    assert "NSBundle::mainBundle()" in ident and '"CFBundleShortVersionString"' in ident and '"CFBundleVersion"' in ident
+    assert "bundle.bundleIdentifier()" in ident and "std::fs" not in ident and "Command" not in ident
+    assert '#[cfg(feature = "mas")]\n#[tauri::command]\nfn store_identity() -> String {' in rs
+    assert '#[cfg(any(feature = "mas", test))]\nfn store_identity_json(' in rs
+    cargo = (SRC / "Cargo.toml").read_text(encoding="utf-8")
+    assert '"NSBundle",' in cargo.split("objc2-foundation = {")[1].split("] }")[0]
     html = (UI / "index.html").read_text(encoding="utf-8")
     assert '<p class="sub" id="tagline">' in html and 'id="release-line"' in html and 'id="about-private-note"' in html
 
