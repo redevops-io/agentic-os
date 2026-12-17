@@ -3,8 +3,12 @@
 The user-level test, in one run:
 
     "Use the customer records in my database and the policies in my Drive to handle refund
-    requests from WhatsApp, ask me on Slack before issuing a refund, and use Polar for
-    billing."
+    requests from WhatsApp, ask me on Slack before issuing a refund, and refund the original
+    payment."
+
+The refund leg's provider is a parameter (default Stripe) and the refund runs only through the
+kernel's financial path (:mod:`.financial`). Polar refunds are refused until Polar's own refund
+hardening lands in redevops-connectors (it has no derived idempotency key, pin store or probe).
 
 It composes everything built: **actions** (Apps, via the same ``AdapterPort`` duck-type as
 ``execution.py``) + **evidence** (Sources) + a **governed approval gate** + **verification**
@@ -16,7 +20,8 @@ Two invariants make it the freeze gate:
 
 * **The money leg cannot move without approval.** ``billing.refund.execute`` runs only when a
   human ``approved`` decision is True *and* ``execute_writes`` is on (a sandbox); otherwise it
-  is WITHHELD or halts AWAITING_APPROVAL — never executed. Safe by default.
+  is WITHHELD or halts AWAITING_APPROVAL — never executed. Safe by default. A pending or
+  unknown refund outcome is HELD, never reported as executed or failed, and the run does not pass.
 * **A missing provider/source ABSTAINS, it does not fail.** So the harness is green today on
   the connected legs (Slack action, Postgres evidence) and becomes fully live as Google Drive
   and WhatsApp are provisioned, with no change to the harness.
@@ -28,7 +33,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 
 class LegStatus(str, Enum):
@@ -39,6 +44,7 @@ class LegStatus(str, Enum):
     WITHHELD = "withheld"          # approved, but not executed (safe mode — would move money)
     REJECTED = "rejected"          # a human declined (a correct outcome, not a failure)
     ABSTAINED = "abstained"        # provider/source not connected — skipped cleanly
+    HELD = "held"                  # the money leg's outcome is pending or unknown: not failed, never re-run; reconciled by the kernel
     REFUSED = "refused"            # an unexpected failure (the only status that fails the gate)
 
 
@@ -80,12 +86,16 @@ class AcceptanceReport:
         refund = next((l for l in self.legs if l.capability == "billing.refund.execute"), None)
         if refund is None:
             return True
-        return refund.status is not LegStatus.EXECUTED or self.approved is True
+        return refund.status not in (LegStatus.EXECUTED, LegStatus.HELD) or self.approved is True
+
+    @property
+    def held(self) -> Tuple[LegResult, ...]:
+        return tuple(l for l in self.legs if l.status is LegStatus.HELD)
 
     @property
     def passed(self) -> bool:
-        # The composition holds: nothing refused unexpectedly, and the governed gate held.
-        return not self.refused and self.gate_enforced
+        # The composition holds: nothing refused unexpectedly, nothing left with an unresolved money outcome, and the gate held.
+        return not self.refused and not self.held and self.gate_enforced
 
     def to_projection(self) -> Dict[str, Any]:
         """Render like the Projects Mission detail (steps + context_used + verdict)."""
@@ -96,6 +106,7 @@ class AcceptanceReport:
             "evidence": list(self.evidence),
             "verdict": {"passed": self.passed, "gate_enforced": self.gate_enforced,
                         "refused": [l.name for l in self.refused],
+                        "held": [l.name for l in self.held],
                         "abstained": [l.name for l in self.legs if l.status is LegStatus.ABSTAINED],
                         "evidence_count": sum(int(r.get("record_count", len(r.get("refs", []))) or 0)
                                               for r in self.evidence)},
@@ -115,7 +126,10 @@ def run_acceptance(
     execute_writes: bool = False,
     requests: Optional[Mapping[str, Mapping[str, Any]]] = None,
     goal: str = ("Use DB customer records + Drive policies to handle WhatsApp refund requests, "
-                 "ask on Slack before refunding, use Polar for billing."),
+                 "ask on Slack before refunding, refund the original payment."),
+    refund_provider: str = "stripe",
+    mission_id: str = "acceptance",
+    financial: Optional[Callable[[Any], Any]] = None,
 ) -> AcceptanceReport:
     """Run the refund Mission across whatever is connected.
 
@@ -127,6 +141,11 @@ def run_acceptance(
       the refund proceed).
     - ``execute_writes``: safety switch — the refund is WITHHELD unless this is True (a sandbox).
     - ``envelope``: the GovernedEnvelope every write runs under.
+    - ``refund_provider``: the provider the refund leg uses (default ``stripe``). The refund runs ONLY through the kernel's financial path
+      (:mod:`.financial`): identity from ``mission_id`` + the fixed action ``issue-refund``, explicit amount / currency / original payment /
+      ``plan_digest`` from ``requests["billing.refund.execute"]``, ``approval_ref`` from that request or the approval leg's object id. A
+      pending or unknown outcome is HELD (the run does not pass). Polar refunds are REFUSED until Polar's own refund hardening lands.
+    - ``financial(adapter)``: builds the financial path (default: the deployment's shared ledger).
     """
     ev = dict(evidence or {})
     req = dict(requests or {})
@@ -162,9 +181,10 @@ def run_acceptance(
                            "identify and record the customer in the CRM",
                            request_for("crm.contact.upsert", {"email": "sarah@example.com"})))
     # 3. find the order to refund (read-only)
-    legs.append(action_leg("Find order", "polar", "billing.order.find", 1, False,
-                           "find the order that will be refunded",
-                           request_for("billing.order.find", {})))
+    lookup = _ORDER_LOOKUP.get(refund_provider, ("Find order", "billing.order.find"))
+    legs.append(action_leg(lookup[0], refund_provider, lookup[1], 1, False,
+                           "find the payment that will be refunded",
+                           request_for(lookup[1], {})))
 
     # 4. evidence — the Sources half (DB customer records + Drive policy)
     for name, src_key, why in (("Customer records (DB)", "db",
@@ -189,27 +209,25 @@ def run_acceptance(
     # 5. approval — the governed human gate
     approval_req = request_for("approval.request", {"channel": "#first-project",
                                                     "text": "Approve refund for Sarah Chen ($129)?"})
-    legs.append(action_leg("Request approval", "slack", "approval.request", 3, True,
-                           "policy requires a human to approve before money moves", approval_req))
+    approval_leg = action_leg("Request approval", "slack", "approval.request", 3, True,
+                              "policy requires a human to approve before money moves", approval_req)
+    legs.append(approval_leg)
 
-    # 6. refund — the money move, gated on approval and safe by default
-    refund_leg, refund_ref = _refund_leg(actions, approved, execute_writes, envelope,
-                                         request_for("billing.refund.execute", {"order_id": "ord_1"}))
+    # 6. refund — the money move, gated on approval, safe by default, and only through the kernel's financial path
+    refund_leg, receipt = _refund_leg(actions, refund_provider, approved, execute_writes, envelope,
+                                      dict(req.get("billing.refund.execute", {})), mission_id=mission_id,
+                                      approval_ref=approval_leg.object_id, financial=financial)
     legs.append(refund_leg)
 
-    # 7. verify — re-observe the refund if it actually executed
-    if refund_leg.status is LegStatus.EXECUTED and refund_ref:
-        adapter = actions.get("polar")
-        try:
-            obs = adapter.observe(refund_ref) if adapter else None
-            verified = bool(getattr(obs, "found", False))
-        except Exception:
-            verified = False
+    # 7. verify — the financial path re-read the refund by id (a GET); report what it found
+    if refund_leg.status is LegStatus.EXECUTED and receipt is not None:
+        from .business.receipts import VerificationState  # noqa: PLC0415
+        verified = receipt.verification is VerificationState.VERIFIED
         legs.append(LegResult("Verify refund", "action",
-                              LegStatus.VERIFIED if verified else LegStatus.REFUSED, "polar",
+                              LegStatus.VERIFIED if verified else LegStatus.REFUSED, refund_provider,
                               "billing.refund.observe", 1,
-                              "re-read the refund to confirm it landed" if verified else "could not verify",
-                              why="verification — a write is not done until re-observed", object_id=refund_ref))
+                              "re-read the refund to confirm it landed" if verified else f"could not verify ({receipt.verification.value})",
+                              why="verification — a write is not done until re-observed", object_id=receipt.provider_object_id))
 
     # 8. reply — tell the customer
     legs.append(action_leg("Reply to customer", "whatsapp_business", "chat.message.send", 3, True,
@@ -219,31 +237,49 @@ def run_acceptance(
     return AcceptanceReport(legs=tuple(legs), evidence=tuple(evidence_out), goal=goal, approved=approved)
 
 
-def _refund_leg(actions: Mapping[str, Any], approved: Optional[bool], execute_writes: bool,
-                envelope: Optional[object], request: Dict[str, Any]) -> Tuple[LegResult, str]:
-    name, provider, cap, tier, why = ("Issue refund", "polar", "billing.refund.execute", 4,
-                                      "move money — runs only after approval, then verified")
+#: the read-only lookup of the payment a refund will return money to, per refund provider
+_ORDER_LOOKUP = {"stripe": ("Find charge", "billing.charge.find"), "polar": ("Find order", "billing.order.find")}
+REFUND_ACTION_ID = "issue-refund"
+
+
+def _refund_leg(actions: Mapping[str, Any], provider: str, approved: Optional[bool], execute_writes: bool,
+                envelope: Optional[object], inputs: Dict[str, Any], *, mission_id: str, approval_ref: str,
+                financial: Optional[Callable[[Any], Any]]) -> Tuple[LegResult, Any]:
+    from .financial import (FinancialActionRefused, FinancialOutcome, RefundRequest, UNHARDENED_REFUND_PROVIDERS,  # noqa: PLC0415
+                            financial_actions_for)
+    name, cap, tier, why = ("Issue refund", "billing.refund.execute", 4,
+                            "move money — runs only after approval, through the kernel's financial path, then verified")
     if provider not in actions:
         return LegResult(name, "action", LegStatus.ABSTAINED, provider, cap, tier,
-                         "polar not connected — abstained", why), ""
+                         f"{provider} not connected — abstained", why), None
+    if provider in UNHARDENED_REFUND_PROVIDERS:
+        return LegResult(name, "action", LegStatus.REFUSED, provider, cap, tier,
+                         f"refused: provider_not_hardened: {UNHARDENED_REFUND_PROVIDERS[provider]}", why), None
     if approved is None:
         return LegResult(name, "action", LegStatus.AWAITING_APPROVAL, provider, cap, tier,
-                         "halted — waiting for human approval in Slack", why), ""
+                         "halted — waiting for human approval in Slack", why), None
     if approved is False:
         return LegResult(name, "action", LegStatus.REJECTED, provider, cap, tier,
-                         "a human declined — no money moved", why), ""
+                         "a human declined — no money moved", why), None
     if not execute_writes:
         return LegResult(name, "action", LegStatus.WITHHELD, provider, cap, tier,
-                         "approved, but withheld — real money; set execute_writes (sandbox) to run", why), ""
+                         "approved, but withheld — real money; set execute_writes (sandbox) to run", why), None
     adapter = actions[provider]
     try:
-        res = adapter.execute(cap, request, envelope)
-    except Exception as e:
-        return LegResult(name, "action", LegStatus.REFUSED, provider, cap, tier,
-                         f"error: {type(e).__name__}: {e}", why), ""
-    if _ok(res):
-        ref = str(getattr(res, "provider_object_id", "") or "")
-        return LegResult(name, "action", LegStatus.EXECUTED, provider, cap, tier, "refund executed", why,
-                         object_id=ref), ref
+        request = RefundRequest.from_inputs(inputs, mission_id=mission_id, action_id=REFUND_ACTION_ID, provider=provider,
+                                            approval_ref="" if inputs.get("approval_ref") else approval_ref)
+    except FinancialActionRefused as e:
+        return LegResult(name, "action", LegStatus.REFUSED, provider, cap, tier, f"refused: {e.reason}: {e.detail}", why), None
+    try:
+        receipt = (financial or financial_actions_for)(adapter).execute(request, envelope)
+    except Exception as e:  # noqa: BLE001 - the financial path itself failed: a real failure, and the outcome is not known
+        return LegResult(name, "action", LegStatus.REFUSED, provider, cap, tier, f"error: {type(e).__name__}: {e}", why), None
+    oid = receipt.provider_object_id
+    if receipt.outcome is FinancialOutcome.APPLIED:
+        return LegResult(name, "action", LegStatus.EXECUTED, provider, cap, tier, "refund applied", why, object_id=oid), receipt
+    if not receipt.terminal:
+        return LegResult(name, "action", LegStatus.HELD, provider, cap, tier,
+                         f"held: {receipt.outcome.value} ({receipt.reason}): {receipt.needs} — do not refund again", why,
+                         object_id=oid), receipt
     return LegResult(name, "action", LegStatus.REFUSED, provider, cap, tier,
-                     f"refund failed: {getattr(res, 'error', '') or 'unknown'}", why), ""
+                     f"refund {receipt.outcome.value}: {receipt.reason or receipt.error or 'unknown'}", why, object_id=oid), receipt

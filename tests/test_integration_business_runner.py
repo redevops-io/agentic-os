@@ -2,7 +2,9 @@
 
 Proves the seam end-to-end: a plan runs through the real runner (governed envelopes + reconciliation),
 and ``govern_run`` turns the outcome into typed business objects + canonical ActionReceipts with
-independent verification — no provider-specific logic outside the connector payloads.
+independent verification — no provider-specific logic outside the connector payloads. The refund step runs
+through the kernel's financial path (a double with the hardened Stripe adapter's shape; the real adapter is
+tests/test_financial_actions_stripe.py).
 """
 from __future__ import annotations
 
@@ -15,6 +17,7 @@ from agentic_os.integrations import (
 from agentic_os.integrations.execution import MissionRun, StepRun
 from agentic_os.integrations.business import (
     Contact, Message, Refund, VerificationState, canonical_evidence, govern_run, receipts_for_run)
+from tests._fake_hardened_refund import HardenedRefundDouble, ledger_financial
 
 
 # ── a paper adapter that returns realistic provider payloads (so normalization has data) ──
@@ -41,7 +44,6 @@ class _Obs:
 # per-(provider,capability) realistic payloads returned by execute()
 _PAYLOADS = {
     ("hubspot", "crm.contact.upsert"): {"id": "701", "properties": {"email": "a@b.com", "firstname": "Jane", "lastname": "Doe"}},
-    ("stripe", "billing.refund.execute"): {"id": "re_1", "object": "refund", "charge": "ch_1", "amount": 1099, "currency": "usd", "status": "succeeded"},
     ("slack", "approval.request"): {"ts": "1699999999.001", "channel": "C1", "text": "approve refund?"},
     ("whatsapp_business", "chat.message.send"): {"message_id": "wamid.X", "status": "sent"},   # no normalizer → skipped
 }
@@ -84,11 +86,11 @@ def _registry() -> AdapterRegistry:
     return (AdapterRegistry()
             .register(PaperAdapter("whatsapp_business", (_Cap("chat.message.send", 3, True),)))
             .register(PaperAdapter("hubspot", (_Cap("crm.contact.upsert", 2, True),)))
-            .register(PaperAdapter("stripe", (_Cap("billing.refund.execute", 4, True),)))
+            .register(HardenedRefundDouble("stripe"))
             .register(PaperAdapter("slack", (_Cap("approval.request", 3, True),))))
 
 
-def _run() -> MissionRun:
+def _run(tmp_path) -> MissionRun:
     plan = plan_from_request(
         "answer whatsapp support, update the crm, refund via stripe, approve in slack",
         reader=KeywordReader.default(), manifest=_manifest(),
@@ -96,11 +98,12 @@ def _run() -> MissionRun:
         answers={"Who is allowed to approve refunds?": "Finance", "Which account or number should send replies?": "+1"})
     return run_test_mission(plan, _registry(), requests={
         "chat.message.send": {"text": "hi"}, "crm.contact.upsert": {"email": "a@b.com"},
-        "billing.refund.execute": {"charge": "ch_1"}, "approval.request": {"channel": "#ops"}})
+        "billing.refund.execute": {"charge": "ch_1", "amount": 1099, "currency": "usd", "approval_ref": "approval-0001"},
+        "approval.request": {"channel": "#ops"}}, financial=ledger_financial(tmp_path))
 
 
-def test_governed_run_projects_canonical_evidence():
-    ev = canonical_evidence(_run())
+def test_governed_run_projects_canonical_evidence(tmp_path):
+    ev = canonical_evidence(_run(tmp_path))
     kinds = {type(o).__name__ for o in ev}
     assert {"Contact", "Refund", "Message"} <= kinds     # normalized from hubspot/stripe/slack payloads
     contact = next(o for o in ev if isinstance(o, Contact))
@@ -109,18 +112,19 @@ def test_governed_run_projects_canonical_evidence():
     assert refund.charge_ref == "ch_1" and refund.amount_cents == 1099
 
 
-def test_governed_run_emits_canonical_receipts_with_verification():
-    receipts = receipts_for_run(_run(), decision_ids={"billing.refund.execute": "dec-refund-1"})
+def test_governed_run_emits_canonical_receipts_with_verification(tmp_path):
+    receipts = receipts_for_run(_run(tmp_path), decision_ids={"billing.refund.execute": "dec-refund-1"})
     by_cap = {s.capability: s for s in receipts}
     # every governed WRITE produced a receipt; reads would not (there are no read steps here)
     assert set(by_cap) == {"chat.message.send", "crm.contact.upsert", "billing.refund.execute", "approval.request"}
     refund = by_cap["billing.refund.execute"]
     assert refund.receipt.status == "SUCCEEDED" and refund.verification is VerificationState.VERIFIED
     assert refund.receipt.decision_id == "dec-refund-1" and refund.receipt.provider == "stripe"
+    assert refund.receipt.outcome == "applied" and refund.receipt.external_id.startswith("re_")
 
 
-def test_govern_run_bundle():
-    result = govern_run(_run())
+def test_govern_run_bundle(tmp_path):
+    result = govern_run(_run(tmp_path))
     assert result.all_writes_verified
     d = result.to_dict()
     assert d["intent_hash"] and len(d["receipts"]) == 4 and len(d["evidence"]) >= 3

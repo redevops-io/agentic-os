@@ -141,11 +141,35 @@ def _core_builders(tp: Any, resolver: Any, _ref: Callable[[str], str]) -> Dict[s
             transport=tp, resolver=resolver, credential_ref=_ref("whatsapp_business"),
             phone_number_id=os.environ.get("WHATSAPP_PHONE_NUMBER_ID", "")),
         "hubspot": lambda: HubSpotAdapter(transport=tp, resolver=resolver, credential_ref=_ref("hubspot")),
-        "stripe": lambda: StripeAdapter(transport=tp, resolver=resolver, credential_ref=_ref("stripe")),
+        "stripe": _stripe_builder(StripeAdapter, tp, resolver, _ref),
         # Microsoft 365 workbook/drive documents adapter: self-contained (stdlib urllib), no network at
         # construction; with no access token every call fails closed ("no access token").
         "microsoft": lambda: microsoft_docs_adapter(resolver, credential_ref=_ref("microsoft")),
     }
+
+
+def _stripe_builder(adapter_cls: Any, tp: Any, resolver: Any, _ref: Callable[[str], str],
+                    env: Optional[Mapping[str, str]] = None) -> Callable[[], Any]:
+    """The Stripe adapter builder. Every adapter it builds (one per ``go_live`` call) gets the deployment's ONE shared refund pin store
+    (``financial.shared_refund_pin_store``: exactly the connectors ``SqlitePinStore``, one object per path per process), so the
+    write-ahead pins, completed records and attempt times of a refund survive the adapter instance and the process.
+
+    With no refund state location configured, or a connectors release that predates the hardened refund path, the adapter is built
+    without a store: it still reads, and every refund is refused (by the adapter for want of a durable store, and by the kernel's
+    financial path, which refuses an adapter without the hardened refund capabilities). Nothing here falls back to a temporary file."""
+    from .financial import FinancialActionRefused, hardened_stripe_available, refund_pin_store_path, shared_refund_pin_store  # noqa: PLC0415
+
+    def build() -> Any:
+        kw: Dict[str, Any] = {}
+        if hardened_stripe_available():
+            try:
+                path = refund_pin_store_path(env)
+            except FinancialActionRefused:          # a relative / unusable location: no store, so every refund is refused
+                path = None
+            if path:
+                kw["pin_store"] = shared_refund_pin_store(path=path)
+        return adapter_cls(transport=tp, resolver=resolver, credential_ref=_ref("stripe"), **kw)
+    return build
 
 
 def _shopify_builder(tp: Any, resolver: Any, _ref: Callable[[str], str]) -> Optional[Callable[[], Any]]:

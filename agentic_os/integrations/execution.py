@@ -16,7 +16,7 @@ the run is exercised against a paper adapter with no live call.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, Mapping, Optional, Protocol, Tuple
+from typing import Any, Callable, Dict, Mapping, Optional, Protocol, Tuple
 
 from runtime_contracts.canonical import content_hash
 
@@ -94,6 +94,14 @@ class StepRun:
     error: str = ""
     data: Mapping[str, Any] = field(default_factory=dict)  # the provider payload (evidence to normalize)
     write: bool = False                 # a governed write (ran under an envelope) vs a read
+    outcome: str = ""                   # the provider's data["outcome"] when it reports one (kept; never collapsed into ok/not ok)
+    verification: Any = None            # a VerificationState decided by the step's own path (the financial path), else None
+    receipt: Any = None                 # the FinancialReceipt of a money-moving step
+
+    @property
+    def terminal(self) -> bool:
+        """False while the outcome is pending or unknown: such a step is never run again by a caller; it is observed or reconciled."""
+        return self.outcome not in ("pending", "unknown")
 
 
 @dataclass(frozen=True)
@@ -104,6 +112,11 @@ class MissionRun:
     @property
     def ok(self) -> bool:
         return bool(self.steps) and all(s.ok for s in self.steps)
+
+    @property
+    def awaiting_reconciliation(self) -> Tuple[StepRun, ...]:
+        """Steps whose outcome is pending or unknown: held, not failed, and never to be re-run by a caller."""
+        return tuple(s for s in self.steps if not s.terminal)
 
     @property
     def reconciled(self) -> bool:
@@ -149,18 +162,29 @@ def _is_write(adapter: AdapterPort, capability: str) -> bool:
 def run_test_mission(
     plan: ConnectPlan, registry: AdapterRegistry, *,
     requests: Optional[Mapping[str, Mapping[str, Any]]] = None,
+    mission_id: Optional[str] = None,
+    financial: Optional[Callable[[Any], Any]] = None,
 ) -> MissionRun:
     """Run the plan's ordered test Mission through the adapters. Each write step executes
-    under a :class:`GovernedEnvelope`; a successful step with a provider object id is
-    reconciled by re-observing it (the 'no action is complete until observed' invariant).
-    Refuses a non-connectable plan."""
+    under a :class:`GovernedEnvelope`; a step with a provider object id is reconciled by
+    re-observing it (the 'no action is complete until observed' invariant), including a step
+    whose outcome is ``pending`` (the object exists). Refuses a non-connectable plan.
+
+    A money-moving step (``billing.refund.execute``) never reaches the adapter directly: it runs
+    through :mod:`.financial`, which builds the request with the KERNEL's identity (``mission_id``,
+    default ``plan:<intent_hash>``, stable for the confirmed plan; ``action_id`` =
+    ``step-<n>-<capability>``, fixed by the plan's order; ``plan_digest`` = the plan's intent hash),
+    refuses missing fields, and keeps pending / unknown outcomes held. ``financial(adapter)`` builds
+    that path (default :func:`.financial.financial_actions_for`: the deployment's shared ledger)."""
     if not plan.connectable:
         raise PlanNotConnectable("plan has refusals or unresolved capabilities")
+    from .financial import FINANCIAL_CAPABILITIES  # noqa: PLC0415
     reqs = dict(requests or {})
     tier_by = {(cap, s.provider): s.tier for s in plan.connect_steps for cap in s.capabilities}
+    mid = mission_id or f"plan:{plan.intent_hash}"
 
     steps = []
-    for ms in plan.test_mission:
+    for index, ms in enumerate(plan.test_mission):
         adapter = registry.get(ms.provider)
         tier = tier_by.get((ms.capability, ms.provider), 0)
         if adapter is None:
@@ -168,21 +192,51 @@ def run_test_mission(
             continue
         envelope = (GovernedEnvelope(plan.intent_hash, ms.capability, ms.provider, tier)
                     if _is_write(adapter, ms.capability) else None)
+        if ms.capability in FINANCIAL_CAPABILITIES:
+            steps.append(_financial_step(
+                ms, adapter, tier, reqs.get(ms.capability, {}),
+                envelope or GovernedEnvelope(plan.intent_hash, ms.capability, ms.provider, tier),
+                mission_id=mid, action_id=f"step-{index}-{ms.capability}", plan_digest=plan.intent_hash, financial=financial))
+            continue
         result = adapter.execute(ms.capability, reqs.get(ms.capability, {}), envelope)
         ok = bool(getattr(result, "ok", False))
         oid = str(getattr(result, "provider_object_id", ""))
         err = str(getattr(result, "error", ""))
         data = dict(getattr(result, "data", {}) or {})   # provider payload → evidence to normalize
+        outcome = data.get("outcome") if isinstance(data.get("outcome"), str) else ""
         reconciled: Optional[bool] = None
-        if ok and oid:
+        if oid and (ok or outcome == "pending"):
             try:
                 obs = adapter.observe(oid)
                 reconciled = bool(getattr(obs, "found", False))
             except Exception:  # noqa: BLE001 — an adapter that can't observe leaves it UNKNOWN
                 reconciled = None
         steps.append(StepRun(ms.capability, ms.provider, tier, ok, oid, reconciled, err, data,
-                             envelope is not None))
+                             envelope is not None, outcome=outcome))
     return MissionRun(plan.intent_hash, tuple(steps))
+
+
+def _financial_step(ms: Any, adapter: Any, tier: int, inputs: Mapping[str, Any], envelope: GovernedEnvelope, *,
+                    mission_id: str, action_id: str, plan_digest: str, financial: Optional[Callable[[Any], Any]]) -> StepRun:
+    """One money-moving step through the kernel's financial path. A refused request is NOT_APPLIED with no adapter call."""
+    from .business.receipts import VerificationState  # noqa: PLC0415
+    from .financial import FinancialActionRefused, FinancialOutcome, RefundRequest, financial_actions_for  # noqa: PLC0415
+    try:
+        req = RefundRequest.from_inputs(inputs, mission_id=mission_id, action_id=action_id, provider=ms.provider,
+                                        plan_digest=plan_digest)
+    except FinancialActionRefused as e:
+        return StepRun(ms.capability, ms.provider, tier, False, error=f"refused: {e.reason}: {e.detail}",
+                       data={"outcome": "not_applied", "reason": e.reason, "retryable": False}, write=True,
+                       outcome="not_applied", verification=VerificationState.NOT_APPLICABLE)
+    rc = (financial or financial_actions_for)(adapter).execute(req, envelope)
+    reconciled = {VerificationState.VERIFIED: True, VerificationState.REFUTED: False}.get(rc.verification)
+    data: Dict[str, Any] = {"outcome": rc.outcome.value, "reason": rc.reason, "outcome_reason": rc.reason, "retryable": False,
+                            "receipt": rc.to_dict()}
+    if rc.provider_object_id:                 # a refund exists (any outcome): its facts are evidence, in the provider's own shape
+        data.update({"object": "refund", "id": rc.provider_object_id, "charge": rc.charge, "amount": rc.amount,
+                     "currency": rc.currency, "status": rc.refund_status, "reason": req.reason})
+    return StepRun(ms.capability, ms.provider, tier, rc.outcome is FinancialOutcome.APPLIED, rc.provider_object_id, reconciled,
+                   rc.error, data, True, outcome=rc.outcome.value, verification=rc.verification, receipt=rc)
 
 
 @dataclass(frozen=True)
@@ -218,6 +272,8 @@ def explain(plan: ConnectPlan, run: Optional[MissionRun] = None) -> Explanation:
         sr = run_by.get((ms.capability, ms.provider))
         if sr is None:
             status = "planned"
+        elif not sr.terminal:
+            status = f"held: {sr.outcome}"     # pending / unknown: not failed, never re-run; observed or reconciled
         else:
             status = "ok" if sr.ok else "failed"
         steps.append({
