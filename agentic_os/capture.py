@@ -26,6 +26,7 @@ With a :class:`CaptureStore` the intake is durable: items and their histories su
 from __future__ import annotations
 
 import copy
+import datetime
 import hashlib
 import json
 import os
@@ -37,7 +38,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
-from . import sqlite_open
+from . import local_time, sqlite_open
 
 SOURCES = ("manual", "sidekick", "email", "whatsapp", "connector")
 STATUSES = ("new", "needs_clarification", "classified", "archived")
@@ -108,31 +109,37 @@ def _words(s: str) -> List[str]:
 
 
 # ── deterministic understanding ───────────────────────────────────────────────────────────
-def parse_due(text: str, now: float) -> Optional[float]:
-    """'tuesday', 'tomorrow', 'tonight', 'in 3 days', 'next week' -> a UTC timestamp (09:00 unless relative), or None."""
+def parse_due(text: str, now: float, tz: Any = None, tz_offset_minutes: Optional[int] = None) -> Optional[float]:
+    """'tuesday', 'tomorrow', 'tonight', 'in 3 days', 'next week' -> a timestamp, or None. A day is the person's own day: 09:00 (17:00 for
+    'today'/'tonight') on THEIR wall clock, in ``tz`` (an IANA name or a :class:`agentic_os.local_time.Zone`), else at the fixed
+    ``tz_offset_minutes`` east of UTC, else in this process's local zone (agentic_os.local_time). 'in N minutes/hours/days' is relative."""
     t = (text or "").lower()
-    day0 = now - (now % _DAY)                                   # today 00:00 UTC
     m = re.search(r"\bin\s+(\d{1,3})\s*(minute|min|hour|hr|day|week)s?\b", t)
     if m:
         n, unit = int(m.group(1)), m.group(2)
         return now + n * {"minute": 60, "min": 60, "hour": 3600, "hr": 3600, "day": _DAY, "week": 7 * _DAY}[unit]
+    zone = tz if isinstance(tz, local_time.Zone) else local_time.resolve(tz, tz_offset_minutes)
+    today = zone.wall(now)[0]
+
+    def on(days: int, hour: int) -> float:
+        return zone.at(today + datetime.timedelta(days=days), hour)
     if re.search(r"\btomorrow\b", t):
-        return day0 + _DAY + 9 * 3600
+        return on(1, 9)
     if re.search(r"\b(today|tonight)\b", t):
-        due = day0 + 17 * 3600
-        return due if due > now else day0 + _DAY + 9 * 3600
+        due = on(0, 17)
+        return due if due > now else on(1, 9)
     if re.search(r"\bnext week\b", t):
-        return day0 + 7 * _DAY + 9 * 3600
+        return on(7, 9)
     for i, name in enumerate(_WEEKDAYS):
         if re.search(rf"\b{name}\b", t) or re.search(rf"\b{name[:3]}\b", t):
-            today_wd = time.gmtime(now).tm_wday
-            ahead = (i - today_wd) % 7 or 7                     # strictly in the future
-            return day0 + ahead * _DAY + 9 * 3600
+            ahead = (i - today.weekday()) % 7 or 7               # strictly in the future
+            return on(ahead, 9)
     return None
 
 
-def classify(text: str, *, now: float, known_entities: Sequence[str] = ()) -> dict:
-    """Rule-based intent + entities + due. Returns {intent, confidence, entities, due, topics, reasons, method}."""
+def classify(text: str, *, now: float, known_entities: Sequence[str] = (), zone: Optional["local_time.Zone"] = None) -> dict:
+    """Rule-based intent + entities + due. Returns {intent, confidence, entities, due, topics, reasons, method}; a reminder also carries
+    ``tz``, the label of the zone its day and hour were read in (agentic_os.local_time), so that it is shown in that zone again later."""
     t = (text or "").strip()
     low = t.lower()
     words = set(_words(low))
@@ -142,8 +149,9 @@ def classify(text: str, *, now: float, known_entities: Sequence[str] = ()) -> di
     m = re.match(r"^\s*(please\s+)?remind me\s+(to|about|that)?\s*(.+)$", low)
     if m:
         body = re.sub(r"^\s*(please\s+)?remind me\s+(to|about|that)?\s*", "", t, flags=re.I).strip()
-        due = parse_due(low, now)
-        out.update(intent="reminder", confidence=0.9 if due else 0.55, due=due, reminder_text=body)
+        zone = zone or local_time.resolve()
+        due = parse_due(low, now, zone)
+        out.update(intent="reminder", confidence=0.9 if due else 0.55, due=due, reminder_text=body, tz=zone.label)
         reasons.append('starts with "remind me"' + ("" if due else "; no time given"))
     elif re.match(r"^\s*(please\s+)?(send|email|text|message|whatsapp|forward)\b", low):
         out.update(intent="draft_action", confidence=0.8)
@@ -393,7 +401,7 @@ class Intake:
             r = item.routing or {}
             if r.get("kind") == "reminder" and item.status != "archived" and r.get("due") is not None:
                 cl = item.classification or {}
-                today.add_reminder(capture_id=item.id, text=cl.get("reminder_text") or item.content, due=r["due"])
+                today.add_reminder(capture_id=item.id, text=cl.get("reminder_text") or item.content, due=r["due"], tz=cl.get("tz"))
 
     def _who(self, actor: Optional[str]) -> str:
         return (actor or "").strip() or self.actor
@@ -451,8 +459,12 @@ class Intake:
         return sorted(names)
 
     def capture(self, content: str, *, source: str = "manual", observed_at: Optional[float] = None,
-                attachments: Sequence[Any] = (), source_refs: Sequence[str] = (), actor: Optional[str] = None) -> dict:
+                attachments: Sequence[Any] = (), source_refs: Sequence[str] = (), actor: Optional[str] = None,
+                tz: Optional[str] = None, tz_offset_minutes: Optional[int] = None) -> dict:
+        """``tz`` (an IANA name) and ``tz_offset_minutes`` (east of UTC) are the person's own clock, as their browser reports it: a
+        reminder's day and hour are read there (agentic_os.local_time); without either, this process's local zone is used."""
         who = self._who(actor)
+        zone = local_time.resolve(tz, tz_offset_minutes)
         text = (content or "").strip()
         if not text:
             raise CaptureError(422, "empty", "write something to capture")
@@ -483,7 +495,7 @@ class Intake:
             def make() -> dict:
                 self._items[item.id] = item
                 self._event(item, "captured", f"Captured from {source}", who)
-                item.classification = classify(text, now=now, known_entities=self._entities())
+                item.classification = classify(text, now=now, known_entities=self._entities(), zone=zone)
                 self._event(item, "classified", f"Understood as {item.classification['intent']} "
                                                 f"({item.classification['method']})", who)
                 self._route(item, who)
@@ -499,7 +511,7 @@ class Intake:
         if intent == "reminder":
             if cl.get("due") is None:
                 return self._ask(item, "When should I remind you?", [], "reminder", who)
-            r = self.today.add_reminder(capture_id=item.id, text=cl.get("reminder_text") or item.content, due=cl["due"])
+            r = self.today.add_reminder(capture_id=item.id, text=cl.get("reminder_text") or item.content, due=cl["due"], tz=cl.get("tz"))
             item.status, item.linked_entity_refs = "classified", [r["item_id"]]
             item.suggested_action = {"kind": "reminder", "due": cl["due"]}
             item.routing = {"kind": "reminder", "item_id": r["item_id"], "due": cl["due"], "in_today_now": cl["due"] <= now}
@@ -566,6 +578,20 @@ class Intake:
                 self._save(item)
                 return item.view()
             return self._change(item.id, put_away)
+
+    def mark_done(self, capture_id: str, *, actor: Optional[str] = None) -> None:
+        """The person marked the reminder this note made as done: the note is put away (archived), so that the reminder does not come back
+        when the saved notes are read again after a restart. Saved first: if it cannot be saved, nothing changes and the error says so."""
+        with self._lock:
+            item = self._items.get(capture_id)
+            if item is None or item.status == "archived":
+                return
+
+            def put_away() -> None:
+                item.status = "archived"
+                self._event(item, "archived", "Marked done", actor)
+                self._save(item)
+            self._change(item.id, put_away)
 
     def _get(self, capture_id: str) -> CaptureItem:
         item = self._items.get(capture_id)

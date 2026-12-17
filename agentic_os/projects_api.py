@@ -529,7 +529,7 @@ class SampleProjectionProvider:
         return self._today(pid, session).snooze(item_id, seconds=seconds)
 
     def today_dismiss(self, pid: str, item_id: str, session: str = "") -> dict:
-        return self._today(pid, session).dismiss(item_id)
+        return self._today(pid, session).dismiss(item_id, actor=self._caller()[0])
 
     def today_batch(self, pid: str, session: str = "", **kw) -> dict:
         return self._today(pid, session).batch(**kw)
@@ -1741,6 +1741,9 @@ class _CaptureReq(BaseModel):
     source: str = "manual"
     observed_at: Optional[float] = None
     attachments: List[Any] = []
+    # the person's own clock, as their browser reports it (agentic_os.local_time): an IANA zone name and the offset east of UTC in minutes
+    tz: Optional[str] = Field(default=None, max_length=64, pattern=r"^[A-Za-z][A-Za-z0-9_+\-]*(/[A-Za-z0-9_+\-]+)*$")
+    tz_offset_minutes: Optional[int] = Field(default=None, ge=-840, le=840)
 
 
 class _CaptureResolveReq(BaseModel):
@@ -3107,9 +3110,12 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
         fn = getattr(prov, name, None)
         if fn is None:
             raise HTTPException(501, {"error": "unsupported", "detail": "this deployment does not provide Today"})
+        from agentic_os.capture import CaptureError
         try:
             return fn(*args, **kw)
         except TodayError as e:
+            raise HTTPException(e.status, e.as_dict())
+        except CaptureError as e:                   # marking a reminder done saves its note first: the saved notes may be unusable (503)
             raise HTTPException(e.status, e.as_dict())
 
     def _capture_call(name: str, *args, **kw):
@@ -3132,9 +3138,11 @@ def create_app(provider: Optional[ProjectionProvider] = None, *, allow_origins: 
                  x_demo_session: Optional[str] = Header(default=None)) -> dict:
         from agentic_os.capture import CaptureStoreError
         try:
+            # the zone is passed only when the browser gave one, so that a provider that predates it is called as before
+            clock = {k: v for k, v in (("tz", req.tz), ("tz_offset_minutes", req.tz_offset_minutes)) if v is not None}
             return _capture_call("capture", project_id, session=_today_session(request, x_demo_session),
                                  content=req.content, source=req.source, observed_at=req.observed_at,
-                                 attachments=req.attachments)
+                                 attachments=req.attachments, **clock)
         except HTTPException as e:
             # a note that could not be saved comes back with the answer, so that the person can send it again
             if e.status_code == 503 and isinstance(e.detail, dict) and e.detail.get("error") == "capture_unavailable" and "draft" not in e.detail:
