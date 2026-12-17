@@ -9,6 +9,7 @@ intelligence/collaboration adapters).
 from __future__ import annotations
 
 import json as _json
+import re
 import urllib.error
 import urllib.request
 from typing import Any, Callable, Optional
@@ -48,11 +49,20 @@ def status_to_error(status: int) -> Optional[IntegrationErrorCode]:
     }.get(status) or (IntegrationErrorCode.PROVIDER_UNAVAILABLE if status >= 500 else None)
 
 
+#: an object type or external id goes into a URL path: one plain segment, never a separator, a dot segment, a query or a fragment
+_OBJECT_TYPE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
+_EXTERNAL_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.:@-]{0,139}$")
+
+
 class HttpIntegrationProvider:
-    """Base for REST-backed providers. Subclasses set ``provider``/``_caps`` and implement ``_path``,
-    ``_normalize`` and ``_denormalize`` (+ optionally ``_extract`` / ``_list``)."""
+    """Base for REST-backed providers. Subclasses set ``provider``/``_caps``/``_object_types`` and implement ``_path``,
+    ``_normalize`` and ``_denormalize`` (+ optionally ``_extract`` / ``_list``).
+
+    Only the object types a subclass declares in ``_object_types`` are reachable, and only the capabilities in ``_caps`` run: anything
+    else is refused (``validation_failed``, nothing sent) rather than turned into a request path."""
     provider: str = "?"
     _caps: tuple[str, ...] = ()
+    _object_types: tuple[str, ...] = ()
 
     def __init__(self, base_url: str, *, token: str = "", transport: Transport = http_json):
         self._base = base_url.rstrip("/")
@@ -78,6 +88,14 @@ class HttpIntegrationProvider:
         """Pull the object out of a provider envelope (overridable; default assumes the object is top-level)."""
         return resp if isinstance(resp, dict) else {}
 
+    def _checked(self, object_type: Any, external_id: Any = "") -> None:
+        """Refuse, before any request, an object type the provider does not declare or an id that is not one plain path segment."""
+        if not (isinstance(object_type, str) and _OBJECT_TYPE.match(object_type) and object_type in self._object_types):
+            raise IntegrationError(IntegrationErrorCode.VALIDATION_FAILED,
+                                   f"{self.provider}: unsupported object type (supported: {', '.join(self._object_types) or 'none'})")
+        if external_id != "" and not (isinstance(external_id, str) and _EXTERNAL_ID.match(external_id) and ".." not in external_id):
+            raise IntegrationError(IntegrationErrorCode.VALIDATION_FAILED, f"{self.provider}: external id is not a plain identifier")
+
     # ── contract ──
     def describe_capabilities(self) -> tuple[str, ...]:
         return self._caps
@@ -94,6 +112,7 @@ class HttpIntegrationProvider:
                            external_id=str(fields.get("id", "")), normalized_fields=fields, known_at=_now())
 
     def read_object(self, object_type: str, external_id: str) -> Optional[Observation]:
+        self._checked(object_type, external_id)
         status, resp = self._t("GET", f"{self._base}{self._path(object_type, external_id)}", self._headers(), None)
         if status == 404:
             return None
@@ -103,6 +122,7 @@ class HttpIntegrationProvider:
         return self._obs(object_type, self._normalize(object_type, self._unwrap(resp)))
 
     def search_objects(self, object_type: str, query: dict) -> list[Observation]:
+        self._checked(object_type)
         status, resp = self._t("GET", f"{self._base}{self._path(object_type)}", self._headers(), None)
         err = status_to_error(status)
         if err:
@@ -116,6 +136,10 @@ class HttpIntegrationProvider:
         return out
 
     def _write(self, method: str, object_type: str, external_id: str, fields: dict, idempotency_key: str) -> ActionResult:
+        try:
+            self._checked(object_type, external_id)
+        except IntegrationError as e:
+            return ActionResult(ok=False, error=e.code, detail=e.detail)
         headers = self._headers()
         if idempotency_key:
             headers["Idempotency-Key"] = idempotency_key
@@ -134,6 +158,9 @@ class HttpIntegrationProvider:
         return self._write("PUT", object_type, external_id, fields, idempotency_key)
 
     def execute_action(self, capability: str, inputs: dict, *, idempotency_key: str = "") -> ActionResult:
+        if capability not in self._caps:
+            return ActionResult(ok=False, error=IntegrationErrorCode.VALIDATION_FAILED,
+                                detail=f"{self.provider}: unsupported capability {capability!r}; nothing sent")
         object_type = inputs.get("object_type", capability.split(".")[1] if "." in capability else "object")
         ext = inputs.get("external_id", "")
         fields = inputs.get("fields", {})

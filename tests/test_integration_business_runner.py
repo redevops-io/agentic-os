@@ -102,10 +102,16 @@ def _run() -> MissionRun:
 def test_governed_run_projects_canonical_evidence():
     ev = canonical_evidence(_run())
     kinds = {type(o).__name__ for o in ev}
-    assert {"Contact", "Refund", "Message"} <= kinds     # normalized from hubspot/stripe/slack payloads
+    assert {"Contact", "Message"} <= kinds               # normalized from hubspot/slack payloads
+    assert "Refund" not in kinds                          # the test mission's refund is refused by the connector write door
     contact = next(o for o in ev if isinstance(o, Contact))
     assert contact.email == "a@b.com" and contact.prov.provider == "hubspot"
-    refund = next(o for o in ev if isinstance(o, Refund))
+
+
+def test_a_refund_payload_normalizes_to_canonical_evidence():
+    run = MissionRun("ih", (StepRun("billing.refund.execute", "stripe", 4, ok=True, provider_object_id="re_1", reconciled=True,
+                                    data=_PAYLOADS[("stripe", "billing.refund.execute")], write=True),))
+    refund = next(o for o in canonical_evidence(run) if isinstance(o, Refund))
     assert refund.charge_ref == "ch_1" and refund.amount_cents == 1099
 
 
@@ -114,16 +120,18 @@ def test_governed_run_emits_canonical_receipts_with_verification():
     by_cap = {s.capability: s for s in receipts}
     # every governed WRITE produced a receipt; reads would not (there are no read steps here)
     assert set(by_cap) == {"chat.message.send", "crm.contact.upsert", "billing.refund.execute", "approval.request"}
-    refund = by_cap["billing.refund.execute"]
-    assert refund.receipt.status == "SUCCEEDED" and refund.verification is VerificationState.VERIFIED
+    crm = by_cap["crm.contact.upsert"]
+    assert crm.receipt.status == "SUCCEEDED" and crm.verification is VerificationState.VERIFIED
+    refund = by_cap["billing.refund.execute"]                 # a test mission never moves money: refused, nothing sent
+    assert refund.receipt.status == "FAILED"
     assert refund.receipt.decision_id == "dec-refund-1" and refund.receipt.provider == "stripe"
 
 
 def test_govern_run_bundle():
     result = govern_run(_run())
-    assert result.all_writes_verified
+    assert not result.all_writes_verified                     # the refused refund is not claimed as verified
     d = result.to_dict()
-    assert d["intent_hash"] and len(d["receipts"]) == 4 and len(d["evidence"]) >= 3
+    assert d["intent_hash"] and len(d["receipts"]) == 4 and len(d["evidence"]) >= 2
 
 
 # ── unit level: unconfirmed / refuted / unknown map correctly from a synthetic run ──

@@ -140,19 +140,27 @@ def test_run_test_mission_executes_and_reconciles_under_envelopes():
         "billing.refund.execute": {"charge": "ch_1"},
         "approval.request": {"channel": "#ops"},
     })
-    assert run.ok
-    assert run.reconciled  # every step's created object re-observed
-    # every write step actually ran under an envelope (else the paper adapter would refuse)
-    assert all(s.provider_object_id for s in run.steps)
+    others = [s for s in run.steps if s.capability != "billing.refund.execute"]
+    assert others and all(s.ok for s in others)
+    assert run.reconciled  # every created object re-observed
+    # every non-money write step actually ran under an envelope (else the paper adapter would refuse)
+    assert all(s.provider_object_id for s in others)
+    # the money step does not: a test mission's own envelope never moves money (connector write door)
+    refund = next(s for s in run.steps if s.capability == "billing.refund.execute")
+    assert not refund.ok and refund.error.startswith("write_not_authorized") and not run.ok
 
 
 def test_writes_refuse_without_the_runner_supplying_an_envelope():
-    # a paper adapter that is NOT marked write would get envelope=None; prove the runner
-    # supplies an envelope for a write capability so it proceeds.
+    # the runner supplies an envelope for a write capability so a tier 2-3 write proceeds; a tier-4 money
+    # write is refused by the registry's guard before it reaches the adapter.
     plan = _plan()
-    run = run_test_mission(plan, _registry())
+    reg = _registry()
+    run = run_test_mission(plan, reg)
+    crm = next(s for s in run.steps if s.capability == "crm.contact.upsert")
+    assert crm.ok and crm.write
     refund = next(s for s in run.steps if s.capability == "billing.refund.execute")
-    assert refund.ok and refund.tier == 4  # tier-4 write succeeded under a supplied envelope
+    assert not refund.ok and refund.tier == 4 and "write_not_authorized" in refund.error
+    assert not reg.get("stripe").inner._created     # nothing reached the adapter
 
 
 def test_unobservable_step_leaves_reconciliation_unknown():
@@ -196,8 +204,10 @@ def test_explain_surfaces_provenance_status_and_reconciliation():
     })
     ex = explain(plan, run)
     assert ex.connectable and len(ex.steps) == 4
+    crm = next(s for s in ex.steps if s["capability"] == "crm.contact.upsert")
+    assert crm["tier"] == 2 and crm["status"] == "ok" and crm["reconciled"] is True
     refund = next(s for s in ex.steps if s["capability"] == "billing.refund.execute")
-    assert refund["tier"] == 4 and refund["status"] == "ok" and refund["reconciled"] is True
+    assert refund["tier"] == 4 and refund["status"] == "failed"     # refused by the connector write door
     assert refund["provenance"] in {"named", "connected", "preferred", "default"}
     text = ex.to_text()
     assert "billing.refund.execute" in text and "reconciled" in text

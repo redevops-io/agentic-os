@@ -118,7 +118,8 @@ def default_adapter_factory(resolver: Any, *, transport: Optional[object] = None
     sh = _shopify_builder(tp, resolver, _ref)
     if sh is not None:                      # absent when the installed connectors release predates Shopify
         builders["shopify"] = sh
-    return builders
+    from .write_door import guard_adapter   # noqa: PLC0415
+    return {name: (lambda b=b: guard_adapter(b())) for name, b in builders.items()}   # money writes only through the write door
 
 
 def _core_builders(tp: Any, resolver: Any, _ref: Callable[[str], str]) -> Dict[str, Callable[[], Any]]:

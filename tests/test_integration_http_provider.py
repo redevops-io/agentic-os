@@ -116,3 +116,36 @@ def test_silent_http_failure_is_caught_against_real_provider():
         obl, p, action=lambda: p.update_object("invoice", inv.external_id, {"status": "Paid"}),
         targets={"invoice": inv.external_id})
     assert not res.satisfied and res.exception.category == ExceptionCategory.OBLIGATION_CONFLICT
+
+
+class _Recording(_FakeFrappe):
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.urls = []
+
+    def __call__(self, method, url, headers, body):
+        self.urls.append((method, url))
+        return super().__call__(method, url, headers, body)
+
+
+def test_only_declared_object_types_and_plain_ids_reach_the_url():
+    """An object type or id is never spliced into the resource path unchecked: undeclared doctypes, separators, dot segments,
+    queries and fragments are refused before any request."""
+    t = _Recording()
+    p = ErpnextIntegrationProvider("https://erp.example", token="key:secret", transport=t)
+    for bad in ("Journal Entry", "Payment Entry", "invoice/../User", "invoice?x=1", "", None):
+        res = p.create_object(bad, {"amount": 1})
+        assert res.ok is False and res.error is IntegrationErrorCode.VALIDATION_FAILED
+    for bad_id in ("../User/Administrator", "a/b", "x?y", "x#y", ".."):
+        assert p.update_object("invoice", bad_id, {"status": "Paid"}).ok is False
+        try:
+            p.read_object("invoice", bad_id)
+            raise AssertionError("read of a non-plain id must be refused")
+        except IntegrationError as e:
+            assert e.code is IntegrationErrorCode.VALIDATION_FAILED
+    res = p.execute_action("object.create", {"object_type": "Journal Entry", "fields": {"amount": 1}})
+    assert res.ok is False
+    res = p.execute_action("payments.transfer.create", {"object_type": "payment", "fields": {"amount": 1}})
+    assert res.ok is False and "unsupported capability" in res.detail
+    assert t.urls == []                                   # nothing was sent
+    assert p.create_object("invoice", {"customer": "ACME", "amount": 1}).ok   # a declared type still works

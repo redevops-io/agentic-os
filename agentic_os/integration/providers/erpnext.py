@@ -32,13 +32,15 @@ class ErpnextIntegrationProvider(HttpIntegrationProvider):
     provider = "erpnext"
     _caps = ("billing.invoice.read", "billing.invoice.create", "crm.contact.read", "crm.contact.create",
              "billing.payment.read", "object.read", "object.create", "object.update")
+    #: only the mapped doctypes are reachable: an arbitrary doctype name is never spliced into the resource path
+    _object_types = tuple(_DOCTYPE)
 
     def _headers(self) -> dict:
         # Frappe token auth: "token <api_key>:<api_secret>"; fall back to bearer if a plain token is given.
         return {"Authorization": f"token {self._token}"} if self._token else {}
 
     def _doctype(self, object_type: str) -> str:
-        return _DOCTYPE.get(object_type, object_type)
+        return _DOCTYPE[object_type]
 
     def _path(self, object_type: str, external_id: str = "") -> str:
         base = f"/api/resource/{self._doctype(object_type)}"
